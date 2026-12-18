@@ -756,6 +756,23 @@ def expl3_plain_diagnostic(transcript):
             "matched": unique and positions == sorted(positions) and diagnostics == [EXPL3_PLAIN_ERROR]}
 
 
+def same_loader_path(reported, expected):
+    def normalize(value):
+        text = str(value)
+        if text.startswith("\\\\?\\"):
+            text = text[4:]
+        try:
+            text = str(Path(text).resolve())
+        except OSError:
+            pass
+        return os.path.normcase(text)
+
+    try:
+        return normalize(reported) == normalize(expected)
+    except (OSError, ValueError):
+        return False
+
+
 def matches_contract(case, process, workspace):
     expected = case.get("expect", {})
     text = process["stdout"] + "\n" + process["stderr"]
@@ -1453,7 +1470,7 @@ rewrite_log(arg[2], arg[3], "pdftex", {tonumber(arg[4])})
         event = re.fullmatch(r"(.+):[0-9]+:[0-9]+: error: TeX diagnostic: (.*)", errors[0]) if len(errors) == 1 else None
         diagnostic["cliErrors"] = errors
         diagnostic["loaderMatched"] = bool(event and event[2] == EXPL3_PLAIN_ERROR
-                                           and Path(event[1].removeprefix("\\\\?\\")) == unpack_output)
+                                           and same_loader_path(event[1], unpack_output))
         observations["intentionalError"] = diagnostic
         if native["exit"] != 1 or not diagnostic["matched"] or not diagnostic["loaderMatched"]:
             return dict(result, status="FAIL", reason="native must exit 1 with exactly the recovered expl3 group error from the pinned loader inside OMIT/TIMO")

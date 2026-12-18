@@ -57,6 +57,26 @@ class RunnerContracts(unittest.TestCase):
                 os.kill(pid, signal.SIGKILL)
         self.assertFalse(live, f"owned descendant {pid} remained alive")
 
+    def test_expl3_loader_path_matches_resolved_symlink_alias(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            real_dir = root / "real"
+            real_dir.mkdir()
+            loader = real_dir / "expl3-generic.tex"
+            loader.write_text("x", encoding="utf-8")
+            alias = root / "alias"
+            try:
+                alias.symlink_to(real_dir, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                alias = None
+            if alias is not None:
+                self.assertTrue(runner.same_loader_path(str(alias / "expl3-generic.tex"), loader))
+                self.assertFalse(runner.same_loader_path(str(alias / "other.tex"), loader))
+            nested = real_dir / "nested"
+            nested.mkdir()
+            self.assertTrue(runner.same_loader_path(str(nested / ".." / "expl3-generic.tex"), loader))
+            self.assertFalse(runner.same_loader_path(str(root / "missing.tex"), loader))
+
     def test_l3build_event_channel_preserves_input_markers_and_recovered_errors(self):
         stderr = (
             "job.lvt:1:1: warning: TeX input: (./article.cls\n"
