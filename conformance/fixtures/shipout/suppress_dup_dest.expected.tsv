@@ -1,0 +1,8 @@
+dest	name:dup	1	Fit
+dest	name:7	5	Fit
+dest	num:7	3	Fit
+dest	num:8	5	FitR	72	711.034	83.955	718.022
+link	name:dup	name:dup
+link	name:7	name:7
+link	num:7	num:7
+link	num:8	num:8

@@ -5,9 +5,10 @@ use std::collections::HashMap;
 
 const LOW_LEN: usize = 256;
 const PARAM_BASE: u16 = 41000;
-const PARAM_LEN: usize = 68;
+const PARAM_LEN: usize = 69;
 
-const _: () = assert!((super::parameters::PDF_MAJOR_VERSION - PARAM_BASE) < PARAM_LEN as u16);
+const _: () =
+    assert!((super::parameters::PDF_SUPPRESS_WARNING_DUP_DEST - PARAM_BASE) < PARAM_LEN as u16);
 
 #[derive(Clone)]
 pub(super) struct Counts {
@@ -144,7 +145,7 @@ mod tests {
         let mut expected = HashMap::new();
         let keys = [
             0u16, 1, 63, 64, 127, 128, 255, 256, 500, 40020, 40999, 41000, 41022, 41045, 41047,
-            41067, 41068, 65535,
+            41067, 41068, 41069, 65535,
         ];
         for (step, &k) in keys.iter().enumerate() {
             let v = (step as i64) * 17 - 100;

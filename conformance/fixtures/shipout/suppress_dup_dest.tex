@@ -1,0 +1,19 @@
+% Duplicate-destination warning suppression compared with reference pdfTeX.
+\catcode123=1 \catcode125=2
+\pdfoutput=1
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\pdfhorigin=72bp \pdfvorigin=72bp
+\pdfcompresslevel=0 \pdfobjcompresslevel=0 \pdfdecimaldigits=3
+\shipout\hbox{\pdfdest name{dup} fit \vrule width 12pt height 6pt depth 3pt}
+\shipout\hbox{\pdfdest name{dup} xyz zoom 1500 \vrule width 12pt height 6pt depth 3pt}
+\pdfsuppresswarningdupdest=1
+\shipout\hbox{\pdfdest name{dup} fitr width 5bp \vrule width 10pt height 4pt depth 2pt \pdfdest num 7 fit}
+\shipout\hbox{\pdfdest num 7 xyz zoom 2000 \vrule width 12pt height 6pt depth 3pt}
+\shipout\hbox{\pdfdest name{7} fit \pdfdest num 8 fitr height 4bp \vrule width 12pt height 6pt depth 3pt}
+\pdfsuppresswarningdupdest=0
+\shipout\hbox{\pdfdest name{dup} fit \vrule width 12pt height 6pt depth 3pt
+  \pdfstartlink goto name{dup} \vrule width 8pt height 4pt depth 0pt\pdfendlink
+  \pdfstartlink goto name{7} \vrule width 8pt height 4pt depth 0pt\pdfendlink
+  \pdfstartlink goto num 7 \vrule width 8pt height 4pt depth 0pt\pdfendlink
+  \pdfstartlink goto num 8 \vrule width 8pt height 4pt depth 0pt\pdfendlink}
+\end

@@ -651,3 +651,222 @@ fn numeric_destination_ranges_and_reference_limits() {
         }
     )));
 }
+
+#[test]
+fn suppress_dup_dest_fixture_matches_reference_pdftex() {
+    let source = include_str!("../../../conformance/fixtures/shipout/suppress_dup_dest.tex");
+    let (pdf, job) = render_fixture(source);
+    let warnings: Vec<_> = job
+        .map
+        .warnings
+        .iter()
+        .map(|warning| warning.message.as_str())
+        .collect();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings
+            .iter()
+            .all(|warning| warning.contains("duplicate PDF destination ignored")),
+        "{warnings:?}"
+    );
+
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    assert_eq!(pages.len(), 6);
+    let named = parse_named_destinations(&objects, &pages);
+    let numeric = parse_numeric_destinations(&objects, &pages);
+
+    let expected =
+        include_str!("../../../conformance/fixtures/shipout/suppress_dup_dest.expected.tsv");
+    let mut expected_destinations = BTreeMap::new();
+    let mut expected_links = Vec::new();
+    for line in expected.lines().filter(|line| !line.trim().is_empty()) {
+        let fields: Vec<_> = line.split('\t').collect();
+        match fields[0] {
+            "dest" => {
+                let key = DestinationKey::parse(fields[1]);
+                let record = DestinationRecord {
+                    page: fields[2].parse().expect("destination page"),
+                    view: fields[3].to_ascii_uppercase(),
+                    coordinates: fields[4..]
+                        .iter()
+                        .map(|value| value.parse().expect("reference coordinate"))
+                        .collect(),
+                };
+                assert!(expected_destinations.insert(key, record).is_none());
+            }
+            "link" => {
+                assert_eq!(fields.len(), 3, "link row: {line}");
+                assert_eq!(fields[1], fields[2], "fixture link label: {line}");
+                expected_links.push(DestinationKey::parse(fields[2]));
+            }
+            kind => panic!("unknown expected row {kind:?}"),
+        }
+    }
+
+    let last_page = objects.get(&pages[5]).expect("link page");
+    let annotations = parse_ref_list(between(last_page, "/Annots [", "]"));
+    assert_eq!(annotations.len(), expected_links.len());
+    let mut numeric_objects = BTreeMap::new();
+    for (id, expected) in annotations.iter().zip(&expected_links) {
+        let target = parse_target_after(&objects[id], "/D ");
+        match (expected, target) {
+            (DestinationKey::Named(name), Target::Named(actual)) => assert_eq!(&actual, name),
+            (DestinationKey::Number(number), Target::Reference(object)) => {
+                assert!(numeric.contains_key(&object), "numeric destination object");
+                if let Some(previous) = numeric_objects.insert(*number, object) {
+                    assert_eq!(previous, object, "numeric destination object reused");
+                }
+            }
+            (expected, actual) => panic!("link target {expected:?} differs: {actual:?}"),
+        }
+    }
+
+    let expected_named: BTreeSet<_> = expected_destinations
+        .keys()
+        .filter_map(|key| match key {
+            DestinationKey::Named(name) => Some(name.clone()),
+            DestinationKey::Number(_) => None,
+        })
+        .collect();
+    assert_eq!(named.len(), expected_named.len());
+    assert_eq!(
+        named.keys().cloned().collect::<BTreeSet<_>>(),
+        expected_named,
+        "named destination names"
+    );
+    let expected_numeric_count = expected_destinations
+        .keys()
+        .filter(|key| matches!(key, DestinationKey::Number(_)))
+        .count();
+    assert_eq!(numeric.len(), expected_numeric_count);
+    assert_eq!(numeric_objects.len(), expected_numeric_count);
+
+    for (key, expected) in &expected_destinations {
+        let actual = match key {
+            DestinationKey::Named(name) => named.get(name),
+            DestinationKey::Number(number) => numeric_objects
+                .get(number)
+                .and_then(|object| numeric.get(object)),
+        }
+        .unwrap_or_else(|| panic!("missing destination {key:?}"));
+        actual.assert_close(expected, key);
+    }
+}
+
+#[test]
+fn suppress_warning_dup_dest_is_scoped_and_positive_only() {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1
+\shipout\hbox{\pdfdest name{dup} fit \vrule width 1pt height 1pt}
+\shipout\hbox{\pdfdest name{dup} xyz zoom 1500 \vrule width 1pt height 1pt}
+\pdfsuppresswarningdupdest=2
+\shipout\hbox{\pdfdest name{dup} fitr width 2bp \vrule width 1pt height 1pt}
+\shipout\hbox{\pdfdest num 7 fit \vrule width 1pt height 1pt}
+\shipout\hbox{\pdfdest num 7 xyz zoom 2000 \vrule width 1pt height 1pt}
+{\pdfsuppresswarningdupdest=0
+ \shipout\hbox{\pdfdest num 7 fit \vrule width 1pt height 1pt}}
+\shipout\hbox{\pdfdest num 7 fit \vrule width 1pt height 1pt}
+\pdfsuppresswarningdupdest=-1
+\shipout\hbox{\pdfdest num 7 fit \vrule width 1pt height 1pt}
+\end";
+    let execution = execute(source);
+    assert_eq!(execution.pages.len(), 8);
+    assert_eq!(execution.warnings.len(), 3, "{:?}", execution.warnings);
+    assert!(
+        execution.warnings[0].contains("duplicate PDF destination ignored"),
+        "{:?}",
+        execution.warnings
+    );
+    for warning in &execution.warnings[1..] {
+        assert!(
+            warning.contains("duplicate PDF destination num7"),
+            "{warning}"
+        );
+    }
+    assert!(execution.pages[0].pdf_marks().iter().any(|mark| matches!(
+        mark,
+        ShippedPdfMark::Destination { name, view: PdfDestinationView::Fit, .. }
+            if name.as_ref() == b"dup"
+    )));
+    for page in &execution.pages[1..3] {
+        assert!(page.pdf_marks().is_empty());
+    }
+    assert!(execution.pages[3].pdf_marks().iter().any(|mark| matches!(
+        mark,
+        ShippedPdfMark::NumericDestination {
+            number: 7,
+            view: PdfDestinationView::Fit,
+            ..
+        }
+    )));
+    for page in &execution.pages[4..] {
+        assert!(page.pdf_marks().is_empty());
+    }
+}
+
+#[test]
+fn suppress_warning_dup_dest_is_read_at_shipout() {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1
+\setbox0=\hbox{\pdfdest name{dup} fit \vrule width 1pt height 1pt}
+\pdfsuppresswarningdupdest=0
+\shipout\copy0
+\pdfsuppresswarningdupdest=1
+\shipout\copy0
+\shipout\copy0
+\pdfsuppresswarningdupdest=0
+\shipout\copy0
+\setbox1=\hbox{\pdfdest name{other} fit \vrule width 1pt height 1pt}
+\pdfsuppresswarningdupdest=1
+\shipout\copy1
+\pdfsuppresswarningdupdest=0
+\shipout\copy1
+\end";
+    let execution = execute(source);
+    assert_eq!(execution.pages.len(), 6);
+    assert_eq!(execution.warnings.len(), 2, "{:?}", execution.warnings);
+    assert!(
+        execution
+            .warnings
+            .iter()
+            .all(|warning| warning.contains("duplicate PDF destination ignored")),
+        "{:?}",
+        execution.warnings
+    );
+    assert!(execution.pages[0].pdf_marks().iter().any(|mark| matches!(
+        mark,
+        ShippedPdfMark::Destination { name, view: PdfDestinationView::Fit, .. }
+            if name.as_ref() == b"dup"
+    )));
+    for page in &execution.pages[1..4] {
+        assert!(page.pdf_marks().is_empty());
+    }
+    assert!(execution.pages[4].pdf_marks().iter().any(|mark| matches!(
+        mark,
+        ShippedPdfMark::Destination { name, view: PdfDestinationView::Fit, .. }
+            if name.as_ref() == b"other"
+    )));
+    assert!(execution.pages[5].pdf_marks().is_empty());
+}
+
+#[test]
+fn suppress_warning_dup_dest_keeps_unresolved_destination_warnings() {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1
+\pdfsuppresswarningdupdest=5
+\shipout\hbox{\pdfstartlink goto name{absent} \vrule width 1pt height 1pt\pdfendlink}
+\shipout\hbox{\pdfstartlink goto num 99 \vrule width 1pt height 1pt\pdfendlink}
+\end";
+    let execution = execute(source);
+    assert_eq!(execution.warnings.len(), 2, "{:?}", execution.warnings);
+    assert!(
+        execution.warnings[0].contains("absent")
+            && execution.warnings[0].contains("replaced by a fixed one"),
+        "{:?}",
+        execution.warnings
+    );
+    assert!(
+        execution.warnings[1].contains("num99")
+            && execution.warnings[1].contains("replaced by a fixed one"),
+        "{:?}",
+        execution.warnings
+    );
+}

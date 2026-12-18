@@ -313,6 +313,10 @@ link, bookmark and opening actions rather than placed in the `/Names` tree.
 Zero and negative numbers fail as nonpositive identifiers, and definitions
 above 268435455 fail as too large. The first definition of a duplicate numeric
 or named target wins and later definitions are ignored with a warning.
+`\pdfsuppresswarningdupdest` is a scoped integer parameter that defaults to 0.
+A positive value at shipout suppresses that duplicate warning without changing
+which definition is kept. Zero and negative values keep the warning, and
+unresolved destination warnings are unaffected.
 
 `\pdfstartlink` and `\pdfendlink` place clickable rectangles across lines and
 pages, with the current `\pdflinkmargin`. Supported actions include named and
@@ -330,9 +334,9 @@ rectangle extends right by `width`, up by `height` and down by `depth` from the
 destination point. Omitted dimensions use the enclosing shipped box: remaining
 width to its right edge, and distance to its top and bottom edges.
 `\pdfoutline` bookmarks and `\pdfcatalog openaction` accept `goto num number`
-as well as named targets. Transformed link rectangles, arbitrary actions and
-`\pdfsuppresswarningdupdest` remain open. `\pdfcatalog` validates supported
-dictionary entries and opening actions before the writer emits them.
+as well as named targets. Transformed link rectangles and arbitrary actions
+remain open. `\pdfcatalog` validates supported dictionary entries and opening
+actions before the writer emits them.
 `\pdfinfo` supplies document information, including Unicode strings, explicit
 dates and the trapped flag. Later calls replace earlier values for the same
 key. Repeating a key inside one dictionary is an error. No current date is

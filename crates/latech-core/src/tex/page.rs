@@ -5,7 +5,7 @@ use super::dimensions::{Glue, MAX_DIMENSION, Magnification, RegisterKind};
 use super::math_list::MathNode;
 use super::parameters::{
     DEFAULT_PK_DPI, GlueParameter, H_OFFSET, PDF_DECIMAL_DIGITS, PDF_H_ORIGIN, PDF_PAGE_HEIGHT,
-    PDF_PAGE_WIDTH, PDF_PK_RESOLUTION, PDF_V_ORIGIN, V_OFFSET,
+    PDF_PAGE_WIDTH, PDF_PK_RESOLUTION, PDF_SUPPRESS_WARNING_DUP_DEST, PDF_V_ORIGIN, V_OFFSET,
 };
 use super::pdf_graphics::{PdfGraphicsOperand, PdfGraphicsOperation};
 use super::shipout::{ListCoordinates, ShippedForms};
@@ -1385,7 +1385,7 @@ impl TexEngine<'_> {
                                     *origin,
                                 )
                                 .map_err(|message| self.source_map.error(*origin, message))?;
-                            if !inserted {
+                            if !inserted && self.count_value(PDF_SUPPRESS_WARNING_DUP_DEST) <= 0 {
                                 self.queue_execution_warning(*origin, target.duplicate_warning())?;
                             }
                             Ok(())

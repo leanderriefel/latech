@@ -48,3 +48,20 @@ numeric destination arrays, `/Names` tree, link actions, outline actions and
 catalog `/OpenAction` are directly inspectable. `crates/latech-pdf/tests/pdf_numeric_destinations.rs`
 renders the same source with Latech and checks those references and destination
 coordinates against the reference values.
+
+## Reference duplicate-destination suppression
+
+`suppress_dup_dest.tex` defines duplicate named and numeric destinations with
+default warnings, `\pdfsuppresswarningdupdest=1` suppression, and restored
+warnings after resetting it to 0. Its final page links to the surviving named
+and numeric destinations. `suppress_dup_dest.expected.tsv` records the
+destination records and link targets captured from pdfTeX 1.40.28 (TeX Live
+2025/Debian):
+
+```powershell
+pdftex -interaction=nonstopmode -halt-on-error suppress_dup_dest.tex
+```
+
+`crates/latech-pdf/tests/pdf_numeric_destinations.rs` renders the same source
+with Latech and checks the two expected warnings, the destination records and
+the link targets against the reference values.

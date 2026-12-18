@@ -53,6 +53,7 @@ pub(super) const PDF_PROTRUDE_CHARS: u16 = INTEGER_BASE + 64;
 pub(super) const PDF_GEN_TO_UNICODE: u16 = INTEGER_BASE + 65;
 pub(super) const PAR_TOKEN_CONTEXT: u16 = INTEGER_BASE + 66;
 pub(super) const PDF_MAJOR_VERSION: u16 = INTEGER_BASE + 67;
+pub(super) const PDF_SUPPRESS_WARNING_DUP_DEST: u16 = INTEGER_BASE + 68;
 pub(super) const DEFAULT_PK_DPI: i64 = 72;
 pub(super) const DEFAULT_PDF_DECIMAL_DIGITS: i64 = 3;
 pub(super) const DEFAULT_PDF_COMPRESS_LEVEL: i64 = 9;
@@ -312,6 +313,10 @@ impl TexEngine<'_> {
         );
         self.bind_parameter("pdfmajorversion", Command::Integer(PDF_MAJOR_VERSION));
         self.bind_parameter("pdfminorversion", Command::Integer(PDF_MINOR_VERSION));
+        self.bind_parameter(
+            "pdfsuppresswarningdupdest",
+            Command::Integer(PDF_SUPPRESS_WARNING_DUP_DEST),
+        );
         self.bind_parameter(
             "pdfobjcompresslevel",
             Command::Integer(PDF_OBJ_COMPRESS_LEVEL),

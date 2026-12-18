@@ -207,6 +207,12 @@ impl TexEngine<'_> {
             "pdfmajorversion",
             Primitive::Parameter(parameters::Command::Integer(parameters::PDF_MAJOR_VERSION)),
         );
+        self.restore_primitive(
+            "pdfsuppresswarningdupdest",
+            Primitive::Parameter(parameters::Command::Integer(
+                parameters::PDF_SUPPRESS_WARNING_DUP_DEST,
+            )),
+        );
         for command in [InterwordSpace(true), InterwordSpace(false), FakeSpace] {
             self.restore_primitive(command.name(), Primitive::PdfGraphics(command));
         }
