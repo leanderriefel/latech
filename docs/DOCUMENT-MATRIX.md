@@ -134,7 +134,7 @@ link, font and render observation stays identical.
 
 ## Current coverage and limits
 
-The tracked manifest contains 35 cases:
+The tracked manifest contains 36 cases:
 
 - 13 real documents from `examples/`: a multi-file research article, microtype
   note, REVTeX paper, Elsevier preprint, ACM paper, PGFPlots article, Beamer
@@ -143,8 +143,8 @@ The tracked manifest contains 35 cases:
 - 6 installed base classes: `article`, `report`, `book`, `letter`, `proc` and
   `minimal`.
 - 9 package families: AMS math and symbols, `array`, Babel English, Booktabs
-  with `siunitx`, `geometry`, `graphicx` with a local PNG, `hyperref`,
-  `longtable` and `xcolor`.
+  with `siunitx` in `lr` and `S` columns, `geometry`, `graphicx` with a local
+  PNG, `hyperref`, `longtable` and `xcolor`.
 - 5 native compiler documents covering a hello document, the two-page article
   profile, a multi-file project, a custom class with local packages and
   mathematics.

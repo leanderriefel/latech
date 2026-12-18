@@ -470,6 +470,26 @@
       "reference": {"engine": "pdflatex", "passes": 2}
     },
     {
+      "id": "package-booktabs-siunitx-ls",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-booktabs-siunitx-ls.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Booktabs and siunitx with an S-column numeric table and SI/num/unit commands.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Measurements",
+          "Quantity",
+          "A speed of"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
       "id": "package-geometry",
       "group": "package",
       "profile": "build",
