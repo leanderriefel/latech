@@ -156,6 +156,48 @@ pub(super) fn configure(
     }))
 }
 
+fn private_format_file(meta: &fs::Metadata) -> bool {
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.mode() & 0o077 != 0 {
+            return false;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if !fs::metadata("/proc/self").is_ok_and(|me| me.uid() == meta.uid()) {
+            return false;
+        }
+    }
+    true
+}
+
+fn private_cache_root(meta: &fs::Metadata) -> bool {
+    if !meta.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.mode() & 0o022 != 0 {
+            return false;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if !fs::metadata("/proc/self").is_ok_and(|me| me.uid() == meta.uid()) {
+            return false;
+        }
+    }
+    true
+}
+
 enum FormatInput<'a> {
     Database(Option<(usize, DefaultHasher)>),
     Source(Option<&'a [u8]>),
@@ -273,13 +315,14 @@ impl Stock {
             return None;
         }
         let path = self.cache.as_ref()?;
-        if !path.symlink_metadata().ok()?.is_file() {
+        let root = path.parent()?.symlink_metadata().ok()?;
+        if !private_cache_root(&root) || !path.symlink_metadata().ok()?.is_file() {
             return None;
         }
         let file = fs::File::open(path).ok()?;
         let meta = file.metadata().ok()?;
         let cap = MAX_NATIVE_FORMAT_BYTES + 8;
-        if !meta.is_file() || meta.len() > cap as u64 {
+        if !private_format_file(&meta) || meta.len() > cap as u64 {
             return None;
         }
         let mut bytes = Vec::new();
@@ -317,8 +360,21 @@ impl Stock {
         let digest = self.fingerprint(format.source_map(), paths, true)?;
         let mut bytes = format.to_bytes()?;
         bytes.extend_from_slice(&digest.to_le_bytes());
-        fs::create_dir_all(path.parent().ok_or("invalid cache directory")?)?;
-        latech_host::write_output(path, &bytes)?;
+        let root = path.parent().ok_or("invalid cache directory")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(root)?;
+        }
+        #[cfg(not(unix))]
+        fs::create_dir_all(root)?;
+        if !private_cache_root(&root.symlink_metadata()?) {
+            return Err(format!("cache directory is not private: {}", root.display()).into());
+        }
+        latech_host::write_private(path, &bytes)?;
         Ok(Some((path.to_string_lossy().into_owned(), bytes.len())))
     }
 
@@ -374,6 +430,11 @@ mod tests {
         let root = env::temp_dir().join(format!("latech-restore-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let root = root.canonicalize().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let driver = root.join("driver.tex");
         let cache = root.join("format.cache");
         let database = root.join("ls-R");
@@ -399,8 +460,31 @@ mod tests {
         .unwrap();
         assert!(stock.restore(&paths).is_none());
         stock.save(&captured.format, &paths).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                cache.metadata().unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
         assert!(stock.restore(&paths).is_some());
         let mut bytes = fs::read(&cache).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for unsafe_root in [0o755, 0o775, 0o777] {
+                fs::set_permissions(&root, fs::Permissions::from_mode(unsafe_root)).unwrap();
+                assert_eq!(stock.restore(&paths).is_some(), unsafe_root == 0o755);
+            }
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+            for unsafe_file in [0o644, 0o660, 0o666] {
+                fs::set_permissions(&cache, fs::Permissions::from_mode(unsafe_file)).unwrap();
+                assert!(stock.restore(&paths).is_none());
+            }
+            fs::set_permissions(&cache, fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(stock.restore(&paths).is_some());
+        }
         for end in [0, 7, bytes.len() - 1] {
             fs::write(&cache, &bytes[..end]).unwrap();
             assert!(stock.restore(&paths).is_none());
@@ -414,8 +498,37 @@ mod tests {
         fs::write(&cache, bytes).unwrap();
         fs::write(&database, ".:\nfolder.tex\n").unwrap();
         assert!(stock.restore(&paths).is_none());
-        fs::remove_file(database).unwrap();
+        fs::remove_file(&database).unwrap();
         assert!(stock.restore(&paths).is_none());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(&database, ".:\ndriver.tex\n").unwrap();
+            let fresh = root.join("private/cache/format.cache");
+            let fresh_stock = Stock {
+                driver: driver.clone(),
+                cache: Some(fresh.clone()),
+                fresh: false,
+                started: SystemTime::now() + Duration::from_secs(60),
+            };
+            fresh_stock.save(&captured.format, &paths).unwrap();
+            assert_eq!(
+                fresh
+                    .parent()
+                    .unwrap()
+                    .metadata()
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+            assert_eq!(
+                fresh.metadata().unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert!(fresh_stock.restore(&paths).is_some());
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

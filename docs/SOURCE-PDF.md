@@ -62,6 +62,12 @@ The default location is `%LOCALAPPDATA%/Latech/Cache` on Windows,
 `~/Library/Caches/latech` on macOS and `$XDG_CACHE_HOME/latech` or
 `~/.cache/latech` elsewhere. Set `LATECH_CACHE_DIR` to an absolute path
 to move it. An empty value disables disk caching. Keep this location private.
+On Unix, new cache roots use mode 0700 and saved format files use mode 0600.
+Latech rejects a format file with group or other permissions or a cache root
+with group or other write permission. On Linux it also requires both the cache
+root and format file to be owned by the current user. Unsafe entries fall back
+to a fresh capture, which replaces an unsafe format file in a safe root with a
+private one.
 
 ### Preamble reuse and timings
 

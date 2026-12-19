@@ -22,7 +22,7 @@ pub fn write_output(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_atomic(path, bytes, &mut fs::OpenOptions::new())
 }
 
-pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let options = &mut fs::OpenOptions::new();
     #[cfg(unix)]
     {

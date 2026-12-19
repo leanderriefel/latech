@@ -6,6 +6,28 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Stock format cache ownership and permission validation on 2026-12-19
+
+The stock pdflatex format cache accepted any regular file at its cache path and
+saved new files through the ordinary output writer, so its permissions followed
+the process umask and a cache file owned by another user or with group/other
+access could still be loaded. Format cache roots are now created with mode 0700
+and format files are written atomically with mode 0600 on Unix. Restore rejects
+Unix format files with group or other permissions or roots with group or other
+write permission, and on Linux requires both paths to be owned by the current
+user. Rejected files fall back to a fresh capture; an unsafe root keeps the job
+in memory and still publishes the same PDF.
+
+Real CLI jobs against a synthetic stock TeX Live tree produced identical PDF
+SHA-256 `3f28cae8a847dbe4…` for private, unsafe-file, unsafe-root and
+wrong-owner cache fixtures before and after the change. Before, all four used
+the cached format. After, only the private fixture reused it: the unsafe-file
+and wrong-owner fixtures recaptured and replaced the cache with a 0600 file owned
+by the current user, and the 0777 root recaptured in memory with the existing
+cache-saving warning. The focused stock-cache unit test, 20 `build_cache`
+integration tests, 12 `input_journal` tests, `cargo fmt --check` and strict
+workspace Clippy all passed.
+
 ## Frame-token emission and provenance lookups on 2026-12-19
 
 Expanded token reads now emit plain tokens already stored in replacement,
