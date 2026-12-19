@@ -224,7 +224,73 @@ fn hvar_table(include_side_bearing_map: bool) -> Vec<u8> {
     table
 }
 
+fn mvar_table() -> Vec<u8> {
+    let mut records = [
+        (*b"cpht", 40_i16),
+        (*b"hcla", 30),
+        (*b"hcld", 10),
+        (*b"hcof", -3),
+        (*b"hcrn", 1),
+        (*b"hcrs", 2),
+        (*b"hdsc", -50),
+        (*b"hlgp", 20),
+        (*b"hasc", 100),
+        (*b"sbxo", -5),
+        (*b"sbxs", 10),
+        (*b"sbys", 20),
+        (*b"sbyo", 15),
+        (*b"spxo", -6),
+        (*b"spxs", 12),
+        (*b"spys", 22),
+        (*b"spyo", 16),
+        (*b"stro", 25),
+        (*b"strs", 10),
+        (*b"undo", -13),
+        (*b"unds", 5),
+        (*b"xhgt", 31),
+    ];
+    records.sort_by_key(|(tag, _)| *tag);
+    let store_offset = 12 + records.len() * 8;
+    let mut table = Vec::new();
+    table.extend_from_slice(&u16_bytes(1));
+    table.extend_from_slice(&u16_bytes(0));
+    table.extend_from_slice(&u16_bytes(0));
+    table.extend_from_slice(&u16_bytes(8));
+    table.extend_from_slice(&u16_bytes(records.len() as u16));
+    table.extend_from_slice(&u16_bytes(store_offset as u16));
+    for (index, (tag, _)) in records.iter().enumerate() {
+        table.extend_from_slice(tag);
+        table.extend_from_slice(&u16_bytes(0));
+        table.extend_from_slice(&u16_bytes(index as u16));
+    }
+    table.extend_from_slice(&u16_bytes(1));
+    table.extend_from_slice(&u32_bytes(12));
+    table.extend_from_slice(&u16_bytes(1));
+    table.extend_from_slice(&u32_bytes(22));
+    table.extend_from_slice(&u16_bytes(1));
+    table.extend_from_slice(&u16_bytes(1));
+    table.extend_from_slice(&i16_bytes(0));
+    table.extend_from_slice(&i16_bytes(0x4000));
+    table.extend_from_slice(&i16_bytes(0x4000));
+    table.extend_from_slice(&u16_bytes(records.len() as u16));
+    table.extend_from_slice(&u16_bytes(1));
+    table.extend_from_slice(&u16_bytes(1));
+    table.extend_from_slice(&u16_bytes(0));
+    for (_, delta) in records {
+        table.extend_from_slice(&i16_bytes(delta));
+    }
+    table
+}
+
 pub fn build_font(include_hvar: bool, side_bearing_map: bool) -> Vec<u8> {
+    build_font_with_mvar(include_hvar, side_bearing_map, false)
+}
+
+pub fn build_font_with_mvar(
+    include_hvar: bool,
+    side_bearing_map: bool,
+    include_mvar: bool,
+) -> Vec<u8> {
     let mut tables: BTreeMap<[u8; 4], Vec<u8>> = BTreeMap::new();
     let mut head = vec![0_u8; 54];
     put_u32(&mut head, 0, 0x0001_0000);
@@ -242,11 +308,14 @@ pub fn build_font(include_hvar: bool, side_bearing_map: bool) -> Vec<u8> {
     put_u32(&mut hhea, 0, 0x0001_0000);
     put_i16(&mut hhea, 4, 800);
     put_i16(&mut hhea, 6, -200);
+    put_i16(&mut hhea, 8, 25);
     put_u16(&mut hhea, 10, 600);
     put_i16(&mut hhea, 12, 100);
     put_i16(&mut hhea, 14, 50);
     put_i16(&mut hhea, 16, 550);
     put_i16(&mut hhea, 18, 1);
+    put_i16(&mut hhea, 20, 0);
+    put_i16(&mut hhea, 22, 0);
     put_i16(&mut hhea, 34, 4);
     tables.insert(*b"hhea", hhea);
     let mut maxp = vec![0_u8; 32];
@@ -266,12 +335,33 @@ pub fn build_font(include_hvar: bool, side_bearing_map: bool) -> Vec<u8> {
     tables.insert(*b"hmtx", hmtx);
     let mut post = vec![0_u8; 32];
     put_u32(&mut post, 0, 0x0003_0000);
+    put_i16(&mut post, 8, -100);
+    put_i16(&mut post, 10, 50);
     tables.insert(*b"post", post);
     let mut os2 = vec![0_u8; 96];
     put_u16(&mut os2, 0, 4);
     put_u16(&mut os2, 8, 0);
-    put_i16(&mut os2, 86, 500);
-    put_i16(&mut os2, 88, 700);
+    for (offset, value) in [
+        (10, 650_i16),
+        (12, 600),
+        (14, 0),
+        (16, 75),
+        (18, 650),
+        (20, 600),
+        (22, 0),
+        (24, 350),
+        (26, 50),
+        (28, 300),
+        (68, 800),
+        (70, -200),
+        (72, 25),
+        (86, 500),
+        (88, 700),
+    ] {
+        put_i16(&mut os2, offset, value);
+    }
+    put_u16(&mut os2, 74, 900);
+    put_u16(&mut os2, 76, 250);
     tables.insert(*b"OS/2", os2);
     tables.insert(*b"name", name_table());
     tables.insert(*b"cmap", cmap_table());
@@ -292,6 +382,9 @@ pub fn build_font(include_hvar: bool, side_bearing_map: bool) -> Vec<u8> {
     tables.insert(*b"gvar", gvar_table());
     if include_hvar {
         tables.insert(*b"HVAR", hvar_table(side_bearing_map));
+    }
+    if include_mvar {
+        tables.insert(*b"MVAR", mvar_table());
     }
     let count = tables.len() as u16;
     let entry_selector = count.ilog2() as u16;

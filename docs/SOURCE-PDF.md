@@ -2202,14 +2202,22 @@ defaults and instances. Axis values are clamped to their declared ranges.
 Unspecified axes retain their defaults. Unknown axes, duplicate axes, missing
 named instances and unsupported tables fail explicitly.
 
-The `math`, `glyph` and `compile` commands expose the same selection:
+The `math`, `glyph`, `font-metrics` and `compile` commands expose the same
+selection:
 
 ```sh
 latech glyph A --font Quicksand.ttf --variation wght=700 -o bold-A.svg
 latech glyph A --font Quicksand.ttf --instance Bold -o bold-A.png --size 96
-latech math 'x^2+y^2' --font Quicksand.ttf --variation wght=550 -o math.png --size 64
+latech math formula.tex --font Quicksand.ttf --variation wght=550 -o math.png --size 64
+latech font-metrics --font Literata.ttf --variation opsz=72
 latech compile paper.tex --font Quicksand.ttf --instance Bold -o paper.pdf
 ```
+
+`font-metrics` prints the selected horizontal metric values as `Name: value`
+lines. Later lines contain ascender, descender, line gap, clipping ascent and
+descent, caret rise, run and offset, cap height, x-height, subscript and
+superscript sizes and offsets, strikeout size and position, underline
+thickness and position.
 
 `--variation axis=value` is repeatable. `--instance` selects one named `fvar`
 instance and cannot be combined with `--variation`. Without a supplied font the
@@ -2218,7 +2226,8 @@ bundled Libertinus face is used unchanged.
 The supported variation profile is bounded:
 
 - `fvar` version 1.0 (up to 64 axes and 1,024 named instances), optional `avar`
-  version 1.0, `gvar` version 1.0 and optional `HVAR` version 1.0.
+  version 1.0, `gvar` version 1.0, optional `HVAR` version 1.0 and optional
+  `MVAR` version 1.0.
 - Coordinate normalization follows the OpenType 16.16 to 2.14 conversion,
   including `avar` segment maps. `gvar` applies scalar-weighted tuple deltas for
   shared and embedded peak tuples, intermediate regions, shared or private
@@ -2232,30 +2241,45 @@ The supported variation profile is bounded:
   16-bit range. Non-default instances require `HVAR`; fonts without it remain
   usable only at their default instance. HVAR left/right side-bearing mapping
   subtables are rejected rather than ignored.
+- `MVAR` uses a bounded ItemVariationStore format 1 with up to 4,096 strictly
+  ordered `valueTag` records and `valueRecordSize >= 8`. Scaled deltas are
+  rounded to the nearest integer with half values toward positive infinity and
+  must remain in each metric's range. The supported standard horizontal tags
+  adjust their base values in `Font` and `font-metrics`: `hasc` (ascender),
+  `hdsc` (descender), `hlgp` (line gap), `hcla`/`hcld` (OS/2 clipping ascent
+  and descent), `hcrs`/`hcrn`/`hcof` (caret slope and offset), `xhgt`/`cpht`
+  (x-height and cap height), `sbxs`, `sbys`, `sbxo`, `sbyo`, `spxs`, `spys`,
+  `spxo`, `spyo` (subscript and superscript metrics), `strs`/`stro`
+  (strikeout) and `unds`/`undo` (underline). Other MVAR tags are parsed and
+  ignored. Vertical MVAR tags and `gsp0`–`gsp9` are not applied.
 - `gvar` work is limited per glyph (4,095 tuple headers and 8,000,000
   point-tuple operations), alongside the existing glyph point, contour,
   composite and raster budgets.
 
-`compile --font` uses the varied outlines and advances for document layout and
-PDF embedding. For a variable font, the PDF writer materializes a static
-TrueType subset for the `.notdef` and used glyphs: it flattens each varied
-outline into simple `glyf` contours rounded to integer design units, writes
-varied `hmtx` advances and `lsb == xMin`, recomputes `head` bounds and the
-`loca`/`hhea`/`maxp` fields, and names the subset with the selected coordinates.
-The emitted program omits `fvar`, `gvar`, `HVAR`, `avar`, `STAT`, composite
-glyph records and hinting instructions. PDF widths use the varied advances. An
-OS/2 `fsType` no-subsetting flag (`0x0100`) rejects this materialized static
-embedding rather than emitting a modified font program.
+`compile --font` uses the varied outlines, advances and MVAR horizontal metrics
+for document layout and PDF embedding. For a variable font, the PDF writer
+materializes a static TrueType subset for the `.notdef` and used glyphs: it
+flattens each varied outline into simple `glyf` contours rounded to integer
+design units, writes varied `hmtx` advances and `lsb == xMin`, recomputes
+`head` bounds and the `loca`/`hhea`/`maxp` fields, rewrites varied horizontal
+metrics in the subset's `hhea`, OS/2 and `post` tables, and names the subset
+with the selected coordinates. PDF descriptor ascent, descent and cap height
+use the varied values. The emitted program omits `fvar`, `gvar`, `HVAR`,
+`MVAR`, `avar`, `STAT`, composite glyph records and hinting instructions. PDF
+widths use the varied advances. An OS/2 `fsType` no-subsetting flag (`0x0100`)
+rejects this materialized static embedding rather than emitting a modified
+font program.
 
 `glyph` and `math` render the varied design outlines directly with the native
 unhinted rasterizer. Remaining variation support is explicitly unclaimed:
-CFF2/variable CFF fonts, `MVAR`/`VVAR`/`cvar`, `STAT`-driven selection,
-`GSUB`/`GPOS` feature variations, `avar` version 2, HVAR side-bearing maps and
-fonts requiring variation without `HVAR`. Font-wide metrics such as ascender,
-descender, cap height and OS/2 x-height remain at their default values. TrueType
-hint instructions are still not executed or grid-fitted; the static PDF
-instance also drops hinting programs and composite structure. General shaping,
-bidi, variation selectors and MATH table variation remain separate work.
+CFF2/variable CFF fonts, `VVAR`, `cvar`, vertical and gasp MVAR tag
+application, `STAT`-driven selection, `GSUB`/`GPOS` feature variations, `avar`
+version 2, HVAR side-bearing maps, composite point-attached `gvar` deltas and
+fonts requiring variation without `HVAR`. Font-wide metrics without a supported
+MVAR tag remain at their default values. TrueType hint instructions are still
+not executed or grid-fitted, and the static PDF instance also drops hinting
+programs and composite structure. General shaping, bidi, variation selectors
+and MATH table variation remain separate work.
 
 ## Geometry, publication and limits
 

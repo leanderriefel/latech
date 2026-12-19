@@ -1,8 +1,10 @@
-//! Bounded OpenType TrueType variation data (`fvar`, `avar`, `gvar`, `HVAR`).
+//! Bounded OpenType TrueType variation data (`fvar`, `avar`, `gvar`, `HVAR`,
+//! `MVAR`).
 //!
 //! The supported subset applies design-space coordinates to TrueType `glyf`
-//! outlines and horizontal advances. CFF2, MVAR/VVAR, GSUB/GPOS variation data
-//! and TrueType hinting programs remain outside this module.
+//! outlines, horizontal advances and horizontal font-wide metrics. CFF2,
+//! vertical and gasp variation data, GSUB/GPOS variation data and TrueType
+//! hinting programs remain outside this module.
 
 use std::ops::Range;
 
@@ -52,6 +54,7 @@ pub(crate) struct VariationData<'a> {
     avar: Option<Avar>,
     gvar: Option<Gvar<'a>>,
     hvar: Option<Hvar<'a>>,
+    mvar: Option<Mvar<'a>>,
 }
 
 #[derive(Debug)]
@@ -72,6 +75,19 @@ struct Gvar<'a> {
 struct Hvar<'a> {
     store: ItemVariationStore<'a>,
     advance_map: Option<DeltaSetIndexMap<'a>>,
+}
+
+#[derive(Debug)]
+struct Mvar<'a> {
+    store: Option<ItemVariationStore<'a>>,
+    records: Vec<MvarRecord>,
+}
+
+#[derive(Debug)]
+struct MvarRecord {
+    tag: [u8; 4],
+    outer: usize,
+    inner: usize,
 }
 
 #[derive(Debug)]
@@ -266,12 +282,17 @@ impl<'a> VariationData<'a> {
             Some(range) => Some(Hvar::parse(&data[range], axes.len())?),
             None => None,
         };
+        let mvar = match crate::font::optional_table_range(data, b"MVAR")? {
+            Some(range) => Some(Mvar::parse(&data[range], axes.len())?),
+            None => None,
+        };
         Ok(Some(Self {
             axes,
             instances,
             avar,
             gvar,
             hvar,
+            mvar,
         }))
     }
 
@@ -379,6 +400,13 @@ impl<'a> VariationData<'a> {
 
     pub(crate) fn has_hvar(&self) -> bool {
         self.hvar.is_some()
+    }
+
+    pub(crate) fn metric_deltas(&self, normalized: &[f32]) -> Result<Vec<([u8; 4], f32)>, String> {
+        let Some(mvar) = &self.mvar else {
+            return Ok(Vec::new());
+        };
+        mvar.deltas(normalized)
     }
 
     pub(crate) fn glyph_deltas(
@@ -1108,6 +1136,101 @@ impl<'a> Hvar<'a> {
     }
 }
 
+impl<'a> Mvar<'a> {
+    fn parse(data: &'a [u8], axis_count: usize) -> Result<Self, String> {
+        if data.len() < 12 {
+            return Err("truncated MVAR header".into());
+        }
+        let mut cursor = Cursor::new(data);
+        let major = cursor.u16()?;
+        let minor = cursor.u16()?;
+        if major != 1 || minor != 0 {
+            return Err(format!(
+                "unsupported MVAR table version {major}.{minor}; only 1.0 is supported"
+            ));
+        }
+        let reserved = cursor.u16()?;
+        if reserved != 0 {
+            return Err("invalid MVAR reserved field".into());
+        }
+        let record_size = usize::from(cursor.u16()?);
+        let record_count = usize::from(cursor.u16()?);
+        let store_offset = usize::from(cursor.u16()?);
+        if record_size < 8 {
+            return Err("invalid MVAR value record size".into());
+        }
+        if record_count > 4096 {
+            return Err("MVAR value record limit exceeded".into());
+        }
+        let records_end = record_count
+            .checked_mul(record_size)
+            .and_then(|bytes| bytes.checked_add(12))
+            .ok_or("MVAR value record range overflow")?;
+        if records_end > data.len() {
+            return Err("MVAR value records outside table".into());
+        }
+        if record_count == 0 {
+            if store_offset != 0 {
+                return Err("MVAR item variation store offset must be zero without records".into());
+            }
+            return Ok(Self {
+                store: None,
+                records: Vec::new(),
+            });
+        }
+        if store_offset == 0 || store_offset >= data.len() {
+            return Err("MVAR item variation store outside table".into());
+        }
+        let store = ItemVariationStore::parse(&data[store_offset..], axis_count)?;
+        let mut records = Vec::with_capacity(record_count);
+        let mut previous = None;
+        for index in 0..record_count {
+            let offset = 12 + index * record_size;
+            let tag_bytes = data
+                .get(offset..offset + 4)
+                .ok_or("truncated MVAR value record")?;
+            let tag = [tag_bytes[0], tag_bytes[1], tag_bytes[2], tag_bytes[3]];
+            if let Some(previous) = previous {
+                if tag == previous {
+                    return Err("duplicate MVAR value tag".into());
+                }
+                if tag < previous {
+                    return Err("MVAR value tags are not in binary order".into());
+                }
+            }
+            previous = Some(tag);
+            let outer = usize::from(u16_at(data, offset + 4).ok_or("truncated MVAR value record")?);
+            let inner = usize::from(u16_at(data, offset + 6).ok_or("truncated MVAR value record")?);
+            let Some(data_set) = store.data.get(outer) else {
+                return Err("MVAR delta-set outer index outside item variation store".into());
+            };
+            if data_set.as_ref().is_some_and(|set| inner >= set.item_count) {
+                return Err("MVAR delta-set inner index outside item variation store".into());
+            }
+            records.push(MvarRecord { tag, outer, inner });
+        }
+        Ok(Self {
+            store: Some(store),
+            records,
+        })
+    }
+
+    fn deltas(&self, normalized: &[f32]) -> Result<Vec<([u8; 4], f32)>, String> {
+        let Some(store) = &self.store else {
+            return Ok(Vec::new());
+        };
+        let scalars = store.region_scalars(normalized);
+        let mut output = Vec::with_capacity(self.records.len());
+        for record in &self.records {
+            output.push((
+                record.tag,
+                store.delta(record.outer, record.inner, &scalars)?,
+            ));
+        }
+        Ok(output)
+    }
+}
+
 impl<'a> ItemVariationStore<'a> {
     fn parse(data: &'a [u8], axis_count: usize) -> Result<Self, String> {
         let mut cursor = Cursor::new(data);
@@ -1443,5 +1566,26 @@ mod tests {
         assert_eq!(map.lookup(99).unwrap(), (1, 2));
         assert!(DeltaSetIndexMap::parse(&[1, 0, 0, 1, 0]).is_err());
         assert!(DeltaSetIndexMap::parse(&[0, 0x40, 0, 1, 0]).is_err());
+    }
+
+    #[test]
+    fn mvar_allows_empty_records_and_rejects_nonzero_reserved_fields() {
+        let mut table = Vec::new();
+        push_u16(&mut table, 1);
+        push_u16(&mut table, 0);
+        push_u16(&mut table, 0);
+        push_u16(&mut table, 8);
+        push_u16(&mut table, 0);
+        push_u16(&mut table, 0);
+        let mvar = Mvar::parse(&table, 1).unwrap();
+        assert!(mvar.deltas(&[0.5]).unwrap().is_empty());
+        let mut bad = table;
+        bad[4] = 1;
+        assert!(
+            Mvar::parse(&bad, 1)
+                .err()
+                .unwrap()
+                .contains("invalid MVAR reserved field")
+        );
     }
 }

@@ -224,12 +224,18 @@ impl Subset {
         }
         head[50..52].copy_from_slice(&u16::from(long_loca).to_be_bytes());
         let mut hhea = hhea_source[..36].to_vec();
+        hhea[4..6].copy_from_slice(&font.ascender().to_be_bytes());
+        hhea[6..8].copy_from_slice(&font.descender().to_be_bytes());
+        hhea[8..10].copy_from_slice(&font.line_gap().to_be_bytes());
         hhea[10..12].copy_from_slice(&advance_max.to_be_bytes());
         if any_bbox {
             hhea[12..14].copy_from_slice(&min_lsb.to_be_bytes());
             hhea[14..16].copy_from_slice(&min_rsb.to_be_bytes());
             hhea[16..18].copy_from_slice(&max_extent.to_be_bytes());
         }
+        hhea[18..20].copy_from_slice(&font.caret_slope_rise().to_be_bytes());
+        hhea[20..22].copy_from_slice(&font.caret_slope_run().to_be_bytes());
+        hhea[22..24].copy_from_slice(&font.caret_offset().to_be_bytes());
         hhea[34..36].copy_from_slice(&count.to_be_bytes());
         let mut maxp = maxp_source[..32].to_vec();
         if u32_at(&maxp, 0) != Some(0x0001_0000) {
@@ -243,6 +249,8 @@ impl Subset {
         maxp[14..16].copy_from_slice(&zones);
         let mut post = post_source[..32].to_vec();
         post[..4].copy_from_slice(&0x0003_0000_u32.to_be_bytes());
+        post[8..10].copy_from_slice(&font.underline_position().to_be_bytes());
+        post[10..12].copy_from_slice(&font.underline_thickness().to_be_bytes());
         let mut seed = Vec::new();
         for value in font.variation_coordinates() {
             seed.extend_from_slice(&value.to_bits().to_be_bytes());
@@ -257,7 +265,38 @@ impl Subset {
         tables.insert(*b"maxp", maxp.into());
         tables.insert(*b"post", post.into());
         if let Some(data) = original.get(b"OS/2") {
-            tables.insert(*b"OS/2", Cow::Borrowed(*data));
+            let mut os2 = data.to_vec();
+            if os2.len() >= 30 {
+                let fields = [
+                    (10, font.subscript_x_size()),
+                    (12, font.subscript_y_size()),
+                    (14, font.subscript_x_offset()),
+                    (16, font.subscript_y_offset()),
+                    (18, font.superscript_x_size()),
+                    (20, font.superscript_y_size()),
+                    (22, font.superscript_x_offset()),
+                    (24, font.superscript_y_offset()),
+                    (26, font.strikeout_size()),
+                    (28, font.strikeout_position()),
+                ];
+                for (offset, value) in fields {
+                    os2[offset..offset + 2].copy_from_slice(&value.to_be_bytes());
+                }
+            }
+            if os2.len() >= 78 {
+                os2[68..70].copy_from_slice(&font.ascender().to_be_bytes());
+                os2[70..72].copy_from_slice(&font.descender().to_be_bytes());
+                os2[72..74].copy_from_slice(&font.line_gap().to_be_bytes());
+                os2[74..76].copy_from_slice(&font.clipping_ascent().to_be_bytes());
+                os2[76..78].copy_from_slice(&font.clipping_descent().to_be_bytes());
+            }
+            if u16_at(&os2, 0).is_some_and(|version| version >= 2) && os2.len() >= 90 {
+                if let Some(height) = font.x_height() {
+                    os2[86..88].copy_from_slice(&height.to_be_bytes());
+                }
+                os2[88..90].copy_from_slice(&font.cap_height().to_be_bytes());
+            }
+            tables.insert(*b"OS/2", Cow::Owned(os2));
         }
         tables.insert(
             *b"name",

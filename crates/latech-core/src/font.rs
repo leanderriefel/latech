@@ -54,6 +54,32 @@ enum Cmap<'a> {
     Format12 { data: &'a [u8], groups: usize },
 }
 
+#[derive(Debug, Clone, Copy)]
+struct FontMetricValues {
+    ascender: i16,
+    descender: i16,
+    line_gap: i16,
+    clipping_ascent: u16,
+    clipping_descent: u16,
+    caret_slope_rise: i16,
+    caret_slope_run: i16,
+    caret_offset: i16,
+    cap_height: i16,
+    x_height: Option<i16>,
+    subscript_x_size: i16,
+    subscript_y_size: i16,
+    subscript_x_offset: i16,
+    subscript_y_offset: i16,
+    superscript_x_size: i16,
+    superscript_y_size: i16,
+    superscript_x_offset: i16,
+    superscript_y_offset: i16,
+    strikeout_size: i16,
+    strikeout_position: i16,
+    underline_thickness: i16,
+    underline_position: i16,
+}
+
 pub struct Font<'a> {
     data: &'a [u8],
     cmap: Cmap<'a>,
@@ -68,10 +94,7 @@ pub struct Font<'a> {
     advances: Vec<u16>,
     units: u16,
     bbox: [i16; 4],
-    ascent: i16,
-    descent: i16,
-    cap_height: i16,
-    x_height: Option<i16>,
+    metric_values: FontMetricValues,
     angle: f32,
     name: String,
     ascii: [Glyph; 128],
@@ -93,6 +116,38 @@ fn u32_at(data: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_be_bytes(
         data.get(offset..offset.checked_add(4)?)?.try_into().ok()?,
     ))
+}
+
+fn i16_field(data: &[u8], offset: usize, name: &str) -> Result<i16, String> {
+    u16_at(data, offset)
+        .map(|value| value as i16)
+        .ok_or_else(|| format!("truncated {name}"))
+}
+
+fn u16_field(data: &[u8], offset: usize, name: &str) -> Result<u16, String> {
+    u16_at(data, offset).ok_or_else(|| format!("truncated {name}"))
+}
+
+fn round_metric(value: f64) -> f64 {
+    (value + 0.5).floor()
+}
+
+fn apply_signed_delta(base: i16, delta: f32, name: &str) -> Result<i16, String> {
+    let varied = f64::from(base) + f64::from(delta);
+    let rounded = round_metric(varied);
+    if !varied.is_finite() || !(f64::from(i16::MIN)..=f64::from(i16::MAX)).contains(&rounded) {
+        return Err(format!("variable {name} outside OpenType range"));
+    }
+    Ok(rounded as i16)
+}
+
+fn apply_unsigned_delta(base: u16, delta: f32, name: &str) -> Result<u16, String> {
+    let varied = f64::from(base) + f64::from(delta);
+    let rounded = round_metric(varied);
+    if !varied.is_finite() || !(0.0..=f64::from(u16::MAX)).contains(&rounded) {
+        return Err(format!("variable {name} outside OpenType range"));
+    }
+    Ok(rounded as u16)
 }
 
 pub(crate) fn optional_table_range(
@@ -406,18 +461,44 @@ impl<'a> Font<'a> {
             return Err("font does not permit outline embedding".into());
         }
         let units = u16_at(head, 18).ok_or("truncated units per em")?;
-        let ascent = u16_at(hhea, 4).ok_or("truncated ascender")? as i16;
-        let descent = u16_at(hhea, 6).ok_or("truncated descender")? as i16;
-        let cap_height = if u16_at(os2, 0).is_some_and(|version| version >= 2) {
-            u16_at(os2, 88).ok_or("truncated cap height")? as i16
+        let ascent = i16_field(hhea, 4, "ascender")?;
+        let descent = i16_field(hhea, 6, "descender")?;
+        let post = table(data, b"post")?;
+        let angle = u32_at(post, 4).ok_or("truncated italic angle")? as i32 as f32 / 65536.0;
+        let os2_v2 = u16_at(os2, 0).is_some_and(|version| version >= 2);
+        let cap_height = if os2_v2 {
+            i16_field(os2, 88, "cap height")?
         } else {
             ascent
         };
-        let x_height = if u16_at(os2, 0).is_some_and(|version| version >= 2) {
-            let value = u16_at(os2, 86).ok_or("truncated x height")? as i16;
-            (value > 0).then_some(value)
+        let mut x_height_raw = if os2_v2 {
+            Some(i16_field(os2, 86, "x height")?)
         } else {
             None
+        };
+        let mut metric_values = FontMetricValues {
+            ascender: ascent,
+            descender: descent,
+            line_gap: i16_field(hhea, 8, "line gap")?,
+            clipping_ascent: u16_field(os2, 74, "clipping ascent")?,
+            clipping_descent: u16_field(os2, 76, "clipping descent")?,
+            caret_slope_rise: i16_field(hhea, 18, "caret slope rise")?,
+            caret_slope_run: i16_field(hhea, 20, "caret slope run")?,
+            caret_offset: i16_field(hhea, 22, "caret offset")?,
+            cap_height,
+            x_height: x_height_raw.filter(|&value| value > 0),
+            subscript_x_size: i16_field(os2, 10, "subscript x size")?,
+            subscript_y_size: i16_field(os2, 12, "subscript y size")?,
+            subscript_x_offset: i16_field(os2, 14, "subscript x offset")?,
+            subscript_y_offset: i16_field(os2, 16, "subscript y offset")?,
+            superscript_x_size: i16_field(os2, 18, "superscript x size")?,
+            superscript_y_size: i16_field(os2, 20, "superscript y size")?,
+            superscript_x_offset: i16_field(os2, 22, "superscript x offset")?,
+            superscript_y_offset: i16_field(os2, 24, "superscript y offset")?,
+            strikeout_size: i16_field(os2, 26, "strikeout size")?,
+            strikeout_position: i16_field(os2, 28, "strikeout position")?,
+            underline_thickness: i16_field(post, 10, "underline thickness")?,
+            underline_position: i16_field(post, 8, "underline position")?,
         };
         let glyph_count = u16_at(table(data, b"maxp")?, 4).ok_or("truncated glyph count")?;
         let long_loca = if cff_format {
@@ -484,8 +565,6 @@ impl<'a> Font<'a> {
             Err(message) if message == "missing TrueType vhea table" => None,
             Err(message) => return Err(message),
         };
-        let post = table(data, b"post")?;
-        let angle = u32_at(post, 4).ok_or("truncated italic angle")? as i32 as f32 / 65536.0;
         let variation = VariationData::parse(data, glyph_count)?;
         let (variation_coordinates, variation_normalized) = match &variation {
             Some(variation) => {
@@ -510,6 +589,153 @@ impl<'a> Font<'a> {
                 (Vec::new(), Vec::new())
             }
         };
+        if let Some(variation) = &variation
+            && !VariationData::is_default_normalized(&variation_normalized)
+        {
+            for (tag, delta) in variation.metric_deltas(&variation_normalized)? {
+                match tag.as_slice() {
+                    b"hasc" => {
+                        metric_values.ascender =
+                            apply_signed_delta(metric_values.ascender, delta, "ascender")?;
+                    }
+                    b"hdsc" => {
+                        metric_values.descender =
+                            apply_signed_delta(metric_values.descender, delta, "descender")?;
+                    }
+                    b"hlgp" => {
+                        metric_values.line_gap =
+                            apply_signed_delta(metric_values.line_gap, delta, "line gap")?;
+                    }
+                    b"hcla" => {
+                        metric_values.clipping_ascent = apply_unsigned_delta(
+                            metric_values.clipping_ascent,
+                            delta,
+                            "clipping ascent",
+                        )?;
+                    }
+                    b"hcld" => {
+                        metric_values.clipping_descent = apply_unsigned_delta(
+                            metric_values.clipping_descent,
+                            delta,
+                            "clipping descent",
+                        )?;
+                    }
+                    b"hcrs" => {
+                        metric_values.caret_slope_rise = apply_signed_delta(
+                            metric_values.caret_slope_rise,
+                            delta,
+                            "caret slope rise",
+                        )?;
+                    }
+                    b"hcrn" => {
+                        metric_values.caret_slope_run = apply_signed_delta(
+                            metric_values.caret_slope_run,
+                            delta,
+                            "caret slope run",
+                        )?;
+                    }
+                    b"hcof" => {
+                        metric_values.caret_offset =
+                            apply_signed_delta(metric_values.caret_offset, delta, "caret offset")?;
+                    }
+                    b"xhgt" => {
+                        if let Some(base) = x_height_raw {
+                            x_height_raw = Some(apply_signed_delta(base, delta, "x height")?);
+                        }
+                    }
+                    b"cpht" => {
+                        metric_values.cap_height =
+                            apply_signed_delta(metric_values.cap_height, delta, "cap height")?;
+                    }
+                    b"sbxs" => {
+                        metric_values.subscript_x_size = apply_signed_delta(
+                            metric_values.subscript_x_size,
+                            delta,
+                            "subscript x size",
+                        )?;
+                    }
+                    b"sbys" => {
+                        metric_values.subscript_y_size = apply_signed_delta(
+                            metric_values.subscript_y_size,
+                            delta,
+                            "subscript y size",
+                        )?;
+                    }
+                    b"sbxo" => {
+                        metric_values.subscript_x_offset = apply_signed_delta(
+                            metric_values.subscript_x_offset,
+                            delta,
+                            "subscript x offset",
+                        )?;
+                    }
+                    b"sbyo" => {
+                        metric_values.subscript_y_offset = apply_signed_delta(
+                            metric_values.subscript_y_offset,
+                            delta,
+                            "subscript y offset",
+                        )?;
+                    }
+                    b"spxs" => {
+                        metric_values.superscript_x_size = apply_signed_delta(
+                            metric_values.superscript_x_size,
+                            delta,
+                            "superscript x size",
+                        )?;
+                    }
+                    b"spys" => {
+                        metric_values.superscript_y_size = apply_signed_delta(
+                            metric_values.superscript_y_size,
+                            delta,
+                            "superscript y size",
+                        )?;
+                    }
+                    b"spxo" => {
+                        metric_values.superscript_x_offset = apply_signed_delta(
+                            metric_values.superscript_x_offset,
+                            delta,
+                            "superscript x offset",
+                        )?;
+                    }
+                    b"spyo" => {
+                        metric_values.superscript_y_offset = apply_signed_delta(
+                            metric_values.superscript_y_offset,
+                            delta,
+                            "superscript y offset",
+                        )?;
+                    }
+                    b"strs" => {
+                        metric_values.strikeout_size = apply_signed_delta(
+                            metric_values.strikeout_size,
+                            delta,
+                            "strikeout size",
+                        )?;
+                    }
+                    b"stro" => {
+                        metric_values.strikeout_position = apply_signed_delta(
+                            metric_values.strikeout_position,
+                            delta,
+                            "strikeout position",
+                        )?;
+                    }
+                    b"unds" => {
+                        metric_values.underline_thickness = apply_signed_delta(
+                            metric_values.underline_thickness,
+                            delta,
+                            "underline thickness",
+                        )?;
+                    }
+                    b"undo" => {
+                        metric_values.underline_position = apply_signed_delta(
+                            metric_values.underline_position,
+                            delta,
+                            "underline position",
+                        )?;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        metric_values.x_height = x_height_raw.filter(|&value| value > 0);
         let mut font = Self {
             data,
             cmap: cmap(table(data, b"cmap")?, glyph_count)?,
@@ -531,10 +757,7 @@ impl<'a> Font<'a> {
             advances: Vec::new(),
             units,
             bbox,
-            ascent,
-            descent,
-            cap_height,
-            x_height,
+            metric_values,
             angle,
             name: postscript_name(table(data, b"name")?)?,
             ascii: [Glyph::default(); 128],
@@ -549,7 +772,7 @@ impl<'a> Font<'a> {
         for code in 0..128 {
             font.ascii[code] = font.lookup(char::from(code as u8)).unwrap_or_default();
         }
-        if font.x_height.is_none()
+        if font.metric_values.x_height.is_none()
             && let Some(glyph) = font.glyph('x')
             && let Ok(outline) = font.outline(glyph.id)
             && let Some(bounds) = outline.ink_bounds()
@@ -560,7 +783,7 @@ impl<'a> Font<'a> {
                 && bounds[2] > bounds[0]
                 && bounds[3] > bounds[1]
             {
-                font.x_height = Some(height as i16);
+                font.metric_values.x_height = Some(height as i16);
             }
         }
         Ok(font)
@@ -820,18 +1043,72 @@ impl<'a> Font<'a> {
         self.bbox
     }
     pub fn ascender(&self) -> i16 {
-        self.ascent
+        self.metric_values.ascender
     }
     pub fn descender(&self) -> i16 {
-        self.descent
+        self.metric_values.descender
+    }
+    pub fn line_gap(&self) -> i16 {
+        self.metric_values.line_gap
+    }
+    pub fn clipping_ascent(&self) -> u16 {
+        self.metric_values.clipping_ascent
+    }
+    pub fn clipping_descent(&self) -> u16 {
+        self.metric_values.clipping_descent
+    }
+    pub fn caret_slope_rise(&self) -> i16 {
+        self.metric_values.caret_slope_rise
+    }
+    pub fn caret_slope_run(&self) -> i16 {
+        self.metric_values.caret_slope_run
+    }
+    pub fn caret_offset(&self) -> i16 {
+        self.metric_values.caret_offset
     }
     pub fn cap_height(&self) -> i16 {
-        self.cap_height
+        self.metric_values.cap_height
     }
     /// Height above the baseline from OS/2 sxHeight, or actual x geometry.
     /// Returns None when neither source supplies a usable positive height.
     pub fn x_height(&self) -> Option<i16> {
-        self.x_height
+        self.metric_values.x_height
+    }
+    pub fn subscript_x_size(&self) -> i16 {
+        self.metric_values.subscript_x_size
+    }
+    pub fn subscript_y_size(&self) -> i16 {
+        self.metric_values.subscript_y_size
+    }
+    pub fn subscript_x_offset(&self) -> i16 {
+        self.metric_values.subscript_x_offset
+    }
+    pub fn subscript_y_offset(&self) -> i16 {
+        self.metric_values.subscript_y_offset
+    }
+    pub fn superscript_x_size(&self) -> i16 {
+        self.metric_values.superscript_x_size
+    }
+    pub fn superscript_y_size(&self) -> i16 {
+        self.metric_values.superscript_y_size
+    }
+    pub fn superscript_x_offset(&self) -> i16 {
+        self.metric_values.superscript_x_offset
+    }
+    pub fn superscript_y_offset(&self) -> i16 {
+        self.metric_values.superscript_y_offset
+    }
+    pub fn strikeout_size(&self) -> i16 {
+        self.metric_values.strikeout_size
+    }
+    pub fn strikeout_position(&self) -> i16 {
+        self.metric_values.strikeout_position
+    }
+    pub fn underline_thickness(&self) -> i16 {
+        self.metric_values.underline_thickness
+    }
+    pub fn underline_position(&self) -> i16 {
+        self.metric_values.underline_position
     }
     pub fn italic_angle(&self) -> f32 {
         self.angle
