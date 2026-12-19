@@ -139,14 +139,28 @@ fn thread_ids(objects: &BTreeMap<u32, String>) -> Vec<u32> {
     parse_ref_list(&objects[&threads])
 }
 
-fn parse_rect(body: &str) -> [f64; 4] {
+fn parse_rect(objects: &BTreeMap<u32, String>, body: &str) -> [f64; 4] {
     let rest = body
-        .split_once("/R [")
+        .split_once("/R ")
         .unwrap_or_else(|| panic!("missing /R in {body}"))
-        .1;
-    let end = rest.find(']').expect("unterminated /R");
-    let values: Vec<_> = rest[..end]
+        .1
+        .trim_start();
+    let text = if let Some((reference, _)) = rest.split_once(" 0 R")
+        && !reference.is_empty()
+        && reference.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        let id: u32 = reference.parse().expect("PDF rect reference");
+        objects
+            .get(&id)
+            .unwrap_or_else(|| panic!("missing rect object {id}"))
+    } else {
+        let end = rest.find(']').expect("unterminated /R");
+        &rest[..end]
+    };
+    let values: Vec<_> = text
         .split_whitespace()
+        .map(|value| value.trim_matches(|ch| matches!(ch, '[' | ']')))
+        .filter(|value| !value.is_empty())
         .map(|value| value.parse::<f64>().expect("PDF rect coordinate"))
         .collect();
     values
@@ -244,7 +258,7 @@ fn pdfthread_emits_beads_threads_margins_and_attributes() {
     assert_eq!(parse_reference_after(first_body, "/N "), second);
     assert_eq!(parse_reference_after(first_body, "/P "), pages[0]);
     assert_rect_close(
-        parse_rect(first_body),
+        parse_rect(&objects, first_body),
         [70.0, 25.004, 94.0, 39.004],
         "first alpha bead",
     );
@@ -254,14 +268,14 @@ fn pdfthread_emits_beads_threads_margins_and_attributes() {
     assert_eq!(parse_reference_after(second_body, "/V "), first);
     assert_eq!(parse_reference_after(second_body, "/N "), first);
     assert_eq!(parse_reference_after(second_body, "/P "), pages[1]);
-    let rect = parse_rect(second_body);
+    let rect = parse_rect(&objects, second_body);
     assert!((rect[2] - rect[0] - 34.0).abs() < 0.05, "{rect:?}");
     assert!((rect[3] - rect[1] - 14.0).abs() < 0.05, "{rect:?}");
 
     let beta_body = &objects[&beta_bead];
     assert_eq!(parse_reference_after(beta_body, "/T "), beta);
     assert_eq!(parse_reference_after(beta_body, "/P "), pages[1]);
-    let rect = parse_rect(beta_body);
+    let rect = parse_rect(&objects, beta_body);
     assert!((rect[2] - rect[0] - 14.0).abs() < 0.05, "{rect:?}");
     assert!((rect[3] - rect[1] - 9.0).abs() < 0.05, "{rect:?}");
 }
@@ -284,14 +298,14 @@ fn pdfstartthread_spans_vertical_content_and_unmatched_markers() {
     let first = page_beads(&objects, pages[0]);
     assert_eq!(first.len(), 1);
     assert_rect_close(
-        parse_rect(&objects[&first[0]]),
+        parse_rect(&objects, &objects[&first[0]]),
         [70.0, 121.0, 124.0, 140.0],
         "explicit startthread",
     );
 
     let second = page_beads(&objects, pages[1]);
     assert_eq!(second.len(), 1);
-    let rect = parse_rect(&objects[&second[0]]);
+    let rect = parse_rect(&objects, &objects[&second[0]]);
     assert_rect_close(rect, [70.0, 118.974, 114.0, 130.0], "implicit startthread");
     assert_eq!(
         parse_reference_after(&objects[&second[0]], "/V "),
@@ -304,7 +318,7 @@ fn pdfstartthread_spans_vertical_content_and_unmatched_markers() {
 
     let third = page_beads(&objects, pages[2]);
     assert_eq!(third.len(), 1);
-    let rect = parse_rect(&objects[&third[0]]);
+    let rect = parse_rect(&objects, &objects[&third[0]]);
     assert!((rect[2] - rect[0] - 34.0).abs() < 0.05, "{rect:?}");
     assert!((rect[3] - rect[1] - 10.015).abs() < 0.05, "{rect:?}");
 
@@ -391,9 +405,13 @@ fn thread_actions_links_outlines_fallbacks_and_remote_files() {
     assert_eq!(parse_reference_after(fallback, "/N "), fallback_bead);
     assert_eq!(parse_reference_after(fallback, "/P "), pages[0]);
     assert_rect_close(
-        parse_rect(fallback),
+        parse_rect(&objects, fallback),
         [0.0, 0.0, 200.0, 100.0],
         "fallback fixed bead",
+    );
+    assert!(
+        fallback.contains("/R ["),
+        "fallback fixed bead writes its rectangle inline: {fallback}"
     );
     assert!(
         threads
@@ -530,8 +548,12 @@ fn thread_actions_validate_references_and_filespecs() {
             "\\pdfendthread ended up in hlist",
         ),
         (
-            r"\shipout\vbox{\pdfstartthread name{x}\pdfstartthread name{y}\hbox{A}\pdfendthread}",
-            "PDF startthread spans cannot be nested",
+            r"\shipout\vbox{\pdfstartthread name{x}\vbox{\pdfendthread}\vfil}",
+            "\\pdfendthread ended up in different nesting level than \\pdfstartthread",
+        ),
+        (
+            r"\shipout\vbox{\vbox{\pdfendthread}\vfil}",
+            "\\pdfendthread ended up in different nesting level than \\pdfstartthread",
         ),
         (
             r"\shipout\hbox{\pdfthread num 0 width 1bp height 1bp depth 0bp A}",
@@ -593,5 +615,261 @@ fn thread_actions_validate_references_and_filespecs() {
     assert!(
         bead_action.contains("PDF Thread action /B bead references are unsupported"),
         "{bead_action}"
+    );
+}
+
+fn bead_rect_is_indirect(objects: &BTreeMap<u32, String>, body: &str) -> bool {
+    let rest = body
+        .split_once("/R ")
+        .unwrap_or_else(|| panic!("missing /R in {body}"))
+        .1
+        .trim_start();
+    let digits = rest
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(rest.len());
+    if digits == 0 || !rest[digits..].trim_start().starts_with("0 R") {
+        return false;
+    }
+    let id: u32 = rest[..digits].parse().expect("PDF rect reference number");
+    objects
+        .get(&id)
+        .is_some_and(|rect| rect.trim_start().starts_with("[ "))
+}
+
+#[test]
+fn nested_and_cross_vbox_startthread_spans_match_pdftex() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=200bp \pdfpageheight=100bp \pdfhorigin=10bp \pdfvorigin=10bp
+\baselineskip=12pt
+\shipout\vbox{%
+  \vbox{\pdfstartthread name{sib}\hbox{\vrule width 10bp height 10bp depth 0bp}}%
+  \vbox{\hbox{\vrule width 20bp height 10bp depth 0bp}\pdfendthread}%
+  \hbox{\vrule width 5bp height 10bp depth 0bp}\vfil}
+\shipout\vbox{%
+  \pdfstartthread name{outer}\hbox{\vrule width 10bp height 10bp depth 0bp}%
+  \pdfstartthread name{inner}\hbox{\vrule width 10bp height 10bp depth 0bp}\pdfendthread
+  \hbox{\vrule width 12bp height 10bp depth 0bp}\pdfendthread\vfil}
+\shipout\vbox{%
+  \hbox{\vrule width 5bp height 5bp depth 0bp}\vskip 10bp
+  \pdfstartthread name{mid}\hbox{\vrule width 20bp height 5bp depth 0bp}\pdfendthread\vfil}
+\shipout\vbox{%
+  \pdfstartthread height 7bp name{explicit}\hbox{\vrule width 5bp height 5bp depth 0bp}%
+  \vskip 3bp\hbox{\vrule width 10bp height 5bp depth 0bp}\pdfendthread\vfil}
+\shipout\vbox{%
+  \pdfstartthread name{s}\hbox{\vrule width 5bp height 5bp depth 0bp}\pdfendthread
+  \vbox{\pdfthread name{t}\hbox{\vrule width 7bp height 5bp depth 0bp}}\vfil}
+\end"#;
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    assert_eq!(pages.len(), 5);
+
+    let sibling = page_beads(&objects, pages[0]);
+    assert_eq!(sibling.len(), 2);
+    let sibling_thread = parse_reference_after(&objects[&sibling[0]], "/T ");
+    assert_eq!(
+        parse_reference_after(&objects[&sibling[1]], "/T "),
+        sibling_thread
+    );
+    assert!(objects[&sibling_thread].contains(&pdf_hex(b"sib")));
+    assert_rect_close(
+        parse_rect(&objects, &objects[&sibling[0]]),
+        [10.0, 80.0, 20.0, 90.0],
+        "cross-vbox first bead",
+    );
+    assert_rect_close(
+        parse_rect(&objects, &objects[&sibling[1]]),
+        [10.0, 68.045, 30.0, 78.045],
+        "cross-vbox second bead",
+    );
+    assert!(
+        sibling
+            .iter()
+            .all(|bead| bead_rect_is_indirect(&objects, &objects[bead])),
+        "native bead rectangles must be indirect arrays"
+    );
+    assert_eq!(
+        parse_reference_after(&objects[&sibling[0]], "/N "),
+        sibling[1]
+    );
+    assert_eq!(
+        parse_reference_after(&objects[&sibling[1]], "/N "),
+        sibling[0]
+    );
+
+    let nested = page_beads(&objects, pages[1]);
+    assert_eq!(nested.len(), 2);
+    let outer_thread = parse_reference_after(&objects[&nested[0]], "/T ");
+    let inner_thread = parse_reference_after(&objects[&nested[1]], "/T ");
+    assert_ne!(outer_thread, inner_thread);
+    assert!(objects[&outer_thread].contains(&pdf_hex(b"outer")));
+    assert!(objects[&inner_thread].contains(&pdf_hex(b"inner")));
+    assert_rect_close(
+        parse_rect(&objects, &objects[&nested[0]]),
+        [10.0, 56.09, 22.0, 90.0],
+        "outer nested span",
+    );
+    assert_rect_close(
+        parse_rect(&objects, &objects[&nested[1]]),
+        [10.0, 68.045, 22.0, 90.0],
+        "inner nested span",
+    );
+    let threads = thread_ids(&objects);
+    let inner_position = threads
+        .iter()
+        .position(|&id| id == inner_thread)
+        .expect("inner thread in catalog");
+    let outer_position = threads
+        .iter()
+        .position(|&id| id == outer_thread)
+        .expect("outer thread in catalog");
+    assert!(
+        inner_position < outer_position,
+        "threads list must reverse creation order: {threads:?}"
+    );
+
+    let mid = page_beads(&objects, pages[2]);
+    assert_eq!(mid.len(), 1);
+    assert_rect_close(
+        parse_rect(&objects, &objects[&mid[0]]),
+        [10.0, 63.045, 30.0, 90.0],
+        "mid-vbox default span",
+    );
+
+    let explicit = page_beads(&objects, pages[3]);
+    assert_eq!(explicit.len(), 1);
+    assert_rect_close(
+        parse_rect(&objects, &objects[&explicit[0]]),
+        [10.0, 70.045, 20.0, 97.0],
+        "explicit height with default width and depth",
+    );
+
+    let mixed = page_beads(&objects, pages[4]);
+    assert_eq!(mixed.len(), 2);
+    let s_thread = parse_reference_after(&objects[&mixed[0]], "/T ");
+    let t_thread = parse_reference_after(&objects[&mixed[1]], "/T ");
+    assert!(objects[&s_thread].contains(&pdf_hex(b"s")));
+    assert!(objects[&t_thread].contains(&pdf_hex(b"t")));
+    assert_rect_close(
+        parse_rect(&objects, &objects[&mixed[0]]),
+        [10.0, 85.0, 17.0, 90.0],
+        "closed default startthread",
+    );
+    assert_rect_close(
+        parse_rect(&objects, &objects[&mixed[1]]),
+        [10.0, 73.045, 17.0, 78.045],
+        "vertical default pdfthread",
+    );
+}
+
+#[test]
+fn thread_nesting_levels_and_cross_page_end_diagnostics() {
+    let base = r#"\catcode123=1 \catcode125=2 \pdfoutput=1
+\pdfpagewidth=200bp \pdfpageheight=100bp \pdfhorigin=10bp \pdfvorigin=10bp
+\baselineskip=12pt
+"#;
+    let level_error = "\\pdfendthread ended up in different nesting level than \\pdfstartthread";
+    for (body, expected) in [
+        (
+            r#"\shipout\vbox{\pdfstartthread name{x}\vbox{\pdfendthread}\vfil}"#,
+            level_error,
+        ),
+        (r#"\shipout\vbox{\vbox{\pdfendthread}\vfil}"#, level_error),
+        (
+            r#"\shipout\vbox{\pdfstartthread name{x}\vbox{\pdfstartthread name{y}\hbox{\vrule width 5bp height 5bp depth 0bp}\pdfendthread}\pdfendthread\vfil}"#,
+            level_error,
+        ),
+        (
+            r#"\shipout\vbox{\vbox{\pdfstartthread name{x}\hbox{\vrule width 5bp height 5bp depth 0bp}\pdfendthread}\vfil}
+\shipout\vbox{\hbox{\vrule width 5bp height 5bp depth 0bp}\pdfendthread\vfil}"#,
+            level_error,
+        ),
+        (
+            r#"\shipout\hbox{\pdfstartthread name{x}}"#,
+            "\\pdfstartthread ended up in hlist",
+        ),
+        (
+            r#"\shipout\hbox{\pdfendthread}"#,
+            "\\pdfendthread ended up in hlist",
+        ),
+    ] {
+        let source = format!("{base}{body}\n\\end");
+        let error = render_error(&source);
+        assert!(
+            error.contains(expected),
+            "{body}: expected {expected:?}, got {error:?}"
+        );
+    }
+
+    let cross_page = format!(
+        r#"{base}\shipout\vbox{{\pdfstartthread name{{cross}}\hbox{{\vrule width 10bp height 10bp depth 0bp}}\vfil}}
+\shipout\vbox{{\hbox{{\vrule width 5bp height 5bp depth 0bp}}\pdfendthread\vfil}}
+\shipout\vbox{{\hbox{{\vrule width 5bp height 5bp depth 0bp}}\pdfendthread\vfil}}
+\end"#
+    );
+    let pdf = render(&cross_page);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    assert_eq!(pages.len(), 3);
+    assert_eq!(page_beads(&objects, pages[0]).len(), 1);
+    assert!(page_beads(&objects, pages[1]).is_empty());
+    assert!(page_beads(&objects, pages[2]).is_empty());
+    assert_eq!(thread_ids(&objects).len(), 1);
+}
+
+#[test]
+fn thread_beads_in_repeated_leaders_are_suppressed() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=200bp \pdfpageheight=100bp \pdfhorigin=10bp \pdfvorigin=10bp
+\baselineskip=12pt
+\setbox0=\hbox{\pdfthread width 5bp height 5bp depth 0bp name{lead}\vrule width 5bp height 5bp depth 0bp}
+\shipout\hbox{\leaders\box0\hskip 40bp\vrule width 1bp height 1bp depth 0bp}
+\end"#;
+    let execution = execute(source);
+    assert!(
+        execution
+            .pages
+            .pages()
+            .iter()
+            .flat_map(|page| page.pdf_marks())
+            .all(|mark| !matches!(mark, ShippedPdfMark::Thread { .. }))
+    );
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    assert!(!objects.values().any(|body| body.contains("/Threads")));
+    let pages = page_ids(&objects);
+    assert!(page_beads(&objects, pages[0]).is_empty());
+}
+
+#[test]
+fn transformed_thread_end_trim_matches_pdftex() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=200bp \pdfpageheight=100bp \pdfhorigin=10bp \pdfvorigin=10bp
+\baselineskip=12pt
+\shipout\vbox{\pdfsave\pdfsetmatrix{2 0 0 2}\pdfstartthread name{x}\hbox{\vrule width 10bp height 5bp depth 0bp}\pdfendthread\pdfrestore\vfil}
+\shipout\vbox{\vbox{\pdfstartthread name{y}\hbox{\vrule width 10bp height 5bp depth 0bp}}\vbox{\pdfsave\pdfsetmatrix{2 0 0 2}\hbox{\vrule width 10bp height 5bp depth 0bp}\pdfendthread\pdfrestore}\vfil}
+\end"#;
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    assert_eq!(pages.len(), 2);
+    let first = page_beads(&objects, pages[0]);
+    assert_eq!(first.len(), 1);
+    assert_rect_close(
+        parse_rect(&objects, &objects[&first[0]]),
+        [10.0, 85.0, 30.0, 90.0],
+        "transformed start thread end trim",
+    );
+    let second = page_beads(&objects, pages[1]);
+    assert_eq!(second.len(), 2);
+    assert_rect_close(
+        parse_rect(&objects, &objects[&second[0]]),
+        [10.0, 85.0, 20.0, 90.0],
+        "cross-vbox first bead",
+    );
+    assert_rect_close(
+        parse_rect(&objects, &objects[&second[1]]),
+        [10.0, 73.045, 20.0, 78.045],
+        "cross-vbox bead entered before matrix",
     );
 }

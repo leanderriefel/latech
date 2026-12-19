@@ -45,15 +45,6 @@ struct GraphicsSave {
     literal: bool,
 }
 
-struct ActiveThreadSpan {
-    spec: pdf_links::ThreadSpec,
-    origin: Origin,
-    start_x: i64,
-    start_pen: i64,
-    max_right: i64,
-    transform: Option<pdf_links::Affine>,
-}
-
 impl ShipoutEffects {
     fn new(interword_enabled: bool) -> Self {
         Self {
@@ -1306,8 +1297,37 @@ impl TexEngine<'_> {
                 .begin_line(&mut effects.links, depth, value, point, transform)
                 .map_err(|message| self.source_map.error(value.origin, message))?;
         }
+        let box_top = point[1].checked_sub(value.height).ok_or_else(|| {
+            self.source_map
+                .error(value.origin, "PDF thread rectangle overflow")
+        })?;
+        let box_right = point[0].checked_add(value.width).ok_or_else(|| {
+            self.source_map
+                .error(value.origin, "PDF thread rectangle overflow")
+        })?;
+        let box_bottom = point[1].checked_add(value.depth).ok_or_else(|| {
+            self.source_map
+                .error(value.origin, "PDF thread rectangle overflow")
+        })?;
+        if !horizontal && !effects.is_form {
+            self.page
+                .pdf_links
+                .enter_vertical_box(
+                    &mut effects.links,
+                    depth,
+                    pdf_links::ThreadAnchor {
+                        left: point[0],
+                        current_v: box_top,
+                        box_top,
+                        box_right,
+                        box_bottom,
+                    },
+                    value.origin,
+                    effects.link_transform,
+                )
+                .map_err(|message| self.source_map.error(value.origin, message))?;
+        }
         let (mut pen, mut total, mut rounded) = (coordinates.start(), 0_i64, 0_i64);
-        let mut thread_span: Option<ActiveThreadSpan> = None;
         for node in super::boxes::NoBreakNodes::new(&value.nodes, horizontal) {
             let node = node.map_err(|(origin, message)| self.source_map.error(origin, message))?;
             self.page.shipout_work += 1;
@@ -1315,36 +1335,6 @@ impl TexEngine<'_> {
                 return Err(self
                     .source_map
                     .error(value.origin, "shipout node work limit exceeded"));
-            }
-            if !horizontal && let Some(span) = &mut thread_span {
-                match node {
-                    BoxNode::Box {
-                        value,
-                        shift,
-                        origin,
-                        ..
-                    } => {
-                        let [x, _] = coordinates.at(pen);
-                        let right = x
-                            .checked_add(*shift)
-                            .and_then(|left| left.checked_add(value.width))
-                            .ok_or_else(|| {
-                                self.source_map
-                                    .error(*origin, "PDF thread rectangle overflow")
-                            })?;
-                        span.max_right = span.max_right.max(right);
-                    }
-                    BoxNode::Rule { width, origin, .. } => {
-                        let [x, _] = coordinates.at(pen);
-                        let right =
-                            x.checked_add(width.unwrap_or(value.width)).ok_or_else(|| {
-                                self.source_map
-                                    .error(*origin, "PDF thread rectangle overflow")
-                            })?;
-                        span.max_right = span.max_right.max(right);
-                    }
-                    _ => {}
-                }
             }
             let advance = match node {
                 BoxNode::DeferredOutput(operation) => {
@@ -1388,20 +1378,27 @@ impl TexEngine<'_> {
                             .source_map
                             .error(*origin, "\\pdfstartthread ended up in hlist"));
                     }
-                    if thread_span.is_some() {
-                        return Err(self
-                            .source_map
-                            .error(*origin, "PDF startthread spans cannot be nested"));
+                    if !doing_leaders {
+                        let anchor = pdf_links::ThreadAnchor {
+                            left: point[0],
+                            current_v: pen,
+                            box_top,
+                            box_right,
+                            box_bottom,
+                        };
+                        let transform = effects.link_transform;
+                        self.page
+                            .pdf_links
+                            .start_thread(
+                                &mut effects.links,
+                                spec,
+                                anchor,
+                                *origin,
+                                transform,
+                                depth,
+                            )
+                            .map_err(|message| self.source_map.error(*origin, message))?;
                     }
-                    let [start_x, _] = coordinates.at(pen);
-                    thread_span = Some(ActiveThreadSpan {
-                        spec: spec.clone(),
-                        origin: *origin,
-                        start_x,
-                        start_pen: pen,
-                        max_right: start_x,
-                        transform: effects.link_transform,
-                    });
                     0
                 }
                 BoxNode::PdfLink {
@@ -1413,9 +1410,10 @@ impl TexEngine<'_> {
                             .source_map
                             .error(*origin, "\\pdfendthread ended up in hlist"));
                     }
-                    if let Some(span) = thread_span.take() {
-                        self.emit_pdf_thread_span(effects, &span, pen)?;
-                    }
+                    self.page
+                        .pdf_links
+                        .end_thread(&mut effects.links, depth, pen)
+                        .map_err(|message| self.source_map.error(*origin, message))?;
                     0
                 }
                 BoxNode::PdfLink { operation, origin } => {
@@ -1484,48 +1482,36 @@ impl TexEngine<'_> {
                             )
                         }
                         Operation::Thread(spec) => {
-                            let [x, y] = coordinates.at(pen);
-                            let overflow = || {
-                                self.source_map
-                                    .error(*origin, "PDF thread rectangle overflow")
-                            };
-                            let rect = if horizontal {
-                                let used =
-                                    pen.checked_sub(coordinates.start()).ok_or_else(overflow)?;
-                                let remaining =
-                                    value.width.checked_sub(used).ok_or_else(overflow)?;
-                                let width = spec.dimensions[0].unwrap_or(remaining);
-                                let height = spec.dimensions[1].unwrap_or(value.height);
-                                let depth = spec.dimensions[2].unwrap_or(value.depth);
-                                let right = x.checked_add(width).ok_or_else(overflow)?;
-                                let top = y.checked_sub(height).ok_or_else(overflow)?;
-                                let bottom = y.checked_add(depth).ok_or_else(overflow)?;
-                                [x, top, right, bottom]
+                            if doing_leaders {
+                                Ok(())
                             } else {
-                                let box_top = coordinates.start();
-                                let box_bottom = box_top
-                                    .checked_add(value.height)
-                                    .and_then(|top| top.checked_add(value.depth))
-                                    .ok_or_else(overflow)?;
-                                let width = spec.dimensions[0].unwrap_or(value.width);
-                                let right = x.checked_add(width).ok_or_else(overflow)?;
-                                let top = spec.dimensions[1].map_or(Ok(box_top), |height| {
-                                    y.checked_sub(height).ok_or_else(overflow)
-                                })?;
-                                let bottom = spec.dimensions[2]
-                                    .map_or(Ok(box_bottom), |depth| {
-                                        y.checked_add(depth).ok_or_else(overflow)
-                                    })?;
-                                [x, top, right, bottom]
-                            };
-                            let transform = effects.link_transform;
-                            self.page.pdf_links.thread(
-                                &mut effects.links,
-                                spec,
-                                rect,
-                                *origin,
-                                transform,
-                            )
+                                let anchor = if horizontal {
+                                    let [x, _] = coordinates.at(pen);
+                                    pdf_links::ThreadAnchor {
+                                        left: x,
+                                        current_v: point[1],
+                                        box_top,
+                                        box_right,
+                                        box_bottom,
+                                    }
+                                } else {
+                                    pdf_links::ThreadAnchor {
+                                        left: point[0],
+                                        current_v: pen,
+                                        box_top,
+                                        box_right,
+                                        box_bottom,
+                                    }
+                                };
+                                let transform = effects.link_transform;
+                                self.page.pdf_links.plain_thread(
+                                    &mut effects.links,
+                                    spec,
+                                    anchor,
+                                    *origin,
+                                    transform,
+                                )
+                            }
                         }
                         Operation::StartThread(_) | Operation::EndThread => {
                             Err("unexpected PDF thread marker in horizontal list")
@@ -1808,50 +1794,7 @@ impl TexEngine<'_> {
                     .error(value.origin, "shipout list coordinate overflow")
             })?;
         }
-        if !horizontal && let Some(span) = thread_span {
-            self.emit_pdf_thread_span(effects, &span, pen)?;
-        }
         Ok(())
-    }
-
-    fn emit_pdf_thread_span(
-        &mut self,
-        effects: &mut ShipoutEffects,
-        span: &ActiveThreadSpan,
-        end_pen: i64,
-    ) -> Result<(), CompileError> {
-        let left = span.start_x;
-        let right = match span.spec.dimensions[0] {
-            Some(width) => left.checked_add(width).ok_or_else(|| {
-                self.source_map
-                    .error(span.origin, "PDF thread rectangle overflow")
-            })?,
-            None => span.max_right.max(left),
-        };
-        let top = match span.spec.dimensions[1] {
-            Some(height) => span.start_pen.checked_sub(height).ok_or_else(|| {
-                self.source_map
-                    .error(span.origin, "PDF thread rectangle overflow")
-            })?,
-            None => span.start_pen,
-        };
-        let bottom = match span.spec.dimensions[2] {
-            Some(depth) => span.start_pen.checked_add(depth).ok_or_else(|| {
-                self.source_map
-                    .error(span.origin, "PDF thread rectangle overflow")
-            })?,
-            None => end_pen,
-        };
-        self.page
-            .pdf_links
-            .thread(
-                &mut effects.links,
-                &span.spec,
-                [left, top, right, bottom],
-                span.origin,
-                span.transform,
-            )
-            .map_err(|message| self.source_map.error(span.origin, message))
     }
 }
 

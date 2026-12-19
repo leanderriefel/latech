@@ -5,6 +5,7 @@ use super::{
 use crate::Origin;
 use crate::pdf_input::annotations::PdfAnnotation;
 use crate::tex::boxes::TexBox;
+use crate::{PdfThreadBead, PdfThreadKey};
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
@@ -160,6 +161,69 @@ fn transform_destination(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::tex) struct ThreadAnchor {
+    pub(in crate::tex) left: i64,
+    pub(in crate::tex) current_v: i64,
+    pub(in crate::tex) box_top: i64,
+    pub(in crate::tex) box_right: i64,
+    pub(in crate::tex) box_bottom: i64,
+}
+
+impl ThreadAnchor {
+    fn rect(self, dimensions: [Option<i64>; 3]) -> Result<[i64; 4]> {
+        let right = match dimensions[0] {
+            Some(width) => self.left.checked_add(width),
+            None => Some(self.box_right),
+        }
+        .ok_or(THREAD_RECT_OVERFLOW)?;
+        let top = match dimensions[1] {
+            Some(height) => self.current_v.checked_sub(height),
+            None => Some(self.box_top),
+        }
+        .ok_or(THREAD_RECT_OVERFLOW)?;
+        let bottom = match dimensions[2] {
+            Some(depth) => self.current_v.checked_add(depth),
+            None => Some(self.box_bottom),
+        }
+        .ok_or(THREAD_RECT_OVERFLOW)?;
+        Ok([self.left, top, right, bottom])
+    }
+}
+
+#[derive(Clone)]
+struct LastThread {
+    mark: usize,
+}
+
+#[derive(Clone)]
+struct ThreadState {
+    level: i64,
+    dimensions: [Option<i64>; 3],
+    key: Option<PdfThreadKey>,
+    last: Option<LastThread>,
+}
+
+impl Default for ThreadState {
+    fn default() -> Self {
+        Self {
+            level: 0,
+            dimensions: [Some(0); 3],
+            key: None,
+            last: None,
+        }
+    }
+}
+
+impl ThreadState {
+    fn checkpoint_ready(&self) -> bool {
+        self.level == 0
+            && self.dimensions == [Some(0); 3]
+            && self.key.is_none()
+            && self.last.is_none()
+    }
+}
+
 #[derive(Clone, Default)]
 pub(in crate::tex) struct State {
     active: Vec<Active>,
@@ -171,6 +235,7 @@ pub(in crate::tex) struct State {
     unresolved_structures: BTreeMap<DestinationId, Origin>,
     referenced_pages: BTreeMap<u32, Origin>,
     budget: JobBudget,
+    threads: ThreadState,
 }
 
 #[derive(Clone, Default)]
@@ -300,6 +365,31 @@ impl Page {
             origin: active.origin,
         });
         self.links += 1;
+        Ok(())
+    }
+}
+
+fn shipped_thread_rect(
+    margin: i64,
+    raw_rect: [i64; 4],
+    transform: Option<Affine>,
+) -> Result<[i64; 4]> {
+    let transformed = match transform {
+        Some(transform) => transform_rect(transform, raw_rect, THREAD_RECT_OVERFLOW)?,
+        None => raw_rect,
+    };
+    with_margin(transformed, margin, THREAD_RECT_OVERFLOW)
+}
+
+impl Page {
+    fn update_thread_bottom(&mut self, index: usize, bottom: i64) -> Result<()> {
+        let bottom = bottom
+            .checked_add(self.thread_margin)
+            .ok_or(THREAD_RECT_OVERFLOW)?;
+        let Some(ShippedPdfMark::Thread { rect_sp, .. }) = self.marks.get_mut(index) else {
+            return Err("PDF thread bead mark is missing");
+        };
+        rect_sp[3] = bottom;
         Ok(())
     }
 }
@@ -440,28 +530,106 @@ impl State {
         Ok(())
     }
 
-    pub(in crate::tex) fn thread(
+    fn append_thread_mark(
         &mut self,
         page: &mut Page,
         spec: &ThreadSpec,
         raw_rect: [i64; 4],
         origin: Origin,
         transform: Option<Affine>,
-    ) -> Result<()> {
-        let transformed = match transform {
-            Some(transform) => transform_rect(transform, raw_rect, THREAD_RECT_OVERFLOW)?,
-            None => raw_rect,
-        };
-        let rect_sp = with_margin(transformed, page.thread_margin, THREAD_RECT_OVERFLOW)?;
+    ) -> Result<usize> {
+        let rect_sp = shipped_thread_rect(page.thread_margin, raw_rect, transform)?;
         self.budget.charge_thread(&spec.bead)?;
         page.marks
             .try_reserve(1)
             .map_err(|_| "could not allocate shipped PDF thread bead")?;
+        let index = page.marks.len();
         page.marks.push(ShippedPdfMark::Thread {
             rect_sp,
-            bead: std::rc::Rc::clone(&spec.bead),
+            bead: Rc::clone(&spec.bead),
             origin,
         });
+        Ok(index)
+    }
+
+    pub(in crate::tex) fn plain_thread(
+        &mut self,
+        page: &mut Page,
+        spec: &ThreadSpec,
+        anchor: ThreadAnchor,
+        origin: Origin,
+        transform: Option<Affine>,
+    ) -> Result<()> {
+        let raw_rect = anchor.rect(spec.dimensions)?;
+        let mark = self.append_thread_mark(page, spec, raw_rect, origin, transform)?;
+        self.threads.last = Some(LastThread { mark });
+        Ok(())
+    }
+
+    pub(in crate::tex) fn start_thread(
+        &mut self,
+        page: &mut Page,
+        spec: &ThreadSpec,
+        anchor: ThreadAnchor,
+        origin: Origin,
+        transform: Option<Affine>,
+        depth: usize,
+    ) -> Result<()> {
+        let raw_rect = anchor.rect(spec.dimensions)?;
+        let mark = self.append_thread_mark(page, spec, raw_rect, origin, transform)?;
+        self.threads.level = depth as i64;
+        self.threads.dimensions = spec.dimensions;
+        self.threads.key = Some(spec.bead.key.clone());
+        self.threads.last = Some(LastThread { mark });
+        Ok(())
+    }
+
+    pub(in crate::tex) fn enter_vertical_box(
+        &mut self,
+        page: &mut Page,
+        depth: usize,
+        anchor: ThreadAnchor,
+        origin: Origin,
+        transform: Option<Affine>,
+    ) -> Result<()> {
+        if self.threads.last.is_none()
+            || self.threads.dimensions[2].is_some()
+            || self.threads.level != depth as i64
+        {
+            return Ok(());
+        }
+        let Some(key) = self.threads.key.clone() else {
+            return Ok(());
+        };
+        let dimensions = self.threads.dimensions;
+        let raw_rect = anchor.rect(dimensions)?;
+        let spec = ThreadSpec {
+            dimensions,
+            bead: Rc::new(PdfThreadBead {
+                key,
+                attributes: None,
+            }),
+        };
+        let mark = self.append_thread_mark(page, &spec, raw_rect, origin, transform)?;
+        self.threads.last = Some(LastThread { mark });
+        Ok(())
+    }
+
+    pub(in crate::tex) fn end_thread(
+        &mut self,
+        page: &mut Page,
+        depth: usize,
+        bottom: i64,
+    ) -> Result<()> {
+        if self.threads.level != depth as i64 {
+            return Err("\\pdfendthread ended up in different nesting level than \\pdfstartthread");
+        }
+        if self.threads.dimensions[2].is_none()
+            && let Some(last) = &self.threads.last
+        {
+            page.update_thread_bottom(last.mark, bottom)?;
+        }
+        self.threads.last = None;
         Ok(())
     }
 
@@ -525,6 +693,7 @@ impl State {
         for active in &mut self.active {
             active.segment = None;
         }
+        self.threads.last = None;
     }
 
     pub(in crate::tex) fn set_running(&mut self, enabled: bool) {
@@ -725,5 +894,6 @@ impl State {
             && self.referenced_pages.is_empty()
             && self.budget.payload_bytes == 0
             && self.budget.annotations == 0
+            && self.threads.checkpoint_ready()
     }
 }

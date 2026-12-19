@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 mod layout;
 
-pub(super) use layout::{Affine, Page, State};
+pub(super) use layout::{Affine, Page, State, ThreadAnchor};
 pub(crate) type DestinationId = PdfDestinationKey;
 
 impl PdfDestinationKey {

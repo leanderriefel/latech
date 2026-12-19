@@ -11,10 +11,12 @@ use std::io::Write;
 pub(super) enum ThreadSlot {
     Thread(usize),
     Bead(usize, usize),
+    Rect(usize, usize),
 }
 
 struct ThreadBead {
     id: u32,
+    rect_id: Option<u32>,
     page_index: usize,
     rect: [f64; 4],
 }
@@ -68,8 +70,10 @@ impl ThreadTable {
             entry.attributes = attributes;
         }
         let id = allocate_id(next)?;
+        let rect_id = allocate_id(next)?;
         entry.beads.push(ThreadBead {
             id,
+            rect_id: Some(rect_id),
             page_index,
             rect,
         });
@@ -103,6 +107,7 @@ impl ThreadTable {
             attributes: None,
             beads: vec![ThreadBead {
                 id: bead_id,
+                rect_id: None,
                 page_index: 0,
                 rect,
             }],
@@ -123,6 +128,9 @@ impl ThreadTable {
             slots.push((entry.id, ThreadSlot::Thread(thread_index)));
             for (bead_index, bead) in entry.beads.iter().enumerate() {
                 slots.push((bead.id, ThreadSlot::Bead(thread_index, bead_index)));
+                if let Some(rect_id) = bead.rect_id {
+                    slots.push((rect_id, ThreadSlot::Rect(thread_index, bead_index)));
+                }
             }
         }
         slots
@@ -182,9 +190,20 @@ impl ThreadTable {
                     "<< /T {} 0 R /V {previous} 0 R /N {following} 0 R /P {page_id} 0 R /R ",
                     entry.id
                 );
-                numbers(&mut body, bead.rect);
+                if let Some(rect_id) = bead.rect_id {
+                    put!(body, "{rect_id} 0 R");
+                } else {
+                    numbers(&mut body, bead.rect);
+                }
                 body.extend_from_slice(b" >>\n");
                 pdf.object(bead.id, &body);
+            }
+            ThreadSlot::Rect(thread_index, bead_index) => {
+                let bead = &self.entries[thread_index].beads[bead_index];
+                let rect_id = bead.rect_id.expect("rect slot holds a rect id");
+                numbers(&mut body, bead.rect);
+                body.push(b'\n');
+                pdf.object(rect_id, &body);
             }
         }
         Ok(())

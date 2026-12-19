@@ -642,14 +642,27 @@ additional actions end to end.
 `\pdfthread [rule dimensions] [attr {...}] name{identifier}` and `num number`
 append one article-thread bead to the current horizontal or vertical list.
 `\pdfstartthread` takes the same dimensions, attributes and identifier and
-marks the start of a vertical-list bead; `\pdfendthread` closes the innermost
-same-list span. Material between the markers determines omitted bead bounds,
-and explicit dimensions anchor at the start marker position. An unmatched
-`\pdfendthread` does nothing, an unmatched `\pdfstartthread` closes at the end
-of its vertical list, and spans in horizontal lists, nested spans and threads
-inside PDF forms are rejected. `\pdfthreadmargin` is a scoped dimension that
-defaults to 0pt and expands or shrinks bead rectangles like `\pdflinkmargin`;
-`\pdfsetmatrix` transforms bead rectangles with annotation matrix semantics.
+starts a vertical-list article thread; `\pdfendthread` ends the active thread.
+An omitted width uses the containing box's right edge, an omitted height uses
+its top edge, and an omitted depth uses its bottom edge. Explicit dimensions
+anchor at the current position. Each `\pdfstartthread` appends its bead
+immediately. When the active thread's depth is omitted, entering every later
+vertical box at the same nesting level as the start appends another bead
+covering that whole box, so start and end markers in sibling vboxes at the same
+level produce one bead per intervening vbox, matching pdfTeX's article-thread
+traversal. `\pdfendthread` trims the latest bead's bottom edge to its own
+position when the active depth is omitted, then clears the active bead. The
+marker nesting level must match: a mismatched `\pdfendthread` fails with
+pdfTeX's nesting-level diagnostic, including when the active level persists
+from an earlier page. An unmatched end at top-level nesting does nothing, and
+an unmatched start keeps the bead's containing-box bounds. Nested starts do not
+form a stack: the latest start replaces the active identifier, dimensions and
+level, and its end clears only the latest active bead, matching pdfTeX. Threads
+in horizontal lists at a start or end marker and threads inside PDF forms are
+rejected. Repeated leaders suppress `\pdfthread` and `\pdfstartthread` beads.
+`\pdfthreadmargin` is a scoped dimension that defaults to 0pt and expands or
+shrinks bead rectangles like `\pdflinkmargin`; `\pdfsetmatrix` transforms
+bead rectangles with annotation matrix semantics.
 Identifier names and numbers share the destination identifier limits and
 separate namespaces. `attr{...}` supplies raw validated thread dictionary
 entries such as `/I` (and rejects `/F`, which the writer appends); when no
@@ -658,13 +671,15 @@ attribute dictionary is supplied, the thread dictionary gets
 attribute dictionary supplied wins, while a bead without `attr{}` leaves
 earlier attributes in place. Indirect references inside attributes are
 relocated through source object renumbering. Beads with the same identifier are
-linked in creation order in circular `/V` and `/N` chains with `/T`, `/P`,
+linked in creation order in circular `/V` and `/N` chains with `/T`, `/P` and
 `/R` records; each page with native beads gets a `/B` array of those bead
 references, and the catalog gets a `/Threads` array of thread dictionaries
-(newest thread first). Fallback fixed beads created for unresolved thread
-actions are catalog entries and are not added to the page `/B` array, matching
-pdfTeX. Article-thread primitives require PDF output and recapture older formats
-to enable the new primitives and parameter.
+(newest thread first). Native bead `/R` rectangles are separate indirect arrays
+while fallback fixed beads keep their `/R` inline, matching pdfTeX's object
+forms. Fallback fixed beads created for unresolved thread actions are catalog
+entries and are not added to the page `/B` array, matching pdfTeX.
+Article-thread primitives require PDF output and recapture older formats to
+enable the new primitives and parameter.
 
 `\pdfinfo` supplies document information, including Unicode strings, explicit
 dates and the trapped flag. Later calls replace earlier values for the same
