@@ -97,8 +97,11 @@ With `\tracingoutput` off, the log records a compact page number such as
 | `etex` | 0 through 255 | 0 through 32767 |
 
 `initex`, `make-format`, `run-format`, `source-pdf` and `source-dvi` accept
-this option. For example, the following command combines classic-byte input
-with 8-bit numeric bounds.
+this option. The [`@latech/math`](../packages/latech-math/README.md#create-and-save-a-tex-format)
+source API exposes the same selection through `codeLimits` on format capture
+and checks a supplied value against the saved limits on source jobs. For
+example, the following command combines classic-byte input with 8-bit numeric
+bounds.
 
 ```sh
 latech make-format init.tex --input-mode classic-bytes --code-limits tex82 -o plain.ltf

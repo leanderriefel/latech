@@ -111,7 +111,12 @@ List initialization dependencies under `initialization.files` and
 `initialization.binaryFiles`. Each maps virtual paths to bundle files, preserving
 the original bytes. The top-level mappings supply PDF jobs separately.
 Each job accepts up to 1,024 dependencies. Initialization also accepts
-`inputMode`, `pdftexCompat`, `searchRoots`, `managedOutputs`, `clock`, and `maxTokens`.
+`inputMode`, `pdftexCompat`, `searchRoots`, `managedOutputs`, `clock`, `maxTokens`,
+and `codeLimits`.
+Initialization and saved-format jobs accept `codeLimits` (`native`, `tex82`,
+or `etex`) when the module exports `latech_source_code_limits_abi_version() === 1`.
+Captured formats retain the choice; a job that passes a different value fails
+with the native `options` error before TeX execution.
 
 ### Create a format from JavaScript
 

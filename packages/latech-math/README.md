@@ -230,7 +230,10 @@ upload. Supply dependencies through `files`, `binaryFiles`, and `searchRoots`.
 Initialization shares the source PDF job's `clock` and `managedOutputs` options.
 The upload allows 64 MiB total, up to 1,024 virtual files in addition to
 the main input, and up to 64 search roots. Set `maxTokens` to an integer
-between 1 and 512,000,000.
+between 1 and 512,000,000. Set `codeLimits` to `"native"`, `"tex82"`, or
+`"etex"` to select numeric character and register bounds like the native
+driver's `--code-limits` option. The default is `"native"`, and the saved
+format retains the choice.
 
 The default `inputMode` is `"unicode"`. For `"classic-bytes"`, supply the original
 `Uint8Array` values for `source` and text files to preserve non-UTF-8 bytes.
@@ -238,19 +241,24 @@ JavaScript strings always encode as UTF-8. Setting `pdftexCompat: true` selects
 `"classic-bytes"` and conflicts with an explicit `"unicode"` mode.
 
 `CompiledSourceFormat` contains the virtual output `path`, an independent
-`Uint8Array` of `bytes`, the effective `inputMode`, the initialization
-`tokenCount`, and the initialization `sourceMap`. Release any retained format
-with `format.dispose()` before capturing another one. The module-level
-`makeSourceFormat` uses the engine returned by `await init()`. On older WASM
-modules, `supportsSourceFormatCapture` is false and capture throws a
-`ParseError` with code `sourceFormatCaptureUnavailable`.
+`Uint8Array` of `bytes`, the effective `inputMode` and `codeLimits`, the
+initialization `tokenCount`, and the initialization `sourceMap`. Release any
+retained format with `format.dispose()` before capturing another one. The
+module-level `makeSourceFormat` uses the engine returned by `await init()`. On
+older WASM modules, `supportsSourceFormatCapture` is false and capture throws a
+`ParseError` with code `sourceFormatCaptureUnavailable`. Modules without
+`latech_source_code_limits_abi_version() === 1` report
+`supportsSourceCodeLimits` as false and reject an explicit `codeLimits` with a
+`ParseError` code `sourceCodeLimitsUnavailable`; omitting it keeps the default
+native limits.
 
 ## Source-format DVI
 
 `compileSourceDvi(request)` writes classic DVI from the final TeX shipouts.
-Use a saved format with the same virtual inputs, pass controls, and upload
-limits as [source-format PDFs](#source-format-pdfs). Set `\pdfoutput` to zero
-or leave it unset. A positive value at shipout or a job with no pages fails.
+Use a saved format with the same virtual inputs, pass controls, `codeLimits`
+assertion, and upload limits as [source-format PDFs](#source-format-pdfs). Set
+`\pdfoutput` to zero or leave it unset. A positive value at shipout or a job
+with no pages fails.
 
 ```typescript
 const format = engine.makeSourceFormat({ source: String.raw`\catcode123=1 \catcode125=2 \dump` });
@@ -344,6 +352,10 @@ Both inline and retained source formats run one TeX pass by default. Set
 from 2 to 16. Automatic builds return the number of TeX passes in `passCount`.
 A clean project can reuse files created during the request, such as
 `main.aux` and `main.out`, without listing them in `managedOutputs`.
+Source jobs inherit the format's numeric code limits. Pass `codeLimits` equal
+to the saved value to assert it explicitly, or omit it. A different value
+fails before TeX execution with a `ParseError` code `options`, matching the
+native driver's saved-limit check.
 
 Set `bibtex: true` to run BibTeX and enable automatic passes. Supply the
 `.bib` database and `.bst` style in `files` or `binaryFiles`. Include their
@@ -436,9 +448,15 @@ ordinary JSON envelope and binary result. The upload belongs to that request.
 
 For capture, check `latech_source_capture_abi_version() === 1` in addition
 to the source ABI. Use the same job upload with operation `makeSourceFormat`
-and omit `format`. The JSON result contains `path`, `inputMode`, `tokenCount`,
-and `sourceMap`. Copy the snapshot from `latech_binary_ptr()` using
-`latech_binary_len()` before the next request.
+and omit `format`. The JSON result contains `path`, `inputMode`, `codeLimits`,
+`tokenCount`, and `sourceMap`. Copy the snapshot from `latech_binary_ptr()`
+using `latech_binary_len()` before the next request.
+
+When `latech_source_code_limits_abi_version() === 1`, `makeSourceFormat`,
+`compileSourcePdf`, and `compileSourceDvi` accept a JSON `codeLimits` string
+(`native`, `tex82`, or `etex`). Capture selects the saved limits. Source jobs
+compare the value with the format's saved limits and reject a mismatch with
+error code `options`. Older modules reject the field.
 
 For `compilePdf` binary inputs, check
 `latech_compile_pdf_source_abi_version() === 1` in addition to the source ABI.

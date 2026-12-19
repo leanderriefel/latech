@@ -2,8 +2,8 @@
 //! portable native bytes and leaves no decoded format in the instance.
 
 use super::{
-    MAX_FORMAT_INPUT, MAX_SOURCE_INPUT, ProjectFiles, Upload, path_field, source_error,
-    token_budget, virtual_path,
+    MAX_FORMAT_INPUT, MAX_SOURCE_INPUT, ProjectFiles, Upload, code_limits, code_limits_name,
+    path_field, source_error, token_budget, virtual_path,
 };
 use crate::{
     BridgeError, Object, Value, bool_field, failure, known_fields, map_json_with_expansions,
@@ -52,10 +52,12 @@ pub(crate) fn capture(options: &Object, bytes: &[u8]) -> Result<(Value, Vec<u8>)
             "inputMode",
             "pdftexCompat",
             "outputPath",
+            "codeLimits",
         ],
     )?;
     let compat = bool_field(options, "pdftexCompat", false)?;
     let mode = parse_mode(options, compat)?;
+    let limits = code_limits(options)?;
     let budget = token_budget(options, MAX_CAPTURE_TOKENS)?;
     let path = virtual_path(match options.get("path") {
         Some(value) => path_field(value, "path")?,
@@ -77,6 +79,10 @@ pub(crate) fn capture(options: &Object, bytes: &[u8]) -> Result<(Value, Vec<u8>)
     let mut engine = TexEngine::initialization_with_source(source, mode, &mut files)
         .map_err(|error| failure("compile", error.message))?;
     let invalid = |message| failure("options", message);
+    if let Some(limits) = limits {
+        engine.set_code_limits(limits).map_err(invalid)?;
+    }
+    let applied_limits = engine.code_limits();
     if compat {
         engine.enable_pdftex_compatibility().map_err(invalid)?;
     }
@@ -106,6 +112,7 @@ pub(crate) fn capture(options: &Object, bytes: &[u8]) -> Result<(Value, Vec<u8>)
                 TexInputMode::ClassicBytes => "classic-bytes",
             })?,
         ),
+        ("codeLimits", string(code_limits_name(applied_limits))?),
         ("tokenCount", token_count.into()),
         (
             "sourceMap",

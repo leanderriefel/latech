@@ -9,8 +9,8 @@
 use std::{collections::BTreeMap, rc::Rc};
 
 use latech_core::{
-    BinarySource, CompileError, MAX_TOKEN_BUDGET, MemoryFiles, Origin, SourceMap, TexFormat,
-    TexInputMode,
+    BinarySource, CompileError, MAX_TOKEN_BUDGET, MemoryFiles, Origin, SourceMap, TexCodeLimits,
+    TexFormat, TexInputMode,
 };
 use latech_pdf::{
     IndexedPdfResource, PdfResource, SourceBackend, SourceExecution, SourcePaint, SourcePaintError,
@@ -51,6 +51,12 @@ pub extern "C" fn latech_source_format_abi_version() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_max_source_input_len() -> u32 {
     MAX_SOURCE_INPUT as u32
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_source_code_limits_abi_version() -> u32 {
+    1
 }
 
 #[allow(unsafe_code)]
@@ -433,6 +439,29 @@ fn source_error(error: CompileError, map: &mut SourceMap) -> BridgeError {
     project_error_with_expansions(error, map, false)
 }
 
+pub(super) fn code_limits(options: &Object) -> Result<Option<TexCodeLimits>, BridgeError> {
+    options
+        .get("codeLimits")
+        .map(|value| match value.as_str() {
+            Some("native") => Ok(TexCodeLimits::Native),
+            Some("tex82") => Ok(TexCodeLimits::Tex82),
+            Some("etex") => Ok(TexCodeLimits::Etex),
+            _ => Err(failure(
+                "options",
+                "codeLimits must be native, tex82 or etex",
+            )),
+        })
+        .transpose()
+}
+
+pub(super) fn code_limits_name(limits: TexCodeLimits) -> &'static str {
+    match limits {
+        TexCodeLimits::Native => "native",
+        TexCodeLimits::Tex82 => "tex82",
+        TexCodeLimits::Etex => "etex",
+    }
+}
+
 fn token_budget(options: &Object, maximum: usize) -> Result<Option<usize>, BridgeError> {
     options
         .get("maxTokens")
@@ -502,6 +531,7 @@ pub(super) fn compile(
         "bibtex",
         "maxTokens",
         "clock",
+        "codeLimits",
     ];
     if matches!(target, Target::Pdf) {
         fields.extend([
@@ -552,11 +582,18 @@ pub(super) fn compile(
     };
     let (format_path, format_byte_len) = requested.identity();
     let max_tokens = token_budget(options, MAX_SOURCE_TOKENS)?.unwrap_or(MAX_TOKEN_BUDGET);
+    let requested_code_limits = code_limits(options)?;
     let paint = match target {
         Target::Pdf => Some(paint_options(options)?),
         Target::Dvi => None,
     };
     let format = requested.decode()?;
+    if requested_code_limits.is_some_and(|limits| limits != format.code_limits()) {
+        return Err(failure(
+            "options",
+            "codeLimits conflicts with the native format's saved code limits",
+        ));
+    }
     let (mut files, source) =
         ProjectFiles::new(options, &mut input, &path, format_path, format.input_mode())?;
     let mut passes = Passes::new(options, &path, &mut files)?;

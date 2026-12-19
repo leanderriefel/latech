@@ -82,6 +82,15 @@ await check("module-level-source-format-handle", async () => {
     const snapshot = makeSourceFormat({ source: MINIMAL_INIT });
     assert.equal(snapshot.bytes instanceof Uint8Array, true);
     assert.equal(snapshot.bytes.byteLength > 0, true);
+    if (engine.supportsSourceCodeLimits) {
+      const limited = makeSourceFormat({ source: MINIMAL_INIT, codeLimits: "tex82" });
+      assert.equal(limited.codeLimits, "tex82");
+      const conflict = await failure(() => compileSourcePdf({
+        format: limited, source: SHIPOUT, codeLimits: "native",
+      }));
+      assert.equal(conflict instanceof ParseError, true);
+      assert.equal(conflict.code, "options");
+    }
     const handle = loadSourceFormat({ path: "./formats/../kernel.ltf", bytes: snapshot.bytes });
     assert.equal(handle.path, "kernel.ltf");
     assert.equal(handle.byteLength, snapshot.bytes.byteLength);
@@ -448,6 +457,106 @@ await check("source-project-resource-limits", async () => {
     assert.equal(captureTooLarge instanceof TypeError, true);
     assert.match(captureTooLarge.message, /512000000/);
     return { accepted: 3, rejected: cases.length + 1 };
+  } finally {
+    engine.dispose();
+  }
+});
+
+await check("source-code-limits", async () => {
+  const engine = await createLatechMath(wasmPath);
+  try {
+    if (!engine.supportsSourceCodeLimits) {
+      const snapshot = engine.makeSourceFormat({ source: MINIMAL_INIT });
+      assert.equal(snapshot.codeLimits, "native");
+      await expectParseError(
+        () => engine.makeSourceFormat({ source: MINIMAL_INIT, codeLimits: "tex82" }),
+        "sourceCodeLimitsUnavailable",
+      );
+      await expectParseError(() => engine.compileSourcePdf({
+        format: snapshot, source: SHIPOUT, codeLimits: "tex82",
+      }), "sourceCodeLimitsUnavailable");
+      return { supported: false };
+    }
+    const countInit = String.raw`\catcode123=1 \catcode125=2 \count300=7 \dump`;
+    const charInit = String.raw`\catcode123=1 \catcode125=2 \catcode256=11 \dump`;
+    const countJob = String.raw`\count300=5 \shipout\vbox{\hrule width 20pt height 2pt}\end`;
+    const charJob = String.raw`\catcode256=11 \shipout\vbox{\hrule width 20pt height 2pt}\end`;
+    assert.equal(engine.makeSourceFormat({ source: MINIMAL_INIT }).codeLimits, "native");
+    const formats = {};
+    for (const mode of ["native", "tex82", "etex"]) {
+      const minimal = engine.makeSourceFormat({ source: MINIMAL_INIT, codeLimits: mode });
+      assert.equal(minimal.codeLimits, mode);
+      formats[mode] = minimal;
+      const countCapture = () => engine.makeSourceFormat({ source: countInit, codeLimits: mode });
+      if (mode === "tex82") {
+        const error = await expectParseError(countCapture, "compile");
+        assert.match(error.message, /\\count register index must be 0\.\.255/);
+      } else {
+        assert.equal(countCapture().codeLimits, mode);
+      }
+      const charCapture = () => engine.makeSourceFormat({ source: charInit, codeLimits: mode });
+      if (mode === "native") {
+        assert.equal(charCapture().codeLimits, mode);
+      } else {
+        const error = await expectParseError(charCapture, "compile");
+        assert.match(error.message, /Bad character code \(256\): character code must be 0\.\.255/);
+      }
+    }
+    const compilePdf = (mode, source, codeLimits = mode) => engine.compileSourcePdf({
+      format: formats[mode], source, codeLimits,
+    });
+    const compileDvi = (mode, source, codeLimits = mode) => engine.compileSourceDvi({
+      format: formats[mode], source, codeLimits,
+    });
+    assert.equal(compilePdf("native", countJob).pageCount, 1);
+    assert.equal(compilePdf("etex", countJob).pageCount, 1);
+    assert.equal(compileDvi("native", countJob).pageCount, 1);
+    assert.equal(compileDvi("etex", countJob).pageCount, 1);
+    const tex82Count = await expectParseError(() => compilePdf("tex82", countJob), "compile");
+    assert.match(tex82Count.message, /\\count register index must be 0\.\.255/);
+    const tex82Dvi = await expectParseError(() => compileDvi("tex82", countJob), "compile");
+    assert.match(tex82Dvi.message, /\\count register index must be 0\.\.255/);
+    assert.equal(compilePdf("native", charJob).pageCount, 1);
+    for (const mode of ["tex82", "etex"]) {
+      const error = await expectParseError(() => compilePdf(mode, charJob), "compile");
+      assert.match(error.message, /Bad character code \(256\): character code must be 0\.\.255/);
+      const dviError = await expectParseError(() => compileDvi(mode, charJob), "compile");
+      assert.match(dviError.message, /Bad character code \(256\): character code must be 0\.\.255/);
+    }
+    assert.equal(engine.compileSourcePdf({ format: formats.native, source: countJob }).pageCount, 1);
+    const inherited = await expectParseError(
+      () => engine.compileSourcePdf({ format: formats.tex82, source: countJob }),
+      "compile",
+    );
+    assert.match(inherited.message, /\\count register index must be 0\.\.255/);
+    assert.equal(compilePdf("tex82", SHIPOUT, "tex82").pageCount, 1);
+    assert.equal(compileDvi("tex82", SHIPOUT, "tex82").pageCount, 1);
+    for (const action of [
+      () => compilePdf("tex82", SHIPOUT, "native"),
+      () => compileDvi("tex82", SHIPOUT, "etex"),
+    ]) {
+      await expectParseError(action, "options", "codeLimits conflicts with the native format's saved code limits");
+    }
+    const handle = engine.loadSourceFormat({ path: "./limits.ltf", bytes: formats.etex.bytes });
+    try {
+      assert.equal(handle.compileSourcePdf({ source: SHIPOUT, codeLimits: "etex" }).pageCount, 1);
+      assert.equal(handle.compileSourceDvi({ source: SHIPOUT, codeLimits: "etex" }).pageCount, 1);
+      await expectParseError(() => handle.compileSourcePdf({
+        source: SHIPOUT, codeLimits: "tex82",
+      }), "options", "codeLimits conflicts with the native format's saved code limits");
+    } finally {
+      handle.dispose();
+    }
+    for (const action of [
+      () => engine.makeSourceFormat({ source: MINIMAL_INIT, codeLimits: "tex82x" }),
+      () => engine.compileSourcePdf({ format: formats.native, source: SHIPOUT, codeLimits: "tex82x" }),
+      () => engine.compileSourceDvi({ format: formats.native, source: SHIPOUT, codeLimits: "tex82x" }),
+    ]) {
+      const error = await failure(action);
+      assert.equal(error instanceof TypeError, true);
+      assert.match(error.message, /codeLimits/);
+    }
+    return { supported: true, profiles: ["native", "tex82", "etex"], jobCases: 14 };
   } finally {
     engine.dispose();
   }

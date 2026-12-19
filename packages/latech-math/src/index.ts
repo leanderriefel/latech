@@ -150,6 +150,7 @@ export interface SourcePdfPaper {
   offsetXSp?: number;
   offsetYSp?: number;
 }
+export type SourceCodeLimits = "native" | "tex82" | "etex";
 export interface SourcePdfRequest {
   /** Main TeX source as Unicode text or the original input bytes. */
   source: string | Uint8Array;
@@ -183,6 +184,8 @@ export interface SourcePdfRequest {
   /** Run BibTeX with virtual .bib and .bst inputs and enable reruns. */
   bibtex?: boolean;
   maxTokens?: number;
+  /** Numeric character/register bounds. Capture selects them; a saved-format job asserts the saved value. */
+  codeLimits?: SourceCodeLimits;
   clock?: JobClock;
   paper?: SourcePdfPaper;
 }
@@ -198,6 +201,7 @@ export type SourceFormatRequest = Pick<SourcePdfRequest, typeof sourceProjectFie
 );
 export type CompiledSourceFormat = SourcePdfRequest["format"] & {
   inputMode: CompiledSourcePdf["inputMode"];
+  codeLimits: SourceCodeLimits;
   tokenCount: number;
   sourceMap: SourceMap;
 };
@@ -478,6 +482,7 @@ interface SourcePdfExports extends NativeExports {
   latech_max_source_input_len(): number;
   latech_source_input_begin(length: number): number;
   latech_source_input_ptr(): number;
+  latech_source_code_limits_abi_version?(): number;
 }
 interface SourceFormatExports extends SourcePdfExports {
   latech_source_format_abi_version(): number;
@@ -525,7 +530,7 @@ const sourcePdfExportedFunctions = [
   "latech_source_input_begin", "latech_source_input_ptr",
 ] as const;
 const sourceProjectFields = [
-  "source", "path", "files", "binaryFiles", "searchRoots", "managedOutputs", "maxTokens", "clock",
+  "source", "path", "files", "binaryFiles", "searchRoots", "managedOutputs", "maxTokens", "codeLimits", "clock",
 ] as const;
 const sourceFormatRequestFields = [...sourceProjectFields, "inputMode", "pdftexCompat", "outputPath"] as const;
 const sourceJobFields = [...sourceProjectFields, "rerun", "maxPasses", "bibtex"] as const;
@@ -706,6 +711,11 @@ function supportsSourceFormatUpload(native: SourceFormatExports): native is Sour
     && native.latech_source_format_upload_abi_version() === 1;
 }
 
+function supportsSourceCodeLimits(native: SourcePdfExports): boolean {
+  return typeof native.latech_source_code_limits_abi_version === "function"
+    && native.latech_source_code_limits_abi_version() === 1;
+}
+
 function sourceUpload(plan: SourceUploadPlan) {
   const native = plan.native;
   const maxBytes = plan.kind === "job" ? native.latech_max_source_input_len() : plan.native.latech_max_source_format_input_len();
@@ -808,6 +818,13 @@ function checkedTokenBudget(value: unknown, limit: number): number | undefined {
   }
   return value as number | undefined;
 }
+function checkedCodeLimits(value: unknown): SourceCodeLimits | undefined {
+  if (value === undefined) return undefined;
+  if (value !== "native" && value !== "tex82" && value !== "etex") {
+    throw new TypeError('codeLimits must be "native", "tex82", or "etex"');
+  }
+  return value;
+}
 function withLtfExtension(path: string): string {
   const slash = path.lastIndexOf("/");
   const file = path.slice(slash + 1);
@@ -905,7 +922,7 @@ function addSourceProject(project: SourceProjectMetadata, add: ReturnType<typeof
 function sourceFormatOptions(value: unknown) {
   const compiled = typeof value === "object" && value !== null
     && "inputMode" in value && "tokenCount" in value && "sourceMap" in value;
-  const format = objectOptions(value, compiled ? ["path", "bytes", "inputMode", "tokenCount", "sourceMap"] : ["path", "bytes"]);
+  const format = objectOptions(value, compiled ? ["path", "bytes", "inputMode", "codeLimits", "tokenCount", "sourceMap"] : ["path", "bytes"]);
   const path = format.path;
   if (typeof path !== "string") throw new TypeError("format.path must be a string");
   return { path: virtualPath(path), bytes: format.bytes };
@@ -919,6 +936,10 @@ function sourceFormatPlan(request: unknown, native: SourcePdfExports) {
   }
   const pdftexCompat = optionalBoolean(checked, "pdftexCompat");
   if (pdftexCompat && inputMode === "unicode") throw new TypeError('pdftexCompat requires "classic-bytes" input');
+  const codeLimits = checkedCodeLimits(checked.codeLimits);
+  if (codeLimits !== undefined && !supportsSourceCodeLimits(native)) {
+    throw new ParseError({ code: "sourceCodeLimitsUnavailable", message: "This Latech WASM module cannot select source code limits", notes: [] });
+  }
   const maxTokens = checkedTokenBudget(checked.maxTokens, MAX_FORMAT_TOKENS);
   const mainPath = checkedMainPath(checked.path, "init.tex");
   if (outputPath !== undefined && typeof outputPath !== "string") throw new TypeError("outputPath must be a string");
@@ -928,7 +949,7 @@ function sourceFormatPlan(request: unknown, native: SourcePdfExports) {
   return finish({
     operation: "makeSourceFormat",
     ...addSourceProject(project, add),
-    inputMode, pdftexCompat, outputPath,
+    inputMode, pdftexCompat, outputPath, codeLimits,
   });
 }
 
@@ -969,6 +990,10 @@ function sourceJobPlan(operation: SourceOperation, request: unknown, native: Sou
     throw new TypeError("maxPasses must be an integer in 2..16");
   }
   const maxTokens = checkedTokenBudget(checked.maxTokens, MAX_SOURCE_TOKENS);
+  const codeLimits = checkedCodeLimits(checked.codeLimits);
+  if (codeLimits !== undefined && !supportsSourceCodeLimits(native)) {
+    throw new ParseError({ code: "sourceCodeLimitsUnavailable", message: "This Latech WASM module cannot select source code limits", notes: [] });
+  }
   const paint = operation === "compileSourcePdf" ? sourcePaintOptions(checked) : undefined;
   const project = sourceProjectMetadata(checked, formatPath, mainPath, maxTokens);
   const rerun = optionalBoolean(checked, "rerun");
@@ -982,6 +1007,7 @@ function sourceJobPlan(operation: SourceOperation, request: unknown, native: Sou
     rerun,
     maxPasses,
     bibtex,
+    codeLimits,
   });
 }
 function mathOptions(options: Record<string, unknown>): MathOptions {
@@ -1051,6 +1077,7 @@ export class LatechMath {
   get supportsSourceDvi(): boolean { return this.sourceDviNative !== undefined; }
   get supportsSourceFormatCapture(): boolean { return this.sourceCaptureNative !== undefined; }
   get supportsSourceFormatHandles(): boolean { return this.sourceFormatNative !== undefined; }
+  get supportsSourceCodeLimits(): boolean { return this.sourceNative !== undefined && supportsSourceCodeLimits(this.sourceNative); }
   get supportsCompilePdfSourceUpload(): boolean { return compilePdfUploadNative(this.native) !== undefined; }
 
   private bytes(pointer: number, length: number, limit: number): Uint8Array {
@@ -1305,8 +1332,8 @@ export class LatechMath {
         throw new ParseError({ code: "sourceFormatCaptureUnavailable", message: "This Latech WASM module cannot capture source formats", notes: [] });
       }
       const { manifest, input } = sourceFormatPlan(request, native);
-      const { result, binary } = this.executeRequest<Omit<CompiledSourceFormat, "bytes">>(manifest, input);
-      return { ...result, bytes: binary };
+      const { result, binary } = this.executeRequest<Omit<CompiledSourceFormat, "bytes" | "codeLimits"> & { codeLimits?: SourceCodeLimits }>(manifest, input);
+      return { ...result, codeLimits: result.codeLimits ?? "native", bytes: binary };
     });
   }
 

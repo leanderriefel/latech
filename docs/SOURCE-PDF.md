@@ -1026,7 +1026,11 @@ Formats retain their selected mode and reject a conflicting override.
 For `source-pdf` and `source-dvi`, `--code-limits native|tex82|etex` selects
 [numeric character and register bounds](NATIVE-FORMAT.md#numeric-code-limits)
 separately. Fresh jobs and `--init` default to `native`. Jobs using `--format`
-inherit the saved limits and reject conflicting values.
+inherit the saved limits and reject conflicting values. The TypeScript/WASM
+source API accepts the same choices as `codeLimits` on `makeSourceFormat`.
+Saved-format jobs inherit the choice and accept a matching `codeLimits`
+assertion; a conflicting value fails with a `ParseError` code `options` before
+execution.
 
 Classic mode also accepts non-UTF-8 main files, includes and numbered read
 streams through the physical-source provider API. `MemoryFiles::insert_bytes`
