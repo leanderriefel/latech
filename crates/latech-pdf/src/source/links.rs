@@ -1,7 +1,7 @@
 use super::Geometry;
 use crate::pdfmark::{
-    Annotation, Destination, Link, LinkTarget, PdfMark, SourcePdfMarks, StructureDestinationTarget,
-    View,
+    ActionStep, Annotation, Destination, Link, LinkTarget, PdfMark, SourcePdfMarks,
+    StructureDestinationTarget, View,
 };
 use latech_core::{PdfDestinationView, PdfStructureDestinationTarget, ShippedPdfMark};
 
@@ -80,7 +80,13 @@ pub(super) fn append(
                     struct_parent: link.struct_parent,
                     structure: link.structure.clone(),
                     action_structure: link.action_structure.clone(),
-                    action_next: link.action_next.clone(),
+                    action_has_type: false,
+                    action_next: link
+                        .action_next
+                        .iter()
+                        .cloned()
+                        .map(ActionStep::Core)
+                        .collect(),
                     entries: link.entries.clone(),
                     additional_actions: link.additional_actions.clone(),
                     annotation: None,

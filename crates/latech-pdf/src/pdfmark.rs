@@ -156,10 +156,22 @@ pub(super) struct Link {
     pub target: LinkTarget,
     pub structure: Option<PdfDestinationKey>,
     pub action_structure: Option<PdfActionStructureDestination>,
-    pub action_next: Vec<PdfActionStep>,
+    pub action_has_type: bool,
+    pub action_next: Vec<ActionStep>,
     pub entries: Option<PdfEntries>,
     pub additional_actions: Vec<PdfAnnotationAdditionalAction>,
     pub annotation: Option<NamedAnnotation>,
+}
+
+pub(super) enum ActionStep {
+    Core(PdfActionStep),
+    PostScript(Box<ParsedAction>),
+}
+
+pub(super) struct ParsedAction {
+    pub target: LinkTarget,
+    pub has_type: bool,
+    pub next: Vec<ActionStep>,
 }
 
 pub(super) struct Annotation {
@@ -204,6 +216,7 @@ pub(super) enum ArticleDestination {
 pub(super) struct ArticleAction {
     pub destination: ArticleDestination,
     pub file: Option<Vec<u8>>,
+    pub bead: Option<u32>,
 }
 
 impl LinkTarget {
@@ -298,14 +311,19 @@ impl LinkTarget {
         numeric_objects: &BTreeMap<u32, u32>,
         structure_id: Option<u32>,
         action_structure: Option<&PdfActionStructureDestination>,
-        action_next: &[PdfActionStep],
+        action_has_type: bool,
+        action_next: &[ActionStep],
         threads: &ThreadTable,
         objects: &crate::source_objects::NumberedObjects<'_>,
     ) -> Result<(), String> {
         match self {
             LinkTarget::NoAction => Err("PDF link annotation has no action target".into()),
             LinkTarget::Named(name) => {
-                if structure_id.is_some() || action_structure.is_some() || !action_next.is_empty() {
+                if structure_id.is_some()
+                    || action_structure.is_some()
+                    || action_has_type
+                    || !action_next.is_empty()
+                {
                     return Err("PDF structure destination requires a /GoTo link target".to_owned());
                 }
                 body.extend_from_slice(b" /Dest ");
@@ -313,7 +331,11 @@ impl LinkTarget {
                 Ok(())
             }
             LinkTarget::ActionObject(source) => {
-                if structure_id.is_some() || action_structure.is_some() || !action_next.is_empty() {
+                if structure_id.is_some()
+                    || action_structure.is_some()
+                    || action_has_type
+                    || !action_next.is_empty()
+                {
                     return Err("PDF structure destination requires a /GoTo link target".to_owned());
                 }
                 validate_action_object(
@@ -331,7 +353,7 @@ impl LinkTarget {
             _ => {
                 body.extend_from_slice(b" /A ");
                 let mut stack = BTreeSet::new();
-                write_action_dict(
+                write_mark_action_dict(
                     body,
                     self,
                     pages,
@@ -343,7 +365,7 @@ impl LinkTarget {
                     threads,
                     objects,
                     &mut stack,
-                    false,
+                    action_has_type,
                 )
             }
         }
@@ -351,7 +373,7 @@ impl LinkTarget {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn write_action_dict(
+fn write_action_fields(
     body: &mut Vec<u8>,
     target: &LinkTarget,
     pages: &[(u32, u32)],
@@ -359,10 +381,8 @@ fn write_action_dict(
     numeric_objects: &BTreeMap<u32, u32>,
     structure_id: Option<u32>,
     action_structure: Option<&PdfActionStructureDestination>,
-    action_next: &[PdfActionStep],
     threads: &ThreadTable,
     objects: &crate::source_objects::NumberedObjects<'_>,
-    stack: &mut BTreeSet<u32>,
     has_type: bool,
 ) -> Result<(), String> {
     let require_no_structure = || {
@@ -595,7 +615,78 @@ fn write_action_dict(
             }
         }
     }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_action_dict(
+    body: &mut Vec<u8>,
+    target: &LinkTarget,
+    pages: &[(u32, u32)],
+    destinations: &BTreeMap<Vec<u8>, Destination>,
+    numeric_objects: &BTreeMap<u32, u32>,
+    structure_id: Option<u32>,
+    action_structure: Option<&PdfActionStructureDestination>,
+    action_next: &[PdfActionStep],
+    threads: &ThreadTable,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+    stack: &mut BTreeSet<u32>,
+    has_type: bool,
+) -> Result<(), String> {
+    write_action_fields(
+        body,
+        target,
+        pages,
+        destinations,
+        numeric_objects,
+        structure_id,
+        action_structure,
+        threads,
+        objects,
+        has_type,
+    )?;
     write_action_next(
+        body,
+        action_next,
+        pages,
+        destinations,
+        numeric_objects,
+        threads,
+        objects,
+        stack,
+    )?;
+    body.extend_from_slice(b" >>");
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_mark_action_dict(
+    body: &mut Vec<u8>,
+    target: &LinkTarget,
+    pages: &[(u32, u32)],
+    destinations: &BTreeMap<Vec<u8>, Destination>,
+    numeric_objects: &BTreeMap<u32, u32>,
+    structure_id: Option<u32>,
+    action_structure: Option<&PdfActionStructureDestination>,
+    action_next: &[ActionStep],
+    threads: &ThreadTable,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+    stack: &mut BTreeSet<u32>,
+    has_type: bool,
+) -> Result<(), String> {
+    write_action_fields(
+        body,
+        target,
+        pages,
+        destinations,
+        numeric_objects,
+        structure_id,
+        action_structure,
+        threads,
+        objects,
+        has_type,
+    )?;
+    write_mark_action_next(
         body,
         action_next,
         pages,
@@ -698,6 +789,9 @@ fn write_article_action(
             }
         }
     }
+    if let Some(bead) = action.bead {
+        put!(out, " /B {bead}");
+    }
     Ok(())
 }
 
@@ -794,6 +888,92 @@ fn write_action_step(
             put!(body, "{id} 0 R");
             Ok(())
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_mark_action_next(
+    body: &mut Vec<u8>,
+    next: &[ActionStep],
+    pages: &[(u32, u32)],
+    destinations: &BTreeMap<Vec<u8>, Destination>,
+    numeric_objects: &BTreeMap<u32, u32>,
+    threads: &ThreadTable,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+    stack: &mut BTreeSet<u32>,
+) -> Result<(), String> {
+    if next.is_empty() {
+        return Ok(());
+    }
+    body.extend_from_slice(b" /Next ");
+    if next.len() == 1 {
+        return write_mark_action_step(
+            body,
+            &next[0],
+            pages,
+            destinations,
+            numeric_objects,
+            threads,
+            objects,
+            stack,
+        );
+    }
+    body.push(b'[');
+    for (index, step) in next.iter().enumerate() {
+        if index != 0 {
+            body.push(b' ');
+        }
+        write_mark_action_step(
+            body,
+            step,
+            pages,
+            destinations,
+            numeric_objects,
+            threads,
+            objects,
+            stack,
+        )?;
+    }
+    body.push(b']');
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_mark_action_step(
+    body: &mut Vec<u8>,
+    step: &ActionStep,
+    pages: &[(u32, u32)],
+    destinations: &BTreeMap<Vec<u8>, Destination>,
+    numeric_objects: &BTreeMap<u32, u32>,
+    threads: &ThreadTable,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+    stack: &mut BTreeSet<u32>,
+) -> Result<(), String> {
+    match step {
+        ActionStep::Core(step) => write_action_step(
+            body,
+            step,
+            pages,
+            destinations,
+            numeric_objects,
+            threads,
+            objects,
+            stack,
+        ),
+        ActionStep::PostScript(action) => write_mark_action_dict(
+            body,
+            &action.target,
+            pages,
+            destinations,
+            numeric_objects,
+            None,
+            None,
+            &action.next,
+            threads,
+            objects,
+            stack,
+            action.has_type,
+        ),
     }
 }
 
@@ -929,6 +1109,46 @@ fn scan_action_step_threads(
             stack,
             depth,
         ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_mark_action_step_threads(
+    step: &ActionStep,
+    threads: &mut ThreadTable,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+    next: &mut u32,
+    first_page_rect: Option<[f64; 4]>,
+    stack: &mut BTreeSet<u32>,
+    depth: usize,
+) -> Result<(), String> {
+    match step {
+        ActionStep::Core(step) => {
+            scan_action_step_threads(step, threads, objects, next, first_page_rect, stack, depth)
+        }
+        ActionStep::PostScript(action) => {
+            scan_link_target_threads(
+                &action.target,
+                threads,
+                objects,
+                next,
+                first_page_rect,
+                stack,
+                depth,
+            )?;
+            for step in &action.next {
+                scan_mark_action_step_threads(
+                    step,
+                    threads,
+                    objects,
+                    next,
+                    first_page_rect,
+                    stack,
+                    depth,
+                )?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -1443,7 +1663,8 @@ pub(super) struct Outline {
     pub target: LinkTarget,
     pub structure: Option<PdfDestinationKey>,
     pub action_structure: Option<PdfActionStructureDestination>,
-    pub action_next: Vec<PdfActionStep>,
+    pub action_has_type: bool,
+    pub action_next: Vec<ActionStep>,
     pub count: i32,
     pub flags: Option<u32>,
     pub color: Option<[f64; 3]>,
@@ -1697,7 +1918,7 @@ impl MarkWriter {
                         0,
                     )?;
                     for step in &link.action_next {
-                        scan_action_step_threads(
+                        scan_mark_action_step_threads(
                             step,
                             threads,
                             objects,
@@ -1758,7 +1979,7 @@ impl MarkWriter {
                 0,
             )?;
             for step in &outline.action_next {
-                scan_action_step_threads(
+                scan_mark_action_step_threads(
                     step,
                     threads,
                     objects,
@@ -1971,6 +2192,7 @@ impl MarkWriter {
                     if matches!(link.target, LinkTarget::NoAction) {
                         if link.structure.is_some()
                             || link.action_structure.is_some()
+                            || link.action_has_type
                             || !link.action_next.is_empty()
                         {
                             return Err(
@@ -1997,6 +2219,7 @@ impl MarkWriter {
                             &numeric_objects,
                             structure_id,
                             link.action_structure.as_ref(),
+                            link.action_has_type,
                             &link.action_next,
                             &threads,
                             objects,

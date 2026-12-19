@@ -553,9 +553,9 @@ fn postscript_article_threads_reject_malformed_inputs() {
         ),
         (
             format!(
-                "{page}\\special{{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /Subtype /Thread /D (x) /B 1 >> /ANN pdfmark}}}}\\end"
+                "{page}\\special{{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /Subtype /Thread /D (x) /Z 1 >> /ANN pdfmark}}}}\\end"
             ),
-            "unsupported pdfmark /Thread action key /B",
+            "unsupported pdfmark /Thread action key /Z",
         ),
         (
             format!(
@@ -565,9 +565,9 @@ fn postscript_article_threads_reject_malformed_inputs() {
         ),
         (
             format!(
-                "{page}\\special{{ps: mark /Title (x) /Action << /Subtype /URI /URI (https://example.test) >> /OUT pdfmark}}}}\\end"
+                "{page}\\special{{ps: mark /Title (x) /Action << /Subtype /Sound >> /OUT pdfmark}}}}\\end"
             ),
-            "unsupported /OUT pdfmark action: expected /GoTo, /Article or a /Thread action dictionary",
+            "unsupported pdfmark /Action subtype /Sound",
         ),
         (
             format!(

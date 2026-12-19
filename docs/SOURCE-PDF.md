@@ -1541,11 +1541,25 @@ can emit internal links, HTTP/HTTPS/mailto links, named destinations, flat
 bookmarks, document metadata and opening views. A flat bookmark accepts a named
 `/Dest`, including the bookmark package's explicit `/Action /GoTo` form, and
 `/SE {name}` referencing a linked named `/StructElem` object. The backend
-accepts `/Fit` and `/XYZ` views and three-number annotation
-borders. Link annotations can use `/Action << /S /GoTo /D (name) >>` to
-refer to a named destination defined in the document. Nested bookmarks,
-other annotation actions and forms remain unsupported through PostScript
-pdfmark.
+accepts `/Fit` and `/XYZ` views and three-number annotation borders. Link
+annotations and flat bookmarks accept bounded inline action dictionaries for
+local `/GoTo`, `/URI`, `/Named`, `/GoToR`, `/Launch`, `/JavaScript` and article
+`/Thread` actions. Action dictionaries accept `/S` or `/Subtype` (not both),
+an optional `/Type /Action` preserved in the output, and `/Next` holding one
+action dictionary or an array of 1 through 64 action dictionaries with chains
+at most 16 action dictionaries deep; chained actions are written inline.
+`/GoTo` requires `/D` naming a destination declared by `/DEST`. `/URI` requires
+an ASCII HTTP, HTTPS or mailto `/URI` and accepts an optional boolean `/IsMap`.
+`/Named` accepts
+`GoToPage`, `GoBack`, `Find` and `GoForward` in `/N`. `/GoToR` requires a
+nonempty file string `/F` and `/D` as a destination name or a zero-based
+`[page-index view]` array, with an optional `/NewWindow` boolean. `/Launch`
+requires `/F` and accepts optional `/NewWindow` and a bounded `/Win` dictionary
+with optional nonempty `/F`, `/P` and `/O /Open|/Print`. `/JavaScript`
+requires a byte-string `/JS`. Unsupported action subtypes, other action keys,
+empty or malformed views, empty `/Next` arrays and other annotation actions
+remain rejected. Nested bookmarks, forms and `/SD` structure destinations in
+PostScript action dictionaries remain unsupported through PostScript pdfmark.
 
 Article threads use `/ARTICLE` pdfmark beads with a required `/Title` byte
 string (1 through 255 bytes), a required four-number `/Rect`, and an optional
@@ -1565,14 +1579,16 @@ thread `/I` information dictionary; metadata on later beads is rejected.
 nonnegative zero-based article index, plus an optional `/File` remote PDF file
 string. `/ANN` link annotations and flat `/OUT` bookmarks accept that article
 action, and also accept a `/Thread` action dictionary as
-`<< /Subtype /Thread /D ... [/F (file)] >>` or the same form with `/S /Thread`
-(optional `/Type /Action` is preserved). Local title and index actions resolve
-to declared article threads and emit the article title string or thread
-dictionary reference; remote `/File` actions emit `/F` and the string or
-integer index without creating fallback threads. Mixing pdfmark article beads
-with native `\pdfthread` marks is rejected. `/Thread` action fields other than
-`/Subtype` or `/S`, `/D`, `/F`, and `/Type` (including `/B` and `/Next`) remain
-outside this bounded form.
+`<< /Subtype /Thread /D ... [/F (file)] [/B bead] [/Next ...] >>` or the same
+form with `/S /Thread` and optional `/Type /Action` (preserved). Local title
+and index actions resolve to declared article threads and emit the article
+title string or thread dictionary reference; remote `/File` actions emit `/F`
+and the string or integer index without creating fallback threads. `/B` is a
+nonnegative zero-based bead index preserved in the action dictionary, and
+`/Thread` actions also participate in the shared `/Next` chain grammar above.
+Mixing pdfmark article beads with native `\pdfthread` marks is rejected. Other
+`/Thread` fields and indirect bead dictionary references remain outside this
+bounded form.
 
 During setup before the first paint or page, `setpagedevice` accepts `/DocumentUUID` and
 `/InstanceUUID` strings containing 1–39 ASCII letters, digits, periods,

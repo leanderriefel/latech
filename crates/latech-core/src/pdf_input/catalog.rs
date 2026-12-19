@@ -258,6 +258,50 @@ impl StartView {
         Self::from_parts(&kind, &operands)
     }
 
+    /// Build a validated opening view from a literal view name and its
+    /// optional numeric operands (`None` encodes a PDF null).
+    pub fn from_pdf_view(kind: &str, operands: &[Option<f64>]) -> Result<Self, String> {
+        let count = view_operand_count(kind.as_bytes())
+            .ok_or_else(|| format!("unsupported PDF opening view /{kind}"))?;
+        if operands.len() != count {
+            return Err("PDF opening view has the wrong number of operands".into());
+        }
+        let mut values = Vec::with_capacity(count + 1);
+        values.push(Value::Name(Rc::from(kind.as_bytes())));
+        for (index, operand) in operands.iter().enumerate() {
+            let value = match operand {
+                None => Value::Null,
+                Some(number) => {
+                    let zoom = kind == "XYZ" && index == 2;
+                    if !number.is_finite()
+                        || number.abs() > f64::from(f32::MAX)
+                        || (zoom && *number < 0.0)
+                    {
+                        return Err("invalid PDF opening view coordinate or zoom".into());
+                    }
+                    if number.fract() == 0.0
+                        && *number >= i64::MIN as f64
+                        && *number <= i64::MAX as f64
+                    {
+                        Value::Integer(*number as i64)
+                    } else {
+                        let mut bytes = number.to_string().into_bytes();
+                        if bytes.iter().any(|byte| matches!(byte, b'e' | b'E')) {
+                            bytes = format!("{number:.12}")
+                                .trim_end_matches('0')
+                                .trim_end_matches('.')
+                                .as_bytes()
+                                .to_vec();
+                        }
+                        Value::Real(Rc::from(bytes))
+                    }
+                }
+            };
+            values.push(value);
+        }
+        Self::from_values(&values, "PDF view").map_err(|error| error.to_string())
+    }
+
     pub(super) fn from_values(values: &[Value], field: &str) -> PdfResult<Self> {
         let Some((kind, operands)) = values.split_first() else {
             return Err(format!("{field} requires a PDF view"));

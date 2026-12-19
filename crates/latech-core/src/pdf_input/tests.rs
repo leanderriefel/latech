@@ -1326,3 +1326,46 @@ fn thread_actions_parse_and_validate_bounded_dictionaries() {
         );
     }
 }
+
+#[test]
+fn start_view_constructor_validates_and_encodes_operands() {
+    let view = crate::pdf_catalog::StartView::from_pdf_view("Fit", &[]).unwrap();
+    assert_eq!(view.encoded(), b"/Fit");
+    let view = crate::pdf_catalog::StartView::from_pdf_view("XYZ", &[Some(10.0), Some(20.5), None])
+        .unwrap();
+    assert_eq!(view.encoded(), b"/XYZ 10 20.5 null");
+    let view = crate::pdf_catalog::StartView::from_pdf_view("FitH", &[Some(50.0)]).unwrap();
+    assert_eq!(view.encoded(), b"/FitH 50");
+    let view = crate::pdf_catalog::StartView::from_pdf_view(
+        "FitR",
+        &[Some(1.0), Some(2.0), Some(3.0), Some(4.0)],
+    )
+    .unwrap();
+    assert_eq!(view.encoded(), b"/FitR 1 2 3 4");
+    let view =
+        crate::pdf_catalog::StartView::from_pdf_view("XYZ", &[None, None, Some(0.0)]).unwrap();
+    assert_eq!(view.encoded(), b"/XYZ null null 0");
+
+    let invalid: &[(&str, &[Option<f64>], &str)] = &[
+        ("Bogus", &[], "unsupported PDF opening view /Bogus"),
+        (
+            "FitH",
+            &[],
+            "PDF opening view has the wrong number of operands",
+        ),
+        (
+            "FitR",
+            &[Some(1.0), Some(2.0), Some(3.0), None],
+            "invalid PDF opening view coordinate or zoom",
+        ),
+        (
+            "XYZ",
+            &[Some(1.0), Some(2.0), Some(-1.0)],
+            "invalid PDF opening view coordinate or zoom",
+        ),
+    ];
+    for (kind, operands, expected) in invalid {
+        let error = crate::pdf_catalog::StartView::from_pdf_view(kind, operands).unwrap_err();
+        assert!(error.contains(expected), "{kind} {operands:?}: {error}");
+    }
+}
