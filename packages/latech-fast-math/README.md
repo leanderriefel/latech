@@ -67,7 +67,14 @@ arguments such as `\frac\displaystyle{b}`, `\hat\tiny`, `\text\rm`, and
 `\boxed\tiny` produce KaTeX's empty style, size, or row wrapper, while
 primitive-argument forms such as `\sqrt\displaystyle`,
 `\mathop\displaystyle`, `\mathchoice\displaystyle{a}{b}{c}{d}`, and unbraced
-script bodies such as `x^\displaystyle` reject as in KaTeX.
+script bodies such as `x^\displaystyle` reject as in KaTeX. Unbraced
+argument positions follow KaTeX for spacing commands, internal helpers, and
+trusted commands: unusable command tokens reject directly after `\sqrt`, math
+class commands, scripts, accents, `\textcolor`, and `\boxed`, including
+`\sqrt\enskip`, `\mathord\enskip`, `x^\enskip`, `\hat\@binrel{x}{y}`, and
+`\boxed\@char{65}`. Primitive argument positions accept supported dot macros,
+so `x^\dots`, `\sqrt\dots`, and `\mathord\dots` bind like KaTeX, while `.`
+keeps its existing frozen literal markup.
 
 | Feature | Examples |
 | --- | --- |
@@ -113,7 +120,7 @@ script bodies such as `x^\displaystyle` reject as in KaTeX.
 | Sized delimiters | `\bigl\langle x\bigr\rangle`, `\Big.`, `\bigm|`, `\Bigg(` |
 | Modular arithmetic | `a\bmod b`, `a\pmod{n^2}`, `a\mod b`, `a\pod x`, `\pod\frac12` |
 | Negation | `\not\in`, `\not=`, `\not b` |
-| Extended symbols and spacing | `\square`, `\blacksquare`, `\measuredangle`, `\therefore`, `\owns`, `\eqsim`, `\bigsqcup`, `\oiint`, `\space`, `\nobreakspace`, `\allowbreak`, `\tmspace+{3mu}{.1667em}`, `\colon`, `\dots`, `\dotso`, `\dotsc`, `\dotsb`, `\dotsm`, `\dotsi`, `\dotsx`, `\DOTSI`, `\DOTSB`, `\DOTSX` |
+| Extended symbols and spacing | `\square`, `\blacksquare`, `\measuredangle`, `\therefore`, `\owns`, `\eqsim`, `\bigsqcup`, `\oiint`, `\space`, `\nobreakspace`, `\allowbreak`, `\tmspace+{3mu}{.1667em}`, `\colon`, `\dots`, `\dotso`, `\dotsc`, `\dotsb`, `\dotsm`, `\dotsi`, `\dotsx`, `\DOTSI`, `\DOTSB`, `\DOTSX`, `x^\dots` |
 | Local operator declarations | `\DeclareMathOperator{\rank}{rank}\rank A`, `\DeclareMathOperator*{\argmax}{arg\,max}\argmax_x f(x)` |
 | Accents and spacing | `\hat{x}`, `\vec{v}`, `\overline{AB}`, `\underline{x}`, `\'{e}`, `\~x`, `\textcircled{x}`, `\,`, `\!`, `\quad` |
 | Unicode tokens and operator labels | `😀`, `中`, `·`, `Α`, `ℂ`, `ℎ`, `𝒜`, `é`, `x` + U+0301, `😀` + U+0301, `\text{é}`, `\text{·}`, `\text{…}`, `\mathbf{é}`, `\operatorname{é}`, `\operatorname{😀}`, `\operatorname{x😀y}`, `\operatorname x` + U+0301 |
@@ -849,6 +856,14 @@ their KaTeX forms, and `\DOTSB`, `\DOTSI`, and `\DOTSX` produce no output.
 punctuation, or `$` where KaTeX does, but not before a comma for `\dotsc`.
 In text groups `\dots`, `\dotso`, `\dotsc`, `\dotsx`, and `\ldots` render the
 ellipsis; `\dotsb`, `\dotsm`, `\dotsi`, and `\cdots` reject as in KaTeX.
+Dot macros also work unbraced as primitive arguments and script bodies, so
+`x^\dots`, `x_\dots`, `x^\cdots`, `\sqrt\dots`, `\mathord\dots`,
+`\frac\dots2`, `\hat\dots`, `\textcolor{red}\dots`, and `\boxed\dots` match
+KaTeX. `\dotsi` expands to its thin-space ellipsis in lists and nonprimitive
+arguments, but rejects directly in primitive argument positions such as
+`x^\dotsi` and `\sqrt\dotsi` like KaTeX. The internal helpers `\@dotsord` and
+`\@dotsispacing` are hidden and reject as user commands; they only appear
+during internal dot expansion.
 
 `\tmspace` takes a sign and two braced arguments, as in
 `\tmspace+{3mu}{.1667em}` or `\tmspace-{3mu}{.1667em}`. Math mode uses the
@@ -1032,13 +1047,16 @@ unbraced primitive arguments such as `\pod\frac12` and `\pod\text{ab}` and
 script-only forms such as `\mod^2`, `\pod^2`, and `\pmod^2`; `\Set` and `\set`
 reject script-only and unbraced argument-consuming bodies as in KaTeX, and
 text-only control sequences inside `\operatorname` labels reject unless wrapped
-in `\text`. Some other unbraced argument positions still differ from KaTeX,
-including spacing or two-argument helper commands used directly after
-`\sqrt`, math class commands, scripts, accents, `\textcolor`, and `\boxed`
-(for example `\sqrt\enskip`, `\mathord\enskip`, `x^\enskip`,
-`\hat\@binrel{x}{y}`, and `\boxed\@char{65}`), and dot macros such as `x^\dots`
-bind scripts differently. `\arraystretch` remains a documented extension for
-table row stretching rather than a standalone KaTeX command. The optional centered `[c]` position
+in `\text`. Unbraced argument positions now match KaTeX for post-baseline
+spacing commands, internal `\@char`/`\@binrel` helpers, trusted commands, and
+dot macros across primitive and scanned argument positions, including
+`\sqrt\enskip`, `\mathord\enskip`, `x^\enskip`, `\hat\@binrel{x}{y}`,
+`\boxed\@char{65}`, and `x^\dots`. Older unbraced argument combinations that
+previously rendered in the frozen baseline keep that output for differential
+compatibility, such as `\hat\frac12`, `\sqrt\mathord{x}`, and `x^\sum`;
+unbraced `\@char65` still requires a braced code point. `\arraystretch`
+remains a documented extension for table row stretching rather than a
+standalone KaTeX command. The optional centered `[c]` position
 on `aligned` and `gathered` remains a Latech extension. Frozen script grouping
 for horizontal braces and box commands can also differ for unbraced `\relax`,
 as in `\underbrace\relax^2` and `\phantom\relax^2`, and for nonempty frozen

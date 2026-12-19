@@ -3791,6 +3791,46 @@ expectError(String.raw`x^\displaystyle`,
 expectError(String.raw`\text{\r\Huge}`, "Expected a text argument", 8);
 expectError(String.raw`\text\kern1pt`, "Unsupported text command \\kern", 5);
 
+expectMath(String.raw`x^\dots`,
+  '<msup><mi>x</mi><mo stretchy="false">…</mo></msup>');
+expectMath(String.raw`x_\dots`,
+  '<msub><mi>x</mi><mo stretchy="false">…</mo></msub>');
+expectMath(String.raw`x^\cdots`,
+  '<msup><mi>x</mi><mo stretchy="false">⋯</mo></msup>');
+expectMath(String.raw`\sqrt\dots`, '<msqrt><mo stretchy="false">…</mo></msqrt>');
+expectMath(String.raw`\mathord\dots`, '<mi stretchy="false">…</mi>');
+expectMath(String.raw`\mathbin\dots`,
+  '<mo stretchy="false" lspace="0.22em" rspace="0.22em">…</mo>');
+expectMath(String.raw`\mathop\dots`, '<mo><mo stretchy="false">…</mo></mo>');
+expectMath(String.raw`\frac\dots2`,
+  '<mfrac><mrow><mo stretchy="false">…</mo></mrow><mn>2</mn></mfrac>');
+expectMath(String.raw`\frac2\cdots`,
+  '<mfrac><mn>2</mn><mrow><mo stretchy="false">⋯</mo></mrow></mfrac>');
+expectMath(String.raw`\hat\dots`,
+  '<mover accent="true"><mrow><mo stretchy="false">…</mo></mrow>' +
+  '<mo stretchy="false">^</mo></mover>');
+expectMath(String.raw`\textcolor{red}\dots`,
+  '<mstyle mathcolor="red"><mrow><mo stretchy="false">…</mo></mrow></mstyle>');
+expectMath(String.raw`\boxed\dots`,
+  '<menclose notation="box"><mstyle scriptlevel="0" displaystyle="true">' +
+  '<mrow><mo stretchy="false">…</mo></mrow></mstyle></menclose>');
+expectError(String.raw`\sqrt\enskip`,
+  "Got function '\\enskip' with no arguments as argument", 5);
+expectError(String.raw`\mathord\negmedspace`,
+  "Got function '\\negmedspace' with no arguments as argument", 8);
+expectError(String.raw`x^\@char{65}`,
+  "Got function '\\@char' with no arguments as argument", 2);
+expectError(String.raw`\hat\@binrel{x}{y}`,
+  "Expected a grouped argument for \\@binrel", 4);
+expectError(String.raw`\boxed\@char{65}`,
+  "Expected a grouped argument for \\@char", 6);
+expectError(String.raw`\sqrt[3]\@char{65}`,
+  "Expected a grouped argument for \\@char", 8);
+expectError(String.raw`\sqrt\dotsi`,
+  "Got function '\\@dotsispacing' with no arguments as argument", 5);
+expectError(String.raw`\@dotsord`, "Unsupported command \\@dotsord", 0);
+expectError(String.raw`\@dotsispacing`, "Unsupported command \\@dotsispacing", 0);
+
 const internalSymbolNames = [
   "@gvertneqq", "@lvertneqq", "@ngeqq", "@ngeqslant", "@nleqq", "@nleqslant",
   "@not", "@nshortmid", "@nshortparallel", "@nsubseteqq", "@nsupseteqq",
@@ -5815,6 +5855,140 @@ const braketInternalErrorParityCases = [];
   }
 }
 
+const unbracedRenderParityCases = [];
+{
+  const primitiveContexts = [
+    "\\sqrt", "\\mathord", "\\mathbin", "\\mathrel", "\\mathopen", "\\mathclose",
+    "\\mathpunct", "\\mathinner", "\\mathop", "x^", "x_",
+  ];
+  const dotArguments = [
+    "\\dots", "\\cdots", "\\ldots", "\\dotso", "\\dotsc", "\\dotsb",
+    "\\dotsm", "\\dotsx", "\\@cdots",
+  ];
+  for (const context of primitiveContexts) {
+    for (const argument of dotArguments) unbracedRenderParityCases.push(context + argument);
+    unbracedRenderParityCases.push(context + "\\html@mathml{a}{b}");
+  }
+  for (const argument of dotArguments) {
+    unbracedRenderParityCases.push(
+      "\\frac" + argument + "2", "\\frac2" + argument,
+      "\\hat" + argument, "\\overline" + argument, "\\textcolor{red}" + argument,
+      "\\overset{" + argument + "}{a}", "\\overset{a}" + argument,
+      "\\boxed" + argument, "\\operatorname" + argument,
+    );
+  }
+  const spacingArguments = ["\\enskip", "\\negmedspace", "\\negthickspace"];
+  for (const argument of spacingArguments) {
+    for (const outer of ["\\frac", "\\dfrac", "\\tfrac", "\\binom"]) {
+      unbracedRenderParityCases.push(outer + argument + "2", outer + "2" + argument);
+    }
+    for (const outer of [
+      "\\hat", "\\overline", "\\underline", "\\textcolor{red}", "\\boxed",
+      "\\cancel", "\\phantom", "\\smash", "\\vcenter", "\\pmb", "\\mathllap",
+      "\\operatorname", "\\substack",
+    ]) {
+      unbracedRenderParityCases.push(outer + argument);
+    }
+    for (const outer of ["\\overset{a}", "\\underset{a}", "\\stackrel{a}"]) {
+      unbracedRenderParityCases.push(outer + argument);
+    }
+  }
+  unbracedRenderParityCases.push(
+    "\\def\\a{\\@char{65}}\\hat\\a",
+    "\\def\\a{\\enskip}\\hat\\a",
+    "\\def\\a{\\dots}\\sqrt\\a",
+    "\\def\\a{\\dots}x^\\a",
+    "\\def\\a{\\@binrel{x}{y}}\\hat\\a",
+    "\\def\\a{\\html@mathml{a}{b}}\\hat\\a",
+  );
+}
+
+const unbracedPrimitiveErrorParityCases = [];
+{
+  const primitiveContexts = [
+    "\\sqrt", "\\mathord", "\\mathbin", "\\mathrel", "\\mathopen", "\\mathclose",
+    "\\mathpunct", "\\mathinner", "\\mathop", "x^", "x_",
+  ];
+  const rejectedArguments = [
+    "\\enskip", "\\negmedspace", "\\negthickspace", "\\@char{65}", "\\@binrel{x}{y}",
+    "\\htmlClass{a}{b}", "\\href{https://x}{y}", "\\url{https://x}", "\\includegraphics{x.png}",
+  ];
+  const rejectedSources = [];
+  for (const context of primitiveContexts) {
+    for (const argument of rejectedArguments) rejectedSources.push(context + argument);
+  }
+  for (const argument of ["\\@char{65}", "\\@binrel{x}{y}", "\\htmlClass{a}{b}",
+    "\\href{https://x}{y}", "\\url{https://x}", "\\includegraphics{x.png}"]) {
+    rejectedSources.push("\\sqrt[3]" + argument);
+  }
+  for (const context of [
+    "\\sqrt", "\\mathord", "\\mathbin", "\\mathrel", "\\mathopen", "\\mathclose",
+    "\\mathpunct", "\\mathinner", "\\mathop", "x^", "x_",
+  ]) {
+    rejectedSources.push(context + "\\dotsi");
+  }
+  for (const source of new Set(rejectedSources)) {
+    unbracedPrimitiveErrorParityCases.push([source, false], [source, true]);
+  }
+  for (const source of [
+    "\\def\\a{\\enskip}\\sqrt\\a",
+    "\\def\\a{\\enskip}\\mathord\\a",
+    "\\def\\a{\\@char{65}}\\sqrt\\a",
+  ]) {
+    unbracedPrimitiveErrorParityCases.push([source, false], [source, true]);
+  }
+}
+
+const unbracedScannedErrorParityCases = [];
+{
+  const rejectedArguments = [
+    "\\@char{65}", "\\@binrel{x}{y}", "\\html@mathml{a}{b}", "\\htmlClass{a}{b}",
+    "\\href{https://x}{y}", "\\url{https://x}", "\\includegraphics{x.png}",
+  ];
+  const oneArgumentOuters = [
+    "\\hat", "\\widehat", "\\overline", "\\underline", "\\textcolor{red}",
+    "\\boxed", "\\cancel", "\\phantom", "\\smash", "\\vcenter", "\\pmb",
+    "\\mathllap", "\\mathrlap", "\\mathclap", "\\fbox", "\\colorbox{red}",
+    "\\operatorname", "\\substack",
+  ];
+  const twoArgumentOuters = ["\\overset{a}", "\\underset{a}", "\\stackrel{a}"];
+  const rejectedSources = [];
+  for (const outer of oneArgumentOuters) {
+    for (const argument of rejectedArguments) rejectedSources.push(outer + argument);
+  }
+  for (const outer of twoArgumentOuters) {
+    for (const argument of rejectedArguments) rejectedSources.push(outer + argument + "{b}");
+  }
+  for (const argument of rejectedArguments) {
+    rejectedSources.push(
+      "\\frac" + argument + "2", "\\frac2" + argument, "\\tfrac" + argument + "2",
+      "\\dfrac{2}" + argument, "\\binom" + argument + "2",
+    );
+  }
+  for (const source of new Set(rejectedSources)) {
+    unbracedScannedErrorParityCases.push([source, false], [source, true]);
+  }
+  unbracedScannedErrorParityCases.push(
+    ["\\def\\a{\\@char}\\hat\\a{65}", false],
+    ["\\def\\a{\\@char}\\hat\\a{65}", true],
+  );
+}
+
+const internalDotsErrorParityCases = [
+  ["\\@dotsord", false],
+  ["\\@dotsord", true],
+  ["\\@dotsispacing", false],
+  ["\\@dotsispacing", true],
+  ["\\def\\a{x}\\@dotsord", false],
+  ["\\def\\a{x}\\@dotsord", true],
+  ["\\def\\a{x}\\@dotsispacing", false],
+  ["\\def\\a{x}\\@dotsispacing", true],
+  ["\\text{\\@dotsord}", false],
+  ["\\text{\\@dotsord}", true],
+  ["\\text{\\@dotsispacing}", false],
+  ["\\text{\\@dotsispacing}", true],
+];
+
 const spacingCommandErrorParityCases = [
   ["\\@hspace", false],
   ["\\@hspace{1pt", false],
@@ -5954,7 +6128,9 @@ errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParit
   ...compatibilitySlice21ErrorParityCases,
   ...modularCommandMacroErrorParityCases, ...braketSetBodyErrorParityCases,
   ...operatorNameTextControlErrorParityCases,
-  ...declarationArgumentErrorParityCases, ...braketInternalErrorParityCases);
+  ...declarationArgumentErrorParityCases, ...braketInternalErrorParityCases,
+  ...unbracedPrimitiveErrorParityCases, ...unbracedScannedErrorParityCases,
+  ...internalDotsErrorParityCases);
 displayParityCases.push(...textLigatureDisplayParityCases, ...tagInternalDisplayParityCases);
 
 const parityCases = [
@@ -6013,6 +6189,7 @@ const parityCases = [
   ...braketInternalBodyParityCases,
   ...sizedSpacingParityCases,
   ...verbAndTextParityCases,
+  ...unbracedRenderParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,

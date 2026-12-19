@@ -154,6 +154,7 @@ const enum CommandKind {
   Char,
   Relax,
   DotsOrd,
+  DotsISpace,
   BinRel,
   HtmlMathml,
   BraketSpacing,
@@ -234,6 +235,22 @@ const mathClassNames: Record<string, "ord" | "bin" | "rel" | "open" | "close" | 
     mathord: "ord", mathbin: "bin", mathrel: "rel", mathopen: "open",
     mathclose: "close", mathpunct: "punct", mathinner: "inner",
   });
+
+const primitiveArgumentControlNames = new Set([
+  "mathop", ...Object.keys(mathClassNames),
+]);
+
+// Commands introduced after the frozen baseline reject in unbraced positions where
+// KaTeX rejects; older accepted forms keep their frozen differential output.
+const postBaselinePrimitiveRejectedKinds = new Set<CommandKind>([
+  CommandKind.Char, CommandKind.BinRel, CommandKind.Spacing, CommandKind.DotsISpace,
+  CommandKind.Href, CommandKind.Url, CommandKind.Html, CommandKind.IncludeGraphics,
+]);
+
+const postBaselineScannedRejectedKinds = new Set<CommandKind>([
+  CommandKind.Char, CommandKind.BinRel, CommandKind.HtmlMathml,
+  CommandKind.Href, CommandKind.Url, CommandKind.Html, CommandKind.IncludeGraphics,
+]);
 
 const encloseNotations: Record<string, string | undefined> = Object.assign(Object.create(null), {
   cancel: "updiagonalstrike",
@@ -2020,6 +2037,7 @@ type MacroToken = {
   position: number;
   frozen?: boolean;
   literal?: boolean;
+  internal?: boolean;
   treatAsRelax?: boolean;
   boundary?: boolean;
   comment?: string;
@@ -2130,8 +2148,7 @@ const builtinMacroSources: Record<string, string> = Object.assign(Object.create(
   lq: "`", rq: "'", aa: "\\r a", AA: "\\r A",
   angln: "{\\angl n}",
   dotsb: "\\cdots", dotsm: "\\cdots",
-  dotsi: "\\tmspace-{3mu}{.1667em}\\cdots",
-  dotsx: "\\@dotsord\\ldots\\tmspace+{3mu}{.1667em}",
+  dotsi: "\\@dotsispacing\\cdots",
   DOTSI: "\\relax", DOTSB: "\\relax", DOTSX: "\\relax",
   tmspace: "\\TextOrMath{\\kern#1#3}{\\mskip#1#2}\\relax",
   thinspace: "\\tmspace+{3mu}{.1667em}",
@@ -2179,7 +2196,7 @@ const specialMacroNames = new Set([
   "\\@firstoftwo", "\\@secondoftwo", "\\@ifnextchar", "\\char", "\\bra", "\\ket",
   "\\braket", "\\Bra", "\\Ket", "\\bra@ket", "\\bra@set",
   "\\TextOrMath", "\\message", "\\errmessage", "\\show",
-  "\\cdots", "\\dots", "\\dotso", "\\dotsc",
+  "\\cdots", "\\dots", "\\dotso", "\\dotsc", "\\dotsx",
 ]);
 
 const braketSetRejectedKinds = new Set<CommandKind>([
@@ -2347,7 +2364,9 @@ function compileBuiltinMacro(bodyText: string): Macro {
         throw new Error("Invalid built-in macro parameter");
       }
     } else {
-      body.push({ text: token.text, position: 0 });
+      const compiled: MacroToken = { text: token.text, position: 0 };
+      if (token.text === "\\@dotsord" || token.text === "\\@dotsispacing") compiled.internal = true;
+      body.push(compiled);
       bodyWork += token.text.length;
     }
   }
@@ -2529,10 +2548,11 @@ registerCommandKind(["@char"], CommandKind.Char);
 registerCommandKind(Object.keys(builtinMacroSources), CommandKind.Macro);
 registerCommandKind(["@firstoftwo", "@secondoftwo", "@ifnextchar", "char", "bra", "ket",
   "braket", "Bra", "Ket", "bra@ket", "bra@set",
-  "TextOrMath", "message", "errmessage", "show", "cdots", "dots", "dotso", "dotsc"],
+  "TextOrMath", "message", "errmessage", "show", "cdots", "dots", "dotso", "dotsc", "dotsx"],
 CommandKind.Macro);
 registerCommandKind(["relax"], CommandKind.Relax);
 registerCommandKind(["@dotsord"], CommandKind.DotsOrd);
+registerCommandKind(["@dotsispacing"], CommandKind.DotsISpace);
 registerCommandKind(["@binrel"], CommandKind.BinRel);
 registerCommandKind(["html@mathml"], CommandKind.HtmlMathml);
 
@@ -3296,7 +3316,10 @@ class MacroExpander {
 
   private pushLiteralTokens(source: string, position: number): void {
     const tokens = macroTokens(source).reverse();
-    for (const token of tokens) token.position = position;
+    for (const token of tokens) {
+      token.position = position;
+      token.internal = true;
+    }
     this.pushForward(tokens);
   }
 
@@ -3771,6 +3794,11 @@ class MacroExpander {
       this.pushForward([{ text: target, position: call.position }]);
       return;
     }
+    if (name === "\\dotsx") {
+      this.pushLiteralTokens((this.currentMode() === "math" ? "\\@dotsord" : "") +
+        "\\ldots\\tmspace+{3mu}{.1667em}", call.position);
+      return;
+    }
     if (name === "\\dotso" || name === "\\dotsc") {
       const next = this.peek();
       const addSpace = next !== undefined && spaceAfterDots.has(next) &&
@@ -3967,6 +3995,7 @@ class MacroExpander {
       } else if (macro.builtin) {
         const pushed: MacroToken = { text: part.text, position: call.position };
         if (part.literal) pushed.literal = true;
+        if (part.internal) pushed.internal = true;
         pending.push(pushed);
       } else {
         pending.push(part);
@@ -3998,6 +4027,10 @@ class MacroExpander {
     const tokens: MacroToken[] = [];
     const arrow = extensibleArrowControls!.has(control);
     this.skipSpaces();
+    const sqrtOptional = control === "\\sqrt" && this.peek() === "[";
+    const primitiveArguments = control === "\\mathop" ||
+      primitiveArgumentControlNames.has(control.slice(1)) ||
+      (control === "\\sqrt" && !sqrtOptional);
     const unstarredOperator = control === "\\operatorname@"
       ? true : control === "\\operatorname" && this.peek() !== "*";
     if (control === "\\operatorname" && this.peek() === "*") {
@@ -4021,6 +4054,7 @@ class MacroExpander {
       const spacingUnderTextAccent = mathTextAccents[control.slice(1)] !== undefined &&
         spacingMacroNames.has(start.text.slice(1));
       if (start.text.charCodeAt(0) === Code.Backslash && !spacingUnderTextAccent &&
+        !primitiveArguments &&
         (this.lookup(start.text) !== undefined || builtinMacros?.has(start.text) ||
           specialMacroNames.has(start.text))) {
         tokens.push({ text: "{", position: start.position }, start, { text: "}", position: start.position });
@@ -4068,6 +4102,9 @@ class MacroExpander {
       if (!pending.length) break;
       const token = pending.pop()!;
       const value = token.treatAsRelax ? "\\relax" : token.text;
+      if ((value === "\\@dotsord" || value === "\\@dotsispacing") && !token.internal) {
+        throw new ParseError("Undefined control sequence: " + value, token.position);
+      }
       const firstCode = value.charCodeAt(0);
       const backslash = firstCode === Code.Backslash;
       if (!backslash && !token.frozen && this.hasNonControlMacros) {
@@ -4730,7 +4767,7 @@ class Parser {
 
   private readArgument(
     depth: number, font: MathFont, style: MathStyle, context = AtomContext.Argument,
-    allowDeclaration = true,
+    allowDeclaration = true, primitive = false,
   ): string {
     this.checkDepth(depth);
     let code = this.source.charCodeAt(this.position);
@@ -4757,10 +4794,23 @@ class Parser {
       const start = this.position;
       this.position++;
       const command = this.readKnownCommand();
+      if (command?.kind === CommandKind.DotsOrd) {
+        if (!this.preExpanded) throw new ParseError("Unsupported command \\@dotsord", start);
+        this.mathPeriodOrd = true;
+        return this.readArgument(depth, font, style, context, allowDeclaration, primitive);
+      }
       if (command?.kind === CommandKind.Relax) return EMPTY_ROW;
       if (allowDeclaration && command?.kind !== undefined) {
         const declaration = this.declarationArgumentMarkup(command.kind, command.name);
         if (declaration !== undefined) return declaration;
+      }
+      if (primitive && command?.kind !== undefined &&
+        postBaselinePrimitiveRejectedKinds.has(command.kind)) {
+        throw new ParseError("Got function '\\" + command.name + "' with no arguments as argument", start);
+      }
+      if (!primitive && command?.kind !== undefined &&
+        postBaselineScannedRejectedKinds.has(command.kind)) {
+        throw new ParseError("Expected a grouped argument for \\" + command.name, start);
       }
       const atom = this.readCommand(command, start, depth, font, style, context);
       if (typeof atom !== "string") {
@@ -4889,7 +4939,7 @@ class Parser {
     let sub: string | undefined;
     let sup: string | undefined;
     const readScriptArgument = (): string => this.withSpacingStyle(style, () =>
-      this.readArgument(depth + 1, font, argumentStyle, AtomContext.Argument, false));
+      this.readArgument(depth + 1, font, argumentStyle, AtomContext.Argument, false, true));
     for (;;) {
       const position = this.position;
       if (code === Code.Subscript) {
@@ -5068,7 +5118,8 @@ class Parser {
           if (this.atControl("relax")) {
             throw new ParseError("Got group of unknown type: 'internal'", this.position);
           }
-          return "<msqrt>" + this.readArgument(depth + 1, font, style, AtomContext.Argument, false) + "</msqrt>";
+          return "<msqrt>" +
+            this.readArgument(depth + 1, font, style, AtomContext.Argument, false, true) + "</msqrt>";
         }
         this.position++;
         const index = row(this.withSpacingStyle(style, () =>
@@ -5355,7 +5406,7 @@ class Parser {
           throw new ParseError("Got group of unknown type: 'internal'", this.position);
         }
         const argumentStart = this.position;
-        const body = this.readFlatArgument(depth + 1, font, style, false);
+        const body = this.readFlatArgument(depth + 1, font, style, false, true);
         let raw = this.source.slice(argumentStart, this.position);
         if (this.source.charCodeAt(argumentStart) === Code.OpenBrace && raw.endsWith("}")) {
           raw = raw.slice(1, -1);
@@ -5401,7 +5452,7 @@ class Parser {
         if (this.atUnbracedRelax()) {
           throw new ParseError("Got group of unknown type: 'internal'", this.position);
         }
-        const body = this.readFlatArgument(depth + 1, font, style, false);
+        const body = this.readFlatArgument(depth + 1, font, style, false, true);
         const atom: Operator = { kind: "mathop", markup: "<mo>" + body + "</mo>", defaultLimits: "side" };
         return atom;
       }
@@ -5527,8 +5578,12 @@ class Parser {
         return isScript(next) ? this.readScripts(EMPTY_ROW, next, depth, font, style) : "";
       }
       case CommandKind.DotsOrd:
+        if (!this.preExpanded) throw new ParseError("Unsupported command \\@dotsord", start);
         this.mathPeriodOrd = true;
         return "";
+      case CommandKind.DotsISpace:
+        if (!this.preExpanded) throw new ParseError("Unsupported command \\@dotsispacing", start);
+        return this.muSpaceMarkup(-3, style);
       case CommandKind.Char: {
         const character = String.fromCodePoint(this.readAttCharCode());
         const markup = /^[0-9]$/.test(character)
@@ -5750,7 +5805,7 @@ class Parser {
   }
 
   private readFlatArgument(
-    depth: number, font: MathFont, style: MathStyle, allowDeclaration = true,
+    depth: number, font: MathFont, style: MathStyle, allowDeclaration = true, primitive = false,
   ): string {
     this.checkDepth(depth);
     let code = this.source.charCodeAt(this.position);
@@ -5762,7 +5817,7 @@ class Parser {
       this.position++;
       return this.readList(End.Group, depth + 1, font, style);
     }
-    return this.readArgument(depth, font, style, AtomContext.Argument, allowDeclaration);
+    return this.readArgument(depth, font, style, AtomContext.Argument, allowDeclaration, primitive);
   }
 
   private atUnbracedRelax(): boolean {
@@ -7977,7 +8032,6 @@ class Parser {
     if (name === ")" || name === "]") {
       throw new ParseError("Unexpected \\" + name, start);
     }
-    if (name === "@dotsord") return { stop: false };
     if (name === "html@mathml") {
       this.readTextArgumentItems(depth + 1, state, true);
       const arg = this.readTextArgumentItems(depth + 1, state, true);
