@@ -191,6 +191,14 @@ class RunnerContracts(unittest.TestCase):
             ("l3build-latex2e-lthooks2", "base/testfiles-lthooks2/lthooks2-004.lvt", "lthooks2-004.lvt"),
             ("l3build-latex2e-ltcmd", "base/testfiles-ltcmd/ltcmd002.lvt", "ltcmd002.lvt"),
             ("l3build-latex2e-lttemplates", "base/testfiles-lttemplates/lttemplates005.lvt", "lttemplates005.lvt"),
+            ("l3build-latex2e-tools", "required/tools/testfiles/github-0822.lvt", "github-0822.lvt"),
+            ("l3build-latex2e-graphics", "required/graphics/testfiles/mathcolor-01.lvt", "mathcolor-01.lvt"),
+            ("l3build-latex3-xparse", "l3packages/xparse/testfiles/xparse000.lvt", "xparse000.lvt"),
+            ("l3build-latex3-xtemplate", "l3packages/xtemplate/testfiles/xtemplate006.lvt", "xtemplate006.lvt"),
+            ("l3build-latex3-xfp", "l3packages/xfp/testfiles/xfp000.lvt", "xfp000.lvt"),
+            ("l3build-latex3-l3keys2e", "l3packages/l3keys2e/testfiles/m3keys2e000.lvt", "m3keys2e000.lvt"),
+            ("l3build-latex3-xcoffins", "l3experimental/xcoffins/testfiles/xcoffins000.lvt", "xcoffins000.lvt"),
+            ("l3build-latex3-backend", "l3kernel/testfiles-backend/d3dvips.lvt", "d3dvips.lvt"),
         ]
         for profile, source, name in cases:
             with self.subTest(profile=profile, source=source):
@@ -202,6 +210,11 @@ class RunnerContracts(unittest.TestCase):
             ("l3build-latex2e-lthooks2", "base/testfiles-lthooks/lthooks-001.lvt"),
             ("l3build-latex2e-lttemplates", "base/testfiles-lthooks/github-0675.lvt"),
             ("l3build-latex2e-amsmath", "base/testfiles-ltcmd/ltcmd002.lvt"),
+            ("l3build-latex2e-tools", "base/testfiles/github-0042.lvt"),
+            ("l3build-latex2e-graphics", "required/tools/testfiles/github-0042.lvt"),
+            ("l3build-latex3-xparse", "l3packages/xtemplate/testfiles/xtemplate000.lvt"),
+            ("l3build-latex3-backend", "l3kernel/testfiles/d3dvips.lvt"),
+            ("l3build-latex3-format", "l3kernel/testfiles-backend/d3dvips.lvt"),
         ]:
             with self.subTest(profile=profile, source=source):
                 self.assertIsNone(runner.LATEX2E_SUITES[profile].review(Path(source)))
@@ -225,6 +238,46 @@ class RunnerContracts(unittest.TestCase):
                 self.assertEqual((suite.module, suite.upstream, suite.config, suite.configuration, suite.checkruns, suite.testfiles, suite.support_trees),
                                  ("base", "latex2e", config, configuration, checkruns, testfiles, support))
 
+    def test_package_backed_l3build_profiles_are_exact(self):
+        sets = {
+            "l3build-latex2e-tools": (
+                "required/tools", "latex2e", "testfiles", None, 3,
+                "required/tools/build.lua + build-config.lua",
+                (("support", runner.LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
+                 ("required/tools/testfiles/support", ("**/*",))),
+            ),
+            "l3build-latex2e-graphics": (
+                "required/graphics", "latex2e", "testfiles", None, 2,
+                "required/graphics/build.lua + build-config.lua",
+                (("support", runner.LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
+                 ("required/graphics/testfiles/support", ("**/*",))),
+            ),
+            "l3build-latex3-xparse": ("l3packages/xparse", "latex3", "testfiles", None, 1, "l3packages/xparse/build.lua + build-config.lua (DVI source-format replay)", None),
+            "l3build-latex3-xtemplate": ("l3packages/xtemplate", "latex3", "testfiles", None, 1, "l3packages/xtemplate/build.lua + build-config.lua (DVI source-format replay)", None),
+            "l3build-latex3-xfp": ("l3packages/xfp", "latex3", "testfiles", None, 1, "l3packages/xfp/build.lua + build-config.lua (DVI source-format replay)", None),
+            "l3build-latex3-l3keys2e": ("l3packages/l3keys2e", "latex3", "testfiles", None, 1, "l3packages/l3keys2e/build.lua + build-config.lua (DVI source-format replay)", None),
+            "l3build-latex3-xcoffins": ("l3experimental/xcoffins", "latex3", "testfiles", None, 1, "l3experimental/xcoffins/build.lua + build-config.lua (DVI source-format replay)", None),
+            "l3build-latex3-backend": (
+                "l3kernel", "latex3", "testfiles-backend", "config-backend.lua", 1,
+                "l3kernel/build.lua + build-config.lua + l3kernel/config-backend.lua (DVI source-format replay)",
+                (("l3kernel/testfiles-backend/support", ("**/*",)),),
+            ),
+        }
+        for profile, expected in sets.items():
+            suite = runner.LATEX2E_SUITES[profile]
+            with self.subTest(profile=profile):
+                self.assertEqual((suite.module, suite.upstream, suite.testfiles, suite.config,
+                                  suite.checkruns, suite.configuration, suite.support_trees), expected)
+        tools = runner.LATEX2E_SUITES["l3build-latex2e-tools"].package
+        self.assertEqual((tools.drivers, tools.source_patterns), (("tools.ins",), ("*.dtx", "*.ins", "*.tex", "*-????-??-??.sty")))
+        self.assertTrue({"array.sty", "showkeys.sty", "thm.sty", "verbtest.tex"} <= set(tools.generated_files))
+        graphics = runner.LATEX2E_SUITES["l3build-latex2e-graphics"].package
+        self.assertEqual(graphics.drivers, ("graphics.ins", "graphics-drivers.ins"))
+        self.assertTrue({"graphics.sty", "color.sty", "mathcolor.ltx", "dvipsnam.def"} <= set(graphics.generated_files))
+        xparse = runner.LATEX2E_SUITES["l3build-latex3-xparse"].package
+        self.assertIn("xparse-generic.tex", xparse.generated_files)
+        self.assertIsNone(runner.LATEX2E_SUITES["l3build-latex3-backend"].package)
+
     def test_reviewed_l3build_cases_match_catalog_modes_and_new_batch(self):
         catalog = json.loads((runner.ROOT / "conformance/upstream.json").read_text(encoding="utf-8"))
         adapted = {case["sourcePath"]: case for case in catalog["cases"] if isinstance(case.get("adapter"), dict)}
@@ -241,7 +294,7 @@ class RunnerContracts(unittest.TestCase):
                     self.assertEqual(adapter["l3build"].get("typeset", False), review.typeset)
                     self.assertEqual(adapter["l3build"].get("diagnostics", False), review.diagnostics)
                     reviewed += 1
-        self.assertGreaterEqual(reviewed, 394)
+        self.assertGreaterEqual(reviewed, 457)
         for source, expected in {
             "base/testfiles/github-0102.lvt": (True, False, ["github-0102.aux"]),
             "base/testfiles/github-0199.lvt": (False, True, []),
@@ -267,6 +320,18 @@ class RunnerContracts(unittest.TestCase):
             "required/amsmath/testfiles/tlb-intertext-001.lvt": (False, True, ["tlb-intertext-001.aux"]),
             "l3kernel/testfiles/m3file002.lvt": (False, True, []),
             "l3kernel/testfiles/m3tl001.lvt": (False, False, []),
+            "required/tools/testfiles/github-0822.lvt": (False, False, []),
+            "required/tools/testfiles/github-1378.lvt": (True, True, ["github-1378.aux"]),
+            "required/tools/testfiles/tlb-xr-001.lvt": (True, False, []),
+            "required/graphics/testfiles/mathcolor-01.lvt": (True, False, ["mathcolor-01.aux"]),
+            "required/graphics/testfiles/mathcolor-04.lvt": (True, True, ["mathcolor-04.aux"]),
+            "required/graphics/testfiles/tlb3635.lvt": (False, False, []),
+            "l3packages/xparse/testfiles/xparse000.lvt": (False, False, []),
+            "l3packages/xtemplate/testfiles/xtemplate006.lvt": (False, True, []),
+            "l3packages/xfp/testfiles/xfp000.lvt": (False, False, []),
+            "l3packages/l3keys2e/testfiles/m3keys2e000.lvt": (False, False, []),
+            "l3experimental/xcoffins/testfiles/xcoffins000.lvt": (False, False, []),
+            "l3kernel/testfiles-backend/d3dvips.lvt": (False, True, []),
         }.items():
             with self.subTest(source=source):
                 adapter = adapted[source]["adapter"]

@@ -514,6 +514,140 @@ LATEX2E_SUITES = {
         "m3tl001.lvt": Latex2eCase(),
         "m3tlist002.lvt": Latex2eCase(diagnostics=True),
     }, upstream="latex3", checkruns=1),
+    "l3build-latex2e-tools": Latex2eSuite("required/tools", {
+        "github-0042.lvt": Latex2eCase(("github-0042.aux",), typeset=True),
+        "github-0053.lvt": Latex2eCase(("github-0053.aux",), typeset=True),
+        "github-0102-tools.lvt": Latex2eCase(("github-0102-tools.aux",), typeset=True),
+        "github-0148.lvt": Latex2eCase(("github-0148.aux",), typeset=True),
+        "github-0152.lvt": Latex2eCase(("github-0152.aux",), typeset=True),
+        "github-0237.lvt": Latex2eCase(("github-0237.aux",), typeset=True),
+        "github-0270.lvt": Latex2eCase(("github-0270.aux",), typeset=True),
+        "github-0297-rollback.lvt": Latex2eCase(("github-0297-rollback.aux",), typeset=True),
+        "github-0297.lvt": Latex2eCase(("github-0297.aux",), typeset=True),
+        "github-0322.lvt": Latex2eCase(("github-0322.aux",), typeset=True),
+        "github-0614.lvt": Latex2eCase(("github-0614.aux",), typeset=True),
+        "github-0822.lvt": Latex2eCase(),
+        "github-1160.lvt": Latex2eCase(("github-1160.aux",), typeset=True),
+        "github-1323.lvt": Latex2eCase(("github-1323.aux",), typeset=True),
+        "github-1378.lvt": Latex2eCase(("github-1378.aux",), typeset=True, diagnostics=True),
+        "github-1730.lvt": Latex2eCase(("github-1730.aux",), typeset=True),
+        "github-1765.lvt": Latex2eCase(("github-1765.aux",), typeset=True),
+        "github-2227.lvt": Latex2eCase(("github-2227.aux",), typeset=True),
+        "sx121692.lvt": Latex2eCase(("sx121692.aux",), typeset=True),
+        "sx231401.lvt": Latex2eCase(("sx231401.aux",), typeset=True),
+        "sx68732.lvt": Latex2eCase(("sx68732.aux",), typeset=True, diagnostics=True),
+        "tlb-multicol-003.lvt": Latex2eCase(("tlb-multicol-003.aux",), typeset=True),
+        "tlb-tabularx-001.lvt": Latex2eCase(("tlb-tabularx-001.aux",), typeset=True),
+        "tlb-xr-001.lvt": Latex2eCase(typeset=True),
+        "tlb0560.lvt": Latex2eCase(("tlb0560.aux",), typeset=True),
+        "tlb1571.lvt": Latex2eCase(("tlb1571.aux",), typeset=True),
+        "tlb1828.lvt": Latex2eCase(("tlb1828.aux",), typeset=True),
+        "tlb2149.lvt": Latex2eCase(("tlb2149.aux",), typeset=True),
+        "tlb2632.lvt": Latex2eCase(("tlb2632.aux",), typeset=True),
+        "tlb3722.lvt": Latex2eCase(("tlb3722.aux",), typeset=True),
+        "tlb3726.lvt": Latex2eCase(("tlb3726.aux",), typeset=True),
+        "tlb3747.lvt": Latex2eCase(("tlb3747.aux",), typeset=True),
+        "tlb3747e.lvt": Latex2eCase(("tlb3747e.aux",), typeset=True),
+        "tlb4200.lvt": Latex2eCase(("tlb4200.aux",), typeset=True),
+        "tub-38-02-fmi.lvt": Latex2eCase(("tub-38-02-fmi.aux",), typeset=True, diagnostics=True),
+    }, Latex2ePackage(
+        ("*.dtx", "*.ins", "*.tex", "*-????-??-??.sty"),
+        ("tools.ins",),
+        (
+            "afterpage.sty", "array.sty", "bm.sty", "calc.sty", "dcolumn.sty",
+            "delarray.sty", "e.tex", "enumerate.sty", "fontsmpl.sty", "fontsmpl.tex",
+            "ftnright.sty", "h.tex", "hhline.sty", "indentfirst.sty", "l3sys-query.sty",
+            "layout.sty", "longtable.sty", "multicol.sty", "q.tex", "r.tex",
+            "rawfonts.sty", "rename-to-empty-base.tex", "s.tex", "shellesc.sty",
+            "showkeys.sty", "somedefs.sty", "tabularx.sty", "thb.sty", "thcb.sty",
+            "thc.sty", "theorem.sty", "thm.sty", "thmb.sty", "thp.sty", "trace.sty",
+            "varioref.sty", "verbatim.sty", "verbtest.tex", "x.tex", "xr.sty", "xspace.sty",
+        ),
+        (),
+    ), checkruns=3, testfiles="testfiles", support_trees=(
+        ("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
+        ("required/tools/testfiles/support", ("**/*",)))),
+    "l3build-latex2e-graphics": Latex2eSuite("required/graphics", {
+        "endlinechar-gh286.lvt": Latex2eCase(("endlinechar-gh286.aux",), typeset=True),
+        "github-0355.lvt": Latex2eCase(),
+        "github-0776-rollback-2019-09-30.lvt": Latex2eCase(),
+        "github-0776-rollback-2021-11-15.lvt": Latex2eCase(),
+        "github-0776.lvt": Latex2eCase(),
+        "github-0901.lvt": Latex2eCase(("github-0901.aux",), typeset=True),
+        "mathcolor-01.lvt": Latex2eCase(("mathcolor-01.aux",), typeset=True),
+        "mathcolor-02.lvt": Latex2eCase(("mathcolor-02.aux",), typeset=True),
+        "mathcolor-03.lvt": Latex2eCase(("mathcolor-03.aux",), typeset=True),
+        "mathcolor-04.lvt": Latex2eCase(("mathcolor-04.aux",), typeset=True, diagnostics=True),
+        "robust-color-gh208.lvt": Latex2eCase(("robust-color-gh208.aux",), typeset=True),
+        "robust-graphics-gh208.lvt": Latex2eCase(("robust-graphics-gh208.aux",), typeset=True),
+        "robust-graphicx-gh208.lvt": Latex2eCase(("robust-graphicx-gh208.aux",), typeset=True),
+        "tlb-scale-001.lvt": Latex2eCase(),
+        "tlb3446.lvt": Latex2eCase(("tlb3446.aux",), typeset=True),
+        "tlb3635.lvt": Latex2eCase(),
+    }, Latex2ePackage(
+        ("*.dtx", "*.ins", "*-????-??-??.sty", "*.tex"),
+        ("graphics.ins", "graphics-drivers.ins"),
+        (
+            "graphics.sty", "color.sty", "graphicx.sty", "trig.sty", "keyval.sty",
+            "epsfig.sty", "lscape.sty", "rotating.sty", "mathcolor.ltx", "dvipdf.def",
+            "dvipsnam.def", "dvipsone.def", "dviwin.def", "emtex.def", "pctex32.def",
+            "pctexhp.def", "pctexps.def", "pctexwin.def", "tcidvi.def", "truetex.def",
+        ),
+        (),
+    ), testfiles="testfiles", support_trees=(
+        ("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
+        ("required/graphics/testfiles/support", ("**/*",)))),
+    "l3build-latex3-xparse": Latex2eSuite("l3packages/xparse", {
+        "xparse000.lvt": Latex2eCase(),
+        "xparse007.lvt": Latex2eCase(),
+        "xparse008.lvt": Latex2eCase(),
+    }, Latex2ePackage(
+        ("*.dtx", "*.ins", "*-????-??-??.sty", "xparse-generic.tex"),
+        ("xparse.ins",),
+        ("xparse.sty", "xparse.ltx", "xparse-generic.tex"),
+        (),
+    ), upstream="latex3", checkruns=1),
+    "l3build-latex3-xtemplate": Latex2eSuite("l3packages/xtemplate", {
+        "xtemplate000.lvt": Latex2eCase(),
+        "xtemplate002.lvt": Latex2eCase(),
+        "xtemplate005.lvt": Latex2eCase(),
+        "xtemplate006.lvt": Latex2eCase(diagnostics=True),
+    }, Latex2ePackage(
+        ("*.dtx", "*.ins", "*-????-??-??.sty"),
+        ("xtemplate.ins",),
+        ("xtemplate.sty",),
+        (),
+    ), upstream="latex3", checkruns=1),
+    "l3build-latex3-xfp": Latex2eSuite("l3packages/xfp", {
+        "xfp000.lvt": Latex2eCase(),
+    }, Latex2ePackage(
+        ("*.dtx", "*.ins"),
+        ("xfp.ins",),
+        ("xfp.sty",),
+        (),
+    ), upstream="latex3", checkruns=1),
+    "l3build-latex3-l3keys2e": Latex2eSuite("l3packages/l3keys2e", {
+        "m3keys2e000.lvt": Latex2eCase(),
+    }, Latex2ePackage(
+        ("*.dtx", "*.ins"),
+        ("l3keys2e.ins",),
+        ("l3keys2e.sty",),
+        (),
+    ), upstream="latex3", checkruns=1),
+    "l3build-latex3-xcoffins": Latex2eSuite("l3experimental/xcoffins", {
+        "xcoffins000.lvt": Latex2eCase(),
+    }, Latex2ePackage(
+        ("*.dtx", "*.ins"),
+        ("xcoffins.ins",),
+        ("xcoffins.sty",),
+        (),
+    ), upstream="latex3", checkruns=1),
+    "l3build-latex3-backend": Latex2eSuite("l3kernel", {
+        "d3dvipdfmx.lvt": Latex2eCase(diagnostics=True),
+        "d3dvips.lvt": Latex2eCase(diagnostics=True),
+    }, upstream="latex3", checkruns=1, testfiles="testfiles-backend",
+        config="config-backend.lua",
+        support_trees=(("l3kernel/testfiles-backend/support", ("**/*",)),)),
 }
 PROFILES = {"native-pdf", "source-initex", "source-format", "l3build-plain", *LATEX2E_SUITES}
 
@@ -1366,7 +1500,9 @@ class Latex2eRuntime:
             for filename in self.suite.package.generated_files:
                 if not (package / filename).is_file():
                     return "FAIL", f"pinned package extraction did not produce {filename}"
-            self.package_files = sorted((*package.glob("*.sty"), *package.glob("*.cls")))
+            package_files = {*package.glob("*.sty"), *package.glob("*.cls")}
+            package_files.update(package / filename for filename in self.suite.package.generated_files)
+            self.package_files = sorted(package_files)
             evidence["packageFiles"] = [{"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
                                         for path in self.package_files]
 

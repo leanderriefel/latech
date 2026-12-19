@@ -289,7 +289,13 @@ def add_latex2e_adapter(result, cache):
             continue
         if suite.upstream == "latex3":
             trees = latex3_format_runtime_trees(cache)
-            resolution = "reviewed one-pass l3kernel/pdftex DVI source-log protocol"
+            if suite.support_trees is not None:
+                trees += [tree_metadata(cache / directory, "job-support", patterns)
+                          for directory, patterns in suite.support_trees]
+            if suite.config:
+                resolution = f"reviewed one-pass {suite.module}/{suite.config} pdftex DVI source-log protocol"
+            else:
+                resolution = "reviewed one-pass l3kernel/pdftex DVI source-log protocol"
         else:
             trees = [tree_metadata(cache / "base", "base"),
                      tree_metadata(cache / "support", "base", (
@@ -305,12 +311,13 @@ def add_latex2e_adapter(result, cache):
                           for directory, patterns in suite.support_trees]
             trees += [tree_metadata(cache, "provenance", ("build-config.lua", "LICENSE")),
                       tree_metadata(CACHE / "l3build", "normalizer", ("l3build-check.lua", "l3build-async.lua", "l3build-variables.lua", "LICENSE"))]
-            passes = "one-pass" if suite.checkruns == 1 else "two-pass"
+            passes = {1: "one-pass", 2: "two-pass", 3: "three-pass"}.get(suite.checkruns, f"{suite.checkruns}-pass")
             config = f" ({suite.module}/{suite.config})" if suite.config else ""
             resolution = f"reviewed {passes} {suite.module}/pdftex{config} source-log protocol"
         if suite.package:
+            provenance_stage = "package-provenance" if suite.upstream == "latex3" else "provenance"
             trees += [tree_metadata(cache / suite.module, "package-unpack", suite.package.source_patterns),
-                      tree_metadata(cache / suite.module, "provenance", ("build.lua", "README.md", "manifest.txt")),
+                      tree_metadata(cache / suite.module, provenance_stage, ("build.lua", "README.md", "manifest.txt")),
                       tree_metadata(CACHE / "l3build", "provenance", ("l3build-unpack.lua",))]
         result["adapter"] = {"profile": profile, "max_tokens": 512000000,
                              "l3build": {"checkruns": suite.checkruns, "configuration": suite.configuration,

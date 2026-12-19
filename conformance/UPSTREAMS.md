@@ -108,6 +108,27 @@ pinned bundle sources, configuration, and license notice. Both engines use
 package files extracted from those sources. The setup record lists their
 hashes.
 
+The `l3build-latex2e-tools` adapter extracts the pinned tools DocStrip drivers
+and installs their declared generated package and support files, then replays
+35 reviewed cases in three passes each with the repository support set and
+`required/tools/testfiles/support`. The `l3build-latex2e-graphics` adapter
+extracts both pinned graphics DocStrip drivers, including `mathcolor.ltx` and
+the driver definitions, stages `required/graphics/testfiles/support`, and
+replays 16 reviewed two-pass cases. Both use the base `checksuppfiles` support
+and supplied metrics; complete normalized `.tlg` frames, diagnostic exit modes,
+typeset replay and case-local managed outputs are checked as for the base
+suite.
+
+The reviewed `l3build-latex3-xparse`, `l3build-latex3-xtemplate`,
+`l3build-latex3-xfp`, `l3build-latex3-l3keys2e` and
+`l3build-latex3-xcoffins` adapters extract their pinned package DocStrip
+drivers, install the declared package files into each job workspace, use the
+pinned LaTeX3 vendor kernel and replay one reviewed pass per case. The
+`l3build-latex3-backend` adapter uses `l3kernel/config-backend.lua` and the
+pinned backend support tree for two reviewed diagnostic DVI source replays.
+The catalog pins every inspected source, configuration, runtime tree and
+baseline; other cases in these modules remain unadapted.
+
 The image and paragraph-token protocols remain explicit gaps until their real
 protocols are adapted. Helper fonts, images and output fixtures are supporting
 assets, not extra compiler pass counts. Entries without an adapter are reported

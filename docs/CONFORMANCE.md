@@ -218,11 +218,14 @@ The unchanged l3build `plain-pdftex.lvt` also has a reviewed, opt-in adapter for
 its complete 17-line `.tlg`, including its configuration-file check and both
 intentional diagnostic contexts. The LaTeX3 `m3plain002.lvt` adapter checks
 recovery from an explicit error and the five group-restoration records that
-follow it. One-pass source-format adapters cover 100 LaTeX3 macro cases.
-Reviewed adapters cover 220 LaTeX2e base cases, 20 AMSMath cases, and 54 cases
-in five additional LaTeX2e base configurations. Together with the three
-source/protocol adapters above, 397 of the 1,961 upstream entries have reviewed
-execution adapters; the other 1,564 upstream entries still await adapters.
+follow it. One-pass source-format adapters cover 100 LaTeX3 macro cases,
+and package-backed one-pass adapters cover three xparse, four xtemplate, one
+xfp, one l3keys2e and one xcoffins case, plus two LaTeX3 backend cases.
+Reviewed LaTeX2e adapters cover 220 base cases, 20 AMSMath cases, 54 cases in
+five additional base configurations, 35 tools cases and 16 graphics cases.
+Together with the three source/protocol adapters above, 460 of the 1,961
+upstream entries have reviewed execution adapters; the other 1,501 upstream
+entries still await adapters.
 TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -547,6 +550,45 @@ pdfTeX must complete every declared pass with the complete original normalized
 These reviewed protocols do not cover other configurations or the remaining
 cases in those directories.
 
+The `l3build-latex2e-tools` adapter replays 35 reviewed cases from
+`required/tools/testfiles` in the default pdfTeX configuration with three
+passes per case. It extracts the pinned `tools.ins` drivers and installs the
+declared generated package and support files into each job workspace, and
+stages the repository support set plus `required/tools/testfiles/support`.
+The `l3build-latex2e-graphics` adapter replays 16 reviewed cases from
+`required/graphics/testfiles` with two passes per case, extracting both
+`graphics.ins` and `graphics-drivers.ins`, including `mathcolor.ltx` and the
+driver definition files, and staging `required/graphics/testfiles/support`.
+Both suites use the base `checksuppfiles` set and the same supplied metrics as
+the base suite. Every pass compares the complete normalized `.tlg` transcript;
+reviewed diagnostic cases require nonzero exits and native `--interaction=nonstopmode`,
+typeset cases use native `run-format --typeset`, and documented `.aux` outputs
+receive only case-local managed-output grants.
+
+The `l3build-latex3-xparse`, `l3build-latex3-xtemplate`,
+`l3build-latex3-xfp`, `l3build-latex3-l3keys2e` and
+`l3build-latex3-xcoffins` adapters extract their pinned package sources with
+the listed DocStrip drivers, supply the package install files and the pinned
+LaTeX3 vendor kernel, and replay one pass per reviewed case. The
+`l3build-latex3-backend` adapter uses `l3kernel/config-backend.lua` and the
+pinned backend support tree for two reviewed diagnostic DVI-source replays.
+All six profiles compare both engines' complete normalized baselines exactly;
+diagnostic cases require nonzero exits and complete recovered-error transcripts,
+and the other cases require exit zero. Their case names, modes and hashes are
+pinned in the catalog; the remaining cases in those directories remain
+unadapted.
+
+```powershell
+python scripts/conformance.py --suite upstream `
+  --case upstream.latex2e.github-0042.050d26bf1c77 `
+  --case upstream.latex2e.mathcolor-01.9d6f0d335559 `
+  --case upstream.latex3.xparse000.5c0697d144e6 `
+  --case upstream.latex3.d3dvips.e72206c02d8f `
+  --case upstream.latex3.xcoffins000.e1efaf2afb46 `
+  --strict --reference --reference-bin D:/texlive/2026/bin/windows `
+  --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
+```
+
 ```powershell
 python scripts/conformance.py --suite upstream `
   --case upstream.latex2e.github-1238.62dea6b11bba `
@@ -557,6 +599,15 @@ python scripts/conformance.py --suite upstream `
   --strict --reference --reference-bin D:/texlive/2026/bin/windows `
   --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
 ```
+
+The new package-backed suites resolve the missing xparse and xtemplate trees
+for reviewed logs and add pinned tools, graphics, xfp, l3keys2e, xcoffins and
+backend support. Remaining upstream gaps include pass-1/pass-2 auxiliary
+message differences, rerun warnings, missing Latin Modern metrics, native
+79-column wrapping differences, unsupported TeX or document features,
+DVI-vs-PDF backend baseline differences, empty/non-contract root baselines,
+and the other unadapted AMSMath, LaTeX3, LaTeX2e and l3build cases. No upstream
+expected output was modified.
 
 The adapter fingerprints source files, licenses, and configuration before
 extraction and records them in the run's manifest. Fetching a fresh cache sets
