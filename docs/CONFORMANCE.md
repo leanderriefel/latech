@@ -219,16 +219,16 @@ its complete 17-line `.tlg`, including its configuration-file check and both
 intentional diagnostic contexts. The LaTeX3 `m3plain002.lvt` adapter checks
 recovery from an explicit error and the five group-restoration records that
 follow it. One-pass source-format adapters cover 137 LaTeX3 macro cases,
-and package-backed one-pass adapters cover four xparse, four xtemplate, one
-xfp, one l3keys2e and one xcoffins case, plus two LaTeX3 backend cases.
-Reviewed LaTeX2e adapters cover 258 base cases, 27 AMSMath cases, 69 cases in
-eight additional base configurations, 43 default tools cases, one tools-search
+and package-backed one-pass adapters cover nine xparse, seven xtemplate, one
+xfp, one l3keys2e and one xcoffins case, plus three LaTeX3 backend cases.
+Reviewed LaTeX2e adapters cover 259 base cases, 27 AMSMath cases, 88 cases in
+eight additional base configurations, 44 default tools cases, one tools-search
 case, one tools-legacy case, 18 graphics cases, one cyrillic case, one
-firstaid case and 53 latex-lab cases across ten configurations. Six
+firstaid case and 60 latex-lab cases across ten configurations. Six
 l3build example cases and one l3build root test also replay
 from the pinned l3build repository. Together with the three source/protocol
-adapters above, 632 of the 1,961 upstream entries have reviewed execution
-adapters; the other 1,329 upstream entries still await adapters.
+adapters above, 669 of the 1,961 upstream entries have reviewed execution
+adapters; the other 1,292 upstream entries still await adapters.
 TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -506,7 +506,7 @@ also checks the following original logs.
   cases run with `run-format --typeset` and have the same case-local auxiliary
   grant. The contract still compares their log output.
 
-The reviewed base suite now records 258 cases. The 43 earlier additions
+The reviewed base suite now records 259 cases. The 43 earlier additions
 covered diagnostic recovery, class and package loading, rollback, option
 handling, counters, callbacks and two typeset log replays. The next 115
 cover further typeset paragraph, box and shipout logs through
@@ -529,10 +529,12 @@ and diagnostics. Eight also generate package, class, style or input files
 Their first passes create auxiliary or generated files and differ from the
 pinned baseline; every final normalized pdfTeX and native transcript matches
 the complete original `.tlg`. The catalog records each exact reviewed path
-and hash.
+and hash. The newest `tlb-rollback-005` case uses evaluated typesetting with a
+reviewed diagnostic exit and grants only its own `.aux` file, matching both
+passes of the complete normalized baseline.
 
-Eight additional LaTeX2e base configurations record 69 more reviewed cases:
-52 one-pass cases in four configurations, four two-pass cases in
+Eight additional LaTeX2e base configurations record 88 more reviewed cases:
+71 one-pass cases in four configurations, four two-pass cases in
 `l3build-latex2e-lthooks2`, and 13 two-pass cases in the doc, legacy, and
 search configurations. Each profile names and stages its pinned configuration
 file, `testsuppdir` support set, and declared `checksuppfiles` support. The
@@ -546,7 +548,7 @@ pdfTeX must complete every declared pass with the complete original normalized
   and one run with the base helpers for `github-1238` and `github-1238b`.
 - `l3build-latex2e-lthooks` uses `base/config-lthooks.lua`,
   `base/testfiles-lthooks`, one run, and that directory's nested helpers for
-  41 reviewed cases. They cover file hooks, command and environment hooks,
+  47 reviewed cases. They cover file hooks, command and environment hooks,
   hook rules, ordering, labels, one-shot code, and nested hook debugging. The
   newest 13 add `filehook-002`, `filehook-007`, `filehook-009`, `filehook-011`,
   and `filehook-012`, command-hook loading-order cases `ltcmdhooks-006` and
@@ -554,7 +556,12 @@ pdfTeX must complete every declared pass with the complete original normalized
   `shipout-000`; `github-0818`, `lthooks-005`, `lthooks-019`, `lthooks-024`,
   `filehook-012`, `github-1591`, `ltcmdhooks-006`, and `ltcmdhooks-007`
   recover intentional diagnostics. `shipout-006` and `github-1459` use
-  evaluated native typesetting and match complete normal-exit logs.
+  evaluated native typesetting and match complete normal-exit logs. The newest
+  six add `github-0674`, `github-1162`, `ltcmdhooks-003`, `ltcmdhooks-009`,
+  `ltcmdhooks-011`, and `lthooks-023`; all six use evaluated native
+  typesetting with reviewed diagnostic exits, matching complete recovered-error
+  baselines, with `.aux` grants only for `github-0674`, `github-1162`, and
+  `ltcmdhooks-009`.
 - `l3build-latex2e-lthooks2` uses `base/config-lthooks2.lua`,
   `base/testfiles-lthooks2`, two runs, search-enabled configuration, and that
   directory's helpers for `lthooks2-004`, `lthooks2-005`, `lthooks2-006`, and
@@ -565,12 +572,19 @@ pdfTeX must complete every declared pass with the complete original normalized
   `base/testfiles-ltcmd`, one run, and the repository `support` directory for
   `github-0569`, `github-0639`, `github-0876`, `github-1009`, `ltcmd002`, and
   `ltcmd010`. Four recover intentional diagnostics; `ltcmd002` also uses
-  `run-format --typeset`.
+  `run-format --typeset`. Seven further cases (`github-1204`, `github-2139`,
+  `ltcmd001`, `ltcmd003`, `ltcmd005`, `ltcmd008`, `ltcmd009`) use evaluated
+  native typesetting and recover intentional diagnostics; all seven grant only
+  their own `.aux` files except `github-2139` and `ltcmd008`, which grant no
+  managed output.
 - `l3build-latex2e-lttemplates` uses `base/config-lttemplates.lua`,
   `base/testfiles-lttemplates`, one run, and the repository `support`
   directory for `lttemplates005`, `lttemplates006`, and `lttemplates009`. All
   three recover intentional diagnostics; `lttemplates005` also uses
-  `run-format --typeset`.
+  `run-format --typeset`. Six further cases (`lttemplates001`,
+  `lttemplates002`, `lttemplates003`, `lttemplates004`, `lttemplates007`,
+  `lttemplates008`) use evaluated native typesetting, recover intentional
+  diagnostics, and grant their own `.aux` files.
 - `l3build-latex2e-doc` uses `base/config-doc.lua`, `base/testfiles-doc`, two
   runs, the base helpers, and the pinned tools DocStrip package for
   `github-0750`, `github-0205`, `github-0023`, and `github-0075`.
@@ -615,7 +629,7 @@ Ten `l3build-latex2e-latex-lab` profiles replay the default
 configurations. They extract the pinned latex-lab, amsmath, tools, and
 graphics DocStrip packages, stage the base `checksuppfiles` set with
 `supp-pdf.mkii` and the pinned tagpdf, pdfmanagement, and mwe trees, and add
-the declared math, bib, and toc test support directories. Fifty-three
+the declared math, bib, and toc test support directories. Sixty
 reviewed cases compare complete normalized `.tlg` transcripts across these ten
 profiles. The original fifteen cases are
 `documentmetadata-support-002-language` (four passes, no managed output);
@@ -643,16 +657,24 @@ and `toc-math-leaders` in toc. All 38 use evaluated typesetting,
 `compare_final_pass`, PDF output mode, and case-local managed outputs (their
 own `.aux`, plus `.lof` for `float-007-gh55` and `.toc` for
 `toc-math-leaders`); `blocks-item-02`, `blocks-item-03`, `tagging-1521`, and
-`test-prefix` also review nonzero diagnostic exits. Across all 53 reviewed
-cases, 50 use evaluated typesetting, 52 grant case-local outputs, 48 use
-`compare_final_pass` after the first pass creates those outputs, 46 initialize
-both formats in PDF output mode, and four review intentional diagnostic
-exits. The three non-typeset cases are `documentmetadata-support-002-language`,
-`gh-tagging998`, and `tlb-context-002`; the only reviewed case without a
-managed output is `documentmetadata-support-002-language`. Both engines
-execute under the reviewed `max_print_line=9999` transcript environment.
+`test-prefix` also review nonzero diagnostic exits. The newest seven PDF-mode
+cases use evaluated typesetting: `new-or-001` in the default profile records a
+reviewed diagnostic exit with no managed output; `footmisc-twocol-floats-000`
+grants its own `.aux` and matches every pass; `footnote-patches-failed`
+recovers a diagnostic exit and compares the final pass; `tagging-762` and
+`tagging-809` compare the final pass after matching an `.aux`;
+`blocks-key-handling` records a diagnostic exit with its `.aux`; and
+`blocks-verbatim-03` compares the final pass after the first pass creates its
+`.aux`. Across all 60 reviewed cases, 57 use evaluated typesetting, 58 grant
+case-local outputs, 52 use `compare_final_pass` after the first pass creates
+those outputs, 53 initialize both formats in PDF output mode, and seven review
+intentional diagnostic exits. The three non-typeset cases are
+`documentmetadata-support-002-language`, `gh-tagging998`, and
+`tlb-context-002`; the only reviewed cases without a managed output are
+`documentmetadata-support-002-language` and `new-or-001`. Both engines execute
+under the reviewed `max_print_line=9999` transcript environment.
 
-Forty-six of those cases set `pdf_output` in the catalog and initialize both
+Fifty-three of those cases set `pdf_output` in the catalog and initialize both
 formats in pdfTeX PDF mode. The runner stages the pinned
 `tex-ini-files/pdftexconfig.tex`, includes the supplied `public/pdftex` metric
 directory, builds the reference format from `\input pdftexconfig.tex` and
@@ -663,7 +685,7 @@ retain DVI-mode initialization. Replaying the selected cases also exercises
 latex-lab backend configuration, and the reviewed transcript checks include
 PDF file-embedding markers (`\pdfobj file`) and page progress lines.
 
-The `l3build-latex2e-tools` adapter replays 43 reviewed cases from
+The `l3build-latex2e-tools` adapter replays 44 reviewed cases from
 `required/tools/testfiles` in the default pdfTeX configuration with three
 passes per case. It extracts the pinned `tools.ins` drivers and installs the
 declared generated package and support files into each job workspace, and
@@ -686,7 +708,9 @@ its generated `graph-test.1` file. Four further tools cases
 typesetting, declare `compare_final_pass` and grant only their own `.aux`
 files. Their first passes differ from the pinned baselines. `tlb-multicol-004`
 also has a transient second-pass page-target value, and all four final passes
-match the complete original `.tlg`.
+match the complete original `.tlg`. The newest `tlb3476` tools case uses
+evaluated native typesetting, recovers intentional diagnostics, and grants
+only its own `.aux` file.
 
 Two further tools configurations are explicitly opt-in. The
 `l3build-latex2e-tools-search` adapter uses `required/tools/config-search.lua`
@@ -709,12 +733,16 @@ The `l3build-latex3-xparse`, `l3build-latex3-xtemplate`,
 the listed DocStrip drivers, supply the package install files and the pinned
 LaTeX3 vendor kernel, and replay one pass per reviewed case. The
 `l3build-latex3-backend` adapter uses `l3kernel/config-backend.lua` and the
-pinned backend support tree for two reviewed diagnostic DVI-source replays.
+pinned backend support tree for three reviewed diagnostic DVI-source replays.
 All six profiles compare both engines' complete normalized baselines exactly;
 diagnostic cases require nonzero exits and complete recovered-error transcripts,
 and the other cases require exit zero. The newest `xparse002` case uses
-evaluated native typesetting with a reviewed diagnostic exit. Their case names,
-modes and hashes are pinned in the catalog; the remaining cases in those
+evaluated native typesetting with a reviewed diagnostic exit. Nine further
+cases (`xparse001`, `xparse003`, `xparse004`, `xparse005`, `xparse006`,
+`xtemplate001`, `xtemplate003`, `xtemplate004`, and `d3dvisvgm`) use evaluated
+native typesetting with reviewed diagnostic exits; all grant only their own
+`.aux` files except `xparse006`, which grants no managed output. Their case
+names, modes and hashes are pinned in the catalog; the remaining cases in those
 directories remain unadapted.
 
 ```powershell
@@ -769,16 +797,26 @@ recover intentional diagnostics. All 43 grant only case-local outputs; eight
 generate package, class, style or input files. Their final normalized pdfTeX
 and native transcripts match all 43 complete baselines. The transient second
 pass of `tlb-multicol-004` differs only in rerun page-target state before its
-third and final pass matches. Fifty-three further reviewed cases open the
+third and final pass matches. Sixty reviewed cases open the
 `required/latex-lab` source suite across its default, footnote, math, block,
 sec, table-pdftex, float, bib, minipage, and toc pdfTeX configurations. Both
 engines execute all declared passes, check frames, exit modes and managed
-outputs, and match all 53 complete original normalized `.tlg` baselines; 50
-cases use evaluated typesetting, 52 grant case-local outputs, 48 use reviewed
+outputs, and match all 60 complete original normalized `.tlg` baselines; 57
+cases use evaluated typesetting, 58 grant case-local outputs, 52 use reviewed
 `compare_final_pass` comparison after creating their own `.aux` or list files,
-46 initialize both engines in PDF output mode with the pinned
-`pdftexconfig.tex` and supplied `public/pdftex` metrics, and four review
-intentional diagnostic exits. Remaining upstream gaps include unreviewed
+53 initialize both engines in PDF output mode with the pinned
+`pdftexconfig.tex` and supplied `public/pdftex` metrics, and seven review
+intentional diagnostic exits. The newest 37 reviewed cases add 30
+evaluated-typesetting diagnostic-exit transcripts across base, lthooks, ltcmd,
+lttemplates, tools, xparse, xtemplate and backend; 24 grant only their own
+`.aux` files and six grant no managed output, and every pass matches the
+complete normalized baseline under the reviewed `max_print_line=9999`
+environment. The other seven are PDF-mode latex-lab transcripts across the
+default, footnote, math and block profiles, with evaluated typesetting,
+intentional diagnostic exits for three cases, final-pass comparison for four,
+and case-local `.aux` grants for six. All 37 compare their complete normalized
+baselines in both engines without modifying upstream expected outputs.
+Remaining upstream gaps include unreviewed
 pass-1/pass-2 auxiliary message differences, rerun warnings, missing Latin
 Modern metrics, unsupported TeX or document features, DVI-vs-PDF backend
 baseline differences, empty/non-contract root baselines, and the other

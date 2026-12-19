@@ -98,7 +98,7 @@ opt-in commands in
 [CONFORMANCE.md](../docs/CONFORMANCE.md#pinned-upstream-inputs).
 
 The `l3build-latex2e-1run`, `l3build-latex2e-lthooks`,
-`l3build-latex2e-ltcmd`, and `l3build-latex2e-lttemplates` adapters replay 52
+`l3build-latex2e-ltcmd`, and `l3build-latex2e-lttemplates` adapters replay 71
 reviewed one-pass cases from the pinned `config-1run.lua`,
 `config-lthooks.lua`, `config-ltcmd.lua`, and `config-lttemplates.lua` base
 configurations. The `l3build-latex2e-lthooks2` adapter adds four reviewed
@@ -109,8 +109,14 @@ lthooks, and lthooks2 profiles stage the declared `checksuppfiles` support,
 including `test2e.tex` without `regression-test.cfg`, so cases using
 `regression-test.tex` retain the upstream l3build header. Both engines must
 complete every declared pass and match the complete original normalized
-`.tlg`; reviewed diagnostic cases require nonzero exits, and four cases use
-native `--typeset` (two in lthooks and one each in ltcmd and lttemplates).
+`.tlg`; reviewed diagnostic cases require nonzero exits, and 23 cases use
+native `--typeset` (eight in lthooks, eight in ltcmd and seven in
+lttemplates). The newest 19 add evaluated-typesetting diagnostic-exit
+transcripts with complete recovered-error baselines under the reviewed
+`max_print_line=9999` environment: six in lthooks, seven in ltcmd and six in
+lttemplates; all grant only their own `.aux` files except `github-2139`,
+`ltcmd008`, `ltcmdhooks-003`, `ltcmdhooks-011` and `lthooks-023`, which grant
+no managed output.
 Three more base configurations add four `config-doc.lua` cases with the pinned
 tools package, six `config-legacy.lua` cases with the pinned cyrillic package,
 and three `config-search.lua` cases with the declared base support set. The
@@ -130,14 +136,20 @@ Ten `l3build-latex2e-latex-lab` profiles cover the default
 latex-lab, amsmath, tools, and graphics DocStrip packages, stage the base
 `checksuppfiles` set with `supp-pdf.mkii` and the pinned tagpdf,
 pdfmanagement, and mwe trees, and include the math, bib, and toc test support
-directories. Fifty-three reviewed cases match complete normalized `.tlg` baselines,
-case-local output grants for 52, evaluated-typeset replay for 50,
-final-pass comparison for 48, explicit `pdf_output` PDF-mode initialization
-for 46, and reviewed diagnostic exits for four. Those 46 stage the pinned
+directories. Sixty reviewed cases match complete normalized `.tlg` baselines,
+case-local output grants for 58, evaluated-typeset replay for 57,
+final-pass comparison for 52, explicit `pdf_output` PDF-mode initialization
+for 53, and reviewed diagnostic exits for seven. Those 53 stage the pinned
 `pdftexconfig.tex` and add the supplied `public/pdftex` metric directory; both
 engines load the PDF configuration and kernel, with `--pdftex-compat` on the
 native side, and execute with the reviewed `max_print_line=9999` layout
-environment. Other latex-lab configurations remain inventory-only.
+environment. The newest seven PDF-mode cases use evaluated typesetting:
+`new-or-001` (diagnostic exit, no managed output), `footmisc-twocol-floats-000`
+(own `.aux`, every pass matches), `footnote-patches-failed` (diagnostic exit,
+final-pass comparison), `tagging-762` and `tagging-809` (final-pass comparison
+after matching an `.aux`), `blocks-key-handling` (diagnostic exit with its
+`.aux`), and `blocks-verbatim-03` (final-pass comparison after the first pass
+creates its `.aux`). Other latex-lab configurations remain inventory-only.
 
 The `l3build-latex2e-amsmath` adapter uses the same transcript and exit-mode
 checks under AMSMath's default pdfTeX configuration. Its catalog records the
@@ -151,7 +163,7 @@ the case's `.aux` file.
 
 The `l3build-latex2e-tools` adapter extracts the pinned tools DocStrip drivers
 and installs their declared generated package and support files, then replays
-43 reviewed cases in three passes each with the repository support set and
+44 reviewed cases in three passes each with the repository support set and
 `required/tools/testfiles/support`. The `l3build-latex2e-graphics` adapter
 extracts both pinned graphics DocStrip drivers, including `mathcolor.ltx` and
 the driver definitions, stages `required/graphics/testfiles/support`, and
@@ -159,7 +171,9 @@ replays 18 reviewed two-pass cases. Both use the base `checksuppfiles` support
 and supplied metrics; complete normalized `.tlg` frames, diagnostic exit modes,
 typeset replay and case-local managed outputs are checked as for the base
 suite. The newest tools and graphics cases include evaluated-typeset and
-diagnostic-exit logs and a generated `graph-test.1` managed output. Four
+diagnostic-exit logs and a generated `graph-test.1` managed output. The newest
+`tlb3476` tools case uses evaluated native typesetting, recovers intentional
+diagnostics, and grants only its own `.aux` file. Four
 newest tools cases (`tlb-multicol-002`, `tlb-multicol-004`, `tlb2131`,
 `tlb4173`) declare `compare_final_pass` for auxiliary-dependent reruns: both
 engines execute all three passes and check frames, exits and case-local `.aux`
@@ -178,8 +192,12 @@ The reviewed `l3build-latex3-xparse`, `l3build-latex3-xtemplate`,
 drivers, install the declared package files into each job workspace, use the
 pinned LaTeX3 vendor kernel and replay one reviewed pass per case. The
 newest `xparse002` case uses evaluated typesetting with a reviewed diagnostic
-exit. The `l3build-latex3-backend` adapter uses `l3kernel/config-backend.lua`
-and the pinned backend support tree for two reviewed diagnostic DVI source
+exit. Nine further cases (`xparse001`, `xparse003`, `xparse004`, `xparse005`,
+`xparse006`, `xtemplate001`, `xtemplate003`, `xtemplate004`, and `d3dvisvgm`)
+use evaluated typesetting with reviewed diagnostic exits; all grant only their
+own `.aux` files except `xparse006`, which grants no managed output. The
+`l3build-latex3-backend` adapter uses `l3kernel/config-backend.lua`
+and the pinned backend support tree for three reviewed diagnostic DVI source
 replays. The catalog pins every inspected source, configuration, runtime tree
 and baseline; other cases in these modules remain unadapted.
 

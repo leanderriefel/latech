@@ -482,6 +482,7 @@ LATEX2E_SUITES = {
         "tlb4169.lvt": Latex2eCase(("tlb4169.aux",), diagnostics=True, compare_final_pass=True),
         "tlb4179.lvt": Latex2eCase(("tlb4179.aux",), diagnostics=True, compare_final_pass=True),
         "tlxs09.lvt": Latex2eCase(("tlxs09.aux",), typeset=True, compare_final_pass=True),
+        "tlb-rollback-005.lvt": Latex2eCase(("tlb-rollback-005.aux",), typeset=True, diagnostics=True),
     }, support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
                        ("base/testfiles/helpers", ("*",)))),
     "l3build-latex2e-1run": Latex2eSuite("base", {
@@ -530,6 +531,12 @@ LATEX2E_SUITES = {
         "shipout-000.lvt": Latex2eCase(),
         "shipout-006.lvt": Latex2eCase(typeset=True),
         "github-1459.lvt": Latex2eCase(typeset=True),
+        "github-0674.lvt": Latex2eCase(("github-0674.aux",), typeset=True, diagnostics=True),
+        "github-1162.lvt": Latex2eCase(("github-1162.aux",), typeset=True, diagnostics=True),
+        "ltcmdhooks-003.lvt": Latex2eCase(typeset=True, diagnostics=True),
+        "ltcmdhooks-009.lvt": Latex2eCase(("ltcmdhooks-009.aux",), typeset=True, diagnostics=True),
+        "ltcmdhooks-011.lvt": Latex2eCase(typeset=True, diagnostics=True),
+        "lthooks-023.lvt": Latex2eCase(typeset=True, diagnostics=True),
     }, checkruns=1, testfiles="testfiles-lthooks", config="config-lthooks.lua",
         support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
                        ("base/testfiles-lthooks/helpers", ("**/*",)))),
@@ -548,12 +555,25 @@ LATEX2E_SUITES = {
         "github-1009.lvt": Latex2eCase(diagnostics=True),
         "ltcmd002.lvt": Latex2eCase(diagnostics=True, typeset=True),
         "ltcmd010.lvt": Latex2eCase(),
+        "github-1204.lvt": Latex2eCase(("github-1204.aux",), typeset=True, diagnostics=True),
+        "github-2139.lvt": Latex2eCase(typeset=True, diagnostics=True),
+        "ltcmd001.lvt": Latex2eCase(("ltcmd001.aux",), typeset=True, diagnostics=True),
+        "ltcmd003.lvt": Latex2eCase(("ltcmd003.aux",), typeset=True, diagnostics=True),
+        "ltcmd005.lvt": Latex2eCase(("ltcmd005.aux",), typeset=True, diagnostics=True),
+        "ltcmd008.lvt": Latex2eCase(typeset=True, diagnostics=True),
+        "ltcmd009.lvt": Latex2eCase(("ltcmd009.aux",), typeset=True, diagnostics=True),
     }, checkruns=1, testfiles="testfiles-ltcmd", config="config-ltcmd.lua",
         support_trees=(("support", ("*",)),)),
     "l3build-latex2e-lttemplates": Latex2eSuite("base", {
         "lttemplates005.lvt": Latex2eCase(diagnostics=True, typeset=True),
         "lttemplates006.lvt": Latex2eCase(diagnostics=True),
         "lttemplates009.lvt": Latex2eCase(diagnostics=True),
+        "lttemplates001.lvt": Latex2eCase(("lttemplates001.aux",), typeset=True, diagnostics=True),
+        "lttemplates002.lvt": Latex2eCase(("lttemplates002.aux",), typeset=True, diagnostics=True),
+        "lttemplates003.lvt": Latex2eCase(("lttemplates003.aux",), typeset=True, diagnostics=True),
+        "lttemplates004.lvt": Latex2eCase(("lttemplates004.aux",), typeset=True, diagnostics=True),
+        "lttemplates007.lvt": Latex2eCase(("lttemplates007.aux",), typeset=True, diagnostics=True),
+        "lttemplates008.lvt": Latex2eCase(("lttemplates008.aux",), typeset=True, diagnostics=True),
     }, checkruns=1, testfiles="testfiles-lttemplates", config="config-lttemplates.lua",
         support_trees=(("support", ("*",)),)),
     "l3build-latex2e-amsmath": Latex2eSuite("required/amsmath", {
@@ -768,6 +788,7 @@ LATEX2E_SUITES = {
         "tlb-multicol-004.lvt": Latex2eCase(("tlb-multicol-004.aux",), typeset=True, compare_final_pass=True),
         "tlb2131.lvt": Latex2eCase(("tlb2131.aux",), typeset=True, compare_final_pass=True),
         "tlb4173.lvt": Latex2eCase(("tlb4173.aux",), typeset=True, compare_final_pass=True),
+        "tlb3476.lvt": Latex2eCase(("tlb3476.aux",), typeset=True, diagnostics=True),
     }, TOOLS_PACKAGE, checkruns=3, testfiles="testfiles", support_trees=(
         ("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
         ("required/tools/testfiles/support", ("**/*",)))),
@@ -813,6 +834,11 @@ LATEX2E_SUITES = {
         "xparse007.lvt": Latex2eCase(),
         "xparse008.lvt": Latex2eCase(),
         "xparse002.lvt": Latex2eCase(typeset=True, diagnostics=True),
+        "xparse001.lvt": Latex2eCase(("xparse001.aux",), typeset=True, diagnostics=True),
+        "xparse003.lvt": Latex2eCase(("xparse003.aux",), typeset=True, diagnostics=True),
+        "xparse004.lvt": Latex2eCase(("xparse004.aux",), typeset=True, diagnostics=True),
+        "xparse005.lvt": Latex2eCase(("xparse005.aux",), typeset=True, diagnostics=True),
+        "xparse006.lvt": Latex2eCase(typeset=True, diagnostics=True),
     }, Latex2ePackage(
         ("*.dtx", "*.ins", "*-????-??-??.sty", "xparse-generic.tex"),
         ("xparse.ins",),
@@ -824,6 +850,9 @@ LATEX2E_SUITES = {
         "xtemplate002.lvt": Latex2eCase(),
         "xtemplate005.lvt": Latex2eCase(),
         "xtemplate006.lvt": Latex2eCase(diagnostics=True),
+        "xtemplate001.lvt": Latex2eCase(("xtemplate001.aux",), typeset=True, diagnostics=True),
+        "xtemplate003.lvt": Latex2eCase(("xtemplate003.aux",), typeset=True, diagnostics=True),
+        "xtemplate004.lvt": Latex2eCase(("xtemplate004.aux",), typeset=True, diagnostics=True),
     }, Latex2ePackage(
         ("*.dtx", "*.ins", "*-????-??-??.sty"),
         ("xtemplate.ins",),
@@ -857,6 +886,7 @@ LATEX2E_SUITES = {
     "l3build-latex3-backend": Latex2eSuite("l3kernel", {
         "d3dvipdfmx.lvt": Latex2eCase(diagnostics=True),
         "d3dvips.lvt": Latex2eCase(diagnostics=True),
+        "d3dvisvgm.lvt": Latex2eCase(("d3dvisvgm.aux",), typeset=True, diagnostics=True),
     }, upstream="latex3", checkruns=1, testfiles="testfiles-backend",
         config="config-backend.lua",
         support_trees=(("l3kernel/testfiles-backend/support", ("**/*",)),)),
@@ -896,11 +926,18 @@ LATEX2E_SUITES = {
             ("gh-tagging994.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
         "tagging-gh34.lvt": Latex2eCase(
             ("tagging-gh34.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "new-or-001.lvt": Latex2eCase(
+            typeset=True, diagnostics=True, pdf_output=True),
     }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=4, support_trees=LATEXLAB_SUPPORT_TREES),
     "l3build-latex2e-latex-lab-footnote": Latex2eSuite("required/latex-lab", {
         "check-declarations.lvt": Latex2eCase(("check-declarations.aux",), typeset=True),
         "footnote-float-above.lvt": Latex2eCase(
             ("footnote-float-above.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "footmisc-twocol-floats-000.lvt": Latex2eCase(
+            ("footmisc-twocol-floats-000.aux",), typeset=True, pdf_output=True),
+        "footnote-patches-failed.lvt": Latex2eCase(
+            ("footnote-patches-failed.aux",), typeset=True, diagnostics=True,
+            compare_final_pass=True, pdf_output=True),
     }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=2, testfiles="testfiles-footnote",
         config="config-footnote.lua", support_trees=LATEXLAB_SUPPORT_TREES),
     "l3build-latex2e-latex-lab-math": Latex2eSuite("required/latex-lab", {
@@ -910,6 +947,10 @@ LATEX2E_SUITES = {
             ("mathcapture-016.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
         "mtag-005-intertext.lvt": Latex2eCase(
             ("mtag-005-intertext.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "tagging-762.lvt": Latex2eCase(
+            ("tagging-762.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "tagging-809.lvt": Latex2eCase(
+            ("tagging-809.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
     }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=2, testfiles="testfiles-math",
         config="config-math.lua",
         support_trees=(*LATEXLAB_SUPPORT_TREES,
@@ -942,6 +983,10 @@ LATEX2E_SUITES = {
             ("problem-blocks-tabbing.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
         "tagging-0730.lvt": Latex2eCase(
             ("tagging-0730.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "blocks-key-handling.lvt": Latex2eCase(
+            ("blocks-key-handling.aux",), typeset=True, diagnostics=True, pdf_output=True),
+        "blocks-verbatim-03.lvt": Latex2eCase(
+            ("blocks-verbatim-03.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
     }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=3, testfiles="testfiles-block",
         config="config-block.lua", support_trees=LATEXLAB_SUPPORT_TREES),
     "l3build-latex2e-latex-lab-sec": Latex2eSuite("required/latex-lab", {

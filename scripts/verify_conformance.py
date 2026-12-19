@@ -575,7 +575,7 @@ class RunnerContracts(unittest.TestCase):
                         self.assertEqual(pdf_config_trees[0].get("patterns"), ["pdftexconfig.tex"])
                         self.assertEqual(pdf_config_trees[0].get("files"), 1)
                     reviewed += 1
-        self.assertGreaterEqual(reviewed, 629)
+        self.assertGreaterEqual(reviewed, 666)
         new_latexlab_cases = {
             "required/latex-lab/testfiles/tagging-gh34.lvt": (False, ["tagging-gh34.aux"]),
             "required/latex-lab/testfiles-footnote/footnote-float-above.lvt": (False, ["footnote-float-above.aux"]),
@@ -888,6 +888,71 @@ class RunnerContracts(unittest.TestCase):
                 self.assertEqual((adapter["l3build"].get("typeset", False),
                                   adapter["l3build"].get("diagnostics", False),
                                   adapter.get("managed_outputs", [])), expected)
+                self.assertFalse(adapter["l3build"].get("compare_final_pass", False))
+                self.assertFalse(adapter["l3build"].get("pdf_output", False))
+        new_latexlab15_cases = {
+            "required/latex-lab/testfiles/new-or-001.lvt": (True, [], False),
+            "required/latex-lab/testfiles-footnote/footmisc-twocol-floats-000.lvt": (
+                False, ["footmisc-twocol-floats-000.aux"], False),
+            "required/latex-lab/testfiles-footnote/footnote-patches-failed.lvt": (
+                True, ["footnote-patches-failed.aux"], True),
+            "required/latex-lab/testfiles-math/tagging-762.lvt": (
+                False, ["tagging-762.aux"], True),
+            "required/latex-lab/testfiles-math/tagging-809.lvt": (
+                False, ["tagging-809.aux"], True),
+            "required/latex-lab/testfiles-block/blocks-key-handling.lvt": (
+                True, ["blocks-key-handling.aux"], False),
+            "required/latex-lab/testfiles-block/blocks-verbatim-03.lvt": (
+                False, ["blocks-verbatim-03.aux"], True),
+        }
+        for source, (diagnostics, managed_outputs, final_pass) in new_latexlab15_cases.items():
+            with self.subTest(source=source):
+                adapter = adapted[source]["adapter"]
+                self.assertEqual((adapter["l3build"].get("typeset", False),
+                                  adapter["l3build"].get("diagnostics", False),
+                                  adapter.get("managed_outputs", [])),
+                                 (True, diagnostics, managed_outputs))
+                self.assertEqual(adapter["l3build"].get("compare_final_pass", False), final_pass)
+                self.assertTrue(adapter["l3build"].get("pdf_output", False))
+        new_diagnostic_l3build_cases = {
+            "base/testfiles/tlb-rollback-005.lvt": ["tlb-rollback-005.aux"],
+            "base/testfiles-lthooks/github-0674.lvt": ["github-0674.aux"],
+            "base/testfiles-lthooks/github-1162.lvt": ["github-1162.aux"],
+            "base/testfiles-lthooks/ltcmdhooks-003.lvt": [],
+            "base/testfiles-lthooks/ltcmdhooks-009.lvt": ["ltcmdhooks-009.aux"],
+            "base/testfiles-lthooks/ltcmdhooks-011.lvt": [],
+            "base/testfiles-lthooks/lthooks-023.lvt": [],
+            "base/testfiles-ltcmd/github-1204.lvt": ["github-1204.aux"],
+            "base/testfiles-ltcmd/github-2139.lvt": [],
+            "base/testfiles-ltcmd/ltcmd001.lvt": ["ltcmd001.aux"],
+            "base/testfiles-ltcmd/ltcmd003.lvt": ["ltcmd003.aux"],
+            "base/testfiles-ltcmd/ltcmd005.lvt": ["ltcmd005.aux"],
+            "base/testfiles-ltcmd/ltcmd008.lvt": [],
+            "base/testfiles-ltcmd/ltcmd009.lvt": ["ltcmd009.aux"],
+            "base/testfiles-lttemplates/lttemplates001.lvt": ["lttemplates001.aux"],
+            "base/testfiles-lttemplates/lttemplates002.lvt": ["lttemplates002.aux"],
+            "base/testfiles-lttemplates/lttemplates003.lvt": ["lttemplates003.aux"],
+            "base/testfiles-lttemplates/lttemplates004.lvt": ["lttemplates004.aux"],
+            "base/testfiles-lttemplates/lttemplates007.lvt": ["lttemplates007.aux"],
+            "base/testfiles-lttemplates/lttemplates008.lvt": ["lttemplates008.aux"],
+            "required/tools/testfiles/tlb3476.lvt": ["tlb3476.aux"],
+            "l3packages/xparse/testfiles/xparse001.lvt": ["xparse001.aux"],
+            "l3packages/xparse/testfiles/xparse003.lvt": ["xparse003.aux"],
+            "l3packages/xparse/testfiles/xparse004.lvt": ["xparse004.aux"],
+            "l3packages/xparse/testfiles/xparse005.lvt": ["xparse005.aux"],
+            "l3packages/xparse/testfiles/xparse006.lvt": [],
+            "l3packages/xtemplate/testfiles/xtemplate001.lvt": ["xtemplate001.aux"],
+            "l3packages/xtemplate/testfiles/xtemplate003.lvt": ["xtemplate003.aux"],
+            "l3packages/xtemplate/testfiles/xtemplate004.lvt": ["xtemplate004.aux"],
+            "l3kernel/testfiles-backend/d3dvisvgm.lvt": ["d3dvisvgm.aux"],
+        }
+        for source, managed_outputs in new_diagnostic_l3build_cases.items():
+            with self.subTest(source=source):
+                adapter = adapted[source]["adapter"]
+                self.assertEqual((adapter["l3build"].get("typeset", False),
+                                  adapter["l3build"].get("diagnostics", False),
+                                  adapter.get("managed_outputs", [])),
+                                 (True, True, managed_outputs))
                 self.assertFalse(adapter["l3build"].get("compare_final_pass", False))
                 self.assertFalse(adapter["l3build"].get("pdf_output", False))
 
