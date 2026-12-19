@@ -62,7 +62,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | --- | --- |
 | Variables, numbers, arithmetic and comparisons | `x`, `3.14`, `+`, `-`, `\times`, `\cdot`, `\pm`, `\leq`, `\neq`, `\approx` |
 | Groups, scripts and primes | `{x+y}^2`, `x_i^2`, `f''(x)` |
-| Local macros | `\def\sq#1{(#1)^2}\sq{x+y}`, `\newcommand{\norm}[1]{\left\lVert #1\right\rVert}\norm x` |
+| Local and global macros | `\def\sq#1{(#1)^2}\sq{x+y}`, `\newcommand{\norm}[1]{\left\lVert #1\right\rVert}\norm x`, `\gdef\a{x}\a`, `\edef\b{\a}\b`, `\let\c=\frac\c12`, `\futurelet\a\b xy`, `\noexpand\a` |
 | Math style choices | `\mathchoice{D}{T}{S}{SS}` |
 | Font selection | `\mathbf{x}`, `\mathit{x}`, `\mathsf{x}`, `\mathtt{x}`, `\mathcal{F}`, `\mathbb{R}`, `\mathfrak{g}`, `\mathscr{L}`, `\mathsfit{x}`, `\mathnormal{x}`, `\boldsymbol{\alpha}`, `\bm{x+y}` |
 | Style and font declarations | `\displaystyle\frac12`, `{\scriptstyle x}`, `\rm x+\bf y`, `\sf x`, `\tt x`, `\it x`, `\cal A` |
@@ -76,7 +76,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Arrows and relations | `\longrightarrow`, `\hookrightarrow`, `\rightleftharpoons`, `\ll`, `\models` |
 | Labeled arrows | `A\xrightarrow[g]{f}B`, `\xleftarrow{n+1}`, `\xRightarrow{\text{by induction}}`, `\xmapsto{f}` |
 | Fixed and stretchy delimiters | `(x)`, `[x]`, `\langle x \rangle`, `\left\{x\right\}`, `\left. x \right\rvert` |
-| Named operators and plain text | `\sin x`, `\log x`, `\operatorname{rank} A`, `\operatorname*{argmax}_{x} f(x)`, `\mathrm{d}x`, `\text{for all }` |
+| Named operators and plain text | `\sin x`, `\log x`, `\operatorname{rank} A`, `\operatorname{\text{rank}} A`, `\operatorname*{argmax}_{x} f(x)`, `\mathrm{d}x`, `\text{for all }` |
 | Math classes and operator bodies | `\mathord{x}`, `\mathbin{+}`, `\mathrel{=}`, `\mathopen{(}`, `\mathclose{)}`, `\mathpunct{,}`, `\mathinner{x+y}`, `\mathop{x}_0^1`, `\mathop{x}\limits_0^1` |
 | Middle delimiters | `\left(x\middle|y\right)`, `\left(\middle\Vert\right)` |
 | Text fonts and nested text | `\textbf{text}`, `\textit{text}`, `\texttt{text}`, `\textsf{text}`, `\textrm{text}`, `\textnormal{text}`, `\textmd{text}`, `\textup{text}`, `\emph{text}`, `\hbox{text}`, `\text{a \textbf{b} \textcolor{red}{c}}`, `\text{a $b+c$ d}` |
@@ -267,9 +267,16 @@ and its alias `\operatornamewithlimits{arg\,max}` stack scripts in display
 style. Use `\limits` after the starred form to stack scripts even inline,
 or `\nolimits` to keep them beside the name.
 
-Operator labels accept plain text and escaped punctuation. Ordinary spaces
-inside a label disappear. Use `\,` for a thin space or `\ ` for a word space.
-The browser draws explicit spaces with Unicode spacing characters.
+Braced operator labels parse math-mode content. They accept symbols such as
+`\alpha`, fractions and scripts, nested text commands and text accents such as
+`\operatorname{\text{\'{e}}}`, colors, and grouping. All-text labels flatten
+into one normal identifier as in KaTeX, while complex labels keep their nested
+MathML inside the identifier. Ordinary spaces inside a label disappear. Use
+`\,` for a thin space, `\;` or `\:` for larger spaces, or `\ ` for a word space.
+The browser draws explicit spaces with Unicode spacing characters. Labels must
+be braced; an unbraced single-token operator-name argument remains outside this
+subset. Labels that only use the older text-label commands, such as
+`\operatorname{\textdegree}`, keep their previous rendering.
 
 To reuse a name, put the declaration before its first use in the expression.
 The control word must be new. The declaration follows the same scope rules
@@ -491,9 +498,30 @@ to built-in commands. For example, with `\def\term{xy}`, `\sqrt\term` gives
 `\sqrt{x}y`. Write `\sqrt{\term}` to place both letters under the radical.
 An indexed root such as `\sqrt[3]\term` already takes the whole expansion.
 
+`\def` is local to the current group. `\gdef` defines globally. `\edef` and
+`\xdef` also expand macros in the replacement while the definition is read;
+an undefined control sequence encountered during that expansion raises a
+`ParseError`. Prefix `\def`, `\gdef`, `\edef`, `\xdef`, `\let`, or
+`\futurelet` with `\global` to make the definition global. `\long` is accepted
+as a definition prefix. Braces, groups, and delimiter scopes restore local
+definitions when they close.
+
+`\let\alias=\target` copies an existing macro definition, including its
+parameters, or binds `\alias` to one token. A following `=` and one optional
+space are accepted. A bound token keeps its current meaning even if that
+command is redefined later. `\futurelet\alias\middle\token` binds `\alias` to
+`\token` and leaves `\middle` followed by `\token` in the input, matching TeX
+lookahead. Targets must be control words, and reserved structural commands
+cannot be redefined.
+
+`\noexpand` protects the next expandable macro or command from expansion
+during `\edef` or `\xdef`. During ordinary parsing, an expandable control after
+`\noexpand` behaves like `\relax`, while non-expandable symbols and
+non-expandable definitions remain.
+
 The renderer reserves structural commands such as `\frac`, `\left`, and
-`\begin`. It does not support global definitions, category code changes, or
-general TeX execution. Each render allows up to 4,096 macro calls. A separate
+`\begin`. It does not support category code changes, `\expandafter`, `\csname`,
+or general TeX execution. Each render allows up to 4,096 macro calls. A separate
 work limit bounds intermediate substitutions and delimiter searches. Both the
 source and the expanded expression must fit the input length limit.
 
@@ -515,10 +543,10 @@ Use the separate LaTech compiler for documents and broader TeX execution.
 Unsupported commands and unlisted environments raise a `ParseError`. Full
 KaTeX coverage is not implemented: top-level math text accents outside text
 groups, trust-gated package commands such as `\href`, `\url`, `\htmlClass`,
-`\htmlData`, and `\includegraphics`, remaining macro-definition extensions,
-and other unlisted KaTeX commands and packages remain outside this subset.
-Native MathML spacing and glyph metrics can vary by browser and installed math
-fonts.
+`\htmlData`, and `\includegraphics`, unbraced operator-name arguments, other
+macro tools such as `\expandafter`, and other unlisted KaTeX commands and
+packages remain outside this subset. Native MathML spacing and glyph metrics
+can vary by browser and installed math fonts.
 
 ## Feature checks
 

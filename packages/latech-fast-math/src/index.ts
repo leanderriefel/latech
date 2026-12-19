@@ -1243,6 +1243,61 @@ function namedOperator(text: string, defaultLimits: "side" | "movable", displayL
     : { kind: "function", markup, base, defaultLimits };
 }
 
+function operatorNameMarkup(label: string, defaultLimits: "side" | "movable"): Operator {
+  const content = token("mi", label, ' mathvariant="normal"');
+  const markup = token("mi", label, ' mathvariant="normal" style="margin-inline-start:0.166667em"') +
+    '<mo lspace="0" rspace="0.166667em">\u2061</mo>';
+  const base = row(content + '<mo lspace="0" rspace="0">\u2061</mo>');
+  return { kind: "function", markup, base, defaultLimits };
+}
+
+function operatorNameString(markup: string): string | undefined {
+  if (markup.includes("\u2061")) return undefined;
+  const elements = topLevelElements(markup);
+  if (elements.length === 0) return "";
+  let result = "";
+  for (const element of elements) {
+    const text = operatorNameElementText(element);
+    if (text === undefined) return undefined;
+    result += text;
+  }
+  return result;
+}
+
+function operatorNameElementText(element: string): string | undefined {
+  const match = /^<([a-zA-Z]+)([^>]*)>([\s\S]*)<\/\1>$/.exec(element);
+  if (!match) return undefined;
+  const tag = match[1]!;
+  const attributes = match[2]!;
+  const inner = match[3]!;
+  if (tag === "mi" || tag === "mn" || tag === "mtext") {
+    return inner.includes("<") ? undefined : inner;
+  }
+  if (tag === "mspace") {
+    if (inner !== "") return undefined;
+    const width = / width="(-?[0-9.]+)em"/.exec(attributes);
+    if (width) {
+      const value = Number(width[1]);
+      if (Math.abs(value - 0.333333) < 0.001) return "\u00a0";
+      const text = spaceText(value);
+      if (text !== undefined) return text;
+      return value > 0 ? " " : "";
+    }
+    const style = /margin-inline-end:(-?[0-9.]+)em/.exec(attributes);
+    if (style) return spaceText(Number(style[1])) ?? "";
+    return "";
+  }
+  if (tag === "mo") {
+    return inner.includes("<") ? undefined : inner.replace(/\u2212/g, "-").replace(/\u2217/g, "*");
+  }
+  if (tag === "mrow") {
+    const children = topLevelElements(inner);
+    if (children.length !== 1) return undefined;
+    return operatorNameElementText(children[0]!);
+  }
+  return undefined;
+}
+
 function largeOperator(symbol: string, defaultLimits: "side" | "movable"): Operator {
   const markup = staticToken("mo", symbol, ' form="prefix" largeop="true" movablelimits="false"');
   return { kind: "symbol", markup, defaultLimits };
@@ -1469,15 +1524,21 @@ function lengthScale(style: MathStyle): number {
   return style === MathStyle.Script ? 10 / 7 : style === MathStyle.ScriptScript ? 2 : 1;
 }
 
+function spaceText(width: number): string | undefined {
+  if (width >= 0.05555 && width <= 0.05556) return "\u200a";
+  if (width >= 0.1666 && width <= 0.1667) return "\u2009";
+  if (width >= 0.2222 && width <= 0.2223) return "\u2005";
+  if (width >= 0.2777 && width <= 0.2778) return "\u2005\u200a";
+  if (width >= -0.05556 && width <= -0.05555) return "\u200a\u2063";
+  if (width >= -0.1667 && width <= -0.1666) return "\u2009\u2063";
+  if (width >= -0.2223 && width <= -0.2222) return "\u205f\u2063";
+  if (width >= -0.2778 && width <= -0.2777) return "\u2005\u2063";
+  return undefined;
+}
+
 function spaceMarkup(width: number): string {
-  if (width >= 0.05555 && width <= 0.05556) return "<mtext>\u200a</mtext>";
-  if (width >= 0.1666 && width <= 0.1667) return "<mtext>\u2009</mtext>";
-  if (width >= 0.2222 && width <= 0.2223) return "<mtext>\u2005</mtext>";
-  if (width >= 0.2777 && width <= 0.2778) return "<mtext>\u2005\u200a</mtext>";
-  if (width >= -0.05556 && width <= -0.05555) return "<mtext>\u200a\u2063</mtext>";
-  if (width >= -0.1667 && width <= -0.1666) return "<mtext>\u2009\u2063</mtext>";
-  if (width >= -0.2223 && width <= -0.2222) return "<mtext>\u205f\u2063</mtext>";
-  if (width >= -0.2778 && width <= -0.2777) return "<mtext>\u2005\u2063</mtext>";
+  const text = spaceText(width);
+  if (text !== undefined) return "<mtext>" + text + "</mtext>";
   return '<mspace width="' + Number(width.toFixed(4)) + 'em"></mspace>';
 }
 
@@ -1518,7 +1579,7 @@ function applyAtomFont(atom: Atom, font: MathFont): Atom {
   return typeof atom === "string" ? applyFont(atom, font) : atom;
 }
 
-type MacroToken = { text: string; position: number };
+type MacroToken = { text: string; position: number; frozen?: boolean };
 type MacroArgument = MacroToken | MacroToken[];
 const closeGroupDelimiter: readonly string[] = ["}"];
 const closeBracketDelimiter: readonly string[] = ["]"];
@@ -1536,14 +1597,31 @@ type Macro = {
 const EMPTY_STRINGS: readonly string[] = [];
 const EMPTY_NUMBERS: readonly number[] = [];
 
-const definitionNames = ["def", "newcommand", "renewcommand", "providecommand", "DeclareMathOperator"];
+const definitionNames = [
+  "def", "gdef", "edef", "xdef", "newcommand", "renewcommand", "providecommand",
+  "DeclareMathOperator", "let", "futurelet", "global", "long", "noexpand",
+];
+const prefixTargetControls = new Set([
+  "\\global", "\\long", "\\def", "\\gdef", "\\edef", "\\xdef", "\\let", "\\futurelet",
+]);
 function startsWithExpansion(source: string): boolean {
   if (source.charCodeAt(0) !== Code.Backslash) return false;
   switch (source.charCodeAt(1)) {
     case 100: return source.startsWith("\\def", 0) && !isLetter(source.charCodeAt(4)); // d
-    case 110: return source.startsWith("\\newcommand", 0) && !isLetter(source.charCodeAt(11)); // n
+    case 101: return source.startsWith("\\edef", 0) && !isLetter(source.charCodeAt(5)); // e
+    case 102: return source.startsWith("\\futurelet", 0) && !isLetter(source.charCodeAt(10)); // f
+    case 103: // g
+      return (source.startsWith("\\gdef", 0) && !isLetter(source.charCodeAt(5))) ||
+        (source.startsWith("\\global", 0) && !isLetter(source.charCodeAt(7)));
+    case 108: // l
+      return (source.startsWith("\\let", 0) && !isLetter(source.charCodeAt(4))) ||
+        (source.startsWith("\\long", 0) && !isLetter(source.charCodeAt(5)));
+    case 110: // n
+      return (source.startsWith("\\newcommand", 0) && !isLetter(source.charCodeAt(11))) ||
+        (source.startsWith("\\noexpand", 0) && !isLetter(source.charCodeAt(9)));
     case 114: return source.startsWith("\\renewcommand", 0) && !isLetter(source.charCodeAt(13)); // r
     case 112: return source.startsWith("\\providecommand", 0) && !isLetter(source.charCodeAt(15)); // p
+    case 120: return source.startsWith("\\xdef", 0) && !isLetter(source.charCodeAt(5)); // x
     case 68: return source.startsWith("\\DeclareMathOperator", 0) && !isLetter(source.charCodeAt(20)); // D
     case 98: // b; guards the common \begin prefix before the full \begingroup comparison.
       return source.charCodeAt(6) === 103 && source.startsWith("\\begingroup", 0) &&
@@ -1600,6 +1678,7 @@ let reservedControls: Set<string> | undefined;
 let builtinDefinedControls: Set<string> | undefined;
 let extensibleArrowControls: Set<string> | undefined;
 let builtinMacros: Map<string, Macro> | undefined;
+let primitiveExpansionControls: Set<string> | undefined;
 
 function compileBuiltinMacro(bodyText: string): Macro {
   const tokens = macroTokens(bodyText).reverse();
@@ -1701,6 +1780,16 @@ function ensureMacroTables(): void {
     defined.add(key);
   }
   for (const name of Object.keys(extensibleArrows)) arrows.add("\\" + name);
+  const primitive = new Set<string>();
+  for (const name of [
+    "begin", "end", "begingroup", "endgroup", "left", "right", "middle",
+    "limits", "nolimits", "displaylimits",
+    ...definitionNames, ...Object.keys(delimiterSizes), ...Object.keys(mathClassNames),
+    ...Object.keys(mathStyles), ...Object.keys(fontDeclarations),
+  ]) primitive.add("\\" + name);
+  for (const name of ["hbox", "kern", "mkern", "hskip", "mskip", "mathchoice", "mathop"]) {
+    primitive.add("\\" + name);
+  }
   builtinMacros = new Map<string, Macro>();
   for (const [name, source] of Object.entries(builtinMacroSources)) {
     builtinMacros.set("\\" + name, compileBuiltinMacro(source));
@@ -1709,6 +1798,7 @@ function ensureMacroTables(): void {
   reservedControls = reserved;
   builtinDefinedControls = defined;
   extensibleArrowControls = arrows;
+  primitiveExpansionControls = primitive;
 }
 const commandKinds: Record<string, CommandKind | undefined> = Object.create(null);
 function registerCommandKind(names: Iterable<string>, kind: CommandKind): void {
@@ -2050,9 +2140,163 @@ class MacroExpander {
     return control === this.singleName ? this.singleMacro : undefined;
   }
 
-  private define(control: string, position: number): void {
+  private storeRoot(targetText: string, macro: Macro): void {
+    if (this.rootNames !== undefined) {
+      this.rootNames.set(targetText, macro);
+    } else if (this.singleMacro === undefined || this.singleName === targetText) {
+      this.singleName = targetText;
+      this.singleMacro = macro;
+    } else {
+      const map = new Map<string, Macro>();
+      map.set(this.singleName, this.singleMacro);
+      map.set(targetText, macro);
+      this.rootNames = map;
+      this.singleName = "";
+      this.singleMacro = undefined;
+    }
+  }
+
+  private storeMacro(targetText: string, macro: Macro, global: boolean): void {
+    if (global) {
+      for (let i = 1; i <= this.scopeDepth; i++) {
+        const names = this.scopeNames[i];
+        if (names !== undefined && names.delete(targetText) && names.size === 0) {
+          this.scopeNames[i] = undefined;
+          this.localScopeCount--;
+        }
+      }
+      this.storeRoot(targetText, macro);
+      return;
+    }
+    const depth = this.scopeDepth;
+    if (depth === 0) {
+      this.storeRoot(targetText, macro);
+      return;
+    }
+    let names = this.scopeNames[depth];
+    if (names === undefined) {
+      names = new Map<string, Macro>();
+      this.scopeNames[depth] = names;
+      this.localScopeCount++;
+    }
+    names.set(targetText, macro);
+  }
+
+  private isExpandableToken(token: MacroToken): boolean {
+    if (token.frozen || token.text.charCodeAt(0) !== Code.Backslash) return false;
+    if (this.lookup(token.text) !== undefined || builtinMacros?.has(token.text)) return true;
+    const name = token.text.slice(1);
+    return commandKinds[name] !== undefined && !primitiveExpansionControls!.has(token.text);
+  }
+
+  private isKnownControl(control: string): boolean {
+    const name = control.slice(1);
+    return commands[name] !== undefined || commandKinds[name] !== undefined ||
+      expansionControls!.has(control) || reservedControls!.has(control) ||
+      builtinMacros?.has(control) === true || delimiters[control] !== undefined ||
+      textControls[name] !== undefined;
+  }
+
+  private noexpand(): void {
     this.skipSpaces();
-    const primitive = control === "\\def";
+    const next = this.take();
+    if (this.isExpandableToken(next)) return;
+    this.pending.push(next.frozen ? next : { text: next.text, position: next.position, frozen: true });
+  }
+
+  private checkMacroTarget(control: string, target: MacroToken): string {
+    const targetText = target.text;
+    let controlWord = targetText.charCodeAt(0) === Code.Backslash && targetText.length > 1;
+    if (controlWord) {
+      for (let i = 1; i < targetText.length; i++) {
+        if (!isLetter(targetText.charCodeAt(i))) {
+          controlWord = false;
+          break;
+        }
+      }
+    }
+    if (!controlWord) {
+      throw new ParseError("Expected a control word for " + control, target.position);
+    }
+    if (reservedControls!.has(targetText)) {
+      throw new ParseError("Cannot redefine " + shortName(targetText), target.position);
+    }
+    return targetText;
+  }
+
+  private bindLet(targetText: string, rhs: MacroToken, global: boolean): void {
+    let macro = this.lookup(rhs.text);
+    if (macro === undefined) macro = builtinMacros?.get(rhs.text);
+    if (macro === undefined) {
+      const frozen: MacroToken = { text: rhs.text, position: rhs.position, frozen: true };
+      macro = {
+        prefix: EMPTY_STRINGS as string[],
+        delimiters: [],
+        firstDefault: undefined,
+        firstDefaultWork: 0,
+        body: [frozen],
+        bodyWork: rhs.text.length,
+        paramIndices: EMPTY_NUMBERS,
+      };
+    }
+    this.storeMacro(targetText, macro, global);
+  }
+
+  private letDefinition(control: string, global: boolean): void {
+    const target = this.take();
+    const targetText = this.checkMacroTarget(control, target);
+    this.skipSpaces();
+    let rhs = this.take();
+    if (rhs.text === "=") {
+      rhs = this.take();
+      if (rhs.text === " ") rhs = this.take();
+    }
+    this.bindLet(targetText, rhs, global);
+  }
+
+  private futureletDefinition(control: string, global: boolean): void {
+    const target = this.take();
+    const targetText = this.checkMacroTarget(control, target);
+    const middle = this.take();
+    const tok = this.take();
+    this.bindLet(targetText, tok, global);
+    this.pending.push(tok);
+    this.pending.push(middle);
+  }
+
+  private assignment(control: string, position: number): void {
+    if (control === "\\noexpand") {
+      this.noexpand();
+      return;
+    }
+    let global = false;
+    let current = control;
+    if (current === "\\global" || current === "\\long") {
+      while (current === "\\global" || current === "\\long") {
+        if (current === "\\global") global = true;
+        this.skipSpaces();
+        const next = this.take();
+        current = next.text;
+        if (!prefixTargetControls.has(current)) {
+          throw new ParseError("Invalid token after macro prefix", next.position);
+        }
+      }
+    }
+    switch (current) {
+      case "\\def": this.define("\\def", position, global, false); break;
+      case "\\gdef": this.define("\\gdef", position, true, false); break;
+      case "\\edef": this.define("\\edef", position, global, true); break;
+      case "\\xdef": this.define("\\xdef", position, true, true); break;
+      case "\\let": this.letDefinition("\\let", global); break;
+      case "\\futurelet": this.futureletDefinition("\\futurelet", global); break;
+      default: this.define(current, position, false, false);
+    }
+  }
+
+  private define(control: string, position: number, global: boolean, expand: boolean): void {
+    this.skipSpaces();
+    const primitive = control === "\\def" || control === "\\gdef" ||
+      control === "\\edef" || control === "\\xdef";
     const declareOperator = control === "\\DeclareMathOperator";
     const star = !primitive && this.peek() === "*" ? this.take() : undefined;
     if (star) this.skipSpaces();
@@ -2125,7 +2369,8 @@ class MacroExpander {
     this.skipSpaces();
     const opening = this.take();
     if (opening.text !== "{") throw new ParseError("Expected a group", opening.position);
-    const replacement = this.delimited(closeGroupDelimiter, false);
+    let replacement = this.delimited(closeGroupDelimiter, false);
+    if (expand) replacement = this.expandReplacement(replacement);
     const body: (MacroToken | number)[] = [];
     const paramIndices: number[] = [];
     let bodyWork = 0;
@@ -2173,31 +2418,50 @@ class MacroExpander {
         prefix, delimiters, firstDefault, firstDefaultWork, body, bodyWork,
         paramIndices: paramIndices.length ? paramIndices : EMPTY_NUMBERS,
       };
-      const depth = this.scopeDepth;
-      if (depth === 0) {
-        if (this.rootNames !== undefined) {
-          this.rootNames.set(targetText, macro);
-        } else if (this.singleMacro === undefined || this.singleName === targetText) {
-          this.singleName = targetText;
-          this.singleMacro = macro;
-        } else {
-          const map = new Map<string, Macro>();
-          map.set(this.singleName, this.singleMacro);
-          map.set(targetText, macro);
-          this.rootNames = map;
-          this.singleName = "";
-          this.singleMacro = undefined;
-        }
-      } else {
-        let names = this.scopeNames[depth];
-        if (names === undefined) {
-          names = new Map<string, Macro>();
-          this.scopeNames[depth] = names;
-          this.localScopeCount++;
-        }
-        names.set(targetText, macro);
-      }
+      this.storeMacro(targetText, macro, global);
     }
+  }
+
+  private expandReplacement(tokens: readonly MacroToken[]): MacroToken[] {
+    const saved = this.pending.slice();
+    const pending = this.pending;
+    pending.length = 0;
+    for (let i = tokens.length - 1; i >= 0; i--) pending.push(tokens[i]!);
+    const output: MacroToken[] = [];
+    try {
+      while (pending.length) {
+        const token = pending.pop()!;
+        if (token.text === "\\noexpand" && !token.frozen) {
+          const next = this.take();
+          if (this.isExpandableToken(next)) {
+            output.push(next.frozen ? next : { text: next.text, position: next.position });
+          } else {
+            pending.push(next);
+          }
+          continue;
+        }
+        if (token.text.charCodeAt(0) === Code.Backslash && !token.frozen) {
+          const macro = this.lookup(token.text);
+          if (macro !== undefined) {
+            this.expand(macro, token);
+            continue;
+          }
+          const builtIn = builtinMacros?.get(token.text);
+          if (builtIn !== undefined) {
+            this.expand(builtIn, token);
+            continue;
+          }
+          if (!this.isKnownControl(token.text)) {
+            throw new ParseError("Undefined control sequence: " + token.text, token.position);
+          }
+        }
+        output.push(token);
+      }
+    } finally {
+      pending.length = 0;
+      for (let i = 0; i < saved.length; i++) pending.push(saved[i]!);
+    }
+    return output;
   }
 
   private charge(units: number, position: number): void {
@@ -2348,22 +2612,24 @@ class MacroExpander {
       const firstCode = value.charCodeAt(0);
       const backslash = firstCode === Code.Backslash;
       if (backslash) {
-        const macro = this.localScopeCount === 0
-          ? (this.rootNames !== undefined ? this.rootNames.get(value) : (value === this.singleName ? this.singleMacro : undefined))
-          : this.lookup(value);
-        if (macro !== undefined) {
-          this.expand(macro, token);
-          continue;
-        }
-        const builtIn = builtinMacros?.get(value);
-        if (builtIn !== undefined) {
-          this.expand(builtIn, token);
-          continue;
+        if (!token.frozen) {
+          const macro = this.localScopeCount === 0
+            ? (this.rootNames !== undefined ? this.rootNames.get(value) : (value === this.singleName ? this.singleMacro : undefined))
+            : this.lookup(value);
+          if (macro !== undefined) {
+            this.expand(macro, token);
+            continue;
+          }
+          const builtIn = builtinMacros?.get(value);
+          if (builtIn !== undefined) {
+            this.expand(builtIn, token);
+            continue;
+          }
         }
         const action = expansionControls!.get(value);
         if (action !== undefined) {
           if (action === 0) {
-            this.define(value, token.position);
+            this.assignment(value, token.position);
             continue;
           }
           this.protectArguments(value, action);
@@ -3191,11 +3457,37 @@ class Parser {
         const star = name === "operatorname" && this.skipSpace() === Code.Star;
         if (star) this.position++;
         const movable = star || name === "operatornamewithlimits";
-        const label = this.readText(depth + 1, "operator");
+        const labelStart = this.position;
+        let label: string | undefined;
+        let labelMarkup: string | undefined;
+        if (this.skipSpace() === Code.OpenBrace) {
+          this.position = labelStart;
+          this.skipSpace();
+          this.position++;
+          try {
+            labelMarkup = this.readList(End.Group, depth + 1, "normal", style);
+          } catch (error) {
+            if (!(error instanceof ParseError)) throw error;
+            const mathError = error;
+            this.position = labelStart;
+            try {
+              label = this.readText(depth + 1, "operator");
+            } catch {
+              throw mathError;
+            }
+          }
+        } else {
+          this.position = labelStart;
+          label = this.readText(depth + 1, "operator");
+        }
         if (!movable && !this.expansion && this.skipSpace() === Code.Backslash && this.atControl("limits")) {
           this.position += 7;
         }
-        return namedOperator(label, movable ? "movable" : "side");
+        if (label !== undefined) return namedOperator(label, movable ? "movable" : "side");
+        const operatorText = operatorNameString(labelMarkup!);
+        return operatorText !== undefined
+          ? namedOperator(operatorText, movable ? "movable" : "side")
+          : operatorNameMarkup(labelMarkup!, movable ? "movable" : "side");
       }
       case CommandKind.HorizontalMark: {
         if (context !== AtomContext.List) {
