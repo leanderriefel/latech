@@ -104,7 +104,8 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Matrices | `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix`, `Vmatrix`, `smallmatrix`, `pmatrix*` |
 | Arrays and spanning cells | `array`, `darray`, `\multicolumn{2}{c}{x+y}` |
 | Horizontal rules | `\hline`, `\hdashline`, `\cline{2-3}` |
-| Piecewise functions and aligned equations | `cases`, `aligned`, `alignedat`, `gathered` |
+| Piecewise functions and aligned equations | `cases`, `dcases`, `rcases`, `drcases`, `subarray`, `aligned`, `alignedat`, `gathered` |
+| Display equations and tags | `align`, `align*`, `alignat`, `alignat*`, `split`, `gather`, `gather*`, `equation`, `equation*`, `\tag`, `\tag*`, `\notag`, `\nonumber` |
 
 An infix fraction splits the current math list at the command. For example,
 `1+{a\over b}` adds a fraction to 1, while `1+a\over b` puts `1+a` in the
@@ -380,13 +381,37 @@ a positive decimal literal at most 1,000.
 
 ## Aligned equations
 
-`cases` allows up to two left-aligned columns. `gathered` centers one column
-in display style. `aligned` and `alignedat` use right-left column pairs in
-display style.
+`cases` allows up to two left-aligned columns in text style with a left brace.
+`dcases` uses display style, while `rcases` and `drcases` put the brace on the
+right. `gathered` centers one column in display style. `aligned` and
+`alignedat` use right-left column pairs in display style.
 
-`alignedat` uses a braced positive decimal pair count and adds no space between
-pairs. For example, `\begin{alignedat}{2}a&=b &u&=v\\c&=d &x&=y\end{alignedat}`
-allows up to four cells per row.
+`subarray` takes a braced single-column preamble: `c` centers the column, `l`
+left-aligns it, and an empty preamble keeps the default alignment. Its cells
+use script style, and more than one column raises a `ParseError`.
+
+`alignedat`, `alignat`, and `alignat*` use a braced positive decimal pair
+count and add no space between pairs. For example,
+`\begin{alignedat}{2}a&=b &u&=v\\c&=d &x&=y\end{alignedat}` allows up to four
+cells per row.
+
+`align`, `align*`, `alignat`, `alignat*`, `split`, `gather`, `gather*`,
+`equation`, and `equation*` require display mode and raise a `ParseError`
+inline. `align` and `align*` use right-left column pairs, `split` allows at
+most one pair, `gather` and `gather*` center cells in display style, and
+`equation` and `equation*` keep one display-style row where a top-level `\\`
+inserts a newline.
+
+Unstarred `align`, `alignat`, `gather`, and `equation` mark every row with an
+equation-number cell by default. Use `\notag` or `\nonumber` to clear that
+row's automatic mark, or `\tag{...}` and `\tag*{...}` to mark a specific row.
+Starred forms have no automatic marks but accept `\tag`. Tag labels are
+text-mode groups. A top-level `\tag` or one inside an environment without
+per-row tag cells, such as `aligned`, `gathered`, or `split`, wraps the whole
+expression in a tag table; `\tag` adds parentheses around the label and `\tag*`
+does not. Tags require display mode. More than one `\tag` in a tagged row or
+top-level expression raises a `ParseError`, and `\notag` or `\nonumber` outside
+a tagged row has no effect.
 
 `aligned`, `alignedat`, `gathered`, `array`, and `darray` accept their default
 centered position and the explicit `[c]` option. The `[t]` and `[b]` positions
@@ -441,10 +466,11 @@ its row count, including horizontal rules. Row spacing is limited to
 
 Use the separate LaTech compiler for documents and broader TeX execution.
 Unsupported commands and unlisted environments raise a `ParseError`. Full
-KaTeX coverage is not implemented: optional `\raisebox` height and depth
-arguments, nested text-mode commands inside a text group, and unlisted
-environments and package commands remain outside this subset. Native MathML
-spacing and glyph metrics can vary by browser and installed math fonts.
+KaTeX coverage is not implemented: the `CD` commutative-diagram environment,
+optional `\raisebox` height and depth arguments, nested text-mode commands
+inside a text group, and other package commands remain outside this subset.
+Native MathML spacing and glyph metrics can vary by browser and installed math
+fonts.
 
 ## Feature checks
 
@@ -463,8 +489,9 @@ coverage. To compare all parity inputs against a local KaTeX 0.19.1
 node bench/features.mjs /path/to/katex/dist/katex.mjs
 ```
 
-The comparison normalizes wrappers the two renderers express differently and
-reports mismatches with both normalized trees. The feature suite covers the
+The comparison normalizes wrappers the two renderers express differently,
+checks display-only environments and tags in display mode, verifies shared
+rejection cases, and reports mismatches with both normalized trees. The feature suite covers the
 documented subset rather than full KaTeX coverage; matching all listed parity
 inputs does not claim compatibility with unlisted KaTeX commands or packages.
 

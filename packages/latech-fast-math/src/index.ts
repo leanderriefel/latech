@@ -16,6 +16,8 @@ export class ParseError extends Error {
 const INLINE_MATH = '<math xmlns="http://www.w3.org/1998/Math/MathML">';
 const DISPLAY_MATH = '<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">';
 const EMPTY_ROW = "<mrow></mrow>";
+const TAG_GLUE = '<mtd class="mtr-glue"></mtd>';
+const TAG_NUMBER = '<mtd class="mml-eqn-num"></mtd>';
 const TABLE_ROW_STRUT = rowStrut(1);
 const ZERO_HEIGHT_AND_DEPTH = ' height="0" depth="0"';
 const PRIME = '<mo lspace="0" rspace="0">′</mo>';
@@ -74,6 +76,7 @@ const enum TableLayout {
   Aligned,
   AlignedAt,
   Array,
+  Subarray,
 }
 
 const enum CommandKind {
@@ -125,6 +128,8 @@ const enum CommandKind {
   Verb,
   Sizing,
   Macro,
+  Tag,
+  NoTag,
 }
 
 type MathFont =
@@ -226,26 +231,66 @@ const binRelCommands = [
   "vdash", "dashv",
 ];
 
+type TagMode = "none" | "auto" | "manual";
+type TablePreamble = "none" | "array" | "subarray" | "pairs";
 type TableEnvironment = {
   name: string;
-  starred: boolean;
   layout: TableLayout;
   cellStyle: MathStyle;
   prefix: string;
   suffix: string;
+  matrixStar: boolean;
+  optionalPosition: boolean;
+  requiresDisplay: boolean;
+  tagMode: TagMode;
+  preamble: TablePreamble;
+  singleRow: boolean;
+  emptySingleRow: boolean;
+  maxColumns: number | undefined;
 };
 
-function tableEnvironment(
-  name: string, layout: TableLayout, cellStyle: MathStyle, opening = "", closing = "",
-): TableEnvironment {
+type TableEnvironmentOptions = {
+  layout: TableLayout;
+  cellStyle: MathStyle;
+  opening?: string;
+  closing?: string;
+  matrixStar?: boolean;
+  optionalPosition?: boolean;
+  requiresDisplay?: boolean;
+  tagMode?: TagMode;
+  preamble?: TablePreamble;
+  singleRow?: boolean;
+  emptySingleRow?: boolean;
+  maxColumns?: number;
+};
+
+function tableEnvironment(name: string, options: TableEnvironmentOptions): TableEnvironment {
+  const { layout, cellStyle } = options;
+  const opening = options.opening ?? "";
+  const closing = options.closing ?? "";
   const small = cellStyle === MathStyle.Script;
   const display = cellStyle === MathStyle.Display;
   const tableStyle = layout === TableLayout.AlignedAt ? ' style="border-collapse:collapse"' :
     layout === TableLayout.Array ? ' style="border-spacing:0"' : small ? ' style="border-spacing:0 0.1em"' : "";
   const table = '<mtable scriptlevel="' + (small ? 1 : 0) + '" displaystyle="' + display + '"' + tableStyle + ">";
-  const prefix = opening ? "<mrow>" + fence(opening, "prefix") + table : table;
-  const suffix = opening ? "</mtable>" + fence(closing, "postfix") + "</mrow>" : "</mtable>";
-  return { name, starred: name.endsWith("*"), layout, cellStyle, prefix, suffix };
+  const wrapped = opening !== "" || closing !== "";
+  const prefix = wrapped ? "<mrow>" + fence(opening, "prefix") + table : table;
+  const suffix = wrapped ? "</mtable>" + fence(closing, "postfix") + "</mrow>" : "</mtable>";
+  return {
+    name,
+    layout,
+    cellStyle,
+    prefix,
+    suffix,
+    matrixStar: options.matrixStar ?? false,
+    optionalPosition: options.optionalPosition ?? false,
+    requiresDisplay: options.requiresDisplay ?? false,
+    tagMode: options.tagMode ?? "none",
+    preamble: options.preamble ?? "none",
+    singleRow: options.singleRow ?? false,
+    emptySingleRow: options.emptySingleRow ?? false,
+    maxColumns: options.maxColumns,
+  };
 }
 
 let tableEnvironments: Map<string, TableEnvironment> | undefined;
@@ -255,12 +300,76 @@ let envWords: (TableEnvironment | undefined)[] | undefined;
 function ensureTableEnvironments(): void {
   if (tableEnvironments !== undefined) return;
   const envs = new Map<string, TableEnvironment>([
-    ["cases", tableEnvironment("cases", TableLayout.Cases, MathStyle.Text, "{")],
-    ["aligned", tableEnvironment("aligned", TableLayout.Aligned, MathStyle.Display)],
-    ["alignedat", tableEnvironment("alignedat", TableLayout.AlignedAt, MathStyle.Display)],
-    ["gathered", tableEnvironment("gathered", TableLayout.Gathered, MathStyle.Display)],
-    ["array", tableEnvironment("array", TableLayout.Array, MathStyle.Text)],
-    ["darray", tableEnvironment("darray", TableLayout.Array, MathStyle.Display)],
+    ["cases", tableEnvironment("cases", {
+      layout: TableLayout.Cases, cellStyle: MathStyle.Text, opening: "{", maxColumns: 2,
+    })],
+    ["dcases", tableEnvironment("dcases", {
+      layout: TableLayout.Cases, cellStyle: MathStyle.Display, opening: "{", maxColumns: 2,
+    })],
+    ["rcases", tableEnvironment("rcases", {
+      layout: TableLayout.Cases, cellStyle: MathStyle.Text, closing: "}", maxColumns: 2,
+    })],
+    ["drcases", tableEnvironment("drcases", {
+      layout: TableLayout.Cases, cellStyle: MathStyle.Display, closing: "}", maxColumns: 2,
+    })],
+    ["aligned", tableEnvironment("aligned", {
+      layout: TableLayout.Aligned, cellStyle: MathStyle.Display,
+      optionalPosition: true, emptySingleRow: true,
+    })],
+    ["align", tableEnvironment("align", {
+      layout: TableLayout.Aligned, cellStyle: MathStyle.Display,
+      requiresDisplay: true, tagMode: "auto", emptySingleRow: true,
+    })],
+    ["align*", tableEnvironment("align*", {
+      layout: TableLayout.Aligned, cellStyle: MathStyle.Display,
+      requiresDisplay: true, tagMode: "manual", emptySingleRow: true,
+    })],
+    ["split", tableEnvironment("split", {
+      layout: TableLayout.Aligned, cellStyle: MathStyle.Display,
+      requiresDisplay: true, emptySingleRow: true, maxColumns: 2,
+    })],
+    ["alignedat", tableEnvironment("alignedat", {
+      layout: TableLayout.AlignedAt, cellStyle: MathStyle.Display,
+      optionalPosition: true, preamble: "pairs",
+    })],
+    ["alignat", tableEnvironment("alignat", {
+      layout: TableLayout.AlignedAt, cellStyle: MathStyle.Display,
+      requiresDisplay: true, tagMode: "auto", preamble: "pairs", emptySingleRow: true,
+    })],
+    ["alignat*", tableEnvironment("alignat*", {
+      layout: TableLayout.AlignedAt, cellStyle: MathStyle.Display,
+      requiresDisplay: true, tagMode: "manual", preamble: "pairs", emptySingleRow: true,
+    })],
+    ["gathered", tableEnvironment("gathered", {
+      layout: TableLayout.Gathered, cellStyle: MathStyle.Display,
+      optionalPosition: true, maxColumns: 1,
+    })],
+    ["gather", tableEnvironment("gather", {
+      layout: TableLayout.Gathered, cellStyle: MathStyle.Display,
+      requiresDisplay: true, tagMode: "auto", emptySingleRow: true,
+    })],
+    ["gather*", tableEnvironment("gather*", {
+      layout: TableLayout.Gathered, cellStyle: MathStyle.Display,
+      requiresDisplay: true, tagMode: "manual", emptySingleRow: true,
+    })],
+    ["equation", tableEnvironment("equation", {
+      layout: TableLayout.Gathered, cellStyle: MathStyle.Display,
+      requiresDisplay: true, tagMode: "auto", singleRow: true, emptySingleRow: true, maxColumns: 1,
+    })],
+    ["equation*", tableEnvironment("equation*", {
+      layout: TableLayout.Gathered, cellStyle: MathStyle.Display,
+      requiresDisplay: true, tagMode: "manual", singleRow: true, emptySingleRow: true, maxColumns: 1,
+    })],
+    ["subarray", tableEnvironment("subarray", {
+      layout: TableLayout.Subarray, cellStyle: MathStyle.Script,
+      preamble: "subarray", maxColumns: 1,
+    })],
+    ["array", tableEnvironment("array", {
+      layout: TableLayout.Array, cellStyle: MathStyle.Text, optionalPosition: true, preamble: "array",
+    })],
+    ["darray", tableEnvironment("darray", {
+      layout: TableLayout.Array, cellStyle: MathStyle.Display, optionalPosition: true, preamble: "array",
+    })],
   ]);
   for (const [prefix, opening, closing] of [
     ["", "", ""], ["p", "(", ")"], ["b", "[", "]"], ["B", "{", "}"], ["v", "∣", "∣"], ["V", "∥", "∥"],
@@ -268,11 +377,17 @@ function ensureTableEnvironments(): void {
     for (const suffix of ["", "*"]) {
       const matrixName = prefix + "matrix" + suffix;
       const smallName = prefix + "smallmatrix" + suffix;
-      envs.set(matrixName, tableEnvironment(matrixName, TableLayout.Matrix, MathStyle.Text, opening, closing));
-      envs.set(smallName, tableEnvironment(smallName, TableLayout.SmallMatrix, MathStyle.Script, opening, closing));
+      envs.set(matrixName, tableEnvironment(matrixName, {
+        layout: TableLayout.Matrix, cellStyle: MathStyle.Text,
+        opening, closing, matrixStar: suffix === "*",
+      }));
+      envs.set(smallName, tableEnvironment(smallName, {
+        layout: TableLayout.SmallMatrix, cellStyle: MathStyle.Script,
+        opening, closing, matrixStar: suffix === "*",
+      }));
     }
   }
-  const states = new Uint8Array(64 * 160);
+  const states = new Uint8Array(64 * 200);
   const words: (TableEnvironment | undefined)[] = [undefined, undefined];
   for (const [envName, env] of envs) {
     let state = 1;
@@ -1465,6 +1580,7 @@ function ensureMacroTables(): void {
     "bmod", "not", "begingroup", "endgroup", "left", "right", "begin", "end", "cr", "crcr",
     "limits", "nolimits", "displaylimits", "mathchoice", "hline", "hdashline", "cline", "multicolumn",
     "middle", "kern", "mkern", "hskip", "mskip", "hspace", "rule", "verb",
+    "tag", "notag", "nonumber",
   ]) {
     reserved.add("\\" + name);
   }
@@ -1539,6 +1655,8 @@ registerCommandKind(["reflectbox"], CommandKind.ReflectBox);
 registerCommandKind(["mathreflectbox"], CommandKind.MathReflectBox);
 registerCommandKind(["verb"], CommandKind.Verb);
 registerCommandKind(Object.keys(mathSizes), CommandKind.Sizing);
+registerCommandKind(["tag"], CommandKind.Tag);
+registerCommandKind(["notag", "nonumber"], CommandKind.NoTag);
 registerCommandKind(Object.keys(builtinMacroSources), CommandKind.Macro);
 
 type Command = { name: string; atom: Atom | undefined; kind: CommandKind | undefined };
@@ -2204,12 +2322,17 @@ class MacroExpander {
   }
 }
 
+type RowTagState = { auto: boolean; manual: boolean; notag: boolean };
+
 class Parser {
   private position = 0;
   private remainingTableSlots = MAX_TABLE_SLOTS;
   private lastStyleChoice = -1;
   private fractionStarts?: Set<number>;
   private fenceDepth = 0;
+  private singleRowCell = false;
+  private readonly tagContexts: RowTagState[] = [];
+  private topTag: string | undefined;
 
   constructor(
     private readonly source: string,
@@ -2244,14 +2367,21 @@ class Parser {
   }
 
   private readExpression(style: MathStyle): string {
-    const body = this.readList(End.Source, 0, "", style);
+    let body = this.readList(End.Source, 0, "", style);
     // An infix operator changes the style of its already parsed numerator.
     // Replay once if a numerator chose markup based on the original style.
-    if (!this.fractionStarts) return body;
-    this.position = 0;
-    this.lastStyleChoice = -1;
-    this.remainingTableSlots = MAX_TABLE_SLOTS;
-    return this.readList(End.Source, 0, "", style);
+    if (this.fractionStarts) {
+      this.position = 0;
+      this.lastStyleChoice = -1;
+      this.remainingTableSlots = MAX_TABLE_SLOTS;
+      this.singleRowCell = false;
+      this.tagContexts.length = 0;
+      this.topTag = undefined;
+      body = this.readList(End.Source, 0, "", style);
+    }
+    if (this.topTag === undefined) return body;
+    return '<mtable width="100%"><mtr><mtd width="50%"></mtd><mtd>' + body +
+      '</mtd><mtd width="50%"></mtd><mtd>' + this.topTag + "</mtd></mtr></mtable>";
   }
 
   private skipComment(): void {
@@ -2353,6 +2483,10 @@ class Parser {
         if (end === End.Fence) {
           if (next === 114 && this.atControl("right")) {
             this.position += 6;
+            return pendingNot ? body + notSlashes(pendingNot) : body;
+          }
+        } else if (end === End.Cell && this.singleRowCell) {
+          if (next === 101 && this.atControl("end")) {
             return pendingNot ? body + notSlashes(pendingNot) : body;
           }
         } else if (next === Code.Backslash ||
@@ -3062,6 +3196,27 @@ class Parser {
         return this.readVerb(start);
       case CommandKind.Sizing:
         return { declaration: "size", size: mathSizes[name]! };
+      case CommandKind.Tag: {
+        if (!this.displayMode) throw new ParseError("\\tag works only in display equations", start);
+        const starred = this.skipSpace() === Code.Star;
+        if (starred) this.position++;
+        const label = this.readTagText(depth + 1);
+        const markup = textGroupMarkup(starred ? label : "(" + label + ")", "");
+        const target = this.tagContexts.at(-1);
+        if (target !== undefined) {
+          if (target.manual) throw new ParseError("Multiple \\tag", start);
+          target.manual = true;
+        } else {
+          if (this.topTag !== undefined) throw new ParseError("Multiple \\tag", start);
+          this.topTag = markup;
+        }
+        return "";
+      }
+      case CommandKind.NoTag: {
+        const target = this.tagContexts.at(-1);
+        if (target !== undefined) target.notag = true;
+        return "";
+      }
       case CommandKind.Field: {
         const field = fieldAccents[name]!;
         if (context !== AtomContext.List) {
@@ -3383,19 +3538,54 @@ class Parser {
     return environment;
   }
 
+  private readSubarrayColumn(): string[] | undefined {
+    const start = this.position;
+    if (this.skipSpace() !== Code.OpenBrace) {
+      throw new ParseError("Expected a braced subarray column", this.position);
+    }
+    this.position++;
+    let alignment: Alignment | undefined;
+    while (this.skipSpace() !== Code.CloseBrace) {
+      const position = this.position;
+      const symbol = this.source[position];
+      if (!symbol) throw new ParseError("Expected } after the subarray column", position);
+      this.position++;
+      if (symbol === "l" || symbol === "c") {
+        if (alignment !== undefined) {
+          throw new ParseError("{subarray} can contain only one column", start);
+        }
+        alignment = symbol;
+      } else {
+        throw new ParseError("Unknown column alignment: " + symbol, position);
+      }
+    }
+    this.position++;
+    return alignment === undefined ? undefined : [alignmentStyles[alignment]];
+  }
+
   private readTable(start: number, depth: number, font: MathFont): string {
     this.checkDepth(depth);
     const environment = this.readTableEnvironment(start);
     const { name, layout, cellStyle } = environment;
     const { source } = this;
+    if (environment.requiresDisplay && !this.displayMode) {
+      throw new ParseError("{" + name + "} can be used only in display mode.", start);
+    }
     const alignedAt = layout === TableLayout.AlignedAt;
-    const gathered = layout === TableLayout.Gathered;
-    const aligned = layout === TableLayout.Aligned || alignedAt || gathered;
     const array = layout === TableLayout.Array;
+    const subarray = layout === TableLayout.Subarray;
     const matrix = layout === TableLayout.Matrix;
     const small = layout === TableLayout.SmallMatrix;
+    const tagContext: RowTagState | undefined = environment.tagMode === "none" ? undefined : {
+      auto: environment.tagMode === "auto",
+      manual: false,
+      notag: false,
+    };
+    if (tagContext !== undefined) this.tagContexts.push(tagContext);
+    const previousSingleRow = this.singleRowCell;
+    this.singleRowCell = environment.singleRow;
     let matrixStyle = "";
-    if (environment.starred) {
+    if (environment.matrixStar) {
       let alignment: Alignment = "c";
       if (this.skipSpace() === Code.OpenBracket) {
         const letter = source[this.position + 1];
@@ -3406,10 +3596,11 @@ class Parser {
         this.position += 3;
       }
       matrixStyle = alignmentStyles[alignment];
-    } else if ((aligned || array) && this.skipSpace() === Code.OpenBracket) {
+    } else if (environment.optionalPosition && this.skipSpace() === Code.OpenBracket) {
       if (source.startsWith("[c]", this.position)) {
         this.position += 3;
-      } else if (array || source.startsWith("[t]", this.position) || source.startsWith("[b]", this.position)) {
+      } else if (environment.preamble === "array" ||
+        source.startsWith("[t]", this.position) || source.startsWith("[b]", this.position)) {
         throw new ParseError("Only centered " + name + " environments are supported", this.position);
       }
     }
@@ -3418,9 +3609,19 @@ class Parser {
     const strut = stretch !== 1 ? rowStrut(stretch) : array || alignedAt ? TABLE_ROW_STRUT : "";
     if (matrix && strut) matrixStyle += (matrixStyle ? ";" : "") + "padding-block:0";
 
-    const columns = array ? this.readArrayColumns(depth) : undefined;
-    const maxColumns = columns?.length ?? (alignedAt ? 2 * this.readColumnCount(1_073_741_823) :
-      layout === TableLayout.Cases ? 2 : gathered ? 1 : MAX_COLUMNS);
+    let columns: string[] | undefined;
+    let maxColumns: number;
+    if (environment.preamble === "array") {
+      columns = this.readArrayColumns(depth);
+      maxColumns = columns.length;
+    } else if (environment.preamble === "pairs") {
+      maxColumns = 2 * this.readColumnCount(1_073_741_823);
+    } else if (environment.preamble === "subarray") {
+      columns = this.readSubarrayColumn();
+      maxColumns = 1;
+    } else {
+      maxColumns = environment.maxColumns ?? (layout === TableLayout.Cases ? 2 : MAX_COLUMNS);
+    }
     let tableBody = "";
     let rows: TableRow[] | undefined;
     let rowCount = 0;
@@ -3429,9 +3630,10 @@ class Parser {
     let column = 0;
     let cellCount = 0;
     let rowMarkup = "";
-    const cellFont = !array ? font : "";
+    const cellFont = !array && !subarray ? font : "";
     const simpleMtd = !matrixStyle && !strut && !columns &&
-      (layout === TableLayout.Matrix || layout === TableLayout.Gathered || layout === TableLayout.Cases);
+      (layout === TableLayout.Matrix || layout === TableLayout.Gathered ||
+        layout === TableLayout.Cases || layout === TableLayout.Subarray);
     const mtdOpen = layout === TableLayout.Cases ? '<mtd style="text-align:left">' : "<mtd>";
     for (;;) {
       let spanning = false;
@@ -3487,9 +3689,9 @@ class Parser {
       cellCount++;
       if (code === Code.Ampersand) {
         if (nextColumn >= maxColumns) {
-          const message = layout === TableLayout.Cases
-            ? "A cases row can have at most two columns"
-            : "Too many columns in " + name + " row";
+          const message = layout === TableLayout.Cases ? "A cases row can have at most two columns" :
+            subarray ? "A subarray row can have only one column" :
+            "Too many columns in " + name + " row";
           throw new ParseError(message, separator);
         }
         column = nextColumn;
@@ -3507,18 +3709,27 @@ class Parser {
       } else {
         this.position += closesTable ? 4 : crcr ? 5 : 3;
       }
-      if ((!closesTable && !crcr) || hasCell || (rowCount === 0 && layout === TableLayout.Aligned)) {
+      let tagged = false;
+      if (tagContext !== undefined) {
+        tagged = tagContext.manual || (tagContext.auto && !tagContext.notag);
+        tagContext.manual = false;
+        tagContext.notag = false;
+      }
+      if ((!closesTable && !crcr) || hasCell ||
+        (rowCount === 0 && environment.emptySingleRow) || (closesTable && tagged)) {
         const trOpen = alignedAt && rowCount > 0 ? '<mtr style="border-top:0.3em solid transparent">' : "<mtr>";
+        const open = trOpen + (tagged ? TAG_GLUE : "");
+        const close = (tagged ? TAG_GLUE + TAG_NUMBER : "") + "</mtr>";
         let finalRow: string;
         if (!spacing) {
-          finalRow = trOpen + rowMarkup + "</mtr>";
+          finalRow = open + rowMarkup + close;
         } else {
-          let markup = trOpen;
+          let markup = open;
           for (let i = 0; i < cellCount; i++) {
             const cell = cells![i]!;
             markup += tableCell(layout, i, cell.body, cell.style, cell.span, strut, spacing);
           }
-          finalRow = markup + "</mtr>";
+          finalRow = markup + close;
         }
         if (rows !== undefined) rows.push(finalRow);
         else tableBody += finalRow;
@@ -3538,6 +3749,8 @@ class Parser {
       rowMarkup = "";
     }
 
+    if (tagContext !== undefined) this.tagContexts.pop();
+    this.singleRowCell = previousSingleRow;
     const ruleWidth = columns?.length ?? Math.max(1, width);
     this.remainingTableSlots -= ruleWidth * rowCount;
     if (this.remainingTableSlots < 0) throw new ParseError("Table layout exceeds " + MAX_TABLE_SLOTS + " slots", start);
@@ -3743,6 +3956,34 @@ class Parser {
     return option;
   }
 
+  private readTagText(depth: number): string {
+    if (this.skipSpace() === Code.OpenBrace) return this.readText(depth, "text");
+    const { source, position: start } = this;
+    const code = source.charCodeAt(start);
+    if (code === Code.Backslash) {
+      this.position++;
+      const name = this.readControlName();
+      const value = textControls[name];
+      if (value === undefined) {
+        throw new ParseError("Unsupported text command \\" + shortName(name), start);
+      }
+      return value;
+    }
+    if (code === End.Source || code === Code.CloseBrace || code === Code.Ampersand ||
+      code === 36 || code === 35 || code === 94 || code === 95) {
+      throw new ParseError("Expected a text group", start);
+    }
+    this.position++;
+    if (code === 126) return "&#160;";
+    const point = source.codePointAt(start)!;
+    if (point > 0xffff) this.position++;
+    if (point < 32 || (point >= 0xd800 && point <= 0xdfff) || point === 0xfffe || point === 0xffff) {
+      throw new ParseError("Invalid text character", start);
+    }
+    const text = source.slice(start, this.position);
+    return point === 60 ? "&lt;" : point === 62 ? "&gt;" : text;
+  }
+
   private readText(depth: number, mode: "text" | "operator"): string {
     if (this.skipSpace() !== Code.OpenBrace) {
       throw new ParseError("Expected a text group", this.position);
@@ -3897,7 +4138,7 @@ export function renderToString(source: string, options?: RenderOptions): string 
   }
   const display = options?.displayMode === true;
   const root = display ? DISPLAY_MATH : INLINE_MATH;
-  return root + new Parser(source).parse(display ? MathStyle.Display : MathStyle.Text) + "</math>";
+  return root + new Parser(source, undefined, display).parse(display ? MathStyle.Display : MathStyle.Text) + "</math>";
 }
 
 /** Render into an existing HTML element. A parse error leaves the element untouched. */

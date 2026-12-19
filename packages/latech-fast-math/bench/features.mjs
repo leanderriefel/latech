@@ -471,6 +471,167 @@ expectMath(String.raw`\begin{matrix}\boxed{a}&b\end{matrix}`,
   '<mstyle scriptlevel="0" displaystyle="true"><mrow><mi>a</mi></mrow></mstyle></menclose></mtd>' +
   "<mtd><mi>b</mi></mtd></mtr></mtable>");
 
+expectMath(String.raw`\begin{dcases}a&b\\c&d\end{dcases}`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" rspace="0">{</mo>' +
+  '<mtable scriptlevel="0" displaystyle="true">' +
+  '<mtr><mtd style="text-align:left"><mi>a</mi></mtd><mtd style="text-align:left"><mi>b</mi></mtd></mtr>' +
+  '<mtr><mtd style="text-align:left"><mi>c</mi></mtd><mtd style="text-align:left"><mi>d</mi></mtd></mtr>' +
+  "</mtable></mrow>", { displayMode: true });
+expectMath(String.raw`\begin{rcases}a&b\end{rcases}`,
+  '<mrow><mtable scriptlevel="0" displaystyle="false">' +
+  '<mtr><mtd style="text-align:left"><mi>a</mi></mtd><mtd style="text-align:left"><mi>b</mi></mtd></mtr>' +
+  '</mtable><mo fence="true" stretchy="true" symmetric="true" form="postfix" lspace="0" rspace="0">}</mo></mrow>');
+expectMath(String.raw`\begin{drcases}a&b\end{drcases}`,
+  '<mrow><mtable scriptlevel="0" displaystyle="true">' +
+  '<mtr><mtd style="text-align:left"><mi>a</mi></mtd><mtd style="text-align:left"><mi>b</mi></mtd></mtr>' +
+  '</mtable><mo fence="true" stretchy="true" symmetric="true" form="postfix" lspace="0" rspace="0">}</mo></mrow>',
+  { displayMode: true });
+expectMath(String.raw`\begin{subarray}{c}a\\b\end{subarray}`,
+  '<mtable scriptlevel="1" displaystyle="false" style="border-spacing:0 0.1em">' +
+  '<mtr><mtd style="text-align:center;text-align:-webkit-center"><mi>a</mi></mtd></mtr>' +
+  '<mtr><mtd style="text-align:center;text-align:-webkit-center"><mi>b</mi></mtd></mtr></mtable>',
+  { displayMode: true });
+expectMath(String.raw`\begin{subarray}{l}a\\b\end{subarray}`,
+  '<mtable scriptlevel="1" displaystyle="false" style="border-spacing:0 0.1em">' +
+  '<mtr><mtd style="text-align:left"><mi>a</mi></mtd></mtr>' +
+  '<mtr><mtd style="text-align:left"><mi>b</mi></mtd></mtr></mtable>');
+expectMath(String.raw`\begin{subarray}{}a\end{subarray}`,
+  '<mtable scriptlevel="1" displaystyle="false" style="border-spacing:0 0.1em">' +
+  "<mtr><mtd><mi>a</mi></mtd></mtr></mtable>");
+expectMath(String.raw`\begin{split}a&=b\\c&=d\end{split}`,
+  '<mtable scriptlevel="0" displaystyle="true">' +
+  '<mtr><mtd style="text-align:right;text-align:-webkit-right;padding-inline:0.5em 0"><mi>a</mi></mtd>' +
+  '<mtd style="text-align:left;padding-inline:0 0.5em"><mrow></mrow><mo>=</mo><mi>b</mi></mtd></mtr>' +
+  '<mtr><mtd style="text-align:right;text-align:-webkit-right;padding-inline:0.5em 0"><mi>c</mi></mtd>' +
+  '<mtd style="text-align:left;padding-inline:0 0.5em"><mrow></mrow><mo>=</mo><mi>d</mi></mtd></mtr></mtable>',
+  { displayMode: true });
+expectMath(String.raw`\begin{align*}a&=b\\c&=d\end{align*}`,
+  '<mtable scriptlevel="0" displaystyle="true">' +
+  '<mtr><mtd style="text-align:right;text-align:-webkit-right;padding-inline:0.5em 0"><mi>a</mi></mtd>' +
+  '<mtd style="text-align:left;padding-inline:0 0.5em"><mrow></mrow><mo>=</mo><mi>b</mi></mtd></mtr>' +
+  '<mtr><mtd style="text-align:right;text-align:-webkit-right;padding-inline:0.5em 0"><mi>c</mi></mtd>' +
+  '<mtd style="text-align:left;padding-inline:0 0.5em"><mrow></mrow><mo>=</mo><mi>d</mi></mtd></mtr></mtable>',
+  { displayMode: true });
+expectMath(String.raw`\begin{align}a&=b\\c&=d\end{align}`,
+  '<mtable scriptlevel="0" displaystyle="true">' +
+  '<mtr><mtd class="mtr-glue"></mtd>' +
+  '<mtd style="text-align:right;text-align:-webkit-right;padding-inline:0.5em 0"><mi>a</mi></mtd>' +
+  '<mtd style="text-align:left;padding-inline:0 0.5em"><mrow></mrow><mo>=</mo><mi>b</mi></mtd>' +
+  '<mtd class="mtr-glue"></mtd><mtd class="mml-eqn-num"></mtd></mtr>' +
+  '<mtr><mtd class="mtr-glue"></mtd>' +
+  '<mtd style="text-align:right;text-align:-webkit-right;padding-inline:0.5em 0"><mi>c</mi></mtd>' +
+  '<mtd style="text-align:left;padding-inline:0 0.5em"><mrow></mrow><mo>=</mo><mi>d</mi></mtd>' +
+  '<mtd class="mtr-glue"></mtd><mtd class="mml-eqn-num"></mtd></mtr></mtable>',
+  { displayMode: true });
+expectMath(String.raw`\begin{align}a&=b\notag\\c&=d\tag{2}\end{align}`,
+  '<mtable scriptlevel="0" displaystyle="true">' +
+  '<mtr><mtd style="text-align:right;text-align:-webkit-right;padding-inline:0.5em 0"><mi>a</mi></mtd>' +
+  '<mtd style="text-align:left;padding-inline:0 0.5em"><mrow></mrow><mo>=</mo><mi>b</mi></mtd></mtr>' +
+  '<mtr><mtd class="mtr-glue"></mtd>' +
+  '<mtd style="text-align:right;text-align:-webkit-right;padding-inline:0.5em 0"><mi>c</mi></mtd>' +
+  '<mtd style="text-align:left;padding-inline:0 0.5em"><mrow></mrow><mo>=</mo><mi>d</mi></mtd>' +
+  '<mtd class="mtr-glue"></mtd><mtd class="mml-eqn-num"></mtd></mtr></mtable>',
+  { displayMode: true });
+expectMath(String.raw`\begin{gather*}a\\b\end{gather*}`,
+  '<mtable scriptlevel="0" displaystyle="true">' +
+  "<mtr><mtd><mi>a</mi></mtd></mtr><mtr><mtd><mi>b</mi></mtd></mtr></mtable>",
+  { displayMode: true });
+expectMath(String.raw`\begin{gather}a\\b\end{gather}`,
+  '<mtable scriptlevel="0" displaystyle="true">' +
+  '<mtr><mtd class="mtr-glue"></mtd><mtd><mi>a</mi></mtd>' +
+  '<mtd class="mtr-glue"></mtd><mtd class="mml-eqn-num"></mtd></mtr>' +
+  '<mtr><mtd class="mtr-glue"></mtd><mtd><mi>b</mi></mtd>' +
+  '<mtd class="mtr-glue"></mtd><mtd class="mml-eqn-num"></mtd></mtr></mtable>',
+  { displayMode: true });
+expectMath(String.raw`\begin{alignat*}{2}a&=b&c&=d\end{alignat*}`,
+  '<mtable scriptlevel="0" displaystyle="true" style="border-collapse:collapse">' +
+  '<mtr><mtd style="text-align:right;text-align:-webkit-right;padding:0">' +
+  '<mspace width="0" height="0.84em" depth="0.36em" aria-hidden="true"></mspace>' +
+  '<mrow><mi>a</mi></mrow></mtd>' +
+  '<mtd style="text-align:left;padding:0"><mrow></mrow><mo>=</mo><mi>b</mi></mtd>' +
+  '<mtd style="text-align:right;text-align:-webkit-right;padding:0"><mi>c</mi></mtd>' +
+  '<mtd style="text-align:left;padding:0"><mrow></mrow><mo>=</mo><mi>d</mi></mtd></mtr></mtable>',
+  { displayMode: true });
+expectMath(String.raw`\begin{alignat}{2}a&=b&c&=d\end{alignat}`,
+  '<mtable scriptlevel="0" displaystyle="true" style="border-collapse:collapse">' +
+  '<mtr><mtd class="mtr-glue"></mtd>' +
+  '<mtd style="text-align:right;text-align:-webkit-right;padding:0">' +
+  '<mspace width="0" height="0.84em" depth="0.36em" aria-hidden="true"></mspace>' +
+  '<mrow><mi>a</mi></mrow></mtd>' +
+  '<mtd style="text-align:left;padding:0"><mrow></mrow><mo>=</mo><mi>b</mi></mtd>' +
+  '<mtd style="text-align:right;text-align:-webkit-right;padding:0"><mi>c</mi></mtd>' +
+  '<mtd style="text-align:left;padding:0"><mrow></mrow><mo>=</mo><mi>d</mi></mtd>' +
+  '<mtd class="mtr-glue"></mtd><mtd class="mml-eqn-num"></mtd></mtr></mtable>',
+  { displayMode: true });
+expectMath(String.raw`\begin{equation*}x=y\end{equation*}`,
+  '<mtable scriptlevel="0" displaystyle="true"><mtr><mtd><mi>x</mi><mo>=</mo><mi>y</mi></mtd></mtr></mtable>',
+  { displayMode: true });
+expectMath(String.raw`\begin{equation}x=y\end{equation}`,
+  '<mtable scriptlevel="0" displaystyle="true"><mtr><mtd class="mtr-glue"></mtd>' +
+  '<mtd><mi>x</mi><mo>=</mo><mi>y</mi></mtd><mtd class="mtr-glue"></mtd>' +
+  '<mtd class="mml-eqn-num"></mtd></mtr></mtable>', { displayMode: true });
+expectMath(String.raw`\begin{equation*}a\\b\end{equation*}`,
+  '<mtable scriptlevel="0" displaystyle="true"><mtr><mtd><mi>a</mi>' +
+  '<mspace linebreak="newline"></mspace><mi>b</mi></mtd></mtr></mtable>', { displayMode: true });
+expectMath(String.raw`x\tag{1}`,
+  '<mtable width="100%"><mtr><mtd width="50%"></mtd><mtd><mi>x</mi></mtd>' +
+  '<mtd width="50%"></mtd><mtd><mtext>(1)</mtext></mtd></mtr></mtable>', { displayMode: true });
+expectMath(String.raw`x\tag*{foo}`,
+  '<mtable width="100%"><mtr><mtd width="50%"></mtd><mtd><mi>x</mi></mtd>' +
+  '<mtd width="50%"></mtd><mtd><mtext>foo</mtext></mtd></mtr></mtable>', { displayMode: true });
+expectMath(String.raw`\begin{align*}a&=b\tag*{a b}\end{align*}`,
+  '<mtable scriptlevel="0" displaystyle="true"><mtr><mtd class="mtr-glue"></mtd>' +
+  '<mtd style="text-align:right;text-align:-webkit-right;padding-inline:0.5em 0"><mi>a</mi></mtd>' +
+  '<mtd style="text-align:left;padding-inline:0 0.5em"><mrow></mrow><mo>=</mo><mi>b</mi></mtd>' +
+  '<mtd class="mtr-glue"></mtd><mtd class="mml-eqn-num"></mtd></mtr></mtable>',
+  { displayMode: true });
+expectMath(String.raw`\begin{aligned}a&=b\tag{x}\end{aligned}`,
+  '<mtable width="100%"><mtr><mtd width="50%"></mtd><mtd>' +
+  '<mtable scriptlevel="0" displaystyle="true"><mtr>' +
+  '<mtd style="text-align:right;text-align:-webkit-right;padding-inline:0.5em 0"><mi>a</mi></mtd>' +
+  '<mtd style="text-align:left;padding-inline:0 0.5em"><mrow></mrow><mo>=</mo><mi>b</mi></mtd>' +
+  '</mtr></mtable></mtd><mtd width="50%"></mtd><mtd><mtext>(x)</mtext></mtd></mtr></mtable>',
+  { displayMode: true });
+expectMath(String.raw`a\notag b`, "<mi>a</mi><mi>b</mi>");
+
+expectError(String.raw`\begin{align}a&=b\end{align}`,
+  "{align} can be used only in display mode.", 0);
+expectError(String.raw`\begin{align*}a&=b\end{align*}`,
+  "{align*} can be used only in display mode.", 0);
+expectError(String.raw`\begin{alignat}{2}a&=b\end{alignat}`,
+  "{alignat} can be used only in display mode.", 0);
+expectError(String.raw`\begin{alignat*}{2}a&=b\end{alignat*}`,
+  "{alignat*} can be used only in display mode.", 0);
+expectError(String.raw`\begin{split}a&=b\end{split}`,
+  "{split} can be used only in display mode.", 0);
+expectError(String.raw`\begin{gather}a\end{gather}`,
+  "{gather} can be used only in display mode.", 0);
+expectError(String.raw`\begin{gather*}a\end{gather*}`,
+  "{gather*} can be used only in display mode.", 0);
+expectError(String.raw`\begin{equation}a\end{equation}`,
+  "{equation} can be used only in display mode.", 0);
+expectError(String.raw`\begin{equation*}a\end{equation*}`,
+  "{equation*} can be used only in display mode.", 0);
+expectError(String.raw`x\tag{1}`, "\\tag works only in display equations", 1);
+expectError(String.raw`x\tag*{1}`, "\\tag works only in display equations", 1);
+expectError(String.raw`x\tag{1}\tag{2}`, "Multiple \\tag", 8, { displayMode: true });
+expectError(String.raw`\begin{align}a&=b\tag{1}\tag{2}\end{align}`,
+  "Multiple \\tag", 24, { displayMode: true });
+expectError(String.raw`\begin{subarray}{r}a\end{subarray}`,
+  "Unknown column alignment: r", 17);
+expectError(String.raw`\begin{subarray}{ll}a\end{subarray}`,
+  "{subarray} can contain only one column", 16);
+expectError(String.raw`\begin{subarray}{c}a&b\end{subarray}`,
+  "A subarray row can have only one column", 20);
+expectError(String.raw`\begin{alignat}{2}a&=b&c&=d&e&=f\end{alignat}`,
+  "Too many columns in alignat row", 27, { displayMode: true });
+expectError(String.raw`\begin{split}a&=b&c&=d\end{split}`,
+  "Too many columns in split row", 17, { displayMode: true });
+expectError(String.raw`\begin{equation}a&b\end{equation}`,
+  "Too many columns in equation row", 17, { displayMode: true });
+expectError(String.raw`\newcommand{\tag}{x}`, "Already defined \\tag", 12);
+expectError(String.raw`\newcommand{\notag}{x}`, "Already defined \\notag", 12);
+
 const addedSymbols = "And Box Bumpeq Cap Cup Diamond Doteq Finv Game Join Lleftarrow Lsh P Rrightarrow Rsh S Subset Supset Vdash Vvdash allowbreak amalg angle approxeq backepsilon backprime backsim backsimeq barwedge because beth between bigcirc bigsqcup bigstar bigtriangledown bigtriangleup biguplus blacklozenge blacksquare blacktriangle blacktriangledown blacktriangleleft blacktriangleright bowtie boxdot boxminus boxplus boxtimes bumpeq cdotp centerdot checkmark circeq circlearrowleft circlearrowright circledR circledS circledcirc circleddash clubsuit complement curlyeqprec curlyeqsucc curlyvee curlywedge curvearrowleft curvearrowright dag dagger daleth dashleftarrow dashrightarrow ddag ddagger degree diagdown diagup diamondsuit digamma divideontimes doteqdot dotplus doublebarwedge doublecap doublecup downdownarrows downharpoonleft downharpoonright eqcirc eqsim eqslantgtr eqslantless eth fallingdotseq flat frown geqq geqslant ggg gggtr gimel gnapprox gneq gneqq gnsim gt gtrapprox gtrdot gtreqless gtreqqless gtrless gtrsim heartsuit hslash imageof intercal intop ldotp leadsto leftarrowtail leftharpoondown leftharpoonup leftleftarrows leftrightarrows leftrightsquigarrow leftthreetimes leqq leqslant lessapprox lessdot lesseqgtr lesseqqgtr lessgtr lesssim lhd lll llless lnapprox lneq lneqq lnsim looparrowleft looparrowright lozenge lt ltimes maltese mathellipsis mathsterling measuredangle mho multimap nLeftarrow nLeftrightarrow nRightarrow nVDash nVdash natural ncong nearrow ngeq ngtr nleftarrow nleftrightarrow nleq nless nmid nobreak nobreakspace nparallel nprec npreceq nrightarrow nsim nsubseteq nsucc nsucceq nsupseteq ntriangleleft ntrianglelefteq ntriangleright ntrianglerighteq nvDash nvdash nwarrow oiiint oiint origof owns pitchfork pounds precapprox preccurlyeq precnapprox precneqq precnsim precsim prime restriction rhd rightarrowtail rightharpoondown rightharpoonup rightleftarrows rightrightarrows rightsquigarrow rightthreetimes risingdotseq rtimes searrow sharp shortmid shortparallel smallfrown smallint smallsetminus smallsmile smile space spadesuit sphericalangle sqsubset sqsubseteq sqsupset sqsupseteq square subseteqq subsetneq subsetneqq succapprox succcurlyeq succnapprox succneqq succnsim succsim supseteqq supsetneq supsetneqq surd swarrow therefore thickapprox thicksim triangle triangledown triangleleft trianglelefteq triangleq triangleright trianglerighteq twoheadleftarrow twoheadrightarrow unlhd unrhd upharpoonleft upharpoonright upuparrows vDash varpropto vartriangle vartriangleleft vartriangleright varvdots veebar wp wr yen".split(" ");
 for (const name of addedSymbols) {
   checks++;
@@ -805,8 +966,106 @@ const addedFeatureCases = [
   String.raw`\injlim\nolimits_i`,
 ];
 
+const environmentParityCases = [
+  String.raw`\begin{cases}a&b\\c&d\end{cases}`,
+  String.raw`\begin{aligned}a&=b\\c&=d\end{aligned}`,
+  String.raw`\begin{alignedat}{2}a&=b&c&=d\end{alignedat}`,
+  String.raw`\begin{gathered}a\\b\end{gathered}`,
+  String.raw`\begin{pmatrix}a&b\\c&d\end{pmatrix}`,
+  String.raw`\begin{smallmatrix}a&b\\c&d\end{smallmatrix}`,
+  String.raw`\begin{array}{cc}a&b\\c&d\end{array}`,
+  String.raw`\begin{dcases}a&b\\c&d\end{dcases}`,
+  String.raw`\begin{dcases}a&b\\c&d\end{dcases}^2`,
+  String.raw`\begin{rcases}a&b\\c&d\end{rcases}`,
+  String.raw`\begin{drcases}a&b\\c&d\end{drcases}`,
+  String.raw`\begin{rcases}x\end{rcases}^2`,
+  String.raw`\begin{subarray}{c}a\\b\end{subarray}`,
+  String.raw`\begin{subarray}{l}a\\b\end{subarray}`,
+  String.raw`\begin{subarray}{}a\end{subarray}`,
+  String.raw`\begin{subarray}{c}\frac12\end{subarray}`,
+  String.raw`\begin{subarray}{c}\begin{subarray}{c}a\end{subarray}\end{subarray}`,
+  String.raw`\begin{dcases}a\begin{pmatrix}1&2\end{pmatrix}&b\end{dcases}`,
+];
+
+const displayParityCases = [
+  String.raw`\begin{split}a&=b\\c&=d\end{split}`,
+  String.raw`\begin{split}a&=b\end{split}^2`,
+  String.raw`\begin{align*}a&=b\\c&=d\end{align*}`,
+  String.raw`\begin{align*}a&=b\end{align*}^2`,
+  String.raw`\begin{align*}[c]a&=b\end{align*}`,
+  String.raw`\begin{align}a&=b\\c&=d\end{align}`,
+  String.raw`\begin{align}a&=b&c&=d\\e&=f&g&=h\end{align}`,
+  String.raw`\begin{align}a&=b\notag\\c&=d\end{align}`,
+  String.raw`\begin{align}a&=b\nonumber\\c&=d\tag{x}\end{align}`,
+  String.raw`\begin{align*}a&=b\tag{1}\\c&=d\tag*{2}\end{align*}`,
+  String.raw`\begin{align*}a&=b\tag*{a b}\end{align*}`,
+  String.raw`\begin{align}a&=b\\\end{align}`,
+  String.raw`\begin{align*}a&=b\\\end{align*}`,
+  String.raw`\begin{align}\end{align}`,
+  String.raw`\begin{align*}\end{align*}`,
+  String.raw`\begin{gather*}a\\b\\c\end{gather*}`,
+  String.raw`\begin{gather*}[c]a\end{gather*}`,
+  String.raw`\begin{gather}a\\b\end{gather}`,
+  String.raw`\begin{gather}a\notag\\b\tag{x}\end{gather}`,
+  String.raw`\begin{gather}a&b\end{gather}`,
+  String.raw`\begin{gather}a\\\end{gather}`,
+  String.raw`\begin{gather*}\end{gather*}`,
+  String.raw`\begin{alignat*}{2}a&=b&c&=d\\e&=f\end{alignat*}`,
+  String.raw`\begin{alignat}{2}a&=b&c&=d\notag\\e&=f\tag{1}\end{alignat}`,
+  String.raw`\begin{alignat*}{1}a&=b\\c&=d\end{alignat*}`,
+  String.raw`\begin{equation*}x=y\end{equation*}`,
+  String.raw`\begin{equation}x=y\end{equation}`,
+  String.raw`\begin{equation*}a\\b\end{equation*}`,
+  String.raw`\begin{equation*}a\notag\end{equation*}`,
+  String.raw`\begin{equation*}a\tag{x}\end{equation*}`,
+  String.raw`\begin{equation}\end{equation}`,
+  String.raw`\begin{equation*}\end{equation*}`,
+  String.raw`x\tag{1}`,
+  String.raw`x+y\tag{1}`,
+  String.raw`x\tag*{foo}`,
+  String.raw`x\tag{a+b}`,
+  String.raw`x\tag{1 2}`,
+  String.raw`x\tag1`,
+  String.raw`x\tag{\textemdash}`,
+  String.raw`\frac12\tag{1}`,
+  String.raw`{a+b}\tag{1}`,
+  String.raw`\begin{aligned}a&=b\tag{x}\end{aligned}`,
+  String.raw`\begin{aligned}a&=b\tag*{x}\end{aligned}`,
+  String.raw`\begin{gathered}a\tag{x}\end{gathered}`,
+  String.raw`\begin{split}a&=b\tag{x}\end{split}`,
+  String.raw`\begin{pmatrix}a&b\end{pmatrix}\tag{1}`,
+  String.raw`\begin{align}a&=b\begin{aligned}x&=y\tag{z}\end{aligned}\end{align}`,
+  String.raw`\begin{align}a&=b\begin{align}c&=d\tag{z}\end{align}\end{align}`,
+  String.raw`\begin{equation*}\begin{split}a&=b\end{split}\end{equation*}`,
+];
+
+const errorParityCases = [
+  [String.raw`\begin{align}a&=b\end{align}`, false],
+  [String.raw`\begin{align*}a&=b\end{align*}`, false],
+  [String.raw`\begin{alignat}{2}a&=b\end{alignat}`, false],
+  [String.raw`\begin{alignat*}{2}a&=b\end{alignat*}`, false],
+  [String.raw`\begin{split}a&=b\end{split}`, false],
+  [String.raw`\begin{gather}a\end{gather}`, false],
+  [String.raw`\begin{gather*}a\end{gather*}`, false],
+  [String.raw`\begin{equation}a\end{equation}`, false],
+  [String.raw`\begin{equation*}a\end{equation*}`, false],
+  [String.raw`x\tag{1}`, false],
+  [String.raw`x\tag*{1}`, false],
+  [String.raw`x\tag{1}\tag{2}`, true],
+  [String.raw`\begin{align}a&=b\tag{1}\tag{2}\end{align}`, true],
+  [String.raw`\begin{subarray}{r}a\end{subarray}`, false],
+  [String.raw`\begin{subarray}{ll}a\end{subarray}`, false],
+  [String.raw`\begin{subarray}{c}a&b\end{subarray}`, false],
+  [String.raw`\begin{alignat}{2}a&=b&c&=d&e&=f\end{alignat}`, true],
+  [String.raw`\begin{alignat*}{2}a&=b&c&=d&e&=f\end{alignat*}`, true],
+  [String.raw`\begin{split}a&=b&c&=d\end{split}`, true],
+  [String.raw`\begin{equation}a&b\end{equation}`, true],
+  [String.raw`\tag{\alpha}`, true],
+];
+
 const parityCases = [
   ...validSources,
+  ...environmentParityCases,
   String.raw`\bm{x+y}`,
   String.raw`\mathscr{L}`,
   String.raw`\mathsfit{x}`,
@@ -974,20 +1233,43 @@ if (katexEntry) {
   }
 
   let parityChecks = 0;
+  function checkParity(source, displayMode) {
+    const ours = renderToString(source, { displayMode });
+    const theirs = katex.renderToString(source, {
+      displayMode, output: "mathml", throwOnError: true, strict: false,
+    });
+    deepStrictEqual(
+      normalizedTree(parseMath(ours)),
+      normalizedTree(parseMath(theirs)),
+      JSON.stringify(source) + " displayMode=" + displayMode,
+    );
+    parityChecks++;
+  }
   for (const source of parityCases) {
-    for (const displayMode of [false, true]) {
-      const ours = renderToString(source, { displayMode });
-      const theirs = katex.renderToString(source, {
-        displayMode, output: "mathml", throwOnError: true, strict: false,
-      });
-      deepStrictEqual(
-        normalizedTree(parseMath(ours)),
-        normalizedTree(parseMath(theirs)),
-        JSON.stringify(source) + " displayMode=" + displayMode,
-      );
-      parityChecks++;
+    checkParity(source, false);
+    checkParity(source, true);
+  }
+  for (const source of displayParityCases) checkParity(source, true);
+  let errorParityChecks = 0;
+  for (const [source, displayMode] of errorParityCases) {
+    let oursRejected = false;
+    try {
+      renderToString(source, { displayMode });
+    } catch (error) {
+      ok(error instanceof ParseError, "Expected ParseError for " + JSON.stringify(source));
+      oursRejected = true;
     }
+    let theirsRejected = false;
+    try {
+      katex.renderToString(source, { displayMode, output: "mathml", throwOnError: true, strict: false });
+    } catch {
+      theirsRejected = true;
+    }
+    ok(oursRejected && theirsRejected,
+      "Expected both renderers to reject " + JSON.stringify(source) + " displayMode=" + displayMode);
+    errorParityChecks++;
   }
   console.log("KaTeX 0.19.1 normalized MathML parity: " + parityChecks + " expression/mode pairs matched");
+  console.log("KaTeX 0.19.1 parse-error parity: " + errorParityChecks + " rejected pairs matched");
 }
 console.log("Fast Math feature checks: " + checks + " assertions passed");
