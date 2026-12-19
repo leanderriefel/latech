@@ -62,7 +62,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | --- | --- |
 | Variables, numbers, arithmetic and comparisons | `x`, `3.14`, `+`, `-`, `\times`, `\cdot`, `\pm`, `\leq`, `\neq`, `\approx` |
 | Groups, scripts and primes | `{x+y}^2`, `x_i^2`, `f''(x)` |
-| Local and global macros | `\def\sq#1{(#1)^2}\sq{x+y}`, `\newcommand{\norm}[1]{\left\lVert #1\right\rVert}\norm x`, `\gdef\a{x}\a`, `\edef\b{\a}\b`, `\let\c=\frac\c12`, `\futurelet\a\b xy`, `\noexpand\a` |
+| Local and global macros | `\def\sq#1{(#1)^2}\sq{x+y}`, `\newcommand{\norm}[1]{\left\lVert #1\right\rVert}\norm x`, `\gdef\a{x}\a`, `\edef\b{\a}\b`, `\let\c=\frac\c12`, `\futurelet\a\b xy`, `\noexpand\a`, `\def\a{x}\def\b{y}\expandafter\a\b` |
 | Math style choices | `\mathchoice{D}{T}{S}{SS}` |
 | Font selection | `\mathbf{x}`, `\mathit{x}`, `\mathsf{x}`, `\mathtt{x}`, `\mathcal{F}`, `\mathbb{R}`, `\mathfrak{g}`, `\mathscr{L}`, `\mathsfit{x}`, `\mathnormal{x}`, `\boldsymbol{\alpha}`, `\bm{x+y}` |
 | Style and font declarations | `\displaystyle\frac12`, `{\scriptstyle x}`, `\rm x+\bf y`, `\sf x`, `\tt x`, `\it x`, `\cal A` |
@@ -76,7 +76,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Arrows and relations | `\longrightarrow`, `\hookrightarrow`, `\rightleftharpoons`, `\ll`, `\models` |
 | Labeled arrows | `A\xrightarrow[g]{f}B`, `\xleftarrow{n+1}`, `\xRightarrow{\text{by induction}}`, `\xmapsto{f}` |
 | Fixed and stretchy delimiters | `(x)`, `[x]`, `\langle x \rangle`, `\left\{x\right\}`, `\left. x \right\rvert` |
-| Named operators and plain text | `\sin x`, `\log x`, `\operatorname{rank} A`, `\operatorname{\text{rank}} A`, `\operatorname*{argmax}_{x} f(x)`, `\mathrm{d}x`, `\text{for all }` |
+| Named operators and plain text | `\sin x`, `\log x`, `\operatorname{rank} A`, `\operatorname{\text{rank}} A`, `\operatorname x`, `\operatorname*{argmax}_{x} f(x)`, `\mathrm{d}x`, `\text{for all }` |
 | Math classes and operator bodies | `\mathord{x}`, `\mathbin{+}`, `\mathrel{=}`, `\mathopen{(}`, `\mathclose{)}`, `\mathpunct{,}`, `\mathinner{x+y}`, `\mathop{x}_0^1`, `\mathop{x}\limits_0^1` |
 | Middle delimiters | `\left(x\middle|y\right)`, `\left(\middle\Vert\right)` |
 | Text fonts and nested text | `\textbf{text}`, `\textit{text}`, `\texttt{text}`, `\textsf{text}`, `\textrm{text}`, `\textnormal{text}`, `\textmd{text}`, `\textup{text}`, `\emph{text}`, `\hbox{text}`, `\text{a \textbf{b} \textcolor{red}{c}}`, `\text{a $b+c$ d}` |
@@ -95,7 +95,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Negation | `\not\in`, `\not=`, `\not b` |
 | Extended symbols and spacing | `\square`, `\blacksquare`, `\measuredangle`, `\therefore`, `\owns`, `\eqsim`, `\bigsqcup`, `\oiint`, `\space`, `\nobreakspace`, `\allowbreak` |
 | Local operator declarations | `\DeclareMathOperator{\rank}{rank}\rank A`, `\DeclareMathOperator*{\argmax}{arg\,max}\argmax_x f(x)` |
-| Accents and spacing | `\hat{x}`, `\vec{v}`, `\overline{AB}`, `\underline{x}`, `\textcircled{x}`, `\,`, `\!`, `\quad` |
+| Accents and spacing | `\hat{x}`, `\vec{v}`, `\overline{AB}`, `\underline{x}`, `\'{e}`, `\~x`, `\textcircled{x}`, `\,`, `\!`, `\quad` |
 | Fixed accents | `\acute{x}`, `\grave{x}`, `\breve{x}`, `\check{x}`, `\mathring{x}`, `\dddot{x}`, `\ddddot{x}` |
 | Stretchy accents | `\widecheck{ABC}`, `\utilde{abc}`, `\overgroup{a+b}`, `\undergroup{a+b}` |
 | Arrow accents | `\overrightarrow{AB}`, `\overleftarrow{AB}`, `\overleftrightarrow{AB}`, `\Overrightarrow{AB}`, `\overleftharpoon{AB}`, `\overrightharpoon{AB}`, `\underrightarrow{AB}`, `\underleftarrow{AB}`, `\underleftrightarrow{AB}` |
@@ -210,9 +210,14 @@ their math-mode forms. As in KaTeX, most text arguments can be a single token
 without braces, as in `\text{a \textbf b}` or `\text{a \fbox b}`. Inside text
 groups, `$...$` and `\(...\)` switch back to text-style math, and LaTeX text
 accents `\'`, `` \` ``, `\^`, `\~`, `\=`, `\u`, `\.`, `\"`, `\c`, `\r`, `\H`,
-and `\v` accent the next token or group, as in `\text{\'{e}}`. Text-mode
-accents are only available inside text groups; top-level math accent commands
-such as `\'{e}` remain outside this subset. The declarations `\rm`, `\sf`,
+and `\v` accent the next token or group, as in `\text{\'{e}}`. The same
+accent commands also work directly in math mode, as in `\'{e}`, `\~x`,
+`\u g`, `\c c`, and `\H o`. They accept a braced group or one primitive math
+token such as a symbol, fraction, font command, or text group; structural
+commands such as `\sqrt` or `\left` are rejected. Scripts attach to the
+accented base (`\'x^2`). As in KaTeX, control-symbol accents such as `\'`
+do not skip following spaces, while control-word accents such as `\u` do.
+The declarations `\rm`, `\sf`,
 `\tt`, `\bf`, `\it`, and `\cal` apply a math-font variant to the rest of the
 current text group; text family, weight, and shape take precedence when both
 are active.
@@ -267,15 +272,20 @@ and its alias `\operatornamewithlimits{arg\,max}` stack scripts in display
 style. Use `\limits` after the starred form to stack scripts even inline,
 or `\nolimits` to keep them beside the name.
 
-Braced operator labels parse math-mode content. They accept symbols such as
-`\alpha`, fractions and scripts, nested text commands and text accents such as
-`\operatorname{\text{\'{e}}}`, colors, and grouping. All-text labels flatten
-into one normal identifier as in KaTeX, while complex labels keep their nested
-MathML inside the identifier. Ordinary spaces inside a label disappear. Use
-`\,` for a thin space, `\;` or `\:` for larger spaces, or `\ ` for a word space.
-The browser draws explicit spaces with Unicode spacing characters. Labels must
-be braced; an unbraced single-token operator-name argument remains outside this
-subset. Labels that only use the older text-label commands, such as
+Operator labels accept braced math-mode content or one unbraced math token.
+Braced labels accept symbols such as `\alpha`, fractions and scripts, nested
+text commands and text accents such as `\operatorname{\text{\'{e}}}`,
+math-mode text accents such as `\operatorname{\'{e}}`, colors, and grouping.
+Unbraced arguments consume one token, so `\operatorname x`,
+`\operatorname\alpha`, `\operatorname1`, and `\operatorname x^2` work,
+while commands that need their own arguments, such as `\operatorname\sqrt2`
+or `\operatorname\frac12`, are rejected as in KaTeX. All-text labels flatten
+into one normal identifier as in KaTeX; empty text groups inside a label keep
+an empty `mrow` wrapper (`\operatorname{\text{}}`), and complex labels keep
+their nested MathML inside the identifier. Ordinary spaces inside a label
+disappear. Use `\,` for a thin space, `\;` or `\:` for larger spaces, or
+`\ ` for a word space. The browser draws explicit spaces with Unicode spacing
+characters. Labels that only use the older text-label commands, such as
 `\operatorname{\textdegree}`, keep their previous rendering.
 
 To reuse a name, put the declaration before its first use in the expression.
@@ -519,9 +529,19 @@ during `\edef` or `\xdef`. During ordinary parsing, an expandable control after
 `\noexpand` behaves like `\relax`, while non-expandable symbols and
 non-expandable definitions remain.
 
+`\expandafter` reads the next token without expanding it, expands the token
+after it once, and puts the first token back in front of that expansion. User
+macros and built-in aliases can be expanded this way, including inside
+`\edef` and `\xdef`. For example,
+`\def\a#1{[#1]}\def\b{y}\expandafter\a\b` gives `[y]`, and
+`\expandafter\relax\def\a{x}\a` gives `x`. An undefined control sequence
+exposed to that expansion raises a `ParseError`. `\noexpand\expandafter`
+behaves like `\relax`.
+
 The renderer reserves structural commands such as `\frac`, `\left`, and
-`\begin`. It does not support category code changes, `\expandafter`, `\csname`,
-or general TeX execution. Each render allows up to 4,096 macro calls. A separate
+`\begin`. It does not support category code changes, `\csname`, or general
+TeX execution. KaTeX 0.19.1 also rejects `\csname` as an undefined control
+sequence. Each render allows up to 4,096 macro calls. A separate
 work limit bounds intermediate substitutions and delimiter searches. Both the
 source and the expanded expression must fit the input length limit.
 
@@ -541,12 +561,13 @@ its row count, including horizontal rules. Row spacing is limited to
 
 Use the separate LaTech compiler for documents and broader TeX execution.
 Unsupported commands and unlisted environments raise a `ParseError`. Full
-KaTeX coverage is not implemented: top-level math text accents outside text
-groups, trust-gated package commands such as `\href`, `\url`, `\htmlClass`,
-`\htmlData`, and `\includegraphics`, unbraced operator-name arguments, other
-macro tools such as `\expandafter`, and other unlisted KaTeX commands and
-packages remain outside this subset. Native MathML spacing and glyph metrics
-can vary by browser and installed math fonts.
+KaTeX coverage is not implemented: trust-gated package commands such as
+`\href`, `\url`, `\htmlClass`, `\htmlData`, and `\includegraphics`,
+`\csname` and general TeX execution, top-level empty text groups that keep the
+legacy flattened `mtext` form (for example `\text{}`), raw Unicode accented
+letters and combining accents in math mode, and other unlisted KaTeX commands
+and packages remain outside this subset. Native MathML spacing and glyph
+metrics can vary by browser and installed math fonts.
 
 ## Feature checks
 
@@ -581,9 +602,12 @@ run the comparison with the saved module.
 node bench/differential.mjs /path/to/baseline.mjs
 ```
 
-The script compares exact MathML or the parse error name, message, and UTF-16
-offset in both display modes. It covers the benchmark corpus, resource limits,
-and deterministic combinations of macros, tables, scripts, and malformed input.
+The script requires every input that rendered with the baseline to keep
+byte-identical MathML in both display modes and hashes those outputs into the
+frozen `mathml` digest. Baseline-rejected inputs that now render are reported
+separately through `newlyRendered` and `newMathml`; remaining parse errors are
+hashed in `errors`. It covers the benchmark corpus, resource limits, and
+deterministic combinations of macros, tables, scripts, and malformed input.
 
 ## Compare MathML in local browsers
 

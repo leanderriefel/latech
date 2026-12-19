@@ -103,6 +103,7 @@ const enum CommandKind {
   Infix,
   Arrow,
   Accent,
+  TextAccent,
   Field,
   Color,
   TextColor,
@@ -1288,7 +1289,8 @@ function operatorNameElementText(element: string): string | undefined {
     return "";
   }
   if (tag === "mo") {
-    return inner.includes("<") ? undefined : inner.replace(/\u2212/g, "-").replace(/\u2217/g, "*");
+    return inner.includes("<") ? undefined : inner.replace(/\u2212/g, "-").replace(/\u2217/g, "*")
+      .replace(/\|/g, "∣");
   }
   if (tag === "mrow") {
     const children = topLevelElements(inner);
@@ -1407,6 +1409,9 @@ const textAccentGlyphs: Record<string, string | undefined> = Object.assign(Objec
   "'": "ˊ", "`": "ˋ", "^": "ˆ", "~": "˜", "=": "ˉ", u: "˘", ".": "˙", '"': "¨",
   c: "¸", r: "˚", H: "˝", v: "ˇ",
 });
+const mathTextAccents: Record<string, string | undefined> = Object.assign(
+  Object.create(null), textAccentGlyphs, { textcircled: "◯" },
+);
 const accents: Record<string, string | undefined> = Object.assign(Object.create(null), {
   hat: '<mo stretchy="false">^</mo>',
   widehat: '<mo stretchy="true">^</mo>',
@@ -1417,7 +1422,6 @@ const accents: Record<string, string | undefined> = Object.assign(Object.create(
   vec: '<mo stretchy="false">⃗</mo>',
   dot: '<mo stretchy="false">˙</mo>',
   ddot: '<mo stretchy="false">¨</mo>',
-  textcircled: '<mo>◯</mo>',
 });
 
 type FieldAccent = readonly [glyph: string, placement: "fixed" | "over" | "under"];
@@ -1779,6 +1783,12 @@ function ensureMacroTables(): void {
     controls.set(key, 1);
     defined.add(key);
   }
+  for (const name of Object.keys(mathTextAccents)) {
+    const key = "\\" + name;
+    controls.set(key, 1);
+    defined.add(key);
+  }
+  defined.add("\\expandafter");
   for (const name of Object.keys(extensibleArrows)) arrows.add("\\" + name);
   const primitive = new Set<string>();
   for (const name of [
@@ -1837,8 +1847,9 @@ registerCommandKind(["underline"], CommandKind.Underline);
 registerCommandKind(infixFractions.keys(), CommandKind.Infix);
 registerCommandKind(Object.keys(extensibleArrows), CommandKind.Arrow);
 registerCommandKind(Object.keys(accents), CommandKind.Accent);
+registerCommandKind(Object.keys(mathTextAccents), CommandKind.TextAccent);
 registerCommandKind(Object.keys(fieldAccents), CommandKind.Field);
-registerCommandKind([...definitionNames, "begingroup"], CommandKind.Expansion);
+registerCommandKind([...definitionNames, "begingroup", "expandafter"], CommandKind.Expansion);
 registerCommandKind(Object.keys(mathClassNames), CommandKind.MathClass);
 registerCommandKind(["mathop"], CommandKind.MathOp);
 registerCommandKind(["middle"], CommandKind.Middle);
@@ -2204,6 +2215,49 @@ class MacroExpander {
     this.pending.push(next.frozen ? next : { text: next.text, position: next.position, frozen: true });
   }
 
+  private expandOnce(): boolean {
+    const pending = this.pending;
+    if (!pending.length) return false;
+    const token = pending[pending.length - 1]!;
+    if (token.frozen) return false;
+    if (token.text.charCodeAt(0) !== Code.Backslash) return false;
+    if (token.text === "\\expandafter") {
+      pending.pop();
+      this.expandAfter();
+      return true;
+    }
+    if (token.text === "\\noexpand") {
+      pending.pop();
+      this.noexpand();
+      return true;
+    }
+    const macro = this.lookup(token.text);
+    if (macro !== undefined) {
+      pending.pop();
+      this.expand(macro, token);
+      return true;
+    }
+    if (token.text === "\\relax") return false;
+    const builtIn = builtinMacros?.get(token.text);
+    if (builtIn !== undefined) {
+      pending.pop();
+      this.expand(builtIn, token);
+      return true;
+    }
+    if (!this.isKnownControl(token.text)) {
+      throw new ParseError("Undefined control sequence: " + token.text, token.position);
+    }
+    return false;
+  }
+
+  private expandAfter(): void {
+    const pending = this.pending;
+    if (!pending.length) return;
+    const first = pending.pop()!;
+    this.expandOnce();
+    pending.push(first);
+  }
+
   private checkMacroTarget(control: string, target: MacroToken): string {
     const targetText = target.text;
     let controlWord = targetText.charCodeAt(0) === Code.Backslash && targetText.length > 1;
@@ -2451,6 +2505,15 @@ class MacroExpander {
             this.expand(builtIn, token);
             continue;
           }
+          if (token.text === "\\expandafter") {
+            const pending2 = this.pending;
+            if (pending2.length) {
+              const first = pending2.pop()!;
+              this.expandOnce();
+              pending2.push(first);
+            }
+            continue;
+          }
           if (!this.isKnownControl(token.text)) {
             throw new ParseError("Undefined control sequence: " + token.text, token.position);
           }
@@ -2625,6 +2688,10 @@ class MacroExpander {
             this.expand(builtIn, token);
             continue;
           }
+          if (value === "\\expandafter") {
+            this.expandAfter();
+            continue;
+          }
         }
         const action = expansionControls!.get(value);
         if (action !== undefined) {
@@ -2705,6 +2772,8 @@ class Parser {
   private fractionStarts?: Set<number>;
   private fenceDepth = 0;
   private singleRowCell = false;
+  // Empty text groups keep an empty mrow inside operator labels and accent bases.
+  private emptyTextMrowDepth = 0;
   private readonly tagContexts: RowTagState[] = [];
   private topTag: string | undefined;
 
@@ -3353,7 +3422,9 @@ class Parser {
         const arg = this.readTextArgumentItems(depth + 1, derived, false);
         if (!arg.complex) {
           const variant = textFonts[name] ?? "";
-          if (name !== "text" && arg.legacy === "") return "<mrow></mrow>";
+          if (arg.legacy === "" && (name !== "text" || this.emptyTextMrowDepth > 0)) {
+            return EMPTY_ROW;
+          }
           return textGroupMarkup(arg.legacy, variant);
         }
         const nodes = mergeTextItems(arg.items);
@@ -3464,11 +3535,17 @@ class Parser {
           this.position = labelStart;
           this.skipSpace();
           this.position++;
+          let mathError: ParseError | undefined;
+          this.emptyTextMrowDepth++;
           try {
             labelMarkup = this.readList(End.Group, depth + 1, "normal", style);
           } catch (error) {
             if (!(error instanceof ParseError)) throw error;
-            const mathError = error;
+            mathError = error;
+          } finally {
+            this.emptyTextMrowDepth--;
+          }
+          if (mathError !== undefined) {
             this.position = labelStart;
             try {
               label = this.readText(depth + 1, "operator");
@@ -3478,7 +3555,18 @@ class Parser {
           }
         } else {
           this.position = labelStart;
-          label = this.readText(depth + 1, "operator");
+          const code = this.skipSpace();
+          if (code === End.Source || code === Code.CloseBrace || isScript(code)) {
+            label = this.readText(depth + 1, "operator");
+          } else {
+            try {
+              labelMarkup = this.readUnbracedOperatorLabel(depth, style);
+            } catch (error) {
+              if (!(error instanceof ParseError)) throw error;
+              this.position = labelStart;
+              label = this.readText(depth + 1, "operator");
+            }
+          }
         }
         if (!movable && !this.expansion && this.skipSpace() === Code.Backslash && this.atControl("limits")) {
           this.position += 7;
@@ -3522,6 +3610,14 @@ class Parser {
       case CommandKind.Accent: {
         const accent = accents[name]!;
         return '<mover accent="true">' + this.readArgument(depth + 1, font, style) + accent + "</mover>";
+      }
+      case CommandKind.TextAccent: {
+        if (context === AtomContext.Argument) {
+          throw new ParseError("Expected a grouped argument for \\" + name, start);
+        }
+        const glyph = mathTextAccents[name]!;
+        const base = this.readAccentArgument(depth + 1, font, style, isLetter(name.charCodeAt(0)));
+        return '<mover accent="true">' + base + "<mo>" + glyph + "</mo></mover>";
       }
       case CommandKind.MathClass:
         return mathClassMarkup(name, this.readFlatArgument(depth + 1, font, style));
@@ -3650,6 +3746,126 @@ class Parser {
         throw NEEDS_EXPANSION;
       default:
         throw new ParseError("Unsupported command \\" + shortName(name), start);
+    }
+  }
+
+  private isPrimitiveArgumentCommand(command: Command): boolean {
+    const { name, kind } = command;
+    if (command.atom !== undefined) {
+      if (typeof command.atom === "string") {
+        return name !== "," && name !== ":" && name !== ";" && name !== "!" &&
+          name !== ">" && name !== "quad" && name !== "qquad" &&
+          name !== "enspace" && name !== "thinspace" && name !== "medspace" &&
+          name !== "thickspace" && name !== "negthinspace";
+      }
+      return name === "int" || name === "iint" || name === "iiint" ||
+        name === "oint" || name === "oiint" || name === "oiiint";
+    }
+    switch (kind) {
+      case CommandKind.PlainFraction:
+      case CommandKind.Fraction:
+        return true;
+      case CommandKind.Font:
+        return name !== "boldsymbol" && name !== "bm";
+      case CommandKind.Text:
+      case CommandKind.TextFont:
+        return name !== "hbox";
+      default:
+        return false;
+    }
+  }
+
+  private readAccentArgument(
+    depth: number, font: MathFont, style: MathStyle, skipLeadingSpace: boolean,
+  ): string {
+    this.emptyTextMrowDepth++;
+    try {
+      return this.readAccentArgumentCore(depth, font, style, skipLeadingSpace);
+    } finally {
+      this.emptyTextMrowDepth--;
+    }
+  }
+
+  private readAccentArgumentCore(
+    depth: number, font: MathFont, style: MathStyle, skipLeadingSpace: boolean,
+  ): string {
+    this.checkDepth(depth);
+    const { source } = this;
+    let code: number;
+    if (skipLeadingSpace) {
+      code = this.skipSpace();
+    } else {
+      code = source.charCodeAt(this.position);
+      // Control-symbol accents do not skip spaces, but comments leave KaTeX's token stream.
+      while (code === Code.Percent) {
+        this.position++;
+        while (this.position < source.length) {
+          const current = source.charCodeAt(this.position);
+          if (current === Code.LineFeed || current === Code.CarriageReturn) break;
+          this.position++;
+        }
+        if (source.charCodeAt(this.position) === Code.CarriageReturn &&
+          source.charCodeAt(this.position + 1) === Code.LineFeed) {
+          this.position += 2;
+        } else if (source.charCodeAt(this.position) === Code.CarriageReturn ||
+          source.charCodeAt(this.position) === Code.LineFeed) {
+          this.position++;
+        }
+        code = source.charCodeAt(this.position);
+      }
+      if (isSpace(code)) throw new ParseError("Expected a math argument", this.position);
+    }
+    if (code === End.Source || code === Code.CloseBrace || isScript(code)) {
+      throw new ParseError("Expected a math argument", this.position);
+    }
+    if (code === Code.OpenBrace) {
+      this.position++;
+      return row(this.readList(End.Group, depth + 1, font, style));
+    }
+    if (code === Code.Backslash) {
+      const start = this.position;
+      this.position++;
+      const command = this.readKnownCommand();
+      if (command === undefined || command.name === "relax") {
+        throw new ParseError("Expected a math argument", start);
+      }
+      if (command.kind === CommandKind.Macro) throw NEEDS_EXPANSION;
+      if (command.kind === CommandKind.Not) return NOT_SLASH;
+      if (!this.isPrimitiveArgumentCommand(command)) {
+        throw new ParseError("Expected a math argument", start);
+      }
+      const atom = this.readCommand(command, start, depth, font, style, AtomContext.Argument);
+      if (typeof atom !== "string" &&
+        ("infix" in atom || "declaration" in atom || "prefix" in atom)) {
+        throw new ParseError("Expected a math argument", start);
+      }
+      return argumentMarkup(atom);
+    }
+    return this.readArgument(depth, font, style, AtomContext.SimpleArgument);
+  }
+
+  private readUnbracedOperatorLabel(depth: number, style: MathStyle): string {
+    const { source } = this;
+    const start = this.position;
+    const code = source.charCodeAt(start);
+    let tokenSource: string;
+    if (code === Code.Backslash) {
+      this.position++;
+      this.readKnownCommand();
+      tokenSource = source.slice(start, this.position);
+    } else {
+      const point = source.codePointAt(start)!;
+      this.position = start + (point > 0xffff ? 2 : 1);
+      tokenSource = source.slice(start, this.position);
+    }
+    const sub = new Parser(tokenSource, undefined, this.displayMode);
+    try {
+      return sub.readList(End.Source, depth + 1, "normal", style);
+    } catch (error) {
+      if (error instanceof ParseError) {
+        throw new ParseError(error.message, start + error.position);
+      }
+      throw error;
     }
   }
 

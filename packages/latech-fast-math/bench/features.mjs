@@ -838,6 +838,57 @@ expectError(String.raw`\xdef\a{\unknown}`, "Undefined control sequence: \\unknow
 expectError(String.raw`\edef\a{\noexpand\b}\def\b{x}\a`, "Undefined control sequence: \\b", 17);
 expectError(String.raw`\gdef\a{x`, "Incomplete macro or argument", 9);
 
+expectMath(String.raw`\expandafter`, "");
+expectMath(String.raw`\expandafter x y`, "<mi>x</mi><mi>y</mi>");
+expectMath(String.raw`\def\a{x}\def\b{y}\expandafter\a\b`, "<mi>x</mi><mi>y</mi>");
+expectMath(String.raw`\def\a#1{[#1]}\def\b{y}\expandafter\a\b`,
+  '<mo stretchy="false" lspace="0" rspace="0">[</mo><mi>y</mi>' +
+  '<mo stretchy="false" lspace="0" rspace="0">]</mo>');
+expectMath(String.raw`\def\a#1#2{#1+#2}\expandafter\a12`,
+  "<mn>1</mn><mo>+</mo><mn>2</mn>");
+expectMath(String.raw`\def\a#1{[#1]}\expandafter\a\relax`,
+  '<mo stretchy="false" lspace="0" rspace="0">[</mo>' +
+  '<mo stretchy="false" lspace="0" rspace="0">]</mo>');
+expectMath(String.raw`\def\a#1{[#1]}\expandafter\a\relax\a y`,
+  '<mo stretchy="false" lspace="0" rspace="0">[</mo>' +
+  '<mo stretchy="false" lspace="0" rspace="0">]</mo>' +
+  '<mo stretchy="false" lspace="0" rspace="0">[</mo><mi>y</mi>' +
+  '<mo stretchy="false" lspace="0" rspace="0">]</mo>');
+expectMath(String.raw`\expandafter\relax\def\a{x}\a`, "<mi>x</mi>");
+expectMath(String.raw`\def\a{x}\noexpand\expandafter\a`, "<mi>x</mi>");
+expectMath(String.raw`\def\a{x}\def\b{y}\expandafter\expandafter\a\b`, "<mi>x</mi><mi>y</mi>");
+expectMath(String.raw`\def\a{x}\edef\b{\expandafter\a c}\b`, "<mi>x</mi><mi>c</mi>");
+expectError(String.raw`\expandafter\unknown x`, "Unsupported command \\unknown", 12);
+expectError(String.raw`\expandafter\def\a{x}\a`, "Undefined control sequence: \\a", 16);
+expectError(String.raw`\def\a{x}\expandafter\a\unknown`, "Undefined control sequence: \\unknown", 23);
+expectError(String.raw`\expandafter\expandafter\a\b`, "Undefined control sequence: \\a", 24);
+expectError(String.raw`\csname foo\endcsname`, "Unsupported command \\csname", 0);
+expectError(String.raw`\edef\a{\csname x\endcsname}\a`, "Undefined control sequence: \\csname", 8);
+
+expectMath(String.raw`\'{e}`, '<mover accent="true"><mrow><mi>e</mi></mrow><mo>ˊ</mo></mover>');
+expectMath(String.raw`\'e`, '<mover accent="true"><mi>e</mi><mo>ˊ</mo></mover>');
+expectMath(String.raw`\~x`, '<mover accent="true"><mi>x</mi><mo>˜</mo></mover>');
+expectMath(String.raw`\u x`, '<mover accent="true"><mi>x</mi><mo>˘</mo></mover>');
+expectMath(String.raw`\'{\text{e}}`,
+  '<mover accent="true"><mrow><mtext>e</mtext></mrow><mo>ˊ</mo></mover>');
+expectMath(String.raw`\'\alpha`, '<mover accent="true"><mi>α</mi><mo>ˊ</mo></mover>');
+expectMath(String.raw`\'\frac12`,
+  '<mover accent="true"><mfrac><mn>1</mn><mn>2</mn></mfrac><mo>ˊ</mo></mover>');
+expectMath(String.raw`\'x^2`,
+  '<msup><mover accent="true"><mi>x</mi><mo>ˊ</mo></mover><mn>2</mn></msup>');
+expectMath(String.raw`\'\text{}`,
+  '<mover accent="true"><mrow></mrow><mo>ˊ</mo></mover>');
+expectMath(String.raw`\'\mathbf{x}`,
+  '<mover accent="true"><mrow><mi mathvariant="bold">x</mi></mrow><mo>ˊ</mo></mover>');
+expectMath(String.raw`\'\not=`,
+  '<mover accent="true"><mi mathvariant="normal"≯</mi><mo>ˊ</mo></mover><mo>=</mo>');
+expectMath(String.raw`\textcircled x`,
+  '<mover accent="true"><mi>x</mi><mo>◯</mo></mover>');
+expectError(String.raw`\'`, "Expected a math argument", 2);
+expectError(String.raw`\' x`, "Expected a math argument", 2);
+expectError(String.raw`\'\sqrt2`, "Expected a math argument", 2);
+expectError(String.raw`x^\'y`, "Expected a grouped argument for \\'", 2);
+
 const OPERATOR_MI = '<mi mathvariant="normal" style="margin-inline-start:0.166667em">';
 const OPERATOR_CALL = '<mo lspace="0" rspace="0.166667em">\u2061</mo>';
 expectMath(String.raw`\operatorname{\text{rank}}`,
@@ -878,6 +929,32 @@ expectMath(String.raw`\operatorname{\sin x}`,
   '<mi mathvariant="normal">x</mi></mi>' + OPERATOR_CALL);
 expectMath(String.raw`\operatorname{\textdegree}`,
   OPERATOR_MI + "°</mi>" + OPERATOR_CALL);
+expectMath(String.raw`\operatorname x`, OPERATOR_MI + "x</mi>" + OPERATOR_CALL);
+expectMath(String.raw`\operatorname\alpha`, OPERATOR_MI + "α</mi>" + OPERATOR_CALL);
+expectMath(String.raw`\operatorname1`, OPERATOR_MI + "1</mi>" + OPERATOR_CALL);
+expectMath(String.raw`\operatorname x^2`,
+  '<msup style="margin-inline:0.166667em"><mrow><mi mathvariant="normal">x</mi>' +
+  '<mo lspace="0" rspace="0">⁡</mo></mrow><mn>2</mn></msup>');
+expectMath(String.raw`\operatorname\sin`,
+  OPERATOR_MI + OPERATOR_MI + "sin</mi>" + OPERATOR_CALL + "</mi>" + OPERATOR_CALL);
+expectMath(String.raw`\operatorname|`, OPERATOR_MI + "∣</mi>" + OPERATOR_CALL);
+expectMath(String.raw`\operatorname{\text{}}`,
+  OPERATOR_MI + "<mrow></mrow></mi>" + OPERATOR_CALL);
+expectMath(String.raw`\operatorname{\text{}x}`,
+  OPERATOR_MI + '<mrow></mrow><mi mathvariant="normal">x</mi></mi>' + OPERATOR_CALL);
+expectMath(String.raw`\operatorname{\text{a}\text{}}`,
+  OPERATOR_MI + "<mtext>a</mtext><mrow></mrow></mi>" + OPERATOR_CALL);
+expectMath(String.raw`\operatorname{\text{}{}}`,
+  OPERATOR_MI + "<mrow></mrow><mrow></mrow></mi>" + OPERATOR_CALL);
+expectMath(String.raw`\operatorname{\'{e}}`,
+  OPERATOR_MI + '<mover accent="true"><mrow><mi mathvariant="normal">e</mi></mrow>' +
+  "<mo>ˊ</mo></mover></mi>" + OPERATOR_CALL);
+expectMath(String.raw`\operatorname{\'e}`,
+  OPERATOR_MI + '<mover accent="true"><mi mathvariant="normal">e</mi><mo>ˊ</mo></mover></mi>' +
+  OPERATOR_CALL);
+expectError(String.raw`\operatorname\sqrt2`, "Expected a text group", 13);
+expectError(String.raw`\operatorname\mathrm x`, "Expected a text group", 13);
+expectError(String.raw`\operatorname\frac12`, "Expected a text group", 13);
 expectError(String.raw`\operatorname`, "Expected a text group", 13);
 expectError(String.raw`\operatorname{\unknown}`, "Unsupported command \\unknown", 14);
 expectError(String.raw`\operatorname{\text{a}`, "Expected }", 22);
@@ -1365,6 +1442,23 @@ const macroParityCases = [
   String.raw`\edef\a{\mathbf{x}}\a`,
   String.raw`\edef\a{\left(x\right)}\a`,
   String.raw`\def\a{\frac}\edef\b{\a12}\b`,
+  String.raw`\expandafter`,
+  String.raw`\expandafter x y`,
+  String.raw`\def\a{x}\expandafter\a`,
+  String.raw`\def\a{x}\expandafter\a y`,
+  String.raw`\def\a{x}\def\b{y}\expandafter\a\b`,
+  String.raw`\def\a#1{[#1]}\def\b{y}\expandafter\a\b`,
+  String.raw`\def\a#1{[#1]}\def\b{y}\expandafter\a\b\b`,
+  String.raw`\def\a#1#2{#1+#2}\def\b{y}\expandafter\a\b\b`,
+  String.raw`\def\a#1#2{#1+#2}\expandafter\a12`,
+  String.raw`\def\a#1{[#1]}\def\b{y}\expandafter\a{\b}`,
+  String.raw`\def\a#1{[#1]}\expandafter\a\relax`,
+  String.raw`\def\a#1{[#1]}\expandafter\a\relax y`,
+  String.raw`\def\a#1{[#1]}\expandafter\a\relax\a y`,
+  String.raw`\expandafter\relax\def\a{x}\a`,
+  String.raw`\def\a{x}\noexpand\expandafter\a`,
+  String.raw`\def\a{x}\def\b{y}\expandafter\expandafter\a\b`,
+  String.raw`\def\a{x}\edef\b{\expandafter\a c}\b`,
 ];
 
 const operatorParityCases = [
@@ -1416,6 +1510,86 @@ const operatorParityCases = [
   String.raw`\operatornamewithlimits{\text{lim}}_x`,
   String.raw`\operatorname{\text{rank}}_x`,
   String.raw`\operatorname{a\,b}_i^2`,
+  String.raw`\operatorname x`,
+  String.raw`\operatorname\alpha`,
+  String.raw`\operatorname1`,
+  String.raw`\operatorname123`,
+  String.raw`\operatorname+`,
+  String.raw`\operatorname=`,
+  String.raw`\operatorname\cdot`,
+  String.raw`\operatorname\sin`,
+  String.raw`\operatorname\sin x`,
+  String.raw`\operatorname\int`,
+  String.raw`\operatorname.`,
+  String.raw`\operatorname|`,
+  String.raw`\operatorname{a|b}`,
+  String.raw`\operatorname x^2`,
+  String.raw`\operatorname x_1^2`,
+  String.raw`\operatorname x\limits_1`,
+  String.raw`\operatorname* x`,
+  String.raw`\operatorname* x^2`,
+  String.raw`\operatorname* x\limits_1`,
+  String.raw`\operatornamewithlimits x`,
+  String.raw`\operatornamewithlimits* x`,
+  String.raw`\operatorname{}x`,
+  String.raw`\operatorname[3]{x}`,
+  String.raw`\operatorname(x)`,
+  String.raw`\operatorname\relax`,
+  String.raw`\def\f{ab}\operatorname\f`,
+  String.raw`\def\f{ab}\operatorname\f x`,
+  String.raw`\def\f{x}\operatorname\f^2`,
+  String.raw`\def\f#1{#1}\operatorname{\f{x}}`,
+  String.raw`\operatorname{\text{}}`,
+  String.raw`\operatorname{\text{}x}`,
+  String.raw`\operatorname{\text{a}\text{}}`,
+  String.raw`\operatorname{\text{}{}}`,
+  String.raw`\operatorname{\text{{}}}`,
+  String.raw`\operatorname{\text{a \text{}} b}`,
+  String.raw`\operatorname{\text{}}_1`,
+  String.raw`\operatorname{\'{e}}`,
+  String.raw`\operatorname{\'e}`,
+  String.raw`\operatorname{\'{}}`,
+  String.raw`\operatorname{\text{\'{e}}}`,
+];
+
+const textAccentParityCases = [
+  String.raw`\'{e}`,
+  String.raw`\'e`,
+  String.raw`\'{ab}`,
+  String.raw`\'{}`,
+  String.raw`\'\alpha`,
+  String.raw`\'\frac12`,
+  String.raw`\'\text{x}`,
+  String.raw`\'\mathbf{x}`,
+  String.raw`\'\mathrm{x}`,
+  String.raw`\'\genfrac{}{}{}{}{a}{b}`,
+  String.raw`\'\int`,
+  String.raw`\'x^2`,
+  String.raw`{\'x}_i^2`,
+  String.raw`\'\text{}`,
+  String.raw`\'\text{{}}`,
+  String.raw`\'\not=`,
+  String.raw`\'1`,
+  String.raw`\'+`,
+  String.raw`\'\beta`,
+  String.raw`\'\text{\'{e}}`,
+  String.raw`\textcircled x`,
+  String.raw`\textcircled{\frac12}`,
+  "\\`x",
+  String.raw`\^x`,
+  String.raw`\~x`,
+  String.raw`\=x`,
+  String.raw`\u x`,
+  String.raw`\.x`,
+  String.raw`\"x`,
+  String.raw`\c c`,
+  String.raw`\r a`,
+  String.raw`\H o`,
+  String.raw`\v s`,
+  String.raw`\tilde{\'x}`,
+  String.raw`\frac{\'x}{2}`,
+  String.raw`\sqrt{\'x}`,
+  String.raw`\'x\'y`,
 ];
 
 const errorParityCases = [
@@ -1472,6 +1646,26 @@ const errorParityCases = [
   [String.raw`\operatorname{\frac12`, false],
   [String.raw`\operatorname{\textcolor{bad!}{x}}`, false],
   [String.raw`\operatorname{x_1`, false],
+  [String.raw`\'`, false],
+  [String.raw`\' x`, false],
+  [String.raw`\'\sqrt2`, false],
+  [String.raw`\'\left(x\right)`, false],
+  [String.raw`\'\overset{a}{b}`, false],
+  [String.raw`x^\'y`, false],
+  [String.raw`\'\,`, false],
+  [String.raw`\'\!`, false],
+  [String.raw`\'\quad`, false],
+  [String.raw`\operatorname\sqrt2`, false],
+  [String.raw`\operatorname\left(x\right)`, false],
+  [String.raw`\operatorname\mathrm x`, false],
+  [String.raw`\operatorname\frac12`, false],
+  [String.raw`\operatorname*`, false],
+  [String.raw`\expandafter\unknown x`, false],
+  [String.raw`\expandafter\def\a{x}\a`, false],
+  [String.raw`\def\a{x}\expandafter\a\unknown`, false],
+  [String.raw`\expandafter\expandafter\a\b`, false],
+  [String.raw`\csname foo\endcsname`, false],
+  [String.raw`\edef\a{\csname x\endcsname}\a`, false],
 ];
 
 const parityCases = [
@@ -1479,6 +1673,7 @@ const parityCases = [
   ...environmentParityCases,
   ...macroParityCases,
   ...operatorParityCases,
+  ...textAccentParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,

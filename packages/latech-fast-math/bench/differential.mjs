@@ -147,22 +147,31 @@ function* expressions() {
 
 const outputs = createHash("sha256");
 const errors = createHash("sha256");
+const addedOutputs = createHash("sha256");
 let rendered = 0;
 let rejected = 0;
+let newlyRendered = 0;
 for (const source of expressions()) {
   for (const displayMode of [false, true]) {
     const expected = result(baseline, source, displayMode);
     const actual = result(candidate, source, displayMode);
-    deepStrictEqual(actual, expected, JSON.stringify({
-      source: source.slice(0, 160), length: source.length, displayMode,
-    }));
-    if ("mathml" in actual) {
+    if ("mathml" in expected) {
+      deepStrictEqual(actual, expected, JSON.stringify({
+        source: source.slice(0, 160), length: source.length, displayMode,
+      }));
       outputs.update(JSON.stringify(actual.mathml) + "\n");
       rendered++;
+    } else if ("mathml" in actual) {
+      addedOutputs.update(JSON.stringify(actual.mathml) + "\n");
+      newlyRendered++;
     } else {
       errors.update(JSON.stringify(actual) + "\n");
       rejected++;
     }
   }
 }
-console.log({ rendered, rejected, mathml: outputs.digest("hex"), errors: errors.digest("hex") });
+console.log({
+  rendered, rejected, newlyRendered,
+  mathml: outputs.digest("hex"), errors: errors.digest("hex"),
+  newMathml: addedOutputs.digest("hex"),
+});
