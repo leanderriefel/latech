@@ -77,6 +77,7 @@ const enum TableLayout {
   AlignedAt,
   Array,
   Subarray,
+  CD,
 }
 
 const enum CommandKind {
@@ -369,6 +370,9 @@ function ensureTableEnvironments(): void {
     })],
     ["darray", tableEnvironment("darray", {
       layout: TableLayout.Array, cellStyle: MathStyle.Display, optionalPosition: true, preamble: "array",
+    })],
+    ["CD", tableEnvironment("CD", {
+      layout: TableLayout.CD, cellStyle: MathStyle.Display, requiresDisplay: true,
     })],
   ]);
   for (const [prefix, opening, closing] of [
@@ -959,6 +963,103 @@ function textGroupMarkup(body: string, variant: string): string {
   return markup;
 }
 
+type TextState = {
+  family: "" | "textrm" | "textsf" | "texttt";
+  weight: "" | "textbf";
+  shape: "" | "textit";
+  mathFont: "" | "mathbf" | "mathit" | "mathsf" | "mathtt" | "mathcal";
+};
+type TextItem =
+  | { kind: "text"; text: string; variant: string }
+  | { kind: "markup"; markup: string };
+type TextParseResult = { items: TextItem[]; legacy: string; complex: boolean };
+const DEFAULT_TEXT_STATE: TextState = { family: "", weight: "", shape: "", mathFont: "" };
+const textFontDeclarations: Record<string, TextState["mathFont"]> = Object.assign(Object.create(null), {
+  rm: "", sf: "mathsf", tt: "mathtt", bf: "mathbf", it: "mathit", cal: "mathcal",
+});
+type CDTokenKind = "char" | "command" | "group" | "row" | "amp" | "end";
+type CDToken = { kind: CDTokenKind; char?: string; start: number; end: number };
+
+function textStateVariant(state: TextState): string {
+  if (state.family === "texttt") return "monospace";
+  if (state.family === "textsf") {
+    if (state.shape === "textit" && state.weight === "textbf") return "sans-serif-bold-italic";
+    if (state.shape === "textit") return "sans-serif-italic";
+    if (state.weight === "textbf") return "bold-sans-serif";
+    return "sans-serif";
+  }
+  if (state.shape === "textit" && state.weight === "textbf") return "bold-italic";
+  if (state.shape === "textit") return "italic";
+  if (state.weight === "textbf") return "bold";
+  if (state.mathFont === "mathbf") return "bold";
+  if (state.mathFont === "mathit") return "italic";
+  if (state.mathFont === "mathsf") return "sans-serif";
+  if (state.mathFont === "mathtt") return "monospace";
+  if (state.mathFont === "mathcal") return "script";
+  return "";
+}
+
+function applyTextFontState(state: TextState, name: string): TextState {
+  switch (name) {
+    case "text": return { ...state, shape: "" };
+    case "textrm":
+    case "textnormal": return { ...state, family: "textrm" };
+    case "textsf": return { ...state, family: "textsf" };
+    case "texttt": return { ...state, family: "texttt" };
+    case "textbf": return { ...state, weight: "textbf" };
+    case "textmd": return { ...state, weight: "" };
+    case "textit": return { ...state, shape: "textit" };
+    case "textup": return { ...state, shape: "" };
+    case "emph": return { ...state, shape: state.shape === "textit" ? "" : "textit" };
+    default: return state;
+  }
+}
+
+function mergeTextItems(items: readonly TextItem[]): TextItem[] {
+  const merged: TextItem[] = [];
+  for (const item of items) {
+    if (item.kind === "text") {
+      if (!item.text) continue;
+      const previous = merged[merged.length - 1];
+      if (previous?.kind === "text" && previous.variant === item.variant) {
+        previous.text += item.text;
+      } else {
+        merged.push({ kind: "text", text: item.text, variant: item.variant });
+      }
+    } else {
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
+function textRunMarkup(item: Extract<TextItem, { kind: "text" }>, literalPlainSpaces: boolean): string {
+  if (item.variant) {
+    return '<mtext mathvariant="' + item.variant + '">' + item.text + "</mtext>";
+  }
+  if (literalPlainSpaces && /^(?:&#160;)+$/.test(item.text)) {
+    return "<mtext>\u00a0</mtext>".repeat(item.text.length / 6);
+  }
+  return "<mtext>" + item.text + "</mtext>";
+}
+
+function serializeTextNodes(nodes: readonly TextItem[], literalPlainSpaces: boolean): string {
+  let markup = "";
+  for (const node of nodes) {
+    markup += node.kind === "text" ? textRunMarkup(node, literalPlainSpaces) : node.markup;
+  }
+  return markup;
+}
+
+function renderTextExpression(nodes: readonly TextItem[], literalPlainSpaces: boolean): string {
+  if (nodes.length === 0) return EMPTY_ROW;
+  if (nodes.length === 1) {
+    const node = nodes[0]!;
+    return node.kind === "text" ? textRunMarkup(node, literalPlainSpaces) : node.markup;
+  }
+  return "<mrow>" + serializeTextNodes(nodes, literalPlainSpaces) + "</mrow>";
+}
+
 for (let code = 48; code <= 122; code++) {
   const character = String.fromCharCode(code);
   if (isLetter(code)) {
@@ -1247,6 +1348,10 @@ function arrowLabel(body: string): string {
   return token("mpadded", body, ' style="' + style + '"');
 }
 
+const textAccentGlyphs: Record<string, string | undefined> = Object.assign(Object.create(null), {
+  "'": "ˊ", "`": "ˋ", "^": "ˆ", "~": "˜", "=": "ˉ", u: "˘", ".": "˙", '"': "¨",
+  c: "¸", r: "˚", H: "˝", v: "ˇ",
+});
 const accents: Record<string, string | undefined> = Object.assign(Object.create(null), {
   hat: '<mo stretchy="false">^</mo>',
   widehat: '<mo stretchy="true">^</mo>',
@@ -1280,7 +1385,10 @@ const textControls: Record<string, string | undefined> = Object.assign(Object.cr
   textquoteright: "’", textquotedblleft: "“", textquotedblright: "”",
   textless: "&lt;", textgreater: "&gt;", textbar: "|", textbardbl: "∥",
   textellipsis: "\u0000", textdagger: "†", textdaggerdbl: "‡",
-  copyright: "©",
+  textunderscore: "_", textbraceleft: "{", textbraceright: "}", textslash: "/",
+  copyright: "©", circledR: "®", i: "ı", j: "ȷ", ss: "ß", ae: "æ", oe: "œ",
+  o: "ø", AE: "Æ", OE: "Œ", O: "Ø", S: "§", P: "¶", dag: "†", ddag: "‡",
+  pounds: "£", checkmark: "✓", degree: "°", yen: "¥", maltese: "✠",
 });
 const operatorControls: typeof textControls = Object.assign(Object.create(null), textControls, {
   ",": "\u2009", thinspace: "\u2009", ":": "\u205f", ">": "\u205f", medspace: "\u205f",
@@ -2975,10 +3083,19 @@ class Parser {
         return { declaration: "style", style: mathStyles[name]! };
       case CommandKind.Text:
       case CommandKind.TextFont: {
-        const variant = textFonts[name] ?? "";
-        const body = this.readText(depth + 1, "text");
-        if (name !== "text" && body === "") return "<mrow></mrow>";
-        return textGroupMarkup(body, variant);
+        const derived = applyTextFontState(DEFAULT_TEXT_STATE, name);
+        const arg = this.readTextArgumentItems(depth + 1, derived, false);
+        if (!arg.complex) {
+          const variant = textFonts[name] ?? "";
+          if (name !== "text" && arg.legacy === "") return "<mrow></mrow>";
+          return textGroupMarkup(arg.legacy, variant);
+        }
+        const nodes = mergeTextItems(arg.items);
+        const literalSpaces = textStateVariant(derived) !== "";
+        if (name === "hbox") {
+          return "<mrow>" + serializeTextNodes(nodes, literalSpaces) + "</mrow>";
+        }
+        return nodes.length === 0 ? "<mrow></mrow>" : renderTextExpression(nodes, literalSpaces);
       }
       case CommandKind.Color:
         if (context !== AtomContext.List) {
@@ -3003,23 +3120,23 @@ class Parser {
       case CommandKind.TextBox: {
         const box = textBoxes[name]!;
         if (box === "box" || box === "actuarial") {
-          const body = this.readText(depth + 1, "text");
+          const arg = this.readTextArgumentItems(depth + 1, DEFAULT_TEXT_STATE, true);
           return '<menclose notation="' + box + '"><mstyle' + fractionAttributes[MathStyle.Text] + ">" +
-            textGroupMarkup(body, "") + "</mstyle></menclose>";
+            this.topLevelTextMarkup(arg, false) + "</mstyle></menclose>";
         }
         if (box === "colorbox") {
           const color = this.readColor();
-          const body = this.readText(depth + 1, "text");
+          const arg = this.readTextArgumentItems(depth + 1, DEFAULT_TEXT_STATE, true);
           return '<mpadded width="+6pt" height="+6pt" lspace="3pt" voffset="3pt" mathbackground="' +
             color + '"><mstyle' + fractionAttributes[MathStyle.Text] + ">" +
-            textGroupMarkup(body, "") + "</mstyle></mpadded>";
+            this.topLevelTextMarkup(arg, false) + "</mstyle></mpadded>";
         }
         const border = this.readColor();
         const background = this.readColor();
-        const body = this.readText(depth + 1, "text");
+        const arg = this.readTextArgumentItems(depth + 1, DEFAULT_TEXT_STATE, true);
         return '<mpadded width="+6pt" height="+6pt" lspace="3pt" voffset="3pt" style="border: 0.04em solid ' +
           border + '" mathbackground="' + background + '"><mstyle' + fractionAttributes[MathStyle.Text] +
-          ">" + textGroupMarkup(body, "") + "</mstyle></mpadded>";
+          ">" + this.topLevelTextMarkup(arg, false) + "</mstyle></mpadded>";
       }
       case CommandKind.Stack: {
         const label = this.readArgument(depth + 1, font, scriptStyle(style));
@@ -3181,14 +3298,14 @@ class Parser {
       }
       case CommandKind.RaiseBox: {
         const size = this.readLength(false);
-        const body = this.readText(depth + 1, "text");
+        const arg = this.readTextArgumentItems(depth + 1, DEFAULT_TEXT_STATE, true);
         return '<mpadded voffset="' + size.number + size.unit + '">' +
-          '<mstyle scriptlevel="0" displaystyle="false">' + textGroupMarkup(body, "") +
+          '<mstyle scriptlevel="0" displaystyle="false">' + this.topLevelTextMarkup(arg, false) +
           "</mstyle></mpadded>";
       }
       case CommandKind.ReflectBox: {
-        const body = this.readText(depth + 1, "text");
-        return '<mstyle scriptlevel="0" displaystyle="false">' + textGroupMarkup(body, "") + "</mstyle>";
+        const arg = this.readTextArgumentItems(depth + 1, DEFAULT_TEXT_STATE, true);
+        return '<mstyle scriptlevel="0" displaystyle="false">' + this.topLevelTextMarkup(arg, false) + "</mstyle>";
       }
       case CommandKind.MathReflectBox:
         return unwrapSingleRow(this.readArgument(depth + 1, font, style));
@@ -3201,7 +3318,15 @@ class Parser {
         const starred = this.skipSpace() === Code.Star;
         if (starred) this.position++;
         const label = this.readTagText(depth + 1);
-        const markup = textGroupMarkup(starred ? label : "(" + label + ")", "");
+        let markup: string;
+        if (label.complex) {
+          const nodes = mergeTextItems(label.items);
+          markup = starred
+            ? renderTextExpression(nodes, false)
+            : "<mrow><mtext>(</mtext>" + serializeTextNodes(nodes, false) + "<mtext>)</mtext></mrow>";
+        } else {
+          markup = textGroupMarkup(starred ? label.legacy : "(" + label.legacy + ")", "");
+        }
         const target = this.tagContexts.at(-1);
         if (target !== undefined) {
           if (target.manual) throw new ParseError("Multiple \\tag", start);
@@ -3571,6 +3696,7 @@ class Parser {
     if (environment.requiresDisplay && !this.displayMode) {
       throw new ParseError("{" + name + "} can be used only in display mode.", start);
     }
+    if (layout === TableLayout.CD) return this.readCD(start, depth);
     const alignedAt = layout === TableLayout.AlignedAt;
     const array = layout === TableLayout.Array;
     const subarray = layout === TableLayout.Subarray;
@@ -3761,6 +3887,377 @@ class Parser {
       }
     }
     return environment.prefix + tableBody + environment.suffix;
+  }
+
+  private cdSkipWhitespace(position: number): number {
+    const { source } = this;
+    const length = source.length;
+    let pos = position;
+    while (pos < length) {
+      const code = source.charCodeAt(pos);
+      if (isSpace(code)) {
+        pos++;
+      } else if (code === Code.Percent) {
+        pos++;
+        while (pos < length) {
+          const c = source.charCodeAt(pos);
+          if (c === Code.LineFeed || c === Code.CarriageReturn) break;
+          pos++;
+        }
+      } else {
+        break;
+      }
+    }
+    return pos;
+  }
+
+  private cdSkipVerb(start: number, afterName: number): number | undefined {
+    const { source } = this;
+    const length = source.length;
+    let position = afterName;
+    let starred = false;
+    if (source.charCodeAt(position) === Code.Star) {
+      starred = true;
+      position++;
+    }
+    const delimiterCode = source.charCodeAt(position);
+    if (delimiterCode !== delimiterCode) return undefined;
+    if (starred || (!isLetter(delimiterCode) && delimiterCode !== Code.Star)) {
+      const delimiter = String.fromCodePoint(source.codePointAt(position)!);
+      for (let i = position + delimiter.length; i < length; i++) {
+        const c = source.charCodeAt(i);
+        if (c === Code.LineFeed || c === Code.CarriageReturn) break;
+        if (source.startsWith(delimiter, i)) return i + delimiter.length;
+      }
+    }
+    return undefined;
+  }
+
+  private cdSkipGroup(position: number): number {
+    const { source } = this;
+    const length = source.length;
+    let pos = position;
+    let depth = 0;
+    while (pos < length) {
+      const code = source.charCodeAt(pos);
+      if (code === Code.Percent) {
+        pos++;
+        while (pos < length) {
+          const c = source.charCodeAt(pos);
+          if (c === Code.LineFeed || c === Code.CarriageReturn) break;
+          pos++;
+        }
+        continue;
+      }
+      if (code === Code.Backslash) {
+        const start = pos++;
+        if (pos >= length) return length;
+        const next = source.charCodeAt(pos);
+        if (isLetter(next)) {
+          while (isLetter(source.charCodeAt(pos))) pos++;
+          if (source.slice(start + 1, pos) === "verb") {
+            const end = this.cdSkipVerb(start, pos);
+            if (end !== undefined) {
+              pos = end;
+              continue;
+            }
+          }
+        } else if (next === Code.Backslash) {
+          pos++;
+        } else {
+          const point = source.codePointAt(pos)!;
+          pos += point > 0xffff ? 2 : 1;
+        }
+        continue;
+      }
+      if (code === Code.OpenBrace) {
+        depth++;
+      } else if (code === Code.CloseBrace) {
+        depth--;
+        if (depth === 0) return pos + 1;
+      }
+      const point = source.codePointAt(pos)!;
+      pos += point > 0xffff ? 2 : 1;
+    }
+    return length;
+  }
+
+  private cdEnvironmentName(position: number): { name: string; end: number } | undefined {
+    const { source } = this;
+    const length = source.length;
+    let pos = this.cdSkipWhitespace(position);
+    if (source.charCodeAt(pos) !== Code.OpenBrace) return undefined;
+    pos++;
+    let name = "";
+    let segment = pos;
+    while (pos < length) {
+      const code = source.charCodeAt(pos);
+      if (code === Code.CloseBrace) {
+        name += source.slice(segment, pos);
+        return { name, end: pos + 1 };
+      }
+      if (code === Code.OpenBrace || code === Code.Backslash) return undefined;
+      if (code === Code.Percent) {
+        name += source.slice(segment, pos);
+        pos++;
+        while (pos < length) {
+          const c = source.charCodeAt(pos);
+          if (c === Code.LineFeed || c === Code.CarriageReturn) break;
+          pos++;
+        }
+        if (source.charCodeAt(pos) === Code.CarriageReturn) pos++;
+        if (source.charCodeAt(pos) === Code.LineFeed) pos++;
+        segment = pos;
+        continue;
+      }
+      pos++;
+    }
+    return undefined;
+  }
+
+  private cdSkipEnvironment(position: number): number {
+    const { source } = this;
+    const length = source.length;
+    const opening = this.cdEnvironmentName(position + 6);
+    if (!opening) return Math.min(length, position + 6);
+    const stack = [opening.name];
+    let pos = opening.end;
+    while (pos < length && stack.length > 0) {
+      const code = source.charCodeAt(pos);
+      if (code === Code.Percent) {
+        pos++;
+        while (pos < length) {
+          const c = source.charCodeAt(pos);
+          if (c === Code.LineFeed || c === Code.CarriageReturn) break;
+          pos++;
+        }
+        continue;
+      }
+      if (code === Code.Backslash) {
+        const start = pos++;
+        if (pos >= length) return length;
+        const next = source.charCodeAt(pos);
+        if (isLetter(next)) {
+          while (isLetter(source.charCodeAt(pos))) pos++;
+          const name = source.slice(start + 1, pos);
+          if (name === "begin") {
+            const env = this.cdEnvironmentName(pos);
+            if (!env) return length;
+            stack.push(env.name);
+            pos = env.end;
+            continue;
+          }
+          if (name === "end") {
+            const env = this.cdEnvironmentName(pos);
+            if (!env) return length;
+            if (stack[stack.length - 1] !== env.name) return env.end;
+            stack.pop();
+            pos = env.end;
+            if (stack.length === 0) return pos;
+            continue;
+          }
+          if (name === "verb") {
+            const end = this.cdSkipVerb(start, pos);
+            if (end !== undefined) {
+              pos = end;
+              continue;
+            }
+          }
+        } else if (next === Code.Backslash) {
+          pos++;
+        } else {
+          const point = source.codePointAt(pos)!;
+          pos += point > 0xffff ? 2 : 1;
+        }
+        continue;
+      }
+      if (code === Code.OpenBrace) {
+        pos = this.cdSkipGroup(pos);
+        continue;
+      }
+      const point = source.codePointAt(pos)!;
+      pos += point > 0xffff ? 2 : 1;
+    }
+    return length;
+  }
+
+  private nextCDToken(position: number): CDToken | undefined {
+    const { source } = this;
+    const length = source.length;
+    let pos = this.cdSkipWhitespace(position);
+    if (pos >= length) return undefined;
+    const start = pos;
+    const code = source.charCodeAt(pos);
+    if (code === Code.OpenBrace) {
+      return { kind: "group", start, end: this.cdSkipGroup(pos) };
+    }
+    if (code === Code.Ampersand) {
+      return { kind: "amp", start, end: pos + 1 };
+    }
+    if (code === Code.Backslash) {
+      pos++;
+      if (pos >= length) return { kind: "command", start, end: length };
+      const next = source.charCodeAt(pos);
+      if (isLetter(next)) {
+        const nameStart = pos;
+        do {
+          pos++;
+        } while (isLetter(source.charCodeAt(pos)));
+        const name = source.slice(nameStart, pos);
+        if (name === "verb") {
+          const end = this.cdSkipVerb(start, pos);
+          if (end !== undefined) return { kind: "command", start, end };
+        }
+        if (name === "begin") return { kind: "group", start, end: this.cdSkipEnvironment(start) };
+        if (name === "end") return { kind: "end", start, end: pos };
+        if (name === "cr" || name === "crcr") return { kind: "row", start, end: pos };
+        return { kind: "command", start, end: pos };
+      }
+      if (next === Code.Backslash) return { kind: "row", start, end: pos + 1 };
+      const point = source.codePointAt(pos)!;
+      pos += point > 0xffff ? 2 : 1;
+      return { kind: "command", start, end: pos };
+    }
+    const point = source.codePointAt(pos)!;
+    const end = pos + (point > 0xffff ? 2 : 1);
+    return { kind: "char", char: String.fromCodePoint(point), start, end };
+  }
+
+  private cdLabelMarkup(body: string, left: boolean): string {
+    const attributes = ' width="0"' + (left ? ' lspace="-1width"' : "") + ' voffset="0.7em"';
+    return "<mstyle" + fractionAttributes[MathStyle.Script] + "><mpadded" + attributes + "><mrow>" +
+      body + "</mrow></mpadded></mstyle>";
+  }
+
+  private cdArrowMarkup(arrowChar: string, first: string, second: string): string {
+    if (arrowChar === "=") {
+      return '<mover><mo stretchy="true" minsize="3.0em">=</mo>' +
+        '<mpadded width="+0.6em" lspace="0.3em"></mpadded></mover>';
+    }
+    if (arrowChar === "|") {
+      return token("mo", "∥", ' fence="false" stretchy="true" minsize="1.8em" maxsize="1.8em"');
+    }
+    if (arrowChar === ".") return '<mi mathvariant="normal"> </mi>';
+    if (arrowChar === ">" || arrowChar === "<") {
+      const glyph = arrowChar === ">" ? "→" : "←";
+      return "<munderover>" + token("mo", glyph, ' stretchy="true" minsize="3.0em"') +
+        arrowLabel(row(second)) + arrowLabel(row(first)) + "</munderover>";
+    }
+    const glyph = arrowChar === "A" ? "↑" : "↓";
+    return this.cdLabelMarkup(first, true) +
+      token("mo", glyph, ' fence="false" stretchy="true" minsize="1.8em" maxsize="1.8em"') +
+      this.cdLabelMarkup(second, false);
+  }
+
+  private readCD(start: number, depth: number): string {
+    const parsedRows: CDToken[][] = [];
+    for (;;) {
+      const row: CDToken[] = [];
+      let terminator: CDToken | undefined;
+      for (;;) {
+        const token = this.nextCDToken(this.position);
+        if (!token) throw new ParseError("Expected \\\\ or \\cr or \\end", this.source.length);
+        this.position = token.end;
+        if (token.kind === "row" || token.kind === "amp" || token.kind === "end") {
+          terminator = token;
+          break;
+        }
+        row.push(token);
+      }
+      parsedRows.push(row);
+      if (terminator.kind === "row" || terminator.kind === "amp") continue;
+      const closingName = this.readEnvironmentName("CD");
+      if (closingName !== "CD") {
+        throw new ParseError("Expected \\end{CD}, got \\end{" + shortName(closingName) + "}",
+          terminator.start);
+      }
+      if (row.length === 0) parsedRows.pop();
+      break;
+    }
+
+    const rows: string[][] = [];
+    let maxColumns = 0;
+    for (let i = 0; i < parsedRows.length; i++) {
+      const tokens = parsedRows[i]!;
+      const row: string[] = [];
+      let cellStart = -1;
+      let cellEnd = -1;
+      const flushCell = (): void => {
+        row.push(cellStart >= 0 ? this.parseRange(cellStart, cellEnd, depth, MathStyle.Display) : "");
+        cellStart = -1;
+        cellEnd = -1;
+      };
+      for (let j = 0; j < tokens.length;) {
+        const token = tokens[j++]!;
+        if (!(token.kind === "char" && token.char === "@")) {
+          if (cellStart < 0) cellStart = token.start;
+          cellEnd = token.end;
+          continue;
+        }
+        flushCell();
+        if (j >= tokens.length) {
+          throw new ParseError('Expected one of "<>AV=|." after @', token.start);
+        }
+        const arrowToken = tokens[j]!;
+        if (arrowToken.kind !== "char" || arrowToken.char === undefined ||
+          !"<>AV=|.".includes(arrowToken.char)) {
+          throw new ParseError('Expected one of "<>AV=|." after @', arrowToken.start);
+        }
+        const arrowChar = arrowToken.char;
+        j++;
+        if (arrowChar === "=" || arrowChar === "|" || arrowChar === ".") {
+          row.push(this.cdArrowMarkup(arrowChar, "", ""));
+          continue;
+        }
+        const labels: string[] = [];
+        for (let labelIndex = 0; labelIndex < 2; labelIndex++) {
+          let labelStart = -1;
+          let labelEnd = -1;
+          let found = false;
+          while (j < tokens.length) {
+            const labelToken = tokens[j]!;
+            if (labelToken.kind === "char" && labelToken.char === arrowChar) {
+              j++;
+              found = true;
+              break;
+            }
+            if (labelToken.kind === "char" && labelToken.char === "@") {
+              throw new ParseError("Missing a " + arrowChar + " character to complete a CD arrow.",
+                labelToken.start);
+            }
+            if (labelStart < 0) labelStart = labelToken.start;
+            labelEnd = labelToken.end;
+            j++;
+          }
+          if (!found) {
+            throw new ParseError("Missing a " + arrowChar + " character to complete a CD arrow.",
+              tokens[tokens.length - 1]?.end ?? arrowToken.end);
+          }
+          labels.push(labelStart >= 0 ? this.parseRange(labelStart, labelEnd, depth, MathStyle.Display) : "");
+        }
+        row.push(this.cdArrowMarkup(arrowChar, labels[0]!, labels[1]!));
+      }
+      if (i % 2 === 0) {
+        row.push(cellStart >= 0 ? this.parseRange(cellStart, cellEnd, depth, MathStyle.Display) : "");
+      } else if (row.length > 0) {
+        row.shift();
+      }
+      maxColumns = Math.max(maxColumns, row.length);
+      rows.push(row);
+    }
+    rows.push([]);
+    if (maxColumns > MAX_COLUMNS) throw new ParseError("Too many columns in CD row", start);
+    this.remainingTableSlots -= Math.max(1, maxColumns) * rows.length;
+    if (this.remainingTableSlots < 0) {
+      throw new ParseError("Table layout exceeds " + MAX_TABLE_SLOTS + " slots", start);
+    }
+    let markup = '<mtable scriptlevel="0" displaystyle="true" rowspacing="0.25em" columnspacing="0.5em">';
+    for (const row of rows) {
+      markup += "<mtr>";
+      for (const cell of row) markup += "<mtd>" + cell + "</mtd>";
+      markup += "</mtr>";
+    }
+    return markup + "</mtable>";
   }
 
   private readSpanningCell(available: number, depth: number, cellStyle: MathStyle): TableCell {
@@ -3956,8 +4453,11 @@ class Parser {
     return option;
   }
 
-  private readTagText(depth: number): string {
-    if (this.skipSpace() === Code.OpenBrace) return this.readText(depth, "text");
+  private readTagText(depth: number): TextParseResult {
+    if (this.skipSpace() === Code.OpenBrace) {
+      this.position++;
+      return this.readTextItems(depth, DEFAULT_TEXT_STATE);
+    }
     const { source, position: start } = this;
     const code = source.charCodeAt(start);
     if (code === Code.Backslash) {
@@ -3967,21 +4467,414 @@ class Parser {
       if (value === undefined) {
         throw new ParseError("Unsupported text command \\" + shortName(name), start);
       }
-      return value;
+      return { items: [], legacy: value, complex: false };
     }
     if (code === End.Source || code === Code.CloseBrace || code === Code.Ampersand ||
       code === 36 || code === 35 || code === 94 || code === 95) {
       throw new ParseError("Expected a text group", start);
     }
     this.position++;
-    if (code === 126) return "&#160;";
+    if (code === 126) return { items: [], legacy: "&#160;", complex: false };
     const point = source.codePointAt(start)!;
     if (point > 0xffff) this.position++;
     if (point < 32 || (point >= 0xd800 && point <= 0xdfff) || point === 0xfffe || point === 0xffff) {
       throw new ParseError("Invalid text character", start);
     }
     const text = source.slice(start, this.position);
-    return point === 60 ? "&lt;" : point === 62 ? "&gt;" : text;
+    return {
+      items: [],
+      legacy: point === 60 ? "&lt;" : point === 62 ? "&gt;" : text,
+      complex: false,
+    };
+  }
+
+  private parseRange(start: number, end: number, depth: number, style: MathStyle): string {
+    if (end <= start) return "";
+    const sub = new Parser(this.source.slice(start, end), undefined, this.displayMode);
+    try {
+      return sub.readList(End.Source, depth, "", style);
+    } catch (error) {
+      if (error instanceof ParseError) {
+        throw new ParseError(error.message, start + error.position);
+      }
+      throw error;
+    }
+  }
+
+  private topLevelTextMarkup(arg: TextParseResult, literalPlainSpaces: boolean): string {
+    return arg.complex
+      ? renderTextExpression(mergeTextItems(arg.items), literalPlainSpaces)
+      : textGroupMarkup(arg.legacy, "");
+  }
+
+  private appendTextGroupItems(items: TextItem[], innerItems: readonly TextItem[], literalPlainSpaces: boolean): void {
+    const merged = mergeTextItems(innerItems);
+    if (merged.length === 0) {
+      items.push({ kind: "markup", markup: EMPTY_ROW });
+    } else if (merged.length === 1) {
+      items.push(merged[0]!);
+    } else {
+      items.push({
+        kind: "markup",
+        markup: "<mrow>" + serializeTextNodes(merged, literalPlainSpaces) + "</mrow>",
+      });
+    }
+  }
+
+  private readTextArgumentItems(depth: number, state: TextState, nested: boolean): TextParseResult {
+    this.checkDepth(depth);
+    const code = this.skipSpace();
+    if (code === Code.OpenBrace) {
+      this.position++;
+      return this.readTextItems(depth, state);
+    }
+    if (!nested) throw new ParseError("Expected a text group", this.position);
+    if (code === End.Source || code === Code.CloseBrace) {
+      throw new ParseError("Expected a text group", this.position);
+    }
+    return this.readTextSingleToken(depth, state);
+  }
+
+  private readTextSingleToken(depth: number, state: TextState): TextParseResult {
+    this.checkDepth(depth);
+    const { source } = this;
+    const start = this.position;
+    const code = source.charCodeAt(start);
+    if (code === Code.Backslash) {
+      this.position++;
+      const name = this.readControlName();
+      const value = textControls[name];
+      if (value === undefined) {
+        throw new ParseError("Unsupported text command \\" + shortName(name), start);
+      }
+      if (isLetter(name.charCodeAt(0))) {
+        while (isSpace(source.charCodeAt(this.position))) this.position++;
+      }
+      const items: TextItem[] = [];
+      if (value === "\u0000") items.push({ kind: "markup", markup: "<mo>…</mo>" });
+      else if (value === "&#160;") items.push({ kind: "text", text: value, variant: "" });
+      else items.push({ kind: "text", text: value, variant: textStateVariant(state) });
+      return { items, legacy: value, complex: false };
+    }
+    const point = source.codePointAt(start)!;
+    if (point < 32 || (point >= 0xd800 && point <= 0xdfff) || point === 0xfffe || point === 0xffff) {
+      throw new ParseError("Invalid text character", start);
+    }
+    this.position = start + (point > 0xffff ? 2 : 1);
+    if (code === 36 || code === 38 || code === 35 || code === 94 || code === 95) {
+      throw new ParseError("Unexpected character " + JSON.stringify(source[start]), start);
+    }
+    if (code === 126) {
+      return { items: [{ kind: "text", text: "&#160;", variant: "" }], legacy: "&#160;", complex: false };
+    }
+    const raw = source.slice(start, this.position);
+    const text = point === 60 ? "&lt;" : point === 62 ? "&gt;" : raw;
+    return {
+      items: [{ kind: "text", text, variant: textStateVariant(state) }],
+      legacy: text,
+      complex: false,
+    };
+  }
+
+  private readTextItems(depth: number, state: TextState): TextParseResult {
+    this.checkDepth(depth);
+    const { source } = this;
+    const items: TextItem[] = [];
+    let legacy = "";
+    let complex = false;
+    while (this.position < source.length) {
+      const start = this.position++;
+      const code = source.charCodeAt(start);
+      if (isLetter(code)) {
+        while (isLetter(source.charCodeAt(this.position))) this.position++;
+        const text = source.slice(start, this.position);
+        legacy += text;
+        items.push({ kind: "text", text, variant: textStateVariant(state) });
+      } else if (code === Code.CloseBrace) {
+        return { items, legacy, complex };
+      } else if (code === Code.OpenBrace) {
+        const inner = this.readTextItems(depth + 1, state);
+        if (inner.complex || mergeTextItems(inner.items).length > 1) complex = true;
+        else legacy += inner.legacy;
+        this.appendTextGroupItems(items, inner.items, textStateVariant(state) !== "");
+      } else if (isSpace(code)) {
+        while (isSpace(source.charCodeAt(this.position))) this.position++;
+        legacy += "&#160;";
+        items.push({ kind: "text", text: "&#160;", variant: "" });
+      } else if (code === Code.Percent) {
+        this.skipComment();
+        while (isSpace(source.charCodeAt(this.position))) this.position++;
+      } else if (code === Code.Backslash) {
+        const name = this.readControlName();
+        const handled = this.parseTextControl(name, start, depth, state, items);
+        if (handled !== undefined) {
+          complex = true;
+          if (handled.stop) return { items, legacy, complex };
+          continue;
+        }
+        const value = textControls[name];
+        if (value === undefined) {
+          throw new ParseError("Unsupported text command \\" + shortName(name), start);
+        }
+        legacy += value;
+        if (value === "\u0000") items.push({ kind: "markup", markup: "<mo>…</mo>" });
+        else if (value === "&#160;") items.push({ kind: "text", text: value, variant: "" });
+        else items.push({ kind: "text", text: value, variant: textStateVariant(state) });
+        if (isLetter(name.charCodeAt(0))) {
+          while (isSpace(source.charCodeAt(this.position))) this.position++;
+        }
+      } else if (code === 126) {
+        legacy += "&#160;";
+        items.push({ kind: "text", text: "&#160;", variant: "" });
+      } else if (code === 36) {
+        complex = true;
+        this.readTextMathDollar(depth, items);
+      } else if (code === 38 || code === 35 || code === 94 || code === 95) {
+        throw new ParseError("Unexpected character " + JSON.stringify(source[start]), start);
+      } else {
+        const point = source.codePointAt(start)!;
+        if (point < 32 || (point >= 0xd800 && point <= 0xdfff) ||
+          point === 0xfffe || point === 0xffff) {
+          throw new ParseError("Invalid text character", start);
+        }
+        if (point > 0xffff) this.position++;
+        const raw = source.slice(start, this.position);
+        const text = point === 60 ? "&lt;" : point === 62 ? "&gt;" : raw;
+        legacy += text;
+        items.push({ kind: "text", text, variant: textStateVariant(state) });
+      }
+    }
+    throw new ParseError("Expected }", this.position);
+  }
+
+  private parseTextControl(
+    name: string, start: number, depth: number, state: TextState, items: TextItem[],
+  ): { stop: boolean } | undefined {
+    if (name === "(") {
+      this.readTextMathParen(depth, items);
+      return { stop: false };
+    }
+    if (name === ")" || name === "]") {
+      throw new ParseError("Unexpected \\" + name, start);
+    }
+    if (Object.prototype.hasOwnProperty.call(textFontDeclarations, name)) {
+      const nextState: TextState = { ...state, mathFont: textFontDeclarations[name]! };
+      this.skipSpace();
+      const rest = this.readTextItems(depth + 1, nextState);
+      this.appendTextGroupItems(items, rest.items, textStateVariant(nextState) !== "");
+      return { stop: true };
+    }
+    if (Object.prototype.hasOwnProperty.call(textFonts, name)) {
+      if (name === "hbox") {
+        const arg = this.readTextArgumentItems(depth + 1, state, true);
+        const merged = mergeTextItems(arg.items);
+        items.push({
+          kind: "markup",
+          markup: "<mrow>" + serializeTextNodes(merged, textStateVariant(state) !== "") + "</mrow>",
+        });
+      } else {
+        const derived = applyTextFontState(state, name);
+        const arg = this.readTextArgumentItems(depth + 1, derived, true);
+        this.appendTextGroupItems(items, arg.items, textStateVariant(derived) !== "");
+      }
+      return { stop: false };
+    }
+    const accentGlyph = textAccentGlyphs[name];
+    if (accentGlyph !== undefined) {
+      const arg = this.readTextArgumentItems(depth + 1, state, true);
+      const base = renderTextExpression(mergeTextItems(arg.items), textStateVariant(state) !== "");
+      items.push({
+        kind: "markup",
+        markup: '<mover accent="true">' + base + "<mo>" + accentGlyph + "</mo></mover>",
+      });
+      return { stop: false };
+    }
+    const literal = textStateVariant(state) !== "";
+    switch (name) {
+      case "textcolor": {
+        const color = this.readColor();
+        const arg = this.readTextArgumentItems(depth + 1, state, true);
+        items.push({
+          kind: "markup",
+          markup: '<mstyle mathcolor="' + color + '">' +
+            serializeTextNodes(mergeTextItems(arg.items), literal) + "</mstyle>",
+        });
+        return { stop: false };
+      }
+      case "color": {
+        const color = this.readColor();
+        const rest = this.readTextItems(depth + 1, state);
+        items.push({
+          kind: "markup",
+          markup: '<mstyle mathcolor="' + color + '">' +
+            serializeTextNodes(mergeTextItems(rest.items), literal) + "</mstyle>",
+        });
+        return { stop: true };
+      }
+      case "colorbox": {
+        const color = this.readColor();
+        const arg = this.readTextArgumentItems(depth + 1, state, true);
+        const inner = renderTextExpression(mergeTextItems(arg.items), literal);
+        items.push({
+          kind: "markup",
+          markup: '<mpadded width="+6pt" height="+6pt" lspace="3pt" voffset="3pt" mathbackground="' +
+            color + '"><mstyle' + fractionAttributes[MathStyle.Text] + ">" + inner +
+            "</mstyle></mpadded>",
+        });
+        return { stop: false };
+      }
+      case "fcolorbox": {
+        const border = this.readColor();
+        const background = this.readColor();
+        const arg = this.readTextArgumentItems(depth + 1, state, true);
+        const inner = renderTextExpression(mergeTextItems(arg.items), literal);
+        items.push({
+          kind: "markup",
+          markup: '<mpadded width="+6pt" height="+6pt" lspace="3pt" voffset="3pt" style="border: 0.04em solid ' +
+            border + '" mathbackground="' + background + '"><mstyle' + fractionAttributes[MathStyle.Text] +
+            ">" + inner + "</mstyle></mpadded>",
+        });
+        return { stop: false };
+      }
+      case "fbox": {
+        const arg = this.readTextArgumentItems(depth + 1, state, true);
+        const inner = renderTextExpression(mergeTextItems(arg.items), literal);
+        items.push({
+          kind: "markup",
+          markup: '<menclose notation="box"><mstyle' + fractionAttributes[MathStyle.Text] + ">" +
+            inner + "</mstyle></menclose>",
+        });
+        return { stop: false };
+      }
+      case "raisebox": {
+        const size = this.readLength(false);
+        const arg = this.readTextArgumentItems(depth + 1, state, true);
+        const inner = renderTextExpression(mergeTextItems(arg.items), literal);
+        items.push({
+          kind: "markup",
+          markup: '<mpadded voffset="' + size.number + size.unit + '"><mstyle' +
+            fractionAttributes[MathStyle.Text] + ">" + inner + "</mstyle></mpadded>",
+        });
+        return { stop: false };
+      }
+      case "reflectbox": {
+        const arg = this.readTextArgumentItems(depth + 1, state, true);
+        const inner = renderTextExpression(mergeTextItems(arg.items), literal);
+        items.push({
+          kind: "markup",
+          markup: "<mstyle" + fractionAttributes[MathStyle.Text] + ">" + inner + "</mstyle>",
+        });
+        return { stop: false };
+      }
+      case "sout": {
+        const arg = this.readTextArgumentItems(depth + 1, state, true);
+        const inner = renderTextExpression(mergeTextItems(arg.items), literal);
+        items.push({ kind: "markup", markup: '<menclose notation="horizontalstrike">' + inner + "</menclose>" });
+        return { stop: false };
+      }
+      case "textcircled": {
+        const arg = this.readTextArgumentItems(depth + 1, state, true);
+        const inner = renderTextExpression(mergeTextItems(arg.items), literal);
+        items.push({ kind: "markup", markup: '<mover accent="true">' + inner + "<mo>◯</mo></mover>" });
+        return { stop: false };
+      }
+      case "underline": {
+        const arg = this.readTextArgumentItems(depth + 1, state, true);
+        const inner = renderTextExpression(mergeTextItems(arg.items), literal);
+        items.push({
+          kind: "markup",
+          markup: '<munder accentunder="true">' + inner + '<mo stretchy="true">‾</mo></munder>',
+        });
+        return { stop: false };
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  private readTextMathDollar(depth: number, items: TextItem[]): void {
+    const { source } = this;
+    const start = this.position;
+    let position = start;
+    let close = -1;
+    while (position < source.length) {
+      const code = source.charCodeAt(position);
+      if (code === Code.Percent) {
+        while (position < source.length) {
+          const c = source.charCodeAt(position);
+          if (c === Code.LineFeed || c === Code.CarriageReturn) break;
+          position++;
+        }
+        continue;
+      }
+      if (code === Code.Backslash) {
+        position++;
+        const next = source.charCodeAt(position);
+        if (isLetter(next)) {
+          while (isLetter(source.charCodeAt(position))) position++;
+        } else {
+          const low = source.charCodeAt(position + 1);
+          position += next >= 0xd800 && next <= 0xdbff && low >= 0xdc00 && low <= 0xdfff ? 2 : 1;
+        }
+        continue;
+      }
+      if (code === 36) {
+        close = position;
+        break;
+      }
+      position++;
+    }
+    if (close < 0) throw new ParseError("Expected $", source.length);
+    const body = this.parseRange(start, close, depth + 1, MathStyle.Text);
+    this.position = close + 1;
+    items.push({
+      kind: "markup",
+      markup: "<mstyle" + fractionAttributes[MathStyle.Text] + ">" + body + "</mstyle>",
+    });
+  }
+
+  private readTextMathParen(depth: number, items: TextItem[]): void {
+    const { source } = this;
+    const start = this.position;
+    let position = start;
+    let braceDepth = 0;
+    let close = -1;
+    while (position < source.length) {
+      const code = source.charCodeAt(position);
+      if (code === Code.Percent) {
+        while (position < source.length) {
+          const c = source.charCodeAt(position);
+          if (c === Code.LineFeed || c === Code.CarriageReturn) break;
+          position++;
+        }
+        continue;
+      }
+      if (code === Code.Backslash) {
+        if (braceDepth === 0 && source.charCodeAt(position + 1) === 41) {
+          close = position;
+          break;
+        }
+        position++;
+        const next = source.charCodeAt(position);
+        if (isLetter(next)) {
+          while (isLetter(source.charCodeAt(position))) position++;
+        } else {
+          const low = source.charCodeAt(position + 1);
+          position += next >= 0xd800 && next <= 0xdbff && low >= 0xdc00 && low <= 0xdfff ? 2 : 1;
+        }
+        continue;
+      }
+      if (code === Code.OpenBrace) braceDepth++;
+      else if (code === Code.CloseBrace && braceDepth > 0) braceDepth--;
+      position++;
+    }
+    if (close < 0) throw new ParseError("Expected \\)", source.length);
+    const body = this.parseRange(start, close, depth + 1, MathStyle.Text);
+    this.position = close + 2;
+    items.push({
+      kind: "markup",
+      markup: "<mstyle" + fractionAttributes[MathStyle.Text] + ">" + body + "</mstyle>",
+    });
   }
 
   private readText(depth: number, mode: "text" | "operator"): string {

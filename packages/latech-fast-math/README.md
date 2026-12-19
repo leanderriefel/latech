@@ -79,7 +79,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Named operators and plain text | `\sin x`, `\log x`, `\operatorname{rank} A`, `\operatorname*{argmax}_{x} f(x)`, `\mathrm{d}x`, `\text{for all }` |
 | Math classes and operator bodies | `\mathord{x}`, `\mathbin{+}`, `\mathrel{=}`, `\mathopen{(}`, `\mathclose{)}`, `\mathpunct{,}`, `\mathinner{x+y}`, `\mathop{x}_0^1`, `\mathop{x}\limits_0^1` |
 | Middle delimiters | `\left(x\middle|y\right)`, `\left(\middle\Vert\right)` |
-| Text fonts and boxes | `\textbf{text}`, `\textit{text}`, `\texttt{text}`, `\textsf{text}`, `\textrm{text}`, `\textnormal{text}`, `\textmd{text}`, `\textup{text}`, `\emph{text}`, `\hbox{text}` |
+| Text fonts and nested text | `\textbf{text}`, `\textit{text}`, `\texttt{text}`, `\textsf{text}`, `\textrm{text}`, `\textnormal{text}`, `\textmd{text}`, `\textup{text}`, `\emph{text}`, `\hbox{text}`, `\text{a \textbf{b} \textcolor{red}{c}}`, `\text{a $b+c$ d}` |
 | Colors and boxes | `\textcolor{red}{x+y}`, `\color{blue}x`, `\colorbox{yellow}{a b}`, `\fcolorbox{red}{blue}{x}`, `\boxed{x+y}`, `\fbox{a b}`, `\angl{x}` |
 | Enclosures | `\cancel{x+y}`, `\bcancel{x}`, `\xcancel{x}`, `\sout{x}`, `\phase{x}` |
 | Stacked labels | `\overset{a}{b}`, `\underset{x}{\max}`, `\stackrel{a}{=}` |
@@ -106,6 +106,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Horizontal rules | `\hline`, `\hdashline`, `\cline{2-3}` |
 | Piecewise functions and aligned equations | `cases`, `dcases`, `rcases`, `drcases`, `subarray`, `aligned`, `alignedat`, `gathered` |
 | Display equations and tags | `align`, `align*`, `alignat`, `alignat*`, `split`, `gather`, `gather*`, `equation`, `equation*`, `\tag`, `\tag*`, `\notag`, `\nonumber` |
+| Commutative diagrams | `CD`, `A @>{f}>> B`, `@VVV`, `@=`, `@.` |
 
 An infix fraction splits the current math list at the command. For example,
 `1+{a\over b}` adds a fraction to 1, while `1+a\over b` puts `1+a` in the
@@ -191,9 +192,30 @@ the browser applies the variant to each part. Text groups accept common text
 symbols including `\textcopyright`, `\textregistered`, `\textdegree`,
 `\textsterling`, `\textdollar`, `\textendash`, `\textemdash`, the curly quote
 commands, `\textless`, `\textgreater`, `\textbar`, `\textbardbl`, `\copyright`,
-`\textdagger`, `\textdaggerdbl`, and `\textellipsis`. As in KaTeX,
+`\textdagger`, `\textdaggerdbl`, `\textunderscore`, `\textbraceleft`,
+`\textbraceright`, `\S`, `\P`, `\dag`, `\ddag`, `\pounds`, `\checkmark`,
+`\degree`, `\circledR`, `\yen`, `\maltese`, `\i`, `\j`, `\ss`, `\ae`, `\oe`,
+`\o`, `\AE`, `\OE`, `\O`, and `\textellipsis`. As in KaTeX,
 `\textellipsis` emits a math `mo` ellipsis, while the other text symbols stay
 inside `mtext`.
+
+Text-mode commands nest inside any text group. Nested font commands combine
+family, weight, and shape, so `\text{a \textbf{b} c}`, `\textbf{a \textit{b} c}`,
+and `\emph{a \emph{b} c}` preserve each part's variant; `\emph` toggles italic
+inside italic text, and `\text` clears italic shape while keeping the current
+bold weight and font family. Text groups also accept `\textcolor` and `\color`,
+`\colorbox`, `\fcolorbox`, `\fbox`, `\raisebox`, `\reflectbox`, `\sout`,
+`\textcircled`, `\underline`, and `\hbox`, with the same MathML wrappers as
+their math-mode forms. As in KaTeX, most text arguments can be a single token
+without braces, as in `\text{a \textbf b}` or `\text{a \fbox b}`. Inside text
+groups, `$...$` and `\(...\)` switch back to text-style math, and LaTeX text
+accents `\'`, `` \` ``, `\^`, `\~`, `\=`, `\u`, `\.`, `\"`, `\c`, `\r`, `\H`,
+and `\v` accent the next token or group, as in `\text{\'{e}}`. Text-mode
+accents are only available inside text groups; top-level math accent commands
+such as `\'{e}` remain outside this subset. The declarations `\rm`, `\sf`,
+`\tt`, `\bf`, `\it`, and `\cal` apply a math-font variant to the rest of the
+current text group; text family, weight, and shape take precedence when both
+are active.
 
 `\textcolor{red}{x+y}` colors one argument and `\color{blue}x+y` colors the rest
 of the current list or group. `\colorbox{yellow}{a b}` sets a background, and
@@ -305,7 +327,10 @@ apply the same overlap to a text argument. `\pmb` simulates bold with the KaTeX
 `text-shadow` style. `\vcenter` wraps its argument in
 `<mpadded class="vcenter">`; vertical centering needs a renderer that
 interprets that class. `\raisebox{length}{text}` shifts a text group with
-`voffset`; the optional LaTeX height and depth arguments are not implemented.
+`voffset`; its text argument can be a single token without braces. KaTeX
+0.19.1 does not parse optional LaTeX height and depth arguments, so a following
+bracket is read as that single-token text body and the remaining source stays
+in math.
 `\reflectbox{text}` and `\mathreflectbox{...}` preserve their content in the
 corresponding text or math style. MathML has no horizontal reflection
 transform, so the reflected glyphs are not mirrored visually.
@@ -406,7 +431,7 @@ Unstarred `align`, `alignat`, `gather`, and `equation` mark every row with an
 equation-number cell by default. Use `\notag` or `\nonumber` to clear that
 row's automatic mark, or `\tag{...}` and `\tag*{...}` to mark a specific row.
 Starred forms have no automatic marks but accept `\tag`. Tag labels are
-text-mode groups. A top-level `\tag` or one inside an environment without
+text-mode groups and accept the same nested text commands. A top-level `\tag` or one inside an environment without
 per-row tag cells, such as `aligned`, `gathered`, or `split`, wraps the whole
 expression in a tag table; `\tag` adds parentheses around the label and `\tag*`
 does not. Tags require display mode. More than one `\tag` in a tagged row or
@@ -416,6 +441,28 @@ a tagged row has no effect.
 `aligned`, `alignedat`, `gathered`, `array`, and `darray` accept their default
 centered position and the explicit `[c]` option. The `[t]` and `[b]` positions
 and unsupported environment names raise a `ParseError`.
+
+## Commutative diagrams
+
+`CD` requires display mode and raises a `ParseError` inline. Cells and arrows
+are implicit: `@>{label}>{label}>` and `@<{label}<{label}<` draw horizontal
+right and left arrows, `@=` draws a long equal sign, `@|` draws a double
+vertical bar, and `@.` leaves a blank cell. Vertical arrows use `@AAA` and
+`@VVV`, with two labels between the repeated letters, as in
+`\begin{CD}A @A{top}A{bottom}A B\end{CD}`. A missing arrow label terminator or
+an unknown character after `@` raises a `ParseError`.
+
+```tex
+\begin{CD}
+A @>{f}>> B \\
+@VVV @VVV \\
+C @>>> D
+\end{CD}
+```
+
+Even rows hold cells and horizontal arrows; odd rows hold vertical arrows and
+empty cells. Rows end with `\\`, `\cr`, or `\crcr`, and a final row break is
+accepted before `\end{CD}`. The closing environment name must match `CD`.
 
 ## Local macros
 
@@ -466,9 +513,10 @@ its row count, including horizontal rules. Row spacing is limited to
 
 Use the separate LaTech compiler for documents and broader TeX execution.
 Unsupported commands and unlisted environments raise a `ParseError`. Full
-KaTeX coverage is not implemented: the `CD` commutative-diagram environment,
-optional `\raisebox` height and depth arguments, nested text-mode commands
-inside a text group, and other package commands remain outside this subset.
+KaTeX coverage is not implemented: top-level math text accents outside text
+groups, trust-gated package commands such as `\href`, `\url`, `\htmlClass`,
+`\htmlData`, and `\includegraphics`, remaining macro-definition extensions,
+and other unlisted KaTeX commands and packages remain outside this subset.
 Native MathML spacing and glyph metrics can vary by browser and installed math
 fonts.
 

@@ -111,6 +111,86 @@ expectMath(String.raw`\text{A \& B}`, "<mtext>A&#160;&amp;&#160;B</mtext>");
 expectMath(String.raw`\emph{hi}`, '<mtext mathvariant="italic">hi</mtext>');
 expectMath(String.raw`\textbf{}`, "<mrow></mrow>");
 
+expectMath(String.raw`\text{a \textbf{b} c}`,
+  '<mrow><mtext>a&#160;</mtext><mtext mathvariant="bold">b</mtext>' +
+  "<mtext>&#160;c</mtext></mrow>");
+expectMath(String.raw`\textbf{a \textit{b} c}`,
+  '<mrow><mtext mathvariant="bold">a</mtext><mtext>\u00a0</mtext>' +
+  '<mtext mathvariant="bold-italic">b</mtext><mtext>\u00a0</mtext>' +
+  '<mtext mathvariant="bold">c</mtext></mrow>');
+expectMath(String.raw`\text{a \textnormal{b} c}`, "<mtext>a&#160;b&#160;c</mtext>");
+expectMath(String.raw`\emph{a \emph{b} c}`,
+  '<mrow><mtext mathvariant="italic">a</mtext><mtext>&#160;b&#160;</mtext>' +
+  '<mtext mathvariant="italic">c</mtext></mrow>');
+expectMath(String.raw`\text{a \textcolor{red}{b} c}`,
+  '<mrow><mtext>a&#160;</mtext><mstyle mathcolor="red"><mtext>b</mtext></mstyle>' +
+  "<mtext>&#160;c</mtext></mrow>");
+expectMath(String.raw`\text{a \color{red}b c}`,
+  '<mrow><mtext>a&#160;</mtext><mstyle mathcolor="red">' +
+  "<mtext>b&#160;c</mtext></mstyle></mrow>");
+expectMath(String.raw`\text{a \color{red}b \color{blue}c}`,
+  '<mrow><mtext>a&#160;</mtext><mstyle mathcolor="red"><mtext>b&#160;</mtext>' +
+  '<mstyle mathcolor="blue"><mtext>c</mtext></mstyle></mstyle></mrow>');
+expectMath(String.raw`\text{a \colorbox{yellow}{b} c}`,
+  '<mrow><mtext>a&#160;</mtext><mpadded width="+6pt" height="+6pt" lspace="3pt" ' +
+  'voffset="3pt" mathbackground="yellow"><mstyle scriptlevel="0" displaystyle="false">' +
+  "<mtext>b</mtext></mstyle></mpadded><mtext>&#160;c</mtext></mrow>");
+expectMath(String.raw`\text{a \fbox{b} c}`,
+  '<mrow><mtext>a&#160;</mtext><menclose notation="box">' +
+  '<mstyle scriptlevel="0" displaystyle="false"><mtext>b</mtext></mstyle>' +
+  "</menclose><mtext>&#160;c</mtext></mrow>");
+expectMath(String.raw`\text{a \raisebox{2pt}{b} c}`,
+  '<mrow><mtext>a&#160;</mtext><mpadded voffset="2pt">' +
+  '<mstyle scriptlevel="0" displaystyle="false"><mtext>b</mtext></mstyle>' +
+  "</mpadded><mtext>&#160;c</mtext></mrow>");
+expectMath(String.raw`\text{a \reflectbox{b} c}`,
+  '<mrow><mtext>a&#160;</mtext><mstyle scriptlevel="0" displaystyle="false">' +
+  "<mtext>b</mtext></mstyle><mtext>&#160;c</mtext></mrow>");
+expectMath(String.raw`\text{a \sout{b} c}`,
+  '<mrow><mtext>a&#160;</mtext><menclose notation="horizontalstrike">' +
+  "<mtext>b</mtext></menclose><mtext>&#160;c</mtext></mrow>");
+expectMath(String.raw`\text{a \textcircled{b} c}`,
+  '<mrow><mtext>a&#160;</mtext><mover accent="true"><mtext>b</mtext><mo>◯</mo>' +
+  "</mover><mtext>&#160;c</mtext></mrow>");
+expectMath(String.raw`\text{a \underline{b} c}`,
+  '<mrow><mtext>a&#160;</mtext><munder accentunder="true"><mtext>b</mtext>' +
+  '<mo stretchy="true">‾</mo></munder><mtext>&#160;c</mtext></mrow>');
+expectMath(String.raw`\text{a \hbox{b} c}`,
+  '<mrow><mtext>a&#160;</mtext><mrow><mtext>b</mtext></mrow>' +
+  "<mtext>&#160;c</mtext></mrow>");
+expectMath(String.raw`\text{a $b+c$ d}`,
+  '<mrow><mtext>a&#160;</mtext><mstyle scriptlevel="0" displaystyle="false">' +
+  "<mi>b</mi><mo>+</mo><mi>c</mi></mstyle><mtext>&#160;d</mtext></mrow>");
+expectMath(String.raw`\text{a \(b+c\) d}`,
+  '<mrow><mtext>a&#160;</mtext><mstyle scriptlevel="0" displaystyle="false">' +
+  "<mi>b</mi><mo>+</mo><mi>c</mi></mstyle><mtext>&#160;d</mtext></mrow>");
+expectMath(String.raw`\text{a \textbf{b c} d}`,
+  '<mrow><mtext>a&#160;</mtext><mrow><mtext mathvariant="bold">b</mtext>' +
+  '<mtext>\u00a0</mtext><mtext mathvariant="bold">c</mtext></mrow>' +
+  "<mtext>&#160;d</mtext></mrow>");
+expectMath(String.raw`\textbf{a \fbox{b c} d}`,
+  '<mrow><mtext mathvariant="bold">a</mtext><mtext>\u00a0</mtext>' +
+  '<menclose notation="box"><mstyle scriptlevel="0" displaystyle="false"><mrow>' +
+  '<mtext mathvariant="bold">b</mtext><mtext>\u00a0</mtext>' +
+  '<mtext mathvariant="bold">c</mtext></mrow></mstyle></menclose>' +
+  '<mtext>\u00a0</mtext><mtext mathvariant="bold">d</mtext></mrow>');
+expectMath(String.raw`\text{a \'{e} b}`,
+  '<mrow><mtext>a&#160;</mtext><mover accent="true"><mtext>e</mtext><mo>ˊ</mo>' +
+  "</mover><mtext>&#160;b</mtext></mrow>");
+expectMath(String.raw`\text{a \i\j\ss}`, "<mtext>a&#160;ıȷß</mtext>");
+expectMath(String.raw`\text{a \textbf b}`,
+  '<mrow><mtext>a&#160;</mtext><mtext mathvariant="bold">b</mtext></mrow>');
+expectMath(String.raw`\text{\bf c}`, '<mtext mathvariant="bold">c</mtext>');
+expectMath(String.raw`\text{\sf c}`, '<mtext mathvariant="sans-serif">c</mtext>');
+expectMath(String.raw`\text{a \bf c \it d}`,
+  '<mrow><mtext>a&#160;</mtext><mrow><mtext mathvariant="bold">c</mtext>' +
+  '<mtext>\u00a0</mtext><mtext mathvariant="italic">d</mtext></mrow></mrow>');
+expectMath(String.raw`\textbf{a {b c} d}`,
+  '<mrow><mtext mathvariant="bold">a</mtext><mtext>\u00a0</mtext><mrow>' +
+  '<mtext mathvariant="bold">b</mtext><mtext>\u00a0</mtext>' +
+  '<mtext mathvariant="bold">c</mtext></mrow><mtext>\u00a0</mtext>' +
+  '<mtext mathvariant="bold">d</mtext></mrow>');
+
 expectMath(String.raw`\textcolor{red}{x+y}`,
   '<mstyle mathcolor="red"><mrow><mi>x</mi><mo>+</mo><mi>y</mi></mrow></mstyle>');
 expectMath(String.raw`\color{blue}x+y`,
@@ -323,6 +403,13 @@ expectMath(String.raw`\reflectbox{x}`,
   '<mstyle scriptlevel="0" displaystyle="false"><mtext>x</mtext></mstyle>');
 expectMath(String.raw`\mathreflectbox{x}`, "<mi>x</mi>");
 expectMath(String.raw`\mathreflectbox{\frac12}`, "<mfrac><mn>1</mn><mn>2</mn></mfrac>");
+expectMath(String.raw`\raisebox{2pt}x`,
+  '<mpadded voffset="2pt"><mstyle scriptlevel="0" displaystyle="false">' +
+  "<mtext>x</mtext></mstyle></mpadded>");
+expectMath(String.raw`\raisebox{2pt}[3pt]{x}`,
+  '<mpadded voffset="2pt"><mstyle scriptlevel="0" displaystyle="false">' +
+  "<mtext>[</mtext></mstyle></mpadded><mn>3</mn><mi>p</mi><mi>t</mi>" +
+  '<mo stretchy="false" lspace="0" rspace="0">]</mo><mrow><mi>x</mi></mrow>');
 
 expectMath(String.raw`\tiny x`, '<mstyle mathsize="0.5em"><mi>x</mi></mstyle>');
 expectMath(String.raw`{\small x}+y`,
@@ -424,7 +511,15 @@ expectError(String.raw`\mod^2`, "Expected a math argument", 4);
 expectError(String.raw`\pod^2`, "Expected a math argument", 4);
 expectError(String.raw`\text`, "Expected a text group", 5);
 expectError(String.raw`\textbf x`, "Expected a text group", 8);
-expectError(String.raw`\text{a \textbf{b} c}`, "Unsupported text command \\textbf", 8);
+expectError(String.raw`\text{a \dfrac12 b}`, "Unsupported text command \\dfrac", 8);
+expectError(String.raw`\text{a \unknown b}`, "Unsupported text command \\unknown", 8);
+expectError(String.raw`\text{a \textbf{b}`, "Expected }", 18);
+expectError(String.raw`\text{a \textcolor{red}{b}`, "Expected }", 26);
+expectError(String.raw`\text{a \textcolor{bad!}{b}}`, 'Invalid color "bad!"', 19);
+expectError(String.raw`\text{a \color{bad!}b}`, 'Invalid color "bad!"', 15);
+expectError(String.raw`\text{a $b}`, "Expected $", 11);
+expectError(String.raw`\text{a \(b}`, "Expected \\)", 12);
+expectError(String.raw`\text{a \) }`, "Unexpected \\)", 8);
 expectError(String.raw`\frac\not=x`, "Expected a grouped argument for \\not", 5);
 expectError(String.raw`\mathrm\not=`, "Expected a grouped argument for \\not", 7);
 expectError(String.raw`\newcommand{\mathbf}{x}`, "Already defined \\mathbf", 12);
@@ -579,6 +674,10 @@ expectMath(String.raw`x\tag{1}`,
 expectMath(String.raw`x\tag*{foo}`,
   '<mtable width="100%"><mtr><mtd width="50%"></mtd><mtd><mi>x</mi></mtd>' +
   '<mtd width="50%"></mtd><mtd><mtext>foo</mtext></mtd></mtr></mtable>', { displayMode: true });
+expectMath(String.raw`x\tag{\textbf{1}}`,
+  '<mtable width="100%"><mtr><mtd width="50%"></mtd><mtd><mi>x</mi></mtd>' +
+  '<mtd width="50%"></mtd><mtd><mrow><mtext>(</mtext><mtext mathvariant="bold">1</mtext>' +
+  '<mtext>)</mtext></mrow></mtd></mtr></mtable>', { displayMode: true });
 expectMath(String.raw`\begin{align*}a&=b\tag*{a b}\end{align*}`,
   '<mtable scriptlevel="0" displaystyle="true"><mtr><mtd class="mtr-glue"></mtd>' +
   '<mtd style="text-align:right;text-align:-webkit-right;padding-inline:0.5em 0"><mi>a</mi></mtd>' +
@@ -593,6 +692,63 @@ expectMath(String.raw`\begin{aligned}a&=b\tag{x}\end{aligned}`,
   '</mtr></mtable></mtd><mtd width="50%"></mtd><mtd><mtext>(x)</mtext></mtd></mtr></mtable>',
   { displayMode: true });
 expectMath(String.raw`a\notag b`, "<mi>a</mi><mi>b</mi>");
+
+const cdTable = '<mtable scriptlevel="0" displaystyle="true" rowspacing="0.25em" columnspacing="0.5em">';
+expectMath(String.raw`\begin{CD}A\end{CD}`,
+  cdTable + "<mtr><mtd><mi>A</mi></mtd></mtr><mtr></mtr></mtable>", { displayMode: true });
+expectMath(String.raw`\begin{CD}A @>{f}>> B\end{CD}`,
+  cdTable + "<mtr><mtd><mi>A</mi></mtd><mtd><munderover>" +
+  '<mo stretchy="true" minsize="3.0em">→</mo>' +
+  '<mpadded style="display:inline-flex;justify-content:center;min-width:2em;padding-inline:.3em">' +
+  "<mrow></mrow></mpadded>" +
+  '<mpadded style="display:inline-flex;justify-content:center;min-width:2em;padding-inline:.3em">' +
+  "<mrow><mrow><mi>f</mi></mrow></mrow></mpadded></munderover></mtd>" +
+  "<mtd><mi>B</mi></mtd></mtr><mtr></mtr></mtable>", { displayMode: true });
+expectMath(String.raw`\begin{CD}A @AAA B\end{CD}`,
+  cdTable + "<mtr><mtd><mi>A</mi></mtd><mtd>" +
+  '<mstyle scriptlevel="1" displaystyle="false"><mpadded width="0" lspace="-1width" ' +
+  'voffset="0.7em"><mrow></mrow></mpadded></mstyle>' +
+  '<mo fence="false" stretchy="true" minsize="1.8em" maxsize="1.8em">↑</mo>' +
+  '<mstyle scriptlevel="1" displaystyle="false"><mpadded width="0" voffset="0.7em">' +
+  "<mrow></mrow></mpadded></mstyle></mtd><mtd><mi>B</mi></mtd></mtr><mtr></mtr></mtable>",
+  { displayMode: true });
+expectMath(String.raw`\begin{CD}A @= B\end{CD}`,
+  cdTable + "<mtr><mtd><mi>A</mi></mtd><mtd>" +
+  '<mover><mo stretchy="true" minsize="3.0em">=</mo>' +
+  '<mpadded width="+0.6em" lspace="0.3em"></mpadded></mover></mtd>' +
+  "<mtd><mi>B</mi></mtd></mtr><mtr></mtr></mtable>", { displayMode: true });
+expectMath(String.raw`\begin{CD}A @| B\end{CD}`,
+  cdTable + "<mtr><mtd><mi>A</mi></mtd><mtd>" +
+  '<mo fence="false" stretchy="true" minsize="1.8em" maxsize="1.8em">∥</mo></mtd>' +
+  "<mtd><mi>B</mi></mtd></mtr><mtr></mtr></mtable>", { displayMode: true });
+expectMath(String.raw`\begin{CD}A @. B\end{CD}`,
+  cdTable + '<mtr><mtd><mi>A</mi></mtd><mtd><mi mathvariant="normal"> </mi></mtd>' +
+  "<mtd><mi>B</mi></mtd></mtr><mtr></mtr></mtable>", { displayMode: true });
+expectMath(String.raw`\begin{CD}A @>{f}>> B\\@VVV @VVV\\C @>>> D\end{CD}`,
+  cdTable + "<mtr><mtd><mi>A</mi></mtd><mtd><munderover>" +
+  '<mo stretchy="true" minsize="3.0em">→</mo>' +
+  '<mpadded style="display:inline-flex;justify-content:center;min-width:2em;padding-inline:.3em">' +
+  "<mrow></mrow></mpadded>" +
+  '<mpadded style="display:inline-flex;justify-content:center;min-width:2em;padding-inline:.3em">' +
+  "<mrow><mrow><mi>f</mi></mrow></mrow></mpadded></munderover></mtd>" +
+  "<mtd><mi>B</mi></mtd></mtr><mtr><mtd>" +
+  '<mstyle scriptlevel="1" displaystyle="false"><mpadded width="0" lspace="-1width" ' +
+  'voffset="0.7em"><mrow></mrow></mpadded></mstyle>' +
+  '<mo fence="false" stretchy="true" minsize="1.8em" maxsize="1.8em">↓</mo>' +
+  '<mstyle scriptlevel="1" displaystyle="false"><mpadded width="0" voffset="0.7em">' +
+  "<mrow></mrow></mpadded></mstyle></mtd><mtd></mtd><mtd>" +
+  '<mstyle scriptlevel="1" displaystyle="false"><mpadded width="0" lspace="-1width" ' +
+  'voffset="0.7em"><mrow></mrow></mpadded></mstyle>' +
+  '<mo fence="false" stretchy="true" minsize="1.8em" maxsize="1.8em">↓</mo>' +
+  '<mstyle scriptlevel="1" displaystyle="false"><mpadded width="0" voffset="0.7em">' +
+  "<mrow></mrow></mpadded></mstyle></mtd></mtr><mtr><mtd><mi>C</mi></mtd><mtd>" +
+  "<munderover>" +
+  '<mo stretchy="true" minsize="3.0em">→</mo>' +
+  '<mpadded style="display:inline-flex;justify-content:center;min-width:2em;padding-inline:.3em">' +
+  "<mrow></mrow></mpadded>" +
+  '<mpadded style="display:inline-flex;justify-content:center;min-width:2em;padding-inline:.3em">' +
+  "<mrow></mrow></mpadded></munderover></mtd>" +
+  "<mtd><mi>D</mi></mtd></mtr><mtr></mtr></mtable>", { displayMode: true });
 
 expectError(String.raw`\begin{align}a&=b\end{align}`,
   "{align} can be used only in display mode.", 0);
@@ -629,6 +785,18 @@ expectError(String.raw`\begin{split}a&=b&c&=d\end{split}`,
   "Too many columns in split row", 17, { displayMode: true });
 expectError(String.raw`\begin{equation}a&b\end{equation}`,
   "Too many columns in equation row", 17, { displayMode: true });
+expectError(String.raw`\begin{CD}A\end{CD}`,
+  "{CD} can be used only in display mode.", 0);
+expectError(String.raw`\begin{CD}A @>{f}> B\end{CD}`,
+  "Missing a > character to complete a CD arrow.", 20, { displayMode: true });
+expectError(String.raw`\begin{CD}A @X B\end{CD}`,
+  'Expected one of "<>AV=|." after @', 13, { displayMode: true });
+expectError(String.raw`\begin{CD}A @>{f}@ B\end{CD}`,
+  "Missing a > character to complete a CD arrow.", 17, { displayMode: true });
+expectError(String.raw`\begin{CD}A\end{matrix}`,
+  "Expected \\end{CD}, got \\end{matrix}", 11, { displayMode: true });
+expectError(String.raw`\begin{CD}A`,
+  "Expected \\\\ or \\cr or \\end", 11, { displayMode: true });
 expectError(String.raw`\newcommand{\tag}{x}`, "Already defined \\tag", 12);
 expectError(String.raw`\newcommand{\notag}{x}`, "Already defined \\notag", 12);
 
@@ -1027,6 +1195,10 @@ const displayParityCases = [
   String.raw`x\tag{1 2}`,
   String.raw`x\tag1`,
   String.raw`x\tag{\textemdash}`,
+  String.raw`x\tag{\textbf{1}}`,
+  String.raw`x\tag*{\textcolor{red}{1}}`,
+  String.raw`x\tag{\'{e}}`,
+  String.raw`x\tag{\textbf{a b}}`,
   String.raw`\frac12\tag{1}`,
   String.raw`{a+b}\tag{1}`,
   String.raw`\begin{aligned}a&=b\tag{x}\end{aligned}`,
@@ -1037,6 +1209,28 @@ const displayParityCases = [
   String.raw`\begin{align}a&=b\begin{aligned}x&=y\tag{z}\end{aligned}\end{align}`,
   String.raw`\begin{align}a&=b\begin{align}c&=d\tag{z}\end{align}\end{align}`,
   String.raw`\begin{equation*}\begin{split}a&=b\end{split}\end{equation*}`,
+  String.raw`\begin{CD}A\end{CD}`,
+  String.raw`\begin{CD}A @>{f}>> B\end{CD}`,
+  String.raw`\begin{CD}A @<<< B\end{CD}`,
+  String.raw`\begin{CD}A @>{f}>{g}> B\end{CD}`,
+  String.raw`\begin{CD}A @= B\end{CD}`,
+  String.raw`\begin{CD}A @| B\end{CD}`,
+  String.raw`\begin{CD}A @. B\end{CD}`,
+  String.raw`\begin{CD}A @AAA B\end{CD}`,
+  String.raw`\begin{CD}A @VVV B\end{CD}`,
+  String.raw`\begin{CD}A @A{top}A{bottom}A B\end{CD}`,
+  String.raw`\begin{CD}A @V{top}V{bottom}V B\end{CD}`,
+  String.raw`\begin{CD}A @>{f}>> B\\@VVV @VVV\\C @>>> D\end{CD}`,
+  String.raw`\begin{CD}A @>{f}>> B\\C @>{g}>> D\end{CD}`,
+  String.raw`\begin{CD}A @>{f>g}>> B\end{CD}`,
+  String.raw`\begin{CD}A @>>{f}> B\end{CD}`,
+  String.raw`\begin{CD}A @>\text{hi}>> B\end{CD}`,
+  String.raw`\begin{CD}\frac12 @>>> B\end{CD}`,
+  String.raw`\begin{CD}@VVV\end{CD}`,
+  String.raw`\begin{CD}A & B\end{CD}`,
+  String.raw`\begin{CD}A\\B\end{CD}`,
+  String.raw`\begin{CD}A\cr B\end{CD}`,
+  String.raw`\begin{CD}\end{CD}`,
 ];
 
 const errorParityCases = [
@@ -1061,11 +1255,109 @@ const errorParityCases = [
   [String.raw`\begin{split}a&=b&c&=d\end{split}`, true],
   [String.raw`\begin{equation}a&b\end{equation}`, true],
   [String.raw`\tag{\alpha}`, true],
+  [String.raw`\begin{CD}A\end{CD}`, false],
+  [String.raw`\begin{CD}A @>{f}> B\end{CD}`, true],
+  [String.raw`\begin{CD}A @X B\end{CD}`, true],
+  [String.raw`\begin{CD}A @>{f}@ B\end{CD}`, true],
+  [String.raw`\begin{CD}A @\end{CD}`, true],
+  [String.raw`\begin{CD}A @Afoo\end{CD}`, true],
+  [String.raw`\begin{CD}A\end{matrix}`, true],
+  [String.raw`\begin{CD}A`, true],
+  [String.raw`\text{a \textbf{b}`, false],
+  [String.raw`\text{a \textcolor{red}{b}`, false],
+  [String.raw`\text{a \textcolor{bad!}{b}}`, false],
+  [String.raw`\text{a \color{bad!}b}`, false],
+  [String.raw`\text{a \dfrac12 b}`, false],
+  [String.raw`\text{a \unknown b}`, false],
+  [String.raw`\text{a \textbf}`, false],
+  [String.raw`\text{a $b}`, false],
+  [String.raw`\text{a \(b}`, false],
+  [String.raw`\text{a \) }`, false],
 ];
 
 const parityCases = [
   ...validSources,
   ...environmentParityCases,
+  String.raw`\text{a \textbf{b} c}`,
+  String.raw`\textbf{a \textit{b} c}`,
+  String.raw`\text{a \textnormal{b} c}`,
+  String.raw`\text{a \textsf{b} c}`,
+  String.raw`\text{a \texttt{b} c}`,
+  String.raw`\text{a \textmd{b} c}`,
+  String.raw`\text{a \textup{b} c}`,
+  String.raw`\text{a \emph{b} c}`,
+  String.raw`\textbf{a \emph{b} c}`,
+  String.raw`\emph{a \emph{b} c}`,
+  String.raw`\textit{a \emph{b} c}`,
+  String.raw`\textit{a \text{b} c}`,
+  String.raw`\textbf{a \text{b} c}`,
+  String.raw`\texttt{a \text{b} c}`,
+  String.raw`\textsf{a \textbf{b} \textit{c} \textbf{\textit{d}} e}`,
+  String.raw`\text{a \text{b} c}`,
+  String.raw`\text{a {b} c}`,
+  String.raw`\textbf{a {b} c}`,
+  String.raw`\text{a \textbf{b c} d}`,
+  String.raw`\textbf{a \textbf{b c} d}`,
+  String.raw`\text{a \textbf{} b}`,
+  String.raw`\textbf{a \text{} b}`,
+  String.raw`\text{a \textnormal{} b}`,
+  String.raw`\text{a \textcolor{red}{b} c}`,
+  String.raw`\text{a \textcolor{red}{b c} d}`,
+  String.raw`\text{a \color{red}b c}`,
+  String.raw`\text{a \color{red}b \color{blue}c}`,
+  String.raw`\text{a \textbf{b \color{red}c} d}`,
+  String.raw`\text{a \colorbox{yellow}{b} c}`,
+  String.raw`\text{a \fcolorbox{red}{blue}{b} c}`,
+  String.raw`\text{a \fbox{b} c}`,
+  String.raw`\textbf{a \fbox{b c} d}`,
+  String.raw`\textbf{a \fbox{b} d}`,
+  String.raw`\text{a \raisebox{2pt}{b} c}`,
+  String.raw`\text{a \reflectbox{b} c}`,
+  String.raw`\text{a \sout{b} c}`,
+  String.raw`\textbf{a \sout{b c} d}`,
+  String.raw`\text{a \textcircled{b} c}`,
+  String.raw`\textbf{a \textcircled{b c} d}`,
+  String.raw`\text{a \underline{b} c}`,
+  String.raw`\textbf{a \underline{b c} d}`,
+  String.raw`\text{a \hbox{b} c}`,
+  String.raw`\text{a \hbox{b c} d}`,
+  String.raw`\text{a $b+c$ d}`,
+  String.raw`\textbf{a $b+c$ d}`,
+  String.raw`\text{a \(b+c\) d}`,
+  String.raw`\text{a \textbf b}`,
+  String.raw`\text{a \fbox b c}`,
+  String.raw`\text{a \colorbox{yellow}b}`,
+  String.raw`\text{a \raisebox{2pt}b}`,
+  String.raw`\text{a \sout b}`,
+  String.raw`\text{a \textcircled b}`,
+  String.raw`\text{a \'{e} \c{c} \v{s} \H{o} \r{a} \u{g} \=a \.z \"u \~n \`a}`,
+  String.raw`\textbf{a \'{e} b}`,
+  String.raw`\text{a \^x}`,
+  String.raw`\text{a \S\P\dag\ddag\pounds\checkmark\degree}`,
+  String.raw`\text{a \textunderscore\textbraceleft\textbraceright}`,
+  String.raw`\text{a \i\j\ss\ae\oe\o\AE\OE\O}`,
+  String.raw`\text{a \textcolor{red}{}}`,
+  String.raw`\text{a \colorbox{yellow}{} c}`,
+  String.raw`\text{a \fbox{} c}`,
+  String.raw`\text{a \sout{} c}`,
+  String.raw`\text{a \textcircled{} c}`,
+  String.raw`\text{a {\color{red}b} c}`,
+  String.raw`\text{a \it c d}`,
+  String.raw`\text{a \bf c \it d}`,
+  String.raw`\text{a {\it c} d}`,
+  String.raw`\text{\rm c}`,
+  String.raw`\text{\sf c}`,
+  String.raw`\text{\tt c}`,
+  String.raw`\text{\cal c}`,
+  String.raw`\textbf{a \it c d}`,
+  String.raw`\text{a \textbf{b} {\it c}}`,
+  String.raw`\textbf{a {b c} d}`,
+  String.raw`\raisebox{2pt}x`,
+  String.raw`\raisebox{2pt}[3pt]{x}`,
+  String.raw`\raisebox{2pt}[1em][3pt]{hello}`,
+  String.raw`\fbox x`,
+  String.raw`\colorbox{yellow} x`,
+  String.raw`\reflectbox x`,
   String.raw`\bm{x+y}`,
   String.raw`\mathscr{L}`,
   String.raw`\mathsfit{x}`,
