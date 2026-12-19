@@ -1259,7 +1259,7 @@ for (let code = 48; code <= 122; code++) {
   }
 }
 
-for (const character of "+=<>!,;:") {
+for (const character of "+=<>!,;:?") {
   ascii[character.charCodeAt(0)] = staticToken("mo", escapeText(character));
 }
 ascii[42] = "<mo>∗</mo>";
@@ -1500,6 +1500,26 @@ const delimiters: Delimiters = Object.assign(Object.create(null), openingDelimit
   "\\uparrow": "↑", "\\downarrow": "↓", "\\updownarrow": "↕",
   "\\Uparrow": "⇑", "\\Downarrow": "⇓", "\\Updownarrow": "⇕",
 });
+const genfracLeftDelimiterText: Record<string, string | undefined> = Object.assign(
+  Object.create(null), {
+    "(": "(", "[": "[", "⟨": "⟨", "⌊": "⌊", "⌈": "⌈",
+    "⟮": "⟮", "⎰": "⎰", "┌": "┌", "└": "└",
+    "\\{": "{", "\\lbrace": "lbrace", "\\lbrack": "lbrack",
+    "\\lparen": "lparen", "\\langle": "langle", "\\lfloor": "lfloor",
+    "\\lceil": "lceil", "\\lvert": "lvert", "\\lVert": "lVert",
+    "\\lgroup": "lgroup", "\\lmoustache": "lmoustache",
+    "\\@ulcorner": "@ulcorner", "\\@llcorner": "@llcorner",
+  });
+const genfracRightDelimiterText: Record<string, string | undefined> = Object.assign(
+  Object.create(null), {
+    ")": ")", "]": "]", "⟩": "⟩", "⌋": "⌋", "⌉": "⌉",
+    "⟯": "⟯", "⎱": "⎱", "┐": "┐", "┘": "┘", "?": "?", "!": "!",
+    "\\}": "}", "\\rbrace": "rbrace", "\\rbrack": "rbrack",
+    "\\rparen": "rparen", "\\rangle": "rangle", "\\rfloor": "rfloor",
+    "\\rceil": "rceil", "\\rvert": "rvert", "\\rVert": "rVert",
+    "\\rgroup": "rgroup", "\\rmoustache": "rmoustache",
+    "\\@urcorner": "@urcorner", "\\@lrcorner": "@lrcorner",
+  });
 const middleDelimiters: Delimiters = Object.assign(Object.create(null), delimiters, {
   "|": "|", "\\vert": "|", ".": ".", "\\lt": "<", "\\gt": ">",
 });
@@ -4100,6 +4120,7 @@ class Parser {
   private singleRowCell = false;
   // Empty text groups keep an empty mrow inside operator labels and accent bases.
   private emptyTextMrowDepth = 0;
+  private genfracStyleParsing = false;
   private readonly tagContexts: RowTagState[] = [];
   private topTag: string | undefined;
 
@@ -4807,10 +4828,10 @@ class Parser {
         let rule: FractionRule = "default";
         let forcedStyle: MathStyle | undefined;
         if (name === "genfrac") {
-          opening = this.readFractionDelimiter(openingDelimiters);
-          closing = this.readFractionDelimiter(closingDelimiters);
+          opening = this.readGenfracDelimiter(depth, style, false);
+          closing = this.readGenfracDelimiter(depth, style, true);
           rule = this.readRuleThickness("genfrac");
-          forcedStyle = this.readFractionStyle();
+          forcedStyle = this.readGenfracStyle(depth);
         } else {
           if (name === "cfrac" && this.skipSpace() === Code.OpenBracket) {
             throw new ParseError("Unsupported alignment option for \\cfrac", this.position);
@@ -5695,34 +5716,243 @@ class Parser {
     return numerator + denominator;
   }
 
-  private readFractionDelimiter(allowed: Delimiters): string {
-    if (this.skipSpace() !== Code.OpenBrace) return this.readDelimiter(allowed);
-    this.position++;
-    const delimiter = this.skipSpace() === Code.CloseBrace ? "" : this.readDelimiter(allowed);
-    if (this.skipSpace() !== Code.CloseBrace) throw new ParseError("Expected } after delimiter", this.position);
-    this.position++;
-    return delimiter;
+  private findGroupEnd(open: number): number {
+    const { source } = this;
+    const length = source.length;
+    let depth = 0;
+    let position = open;
+    while (position < length) {
+      const code = source.charCodeAt(position);
+      if (code === Code.Backslash) {
+        position++;
+        if (position >= length) return -1;
+        if (isControlWordLetter(source.charCodeAt(position))) {
+          position++;
+          while (position < length && isControlWordLetter(source.charCodeAt(position))) position++;
+        } else {
+          const point = source.codePointAt(position)!;
+          position += point > 0xffff ? 2 : 1;
+        }
+        continue;
+      }
+      if (code === Code.Percent) {
+        position++;
+        while (position < length) {
+          const current = source.charCodeAt(position);
+          if (current === Code.LineFeed || current === Code.CarriageReturn) {
+            if (current === Code.CarriageReturn && source.charCodeAt(position + 1) === Code.LineFeed) position++;
+            break;
+          }
+          position++;
+        }
+        continue;
+      }
+      if (code === Code.OpenBrace) {
+        depth++;
+      } else if (code === Code.CloseBrace) {
+        depth--;
+        if (depth === 0) return position;
+      }
+      position++;
+    }
+    return -1;
   }
 
-  private readFractionStyle(): MathStyle | undefined {
-    const grouped = this.skipSpace() === Code.OpenBrace;
-    if (grouped) {
-      this.position++;
-      if (this.skipSpace() === Code.CloseBrace) {
-        this.position++;
-        return undefined;
+  private genfracDelimiterFromGroup(start: number, end: number, right: boolean): string {
+    const { source } = this;
+    let position = start;
+    const skipIgnored = (): void => {
+      while (position < end) {
+        const code = source.charCodeAt(position);
+        if (isSpace(code)) {
+          position++;
+          continue;
+        }
+        if (code === Code.Percent) {
+          position++;
+          while (position < end) {
+            const current = source.charCodeAt(position);
+            if (current === Code.LineFeed || current === Code.CarriageReturn) {
+              if (current === Code.CarriageReturn && source.charCodeAt(position + 1) === Code.LineFeed) {
+                position++;
+              }
+              position++;
+              break;
+            }
+            position++;
+          }
+          continue;
+        }
+        if (code === Code.Backslash && source.startsWith("\\relax", position) &&
+          !isControlWordLetter(source.charCodeAt(position + 6))) {
+          position += 6;
+          while (position < end && isSpace(source.charCodeAt(position))) position++;
+          continue;
+        }
+        break;
       }
+    };
+    skipIgnored();
+    if (position >= end) return "";
+    let token: string;
+    if (source.charCodeAt(position) === Code.Backslash) {
+      const tokenStart = position++;
+      if (position >= end) return "";
+      const controlWord = isControlWordLetter(source.charCodeAt(position));
+      if (controlWord) {
+        do {
+          position++;
+        } while (position < end && isControlWordLetter(source.charCodeAt(position)));
+      } else {
+        const point = source.codePointAt(position)!;
+        position += point > 0xffff ? 2 : 1;
+      }
+      token = source.slice(tokenStart, position);
+      if (controlWord) {
+        while (position < end && isSpace(source.charCodeAt(position))) position++;
+      }
+    } else {
+      const tokenStart = position;
+      const point = source.codePointAt(position)!;
+      position += point > 0xffff ? 2 : 1;
+      while (position < end && isCombiningAccent(source.charCodeAt(position))) position++;
+      token = source.slice(tokenStart, position);
     }
-    const style = this.source.charCodeAt(this.position) - 48;
-    if (!(style >= MathStyle.Display && style <= MathStyle.ScriptScript)) {
-      throw new ParseError("Expected a style from 0 to 3 or {} for \\genfrac", this.position);
+    skipIgnored();
+    if (position !== end) return "";
+    const map = right ? genfracRightDelimiterText : genfracLeftDelimiterText;
+    return map[token] ?? "";
+  }
+
+  private readGenfracDelimiter(
+    depth: number, style: MathStyle, right: boolean,
+  ): string {
+    this.checkDepth(depth);
+    const code = this.skipSpace();
+    if (code === End.Source || code === Code.CloseBrace) {
+      throw new ParseError("Expected a math argument", this.position);
     }
-    this.position++;
-    if (grouped) {
-      if (this.skipSpace() !== Code.CloseBrace) throw new ParseError("Expected } after style", this.position);
+    if (code === Code.OpenBrace) {
+      const open = this.position;
+      const close = this.findGroupEnd(open);
+      if (close < 0) throw new ParseError("Expected }", this.source.length);
+      const contentStart = open + 1;
+      this.position = close + 1;
+      this.parseRange(contentStart, close, depth + 1, style);
+      return this.genfracDelimiterFromGroup(contentStart, close, right);
+    }
+    const start = this.position;
+    if (code === Code.Backslash) {
       this.position++;
+      this.readControlName();
+    } else {
+      const point = this.source.codePointAt(this.position)!;
+      this.position += point > 0xffff ? 2 : 1;
+      while (this.position < this.source.length &&
+        isCombiningAccent(this.source.charCodeAt(this.position))) this.position++;
     }
-    return style;
+    const token = this.source.slice(start, this.position);
+    this.parseRange(start, this.position, depth + 1, style);
+    const map = right ? genfracRightDelimiterText : genfracLeftDelimiterText;
+    return map[token] ?? "";
+  }
+
+  private genfracStyleFirstNode(
+    start: number, end: number,
+  ): { kind: "none" } | { kind: "textord"; char: string } | { kind: "other" } {
+    const { source } = this;
+    let position = start;
+    while (position < end) {
+      const code = source.charCodeAt(position);
+      if (isSpace(code)) return { kind: "other" };
+      if (code === Code.Percent) {
+        position++;
+        while (position < end) {
+          const current = source.charCodeAt(position);
+          if (current === Code.LineFeed || current === Code.CarriageReturn) {
+            if (current === Code.CarriageReturn && source.charCodeAt(position + 1) === Code.LineFeed) {
+              position++;
+            }
+            position++;
+            break;
+          }
+          position++;
+        }
+        continue;
+      }
+      if (code === Code.Backslash) {
+        position++;
+        if (position >= end) return { kind: "other" };
+        let name: string;
+        let controlWord = false;
+        if (isControlWordLetter(source.charCodeAt(position))) {
+          controlWord = true;
+          const nameStart = position;
+          do {
+            position++;
+          } while (position < end && isControlWordLetter(source.charCodeAt(position)));
+          name = source.slice(nameStart, position);
+          while (position < end && isSpace(source.charCodeAt(position))) position++;
+        } else {
+          const nameStart = position;
+          const point = source.codePointAt(position)!;
+          position += point > 0xffff ? 2 : 1;
+          name = source.slice(nameStart, position);
+        }
+        if (controlWord && name === "relax") continue;
+        if (controlWord && textFonts[name] !== undefined) return { kind: "other" };
+        const value = textControls[name];
+        if (value === undefined || value === "&#160;" || value === "\u0000" ||
+          name === "textcopyright" || name === "textregistered") {
+          return { kind: "other" };
+        }
+        return { kind: "textord", char: value.charAt(0) };
+      }
+      if (code === Code.OpenBrace || code === 36 ||
+        code === Code.Superscript || code === Code.Subscript || code === 126) {
+        return { kind: "other" };
+      }
+      const point = source.codePointAt(position)!;
+      const character = String.fromCodePoint(point);
+      position += character.length;
+      if ((position < end && isCombiningAccent(source.charCodeAt(position))) ||
+        decomposeUnicodeAccents(character) !== undefined) {
+        return { kind: "other" };
+      }
+      return { kind: "textord", char: character };
+    }
+    return { kind: "none" };
+  }
+
+  private readGenfracStyle(depth: number): MathStyle | undefined {
+    this.checkDepth(depth);
+    this.skipSpace();
+    const start = this.position;
+    if (start >= this.source.length || this.source.charCodeAt(start) === Code.CloseBrace) {
+      throw new ParseError("Expected a text group", start);
+    }
+    const braced = this.source.charCodeAt(start) === Code.OpenBrace;
+    const previous = this.genfracStyleParsing;
+    this.genfracStyleParsing = true;
+    try {
+      this.readTextArgumentItems(depth + 1, DEFAULT_TEXT_STATE, true);
+    } finally {
+      this.genfracStyleParsing = previous;
+    }
+    const end = this.position;
+    const contentStart = braced ? start + 1 : start;
+    const contentEnd = braced ? end - 1 : end;
+    const first = this.genfracStyleFirstNode(contentStart, contentEnd);
+    if (first.kind === "none") return undefined;
+    if (first.kind === "textord") {
+      const char = first.char;
+      if (char.length === 1) {
+        const code = char.charCodeAt(0);
+        if (code >= 48 && code <= 51) return (code - 48) as MathStyle;
+      }
+      return undefined;
+    }
+    throw new ParseError("Expected a textord in \\genfrac style", start);
   }
 
   private readRuleThickness(command: "above" | "genfrac"): FractionRule {
@@ -7196,6 +7426,10 @@ class Parser {
         }
       } else if (code === Code.Backslash) {
         const name = this.readControlName();
+        if (name === "relax" && this.genfracStyleParsing) {
+          while (isSpace(source.charCodeAt(this.position))) this.position++;
+          continue;
+        }
         if (name === "verb") {
           flushDirect();
           const markup = this.readVerb(start);

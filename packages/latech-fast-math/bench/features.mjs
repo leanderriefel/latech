@@ -704,6 +704,103 @@ expectError(String.raw`\sqrt{\let x}`, "Expected }", 13);
 expectError(String.raw`\boxed{\let x}`, "Expected }", 14);
 expectError(String.raw`\mathord{\let x}`, "Expected }", 16);
 
+expectMath(String.raw`\genfrac{}{}{}{0}{a}{b}`,
+  '<mfrac scriptlevel="0" displaystyle="true"><mrow><mi>a</mi></mrow>' +
+  "<mrow><mi>b</mi></mrow></mfrac>");
+expectMath(String.raw`\genfrac{}{}{}{1}{a}{b}`,
+  '<mfrac scriptlevel="0" displaystyle="false"><mrow><mi>a</mi></mrow>' +
+  "<mrow><mi>b</mi></mrow></mfrac>");
+expectMath(String.raw`\genfrac{}{}{}{2}{a}{b}`,
+  '<mfrac scriptlevel="1" displaystyle="false"><mrow><mi>a</mi></mrow>' +
+  "<mrow><mi>b</mi></mrow></mfrac>");
+expectMath(String.raw`\genfrac{}{}{}{3}{a}{b}`,
+  '<mfrac scriptlevel="2" displaystyle="false"><mrow><mi>a</mi></mrow>' +
+  "<mrow><mi>b</mi></mrow></mfrac>");
+expectMath(String.raw`\genfrac{}{}{}{x}{a}{b}`,
+  "<mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>");
+const GFENCE_OPEN = '<mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" rspace="0">';
+const GFENCE_CLOSE = '<mo fence="true" stretchy="true" symmetric="true" form="postfix" lspace="0" rspace="0">';
+expectMath(String.raw`\genfrac{(}{)}{}{0}{a}{b}`,
+  '<mstyle scriptlevel="0" displaystyle="true"><mrow>' + GFENCE_OPEN + "(</mo>" +
+  "<mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>" +
+  GFENCE_CLOSE + ")</mo></mrow></mstyle>");
+expectMath(String.raw`\genfrac{[}{]}{1pt}{0}{a}{b}`,
+  '<mstyle scriptlevel="0" displaystyle="true"><mrow>' + GFENCE_OPEN + "[</mo>" +
+  '<mfrac linethickness="0.1em"><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>' +
+  GFENCE_CLOSE + "]</mo></mrow></mstyle>");
+expectMath(String.raw`\genfrac{\langle}{\rangle}{}{}{a}{b}`,
+  "<mrow>" + GFENCE_OPEN + "langle</mo><mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>" +
+  GFENCE_CLOSE + "rangle</mo></mrow>");
+expectMath(String.raw`\genfrac{\lbrace}{\rbrace}{}{}{a}{b}`,
+  "<mrow>" + GFENCE_OPEN + "lbrace</mo><mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>" +
+  GFENCE_CLOSE + "rbrace</mo></mrow>");
+expectMath(String.raw`\genfrac{|}{|}{}{}{a}{b}`,
+  "<mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>");
+expectMath(String.raw`\genfrac{<}{>}{}{}{a}{b}`,
+  "<mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>");
+expectMath(String.raw`\genfrac{\sqrt{2}}{)}{}{}{a}{b}`,
+  "<mrow><mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>" +
+  GFENCE_CLOSE + ")</mo></mrow>");
+expectMath(String.raw`\genfrac{\alpha}{(}{}{}{a}{b}`,
+  "<mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>");
+expectMath(String.raw`\genfrac{\relax(}{\relax)}{}{}{a}{b}`,
+  "<mrow>" + GFENCE_OPEN + "(</mo><mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>" +
+  GFENCE_CLOSE + ")</mo></mrow>");
+expectMath(String.raw`\genfrac{(}{)}{}{2}{a}{b}^3`,
+  '<msup><mstyle scriptlevel="1" displaystyle="false"><mrow>' + GFENCE_OPEN + "(</mo>" +
+  "<mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>" +
+  GFENCE_CLOSE + ")</mo></mrow></mstyle><mn>3</mn></msup>");
+expectMath(String.raw`\genfrac(){}{}{a}{b}`,
+  "<mrow>" + GFENCE_OPEN + "(</mo><mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>" +
+  GFENCE_CLOSE + ")</mo></mrow>");
+expectMath(String.raw`\genfrac{\langle}{\rangle}{}{2}{a}{b}`,
+  '<mstyle scriptlevel="1" displaystyle="false"><mrow>' + GFENCE_OPEN + "langle</mo>" +
+  "<mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>" +
+  GFENCE_CLOSE + "rangle</mo></mrow></mstyle>");
+expectMath(String.raw`\genfrac{(}{)}{}{\textdegree}{a}{b}`,
+  "<mrow>" + GFENCE_OPEN + "(</mo><mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>" +
+  GFENCE_CLOSE + ")</mo></mrow>");
+expectMath(String.raw`\genfrac{(}{)}{}{\&}{a}{b}`,
+  "<mrow>" + GFENCE_OPEN + "(</mo><mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>" +
+  GFENCE_CLOSE + ")</mo></mrow>");
+expectMath(String.raw`\genfrac{(}{)}{}{0a}{a}{b}`,
+  '<mstyle scriptlevel="0" displaystyle="true"><mrow>' + GFENCE_OPEN + "(</mo>" +
+  "<mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>" +
+  GFENCE_CLOSE + ")</mo></mrow></mstyle>");
+expectMath(String.raw`\genfrac{(}{)}{}{10}{a}{b}`,
+  '<mstyle scriptlevel="0" displaystyle="false"><mrow>' + GFENCE_OPEN + "(</mo>" +
+  "<mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>" +
+  GFENCE_CLOSE + ")</mo></mrow></mstyle>");
+expectMath(String.raw`\genfrac{(}{)}{}{\relax 2}{a}{b}`,
+  '<mstyle scriptlevel="1" displaystyle="false"><mrow>' + GFENCE_OPEN + "(</mo>" +
+  "<mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>" +
+  GFENCE_CLOSE + ")</mo></mrow></mstyle>");
+expectMath(String.raw`\def\d{\langle}\def\r{\rangle}\genfrac{\d}{\r}{}{}{a}{b}`,
+  "<mrow>" + GFENCE_OPEN + "langle</mo><mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>" +
+  GFENCE_CLOSE + "rangle</mo></mrow>");
+expectMath(String.raw`\def\s{2}\genfrac{(}{)}{}{\s}{a}{b}`,
+  '<mstyle scriptlevel="1" displaystyle="false"><mrow>' + GFENCE_OPEN + "(</mo>" +
+  "<mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>" +
+  GFENCE_CLOSE + ")</mo></mrow></mstyle>");
+expectMath(String.raw`\genfrac{(}{)}{}2{a}{b}`,
+  '<mstyle scriptlevel="1" displaystyle="false"><mrow>' + GFENCE_OPEN + "(</mo>" +
+  "<mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>" +
+  GFENCE_CLOSE + ")</mo></mrow></mstyle>");
+expectError(String.raw`\genfrac{(}{)}{}{ 2}{a}{b}`,
+  "Expected a textord in \\genfrac style", 16);
+expectError(String.raw`\genfrac{(}{)}{}{{2}}{a}{b}`,
+  "Expected a textord in \\genfrac style", 16);
+expectError(String.raw`\genfrac{(}{)}{}{\text{x}}{a}{b}`,
+  "Expected a textord in \\genfrac style", 16);
+expectError(String.raw`\genfrac{(}{)}{}{\alpha}{a}{b}`,
+  "Unsupported text command \\alpha", 17);
+expectError(String.raw`\genfrac{(}{)}{}{^}{a}{b}`,
+  'Unexpected character "^"', 17);
+expectError(String.raw`\genfrac{(}{)}{}{~}{a}{b}`,
+  "Expected a textord in \\genfrac style", 16);
+expectError(String.raw`\genfrac{\sqrt}{}{}{}{a}{b}`, "Expected a math argument", 14);
+expectError(String.raw`\genfrac`, "Expected a math argument", 8);
+
 const target = { innerHTML: "previous" };
 checks++;
 try {
@@ -4259,6 +4356,273 @@ const digitGroupingParityCases = [
   String.raw`\begin{matrix}1&2\\34&56\end{matrix}`,
 ];
 
+const genfracDelimiterParityCases = [
+  String.raw`\genfrac{(}{)}{}{}{a}{b}`,
+  String.raw`\genfrac{(}{)}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{[}{]}{}{}{a}{b}`,
+  String.raw`\genfrac{[}{]}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{\{}{\}}{}{}{a}{b}`,
+  String.raw`\genfrac{\{}{\}}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{\lbrace}{\rbrace}{}{}{a}{b}`,
+  String.raw`\genfrac{\lbrace}{\rbrace}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{\langle}{\rangle}{}{}{a}{b}`,
+  String.raw`\genfrac{\langle}{\rangle}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{\lfloor}{\rfloor}{}{}{a}{b}`,
+  String.raw`\genfrac{\lfloor}{\rfloor}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{\lceil}{\rceil}{}{}{a}{b}`,
+  String.raw`\genfrac{\lceil}{\rceil}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{\lvert}{\rvert}{}{}{a}{b}`,
+  String.raw`\genfrac{\lvert}{\rvert}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{\lVert}{\rVert}{}{}{a}{b}`,
+  String.raw`\genfrac{\lVert}{\rVert}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{\lgroup}{\rgroup}{}{}{a}{b}`,
+  String.raw`\genfrac{\lgroup}{\rgroup}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{\lmoustache}{\rmoustache}{}{}{a}{b}`,
+  String.raw`\genfrac{\lmoustache}{\rmoustache}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{\lbrack}{\rbrack}{}{}{a}{b}`,
+  String.raw`\genfrac{\lbrack}{\rbrack}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{\lparen}{\rparen}{}{}{a}{b}`,
+  String.raw`\genfrac{\lparen}{\rparen}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{\@ulcorner}{\@urcorner}{}{}{a}{b}`,
+  String.raw`\genfrac{\@ulcorner}{\@urcorner}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{\@llcorner}{\@lrcorner}{}{}{a}{b}`,
+  String.raw`\genfrac{\@llcorner}{\@lrcorner}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{⟨}{⟩}{}{}{a}{b}`,
+  String.raw`\genfrac{⟨}{⟩}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{⟮}{⟯}{}{}{a}{b}`,
+  String.raw`\genfrac{⟮}{⟯}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{⎰}{⎱}{}{}{a}{b}`,
+  String.raw`\genfrac{⎰}{⎱}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{┌}{┐}{}{}{a}{b}`,
+  String.raw`\genfrac{┌}{┐}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{└}{┘}{}{}{a}{b}`,
+  String.raw`\genfrac{└}{┘}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{(}{]}{}{}{a}{b}`,
+  String.raw`\genfrac{(}{]}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{[}{)}{}{}{a}{b}`,
+  String.raw`\genfrac{[}{)}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{\langle}{\rangle}{}{}{a}{b}`,
+  String.raw`\genfrac{\langle}{\rangle}{1pt}{0}{a}{b}`,
+  String.raw`\genfrac{?}{}{}{}{a}{b}`,
+  String.raw`\genfrac{}{?}{}{}{a}{b}`,
+  String.raw`\genfrac{!}{}{}{}{a}{b}`,
+  String.raw`\genfrac{}{!}{}{}{a}{b}`,
+  String.raw`\genfrac{}{?}{1pt}{2}{a}{b}`,
+  String.raw`\genfrac{}{!}{1pt}{2}{a}{b}`,
+  String.raw`\genfrac{)}{)}{}{0}{a}{b}`,
+  String.raw`\genfrac{]}{[}{}{0}{a}{b}`,
+  String.raw`\genfrac{\rangle}{\langle}{}{0}{a}{b}`,
+  String.raw`\genfrac{\}}{\{}{}{0}{a}{b}`,
+  String.raw`\genfrac{.}{.}{}{}{a}{b}`,
+  String.raw`\genfrac{{}}{}{}{}{a}{b}`,
+  String.raw`\genfrac{}{{}}{}{}{a}{b}`,
+  String.raw`\genfrac{}{}{}{}{a}{b}`,
+  String.raw`\genfrac{x}{y}{}{}{a}{b}`,
+  String.raw`\genfrac{ab}{}{}{0}{a}{b}`,
+  String.raw`\genfrac{+}{-}{}{0}{a}{b}`,
+  String.raw`\genfrac{\alpha}{\beta}{}{0}{a}{b}`,
+  String.raw`\genfrac{\sqrt{2}}{\sqrt2}{}{0}{a}{b}`,
+  String.raw`\genfrac{\frac12}{\binom{1}{2}}{}{0}{a}{b}`,
+  String.raw`\genfrac{\left(\right.)}{}{}{0}{a}{b}`,
+  String.raw`\genfrac{\mathord{(}}{\mathclose{)}}{}{0}{a}{b}`,
+  String.raw`\genfrac{\mathrm{(}}{\mathbf{(}}{}{0}{a}{b}`,
+  String.raw`\genfrac{\text{(}}{\rlap{(}}{}{0}{a}{b}`,
+  String.raw`\genfrac{(a)}{(^2}{}{0}{a}{b}`,
+  String.raw`\genfrac{(_2}{a+b}{}{0}{a}{b}`,
+  String.raw`\genfrac{{(}}{{)}}{}{0}{a}{b}`,
+  String.raw`\genfrac{\relax}{\relax}{}{0}{a}{b}`,
+  String.raw`\genfrac{\relax(}{(\relax}{}{0}{a}{b}`,
+  String.raw`\genfrac{\relax(\relax}{\relax\relax)}{}{0}{a}{b}`,
+  "\\genfrac{(%c\n)}{%c\n[}{}{0}{a}{b}",
+  "\\genfrac{\\relax %c\n ( \\relax}{\\relax %c\n ) \\relax}{}{0}{a}{b}",
+  String.raw`\def\d{\langle}\def\r{\rangle}\genfrac{\d}{\r}{}{}{a}{b}`,
+  String.raw`\def\l{(}\def\r{)}\genfrac{\l}{\r}{}{2}{a}{b}`,
+  String.raw`\genfrac(){}{}{a}{b}`,
+  String.raw`\genfrac[] {}{}{a}{b}`,
+  String.raw`\genfrac\langle\rangle{}{}{a}{b}`,
+  String.raw`\genfrac\langle\rangle{}{2}{a}{b}`,
+  String.raw`\genfrac\langle\rangle{}{3}{x}{y}`,
+  String.raw`\genfrac{(}{)}{}{}{a}{b}^2`,
+  String.raw`\genfrac{(}{)}{}{2}{a}{b}_1^2`,
+  String.raw`\scriptstyle\genfrac{(}{)}{}{}{a}{b}`,
+  String.raw`\displaystyle\genfrac{(}{)}{}{3}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{0}{\frac12}{x+1}`,
+  String.raw`\genfrac{(}{)}{}{}{}{}`,
+  String.raw`\genfrac{(}{)}{1pt}{2}{\sqrt{x}}{y}`,
+  String.raw`\genfrac{\mathopen{(}}{\mathclose{)}}{}{0}{a}{b}`,
+  String.raw`\genfrac{\mathbin{(x)}}{\text{)}}{}{0}{a}{b}`,
+  String.raw`\genfrac{\def\x{(}\x}{\def\y{)}\y}{}{0}{a}{b}`,
+  String.raw`\genfrac{\operatorname{(}}{\mathrm{)}}{}{0}{a}{b}`,
+  String.raw`\genfrac{\left\langle\right.}{}{}{0}{a}{b}`,
+  String.raw`\genfrac{}{\left.\right\rangle}{}{0}{a}{b}`,
+  String.raw`\genfrac{\sqrt[3]{2}}{\lvert}{}{1}{a}{b}`,
+  String.raw`\genfrac{\hat{x}}{\bar{y}}{}{1}{a}{b}`,
+  String.raw`\genfrac{\{a\}}{\}b\{}{}{2}{a}{b}`,
+  "\\genfrac{%c\n(}{)}{}{0}{a}{b}",
+  "\\genfrac{}{(%c\n)}{}{3}{a}{b}",
+];
+
+const genfracStyleParityCases = [
+  String.raw`\genfrac{(}{)}{}{}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{0}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{1}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{2}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{3}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{4}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{-1}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{x}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{0a}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{10}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{20}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{30}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{00}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{01}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{02}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{03}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{-}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{+}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{.}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{a}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{ab}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{2a}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{2x}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{2 }{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{a }{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{😀}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{--}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{---}{a}{b}`,
+  "\\genfrac{(}{)}{}{``}{a}{b}",
+  String.raw`\genfrac{(}{)}{}{''}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\&}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\%}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\$}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\#}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\_}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\{}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\}}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\textdegree}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\textbackslash}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\textasciicircum}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\textasciitilde}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\textunderscore}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\textbraceleft}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\textbraceright}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\textless}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\textgreater}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\textbar}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\textbardbl}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\S}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\P}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\dag}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\ddag}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\pounds}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\checkmark}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\degree}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\circledR}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\yen}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\maltese}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\i}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\j}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\ss}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\ae}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\oe}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\o}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\AE}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\OE}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\O}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\lq}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\rq}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\relax}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\relax 2}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\relax2}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\relax\relax2}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{2\text{x}}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{2\textdegree}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\&2}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\i2}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{\relax 09}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{}{a}{b}`,
+  String.raw`\genfrac(){}{}{a}{b}`,
+  String.raw`\genfrac[] {}{}{a}{b}`,
+  String.raw`\genfrac\langle\rangle{}{2}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{}{a}{b}`,
+  String.raw`\def\s{2}\genfrac{(}{)}{}{\s}{a}{b}`,
+  String.raw`\def\s{0}\genfrac{(}{)}{}{\s}{a}{b}`,
+  String.raw`\genfrac{(}{)}{}0{a}{b}`,
+  String.raw`\genfrac{(}{)}{}2{a}{b}`,
+  String.raw`\genfrac{(}{)}{}x{a}{b}`,
+  String.raw`\genfrac{(}{)}{}\&{a}{b}`,
+  String.raw`\genfrac{(}{)}{}\textdegree{a}{b}`,
+  String.raw`\genfrac{(}{)}{}\relax{a}{b}`,
+  String.raw`\genfrac{(}{)}{}{2}{a}{b}^3`,
+  "\\genfrac{(}{)}{}{%c\n2}{a}{b}",
+  "\\genfrac{(}{)}{}{2%c\n}{a}{b}",
+];
+
+const genfracArgumentErrorParityCases = [
+  [String.raw`\genfrac{\unknown}{)}{}{0}{a}{b}`, false],
+  [String.raw`\genfrac{(}{\unknown}{}{0}{a}{b}`, false],
+  [String.raw`\genfrac{\sqrt}{)}{}{0}{a}{b}`, false],
+  [String.raw`\genfrac{\frac}{)}{}{0}{a}{b}`, false],
+  [String.raw`\genfrac{\left(}{)}{}{0}{a}{b}`, false],
+  [String.raw`\genfrac{(}{\right)}{}{0}{a}{b}`, false],
+  [String.raw`\genfrac{\middle|}{)}{}{0}{a}{b}`, false],
+  [String.raw`\genfrac{(}{\middle|}{}{0}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{ 2}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{ 2 }{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{ }{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{{2}}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{{}}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{^}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{_}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{~}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\ }{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\,}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\quad}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\text{x}}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\textbf{x}}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\textit{x}}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\textmd{x}}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\emph{x}}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\hbox{x}}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\fbox{x}}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\textcolor{red}{x}}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\color{red}x}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\textcircled{x}}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\'e}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\'{e}}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\aa}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\textellipsis}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\textcopyright}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\textregistered}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\copyright}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\rlap{x}}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\mathrm{x}}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\mathbf{2}}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\sqrt{2}}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\frac12}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\alpha}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\unknown}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{$x$}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{2\unknown}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{2\frac12}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{2^2}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{é}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\relax{2}}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{{\relax 2}}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\space}{a}{b}`, false],
+  [String.raw`\genfrac{(}{)}{}{\nobreakspace}{a}{b}`, false],
+  [String.raw`\genfrac`, false],
+  [String.raw`\genfrac{(}{)}`, false],
+  [String.raw`\genfrac{(}{)}{}`, false],
+  [String.raw`\genfrac{(}{)}{}{}`, false],
+  [String.raw`\genfrac{(}{)}{}{0}`, false],
+  [String.raw`\genfrac{(}{)}{}{0}{a}`, false],
+  [String.raw`\genfrac{`, false],
+  [String.raw`\genfrac{(}{)}{}{0}{a}{b`, false],
+];
+
 const macroArgumentBoundaryErrorParityCases = [
   [String.raw`\frac{\let x}{2}`, false],
   [String.raw`\sqrt{\let x}`, false],
@@ -4340,7 +4704,8 @@ const textModeErrorParityCases = [
 trustedParityCases.push(...rawArgumentParityCases);
 errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases,
   ...unicodeScriptErrorParityCases, ...textVerbErrorParityCases,
-  ...textModeErrorParityCases, ...macroArgumentBoundaryErrorParityCases);
+  ...textModeErrorParityCases, ...macroArgumentBoundaryErrorParityCases,
+  ...genfracArgumentErrorParityCases);
 displayParityCases.push(...textLigatureDisplayParityCases);
 
 const parityCases = [
@@ -4377,6 +4742,8 @@ const parityCases = [
   ...macroArgumentBoundaryParityCases,
   ...braketTextParityCases,
   ...digitGroupingParityCases,
+  ...genfracDelimiterParityCases,
+  ...genfracStyleParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,
