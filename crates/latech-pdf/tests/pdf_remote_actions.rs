@@ -517,7 +517,7 @@ fn indirect_actions_validate_references_and_filespec_objects() {
 
     let wrong_action = format!(
         r"{base}\pdfobj reserveobjnum \edef\action{{\the\pdflastobj}}
-\immediate\pdfobj useobjnum \action {{<< /Type /Action /S /JavaScript /JS (app.alert(1)) >>}}
+\immediate\pdfobj useobjnum \action {{<< /Type /Action /S /Sound /Sound (bell) >>}}
 \shipout\hbox{{\pdfstartlink attr{{/A \action\space 0 R}} user{{}}\vrule width 1pt\pdfendlink}}
 \end"
     );
@@ -525,7 +525,7 @@ fn indirect_actions_validate_references_and_filespec_objects() {
     assert!(
         error.contains("PDF action reference")
             && error.contains(
-                "unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch or /Named)"
+                "unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch, /Named, /JavaScript or /SetOCGState)"
             ),
         "{error}"
     );
@@ -777,8 +777,8 @@ fn indirect_local_actions_and_user_outlines_validate_references_and_actions() {
             "PDF GoTo action requires a destination /D",
         ),
         (
-            r"\pdfoutline user{<< /S /JavaScript /JS (app.alert(1)) >>} count 0 {Bad}",
-            "unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch or /Named)",
+            r"\pdfoutline user{<< /S /Sound /Sound (bell) >>} count 0 {Bad}",
+            "unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch, /Named, /JavaScript or /SetOCGState)",
         ),
         (
             r"\pdfoutline user{(not a dictionary)} count 0 {Bad}",
@@ -1063,8 +1063,8 @@ fn launch_ismap_and_chained_actions_validate_bounds_and_references() {
             "PDF action /Next reference requires generation zero",
         ),
         (
-            "<< /S /URI /URI (https://example.com/) /Next << /S /JavaScript /JS (app.alert(1)) >> >>",
-            "unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch or /Named)",
+            "<< /S /URI /URI (https://example.com/) /Next << /S /Sound /Sound (bell) >> >>",
+            "unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch, /Named, /JavaScript or /SetOCGState)",
         ),
     ] {
         let error = execution_error(&user(action));

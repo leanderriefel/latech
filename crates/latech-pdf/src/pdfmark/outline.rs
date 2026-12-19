@@ -28,6 +28,8 @@ impl MarkWriter {
                 }
                 PdfOutlineTarget::Uri(uri) => LinkTarget::Uri(uri.clone()),
                 PdfOutlineTarget::Launch(launch) => LinkTarget::Launch(launch.clone()),
+                PdfOutlineTarget::JavaScript(action) => LinkTarget::JavaScript(action.clone()),
+                PdfOutlineTarget::SetOcgState(action) => LinkTarget::SetOcgState(action.clone()),
                 PdfOutlineTarget::Viewer(action) => LinkTarget::Viewer(*action),
             },
             structure: entry.structure.clone(),

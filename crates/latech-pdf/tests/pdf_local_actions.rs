@@ -1166,7 +1166,7 @@ fn catalog_open_action_objects_validate_references_destinations_and_cycles() {
         ),
         (
             r"\shipout\hbox{\pdfdest name{start} fit \vrule width 1pt}
-\immediate\pdfobj{<< /S /JavaScript /JS (app.alert(1)) >>}
+\immediate\pdfobj{<< /S /Sound /Sound (bell) >>}
 \pdfcatalog{/OpenAction \the\pdflastobj\space 0 R}",
             "unsupported PDF link action",
         ),

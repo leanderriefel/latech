@@ -379,8 +379,9 @@ ambiguous. `\pdfoutline goto file ...` accepts the same action. Local
 same optional local `struct` form.
 PDF-management hyperref annotation attributes may also contain `/Subtype
 /Link`, `/Contents` (a PDF string), `/StructParent` (a nonnegative integer),
-and a direct `/A` URI, named, local `/GoTo`, `/GoToR` or `/Launch` action
-dictionary. A local `/GoTo` action accepts `/D` as a nonempty PDF string
+and a direct `/A` URI, named, local `/GoTo`, `/GoToR`, `/Launch`, `/JavaScript`
+or `/SetOCGState` action dictionary. A local `/GoTo` action accepts `/D` as a
+nonempty PDF string
 naming a local destination, a `[<page-ref> <view>]` array whose first
 element is a generation-zero source page reference such as `\pdfpageref`, or
 a generation-zero indirect reference to an emitted destination object whose
@@ -399,20 +400,30 @@ form), optional `/SD` and `/NewWindow`, and optional `/Type /Action`. A
 reference, optional `/NewWindow` boolean, and an optional bounded `/Win`
 dictionary containing `/F` (nonempty file string), `/P` (parameter string),
 and `/O /Open` or `/O /Print`. `/URI` actions accept an optional `/IsMap`
-boolean; the writer emits `/IsMap true` when set. `user{}` may be empty
+boolean; the writer emits `/IsMap true` when set. A `/JavaScript` action
+accepts `/JS` as a PDF string or as a generation-zero reference to an emitted
+string or stream object, plus optional `/Next`. A `/SetOCGState` action accepts
+`/State` as one or more `/ON`, `/OFF` or `/Toggle` name sequences, each followed
+by one or more generation-zero references to emitted optional content group
+objects with `/Type /OCG` and a nonempty string `/Name`, plus optional
+`/PreserveRB` boolean and `/Next`. The writer validates JavaScript script and
+OCG objects, relocates indirect references through source object renumbering
+and preserves group order and `/PreserveRB`. `user{}` may be empty
 when `/A` is supplied in the attributes; an explicit user dictionary
 containing `/Subtype /Link` and `/A` remains accepted, including the same
-local `/GoTo`, `/GoToR` and `/Launch` actions.
+local `/GoTo`, `/GoToR`, `/Launch`, `/JavaScript` and `/SetOCGState` actions.
 `/A` may also be a generation-zero indirect object reference emitted by
 hyperref's PDF-management links. The writer relocates both the annotation
 action reference and action `/F` references to their final PDF object numbers.
 The referenced action object must be a bounded `/GoTo`, `/URI`, `/Named`,
-`/GoToR` or `/Launch` dictionary. Local `/GoTo` dictionaries support named
-destinations, page-reference arrays, and inline or indirect `/SD` structure
-destinations; `/URI` actions require an ASCII HTTP, HTTPS or mailto URI;
-`/Named` actions accept the four bounded viewer commands; `/GoToR` and
-`/Launch` actions are validated as above. A referenced FileSpec object must be
-a dictionary with `/Type /Filespec` when present and a nonempty `/F` string.
+`/GoToR`, `/Launch`, `/JavaScript` or `/SetOCGState` dictionary. Local `/GoTo`
+dictionaries support named destinations, page-reference arrays, and inline or
+indirect `/SD` structure destinations; `/URI` actions require an ASCII HTTP,
+HTTPS or mailto URI; `/Named` actions accept the four bounded viewer commands;
+`/GoToR` and `/Launch` actions are validated as above; `/JavaScript` and
+`/SetOCGState` validate their referenced script and OCG objects. A referenced
+FileSpec object must be a dictionary with `/Type /Filespec` when present and a
+nonempty `/F` string.
 Any accepted action dictionary may also carry `/Next` holding either one
 action dictionary, an indirect action object reference, or an array of 1
 through 64 action dictionaries and indirect references. Inline chain entries
@@ -422,17 +433,17 @@ structure destinations and cycles. Chained actions are limited to 16 nesting
 levels.
 Dangling references, missing named destinations, wrong generations, malformed
 actions, destination objects or FileSpecs, cycles, other link attributes,
-`/Thread`, JavaScript, OCG actions, arbitrary other actions, and conflicting
-actions are rejected.
+`/Thread`, OCG profiles and arbitrary other actions, and conflicting actions are
+rejected.
 
 `\pdfoutline` bookmarks and `\pdfcatalog openaction` accept `goto page number
 {view}`, `goto num number` and named targets. `\pdfoutline` also accepts a user
 action dictionary as `\pdfoutline user{<< ... >>} count n {title}`, where the
-dictionary is a bounded `/GoTo`, `/URI`, `/Named`, `/GoToR` or `/Launch`
-action, with the same optional `/Next` chains and URI `/IsMap` flag as link
-actions. Local `/GoTo` user outlines support named destinations,
-page-reference arrays, emitted destination objects and inline or indirect `/SD`
-structure destinations.
+dictionary is a bounded `/GoTo`, `/URI`, `/Named`, `/GoToR`, `/Launch`,
+`/JavaScript` or `/SetOCGState` action, with the same optional `/Next` chains,
+URI `/IsMap` flag and indirect script or OCG references as link actions. Local
+`/GoTo` user outlines support named destinations, page-reference arrays, emitted
+destination objects and inline or indirect `/SD` structure destinations.
 `\pdfsetmatrix` transforms link
 rectangles and destinations for translation, scaling, rotation, reflection
 and nested

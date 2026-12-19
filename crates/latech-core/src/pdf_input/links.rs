@@ -71,6 +71,81 @@ impl PdfLaunchTarget {
 }
 
 #[derive(Clone, Debug)]
+pub enum PdfJavaScriptSource {
+    String(Rc<[u8]>),
+    /// A generation-zero reference to an emitted string or stream object.
+    Object(u32),
+}
+
+impl PdfJavaScriptSource {
+    pub(crate) fn payload_len(&self) -> usize {
+        match self {
+            Self::String(script) => script.len(),
+            Self::Object(source) => format!("{source} 0 R").len(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PdfJavaScriptAction {
+    pub script: PdfJavaScriptSource,
+}
+
+impl PdfJavaScriptAction {
+    pub(crate) fn payload_len(&self) -> usize {
+        self.script.payload_len() + 16
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PdfOcgStateOperation {
+    On,
+    Off,
+    Toggle,
+}
+
+impl PdfOcgStateOperation {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::On => "ON",
+            Self::Off => "OFF",
+            Self::Toggle => "Toggle",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PdfOcgStateChange {
+    pub operation: PdfOcgStateOperation,
+    /// Generation-zero references to emitted optional content group objects.
+    pub groups: Vec<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PdfSetOcgStateAction {
+    pub changes: Vec<PdfOcgStateChange>,
+    pub preserve_rb: Option<bool>,
+}
+
+impl PdfSetOcgStateAction {
+    pub(crate) fn payload_len(&self) -> usize {
+        self.changes
+            .iter()
+            .map(|change| {
+                change.operation.name().len()
+                    + change
+                        .groups
+                        .iter()
+                        .map(|source| format!("{source} 0 R").len())
+                        .sum::<usize>()
+                    + 2
+            })
+            .sum::<usize>()
+            + usize::from(self.preserve_rb.is_some()) * 16
+    }
+}
+
+#[derive(Clone, Debug)]
 pub enum PdfActionStep {
     Inline(Box<PdfAction>),
     Object(u32),
@@ -143,6 +218,8 @@ pub enum PdfLinkTarget {
     ActionObject(u32),
     Uri(PdfUriTarget),
     Launch(PdfLaunchTarget),
+    JavaScript(PdfJavaScriptAction),
+    SetOcgState(PdfSetOcgStateAction),
     Viewer(PdfViewerAction),
 }
 
@@ -162,6 +239,8 @@ impl PdfLinkTarget {
             Self::ActionObject(source) => format!("{source} 0 R").len(),
             Self::Uri(uri) => uri.payload_len(),
             Self::Launch(launch) => launch.payload_len(),
+            Self::JavaScript(action) => action.payload_len(),
+            Self::SetOcgState(action) => action.payload_len(),
             Self::Viewer(action) => action.name().len(),
         }
     }
@@ -283,6 +362,8 @@ pub enum PdfOutlineTarget {
     Remote(PdfRemoteTarget),
     Uri(PdfUriTarget),
     Launch(PdfLaunchTarget),
+    JavaScript(PdfJavaScriptAction),
+    SetOcgState(PdfSetOcgStateAction),
     Viewer(PdfViewerAction),
 }
 
@@ -537,7 +618,16 @@ fn action_target_at(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<P
     if action.is_name(b"S", b"URI") {
         return uri_action(action, depth);
     }
-    Err("unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch or /Named)".into())
+    if action.is_name(b"S", b"JavaScript") {
+        return javascript_action(action, depth);
+    }
+    if action.is_name(b"S", b"SetOCGState") {
+        return set_ocg_state_action(action, depth);
+    }
+    Err(
+        "unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch, /Named, /JavaScript or /SetOCGState)"
+            .into(),
+    )
 }
 
 pub(super) fn parse_next_actions(value: &Value, depth: usize) -> PdfResult<Vec<PdfActionStep>> {
@@ -662,6 +752,138 @@ pub(crate) fn action_dictionary(bytes: &[u8], budget: &mut Budget) -> PdfResult<
         return Err("PDF user action requires a dictionary".into());
     };
     action_target(&action)
+}
+
+fn javascript_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<PdfAction> {
+    let mut script = None;
+    let mut next = Vec::new();
+    let mut has_s = false;
+    for (key, value) in action.entries() {
+        match (key.as_ref(), value) {
+            (b"Type", Value::Name(name)) if name.as_ref() == b"Action" => {}
+            (b"S", Value::Name(name)) if name.as_ref() == b"JavaScript" => has_s = true,
+            (b"JS", Value::String(bytes)) => {
+                script = Some(PdfJavaScriptSource::String(Rc::clone(bytes)));
+            }
+            (b"JS", Value::Ref(reference)) => {
+                script = Some(PdfJavaScriptSource::Object(source_object_ref(
+                    *reference,
+                    "PDF JavaScript action /JS reference",
+                )?));
+            }
+            (b"JS", _) => {
+                return Err(
+                    "PDF JavaScript action /JS requires a string or indirect reference".into(),
+                );
+            }
+            (b"Next", value) => next = parse_next_actions(value, depth)?,
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid PDF JavaScript action dictionary entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    if !has_s {
+        return Err("unsupported or invalid PDF JavaScript action".into());
+    }
+    let script = script.ok_or("PDF JavaScript action requires /JS")?;
+    Ok(PdfAction {
+        target: PdfLinkTarget::JavaScript(PdfJavaScriptAction { script }),
+        structure: None,
+        next,
+    })
+}
+
+fn set_ocg_state_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<PdfAction> {
+    let mut changes = None;
+    let mut preserve_rb = None;
+    let mut next = Vec::new();
+    let mut has_s = false;
+    for (key, value) in action.entries() {
+        match (key.as_ref(), value) {
+            (b"Type", Value::Name(name)) if name.as_ref() == b"Action" => {}
+            (b"S", Value::Name(name)) if name.as_ref() == b"SetOCGState" => has_s = true,
+            (b"State", Value::Array(values)) => changes = Some(ocg_state_changes(values)?),
+            (b"State", _) => {
+                return Err("PDF SetOCGState action /State requires an array".into());
+            }
+            (b"PreserveRB", Value::Bool(flag)) => preserve_rb = Some(*flag),
+            (b"PreserveRB", _) => {
+                return Err("PDF SetOCGState action /PreserveRB requires a boolean".into());
+            }
+            (b"Next", value) => next = parse_next_actions(value, depth)?,
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid PDF SetOCGState action dictionary entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    if !has_s {
+        return Err("unsupported or invalid PDF SetOCGState action".into());
+    }
+    let changes = changes.ok_or("PDF SetOCGState action requires /State")?;
+    Ok(PdfAction {
+        target: PdfLinkTarget::SetOcgState(PdfSetOcgStateAction {
+            changes,
+            preserve_rb,
+        }),
+        structure: None,
+        next,
+    })
+}
+
+fn ocg_state_changes(values: &[Value]) -> PdfResult<Vec<PdfOcgStateChange>> {
+    if values.is_empty() {
+        return Err("PDF SetOCGState action /State requires at least one state sequence".into());
+    }
+    let mut changes = Vec::new();
+    let mut index = 0;
+    while index < values.len() {
+        let Value::Name(name) = &values[index] else {
+            return Err(
+                "PDF SetOCGState action /State sequences require /ON, /OFF or /Toggle names".into(),
+            );
+        };
+        let operation = match name.as_ref() {
+            b"ON" => PdfOcgStateOperation::On,
+            b"OFF" => PdfOcgStateOperation::Off,
+            b"Toggle" => PdfOcgStateOperation::Toggle,
+            _ => {
+                return Err(format!(
+                    "unsupported PDF SetOCGState action /State operation /{}",
+                    String::from_utf8_lossy(name)
+                ));
+            }
+        };
+        index += 1;
+        let mut groups = Vec::new();
+        while let Some(Value::Ref(reference)) = values.get(index) {
+            groups.push(source_object_ref(
+                *reference,
+                "PDF SetOCGState action /State OCG reference",
+            )?);
+            index += 1;
+        }
+        if groups.is_empty() {
+            return Err(
+                "PDF SetOCGState action /State sequence requires at least one OCG reference".into(),
+            );
+        }
+        if let Some(next) = values.get(index)
+            && !matches!(next, Value::Name(_))
+        {
+            return Err(
+                "PDF SetOCGState action /State entries require /ON, /OFF or /Toggle names and indirect OCG references"
+                    .into(),
+            );
+        }
+        changes.push(PdfOcgStateChange { operation, groups });
+    }
+    Ok(changes)
 }
 
 fn goto_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<PdfAction> {

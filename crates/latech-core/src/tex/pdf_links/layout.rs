@@ -330,6 +330,16 @@ impl State {
                     .charge(outline.title.len() + launch.payload_len())?;
                 None
             }
+            PdfOutlineTarget::JavaScript(action) => {
+                self.budget
+                    .charge(outline.title.len() + action.payload_len())?;
+                None
+            }
+            PdfOutlineTarget::SetOcgState(action) => {
+                self.budget
+                    .charge(outline.title.len() + action.payload_len())?;
+                None
+            }
             PdfOutlineTarget::Viewer(action) => {
                 self.budget
                     .charge(outline.title.len() + action.name().len())?;
@@ -469,6 +479,8 @@ impl State {
             | PdfLinkTarget::ActionObject(_)
             | PdfLinkTarget::Uri(_)
             | PdfLinkTarget::Launch(_)
+            | PdfLinkTarget::JavaScript(_)
+            | PdfLinkTarget::SetOcgState(_)
             | PdfLinkTarget::Viewer(_) => {}
         }
         let (parent, point, level) = line;

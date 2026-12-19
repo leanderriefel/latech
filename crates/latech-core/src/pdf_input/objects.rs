@@ -305,6 +305,31 @@ impl PdfObject {
         links::action_target(action)
     }
 
+    /// Validate an indirect JavaScript action script body.
+    pub fn javascript(&self) -> Result<(), String> {
+        match &self.body {
+            Body::Plain(Value::String(_)) | Body::Stream { .. } => Ok(()),
+            _ => Err("PDF JavaScript object requires a string or stream".into()),
+        }
+    }
+
+    /// Validate an optional content group referenced by a SetOCGState action.
+    pub fn ocg(&self) -> Result<(), String> {
+        let Body::Plain(Value::Dict(entries)) = &self.body else {
+            return Err("PDF OCG object requires a dictionary".into());
+        };
+        if !entries.is_name(b"Type", b"OCG") {
+            return Err("PDF OCG object requires /Type /OCG".into());
+        }
+        match entries.get(b"Name") {
+            Some(Value::String(name)) if !name.is_empty() => Ok(()),
+            Some(Value::String(_)) => {
+                Err("PDF OCG object requires a non-empty name string /Name".into())
+            }
+            _ => Err("PDF OCG object requires a name string /Name".into()),
+        }
+    }
+
     /// Parse a structure destination array `[<StructElem-ref> <view>]`.
     pub fn structure_destination(
         &self,

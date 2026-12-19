@@ -696,6 +696,8 @@ fn outline_target(target: PdfLinkTarget) -> PdfOutlineTarget {
         PdfLinkTarget::GoToRemote(remote) => PdfOutlineTarget::Remote(remote),
         PdfLinkTarget::Uri(uri) => PdfOutlineTarget::Uri(uri),
         PdfLinkTarget::Launch(launch) => PdfOutlineTarget::Launch(launch),
+        PdfLinkTarget::JavaScript(action) => PdfOutlineTarget::JavaScript(action),
+        PdfLinkTarget::SetOcgState(action) => PdfOutlineTarget::SetOcgState(action),
         PdfLinkTarget::Viewer(viewer) => PdfOutlineTarget::Viewer(viewer),
         PdfLinkTarget::ActionObject(_) => {
             unreachable!("direct action dictionaries never decode as indirect action objects")

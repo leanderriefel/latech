@@ -17,8 +17,9 @@ pub(super) use catalog::{
     StructureTarget,
 };
 use latech_core::{
-    PdfAction, PdfActionStep, PdfActionStructureDestination, PdfDestinationKey, PdfLaunchTarget,
-    PdfLinkTarget, PdfPageDestination, PdfRemoteFile, PdfUriTarget,
+    PdfAction, PdfActionStep, PdfActionStructureDestination, PdfDestinationKey,
+    PdfJavaScriptAction, PdfJavaScriptSource, PdfLaunchTarget, PdfLinkTarget, PdfPageDestination,
+    PdfRemoteFile, PdfSetOcgStateAction, PdfUriTarget,
     pdf_catalog::StartView,
     pdf_objects::{DestinationObject, RemoteDestinationObject},
 };
@@ -158,6 +159,8 @@ pub(super) enum LinkTarget {
     GoToDestinationObject(u32),
     GoToRemote(RemoteTarget),
     Launch(PdfLaunchTarget),
+    JavaScript(PdfJavaScriptAction),
+    SetOcgState(PdfSetOcgStateAction),
     ActionObject(u32),
     Viewer(latech_core::PdfViewerAction),
 }
@@ -177,6 +180,8 @@ impl LinkTarget {
             PdfLinkTarget::ActionObject(source) => Self::ActionObject(*source),
             PdfLinkTarget::Uri(uri) => Self::Uri(uri.clone()),
             PdfLinkTarget::Launch(launch) => Self::Launch(launch.clone()),
+            PdfLinkTarget::JavaScript(action) => Self::JavaScript(action.clone()),
+            PdfLinkTarget::SetOcgState(action) => Self::SetOcgState(action.clone()),
             PdfLinkTarget::Viewer(action) => Self::Viewer(*action),
         }
     }
@@ -443,6 +448,38 @@ fn write_action_dict(
                 body.extend_from_slice(b" >>");
             }
         }
+        LinkTarget::JavaScript(action) => {
+            require_no_structure()?;
+            body.extend_from_slice(b" /S /JavaScript /JS ");
+            match &action.script {
+                PdfJavaScriptSource::String(script) => string(body, script),
+                PdfJavaScriptSource::Object(source) => {
+                    validate_javascript_object(*source, objects, "")?;
+                    let id = objects.resolve(*source)?;
+                    put!(body, "{id} 0 R");
+                }
+            }
+        }
+        LinkTarget::SetOcgState(action) => {
+            require_no_structure()?;
+            body.extend_from_slice(b" /S /SetOCGState /State [");
+            for change in &action.changes {
+                put!(body, " /{}", change.operation.name());
+                for &source in &change.groups {
+                    validate_ocg_object(source, objects, "")?;
+                    let id = objects.resolve(source)?;
+                    put!(body, " {id} 0 R");
+                }
+            }
+            body.push(b']');
+            if let Some(preserve) = action.preserve_rb {
+                body.extend_from_slice(if preserve {
+                    b" /PreserveRB true".as_slice()
+                } else {
+                    b" /PreserveRB false".as_slice()
+                });
+            }
+        }
     }
     write_action_next(
         body,
@@ -604,6 +641,26 @@ fn validate_file_spec(
     source_pdf_object(source, objects)
         .and_then(|object| object.filespec_name().map(|_| ()))
         .map_err(|error| format!("PDF FileSpec reference {source} 0 R: {error}"))
+}
+
+fn validate_javascript_object(
+    source: u32,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    source_pdf_object(source, objects)
+        .and_then(|object| object.javascript())
+        .map_err(|error| format!("{prefix}PDF JavaScript object reference {source} 0 R: {error}"))
+}
+
+fn validate_ocg_object(
+    source: u32,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    source_pdf_object(source, objects)
+        .and_then(|object| object.ocg())
+        .map_err(|error| format!("{prefix}PDF OCG object reference {source} 0 R: {error}"))
 }
 
 fn write_action_structure(
@@ -770,6 +827,18 @@ fn validate_parsed_action(
         PdfLinkTarget::Launch(launch) => {
             if let PdfRemoteFile::Object(file) = &launch.file {
                 validate_file_spec(*file, objects)?;
+            }
+        }
+        PdfLinkTarget::JavaScript(action) => {
+            if let PdfJavaScriptSource::Object(source) = &action.script {
+                validate_javascript_object(*source, objects, &prefix)?;
+            }
+        }
+        PdfLinkTarget::SetOcgState(action) => {
+            for change in &action.changes {
+                for &source in &change.groups {
+                    validate_ocg_object(source, objects, &prefix)?;
+                }
             }
         }
         PdfLinkTarget::ActionObject(_) => {
