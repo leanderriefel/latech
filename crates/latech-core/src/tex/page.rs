@@ -31,47 +31,15 @@ pub(super) struct ShipoutEffects {
     pdf_saves: Vec<GraphicsSave>,
     marked_content: Vec<Origin>,
     mcids: std::collections::BTreeSet<u32>,
-    link_transform: LinkTransform,
+    link_transform: Option<pdf_links::Affine>,
     pub(super) colors: Vec<PdfColor>,
     pub(super) deferred_literals: Vec<PdfLiteral>,
     forms: Vec<usize>,
     is_form: bool,
 }
 
-#[derive(Clone, Copy, Default)]
-enum LinkTransform {
-    #[default]
-    Identity,
-    Translated([f64; 2]),
-    Other,
-}
-
-impl LinkTransform {
-    fn concat(self, matrix: [f64; 6]) -> Self {
-        let [1.0, 0.0, 0.0, 1.0, dx, dy] = matrix else {
-            return Self::Other;
-        };
-        let [x, y] = match self {
-            Self::Identity => [0.0; 2],
-            Self::Translated(offset) => offset,
-            Self::Other => return Self::Other,
-        };
-        // A rounded-away displacement must not make a later inverse look exact.
-        let exact_sum = |a: f64, b: f64| {
-            let (large, small) = if a.abs() >= b.abs() { (a, b) } else { (b, a) };
-            let sum = large + small;
-            (sum - large == small).then_some(sum)
-        };
-        match (exact_sum(x, dx), exact_sum(y, dy)) {
-            (Some(0.0), Some(0.0)) => Self::Identity,
-            (Some(x), Some(y)) => Self::Translated([x, y]),
-            _ => Self::Other,
-        }
-    }
-}
-
 struct GraphicsSave {
-    link_transform: LinkTransform,
+    link_transform: Option<pdf_links::Affine>,
     origin: Origin,
     point: [i64; 2],
     literal: bool,
@@ -87,11 +55,6 @@ impl ShipoutEffects {
             },
             ..Default::default()
         }
-    }
-
-    fn set_link_transform(&mut self, transform: LinkTransform) {
-        self.link_transform = transform;
-        self.links.transformed = !matches!(transform, LinkTransform::Identity);
     }
 
     fn save_graphics(
@@ -143,15 +106,10 @@ impl ShipoutEffects {
                         }
                         PdfLiteralOp::Save => self.save_graphics(origin, [x, y], true)?,
                         PdfLiteralOp::Restore => {
-                            let saved = self
-                                .pdf_saves
+                            self.pdf_saves
                                 .pop()
                                 .filter(|save| save.literal)
                                 .ok_or("unmatched Q in \\pdfliteral")?;
-                            self.set_link_transform(saved.link_transform);
-                        }
-                        PdfLiteralOp::Matrix(matrix) => {
-                            self.set_link_transform(self.link_transform.concat(matrix));
                         }
                         _ => {}
                     }
@@ -167,7 +125,7 @@ impl ShipoutEffects {
                     .pop()
                     .filter(|save| !save.literal)
                     .ok_or("unmatched \\pdfrestore on the shipped page")?;
-                self.set_link_transform(saved.link_transform);
+                self.link_transform = saved.link_transform;
                 let [saved_x, saved_y] = saved.point;
                 let [dx, dy] = [
                     x.checked_sub(saved_x)
@@ -177,7 +135,15 @@ impl ShipoutEffects {
                 ];
                 return Ok(([dx, dy] != [0, 0]).then_some([dx, dy]));
             }
-            PdfGraphicsOperation::SetMatrix(_) => self.set_link_transform(LinkTransform::Other),
+            PdfGraphicsOperation::SetMatrix(matrix) => {
+                if !self.is_form {
+                    let local = pdf_links::Affine::from_pdf_matrix(matrix.coefficients(), [x, y]);
+                    self.link_transform = Some(match self.link_transform {
+                        Some(previous) => previous.then_local(local),
+                        None => local,
+                    });
+                }
+            }
             PdfGraphicsOperation::Color(paint) => {
                 self.colors
                     .try_reserve(1)
@@ -1280,9 +1246,10 @@ impl TexEngine<'_> {
         let coordinates = ListCoordinates::new(value, point)
             .map_err(|error| self.source_map.error(error.origin, error.message))?;
         if horizontal && !effects.is_form {
+            let transform = effects.link_transform;
             self.page
                 .pdf_links
-                .begin_line(&mut effects.links, depth, value, point)
+                .begin_line(&mut effects.links, depth, value, point, transform)
                 .map_err(|message| self.source_map.error(value.origin, message))?;
         }
         let (mut pen, mut total, mut rounded) = (coordinates.start(), 0_i64, 0_i64);
@@ -1330,15 +1297,22 @@ impl TexEngine<'_> {
                 BoxNode::PdfLink { operation, origin } => {
                     use pdf_links::Operation;
                     let result = match operation {
-                        Operation::Start(spec) if horizontal => self.page.pdf_links.start(
-                            &mut effects.links,
-                            (value, point, depth),
-                            pen,
-                            spec,
-                            *origin,
-                        ),
+                        Operation::Start(spec) if horizontal => {
+                            let transform = effects.link_transform;
+                            self.page.pdf_links.start(
+                                &mut effects.links,
+                                (value, point, depth),
+                                pen,
+                                spec,
+                                *origin,
+                                transform,
+                            )
+                        }
                         Operation::End if horizontal => {
-                            self.page.pdf_links.end(&mut effects.links, depth, pen)
+                            let transform = effects.link_transform;
+                            self.page
+                                .pdf_links
+                                .end(&mut effects.links, depth, pen, transform)
                         }
                         Operation::Destination { .. } if doing_leaders => Ok(()),
                         Operation::Destination { target, view } => {
@@ -1374,6 +1348,7 @@ impl TexEngine<'_> {
                                 [value.width, above, below]
                             };
                             let view = view.resolve(defaults);
+                            let transform = effects.link_transform;
                             let inserted = self
                                 .page
                                 .pdf_links
@@ -1383,6 +1358,7 @@ impl TexEngine<'_> {
                                     coordinates.at(pen),
                                     view,
                                     *origin,
+                                    transform,
                                 )
                                 .map_err(|message| self.source_map.error(*origin, message))?;
                             if !inserted && self.count_value(PDF_SUPPRESS_WARNING_DUP_DEST) <= 0 {

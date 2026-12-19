@@ -6,6 +6,96 @@ use std::rc::Rc;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
+/// pdfTeX's annotation matrix stack in shipout coordinates. Display y grows
+/// downward, so the PDF matrix `[a b c d]` acts as `[a -c; -b d]` here.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::tex) struct Affine {
+    linear: [f64; 4],
+    translation: [f64; 2],
+}
+
+impl Affine {
+    pub(in crate::tex) fn from_pdf_matrix([a, b, c, d]: [f64; 4], [x, y]: [i64; 2]) -> Self {
+        let (x, y) = (x as f64, y as f64);
+        Self {
+            linear: [a, -c, -b, d],
+            translation: [x * (1.0 - a) + c * y, y * (1.0 - d) + b * x],
+        }
+    }
+
+    /// Apply the new local matrix at the current point, then the previous
+    /// matrix, matching pdfTeX's `pdfsetmatrix` stack composition.
+    pub(in crate::tex) fn then_local(self, local: Self) -> Self {
+        let [o00, o01, o10, o11] = self.linear;
+        let [l00, l01, l10, l11] = local.linear;
+        let [otx, oty] = self.translation;
+        let [ltx, lty] = local.translation;
+        Self {
+            linear: [
+                o00 * l00 + o01 * l10,
+                o00 * l01 + o01 * l11,
+                o10 * l00 + o11 * l10,
+                o10 * l01 + o11 * l11,
+            ],
+            translation: [o00 * ltx + o01 * lty + otx, o10 * ltx + o11 * lty + oty],
+        }
+    }
+
+    fn apply(self, x: i64, y: i64) -> Result<[i64; 2]> {
+        let [a, b, c, d] = self.linear;
+        let [tx, ty] = self.translation;
+        let x = x as f64;
+        let y = y as f64;
+        Ok([
+            rounded_sp(a * x + b * y + tx)?,
+            rounded_sp(c * x + d * y + ty)?,
+        ])
+    }
+}
+
+fn rounded_sp(value: f64) -> Result<i64> {
+    if !value.is_finite() {
+        return Err("PDF link rectangle overflow");
+    }
+    let rounded = value.round();
+    if rounded < i64::MIN as f64 || rounded > i64::MAX as f64 {
+        return Err("PDF link rectangle overflow");
+    }
+    Ok(rounded as i64)
+}
+
+fn transform_rect(transform: Affine, [left, top, right, bottom]: [i64; 4]) -> Result<[i64; 4]> {
+    let corners = [
+        transform.apply(left, top)?,
+        transform.apply(left, bottom)?,
+        transform.apply(right, top)?,
+        transform.apply(right, bottom)?,
+    ];
+    let mut rect = [corners[0][0], corners[0][1], corners[0][0], corners[0][1]];
+    for [x, y] in corners.into_iter().skip(1) {
+        rect[0] = rect[0].min(x);
+        rect[1] = rect[1].min(y);
+        rect[2] = rect[2].max(x);
+        rect[3] = rect[3].max(y);
+    }
+    Ok(rect)
+}
+
+fn with_margin([left, top, right, bottom]: [i64; 4], margin: i64) -> Result<[i64; 4]> {
+    Ok([
+        left.checked_sub(margin)
+            .ok_or("PDF link rectangle overflow")?,
+        top.checked_sub(margin)
+            .ok_or("PDF link rectangle overflow")?,
+        right
+            .checked_add(margin)
+            .ok_or("PDF link rectangle overflow")?,
+        bottom
+            .checked_add(margin)
+            .ok_or("PDF link rectangle overflow")?,
+    ])
+}
+
 #[derive(Clone, Default)]
 pub(in crate::tex) struct State {
     active: Vec<Active>,
@@ -54,12 +144,12 @@ struct Active {
     link: Rc<PdfLink>,
     origin: Origin,
     segment: Option<usize>,
+    raw_rect: Option<[i64; 4]>,
 }
 
 #[derive(Default)]
 pub(in crate::tex) struct Page {
     pub(in crate::tex) marks: Vec<ShippedPdfMark>,
-    pub(in crate::tex) transformed: bool,
     margin: i64,
     links: usize,
 }
@@ -79,10 +169,8 @@ impl Page {
         parent: &TexBox,
         point: [i64; 2],
         start: i64,
+        transform: Option<Affine>,
     ) -> Result<()> {
-        if self.transformed {
-            return Err("PDF links inside a transformed graphics state are unsupported");
-        }
         if self.links >= 8191 {
             return Err("PDF page exceeds the 8191-link annotation limit");
         }
@@ -91,25 +179,28 @@ impl Page {
         let right = match width {
             Some(w) => start.checked_add(w),
             None => x.checked_add(parent.width),
+        }
+        .ok_or("PDF link rectangle overflow")?;
+        let top = y
+            .checked_sub(height.unwrap_or(parent.height))
+            .ok_or("PDF link rectangle overflow")?;
+        let bottom = y
+            .checked_add(depth.unwrap_or(parent.depth))
+            .ok_or("PDF link rectangle overflow")?;
+        let raw = [start, top, right, bottom];
+        let transformed = match transform {
+            Some(transform) => transform_rect(transform, raw)?,
+            None => raw,
         };
-        let rect_sp = [
-            start.checked_sub(self.margin),
-            y.checked_sub(height.unwrap_or(parent.height))
-                .and_then(|v| v.checked_sub(self.margin)),
-            right.and_then(|v| v.checked_add(self.margin)),
-            y.checked_add(depth.unwrap_or(parent.depth))
-                .and_then(|v| v.checked_add(self.margin)),
-        ];
-        let [Some(left), Some(top), Some(right), Some(bottom)] = rect_sp else {
-            return Err("PDF link rectangle overflow");
-        };
+        let rect_sp = with_margin(transformed, self.margin)?;
         budget.charge_link(&active.link)?;
         self.marks
             .try_reserve(1)
             .map_err(|_| "could not allocate shipped PDF link")?;
         active.segment = Some(self.marks.len());
+        active.raw_rect = Some(raw);
         self.marks.push(ShippedPdfMark::Link {
-            rect_sp: [left, top, right, bottom],
+            rect_sp,
             link: Rc::clone(&active.link),
             origin: active.origin,
         });
@@ -172,13 +263,14 @@ impl State {
         level: usize,
         parent: &TexBox,
         point: [i64; 2],
+        transform: Option<Affine>,
     ) -> Result<()> {
         if self.suppress_running {
             return Ok(());
         }
         for active in &mut self.active {
             if active.level == level {
-                page.append_segment(&mut self.budget, active, parent, point, point[0])?;
+                page.append_segment(&mut self.budget, active, parent, point, point[0], transform)?;
             }
         }
         Ok(())
@@ -191,6 +283,7 @@ impl State {
         x: i64,
         spec: &super::LinkSpec,
         origin: Origin,
+        transform: Option<Affine>,
     ) -> Result<()> {
         if self.active.len() == 10 {
             return Err("PDF link stack size exceeded (10)");
@@ -211,13 +304,20 @@ impl State {
             link: Rc::clone(&spec.link),
             origin,
             segment: None,
+            raw_rect: None,
         };
-        page.append_segment(&mut self.budget, &mut active, parent, point, x)?;
+        page.append_segment(&mut self.budget, &mut active, parent, point, x, transform)?;
         self.active.push(active);
         Ok(())
     }
 
-    pub(in crate::tex) fn end(&mut self, page: &mut Page, level: usize, x: i64) -> Result<()> {
+    pub(in crate::tex) fn end(
+        &mut self,
+        page: &mut Page,
+        level: usize,
+        x: i64,
+        transform: Option<Affine>,
+    ) -> Result<()> {
         let active = self
             .active
             .pop()
@@ -230,15 +330,22 @@ impl State {
         if active.dimensions[0].is_none()
             && let Some(index) = active.segment
         {
-            if page.transformed {
-                return Err("PDF links inside a transformed graphics state are unsupported");
-            }
             let ShippedPdfMark::Link { rect_sp, .. } = &mut page.marks[index] else {
                 unreachable!()
             };
-            rect_sp[2] = x
-                .checked_add(page.margin)
-                .ok_or("PDF link rectangle overflow")?;
+            if let Some(transform) = transform {
+                let [left, top, _, bottom] =
+                    active.raw_rect.ok_or("PDF link rectangle overflow")?;
+                let raw_right = x
+                    .checked_add(page.margin)
+                    .ok_or("PDF link rectangle overflow")?;
+                let transformed = transform_rect(transform, [left, top, raw_right, bottom])?;
+                *rect_sp = with_margin(transformed, page.margin)?;
+            } else {
+                rect_sp[2] = x
+                    .checked_add(page.margin)
+                    .ok_or("PDF link rectangle overflow")?;
+            }
         }
         Ok(())
     }
@@ -250,8 +357,9 @@ impl State {
         point_sp: [i64; 2],
         view: super::PdfDestinationView,
         origin: Origin,
+        transform: Option<Affine>,
     ) -> Result<bool> {
-        if page.transformed {
+        if transform.is_some() {
             return Err("PDF destinations inside a transformed graphics state are unsupported");
         }
         if !self.destinations.insert(target.clone()) {

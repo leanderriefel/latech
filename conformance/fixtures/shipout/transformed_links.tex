@@ -1,0 +1,45 @@
+% Transformed link rectangles compared with reference pdfTeX.
+\catcode123=1 \catcode125=2
+\pdfoutput=1
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\pdfhorigin=72bp \pdfvorigin=72bp
+\pdfcompresslevel=0 \pdfobjcompresslevel=0 \pdfdecimaldigits=3
+% 1. untransformed running link
+\shipout\hbox{\pdfstartlink goto name{here}\vrule width 20pt height 10pt depth 0pt\pdfendlink}
+% 2. uniform scale 2
+\shipout\hbox{\pdfsave\pdfsetmatrix{2 0 0 2}\pdfstartlink goto name{here}\vrule width 20pt height 10pt depth 0pt\pdfendlink\pdfrestore}
+% 3. uniform scale 1/2
+\shipout\hbox{\pdfsave\pdfsetmatrix{.5 0 0 .5}\pdfstartlink goto name{here}\vrule width 20pt height 10pt depth 0pt\pdfendlink\pdfrestore}
+% 4. rotation by 90 degrees
+\shipout\hbox{\pdfsave\pdfsetmatrix{0 1 -1 0}\pdfstartlink goto name{here}\vrule width 20pt height 10pt depth 0pt\pdfendlink\pdfrestore}
+% 5. reflection through both axes
+\shipout\hbox{\pdfsave\pdfsetmatrix{-1 0 0 -1}\pdfstartlink goto name{here}\vrule width 20pt height 10pt depth 0pt\pdfendlink\pdfrestore}
+% 6. rotation and shear
+\shipout\hbox{\pdfsave\pdfsetmatrix{.5 .1 -.1 .5}\pdfstartlink goto name{here}\vrule width 20pt height 10pt depth 0pt\pdfendlink\pdfrestore}
+\pdflinkmargin=3pt
+% 7. scale 2 with 3pt link margin
+\shipout\hbox{\pdfsave\pdfsetmatrix{2 0 0 2}\pdfstartlink goto name{here}\vrule width 20pt height 10pt depth 0pt\pdfendlink\pdfrestore}
+% 8. rotation 90 with 3pt link margin
+\shipout\hbox{\pdfsave\pdfsetmatrix{0 1 -1 0}\pdfstartlink goto name{here}\vrule width 20pt height 10pt depth 0pt\pdfendlink\pdfrestore}
+% 9. identity pdfsetmatrix with 3pt link margin
+\shipout\hbox{\pdfsave\pdfsetmatrix{1 0 0 1}\pdfstartlink goto name{here}\vrule width 20pt height 10pt depth 0pt\pdfendlink\pdfrestore}
+\pdflinkmargin=0pt
+% 10. explicit link dimensions under scale 2
+\shipout\hbox{\pdfsave\pdfsetmatrix{2 0 0 2}\pdfstartlink width 10pt height 5pt depth 2pt goto name{here}\vrule width 20pt height 10pt depth 0pt\pdfendlink\pdfrestore}
+% 11. nested pdfsave scale 2 then scale/shear matrix
+\shipout\hbox{\pdfsave\pdfsetmatrix{2 0 0 2}\pdfsave\pdfsetmatrix{.5 1 0 .5}\pdfstartlink goto name{here}\vrule width 20pt height 10pt depth 0pt\pdfendlink\pdfrestore\pdfrestore}
+% 12. second pdfsetmatrix after the rule composes a translation
+\shipout\hbox{\pdfsave\pdfsetmatrix{2 0 0 2}\pdfstartlink goto name{here}\vrule width 20pt height 10pt depth 0pt\pdfsetmatrix{.5 0 0 .5}\pdfendlink\pdfrestore}
+% 13. shifted link start under scale 2
+\shipout\hbox{\pdfsave\pdfsetmatrix{2 0 0 2}\kern 20pt\pdfstartlink goto name{here}\vrule width 20pt height 10pt depth 0pt\pdfendlink\pdfrestore}
+% 14. raised nested box under scale 2
+\shipout\vbox{\hbox{\pdfsave\pdfsetmatrix{2 0 0 2}\hbox{\raise 5pt\hbox{\pdfstartlink goto name{here}\vrule width 20pt height 10pt depth 0pt\pdfendlink}}\pdfrestore}}
+% 15. raw pdfliteral cm leaves annotation rectangles unchanged
+\shipout\hbox{\pdfsave\pdfliteral{2 0 0 2 0 0 cm}\pdfstartlink goto name{here}\vrule width 20pt height 10pt depth 0pt\pdfendlink\pdfrestore}
+% 16. raw pdfliteral q/Q does not suspend pdfsetmatrix
+\shipout\hbox{\pdfsave\pdfliteral{q}\pdfsetmatrix{2 0 0 2}\pdfliteral{Q}\pdfstartlink goto name{here}\vrule width 20pt height 10pt depth 0pt\pdfendlink\pdfrestore}
+% 17. pdfsetmatrix inside the link before pdfendlink
+\shipout\hbox{\pdfsave\pdfsetmatrix{2 0 0 2}\pdfstartlink goto name{here}\pdfsetmatrix{.5 0 0 .5}\vrule width 20pt height 10pt depth 0pt\pdfendlink\pdfrestore}
+% 18. destination target
+\shipout\hbox{\pdfdest name{here} fit \vrule width 1pt height 1pt}
+\end

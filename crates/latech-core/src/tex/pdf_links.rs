@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 mod layout;
 
-pub(super) use layout::{Page, State};
+pub(super) use layout::{Affine, Page, State};
 
 const MAX_PDF_NUMERIC_DESTINATION: u32 = 268_435_455;
 const MAX_PDF_DESTINATION_REFERENCE: u32 = i32::MAX as u32;

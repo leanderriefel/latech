@@ -65,3 +65,19 @@ pdftex -interaction=nonstopmode -halt-on-error suppress_dup_dest.tex
 `crates/latech-pdf/tests/pdf_numeric_destinations.rs` renders the same source
 with Latech and checks the two expected warnings, the destination records and
 the link targets against the reference values.
+
+## Reference transformed link rectangles
+
+`transformed_links.tex` exercises `\pdfsetmatrix` link rectangles under
+translation, uniform scaling, rotation, reflection, shear, composition and
+`\pdflinkmargin`. It also checks that `\pdfliteral` matrix and `q`/`Q`
+operators do not change PDF annotation rectangles, matching pdfTeX.
+`transformed_links.expected.tsv` records each link page and `/Rect` values
+captured from pdfTeX 1.40.28 (TeX Live 2025/Debian):
+
+```powershell
+pdftex -interaction=nonstopmode -halt-on-error transformed_links.tex
+```
+
+`crates/latech-pdf/tests/pdf_transformed_links.rs` renders the same source
+with Latech and checks the link annotations against these reference rectangles.

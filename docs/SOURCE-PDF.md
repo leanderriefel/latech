@@ -334,9 +334,15 @@ rectangle extends right by `width`, up by `height` and down by `depth` from the
 destination point. Omitted dimensions use the enclosing shipped box: remaining
 width to its right edge, and distance to its top and bottom edges.
 `\pdfoutline` bookmarks and `\pdfcatalog openaction` accept `goto num number`
-as well as named targets. Transformed link rectangles and arbitrary actions
-remain open. `\pdfcatalog` validates supported dictionary entries and opening
-actions before the writer emits them.
+as well as named targets. `\pdfsetmatrix` transforms link rectangles for
+translation, scaling, rotation, reflection and nested `\pdfsave` and
+`\pdfrestore` stacks, including `\pdflinkmargin`. Latech follows pdfTeX's
+annotation matrix and takes the axis-aligned bounds of the transformed corners
+rounded to scaled points. Raw `\pdfliteral` `cm`, `q` and `Q` operators do not
+change annotation rectangles, also matching pdfTeX. Destinations inside a
+transformed graphics state and arbitrary actions remain open. `\pdfcatalog`
+validates supported dictionary entries and opening actions before the writer
+emits them.
 `\pdfinfo` supplies document information, including Unicode strings, explicit
 dates and the trapped flag. Later calls replace earlier values for the same
 key. Repeating a key inside one dictionary is an error. No current date is
@@ -697,10 +703,11 @@ including 20 viewer commands, as did all 14 named destinations. This
 comparison checked the files. Each PDF viewer decides which commands it
 implements.
 
-Latech tracks translations in PDF literals across graphics saves and
-restores. Links can follow a translation and its inverse, as in Beamer
-overlays. Coordinates use double precision. A translation that is still
-active, scaling and rotation can prevent link placement.
+`\pdfsetmatrix` link rectangles follow pdfTeX's annotation matrix stack
+across `\pdfsave` and `\pdfrestore`, including translation, scaling and
+rotation. Coordinates use double precision. Raw `\pdfliteral` transforms do
+not change PDF annotation rectangles, matching pdfTeX. Destinations inside a
+transformed state and arbitrary actions remain open.
 
 The [WASM library](../packages/latech-math/README.md#stock-classes-and-packages)
 also compiled this deck in two passes with a supplied stock format.
