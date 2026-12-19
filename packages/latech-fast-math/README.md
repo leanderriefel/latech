@@ -1047,6 +1047,22 @@ the boundary control with rule size parsing like KaTeX:
 rules such as `\rule[1pt]{1em}{2pt}`, direct `\rule\show...` forms, nested
 definitions, and two-parameter calls follow KaTeX in both modes.
 
+Boundary controls before other argument-consuming commands follow KaTeX too.
+When a macro expansion ends in `\show` before a group-taking command, the
+argument widens through the rest of the enclosing text or math group:
+`\def\a#1{#1\show}\text{a \a \fbox{q} b} y` boxes `q b` and continues the
+wider text group with ` y`, while nested groups such as
+`\def\a#1{#1\show}\text{a \textbf{\a \fbox{q} b}} y` keep the inner
+`\textbf` styling and leave ` y` outside it. This covers `\text`, the text
+font commands, `\hbox`, `\reflectbox`, `\phantom`, `\vphantom`,
+`\hphantom`, `\smash`, `\underline`, `\sout`, `\fbox`, `\url`, and
+`\href`, including parameterized, two-parameter, and nested macro forms.
+`\expandafter` and `\noexpand` before `\textcircled` leave its braced
+argument intact, while `\hspace`, `\hspace*`, and `\raisebox` reject when a
+boundary control reaches a size argument, matching KaTeX's shared rejection
+behavior. Missing-argument and enclosing-delimiter forms keep their existing
+rejection parity.
+
 The built-in macros include the package logos `\TeX`, `\LaTeX`, and `\KaTeX`,
 which render upright text in math and text groups. The macro argument tools
 `\@firstoftwo{a}{b}` and `\@secondoftwo{a}{b}` select one argument;
@@ -1184,10 +1200,9 @@ instead of KaTeX's upright bar or ord classification, and frozen raw `\,` and
 `\ ` spacing markup remains for differential compatibility. Pre-existing
 exploratory parity differences remain for a standalone literal `.` outside
 dot-command expressions and decimal or comma punctuation grouping across groups
-such as `1.2.3` and `1{.}2`. Boundary controls before other argument-consuming
-text commands such as group-taking `\fbox`, `\textbf`, `\phantom`, and some
-size commands can still differ from KaTeX. Native MathML spacing and glyph
-metrics can vary by browser and installed math fonts.
+such as `1.2.3` and `1{.}2`. Unlisted raw-command boundary interactions remain
+outside the documented subset. Native MathML spacing and glyph metrics can vary
+by browser and installed math fonts.
 
 ## Feature checks
 

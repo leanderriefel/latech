@@ -4212,6 +4212,32 @@ class MacroExpander {
     return undefined;
   }
 
+  // A scoped \show consumes the enclosing argument marker, extending the argument to the scope end.
+  private takeScopedShowRest(): MacroToken[] | undefined {
+    const depth = this.scopeDepth;
+    if (depth <= 0 || !this.scopeBoundary[depth]) return undefined;
+    const close = this.scopeCloseToken[depth];
+    if (close === undefined) return undefined;
+    const index = this.pending.lastIndexOf(close);
+    if (index < 0) return undefined;
+    const forward = this.pending.splice(index).reverse();
+    forward.pop();
+    this.scopeSpilled[depth] = true;
+    return forward;
+  }
+
+  private pushShowArgument(
+    tokens: MacroToken[], position: number, forward: readonly MacroToken[], topLevel: boolean,
+  ): void {
+    if (forward.length === 0) {
+      tokens.push({ text: "{", position }, { text: "}", position });
+      return;
+    }
+    if (topLevel) this.validateShowArgumentRest(forward);
+    if (this.restIsSingleGroup(forward)) tokens.push(...forward);
+    else tokens.push({ text: "{", position }, ...forward, { text: "}", position });
+  }
+
   private protectArguments(control: string, count: 1 | 2 | 3 | 6): void {
     // LaTeX collects arguments before expansion. An unindexed radical scans a math field instead.
     const tokens: MacroToken[] = [];
@@ -4270,6 +4296,25 @@ class MacroExpander {
         continue;
       }
       const start = this.take();
+      const primitiveArgControl = Object.prototype.hasOwnProperty.call(mathTextAccents, control.slice(1));
+      // Primitive arguments expand boundary controls before reading the next group.
+      if (primitiveArgControl &&
+        (start.text === "\\expandafter" || start.text === "\\noexpand" || start.text === "\\show")) {
+        if (start.text === "\\show") {
+          this.dropComments();
+          this.pending.pop();
+        } else if (start.text === "\\noexpand") {
+          this.noexpand();
+        } else {
+          this.expandAfter();
+        }
+        i--;
+        continue;
+      }
+      if (control === "\\raisebox" && i === 0 &&
+        (start.text === "\\show" || start.text === "\\expandafter" || start.text === "\\noexpand")) {
+        throw new ParseError("Invalid size: '" + start.text + "'", start.position);
+      }
       if (!primitiveArguments) {
         if ((control === "\\boxed" || control === "\\substack") && start.text === "\\show") {
           throw new ParseError("Unexpected argument boundary control after " + control, start.position);
@@ -4289,25 +4334,32 @@ class MacroExpander {
           continue;
         }
         if (control === "\\text" && start.text === "\\show") {
+          const scoped = this.takeScopedShowRest();
+          if (scoped !== undefined) {
+            if (!scoped.some((token) => token.comment === undefined && token.text !== " ")) {
+              this.skipCurrentControl = true;
+              this.pushShowArgument(tokens, start.position, [], false);
+            } else {
+              this.pushShowArgument(tokens, start.position, scoped, false);
+            }
+            continue;
+          }
           const rest = this.pending.splice(0).reverse();
           if (!rest.some((token) => token.comment === undefined && token.text !== " ")) {
             this.skipCurrentControl = true;
             tokens.push({ text: "{", position: start.position }, { text: "}", position: start.position });
           } else {
-            this.validateShowArgumentRest(rest);
-            if (this.restIsSingleGroup(rest)) tokens.push(...rest);
-            else tokens.push(
-              { text: "{", position: start.position }, ...rest, { text: "}", position: start.position },
-            );
+            this.pushShowArgument(tokens, start.position, rest, true);
           }
           continue;
         }
         if (control === "\\hphantom") {
           const expanded = this.expandBoundaryShowPrefix([start]);
           if (expanded !== undefined) {
-            const rest = this.pending.splice(0).reverse();
+            const scoped = this.takeScopedShowRest();
+            const rest = scoped ?? this.pending.splice(0).reverse();
             if (rest.some((token) => token.comment === undefined && token.text !== " ")) {
-              this.validateShowArgumentRest(rest);
+              if (scoped === undefined) this.validateShowArgumentRest(rest);
               this.skipCurrentControl = true;
               const pos = start.position;
               tokens.push(
@@ -4317,7 +4369,7 @@ class MacroExpander {
               );
               continue;
             }
-            this.pending.push(...rest.reverse());
+            if (scoped === undefined) this.pending.push(...rest.reverse());
           }
         }
         if (start.text === "\\expandafter") {
@@ -4334,15 +4386,13 @@ class MacroExpander {
           continue;
         }
         if (start.text === "\\show") {
-          const rest = this.pending.splice(0).reverse();
-          this.validateShowArgumentRest(rest);
-          if (this.restIsSingleGroup(rest)) {
-            tokens.push(...rest);
-          } else {
-            tokens.push(
-              { text: "{", position: start.position }, ...rest, { text: "}", position: start.position },
-            );
+          const scoped = this.takeScopedShowRest();
+          if (scoped !== undefined) {
+            this.pushShowArgument(tokens, start.position, scoped, false);
+            continue;
           }
+          const rest = this.pending.splice(0).reverse();
+          this.pushShowArgument(tokens, start.position, rest, true);
           continue;
         }
       }
@@ -4541,6 +4591,11 @@ class MacroExpander {
             }
           }
         }
+      }
+      if (value === "\\hspace" && !token.frozen && !this.inUrlContent() &&
+        (this.peek() === "\\show" || this.peek() === "\\expandafter" ||
+          this.peek() === "\\noexpand")) {
+        throw new ParseError("Invalid size: '\\relax'", token.position);
       }
       const rawTail = backslash && !this.inUrlContent() ? this.rawCommandTail(value) : null;
       let emitted = rawTail === null ? value : value + rawTail;
