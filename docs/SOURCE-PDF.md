@@ -1544,8 +1544,35 @@ bookmarks, document metadata and opening views. A flat bookmark accepts a named
 accepts `/Fit` and `/XYZ` views and three-number annotation
 borders. Link annotations can use `/Action << /S /GoTo /D (name) >>` to
 refer to a named destination defined in the document. Nested bookmarks,
-other annotation actions, article threads and forms remain unsupported through
-PostScript pdfmark.
+other annotation actions and forms remain unsupported through PostScript
+pdfmark.
+
+Article threads use `/ARTICLE` pdfmark beads with a required `/Title` byte
+string (1 through 255 bytes), a required four-number `/Rect`, and an optional
+one-based `/Page`. A bead without `/Page` must run on an active page; a bead
+with `/Page` may appear anywhere in the document and contributes to that page's
+`/B` array. Beads with the same `/Title` join one circular `/V`/`/N` chain with
+`/P` page and `/R` rectangle records, and only the first bead of the chain
+carries `/T`, matching pdfTeX's thread object forms. The optional `/Page` and
+`/B` page arrays are resolved after page shipping, including forward and
+backward references. The catalog `/Threads` array lists pdfmark threads in
+creation order, so article index zero is the first distinct title encountered.
+The first bead may carry `Author`, `Subject`, `Keywords`, `Creator`, `Producer`,
+`CreationDate`, `ModDate`, `Trapped /True|/False|/Unknown`, and extra ASCII
+text metadata names (up to 64 bytes, excluding dictionaries as values) in the
+thread `/I` information dictionary; metadata on later beads is rejected.
+`/Action /Article` accepts `/Dest` as the thread title byte string or a
+nonnegative zero-based article index, plus an optional `/File` remote PDF file
+string. `/ANN` link annotations and flat `/OUT` bookmarks accept that article
+action, and also accept a `/Thread` action dictionary as
+`<< /Subtype /Thread /D ... [/F (file)] >>` or the same form with `/S /Thread`
+(optional `/Type /Action` is preserved). Local title and index actions resolve
+to declared article threads and emit the article title string or thread
+dictionary reference; remote `/File` actions emit `/F` and the string or
+integer index without creating fallback threads. Mixing pdfmark article beads
+with native `\pdfthread` marks is rejected. `/Thread` action fields other than
+`/Subtype` or `/S`, `/D`, `/F`, and `/Type` (including `/B` and `/Next`) remain
+outside this bounded form.
 
 During setup before the first paint or page, `setpagedevice` accepts `/DocumentUUID` and
 `/InstanceUUID` strings containing 1–39 ASCII letters, digits, periods,

@@ -858,6 +858,7 @@ struct PackedObject {
     compression: PdfStreamCompression,
 }
 
+#[derive(Clone, Copy)]
 enum Location {
     Free,
     File(usize),
@@ -1012,6 +1013,56 @@ impl Pdf {
 
     fn finish(self) -> Result<Vec<u8>, String> {
         self.finish_with_info(None)
+    }
+
+    fn extend_object(&mut self, number: u32, entries: &[u8]) -> Result<(), String> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let location = self
+            .locations
+            .get(number as usize)
+            .cloned()
+            .ok_or_else(|| format!("PDF object {number} does not exist"))?;
+        match location {
+            Location::Free => Err(format!(
+                "PDF object {number} is free and cannot be extended"
+            )),
+            Location::Packed(index) => {
+                let body = &mut self.packed[index].body;
+                let suffix = b" >>\n";
+                if !body.ends_with(suffix) {
+                    return Err(format!(
+                        "PDF object {number} cannot be extended after a stream body"
+                    ));
+                }
+                let position = body.len() - suffix.len();
+                body.splice(position..position, entries.iter().copied());
+                Ok(())
+            }
+            Location::File(offset) => {
+                let marker = b" >>\nendobj\n";
+                let relative = self.bytes[offset..]
+                    .windows(marker.len())
+                    .position(|window| window == marker)
+                    .ok_or_else(|| {
+                        format!("PDF object {number} is not a direct dictionary object")
+                    })?;
+                let position = offset + relative;
+                let next_object = position + marker.len();
+                self.bytes
+                    .splice(position..position, entries.iter().copied());
+                let inserted = entries.len();
+                for location in &mut self.locations {
+                    if let Location::File(offset) = location
+                        && *offset >= next_object
+                    {
+                        *offset += inserted;
+                    }
+                }
+                Ok(())
+            }
+        }
     }
 
     fn extend_catalog(&mut self, entries: &[u8]) {
@@ -1218,6 +1269,27 @@ mod serialization_tests {
             "A#20#23#2F#25#28#29#3C#3E#5B#5D#7B#7D#00#FF"
         );
         assert_eq!(pdf_name(""), "LatechFont");
+    }
+
+    #[test]
+    fn extend_object_updates_direct_and_packed_dictionaries() {
+        for compression in [PdfObjectCompression::Disabled, PdfObjectCompression::Native] {
+            let mut pdf = Pdf::new(&PdfSettings {
+                object_compression: compression,
+                ..Default::default()
+            });
+            pdf.object(1, b"<< /Type /Catalog /Pages 2 0 R >>\n");
+            pdf.object(2, b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>\n");
+            pdf.object(
+                3,
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>\n",
+            );
+            pdf.extend_object(3, b" /B [ 4 0 R ]").unwrap();
+            pdf.object(4, b"<< /Type /Bead >>\n");
+            let bytes = pdf.finish().unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(text.contains("/B [ 4 0 R ] >>"), "{text}");
+        }
     }
 
     #[test]

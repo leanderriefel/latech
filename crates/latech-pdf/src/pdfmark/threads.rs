@@ -6,6 +6,7 @@ use latech_core::pdf_objects::PdfEntries;
 use latech_core::{PdfThreadAction, PdfThreadDestination, PdfThreadKey};
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::rc::Rc;
 
 #[derive(Clone, Copy)]
 pub(super) enum ThreadSlot {
@@ -28,10 +29,19 @@ struct ThreadEntry {
     beads: Vec<ThreadBead>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ThreadOrder {
+    #[default]
+    Unset,
+    Native,
+    Article,
+}
+
 #[derive(Default)]
 pub(super) struct ThreadTable {
     entries: Vec<ThreadEntry>,
     indices: BTreeMap<PdfThreadKey, usize>,
+    order: ThreadOrder,
 }
 
 impl ThreadTable {
@@ -39,7 +49,20 @@ impl ThreadTable {
         self.entries.is_empty()
     }
 
+    fn require_order(&mut self, article: bool) -> Result<(), String> {
+        match (self.order, article) {
+            (ThreadOrder::Unset, true) => self.order = ThreadOrder::Article,
+            (ThreadOrder::Unset, false) => self.order = ThreadOrder::Native,
+            (ThreadOrder::Article, true) | (ThreadOrder::Native, false) => {}
+            (ThreadOrder::Article, false) | (ThreadOrder::Native, true) => {
+                return Err("cannot mix pdfTeX threads and pdfmark articles".into());
+            }
+        }
+        Ok(())
+    }
+
     pub fn reserve_key(&mut self, key: PdfThreadKey, next: &mut u32) -> Result<(), String> {
+        self.require_order(false)?;
         if self.indices.contains_key(&key) {
             return Ok(());
         }
@@ -80,6 +103,63 @@ impl ThreadTable {
         Ok(id)
     }
 
+    pub fn add_article_bead(
+        &mut self,
+        key: PdfThreadKey,
+        attributes: Option<PdfEntries>,
+        page_index: usize,
+        rect: [f64; 4],
+        next: &mut u32,
+    ) -> Result<u32, String> {
+        self.require_order(true)?;
+        let existing = self.indices.get(&key).copied();
+        if let Some(index) = existing {
+            if attributes.is_some() {
+                return Err("pdfmark /ARTICLE metadata is only allowed on the first bead".into());
+            }
+            let id = allocate_id(next)?;
+            let rect_id = allocate_id(next)?;
+            self.entries[index].beads.push(ThreadBead {
+                id,
+                rect_id: Some(rect_id),
+                page_index,
+                rect,
+            });
+            return Ok(id);
+        }
+        let id = allocate_id(next)?;
+        let bead_id = allocate_id(next)?;
+        let rect_id = allocate_id(next)?;
+        let index = self.entries.len();
+        self.indices.insert(key.clone(), index);
+        self.entries.push(ThreadEntry {
+            id,
+            key,
+            attributes,
+            beads: vec![ThreadBead {
+                id: bead_id,
+                rect_id: Some(rect_id),
+                page_index,
+                rect,
+            }],
+        });
+        Ok(bead_id)
+    }
+
+    pub fn article_id_at(&self, index: u32) -> Option<u32> {
+        if self.order != ThreadOrder::Article {
+            return None;
+        }
+        self.entries.get(index as usize).map(|entry| entry.id)
+    }
+
+    pub fn article_id_by_title(&self, title: &[u8]) -> Option<u32> {
+        if self.order != ThreadOrder::Article {
+            return None;
+        }
+        self.id_for(&PdfThreadKey::Named(Rc::from(title)))
+    }
+
     pub fn ensure_action(
         &mut self,
         action: &PdfThreadAction,
@@ -97,6 +177,7 @@ impl ThreadTable {
         if self.indices.contains_key(&key) {
             return Ok(());
         }
+        self.require_order(false)?;
         let rect = first_page_rect.ok_or("PDF thread action requires a shipped page")?;
         let id = allocate_id(next)?;
         let bead_id = allocate_id(next)?;
@@ -215,8 +296,14 @@ impl ThreadTable {
 
     pub fn write_array(&self, id: u32, pdf: &mut Pdf) {
         let mut body = b"[".to_vec();
-        for entry in self.entries.iter().rev() {
-            put!(body, " {} 0 R", entry.id);
+        if self.order == ThreadOrder::Article {
+            for entry in &self.entries {
+                put!(body, " {} 0 R", entry.id);
+            }
+        } else {
+            for entry in self.entries.iter().rev() {
+                put!(body, " {} 0 R", entry.id);
+            }
         }
         body.extend_from_slice(b" ]\n");
         pdf.object(id, &body);

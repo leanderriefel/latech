@@ -22,7 +22,7 @@ use latech_core::{
     PdfAnnotationAdditionalAction, PdfDestinationKey, PdfJavaScriptAction, PdfJavaScriptSource,
     PdfLaunchTarget, PdfLinkSubtype, PdfLinkTarget, PdfPageDestination, PdfRemoteFile,
     PdfResetFormAction, PdfSetOcgStateAction, PdfSubmitFormAction, PdfSubmitFormFile,
-    PdfThreadAction, PdfThreadDestination, PdfThreadKey, PdfUriTarget,
+    PdfThreadAction, PdfThreadBead, PdfThreadDestination, PdfThreadKey, PdfUriTarget,
     pdf_catalog::StartView,
     pdf_objects::{DestinationObject, PdfEntries, RemoteDestinationObject},
 };
@@ -116,7 +116,12 @@ pub(super) enum PdfMark {
     ThreadBead {
         page_index: usize,
         rect: [f64; 4],
-        bead: std::rc::Rc<latech_core::PdfThreadBead>,
+        bead: std::rc::Rc<PdfThreadBead>,
+    },
+    ArticleBead {
+        page_index: usize,
+        rect: [f64; 4],
+        bead: std::rc::Rc<PdfThreadBead>,
     },
     Destination(Vec<u8>, Destination),
     NumericDestination(u32, Destination),
@@ -184,8 +189,21 @@ pub(super) enum LinkTarget {
     ResetForm(PdfResetFormAction),
     SubmitForm(PdfSubmitFormAction),
     Thread(PdfThreadAction),
+    Article(ArticleAction),
     ActionObject(u32),
     Viewer(latech_core::PdfViewerAction),
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum ArticleDestination {
+    Title(Vec<u8>),
+    Index(u32),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ArticleAction {
+    pub destination: ArticleDestination,
+    pub file: Option<Vec<u8>>,
 }
 
 impl LinkTarget {
@@ -540,6 +558,10 @@ fn write_action_dict(
             require_no_structure()?;
             write_thread_action(body, action, threads, objects)?;
         }
+        LinkTarget::Article(action) => {
+            require_no_structure()?;
+            write_article_action(body, action, threads)?;
+        }
         LinkTarget::JavaScript(action) => {
             require_no_structure()?;
             body.extend_from_slice(b" /S /JavaScript /JS ");
@@ -641,6 +663,40 @@ fn write_thread_action(
         validate_bead_object(bead, objects, "")?;
         let id = objects.resolve(bead)?;
         put!(out, " /B {id} 0 R");
+    }
+    Ok(())
+}
+
+fn write_article_action(
+    out: &mut Vec<u8>,
+    action: &ArticleAction,
+    threads: &ThreadTable,
+) -> Result<(), String> {
+    if let Some(file) = &action.file {
+        out.extend_from_slice(b" /F ");
+        string(out, file);
+    }
+    out.extend_from_slice(b" /S /Thread /D ");
+    match &action.destination {
+        ArticleDestination::Title(title) => {
+            if action.file.is_none() && threads.article_id_by_title(title).is_none() {
+                return Err(format!(
+                    "undefined pdfmark article thread name {:?}",
+                    String::from_utf8_lossy(title)
+                ));
+            }
+            string(out, title);
+        }
+        ArticleDestination::Index(index) => {
+            if action.file.is_some() {
+                put!(out, "{index}");
+            } else {
+                let id = threads
+                    .article_id_at(*index)
+                    .ok_or_else(|| format!("undefined pdfmark article index {index}"))?;
+                put!(out, "{id} 0 R");
+            }
+        }
     }
     Ok(())
 }
@@ -1426,10 +1482,17 @@ enum AnnotationEntry {
     Generic(Annotation),
 }
 
+struct ArticleBeadMark {
+    page_index: usize,
+    rect: [f64; 4],
+    bead: std::rc::Rc<PdfThreadBead>,
+}
+
 #[derive(Default)]
 pub(super) struct MarkWriter {
     annotations: Vec<(u32, AnnotationEntry)>,
     threads: ThreadTable,
+    article_beads: Vec<ArticleBeadMark>,
     destinations: BTreeMap<Vec<u8>, Destination>,
     numeric_destinations: BTreeMap<u32, Destination>,
     structure_destinations: BTreeMap<PdfDestinationKey, (StructureDestinationTarget, View)>,
@@ -1524,6 +1587,17 @@ impl MarkWriter {
                         next,
                     )?;
                     thread_ids.push(id);
+                }
+                PdfMark::ArticleBead {
+                    page_index,
+                    rect,
+                    bead,
+                } => {
+                    self.article_beads.push(ArticleBeadMark {
+                        page_index,
+                        rect,
+                        bead,
+                    });
                 }
                 PdfMark::Destination(name, destination) => {
                     if self.destinations.len() + self.numeric_destinations.len() >= 4095 {
@@ -1772,6 +1846,26 @@ impl MarkWriter {
                 catalog.extend_from_slice(b" /AcroForm ");
                 catalog.extend_from_slice(&acro_form);
             }
+        }
+        let mut article_pages: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
+        for article in std::mem::take(&mut self.article_beads) {
+            if pages.get(article.page_index).is_none() {
+                return Err(format!(
+                    "pdfmark /ARTICLE page {} has no shipped page",
+                    article.page_index + 1
+                ));
+            }
+            let id = self.threads.add_article_bead(
+                article.bead.key.clone(),
+                article.bead.attributes.clone(),
+                article.page_index,
+                article.rect,
+                next,
+            )?;
+            article_pages
+                .entry(article.page_index)
+                .or_default()
+                .push(id);
         }
         let mut threads = std::mem::take(&mut self.threads);
         self.register_thread_references(&mut threads, objects, next, first_page_rect)?;
@@ -2076,6 +2170,15 @@ impl MarkWriter {
             pdf.object_at_level(id, &body, latech_core::PdfObjectCompression::DocumentInfo);
             Some(id)
         };
+        for (page_index, bead_ids) in article_pages {
+            let page_id = pages[page_index].0;
+            let mut entries = b" /B [".to_vec();
+            for id in bead_ids {
+                put!(entries, " {id} 0 R");
+            }
+            entries.extend_from_slice(b" ]");
+            pdf.extend_object(page_id, &entries)?;
+        }
         pdf.extend_catalog(&catalog);
         pdf.finish_with_info(info_id)
     }
