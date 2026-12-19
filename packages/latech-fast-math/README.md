@@ -49,7 +49,9 @@ try {
 `renderToString` returns a complete `<math>` element as a string and works in
 Node.js. `render` replaces the contents of an HTML element after a successful
 parse. Inline rendering is the default. Set `displayMode: true` for block
-rendering and display-style operator limits.
+rendering and display-style operator limits. Set `trust: true` or pass a
+predicate function to enable links, HTML attributes, and images as described
+under [trusted commands](#trusted-urls-html-attributes-and-images).
 
 ## Supported input
 
@@ -63,6 +65,9 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Variables, numbers, arithmetic and comparisons | `x`, `3.14`, `+`, `-`, `\times`, `\cdot`, `\pm`, `\leq`, `\neq`, `\approx` |
 | Groups, scripts and primes | `{x+y}^2`, `x_i^2`, `f''(x)` |
 | Local and global macros | `\def\sq#1{(#1)^2}\sq{x+y}`, `\newcommand{\norm}[1]{\left\lVert #1\right\rVert}\norm x`, `\gdef\a{x}\a`, `\edef\b{\a}\b`, `\let\c=\frac\c12`, `\futurelet\a\b xy`, `\noexpand\a`, `\def\a{x}\def\b{y}\expandafter\a\b` |
+| Macro tools and package logos | `\TeX`, `\LaTeX`, `\KaTeX`, `\char65`, `\char"1F600`, `\@ifstar{a}{b}*`, `\@ifnextchar x{a}{b}y`, `\@firstoftwo{a}{b}`, `\@secondoftwo{a}{b}` |
+| Bra-ket notation | `\bra{x}`, `\ket{x}`, `\braket{x|y}`, `\Bra{x}`, `\Ket{x}`, `\Braket{x|y}`, `\Set{a|b}`, `\set{a}` |
+| Trusted URLs, HTML attributes, and images | `\href{https://example.com}{x}`, `\url{https://example.com}`, `\htmlClass{c}{x}`, `\htmlId{id}{x}`, `\htmlStyle{color:red}{x}`, `\htmlData{a=b}{x}`, `\includegraphics[width=2em]{img.png}` with `trust: true` |
 | Math style choices | `\mathchoice{D}{T}{S}{SS}` |
 | Font selection | `\mathbf{x}`, `\mathit{x}`, `\mathsf{x}`, `\mathtt{x}`, `\mathcal{F}`, `\mathbb{R}`, `\mathfrak{g}`, `\mathscr{L}`, `\mathsfit{x}`, `\mathnormal{x}`, `\boldsymbol{\alpha}`, `\bm{x+y}` |
 | Style and font declarations | `\displaystyle\frac12`, `{\scriptstyle x}`, `\rm x+\bf y`, `\sf x`, `\tt x`, `\it x`, `\cal A` |
@@ -96,6 +101,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Extended symbols and spacing | `\square`, `\blacksquare`, `\measuredangle`, `\therefore`, `\owns`, `\eqsim`, `\bigsqcup`, `\oiint`, `\space`, `\nobreakspace`, `\allowbreak` |
 | Local operator declarations | `\DeclareMathOperator{\rank}{rank}\rank A`, `\DeclareMathOperator*{\argmax}{arg\,max}\argmax_x f(x)` |
 | Accents and spacing | `\hat{x}`, `\vec{v}`, `\overline{AB}`, `\underline{x}`, `\'{e}`, `\~x`, `\textcircled{x}`, `\,`, `\!`, `\quad` |
+| Unicode accents and operator labels | `é`, `x` + U+0301, `i` + U+0301, `\text{é}`, `\mathbf{é}`, `\operatorname{é}`, `\operatorname{😀}`, `\operatorname{x😀y}` |
 | Fixed accents | `\acute{x}`, `\grave{x}`, `\breve{x}`, `\check{x}`, `\mathring{x}`, `\dddot{x}`, `\ddddot{x}` |
 | Stretchy accents | `\widecheck{ABC}`, `\utilde{abc}`, `\overgroup{a+b}`, `\undergroup{a+b}` |
 | Arrow accents | `\overrightarrow{AB}`, `\overleftarrow{AB}`, `\overleftrightarrow{AB}`, `\Overrightarrow{AB}`, `\overleftharpoon{AB}`, `\overrightharpoon{AB}`, `\underrightarrow{AB}`, `\underleftarrow{AB}`, `\underleftrightarrow{AB}` |
@@ -173,6 +179,58 @@ box command and its argument to attach a script to the box itself, as in
 `\mathrm` sets Latin letters upright. `\text` accepts plain text groups
 with escaped TeX punctuation, such as `\text{A \& B}`.
 Several common symbols also work directly as Unicode, such as `π`, `∞` and `≤`.
+
+Precomposed Unicode letters with supported combining accents, such as `é`,
+`Ü`, `ά`, `ő`, and `ǘ`, decompose into their base symbol and accent marks in
+both math and text mode. The marks use the same accents as `\'`, `\~`, `\^`,
+`\u`, `\v`, `\.`, `\"`, `\r`, `\H`, `\c`, and `\=`, including multiple marks
+stacked in source order (`x` plus U+0301 plus U+0308). Supported combining
+marks after an ASCII letter, digit, operator, or symbol are also accepted, as
+in `x` plus U+0301, `1` plus U+0301, or `∞` plus U+0301. As in KaTeX, accented
+`i` and `j` use dotless bases. In math mode, the double-acute and cedilla marks
+fall back to the literal labels `\H` and `\c` inside `mo` because KaTeX's
+MathML builder has no math accent glyph entry for those two marks; text groups
+use the usual `˝` and `¸` glyphs. Unknown combining marks and a combining mark
+without a base raise a `ParseError`.
+
+## Trusted URLs, HTML attributes, and images
+
+Trust-gated KaTeX commands parse and validate their arguments in every mode,
+but only emit their active MathML when the `trust` option is `true` or a
+predicate returns true for the command context. Untrusted commands render
+KaTeX's red unsupported-command marker
+`<mstyle mathcolor="#cc0000"><mtext>\href</mtext></mstyle>` with the command
+name. The predicate receives `{ command, ... }`; URL commands include `url`
+and a derived `protocol` (`_relative` for relative URLs), HTML commands include
+`class`, `id`, `style`, or `attributes`, and a URL with a malformed protocol is
+rejected before the predicate runs.
+
+- `\href{url}{body}` adds `href="url"` to the root MathML element of the math
+  body, wrapping multi-token bodies in `mrow`. `\url{url}` emits a monospace
+  `mtext` with the URL, turning spaces into no-break spaces, and `\url{}` emits
+  an empty `mrow` carrying `href=""`.
+- URLs accept escaped TeX punctuation `\#`, `\$`, `\%`, `\&`, `\~`, `\_`,
+  `\^`, `\{`, and `\}`; other backslashes stay literal. Braced URL groups may
+  contain nested braces, while `\href` and `\url` also accept one unbraced
+  token.
+- `\htmlClass`, `\htmlId`, `\htmlStyle`, and `\htmlData` parse their raw
+  attribute group and body. `\htmlData` splits comma-separated `key=value`
+  items, trims keys, and uses `{,}` to escape a literal comma. A missing equals
+  sign raises a `ParseError` even when untrusted. KaTeX's MathML output drops
+  these HTML attributes and returns the body; the attributes remain available
+  to the trust predicate.
+- `\includegraphics[options]{src}` accepts optional `alt`, `width`, `height`,
+  and `totalheight` entries. Widths and heights default to no width and
+  `0.9em` height; bare numbers default to `bp`. Length units `pt`, `bp`, `pc`,
+  `mm`, `cm`, `in`, `dd`, `cc`, `nd`, `nc`, `sp`, `px`, `em`, `ex`, and `mu`
+  are supported and converted to `em` in the rendered `<mglyph>`. The `alt`
+  default strips the path and extension, and `totalheight` adds `valign` and
+  adjusts `height`. Invalid keys, sizes, or units raise a `ParseError` before
+  the trust check.
+- `\href`, `\url`, and the `\html*` commands also work inside text groups.
+  Trusted `\href` and `\html*` keep their parsed body text, and trusted `\url`
+  keeps its monospace link. `\includegraphics` is available only in math mode,
+  as in KaTeX.
 
 ## Fonts, styles, colors, and symbols
 
@@ -276,17 +334,22 @@ Operator labels accept braced math-mode content or one unbraced math token.
 Braced labels accept symbols such as `\alpha`, fractions and scripts, nested
 text commands and text accents such as `\operatorname{\text{\'{e}}}`,
 math-mode text accents such as `\operatorname{\'{e}}`, colors, and grouping.
+Labels also accept supported Unicode accented letters and arbitrary Unicode tokens
+such as emoji: `\operatorname{é}`, `\operatorname{😀}`, `\operatorname{x😀y}`,
+and `\operatorname*{😀}` flatten or preserve their nested math MathML in the
+same way as KaTeX. Unicode tokens are flattened into the identifier text and
+may appear inside fractions or radicals in a label.
 Unbraced arguments consume one token, so `\operatorname x`,
-`\operatorname\alpha`, `\operatorname1`, and `\operatorname x^2` work,
-while commands that need their own arguments, such as `\operatorname\sqrt2`
-or `\operatorname\frac12`, are rejected as in KaTeX. All-text labels flatten
-into one normal identifier as in KaTeX; empty text groups inside a label keep
-an empty `mrow` wrapper (`\operatorname{\text{}}`), and complex labels keep
-their nested MathML inside the identifier. Ordinary spaces inside a label
-disappear. Use `\,` for a thin space, `\;` or `\:` for larger spaces, or
-`\ ` for a word space. The browser draws explicit spaces with Unicode spacing
-characters. Labels that only use the older text-label commands, such as
-`\operatorname{\textdegree}`, keep their previous rendering.
+`\operatorname\alpha`, `\operatorname1`, `\operatorname😀`, and
+`\operatorname x^2` work, while commands that need their own arguments, such
+as `\operatorname\sqrt2` or `\operatorname\frac12`, are rejected as in KaTeX.
+All-text labels flatten into one normal identifier as in KaTeX; empty text
+groups inside a label keep an empty `mrow` wrapper (`\operatorname{\text{}}`),
+and complex labels keep their nested MathML inside the identifier. Ordinary
+spaces inside a label disappear. Use `\,` for a thin space, `\;` or `\:` for
+larger spaces, or `\ ` for a word space. The browser draws explicit spaces
+with Unicode spacing characters. Labels that only use the older text-label
+commands, such as `\operatorname{\textdegree}`, keep their previous rendering.
 
 To reuse a name, put the declaration before its first use in the expression.
 The control word must be new. The declaration follows the same scope rules
@@ -481,10 +544,24 @@ Even rows hold cells and horizontal arrows; odd rows hold vertical arrows and
 empty cells. Rows end with `\\`, `\cr`, or `\crcr`, and a final row break is
 accepted before `\end{CD}`. The closing environment name must match `CD`.
 
+## Bra-ket notation
+
+The braket macros expand like their KaTeX definitions. `\bra{x}` and
+`\ket{x}` wrap the body in math inner padding with an angle bracket and a
+single bar; `\braket{x}` adds both angle brackets. `\Bra`, `\Ket`, `\Braket`,
+and `\Set` use stretchy fences and middle bars, while `\set` uses compact
+braces and thin spacing. Bars and double bars inside the body are handled as
+in KaTeX: `\braket{a|b}`, `\Braket{x|y}`, `\Set{a||b}`, and `\set{a|b}` all
+preserve the expected inner bar or double-bar symbols, with `\Braket` and
+`\Set` replacing `|` or `||` by their middle-bar forms. Each macro accepts a
+braced group or one unbraced token; a missing argument raises a `ParseError`.
+Scripts attach to the whole padded bra-ket expression.
+
 ## Local macros
 
 Define a control word before its first use in the same expression. Names use
-ASCII letters. Each render starts with the built-in commands. Braces,
+ASCII letters and `@`, matching KaTeX control words. Each render starts with
+the built-in commands. Braces,
 `\begingroup` and `\endgroup`, paired `\left` and `\right` delimiters, and table
 cells limit the lifetime of a definition.
 
@@ -538,6 +615,17 @@ macros and built-in aliases can be expanded this way, including inside
 exposed to that expansion raises a `ParseError`. `\noexpand\expandafter`
 behaves like `\relax`.
 
+The built-in macros include the package logos `\TeX`, `\LaTeX`, and `\KaTeX`,
+which render upright text in math and text groups. The macro argument tools
+`\@firstoftwo{a}{b}` and `\@secondoftwo{a}{b}` select one argument;
+`\@ifnextchar x{a}{b}` looks ahead past spaces without consuming the token;
+and `\@ifstar{a}{b}` checks for a trailing star. `\char` creates one character
+from a decimal number, `'` octal number, `"` hexadecimal number, or backtick
+literal, for example `\char65`, `\char'101`, `\char"41`, and `` \char`x ``. An
+out-of-range code point or malformed digit raises a `ParseError`. The internal
+`\@char{code}` command accepts a braced decimal code point and works in math
+and text groups. Raw Unicode text tokens also work inside operator labels.
+
 The renderer reserves structural commands such as `\frac`, `\left`, and
 `\begin`. It does not support category code changes, `\csname`, or general
 TeX execution. KaTeX 0.19.1 also rejects `\csname` as an undefined control
@@ -561,13 +649,16 @@ its row count, including horizontal rules. Row spacing is limited to
 
 Use the separate LaTech compiler for documents and broader TeX execution.
 Unsupported commands and unlisted environments raise a `ParseError`. Full
-KaTeX coverage is not implemented: trust-gated package commands such as
-`\href`, `\url`, `\htmlClass`, `\htmlData`, and `\includegraphics`,
-`\csname` and general TeX execution, top-level empty text groups that keep the
-legacy flattened `mtext` form (for example `\text{}`), raw Unicode accented
-letters and combining accents in math mode, and other unlisted KaTeX commands
-and packages remain outside this subset. Native MathML spacing and glyph
-metrics can vary by browser and installed math fonts.
+KaTeX coverage is not implemented: `\csname` and general TeX execution,
+top-level empty text groups that keep the legacy flattened `mtext` form (for
+example `\text{}`), arbitrary unmapped Unicode tokens outside operator labels
+(such as a bare emoji), combining accents on unknown precomposed bases outside
+KaTeX's `unicodeSymbols` table, and other unlisted KaTeX macros and packages
+such as `\TextOrMath`, `\message`, `\show`, `\blue`, `\red`, and other color
+shortcuts, enclosing or SVG-based commands, remain outside this subset.
+Macros inside raw HTML attribute arguments follow the renderer's source-wide
+macro expansion pass rather than KaTeX's literal token handling. Native MathML
+spacing and glyph metrics can vary by browser and installed math fonts.
 
 ## Feature checks
 

@@ -1592,6 +1592,240 @@ const textAccentParityCases = [
   String.raw`\'x\'y`,
 ];
 
+const TRUST_OPTIONS = { trust: true };
+expectMath(String.raw`\href{https://example.com}{x+y}`,
+  '<mrow href="https://example.com"><mi>x</mi><mo>+</mo><mi>y</mi></mrow>', TRUST_OPTIONS);
+expectMath(String.raw`\href{https://example.com}{x}^2`,
+  '<msup><mi href="https://example.com">x</mi><mn>2</mn></msup>', TRUST_OPTIONS);
+expectMath(String.raw`\href{}{}`, '<mrow href=""></mrow>', TRUST_OPTIONS);
+expectMath(String.raw`\href{a"b<c>d&e}{x}`,
+  '<mi href="a&quot;b&lt;c&gt;d&amp;e">x</mi>', TRUST_OPTIONS);
+expectMath(String.raw`\url{https://example.com/a b}`,
+  '<mtext mathvariant="monospace" href="https://example.com/a b">https://example.com/a\u00a0b</mtext>',
+  TRUST_OPTIONS);
+expectMath(String.raw`\url{a'b}`,
+  '<mtext mathvariant="monospace" href="a&#x27;b">a’b</mtext>', TRUST_OPTIONS);
+expectMath(String.raw`\url{}`, '<mrow href=""></mrow>', TRUST_OPTIONS);
+expectMath(String.raw`\htmlClass{foo bar}{x+y}`,
+  "<mrow><mi>x</mi><mo>+</mo><mi>y</mi></mrow>", TRUST_OPTIONS);
+expectMath(String.raw`\htmlId{myid}{x}`, "<mi>x</mi>", TRUST_OPTIONS);
+expectMath(String.raw`\htmlStyle{color:red}{x}`, "<mi>x</mi>", TRUST_OPTIONS);
+expectMath(String.raw`\htmlData{foo=bar,baz=qux}{x}`, "<mi>x</mi>", TRUST_OPTIONS);
+expectMath(String.raw`\includegraphics{image.png}`,
+  '<mglyph alt="image" height="0.9em" src="image.png"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\includegraphics[width=2em]{dir/image.png}`,
+  '<mglyph alt="image" height="0.9em" width="2em" src="dir/image.png"></mglyph>',
+  TRUST_OPTIONS);
+expectMath(String.raw`\includegraphics[alt=hi,height=2em,totalheight=3em,width=4pt]{img.png}`,
+  '<mglyph alt="hi" valign="-1em" height="3em" width="0.4em" src="img.png"></mglyph>',
+  TRUST_OPTIONS);
+expectMath(String.raw`\includegraphics[width=3mu]{x.png}`,
+  '<mglyph alt="x" height="0.9em" width="0.1667em" src="x.png"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\href{https://example.com}{x}`,
+  '<mstyle mathcolor="#cc0000"><mtext>\\href</mtext></mstyle>');
+expectMath(String.raw`\url{https://example.com}`,
+  '<mstyle mathcolor="#cc0000"><mtext>\\url</mtext></mstyle>');
+expectMath(String.raw`\htmlClass{c}{x}`,
+  '<mstyle mathcolor="#cc0000"><mtext>\\htmlClass</mtext></mstyle>');
+expectMath(String.raw`\includegraphics{x.png}`,
+  '<mstyle mathcolor="#cc0000"><mtext>\\includegraphics</mtext></mstyle>');
+expectMath(String.raw`\href{javascript&colon;x}{y}`,
+  '<mstyle mathcolor="#cc0000"><mtext>\\href</mtext></mstyle>', TRUST_OPTIONS);
+expectMath(String.raw`\htmlClass{foo bar}{x}`,
+  '<mstyle mathcolor="#cc0000"><mtext>\\htmlClass</mtext></mstyle>');
+
+const trustEvents = [];
+const trustOutput = renderToString(
+  String.raw`\href{https://example.com}{x}\url{/rel}\htmlClass{a b}{y}\htmlData{k=v}{z}\includegraphics{w.png}`,
+  {
+    trust: (context) => {
+      trustEvents.push(context);
+      return context.command !== "\\htmlData";
+    },
+  },
+);
+checks++;
+deepStrictEqual(trustEvents, [
+  { command: "\\href", url: "https://example.com", protocol: "https" },
+  { command: "\\url", url: "/rel", protocol: "_relative" },
+  { command: "\\htmlClass", class: "a b" },
+  { command: "\\htmlData", attributes: { "data-k": "v" } },
+  { command: "\\includegraphics", url: "w.png", protocol: "_relative" },
+]);
+checks += 4;
+ok(trustOutput.includes('href="https://example.com"'));
+ok(trustOutput.includes('href="/rel"'));
+ok(trustOutput.includes('<mstyle mathcolor="#cc0000"><mtext>\\htmlData</mtext></mstyle>'));
+ok(trustOutput.includes('src="w.png"'));
+
+expectError(String.raw`\htmlData{foo}{x}`,
+  "\\htmlData key/value 'foo' missing equals sign", 0);
+expectError(String.raw`\htmlData{a=b,,c=d}{x}`,
+  "\\htmlData key/value '' missing equals sign", 0);
+expectError(String.raw`\includegraphics[bad=1]{x.png}`,
+  "Invalid key: 'bad' in \\includegraphics.", 0);
+expectError(String.raw`\includegraphics[width=bad]{x.png}`,
+  "Invalid size: 'bad' in \\includegraphics", 34);
+expectError(String.raw`\includegraphics[width=2zz]{x.png}`,
+  "Invalid unit: 'zz' in \\includegraphics.", 34);
+expectError(String.raw`\href{a}`, "Expected a math argument", 8);
+expectError(String.raw`\url`, "Expected a URL", 4);
+expectError(String.raw`\includegraphics`, "Expected a URL", 16);
+
+expectMath(String.raw`\TeX`, "<mtext>TeX</mtext>");
+expectMath(String.raw`\LaTeX`, "<mtext>LaTeX</mtext>");
+expectMath(String.raw`\KaTeX`, "<mtext>KaTeX</mtext>");
+expectMath(String.raw`\text{\TeX}`, "<mtext>TeX</mtext>");
+expectMath(String.raw`\char65`, '<mi mathvariant="normal">A</mi>');
+expectMath(String.raw`\char"41`, '<mi mathvariant="normal">A</mi>');
+expectMath(String.raw`\char'101`, '<mi mathvariant="normal">A</mi>');
+expectMath("\\char`x", '<mi mathvariant="normal">x</mi>');
+expectMath(String.raw`\char48`, "<mn>0</mn>");
+expectMath(String.raw`\char"1F600`, '<mi mathvariant="normal">😀</mi>');
+expectMath(String.raw`\text{\char65}`, "<mtext>A</mtext>");
+expectMath(String.raw`\@ifstar{a}{b}*`, "<mi>a</mi>");
+expectMath(String.raw`\@ifstar{a}{b}x`, "<mi>b</mi><mi>x</mi>");
+expectMath(String.raw`\@ifnextchar x{a}{b}x`, "<mi>a</mi><mi>x</mi>");
+expectMath(String.raw`\@ifnextchar x{a}{b}y`, "<mi>b</mi><mi>y</mi>");
+expectMath(String.raw`\@firstoftwo{a}{b}`, "<mi>a</mi>");
+expectMath(String.raw`\@secondoftwo{a}{b}`, "<mi>b</mi>");
+expectMath(String.raw`\def\f#1{\@ifstar{#1}{no}}\f{a}*`, "<mi>a</mi>");
+expectMath(String.raw`\text{\@ifstar{a}{b}*}`, "<mtext>a</mtext>");
+expectMath(String.raw`\@char{65}`, '<mi mathvariant="normal">A</mi>');
+expectMath(String.raw`\bra{x}`,
+  '<mpadded><mo stretchy="false" lspace="0" rspace="0">⟨</mo><mrow><mi>x</mi></mrow>' +
+  '<mi mathvariant="normal">∣</mi></mpadded>');
+expectMath(String.raw`\bra{x+y}`,
+  '<mpadded><mo stretchy="false" lspace="0" rspace="0">⟨</mo><mrow><mi>x</mi><mo>+</mo>' +
+  '<mi>y</mi></mrow><mi mathvariant="normal">∣</mi></mpadded>');
+expectMath(String.raw`\bra{a|b}`,
+  '<mpadded><mo stretchy="false" lspace="0" rspace="0">⟨</mo><mrow><mi>a</mi>' +
+  '<mi mathvariant="normal">∣</mi><mi>b</mi></mrow><mi mathvariant="normal">∣</mi></mpadded>');
+expectMath(String.raw`\ket{x}`,
+  '<mpadded><mi mathvariant="normal">∣</mi><mrow><mi>x</mi></mrow>' +
+  '<mo stretchy="false" lspace="0" rspace="0">⟩</mo></mpadded>');
+expectMath(String.raw`\braket{x|y}`,
+  '<mpadded><mo stretchy="false" lspace="0" rspace="0">⟨</mo><mrow><mi>x</mi>' +
+  '<mi mathvariant="normal">∣</mi><mi>y</mi></mrow>' +
+  '<mo stretchy="false" lspace="0" rspace="0">⟩</mo></mpadded>');
+expectMath(String.raw`\Bra{x}`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" rspace="0">⟨</mo>' +
+  '<mi>x</mi><mo fence="true" stretchy="true" symmetric="true" form="postfix" lspace="0" rspace="0">∣</mo></mrow>');
+expectMath(String.raw`\Ket{x}`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" rspace="0">∣</mo>' +
+  '<mi>x</mi><mo fence="true" stretchy="true" symmetric="true" form="postfix" lspace="0" rspace="0">⟩</mo></mrow>');
+expectMath(String.raw`\Bra{a|b}`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" rspace="0">⟨</mo>' +
+  '<mi>a</mi><mi mathvariant="normal">∣</mi><mi>b</mi>' +
+  '<mo fence="true" stretchy="true" symmetric="true" form="postfix" lspace="0" rspace="0">∣</mo></mrow>');
+expectMath(String.raw`\Ket{a\|b}`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" rspace="0">∣</mo>' +
+  '<mi>a</mi><mi mathvariant="normal">∥</mi><mi>b</mi>' +
+  '<mo fence="true" stretchy="true" symmetric="true" form="postfix" lspace="0" rspace="0">⟩</mo></mrow>');
+expectMath(String.raw`\Braket{x|y}`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" rspace="0">⟨</mo>' +
+  '<mi>x</mi><mtext style="width:0.166667em">\u2009</mtext>' +
+  '<mo fence="true" lspace="0.05em" rspace="0.05em">|</mo>' +
+  '<mtext style="width:0.166667em">\u2009</mtext><mi>y</mi>' +
+  '<mo fence="true" stretchy="true" symmetric="true" form="postfix" lspace="0" rspace="0">⟩</mo></mrow>');
+expectMath(String.raw`\Braket{x||y}`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" rspace="0">⟨</mo>' +
+  '<mi>x</mi><mtext style="width:0.166667em">\u2009</mtext>' +
+  '<mo fence="true" lspace="0.05em" rspace="0.05em">|</mo>' +
+  '<mtext style="width:0.166667em">\u2009</mtext><mi>y</mi>' +
+  '<mo fence="true" stretchy="true" symmetric="true" form="postfix" lspace="0" rspace="0">⟩</mo></mrow>');
+expectMath(String.raw`\Set{a}`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" rspace="0">{</mo>' +
+  '<mtext>\u2005</mtext><mi>a</mi><mtext>\u2005</mtext>' +
+  '<mo fence="true" stretchy="true" symmetric="true" form="postfix" lspace="0" rspace="0">}</mo></mrow>');
+expectMath(String.raw`\Set{a|b}`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" rspace="0">{</mo>' +
+  '<mtext>\u2005</mtext><mi>a</mi><mtext>\u2005\u200a</mtext>' +
+  '<mo fence="true" lspace="0.05em" rspace="0.05em">|</mo>' +
+  '<mtext>\u2005\u200a</mtext><mi>b</mi><mtext>\u2005</mtext>' +
+  '<mo fence="true" stretchy="true" symmetric="true" form="postfix" lspace="0" rspace="0">}</mo></mrow>');
+expectMath(String.raw`\Set{a||b}`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" rspace="0">{</mo>' +
+  '<mtext>\u2005</mtext><mi>a</mi><mtext>\u2005\u200a</mtext>' +
+  '<mo fence="true" lspace="0.05em" rspace="0.05em">∥</mo>' +
+  '<mtext>\u2005\u200a</mtext><mi>b</mi><mtext>\u2005</mtext>' +
+  '<mo fence="true" stretchy="true" symmetric="true" form="postfix" lspace="0" rspace="0">}</mo></mrow>');
+expectMath(String.raw`\Set{a|b||c}`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" rspace="0">{</mo>' +
+  '<mtext>\u2005</mtext><mi>a</mi><mtext>\u2005\u200a</mtext>' +
+  '<mo fence="true" lspace="0.05em" rspace="0.05em">|</mo>' +
+  '<mtext>\u2005\u200a</mtext><mi>b</mi><mi mathvariant="normal">∣</mi>' +
+  '<mi mathvariant="normal">∣</mi><mi>c</mi><mtext>\u2005</mtext>' +
+  '<mo fence="true" stretchy="true" symmetric="true" form="postfix" lspace="0" rspace="0">}</mo></mrow>');
+expectMath(String.raw`\set{a}`,
+  '<mo stretchy="false" lspace="0" rspace="0">{</mo><mtext style="width:0.166667em">\u2009</mtext>' +
+  '<mi>a</mi><mtext style="width:0.166667em">\u2009</mtext>' +
+  '<mo stretchy="false" lspace="0" rspace="0">}</mo>');
+expectMath(String.raw`\set{a|b}`,
+  '<mo stretchy="false" lspace="0" rspace="0">{</mo><mtext style="width:0.166667em">\u2009</mtext>' +
+  '<mi>a</mi><mo stretchy="false">∣</mo><mi>b</mi>' +
+  '<mtext style="width:0.166667em">\u2009</mtext>' +
+  '<mo stretchy="false" lspace="0" rspace="0">}</mo>');
+expectMath(String.raw`\set{a||b}`,
+  '<mo stretchy="false" lspace="0" rspace="0">{</mo><mtext style="width:0.166667em">\u2009</mtext>' +
+  '<mi>a</mi><mo stretchy="false">∣</mo><mi mathvariant="normal">∣</mi><mi>b</mi>' +
+  '<mtext style="width:0.166667em">\u2009</mtext>' +
+  '<mo stretchy="false" lspace="0" rspace="0">}</mo>');
+expectMath(String.raw`\bra{x}^2`,
+  '<msup><mpadded><mo stretchy="false" lspace="0" rspace="0">⟨</mo><mrow><mi>x</mi></mrow>' +
+  '<mi mathvariant="normal">∣</mi></mpadded><mn>2</mn></msup>');
+expectMath(String.raw`\braket{x}_1^2`,
+  '<msubsup><mpadded><mo stretchy="false" lspace="0" rspace="0">⟨</mo><mrow><mi>x</mi></mrow>' +
+  '<mo stretchy="false" lspace="0" rspace="0">⟩</mo></mpadded><mn>1</mn><mn>2</mn></msubsup>');
+expectError(String.raw`\char`, "Invalid base-10 digit EOF", 5);
+expectError(String.raw`\char-1`, "Invalid base-10 digit -", 5);
+expectError(String.raw`\char1114112`, "\\@char with invalid code point 1114112", 12);
+expectError(String.raw`\@char{abc}`, "\\@char has non-numeric argument", 7);
+expectError(String.raw`\@char{}`, "\\@char has non-numeric argument", 8);
+expectError(String.raw`\bra`, "Incomplete macro or argument", 4);
+expectError(String.raw`\@firstoftwo`, "Incomplete macro or argument", 12);
+expectError(String.raw`\@ifstar`, "Incomplete macro or argument", 8);
+expectError(String.raw`\@ifnextchar x`, "Incomplete macro or argument", 14);
+
+expectMath("é", '<mover accent="true"><mi>e</mi><mo>ˊ</mo></mover>');
+expectMath("x\u0301", '<mover accent="true"><mi>x</mi><mo>ˊ</mo></mover>');
+expectMath("i\u0301",
+  '<mover accent="true"><mi mathvariant="normal">ı</mi><mo>ˊ</mo></mover>');
+expectMath("e\u0301\u0308",
+  '<mover accent="true"><mover accent="true"><mi>e</mi><mo>ˊ</mo></mover><mo>¨</mo></mover>');
+expectMath("é^2",
+  '<msup><mover accent="true"><mi>e</mi><mo>ˊ</mo></mover><mn>2</mn></msup>');
+expectMath(String.raw`\mathbf{é}`,
+  '<mrow><mover accent="true"><mi mathvariant="bold">e</mi><mo>ˊ</mo></mover></mrow>');
+expectMath(String.raw`\mathrm{é}`,
+  '<mrow><mover accent="true"><mi mathvariant="normal">e</mi><mo>ˊ</mo></mover></mrow>');
+expectMath(String.raw`\text{é}`,
+  '<mover accent="true"><mtext>e</mtext><mo>ˊ</mo></mover>');
+expectMath(String.raw`\textbf{é}`,
+  '<mover accent="true"><mtext mathvariant="bold">e</mtext><mo>ˊ</mo></mover>');
+expectMath(String.raw`\text{aé}`,
+  '<mrow><mtext>a</mtext><mover accent="true"><mtext>e</mtext><mo>ˊ</mo></mover></mrow>');
+expectMath(String.raw`\operatorname{é}`,
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em"><mover accent="true">' +
+  '<mi mathvariant="normal">e</mi><mo>ˊ</mo></mover></mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectMath(String.raw`\operatorname{😀}`,
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">😀</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectMath(String.raw`\operatorname{x😀y}`,
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">x😀y</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectMath(String.raw`\operatorname{\text{😀}}`,
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">😀</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectMath(String.raw`\operatorname{\frac{😀}{2}}`,
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">' +
+  '<mfrac><mrow><mtext>😀</mtext></mrow><mrow><mn>2</mn></mrow></mfrac></mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectError("x\u0323", "Unknown accent '̣'", 1);
+expectError("\u0301", 'Unexpected character "́"', 0);
+expectError("\\text{é", "Expected }", 7);
+
 const errorParityCases = [
   [String.raw`\begin{align}a&=b\end{align}`, false],
   [String.raw`\begin{align*}a&=b\end{align*}`, false],
@@ -1666,6 +1900,166 @@ const errorParityCases = [
   [String.raw`\expandafter\expandafter\a\b`, false],
   [String.raw`\csname foo\endcsname`, false],
   [String.raw`\edef\a{\csname x\endcsname}\a`, false],
+  [String.raw`\htmlData{foo}{x}`, false],
+  [String.raw`\htmlData{a=b,,c=d}{x}`, false],
+  [String.raw`\includegraphics[bad=1]{x.png}`, false],
+  [String.raw`\includegraphics[width=bad]{x.png}`, false],
+  [String.raw`\includegraphics[width=2zz]{x.png}`, false],
+  [String.raw`\href{a}`, false],
+  [String.raw`\href{a}{x`, false],
+  [String.raw`\htmlClass{a}`, false],
+  [String.raw`\url`, false],
+  [String.raw`\url{a`, false],
+  [String.raw`\includegraphics`, false],
+  [String.raw`\char`, false],
+  [String.raw`\char-1`, false],
+  [String.raw`\char1114112`, false],
+  [String.raw`\@char{abc}`, false],
+  [String.raw`\@char{}`, false],
+  [String.raw`\@char{9999999}`, false],
+  [String.raw`\bra`, false],
+  [String.raw`\ket`, false],
+  [String.raw`\braket`, false],
+  [String.raw`\Bra`, false],
+  [String.raw`\Ket`, false],
+  [String.raw`\Braket`, false],
+  [String.raw`\Set`, false],
+  [String.raw`\set`, false],
+  [String.raw`\@firstoftwo`, false],
+  [String.raw`\@secondoftwo{a}`, false],
+  [String.raw`\@ifstar`, false],
+  [String.raw`\@ifstar{a}`, false],
+  [String.raw`\@ifnextchar x`, false],
+  [String.raw`\@ifnextchar`, false],
+  ["x\u0323", false],
+  ["\u0301", false],
+  ["é\u0323", false],
+  ["\\text{é", false],
+  [String.raw`\text{a \includegraphics{x.png} c}`, false],
+];
+
+const trustParityCases = [
+  String.raw`\href{https://example.com}{x}`,
+  String.raw`\href{https://example.com}{x+y}^2`,
+  String.raw`\href{a"b<c>d&e}{x}`,
+  String.raw`\href{javascript&colon;x}{y}`,
+  String.raw`\url{https://example.com/a~b}`,
+  String.raw`\url{a b}`,
+  String.raw`\url{a'b}`,
+  String.raw`\url{}`,
+  String.raw`\url a`,
+  String.raw`\url\alpha`,
+  String.raw`\htmlClass{foo bar}{x+y}`,
+  String.raw`\htmlId{myid}{x}`,
+  String.raw`\htmlStyle{color:red}{x}`,
+  String.raw`\htmlData{foo=bar,baz=qux}{x}`,
+  String.raw`\includegraphics{x.png}`,
+  String.raw`\includegraphics[width=2em]{a/b/image.png}`,
+  String.raw`\text{a \href{https://example.com}{b} c}`,
+  String.raw`\text{a \url{https://example.com} c}`,
+  String.raw`\text{a \htmlClass{c}{b} d}`,
+  String.raw`\text{a \htmlData{k=v}{b} d}`,
+];
+
+const trustedParityCases = [
+  String.raw`\href{https://example.com}{x}`,
+  String.raw`\href{https://example.com}{x+y}^2`,
+  String.raw`\href{}{}`,
+  String.raw`\href{a"b<c>d&e}{x}`,
+  String.raw`\href{a\#b\%c\~d}{x+y}`,
+  String.raw`\href{a{b}c}{x}`,
+  String.raw`\href{/relative}{y}`,
+  String.raw`\href{mailto:a@b}{y}`,
+  String.raw`\href{https://x}{x}_1^2`,
+  String.raw`\url{https://example.com/a~b}`,
+  String.raw`\url{a b}`,
+  String.raw`\url{a&b}`,
+  String.raw`\url{a'b}`,
+  String.raw`\url{a"b}`,
+  String.raw`\url{}`,
+  String.raw`\url a`,
+  String.raw`\url\alpha`,
+  String.raw`\htmlClass{foo bar}{x+y}`,
+  String.raw`\htmlId{myid}{x}`,
+  String.raw`\htmlStyle{color:red}{x+y}`,
+  String.raw`\htmlData{foo=bar,baz=qux}{x}`,
+  String.raw`\htmlData{{,}=x}{y}`,
+  String.raw`\includegraphics{image.png}`,
+  String.raw`\includegraphics[width=2em]{dir/image.png}`,
+  String.raw`\includegraphics[alt=hi,height=2em,totalheight=3em,width=4pt]{img.png}`,
+  String.raw`\includegraphics[width=10pt,height=20bp,totalheight=30mm]{a\b/c.png}`,
+  String.raw`\includegraphics[width=2ex]{x.png}`,
+  String.raw`\includegraphics[width=3mu]{x.png}`,
+  String.raw`\includegraphics[width=1px]{x.png}`,
+  String.raw`\includegraphics[width=-2em]{x.png}`,
+  String.raw`\includegraphics[width=0.5in]{x.png}`,
+  String.raw`\includegraphics[]{x}`,
+  String.raw`\includegraphics{x.png}^2`,
+  String.raw`\text{a \href{https://example.com}{b} c}`,
+  String.raw`\text{a \url{https://example.com} c}`,
+  String.raw`\text{a \htmlClass{c}{b} d}`,
+  String.raw`\text{a \htmlId{c}{b} d}`,
+  String.raw`\text{a \htmlStyle{color:red}{b} d}`,
+  String.raw`\text{a \htmlData{k=v}{b} d}`,
+  String.raw`\text{a \href{https://example.com}{b+c} d}`,
+];
+
+const macroToolParityCases = [
+  String.raw`\TeX`, String.raw`\LaTeX`, String.raw`\KaTeX`,
+  String.raw`\text{\TeX}`, String.raw`\text{\LaTeX}`, String.raw`\text{\KaTeX}`,
+  String.raw`\char65`, String.raw`\char"41`, String.raw`\char'101`,
+  "\\char`x", "\\char`\\@", String.raw`\char 65`, String.raw`\char"4G`,
+  String.raw`\char48`, String.raw`\char43`, String.raw`\char32`, String.raw`\char0`,
+  String.raw`\char"1F600`, String.raw`\char"2212`,
+  String.raw`\text{\char65}`, String.raw`\text{\char"20}`, String.raw`\text{\char"27}`,
+  String.raw`\@ifstar{a}{b}*`, String.raw`\@ifstar{a}{b}x`, String.raw`\@ifstar{a}{b} *`,
+  String.raw`\@ifnextchar x{a}{b}x`, String.raw`\@ifnextchar x{a}{b}y`,
+  String.raw`\@ifnextchar x{a}{b}`, String.raw`\@ifnextchar{xy}{a}{b}xy`,
+  String.raw`\def\s{*}\@ifnextchar *{a}{b}\s`,
+  String.raw`\@firstoftwo{a}{b}`, String.raw`\@firstoftwo{a}{b}{c}`,
+  String.raw`\@secondoftwo{a}{b}`,
+  String.raw`\text{\@ifstar{a}{b}*}`, String.raw`\text{\@ifnextchar x{a}{b}x}`,
+  String.raw`\def\f#1{\@ifstar{#1}{no}}\f{a}*`,
+  String.raw`\def\f#1{\@ifstar{#1}{no}}\f{a}x`,
+  String.raw`\def\f#1{\@ifnextchar x{#1}{no}}\f{a}x`,
+  String.raw`\def\f#1{\@ifnextchar x{#1}{no}}\f{a}y`,
+  String.raw`\@char{65}`, String.raw`\@char{0}`, String.raw`\@char{ 65 }`,
+  String.raw`\bra{x}`, String.raw`\bra{x+y}`, String.raw`\bra{a|b}`, String.raw`\bra x`,
+  String.raw`\ket{x}`, String.raw`\ket{a\|b}`, String.raw`\ket x`,
+  String.raw`\braket{x}`, String.raw`\braket{x+y}`, String.raw`\braket{a|b}`,
+  String.raw`\braket{a||b}`, String.raw`\braket{a\|b}`,
+  String.raw`\Bra{x}`, String.raw`\Bra{a|b}`, String.raw`\Bra{a\|b}`, String.raw`\Bra x`,
+  String.raw`\Ket{x}`, String.raw`\Ket{a|b}`, String.raw`\Ket{a\|b}`, String.raw`\Ket x`,
+  String.raw`\Bra{x}^2`, String.raw`\braket{x}_1^2`,
+  String.raw`\Braket{x}`, String.raw`\Braket{x|y}`, String.raw`\Braket{x||y}`,
+  String.raw`\Braket{x|y|z}`, String.raw`\Braket{x\|y}`, String.raw`\Braket{x y}`,
+  String.raw`\Braket x`,
+  String.raw`\Set{a}`, String.raw`\Set{a|b}`, String.raw`\Set{a||b}`,
+  String.raw`\Set{a|b|c}`, String.raw`\Set{a|b||c}`, String.raw`\Set x`,
+  String.raw`\set{a}`, String.raw`\set{a|b}`, String.raw`\set{a||b}`,
+  String.raw`\set{a|b|c}`, String.raw`\set{a\|b}`, String.raw`\set x`,
+];
+
+const unicodeParityCases = [
+  "é", "ñ", "ä", "ö", "ü", "Á", "Ω", "α", "ά", "ΐ", "č", "ř", "ž", "ő", "ű",
+  "ç", "ā", "ē", "ī", "ō", "ū", "ǖ", "ǘ", "ǚ", "ǜ", "ḉ", "ǡ", "ṍ",
+  "x\u0301", "α\u0301", "i\u0301", "j\u0302", "e\u0301\u0308", "q\u0301",
+  "x\u0301\u0308", "x\u0301\u0308\u0304", "1\u0301", "12\u0301",
+  "∞\u0301", "+\u0301",
+  "x^y\u0301", "x^{y\u0301}", "x_y\u0301", "x^1\u0301", "\\frac x\u0301 2",
+  "\\sqrt x\u0301", "\\mathbf x\u0301", "x^é",
+  "é^2", "é_1^2", String.raw`\sqrt{é}`, String.raw`\mathbf{é}`,
+  String.raw`\mathrm{é}`, String.raw`\frac{é}{2}`,
+  String.raw`\text{é}`, String.raw`\textbf{é}`, String.raw`\textit{é}`,
+  String.raw`\text{aé}`, String.raw`\text{é}^2`, String.raw`\textbf{a é b}`,
+  String.raw`\text{a é \textbf{b} c}`,
+  String.raw`\operatorname{é}`, String.raw`\operatorname{\text{é}}`,
+  String.raw`\operatorname{😀}`, String.raw`\operatorname{😀}^2`,
+  String.raw`\operatorname*{😀}`, String.raw`\operatorname{x😀y}`,
+  String.raw`\operatorname{x😀y}^2`, String.raw`\operatorname{\text{😀}}`,
+  String.raw`\operatorname{\frac{😀}{2}}`, String.raw`\operatorname{\sqrt{é}}`,
+  String.raw`\operatorname é`, String.raw`\operatorname 😀`,
+  String.raw`\operatorname{😀}_1^2`,
 ];
 
 const parityCases = [
@@ -1674,6 +2068,9 @@ const parityCases = [
   ...macroParityCases,
   ...operatorParityCases,
   ...textAccentParityCases,
+  ...trustParityCases,
+  ...macroToolParityCases,
+  ...unicodeParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,
@@ -1921,10 +2318,10 @@ if (katexEntry) {
   }
 
   let parityChecks = 0;
-  function checkParity(source, displayMode) {
-    const ours = renderToString(source, { displayMode });
+  function checkParity(source, displayMode, extraOptions = {}) {
+    const ours = renderToString(source, { displayMode, ...extraOptions });
     const theirs = katex.renderToString(source, {
-      displayMode, output: "mathml", throwOnError: true, strict: false,
+      displayMode, output: "mathml", throwOnError: true, strict: false, ...extraOptions,
     });
     deepStrictEqual(
       normalizedTree(parseMath(ours)),
@@ -1936,6 +2333,10 @@ if (katexEntry) {
   for (const source of parityCases) {
     checkParity(source, false);
     checkParity(source, true);
+  }
+  for (const source of trustedParityCases) {
+    checkParity(source, false, { trust: true });
+    checkParity(source, true, { trust: true });
   }
   for (const source of displayParityCases) checkParity(source, true);
   let errorParityChecks = 0;
