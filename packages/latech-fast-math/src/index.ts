@@ -4765,9 +4765,25 @@ class Parser {
     return undefined;
   }
 
+  private emptyInfixFraction(infix: InfixFraction): string {
+    const rule: FractionRule = infix === "over" ? "default" : "none";
+    const body = EMPTY_ROW + EMPTY_ROW;
+    if (typeof infix === "string") return fraction(body, rule);
+    return fraction(body, rule, infix[0], infix[1]);
+  }
+
+  private modMarkup(style: MathStyle): { prefix: string; atom: string } {
+    const spacing = (this.spacingStyle ?? style) <= MathStyle.Text ? 1 : 5;
+    const space = this.muSpaceMarkup(spacing, style);
+    return {
+      prefix: space + '<mo lspace="0.22em" rspace="0.22em">' + MOD_MARKUP + "</mo>",
+      atom: space,
+    };
+  }
+
   private readArgument(
     depth: number, font: MathFont, style: MathStyle, context = AtomContext.Argument,
-    allowDeclaration = true, primitive = false,
+    allowDeclaration = true, primitive = false, flat = false,
   ): string {
     this.checkDepth(depth);
     let code = this.source.charCodeAt(this.position);
@@ -4797,9 +4813,22 @@ class Parser {
       if (command?.kind === CommandKind.DotsOrd) {
         if (!this.preExpanded) throw new ParseError("Unsupported command \\@dotsord", start);
         this.mathPeriodOrd = true;
-        return this.readArgument(depth, font, style, context, allowDeclaration, primitive);
+        return this.readArgument(depth, font, style, context, allowDeclaration, primitive, flat);
       }
+      if (command?.kind === CommandKind.Not) return NOT_SLASH;
       if (command?.kind === CommandKind.Relax) return EMPTY_ROW;
+      if (!primitive && command?.kind === CommandKind.Infix) {
+        const infix = infixFractions.get(command.name);
+        if (infix !== undefined && infix !== "above") {
+          const content = this.emptyInfixFraction(infix);
+          return flat ? content : row(content);
+        }
+      }
+      if (!primitive && command?.kind === CommandKind.Mod) {
+        const mod = this.modMarkup(style);
+        const content = mod.prefix + mod.atom;
+        return flat ? content : row(content);
+      }
       if (allowDeclaration && command?.kind !== undefined) {
         const declaration = this.declarationArgumentMarkup(command.kind, command.name);
         if (declaration !== undefined) return declaration;
@@ -5196,7 +5225,7 @@ class Parser {
             if (token) {
               if (token[1] === "mn") return "<mi" + element.slice(3, -5) + "</mi>";
               if (token[1] === "mo" && token[2] === "" && token[3] === "⋅") return "<mi>⋅</mi>";
-              if (token[1] === "mi") return content;
+              if (token[1] === "mi") return content === NOT_SLASH ? "<mi>" + content + "</mi>" : content;
               if (token[1] === "mo") {
                 if (!element.includes("largeop=\"true\"") && !isBinRelMarkup(element)) {
                   return element.replace(/^<mo/, "<mi").replace(/<\/mo>$/, "</mi>");
@@ -5297,13 +5326,8 @@ class Parser {
           throw new ParseError("Expected a grouped argument for \\not", start);
         }
         return { declaration: "not" };
-      case CommandKind.Mod: {
-        const space = this.muSpaceMarkup(style <= MathStyle.Text ? 1 : 5, style);
-        return {
-          prefix: space + '<mo lspace="0.22em" rspace="0.22em">' + MOD_MARKUP + "</mo>",
-          atom: space,
-        };
-      }
+      case CommandKind.Mod:
+        return this.modMarkup(style);
       case CommandKind.OperatorName: {
         const star = name === "operatorname" && this.skipSpace() === Code.Star;
         if (star) this.position++;
@@ -5817,7 +5841,7 @@ class Parser {
       this.position++;
       return this.readList(End.Group, depth + 1, font, style);
     }
-    return this.readArgument(depth, font, style, AtomContext.Argument, allowDeclaration, primitive);
+    return this.readArgument(depth, font, style, AtomContext.Argument, allowDeclaration, primitive, true);
   }
 
   private atUnbracedRelax(): boolean {
@@ -6477,11 +6501,12 @@ class Parser {
         throw new ParseError("Unsupported command \\" +
           shortName(source.slice(start + 1, this.position)), start);
       }
+      if (command.kind === CommandKind.Relax) return EMPTY_ROW;
+      if (command.kind === CommandKind.Not) return NOT_SLASH;
       if ((typeof command.atom !== "string" && !primitiveArgumentCommands.has(command.name)) ||
         primitiveArgumentRejectCommands.has(command.name)) {
         throw new ParseError("Expected a group for \\mathchoice", start);
       }
-      if (command.kind === CommandKind.Relax) return EMPTY_ROW;
       const atom = this.readCommand(command, start, depth, font, style, AtomContext.Argument);
       if (typeof atom !== "string" &&
         ("infix" in atom || "declaration" in atom || "prefix" in atom)) {
@@ -8401,11 +8426,35 @@ class Parser {
   }
 
   private readAttCharCode(): number {
-    if (this.skipSpace() !== Code.OpenBrace) {
-      throw new ParseError("Expected a braced number for \\@char", this.position);
+    const { source } = this;
+    const first = this.skipSpace();
+    if (first !== Code.OpenBrace) {
+      if (first === End.Source || first === Code.CloseBrace || first === Code.Ampersand ||
+        isScript(first)) {
+        throw new ParseError("Expected a braced number for \\@char", this.position);
+      }
+      if (first === Code.Backslash) {
+        this.position++;
+        this.readControlName();
+        throw new ParseError("\\@char has non-numeric argument", this.position);
+      }
+      const start = this.position;
+      const point = source.codePointAt(start)!;
+      const character = String.fromCodePoint(point);
+      this.position = start + character.length;
+      if (this.position < source.length &&
+        isCombiningAccent(source.charCodeAt(this.position))) {
+        this.position++;
+        while (this.position < source.length &&
+          isCombiningAccent(source.charCodeAt(this.position))) {
+          this.position++;
+        }
+        throw new ParseError("\\@char has non-numeric argument", this.position);
+      }
+      if (character.length === 1 && isDigit(first)) return first - 48;
+      throw new ParseError("\\@char has non-numeric argument", this.position);
     }
     this.position++;
-    const { source } = this;
     const length = source.length;
     let number = "";
     while (this.position < length) {
@@ -8769,7 +8818,8 @@ function startsWithNonCharacterFunction(rawSource: string): boolean {
     end += point > 0xffff ? 2 : 1;
   }
   const kind = commandKinds[rawSource.slice(index + 1, end)];
-  return kind === CommandKind.BinRel || kind === CommandKind.HtmlMathml || kind === CommandKind.MathOp;
+  return kind === CommandKind.BinRel || kind === CommandKind.HtmlMathml ||
+    kind === CommandKind.Not || kind === CommandKind.MathOp;
 }
 
 function classifyBinRelArgument(rawSource: string, markup: string): "bin" | "rel" | null {
@@ -9020,6 +9070,17 @@ function mergeAdjacentNodes(body: string, blocked?: ReadonlySet<number>): string
       continue;
     }
     previousText = undefined;
+    if (merged.length && !blocked?.has(span.start)) {
+      const previousElement = merged[merged.length - 1]!;
+      if (previousElement === NOT_SLASH || /^<mi[^>]*>\u0338<\/mi>$/.test(previousElement)) {
+        const overlaid = /^<mo[^>]*>\u2061<\/mo>$/.test(element) ? undefined : overlayNot(element);
+        if (overlaid !== undefined) {
+          merged[merged.length - 1] = overlaid;
+          previous = undefined;
+          continue;
+        }
+      }
+    }
     const number = numberElement(element);
     if (number) {
       if (previous && !blocked?.has(span.start)) {

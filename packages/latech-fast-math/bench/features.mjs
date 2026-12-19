@@ -528,8 +528,9 @@ expectError(String.raw`\text{a \color{bad!}b}`, 'Invalid color "bad!"', 15);
 expectError(String.raw`\text{a $b}`, "Expected $", 11);
 expectError(String.raw`\text{a \(b}`, "Expected \\)", 12);
 expectError(String.raw`\text{a \) }`, "Unexpected \\)", 8);
-expectError(String.raw`\frac\not=x`, "Expected a grouped argument for \\not", 5);
-expectError(String.raw`\mathrm\not=`, "Expected a grouped argument for \\not", 7);
+expectMath(String.raw`\frac\not=x`,
+  '<mfrac><mi mathvariant="normal">\u0338</mi><mo>=</mo></mfrac><mi>x</mi>');
+expectMath(String.raw`\mathrm\not=`, "<mo>=\u0338</mo>");
 expectError(String.raw`\newcommand{\mathbf}{x}`, "Already defined \\mathbf", 12);
 expectMath(String.raw`\renewcommand{\color}{x}\color`, "<mi>x</mi>");
 expectMath(String.raw`\def\color{x}\color`, "<mi>x</mi>");
@@ -3814,6 +3815,50 @@ expectMath(String.raw`\textcolor{red}\dots`,
 expectMath(String.raw`\boxed\dots`,
   '<menclose notation="box"><mstyle scriptlevel="0" displaystyle="true">' +
   '<mrow><mo stretchy="false">…</mo></mrow></mstyle></menclose>');
+
+expectMath(String.raw`\@char65`,
+  '<mi mathvariant="normal">\u0006</mi><mn>5</mn>');
+expectMath(String.raw`\@char{65}`, '<mi mathvariant="normal">A</mi>');
+expectMath(String.raw`\text{\@char65}`, "<mtext>\u00065</mtext>");
+expectMath(String.raw`\@char31x`,
+  '<mi mathvariant="normal">\u0003</mi><mn>1</mn><mi>x</mi>');
+expectMath(String.raw`\frac\not2`,
+  '<mfrac><mi mathvariant="normal">\u0338</mi><mn>2</mn></mfrac>');
+expectMath(String.raw`\hat\not`,
+  '<mover accent="true"><mi mathvariant="normal">\u0338</mi>' +
+  '<mo stretchy="false">^</mo></mover>');
+expectMath(String.raw`\mathord\not`,
+  '<mi><mi mathvariant="normal">\u0338</mi></mi>');
+expectMath(String.raw`\frac\over2`,
+  '<mfrac><mrow><mfrac><mrow></mrow><mrow></mrow></mfrac></mrow><mn>2</mn></mfrac>');
+expectMath(String.raw`\frac2\over`,
+  '<mfrac><mn>2</mn><mrow><mfrac><mrow></mrow><mrow></mrow></mfrac></mrow></mfrac>');
+expectMath(String.raw`\frac\choose2`,
+  '<mfrac><mrow><mrow><mo fence="true" stretchy="true" symmetric="true" ' +
+  'form="prefix" lspace="0" rspace="0">(</mo><mfrac linethickness="0">' +
+  '<mrow></mrow><mrow></mrow></mfrac><mo fence="true" stretchy="true" ' +
+  'symmetric="true" form="postfix" lspace="0" rspace="0">)</mo></mrow></mrow>' +
+  "<mn>2</mn></mfrac>");
+expectMath(String.raw`\frac\bmod2`,
+  '<mfrac><mrow><mtext>\u200a</mtext><mo lspace="0.22em" rspace="0.22em">' +
+  '<mrow><mi mathvariant="normal">m</mi><mi mathvariant="normal">o</mi>' +
+  '<mi mathvariant="normal">d</mi></mrow></mo><mtext>\u200a</mtext></mrow>' +
+  "<mn>2</mn></mfrac>");
+expectMath(String.raw`\hat\bmod`,
+  '<mover accent="true"><mrow><mtext>\u200a</mtext>' +
+  '<mo lspace="0.22em" rspace="0.22em"><mrow><mi mathvariant="normal">m</mi>' +
+  '<mi mathvariant="normal">o</mi><mi mathvariant="normal">d</mi></mrow></mo>' +
+  '<mtext>\u200a</mtext></mrow><mo stretchy="false">^</mo></mover>');
+expectMath(String.raw`\frac{a\bmod b}{2}`,
+  '<mfrac><mrow><mi>a</mi><mtext>\u200a</mtext>' +
+  '<mo lspace="0.22em" rspace="0.22em"><mrow><mi mathvariant="normal">m</mi>' +
+  '<mi mathvariant="normal">o</mi><mi mathvariant="normal">d</mi></mrow></mo>' +
+  '<mtext>\u200a</mtext><mi>b</mi></mrow><mrow><mn>2</mn></mrow></mfrac>');
+expectMath(String.raw`\overset\bmod{a}`,
+  '<mi><mover><mo><mi>a</mi></mo><mrow><mtext>\u200a</mtext>' +
+  '<mo lspace="0.22em" rspace="0.22em"><mrow><mi mathvariant="normal">m</mi>' +
+  '<mi mathvariant="normal">o</mi><mi mathvariant="normal">d</mi></mrow></mo>' +
+  "<mtext>\u200a</mtext></mrow></mover></mi>");
 expectError(String.raw`\sqrt\enskip`,
   "Got function '\\enskip' with no arguments as argument", 5);
 expectError(String.raw`\mathord\negmedspace`,
@@ -5989,6 +6034,154 @@ const internalDotsErrorParityCases = [
   ["\\text{\\@dotsispacing}", true],
 ];
 
+const unbracedInfixRenderParityCases = [];
+{
+  const args = ["\\over", "\\atop", "\\choose", "\\brace", "\\brack"];
+  const contexts = [
+    (a) => `\\frac${a}2`, (a) => `\\frac2${a}`, (a) => `\\dfrac${a}2`, (a) => `\\tfrac${a}2`,
+    (a) => `\\binom${a}2`, (a) => `\\dbinom${a}2`, (a) => `\\tbinom${a}2`,
+    (a) => `\\cfrac${a}2`, (a) => `\\cfrac2${a}`,
+    (a) => `\\hat${a}`, (a) => `\\widehat${a}`, (a) => `\\overline${a}`, (a) => `\\underline${a}`,
+    (a) => `\\vec${a}`, (a) => `\\tilde${a}`, (a) => `\\acute${a}`, (a) => `\\grave${a}`,
+    (a) => `\\breve${a}`, (a) => `\\check${a}`, (a) => `\\mathring${a}`,
+    (a) => `\\overbrace${a}`, (a) => `\\underbrace${a}`, (a) => `\\overbracket${a}`,
+    (a) => `\\underbracket${a}`, (a) => `\\textcolor{red}${a}`, (a) => `\\boxed${a}`,
+    (a) => `\\cancel${a}`, (a) => `\\bcancel${a}`, (a) => `\\xcancel${a}`, (a) => `\\sout${a}`,
+    (a) => `\\phase${a}`, (a) => `\\phantom${a}`, (a) => `\\hphantom${a}`, (a) => `\\vphantom${a}`,
+    (a) => `\\smash${a}`, (a) => `\\mathbf${a}`, (a) => `\\mathrm${a}`, (a) => `\\mathit${a}`,
+    (a) => `\\mathsf${a}`, (a) => `\\mathtt${a}`, (a) => `\\mathcal${a}`, (a) => `\\mathbb${a}`,
+    (a) => `\\mathfrak${a}`, (a) => `\\mathnormal${a}`, (a) => `\\mathsfit${a}`,
+    (a) => `\\boldsymbol${a}`, (a) => `\\bm${a}`, (a) => `\\pmb${a}`, (a) => `\\vcenter${a}`,
+    (a) => `\\mathllap${a}`, (a) => `\\mathrlap${a}`, (a) => `\\mathclap${a}`,
+    (a) => `\\operatorname${a}`, (a) => `\\substack${a}`,
+    (a) => `\\overset{a}${a}`, (a) => `\\overset${a}{a}`, (a) => `\\underset{a}${a}`,
+    (a) => `\\underset${a}{a}`, (a) => `\\stackrel{a}${a}`, (a) => `\\stackrel${a}{a}`,
+    (a) => `\\xrightarrow${a}`, (a) => `\\xleftarrow${a}`, (a) => `\\sqrt[3]${a}`,
+    (a) => `\\html@mathml${a}{a+b}`, (a) => `\\@binrel{=}${a}`,
+    (a) => `\\genfrac{}{}{}{0}${a}{2}`, (a) => `\\genfrac{}{}{}{0}2${a}`,
+  ];
+  for (const context of contexts) {
+    for (const arg of args) unbracedInfixRenderParityCases.push(context(arg));
+  }
+  unbracedInfixRenderParityCases.push(
+    "\\def\\a{\\over}\\frac\\a2", "\\def\\a{\\over}\\hat\\a",
+    "\\def\\a{\\atop}\\frac{\\a}{2}", "\\def\\a{\\choose}\\sqrt[3]\\a",
+  );
+}
+
+const unbracedInfixErrorParityCases = [];
+{
+  const args = ["\\over", "\\atop", "\\choose", "\\brace", "\\brack", "\\above1pt"];
+  for (const arg of args) {
+    for (const context of [
+      (a) => `x^${a}`, (a) => `x_${a}`, (a) => `\\sqrt${a}`, (a) => `\\mathord${a}`,
+      (a) => `\\mathbin${a}`, (a) => `\\mathrel${a}`, (a) => `\\mathopen${a}`,
+      (a) => `\\mathclose${a}`, (a) => `\\mathpunct${a}`, (a) => `\\mathinner${a}`,
+      (a) => `\\mathop${a}`, (a) => `\\mathchoice${a}{a}{b}{c}`,
+    ]) unbracedInfixErrorParityCases.push(context(arg));
+    unbracedInfixErrorParityCases.push(`\\frac${arg}`);
+  }
+  unbracedInfixErrorParityCases.push("\\hat\\above1pt");
+}
+
+const unbracedNotRenderParityCases = [];
+{
+  const contexts = [
+    (a) => `\\frac${a}2`, (a) => `\\frac2${a}`, (a) => `\\dfrac${a}2`, (a) => `\\tfrac${a}2`,
+    (a) => `\\binom${a}2`, (a) => `\\dbinom${a}2`, (a) => `\\cfrac${a}{2}`,
+    (a) => `\\hat${a}`, (a) => `\\widehat${a}`, (a) => `\\overline${a}`, (a) => `\\underline${a}`,
+    (a) => `\\vec${a}`, (a) => `\\tilde${a}`, (a) => `\\acute${a}`, (a) => `\\grave${a}`,
+    (a) => `\\breve${a}`, (a) => `\\check${a}`, (a) => `\\mathring${a}`,
+    (a) => `\\overbrace${a}`, (a) => `\\underbrace${a}`, (a) => `\\overbracket${a}`,
+    (a) => `\\underbracket${a}`, (a) => `\\textcolor{red}${a}`, (a) => `\\boxed${a}`,
+    (a) => `\\cancel${a}`, (a) => `\\bcancel${a}`, (a) => `\\xcancel${a}`, (a) => `\\sout${a}`,
+    (a) => `\\phase${a}`, (a) => `\\phantom${a}`, (a) => `\\hphantom${a}`, (a) => `\\vphantom${a}`,
+    (a) => `\\smash${a}`, (a) => `\\mathbf${a}`, (a) => `\\mathrm${a}`, (a) => `\\mathit${a}`,
+    (a) => `\\mathsf${a}`, (a) => `\\mathtt${a}`, (a) => `\\mathcal${a}`, (a) => `\\mathbb${a}`,
+    (a) => `\\mathfrak${a}`, (a) => `\\mathnormal${a}`, (a) => `\\mathsfit${a}`,
+    (a) => `\\boldsymbol${a}`, (a) => `\\bm${a}`, (a) => `\\pmb${a}`, (a) => `\\vcenter${a}`,
+    (a) => `\\mathllap${a}`, (a) => `\\mathrlap${a}`, (a) => `\\mathclap${a}`,
+    (a) => `\\operatorname${a}`, (a) => `\\substack${a}`,
+    (a) => `\\overset{a}${a}`, (a) => `\\overset${a}{a}`, (a) => `\\underset{a}${a}`,
+    (a) => `\\underset${a}{a}`, (a) => `\\stackrel{a}${a}`, (a) => `\\stackrel${a}{a}`,
+    (a) => `\\xrightarrow${a}`, (a) => `\\xleftarrow${a}`, (a) => `\\sqrt${a}`,
+    (a) => `\\sqrt[3]${a}`, (a) => `x^${a}`, (a) => `x_${a}`, (a) => `\\mathord${a}`,
+    (a) => `\\mathbin${a}`, (a) => `\\mathrel${a}`, (a) => `\\mathopen${a}`,
+    (a) => `\\mathclose${a}`, (a) => `\\mathpunct${a}`, (a) => `\\mathinner${a}`,
+    (a) => `\\mathop${a}`, (a) => `\\mathchoice${a}{a}{b}{c}`, (a) => `\\html@mathml${a}{a+b}`,
+    (a) => `\\@binrel{=}${a}`, (a) => `\\genfrac{}{}{}{0}${a}{2}`,
+    (a) => `\\genfrac{}{}{}{0}2${a}`,
+  ];
+  for (const context of contexts) unbracedNotRenderParityCases.push(context("\\not"));
+  unbracedNotRenderParityCases.push(
+    "\\frac\\not=x", "\\mathrm\\not=", "\\mathrm\\not2", "\\mathrm\\not{x}",
+    "\\mathbb\\not=", "\\mathbf\\not=", "\\boldsymbol\\not=", "\\bm\\not=",
+    "\\boldsymbol{\\not}", "\\boldsymbol{\\not}=",
+    "\\frac\\not\\alpha", "\\frac\\not\\not2", "\\def\\a{\\not}\\frac\\a2",
+    "\\def\\a{\\not}\\hat\\a", "\\def\\a{\\not}\\mathord\\a",
+  );
+}
+
+const unbracedBmodRenderParityCases = [];
+{
+  const contexts = [
+    (a) => `\\frac${a}2`, (a) => `\\frac2${a}`, (a) => `\\dfrac${a}2`, (a) => `\\tfrac${a}2`,
+    (a) => `\\binom${a}2`, (a) => `\\dbinom${a}2`, (a) => `\\cfrac${a}{2}`,
+    (a) => `\\hat${a}`, (a) => `\\widehat${a}`, (a) => `\\overline${a}`, (a) => `\\underline${a}`,
+    (a) => `\\vec${a}`, (a) => `\\tilde${a}`, (a) => `\\acute${a}`, (a) => `\\grave${a}`,
+    (a) => `\\overbrace${a}`, (a) => `\\underbrace${a}`, (a) => `\\textcolor{red}${a}`,
+    (a) => `\\boxed${a}`, (a) => `\\cancel${a}`, (a) => `\\bcancel${a}`, (a) => `\\xcancel${a}`,
+    (a) => `\\sout${a}`, (a) => `\\phase${a}`, (a) => `\\phantom${a}`, (a) => `\\hphantom${a}`,
+    (a) => `\\vphantom${a}`, (a) => `\\smash${a}`, (a) => `\\mathbf${a}`, (a) => `\\mathrm${a}`,
+    (a) => `\\mathit${a}`, (a) => `\\mathsf${a}`, (a) => `\\mathtt${a}`, (a) => `\\mathcal${a}`,
+    (a) => `\\mathbb${a}`, (a) => `\\mathfrak${a}`, (a) => `\\mathnormal${a}`,
+    (a) => `\\mathsfit${a}`, (a) => `\\boldsymbol${a}`, (a) => `\\bm${a}`,
+    (a) => `\\operatorname${a}`, (a) => `\\substack${a}`,
+    (a) => `\\overset{a}${a}`, (a) => `\\overset${a}{a}`, (a) => `\\underset{a}${a}`,
+    (a) => `\\underset${a}{a}`, (a) => `\\stackrel{a}${a}`, (a) => `\\stackrel${a}{a}`,
+    (a) => `\\xrightarrow${a}`, (a) => `\\xleftarrow${a}`, (a) => `\\sqrt[3]${a}`,
+    (a) => `\\html@mathml${a}{a+b}`, (a) => `\\@binrel{=}${a}`,
+    (a) => `\\genfrac{}{}{}{0}${a}{2}`, (a) => `\\genfrac{}{}{}{0}2${a}`,
+  ];
+  for (const context of contexts) unbracedBmodRenderParityCases.push(context("\\bmod"));
+  unbracedBmodRenderParityCases.push(
+    "\\frac{a\\bmod b}{2}", "\\dfrac{a\\bmod b}{2}", "\\tfrac{a\\bmod b}{2}",
+    "\\frac{a\\bmod b}{\\frac{\\bmod}{2}}", "\\frac\\bmod\\bmod",
+    "\\def\\a{\\bmod}\\frac\\a2", "\\def\\a{\\bmod}\\hat\\a",
+    "\\def\\a{\\bmod}\\frac{\\a}{2}",
+  );
+}
+
+const unbracedBmodErrorParityCases = [];
+{
+  for (const context of [
+    (a) => `\\sqrt${a}`, (a) => `x^${a}`, (a) => `x_${a}`, (a) => `\\mathord${a}`,
+    (a) => `\\mathbin${a}`, (a) => `\\mathrel${a}`, (a) => `\\mathopen${a}`,
+    (a) => `\\mathclose${a}`, (a) => `\\mathpunct${a}`, (a) => `\\mathinner${a}`,
+    (a) => `\\mathop${a}`, (a) => `\\mathchoice${a}{a}{b}{c}`,
+  ]) unbracedBmodErrorParityCases.push(context("\\bmod"));
+  unbracedBmodErrorParityCases.push("\\frac\\bmod");
+}
+
+const unbracedAtcharRenderParityCases = [
+  "\\@char65", "\\@char 65", "\\@char12", "\\@char9", "\\@char31", "\\@char31x",
+  "\\@char{65}", "\\@char{ 65 }", "\\@char{6 5}", "\\@char{65}2", "\\@char{0}",
+  "\\@char{9}", "\\@char{1114111}", "\\text{\\@char65}", "\\text{\\@char 65}",
+  "\\text{a\\@char65b}", "\\text{\\@char{65}}", "\\text{\\@char{32}}", "\\textbf{\\@char65}",
+  "\\def\\a{\\@char65}\\a", "\\def\\a{\\@char65}\\hat\\a", "\\def\\a{6}\\@char\\a5",
+  "\\def\\a{6}\\@char{\\a}5", "{\\@char65}", "\\frac{\\@char65}{2}", "x^{\\@char65}",
+  "\\@char{65}{66}", "\\mathord{\\@char65}", "\\text{\\def\\a{\\@char65}\\a}",
+];
+
+const unbracedAtcharErrorParityCases = [
+  "\\@char", "\\@char x", "\\@char{x}", "\\@char{", "\\@char{65", "\\@char{}",
+  "\\@char{ }", "\\@char{1a}", "\\@char{1114112}", "\\@char{-1}", "\\@char+65",
+  "\\@char\"41", "\\@char\\alpha", "\\@char\\relax", "\\@char\\char54",
+  "x^\\@char65", "\\sqrt\\@char65", "\\hat\\@char65", "\\frac\\@char65 2",
+  "\\frac\\@char{65}2", "\\sqrt[3]\\@char65", "\\boxed\\@char65",
+  "\\text{\\@char}", "\\text{\\@char{x}}", "\\text{\\@char{", "\\text{\\@char65",
+];
+
 const spacingCommandErrorParityCases = [
   ["\\@hspace", false],
   ["\\@hspace{1pt", false],
@@ -6130,7 +6323,10 @@ errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParit
   ...operatorNameTextControlErrorParityCases,
   ...declarationArgumentErrorParityCases, ...braketInternalErrorParityCases,
   ...unbracedPrimitiveErrorParityCases, ...unbracedScannedErrorParityCases,
-  ...internalDotsErrorParityCases);
+  ...internalDotsErrorParityCases,
+  ...unbracedInfixErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...unbracedBmodErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...unbracedAtcharErrorParityCases.flatMap((source) => [[source, false], [source, true]]));
 displayParityCases.push(...textLigatureDisplayParityCases, ...tagInternalDisplayParityCases);
 
 const parityCases = [
@@ -6190,6 +6386,10 @@ const parityCases = [
   ...sizedSpacingParityCases,
   ...verbAndTextParityCases,
   ...unbracedRenderParityCases,
+  ...unbracedInfixRenderParityCases,
+  ...unbracedNotRenderParityCases,
+  ...unbracedBmodRenderParityCases,
+  ...unbracedAtcharRenderParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,

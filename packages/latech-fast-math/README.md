@@ -74,7 +74,13 @@ class commands, scripts, accents, `\textcolor`, and `\boxed`, including
 `\sqrt\enskip`, `\mathord\enskip`, `x^\enskip`, `\hat\@binrel{x}{y}`, and
 `\boxed\@char{65}`. Primitive argument positions accept supported dot macros,
 so `x^\dots`, `\sqrt\dots`, and `\mathord\dots` bind like KaTeX, while `.`
-keeps its existing frozen literal markup.
+keeps its existing frozen literal markup. Unbraced scanned arguments also
+follow KaTeX for infix fractions (`\over`, `\atop`, `\choose`, `\brace`,
+`\brack`), `\not`, and `\bmod`: they produce an empty fraction, a standalone
+combining slash, or style-aware `mod` spacing, while primitive positions such
+as `\sqrt\over` and `x^\bmod` reject. `\@char` accepts either a braced decimal
+code point or one unbraced token, so `\@char65` renders code point 6 followed
+by `5`.
 
 | Feature | Examples |
 | --- | --- |
@@ -82,7 +88,7 @@ keeps its existing frozen literal markup.
 | Groups, scripts and primes | `{x+y}^2`, `x_i^2`, `f''(x)` |
 | Unicode super/subscripts | `x²`, `x₁₂`, `x⁺⁻`, `x₂^3`, `x^2₃`, `\mathbf{x²}` |
 | Local and global macros | `\def\sq#1{(#1)^2}\sq{x+y}`, `\newcommand{\norm}[1]{\left\lVert #1\right\rVert}\norm x`, `\def1{a}1`, `\newcommand\x y\x`, `\gdef\a{x}\a`, `\edef\b{\a}\b`, `\let\c=\frac\c12`, `\futurelet\a\b xy`, `\noexpand\a`, `\def\a{x}\def\b{y}\expandafter\a\b`, `\def\frac{x}\frac`, `\def\a#1#{#1}\a 1{x}` |
-| Macro tools and package logos | `\TeX`, `\LaTeX`, `\KaTeX`, `\char65`, `\char"1F600`, `\@ifstar{a}{b}*`, `\@ifnextchar x{a}{b}y`, `\@firstoftwo{a}{b}`, `\@secondoftwo{a}{b}`, `\TextOrMath{text}{math}`, `\message{...}`, `\errmessage{...}`, `\show\alpha` |
+| Macro tools and package logos | `\TeX`, `\LaTeX`, `\KaTeX`, `\char65`, `\@char65`, `\char"1F600`, `\@ifstar{a}{b}*`, `\@ifnextchar x{a}{b}y`, `\@firstoftwo{a}{b}`, `\@secondoftwo{a}{b}`, `\TextOrMath{text}{math}`, `\message{...}`, `\errmessage{...}`, `\show\alpha` |
 | Quotes, spacing, and color shortcuts | `~`, `\lq`, `\rq`, `\aa`, `\AA`, `\angln`, `\enskip`, `\negmedspace`, `\negthickspace`, `\blue{x}`, `\red{x}`, `\kaGreen{x}` |
 | Unicode macro aliases | `ℬ`, `≘`, `‼`, `⟂`, `∷`, `⟦`, `↤`, `⦵`, `⋮`, `©`, `®` |
 | Bra-ket notation | `\bra{x}`, `\ket{x}`, `\braket{x|y}`, `\Bra{x}`, `\Ket{x}`, `\Braket{x|y}`, `\Set{a|b}`, `\set{a}` |
@@ -144,8 +150,11 @@ new list. Use braces to nest fractions, as in `{a\over b}\over c`.
 A second infix command in the same list raises a `ParseError`.
 
 `\atop` omits the fraction bar. The barless forms `\choose`, `\brace`, and
-`\brack` add parentheses, braces, and square brackets, respectively.
-`\above` takes a signed decimal length, optionally in braces. It accepts
+`\brack` add parentheses, braces, and square brackets, respectively. As an
+unbraced scanned argument, `\over`, `\atop`, `\choose`, `\brace`, and `\brack`
+produce an empty fraction with their delimiters and bar style as in KaTeX, so
+`\frac\over2` and `\hat\choose` match, while primitive positions such as
+`\sqrt\over` reject. `\above` takes a signed decimal length, optionally in braces. It accepts
 `pt`, `bp`, `pc`, `mm`, `cm`, `in`, `em`, `ex`, `mu`, `px`, `sp`, `dd`, `cc`, `nd`,
 and `nc`. A zero or negative length omits the bar. The size parser follows
 KaTeX: a braced value may contain spaces, comments, nested braces, or other
@@ -460,18 +469,22 @@ variants of `\big`, `\Big`, `\bigg`, and `\Bigg` size one delimiter at
 1.2em, 1.8em, 2.4em, or 3em; `.` denotes an empty delimiter.
 
 `\bmod`, `\mod`, `\pmod`, and `\pod` use style-dependent modular spacing, with
-`\pmod` and `\pod` adding parentheses. Braced multi-token arguments keep their
-outer group flattened inside the parentheses or trailing argument, so
-`\pmod{a b}`, `\pod{a b}`, and `\mod{a b}` match KaTeX; empty and `\relax`
-arguments omit the empty row. `\mod`, `\pmod`, and `\pod` expand like their
-KaTeX macros and consume one token or a brace group, so unbraced primitive
-arguments and script-only forms such as `\pod\frac12`, `\pmod\text{ab}`, and
-`\mod^2` follow KaTeX's expansion and spacing behavior. `\not` overlays a
-slash on the next symbol where
-possible, including a single grouped atom such as `\not{x}`, `\not{=}`, or
-`\not{\mathbf{x}}`, and otherwise places a combining slash before it; repeated
-`\not` commands accumulate slashes, and bare scripts attach to the slash as in
-`\not^2`.
+`\pmod` and `\pod` adding parentheses. `\bmod` also accepts unbraced scanned
+arguments and keeps the enclosing text or display spacing inside fractions,
+matching `\frac\bmod2`, `\hat\bmod`, and `\frac{a\bmod b}{2}`. Braced
+multi-token arguments keep their outer group flattened inside the parentheses
+or trailing argument, so `\pmod{a b}`, `\pod{a b}`, and `\mod{a b}` match
+KaTeX; empty and `\relax` arguments omit the empty row. `\mod`, `\pmod`, and
+`\pod` expand like their KaTeX macros and consume one token or a brace group,
+so unbraced primitive arguments and script-only forms such as `\pod\frac12`,
+`\pmod\text{ab}`, and `\mod^2` follow KaTeX's expansion and spacing behavior.
+`\not` overlays a slash on the next symbol where possible, including a single
+grouped atom such as `\not{x}`, `\not{=}`, or `\not{\mathbf{x}}`, and otherwise
+places a combining slash before it; repeated `\not` commands accumulate
+slashes, and bare scripts attach to the slash as in `\not^2`. As an unbraced
+scanned argument `\not` produces the standalone combining slash, and font
+arguments such as `\mathrm\not=` or `\boldsymbol\not` match KaTeX's slash
+overlay and wrapper behavior.
 
 The symbol tables include the common AMS relations, negated relations, arrows,
 harpoons, geometric and set symbols, and large operators such as `\bigsqcup`
@@ -976,8 +989,10 @@ and `\@ifstar{a}{b}` checks for a trailing star. `\char` creates one character
 from a decimal number, `'` octal number, `"` hexadecimal number, or backtick
 literal, for example `\char65`, `\char'101`, `\char"41`, and `` \char`x ``. An
 out-of-range code point or malformed digit raises a `ParseError`. The internal
-`\@char{code}` command accepts a braced decimal code point and works in math
-and text groups. Raw Unicode text tokens also work inside operator labels.
+`\@char{code}` command accepts a braced decimal code point or one unbraced
+token and works in math and text groups; `\@char{65}` renders `A`, while
+`\@char65` consumes `6` as code point 6 and leaves `5` in the list. Raw
+Unicode text tokens also work inside operator labels.
 
 The renderer starts with built-in commands available but allows local
 definitions to shadow them, including `\frac`, `\left`, and `\begin`. It does
@@ -1019,16 +1034,22 @@ and unbraced color arguments now follow KaTeX. Unbraced declaration arguments
 match across parser commands, while primitive argument positions and unbraced
 script bodies reject as in KaTeX. Unbraced text arguments accept spacing
 controls, declarations, `\vdots`, `\boxed` inside braced text groups, and
-`\verb` in braced text and unbraced math argument positions. `\Set`, `\set`,
+`\verb` in braced text and unbraced math argument positions. Unbraced scanned
+arguments for infix fractions (`\over`, `\atop`, `\choose`, `\brace`, `\brack`),
+`\not`, and `\bmod` now follow KaTeX, producing empty fractions, standalone
+combining slashes with font and class overlays, and style-aware modular
+spacing in fractions such as `\frac\bmod2` and `\frac{a\bmod b}{2}`; `\@char`
+also accepts one unbraced token so `\@char65` matches KaTeX. `\Set`, `\set`,
 and internal `\bra@set`/`\bra@ket` bodies now use style- and size-aware spacing,
 including `\Set\substack`, `\Set\tiny x`, and `\set\tiny x`; their internal
 helper names are not exposed directly, and math-class bodies such as
 `\Set\mathop x` reject like KaTeX. `\substack\relax` emits an empty table as in
 KaTeX. `\DeclareMathOperator` and optional default arguments for
 `\newcommand` remain package extensions that KaTeX 0.19.1 rejects. General TeX
-execution, `\csname`, category code changes, and arbitrary expansion quirks
-beyond the documented `\noexpand`, `\expandafter`, and trailing-token
-definition behavior remain unsupported. Adjacent text commands now merge into
+execution, `\csname`, category code changes, unbraced expansion-control
+arguments such as `\expandafter`, `\noexpand`, and `\show`, and arbitrary
+expansion quirks beyond the documented `\noexpand`, `\expandafter`, and
+trailing-token definition behavior remain unsupported. Adjacent text commands now merge into
 one `mtext` node where KaTeX does, except that adjacent text groups duplicated
 by a macro expansion keep separate `mtext` nodes for frozen differential
 compatibility. Generalized fraction math delimiters, style arguments, and size
@@ -1053,8 +1074,8 @@ dot macros across primitive and scanned argument positions, including
 `\sqrt\enskip`, `\mathord\enskip`, `x^\enskip`, `\hat\@binrel{x}{y}`,
 `\boxed\@char{65}`, and `x^\dots`. Older unbraced argument combinations that
 previously rendered in the frozen baseline keep that output for differential
-compatibility, such as `\hat\frac12`, `\sqrt\mathord{x}`, and `x^\sum`;
-unbraced `\@char65` still requires a braced code point. `\arraystretch`
+compatibility, such as `\hat\frac12`, `\sqrt\mathord{x}`, and `x^\sum`.
+`\arraystretch`
 remains a documented extension for table row stretching rather than a
 standalone KaTeX command. The optional centered `[c]` position
 on `aligned` and `gathered` remains a Latech extension. Frozen script grouping
