@@ -374,7 +374,16 @@ rejected before the predicate runs.
   absorbs `y`), `\url{a\expandafter} y`, `\url{a\noexpand} y`,
   `\url{a\nonumber} y` (which keeps `\gdef\@eqnsw{0}` in the URL),
   `\url{a\dots b}`, `\url{a\TeX b}`, `\href{a\dots b}{x}`, and
-  `\text{\url{a\show}} y`. A boundary control inside a nested URL can reject
+  `\text{\url{a\show}} y`. Spacing macros also expand before the URL text is
+  assembled: `\,`, `\thinspace`, `\enspace`, `\enskip`, `\negmedspace`,
+  `\negthickspace`, `\:`, `\;`, `\!`, and `\>` contribute their KaTeX macro
+  token text, including math-mode `\mskip`, text-mode `\kern`, and the
+  trailing `\enspace` space as a no-break space. For example, `\url{a\,b}`
+  renders `a\mskip+3mu\relaxb`, `\text{\url{a\,b}}` renders
+  `a\kern+.1667em\relaxb`, `\url{a\enspace b}` renders `a\kern.5em` followed
+  by a no-break space and `b`, and local macros that expand to those spacing
+  controls follow the same rules in `\url`, `\href`, and `\includegraphics`
+  arguments. A boundary control inside a nested URL can reject
   or absorb its surrounding argument just as in KaTeX. `%` is literal in a
   top-level braced URL argument.
 - `\htmlClass`, `\htmlId`, `\htmlStyle`, and `\htmlData` parse their raw
@@ -700,7 +709,19 @@ both `x` tokens, `\hspace*{1em x}x` emits the zero-size rule first,
 `{2em}` after it, and comments or `\relax` after the size stay hidden, as in
 `\hspace{1em%c` + newline + `x}x` and `\hspace{1em\relax}x`. In contrast,
 `\hspace{\relax1em}`, `\hspace{1.2.3em}x`, and `\hspace{1\,em}x` reject
-like KaTeX. `mu` widths scale with
+like KaTeX. A literal braced size argument still accepts a macro whose
+expansion begins with a braced group, as in
+`\def\a{{1em}}\kern{\a}x`, `\def\a{{{1em}}}\rule{\a}{1pt}x`, and
+`\def\a{{1em}}\hspace{{\a}}x`. When a macro token itself stands at an unbraced
+size argument and its expansion begins with a braced group (optionally after
+spaces or comments), KaTeX rejects that size, and Latech now shares the
+rejection with `Invalid size: '{'` at the expanding brace across `\kern`,
+`\mkern`, `\hskip`, `\mskip`, `\rule` width and height, `\raisebox`,
+`\genfrac` thickness, `\above`, and the `\hspace`, `\hspace*`, `\@hspace`, and
+`\@hspacer` forms, including parameterized, nested, `\edef`, `\let`, text-mode,
+fraction, script, operator-label, and table-cell expansions. For example,
+`\def\a{{1em}}\kern\a x`, `\def\a{{1em}}\hspace{\a}x`, and
+`\def\a{{1pt}}\raisebox\a{x}` reject like KaTeX. `mu` widths scale with
 script and scriptscript style, and the other units follow the current math
 style multiplier. Widths that match TeX space multiples render as the
 corresponding Unicode space in `<mtext>`, matching KaTeX. The spacing commands
@@ -1304,13 +1325,17 @@ tokens like KaTeX. Pre-existing exploratory
 parity differences remain for a standalone literal `.` outside dot-command
 expressions and decimal or comma punctuation grouping across groups such as
 `1.2.3` and `1{.}2`. Unlisted internal-command boundary interactions remain
-outside the documented subset. User macro expansions that begin with a braced
-group inside `\hspace` or `\hspace*` arguments, such as
-`\def\a{{1em}}\hspace{\a}x`, and other arbitrary expansion interactions
-beyond the documented spacing macros remain outside this slice. Raw macro
-expansion in URL arguments such as `\url{a\,b}` also remains outside the
-documented subset. Native MathML spacing and glyph metrics can vary
-by browser and installed math fonts.
+outside the documented subset. Macro-expanded braced groups in unbraced size
+arguments now reject like KaTeX across the documented spacing, rule, raisebox,
+genfrac, above, and hspace macros, while literal braced size arguments keep
+accepting nested macro braces. Built-in spacing macros and local spacing
+expansions now expand inside URL arguments, including `\url{a\,b}` and
+`\text{\url{a\,b}}`. Unbraced size macros that expand to plain number tokens
+without a leading braced group (for example `\def\a{1pt}\raisebox\a{x}` or
+`\def\a{1pt}\rule\a{1pt}x`), text-mode URL `%` interactions after an outer
+macro expansion, and other arbitrary expansion interactions beyond the
+documented controls remain outside the documented subset. Native MathML
+spacing and glyph metrics can vary by browser and installed math fonts.
 
 ## Feature checks
 

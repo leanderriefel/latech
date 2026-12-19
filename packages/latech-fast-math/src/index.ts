@@ -2060,6 +2060,7 @@ type MacroToken = {
   argSentinel?: boolean;
   rejectNoexpandBoundary?: boolean;
   urlArgument?: boolean;
+  sizeMacroArgument?: boolean;
   fromExpansion?: boolean;
   rawEnd?: boolean;
   comment?: string;
@@ -4450,6 +4451,10 @@ class MacroExpander {
       if (rejectNoexpandBoundary) open.rejectNoexpandBoundary = true;
       if (control === "\\url" || control === "\\includegraphics" ||
         (control === "\\href" && i === 0)) open.urlArgument = true;
+      if ((control === "\\raisebox" && i === 0) || (control === "\\genfrac" && i === 2)) {
+        // Keep the wrapped macro's braced expansion visible to size parsing.
+        open.sizeMacroArgument = true;
+      }
       tokens.push(open, start, close);
     } else {
       tokens.push(start);
@@ -4571,11 +4576,17 @@ class MacroExpander {
     positions: number[] | undefined;
     tableStretches: Map<number, number> | undefined;
     emptyTextGroups: Set<number> | undefined;
+    macroBraceStarts: Map<number, number> | undefined;
   } {
     let text = "";
     const positions: number[] | undefined = recordPositions ? [] : undefined;
     let tableStretches: Map<number, number> | undefined;
     let emptyTextGroups: Set<number> | undefined;
+    // KaTeX's size regex path expands a leading macro token; a first emitted
+    // "{" from that expansion rejects instead of parsing as a braced group.
+    let macroBraceStarts: Map<number, number> | undefined;
+    let macroHead = false;
+    let pendingSizeWrapper: number | undefined;
     let afterWord = false;
     let previousToken = "";
     const pending = this.pending;
@@ -4597,6 +4608,7 @@ class MacroExpander {
       if (!backslash && !token.frozen && this.hasNonControlMacros) {
         const macro = this.lookup(value);
         if (macro !== undefined) {
+          macroHead = true;
           this.expand(macro, token);
           continue;
         }
@@ -4607,17 +4619,28 @@ class MacroExpander {
             ? (this.rootNames !== undefined ? this.rootNames.get(value) : (value === this.singleName ? this.singleMacro : undefined))
             : this.lookup(value);
           if (macro !== undefined) {
+            macroHead = true;
             this.expand(macro, token);
             continue;
           }
           if (value === "\\hphantom" && this.currentMode() === "math" && hphantomMacro !== undefined) {
+            macroHead = true;
             this.expand(hphantomMacro, token);
             continue;
           }
           if (this.sizeExpansion) {
             const sizeMacro = sizeSpacingMacros!.get(value);
             if (sizeMacro !== undefined) {
+              macroHead = true;
               this.expand(sizeMacro, token);
+              continue;
+            }
+          }
+          if (this.inUrlContent()) {
+            const urlSpacing = sizeSpacingMacros!.get(value);
+            if (urlSpacing !== undefined) {
+              macroHead = true;
+              this.expand(urlSpacing, token);
               continue;
             }
           }
@@ -4628,10 +4651,12 @@ class MacroExpander {
           }
           const builtIn = value === "\\relax" ? undefined : builtinMacros?.get(value);
           if (builtIn !== undefined) {
+            macroHead = true;
             this.expand(builtIn, token);
             continue;
           }
           if (specialMacroNames.has(value)) {
+            macroHead = true;
             this.expandSpecial(token);
             continue;
           }
@@ -4639,6 +4664,7 @@ class MacroExpander {
             for (let i = this.scopeDepth; i >= 1; i--) {
               if (this.scopeTextArg[i]) this.scopeHadAssignment[i] = true;
             }
+            macroHead = true;
             this.expandAfter();
             continue;
           }
@@ -4783,6 +4809,20 @@ class MacroExpander {
         throw new ParseError("Expanded expression exceeds " + MAX_SOURCE_LENGTH + " UTF-16 code units",
           token.position);
       }
+      if (macroHead && value !== " " && emitted.length > 0) {
+        if (emitted.charCodeAt(0) === Code.OpenBrace) {
+          macroBraceStarts ??= new Map();
+          macroBraceStarts.set(text.length, text.length);
+          if (pendingSizeWrapper !== undefined) macroBraceStarts.set(pendingSizeWrapper, text.length);
+        }
+        macroHead = false;
+        pendingSizeWrapper = undefined;
+      } else if (value !== " " && emitted.length > 0 && pendingSizeWrapper !== undefined) {
+        pendingSizeWrapper = undefined;
+      }
+      if (token.sizeMacroArgument && emitted === "{" && value !== " ") {
+        pendingSizeWrapper = text.length;
+      }
       text += emitted;
       if (positions) {
         for (let i = 0; i < emitted.length; i++) positions.push(token.position + i);
@@ -4805,7 +4845,7 @@ class MacroExpander {
       throw new ParseError("Expected " + scopeEnd[this.scopeDepth], this.source.length);
     }
     if (positions) positions.push(this.source.length);
-    return { text, positions, tableStretches, emptyTextGroups };
+    return { text, positions, tableStretches, emptyTextGroups, macroBraceStarts };
   }
 }
 
@@ -6617,6 +6657,8 @@ class Parser {
     let code = this.source.charCodeAt(this.position);
     if (!(code > Code.Percent) || code === TEXT_SPACE_MARKER_CODE) code = this.skipSpace();
     if (code === Code.OpenBrace) {
+      const macroBrace = this.expansion?.macroBraceStarts?.get(this.position);
+      if (macroBrace !== undefined) throw new ParseError("Invalid size: '{'", macroBrace);
       this.position++;
       const scan = this.scanBracedLength(this.position);
       if (scan === undefined) throw new ParseError("Expected } after a length", this.source.length);
@@ -7078,6 +7120,8 @@ class Parser {
     this.skipSpace();
     const start = this.position;
     if (source.charCodeAt(this.position) === Code.OpenBrace) {
+      const macroBrace = this.expansion?.macroBraceStarts?.get(this.position);
+      if (macroBrace !== undefined) throw new ParseError("Invalid size: '{'", macroBrace);
       let p = this.position + 1;
       let depth = 1;
       let text = "";

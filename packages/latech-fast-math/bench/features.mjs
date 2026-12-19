@@ -4286,6 +4286,37 @@ expectError(String.raw`\genfrac{(}{)}{\char49em}{}{a}{b}`,
 expectError(String.raw`\hspace{1.2.3em}x`, "Expected a length with a unit", 8);
 expectError(String.raw`\hspace{\relax1em}x`, "Expected a length with a unit", 8);
 expectError(String.raw`\hspace{1\,em}x`, "Expected a length with a unit", 8);
+expectError(String.raw`\def\a{{1em}}\kern\a x`, "Invalid size: '{'", 7);
+expectError(String.raw`\def\a{{1em}}\hspace{\a}x`, "Invalid size: '{'", 7);
+expectError(String.raw`\def\a{{1em}}\hspace*{\a}x`, "Invalid size: '{'", 7);
+expectError(String.raw`\def\a{{1em}}\rule\a{1pt}x`, "Invalid size: '{'", 7);
+expectError(String.raw`\def\a{{1pt}}\raisebox\a{x}`, "Invalid size: '{'", 7);
+expectError(String.raw`\def\a{{1pt}}\genfrac{(}{)}\a{a}{b}{c}`, "Invalid size: '{'", 7);
+expectError(String.raw`\def\g#1{\kern#1}\def\a{{1em}}\g{\a}x`, "Invalid size: '{'", 24);
+expectError(String.raw`\def\a{{1em}}\above\a x`, "Invalid size: '{'", 7);
+expectMath(String.raw`\def\a{{1em}}\kern{\a}x`,
+  '<mspace width="1em"></mspace><mi>x</mi>');
+expectMath(String.raw`\def\a{{{1em}}}\rule{\a}{1pt}x`,
+  '<mpadded height="0em" voffset="0em"><mspace mathbackground="black" width="1em" ' +
+  'height="0.1em"></mspace></mpadded><mi>x</mi>');
+expectMath(String.raw`\def\a{{1em}}\hspace{{\a}}x`,
+  '<mspace width="1em"></mspace><mi>x</mi>');
+expectMath(String.raw`\url{a\,b}`,
+  '<mtext mathvariant="monospace" href="a\\mskip+3mu\\relaxb">a\\mskip+3mu\\relaxb</mtext>',
+  TRUST_OPTIONS);
+expectMath(String.raw`\text{\url{a\,b}}`,
+  '<mtext mathvariant="monospace" href="a\\kern+.1667em\\relaxb">a\\kern+.1667em\\relaxb</mtext>',
+  TRUST_OPTIONS);
+expectMath(String.raw`\url{a\enspace b}`,
+  '<mtext mathvariant="monospace" href="a\\kern.5em b">a\\kern.5em\u00a0b</mtext>',
+  TRUST_OPTIONS);
+expectMath(String.raw`\text{\url{a\enskip b}}`,
+  '<mtext mathvariant="monospace" href="a\\hskip.5em\\relaxb">a\\hskip.5em\\relaxb</mtext>',
+  TRUST_OPTIONS);
+expectMath(String.raw`\def\a{\,}\url{a\a b}`,
+  '<mtext mathvariant="monospace" href="a\\mskip+3mu\\relaxb">a\\mskip+3mu\\relaxb</mtext>',
+  TRUST_OPTIONS);
+expectMath(String.raw`\href{a\,b}{x}`, '<mi href="a\\mskip+3mu\\relaxb">x</mi>', TRUST_OPTIONS);
 
 const internalSymbolNames = [
   "@gvertneqq", "@lvertneqq", "@ngeqq", "@ngeqslant", "@nleqq", "@nleqslant",
@@ -9713,8 +9744,128 @@ const hspaceMacroErrorParityCases = [];
   }
 }
 
+const macroBracedSizeRenderParityCases = [];
+{
+  const bodies = ["{{1em}}", "{{{1em}}}", "{1em}", "{{1em}{2em}}", "1em x", "1em"];
+  for (const body of bodies) {
+    macroBracedSizeRenderParityCases.push(
+      `\\def\\a{${body}}\\kern{\\a}x`,
+      `\\def\\a{${body}}\\mkern{\\a}x`,
+      `\\def\\a{${body}}\\hskip{\\a}x`,
+      `\\def\\a{${body}}\\mskip{\\a}x`,
+      `\\def\\a{${body}}\\rule{\\a}{1pt}x`,
+      `\\def\\a{${body}}\\rule{1pt}{\\a}x`,
+      `\\def\\a{${body}}\\rule[1pt]{\\a}{2pt}x`,
+      `\\def\\a{${body}}\\raisebox{\\a}{x}`,
+      `\\def\\a{${body}}\\genfrac{(}{)}{\\a}{a}{b}{c}`,
+      `\\def\\a{${body}}\\hspace{{\\a}}x`,
+      `\\def\\a{${body}}\\hspace*{{\\a}}x`,
+      `\\def\\a{${body}}\\@hspace{{\\a}}x`,
+      `\\def\\a{${body}}\\text{a\\kern{\\a}b}`,
+      `\\def\\a{${body}}\\frac{\\kern{\\a}}{2}`,
+      `\\def\\a{${body}}\\text{a\\raisebox{\\a}{b}c}`,
+    );
+  }
+  for (const body of ["{{1em}}", "{{{1em}}}", "1em x", "{1em}"]) {
+    macroBracedSizeRenderParityCases.push(
+      `\\def\\g#1{\\kern{#1}}\\def\\a{${body}}\\g{\\a}x`,
+      `\\def\\g#1{\\hspace{{#1}}}\\def\\a{${body}}\\g{\\a}x`,
+    );
+  }
+  macroBracedSizeRenderParityCases.push("\\def\\a{{{1em}}}\\kern{%c\n\\a}x");
+}
+
+const macroBracedSizeErrorParityCases = [];
+{
+  const bodies = [
+    "{{1em}}", "{{{1em}}}", "{{1em}{2em}}", "{{}{1em}}", "{{1pt}}",
+    "{1em}", "{1pt}", "{{1em}{2em}}{3em}", "{{1em}} x", " {1em}",
+    "{{1em}} ", "%c\n{1em}",
+  ];
+  const singles = [
+    "\\kern\\a x", "\\mkern\\a x", "\\hskip\\a x", "\\mskip\\a x",
+    "\\rule\\a{1pt}x", "\\rule{1pt}\\a x", "\\rule[1pt]\\a{2pt}x",
+    "\\rule[1pt]{1pt}\\a x", "\\raisebox\\a{x}", "\\above\\a x",
+    "\\hspace\\a x", "\\hspace*\\a x", "\\@hspace\\a x", "\\@hspacer\\a x",
+    "\\hspace{\\a}x", "\\hspace*{\\a}x",
+    "\\text{a\\hspace{\\a}b}", "\\textbf{a\\hspace*{\\a}b}",
+    "\\operatorname{a\\hspace{\\a}b}", "\\frac{\\hspace{\\a}}{2}",
+    "x^{\\hspace{\\a}}", "\\begin{matrix}\\hspace{\\a}&b\\end{matrix}",
+    "\\frac{\\kern\\a}{2}", "x^{\\kern\\a}", "\\text{a\\kern\\a b}",
+    "\\frac{\\rule\\a{1pt}}{2}", "\\text{a\\rule\\a{1pt}b}",
+    "\\text{a\\raisebox\\a{b}c}",
+  ];
+  for (const body of bodies) {
+    for (const single of singles) {
+      macroBracedSizeErrorParityCases.push(`\\def\\a{${body}}${single}`);
+    }
+  }
+  const wrappers = [
+    (cmd) => `\\kern${cmd}x`, (cmd) => `\\mkern${cmd}x`,
+    (cmd) => `\\hskip${cmd}x`, (cmd) => `\\mskip${cmd}x`,
+    (cmd) => `\\rule${cmd}{1pt}x`, (cmd) => `\\rule{1pt}${cmd}x`,
+    (cmd) => `\\raisebox${cmd}{x}`, (cmd) => `\\above${cmd} x`,
+    (cmd) => `\\hspace{${cmd}}x`, (cmd) => `\\hspace*{${cmd}}x`,
+    (cmd) => `\\genfrac{(}{)}${cmd}{a}{b}{c}`,
+  ];
+  for (const body of ["{{1em}}", "{{{1em}}}", "{{1em}{2em}}", "{1em}", " {1em}"]) {
+    for (const wrapper of wrappers) {
+      macroBracedSizeErrorParityCases.push(
+        `\\def\\g#1{${wrapper("#1")}}\\def\\a{${body}}\\g{\\a}`,
+      );
+    }
+  }
+  macroBracedSizeErrorParityCases.push(
+    "\\def\\a{{{1em}}}\\def\\b{\\a}\\kern\\b x",
+    "\\def\\a{{{1em}}}\\def\\b{\\a}\\hspace{\\b}x",
+    "\\def\\a{{{1em}}}\\def\\b#1{#1}\\b{\\a}\\kern\\b x",
+    "\\def\\a{{{1em}}}\\edef\\b{\\a}\\kern\\b x",
+    "\\def\\a{{{1em}}}\\edef\\b{\\a}\\hspace{\\b}x",
+    "\\def\\a{{{1em}}}\\let\\b=\\a\\kern\\b x",
+    "\\def\\a{{{1em}}}\\let\\b=\\a\\hspace{\\b}x",
+    "\\def\\a{\\delta{1em}}\\kern\\a x",
+    "\\def\\a{\\relax{1em}}\\kern\\a x",
+    "\\def\\a{ {1em}}\\kern\\a x",
+    "\\def\\a{ {1em}}\\hspace{\\a}x",
+    "\\def\\a{%c\n{1em}}\\kern\\a x",
+    "\\def\\a{%c\n{1em}}\\hspace{\\a}x",
+    "\\def\\a{{{1em}}}\\kern\\a\\a x",
+    "\\def\\a{{{1em}}}\\kern \\a x",
+    "\\def\\a{{{1em}}}\\kern  \\a x",
+  );
+}
+
+const rawUrlSpacingMacroParityCases = [];
+{
+  const bodies = [
+    "a\\,b", "a\\, b", "a\\thinspace b", "a\\enspace b", "a\\enskip b",
+    "a\\negmedspace b", "a\\negthickspace b", "a\\:b", "a\\;b", "a\\!b", "a\\>b",
+    "a\\,b\\,c", "\\,", "a\\,b\\enspace c",
+  ];
+  for (const body of bodies) {
+    rawUrlSpacingMacroParityCases.push(
+      `\\url{${body}}`, `\\text{\\url{${body}}}`, `\\text{a\\url{${body}}b}`,
+      `\\href{${body}}{x}`, `\\text{\\href{${body}}{x}}`,
+      `\\includegraphics{${body}.png}`,
+    );
+  }
+  for (const body of [
+    "\\,", "\\enspace", "\\enskip", "\\negmedspace", "\\negthickspace",
+    "\\thinspace", "\\:", "{1em}", "a b", "a\\,b",
+  ]) {
+    rawUrlSpacingMacroParityCases.push(
+      `\\def\\a{${body}}\\url{a\\a b}`,
+      `\\def\\a{${body}}\\text{a\\url{a\\a b}b}`,
+      `\\def\\a{${body}}\\href{a\\a b}{x}`,
+      `\\def\\a{${body}}\\includegraphics{a\\a b.png}`,
+      `\\def\\g#1{#1}\\def\\a{${body}}\\url{a\\g{\\a} b}`,
+    );
+  }
+}
+
 trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParityCases,
-  ...rawUrlExpansionParityCases, ...trustBoundaryRenderParityCases, ...punctuationParityCases);
+  ...rawUrlExpansionParityCases, ...rawUrlSpacingMacroParityCases,
+  ...trustBoundaryRenderParityCases, ...punctuationParityCases);
 errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases,
   ...unicodeScriptErrorParityCases, ...textVerbErrorParityCases,
   ...textModeErrorParityCases, ...macroArgumentBoundaryErrorParityCases,
@@ -9750,7 +9901,8 @@ errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParit
   ...bracedLengthErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...monospaceVerbErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...spacingExpansionErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
-  ...hspaceMacroErrorParityCases.flatMap((source) => [[source, false], [source, true]]));
+  ...hspaceMacroErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...macroBracedSizeErrorParityCases.flatMap((source) => [[source, false], [source, true]]));
 displayParityCases.push(...textLigatureDisplayParityCases, ...tagInternalDisplayParityCases,
   ...expansionControlDisplayParityCases, ...macroBoundaryDisplayParityCases,
   ...alignedatArgumentDisplayParityCases, ...tableRowBreakDisplayParityCases,
@@ -9847,6 +9999,7 @@ const parityCases = [
   ...alignedRuleOnlyRenderParityCases,
   ...spacingExpansionRenderParityCases,
   ...hspaceMacroRenderParityCases,
+  ...macroBracedSizeRenderParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,
