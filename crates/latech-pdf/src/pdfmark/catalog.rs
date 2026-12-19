@@ -8,9 +8,8 @@ use super::{
 };
 use crate::source::allocate_id;
 use crate::source_objects::NumberedObjects;
-use latech_core::pdf_catalog::{
-    GoToSourceDestination, OpenAction as NativeAction, PdfCatalog, SourceStructureDestination,
-};
+use latech_core::PdfActionStructureDestination;
+use latech_core::pdf_catalog::{GoToSourceDestination, OpenAction as NativeAction, PdfCatalog};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 
@@ -42,23 +41,26 @@ pub(crate) enum StructureTarget {
     Resolved(u32),
 }
 
-pub(crate) struct StructureDestination {
-    pub target: StructureTarget,
-    pub view: View,
+pub(crate) enum StructureDestination {
+    Inline { target: StructureTarget, view: View },
+    Object(u32),
 }
 
 impl OpenAction {
     pub(super) fn structure_target(&self) -> Option<&ObjectName> {
         match self {
-            Self::GoTo(action) => {
-                action
-                    .structure
-                    .as_ref()
-                    .and_then(|destination| match &destination.target {
-                        StructureTarget::Named(name) => Some(name),
-                        StructureTarget::Resolved(_) => None,
-                    })
-            }
+            Self::GoTo(action) => match &action.structure {
+                Some(StructureDestination::Inline {
+                    target: StructureTarget::Named(name),
+                    ..
+                }) => Some(name),
+                Some(StructureDestination::Inline {
+                    target: StructureTarget::Resolved(_),
+                    ..
+                })
+                | Some(StructureDestination::Object(_))
+                | None => None,
+            },
             Self::Page(_) | Self::GoToObject(_) | Self::ActionObject(_) => None,
         }
     }
@@ -138,14 +140,22 @@ impl GoToAction {
             }
         }
         if let Some(structure) = &self.structure {
-            out.extend_from_slice(b" /SD ");
-            let id = match &structure.target {
-                StructureTarget::Named(_) => {
-                    structure_id.expect("validated /OpenAction structure destination")
+            match structure {
+                StructureDestination::Inline { target, view } => {
+                    out.extend_from_slice(b" /SD ");
+                    let id = match target {
+                        StructureTarget::Named(_) => {
+                            structure_id.expect("validated /OpenAction structure destination")
+                        }
+                        StructureTarget::Resolved(id) => *id,
+                    };
+                    view.write_on(out, id);
                 }
-                StructureTarget::Resolved(id) => *id,
-            };
-            structure.view.write_on(out, id);
+                StructureDestination::Object(source) => {
+                    let id = objects.resolve(*source)?;
+                    put!(out, " /SD {id} 0 R");
+                }
+            }
         }
         let mut stack = std::collections::BTreeSet::new();
         super::write_action_next(
@@ -415,14 +425,23 @@ fn source_destination(
 }
 
 fn source_structure(
-    structure: &SourceStructureDestination,
+    structure: &PdfActionStructureDestination,
     objects: &NumberedObjects<'_>,
 ) -> Result<StructureDestination, String> {
-    let target = objects
-        .resolve_structure_element(structure.source)
-        .map_err(|detail| format!(r"\pdfcatalog: /OpenAction /SD {detail}"))?;
-    Ok(StructureDestination {
-        target: StructureTarget::Resolved(target),
-        view: View::Start(structure.view.clone()),
-    })
+    match structure {
+        PdfActionStructureDestination::Inline { source, view } => {
+            let target = objects
+                .resolve_structure_element(*source)
+                .map_err(|detail| format!(r"\pdfcatalog: /OpenAction /SD {detail}"))?;
+            Ok(StructureDestination::Inline {
+                target: StructureTarget::Resolved(target),
+                view: View::Start(view.clone()),
+            })
+        }
+        PdfActionStructureDestination::Object(source) => {
+            super::validate_structure_destination_object(*source, objects)
+                .map_err(|detail| format!(r"\pdfcatalog: /OpenAction /SD {detail}"))?;
+            Ok(StructureDestination::Object(*source))
+        }
+    }
 }

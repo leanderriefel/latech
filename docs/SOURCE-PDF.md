@@ -349,8 +349,11 @@ first page. Beamer's navigation bar uses four named viewer commands. Latech
 writes `GoToPage`, `GoBack`, `Find` and `GoForward` as `/Named` actions. Their
 behavior depends on the viewer. Other viewer commands are rejected.
 Destination views include XYZ, Fit, FitB, FitH, FitV, FitBH and FitBV.
-`\pdfdest name{target} fitr` and `\pdfdest num number fitr` also accept
-optional `width`, `height` and `depth` dimensions, in any order. The `/FitR`
+Bare view names such as `/FitH` emitted by hyperref's `pdfstartview` are
+accepted and preserved in opening actions and annotated links; partial operand
+lists remain invalid. `\pdfdest name{target} fitr` and
+`\pdfdest num number fitr` also accept optional `width`, `height` and `depth`
+dimensions, in any order. The `/FitR`
 rectangle extends right by `width`, up by `height` and down by `depth` from the
 destination point. Omitted dimensions use the enclosing shipped box: remaining
 width to its right edge, and distance to its top and bottom edges.
@@ -448,11 +451,14 @@ pdfTeX. Direct `/OpenAction` entries accept a page destination array
 indirect reference to an emitted action object. A direct dictionary accepts
 `/D` as a page reference array, a nonempty named destination string, or a
 generation-zero reference to an emitted destination object as above, optional
-inline `/SD` destination arrays, and optional `/Next` chains with the same
-bounded forms as other actions. Page and `/SD` destination first elements must
-be generation-zero indirect references; `\pdfpageref` supplies page references
-and structure elements must be emitted `/StructElem` objects. `/SD` requires
-PDF 2.0, and the writer resolves references through source object renumbering.
+`/SD` as an inline destination array or a generation-zero indirect reference
+to an emitted `[<StructElem-ref> <view>]` array object, and optional `/Next`
+chains with the same bounded forms as other actions. Page and `/SD` destination
+first elements must be generation-zero indirect references; `\pdfpageref`
+supplies page references and structure elements must be emitted `/StructElem`
+objects. The writer validates and relocates inline `/SD` arrays and indirect
+`/SD` objects while preserving their form. `/SD` requires PDF 2.0, and the
+writer resolves references through source object renumbering.
 A referenced catalog action object may contain any supported action dictionary
 above, including `/Next` chains, FileSpec references, destination objects and
 structure destinations; the writer validates it recursively and emits the

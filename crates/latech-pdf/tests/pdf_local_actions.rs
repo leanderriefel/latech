@@ -1146,6 +1146,10 @@ fn catalog_open_action_objects_validate_references_destinations_and_cycles() {
             r"\pdfcatalog{/OpenAction << /S /GoTo /D (start) /SD [1 1 R /Fit] >>}",
             "generation zero",
         ),
+        (
+            r"\pdfcatalog{/OpenAction << /S /GoTo /D (start) /SD 1 1 R >>}",
+            "generation zero",
+        ),
     ];
     for (body, expected) in execution_cases {
         let source = format!("{base}{body}\\end");
@@ -1213,4 +1217,159 @@ fn catalog_open_action_objects_validate_references_destinations_and_cycles() {
         error.contains("PDF reference 2 0 R") || error.contains("2 0 R"),
         "{error}"
     );
+}
+
+#[test]
+fn hyperref_bare_opening_views_are_preserved() {
+    for view in [
+        "/Fit", "/FitB", "/FitH", "/FitV", "/FitBH", "/FitBV", "/XYZ", "/FitR",
+    ] {
+        let source = format!(
+            r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\pdfhorigin=72bp \pdfvorigin=72bp
+\def\space{{ }}
+\edef\pageone{{\pdfpageref 1}}
+\shipout\hbox{{\pdfdest name{{start}} fit
+  \pdfstartlink goto page 1 {{{view}}}\vrule width 10pt height 4pt\pdfendlink
+  \vrule width 1pt height 1pt}}
+\pdfoutline goto page 1 {{{view}}} count 0 {{Bare view}}
+\pdfcatalog{{/OpenAction << /Type /Action /S /GoTo /D [\pageone\space 0 R {view}] >>}}
+\end"#
+        );
+        let execution = execute(&source);
+        assert!(
+            execution.warnings.is_empty(),
+            "{view}: {:?}",
+            execution.warnings
+        );
+        let Some(latech_core::pdf_catalog::OpenAction::GoToSource {
+            has_type: true,
+            destination:
+                latech_core::pdf_catalog::GoToSourceDestination::PageSource {
+                    view: catalog_view, ..
+                },
+            structure: None,
+            ..
+        }) = execution
+            .catalog
+            .as_deref()
+            .and_then(|catalog| catalog.open_action.as_ref())
+        else {
+            panic!("expected direct catalog GoTo action for {view}");
+        };
+        assert_eq!(catalog_view.encoded(), view.as_bytes(), "{view}");
+        let page_links = links(&execution.pages[0]);
+        assert_eq!(page_links.len(), 1, "{view}");
+        assert!(
+            matches!(
+                &page_links[0].target,
+                PdfLinkTarget::GoToPage(destination)
+                    if destination.view.encoded() == view.as_bytes()
+            ),
+            "{view}: {:?}",
+            page_links[0].target
+        );
+        assert_eq!(execution.outlines.len(), 1, "{view}");
+        assert!(
+            matches!(
+                &execution.outlines[0].target,
+                PdfOutlineTarget::Page(destination)
+                    if destination.view.encoded() == view.as_bytes()
+            ),
+            "{view}: {:?}",
+            execution.outlines[0].target
+        );
+
+        let pdf = render(&source);
+        let objects = parse_pdf_objects(&pdf);
+        let pages = page_ids(&objects);
+        let page = pages[0];
+        let catalog = objects
+            .values()
+            .find(|body| body.contains("/Type /Catalog"))
+            .expect("catalog");
+        assert!(
+            catalog.contains(&format!(
+                "/OpenAction << /Type /Action /S /GoTo /D [{page} 0 R {view}] >>"
+            )),
+            "{view}: {catalog}"
+        );
+        let annots = annotations(&objects, page);
+        assert_eq!(annots.len(), 1, "{view}");
+        assert!(
+            objects[&annots[0]].contains(&format!("/A << /S /GoTo /D [{page} 0 R {view}] >>")),
+            "{view}: {}",
+            objects[&annots[0]]
+        );
+        let outlines = outline_objects(&objects);
+        assert_eq!(outlines.len(), 1, "{view}");
+        assert!(
+            objects[&outlines[0]].contains(&format!("/A << /S /GoTo /D [{page} 0 R {view}] >>")),
+            "{view}: {}",
+            objects[&outlines[0]]
+        );
+    }
+}
+
+#[test]
+fn keyword_open_action_emits_indirect_bare_opening_view() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\pdfhorigin=72bp \pdfvorigin=72bp
+\shipout\hbox{\vrule width 1pt height 1pt}
+\pdfcatalog{} openaction goto page 1 {/FitH}
+\end"#;
+    let execution = execute(source);
+    assert!(execution.warnings.is_empty(), "{:?}", execution.warnings);
+    let Some(latech_core::pdf_catalog::OpenAction::Page { index: 0, view }) = execution
+        .catalog
+        .as_deref()
+        .and_then(|catalog| catalog.open_action.as_ref())
+    else {
+        panic!("expected page opening action");
+    };
+    assert_eq!(view.encoded(), b"/FitH");
+
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog");
+    assert!(!catalog.contains("/OpenAction <<"), "{catalog}");
+    let action_id = parse_reference_after(catalog, "/OpenAction ");
+    assert!(
+        objects[&action_id].contains(&format!("/D [{} 0 R /FitH] >>", pages[0])),
+        "{}",
+        objects[&action_id]
+    );
+}
+
+#[test]
+fn partial_opening_views_are_rejected() {
+    let base = "\\catcode123=1 \\catcode125=2 \\pdfoutput=1\n";
+    for (body, expected) in [
+        (
+            r"\pdfcatalog{/OpenAction << /S /GoTo /D [1 0 R /XYZ 10] >>}",
+            "wrong number of view operands",
+        ),
+        (
+            r"\pdfcatalog{/OpenAction << /S /GoTo /D [1 0 R /FitH 10 20] >>}",
+            "wrong number of view operands",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink goto page 1 {/XYZ 10}\vrule width 1pt\pdfendlink}",
+            "wrong number of operands",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink goto page 1 {/FitH 10 20}\vrule width 1pt\pdfendlink}",
+            "unexpected text after PDF opening view",
+        ),
+    ] {
+        let source = format!("{base}{body}\\end");
+        let error = execution_error(&source);
+        assert!(error.contains(expected), "{body}: {error}");
+    }
 }

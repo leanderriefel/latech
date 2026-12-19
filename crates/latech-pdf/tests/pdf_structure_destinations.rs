@@ -502,3 +502,119 @@ fn render_error_contains(source: &str, expected: &str) -> String {
         Err(error) => panic!("unexpected source error: {}", error.error.message),
     }
 }
+
+#[test]
+fn direct_catalog_open_action_accepts_indirect_structure_destination_object() {
+    let source = [
+        r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfmajorversion=2 \pdfminorversion=0
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\pdfhorigin=72bp \pdfvorigin=72bp
+\def\space{ }
+"#,
+        STRUCTURE_OBJECTS,
+        r#"\pdfobj reserveobjnum \edef\sdest{\the\pdflastobj}
+\immediate\pdfobj useobjnum \sdest {[\elem\space 0 R /FitH 60]}
+\shipout\hbox{\pdfdest name{start} fit \vrule width 1pt height 1pt}
+\pdfcatalog{/OpenAction << /Type /Action /S /GoTo /D [\page\space 0 R /Fit] /SD \sdest\space 0 R >>}
+\end"#,
+    ]
+    .concat();
+    let execution = execute(&source);
+    assert!(
+        execution.warnings.is_empty(),
+        "unexpected warnings: {:?}",
+        execution.warnings
+    );
+    let Some(latech_core::pdf_catalog::OpenAction::GoToSource {
+        has_type: true,
+        structure: Some(latech_core::PdfActionStructureDestination::Object(source_object)),
+        ..
+    }) = execution
+        .catalog
+        .as_deref()
+        .and_then(|catalog| catalog.open_action.as_ref())
+    else {
+        panic!("expected direct catalog GoTo action with an indirect structure destination");
+    };
+    assert_ne!(*source_object, 0);
+
+    let mut tex = engine(&source);
+    let mut job = execute_source(&mut tex).expect("source execution");
+    let pdf = job.pages.render(&[], Default::default()).expect("render");
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.starts_with("%PDF-2.0"), "{text}");
+    let objects = parse_pdf_objects(&pdf);
+    assert_eq!(page_ids(&objects).len(), 1);
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog");
+    let open = catalog.split_once("/OpenAction ").expect("open action").1;
+    assert!(
+        open.starts_with("<< /Type /Action /S /GoTo /D "),
+        "{catalog}"
+    );
+    let sd_id = parse_reference_after(open, "/SD ");
+    let sd_body = &objects[&sd_id];
+    assert!(sd_body.trim_start().starts_with('['), "{sd_body}");
+    assert!(sd_body.contains("/FitH 60"), "{sd_body}");
+    let elem_id = parse_reference_after(sd_body, "[");
+    assert!(
+        objects[&elem_id].contains("/Type /StructElem"),
+        "{}",
+        objects[&elem_id]
+    );
+}
+
+#[test]
+fn direct_catalog_indirect_structure_destination_validates_object_body() {
+    let prefix = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfmajorversion=2 \pdfminorversion=0
+\def\space{ }
+"#;
+    let shipout = r#"\shipout\hbox{\vrule width 1pt height 1pt}"#;
+    let action = r#"\pdfcatalog{/OpenAction << /S /GoTo /D [\page\space 0 R /Fit] /SD \sdest\space 0 R >>}\end"#;
+    let missing = format!(
+        r"{prefix}{STRUCTURE_OBJECTS}{shipout}
+\pdfcatalog{{/OpenAction << /S /GoTo /D [\page\space 0 R /Fit] /SD 99 0 R >>}}\end"
+    );
+    let error = render_error_contains(&missing, "no emitted source PDF object");
+    assert!(
+        error.contains("PDF structure destination reference 99 0 R"),
+        "{error}"
+    );
+
+    for (definitions, expected) in [
+        (
+            r#"\pdfobj reserveobjnum \edef\sdest{\the\pdflastobj}
+\immediate\pdfobj useobjnum \sdest {42}
+"#,
+            "requires an array",
+        ),
+        (
+            r#"\pdfobj reserveobjnum \edef\other{\the\pdflastobj}
+\immediate\pdfobj useobjnum \other {42}
+\pdfobj reserveobjnum \edef\sdest{\the\pdflastobj}
+\immediate\pdfobj useobjnum \sdest {[\other\space 0 R /Fit]}
+"#,
+            "does not describe an emitted /StructElem",
+        ),
+        (
+            r#"\pdfobj reserveobjnum \edef\sdest{\the\pdflastobj}
+\immediate\pdfobj useobjnum \sdest {[]}
+"#,
+            "requires a structure element and view",
+        ),
+        (
+            r#"\pdfobj reserveobjnum \edef\sdest{\the\pdflastobj}
+\immediate\pdfobj useobjnum \sdest {[\elem\space 0 R /Bogus]}
+"#,
+            "unsupported PDF opening view /Bogus",
+        ),
+    ] {
+        let source = format!("{prefix}{STRUCTURE_OBJECTS}{definitions}{shipout}{action}");
+        let error = render_error_contains(&source, expected);
+        assert!(error.contains("/OpenAction /SD"), "{error}");
+    }
+}

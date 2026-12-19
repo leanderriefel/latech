@@ -239,7 +239,7 @@ impl Vm {
             .get("SD")
             .map(|value| {
                 let (target, view) = self.explicit_destination(value, "pdfmark /OpenAction /SD")?;
-                Ok::<_, String>(StructureDestination {
+                Ok::<_, String>(StructureDestination::Inline {
                     target: StructureTarget::Named(self.structure_object_name(target)?),
                     view,
                 })

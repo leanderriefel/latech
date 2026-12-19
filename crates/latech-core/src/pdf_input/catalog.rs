@@ -1,6 +1,6 @@
 //! Document-level pdfTeX catalog entries. Incoming PDF syntax never passes
 //! through to the writer without validation and re-encoding.
-use super::links::{self, PdfActionStep};
+use super::links::{self, PdfActionStep, PdfActionStructureDestination};
 use super::syntax::{Dictionary, SourceRef, Syntax, Value};
 use super::{Budget, PdfResult, form};
 use crate::{Origin, PdfVersion};
@@ -102,7 +102,7 @@ pub enum OpenAction {
     GoToSource {
         has_type: bool,
         destination: GoToSourceDestination,
-        structure: Option<SourceStructureDestination>,
+        structure: Option<PdfActionStructureDestination>,
         next: Vec<PdfActionStep>,
     },
     ActionObject(u32),
@@ -143,11 +143,15 @@ impl StartView {
             )
         })?;
         let mut operands = Vec::with_capacity(count);
-        for _ in 0..count {
+        // Hyperref's pdfstartview writes bare names such as /FitH.
+        while !syntax.at_end() {
+            if operands.len() == count {
+                return Err(syntax.error("unexpected text after PDF opening view"));
+            }
             operands.push(syntax.value(budget)?);
         }
-        if !syntax.at_end() {
-            return Err(syntax.error("unexpected text after PDF opening view"));
+        if !operands.is_empty() && operands.len() != count {
+            return Err(syntax.error("PDF opening view has the wrong number of operands"));
         }
         Self::from_parts(&kind, &operands)
     }
@@ -165,7 +169,7 @@ impl StartView {
                 String::from_utf8_lossy(name)
             )
         })?;
-        if operands.len() != count {
+        if !operands.is_empty() && operands.len() != count {
             return Err(format!("{field} has the wrong number of view operands"));
         }
         Self::from_parts(kind, operands)
@@ -283,10 +287,20 @@ fn direct_open_action(value: &Value) -> PdfResult<(OpenAction, bool)> {
                         )?));
                     }
                     (b"SD", Value::Array(values)) => {
-                        structure = Some(source_structure_destination(
+                        let destination = source_structure_destination(
                             values,
                             "PDF catalog /OpenAction /SD",
-                        )?);
+                        )?;
+                        structure = Some(PdfActionStructureDestination::Inline {
+                            source: destination.source,
+                            view: destination.view,
+                        });
+                    }
+                    (b"SD", Value::Ref(reference)) => {
+                        structure = Some(PdfActionStructureDestination::Object(source_object_ref(
+                            *reference,
+                            "PDF catalog /OpenAction /SD reference",
+                        )?));
                     }
                     (b"Next", value) => next = links::parse_next_actions(value, 0)?,
                     _ => {
