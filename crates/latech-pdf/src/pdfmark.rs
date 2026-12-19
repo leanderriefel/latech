@@ -1415,18 +1415,13 @@ impl MarkWriter {
                     )?;
                 }
                 AnnotationEntry::Generic(annotation) => {
-                    body.extend_from_slice(b"<< /Type /Annot /Subtype /");
-                    body.extend_from_slice(
-                        crate::pdf_name_bytes(&annotation.annotation.subtype).as_bytes(),
-                    );
-                    body.extend_from_slice(b" /Rect ");
-                    numbers(&mut body, annotation.rect);
+                    body.extend_from_slice(b"<< /Type /Annot");
                     let entries = annotation
                         .annotation
                         .entries
                         .encode(|source| objects.resolve(source))?;
                     body.extend_from_slice(&entries);
-                    if let Some(action) = &annotation.annotation.action {
+                    for action in &annotation.annotation.actions {
                         body.extend_from_slice(b" /A ");
                         write_annotation_action(
                             &mut body,
@@ -1437,14 +1432,18 @@ impl MarkWriter {
                             objects,
                         )?;
                     }
-                    write_additional_actions(
-                        &mut body,
-                        &annotation.annotation.additional_actions,
-                        pages,
-                        &self.destinations,
-                        &numeric_objects,
-                        objects,
-                    )?;
+                    for group in &annotation.annotation.additional_action_groups {
+                        write_additional_actions(
+                            &mut body,
+                            group,
+                            pages,
+                            &self.destinations,
+                            &numeric_objects,
+                            objects,
+                        )?;
+                    }
+                    body.extend_from_slice(b" /Rect ");
+                    numbers(&mut body, annotation.rect);
                 }
             }
             body.extend_from_slice(b" >>\n");

@@ -41,6 +41,7 @@ pub enum LiteralResource<'a> {
 #[derive(Clone, Debug)]
 pub struct PdfEntries {
     dictionary: Dictionary<SourceRef>,
+    ordered: Option<Rc<[Entry<SourceRef>]>>,
     encoding: Encoding,
     origin: Option<Origin>,
 }
@@ -547,6 +548,30 @@ impl PdfEntries {
         )?;
         Ok(Self {
             dictionary,
+            ordered: None,
+            encoding,
+            origin,
+        })
+    }
+
+    pub(super) fn from_ordered_entries(
+        entries: Vec<Entry<SourceRef>>,
+        origin: Option<Origin>,
+        budget: &mut Budget,
+    ) -> PdfResult<Self> {
+        let mut latest = std::collections::BTreeMap::new();
+        for (key, value) in &entries {
+            latest.insert(Rc::clone(key), value.clone());
+        }
+        let dictionary = Dictionary::from_ordered(latest.into_iter().collect());
+        let encoding = Encoding::new(
+            entries.iter().map(|(_, value)| value),
+            form::entry_slice_size(&entries),
+            budget,
+        )?;
+        Ok(Self {
+            dictionary,
+            ordered: Some(entries.into()),
             encoding,
             origin,
         })
@@ -569,7 +594,7 @@ impl PdfEntries {
     }
 
     pub fn same_fields(&self, other: &Self) -> bool {
-        self.dictionary == other.dictionary
+        self.dictionary == other.dictionary && self.ordered == other.ordered
     }
 
     pub fn indirect_reference(&self, key: &[u8]) -> Option<u32> {
@@ -782,11 +807,19 @@ impl PdfEntries {
     /// Each encoded field begins with one space.
     pub fn encode(&self, resolve: impl Fn(u32) -> Result<u32, String>) -> Result<Vec<u8>, String> {
         let mut out = self.encoding.buffer()?;
-        form::encode_entries(
-            &self.dictionary,
-            |reference| destination(reference, &resolve),
-            &mut out,
-        )?;
+        if let Some(entries) = &self.ordered {
+            form::encode_entry_slice(
+                entries,
+                |reference| destination(reference, &resolve),
+                &mut out,
+            )?;
+        } else {
+            form::encode_entries(
+                &self.dictionary,
+                |reference| destination(reference, &resolve),
+                &mut out,
+            )?;
+        }
         Ok(out)
     }
 }

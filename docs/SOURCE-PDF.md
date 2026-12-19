@@ -596,15 +596,20 @@ width and the box height and depth around the current baseline; in a vertical
 list, the enclosing box width and top/bottom bounds. Fixed dimensions anchor at
 the current point and `\pdfsetmatrix` transforms the rectangle like link
 annotations, while `\pdflinkmargin` does not apply. The dictionary requires a
-nonempty `/Subtype` name; `/Type /Annot` is optional and `/Rect` is generated
-from the shipped position and dimensions. Other entries are validated PDF
-values whose indirect references are relocated, including widget and
-appearance entries such as `/F`, `/Ff`, `/FT`, `/AS`, `/T`, `/BS` and `/AP`.
-`/A` and `/AA` accept direct action dictionaries or generation-zero action
-object references using the supported action grammar above, including
-`/ResetForm` and `/SubmitForm`; `/AA` is a bounded dictionary of 1 through 32
-standard annotation events (`D`, `E`, `U`, `X`, `PO`, `PC`, `PV`, `PI`, `K`, `F`, `V`,
-`C`, `Fo` and `Bl`). The braced operand is limited to 64 KiB. `\pdflastannot` returns the
+nonempty `/Subtype` name, accepts `/Type /Annot` when present, and generates
+`/Rect` from the shipped position and dimensions. Top-level source entries
+retain their original order and duplicate keys, with indirect references
+relocated; nested dictionaries still require unique keys. Explicit `/Rect`
+arrays of four finite numbers are preserved before the generated rectangle,
+matching pdfTeX's raw output. Other entries are validated PDF values,
+including widget and appearance entries such as `/F`, `/Ff`, `/FT`, `/AS`,
+`/T`, `/BS` and `/AP`. `/A` and `/AA` accept direct action dictionaries or
+generation-zero action object references using the supported action grammar
+above, including `/ResetForm` and `/SubmitForm`; repeated `/A` entries and
+repeated `/AA` dictionaries retain their relative order and are emitted before
+the generated rectangle. `/AA` is a bounded dictionary of 1 through 32 standard annotation
+events (`D`, `E`, `U`, `X`, `PO`, `PC`, `PV`, `PI`, `K`, `F`, `V`, `C`, `Fo`
+and `Bl`). The braced operand is limited to 64 KiB. `\pdflastannot` returns the
 last annotation's source object number. Annotations in copied boxes ship for
 every copy, annotations inside repeated leaders are suppressed, and PDF forms
 reject annotations, matching pdfTeX. Per-page and job annotation counts share

@@ -200,7 +200,7 @@ impl SourceObjects {
                             register_annotation_reference(id);
                         }
                         let mut action_refs = Vec::new();
-                        if let Some(action) = &annotation.action {
+                        for action in &annotation.actions {
                             annotation_action_references(action, &mut action_refs);
                         }
                         for entry in &annotation.additional_actions {

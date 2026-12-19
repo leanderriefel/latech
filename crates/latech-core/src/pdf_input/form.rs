@@ -507,8 +507,11 @@ fn check_paint_dictionary(dictionary: &Dictionary<SourceRef>, stream: bool) -> P
 }
 
 pub(super) fn entries_size<R>(dictionary: &Dictionary<R>) -> usize {
-    dictionary
-        .entries()
+    entry_slice_size(dictionary.entries())
+}
+
+pub(super) fn entry_slice_size<R>(entries: &[Entry<R>]) -> usize {
+    entries
         .iter()
         .map(|(key, value)| 3 + key.len() * 3 + value_size(value))
         .sum()
@@ -538,7 +541,15 @@ pub(super) fn encode_entries<R>(
     resolve: impl Fn(&R) -> PdfResult<u32> + Copy,
     out: &mut Vec<u8>,
 ) -> PdfResult<()> {
-    for (key, value) in dictionary.entries() {
+    encode_entry_slice(dictionary.entries(), resolve, out)
+}
+
+pub(super) fn encode_entry_slice<R>(
+    entries: &[Entry<R>],
+    resolve: impl Fn(&R) -> PdfResult<u32> + Copy,
+    out: &mut Vec<u8>,
+) -> PdfResult<()> {
+    for (key, value) in entries {
         out.push(b' ');
         encode_name(key, out);
         out.push(b' ');

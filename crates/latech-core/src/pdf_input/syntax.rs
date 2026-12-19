@@ -197,12 +197,33 @@ impl<'a> Syntax<'a> {
         self.dictionary_entries(budget, 0, b"")
     }
 
+    pub(super) fn attribute_entries_ordered(
+        &mut self,
+        budget: &mut Budget,
+    ) -> PdfResult<Vec<Entry<SourceRef>>> {
+        self.dictionary_entry_values(budget, 0, b"")
+    }
+
     fn dictionary_entries(
         &mut self,
         budget: &mut Budget,
         depth: usize,
         terminator: &[u8],
     ) -> PdfResult<Dictionary<SourceRef>> {
+        let mut entries = self.dictionary_entry_values(budget, depth, terminator)?;
+        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        if entries.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(self.error("duplicate PDF dictionary key"));
+        }
+        Ok(Dictionary::from_ordered(entries))
+    }
+
+    fn dictionary_entry_values(
+        &mut self,
+        budget: &mut Budget,
+        depth: usize,
+        terminator: &[u8],
+    ) -> PdfResult<Vec<Entry<SourceRef>>> {
         let mut entries = Vec::<Entry<SourceRef>>::new();
         loop {
             self.skip_space();
@@ -217,11 +238,7 @@ impl<'a> Syntax<'a> {
             budget.retain(size_of::<Bytes>())?;
             entries.push((self.name(budget)?, self.nested(budget, depth + 1)?));
         }
-        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        if entries.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-            return Err(self.error("duplicate PDF dictionary key"));
-        }
-        Ok(Dictionary::from_ordered(entries))
+        Ok(entries)
     }
 
     fn number_or_reference(&mut self, bytes: &[u8], budget: &mut Budget) -> PdfResult<Value> {

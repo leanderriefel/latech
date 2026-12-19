@@ -364,6 +364,82 @@ fn pdfannot_reset_form_fields_reference_other_annotations() {
 }
 
 #[test]
+fn pdfannot_preserves_explicit_rect_and_duplicate_entries() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\pdfobj reserveobjnum \edef\action{\the\pdflastobj}
+\immediate\pdfobj useobjnum \action {<< /Type /Action /S /JavaScript /JS (dup.action) >>}
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 2bp {/Subtype /Text /Rect [1 2 30 40] /Contents (explicit)}%
+  \pdfannot width 20bp height 10bp depth 2bp {/Subtype /Text /Subtype /Square /Contents (dup) /Contents (again) /X 1 /X 2}%
+  \pdfannot width 20bp height 10bp depth 2bp {/Subtype /Link /A \action\space 0 R /A << /S /URI /URI (https://a.example/) >> /AA << /U << /S /ResetForm /Flags 1 >> >> /AA << /D << /S /JavaScript /JS (direct.action) >> >>}%
+  \vrule width 1pt height 1pt}
+\end"#;
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let annotations = page_annotations(&objects, pages[0]);
+    assert_eq!(annotations.len(), 3, "{objects:?}");
+
+    let explicit = &objects[&annotations[0]];
+    assert!(
+        explicit.contains("/Type /Annot /Subtype /Text /Rect [1 2 30 40] /Contents"),
+        "{explicit}"
+    );
+    assert_eq!(explicit.matches("/Rect [").count(), 2, "{explicit}");
+    let raw_rect = explicit.find("/Rect [1 2 30 40]").expect("explicit /Rect");
+    let generated_rect = explicit.rfind("/Rect [").expect("generated /Rect");
+    assert!(raw_rect < generated_rect, "{explicit}");
+
+    let duplicate = &objects[&annotations[1]];
+    assert!(
+        duplicate.contains(
+            "/Type /Annot /Subtype /Text /Subtype /Square /Contents <647570> /Contents <616761696E> /X 1 /X 2"
+        ),
+        "{duplicate}"
+    );
+    assert_eq!(duplicate.matches("/Contents").count(), 2, "{duplicate}");
+    assert_eq!(duplicate.matches("/Subtype").count(), 2, "{duplicate}");
+    assert_eq!(duplicate.matches("/Rect [").count(), 1, "{duplicate}");
+
+    let action = &objects[&annotations[2]];
+    let action_object_id = action
+        .split_once("/A ")
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .and_then(|id| id.parse::<u32>().ok())
+        .expect("indirect action reference");
+    assert!(
+        objects.values().any(|body| body.contains("/S /JavaScript")
+            && body.contains(&format!("/JS {}", pdf_hex(b"dup.action")))),
+        "{objects:?}"
+    );
+    assert!(
+        action.contains(&format!("/A {action_object_id} 0 R")),
+        "{action}"
+    );
+    assert!(
+        action.contains(&format!(
+            "/A << /S /URI /URI {} >>",
+            pdf_hex(b"https://a.example/")
+        )),
+        "{action}"
+    );
+    assert_eq!(action.matches("/A << /S /URI").count(), 1, "{action}");
+    assert_eq!(action.matches("/AA <<").count(), 2, "{action}");
+    assert!(
+        action.contains("/AA << /U << /S /ResetForm /Flags 1 >> >>"),
+        "{action}"
+    );
+    assert!(
+        action.contains(&format!(
+            "/AA << /D << /S /JavaScript /JS {} >> >>",
+            pdf_hex(b"direct.action")
+        )),
+        "{action}"
+    );
+}
+
+#[test]
 fn pdfannot_validates_dictionary_actions_and_references() {
     let base = "\\catcode123=1 \\catcode125=2 \\pdfoutput=1 \\pdfcompresslevel=0 \\pdfobjcompresslevel=0\n";
     for (body, expected) in [
@@ -384,12 +460,12 @@ fn pdfannot_validates_dictionary_actions_and_references() {
             "PDF annotation /Type requires /Annot",
         ),
         (
-            r"\pdfannot width 10bp height 5bp {/Subtype /Text /Rect [0 0 1 1]}",
-            "PDF annotation /Rect is generated automatically",
+            r"\pdfannot width 10bp height 5bp {/Subtype /Text /Rect [0 0 1]}",
+            "PDF annotation /Rect requires an array of four numbers",
         ),
         (
-            r"\pdfannot width 10bp height 5bp {/Subtype /Text /Contents (a) /Contents (b)}",
-            "duplicate PDF dictionary key",
+            r"\pdfannot width 10bp height 5bp {/Subtype /Text /Rect (bad)}",
+            "PDF annotation /Rect requires an array of four numbers",
         ),
         (
             r"\pdfannot width 10bp height 5bp {/Subtype /Text /A << /S /Bogus >>}",

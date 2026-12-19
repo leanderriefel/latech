@@ -2,7 +2,7 @@
 
 use super::links::{PdfAction, action_target, source_object_ref};
 use super::objects::PdfEntries;
-use super::syntax::{Dictionary, Syntax, Value};
+use super::syntax::{Syntax, Value};
 use super::{Budget, PdfResult};
 use crate::Origin;
 use std::rc::Rc;
@@ -38,9 +38,16 @@ pub struct PdfAnnotationAdditionalAction {
 pub struct PdfAnnotation {
     pub source_id: u32,
     pub subtype: Rc<[u8]>,
+    /// Top-level entries in source order without typed `/A` and `/AA` entries.
     pub entries: PdfEntries,
+    /// Last source `/A` action, preserved for callers that expect one action.
     pub action: Option<PdfAnnotationAction>,
+    /// Every source `/A` action in source order.
+    pub actions: Vec<PdfAnnotationAction>,
+    /// Every additional action in source order, flattened for validation.
     pub additional_actions: Vec<PdfAnnotationAdditionalAction>,
+    /// Repeated `/AA` dictionaries kept separate for output.
+    pub additional_action_groups: Vec<Vec<PdfAnnotationAdditionalAction>>,
 }
 
 impl PdfAnnotation {
@@ -50,64 +57,85 @@ impl PdfAnnotation {
         budget: &mut Budget,
         origin: Option<Origin>,
     ) -> PdfResult<Self> {
-        let dictionary = Syntax::new(bytes, 0).attribute_entries(budget)?;
+        let ordered = Syntax::new(bytes, 0).attribute_entries_ordered(budget)?;
         let mut subtype = None;
-        let mut action = None;
+        let mut actions = Vec::new();
         let mut additional_actions = Vec::new();
-        let mut entries = Vec::new();
-        for (key, value) in dictionary.entries() {
-            match (key.as_ref(), value) {
-                (b"Type", Value::Name(kind)) if kind.as_ref() == b"Annot" => {}
-                (b"Type", _) => {
-                    return Err("PDF annotation /Type requires /Annot".into());
+        let mut additional_action_groups = Vec::new();
+        let mut entries = Vec::with_capacity(ordered.len());
+        for (key, value) in ordered {
+            match key.as_ref() {
+                b"Type" => match &value {
+                    Value::Name(kind) if kind.as_ref() == b"Annot" => {}
+                    _ => return Err("PDF annotation /Type requires /Annot".into()),
+                },
+                b"Subtype" => match &value {
+                    Value::Name(name) if !name.is_empty() => {
+                        subtype = Some(Rc::clone(name));
+                    }
+                    Value::Name(_) => {
+                        return Err("PDF annotation requires a non-empty /Subtype name".into());
+                    }
+                    _ => {
+                        return Err("PDF annotation /Subtype requires a name".into());
+                    }
+                },
+                b"Rect" => match &value {
+                    Value::Array(values) if valid_rect(values) => {}
+                    _ => {
+                        return Err("PDF annotation /Rect requires an array of four numbers".into());
+                    }
+                },
+                b"A" => {
+                    actions.push(parse_action_binding(&value, "PDF annotation /A")?);
+                    continue;
                 }
-                (b"Subtype", Value::Name(name)) if !name.is_empty() => {
-                    subtype = Some(Rc::clone(name));
+                b"AA" => {
+                    let group = parse_additional_actions(&value)?;
+                    additional_actions.extend(group.iter().cloned());
+                    additional_action_groups.push(group);
+                    continue;
                 }
-                (b"Subtype", Value::Name(_)) => {
-                    return Err("PDF annotation requires a non-empty /Subtype name".into());
-                }
-                (b"Subtype", _) => {
-                    return Err("PDF annotation /Subtype requires a name".into());
-                }
-                (b"Rect", _) => {
-                    return Err("PDF annotation /Rect is generated automatically".into());
-                }
-                (b"A", value) => {
-                    action = Some(parse_action_binding(value, "PDF annotation /A")?);
-                }
-                (b"AA", value) => {
-                    additional_actions = parse_additional_actions(value)?;
-                }
-                _ => entries.push((Rc::clone(key), value.clone())),
+                _ => {}
             }
+            entries.push((key, value));
         }
         let subtype =
             subtype.ok_or_else(|| "PDF annotation dictionary requires /Subtype".to_string())?;
-        let entries =
-            PdfEntries::from_dictionary(Dictionary::from_ordered(entries), origin, budget)?;
+        let entries = PdfEntries::from_ordered_entries(entries, origin, budget)?;
+        let action = actions.last().cloned();
         Ok(Self {
             source_id,
             subtype,
             entries,
             action,
+            actions,
             additional_actions,
+            additional_action_groups,
         })
     }
 
     pub(crate) fn payload_len(&self) -> usize {
-        self.subtype.len()
-            + self.entries.encoded_size_bound()
+        self.entries.encoded_size_bound()
             + self
-                .action
-                .as_ref()
-                .map_or(0, PdfAnnotationAction::payload_len)
-            + self
-                .additional_actions
+                .actions
                 .iter()
+                .map(PdfAnnotationAction::payload_len)
+                .sum::<usize>()
+            + self
+                .additional_action_groups
+                .iter()
+                .flatten()
                 .map(|entry| entry.event.len() + entry.action.payload_len() + 2)
                 .sum::<usize>()
     }
+}
+
+fn valid_rect(values: &[Value]) -> bool {
+    values.len() == 4
+        && values
+            .iter()
+            .all(|value| value.numeric().is_some_and(f64::is_finite))
 }
 
 fn parse_action_binding(value: &Value, context: &str) -> PdfResult<PdfAnnotationAction> {

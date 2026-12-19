@@ -517,7 +517,7 @@ fn name_charges_stop_at_the_exhausted_byte() {
 }
 
 #[test]
-fn annotation_dictionaries_parse_actions_and_reject_generated_entries() {
+fn annotation_dictionaries_parse_ordered_entries_and_actions() {
     use super::annotations::{PdfAnnotation, PdfAnnotationAction};
     let mut budget = Budget::default();
     let annotation = PdfAnnotation::parse(
@@ -529,8 +529,8 @@ fn annotation_dictionaries_parse_actions_and_reject_generated_entries() {
     .unwrap();
     assert_eq!(annotation.source_id, 9);
     assert_eq!(annotation.subtype.as_ref(), b"Widget");
-    assert!(!annotation.entries.contains(b"Type"));
-    assert!(!annotation.entries.contains(b"Subtype"));
+    assert!(annotation.entries.contains(b"Type"));
+    assert!(annotation.entries.contains(b"Subtype"));
     assert!(!annotation.entries.contains(b"A"));
     assert!(!annotation.entries.contains(b"AA"));
     assert!(annotation.entries.contains(b"F"));
@@ -555,15 +555,16 @@ fn annotation_dictionaries_parse_actions_and_reject_generated_entries() {
 
     for (dictionary, expected) in [
         (b"/Contents (x)".as_slice(), "requires /Subtype"),
-        (
-            b"/Subtype /Text /Rect [0 0 1 1]",
-            "/Rect is generated automatically",
-        ),
         (b"/Type /Widget /Subtype /Text", "/Type requires /Annot"),
         (
-            b"/Subtype /Text /Contents (a) /Contents (b)",
-            "duplicate PDF dictionary key",
+            b"/Subtype /Text /Rect [0 0 1]",
+            "PDF annotation /Rect requires an array of four numbers",
         ),
+        (
+            b"/Subtype /Text /Rect [0 0 1 (x)]",
+            "PDF annotation /Rect requires an array of four numbers",
+        ),
+        (b"/Subtype /Text /Subtype /", "non-empty /Subtype name"),
         (b"/Subtype /Text /A 1 1 R", "requires generation zero"),
         (
             b"/Subtype /Text /AA << /Bogus << /S /ResetForm >> >>",
@@ -595,6 +596,51 @@ fn annotation_dictionaries_parse_actions_and_reject_generated_entries() {
     )
     .unwrap_err();
     assert!(error.contains("duplicate PDF dictionary key"), "{error}");
+}
+
+#[test]
+fn annotation_dictionaries_preserve_explicit_rect_and_duplicate_entries() {
+    use super::annotations::PdfAnnotation;
+    let annotation = PdfAnnotation::parse(
+        b"/Subtype /Text /Rect [1 2 30 40] /Contents (a) /Contents (b) /X 1 /X 2 /Subtype /Square /A << /S /URI /URI (https://a.example/) >> /A << /S /ResetForm /Flags 1 >> /AA << /U << /S /ResetForm >> >> /AA << /D << /S /JavaScript /JS (x) >> >>",
+        1,
+        &mut Budget::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(annotation.subtype.as_ref(), b"Square");
+    assert_eq!(annotation.actions.len(), 2);
+    assert!(matches!(
+        annotation.actions[0].clone(),
+        super::annotations::PdfAnnotationAction::Direct(action)
+            if matches!(action.target, crate::pdf_input::links::PdfLinkTarget::Uri(_))
+    ));
+    assert!(matches!(
+        annotation.action,
+        Some(super::annotations::PdfAnnotationAction::Direct(action))
+            if matches!(action.target, crate::pdf_input::links::PdfLinkTarget::ResetForm(_))
+    ));
+    assert_eq!(annotation.additional_action_groups.len(), 2);
+    assert_eq!(annotation.additional_actions.len(), 2);
+    assert_eq!(annotation.additional_actions[0].event.as_ref(), b"U");
+    assert_eq!(annotation.additional_actions[1].event.as_ref(), b"D");
+    let encoded = annotation.entries.encode(Ok).unwrap();
+    let text = String::from_utf8(encoded).unwrap();
+    assert!(
+        text.starts_with(
+            " /Subtype /Text /Rect [1 2 30 40] /Contents <61> /Contents <62> /X 1 /X 2 /Subtype /Square"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains(" /A "), "{text}");
+    assert!(!text.contains(" /AA "), "{text}");
+
+    let empty = PdfAnnotation::parse(b"/Subtype /Text", 1, &mut Budget::default(), None)
+        .unwrap()
+        .entries
+        .encode(Ok)
+        .unwrap();
+    assert_eq!(String::from_utf8(empty).unwrap(), " /Subtype /Text");
 }
 
 #[test]
