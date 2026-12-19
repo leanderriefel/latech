@@ -1006,3 +1006,89 @@ fn ocg_usage_and_ocmd_visibility_report_requirements() {
         );
     }
 }
+
+#[test]
+fn acro_form_extended_entries_parse_quadding_flags_and_indirect_resource_categories() {
+    let origin = crate::Origin {
+        span: crate::Span { start: 0, end: 0 },
+        expansion: None,
+    };
+    let parse = |dictionary: &[u8]| -> Result<catalog::PdfCatalog, String> {
+        let mut text = b"/AcroForm ".to_vec();
+        text.extend_from_slice(dictionary);
+        let mut catalog = catalog::PdfCatalog::default();
+        catalog.append(&text, origin, &mut Budget::default())?;
+        Ok(catalog)
+    };
+
+    let catalog = parse(
+        b"<< /Fields [12 0 R] /SigFlags 3 /Q 2
+            /DR << /ExtGState 20 0 R /Font 21 0 R /ProcSet [/PDF /Text] >> >>",
+    )
+    .unwrap();
+    let Some(catalog::PdfAcroFormSource::Direct(form)) = catalog.acro_form else {
+        panic!("expected a direct AcroForm");
+    };
+    assert_eq!(form.sig_flags, Some(3));
+    assert_eq!(form.quadding, Some(2));
+    let resources = form.default_resources.as_ref().expect("default resources");
+    assert_eq!(resources.indirect_reference(b"ExtGState"), Some(20));
+    assert_eq!(resources.indirect_reference(b"Font"), Some(21));
+    assert_eq!(resources.indirect_reference(b"ProcSet"), None);
+
+    for (dictionary, expected) in [
+        (
+            b"<< /Fields [12 0 R] /SigFlags 4 >>".as_slice(),
+            "PDF AcroForm /SigFlags requires an integer 0..=3",
+        ),
+        (
+            b"<< /Fields [12 0 R] /SigFlags -1 >>",
+            "PDF AcroForm /SigFlags requires an integer 0..=3",
+        ),
+        (
+            b"<< /Fields [12 0 R] /SigFlags (active) >>",
+            "PDF AcroForm /SigFlags requires an integer 0..=3",
+        ),
+        (
+            b"<< /Fields [12 0 R] /Q 3 >>",
+            "PDF AcroForm /Q requires 0, 1 or 2",
+        ),
+        (
+            b"<< /Fields [12 0 R] /Q -1 >>",
+            "PDF AcroForm /Q requires 0, 1 or 2",
+        ),
+        (
+            b"<< /Fields [12 0 R] /Q (right) >>",
+            "PDF AcroForm /Q requires 0, 1 or 2",
+        ),
+        (
+            b"<< /Fields [12 0 R] /DR << /Font 21 1 R >> >>",
+            "PDF AcroForm /DR /Font reference requires generation zero",
+        ),
+        (
+            b"<< /Fields [12 0 R] /DR << /Font 0 0 R >> >>",
+            "PDF reference object number out of range",
+        ),
+        (
+            b"<< /Fields [12 0 R] /DR << /Font true >> >>",
+            "PDF AcroForm /DR /Font requires a dictionary or indirect reference",
+        ),
+        (
+            b"<< /Fields [12 0 R] /DR << /Font << /Helv (bad) >> >> >>",
+            "PDF AcroForm /DR /Font entry /Helv requires a name, dictionary, array or indirect reference",
+        ),
+    ] {
+        let error = match parse(dictionary) {
+            Ok(_) => panic!(
+                "expected an error for {}",
+                String::from_utf8_lossy(dictionary)
+            ),
+            Err(error) => error,
+        };
+        assert!(
+            error.contains(expected),
+            "{:?}: {error}",
+            String::from_utf8_lossy(dictionary)
+        );
+    }
+}

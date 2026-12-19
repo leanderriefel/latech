@@ -561,17 +561,21 @@ references. Optional `/DR` is a direct default resource dictionary with
 `/ExtGState`, `/ColorSpace`, `/Pattern`, `/Shading`, `/XObject`, `/Font` or
 `/Properties` subdictionaries whose values are nonempty names, dictionaries,
 arrays or generation-zero indirect references, plus a `/ProcSet` array of 1
-through 64 nonempty names. Optional `/DA` is a PDF string, and optional
-`/NeedAppearances` is a boolean. The writer validates every field and
-calculation-order reference, relocates direct and indirect reference lists and
-default resource references through source object renumbering, and rejects
-missing, duplicate, dangling, malformed or non-annotation entries. This
-accepts the `/Fields`, `/CO`, `/DR`, `/DA` and `/NeedAppearances` shape emitted
-by hyperref's standard form setup and lets real `ocgx2` mouse-trigger Widget
-annotations and hyperref `\begin{Form}` widget links from `\pdfstartlink`
-register in the catalog `/AcroForm`. Separate field trees, `/XFA`, `/SigFlags`,
-catalog-level `/Q` and per-category indirect `/DR` dictionaries remain bounded
-out.
+through 64 nonempty names. Each category dictionary may also be supplied
+through a generation-zero indirect reference to an emitted dictionary with
+that shape. Optional `/DA` is a PDF string, optional `/NeedAppearances` is a
+boolean, optional `/SigFlags` is an integer from 0 through 3 using the PDF
+signature flags for existing signatures and append-only mode, and optional
+`/Q` is 0, 1 or 2 for left, centered or right quadding. The writer validates
+every field and calculation-order reference, each referenced resource category
+dictionary, relocates direct and indirect reference lists and default resource
+references through source object renumbering, and rejects missing, duplicate,
+dangling, malformed or non-annotation entries. This accepts the `/Fields`,
+`/CO`, `/DR`, `/DA` and `/NeedAppearances` shape emitted by hyperref's standard
+form setup and lets real `ocgx2` mouse-trigger Widget annotations and hyperref
+`\begin{Form}` widget links from `\pdfstartlink` register in the catalog
+`/AcroForm`. Separate field trees, `/XFA` and hierarchical field dictionaries
+remain bounded out.
 
 A page or form `/Properties` resource dictionary can map names to optional
 content groups or optional content membership dictionaries. In a `\pdfliteral`,

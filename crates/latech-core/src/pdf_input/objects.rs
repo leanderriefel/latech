@@ -409,6 +409,17 @@ impl PdfObject {
         super::catalog::parse_acro_form(dictionary, &mut Budget::default())
     }
 
+    /// Validate an indirect AcroForm `/DR` category dictionary object.
+    pub fn acro_form_resource_category(&self, category: &[u8]) -> Result<(), String> {
+        let Body::Plain(Value::Dict(dictionary)) = &self.body else {
+            return Err(format!(
+                "PDF AcroForm /DR /{} object requires a dictionary",
+                String::from_utf8_lossy(category)
+            ));
+        };
+        super::catalog::validate_acro_form_resource_category(category, dictionary)
+    }
+
     fn acro_form_reference_array(&self, field: &str) -> Result<Vec<u32>, String> {
         let Body::Plain(Value::Array(values)) = &self.body else {
             return Err(format!("PDF AcroForm {field} object requires an array"));

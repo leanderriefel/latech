@@ -166,6 +166,8 @@ pub struct PdfAcroForm {
     pub default_resources: Option<PdfEntries>,
     pub default_appearance: Option<Rc<[u8]>>,
     pub need_appearances: Option<bool>,
+    pub sig_flags: Option<u32>,
+    pub quadding: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -450,6 +452,8 @@ pub(super) fn parse_acro_form(
     let mut default_resources = None;
     let mut default_appearance = None;
     let mut need_appearances = None;
+    let mut sig_flags = None;
+    let mut quadding = None;
     for (key, value) in dictionary.entries() {
         match (key.as_ref(), value) {
             (b"Fields", Value::Array(values)) => {
@@ -497,6 +501,16 @@ pub(super) fn parse_acro_form(
             (b"NeedAppearances", _) => {
                 return Err("PDF AcroForm /NeedAppearances requires a boolean".into());
             }
+            (b"SigFlags", Value::Integer(flags)) if (0..=3).contains(flags) => {
+                sig_flags = Some(*flags as u32);
+            }
+            (b"SigFlags", _) => {
+                return Err("PDF AcroForm /SigFlags requires an integer 0..=3".into());
+            }
+            (b"Q", Value::Integer(value)) if (0..=2).contains(value) => {
+                quadding = Some(*value as u32);
+            }
+            (b"Q", _) => return Err("PDF AcroForm /Q requires 0, 1 or 2".into()),
             _ => {
                 return Err(format!(
                     "unsupported or invalid PDF AcroForm entry /{}",
@@ -512,6 +526,8 @@ pub(super) fn parse_acro_form(
         default_resources,
         default_appearance,
         need_appearances,
+        sig_flags,
+        quadding,
     })
 }
 
@@ -539,29 +555,20 @@ fn validate_acro_form_resources(dictionary: &Dictionary<SourceRef>) -> PdfResult
                 }
             }
             (key, Value::Dict(resources)) if ACRO_FORM_RESOURCE_CATEGORIES.contains(&key) => {
-                for (name, value) in resources.entries() {
-                    if name.is_empty() {
-                        return Err(format!(
-                            "PDF AcroForm /DR /{} requires non-empty resource names",
-                            String::from_utf8_lossy(key)
-                        ));
-                    }
-                    match value {
-                        Value::Name(name) if !name.is_empty() => {}
-                        Value::Dict(_) | Value::Array(_) | Value::Ref(_) => {}
-                        _ => {
-                            return Err(format!(
-                                "PDF AcroForm /DR /{} entry /{} requires a name, dictionary, array or indirect reference",
-                                String::from_utf8_lossy(key),
-                                String::from_utf8_lossy(name)
-                            ));
-                        }
-                    }
-                }
+                validate_acro_form_resource_category(key, resources)?;
+            }
+            (key, Value::Ref(reference)) if ACRO_FORM_RESOURCE_CATEGORIES.contains(&key) => {
+                source_object_ref(
+                    *reference,
+                    &format!(
+                        "PDF AcroForm /DR /{} reference",
+                        String::from_utf8_lossy(key)
+                    ),
+                )?;
             }
             (key, _) if ACRO_FORM_RESOURCE_CATEGORIES.contains(&key) => {
                 return Err(format!(
-                    "PDF AcroForm /DR /{} requires a dictionary",
+                    "PDF AcroForm /DR /{} requires a dictionary or indirect reference",
                     String::from_utf8_lossy(key)
                 ));
             }
@@ -569,6 +576,32 @@ fn validate_acro_form_resources(dictionary: &Dictionary<SourceRef>) -> PdfResult
                 return Err(format!(
                     "unsupported or invalid PDF AcroForm /DR entry /{}",
                     String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_acro_form_resource_category(
+    category: &[u8],
+    resources: &Dictionary<SourceRef>,
+) -> PdfResult<()> {
+    for (name, value) in resources.entries() {
+        if name.is_empty() {
+            return Err(format!(
+                "PDF AcroForm /DR /{} requires non-empty resource names",
+                String::from_utf8_lossy(category)
+            ));
+        }
+        match value {
+            Value::Name(name) if !name.is_empty() => {}
+            Value::Dict(_) | Value::Array(_) | Value::Ref(_) => {}
+            _ => {
+                return Err(format!(
+                    "PDF AcroForm /DR /{} entry /{} requires a name, dictionary, array or indirect reference",
+                    String::from_utf8_lossy(category),
+                    String::from_utf8_lossy(name)
                 ));
             }
         }

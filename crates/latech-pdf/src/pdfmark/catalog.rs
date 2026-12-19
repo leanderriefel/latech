@@ -524,6 +524,23 @@ fn validate_acro_form_resources(
             .resolve(source)
             .map_err(|error| format!("{prefix}/DR {error}"))?;
     }
+    for key in resources.keys() {
+        let Some(source) = resources.indirect_reference(key) else {
+            continue;
+        };
+        let object = objects.source_object(source).ok_or_else(|| {
+            format!(
+                "{prefix}/DR /{} reference {source} 0 R has no emitted source PDF object",
+                String::from_utf8_lossy(key)
+            )
+        })?;
+        object.acro_form_resource_category(key).map_err(|error| {
+            format!(
+                "{prefix}/DR /{} reference {source} 0 R: {error}",
+                String::from_utf8_lossy(key)
+            )
+        })?;
+    }
     Ok(())
 }
 
@@ -601,6 +618,12 @@ fn write_acro_form(
     }
     if let Some(need_appearances) = form.need_appearances {
         put!(out, " /NeedAppearances {need_appearances}");
+    }
+    if let Some(flags) = form.sig_flags {
+        put!(out, " /SigFlags {flags}");
+    }
+    if let Some(quadding) = form.quadding {
+        put!(out, " /Q {quadding}");
     }
     out.extend_from_slice(b" >>");
     Ok(())
