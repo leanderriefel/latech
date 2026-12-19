@@ -221,13 +221,13 @@ recovery from an explicit error and the five group-restoration records that
 follow it. One-pass source-format adapters cover 105 LaTeX3 macro cases,
 and package-backed one-pass adapters cover four xparse, four xtemplate, one
 xfp, one l3keys2e and one xcoffins case, plus two LaTeX3 backend cases.
-Reviewed LaTeX2e adapters cover 220 base cases, 20 AMSMath cases, 68 cases in
+Reviewed LaTeX2e adapters cover 220 base cases, 27 AMSMath cases, 68 cases in
 eight additional base configurations, 39 default tools cases, one tools-search
 case, one tools-legacy case, 18 graphics cases, one cyrillic case and one
 firstaid case. Six l3build example cases and one l3build root test also replay
 from the pinned l3build repository. Together with the three source/protocol
-adapters above, 497 of the 1,961 upstream entries have reviewed execution
-adapters; the other 1,464 upstream entries still await adapters.
+adapters above, 504 of the 1,961 upstream entries have reviewed execution
+adapters; the other 1,457 upstream entries still await adapters.
 TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -668,13 +668,18 @@ trees for reviewed logs. The `l3build-example-simple-flat`,
 package, then replay one DVI source-format pass per test. The
 `l3build-testfiles` adapter replays `testfiles/02-OMIT.lvt` in one pass with
 the pinned root `build.lua`, regression-test extraction, and
-`testfiles/support/regression-test.cfg`. This batch adds three reviewed cases
-for the remaining cyrillic, tools-search and tools-legacy configurations,
-with declared support sets, complete normalized `.tlg` comparisons, reviewed
-diagnostic exits, evaluated typesetting and case-local managed output grants.
-Remaining upstream gaps include pass-1/pass-2 auxiliary message differences,
-rerun warnings, missing Latin Modern metrics, native 79-column wrapping
-differences, unsupported TeX or document features, DVI-vs-PDF backend
+`testfiles/support/regression-test.cfg`. The newest seven AMSMath
+default-configuration cases add a reviewed `compare_final_pass` comparison for
+auxiliary-dependent logs. Both engines still execute both declared passes,
+complete every frame and check every exit mode; the final normalized transcript
+must equal the original `.tlg`, matching upstream l3build's `checkruns`
+comparison after the first pass creates the case's `.aux` file. Three are
+non-typeset logs (`tlb-amsmath-load`, `github-0423`, `tlb-utex-001`) and four
+use evaluated typesetting (`amsldoc-1`, `amsldoc-2`, `amsldoc-4`,
+`amsldoc-4-fleqn`); all seven grant only their own `.aux` file.
+Remaining upstream gaps include unreviewed pass-1/pass-2 auxiliary message
+differences, rerun warnings, missing Latin Modern metrics, native 79-column
+wrapping differences, unsupported TeX or document features, DVI-vs-PDF backend
 baseline differences, empty/non-contract root baselines, and the other
 unadapted AMSMath, LaTeX3, LaTeX2e, l3build, latex-lab, firstaid and draw
 cases. No upstream expected output was modified.
@@ -699,17 +704,21 @@ directory. The report links to the shared setup record and each pass log.
 Normal smoke and upstream runs without the explicit reference and input options
 skip these jobs. Keep these source and log checks local.
 
-The AMSMath adapter now replays 20 reviewed two-pass checks from the default
+The AMSMath adapter now replays 27 reviewed two-pass checks from the default
 pdfTeX configuration in `required/amsmath/build.lua` and `build-config.lua`. It
 runs the seven pinned DocStrip drivers with the pinned kernel's `docstrip.tex`
 and stages the package files in each engine's job directory. Both engines use
 the AMSFonts `cmextra` metrics from the supplied TeX installation. The setup
-record lists the package and metric hashes. Both passes of each engine must
-match the complete normalized `.tlg` transcript. Cases reviewed as intentional
-diagnostics require nonzero exits from both engines and native
-`--interaction=nonstopmode`; others require exit zero. Native replay uses
+record lists the package and metric hashes. Every pass must complete its exact
+frame and the reviewed exit mode: cases reviewed as intentional diagnostics
+require nonzero exits from both engines and native
+`--interaction=nonstopmode`, while others require exit zero. Native replay uses
 `--typeset` for reviewed layout cases and can replace only each case's own
-`.aux` file.
+`.aux` file. Existing reviewed cases compare every pass with the complete
+normalized `.tlg` transcript; the seven newest cases declare
+`compare_final_pass`, so they execute both passes but compare only the final
+normalized transcript, matching upstream l3build's `checkruns` final-log
+comparison after the first pass creates the auxiliary file.
 
 - `github-0793` measures the height of a two-line `multline*` display.
 - `github-2025` measures the width of a `fleqn` `multline` display.
@@ -730,6 +739,14 @@ non-typeset diagnostic-exit logs, one combines diagnostics with a managed
 `.aux` grant, and one is an ordinary log replay. All 20 match their complete
 pinned baselines in both passes.
 
+The newest seven add auxiliary-dependent final-pass reviews. The three
+non-typeset logs `tlb-amsmath-load`, `github-0423` and `tlb-utex-001`, and the
+four evaluated-typesetting documentation cases `amsldoc-1`, `amsldoc-2`,
+`amsldoc-4` and `amsldoc-4-fleqn`, each grant only their own `.aux` file. Their
+first passes create the auxiliary file and differ from the pinned baseline;
+their final normalized pdfTeX and native transcripts match the complete
+original `.tlg` exactly.
+
 ```powershell
 python scripts/conformance.py --suite upstream `
   --case upstream.latex2e.github-0793.571203dc1819 `
@@ -741,13 +758,15 @@ python scripts/conformance.py --suite upstream `
   --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
 ```
 
-The catalog lists 23 more AMSMath cases that need execution adapters. In the
-earlier `99e5ec1` trial, native replay shipped a page in `amsldoc-6`,
-`github-0126`, `github-amsmath-0716`, and `tlb-overunderset01`. Those baselines
-require a `\showoutput` trace beginning with `Completed box being shipped out
-[1]`. The reviewed typeset adapters above now match them. `github-amsmath-1815`
-remains unadapted because the first normalized pdfTeX log adds a label rerun
-warning to the baseline.
+The catalog lists 16 more default-configuration AMSMath cases that need
+execution adapters (plus five search- and TU-configured cases). In the earlier
+`99e5ec1` trial, native replay shipped a page in `amsldoc-6`, `github-0126`,
+`github-amsmath-0716`, and `tlb-overunderset01`. Those baselines require a
+`\showoutput` trace beginning with `Completed box being shipped out [1]`. The
+reviewed typeset adapters above now match them. `github-amsmath-1815` remains
+unadapted because its first normalized pdfTeX log adds a label rerun warning to
+the baseline, while native replay wraps the `\write1` line differently with
+`\ETC.` and emits the same rerun warning in its final pass.
 
 Only `fetch` accesses the network. Sources stay in the ignored
 `target/conformance/upstream` cache. The lock records full commits; the catalog

@@ -34,6 +34,7 @@ class Latex2eCase(NamedTuple):
     managed_outputs: tuple[str, ...] = ()
     typeset: bool = False
     diagnostics: bool = False
+    compare_final_pass: bool = False
 
 
 BASE_INSTALL_PATTERNS = (
@@ -513,6 +514,13 @@ LATEX2E_SUITES = {
         "tlb-intertext-001.lvt": Latex2eCase(("tlb-intertext-001.aux",), diagnostics=True),
         "tlb-muskip-001.lvt": Latex2eCase(("tlb-muskip-001.aux",), typeset=True),
         "tlb-overunderset01.lvt": Latex2eCase(("tlb-overunderset01.aux",), typeset=True),
+        "tlb-amsmath-load.lvt": Latex2eCase(("tlb-amsmath-load.aux",), compare_final_pass=True),
+        "github-0423.lvt": Latex2eCase(("github-0423.aux",), compare_final_pass=True),
+        "tlb-utex-001.lvt": Latex2eCase(("tlb-utex-001.aux",), compare_final_pass=True),
+        "amsldoc-1.lvt": Latex2eCase(("amsldoc-1.aux",), typeset=True, compare_final_pass=True),
+        "amsldoc-2.lvt": Latex2eCase(("amsldoc-2.aux",), typeset=True, compare_final_pass=True),
+        "amsldoc-4.lvt": Latex2eCase(("amsldoc-4.aux",), typeset=True, compare_final_pass=True),
+        "amsldoc-4-fleqn.lvt": Latex2eCase(("amsldoc-4-fleqn.aux",), typeset=True, compare_final_pass=True),
     }, AMSMATH_PACKAGE),
     "l3build-latex3-format": Latex2eSuite("l3kernel", {
         "m3clist006.lvt": Latex2eCase(("m3clist006.aux",)),
@@ -1723,6 +1731,8 @@ def execute_l3build_latex2e(case, args, directory, result, latex_runtimes):
         raise ContractError("pinned LaTeX2e case has a different replay mode than its review")
     if config.get("diagnostics", False) is not review.diagnostics:
         raise ContractError("pinned LaTeX2e case has a different diagnostic-exit mode than its review")
+    if config.get("compare_final_pass", False) is not review.compare_final_pass:
+        raise ContractError("pinned LaTeX2e case has a different pass-comparison mode than its review")
     pinned_source = Path("target/conformance/upstream") / suite.upstream / source_path
     if (Path(case["path"]) != pinned_source
             or Path(case["expectedfile"]) not in (pinned_source.with_suffix(".tlg"), pinned_source.with_suffix(".pdftex.tlg"))):
@@ -1768,7 +1778,7 @@ def execute_l3build_latex2e(case, args, directory, result, latex_runtimes):
                          "sourceSha256": case["sha256"], "baselineSha256": case["expectedSha256"],
                          "runtimeManifest": setup["runtimeManifest"],
                          "managedOutputs": list(review.managed_outputs), "typeset": review.typeset,
-                         "diagnostics": review.diagnostics}
+                         "diagnostics": review.diagnostics, "compareFinalPass": review.compare_final_pass}
     processes = []
     result["upstreamRuntime"] = {"setup": str(runtime.report), "reusedSetup": reused, "processes": processes}
     if setup["status"] != "PASS":
@@ -1845,7 +1855,7 @@ def execute_l3build_latex2e(case, args, directory, result, latex_runtimes):
             observed = {"iteration": iteration, "exit": process["exit"], "pinnedBaselineMatched": actual == expected,
                         "normalizedTranscript": actual.splitlines() if actual is not None else None}
             observations[role + "Passes"].append(observed)
-            if actual != expected:
+            if actual != expected and not (review.compare_final_pass and iteration < suite.checkruns):
                 return dict(result, status="FAIL", reason=f"{role} pass {iteration} complete transcript differs from the original upstream .tlg")
             if role == "native":
                 observed["residualTokens"] = residual_tokens(process["stdout"])

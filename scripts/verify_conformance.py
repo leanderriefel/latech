@@ -174,6 +174,10 @@ class RunnerContracts(unittest.TestCase):
             with self.subTest(field=field), tempfile.TemporaryDirectory() as temporary, self.assertRaisesRegex(runner.ContractError, message):
                 runner.execute_l3build_latex2e(case, args, Path(temporary), result, {})
         case = copy.deepcopy(base)
+        case["l3build"]["compare_final_pass"] = True
+        with self.subTest(field="compare_final_pass"), tempfile.TemporaryDirectory() as temporary, self.assertRaisesRegex(runner.ContractError, "pass-comparison mode"):
+            runner.execute_l3build_latex2e(case, args, Path(temporary), result, {})
+        case = copy.deepcopy(base)
         case["managed_outputs"] = []
         with tempfile.TemporaryDirectory() as temporary, self.assertRaisesRegex(runner.ContractError, "managed output grants"):
             runner.execute_l3build_latex2e(case, args, Path(temporary), result, {})
@@ -411,8 +415,18 @@ class RunnerContracts(unittest.TestCase):
                     self.assertEqual(adapter.get("managed_outputs", []), list(review.managed_outputs))
                     self.assertEqual(adapter["l3build"].get("typeset", False), review.typeset)
                     self.assertEqual(adapter["l3build"].get("diagnostics", False), review.diagnostics)
+                    self.assertEqual(adapter["l3build"].get("compare_final_pass", False), review.compare_final_pass)
                     reviewed += 1
-        self.assertGreaterEqual(reviewed, 494)
+        self.assertGreaterEqual(reviewed, 501)
+        final_pass_sources = {
+            "required/amsmath/testfiles/tlb-amsmath-load.lvt",
+            "required/amsmath/testfiles/github-0423.lvt",
+            "required/amsmath/testfiles/tlb-utex-001.lvt",
+            "required/amsmath/testfiles/amsldoc-1.lvt",
+            "required/amsmath/testfiles/amsldoc-2.lvt",
+            "required/amsmath/testfiles/amsldoc-4.lvt",
+            "required/amsmath/testfiles/amsldoc-4-fleqn.lvt",
+        }
         for source, expected in {
             "base/testfiles/github-0102.lvt": (True, False, ["github-0102.aux"]),
             "base/testfiles/github-0199.lvt": (False, True, []),
@@ -438,6 +452,13 @@ class RunnerContracts(unittest.TestCase):
             "base/testfiles-lttemplates/lttemplates005.lvt": (True, True, []),
             "required/amsmath/testfiles/github-0216.lvt": (False, False, []),
             "required/amsmath/testfiles/tlb-intertext-001.lvt": (False, True, ["tlb-intertext-001.aux"]),
+            "required/amsmath/testfiles/tlb-amsmath-load.lvt": (False, False, ["tlb-amsmath-load.aux"]),
+            "required/amsmath/testfiles/github-0423.lvt": (False, False, ["github-0423.aux"]),
+            "required/amsmath/testfiles/tlb-utex-001.lvt": (False, False, ["tlb-utex-001.aux"]),
+            "required/amsmath/testfiles/amsldoc-1.lvt": (True, False, ["amsldoc-1.aux"]),
+            "required/amsmath/testfiles/amsldoc-2.lvt": (True, False, ["amsldoc-2.aux"]),
+            "required/amsmath/testfiles/amsldoc-4.lvt": (True, False, ["amsldoc-4.aux"]),
+            "required/amsmath/testfiles/amsldoc-4-fleqn.lvt": (True, False, ["amsldoc-4-fleqn.aux"]),
             "l3kernel/testfiles/m3file002.lvt": (False, True, []),
             "l3kernel/testfiles/m3tl001.lvt": (False, False, []),
             "l3kernel/testfiles/m3box002.lvt": (True, True, []),
@@ -493,6 +514,7 @@ class RunnerContracts(unittest.TestCase):
                 self.assertEqual((adapter["l3build"].get("typeset", False),
                                   adapter["l3build"].get("diagnostics", False),
                                   adapter.get("managed_outputs", [])), expected)
+                self.assertEqual(adapter["l3build"].get("compare_final_pass", False), source in final_pass_sources)
 
     def test_document_tokens_cannot_be_semantic_pass(self):
         allowed = 'Space 1..2 expansion=None\nControl("par") 2..3 expansion=None\nCharacter(\'{\', BeginGroup) 3..4 expansion=None\n'

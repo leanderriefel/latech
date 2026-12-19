@@ -116,7 +116,11 @@ The `l3build-latex2e-amsmath` adapter uses the same transcript and exit-mode
 checks under AMSMath's default pdfTeX configuration. Its catalog records the
 pinned bundle sources, configuration, and license notice. Both engines use
 package files extracted from those sources. The setup record lists their
-hashes.
+hashes. The newest seven reviewed cases declare `compare_final_pass` for
+auxiliary-dependent logs: both engines execute both passes and check frames and
+exit modes, then compare the final normalized transcript with the complete
+original `.tlg`, matching l3build's final-run comparison after pass one creates
+the case's `.aux` file.
 
 The `l3build-latex2e-tools` adapter extracts the pinned tools DocStrip drivers
 and installs their declared generated package and support files, then replays

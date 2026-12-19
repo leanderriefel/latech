@@ -340,6 +340,8 @@ def add_latex2e_adapter(result, cache):
             result["adapter"]["l3build"]["typeset"] = True
         if review.diagnostics:
             result["adapter"]["l3build"]["diagnostics"] = True
+        if review.compare_final_pass:
+            result["adapter"]["l3build"]["compare_final_pass"] = True
         result["configuration"]["resolution"] = f"{resolution}; other configurations remain inventory-only"
         return
 
