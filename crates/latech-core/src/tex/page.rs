@@ -83,25 +83,26 @@ impl ShipoutEffects {
         operation: PdfGraphicsOperation,
         origin: Origin,
         [x, y]: [i64; 2],
-    ) -> Result<Option<[i64; 2]>, &'static str> {
+    ) -> Result<Option<[i64; 2]>, String> {
         match operation {
             PdfGraphicsOperation::Literal(literal) => {
                 literal.visit(|op| {
                     match op {
                         PdfLiteralOp::BeginMarkedContent(id) => {
                             if self.marked_content.len() >= 256 {
-                                return Err("PDF marked content nesting exceeds 256 levels");
+                                return Err("PDF marked content nesting exceeds 256 levels".into());
                             }
                             if let Some(id) = id
                                 && !self.mcids.insert(id)
                             {
-                                return Err("duplicate /MCID in PDF content stream");
+                                return Err("duplicate /MCID in PDF content stream".into());
                             }
                             self.marked_content.push(origin);
                         }
-                        PdfLiteralOp::BeginMarkedContentProperty(_) => {
+                        PdfLiteralOp::BeginMarkedContentProperty(_)
+                        | PdfLiteralOp::BeginMarkedContentOcDictionary(_) => {
                             if self.marked_content.len() >= 256 {
-                                return Err("PDF marked content nesting exceeds 256 levels");
+                                return Err("PDF marked content nesting exceeds 256 levels".into());
                             }
                             self.marked_content.push(origin);
                         }
@@ -153,7 +154,7 @@ impl ShipoutEffects {
             PdfGraphicsOperation::Color(paint) => {
                 self.colors
                     .try_reserve(1)
-                    .map_err(|_| "could not allocate shipped PDF color list")?;
+                    .map_err(|_| "could not allocate shipped PDF color list".to_string())?;
                 self.colors.push(paint);
             }
         }

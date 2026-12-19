@@ -1212,9 +1212,10 @@ fn render_cached(
                         .visit(|op| match op {
                             PdfLiteralOp::BeginMarkedContent(_)
                             | PdfLiteralOp::BeginMarkedContentProperty(_)
+                            | PdfLiteralOp::BeginMarkedContentOcDictionary(_)
                             | PdfLiteralOp::EndMarkedContent
                             | PdfLiteralOp::State => Ok(()),
-                            _ => Err("literal interrupts the text object"),
+                            _ => Err("literal interrupts the text object".to_string()),
                         })
                         .is_ok() =>
                 {

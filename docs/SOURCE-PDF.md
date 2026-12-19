@@ -433,8 +433,8 @@ structure destinations and cycles. Chained actions are limited to 16 nesting
 levels.
 Dangling references, missing named destinations, wrong generations, malformed
 actions, destination objects or FileSpecs, cycles, other link attributes,
-`/Thread`, unsupported optional-content catalog forms, arbitrary other actions
-and conflicting actions are rejected.
+`/Thread`, malformed or out-of-bounds optional-content profiles and OCMD
+dictionaries, arbitrary other actions and conflicting actions are rejected.
 
 `\pdfoutline` bookmarks and `\pdfcatalog openaction` accept `goto page number
 {view}`, `goto num number` and named targets. `\pdfoutline` also accepts a user
@@ -476,26 +476,46 @@ structure destinations; the writer validates it recursively and emits the
 relocated object reference. Other direct opening action dictionaries remain
 unsupported.
 A catalog `/OCProperties` entry accepts a direct dictionary or a generation-zero
-indirect reference to an emitted dictionary. It requires `/OCGs`, an array of
+indirect reference to an emitted dictionary. It requires `/OCGs`, either a
+direct array or a generation-zero reference to an emitted array object holding
 unique references to emitted optional-content group objects with `/Type /OCG`
-and a nonempty string `/Name`, and `/D`, the default configuration dictionary.
-Configurations accept `/Name`, `/BaseState /ON` or `/OFF`, `/ON`, `/OFF`, nested
-`/Order` reference arrays, `/RBGroups`, `/Locked`, `/ListMode /AllPages` or
+and a nonempty string `/Name`, and `/D`, either the default configuration
+dictionary or a generation-zero reference to an emitted configuration object.
+Configurations accept `/Name`, `/Intent` as one name or a nonempty array of
+nonempty names, `/BaseState /ON` or `/OFF`, `/ON`, `/OFF`, nested `/Order`
+reference arrays, `/RBGroups`, `/Locked`, `/ListMode /AllPages` or
 `/VisiblePages`, and `/AS` usage applications with `/Event /View`, `/Print` or
-`/Export`, `/OCGs`, and an optional `/Category` name array. Optional `/Configs`
-lists direct configuration dictionaries. Every OCG referenced by a
-configuration or usage application must also appear in `/OCGs`. Configuration
-and group references are validated and relocated, and `/OCProperties` requires
-PDF 1.5. Configuration dictionaries cannot be indirect references, and optional
-content membership dictionaries (`/Type /OCMD`) and configuration `/Intent`
-entries remain unsupported.
+`/Export`, `/OCGs`, and an optional `/Category` name array. Each list field and
+usage `/OCGs` entry accepts a direct array or a generation-zero reference to an
+emitted array object of the corresponding shape. Optional `/Configs` is a
+direct array whose entries are direct configuration dictionaries or
+generation-zero references to emitted configuration objects. Every OCG
+referenced by a configuration or usage application must also appear in
+`/OCGs`. Configuration dictionaries, configuration arrays and group references
+are validated and relocated, and `/OCProperties` requires PDF 1.5.
+Optional content membership dictionaries (`/Type /OCMD`) are emitted as source
+PDF objects or validated when used as marked-content property lists. An OCMD
+requires `/Type /OCMD`; optional `/OCGs` is an OCG dictionary or array of OCG
+dictionaries or generation-zero OCG references; optional `/P` is `/AllOn`,
+`/AnyOn` (the default), `/AnyOff` or `/AllOff`; optional `/VE` is a PDF 1.6
+visibility expression array whose first element is `/And`, `/Or` or `/Not`.
+`/Not` takes exactly one operand, `/And` and `/Or` take at least one, and
+operands are generation-zero references to emitted OCGs, direct OCG
+dictionaries, or nested visibility expressions. Visibility nesting is limited
+to 16 levels and 4096 operands. Referenced OCGs must be emitted `/Type /OCG`
+objects with a nonempty `/Name`; `/VE` version bumping beyond the
+`/OCProperties` PDF 1.5 requirement is not automatic.
 A page or form `/Properties` resource dictionary can map names to optional
-content groups. In a `\pdfliteral`, `/OC /name BDC` opens a marked-content
-sequence when `name` resolves through the active `/Properties` resource to an
-OCG dictionary with `/Type /OCG` and a nonempty `/Name`; `EMC` closes it. The
-writer validates the resource against the shipped page or form and preserves
-literal order, including nested marked-content scopes. Inline OCG dictionaries
-inside `/OC ... BDC` and OCMD property resources remain unsupported.
+content groups or optional content membership dictionaries. In a `\pdfliteral`,
+`/OC /name BDC` opens a marked-content sequence when `name` resolves through
+the active `/Properties` resource to an OCG dictionary with `/Type /OCG` and a
+nonempty `/Name`, or to an OCMD dictionary whose `/OCGs` and `/VE` references
+resolve to emitted OCG objects; `EMC` closes it. `/OC << ... >> BDC` also
+accepts a bounded direct OCG or OCMD dictionary in the literal itself, with no
+indirect references inside the direct dictionary. The writer validates the
+resource against the shipped page or form and preserves literal order,
+including nested marked-content scopes. Deeper OCG `/Usage` validation remains
+open.
 `\pdfinfo` supplies document information, including Unicode strings, explicit
 dates and the trapped flag. Later calls replace earlier values for the same
 key. Repeating a key inside one dictionary is an error. No current date is
@@ -1415,7 +1435,8 @@ close its sequences and use each nonnegative integer MCID at most once.
 The `/BDC pdfmark` property dictionary currently accepts only `/MCID`;
 direct tagged property dictionaries are supported in `\pdfliteral`
 content streams. Source PDF optional-content marked content uses
-`/OC /name BDC` with an OCG `/Properties` entry and is described in
+`/OC /name BDC` with an OCG or OCMD `/Properties` entry, or a direct OCG or
+OCMD dictionary in `/OC << ... >> BDC`, and is described in
 [PDF links and color](#pdf-links-and-color).
 
 To link marked content into a document structure tree, declare named

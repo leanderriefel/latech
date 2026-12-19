@@ -248,7 +248,7 @@ impl NumberedObjects<'_> {
         &self,
         entries: &Dictionaries<'_>,
         resource: LiteralResource<'_>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), String> {
         let resources = entries.resources.ok_or("missing PDF literal resources")?;
         resources.check_literal(
             resource,

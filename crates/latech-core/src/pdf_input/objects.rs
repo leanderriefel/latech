@@ -340,6 +340,64 @@ impl PdfObject {
         }
     }
 
+    /// Parse a bounded optional content membership dictionary.
+    pub fn ocmd(&self) -> Result<crate::pdf_catalog::PdfOcMembership, String> {
+        let Body::Plain(Value::Dict(dictionary)) = &self.body else {
+            return Err("PDF OCMD object requires a dictionary".into());
+        };
+        super::catalog::parse_ocmd_dictionary(dictionary, true, "PDF OCMD object")
+    }
+
+    /// Parse an indirect optional content configuration dictionary object.
+    pub fn oc_configuration(&self) -> Result<crate::pdf_catalog::PdfOcConfiguration, String> {
+        let Body::Plain(Value::Dict(dictionary)) = &self.body else {
+            return Err("PDF OC configuration object requires a dictionary".into());
+        };
+        super::catalog::parse_oc_configuration_dictionary(dictionary)
+    }
+
+    /// Parse an indirect optional content registry array.
+    pub fn oc_registry_array(&self) -> Result<Vec<u32>, String> {
+        let Body::Plain(Value::Array(values)) = &self.body else {
+            return Err("PDF OC array object requires an array".into());
+        };
+        super::catalog::parse_oc_reference_array(values, "PDF OC array object", true)
+    }
+
+    /// Parse an indirect optional content group reference array.
+    pub fn oc_reference_array(&self) -> Result<Vec<u32>, String> {
+        let Body::Plain(Value::Array(values)) = &self.body else {
+            return Err("PDF OC array object requires an array".into());
+        };
+        super::catalog::parse_oc_reference_array(values, "PDF OC array object", false)
+    }
+
+    /// Parse an indirect optional content order array.
+    pub fn oc_order_array(&self) -> Result<Vec<crate::pdf_catalog::PdfOcOrderEntry>, String> {
+        let Body::Plain(Value::Array(values)) = &self.body else {
+            return Err("PDF OC order object requires an array".into());
+        };
+        super::catalog::parse_oc_order_array(values, "PDF OC order object")
+    }
+
+    /// Parse an indirect optional content radio-button group array.
+    pub fn oc_rb_groups(&self) -> Result<Vec<Vec<u32>>, String> {
+        let Body::Plain(Value::Array(values)) = &self.body else {
+            return Err("PDF OC RBGroups object requires an array".into());
+        };
+        super::catalog::parse_oc_rb_groups_array(values, "PDF OC RBGroups object")
+    }
+
+    /// Parse an indirect optional content usage application array.
+    pub fn oc_usage_applications(
+        &self,
+    ) -> Result<Vec<crate::pdf_catalog::PdfOcUsageApplication>, String> {
+        let Body::Plain(Value::Array(values)) = &self.body else {
+            return Err("PDF OC usage application object requires an array".into());
+        };
+        super::catalog::parse_oc_usage_array(values, "PDF OC usage application object")
+    }
+
     /// Parse a structure destination array `[<StructElem-ref> <view>]`.
     pub fn structure_destination(
         &self,
@@ -479,7 +537,7 @@ impl PdfEntries {
         resource: LiteralResource<'_>,
         resolve: impl Fn(u32) -> Option<&'a PdfObject>,
         form_attributes: impl Fn(u32) -> Option<&'a PdfEntries>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), String> {
         fn plain<'a>(
             value: &'a Value,
             resolve: &impl Fn(u32) -> Option<&'a PdfObject>,
@@ -496,21 +554,65 @@ impl PdfEntries {
             let group = plain(self.dictionary.get(category)?, &resolve)?;
             group.dictionary()?.get(name)
         };
+        let invalid_oc = |detail: Option<String>| {
+            match detail {
+            Some(detail) => format!(
+                "PDF literal /OC marked content requires an OCG /Properties resource or OCMD /Properties resource: {detail}"
+            ),
+            None => {
+                "PDF literal /OC marked content requires an OCG /Properties resource or OCMD /Properties resource"
+                    .to_string()
+            }
+        }
+        };
         match resource {
             LiteralResource::Properties(name) => {
-                let property =
-                    entry(b"Properties", name).ok_or("missing PDF literal /Properties resource")?;
-                let valid = match property {
-                    Value::Ref(id) => resolve(id.number).is_some_and(|object| object.ocg().is_ok()),
-                    value => value.dictionary().is_some_and(|dictionary| {
-                        dictionary.is_name(b"Type", b"OCG")
-                            && matches!(dictionary.get(b"Name"), Some(Value::String(name)) if !name.is_empty())
-                    }),
+                let Some(property) = entry(b"Properties", name) else {
+                    return Err("missing PDF literal /Properties resource".into());
                 };
-                if !valid {
-                    return Err(
-                        "PDF literal /OC marked content requires an OCG /Properties resource",
-                    );
+                match property {
+                    Value::Ref(id) => {
+                        let Some(object) = resolve(id.number) else {
+                            return Err(invalid_oc(None));
+                        };
+                        if object.ocg().is_ok() {
+                            return Ok(());
+                        }
+                        let membership = object.ocmd().map_err(|error| invalid_oc(Some(error)))?;
+                        for source in membership.group_references() {
+                            let valid = resolve(source).is_some_and(|object| object.ocg().is_ok());
+                            if !valid {
+                                return Err(invalid_oc(Some(format!(
+                                    "PDF OCMD references invalid OCG object {source} 0 R"
+                                ))));
+                            }
+                        }
+                    }
+                    value => {
+                        let Some(dictionary) = value.dictionary() else {
+                            return Err(invalid_oc(None));
+                        };
+                        match super::catalog::parse_oc_property_list(
+                            dictionary,
+                            true,
+                            "PDF literal /OC property resource",
+                        )
+                        .map_err(|error| invalid_oc(Some(error)))?
+                        {
+                            crate::pdf_catalog::PdfOcPropertyList::Group => {}
+                            crate::pdf_catalog::PdfOcPropertyList::Membership(membership) => {
+                                for source in membership.group_references() {
+                                    let valid =
+                                        resolve(source).is_some_and(|object| object.ocg().is_ok());
+                                    if !valid {
+                                        return Err(invalid_oc(Some(format!(
+                                            "PDF OCMD references invalid OCG object {source} 0 R"
+                                        ))));
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             LiteralResource::ExtGState(name) => {
@@ -519,7 +621,7 @@ impl PdfEntries {
                     .and_then(Value::dictionary)
                     .ok_or("missing or invalid PDF literal /ExtGState resource")?;
                 if !valid_graphics_state(state, &form_attributes) {
-                    return Err("unsupported or invalid PDF literal /ExtGState resource");
+                    return Err("unsupported or invalid PDF literal /ExtGState resource".into());
                 }
             }
             LiteralResource::Shading(name) => {
@@ -530,7 +632,7 @@ impl PdfEntries {
                 let count = match shading.get(b"ShadingType").and_then(Value::integer) {
                     Some(2) => 4,
                     Some(3) => 6,
-                    _ => return Err("unsupported PDF literal shading type"),
+                    _ => return Err("unsupported PDF literal shading type".into()),
                 };
                 if !numeric_array(shading.get(b"Coords"), count)
                     || !matches!(shading.get(b"ColorSpace"), Some(Value::Name(_)))
@@ -539,7 +641,7 @@ impl PdfEntries {
                         Some(Value::Dict(_) | Value::Ref(_) | Value::Array(_))
                     )
                 {
-                    return Err("invalid PDF literal shading parameters");
+                    return Err("invalid PDF literal shading parameters".into());
                 }
             }
             LiteralResource::Pattern {
@@ -552,17 +654,19 @@ impl PdfEntries {
                 } else {
                     let colors = entry(b"ColorSpace", space).and_then(|v| plain(v, &resolve));
                     if !pattern_space(colors, components) {
-                        return Err("missing or incompatible PDF literal pattern color space");
+                        return Err(
+                            "missing or incompatible PDF literal pattern color space".into()
+                        );
                     }
                     2
                 };
                 let Some(Value::Ref(id)) = entry(b"Pattern", pattern) else {
-                    return Err("missing PDF literal /Pattern resource");
+                    return Err("missing PDF literal /Pattern resource".into());
                 };
                 let Some(Body::Stream { dictionary, .. }) =
                     resolve(id.number).map(|object| &object.body)
                 else {
-                    return Err("PDF literal tiling pattern must be a stream");
+                    return Err("PDF literal tiling pattern must be a stream".into());
                 };
                 if !dictionary.is_name(b"Type", b"Pattern")
                     || dictionary.get(b"PatternType").and_then(Value::integer) != Some(1)
@@ -587,7 +691,7 @@ impl PdfEntries {
                         .get(b"Matrix")
                         .is_some_and(|m| !numeric_array(Some(m), 6))
                 {
-                    return Err("unsupported or incompatible PDF literal tiling pattern");
+                    return Err("unsupported or incompatible PDF literal tiling pattern".into());
                 }
             }
         }
@@ -603,6 +707,48 @@ impl PdfEntries {
             &mut out,
         )?;
         Ok(out)
+    }
+}
+
+/// Validate a direct optional-content property dictionary embedded in a
+/// content stream. Content streams cannot resolve indirect references.
+pub fn validate_inline_oc_dictionary(bytes: &[u8]) -> Result<(), String> {
+    let mut budget = Budget::default();
+    let mut syntax = budget.object_syntax(bytes)?;
+    let value = syntax.value(&mut budget)?;
+    if !syntax.at_end() {
+        return Err("unexpected text after inline PDF optional-content dictionary".into());
+    }
+    if contains_reference(&value) {
+        return Err(
+            "inline PDF optional-content dictionary cannot contain indirect references".into(),
+        );
+    }
+    let Value::Dict(dictionary) = &value else {
+        return Err("inline PDF optional-content dictionary requires a dictionary".into());
+    };
+    super::catalog::parse_oc_property_list(
+        dictionary,
+        false,
+        "inline PDF optional-content dictionary",
+    )?;
+    Ok(())
+}
+
+fn contains_reference(value: &Value) -> bool {
+    match value {
+        Value::Ref(_) => true,
+        Value::Array(values) => values.iter().any(contains_reference),
+        Value::Dict(dictionary) => dictionary
+            .entries()
+            .iter()
+            .any(|(_, field)| contains_reference(field)),
+        Value::Null
+        | Value::Bool(_)
+        | Value::Integer(_)
+        | Value::Real(_)
+        | Value::Name(_)
+        | Value::String(_) => false,
     }
 }
 

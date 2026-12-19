@@ -28,6 +28,7 @@ pub enum PdfLiteralOp<'a> {
     Resource(LiteralResource<'a>),
     BeginMarkedContent(Option<u32>),
     BeginMarkedContentProperty(&'a [u8]),
+    BeginMarkedContentOcDictionary(&'a str),
     EndMarkedContent,
     Save,
     Restore,
@@ -168,8 +169,8 @@ impl PdfLiteral {
     /// Check the complete grammar, including arities, before writing any bytes.
     pub fn visit(
         &self,
-        mut apply: impl FnMut(PdfLiteralOp<'_>) -> Result<(), &'static str>,
-    ) -> Result<(), &'static str> {
+        mut apply: impl FnMut(PdfLiteralOp<'_>) -> Result<(), String>,
+    ) -> Result<(), String> {
         const INVALID: &str = "unsupported or malformed \\pdfliteral drawing operator";
         let mut input = self.text.trim_ascii_start();
         let mut operands = [0.; 6];
@@ -183,6 +184,9 @@ impl PdfLiteral {
                         MarkedStart::Dictionary(id) => apply(PdfLiteralOp::BeginMarkedContent(id))?,
                         MarkedStart::Property(name) => {
                             apply(PdfLiteralOp::BeginMarkedContentProperty(name))?
+                        }
+                        MarkedStart::OcDictionary(dictionary) => {
+                            apply(PdfLiteralOp::BeginMarkedContentOcDictionary(dictionary))?
                         }
                     }
                     input = tail;
@@ -200,12 +204,12 @@ impl PdfLiteral {
                 for (i, length) in lengths.split_ascii_whitespace().enumerate() {
                     let value = number(length)?;
                     if value < 0. || i >= 256 {
-                        return Err("invalid or excessive \\pdfliteral dash array");
+                        return Err("invalid or excessive \\pdfliteral dash array".into());
                     }
                     nonzero |= value > 0.;
                 }
                 if !nonzero && !lengths.trim_ascii().is_empty() {
-                    return Err("all-zero \\pdfliteral dash array");
+                    return Err("all-zero \\pdfliteral dash array".into());
                 }
                 dash = true;
                 input = tail.trim_ascii_start();
@@ -226,7 +230,7 @@ impl PdfLiteral {
                 continue;
             }
             if dash != (word == "d") {
-                return Err(INVALID);
+                return Err(INVALID.into());
             }
             use PdfLiteralOp::*;
             let op = match (word, count) {
@@ -243,14 +247,14 @@ impl PdfLiteral {
                 ("d", 1) => State,
                 ("M", 1) if operands[0] >= 1. => State,
                 ("J" | "j", 1) if matches!(operands[0], 0. | 1. | 2.) => State,
-                _ => return Err(INVALID),
+                _ => return Err(INVALID.into()),
             };
             apply(op)?;
             count = 0;
             dash = false;
         }
         if count != 0 || dash {
-            return Err(INVALID);
+            return Err(INVALID.into());
         }
         Ok(())
     }
@@ -262,13 +266,15 @@ const MAX_MARKED_PROPERTY_ENTRIES: usize = 64;
 const MAX_MARKED_ARRAY_ENTRIES: usize = 256;
 
 // Accept direct property dictionaries such as tagged LaTeX's
-// /Span <</ActualText<FEFF220E>>> BDC and OCG property-list resources such as
-// /OC /ocA BDC. Indirect references inside dictionaries remain outside this
-// content-stream grammar.
+// /Span <</ActualText<FEFF220E>>> BDC, OCG property-list resources such as
+// /OC /ocA BDC, and direct OCG/OCMD dictionaries in /OC <<...>> BDC.
+// Indirect references inside dictionaries remain outside this content-stream
+// grammar.
 enum MarkedStart<'a> {
     Plain,
     Dictionary(Option<u32>),
     Property(&'a [u8]),
+    OcDictionary(&'a str),
 }
 
 fn marked_content(input: &str) -> Result<Option<(MarkedStart<'_>, &str)>, &'static str> {
@@ -285,10 +291,13 @@ fn marked_content(input: &str) -> Result<Option<(MarkedStart<'_>, &str)>, &'stat
             .strip_prefix("BDC")
             .ok_or(INVALID_MARKED_CONTENT)?;
         validate_marked_tail(tag, rest)?;
-        return Ok(Some((
-            MarkedStart::Dictionary(id),
-            skip_pdf_whitespace(rest),
-        )));
+        let start = if tag == Some(b"OC") {
+            let consumed = 2 + dict.len() - after.len();
+            MarkedStart::OcDictionary(&tail[..consumed])
+        } else {
+            MarkedStart::Dictionary(id)
+        };
+        return Ok(Some((start, skip_pdf_whitespace(rest))));
     }
     if let Some(after) = tail.strip_prefix("BMC") {
         validate_marked_tail(tag, after)?;
@@ -696,7 +705,7 @@ fn number(word: &str) -> Result<f64, &'static str> {
 mod tests {
     use super::*;
 
-    fn marked_starts(text: &str) -> Result<Vec<Option<u32>>, &'static str> {
+    fn marked_starts(text: &str) -> Result<Vec<Option<u32>>, String> {
         let literal = PdfLiteral {
             mode: PdfLiteralMode::Direct,
             text: text.into(),
@@ -707,7 +716,8 @@ mod tests {
             match op {
                 PdfLiteralOp::BeginMarkedContent(id) => starts.push(id),
                 PdfLiteralOp::EndMarkedContent => ends += 1,
-                PdfLiteralOp::BeginMarkedContentProperty(_) => starts.push(None),
+                PdfLiteralOp::BeginMarkedContentProperty(_)
+                | PdfLiteralOp::BeginMarkedContentOcDictionary(_) => starts.push(None),
                 _ => {}
             }
             Ok(())
@@ -721,7 +731,7 @@ mod tests {
         Ok(starts)
     }
 
-    fn marked_properties(text: &str) -> Result<Vec<Vec<u8>>, &'static str> {
+    fn marked_properties(text: &str) -> Result<Vec<Vec<u8>>, String> {
         let literal = PdfLiteral {
             mode: PdfLiteralMode::Direct,
             text: text.into(),
@@ -734,6 +744,21 @@ mod tests {
             Ok(())
         })?;
         Ok(properties)
+    }
+
+    fn marked_oc_dictionaries(text: &str) -> Result<Vec<String>, String> {
+        let literal = PdfLiteral {
+            mode: PdfLiteralMode::Direct,
+            text: text.into(),
+        };
+        let mut dictionaries = Vec::new();
+        literal.visit(|op| {
+            if let PdfLiteralOp::BeginMarkedContentOcDictionary(dictionary) = op {
+                dictionaries.push(dictionary.to_string());
+            }
+            Ok(())
+        })?;
+        Ok(dictionaries)
     }
 
     #[test]
@@ -789,7 +814,17 @@ mod tests {
     }
 
     #[test]
-    fn marked_content_accepts_ocg_property_resources() {
+    fn marked_content_accepts_inline_oc_dictionaries() {
+        assert_eq!(
+            marked_oc_dictionaries(
+                "/OC <</Type /OCG /Name (Layer A)>> BDC /OC<</Type/OCMD/P/AllOn/OCGs [<< /Type /OCG /Name (Nested) >>]>>BDC EMC EMC"
+            )
+            .unwrap(),
+            vec![
+                "<</Type /OCG /Name (Layer A)>>".to_string(),
+                "<</Type/OCMD/P/AllOn/OCGs [<< /Type /OCG /Name (Nested) >>]>>".to_string(),
+            ]
+        );
         assert_eq!(
             marked_properties("/OC /ocA BDC EMC").unwrap(),
             vec![b"ocA".to_vec()]

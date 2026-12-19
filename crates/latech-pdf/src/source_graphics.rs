@@ -83,15 +83,17 @@ impl<'a> PdfGraphicsState<'a> {
         Ok(())
     }
 
-    fn literal_op(&mut self, op: PdfLiteralOp<'_>) -> Result<(), &'static str> {
+    fn literal_op(&mut self, op: PdfLiteralOp<'_>) -> Result<(), String> {
         use PdfLiteralOp::*;
         match op {
             Paint => self.path = Path::Empty,
             Move if self.path != Path::Clip => self.path = Path::Open,
             Draw if self.path == Path::Open => {}
             Clip if self.path == Path::Open => self.path = Path::Clip,
-            Move | Draw | Clip => return Err("invalid path in \\pdfliteral"),
-            _ if self.path != Path::Empty => return Err("unfinished path in \\pdfliteral"),
+            Move | Draw | Clip => return Err("invalid path in \\pdfliteral".into()),
+            _ if self.path != Path::Empty => {
+                return Err("unfinished path in \\pdfliteral".into());
+            }
             Save => self.save(self.origin)?,
             Restore => {
                 // Q restores the PDF matrix. pdfTeX's logical origin still
@@ -104,6 +106,9 @@ impl<'a> PdfGraphicsState<'a> {
             BeginMarkedContentProperty(name) => self
                 .objects
                 .check_literal(self.entries, LiteralResource::Properties(name))?,
+            BeginMarkedContentOcDictionary(dictionary) => {
+                latech_core::pdf_objects::validate_inline_oc_dictionary(dictionary.as_bytes())?
+            }
             State | BeginMarkedContent(_) | EndMarkedContent => {}
         }
         Ok(())

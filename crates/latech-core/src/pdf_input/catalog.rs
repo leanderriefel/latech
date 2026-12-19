@@ -9,14 +9,64 @@ use std::rc::Rc;
 
 mod ocg;
 pub use ocg::{
-    PdfOcBaseState, PdfOcConfiguration, PdfOcListMode, PdfOcOrderEntry, PdfOcProperties,
-    PdfOcPropertiesSource, PdfOcUsageApplication, PdfOcUsageEvent,
+    PdfOcBaseState, PdfOcConfiguration, PdfOcConfigurationSource, PdfOcIntent, PdfOcListMode,
+    PdfOcMembership, PdfOcOrderEntry, PdfOcOrderList, PdfOcProperties, PdfOcPropertiesSource,
+    PdfOcPropertyList, PdfOcRadioGroups, PdfOcReferenceList, PdfOcUsageApplication,
+    PdfOcUsageEvent, PdfOcUsageList, PdfOcVisibilityExpression, PdfOcVisibilityPolicy,
 };
 
 pub(super) fn parse_oc_properties(
     dictionary: &Dictionary<SourceRef>,
 ) -> PdfResult<PdfOcProperties> {
     ocg::parse_oc_properties(dictionary)
+}
+
+pub(super) fn parse_oc_configuration_dictionary(
+    dictionary: &Dictionary<SourceRef>,
+) -> PdfResult<PdfOcConfiguration> {
+    ocg::parse_configuration(dictionary, "PDF OC configuration object")
+}
+
+pub(super) fn parse_oc_reference_array(
+    values: &[Value],
+    field: &str,
+    unique: bool,
+) -> PdfResult<Vec<u32>> {
+    ocg::parse_ocg_array(values, field, unique)
+}
+
+pub(super) fn parse_oc_order_array(
+    values: &[Value],
+    field: &str,
+) -> PdfResult<Vec<PdfOcOrderEntry>> {
+    ocg::parse_oc_order_array(values, field)
+}
+
+pub(super) fn parse_oc_rb_groups_array(values: &[Value], field: &str) -> PdfResult<Vec<Vec<u32>>> {
+    ocg::parse_oc_rb_groups_array(values, field)
+}
+
+pub(super) fn parse_oc_usage_array(
+    values: &[Value],
+    field: &str,
+) -> PdfResult<Vec<PdfOcUsageApplication>> {
+    ocg::parse_oc_usage_array(values, field)
+}
+
+pub(super) fn parse_ocmd_dictionary(
+    dictionary: &Dictionary<SourceRef>,
+    allow_references: bool,
+    field: &str,
+) -> PdfResult<PdfOcMembership> {
+    ocg::parse_ocmd_dictionary(dictionary, allow_references, field)
+}
+
+pub(super) fn parse_oc_property_list(
+    dictionary: &Dictionary<SourceRef>,
+    allow_references: bool,
+    field: &str,
+) -> PdfResult<PdfOcPropertyList> {
+    ocg::parse_oc_property_list(dictionary, allow_references, field)
 }
 
 #[derive(Clone, Copy)]

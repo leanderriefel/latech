@@ -9,6 +9,8 @@ const MAX_OC_ORDER_DEPTH: usize = 8;
 const MAX_OC_ORDER_ENTRIES: usize = 4096;
 const MAX_OC_CONFIGURATIONS: usize = 64;
 const MAX_OC_USAGE_APPLICATIONS: usize = 64;
+const MAX_OC_VISIBILITY_DEPTH: usize = 16;
+const MAX_OC_VISIBILITY_OPERANDS: usize = 4096;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PdfOcBaseState {
@@ -57,6 +59,119 @@ impl PdfOcUsageEvent {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PdfOcVisibilityPolicy {
+    AllOn,
+    AnyOn,
+    AnyOff,
+    AllOff,
+}
+
+impl PdfOcVisibilityPolicy {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AllOn => "AllOn",
+            Self::AnyOn => "AnyOn",
+            Self::AnyOff => "AnyOff",
+            Self::AllOff => "AllOff",
+        }
+    }
+
+    fn from_name(name: &[u8]) -> Option<Self> {
+        match name {
+            b"AllOn" => Some(Self::AllOn),
+            b"AnyOn" => Some(Self::AnyOn),
+            b"AnyOff" => Some(Self::AnyOff),
+            b"AllOff" => Some(Self::AllOff),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum PdfOcIntent {
+    Name(Rc<[u8]>),
+    Array(Vec<Rc<[u8]>>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PdfOcVisibilityExpression {
+    /// A generation-zero reference to an emitted optional content group.
+    Group(u32),
+    /// A direct optional content group dictionary validated inline.
+    InlineGroup,
+    Not(Box<PdfOcVisibilityExpression>),
+    And(Vec<PdfOcVisibilityExpression>),
+    Or(Vec<PdfOcVisibilityExpression>),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PdfOcMembership {
+    /// Generation-zero references to emitted optional content groups.
+    pub groups: Option<Vec<u32>>,
+    pub policy: Option<PdfOcVisibilityPolicy>,
+    pub visibility: Option<PdfOcVisibilityExpression>,
+}
+
+impl PdfOcMembership {
+    pub fn group_references(&self) -> Vec<u32> {
+        let mut references = self.groups.clone().unwrap_or_default();
+        if let Some(expression) = &self.visibility {
+            collect_visibility_references(expression, &mut references);
+        }
+        references
+    }
+}
+
+fn collect_visibility_references(expression: &PdfOcVisibilityExpression, out: &mut Vec<u32>) {
+    match expression {
+        PdfOcVisibilityExpression::Group(source) => out.push(*source),
+        PdfOcVisibilityExpression::InlineGroup => {}
+        PdfOcVisibilityExpression::Not(inner) => collect_visibility_references(inner, out),
+        PdfOcVisibilityExpression::And(entries) | PdfOcVisibilityExpression::Or(entries) => {
+            for entry in entries {
+                collect_visibility_references(entry, out);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum PdfOcPropertyList {
+    Group,
+    Membership(PdfOcMembership),
+}
+
+#[derive(Clone, Debug)]
+pub enum PdfOcReferenceList {
+    Direct(Vec<u32>),
+    Object(u32),
+}
+
+#[derive(Clone, Debug)]
+pub enum PdfOcOrderList {
+    Direct(Vec<PdfOcOrderEntry>),
+    Object(u32),
+}
+
+#[derive(Clone, Debug)]
+pub enum PdfOcRadioGroups {
+    Direct(Vec<Vec<u32>>),
+    Object(u32),
+}
+
+#[derive(Clone, Debug)]
+pub enum PdfOcUsageList {
+    Direct(Vec<PdfOcUsageApplication>),
+    Object(u32),
+}
+
+#[derive(Clone, Debug)]
+pub enum PdfOcConfigurationSource {
+    Direct(Box<PdfOcConfiguration>),
+    Object(u32),
+}
+
 #[derive(Clone, Debug)]
 pub enum PdfOcOrderEntry {
     Group(u32),
@@ -66,28 +181,29 @@ pub enum PdfOcOrderEntry {
 #[derive(Clone, Debug)]
 pub struct PdfOcUsageApplication {
     pub event: PdfOcUsageEvent,
-    pub groups: Vec<u32>,
+    pub groups: PdfOcReferenceList,
     pub categories: Option<Vec<Rc<[u8]>>>,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct PdfOcConfiguration {
     pub name: Option<Rc<[u8]>>,
+    pub intent: Option<PdfOcIntent>,
     pub base_state: Option<PdfOcBaseState>,
-    pub on: Option<Vec<u32>>,
-    pub off: Option<Vec<u32>>,
-    pub order: Option<Vec<PdfOcOrderEntry>>,
-    pub rb_groups: Option<Vec<Vec<u32>>>,
-    pub locked: Option<Vec<u32>>,
+    pub on: Option<PdfOcReferenceList>,
+    pub off: Option<PdfOcReferenceList>,
+    pub order: Option<PdfOcOrderList>,
+    pub rb_groups: Option<PdfOcRadioGroups>,
+    pub locked: Option<PdfOcReferenceList>,
     pub list_mode: Option<PdfOcListMode>,
-    pub usage: Option<Vec<PdfOcUsageApplication>>,
+    pub usage: Option<PdfOcUsageList>,
 }
 
 #[derive(Clone, Debug)]
 pub struct PdfOcProperties {
-    pub groups: Vec<u32>,
-    pub default_config: PdfOcConfiguration,
-    pub configs: Option<Vec<PdfOcConfiguration>>,
+    pub groups: PdfOcReferenceList,
+    pub default_config: PdfOcConfigurationSource,
+    pub configs: Option<Vec<PdfOcConfigurationSource>>,
 }
 
 #[derive(Clone, Debug)]
@@ -105,18 +221,40 @@ pub(super) fn parse_oc_properties(
     for (key, value) in dictionary.entries() {
         match (key.as_ref(), value) {
             (b"OCGs", Value::Array(values)) => {
-                groups = Some(parse_ocg_refs(
+                groups = Some(PdfOcReferenceList::Direct(parse_ocg_refs(
                     values,
                     "PDF /OCProperties /OCGs",
                     false,
                     true,
-                )?);
+                )?));
             }
-            (b"OCGs", _) => return Err("PDF /OCProperties /OCGs requires an array".into()),
+            (b"OCGs", Value::Ref(_)) => {
+                groups = Some(PdfOcReferenceList::Object(source_reference(
+                    value,
+                    "PDF /OCProperties /OCGs reference",
+                )?));
+            }
+            (b"OCGs", _) => {
+                return Err(
+                    "PDF /OCProperties /OCGs requires an array or indirect reference".into(),
+                );
+            }
             (b"D", Value::Dict(configuration)) => {
-                default_config = Some(parse_configuration(configuration, "PDF /OCProperties /D")?);
+                default_config = Some(PdfOcConfigurationSource::Direct(Box::new(
+                    parse_configuration(configuration, "PDF /OCProperties /D")?,
+                )));
             }
-            (b"D", _) => return Err("PDF /OCProperties /D requires a dictionary".into()),
+            (b"D", Value::Ref(_)) => {
+                default_config = Some(PdfOcConfigurationSource::Object(source_reference(
+                    value,
+                    "PDF /OCProperties /D reference",
+                )?));
+            }
+            (b"D", _) => {
+                return Err(
+                    "PDF /OCProperties /D requires a dictionary or indirect reference".into(),
+                );
+            }
             (b"Configs", Value::Array(values)) => {
                 if values.is_empty() {
                     return Err(
@@ -131,15 +269,23 @@ pub(super) fn parse_oc_properties(
                 }
                 let mut parsed = Vec::with_capacity(values.len());
                 for value in values.iter() {
-                    let Value::Dict(configuration) = value else {
-                        return Err(
-                            "PDF /OCProperties /Configs entries require dictionaries".into()
-                        );
-                    };
-                    parsed.push(parse_configuration(
-                        configuration,
-                        "PDF /OCProperties /Configs entry",
-                    )?);
+                    match value {
+                        Value::Dict(configuration) => parsed.push(
+                            PdfOcConfigurationSource::Direct(Box::new(parse_configuration(
+                                configuration,
+                                "PDF /OCProperties /Configs entry",
+                            )?)),
+                        ),
+                        Value::Ref(_) => parsed.push(PdfOcConfigurationSource::Object(
+                            source_reference(value, "PDF /OCProperties /Configs entry reference")?,
+                        )),
+                        _ => {
+                            return Err(
+                                "PDF /OCProperties /Configs entries require dictionaries or indirect references"
+                                    .into(),
+                            );
+                        }
+                    }
                 }
                 configs = Some(parsed);
             }
@@ -156,15 +302,21 @@ pub(super) fn parse_oc_properties(
     }
     let groups = groups.ok_or("PDF /OCProperties requires /OCGs")?;
     let default_config = default_config.ok_or("PDF /OCProperties requires /D")?;
-    let members = groups.iter().copied().collect::<BTreeSet<_>>();
-    check_configuration_membership(&default_config, &members, "PDF /OCProperties /D")?;
-    if let Some(configs) = &configs {
-        for (index, configuration) in configs.iter().enumerate() {
-            check_configuration_membership(
-                configuration,
-                &members,
-                &format!("PDF /OCProperties /Configs[{index}]"),
-            )?;
+    if let PdfOcReferenceList::Direct(groups) = &groups {
+        let members = groups.iter().copied().collect::<BTreeSet<_>>();
+        if let PdfOcConfigurationSource::Direct(configuration) = &default_config {
+            check_configuration_membership(configuration, &members, "PDF /OCProperties /D")?;
+        }
+        if let Some(configs) = &configs {
+            for (index, configuration) in configs.iter().enumerate() {
+                if let PdfOcConfigurationSource::Direct(configuration) = configuration {
+                    check_configuration_membership(
+                        configuration,
+                        &members,
+                        &format!("PDF /OCProperties /Configs[{index}]"),
+                    )?;
+                }
+            }
         }
     }
     Ok(PdfOcProperties {
@@ -208,6 +360,65 @@ fn parse_ocg_refs(
     Ok(refs)
 }
 
+fn parse_reference_list(
+    value: &Value,
+    field: &str,
+    nonempty: bool,
+    unique: bool,
+) -> PdfResult<PdfOcReferenceList> {
+    match value {
+        Value::Array(values) => Ok(PdfOcReferenceList::Direct(parse_ocg_refs(
+            values, field, nonempty, unique,
+        )?)),
+        Value::Ref(_) => Ok(PdfOcReferenceList::Object(source_reference(
+            value,
+            &format!("{field} reference"),
+        )?)),
+        _ => Err(format!("{field} requires an array or indirect reference")),
+    }
+}
+
+fn parse_rb_groups(values: &[Value], field: &str) -> PdfResult<Vec<Vec<u32>>> {
+    if values.len() > MAX_OCG_REFERENCES {
+        return Err(format!("{field} exceeds {MAX_OCG_REFERENCES} groups"));
+    }
+    let mut parsed = Vec::with_capacity(values.len());
+    for group in values.iter() {
+        let Value::Array(values) = group else {
+            return Err(format!("{field} entries require arrays"));
+        };
+        parsed.push(parse_ocg_refs(
+            values,
+            &format!("{field} group"),
+            true,
+            true,
+        )?);
+    }
+    Ok(parsed)
+}
+
+fn parse_usage_applications(
+    values: &[Value],
+    field: &str,
+) -> PdfResult<Vec<PdfOcUsageApplication>> {
+    if values.len() > MAX_OC_USAGE_APPLICATIONS {
+        return Err(format!(
+            "{field} exceeds {MAX_OC_USAGE_APPLICATIONS} usage applications"
+        ));
+    }
+    let mut parsed = Vec::with_capacity(values.len());
+    for value in values.iter() {
+        let Value::Dict(application) = value else {
+            return Err(format!("{field} entries require dictionaries"));
+        };
+        parsed.push(parse_usage_application(
+            application,
+            &format!("{field} entry"),
+        )?);
+    }
+    Ok(parsed)
+}
+
 fn parse_order(values: &[Value], field: &str) -> PdfResult<Vec<PdfOcOrderEntry>> {
     let mut entries = 0;
     parse_order_entries(values, field, 0, &mut entries)
@@ -248,7 +459,30 @@ fn parse_order_entries(
     Ok(parsed)
 }
 
-fn parse_configuration(
+fn parse_intent(value: &Value, field: &str) -> PdfResult<PdfOcIntent> {
+    match value {
+        Value::Name(name) if !name.is_empty() => Ok(PdfOcIntent::Name(Rc::clone(name))),
+        Value::Array(values) => {
+            if values.is_empty() {
+                return Err(format!("{field} /Intent requires at least one name"));
+            }
+            let mut names = Vec::with_capacity(values.len());
+            for value in values.iter() {
+                let Value::Name(name) = value else {
+                    return Err(format!("{field} /Intent entries require names"));
+                };
+                if name.is_empty() {
+                    return Err(format!("{field} /Intent entries require nonempty names"));
+                }
+                names.push(Rc::clone(name));
+            }
+            Ok(PdfOcIntent::Array(names))
+        }
+        _ => Err(format!("{field} /Intent requires a name or array of names")),
+    }
+}
+
+pub(super) fn parse_configuration(
     dictionary: &Dictionary<SourceRef>,
     field: &str,
 ) -> PdfResult<PdfOcConfiguration> {
@@ -257,6 +491,7 @@ fn parse_configuration(
         match (key.as_ref(), value) {
             (b"Name", Value::String(name)) => configuration.name = Some(Rc::clone(name)),
             (b"Name", _) => return Err(format!("{field} /Name requires a string")),
+            (b"Intent", _) => configuration.intent = Some(parse_intent(value, field)?),
             (b"BaseState", Value::Name(name)) => {
                 configuration.base_state = Some(match name.as_ref() {
                     b"ON" => PdfOcBaseState::On,
@@ -272,58 +507,64 @@ fn parse_configuration(
             (b"BaseState", _) => {
                 return Err(format!("{field} /BaseState requires /ON or /OFF"));
             }
-            (b"ON", Value::Array(values)) => {
-                configuration.on = Some(parse_ocg_refs(
-                    values,
+            (b"ON", value) => {
+                configuration.on = Some(parse_reference_list(
+                    value,
                     &format!("{field} /ON"),
                     false,
                     false,
                 )?);
             }
-            (b"ON", _) => return Err(format!("{field} /ON requires an array")),
-            (b"OFF", Value::Array(values)) => {
-                configuration.off = Some(parse_ocg_refs(
-                    values,
+            (b"OFF", value) => {
+                configuration.off = Some(parse_reference_list(
+                    value,
                     &format!("{field} /OFF"),
                     false,
                     false,
                 )?);
             }
-            (b"OFF", _) => return Err(format!("{field} /OFF requires an array")),
             (b"Order", Value::Array(values)) => {
-                configuration.order = Some(parse_order(values, &format!("{field} /Order"))?);
-            }
-            (b"Order", _) => return Err(format!("{field} /Order requires an array")),
-            (b"RBGroups", Value::Array(groups)) => {
-                if groups.len() > MAX_OCG_REFERENCES {
-                    return Err(format!(
-                        "{field} /RBGroups exceeds {MAX_OCG_REFERENCES} groups"
-                    ));
-                }
-                let mut parsed = Vec::with_capacity(groups.len());
-                for group in groups.iter() {
-                    let Value::Array(values) = group else {
-                        return Err(format!("{field} /RBGroups entries require arrays"));
-                    };
-                    parsed.push(parse_ocg_refs(
-                        values,
-                        &format!("{field} /RBGroups group"),
-                        true,
-                        true,
-                    )?);
-                }
-                configuration.rb_groups = Some(parsed);
-            }
-            (b"RBGroups", _) => return Err(format!("{field} /RBGroups requires an array")),
-            (b"Locked", Value::Array(values)) => {
-                configuration.locked = Some(parse_ocg_refs(
+                configuration.order = Some(PdfOcOrderList::Direct(parse_order(
                     values,
+                    &format!("{field} /Order"),
+                )?));
+            }
+            (b"Order", Value::Ref(_)) => {
+                configuration.order = Some(PdfOcOrderList::Object(source_reference(
+                    value,
+                    &format!("{field} /Order reference"),
+                )?));
+            }
+            (b"Order", _) => {
+                return Err(format!(
+                    "{field} /Order requires an array or indirect reference"
+                ));
+            }
+            (b"RBGroups", Value::Array(values)) => {
+                configuration.rb_groups = Some(PdfOcRadioGroups::Direct(parse_rb_groups(
+                    values,
+                    &format!("{field} /RBGroups"),
+                )?));
+            }
+            (b"RBGroups", Value::Ref(_)) => {
+                configuration.rb_groups = Some(PdfOcRadioGroups::Object(source_reference(
+                    value,
+                    &format!("{field} /RBGroups reference"),
+                )?));
+            }
+            (b"RBGroups", _) => {
+                return Err(format!(
+                    "{field} /RBGroups requires an array or indirect reference"
+                ));
+            }
+            (b"Locked", value) => {
+                configuration.locked = Some(parse_reference_list(
+                    value,
                     &format!("{field} /Locked"),
                     false,
                     false,
                 )?);
             }
-            (b"Locked", _) => return Err(format!("{field} /Locked requires an array")),
             (b"ListMode", Value::Name(name)) => {
                 configuration.list_mode = Some(match name.as_ref() {
                     b"AllPages" => PdfOcListMode::AllPages,
@@ -342,24 +583,22 @@ fn parse_configuration(
                 ));
             }
             (b"AS", Value::Array(values)) => {
-                if values.len() > MAX_OC_USAGE_APPLICATIONS {
-                    return Err(format!(
-                        "{field} /AS exceeds {MAX_OC_USAGE_APPLICATIONS} usage applications"
-                    ));
-                }
-                let mut parsed = Vec::with_capacity(values.len());
-                for value in values.iter() {
-                    let Value::Dict(application) = value else {
-                        return Err(format!("{field} /AS entries require dictionaries"));
-                    };
-                    parsed.push(parse_usage_application(
-                        application,
-                        &format!("{field} /AS entry"),
-                    )?);
-                }
-                configuration.usage = Some(parsed);
+                configuration.usage = Some(PdfOcUsageList::Direct(parse_usage_applications(
+                    values,
+                    &format!("{field} /AS"),
+                )?));
             }
-            (b"AS", _) => return Err(format!("{field} /AS requires an array")),
+            (b"AS", Value::Ref(_)) => {
+                configuration.usage = Some(PdfOcUsageList::Object(source_reference(
+                    value,
+                    &format!("{field} /AS reference"),
+                )?));
+            }
+            (b"AS", _) => {
+                return Err(format!(
+                    "{field} /AS requires an array or indirect reference"
+                ));
+            }
             _ => {
                 return Err(format!(
                     "unsupported or invalid {field} entry /{}",
@@ -396,15 +635,14 @@ fn parse_usage_application(
             (b"Event", _) => {
                 return Err(format!("{field} /Event requires /View, /Print or /Export"));
             }
-            (b"OCGs", Value::Array(values)) => {
-                groups = Some(parse_ocg_refs(
-                    values,
+            (b"OCGs", value) => {
+                groups = Some(parse_reference_list(
+                    value,
                     &format!("{field} /OCGs"),
                     false,
                     true,
                 )?);
             }
-            (b"OCGs", _) => return Err(format!("{field} /OCGs requires an array")),
             (b"Category", Value::Array(values)) => {
                 if values.is_empty() {
                     return Err(format!("{field} /Category requires at least one name"));
@@ -441,31 +679,262 @@ fn parse_usage_application(
     })
 }
 
+fn validate_ocg_dictionary(dictionary: &Dictionary<SourceRef>) -> PdfResult<()> {
+    if !dictionary.is_name(b"Type", b"OCG") {
+        return Err("PDF OCG object requires /Type /OCG".into());
+    }
+    match dictionary.get(b"Name") {
+        Some(Value::String(name)) if !name.is_empty() => Ok(()),
+        Some(Value::String(_)) => {
+            Err("PDF OCG object requires a non-empty name string /Name".into())
+        }
+        _ => Err("PDF OCG object requires a name string /Name".into()),
+    }
+}
+
+fn parse_ocmd_groups(value: &Value, allow_references: bool, field: &str) -> PdfResult<Vec<u32>> {
+    match value {
+        Value::Dict(dictionary) => {
+            validate_ocg_dictionary(dictionary)?;
+            Ok(Vec::new())
+        }
+        Value::Array(values) => {
+            if values.len() > MAX_OCG_REFERENCES {
+                return Err(format!(
+                    "{field} /OCGs exceeds {MAX_OCG_REFERENCES} references"
+                ));
+            }
+            let mut refs = Vec::new();
+            for value in values.iter() {
+                match value {
+                    Value::Dict(dictionary) => validate_ocg_dictionary(dictionary)?,
+                    Value::Ref(reference) => {
+                        if !allow_references {
+                            return Err(format!(
+                                "{field} /OCGs cannot contain indirect references"
+                            ));
+                        }
+                        if reference.generation != 0 {
+                            return Err(format!("{field} /OCGs entry requires generation zero"));
+                        }
+                        refs.push(reference.number);
+                    }
+                    _ => {
+                        return Err(format!(
+                            "{field} /OCGs entries require OCG dictionaries or indirect references"
+                        ));
+                    }
+                }
+            }
+            Ok(refs)
+        }
+        Value::Ref(reference) => {
+            if !allow_references {
+                return Err(format!("{field} /OCGs cannot contain indirect references"));
+            }
+            if reference.generation != 0 {
+                return Err(format!("{field} /OCGs entry requires generation zero"));
+            }
+            Ok(vec![reference.number])
+        }
+        _ => Err(format!("{field} /OCGs requires an OCG dictionary or array")),
+    }
+}
+
+fn parse_visibility_expression(
+    values: &[Value],
+    allow_references: bool,
+    field: &str,
+    depth: usize,
+    operands: &mut usize,
+) -> PdfResult<PdfOcVisibilityExpression> {
+    if depth >= MAX_OC_VISIBILITY_DEPTH {
+        return Err(format!(
+            "{field} /VE nesting exceeds {MAX_OC_VISIBILITY_DEPTH} levels"
+        ));
+    }
+    let Some((operator, operands_values)) = values.split_first() else {
+        return Err(format!("{field} /VE requires an operator and operands"));
+    };
+    let Value::Name(operator) = operator else {
+        return Err(format!("{field} /VE expression requires /And, /Or or /Not"));
+    };
+    match operator.as_ref() {
+        b"Not" => {
+            if operands_values.len() != 1 {
+                return Err(format!("{field} /VE /Not requires exactly one operand"));
+            }
+            let inner = parse_visibility_operand(
+                &operands_values[0],
+                allow_references,
+                field,
+                depth + 1,
+                operands,
+            )?;
+            Ok(PdfOcVisibilityExpression::Not(Box::new(inner)))
+        }
+        b"And" | b"Or" => {
+            if operands_values.is_empty() {
+                return Err(format!(
+                    "{field} /VE /{} requires at least one operand",
+                    String::from_utf8_lossy(operator)
+                ));
+            }
+            let mut entries = Vec::with_capacity(operands_values.len());
+            for value in operands_values.iter() {
+                entries.push(parse_visibility_operand(
+                    value,
+                    allow_references,
+                    field,
+                    depth + 1,
+                    operands,
+                )?);
+            }
+            if operator.as_ref() == b"And" {
+                Ok(PdfOcVisibilityExpression::And(entries))
+            } else {
+                Ok(PdfOcVisibilityExpression::Or(entries))
+            }
+        }
+        _ => Err(format!(
+            "{field} /VE operator requires /And, /Or or /Not, not /{}",
+            String::from_utf8_lossy(operator)
+        )),
+    }
+}
+
+fn parse_visibility_operand(
+    value: &Value,
+    allow_references: bool,
+    field: &str,
+    depth: usize,
+    operands: &mut usize,
+) -> PdfResult<PdfOcVisibilityExpression> {
+    *operands += 1;
+    if *operands > MAX_OC_VISIBILITY_OPERANDS {
+        return Err(format!(
+            "{field} /VE exceeds {MAX_OC_VISIBILITY_OPERANDS} operands"
+        ));
+    }
+    match value {
+        Value::Array(values) => {
+            parse_visibility_expression(values, allow_references, field, depth, operands)
+        }
+        Value::Dict(dictionary) => {
+            validate_ocg_dictionary(dictionary)?;
+            Ok(PdfOcVisibilityExpression::InlineGroup)
+        }
+        Value::Ref(reference) => {
+            if !allow_references {
+                return Err(format!("{field} /VE cannot contain indirect references"));
+            }
+            if reference.generation != 0 {
+                return Err(format!("{field} /VE reference requires generation zero"));
+            }
+            Ok(PdfOcVisibilityExpression::Group(reference.number))
+        }
+        _ => Err(format!(
+            "{field} /VE operands require OCG dictionaries, references or nested expressions"
+        )),
+    }
+}
+
+pub(super) fn parse_ocmd_dictionary(
+    dictionary: &Dictionary<SourceRef>,
+    allow_references: bool,
+    field: &str,
+) -> PdfResult<PdfOcMembership> {
+    match dictionary.get(b"Type") {
+        Some(Value::Name(name)) if name.as_ref() == b"OCMD" => {}
+        _ => return Err(format!("{field} requires /Type /OCMD")),
+    }
+    let mut membership = PdfOcMembership::default();
+    for (key, value) in dictionary.entries() {
+        match (key.as_ref(), value) {
+            (b"Type", Value::Name(_)) => {}
+            (b"OCGs", value) => {
+                membership.groups = Some(parse_ocmd_groups(value, allow_references, field)?);
+            }
+            (b"P", Value::Name(name)) => {
+                let Some(policy) = PdfOcVisibilityPolicy::from_name(name) else {
+                    return Err(format!(
+                        "{field} /P requires /AllOn, /AnyOn, /AnyOff or /AllOff, not /{}",
+                        String::from_utf8_lossy(name)
+                    ));
+                };
+                membership.policy = Some(policy);
+            }
+            (b"P", _) => {
+                return Err(format!(
+                    "{field} /P requires /AllOn, /AnyOn, /AnyOff or /AllOff"
+                ));
+            }
+            (b"VE", Value::Array(values)) => {
+                let mut operands = 0;
+                membership.visibility = Some(parse_visibility_expression(
+                    values,
+                    allow_references,
+                    field,
+                    0,
+                    &mut operands,
+                )?);
+            }
+            (b"VE", _) => return Err(format!("{field} /VE requires an array")),
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid {field} entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    Ok(membership)
+}
+
+pub(super) fn parse_oc_property_list(
+    dictionary: &Dictionary<SourceRef>,
+    allow_references: bool,
+    field: &str,
+) -> PdfResult<PdfOcPropertyList> {
+    match dictionary.get(b"Type") {
+        Some(Value::Name(name)) if name.as_ref() == b"OCG" => {
+            validate_ocg_dictionary(dictionary)?;
+            Ok(PdfOcPropertyList::Group)
+        }
+        Some(Value::Name(name)) if name.as_ref() == b"OCMD" => Ok(PdfOcPropertyList::Membership(
+            parse_ocmd_dictionary(dictionary, allow_references, field)?,
+        )),
+        _ => Err(format!("{field} requires /Type /OCG or /Type /OCMD")),
+    }
+}
+
 fn check_configuration_membership(
     configuration: &PdfOcConfiguration,
     members: &BTreeSet<u32>,
     field: &str,
 ) -> PdfResult<()> {
-    if let Some(values) = &configuration.on {
+    if let Some(PdfOcReferenceList::Direct(values)) = &configuration.on {
         check_members(values, members, &format!("{field} /ON"))?;
     }
-    if let Some(values) = &configuration.off {
+    if let Some(PdfOcReferenceList::Direct(values)) = &configuration.off {
         check_members(values, members, &format!("{field} /OFF"))?;
     }
-    if let Some(values) = &configuration.locked {
+    if let Some(PdfOcReferenceList::Direct(values)) = &configuration.locked {
         check_members(values, members, &format!("{field} /Locked"))?;
     }
-    if let Some(order) = &configuration.order {
-        check_order_members(order, members, &format!("{field} /Order"))?;
+    if let Some(PdfOcOrderList::Direct(entries)) = &configuration.order {
+        check_order_members(entries, members, &format!("{field} /Order"))?;
     }
-    if let Some(groups) = &configuration.rb_groups {
+    if let Some(PdfOcRadioGroups::Direct(groups)) = &configuration.rb_groups {
         for group in groups {
             check_members(group, members, &format!("{field} /RBGroups group"))?;
         }
     }
-    if let Some(applications) = &configuration.usage {
+    if let Some(PdfOcUsageList::Direct(applications)) = &configuration.usage {
         for application in applications {
-            check_members(&application.groups, members, &format!("{field} /AS /OCGs"))?;
+            if let PdfOcReferenceList::Direct(groups) = &application.groups {
+                check_members(groups, members, &format!("{field} /AS /OCGs"))?;
+            }
         }
     }
     Ok(())
@@ -494,4 +963,26 @@ fn check_order_members(
         }
     }
     Ok(())
+}
+
+pub(super) fn parse_ocg_array(values: &[Value], field: &str, unique: bool) -> PdfResult<Vec<u32>> {
+    parse_ocg_refs(values, field, false, unique)
+}
+
+pub(super) fn parse_oc_order_array(
+    values: &[Value],
+    field: &str,
+) -> PdfResult<Vec<PdfOcOrderEntry>> {
+    parse_order(values, field)
+}
+
+pub(super) fn parse_oc_rb_groups_array(values: &[Value], field: &str) -> PdfResult<Vec<Vec<u32>>> {
+    parse_rb_groups(values, field)
+}
+
+pub(super) fn parse_oc_usage_array(
+    values: &[Value],
+    field: &str,
+) -> PdfResult<Vec<PdfOcUsageApplication>> {
+    parse_usage_applications(values, field)
 }
