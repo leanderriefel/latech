@@ -64,7 +64,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | --- | --- |
 | Variables, numbers, arithmetic and comparisons | `x`, `3.14`, `+`, `-`, `\times`, `\cdot`, `\pm`, `\leq`, `\neq`, `\approx` |
 | Groups, scripts and primes | `{x+y}^2`, `x_i^2`, `f''(x)` |
-| Local and global macros | `\def\sq#1{(#1)^2}\sq{x+y}`, `\newcommand{\norm}[1]{\left\lVert #1\right\rVert}\norm x`, `\gdef\a{x}\a`, `\edef\b{\a}\b`, `\let\c=\frac\c12`, `\futurelet\a\b xy`, `\noexpand\a`, `\def\a{x}\def\b{y}\expandafter\a\b` |
+| Local and global macros | `\def\sq#1{(#1)^2}\sq{x+y}`, `\newcommand{\norm}[1]{\left\lVert #1\right\rVert}\norm x`, `\def1{a}1`, `\newcommand\x y\x`, `\gdef\a{x}\a`, `\edef\b{\a}\b`, `\let\c=\frac\c12`, `\futurelet\a\b xy`, `\noexpand\a`, `\def\a{x}\def\b{y}\expandafter\a\b` |
 | Macro tools and package logos | `\TeX`, `\LaTeX`, `\KaTeX`, `\char65`, `\char"1F600`, `\@ifstar{a}{b}*`, `\@ifnextchar x{a}{b}y`, `\@firstoftwo{a}{b}`, `\@secondoftwo{a}{b}`, `\TextOrMath{text}{math}`, `\message{...}`, `\errmessage{...}`, `\show\alpha` |
 | Quotes, spacing, and color shortcuts | `~`, `\lq`, `\rq`, `\aa`, `\AA`, `\angln`, `\enskip`, `\negmedspace`, `\negthickspace`, `\blue{x}`, `\red{x}`, `\kaGreen{x}` |
 | Unicode macro aliases | `ℬ`, `≘`, `‼`, `⟂`, `∷`, `⟦`, `↤`, `⦵`, `⋮`, `©`, `®` |
@@ -147,9 +147,15 @@ Use `\cfrac` for centered, display-style continued fractions. The alignment
 options `[l]` and `[r]` raise a `ParseError`.
 
 `\mathchoice` selects its display, text, script, or scriptscript branch from the
-surrounding math style. All four branches must be braced and valid. To attach a
-script to the entire selected list, group the choice as in
-`{\mathchoice{D}{T}{S}{SS}}^2`.
+surrounding math style. Each branch is a braced group or one primitive math
+argument, so forms such as `\mathchoice[a]{x}`, `\mathchoice\frac12{x}{y}{z}`,
+and `\mathchoice\mathrm x{y}{z}{w}` work. Spaces between branches raise a
+`ParseError`, while comments between branches are skipped and trailing spaces
+after control-word arguments are consumed like KaTeX. All four branches must be
+valid. Scripts after the choice attach to the selected branch, as in
+`\mathchoice{a}{b}{c}{d}^2`; group the choice itself as in
+`{\mathchoice{D}{T}{S}{SS}}^2` to attach a script to the list. An unbraced
+selected `\relax` branch raises KaTeX's internal-node `ParseError`.
 
 In `\xrightarrow[g]{f}`, the upper label is `f` and the optional lower label
 is `g`. Both use script style. Write `\xrightarrow[g]{}` for a lower label
@@ -200,6 +206,11 @@ line break and optional size work at top level in math mode, for example
 `\\[1.5pt]`. Invalid or unterminated sizes raise a `ParseError`. In math
 tables and substacks, `\\` continues to end the current row.
 Several common symbols also work directly as Unicode, such as `π`, `∞` and `≤`.
+Empty text groups at the top level (`\text{}`, `\text{{}}`, `\text{\relax}`)
+keep the legacy flattened `<mtext></mtext>` output for frozen compatibility.
+Inside math arguments and nested lists they emit an empty `mrow` instead, so
+`\sqrt{\text{}}`, `\frac{\text{}}{2}`, `\boxed{\text{}}`,
+`\left(\text{}\right)`, and `\overset{\text{}}{x}` match KaTeX.
 Accepted raw math symbols follow KaTeX's Unicode symbol table. For example,
 `·` renders `⋅`, uppercase Greek input `Α` maps to `A`, blackboard letters
 `ℂ`–`ℤ` map to `C`–`Z`, `ℎ` maps to `h`, mathematical alphanumeric symbols
@@ -397,6 +408,12 @@ spaces inside a label disappear. Use `\,` for a thin space, `\;` or `\:` for
 larger spaces, or `\ ` for a word space. The browser draws explicit spaces
 with Unicode spacing characters. Labels that only use the older text-label
 commands, such as `\operatorname{\textdegree}`, keep their previous rendering.
+Operator fragments inside braced math arguments unwrap like KaTeX's
+single-child groups: `\sqrt{\operatorname@{x}}`,
+`\frac{\operatorname{x}}{y}`, `\overline{\sin}`,
+`\hat{\operatorname@ x}`, `\overbrace{\operatorname@{x}}`, and
+`{\operatorname@ x}^2` place the identifier and function-application `mo`
+directly in the enclosing node without an extra `mrow`.
 
 The internal KaTeX commands behind these macros are also available directly.
 `\html@mathml{html}{mathml}` parses both arguments and emits only the MathML
@@ -683,11 +700,11 @@ produce KaTeX's empty nodes.
 
 ## Local macros
 
-Define a control word before its first use in the same expression. Names use
-ASCII letters and `@`, matching KaTeX control words. Each render starts with
-the built-in commands. Braces,
-`\begingroup` and `\endgroup`, paired `\left` and `\right` delimiters, and table
-cells limit the lifetime of a definition.
+Define a macro name before its first use in the same expression. Control-word
+names use ASCII letters and `@`, matching KaTeX, and ordinary token names are
+also accepted as described below. Each render starts with the built-in
+commands. Braces, `\begingroup` and `\endgroup`, paired `\left` and `\right`
+delimiters, and table cells limit the lifetime of a definition.
 
 ```tex
 \newcommand{\coef}[2][n]{\binom{#1}{#2}}
@@ -717,13 +734,26 @@ an undefined control sequence encountered during that expansion raises a
 as a definition prefix. Braces, groups, and delimiter scopes restore local
 definitions when they close.
 
+Macro names are token texts, not only control words, matching KaTeX. `\def[a]{x}`,
+`\def1{a}1`, `\def a{x}a`, `\let[a]{x}`, `\futurelet[a]{x}`,
+`\newcommand\x y`, `\renewcommand{a}{x}a`, and `\providecommand{a}{x}a`
+define and expand ordinary token names, and multi-character control symbols such
+as `\{` are accepted by `\def` and `\let`. Prohibited targets (`\`, `{`, `}`,
+`$`, `&`, `#`, `^`, `_`, and missing tokens) raise a `ParseError`.
+`\newcommand`, `\renewcommand`, and `\providecommand` accept an unbraced
+single-token target or body such as `\newcommand\x y`, while `\def` requires a
+braced body. A non-control macro expands wherever its token appears, including
+inside text groups.
+
 `\let\alias=\target` copies an existing macro definition, including its
 parameters, or binds `\alias` to one token. A following `=` and one optional
 space are accepted. A bound token keeps its current meaning even if that
 command is redefined later. `\futurelet\alias\middle\token` binds `\alias` to
 `\token` and leaves `\middle` followed by `\token` in the input, matching TeX
-lookahead. Targets must be control words, and reserved structural commands
-cannot be redefined.
+lookahead. A missing right-hand or lookahead token in `\let` or `\futurelet`
+is accepted as empty input like KaTeX. Targets may be control words or ordinary
+tokens other than the prohibited syntax characters, and reserved structural
+commands cannot be redefined.
 
 `\noexpand` protects the next expandable macro or command from expansion
 during `\edef` or `\xdef`. During ordinary parsing, an expandable control after
@@ -775,27 +805,27 @@ Use the separate LaTech compiler for documents and broader TeX execution.
 Unsupported commands and unlisted environments raise a `ParseError`. Full
 KaTeX coverage is not implemented: `\csname` and general TeX execution,
 top-level empty text groups that keep the legacy flattened `mtext` form (for
-example `\text{}`, `\text{{}}`, and `\text{\relax}`), empty text groups in
-some other math argument positions such as `\sqrt{\text{}}`, unknown combining
-marks or combining marks without a base, and other unlisted package-specific,
-SVG-only, or enclosing commands remain outside this subset. Raw Unicode
-combining-mark handling and precomposed characters outside KaTeX's symbol table
-keep their documented fallback behavior. Raw large-operator characters such as
-`∑` keep their existing large-operator attributes for frozen differential
-outputs. Raw HTML attribute argument values run through the source-wide macro
-expansion pass: whitespace and control-word spacing tokenization, definitions
-inside a raw value, and unbraced macro arguments can differ from KaTeX's raw
-token stream. KaTeX's trailing-token `\edef` behavior and general expansion
-quirks beyond the documented `\TextOrMath` scope handling remain, including
-macro-definition edge cases such as `\def[a]{x}`, `\let[a]{x}`, missing
-`\futurelet` tokens, non-control `\renewcommand` targets, and leading-bracket
-or leading-space `\mathchoice` forms. Frozen script grouping for horizontal
-braces and box commands can also differ for unbraced `\relax`, as in
-`\underbrace\relax^2` and `\phantom\relax^2`. Pre-existing exploratory
+example `\text{}`, `\text{{}}`, and `\text{\relax}`), unknown combining marks or
+combining marks without a base, and other unlisted package-specific, SVG-only,
+or enclosing commands remain outside this subset. Raw Unicode combining-mark
+handling and precomposed characters outside KaTeX's symbol table keep their
+documented fallback behavior. Raw large-operator characters such as `∑` keep
+their existing large-operator attributes for frozen differential outputs. Raw
+HTML attribute argument values still run through the source-wide macro expansion
+pass: whitespace and control-word spacing tokenization, definitions inside a raw
+value, and unbraced macro arguments can differ from KaTeX's raw token stream.
+Redefining reserved structural commands such as `\frac` or `\color` remains
+rejected even where KaTeX permits macro overrides, and `\DeclareMathOperator`
+and optional default arguments for `\newcommand` remain package extensions that
+KaTeX 0.19.1 rejects. KaTeX's trailing-token `\edef` behavior and general
+expansion quirks beyond the documented `\TextOrMath` scope handling remain.
+Frozen script grouping for horizontal braces and box commands can also differ
+for unbraced `\relax`, as in `\underbrace\relax^2` and
+`\phantom\relax^2`, and for nonempty frozen arguments. Pre-existing exploratory
 parity differences remain for a standalone literal `.` outside dot-command
 expressions, legacy math-spacing command markup, and the legacy
-`\operatorname{\textdegree}` fallback output. Native MathML spacing and
-glyph metrics can vary by browser and installed math fonts.
+`\operatorname{\textdegree}` fallback output. Native MathML spacing and glyph
+metrics can vary by browser and installed math fonts.
 
 ## Feature checks
 

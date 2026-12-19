@@ -206,6 +206,19 @@ const textFonts: Record<string, string | undefined> = Object.assign(Object.creat
   textbf: "bold", textmd: "", textit: "italic", textup: "", emph: "italic", hbox: "",
 });
 
+const primitiveArgumentCommands = new Set([
+  "frac", "dfrac", "tfrac", "cfrac", "binom", "dbinom", "tbinom",
+  "genfrac", "html@mathml", "relax",
+  "int", "iint", "iiint", "oint", "oiint", "oiiint",
+  ...Object.keys(mathFonts).filter((name) => name !== "boldsymbol" && name !== "bm"),
+  ...Object.keys(textFonts).filter((name) => name !== "hbox"),
+]);
+
+const primitiveArgumentRejectCommands = new Set([
+  ",", ":", ";", "!", ">", "quad", "qquad", "enspace", "medspace",
+  "thickspace", "thinspace", "negthinspace",
+]);
+
 const mathSizes: Record<string, string | undefined> = Object.assign(Object.create(null), {
   tiny: "0.5em", sixptsize: "0.6em", scriptsize: "0.7em", footnotesize: "0.8em",
   small: "0.9em", normalsize: "1em", large: "1.2em", Large: "1.44em",
@@ -1440,8 +1453,9 @@ for (const [command, character] of Object.entries(delimiters)) {
 
 const horizontalMarks = { overbrace: "⏞", underbrace: "⏟", overbracket: "⎴", underbracket: "⎵" };
 
-function horizontalMark(body: string, name: keyof typeof horizontalMarks): Operator {
-  const displayBody = '<mstyle scriptlevel="0" displaystyle="true">' + body + "</mstyle>";
+function horizontalMark(body: string, name: keyof typeof horizontalMarks, styleBody = true): Operator {
+  const displayBody = styleBody
+    ? '<mstyle scriptlevel="0" displaystyle="true">' + body + "</mstyle>" : body;
   const above = name === "overbrace" || name === "overbracket";
   const mark = name === "overbrace" || name === "underbrace" ? "brace" : name;
   const symbol = '<mo stretchy="true">' + horizontalMarks[name] + "</mo>";
@@ -2505,6 +2519,7 @@ class MacroExpander {
   private localScopeCount = 0;
   private remaining = 8 * MAX_SOURCE_LENGTH;
   private expansions = 0;
+  private hasNonControlMacros = false;
   // Calls never overlap. Each pushes its replacement onto the stack before the next reads arguments.
   private readonly args: MacroArgument[] = [];
   private readonly argWork: number[] = [];
@@ -2518,6 +2533,10 @@ class MacroExpander {
     const token = this.pending.pop();
     if (!token) throw new ParseError("Incomplete macro or argument", this.source.length);
     return token;
+  }
+
+  private takeOptional(): MacroToken {
+    return this.pending.pop() ?? { text: "", position: this.source.length };
   }
 
   private peek(): string | undefined {
@@ -2688,7 +2707,24 @@ class MacroExpander {
     }
   }
 
+  private isDefinedName(name: string): boolean {
+    if (this.lookup(name) !== undefined) return true;
+    if (name.charCodeAt(0) === Code.Backslash) return builtinDefinedControls!.has(name);
+    if (name === "^" || name === "_" || name === "$" || name === "~") return true;
+    if (name.length === 1) {
+      const code = name.charCodeAt(0);
+      if (isLetter(code) || isDigit(code)) return true;
+      if ("!@*()-=+\";:?/.,[]|".includes(name)) return true;
+      if (ascii[code] !== undefined || delimiters[name] !== undefined) return true;
+      if (unicode[name] !== undefined || rawMathUnicodeSymbols.has(name) ||
+        rawMathUnicodeOperators.has(name) || rawUnicodeAliases[name] !== undefined ||
+        rawMathUnicodeExtras[name] !== undefined) return true;
+    }
+    return false;
+  }
+
   private storeMacro(targetText: string, macro: Macro, global: boolean): void {
+    if (targetText.charCodeAt(0) !== Code.Backslash) this.hasNonControlMacros = true;
     if (global) {
       for (let i = 1; i <= this.scopeDepth; i++) {
         const names = this.scopeNames[i];
@@ -2715,7 +2751,10 @@ class MacroExpander {
   }
 
   private isExpandableToken(token: MacroToken): boolean {
-    if (token.frozen || token.text.charCodeAt(0) !== Code.Backslash) return false;
+    if (token.frozen) return false;
+    if (token.text.charCodeAt(0) !== Code.Backslash) {
+      return this.hasNonControlMacros && this.lookup(token.text) !== undefined;
+    }
     if (this.lookup(token.text) !== undefined || builtinMacros?.has(token.text) ||
       specialMacroNames.has(token.text)) return true;
     const name = token.text.slice(1);
@@ -2743,7 +2782,14 @@ class MacroExpander {
     if (!pending.length) return false;
     const token = pending[pending.length - 1]!;
     if (token.frozen) return false;
-    if (token.text.charCodeAt(0) !== Code.Backslash) return false;
+    if (token.text.charCodeAt(0) !== Code.Backslash) {
+      if (!this.hasNonControlMacros) return false;
+      const macro = this.lookup(token.text);
+      if (macro === undefined) return false;
+      pending.pop();
+      this.expand(macro, token);
+      return true;
+    }
     if (token.text === "\\expandafter") {
       pending.pop();
       this.expandAfter();
@@ -2801,16 +2847,9 @@ class MacroExpander {
 
   private checkMacroTarget(control: string, target: MacroToken): string {
     const targetText = target.text;
-    let controlWord = targetText.charCodeAt(0) === Code.Backslash && targetText.length > 1;
-    if (controlWord) {
-      for (let i = 1; i < targetText.length; i++) {
-        if (!isControlWordLetter(targetText.charCodeAt(i))) {
-          controlWord = false;
-          break;
-        }
-      }
-    }
-    if (!controlWord) {
+    if (targetText === "" || targetText === "\\" || targetText === "{" || targetText === "}" ||
+      targetText === "$" || targetText === "&" || targetText === "#" || targetText === "^" ||
+      targetText === "_") {
       throw new ParseError("Expected a control word for " + control, target.position);
     }
     if (reservedControls!.has(targetText)) {
@@ -2851,10 +2890,10 @@ class MacroExpander {
     const target = this.take();
     const targetText = this.checkMacroTarget(control, target);
     this.skipSpaces();
-    let rhs = this.take();
+    let rhs = this.takeOptional();
     if (rhs.text === "=") {
-      rhs = this.take();
-      if (rhs.text === " ") rhs = this.take();
+      rhs = this.takeOptional();
+      if (rhs.text === " ") rhs = this.takeOptional();
     }
     this.bindLet(targetText, rhs, global);
   }
@@ -2862,11 +2901,11 @@ class MacroExpander {
   private futureletDefinition(control: string, global: boolean): void {
     const target = this.take();
     const targetText = this.checkMacroTarget(control, target);
-    const middle = this.take();
-    const tok = this.take();
+    const middle = this.takeOptional();
+    const tok = this.takeOptional();
     this.bindLet(targetText, tok, global);
-    this.pending.push(tok);
-    this.pending.push(middle);
+    if (tok.text) this.pending.push(tok);
+    if (middle.text) this.pending.push(middle);
   }
 
   private assignment(control: string, position: number): void {
@@ -2903,30 +2942,36 @@ class MacroExpander {
     const primitive = control === "\\def" || control === "\\gdef" ||
       control === "\\edef" || control === "\\xdef";
     const declareOperator = control === "\\DeclareMathOperator";
-    const star = !primitive && this.peek() === "*" ? this.take() : undefined;
+    const star = declareOperator && this.peek() === "*" ? this.take() : undefined;
     if (star) this.skipSpaces();
     const grouped = !primitive && this.peek() === "{";
     if (grouped) this.pending.pop();
     const target = this.take();
     const targetText = target.text;
-    let controlWord = targetText.charCodeAt(0) === Code.Backslash && targetText.length > 1;
-    if (controlWord) {
-      for (let i = 1; i < targetText.length; i++) {
-        if (!isControlWordLetter(targetText.charCodeAt(i))) {
-          controlWord = false;
-          break;
+    if (declareOperator) {
+      let controlWord = targetText.charCodeAt(0) === Code.Backslash && targetText.length > 1;
+      if (controlWord) {
+        for (let i = 1; i < targetText.length; i++) {
+          if (!isControlWordLetter(targetText.charCodeAt(i))) {
+            controlWord = false;
+            break;
+          }
         }
       }
-    }
-    if (!controlWord) {
-      throw new ParseError("Expected a control word for " + control, target.position);
+      if (!controlWord) {
+        throw new ParseError("Expected a control word for " + control, target.position);
+      }
+    } else if (primitive) {
+      this.checkMacroTarget(control, target);
+    } else if (targetText === "" || targetText === "{" || targetText === "}") {
+      throw new ParseError("Expected one macro name", target.position);
     }
     if (grouped) {
       const closing = this.take();
       if (closing.text !== "}") throw new ParseError("Expected one macro name", closing.position);
     }
     const reserved = reservedControls!.has(targetText);
-    const defined = builtinDefinedControls!.has(targetText) || this.lookup(targetText) !== undefined;
+    const defined = this.isDefinedName(targetText);
     if ((control === "\\newcommand" || declareOperator) && defined) {
       throw new ParseError("Already defined " + shortName(targetText), target.position);
     }
@@ -2973,8 +3018,14 @@ class MacroExpander {
     }
     this.skipSpaces();
     const opening = this.take();
-    if (opening.text !== "{") throw new ParseError("Expected a group", opening.position);
-    let replacement = this.delimited(closeGroupDelimiter, false);
+    let replacement: MacroToken[];
+    if (!primitive && !declareOperator && opening.text !== "{") {
+      if (opening.text === "}") throw new ParseError("Expected a group", opening.position);
+      replacement = [opening];
+    } else {
+      if (opening.text !== "{") throw new ParseError("Expected a group", opening.position);
+      replacement = this.delimited(closeGroupDelimiter, false);
+    }
     if (expand) replacement = this.expandReplacement(replacement);
     const body: (MacroToken | number)[] = [];
     const paramIndices: number[] = [];
@@ -3036,6 +3087,14 @@ class MacroExpander {
     try {
       while (pending.length) {
         const token = pending.pop()!;
+        if (!token.frozen && token.text.charCodeAt(0) !== Code.Backslash &&
+          this.hasNonControlMacros) {
+          const macro = this.lookup(token.text);
+          if (macro !== undefined) {
+            this.expand(macro, token);
+            continue;
+          }
+        }
         if (token.text === "\\noexpand" && !token.frozen) {
           const next = this.take();
           if (this.isExpandableToken(next)) {
@@ -3444,6 +3503,13 @@ class MacroExpander {
       const value = token.text;
       const firstCode = value.charCodeAt(0);
       const backslash = firstCode === Code.Backslash;
+      if (!backslash && !token.frozen && this.hasNonControlMacros) {
+        const macro = this.lookup(value);
+        if (macro !== undefined) {
+          this.expand(macro, token);
+          continue;
+        }
+      }
       if (backslash) {
         if (!token.frozen) {
           const macro = this.localScopeCount === 0
@@ -3806,10 +3872,12 @@ class Parser {
             this.position += 2;
             atom = group;
           } else {
-            atom = row(this.readList(End.Group, depth + 1, font, style));
+            const content = this.readList(End.Group, depth + 1, font, style);
+            atom = isOperatorFragment(content) ? content : row(content);
           }
         } else {
-          atom = row(this.readList(End.Group, depth + 1, font, style));
+          const content = this.readList(End.Group, depth + 1, font, style);
+          atom = isOperatorFragment(content) ? content : row(content);
         }
       } else {
         atom = this.readSymbol(code, font);
@@ -4035,7 +4103,8 @@ class Parser {
           }
         }
       }
-      return row(this.readList(End.Group, depth + 1, font, style));
+      const content = this.readList(End.Group, depth + 1, font, style);
+      return isOperatorFragment(content) ? content : row(content);
     }
     return argumentMarkup(this.readSymbol(code, font));
   }
@@ -4352,7 +4421,8 @@ class Parser {
         const arg = this.readTextArgumentItems(depth + 1, derived, false);
         if (!arg.complex) {
           const variant = textFonts[name] ?? "";
-          if (arg.legacy === "" && (name !== "text" || this.emptyTextMrowDepth > 0)) {
+          if (arg.legacy === "" &&
+            (name !== "text" || this.emptyTextMrowDepth > 0 || depth > 0)) {
             return EMPTY_ROW;
           }
           return textGroupMarkup(arg.legacy, variant);
@@ -4515,7 +4585,7 @@ class Parser {
           throw new ParseError("Unsupported bracket dimension option", this.position);
         }
         const body = this.readArgument(depth + 1, font, MathStyle.Display, AtomContext.SimpleArgument);
-        return horizontalMark(body, name as keyof typeof horizontalMarks);
+        return horizontalMark(body, name as keyof typeof horizontalMarks, !isOperatorFragment(body));
       }
       case CommandKind.Underline:
         return '<munder accentunder="true">' + this.readArgument(depth + 1, font, style) +
@@ -4880,7 +4950,8 @@ class Parser {
     }
     if (code === Code.OpenBrace) {
       this.position++;
-      return row(this.readList(End.Group, depth + 1, font, style));
+      const content = this.readList(End.Group, depth + 1, font, style);
+      return isOperatorFragment(content) ? content : row(content);
     }
     if (code === Code.Backslash) {
       const start = this.position;
@@ -5178,19 +5249,77 @@ class Parser {
     return sign === Code.Minus || points === 0 ? "none" : { em: points / 10, mu: unit === "mu" };
   }
 
+  private skipCommentsOnly(): void {
+    const { source } = this;
+    while (source.charCodeAt(this.position) === Code.Percent) {
+      const newline = source.indexOf("\n", this.position + 1);
+      this.position = newline < 0 ? source.length : newline + 1;
+    }
+  }
+
+  private readPrimitiveArgument(depth: number, font: MathFont, style: MathStyle): string {
+    this.checkDepth(depth);
+    const { source } = this;
+    const code = source.charCodeAt(this.position);
+    if (this.position >= source.length || code === Code.CloseBrace ||
+      code === Code.Ampersand || isSpace(code) || isScript(code)) {
+      throw new ParseError("Expected a group for \\mathchoice", this.position);
+    }
+    if (code === Code.OpenBrace) {
+      this.position++;
+      return this.readList(End.Group, depth, font, style);
+    }
+    if (code === Code.Backslash) {
+      const start = this.position;
+      this.position++;
+      const command = this.readKnownCommand();
+      if (command === undefined) {
+        throw new ParseError("Unsupported command \\" +
+          shortName(source.slice(start + 1, this.position)), start);
+      }
+      if ((typeof command.atom !== "string" && !primitiveArgumentCommands.has(command.name)) ||
+        primitiveArgumentRejectCommands.has(command.name)) {
+        throw new ParseError("Expected a group for \\mathchoice", start);
+      }
+      if (command.kind === CommandKind.Relax) return EMPTY_ROW;
+      const atom = this.readCommand(command, start, depth, font, style, AtomContext.Argument);
+      if (typeof atom !== "string" &&
+        ("infix" in atom || "declaration" in atom || "prefix" in atom)) {
+        throw new ParseError("Expected a group for \\mathchoice", start);
+      }
+      return argumentMarkup(atom);
+    }
+    return this.readArgument(depth, font, style, AtomContext.SimpleArgument);
+  }
+
   private readMathChoice(depth: number, font: MathFont, style: MathStyle): string {
     this.lastStyleChoice = this.position;
+    const { source } = this;
+    let position = this.position;
+    while (position < source.length && isSpace(source.charCodeAt(position))) position++;
+    this.position = position;
     let selected = "";
+    let selectedInternalPosition: number | undefined;
     for (let branch = MathStyle.Display; branch <= MathStyle.ScriptScript; branch++) {
-      if (this.skipSpace() !== Code.OpenBrace) {
-        throw new ParseError("Expected a group for \\mathchoice", this.position);
+      this.skipCommentsOnly();
+      const argumentStart = this.position;
+      const body = this.readPrimitiveArgument(depth + 1, font, branch);
+      const raw = source.slice(argumentStart, this.position);
+      if (/^\\[a-zA-Z@]+$/.test(raw)) {
+        if (branch === style && raw === "\\relax") selectedInternalPosition = argumentStart;
+        position = this.position;
+        while (position < source.length && isSpace(source.charCodeAt(position))) position++;
+        this.position = position;
       }
-      this.position++;
-      const body = this.readList(End.Group, depth + 1, font, branch);
       if (branch === style) selected = body;
     }
+    if (selectedInternalPosition !== undefined) {
+      throw new ParseError("Got group of unknown type: 'internal'", selectedInternalPosition);
+    }
 
-    return this.appendScriptsOnEmptyBase(selected || EMPTY_ROW, depth, font, style);
+    let result = selected || EMPTY_ROW;
+    if (!isOperatorFragment(result) && topLevelElements(result).length > 1) result = row(result);
+    return result;
   }
 
   private appendScriptsOnEmptyBase(body: string, depth: number, font: MathFont, style: MathStyle): string {
@@ -7295,6 +7424,12 @@ function topLevelElements(markup: string): string[] {
     i = close + 1;
   }
   return elements;
+}
+
+function isOperatorFragment(markup: string): boolean {
+  const elements = topLevelElements(markup);
+  return elements.length === 2 &&
+    /^<mo lspace="0" rspace="0\.166667em">\u2061<\/mo>$/.test(elements[1]!);
 }
 
 function shortName(name: string): string {
