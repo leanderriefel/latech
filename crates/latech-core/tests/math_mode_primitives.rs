@@ -144,6 +144,93 @@ fn setlanguage_reports_illegal_mode_without_scanning_its_argument() {
 }
 
 #[test]
+fn shipout_in_math_ships_consumed_box_without_adding_a_math_node() {
+    let source = format!(
+        "{SETUP}{}",
+        r"\face \mathcode65=65
+\setbox1=\hbox{\kern2pt\special{shipped}}
+\setbox0=\hbox{$A\shipout\box1\global\count0=\number\lastnodetype A$}
+\message{WIDTH=\the\wd0;NODE=\the\count0;VOID=\ifvoid1 yes\else no\fi}
+\shipout\box0\end"
+    );
+    let mut files = fonts();
+    let mut engine =
+        TexEngine::initialization_with_provider(&source, "shipout-math.tex", &mut files);
+    finish(&mut engine);
+    assert_eq!(engine.diagnostic_count(), 0);
+    let source_map = engine.take_source_map();
+    assert_eq!(
+        messages(&source_map.warnings),
+        ["WIDTH=10.0pt;NODE=15;VOID=yes"]
+    );
+    let pages = engine.shipped_pages();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0].width_sp, 2 * 65_536);
+    assert_eq!(pages[1].width_sp, 10 * 65_536);
+    let items = pages[0].display_list().unwrap();
+    assert!(
+        items.iter().any(|item| matches!(
+            item,
+            ShippedItem::Special { payload, x_sp, y_sp, .. }
+                if payload.as_ref() == b"shipped" && *x_sp == 2 * 65_536 && *y_sp == 0
+        )),
+        "{items:?}"
+    );
+}
+
+#[test]
+fn shipout_copy_and_constructed_box_resume_the_active_math_list() {
+    let source = format!(
+        "{SETUP}{}",
+        r"\face \mathcode65=65
+\setbox1=\hbox{A}
+\setbox0=\hbox{$A\shipout\copy1 A$}
+\message{COPYVOID=\ifvoid1 yes\else no\fi;WIDTH=\the\wd0}
+\setbox0=\hbox{$A\shipout\hbox{A}\global\count1=\ifmmode 1\else 0\fi A$}
+\message{BUILT=\the\wd0;MMODE=\the\count1}
+\shipout\box1
+\shipout\box0
+\end"
+    );
+    let mut files = fonts();
+    let mut engine =
+        TexEngine::initialization_with_provider(&source, "shipout-resume.tex", &mut files);
+    finish(&mut engine);
+    assert_eq!(engine.diagnostic_count(), 0);
+    let source_map = engine.take_source_map();
+    assert_eq!(
+        messages(&source_map.warnings),
+        ["COPYVOID=no;WIDTH=10.0pt", "BUILT=10.0pt;MMODE=1"]
+    );
+    let widths: Vec<i64> = engine
+        .shipped_pages()
+        .iter()
+        .map(|page| page.width_sp)
+        .collect();
+    assert_eq!(widths, [5 * 65_536, 5 * 65_536, 5 * 65_536, 10 * 65_536]);
+}
+
+#[test]
+fn shipout_in_math_ignores_a_void_box() {
+    let source = format!(
+        "{SETUP}{}",
+        r"\face \mathcode65=65
+\setbox0=\hbox{$A\shipout\box7 A$}
+\message{WIDTH=\the\wd0;VOID=\ifvoid7 yes\else no\fi}
+\shipout\box0\end"
+    );
+    let mut files = fonts();
+    let mut engine =
+        TexEngine::initialization_with_provider(&source, "shipout-void.tex", &mut files);
+    finish(&mut engine);
+    assert_eq!(engine.diagnostic_count(), 0);
+    let source_map = engine.take_source_map();
+    assert_eq!(messages(&source_map.warnings), ["WIDTH=10.0pt;VOID=yes"]);
+    assert_eq!(engine.shipped_pages().len(), 1);
+    assert_eq!(engine.shipped_pages()[0].width_sp, 10 * 65_536);
+}
+
+#[test]
 fn invalid_setlanguage_still_stops_strict_jobs() {
     let source = format!("{SETUP}{}", r"\setbox0=\hbox{$\setlanguage1$}\end");
     let mut files = fonts();

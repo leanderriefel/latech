@@ -663,6 +663,11 @@ impl TexEngine<'_> {
                 self.execute_special(token.origin)?;
                 Ok(true)
             }
+            Some(Primitive::Page(PageCommand::Shipout)) => {
+                self.box_execution_boundary(token.origin)?;
+                self.execute_page(PageCommand::Shipout, token.origin)?;
+                Ok(true)
+            }
             Some(Primitive::Page(
                 command @ (PageCommand::Unskip | PageCommand::Unkern | PageCommand::Unpenalty),
             )) => {

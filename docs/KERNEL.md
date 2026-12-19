@@ -696,9 +696,12 @@ expands with the live meanings at output time. `\noboundary` is a no-op in math
 mode. `\setlanguage` reports TeX's illegal-mode diagnostic and leaves its
 following token unread when the current mode is math, display math, vertical or
 internal vertical; with recovery enabled it continues after the diagnostic.
-Other mode-sensitive math commands retain their existing TeX diagnostics or
-explicit gaps: `\shipout` inside math and remaining page/list operations are not
-yet implemented.
+`\shipout` inside a source math list scans and ships its box through the normal
+shipout path without adding a math node. Destructive operands consume the box
+register, copies preserve it, and a constructed box body temporarily suspends
+the math nest before the formula resumes. Other mode-sensitive math commands
+retain their existing TeX diagnostics or explicit gaps for remaining box/list
+operations and unrestricted page building.
 
 `ShippedPage::display_list` returns bounded positioned `ShippedItem` values for
 glyphs, rules and specials, retaining font identities, ligature components and
