@@ -359,6 +359,8 @@ LATEX2E_SUITES = {
         "ltcmdhooks-007.lvt": Latex2eCase(diagnostics=True),
         "lthooks-018.lvt": Latex2eCase(),
         "shipout-000.lvt": Latex2eCase(),
+        "shipout-006.lvt": Latex2eCase(typeset=True),
+        "github-1459.lvt": Latex2eCase(typeset=True),
     }, checkruns=1, testfiles="testfiles-lthooks", config="config-lthooks.lua",
         support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
                        ("base/testfiles-lthooks/helpers", ("**/*",)))),
@@ -513,6 +515,11 @@ LATEX2E_SUITES = {
         "m3tl-analysis002.lvt": Latex2eCase(diagnostics=True),
         "m3tl001.lvt": Latex2eCase(),
         "m3tlist002.lvt": Latex2eCase(diagnostics=True),
+        "m3box002.lvt": Latex2eCase(typeset=True, diagnostics=True),
+        "m3prg001.lvt": Latex2eCase(typeset=True, diagnostics=True),
+        "m3basics001.lvt": Latex2eCase(typeset=True, diagnostics=True),
+        "m3prg005.lvt": Latex2eCase(typeset=True, diagnostics=True),
+        "m3peek002.lvt": Latex2eCase(typeset=True, diagnostics=True),
     }, upstream="latex3", checkruns=1),
     "l3build-latex2e-tools": Latex2eSuite("required/tools", {
         "github-0042.lvt": Latex2eCase(("github-0042.aux",), typeset=True),
@@ -550,6 +557,10 @@ LATEX2E_SUITES = {
         "tlb3747e.lvt": Latex2eCase(("tlb3747e.aux",), typeset=True),
         "tlb4200.lvt": Latex2eCase(("tlb4200.aux",), typeset=True),
         "tub-38-02-fmi.lvt": Latex2eCase(("tub-38-02-fmi.aux",), typeset=True, diagnostics=True),
+        "tlb-trace-001.lvt": Latex2eCase(("tlb-trace-001.aux",), typeset=True, diagnostics=True),
+        "tlb3572.lvt": Latex2eCase(diagnostics=True),
+        "github-0766.lvt": Latex2eCase(("github-0766.aux",), typeset=True, diagnostics=True),
+        "sx197130.lvt": Latex2eCase(("sx197130.aux",), typeset=True, diagnostics=True),
     }, Latex2ePackage(
         ("*.dtx", "*.ins", "*.tex", "*-????-??-??.sty"),
         ("tools.ins",),
@@ -584,6 +595,8 @@ LATEX2E_SUITES = {
         "tlb-scale-001.lvt": Latex2eCase(),
         "tlb3446.lvt": Latex2eCase(("tlb3446.aux",), typeset=True),
         "tlb3635.lvt": Latex2eCase(),
+        "tlb-clubpenalty-001.lvt": Latex2eCase(("tlb-clubpenalty-001.aux",), typeset=True, diagnostics=True),
+        "github-0516.lvt": Latex2eCase(("graph-test.1",), diagnostics=True),
     }, Latex2ePackage(
         ("*.dtx", "*.ins", "*-????-??-??.sty", "*.tex"),
         ("graphics.ins", "graphics-drivers.ins"),
@@ -601,6 +614,7 @@ LATEX2E_SUITES = {
         "xparse000.lvt": Latex2eCase(),
         "xparse007.lvt": Latex2eCase(),
         "xparse008.lvt": Latex2eCase(),
+        "xparse002.lvt": Latex2eCase(typeset=True, diagnostics=True),
     }, Latex2ePackage(
         ("*.dtx", "*.ins", "*-????-??-??.sty", "xparse-generic.tex"),
         ("xparse.ins",),

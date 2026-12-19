@@ -71,7 +71,9 @@ the original tests, pdfTeX baselines, initialization files, regression support,
 Unicode data, and licenses. Cases reviewed as intentional diagnostics require
 matching nonzero exits and complete recovered-error transcripts; other cases
 require exit zero. Every transcript must match the full original normalized
-log. See the [local replay command](../docs/CONFORMANCE.md#pinned-upstream-inputs).
+log. The newest five macro cases use evaluated native typesetting with
+reviewed diagnostic exits. See the
+[local replay command](../docs/CONFORMANCE.md#pinned-upstream-inputs).
 
 The reviewed LaTeX2e base cases use their pinned kernel, firstaid, expl3,
 Unicode, and validation support. The `l3build-latex2e-base` adapter verifies
@@ -88,7 +90,7 @@ opt-in commands in
 [CONFORMANCE.md](../docs/CONFORMANCE.md#pinned-upstream-inputs).
 
 The `l3build-latex2e-1run`, `l3build-latex2e-lthooks`,
-`l3build-latex2e-ltcmd`, and `l3build-latex2e-lttemplates` adapters replay 50
+`l3build-latex2e-ltcmd`, and `l3build-latex2e-lttemplates` adapters replay 52
 reviewed one-pass cases from the pinned `config-1run.lua`,
 `config-lthooks.lua`, `config-ltcmd.lua`, and `config-lttemplates.lua` base
 configurations. The `l3build-latex2e-lthooks2` adapter adds four reviewed
@@ -99,8 +101,9 @@ lthooks, and lthooks2 profiles stage the declared `checksuppfiles` support,
 including `test2e.tex` without `regression-test.cfg`, so cases using
 `regression-test.tex` retain the upstream l3build header. Both engines must
 complete every declared pass and match the complete original normalized
-`.tlg`; reviewed diagnostic cases require nonzero exits, and two cases use
-native `--typeset`. Other configurations remain inventory-only.
+`.tlg`; reviewed diagnostic cases require nonzero exits, and four cases use
+native `--typeset` (two in lthooks and one each in ltcmd and lttemplates). Other
+configurations remain inventory-only.
 
 The `l3build-latex2e-amsmath` adapter uses the same transcript and exit-mode
 checks under AMSMath's default pdfTeX configuration. Its catalog records the
@@ -110,24 +113,26 @@ hashes.
 
 The `l3build-latex2e-tools` adapter extracts the pinned tools DocStrip drivers
 and installs their declared generated package and support files, then replays
-35 reviewed cases in three passes each with the repository support set and
+39 reviewed cases in three passes each with the repository support set and
 `required/tools/testfiles/support`. The `l3build-latex2e-graphics` adapter
 extracts both pinned graphics DocStrip drivers, including `mathcolor.ltx` and
 the driver definitions, stages `required/graphics/testfiles/support`, and
-replays 16 reviewed two-pass cases. Both use the base `checksuppfiles` support
+replays 18 reviewed two-pass cases. Both use the base `checksuppfiles` support
 and supplied metrics; complete normalized `.tlg` frames, diagnostic exit modes,
 typeset replay and case-local managed outputs are checked as for the base
-suite.
+suite. The newest tools and graphics cases include evaluated-typeset and
+diagnostic-exit logs and a generated `graph-test.1` managed output.
 
 The reviewed `l3build-latex3-xparse`, `l3build-latex3-xtemplate`,
 `l3build-latex3-xfp`, `l3build-latex3-l3keys2e` and
 `l3build-latex3-xcoffins` adapters extract their pinned package DocStrip
 drivers, install the declared package files into each job workspace, use the
 pinned LaTeX3 vendor kernel and replay one reviewed pass per case. The
-`l3build-latex3-backend` adapter uses `l3kernel/config-backend.lua` and the
-pinned backend support tree for two reviewed diagnostic DVI source replays.
-The catalog pins every inspected source, configuration, runtime tree and
-baseline; other cases in these modules remain unadapted.
+newest `xparse002` case uses evaluated typesetting with a reviewed diagnostic
+exit. The `l3build-latex3-backend` adapter uses `l3kernel/config-backend.lua`
+and the pinned backend support tree for two reviewed diagnostic DVI source
+replays. The catalog pins every inspected source, configuration, runtime tree
+and baseline; other cases in these modules remain unadapted.
 
 The image and paragraph-token protocols remain explicit gaps until their real
 protocols are adapted. Helper fonts, images and output fixtures are supporting

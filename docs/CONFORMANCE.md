@@ -218,13 +218,13 @@ The unchanged l3build `plain-pdftex.lvt` also has a reviewed, opt-in adapter for
 its complete 17-line `.tlg`, including its configuration-file check and both
 intentional diagnostic contexts. The LaTeX3 `m3plain002.lvt` adapter checks
 recovery from an explicit error and the five group-restoration records that
-follow it. One-pass source-format adapters cover 100 LaTeX3 macro cases,
-and package-backed one-pass adapters cover three xparse, four xtemplate, one
+follow it. One-pass source-format adapters cover 105 LaTeX3 macro cases,
+and package-backed one-pass adapters cover four xparse, four xtemplate, one
 xfp, one l3keys2e and one xcoffins case, plus two LaTeX3 backend cases.
-Reviewed LaTeX2e adapters cover 220 base cases, 20 AMSMath cases, 54 cases in
-five additional base configurations, 35 tools cases and 16 graphics cases.
-Together with the three source/protocol adapters above, 460 of the 1,961
-upstream entries have reviewed execution adapters; the other 1,501 upstream
+Reviewed LaTeX2e adapters cover 220 base cases, 20 AMSMath cases, 56 cases in
+five additional base configurations, 39 tools cases and 18 graphics cases.
+Together with the three source/protocol adapters above, 474 of the 1,961
+upstream entries have reviewed execution adapters; the other 1,487 upstream
 entries still await adapters.
 TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
@@ -396,7 +396,7 @@ error came from the extracted loader and that no document tokens remain.
 python scripts/conformance.py --suite upstream --filter upstream.latex3.m3plain002 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 60 --binary target/release/latech.exe
 ```
 
-The `l3build-latex3-format` adapter checks 100 reviewed macro tests in a
+The `l3build-latex3-format` adapter checks 105 reviewed macro tests in a
 one-pass DVI source-format replay. It extracts expl3 with the pinned `l3.ins`
 and uses the LaTeX base, Unicode data, and regression support bundled in the
 same LaTeX3 revision. The live pdfTeX oracle loads the pinned `latex.ini`.
@@ -427,7 +427,10 @@ regression-support behavior, including both successful and reviewed
 diagnostic-exit transcripts. The newest 17 cover bitset, clist, file-input,
 key, peek, property-list, regular-expression, skip, string, text, token-list
 and token-list analysis behavior; 16 are reviewed diagnostic-exit transcripts
-and one is a normal-exit replay. The catalog records each exact reviewed path.
+and one is a normal-exit replay. The newest five add the block, peek and
+program-flow cases `m3basics001`, `m3box002`, `m3peek002`, `m3prg001` and
+`m3prg005`; all five use evaluated native typesetting with reviewed
+diagnostic exits. The catalog records each exact reviewed path.
 
 ```powershell
 python scripts/conformance.py --suite upstream `
@@ -508,8 +511,8 @@ only case-local managed outputs; `github-0735`, `sockets-000`, and
 `tlb-label-001` use `regression-test.tex` without `regression-test.cfg`.
 The catalog records each exact reviewed path and hash.
 
-Five additional LaTeX2e base configurations record 54 more reviewed cases:
-50 one-pass cases in four configurations and four two-pass cases in
+Five additional LaTeX2e base configurations record 56 more reviewed cases:
+52 one-pass cases in four configurations and four two-pass cases in
 `l3build-latex2e-lthooks2`. Each profile names and stages its pinned
 configuration file, `testsuppdir` support set, and declared `checksuppfiles`
 support. The base, lthooks, and lthooks2 profiles stage `test2e.tex` and
@@ -522,14 +525,15 @@ pdfTeX must complete every declared pass with the complete original normalized
   and one run with the base helpers for `github-1238` and `github-1238b`.
 - `l3build-latex2e-lthooks` uses `base/config-lthooks.lua`,
   `base/testfiles-lthooks`, one run, and that directory's nested helpers for
-  39 reviewed cases. They cover file hooks, command and environment hooks,
+  41 reviewed cases. They cover file hooks, command and environment hooks,
   hook rules, ordering, labels, one-shot code, and nested hook debugging. The
-  newest 11 add `filehook-002`, `filehook-007`, `filehook-009`, `filehook-011`,
+  newest 13 add `filehook-002`, `filehook-007`, `filehook-009`, `filehook-011`,
   and `filehook-012`, command-hook loading-order cases `ltcmdhooks-006` and
   `ltcmdhooks-007`, `github-0888`, `github-1591`, `lthooks-018`, and
   `shipout-000`; `github-0818`, `lthooks-005`, `lthooks-019`, `lthooks-024`,
   `filehook-012`, `github-1591`, `ltcmdhooks-006`, and `ltcmdhooks-007`
-  recover intentional diagnostics.
+  recover intentional diagnostics. `shipout-006` and `github-1459` use
+  evaluated native typesetting and match complete normal-exit logs.
 - `l3build-latex2e-lthooks2` uses `base/config-lthooks2.lua`,
   `base/testfiles-lthooks2`, two runs, search-enabled configuration, and that
   directory's helpers for `lthooks2-004`, `lthooks2-005`, `lthooks2-006`, and
@@ -550,12 +554,12 @@ pdfTeX must complete every declared pass with the complete original normalized
 These reviewed protocols do not cover other configurations or the remaining
 cases in those directories.
 
-The `l3build-latex2e-tools` adapter replays 35 reviewed cases from
+The `l3build-latex2e-tools` adapter replays 39 reviewed cases from
 `required/tools/testfiles` in the default pdfTeX configuration with three
 passes per case. It extracts the pinned `tools.ins` drivers and installs the
 declared generated package and support files into each job workspace, and
 stages the repository support set plus `required/tools/testfiles/support`.
-The `l3build-latex2e-graphics` adapter replays 16 reviewed cases from
+The `l3build-latex2e-graphics` adapter replays 18 reviewed cases from
 `required/graphics/testfiles` with two passes per case, extracting both
 `graphics.ins` and `graphics-drivers.ins`, including `mathcolor.ltx` and the
 driver definition files, and staging `required/graphics/testfiles/support`.
@@ -563,7 +567,12 @@ Both suites use the base `checksuppfiles` set and the same supplied metrics as
 the base suite. Every pass compares the complete normalized `.tlg` transcript;
 reviewed diagnostic cases require nonzero exits and native `--interaction=nonstopmode`,
 typeset cases use native `run-format --typeset`, and documented `.aux` outputs
-receive only case-local managed-output grants.
+receive only case-local managed-output grants. The newest four tools cases
+(`github-0766`, `sx197130`, `tlb-trace-001`, `tlb3572`) and two graphics cases
+(`github-0516`, `tlb-clubpenalty-001`) match their complete normalized
+baselines; three tools cases and one graphics case use evaluated typesetting,
+`tlb3572` is a non-typeset diagnostic-exit log, and `github-0516` grants only
+its generated `graph-test.1` file.
 
 The `l3build-latex3-xparse`, `l3build-latex3-xtemplate`,
 `l3build-latex3-xfp`, `l3build-latex3-l3keys2e` and
@@ -574,9 +583,10 @@ LaTeX3 vendor kernel, and replay one pass per reviewed case. The
 pinned backend support tree for two reviewed diagnostic DVI-source replays.
 All six profiles compare both engines' complete normalized baselines exactly;
 diagnostic cases require nonzero exits and complete recovered-error transcripts,
-and the other cases require exit zero. Their case names, modes and hashes are
-pinned in the catalog; the remaining cases in those directories remain
-unadapted.
+and the other cases require exit zero. The newest `xparse002` case uses
+evaluated native typesetting with a reviewed diagnostic exit. Their case names,
+modes and hashes are pinned in the catalog; the remaining cases in those
+directories remain unadapted.
 
 ```powershell
 python scripts/conformance.py --suite upstream `
@@ -602,7 +612,9 @@ python scripts/conformance.py --suite upstream `
 
 The new package-backed suites resolve the missing xparse and xtemplate trees
 for reviewed logs and add pinned tools, graphics, xfp, l3keys2e, xcoffins and
-backend support. Remaining upstream gaps include pass-1/pass-2 auxiliary
+backend support. This batch adds 14 reviewed cases: five LaTeX3 macro replays,
+one xparse case, four tools cases, two graphics cases, and two lthooks cases.
+Remaining upstream gaps include pass-1/pass-2 auxiliary
 message differences, rerun warnings, missing Latin Modern metrics, native
 79-column wrapping differences, unsupported TeX or document features,
 DVI-vs-PDF backend baseline differences, empty/non-contract root baselines,

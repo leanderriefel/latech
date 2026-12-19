@@ -294,7 +294,7 @@ class RunnerContracts(unittest.TestCase):
                     self.assertEqual(adapter["l3build"].get("typeset", False), review.typeset)
                     self.assertEqual(adapter["l3build"].get("diagnostics", False), review.diagnostics)
                     reviewed += 1
-        self.assertGreaterEqual(reviewed, 457)
+        self.assertGreaterEqual(reviewed, 471)
         for source, expected in {
             "base/testfiles/github-0102.lvt": (True, False, ["github-0102.aux"]),
             "base/testfiles/github-0199.lvt": (False, True, []),
@@ -311,6 +311,8 @@ class RunnerContracts(unittest.TestCase):
             "base/testfiles-lthooks/github-0818.lvt": (False, True, []),
             "base/testfiles-lthooks/filehook-012.lvt": (False, True, []),
             "base/testfiles-lthooks/lthooks-018.lvt": (False, False, []),
+            "base/testfiles-lthooks/shipout-006.lvt": (True, False, []),
+            "base/testfiles-lthooks/github-1459.lvt": (True, False, []),
             "base/testfiles-lthooks2/lthooks2-005.lvt": (False, False, []),
             "base/testfiles-lthooks2/ltpara-004.lvt": (False, True, ["ltpara-004.aux"]),
             "base/testfiles-ltcmd/github-0569.lvt": (False, True, []),
@@ -320,13 +322,25 @@ class RunnerContracts(unittest.TestCase):
             "required/amsmath/testfiles/tlb-intertext-001.lvt": (False, True, ["tlb-intertext-001.aux"]),
             "l3kernel/testfiles/m3file002.lvt": (False, True, []),
             "l3kernel/testfiles/m3tl001.lvt": (False, False, []),
+            "l3kernel/testfiles/m3box002.lvt": (True, True, []),
+            "l3kernel/testfiles/m3prg001.lvt": (True, True, []),
+            "l3kernel/testfiles/m3basics001.lvt": (True, True, []),
+            "l3kernel/testfiles/m3prg005.lvt": (True, True, []),
+            "l3kernel/testfiles/m3peek002.lvt": (True, True, []),
             "required/tools/testfiles/github-0822.lvt": (False, False, []),
             "required/tools/testfiles/github-1378.lvt": (True, True, ["github-1378.aux"]),
             "required/tools/testfiles/tlb-xr-001.lvt": (True, False, []),
+            "required/tools/testfiles/tlb-trace-001.lvt": (True, True, ["tlb-trace-001.aux"]),
+            "required/tools/testfiles/tlb3572.lvt": (False, True, []),
+            "required/tools/testfiles/github-0766.lvt": (True, True, ["github-0766.aux"]),
+            "required/tools/testfiles/sx197130.lvt": (True, True, ["sx197130.aux"]),
             "required/graphics/testfiles/mathcolor-01.lvt": (True, False, ["mathcolor-01.aux"]),
             "required/graphics/testfiles/mathcolor-04.lvt": (True, True, ["mathcolor-04.aux"]),
             "required/graphics/testfiles/tlb3635.lvt": (False, False, []),
+            "required/graphics/testfiles/tlb-clubpenalty-001.lvt": (True, True, ["tlb-clubpenalty-001.aux"]),
+            "required/graphics/testfiles/github-0516.lvt": (False, True, ["graph-test.1"]),
             "l3packages/xparse/testfiles/xparse000.lvt": (False, False, []),
+            "l3packages/xparse/testfiles/xparse002.lvt": (True, True, []),
             "l3packages/xtemplate/testfiles/xtemplate006.lvt": (False, True, []),
             "l3packages/xfp/testfiles/xfp000.lvt": (False, False, []),
             "l3packages/l3keys2e/testfiles/m3keys2e000.lvt": (False, False, []),
