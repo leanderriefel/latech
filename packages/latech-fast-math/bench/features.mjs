@@ -970,7 +970,7 @@ for (const name of addedSymbols) {
 }
 ok(addedSymbols.length >= 250, "Expected the expanded symbol set");
 
-const addedCommands = "notni gvertneqq lvertneqq ngeqq ngeqslant nleqq nleqslant nshortmid nshortparallel nsubseteqq nsupseteqq varsubsetneq varsubsetneqq varsupsetneq varsupsetneqq vdots textcopyright textregistered ordinarycolon dblcolon coloncolon coloneqq colonequals Coloneqq coloncolonequals eqqcolon equalscolon Eqqcolon equalscoloncolon coloneq colonminus Coloneq coloncolonminus eqcolon minuscolon Eqcolon minuscoloncolon colonapprox Colonapprox coloncolonapprox colonsim Colonsim coloncolonsim vcentcolon ratio ulcorner urcorner llcorner lrcorner llbracket rrbracket lBrace rBrace minuso mapsfrom iff implies impliedby arcctg arctg ch cosec cotg ctg cth sh th tg argmax argmin injlim projlim varlimsup varliminf varinjlim varprojlim plim varGamma varDelta varTheta varLambda varXi varPi varSigma varUpsilon varPhi varPsi varOmega Bbbk mathstrut copyright darr dArr Darr lang rang uarr uArr Uarr N R Z alef alefsym Alpha Beta Chi Epsilon Eta Iota Kappa Mu Nu Omicron Rho Tau Zeta bull clubs diamonds hearts spades cnums Complex Dagger empty exist harr hArr Harr larr lArr Larr rarr rArr Rarr lrarr lrArr Lrarr image infin isin natnums plusmn real reals Reals sdot sect sub sube supe thetasym weierp relax".split(" ");
+const addedCommands = "notni gvertneqq lvertneqq ngeqq ngeqslant nleqq nleqslant nshortmid nshortparallel nsubseteqq nsupseteqq varsubsetneq varsubsetneqq varsupsetneq varsupsetneqq vdots textcopyright textregistered ordinarycolon dblcolon coloncolon coloneqq colonequals Coloneqq coloncolonequals eqqcolon equalscolon Eqqcolon equalscoloncolon coloneq colonminus Coloneq coloncolonminus eqcolon minuscolon Eqcolon minuscoloncolon colonapprox Colonapprox coloncolonapprox colonsim Colonsim coloncolonsim vcentcolon ratio ulcorner urcorner llcorner lrcorner llbracket rrbracket lBrace rBrace minuso mapsfrom iff implies impliedby arcctg arctg ch cosec cotg ctg cth sh th tg argmax argmin injlim projlim varlimsup varliminf varinjlim varprojlim plim varGamma varDelta varTheta varLambda varXi varPi varSigma varUpsilon varPhi varPsi varOmega Bbbk mathstrut copyright darr dArr Darr lang rang uarr uArr Uarr N R Z alef alefsym Alpha Beta Chi Epsilon Eta Iota Kappa Mu Nu Omicron Rho Tau Zeta bull clubs diamonds hearts spades cnums Complex Dagger empty exist harr hArr Harr larr lArr Larr rarr rArr Rarr lrarr lrArr Lrarr image infin isin natnums plusmn real reals Reals sdot sect sub sube supe thetasym weierp relax colon dots dotso dotsc dotsb dotsm dotsi dotsx DOTSI DOTSB DOTSX".split(" ");
 for (const name of addedCommands) {
   checks++;
   const markup = renderToString("\\" + name);
@@ -1996,6 +1996,65 @@ expectMath(String.raw`\text{©}`, "<mtext>©</mtext>");
 expectMath(String.raw`\text{®}`, "<mtext>®</mtext>");
 expectMath(String.raw`\char"212C`, '<mi mathvariant="normal">ℬ</mi>');
 
+expectMath(String.raw`\dots`, '<mo stretchy="false">…</mo>');
+expectMath(String.raw`a\dots b`,
+  '<mi>a</mi><mo stretchy="false">…</mo><mi>b</mi>');
+expectMath(String.raw`\dots+`,
+  '<mo stretchy="false">⋯</mo><mo>+</mo>');
+expectMath(String.raw`\dots,`,
+  '<mo stretchy="false">…</mo><mo>,</mo>');
+expectMath(String.raw`\dots.`,
+  '<mo stretchy="false">…</mo><mtext>\u2009</mtext><mi mathvariant="normal">.</mi>');
+expectMath(String.raw`\dotso`, '<mo stretchy="false">…</mo>');
+expectMath(String.raw`\dotsc`, '<mo stretchy="false">…</mo>');
+expectMath(String.raw`\cdots`, '<mo stretchy="false">⋯</mo>');
+expectMath(String.raw`\dotsi`,
+  '<mtext>\u2009\u2063</mtext><mo stretchy="false">⋯</mo>');
+expectMath(String.raw`\dotsx`,
+  '<mo stretchy="false">…</mo><mtext>\u2009</mtext>');
+expectMath(String.raw`\DOTSI`, "");
+expectMath(String.raw`\text{\dots}`, "<mo>…</mo>");
+expectMath(String.raw`\text{a\dots b}`,
+  '<mrow><mtext>a</mtext><mo>…</mo><mtext>b</mtext></mrow>');
+expectMath(String.raw`\text{a\dots, b}`,
+  '<mrow><mtext>a</mtext><mo>…</mo><mtext>,&#160;b</mtext></mrow>');
+
+expectMath(String.raw`\colon`,
+  '<mspace></mspace><mspace width="0.1111em"></mspace>' +
+  '<mo lspace="0em" rspace="0.17em"></mo><mtext>\u2009\u2063</mtext>' +
+  '<mrow><mo>:</mo></mrow><mspace width="0.3333em"></mspace>');
+expectMath(String.raw`\scriptstyle\colon`,
+  '<mstyle scriptlevel="1" displaystyle="false">' +
+  '<mspace></mspace><mspace width="0.1301em"></mspace>' +
+  '<mo lspace="0em" rspace="0.17em"></mo><mrow></mrow>' +
+  '<mrow><mo>:</mo></mrow><mspace width="0.3903em"></mspace></mstyle>');
+expectMath(String.raw`\tmspace+{3mu}{.1667em}`, "<mtext>\u2009</mtext>");
+expectMath(String.raw`a\tmspace+{3mu}{.1667em}b`,
+  '<mi>a</mi><mtext>\u2009</mtext><mi>b</mi>');
+expectMath(String.raw`\text{a\tmspace+{3mu}{.1667em}b}`,
+  '<mrow><mtext>a</mtext><mtext>\u2009</mtext><mtext>b</mtext></mrow>');
+expectMath(String.raw`\text{a\tmspace-{3mu}{.1667em}b}`,
+  '<mrow><mtext>a</mtext><mtext>\u2009\u2063</mtext><mtext>b</mtext></mrow>');
+
+expectMath(String.raw`\overlinesegment{AB}`,
+  '<mover accent="true"><mrow><mi>A</mi><mi>B</mi></mrow>' +
+  '<mo stretchy="true">undefined</mo></mover>');
+expectMath(String.raw`\underlinesegment{AB}`,
+  '<munder accentunder="true"><mrow><mi>A</mi><mi>B</mi></mrow>' +
+  '<mo stretchy="true">undefined</mo></munder>');
+expectMath(String.raw`\overlinesegment{a}^2`,
+  '<msup><mover accent="true"><mrow><mi>a</mi></mrow>' +
+  '<mo stretchy="true">undefined</mo></mover><mn>2</mn></msup>');
+
+expectMath(String.raw`\text{a\,b}`,
+  '<mrow><mtext>a</mtext><mtext>\u2009</mtext><mtext>b</mtext></mrow>');
+expectMath(String.raw`\text{a\quad b}`,
+  '<mrow><mtext>a</mtext><mspace width="1em"></mspace><mtext>b</mtext></mrow>');
+expectMath(String.raw`\text{a\kern+.1667em b}`,
+  '<mrow><mtext>a</mtext><mtext>\u2009</mtext><mtext>b</mtext></mrow>');
+expectMath(String.raw`\text{a\hspace{.1667em} b}`,
+  '<mrow><mtext>a</mtext><mtext>\u2009</mtext><mtext>&#160;b</mtext></mrow>');
+
 expectError(String.raw`\TextOrMath`, "Incomplete macro or argument", 11);
 expectError(String.raw`\TextOrMath{T}`, "Incomplete macro or argument", 14);
 expectError(String.raw`\TextOrMath{T}{\unknown}`, "Unsupported command \\unknown", 15);
@@ -2008,6 +2067,16 @@ expectError("\\text{ℬ}", 'Unsupported text character "ℬ"', 6);
 expectError("\\text{≠}", 'Unsupported text character "≠"', 6);
 expectError("\\text{≘}", 'Unsupported text character "≘"', 6);
 expectError("\\text{∷}", 'Unsupported text character "∷"', 6);
+expectError(String.raw`\tmspace`, "Incomplete macro or argument", 8);
+expectError(String.raw`\tmspace+`, "Incomplete macro or argument", 9);
+expectError(String.raw`\tmspace+{3mu}`, "Incomplete macro or argument", 14);
+expectError(String.raw`\tmspace+{3mu}{.1667em`, "Incomplete macro or argument", 22);
+expectError(String.raw`\overlinesegment`, "Expected a math argument", 16);
+expectError(String.raw`\overlinesegment^2`, "Expected a math argument", 16);
+expectError(String.raw`\text{\overlinesegment{A}}`,
+  "Unsupported text command \\overlinesegment", 6);
+expectError(String.raw`\text{\dotsb}`, "Unsupported text command \\@cdots", 6);
+expectError(String.raw`\dots\unknown`, "Unsupported command \\unknown", 5);
 
 const errorParityCases = [
   [String.raw`\begin{align}a&=b\end{align}`, false],
@@ -2170,6 +2239,19 @@ const errorParityCases = [
   [String.raw`\text{⦄}`, false],
   [String.raw`\text{↤}`, false],
   [String.raw`\text{⦵}`, false],
+  [String.raw`\tmspace`, false],
+  [String.raw`\tmspace+`, false],
+  [String.raw`\tmspace+{3mu}`, false],
+  [String.raw`\tmspace+{3mu}{.1667em`, false],
+  [String.raw`\tmspace+3mu{.1667em}x`, false],
+  [String.raw`\overlinesegment`, false],
+  [String.raw`\overlinesegment^2`, false],
+  [String.raw`\text{\overlinesegment{A}}`, false],
+  [String.raw`\dots\unknown`, false],
+  [String.raw`\dots\relbar`, false],
+  [String.raw`\text{\dotsb}`, false],
+  [String.raw`\text{\cdots}`, false],
+  [String.raw`\text{\colon}`, false],
 ];
 
 const trustParityCases = [
@@ -2446,6 +2528,109 @@ const colorShortcutParityCases = [
   String.raw`\def\red{red}\textcolor\red{x}`,
 ];
 
+const macroCompletionParityCases = [
+  String.raw`\colon`, String.raw`a\colon b`, String.raw`\displaystyle a\colon b`,
+  String.raw`\scriptstyle a\colon b`, String.raw`\scriptscriptstyle a\colon b`,
+  String.raw`\colon^2`, String.raw`\colon^2_3`, String.raw`\operatorname{a\colon b}`,
+  String.raw`\operatorname{a\,b}`, String.raw`\operatorname{a~b}`, String.raw`\operatorname{a\;b}`,
+  String.raw`\mathbf{a\colon b}`, String.raw`\colon x`,
+  String.raw`\tmspace+{3mu}{.1667em}x`, String.raw`\tmspace-{3mu}{.1667em}x`,
+  String.raw`a\tmspace+{3mu}{.1667em}b`, String.raw`\tmspace+{4mu}{.2222em}x`,
+  String.raw`\tmspace-{4mu}{.2222em}x`, String.raw`\tmspace+{2mu}{.123em}x`,
+  String.raw`\tmspace+{5mu}{.2777em}x`, String.raw`\tmspace-{5mu}{.277em}x`,
+  String.raw`\scriptstyle\tmspace+{3mu}{.1667em}x`,
+  String.raw`\textstyle\tmspace+{3mu}{.1667em}x`,
+  String.raw`\scriptscriptstyle\tmspace+{3mu}{.1667em}x`,
+  String.raw`\text{a\tmspace+{3mu}{.1667em}b}`,
+  String.raw`\text{a\tmspace-{3mu}{.1667em}b}`,
+  String.raw`\text{a\tmspace+{2mu}{.123em}b}`,
+  String.raw`\text{a\tmspace-{4mu}{.2222em}b}`,
+  String.raw`\tmspace+{3mu}{.1667em}^2`,
+  String.raw`\text{\tmspace+{3mu}{.1667em}}`,
+  String.raw`\def\t{\tmspace}\t+{3mu}{.1667em}x`,
+  String.raw`\edef\t{\tmspace+{3mu}{.1667em}}\t x`,
+  String.raw`\text{\def\t{\tmspace}\t+{3mu}{.1667em}x}`,
+  String.raw`\overlinesegment{AB}`, String.raw`\underlinesegment{AB}`,
+  String.raw`\overlinesegment AB`, String.raw`\overlinesegment A`,
+  String.raw`\overlinesegment{a}^2`, String.raw`\overlinesegment{a}_1`,
+  String.raw`\overlinesegment{\frac12}`, String.raw`\underlinesegment{a}^2`,
+  String.raw`\underlinesegment{a}_1^2`, String.raw`\underlinesegment A`,
+  String.raw`\operatorname{\overlinesegment{A}}`,
+  String.raw`\mathbf{\overlinesegment{A}}`, String.raw`\underlinesegment{b}^2`,
+  String.raw`\dots`, String.raw`\dotso`, String.raw`\dotsc`, String.raw`\cdots`,
+  String.raw`\dotsb`, String.raw`\dotsm`, String.raw`\dotsi`, String.raw`\dotsx`,
+  String.raw`\DOTSB`, String.raw`\DOTSI`, String.raw`\DOTSX`,
+  String.raw`a\dots b`, String.raw`\dots,`, String.raw`\dots;`, String.raw`\dots)`,
+  String.raw`\dots]`, String.raw`\dots.`, String.raw`\dots.5`, String.raw`\dots..`,
+  String.raw`\dots. x`, String.raw`\dots.,`, String.raw`\dots+`, String.raw`\dots=`,
+  String.raw`\dots-`, String.raw`\dots*`, String.raw`\dots:`, String.raw`\dots<`,
+  String.raw`\dots>`, String.raw`\dots\sum`, String.raw`\dots\prod`,
+  String.raw`\dots\coprod`, String.raw`\dots\bigcup`, String.raw`\dots\bigvee`,
+  String.raw`\dots\bigwedge`, String.raw`\dots\bigsqcup`, String.raw`\dots\And`,
+  String.raw`\dots\longrightarrow`, String.raw`\dots\Longrightarrow`,
+  String.raw`\dots\longleftarrow`, String.raw`\dots\Longleftarrow`,
+  String.raw`\dots\longleftrightarrow`, String.raw`\dots\Longleftrightarrow`,
+  String.raw`\dots\mapsto`, String.raw`\dots\longmapsto`, String.raw`\dots\hookrightarrow`,
+  String.raw`\dots\doteq`, String.raw`\dots\int`, String.raw`\dots\oint`,
+  String.raw`\dots\iint`, String.raw`\dots\iiint`,
+  String.raw`\dots\oiint`, String.raw`\dots\smallint`,
+  String.raw`\dots\mathbin x`, String.raw`\dots\mathrel=`,
+  String.raw`\dots\neq`, String.raw`\dots\ne`, String.raw`\dots\not=`,
+  String.raw`\dots\notin`, String.raw`\dots\notni`, String.raw`\dots\not`,
+  String.raw`\dots\notag`, String.raw`\dots\minuso`,
+  String.raw`\dots\iff`, String.raw`\dots\implies`, String.raw`\dots\impliedby`,
+  String.raw`\dots\limsup`, String.raw`\dots\liminf`, String.raw`\dots\argmax`,
+  String.raw`\dots\argmin`, String.raw`\dots\injlim`, String.raw`\dots\projlim`,
+  String.raw`\dots\varlimsup`, String.raw`\dots\varliminf`,
+  String.raw`\dots\varinjlim`, String.raw`\dots\varprojlim`, String.raw`\dots\plim`,
+  String.raw`\dots\vcentcolon`, String.raw`\dots\ordinarycolon`, String.raw`\dots\colon`,
+  String.raw`\dots\dblcolon`, String.raw`\dots\coloneqq`, String.raw`\dots\ratio`,
+  String.raw`\dots\mapsfrom`, String.raw`\dots\ulcorner`, String.raw`\dots\pi`,
+  String.raw`\dots\alpha`, String.raw`\dots\cdots`, String.raw`\dots\ldots`,
+  String.raw`\dots\dots`, String.raw`\dots\dotso`, String.raw`\dots\dotsc`,
+  String.raw`\dots\dotsb`, String.raw`\dots\dotsx`, String.raw`\dots\DOTSB`,
+  String.raw`\dots\DOTSI`, String.raw`\dots\DOTSX`, String.raw`\dots\message{x}+`,
+  String.raw`\dots\show+`, String.raw`\dots\noexpand+`,
+  String.raw`\dots\noexpand\not=`, String.raw`\dots\noexpand`,
+  String.raw`\def\empty{}\dots\empty+`, String.raw`\dots\mathord+`,
+  String.raw`\dots\mathpunct,`, String.raw`\dots\operatorname{sin}`,
+  String.raw`\dots\times`, String.raw`\dots\div`, String.raw`\dots\pm`,
+  String.raw`\dots\cdot`, String.raw`\dots\ast`, String.raw`\dots\star`,
+  String.raw`\dots\bullet`, String.raw`\dots\times ×`, String.raw`\dots×`,
+  String.raw`\dots−`, String.raw`\dots→`, String.raw`\dots≤`,
+  String.raw`\cdots,`, String.raw`\cdots;`, String.raw`\cdots)`, String.raw`\cdots]`,
+  String.raw`\cdots.`, String.raw`\cdots.5`, String.raw`\cdots..`, String.raw`\cdots. x`,
+  String.raw`\cdots\}`, String.raw`\cdots\rbrack`, String.raw`\cdots\rangle`,
+  String.raw`\cdots\rceil`, String.raw`\cdots\rfloor`, String.raw`\cdots\rgroup`,
+  String.raw`\cdots\rmoustache`, String.raw`\cdots\rbrace`,
+  String.raw`\cdots\bigr)`, String.raw`\cdots\biggr\rangle`, String.raw`\cdots\Bigr]`,
+  String.raw`\cdots\Biggr\rangle`, String.raw`\left(\cdots\right)`,
+  String.raw`\scriptstyle\cdots,`, String.raw`\scriptstyle\cdots.`,
+  String.raw`\scriptscriptstyle\dots.`,
+  String.raw`\text{\dots}`, String.raw`\text{a\dots b}`, String.raw`\text{a\dots, b}`,
+  String.raw`\text{a\dots. b}`, String.raw`\text{a\dots; b}`,
+  String.raw`\text{\dotso}`, String.raw`\text{\dotsc}`,
+  String.raw`\text{\dotsx}`, String.raw`\text{\ldots}`,
+  String.raw`\text{a\ldots b}`,
+  String.raw`\dots\leftarrow`, String.raw`\dots\cong`, String.raw`\dots\text{...}`,
+  String.raw`\relax`, String.raw`x\relax y`, String.raw`x\relax^2`, String.raw`\relax^2`,
+  String.raw`x\relax_1^2`, String.raw`\relax\relax^2`, String.raw`\frac\relax12`,
+  String.raw`\frac{\relax}12`, String.raw`\text{a\relax b}`, String.raw`\mathbf\relax`,
+  String.raw`\color{red}\relax x`,
+  String.raw`\text{a\,b}`, String.raw`\text{a\:b}`, String.raw`\text{a\;b}`,
+  String.raw`\text{a\!b}`, String.raw`\text{a\>b}`, String.raw`\text{a\quad b}`,
+  String.raw`\text{a\qquad b}`, String.raw`\text{a\enspace b}`,
+  String.raw`\text{a\thinspace b}`, String.raw`\text{a\medspace b}`,
+  String.raw`\text{a\thickspace b}`, String.raw`\text{a\negthinspace b}`,
+  String.raw`\text{a\kern+.1667em b}`, String.raw`\text{a\kern{.1667em} b}`,
+  String.raw`\text{a\kern+3mu b}`, String.raw`\text{a\mkern+3mu b}`,
+  String.raw`\text{a\hskip+.1667em b}`, String.raw`\text{a\mskip+3mu b}`,
+  String.raw`\text{a\hspace{.1667em} b}`, String.raw`\text{a\hspace*{.1667em} b}`,
+  String.raw`\text{a\, b}`, String.raw`\text{a\! b}`, String.raw`\text{a\; b}`,
+  String.raw`\text{a\kern+.1667em{} b}`, String.raw`\text{a\kern-.1667em b}`,
+  String.raw`\text{a\kern+ .1667em b}`, String.raw`\text{a\kern+3mub}`,
+];
+
 const parityCases = [
   ...validSources,
   ...environmentParityCases,
@@ -2458,6 +2643,7 @@ const parityCases = [
   ...macroFeatureParityCases,
   ...rawUnicodeAliasParityCases,
   ...colorShortcutParityCases,
+  ...macroCompletionParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,

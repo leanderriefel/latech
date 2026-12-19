@@ -100,13 +100,14 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Sized delimiters | `\bigl\langle x\bigr\rangle`, `\Big.`, `\bigm|`, `\Bigg(` |
 | Modular arithmetic | `a\bmod b`, `a\pmod{n^2}`, `a\mod b`, `a\pod x` |
 | Negation | `\not\in`, `\not=`, `\not b` |
-| Extended symbols and spacing | `\square`, `\blacksquare`, `\measuredangle`, `\therefore`, `\owns`, `\eqsim`, `\bigsqcup`, `\oiint`, `\space`, `\nobreakspace`, `\allowbreak` |
+| Extended symbols and spacing | `\square`, `\blacksquare`, `\measuredangle`, `\therefore`, `\owns`, `\eqsim`, `\bigsqcup`, `\oiint`, `\space`, `\nobreakspace`, `\allowbreak`, `\tmspace+{3mu}{.1667em}`, `\colon`, `\dots`, `\dotso`, `\dotsc`, `\dotsb`, `\dotsm`, `\dotsi`, `\dotsx`, `\DOTSI`, `\DOTSB`, `\DOTSX` |
 | Local operator declarations | `\DeclareMathOperator{\rank}{rank}\rank A`, `\DeclareMathOperator*{\argmax}{arg\,max}\argmax_x f(x)` |
 | Accents and spacing | `\hat{x}`, `\vec{v}`, `\overline{AB}`, `\underline{x}`, `\'{e}`, `\~x`, `\textcircled{x}`, `\,`, `\!`, `\quad` |
 | Unicode accents and operator labels | `é`, `x` + U+0301, `i` + U+0301, `\text{é}`, `\mathbf{é}`, `\operatorname{é}`, `\operatorname{😀}`, `\operatorname{x😀y}` |
 | Fixed accents | `\acute{x}`, `\grave{x}`, `\breve{x}`, `\check{x}`, `\mathring{x}`, `\dddot{x}`, `\ddddot{x}` |
 | Stretchy accents | `\widecheck{ABC}`, `\utilde{abc}`, `\overgroup{a+b}`, `\undergroup{a+b}` |
 | Arrow accents | `\overrightarrow{AB}`, `\overleftarrow{AB}`, `\overleftrightarrow{AB}`, `\Overrightarrow{AB}`, `\overleftharpoon{AB}`, `\overrightharpoon{AB}`, `\underrightarrow{AB}`, `\underleftarrow{AB}`, `\underleftrightarrow{AB}` |
+| Line-segment accents | `\overlinesegment{AB}`, `\underlinesegment{AB}` |
 | Horizontal braces and brackets | `\overbrace{a+b}^{n}`, `\underbrace{a+b}_{n}`, `\overbracket{x+y}^{s}`, `\underbracket{x+y}_{s}` |
 | Phantom spacing and smash | `\phantom{xy}`, `\hphantom{x}`, `\vphantom{x}`, `\smash[t]{x}` |
 | Matrices | `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix`, `Vmatrix`, `smallmatrix`, `pmatrix*` |
@@ -156,8 +157,11 @@ provides a stretchy glyph. Some fonts keep harpoons, two-headed arrows, and
 `\xlongequal` at their original width.
 
 Accent widths depend on the browser and math font. Checks, tildes, harpoons,
-and group marks can remain shorter than the expression. The line-segment
-commands `\overlinesegment` and `\underlinesegment` raise a `ParseError`.
+and group marks can remain shorter than the expression.
+`\overlinesegment` and `\underlinesegment` emit KaTeX's stretchy accent
+markup. KaTeX 0.19.1's MathML builder has no glyph mapping for those two
+SVG-only accents and writes the literal text `undefined` inside the accent
+`mo`, which the renderer preserves for normalized parity.
 
 Horizontal braces and brackets render their bodies in display style. For a
 brace, annotations stack by default. Use `\nolimits` for side placement or
@@ -179,7 +183,12 @@ box command and its argument to attach a script to the box itself, as in
 `{\phantom{x}}^2`.
 
 `\mathrm` sets Latin letters upright. `\text` accepts plain text groups
-with escaped TeX punctuation, such as `\text{A \& B}`.
+with escaped TeX punctuation, such as `\text{A \& B}`, and spacing controls
+such as `\,`, `\:`, `\;`, `\!`, `\>`, `\quad`, `\qquad`, `\enspace`,
+`\thinspace`, `\medspace`, `\thickspace`, `\negthinspace`, `\kern`, `\mkern`,
+`\hskip`, `\mskip`, and `\hspace`. Unbraced `\kern` and similar lengths consume
+following spaces, and braced lengths retain them. Text groups also accept
+`\ldots`.
 Several common symbols also work directly as Unicode, such as `π`, `∞` and `≤`.
 
 Precomposed Unicode letters with supported combining accents, such as `é`,
@@ -603,6 +612,22 @@ scripts and fonts like their command spellings. In text groups KaTeX rejects
 these macro characters except `©`, `®`, and `⋮`; the renderer matches that
 rejection and renders `\text{⋮}` and `\text{\vdots}` with the vertical rule.
 
+The AMS dot commands select their glyph from the following token. `\dots`
+chooses `\dotsb` before binary or relation symbols, `\dotsi` before integrals,
+and `\dotso` otherwise; `\dotsb`, `\dotsm`, `\dotsi`, and `\dotsx` expand to
+their KaTeX forms, and `\DOTSB`, `\DOTSI`, and `\DOTSX` produce no output.
+`\dotso`, `\dotsc`, and `\cdots` add a thin space before closing delimiters,
+punctuation, or `$` where KaTeX does, but not before a comma for `\dotsc`.
+In text groups `\dots`, `\dotso`, `\dotsc`, `\dotsx`, and `\ldots` render the
+ellipsis; `\dotsb`, `\dotsm`, `\dotsi`, and `\cdots` reject as in KaTeX.
+
+`\tmspace` takes a sign and two braced arguments, as in
+`\tmspace+{3mu}{.1667em}` or `\tmspace-{3mu}{.1667em}`. Math mode uses the
+scaled `mu` glue and text mode uses the width in `em`, matching KaTeX's
+`\mskip` and `\kern` behavior. `\colon` expands to KaTeX's punctuation relation
+with its style-dependent kerning. `\relax` is accepted by the math parser and
+can receive scripts on an empty base, matching KaTeX's internal-node handling.
+
 ## Local macros
 
 Define a control word before its first use in the same expression. Names use
@@ -699,16 +724,13 @@ KaTeX coverage is not implemented: `\csname` and general TeX execution,
 top-level empty text groups that keep the legacy flattened `mtext` form (for
 example `\text{}`), arbitrary unmapped Unicode tokens outside operator labels
 (such as a bare emoji), combining accents on unknown precomposed bases outside
-KaTeX's `unicodeSymbols` table, and other unlisted KaTeX macros and packages,
-including the AMS dot-selection helpers (`\dots`, `\dotso`, `\dotsc`,
-`\dotsb`, `\dotsm`, `\dotsi`, `\dotsx`, `\DOTSI`, `\DOTSB`, `\DOTSX`),
-`\tmspace`, the line-segment accents `\overlinesegment` and
-`\underlinesegment`, and other unlisted SVG or enclosing commands, remain
-outside this subset. Macros inside raw HTML attribute arguments follow the
-renderer's source-wide macro expansion pass rather than KaTeX's literal token
-handling. KaTeX's trailing-token `\edef` behavior and general expansion quirks
-beyond the documented `\TextOrMath` scope handling remain. Native MathML
-spacing and glyph metrics can vary by browser and installed math fonts.
+KaTeX's `unicodeSymbols` table, and other unlisted internal or package-specific
+macros, SVG or enclosing commands remain outside this subset. Macros inside raw
+HTML attribute arguments follow the renderer's source-wide macro expansion pass
+rather than KaTeX's literal token handling. KaTeX's trailing-token `\edef`
+behavior and general expansion quirks beyond the documented `\TextOrMath` scope
+handling remain, including some `\relax` internal-node edge cases. Native
+MathML spacing and glyph metrics can vary by browser and installed math fonts.
 
 ## Feature checks
 
