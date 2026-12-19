@@ -136,9 +136,15 @@ pub use source::{
     render_source, render_source_with_specials,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum GlyphText {
+    Char(char),
+    Ligature(Box<str>),
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct GlyphKey {
-    text: Option<char>,
+    text: Option<GlyphText>,
     glyph_id: u16,
 }
 
@@ -195,13 +201,24 @@ impl GlyphCodes {
                         )?;
                         continue;
                     }
+                    if cluster.len() == 1 && text.chars().count() > 1 {
+                        let glyph_id = cluster[0].glyph_id.expect("positioned glyph cluster");
+                        insert_glyph_key(
+                            &mut keys,
+                            GlyphKey {
+                                text: Some(GlyphText::Ligature(text.into())),
+                                glyph_id,
+                            },
+                        )?;
+                        continue;
+                    }
                     let character = text.chars().next().expect("validated positioned character");
                     for (index, run) in cluster.iter().enumerate() {
                         let glyph_id = run.glyph_id.expect("positioned glyph cluster");
                         insert_glyph_key(
                             &mut keys,
                             GlyphKey {
-                                text: (index == 0).then_some(character),
+                                text: (index == 0).then_some(GlyphText::Char(character)),
                                 glyph_id,
                             },
                         )?;
@@ -239,7 +256,7 @@ impl GlyphCodes {
             .into_iter()
             .map(|(character, glyph_id)| {
                 let code = positioned[&GlyphKey {
-                    text: Some(character),
+                    text: Some(GlyphText::Char(character)),
                     glyph_id,
                 }]
                     .code;
@@ -304,7 +321,7 @@ fn collect_plain_glyphs(
         insert_glyph_key(
             keys,
             GlyphKey {
-                text: Some(character),
+                text: Some(GlyphText::Char(character)),
                 glyph_id: glyph.id,
             },
         )?;
@@ -494,7 +511,10 @@ fn paint_positioned_line(out: &mut Vec<u8>, line: &Line, codes: &GlyphCodes) {
     for cluster in glyph_clusters(line) {
         let text = &line.text[cluster[0].range.start..cluster[0].range.end];
         let assembled = cluster.len() > 1;
-        if assembled {
+        let ligature =
+            cluster.len() == 1 && cluster[0].glyph_id.is_some() && text.chars().count() > 1;
+        let scope_actual_text = assembled || (ligature && codes.actual_text);
+        if scope_actual_text {
             begin_actual_text(out, text);
             out.push(b'\n');
         }
@@ -525,7 +545,11 @@ fn paint_positioned_line(out: &mut Vec<u8>, line: &Line, codes: &GlyphCodes) {
             let positioned_code = run.glyph_id.map(|glyph_id| {
                 let key = GlyphKey {
                     text: if index == 0 {
-                        text.chars().next()
+                        if ligature {
+                            Some(GlyphText::Ligature(text.into()))
+                        } else {
+                            text.chars().next().map(GlyphText::Char)
+                        }
                     } else {
                         None
                     },
@@ -533,32 +557,40 @@ fn paint_positioned_line(out: &mut Vec<u8>, line: &Line, codes: &GlyphCodes) {
                 };
                 codes.positioned[&key].code
             });
-            let code = |ch| positioned_code.unwrap_or_else(|| codes.plain_code(ch));
-            if codes.actual_text && !assembled {
-                actual_text_show(out, text, code, line.extra_space, run.size);
-            } else {
-                let mut shift_buffer = [0_u8; 40];
-                let shift_length = (line.extra_space > 0.0 && text.contains(' ')).then(|| {
-                    format_fixed::<8>(
-                        -f64::from(line.extra_space) * 1000.0 / f64::from(run.size),
-                        &mut shift_buffer,
-                    )
-                    .expect("validated spacing formats as fixed decimal")
-                });
+            if ligature {
                 out.extend_from_slice(b"[<");
-                for ch in text.chars() {
-                    hex_u16(out, code(ch));
-                    if ch == ' ' && line.extra_space > 0.0 {
-                        out.extend_from_slice(b"> ");
-                        out.extend_from_slice(&shift_buffer[..shift_length.expect("space shift")]);
-                        out.extend_from_slice(b" <");
-                    }
-                }
+                hex_u16(out, positioned_code.expect("validated ligature code"));
                 out.extend_from_slice(b">] TJ ");
+            } else {
+                let code = |ch| positioned_code.unwrap_or_else(|| codes.plain_code(ch));
+                if codes.actual_text && !scope_actual_text {
+                    actual_text_show(out, text, code, line.extra_space, run.size);
+                } else {
+                    let mut shift_buffer = [0_u8; 40];
+                    let shift_length = (line.extra_space > 0.0 && text.contains(' ')).then(|| {
+                        format_fixed::<8>(
+                            -f64::from(line.extra_space) * 1000.0 / f64::from(run.size),
+                            &mut shift_buffer,
+                        )
+                        .expect("validated spacing formats as fixed decimal")
+                    });
+                    out.extend_from_slice(b"[<");
+                    for ch in text.chars() {
+                        hex_u16(out, code(ch));
+                        if ch == ' ' && line.extra_space > 0.0 {
+                            out.extend_from_slice(b"> ");
+                            out.extend_from_slice(
+                                &shift_buffer[..shift_length.expect("space shift")],
+                            );
+                            out.extend_from_slice(b" <");
+                        }
+                    }
+                    out.extend_from_slice(b">] TJ ");
+                }
             }
             out.extend_from_slice(b"ET Q\n");
         }
-        if assembled {
+        if scope_actual_text {
             out.extend_from_slice(b"EMC\n");
         }
     }
@@ -679,8 +711,23 @@ fn validate_document(document: &Document<'_>) -> Result<(), String> {
                 let Some(text) = line.text.get(run.range.start..run.range.end) else {
                     return Err("invalid positioned text run".into());
                 };
-                if (run.glyph_id.is_some() && text.chars().count() != 1)
-                    || !run.x.is_finite()
+                if run.glyph_id.is_some() {
+                    let characters = text.chars().count();
+                    if characters == 0
+                        || (characters > 1
+                            && line
+                                .runs
+                                .iter()
+                                .filter(|other| {
+                                    other.glyph_id.is_some() && other.range == run.range
+                                })
+                                .count()
+                                != 1)
+                    {
+                        return Err("invalid positioned text run".into());
+                    }
+                }
+                if !run.x.is_finite()
                     || !run.y.is_finite()
                     || !run.size.is_finite()
                     || !run.x_scale.is_finite()
@@ -715,31 +762,40 @@ fn validate_rule(rule: &latech_core::Rule) -> Result<(), String> {
     Ok(())
 }
 
+fn write_utf16_scalar(out: &mut Vec<u8>, ch: char) {
+    let cp = ch as u32;
+    if cp <= 0xFFFF {
+        hex_u16(out, cp as u16);
+    } else {
+        let value = cp - 0x10000;
+        hex_u16(out, 0xD800 | ((value >> 10) as u16));
+        hex_u16(out, 0xDC00 | ((value & 0x3FF) as u16));
+    }
+}
+
 fn unicode_cmap(codes: &BTreeMap<GlyphKey, CodedGlyph>) -> Vec<u8> {
     let mut out = b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /LatechToUnicode def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n".to_vec();
-    let mut entries = codes
+    let entries = codes
         .iter()
-        .filter_map(|(key, glyph)| key.text.map(|text| (text, glyph.code)));
-    let mut remaining = entries.clone().count();
-    while remaining != 0 {
-        let count = remaining.min(100);
-        put!(out, "{count} beginbfchar\n");
-        for (ch, cid) in entries.by_ref().take(count) {
+        .filter_map(|(key, glyph)| key.text.as_ref().map(|text| (text, glyph.code)))
+        .collect::<Vec<_>>();
+    for chunk in entries.chunks(100) {
+        put!(out, "{} beginbfchar\n", chunk.len());
+        for (text, cid) in chunk {
             out.push(b'<');
-            hex_u16(&mut out, cid);
+            hex_u16(&mut out, *cid);
             out.extend_from_slice(b"> <");
-            let cp = ch as u32;
-            if cp <= 0xFFFF {
-                hex_u16(&mut out, cp as u16);
-            } else {
-                let value = cp - 0x10000;
-                hex_u16(&mut out, 0xD800 | ((value >> 10) as u16));
-                hex_u16(&mut out, 0xDC00 | ((value & 0x3FF) as u16));
+            match text {
+                GlyphText::Char(ch) => write_utf16_scalar(&mut out, *ch),
+                GlyphText::Ligature(sequence) => {
+                    for ch in sequence.chars() {
+                        write_utf16_scalar(&mut out, ch);
+                    }
+                }
             }
             out.extend_from_slice(b">\n");
         }
         out.extend_from_slice(b"endbfchar\n");
-        remaining -= count;
     }
     out.extend_from_slice(b"endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
     out
@@ -1128,14 +1184,21 @@ mod serialization_tests {
     #[test]
     fn unicode_aliases_use_their_own_codes_and_escape_font_names() {
         let mut codes = BTreeMap::new();
-        for (text, code) in [(None, 1), (Some('∑'), 2), (Some('𝑥'), 65534)] {
+        for (text, code) in [
+            (None, 1),
+            (Some(GlyphText::Char('∑')), 2),
+            (Some(GlyphText::Ligature("fi".into())), 3),
+            (Some(GlyphText::Char('𝑥')), 65534),
+        ] {
             codes.insert(
                 GlyphKey { text, glyph_id: 7 },
                 CodedGlyph { code, advance: 500 },
             );
         }
         let cmap = String::from_utf8(unicode_cmap(&codes)).unwrap();
-        assert!(cmap.contains("2 beginbfchar\n<0002> <2211>\n<FFFE> <D835DC65>\nendbfchar"));
+        assert!(cmap.contains(
+            "3 beginbfchar\n<0002> <2211>\n<FFFE> <D835DC65>\n<0003> <00660069>\nendbfchar"
+        ));
         assert_eq!(
             pdf_name_bytes(b"A #/%()<>[]{}\x00\xff"),
             "A#20#23#2F#25#28#29#3C#3E#5B#5D#7B#7D#00#FF"

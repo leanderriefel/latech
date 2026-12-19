@@ -61,20 +61,31 @@ glyphs and are rejected when painting is requested.
   characters, U+0300–036F combining marks, and U+0590–08FF text requiring missing
   shaping support. Use precomposed accents. Unsupported glyphs and combining
   sequences fail explicitly.
-- Horizontal article layout applies OpenType GPOS `kern` pair positioning for
-  the default language system of the first strong script in each space-delimited
-  word. PairPos format 1 and format 2 subtables adjust horizontal `xPlacement`
-  and `xAdvance` in font design units. Those adjustments affect line-breaking
-  widths, table column widths and PDF glyph positions; the bundled Libertinus
-  Serif face kerns Latin, Greek and Cyrillic text, and the supplied CFF1 fixture
-  kerns Latin text.
-- Pair shaping uses the font's existing glyph IDs and runs only within one
-  style and between spaces. It does not apply GSUB substitutions or ligatures,
+- Horizontal article layout applies bounded OpenType shaping for the default
+  language system of the first strong script in each space-delimited word.
+  GSUB `liga` LigatureSubst format 1 lookups (including lookup type 7 wrapping
+  type 4) replace matching component sequences with one glyph; GPOS `kern`
+  PairPos format 1 and format 2 subtables (including lookup type 9 wrapping
+  type 2) then adjust horizontal `xPlacement` and `xAdvance` in font design
+  units on the substituted glyph sequence. These changes affect line-breaking
+  widths, table column widths and PDF glyph positions. The bundled Libertinus Serif
+  face has no GSUB table, while the supplied CFF1 fixture ligates `ff`, `fi`,
+  `fl`, `ffi` and `ffl` and also kerns ligature glyphs such as `ff` before
+  punctuation.
+- Shaping uses existing glyph IDs or GSUB ligature outputs and runs only within
+  one style and between spaces. Ligature runs retain their multi-character
+  source range and map to the substituted glyph's original outline and advance.
+  PDF output maps each ligature glyph code to a multi-scalar ToUnicode
+  destination; alias-bearing CFF1 documents also emit bounded `/ActualText`
+  spans. Other GSUB features, single/multiple/alternate/contextual substitutions,
   mark attachment or `mkmk`, language-specific LangSys records, device-table
-  adjustments, vertical values, bidi reordering, Arabic joining forms or
-  combining marks. Lookups with nonzero flags, unsupported lookup types and
-  malformed GPOS data are ignored. Text in scripts without a supported `kern`
-  feature, including the bundled face's Hebrew coverage, keeps plain advances.
+  adjustments, vertical values, bidi reordering, Arabic joining forms and
+  combining marks are not applied. Lookups with nonzero flags, unsupported
+  lookup types and malformed GSUB or GPOS data are ignored. Ligature rules are
+  capped at 32 components and 65,536 rules; a match spanning more than 64 source
+  bytes is ignored. Text in scripts without a supported `liga` substitution or
+  `kern` feature, including the bundled face's Hebrew coverage, keeps plain
+  glyphs and advances.
 - `\textbf`, `\textit`, `\emph`, `\textrm`, `\textnormal` take braced inline
   arguments. Nested emphasis toggles italic. Declarations `\bfseries`, `\itshape`,
   `\normalfont`, `\normalsize`, `\tiny`, `\small`, `\large`, `\Large`, `\huge` are scoped.
@@ -255,8 +266,9 @@ spacing 0.5 em. Styles, headings, lists, and math change spacing. Baseline dista
 is at least 1.35 em and reserves incoming math height and previous descenders.
 Headings try to stay with following text. Pagination and word wrapping are greedy,
 not TeX's paragraph/page optimizers. Nonfinal lines stretch ordinary glue by at
-most two extra natural space widths; final lines remain natural. No hyphenation,
-mid-word splitting, kerning, shaping, or font ligature substitution.
+most two extra natural space widths; final lines remain natural. Hyphenation
+and mid-word splitting are absent; shaping is limited to the documented default
+language-system GSUB `liga` ligature and GPOS `kern` pair subset.
 
 PDF 1.7 uses classic cross-reference offsets, uncompressed streams, explicit
 advances and ToUnicode maps. The default TrueType path uses Type 0 / Identity-H,

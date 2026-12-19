@@ -1,5 +1,5 @@
 //! Bounds-checked OpenType metrics, TrueType/CFF1 outlines and bounded
-//! TrueType variation instancing. No shaping.
+//! TrueType variation instancing. Bounded GPOS/GSUB shaping is in shaping.rs.
 
 use std::{ops::Range, sync::OnceLock};
 
@@ -80,6 +80,7 @@ pub struct Font<'a> {
     variation_normalized: Vec<f32>,
     math: OnceLock<Result<Option<Range<usize>>, MathTableError>>,
     kern: OnceLock<Option<crate::shaping::KernData>>,
+    gsub: OnceLock<Option<crate::shaping::GsubData>>,
 }
 
 pub(crate) fn u16_at(data: &[u8], offset: usize) -> Option<u16> {
@@ -542,6 +543,7 @@ impl<'a> Font<'a> {
             variation_normalized,
             math: OnceLock::new(),
             kern: OnceLock::new(),
+            gsub: OnceLock::new(),
         };
         font.cache_advances()?;
         for code in 0..128 {
@@ -784,6 +786,12 @@ impl<'a> Font<'a> {
     pub(crate) fn kern_data(&self) -> Option<&crate::shaping::KernData> {
         self.kern
             .get_or_init(|| crate::shaping::parse_kern(self))
+            .as_ref()
+    }
+
+    pub(crate) fn gsub_data(&self) -> Option<&crate::shaping::GsubData> {
+        self.gsub
+            .get_or_init(|| crate::shaping::parse_gsub(self))
             .as_ref()
     }
 

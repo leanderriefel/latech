@@ -65,10 +65,20 @@ not establish that every unused charstring will execute successfully.
 CFF2 and variable CFF fonts, per-FD FontMatrix, synthetic/multiple-master
 programs, PaintType stroking and the Type 2 random operator remain explicit
 rejections. Variable TrueType instancing is separate from this CFF reader. Hints
-are consumed without grid fitting. The article layout applies horizontal GPOS
-`kern` PairPos adjustments (including PairPos format 1); GSUB, mark attachment,
-bidi, variation selectors, the remaining GPOS features and OpenType MATH
-typography are separate work. See [article text](ARTICLE.md#documents-and-text).
+are consumed without grid fitting. The article layout applies bounded
+default-script GSUB `liga` LigatureSubst format 1 substitution (including
+extension lookup type 7 wrapping lookup type 4) followed by horizontal GPOS
+`kern` PairPos format 1 and format 2 adjustments (including extension lookup
+type 9 wrapping lookup type 2). Ligature outputs use their original CFF outlines
+and `hmtx` advances; their PDF glyph codes map to multi-scalar ToUnicode
+destinations, and alias-bearing CFF1 documents also emit bounded `/ActualText`
+spans. Other GSUB features and lookup types,
+single/multiple/alternate/contextual substitutions, mark attachment,
+language-specific LangSys records, device tables, vertical positioning, bidi,
+variation selectors, the remaining GPOS features and OpenType MATH typography
+are separate work. Ligature rules are capped at 32
+components and 65,536 rules; matches spanning more than 64 source bytes are
+ignored. See [article text](ARTICLE.md#documents-and-text).
 
 ## PDF embedding
 
@@ -119,8 +129,10 @@ each reader's hinting and antialiasing and need not equal unhinted path pixels.
 
 The WASM glyph/math adapter can reuse explicitly loaded static-font handles;
 see [the browser package](../packages/latech-math/README.md). PDF font embedding
-does not add GSUB, mark attachment, bidi or OpenType MATH typography; article
-layout supplies the limited GPOS pair kerning described above.
+does not add general GSUB shaping, mark attachment, bidi or OpenType MATH
+typography; article layout supplies the bounded `liga` ligature substitution
+and GPOS pair kerning described above, mapping substituted glyph IDs to their
+original outlines and advances.
 
 The unchanged, licensed Latin Modern fixture and original interpreter controls
 run locally through ignored manual harnesses; the existing workspace tests are

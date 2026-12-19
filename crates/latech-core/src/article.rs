@@ -46,7 +46,8 @@ pub struct Rule {
 pub struct TextRun {
     pub range: Span,
     /// A physical glyph from the document's paint face. Consecutive glyphs
-    /// with the same range represent one character's assembled outline.
+    /// with the same range represent one character's assembled outline; a lone
+    /// run with a multi-character range is a GSUB ligature.
     pub glyph_id: Option<u16>,
     pub x: f32,
     pub y: f32,
@@ -99,6 +100,7 @@ struct PlacedGlyph {
     byte_start: usize,
     byte_len: usize,
     x: f32,
+    glyph_id: Option<u16>,
 }
 
 struct TextLayout {
@@ -126,18 +128,23 @@ fn text_chunk_end(content: &Content, start: usize, limit: usize, style: Style) -
 
 fn layout_text(text: &str, style: Style, size: f32, font: &Font<'_>) -> TextLayout {
     let shaped = font.shape_text(text);
-    debug_assert_eq!(shaped.glyphs.len(), text.chars().count());
     let scale = size * style.scale / f32::from(font.units_per_em());
     let mut glyphs = Vec::with_capacity(shaped.glyphs.len());
     let mut pen = 0_i64;
-    for ((offset, character), shaped_glyph) in text.char_indices().zip(shaped.glyphs.iter()) {
+    let mut cursor = 0_usize;
+    for shaped_glyph in &shaped.glyphs {
+        debug_assert_eq!(shaped_glyph.byte_start, cursor);
+        debug_assert!(shaped_glyph.byte_len > 0);
         glyphs.push(PlacedGlyph {
-            byte_start: offset,
-            byte_len: character.len_utf8(),
+            byte_start: shaped_glyph.byte_start,
+            byte_len: shaped_glyph.byte_len,
             x: (pen + shaped_glyph.x_offset) as f32 * scale,
+            glyph_id: shaped_glyph.glyph_id,
         });
         pen += shaped_glyph.advance;
+        cursor += shaped_glyph.byte_len;
     }
+    debug_assert_eq!(cursor, text.len());
     debug_assert_eq!(pen, shaped.width);
     TextLayout {
         glyphs,
@@ -147,7 +154,11 @@ fn layout_text(text: &str, style: Style, size: f32, font: &Font<'_>) -> TextLayo
 }
 
 fn width(content: &Content, range: Span, size: f32, font: &Font<'_>) -> f32 {
-    if content.math.is_empty() && content.styles.len() <= 1 && !font.has_pair_kerning() {
+    if content.math.is_empty()
+        && content.styles.len() <= 1
+        && !font.has_pair_kerning()
+        && !font.has_gsub_ligatures()
+    {
         let scale = content.styles.first().map_or(1.0, |run| run.style.scale);
         let units: u64 = content.text[range.start..range.end]
             .chars()
@@ -254,10 +265,10 @@ fn display_line(
         if layout.adjusted {
             adjusted = true;
             let mut spaces_before = 0_usize;
-            for (placed, character) in layout.glyphs.iter().zip(chunk.chars()) {
+            for placed in &layout.glyphs {
                 let run_start = start + placed.byte_start;
                 line.runs.push(TextRun {
-                    glyph_id: None,
+                    glyph_id: placed.glyph_id,
                     range: Span {
                         start: run_start - range.start,
                         end: run_start + placed.byte_len - range.start,
@@ -271,7 +282,7 @@ fn display_line(
                     y_scale: 1.0,
                     color: None,
                 });
-                if character == ' ' {
+                if &chunk[placed.byte_start..placed.byte_start + placed.byte_len] == " " {
                     spaces_before += 1;
                 }
             }
