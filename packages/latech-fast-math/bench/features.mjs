@@ -523,8 +523,8 @@ expectError(String.raw`\text{a \) }`, "Unexpected \\)", 8);
 expectError(String.raw`\frac\not=x`, "Expected a grouped argument for \\not", 5);
 expectError(String.raw`\mathrm\not=`, "Expected a grouped argument for \\not", 7);
 expectError(String.raw`\newcommand{\mathbf}{x}`, "Already defined \\mathbf", 12);
-expectError(String.raw`\renewcommand{\color}{x}`, "Cannot redefine \\color", 14);
-expectError(String.raw`\def\color{x}`, "Cannot redefine \\color", 4);
+expectMath(String.raw`\renewcommand{\color}{x}\color`, "<mi>x</mi>");
+expectMath(String.raw`\def\color{x}\color`, "<mi>x</mi>");
 expectError(String.raw`\textcolor{red}{\unknown}`, "Unsupported command \\unknown", 16);
 expectError(String.raw`\def\c{rgb(1,2,3)}\textcolor{\c}{x}`, 'Invalid color "rgb(1,2,3)"', 7);
 expectError(String.raw`\def\t{x+y}\boxed\unknown`, "Unsupported command \\unknown", 17);
@@ -831,7 +831,7 @@ expectMath(String.raw`\edef\a{\text{x}}\a`, "<mtext>x</mtext>");
 expectError(String.raw`\global x`, "Invalid token after macro prefix", 8);
 expectError(String.raw`\global\newcommand{\a}{x}`, "Invalid token after macro prefix", 7);
 expectError(String.raw`\let{a}=x`, "Expected a control word for \\let", 4);
-expectError(String.raw`\let\color=x`, "Cannot redefine \\color", 4);
+expectMath(String.raw`\let\color=x\color`, "<mi>x</mi>");
 expectError(String.raw`\edef\a{\unknown}\a`, "Undefined control sequence: \\unknown", 8);
 expectError(String.raw`\edef\a{\def\b{x}}\a`, "Undefined control sequence: \\b", 12);
 expectError(String.raw`\xdef\a{\unknown}`, "Undefined control sequence: \\unknown", 8);
@@ -864,6 +864,26 @@ expectError(String.raw`\def\a{x}\expandafter\a\unknown`, "Undefined control sequ
 expectError(String.raw`\expandafter\expandafter\a\b`, "Undefined control sequence: \\a", 24);
 expectError(String.raw`\csname foo\endcsname`, "Unsupported command \\csname", 0);
 expectError(String.raw`\edef\a{\csname x\endcsname}\a`, "Undefined control sequence: \\csname", 8);
+
+expectMath(String.raw`\def\frac{x}\frac`, "<mi>x</mi>");
+expectMath(String.raw`\def\frac#1#2{#2+#1}\frac12`, "<mn>2</mn><mo>+</mo><mn>1</mn>");
+expectMath(String.raw`\renewcommand{\sqrt}[1]{#1+1}\sqrt2`, "<mn>2</mn><mo>+</mo><mn>1</mn>");
+expectMath(String.raw`\def\sqrt#1{#1!}\sqrt2`, "<mn>2</mn><mo>!</mo>");
+expectMath(String.raw`\def\text#1{#1}\text{x}`, "<mi>x</mi>");
+expectMath(String.raw`\def\color{red}\color`, "<mi>r</mi><mi>e</mi><mi>d</mi>");
+expectMath(String.raw`\let\frac=\relax\frac12`, "<mn>12</mn>");
+expectMath(String.raw`\renewcommand{\@char}{x}\@char`, "<mi>x</mi>");
+expectMath(String.raw`{\def\rm{x}\rm}\rm`,
+  "<mrow><mi>x</mi></mrow><mrow></mrow>");
+expectMath(String.raw`\def\a#1#{#1}\a 1{x}`,
+  "<mn>1</mn><mrow><mi>x</mi></mrow>");
+expectMath(String.raw`\def\a#1#{#1}\a 1{y}z`,
+  "<mn>1</mn><mrow><mi>y</mi></mrow><mi>z</mi>");
+expectMath(String.raw`\edef\a#{}`, "");
+expectMath(String.raw`\def\a#1#{A#1B}\a 1{x}`,
+  "<mi>A</mi><mn>1</mn><mi>B</mi><mrow><mi>x</mi></mrow>");
+expectMath(String.raw`\def\c{alt=a  b}\includegraphics[\c]{x.png}`,
+  '<mglyph alt="a b" height="0.9em" src="x.png"></mglyph>', { trust: true });
 
 expectMath(String.raw`\'{e}`, '<mover accent="true"><mrow><mi>e</mi></mrow><mo>ˊ</mo></mover>');
 expectMath(String.raw`\'e`, '<mover accent="true"><mi>e</mi><mo>ˊ</mo></mover>');
@@ -1660,6 +1680,41 @@ ok(trustOutput.includes('href="https://example.com"'));
 ok(trustOutput.includes('href="/rel"'));
 ok(trustOutput.includes('<mstyle mathcolor="#cc0000"><mtext>\\htmlData</mtext></mstyle>'));
 ok(trustOutput.includes('src="w.png"'));
+
+const rawTrustCases = [
+  [String.raw`\htmlClass{a  b}{x}`, [{ command: "\\htmlClass", class: "a b" }]],
+  [String.raw`\htmlClass{  a  b  }{x}`, [{ command: "\\htmlClass", class: " a b " }]],
+  [String.raw`\htmlClass{\c b}{x}`, [{ command: "\\htmlClass", class: "\\cb" }]],
+  [String.raw`\htmlClass{a\c b}{x}`, [{ command: "\\htmlClass", class: "a\\cb" }]],
+  [String.raw`\htmlClass{\alpha beta}{x}`, [{ command: "\\htmlClass", class: "\\alphabeta" }]],
+  [String.raw`\htmlClass{\rarr}{x}`, [{ command: "\\htmlClass", class: "\\rightarrow" }]],
+  ["\\def\\b{z}\\htmlClass{a%c\nb}{x}", [{ command: "\\htmlClass", class: "a%c b" }]],
+  ["\\def\\b{z}\\htmlClass{a%c\n  \n b}{x}", [{ command: "\\htmlClass", class: "a%c b" }]],
+  [String.raw`\def\c{foo}\htmlClass\c{x}`, [{ command: "\\htmlClass", class: "foo" }]],
+  [String.raw`\def\c{a b}\htmlClass\c{x}`, [{ command: "\\htmlClass", class: "a b" }]],
+  [String.raw`\def\c{a#1}\htmlClass{\c}{x}`, [{ command: "\\htmlClass", class: "a#1" }]],
+  [String.raw`\def\a{x}\htmlClass{\def\b{y}\a}{z}`,
+    [{ command: "\\htmlClass", class: "\\def\\b{y}x" }]],
+  [String.raw`\def\a{x}\htmlClass{\unknown\a}{z}`,
+    [{ command: "\\htmlClass", class: "\\unknownx" }]],
+  [String.raw`\def\a{x}\htmlClass{\noexpand\a}{z}`,
+    [{ command: "\\htmlClass", class: "\\relax" }]],
+  [String.raw`\htmlId{a  b}{x}`, [{ command: "\\htmlId", id: "a b" }]],
+  [String.raw`\htmlStyle{a:  b}{x}`, [{ command: "\\htmlStyle", style: "a: b" }]],
+  [String.raw`\htmlData{a  b=c  d}{x}`,
+    [{ command: "\\htmlData", attributes: { "data-a b": "c d" } }]],
+  [String.raw`\def\a{x}\htmlData{k=\a}{x}`,
+    [{ command: "\\htmlData", attributes: { "data-k": "x" } }]],
+  [String.raw`\htmlData{ =x}{y}`, [{ command: "\\htmlData", attributes: { "data-": "x" } }]],
+  [String.raw`\def\a{x}\text{a \htmlClass{x  y}{b} c}`,
+    [{ command: "\\htmlClass", class: "x y" }]],
+];
+for (const [source, expected] of rawTrustCases) {
+  const events = [];
+  renderToString(source, { trust: (context) => { events.push(context); return true; } });
+  checks++;
+  deepStrictEqual(events, expected, source);
+}
 
 expectError(String.raw`\htmlData{foo}{x}`,
   "\\htmlData key/value 'foo' missing equals sign", 0);
@@ -3375,6 +3430,268 @@ const mathChoiceEdgeParityCases = [
   String.raw`\mathchoice{\operatorname@{x}}{y}{z}{w}`,
 ];
 
+const builtinOverrideCommands = [
+  "frac", "dfrac", "tfrac", "cfrac", "binom", "genfrac", "sqrt", "left", "right",
+  "begin", "end", "text", "textrm", "textbf", "textit", "texttt", "operatorname",
+  "operatorname@", "operatornamewithlimits", "mathchoice", "mathbf", "mathit",
+  "mathrm", "mathsf", "mathtt", "mathbb", "mathfrak", "mathcal", "color", "textcolor",
+  "colorbox", "fcolorbox", "boxed", "fbox", "angl", "overset", "underset", "stackrel",
+  "cancel", "phase", "sum", "int", "alpha", "sin", "lim", "hat", "vec", "overline",
+  "underline", "overbrace", "underbrace", "mathbin", "mathrel", "mathord", "mathinner",
+  "mathop", "bigl", "Bigr", "middle", "phantom", "hphantom", "vphantom", "smash",
+  "substack", "displaystyle", "textstyle", "scriptstyle", "scriptscriptstyle", "rm",
+  "bf", "it", "sf", "tt", "cal", "rule", "kern", "hspace", "not", "pmod", "pod", "mod",
+  "bmod", "href", "url", "htmlClass", "htmlId", "htmlStyle", "htmlData",
+  "includegraphics", "tag", "notag", "nonumber", "relax", "hbox", "acute",
+];
+const builtinOverrideParityCases = [];
+for (const name of builtinOverrideCommands) {
+  const command = "\\" + name;
+  builtinOverrideParityCases.push(
+    "\\def" + command + "{x}" + command,
+    "\\def" + command + "#1{#1+#1}" + command + " y",
+    "\\renewcommand{" + command + "}{z}" + command,
+    "\\providecommand{" + command + "}{q}\\def" + command + "{w}" + command,
+    "\\let" + command + "=\\relax" + command,
+    "{\\def" + command + "{x}" + command + "}",
+    "\\gdef" + command + "{x}" + command,
+  );
+}
+const builtinOverrideEdgeParityCases = [
+  String.raw`\def\frac#1#2{#2+#1}\frac{1}{2}`,
+  String.raw`\renewcommand{\frac}[2]{#1}\frac12`,
+  String.raw`\renewcommand\frac{x}\frac`,
+  String.raw`\providecommand{\frac}{x}\frac12`,
+  String.raw`\def\sqrt#1{#1!}\sqrt2`,
+  String.raw`\def\sqrt[#1]#2{#1#2}\sqrt[3]{x}`,
+  String.raw`\def\left{x}\left`,
+  String.raw`\def\right{x}\right`,
+  String.raw`\def\left#1{#1}\left( x`,
+  String.raw`\def\begin#1{#1}\begin{matrix}`,
+  String.raw`\def\text#1{#1}\text{x}`,
+  String.raw`\def\text{x}\text{x}`,
+  String.raw`\def\text#1{[#1]}\text{x}`,
+  String.raw`\def\text#1{#1+#1}\text{x}`,
+  String.raw`\def\color{x}\color`,
+  String.raw`\def\color#1{#1}\color{red}`,
+  String.raw`\def\mathbf#1{\mathit{#1}}\mathbf{x}`,
+  String.raw`\def\mathbf{x}\mathbf`,
+  String.raw`\def\operatorname{x}\operatorname{y}`,
+  String.raw`\def\overset#1#2{#1+#2}\overset ab`,
+  String.raw`\def\genfrac{x}\genfrac`,
+  String.raw`\def\mathchoice{x}\mathchoice{a}{b}{c}{d}`,
+  String.raw`\def\def{x}\def`,
+  String.raw`\def\def#1{#1}\def abc`,
+  String.raw`\def\newcommand{x}\newcommand`,
+  String.raw`\def\let{x}\let`,
+  String.raw`\def\futurelet{x}\futurelet`,
+  String.raw`\def\noexpand{x}\noexpand`,
+  String.raw`\def\relax{x}\relax`,
+  String.raw`\def\relax#1{#1}\relax abc`,
+  String.raw`\renewcommand{\relax}{x}\relax`,
+  String.raw`\def\htmlClass#1#2{[#2]}\htmlClass{a  b}{x}`,
+  String.raw`\def\htmlData#1#2{[#2]}\htmlData{a  b}{x}`,
+  String.raw`\def\includegraphics#1{\mathbf{x}}\includegraphics{x.png}`,
+  String.raw`\def\frac{x}{\frac}y`,
+  String.raw`{\def\frac{x}\frac}\frac12`,
+  String.raw`\def\frac{x}{\let\frac=\relax\frac}\frac12`,
+  String.raw`\let\foo=\frac\def\frac{\relax}\foo12`,
+  String.raw`\def\frac{\relax}\let\foo=\frac\foo12`,
+  String.raw`\def\a{x}\def\a{y}\a`,
+  String.raw`\let\frac=\relax\frac12`,
+  String.raw`\def\frac#1[x]{#1}\frac y[x]`,
+  String.raw`\def\overset#1#2{#1#2}\overset{x}{y}`,
+  String.raw`\def\textcolor#1#2{#2}\textcolor{red}{x}`,
+  String.raw`\def\xrightarrow{x}\xrightarrow`,
+  String.raw`\def\over{x}\over`,
+  String.raw`\renewcommand{\sqrt}{x}\sqrt2`,
+  String.raw`\renewcommand{\@char}{x}\@char`,
+  String.raw`\renewcommand{\textdegree}{x}\text{\textdegree}`,
+  String.raw`\renewcommand{\i}{x}\text{\i}`,
+  String.raw`\renewcommand{\i}{x}\i`,
+  String.raw`\let\foo=\frac\foo12`,
+  String.raw`\def\a{x}\def\b{\a}\edef\a{y}\b`,
+  String.raw`\def\a{x}\def\b{\a}\xdef\a{y}\b`,
+  String.raw`\def\a{x}\edef\a{\a}\a`,
+  String.raw`\edef\frac{x}\frac`,
+  String.raw`\xdef\color{x}\color`,
+  String.raw`\def\a{x}\edef\b{\noexpand\a}\def\a{y}\b`,
+  String.raw`\def\a{x}\edef\b{\noexpand\frac}\b12`,
+  String.raw`\def\frac{x}\edef\b{\frac}\b`,
+  String.raw`\edef\a{\noexpand\frac}\def\frac{x}\a12`,
+  String.raw`\def\frac{x}\xdef\a{\frac}\a`,
+  String.raw`\def\frac{x}\let\b=\frac\def\frac{y}\b\b`,
+  String.raw`\let\f=\frac\def\frac{x}\f12`,
+  String.raw`\def\frac#1#2{#2#1}\let\f=\frac\f12`,
+  String.raw`\def\left{x}\left^2`,
+  String.raw`\def\sum{x}\sum_1^2`,
+  String.raw`\def\alpha{x}\alpha^2`,
+  String.raw`\def\frac{x}\frac^2`,
+  String.raw`\def\mathchoice#1#2#3#4{#2}\mathchoice{a}{b}{c}{d}`,
+  String.raw`\def\overset#1#2{#1+#2}\overset xy`,
+  String.raw`\def\operatorname#1{[#1]}\operatorname{rank}_1`,
+  String.raw`\def\left#1{[#1]}\left x`,
+  String.raw`\def\right#1{[#1]}\right x`,
+  String.raw`\def\begin#1{<#1>}\begin{matrix}`,
+  String.raw`\def\end#1{<#1>}\end{matrix}`,
+  String.raw`\def\boxed#1{(#1)}\boxed{x}`,
+  String.raw`\def\overbrace#1{#1}\overbrace{x}^2`,
+  String.raw`\def\color#1{[#1]}\color{red}`,
+  String.raw`\def\textcolor#1#2{[#1#2]}\textcolor{red}{x}`,
+  String.raw`\def\a{x}\gdef\a{y}\a`,
+  String.raw`{\def\a{x}\gdef\b{x}}\b`,
+  String.raw`\def\a#1{\def\a{#1}}\a{x}\a`,
+  String.raw`\def\a#1{\def\a{#1}}\a{x}\a{y}\a`,
+  String.raw`\def\a{x}\left({\def\a{y}\a}\right)\a`,
+  String.raw`\def\a{x}{\def\a{y}\a}\a`,
+  String.raw`\def\a{x}\begin{matrix}\def\a{y}\a&a\end{matrix}\a`,
+  String.raw`\def\\alpha{x}\begin{matrix}\alpha&a\end{matrix}`,
+  String.raw`\def\alpha{x}\begin{matrix}\alpha&a\end{matrix}`,
+  String.raw`\def\a{x}\text{\def\a{y}\a}\a`,
+  String.raw`\def\a{x}\fbox{\def\a{y}\a}\a`,
+  String.raw`\def\a{x}\edef\b{\def\a{y}}\b\a`,
+  String.raw`\def\a{x}\let\b\a\def\a{y}\b\a`,
+  String.raw`\def\a#1{\a#1}\def\a#1{#1}\a x`,
+  String.raw`\def\a{x}\global\def\a{y}\a`,
+  String.raw`\def\a{x}{\def\a{y}}\a`,
+  String.raw`\begingroup\def\frac{x}\frac\endgroup\frac12`,
+  String.raw`\def\a{x}\futurelet\b\a\a\b`,
+  String.raw`\def\a{x}\noexpand\a\a`,
+  String.raw`\def\frac{x}\noexpand\frac\frac`,
+  String.raw`\def\a{x}\def\textbf#1{[#1]}\text{a \textbf{b} c}`,
+  String.raw`\def\text#1{#1+#1}\text{x}`,
+  String.raw`\def\text{x}\text{a \text b}`,
+  String.raw`\def\textbf#1{[#1]}\text{a \textbf{b} c}`,
+  String.raw`\def\color{red}\text{\color}`,
+  String.raw`\def\htmlClass#1#2{#2}\text{a\htmlClass{x  y}{b}c}`,
+  String.raw`\def\a{x}\text{a \htmlClass{x  y}{b} c}`,
+  String.raw`\def\a{x}\text{a \htmlClass{\a}{b} c}`,
+  // Trailing `#` before the definition group.
+  String.raw`\def\a#1#{#1}\a 1{x}`,
+  String.raw`\def\a#1#{#1}\a 1{y}z`,
+  String.raw`\def\a#1#{#1}\a 12{x}`,
+  String.raw`\def\a#1#2#{#1#2}\a 12{x}`,
+  String.raw`\def\a#1#{A#1B}\a 1{x}`,
+  String.raw`\def\a#1#{A#1B}\a 1{y}z`,
+  String.raw`\edef\a#{}`,
+  String.raw`\def\a#{}`,
+  String.raw`\xdef\a#{}`,
+  String.raw`\edef\a#1#{#1}\a 1{x}`,
+  // Zero-parameter macro bodies keep literal parameter markers.
+  String.raw`\def\a{a#1}`,
+  String.raw`\edef\a{a#1}`,
+  String.raw`\xdef\a{a#1}`,
+];
+const rawArgumentParityCases = [
+  String.raw`\htmlClass{a b}{x}`, String.raw`\htmlClass{a  b}{x}`,
+  String.raw`\htmlClass{  a  b  }{x}`, String.raw`\htmlClass{a	b}{x}`,
+  "\\htmlClass{a\nb}{x}", "\\htmlClass{a\r\nb}{x}",
+  String.raw`\htmlClass{\c}{x}`, String.raw`\htmlClass{\c b}{x}`,
+  String.raw`\htmlClass{a\c b}{x}`, String.raw`\htmlClass{\alpha beta}{x}`,
+  String.raw`\htmlClass{\alpha  beta}{x}`, "\\htmlClass{a%c\nb}{x}",
+  String.raw`\htmlClass{a\%b}{x}`, String.raw`\htmlClass{a\{b\}c}{x}`,
+  String.raw`\htmlClass{a{b}c}{x}`, String.raw`\htmlClass{a{b c}d}{x}`,
+  String.raw`\htmlClass{{a}}{x}`, String.raw`\def\c{foo}\htmlClass{\c}{x}`,
+  String.raw`\def\c{foo}\htmlClass{a\c b}{x}`,
+  String.raw`\def\c{foo}\htmlClass{\c bar}{x}`,
+  String.raw`\def\c{foo bar}\htmlClass{\c}{x}`,
+  String.raw`\def\c{a b}\htmlClass{x\c y}{x}`,
+  String.raw`\def\c{a#1}\htmlClass{\c}{x}`,
+  String.raw`\htmlClass\c{x}`, String.raw`\def\c{foo}\htmlClass\c{x}`,
+  String.raw`\def\c{a}\htmlClass\c{x}`, String.raw`\def\c{a b}\htmlClass\c{x}`,
+  String.raw`\def\c{a}\htmlClass\c b{x}`, String.raw`\htmlClass\alpha{x}`,
+  String.raw`\def\a{x}\htmlClass{\def\b{y}\a}{z}`,
+  String.raw`\def\a{x}\htmlClass{\edef\b{\a}\b}{z}`,
+  String.raw`\def\a{x}\htmlClass{\let\b=\a\b}{z}`,
+  String.raw`\def\a{x}\htmlClass{\frac12\a}{z}`,
+  String.raw`\def\a{x}\htmlClass{\unknown\a}{z}`,
+  String.raw`\def\a{x}\htmlClass{\a}{z}\a`,
+  String.raw`\htmlClass{\text{a b}}{x}`, String.raw`\htmlClass{\frac12}{x}`,
+  String.raw`\htmlClass{a\ b}{x}`, String.raw`\htmlClass{a\\b}{x}`,
+  String.raw`\htmlClass{a\ c}{x}`, String.raw`\htmlClass{\a\b}{x}`,
+  String.raw`\htmlClass{\rarr}{x}`, String.raw`\htmlClass{\rarr x}{x}`,
+  String.raw`\htmlClass{a%c
+ b}{x}`, "\\htmlClass{a\n b}{x}",
+  "\\def\\b{z}\\htmlClass{a%c\n  \n b}{x}",
+  String.raw`\def\b{z}\htmlClass{a%c
+b}{x}`, "\\def\\b{z}\\htmlClass{a%c\n b}{x}",
+  String.raw`\def\a{x}\htmlClass{\noexpand\a}{z}`,
+  String.raw`\def\a{x}\htmlClass{\message{hi}\a}{z}`,
+  String.raw`\def\a{x}\htmlClass{\expandafter\a\a}{z}`,
+  String.raw`\def\a{x}\htmlClass{\def\b{\a}\b}{z}`,
+  String.raw`\def\a{foo}\htmlClass{\a\a  bar}{z}`,
+  String.raw`\htmlId{a  b}{x}`, String.raw`\htmlStyle{a:  b}{x}`,
+  String.raw`\htmlData{k=a  b}{x}`, String.raw`\htmlData{\k=v}{x}`,
+  String.raw`\def\k{foo}\htmlData{\k=v}{x}`,
+  String.raw`\def\k{foo}\htmlData{k=\k}{x}`,
+  String.raw`\htmlData{k=a\ b}{x}`,
+  String.raw`\htmlData{a  b=c  d}{x}`,
+  String.raw`\htmlData{k=a%c
+ b}{x}`, String.raw`\htmlData{ =x}{y}`,
+  String.raw`\htmlClass{ =x}{y}`, String.raw`\htmlData{{,}=x}{y}`,
+  String.raw`\htmlData{k={,}}{x}`,
+  String.raw`\def\c{https://e}\href{\c}{x}`,
+  String.raw`\def\c{https://e}\url{\c}`,
+  String.raw`\def\c{width=2em}\includegraphics[\c]{x.png}`,
+  String.raw`\def\c{alt=a b}\includegraphics[\c]{x.png}`,
+  String.raw`\includegraphics[width=2em, alt=a b]{x.png}`,
+  String.raw`\def\c{image.png}\includegraphics{\c}`,
+  String.raw`\def\c{x}\text{a \htmlClass{\c}{b} c}`,
+  String.raw`\def\c{x}\text{a \htmlClass{x  y}{b} c}`,
+  String.raw`\def\a{x}\text{a \htmlClass{x  y}{b} c}`,
+  String.raw`\def\a{x}\text{a \htmlClass{\a}{b} c}`,
+  String.raw`\htmlClass{a}{ \def\c{x}\c }`,
+  String.raw`\htmlClass{}{x}`, String.raw`\htmlClass{ }{x}`,
+  String.raw`\htmlClass{,}{x}`, String.raw`\htmlData{k= x }{y}`,
+  String.raw`\htmlData{k = v}{y}`,
+  String.raw`\htmlClass{a\  b}{x}`,
+  String.raw`\htmlClass{\def\a{q}}{x}`,
+  String.raw`\htmlClass{a\verb|b c|}{x}`,
+  String.raw`\htmlClass{\verb|a b|}{x}`,
+  String.raw`\def\a{x}\htmlClass{a{b  c}d}{z}`,
+  String.raw`\htmlClass{\frac12}{x}`, String.raw`\htmlClass{\sqrt2}{x}`,
+  String.raw`\def\a{x}\includegraphics[alt=\a  b]{x.png}`,
+  String.raw`\includegraphics[a\ b]{x.png}`,
+  String.raw`\includegraphics[\rarr]{x.png}`,
+  String.raw`\def\c{alt=a  b}\includegraphics[\c]{x.png}`,
+  String.raw`\includegraphics[alt=\c  d]{x.png}`,
+];
+const macroEdgeRejectionParityCases = [
+  [String.raw`\newcommand{\frac}{x}`, false],
+  [String.raw`\newcommand{\@char}{x}`, false],
+  [String.raw`\providecommand{\i}{x}\i`, false],
+  [String.raw`\providecommand{\textdegree}{x}\textdegree`, false],
+  [String.raw`\def\a{a#1}\a`, false],
+  [String.raw`\def\a{a##1}\a`, false],
+  [String.raw`\def\a{a#x}\a`, false],
+  [String.raw`\def\a#1#{#1}\a`, false],
+  [String.raw`\def\a#1#{#1}\a{1}{x}`, false],
+  [String.raw`{\def\a{x}\gdef\b{\a}}\b`, false],
+  [String.raw`\def\frac{x}\futurelet\a\b\frac\a\b`, false],
+  [String.raw`\htmlData{k={a,b}}{x}`, false],
+  [String.raw`\htmlClass{\def\a{q}}{x}\a`, false],
+  [String.raw`\def\a{x}\htmlClass{\def\b{y}\a}{z}\b`, false],
+];
+const rawArgumentErrorParityCases = [
+  [String.raw`\def\a{x}\htmlData{foo}{x}`, false],
+  [String.raw`\def\a{x}\htmlData{a=b,,c=d}{x}`, false],
+  [String.raw`\def\a{x}\includegraphics[bad=1]{x.png}`, false],
+  [String.raw`\def\a{x}\includegraphics[width=bad]{x.png}`, false],
+  [String.raw`\def\a{x}\includegraphics[width=2zz]{x.png}`, false],
+  [String.raw`\def\a{x}\htmlClass`, false],
+  [String.raw`\htmlClass{a}`, false],
+  [String.raw`\def\a{x}\htmlClass{a}`, false],
+  [String.raw`\def\a{x}\includegraphics`, false],
+  [String.raw`\def\a{x}\includegraphics[alt=]`, false],
+  [String.raw`\htmlClass{`, false],
+  [String.raw`\def\a#1#{#1}\a 1`, false],
+  ["\\htmlClass{a\\", false],
+  [String.raw`\htmlData{k=a,b}{x}`, false],
+  [String.raw`\def\a{x}\htmlData{k}{x}`, false],
+];
+trustedParityCases.push(...rawArgumentParityCases);
+errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases);
+
 const parityCases = [
   ...validSources,
   ...environmentParityCases,
@@ -3395,6 +3712,8 @@ const parityCases = [
   ...operatorFragmentParityCases,
   ...macroDefinitionEdgeParityCases,
   ...mathChoiceEdgeParityCases,
+  ...builtinOverrideParityCases,
+  ...builtinOverrideEdgeParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,

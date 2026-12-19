@@ -64,7 +64,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | --- | --- |
 | Variables, numbers, arithmetic and comparisons | `x`, `3.14`, `+`, `-`, `\times`, `\cdot`, `\pm`, `\leq`, `\neq`, `\approx` |
 | Groups, scripts and primes | `{x+y}^2`, `x_i^2`, `f''(x)` |
-| Local and global macros | `\def\sq#1{(#1)^2}\sq{x+y}`, `\newcommand{\norm}[1]{\left\lVert #1\right\rVert}\norm x`, `\def1{a}1`, `\newcommand\x y\x`, `\gdef\a{x}\a`, `\edef\b{\a}\b`, `\let\c=\frac\c12`, `\futurelet\a\b xy`, `\noexpand\a`, `\def\a{x}\def\b{y}\expandafter\a\b` |
+| Local and global macros | `\def\sq#1{(#1)^2}\sq{x+y}`, `\newcommand{\norm}[1]{\left\lVert #1\right\rVert}\norm x`, `\def1{a}1`, `\newcommand\x y\x`, `\gdef\a{x}\a`, `\edef\b{\a}\b`, `\let\c=\frac\c12`, `\futurelet\a\b xy`, `\noexpand\a`, `\def\a{x}\def\b{y}\expandafter\a\b`, `\def\frac{x}\frac`, `\def\a#1#{#1}\a 1{x}` |
 | Macro tools and package logos | `\TeX`, `\LaTeX`, `\KaTeX`, `\char65`, `\char"1F600`, `\@ifstar{a}{b}*`, `\@ifnextchar x{a}{b}y`, `\@firstoftwo{a}{b}`, `\@secondoftwo{a}{b}`, `\TextOrMath{text}{math}`, `\message{...}`, `\errmessage{...}`, `\show\alpha` |
 | Quotes, spacing, and color shortcuts | `~`, `\lq`, `\rq`, `\aa`, `\AA`, `\angln`, `\enskip`, `\negmedspace`, `\negthickspace`, `\blue{x}`, `\red{x}`, `\kaGreen{x}` |
 | Unicode macro aliases | `ℬ`, `≘`, `‼`, `⟂`, `∷`, `⟦`, `↤`, `⦵`, `⋮`, `©`, `®` |
@@ -271,6 +271,14 @@ rejected before the predicate runs.
   sign raises a `ParseError` even when untrusted. KaTeX's MathML output drops
   these HTML attributes and returns the body; the attributes remain available
   to the trust predicate.
+- Raw HTML attributes and `\includegraphics` options follow KaTeX's raw token
+  stream. Whitespace runs collapse to one space, control words consume
+  following whitespace, `%` is a literal character inside the raw group, and
+  comments before the opening brace are skipped. Built-in and local macros
+  expand inside the value (including an unbraced raw argument's complete
+  replacement), while primitive definitions and assignments remain literal
+  text instead of running. Definitions inside a raw value therefore stay in
+  the attribute rather than changing later expansion state.
 - `\includegraphics[options]{src}` accepts optional `alt`, `width`, `height`,
   and `totalheight` entries. Widths and heights default to no width and
   `0.9em` height; bare numbers default to `bp`. Length units `pt`, `bp`, `pc`,
@@ -752,8 +760,25 @@ command is redefined later. `\futurelet\alias\middle\token` binds `\alias` to
 `\token` and leaves `\middle` followed by `\token` in the input, matching TeX
 lookahead. A missing right-hand or lookahead token in `\let` or `\futurelet`
 is accepted as empty input like KaTeX. Targets may be control words or ordinary
-tokens other than the prohibited syntax characters, and reserved structural
-commands cannot be redefined.
+tokens other than the prohibited syntax characters.
+
+Built-in commands can be shadowed by local definitions, including structural
+commands such as `\frac`, `\left`, `\begin`, `\color`, and `\text`. `\def`,
+`\renewcommand`, `\let`, `\futurelet`, `\edef`, and `\xdef` accept those
+targets. `\newcommand` still rejects an existing built-in name, while
+`\providecommand` leaves it unchanged, matching KaTeX's defined-name check.
+Definitions inside braces, `\begingroup...\endgroup`, table cells, and
+`\left...\right` groups remain scoped, and exiting the scope restores the
+original built-in behavior.
+
+In a primitive definition, a trailing `#` immediately before the replacement
+group inserts `{` into the final parameter delimiter and appends the group's
+opening token to the replacement. For example,
+`\def\a#1#{#1}\a 1{x}` renders `1` followed by the grouped `x`, matching
+KaTeX's trailing-token behavior for `\def`, `\edef`, `\gdef`, and `\xdef`.
+Zero-parameter bodies retain `#` markers literally rather than rejecting them
+at definition time; parsing the expanded body applies the usual character
+rules.
 
 `\noexpand` protects the next expandable macro or command from expansion
 during `\edef` or `\xdef`. During ordinary parsing, an expandable control after
@@ -780,12 +805,13 @@ out-of-range code point or malformed digit raises a `ParseError`. The internal
 `\@char{code}` command accepts a braced decimal code point and works in math
 and text groups. Raw Unicode text tokens also work inside operator labels.
 
-The renderer reserves structural commands such as `\frac`, `\left`, and
-`\begin`. It does not support category code changes, `\csname`, or general
-TeX execution. KaTeX 0.19.1 also rejects `\csname` as an undefined control
-sequence. Each render allows up to 4,096 macro calls. A separate
-work limit bounds intermediate substitutions and delimiter searches. Both the
-source and the expanded expression must fit the input length limit.
+The renderer starts with built-in commands available but allows local
+definitions to shadow them, including `\frac`, `\left`, and `\begin`. It does
+not support category code changes, `\csname`, or general TeX execution. KaTeX
+0.19.1 also rejects `\csname` as an undefined control sequence. Each render
+allows up to 4,096 macro calls. A separate work limit bounds intermediate
+substitutions and delimiter searches. Both the source and the expanded
+expression must fit the input length limit.
 
 ## Errors and limits
 
@@ -810,17 +836,15 @@ combining marks without a base, and other unlisted package-specific, SVG-only,
 or enclosing commands remain outside this subset. Raw Unicode combining-mark
 handling and precomposed characters outside KaTeX's symbol table keep their
 documented fallback behavior. Raw large-operator characters such as `∑` keep
-their existing large-operator attributes for frozen differential outputs. Raw
-HTML attribute argument values still run through the source-wide macro expansion
-pass: whitespace and control-word spacing tokenization, definitions inside a raw
-value, and unbraced macro arguments can differ from KaTeX's raw token stream.
-Redefining reserved structural commands such as `\frac` or `\color` remains
-rejected even where KaTeX permits macro overrides, and `\DeclareMathOperator`
-and optional default arguments for `\newcommand` remain package extensions that
-KaTeX 0.19.1 rejects. KaTeX's trailing-token `\edef` behavior and general
-expansion quirks beyond the documented `\TextOrMath` scope handling remain.
-Frozen script grouping for horizontal braces and box commands can also differ
-for unbraced `\relax`, as in `\underbrace\relax^2` and
+their existing large-operator attributes for frozen differential outputs.
+Core built-in command overrides, trailing-token primitive definitions, and raw
+HTML and `\includegraphics` raw arguments now follow KaTeX's token stream.
+`\DeclareMathOperator` and optional default arguments for `\newcommand` remain
+package extensions that KaTeX 0.19.1 rejects. General TeX execution, `\csname`,
+category code changes, and arbitrary expansion quirks beyond the documented
+`\noexpand`, `\expandafter`, and trailing-token definition behavior remain
+unsupported. Frozen script grouping for horizontal braces and box commands can
+also differ for unbraced `\relax`, as in `\underbrace\relax^2` and
 `\phantom\relax^2`, and for nonempty frozen arguments. Pre-existing exploratory
 parity differences remain for a standalone literal `.` outside dot-command
 expressions, legacy math-spacing command markup, and the legacy
