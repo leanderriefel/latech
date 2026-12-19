@@ -860,6 +860,36 @@ function isScript(code: number): boolean {
   return code === Code.Superscript || code === Code.Subscript || code === Code.Prime;
 }
 
+const unicodeSubScripts: Record<number, string | undefined> = Object.assign(Object.create(null), {
+  [0x208a]: "+", [0x208b]: "-", [0x208c]: "=", [0x208d]: "(", [0x208e]: ")",
+  [0x2080]: "0", [0x2081]: "1", [0x2082]: "2", [0x2083]: "3", [0x2084]: "4",
+  [0x2085]: "5", [0x2086]: "6", [0x2087]: "7", [0x2088]: "8", [0x2089]: "9",
+  [0x2090]: "a", [0x2091]: "e", [0x2095]: "h", [0x1d62]: "i", [0x2c7c]: "j",
+  [0x2096]: "k", [0x2097]: "l", [0x2098]: "m", [0x2099]: "n", [0x2092]: "o",
+  [0x209a]: "p", [0x1d63]: "r", [0x209b]: "s", [0x209c]: "t", [0x1d64]: "u",
+  [0x1d65]: "v", [0x2093]: "x", [0x1d66]: "β", [0x1d67]: "γ",
+  [0x1d68]: "ρ", [0x1d69]: "ϕ", [0x1d6a]: "χ",
+});
+const unicodeSuperScripts: Record<number, string | undefined> = Object.assign(Object.create(null), {
+  [0x207a]: "+", [0x207b]: "-", [0x207c]: "=", [0x207d]: "(", [0x207e]: ")",
+  [0x2070]: "0", [0x00b9]: "1", [0x00b2]: "2", [0x00b3]: "3", [0x2074]: "4",
+  [0x2075]: "5", [0x2076]: "6", [0x2077]: "7", [0x2078]: "8", [0x2079]: "9",
+  [0x1d2c]: "A", [0x1d2e]: "B", [0x1d30]: "D", [0x1d31]: "E", [0x1d33]: "G",
+  [0x1d34]: "H", [0x1d35]: "I", [0x1d36]: "J", [0x1d37]: "K", [0x1d38]: "L",
+  [0x1d39]: "M", [0x1d3a]: "N", [0x1d3c]: "O", [0x1d3e]: "P", [0x1d3f]: "R",
+  [0x1d40]: "T", [0x1d41]: "U", [0x2c7d]: "V", [0x1d42]: "W", [0x1d43]: "a",
+  [0x1d47]: "b", [0x1d9c]: "c", [0x1d48]: "d", [0x1d49]: "e", [0x1da0]: "f",
+  [0x1d4d]: "g", [0x02b0]: "h", [0x2071]: "i", [0x02b2]: "j", [0x1d4f]: "k",
+  [0x02e1]: "l", [0x1d50]: "m", [0x207f]: "n", [0x1d52]: "o", [0x1d56]: "p",
+  [0x02b3]: "r", [0x02e2]: "s", [0x1d57]: "t", [0x1d58]: "u", [0x1d5b]: "v",
+  [0x02b7]: "w", [0x02e3]: "x", [0x02b8]: "y", [0x1dbb]: "z", [0x1d5d]: "β",
+  [0x1d5e]: "γ", [0x1d5f]: "δ", [0x1d60]: "ϕ", [0x1d61]: "χ", [0x1dbf]: "θ",
+});
+
+function isUnicodeScript(code: number): boolean {
+  return unicodeSubScripts[code] !== undefined || unicodeSuperScripts[code] !== undefined;
+}
+
 function fractionStyle(style: MathStyle): MathStyle {
   if (style === MathStyle.Display) return MathStyle.Text;
   if (style === MathStyle.Text) return MathStyle.Script;
@@ -1072,6 +1102,40 @@ function textGroupMarkup(body: string, variant: string): string {
     if (piece) markup += variantTextMarkup(piece, variant);
   }
   return markup;
+}
+
+function ligateText(raw: string, monospace: boolean): string {
+  const tokens = Array.from(raw);
+  let n = tokens.length - 1;
+  for (let i = 0; i < n; i++) {
+    const value = tokens[i]!;
+    const next = tokens[i + 1]!;
+    if (value === "-" && next === "-") {
+      if (i + 1 < n && tokens[i + 2] === "-") {
+        tokens.splice(i, 3, "---");
+        n -= 2;
+      } else {
+        tokens.splice(i, 2, "--");
+        n -= 1;
+      }
+    } else if ((value === "'" || value === "`") && next === value) {
+      tokens.splice(i, 2, value + value);
+      n -= 1;
+    }
+  }
+  let result = "";
+  for (const token of tokens) {
+    switch (token) {
+      case "--": result += monospace ? "--" : "–"; break;
+      case "---": result += monospace ? "---" : "—"; break;
+      case "''": result += monospace ? "''" : "”"; break;
+      case "``": result += monospace ? "``" : "“"; break;
+      case "'": result += "’"; break;
+      case "`": result += "‘"; break;
+      default: result += token; break;
+    }
+  }
+  return escapeText(result);
 }
 
 type TextState = {
@@ -3917,7 +3981,8 @@ class MacroExpander {
       if (positions) {
         for (let i = 0; i < emitted.length; i++) positions.push(token.position + i);
       }
-      afterWord = rawTail === null && backslash && isControlWordLetter(value.charCodeAt(1));
+      afterWord = rawTail === null && backslash && isControlWordLetter(value.charCodeAt(1)) &&
+        !(value.startsWith("\\verb") && !isControlWordLetter(value.charCodeAt(5)));
     }
     if (this.scopeDepth !== 0) {
       throw new ParseError("Expected " + scopeEnd[this.scopeDepth], this.source.length);
@@ -4197,7 +4262,7 @@ class Parser {
       code = source.charCodeAt(this.position);
       if (!(code > Code.Percent)) code = this.skipSpace();
       let rendered: string;
-      if (isScript(code) || (code === Code.Backslash && typeof atom !== "string")) {
+      if (isScript(code) || isUnicodeScript(code) || (code === Code.Backslash && typeof atom !== "string")) {
         rendered = this.readScripts(atom, code, depth, font, style);
         code = source.charCodeAt(this.position);
         if (pendingNot) {
@@ -4444,7 +4509,7 @@ class Parser {
       if (arg1 !== undefined && !isCombiningAccent(source.charCodeAt(p))) {
         let next = source.charCodeAt(p);
         while (next === Code.Space) next = source.charCodeAt(++p);
-        if ((next > Code.Percent && !isScript(next)) || p === len) {
+        if ((next > Code.Percent && !isScript(next) && !isUnicodeScript(next)) || p === len) {
           this.position = p;
           if (code === Code.Superscript) {
             return bare1 ? plainScripts.sup + atom + superscripts[c1]! : plainScripts.sup + atom + arg1 + "</msup>";
@@ -4477,7 +4542,7 @@ class Parser {
           if (arg2 !== undefined && !isCombiningAccent(source.charCodeAt(p2))) {
             let next2 = source.charCodeAt(p2);
             while (next2 === Code.Space) next2 = source.charCodeAt(++p2);
-            if ((next2 > Code.Percent && !isScript(next2)) || p2 === len) {
+            if ((next2 > Code.Percent && !isScript(next2) && !isUnicodeScript(next2)) || p2 === len) {
               this.position = p2;
               return code === Code.Subscript
                 ? plainScripts.both + atom + arg1 + arg2 + "</msubsup>"
@@ -4527,6 +4592,35 @@ class Parser {
         } else {
           sup = count === 1 ? PRIME : row(primes);
         }
+      } else if (isUnicodeScript(code)) {
+        const subKind = unicodeSubScripts[code] !== undefined;
+        let mapped = (subKind ? unicodeSubScripts[code] : unicodeSuperScripts[code])!;
+        this.position++;
+        const { source } = this;
+        const length = source.length;
+        for (;;) {
+          let p = this.position;
+          while (source.charCodeAt(p) === Code.Percent) {
+            p++;
+            while (p < length) {
+              const next = source.charCodeAt(p);
+              if (next === Code.LineFeed || next === Code.CarriageReturn) break;
+              p++;
+            }
+            if (source.charCodeAt(p) === Code.CarriageReturn && source.charCodeAt(p + 1) === Code.LineFeed) p += 2;
+            else if (source.charCodeAt(p) === Code.CarriageReturn || source.charCodeAt(p) === Code.LineFeed) p++;
+          }
+          const nextCode = source.charCodeAt(p);
+          const nextReplacement = subKind ? unicodeSubScripts[nextCode] : unicodeSuperScripts[nextCode];
+          if (nextReplacement === undefined) break;
+          mapped += nextReplacement;
+          this.position = p + 1;
+        }
+        const parser = new Parser(mapped, undefined, this.displayMode, this.trust, true);
+        const content = parser.readList(End.Source, depth + 1, font, argumentStyle);
+        const script = topLevelElements(content).length > 1 ? row(content) : content;
+        if (subKind) sub = script;
+        else sup = script;
       } else if (op && code === Code.Backslash) {
         if (op.kind === "mark" && op.mark !== "brace") break;
         if (this.atControl("limits")) {
@@ -6650,6 +6744,12 @@ class Parser {
         };
       }
       if (name === "relax") return { items: [], legacy: "", complex: true };
+      if (name === "verb") {
+        return {
+          items: [{ kind: "markup", markup: this.readVerb(start) }],
+          legacy: "", complex: true,
+        };
+      }
       const value = textControls[name];
       if (value === undefined) {
         throw new ParseError("Unsupported text command \\" + shortName(name), start);
@@ -6726,10 +6826,21 @@ class Parser {
     const items: TextItem[] = [];
     let legacy = "";
     let complex = false;
+    const variant = textStateVariant(state);
+    const monospace = variant === "monospace";
+    let direct = "";
+    const flushDirect = (): void => {
+      if (direct === "") return;
+      const text = ligateText(direct, monospace);
+      direct = "";
+      legacy += text;
+      items.push({ kind: "text", text, variant });
+    };
     while (this.position < source.length) {
       const start = this.position++;
       const code = source.charCodeAt(start);
       if (code >= 128) {
+        flushDirect();
         const point = source.codePointAt(start)!;
         if (point >= 0xd800 && point <= 0xdfff) {
           throw new ParseError("Invalid text character", start);
@@ -6778,11 +6889,12 @@ class Parser {
         }
         const replacement = textUnicodeReplacements[character] ?? character;
         legacy += replacement;
-        items.push({ kind: "text", text: replacement, variant: textStateVariant(state) });
+        items.push({ kind: "text", text: replacement, variant });
         continue;
       }
       if (isLetter(code)) {
         if (isCombiningAccent(source.charCodeAt(this.position))) {
+          flushDirect();
           complex = true;
           items.push({
             kind: "markup",
@@ -6794,25 +6906,50 @@ class Parser {
           if (isCombiningAccent(source.charCodeAt(this.position + 1))) break;
           this.position++;
         }
-        const text = source.slice(start, this.position);
-        legacy += text;
-        items.push({ kind: "text", text, variant: textStateVariant(state) });
+        direct += source.slice(start, this.position);
       } else if (code === Code.CloseBrace) {
+        flushDirect();
         return { items, legacy, complex };
       } else if (code === Code.OpenBrace) {
+        flushDirect();
         const inner = this.readTextItems(depth + 1, state);
         if (inner.complex || mergeTextItems(inner.items).length > 1) complex = true;
         else legacy += inner.legacy;
-        this.appendTextGroupItems(items, inner.items, textStateVariant(state) !== "");
+        this.appendTextGroupItems(items, inner.items, variant !== "");
       } else if (isSpace(code)) {
+        flushDirect();
         while (isSpace(source.charCodeAt(this.position))) this.position++;
         legacy += "&#160;";
         items.push({ kind: "text", text: "&#160;", variant: "" });
       } else if (code === Code.Percent) {
         this.skipComment();
-        while (isSpace(source.charCodeAt(this.position))) this.position++;
+        const newline = source.charCodeAt(this.position);
+        if (newline === Code.CarriageReturn && source.charCodeAt(this.position + 1) === Code.LineFeed) {
+          this.position += 2;
+        } else if (newline === Code.LineFeed || newline === Code.CarriageReturn) {
+          this.position++;
+        }
       } else if (code === Code.Backslash) {
         const name = this.readControlName();
+        if (name === "verb") {
+          flushDirect();
+          const markup = this.readVerb(start);
+          items.push({ kind: "markup", markup });
+          complex = true;
+          continue;
+        }
+        if (name === "@char") {
+          const character = String.fromCodePoint(this.readAttCharCode());
+          complex = true;
+          if (character === " ") {
+            flushDirect();
+            items.push({ kind: "text", text: "\u00a0", variant });
+          } else {
+            direct += character;
+          }
+          continue;
+        }
+        flushDirect();
         if (this.readTextTrustCommand(name, start, depth, state, items)) {
           complex = true;
           continue;
@@ -6835,18 +6972,18 @@ class Parser {
         legacy += value;
         if (value === "\u0000") items.push({ kind: "markup", markup: "<mo>…</mo>" });
         else if (value === "&#160;") items.push({ kind: "text", text: value, variant: "" });
-        else items.push({ kind: "text", text: value, variant: textStateVariant(state) });
+        else items.push({ kind: "text", text: value, variant });
         if (isControlWordLetter(name.charCodeAt(0))) {
           while (isSpace(source.charCodeAt(this.position))) this.position++;
         }
       } else if (code === 126) {
+        flushDirect();
         legacy += "&#160;";
         items.push({ kind: "text", text: "&#160;", variant: "" });
       } else if (code === 96 || code === 39) {
-        const quote = code === 96 ? "‘" : "’";
-        legacy += quote;
-        items.push({ kind: "text", text: quote, variant: textStateVariant(state) });
+        direct += source[start]!;
       } else if (code === 36) {
+        flushDirect();
         complex = true;
         this.readTextMathDollar(depth, items);
       } else if (code === 38 || code === 35 || code === 94 || code === 95) {
@@ -6861,6 +6998,7 @@ class Parser {
         }
         const raw = source.slice(start, this.position);
         if (isCombiningAccent(source.charCodeAt(this.position))) {
+          flushDirect();
           complex = true;
           items.push({
             kind: "markup",
@@ -6868,9 +7006,7 @@ class Parser {
           });
           continue;
         }
-        const text = point === 60 ? "&lt;" : point === 62 ? "&gt;" : raw;
-        legacy += text;
-        items.push({ kind: "text", text, variant: textStateVariant(state) });
+        direct += raw;
       }
     }
     throw new ParseError("Expected }", this.position);
@@ -6889,16 +7025,6 @@ class Parser {
     }
     if (name === ")" || name === "]") {
       throw new ParseError("Unexpected \\" + name, start);
-    }
-    if (name === "@char") {
-      const character = String.fromCodePoint(this.readAttCharCode());
-      let text: string;
-      if (character === " ") text = "\u00a0";
-      else if (character === "'") text = "’";
-      else if (character === "`") text = "‘";
-      else text = escapeText(character);
-      items.push({ kind: "text", text, variant: textStateVariant(state) });
-      return { stop: false };
     }
     if (name === "@dotsord") return { stop: false };
     if (name === "html@mathml") {

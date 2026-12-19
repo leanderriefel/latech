@@ -3089,6 +3089,72 @@ expectError(String.raw`\newcommand{a}{x}`, "Already defined a", 12);
 expectError(String.raw`\newcommand{a y}{x}`, "Expected one macro name", 13);
 expectError(String.raw`\renewcommand\x{y}`, "Undefined \\x", 13);
 
+expectMath("x²", "<msup><mi>x</mi><mn>2</mn></msup>");
+expectMath("x₁₂", "<msub><mi>x</mi><mn>12</mn></msub>");
+expectMath("x²_1", "<msubsup><mi>x</mi><mn>1</mn><mn>2</mn></msubsup>");
+expectMath("x^2₃", "<msubsup><mi>x</mi><mn>3</mn><mn>2</mn></msubsup>");
+expectMath("x⁺⁻", '<msup><mi>x</mi><mrow><mo>+</mo><mo>−</mo></mrow></msup>');
+expectMath("xᵦᵧ", "<msub><mi>x</mi><mrow><mi>β</mi><mi>γ</mi></mrow></msub>");
+expectMath("x⁽⁾",
+  '<msup><mi>x</mi><mrow><mo stretchy="false" lspace="0" rspace="0">(</mo>' +
+  '<mo stretchy="false" lspace="0" rspace="0">)</mo></mrow></msup>');
+expectMath(String.raw`\mathbf{x²}`,
+  '<mrow><msup><mi mathvariant="bold">x</mi>' +
+  '<mn mathvariant="bold">2</mn></msup></mrow>');
+expectMath("x^3 ²", "<msup><mi>x</mi><mn>2</mn></msup>");
+expectMath("²²", "<msup><mtext>²</mtext><mn>2</mn></msup>");
+expectMath(String.raw`\operatorname{x²}`,
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">' +
+  '<msup><mi mathvariant="normal">x</mi><mn>2</mn></msup></mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+
+expectMath(String.raw`\text{--}`, "<mtext>–</mtext>");
+expectMath(String.raw`\text{---}`, "<mtext>—</mtext>");
+expectMath(String.raw`\text{----}`, "<mtext>—-</mtext>");
+expectMath("\\text{``}", "<mtext>“</mtext>");
+expectMath(String.raw`\text{''}`, "<mtext>”</mtext>");
+expectMath("\\text{``a''}", "<mtext>“a”</mtext>");
+expectMath(String.raw`\textbf{--}`, '<mtext mathvariant="bold">–</mtext>');
+expectMath(String.raw`\texttt{--}`, '<mtext mathvariant="monospace">--</mtext>');
+expectMath("\\texttt{``}", '<mtext mathvariant="monospace">``</mtext>');
+expectMath(String.raw`\texttt{''}`, "<mtext mathvariant=\"monospace\">''</mtext>");
+expectMath(String.raw`\texttt{---}`, '<mtext mathvariant="monospace">---</mtext>');
+expectMath(String.raw`\text{a-{--}b}`, "<mtext>a-–b</mtext>");
+expectMath(String.raw`\text{a{-}{-}b}`, "<mtext>a--b</mtext>");
+expectMath(String.raw`\def\d{-}\text{a\d\d b}`, "<mtext>a–b</mtext>");
+expectMath(String.raw`\text{\@char{45}\@char{45}}`, "<mtext>–</mtext>");
+expectMath("\\text{a-%c\n-b}", "<mtext>a–b</mtext>");
+expectMath("\\text{a-%c\n  -b}", "<mtext>a-&#160;-b</mtext>");
+
+expectMath(String.raw`\text{a\verb|b c|d}`,
+  '<mrow><mtext>a</mtext><mtext mathvariant="monospace">b\u00a0c</mtext>' +
+  "<mtext>d</mtext></mrow>");
+expectMath(String.raw`\text{\verb+x+y+}`,
+  '<mrow><mtext mathvariant="monospace">x</mtext><mtext>y+</mtext></mrow>');
+expectMath(String.raw`\text{a\verb*|b c|d}`,
+  '<mrow><mtext>a</mtext><mtext mathvariant="monospace">b\u2423c</mtext>' +
+  "<mtext>d</mtext></mrow>");
+expectMath(String.raw`\text{\verb||d}`,
+  '<mrow><mtext mathvariant="monospace"></mtext><mtext>d</mtext></mrow>');
+expectMath(String.raw`\text{\verb|a|}`, '<mtext mathvariant="monospace">a</mtext>');
+expectMath(String.raw`\textbf{a\verb|b c|d}`,
+  '<mrow><mtext mathvariant="bold">a</mtext>' +
+  '<mtext mathvariant="monospace">b\u00a0c</mtext>' +
+  '<mtext mathvariant="bold">d</mtext></mrow>');
+expectMath(String.raw`\text{a{b\verb|c|d}e}`,
+  '<mrow><mtext>a</mtext><mrow><mtext>b</mtext>' +
+  '<mtext mathvariant="monospace">c</mtext><mtext>d</mtext></mrow>' +
+  "<mtext>e</mtext></mrow>");
+expectMath(String.raw`\def\a{x}\text{\a\verb|b c|d}`,
+  '<mrow><mtext>x</mtext><mtext mathvariant="monospace">b\u00a0c</mtext>' +
+  "<mtext>d</mtext></mrow>");
+expectError("x²^2", "Double superscript", 2);
+expectError("x₂_2", "Double subscript", 2);
+expectError(String.raw`\text{\verb}`,
+  "\\verb ended by end of line instead of matching delimiter", 6);
+expectError(String.raw`\text{a\verb|b`,
+  "\\verb ended by end of line instead of matching delimiter", 7);
+
 const internalSymbolNames = [
   "@gvertneqq", "@lvertneqq", "@ngeqq", "@ngeqslant", "@nleqq", "@nleqslant",
   "@not", "@nshortmid", "@nshortparallel", "@nsubseteqq", "@nsupseteqq",
@@ -3689,8 +3755,110 @@ const rawArgumentErrorParityCases = [
   [String.raw`\htmlData{k=a,b}{x}`, false],
   [String.raw`\def\a{x}\htmlData{k}{x}`, false],
 ];
+const unicodeScriptParityCases = [];
+for (const character of "₊₋₌₍₎₀₁₂₃₄₅₆₇₈₉ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓᵦᵧᵨᵩᵪ") {
+  unicodeScriptParityCases.push("x" + character);
+}
+for (const character of "⁺⁻⁼⁽⁾⁰¹²³⁴⁵⁶⁷⁸⁹ᴬᴮᴰᴱᴳᴴᴵᴶᴷᴸᴹᴺᴼᴾᴿᵀᵁⱽᵂᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻᵝᵞᵟᵠᵡᶿ") {
+  unicodeScriptParityCases.push("x" + character);
+}
+unicodeScriptParityCases.push(
+  "x²", "x³", "x¹²", "x⁰¹²³⁴⁵⁶⁷⁸⁹", "x₁₂", "x₀₁₂₃₄₅₆₇₈₉",
+  "x⁺⁻", "x⁼", "x⁽y⁾", "x⁽⁾", "xᵦᵧ", "xᵩᵪ", "xᴬᴮ", "xᵃᵇᶜ",
+  "x²_1", "x₂^3", "x^2₃", "x_{a}²", "x^3 ²", "x² ³", "x²²", "x²³",
+  "x¹₂", "x^1²_2", "x^1_2³", "x_1₂", "x_{1}₂", "x₁₂^3", "x^3₁₂",
+  "x²%c\n³", "x^3%c\r\n²", "x²\n³", "x²\t³", "x²%c\n ³", "x²%c\n\n³",
+  "²²", "²₂", "²^2", "²_2", "x^²", "x_²", "x²{a}", String.raw`x²\alpha`,
+  "\\mathbf{x²}", "\\mathrm{x²}", "\\hat{x}²", String.raw`\left(x\right)²`,
+  "\\sum²", "\\sum_1²", "\\sum²_1", "\\sqrt{x}²", "\\frac12²", "\\sqrt[3]²",
+  "\\text{x²}", "\\text{²²}", "\\textbf{x²}", "\\operatorname{x²}",
+  "x^\\text{²}", "x_\\text{²}", String.raw`\def\a{x}\a²`, String.raw`\def\a{²}\a²`,
+  String.raw`\def\a{x}²`, String.raw`\frac²{2}`, String.raw`\frac{²}{2}`,
+  String.raw`\sqrt²`, String.raw`\mathbf{²}`, String.raw`\text{²}`, String.raw`\operatorname{²}`,
+  String.raw`\begin{matrix}x²&y₂\end{matrix}`,
+);
+
+const textLigatureParityCases = [
+  String.raw`\text{--}`, String.raw`\text{---}`, String.raw`\text{----}`,
+  String.raw`\text{-----}`, String.raw`\text{------}`, "\\text{``}",
+  String.raw`\text{''}`, "\\text{````}", String.raw`\text{''''}`,
+  "\\text{```}", String.raw`\text{'''}`, "\\text{``a''}",
+  String.raw`\text{a--b}`, String.raw`\text{a---b}`, String.raw`\text{a--b--c}`,
+  String.raw`\text{x---y}`, "\\text{a``b''c}", String.raw`\text{a'b}`,
+  "\\text{a`b}", String.raw`\text{a{-}{-}b}`, String.raw`\text{a-{--}b}`,
+  String.raw`\text{a--{ }b}`, String.raw`\text{a\relax-b}`,
+  String.raw`\text{a-\relax-b}`, "\\text{a-%c\n-b}", "\\text{a-%c\n  -b}",
+  "\\text{a-\n-b}", "\\text{a-\n  -b}", "\\text{a%c\n b}",
+  String.raw`\text{\@char{45}\@char{45}}`,
+  String.raw`\text{a\@char{45}\@char{45}b}`,
+  String.raw`\text{a-\@char{45}-b}`,
+  String.raw`\text{\@char{39}\@char{39}}`,
+  String.raw`\text{\@char{96}\@char{96}}`,
+  String.raw`\text{\@char{96}a'}`,
+  String.raw`\text{a-\textbf{-}b}`, String.raw`\text{\textbf{a--}b}`,
+  String.raw`\text{a--\textbf{b}}`, String.raw`\text{\textbf{--}}`,
+  String.raw`\textbf{--}`, String.raw`\textit{--}`, String.raw`\textsf{--}`,
+  String.raw`\emph{--}`, String.raw`\textnormal{--}`,
+  String.raw`\text{$-$-}`, String.raw`\text{--$-$}`, String.raw`\text{$-$$-$}`,
+  String.raw`\texttt{--}`, String.raw`\texttt{---}`, "\\texttt{``}",
+  String.raw`\texttt{''}`, String.raw`\text{\tt --}`, String.raw`\text{\tt ''}`,
+  "\\text{\\tt ``}", String.raw`\text{a\texttt{--}b}`,
+  String.raw`\text{a\texttt{''}b}`, "\\text{a\\texttt{``}b}",
+  String.raw`\def\d{-}\text{a\d\d b}`, String.raw`\text{\def\a{--}\a\a}`,
+  String.raw`\def\a{x}\text{a--\a--b}`, String.raw`\text{\text{a--}b--c}`,
+  "\\text{\\emph{``a''}}", String.raw`\fbox{--}`,
+  "\\fbox{``}", String.raw`\colorbox{yellow}{--}`,
+  String.raw`\textcolor{red}{--}`, String.raw`\raisebox{2pt}{--}`,
+  String.raw`\sout{--}`, String.raw`\textcircled{--}`,
+  String.raw`\underline{--}`, String.raw`\hbox{--}`, "\\text{--%c\n--}",
+  "\\text{--%c\n --}",
+];
+
+const textVerbParityCases = [
+  String.raw`\text{\verb|a|}`, String.raw`\text{\verb+ab+}`,
+  String.raw`\text{a\verb|b c|d}`, String.raw`\text{a\verb*|b c|d}`,
+  String.raw`\text{\verb+x+y+}`, String.raw`\text{\verb||d}`,
+  String.raw`\text{a\verb||b}`, String.raw`\text{a\verb*||b}`,
+  String.raw`\text{a\verb a b}`, String.raw`\text{a\verb|b\relax c|d}`,
+  String.raw`\text{a\verb|b$c|d}`, String.raw`\text{a\verb|b%c|d}`,
+  String.raw`\text{a\verb|b\{c|d}`, String.raw`\text{a\verb|b{c|d}`,
+  String.raw`\text{a\verb|b}c|d}`,
+  String.raw`\text{a\verb|b c|d\verb|e f|g}`,
+  String.raw`\textbf{a\verb|b c|d}`, String.raw`\textit{a\verb*|b c|d}`,
+  String.raw`\text{a{b\verb|c|d}e}`, String.raw`\def\a{x}\text{\a\verb|b c|d}`,
+  String.raw`\text{\verb|\alpha|}`, String.raw`\text{\verb|<>&|}`,
+  String.raw`\text{a\verb~b c~d}`, String.raw`\text{\textbf\verb|x|}`,
+  String.raw`\fbox{\verb|a b|}`, String.raw`\colorbox{yellow}{\verb|a b|}`,
+  String.raw`\textcolor{red}{\verb|a b|}`, String.raw`\text{\verb|a|b}`,
+];
+
+const textLigatureDisplayParityCases = [
+  String.raw`\tag{a--b}`, String.raw`\tag{a---b}`,
+  "\\tag{``a''}", String.raw`\tag{\verb|x|}`,
+];
+
+const unicodeScriptErrorParityCases = [
+  [String.raw`x²^2`, false], [String.raw`x²^2`, true],
+  [String.raw`x²_1^3`, false], [String.raw`x₂_2`, false],
+  [String.raw`x₂_2`, true], [String.raw`x²^3_4`, false],
+  [String.raw`x²'`, false], [String.raw`x₂^2_3`, false],
+  [String.raw`x^2₂^3`, false], [String.raw`x²²^3`, false],
+  [String.raw`x² ³^4`, false], [String.raw`x₂_2^3`, false],
+];
+const textVerbErrorParityCases = [
+  [String.raw`\text{\verb}`, false],
+  [String.raw`\text{a\verb|}`, false],
+  [String.raw`\text{a\verb|b`, false],
+  ["\\text{a\\verb|b\nc|d}", false],
+  [String.raw`\text{a\verb*|b}`, false],
+  ["\\text{a\\verb*|b\nc|d}", false],
+  [String.raw`\text{a\verb|b c}`, false],
+  [String.raw`\text{a\verb}`, false],
+];
 trustedParityCases.push(...rawArgumentParityCases);
-errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases);
+errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases,
+  ...unicodeScriptErrorParityCases, ...textVerbErrorParityCases);
+displayParityCases.push(...textLigatureDisplayParityCases);
 
 const parityCases = [
   ...validSources,
@@ -3714,6 +3882,9 @@ const parityCases = [
   ...mathChoiceEdgeParityCases,
   ...builtinOverrideParityCases,
   ...builtinOverrideEdgeParityCases,
+  ...unicodeScriptParityCases,
+  ...textLigatureParityCases,
+  ...textVerbParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,

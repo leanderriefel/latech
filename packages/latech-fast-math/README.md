@@ -64,6 +64,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | --- | --- |
 | Variables, numbers, arithmetic and comparisons | `x`, `3.14`, `+`, `-`, `\times`, `\cdot`, `\pm`, `\leq`, `\neq`, `\approx` |
 | Groups, scripts and primes | `{x+y}^2`, `x_i^2`, `f''(x)` |
+| Unicode super/subscripts | `x²`, `x₁₂`, `x⁺⁻`, `x₂^3`, `x^2₃`, `\mathbf{x²}` |
 | Local and global macros | `\def\sq#1{(#1)^2}\sq{x+y}`, `\newcommand{\norm}[1]{\left\lVert #1\right\rVert}\norm x`, `\def1{a}1`, `\newcommand\x y\x`, `\gdef\a{x}\a`, `\edef\b{\a}\b`, `\let\c=\frac\c12`, `\futurelet\a\b xy`, `\noexpand\a`, `\def\a{x}\def\b{y}\expandafter\a\b`, `\def\frac{x}\frac`, `\def\a#1#{#1}\a 1{x}` |
 | Macro tools and package logos | `\TeX`, `\LaTeX`, `\KaTeX`, `\char65`, `\char"1F600`, `\@ifstar{a}{b}*`, `\@ifnextchar x{a}{b}y`, `\@firstoftwo{a}{b}`, `\@secondoftwo{a}{b}`, `\TextOrMath{text}{math}`, `\message{...}`, `\errmessage{...}`, `\show\alpha` |
 | Quotes, spacing, and color shortcuts | `~`, `\lq`, `\rq`, `\aa`, `\AA`, `\angln`, `\enskip`, `\negmedspace`, `\negthickspace`, `\blue{x}`, `\red{x}`, `\kaGreen{x}` |
@@ -96,7 +97,8 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Overlapping boxes | `\mathllap{x}`, `\mathrlap{xy}`, `\mathclap{x+y}`, `\llap{ab}`, `\rlap{xy}`, `\clap{ab}` |
 | Boxes and shifting | `\pmb{x+y}`, `\vcenter{\frac12}`, `\raisebox{2pt}{text}`, `\reflectbox{text}`, `\mathreflectbox{\frac12}` |
 | Size declarations | `\tiny`, `\sixptsize`, `\scriptsize`, `\footnotesize`, `\small`, `\normalsize`, `\large`, `\Large`, `\LARGE`, `\huge`, `\Huge` |
-| Verbatim text | `\verb|a+b|`, `\verb*|a b|` |
+| Text ligatures | `\text{--}`, `\text{---}`, `\text{----}`, `\text{a--b}`, `\texttt{--}` |
+| Verbatim text | `\verb|a+b|`, `\verb*|a b|`, `\text{a\verb|b c|d}` |
 | Built-in aliases | `\varGamma`, `\Bbbk`, `\N`, `\Alpha`, `\empty`, `\darr`, `\lang`, `\rang`, `\clubs`, `\plusmn` |
 | Extended relations and operators | `\dblcolon`, `\coloneqq`, `\Coloneqq`, `\vcentcolon`, `\simcolon`, `\simcoloncolon`, `\approxcolon`, `\approxcoloncolon`, `\iff`, `\implies`, `\impliedby`, `\vdots`, `\llbracket`, `\lBrace`, `\minuso`, `\mapsfrom`, `\ulcorner`, `\argmax`, `\argmin`, `\injlim`, `\projlim`, `\plim`, `\varlimsup`, `\varliminf`, `\varinjlim`, `\varprojlim`, `\arcctg`, `\tg` |
 | Sized delimiters | `\bigl\langle x\bigr\rangle`, `\Big.`, `\bigm|`, `\Bigg(` |
@@ -221,6 +223,15 @@ in KaTeX. DEL, private-use characters, U+2028, U+2029, controls, and unpaired
 surrogates are rejected. A combining mark on a raw large-operator character
 uses KaTeX's text fallback, as in `∑` plus U+0301.
 
+Math mode recognizes KaTeX's Unicode super/subscript characters after a base:
+`x²` is `x^2`, `x₁₂` groups consecutive subscript digits as `12`, and `x⁺⁻`
+builds a superscript `+−`. Unicode and ASCII scripts combine as in `x²_1` and
+`x^2₃`; a sequence of same-kind Unicode characters forms one script body, and
+a later same-kind Unicode script replaces an earlier one (`x^3 ²` gives `x^2`),
+while `^`, `_`, or a prime after an existing superscript or subscript raises a
+double-script `ParseError`. A leading script character is an ordinary token, so
+`²²` is a superscript 2 on `²`.
+
 Precomposed Unicode letters with supported combining accents, such as `é`,
 `Ü`, `ά`, `ő`, and `ǘ`, decompose into their base symbol and accent marks in
 both math and text mode. The marks use the same accents as `\'`, `\~`, `\^`,
@@ -321,6 +332,16 @@ Inside text groups, `~` inserts a no-break space, `'` and `` ` `` render as
 right and left curly quotes, and `\lq`, `\rq`, `\space`, and `\nobreakspace`
 are available. In math mode, `~` inserts a no-break space and `` ` `` inserts a
 left quote; primes still use `'`.
+
+Text mode forms KaTeX's dash and quote ligatures from adjacent characters:
+`--` becomes an en dash, `---` an em dash, two backticks a left double quote,
+and two apostrophes a right double quote. Runs combine from left to right, so
+`----` gives `—-`. Groups, math switches, and commands break a run; monospace
+`\texttt` and `\tt` keep the ASCII dash and doubled-quote pairs. Text groups
+also accept KaTeX's inline `\verb` command, so `\text{a\verb|b c|d}` emits a
+monospace text run whose spaces are no-break spaces, and `\verb*` replaces
+spaces with `␣`. Text-mode comments remove the comment through its line ending
+but keep spaces that follow on the next line.
 
 Text-mode commands nest inside any text group. Nested font commands combine
 family, weight, and shape, so `\text{a \textbf{b} c}`, `\textbf{a \textit{b} c}`,
