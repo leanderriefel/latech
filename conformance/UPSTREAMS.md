@@ -72,7 +72,9 @@ Unicode data, and licenses. Cases reviewed as intentional diagnostics require
 matching nonzero exits and complete recovered-error transcripts; other cases
 require exit zero. Every transcript must match the full original normalized
 log. The newest five macro cases use evaluated native typesetting with
-reviewed diagnostic exits. A further 32 reviewed macro cases add
+reviewed diagnostic exits. The newest `m3keys008` and `m3show002` cases use
+non-typeset diagnostic-exit transcripts with no managed outputs. A further 32
+reviewed macro cases add
 diagnostic-exit transcripts across the remaining macro families; 31 use no
 typesetting, `m3skip005` uses evaluated native typesetting, and all 32 match
 complete recovered-error baselines under the reviewed `max_print_line=9999`
@@ -97,6 +99,14 @@ creates its auxiliary or generated files. The newest 17 add UTF-8/inputenc
 decoding and rollback, `\DeclareUppercaseMapping`, `\listfiles`, `\nofiles`,
 and a Unicode `föö.tex` `filecontents` case: 14 use PDF output mode, 15 grant
 case-local managed outputs, and `github-0415` compares only the final pass.
+A further 17 base cases add `github-0049`, `github-0049b`, `github-0060`,
+`github-0593`, `github-0687`, `github-0710`, `github-1028`, `github-1756`,
+`sockets-001`, `sockets-002`, `tlb-rollback-003`, `tlb0150`, `tlb0320`,
+`tlb1519`, `tlb1647`, `tlb4023`, and `tnfss7`: 13 use evaluated typesetting,
+seven recover intentional diagnostic exits, two initialize in PDF output mode,
+and 15 grant case-local managed outputs, including generated `mypkg.sty`,
+`testpackage.sty`, and five `testpkg-rb003` styles; `sockets-001` and
+`sockets-002` grant no managed output.
 See the exact cases and local opt-in commands in
 [CONFORMANCE.md](../docs/CONFORMANCE.md#pinned-upstream-inputs).
 
@@ -121,10 +131,14 @@ lttemplates; all grant only their own `.aux` files except `github-2139`,
 `ltcmd008`, `ltcmdhooks-003`, `ltcmdhooks-011` and `lthooks-023`, which grant
 no managed output.
 Three more base configurations add four `config-doc.lua` cases with the pinned
-tools package, six `config-legacy.lua` cases with the pinned cyrillic package,
+tools package, 13 `config-legacy.lua` cases with the pinned cyrillic package,
 and three `config-search.lua` cases with the declared base support set. The
 newest `github-0621` search case reviews final-pass comparison for its
-generated `.aux` file. The
+generated `.aux` file. The newest seven legacy cases add `github-0484`,
+`github-0723`, `github-0762`, `tl2e7`, `tlb-textcomp-001`,
+`tlb-textcomp-002`, and `utf8-test-002`; six use evaluated typesetting, two
+recover intentional diagnostics, four use PDF output mode, and six grant only
+their own `.aux` file. The
 `l3build-latex2e-firstaid` adapter replays one two-pass firstaid case with the
 declared pinned amsmath and tools dependency packages. The
 `l3build-latex2e-cyrillic` adapter adds one reviewed two-pass case from the
@@ -173,7 +187,7 @@ final-pass comparison after its first pass adds a label rerun warning.
 
 The `l3build-latex2e-tools` adapter extracts the pinned tools DocStrip drivers
 and installs their declared generated package and support files, then replays
-44 reviewed cases in three passes each with the repository support set and
+48 reviewed cases in three passes each with the repository support set and
 `required/tools/testfiles/support`. The `l3build-latex2e-graphics` adapter
 extracts both pinned graphics DocStrip drivers, including `mathcolor.ltx` and
 the driver definitions, stages `required/graphics/testfiles/support`, and
@@ -185,8 +199,11 @@ typeset replay and case-local managed outputs are checked as for the base
 suite. The newest tools and graphics cases include evaluated-typeset and
 diagnostic-exit logs and a generated `graph-test.1` managed output. The newest
 `tlb3476` tools case uses evaluated native typesetting, recovers intentional
-diagnostics, and grants only its own `.aux` file. Four
-newest tools cases (`tlb-multicol-002`, `tlb-multicol-004`, `tlb2131`,
+diagnostics, and grants only its own `.aux` file. Four further tools cases add
+`github-0131` and `tlb-multicol-eisuke` (evaluated typesetting, own `.aux`
+grants), `github-2112` (intentional diagnostic exit, own `.aux` grant), and
+`tlb-multicol-006` (intentional diagnostic exit, no managed output). Another
+four tools cases (`tlb-multicol-002`, `tlb-multicol-004`, `tlb2131`,
 `tlb4173`) declare `compare_final_pass` for auxiliary-dependent reruns: both
 engines execute all three passes and check frames, exits and case-local `.aux`
 grants, then compare the final normalized transcript with the complete
@@ -208,7 +225,9 @@ newest `xparse002` case uses evaluated typesetting with a reviewed diagnostic
 exit. Nine further cases (`xparse001`, `xparse003`, `xparse004`, `xparse005`,
 `xparse006`, `xtemplate001`, `xtemplate003`, `xtemplate004`, and `d3dvisvgm`)
 use evaluated typesetting with reviewed diagnostic exits; all grant only their
-own `.aux` files except `xparse006`, which grants no managed output. The
+own `.aux` files except `xparse006`, which grants no managed output. The newest
+`xparse009` case is a non-typeset diagnostic-exit transcript with no managed
+output. The
 `l3build-latex3-backend` adapter uses `l3kernel/config-backend.lua`
 and the pinned backend support tree for three reviewed diagnostic DVI source
 replays. The catalog pins every inspected source, configuration, runtime tree

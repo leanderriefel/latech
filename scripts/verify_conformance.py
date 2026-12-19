@@ -581,7 +581,7 @@ class RunnerContracts(unittest.TestCase):
                         self.assertEqual(pdf_config_trees[0].get("patterns"), ["pdftexconfig.tex"])
                         self.assertEqual(pdf_config_trees[0].get("files"), 1)
                     reviewed += 1
-        self.assertGreaterEqual(reviewed, 708)
+        self.assertGreaterEqual(reviewed, 739)
         new_latexlab_cases = {
             "required/latex-lab/testfiles/tagging-gh34.lvt": (False, ["tagging-gh34.aux"]),
             "required/latex-lab/testfiles-footnote/footnote-float-above.lvt": (False, ["footnote-float-above.aux"]),
@@ -1066,6 +1066,73 @@ class RunnerContracts(unittest.TestCase):
                                  (True, diagnostics, managed_outputs))
                 self.assertEqual(adapter["l3build"].get("compare_final_pass", False), final_pass)
                 self.assertTrue(adapter["l3build"].get("pdf_output", False))
+        new_latex2e17_cases = {
+            "base/testfiles/github-0049.lvt": (
+                True, False, ["github-0049.aux"], False, False),
+            "base/testfiles/github-0049b.lvt": (
+                True, False, ["github-0049b.aux"], False, False),
+            "base/testfiles/github-0060.lvt": (
+                True, True, ["github-0060.aux"], False, True),
+            "base/testfiles/github-0593.lvt": (
+                True, False, ["github-0593.aux"], False, True),
+            "base/testfiles/github-0687.lvt": (
+                True, False, ["github-0687.aux"], False, False),
+            "base/testfiles/github-0710.lvt": (
+                False, True, ["mypkg.sty", "github-0710.aux"], False, False),
+            "base/testfiles/github-1028.lvt": (
+                True, True, ["github-1028.aux"], False, False),
+            "base/testfiles/github-1756.lvt": (
+                False, True, ["testpackage.sty"], False, False),
+            "base/testfiles/sockets-001.lvt": (False, True, [], False, False),
+            "base/testfiles/sockets-002.lvt": (False, True, [], False, False),
+            "base/testfiles/tlb-rollback-003.lvt": (
+                True, True, ["testpkg-rb003-beta.sty", "testpkg-rb003.sty",
+                             "testpkg-rb003-2014-01-01.sty", "testpkg-rb003-2018-10-01.sty",
+                             "testpkg-rb003-2018-10-02.sty"], False, False),
+            "base/testfiles/tlb0150.lvt": (
+                True, False, ["tlb0150.aux"], False, False),
+            "base/testfiles/tlb0320.lvt": (
+                True, False, ["tlb0320.aux"], False, False),
+            "base/testfiles/tlb1519.lvt": (
+                True, False, ["tlb1519.aux"], False, False),
+            "base/testfiles/tlb1647.lvt": (
+                True, False, ["tlb1647.aux"], False, False),
+            "base/testfiles/tlb4023.lvt": (
+                True, False, ["tlb4023.aux"], False, False),
+            "base/testfiles/tnfss7.lvt": (
+                True, False, ["tnfss7.aux"], False, False),
+            "base/testfiles-legacy/github-0484.lvt": (
+                True, False, ["github-0484.aux"], False, True),
+            "base/testfiles-legacy/github-0723.lvt": (
+                True, True, ["github-0723.aux"], False, True),
+            "base/testfiles-legacy/github-0762.lvt": (
+                True, True, ["github-0762.aux"], False, True),
+            "base/testfiles-legacy/tl2e7.lvt": (
+                True, False, ["tl2e7.aux"], False, False),
+            "base/testfiles-legacy/tlb-textcomp-001.lvt": (
+                True, False, ["tlb-textcomp-001.aux"], False, False),
+            "base/testfiles-legacy/tlb-textcomp-002.lvt": (
+                True, False, ["tlb-textcomp-002.aux"], False, False),
+            "base/testfiles-legacy/utf8-test-002.lvt": (False, False, [], False, True),
+            "required/tools/testfiles/github-0131.lvt": (
+                True, False, ["github-0131.aux"], False, False),
+            "required/tools/testfiles/github-2112.lvt": (
+                False, True, ["github-2112.aux"], False, False),
+            "required/tools/testfiles/tlb-multicol-006.lvt": (False, True, [], False, False),
+            "required/tools/testfiles/tlb-multicol-eisuke.lvt": (
+                True, False, ["tlb-multicol-eisuke.aux"], False, False),
+            "l3kernel/testfiles/m3keys008.lvt": (False, True, [], False, False),
+            "l3kernel/testfiles/m3show002.lvt": (False, True, [], False, False),
+            "l3packages/xparse/testfiles/xparse009.lvt": (False, True, [], False, False),
+        }
+        for source, expected in new_latex2e17_cases.items():
+            with self.subTest(source=source):
+                adapter = adapted[source]["adapter"]
+                self.assertEqual((adapter["l3build"].get("typeset", False),
+                                  adapter["l3build"].get("diagnostics", False),
+                                  adapter.get("managed_outputs", []),
+                                  adapter["l3build"].get("compare_final_pass", False),
+                                  adapter["l3build"].get("pdf_output", False)), expected)
 
     def test_document_tokens_cannot_be_semantic_pass(self):
         allowed = 'Space 1..2 expansion=None\nControl("par") 2..3 expansion=None\nCharacter(\'{\', BeginGroup) 3..4 expansion=None\n'

@@ -511,6 +511,28 @@ LATEX2E_SUITES = {
         "tlb-utf8-undec-utf8.lvt": Latex2eCase(
             ("tlb-utf8-undec-utf8.aux",), typeset=True, pdf_output=True),
         "tlb1135.lvt": Latex2eCase(typeset=True),
+        "github-0049.lvt": Latex2eCase(("github-0049.aux",), typeset=True),
+        "github-0049b.lvt": Latex2eCase(("github-0049b.aux",), typeset=True),
+        "github-0060.lvt": Latex2eCase(
+            ("github-0060.aux",), typeset=True, diagnostics=True, pdf_output=True),
+        "github-0593.lvt": Latex2eCase(("github-0593.aux",), typeset=True, pdf_output=True),
+        "github-0687.lvt": Latex2eCase(("github-0687.aux",), typeset=True),
+        "github-0710.lvt": Latex2eCase(("mypkg.sty", "github-0710.aux"), diagnostics=True),
+        "github-1028.lvt": Latex2eCase(
+            ("github-1028.aux",), typeset=True, diagnostics=True),
+        "github-1756.lvt": Latex2eCase(("testpackage.sty",), diagnostics=True),
+        "sockets-001.lvt": Latex2eCase(diagnostics=True),
+        "sockets-002.lvt": Latex2eCase(diagnostics=True),
+        "tlb-rollback-003.lvt": Latex2eCase(
+            ("testpkg-rb003-beta.sty", "testpkg-rb003.sty",
+             "testpkg-rb003-2014-01-01.sty", "testpkg-rb003-2018-10-01.sty",
+             "testpkg-rb003-2018-10-02.sty"), typeset=True, diagnostics=True),
+        "tlb0150.lvt": Latex2eCase(("tlb0150.aux",), typeset=True),
+        "tlb0320.lvt": Latex2eCase(("tlb0320.aux",), typeset=True),
+        "tlb1519.lvt": Latex2eCase(("tlb1519.aux",), typeset=True),
+        "tlb1647.lvt": Latex2eCase(("tlb1647.aux",), typeset=True),
+        "tlb4023.lvt": Latex2eCase(("tlb4023.aux",), typeset=True),
+        "tnfss7.lvt": Latex2eCase(("tnfss7.aux",), typeset=True),
     }, support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
                        ("base/testfiles/helpers", ("*",)))),
     "l3build-latex2e-1run": Latex2eSuite("base", {
@@ -776,6 +798,8 @@ LATEX2E_SUITES = {
         "m3seq005.lvt": Latex2eCase(diagnostics=True),
         "m3skip005.lvt": Latex2eCase(typeset=True, diagnostics=True),
         "m3str-convert002.lvt": Latex2eCase(diagnostics=True),
+        "m3keys008.lvt": Latex2eCase(diagnostics=True),
+        "m3show002.lvt": Latex2eCase(diagnostics=True),
     }, upstream="latex3", checkruns=1),
     "l3build-latex2e-tools": Latex2eSuite("required/tools", {
         "github-0042.lvt": Latex2eCase(("github-0042.aux",), typeset=True),
@@ -822,6 +846,10 @@ LATEX2E_SUITES = {
         "tlb2131.lvt": Latex2eCase(("tlb2131.aux",), typeset=True, compare_final_pass=True),
         "tlb4173.lvt": Latex2eCase(("tlb4173.aux",), typeset=True, compare_final_pass=True),
         "tlb3476.lvt": Latex2eCase(("tlb3476.aux",), typeset=True, diagnostics=True),
+        "github-0131.lvt": Latex2eCase(("github-0131.aux",), typeset=True),
+        "github-2112.lvt": Latex2eCase(("github-2112.aux",), diagnostics=True),
+        "tlb-multicol-006.lvt": Latex2eCase(diagnostics=True),
+        "tlb-multicol-eisuke.lvt": Latex2eCase(("tlb-multicol-eisuke.aux",), typeset=True),
     }, TOOLS_PACKAGE, checkruns=3, testfiles="testfiles", support_trees=(
         ("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
         ("required/tools/testfiles/support", ("**/*",)))),
@@ -874,6 +902,7 @@ LATEX2E_SUITES = {
         "xparse004.lvt": Latex2eCase(("xparse004.aux",), typeset=True, diagnostics=True),
         "xparse005.lvt": Latex2eCase(("xparse005.aux",), typeset=True, diagnostics=True),
         "xparse006.lvt": Latex2eCase(typeset=True, diagnostics=True),
+        "xparse009.lvt": Latex2eCase(diagnostics=True),
     }, Latex2ePackage(
         ("*.dtx", "*.ins", "*-????-??-??.sty", "xparse-generic.tex"),
         ("xparse.ins",),
@@ -940,6 +969,15 @@ LATEX2E_SUITES = {
         "github-0663.lvt": Latex2eCase(("github-0663.aux",)),
         "github-0255.lvt": Latex2eCase(("github-0255.aux",), typeset=True),
         "github-0255-2019.lvt": Latex2eCase(("github-0255-2019.aux",), typeset=True),
+        "github-0484.lvt": Latex2eCase(("github-0484.aux",), typeset=True, pdf_output=True),
+        "github-0723.lvt": Latex2eCase(
+            ("github-0723.aux",), typeset=True, diagnostics=True, pdf_output=True),
+        "github-0762.lvt": Latex2eCase(
+            ("github-0762.aux",), typeset=True, diagnostics=True, pdf_output=True),
+        "tl2e7.lvt": Latex2eCase(("tl2e7.aux",), typeset=True),
+        "tlb-textcomp-001.lvt": Latex2eCase(("tlb-textcomp-001.aux",), typeset=True),
+        "tlb-textcomp-002.lvt": Latex2eCase(("tlb-textcomp-002.aux",), typeset=True),
+        "utf8-test-002.lvt": Latex2eCase(pdf_output=True),
     }, CYRILLIC_PACKAGE, checkruns=2, testfiles="testfiles-legacy", config="config-legacy.lua",
         support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
                        ("base/testfiles/helpers", ("*",)))),
