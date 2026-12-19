@@ -68,7 +68,7 @@ pub use pdf_input::links::{
     PdfLink, PdfLinkSubtype, PdfLinkTarget, PdfOcgStateChange, PdfOcgStateOperation, PdfOutline,
     PdfOutlineTarget, PdfPageDestination, PdfRemoteDestination, PdfRemoteFile,
     PdfRemoteStructureDestination, PdfRemoteTarget, PdfResetFormAction, PdfSetOcgStateAction,
-    PdfUriTarget, PdfViewerAction,
+    PdfSubmitFormAction, PdfSubmitFormFile, PdfUriTarget, PdfViewerAction,
 };
 pub use pdf_input::objects as pdf_objects;
 pub use pdf_input::{

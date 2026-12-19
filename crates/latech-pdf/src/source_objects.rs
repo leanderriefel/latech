@@ -349,6 +349,12 @@ fn target_references(target: &PdfLinkTarget, out: &mut Vec<u32>) {
             }
         }
         PdfLinkTarget::ResetForm(action) => out.extend(action.fields.iter().copied()),
+        PdfLinkTarget::SubmitForm(action) => {
+            if let latech_core::PdfSubmitFormFile::Object(source) = &action.file {
+                out.push(*source);
+            }
+            out.extend(action.fields.iter().copied());
+        }
     }
 }
 

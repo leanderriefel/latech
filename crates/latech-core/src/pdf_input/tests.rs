@@ -596,3 +596,98 @@ fn annotation_dictionaries_parse_actions_and_reject_generated_entries() {
     .unwrap_err();
     assert!(error.contains("duplicate PDF dictionary key"), "{error}");
 }
+
+#[test]
+fn submit_form_actions_parse_url_filespecs_fields_flags_and_next() {
+    use super::links::{PdfLinkTarget, PdfSubmitFormFile};
+    let mut budget = Budget::default();
+    let action = super::links::action_dictionary(
+        b"<< /Type /Action /S /SubmitForm /F << /Type /Filespec /FS /URL /F (https://example.com/submit) >> /Fields [12 0 R] /Flags 514 /Next << /S /ResetForm >> >>",
+        &mut budget,
+    )
+    .unwrap();
+    let PdfLinkTarget::SubmitForm(submit) = action.target else {
+        panic!("expected SubmitForm action");
+    };
+    match submit.file {
+        PdfSubmitFormFile::Direct(url) => {
+            assert_eq!(url.as_ref(), b"https://example.com/submit");
+        }
+        _ => panic!("expected direct URL file specification"),
+    }
+    assert_eq!(submit.fields, vec![12]);
+    assert_eq!(submit.flags, Some(514));
+    assert_eq!(action.next.len(), 1);
+
+    let action =
+        super::links::action_dictionary(b"<< /S /SubmitForm /F 7 0 R >>", &mut budget).unwrap();
+    let PdfLinkTarget::SubmitForm(submit) = action.target else {
+        panic!("expected SubmitForm action");
+    };
+    assert!(matches!(submit.file, PdfSubmitFormFile::Object(7)));
+    assert!(submit.fields.is_empty());
+    assert_eq!(submit.flags, None);
+
+    for (dictionary, expected) in [
+        (
+            b"<< /S /SubmitForm >>".as_slice(),
+            "PDF SubmitForm action requires a URL file specification dictionary or indirect reference /F",
+        ),
+        (
+            b"<< /S /SubmitForm /F (https://example.com) >>",
+            "PDF SubmitForm action /F requires a URL file specification dictionary or indirect reference",
+        ),
+        (
+            b"<< /S /SubmitForm /F << /FS /URL >> >>",
+            "PDF SubmitForm /F URL file specification requires a non-empty string /F",
+        ),
+        (
+            b"<< /S /SubmitForm /F << /F (x) >> >>",
+            "PDF SubmitForm /F file specification requires /FS /URL",
+        ),
+        (
+            b"<< /S /SubmitForm /F << /FS /URL /F () >> >>",
+            "PDF SubmitForm /F URL file specification requires a non-empty string /F",
+        ),
+        (
+            b"<< /S /SubmitForm /F << /FS /URL /F (x) /Type /Wrong >> >>",
+            "PDF SubmitForm /F URL file specification /Type requires /Filespec",
+        ),
+        (
+            b"<< /S /SubmitForm /F << /FS /URL /F (x) /Bogus 1 >> >>",
+            "unsupported or invalid PDF SubmitForm /F URL file specification entry /Bogus",
+        ),
+        (
+            b"<< /S /SubmitForm /F << /FS /URL /F (x) >> /Flags -1 >>",
+            "PDF SubmitForm action /Flags requires a nonnegative 32-bit integer",
+        ),
+        (
+            b"<< /S /SubmitForm /F << /FS /URL /F (x) >> /Flags 4294967296 >>",
+            "PDF SubmitForm action /Flags requires a nonnegative 32-bit integer",
+        ),
+        (
+            b"<< /S /SubmitForm /F << /FS /URL /F (x) >> /Fields [] >>",
+            "PDF SubmitForm action /Fields requires an array of 1..=1024 field references",
+        ),
+        (
+            b"<< /S /SubmitForm /F << /FS /URL /F (x) >> /Fields [(x)] >>",
+            "PDF SubmitForm action /Fields entries require indirect field references",
+        ),
+        (
+            b"<< /S /SubmitForm /F << /FS /URL /F (x) >> /Fields [1 1 R] >>",
+            "PDF SubmitForm action /Fields reference requires generation zero",
+        ),
+        (
+            b"<< /S /SubmitForm /F 1 1 R >>",
+            "PDF SubmitForm action /F reference requires generation zero",
+        ),
+    ] {
+        let error =
+            super::links::action_dictionary(dictionary, &mut Budget::default()).unwrap_err();
+        assert!(
+            error.contains(expected),
+            "{:?}: {error}",
+            String::from_utf8_lossy(dictionary)
+        );
+    }
+}

@@ -1,4 +1,7 @@
-use latech_core::{PdfLinkTarget, ShippedPage, ShippedPdfMark, TexEngine, TexInputMode};
+use latech_core::{
+    PdfLinkTarget, PdfOutlineTarget, PdfSubmitFormFile, ShippedPage, ShippedPdfMark, TexEngine,
+    TexInputMode,
+};
 use latech_pdf::{SourceExecution, execute_source};
 use std::collections::BTreeMap;
 
@@ -1122,6 +1125,193 @@ fn pdfstartlink_widgets_validate_entries_actions_and_references() {
     let error = render_error(&dangling);
     assert!(
         error.contains("99 0 R") && error.contains("no emitted source object"),
+        "{error}"
+    );
+}
+
+#[test]
+fn pdfstartlink_widgets_emit_submit_form_actions_with_url_filespecs_fields_and_flags() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=300bp \pdfpageheight=200bp
+\def\space{ }
+\setbox0=\hbox{\vrule width 5bp height 5bp depth 0bp}
+\immediate\pdfxform 0
+\edef\formobj{\the\pdflastxform}
+\pdfobj reserveobjnum \edef\urlspec{\the\pdflastobj}
+\immediate\pdfobj useobjnum \urlspec {<< /Type /Filespec /FS /URL /F (https://example.com/indirect) >>}
+\shipout\hbox{%
+  \pdfstartlink user{/Subtype /Widget /FT /Btn /T (submit) /Ff 65540 /F 4 /H /P
+    /BS << /W 1 /S /S >>
+    /MK << /BC [1 0 0] >>
+    /AP << /N \formobj\space 0 R >>
+    /A << /S /SubmitForm /F << /FS /URL /F (https://example.com/direct) >> /Flags 514 >>}%
+    \vrule width 40pt height 10pt depth 0pt\pdfendlink
+  \xdef\first{\the\pdflastlink}%
+  \pdfstartlink user{/Subtype /Widget /FT /Btn /T (submit-indirect)
+    /A << /S /SubmitForm /F \urlspec\space 0 R
+            /Fields [\first\space 0 R] /Flags 28 >>}%
+    \vrule width 40pt height 10pt depth 0pt\pdfendlink
+  \xdef\second{\the\pdflastlink}%
+  \vrule width 1pt height 1pt}
+\pdfcatalog {/AcroForm << /Fields [\first\space 0 R \second\space 0 R] >>}
+\pdfoutline user{<< /S /SubmitForm /F << /FS /URL /F (https://example.com/outline) >> /Flags 256 >>} count 0 {Submit outline}
+\end"#;
+    let mut engine = engine(source);
+    loop {
+        match engine.next() {
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(error) => panic!("source execution failed: {}", error.message),
+        }
+    }
+    let outlines = engine.take_pdf_outlines();
+    let pages = engine.take_shipped_pages();
+    let page_links = links(&pages[0]);
+    assert_eq!(page_links.len(), 2);
+    let PdfLinkTarget::SubmitForm(first) = &page_links[0].target else {
+        panic!("expected SubmitForm widget action");
+    };
+    assert!(matches!(
+        &first.file,
+        PdfSubmitFormFile::Direct(url) if url.as_ref() == b"https://example.com/direct"
+    ));
+    assert!(first.fields.is_empty());
+    assert_eq!(first.flags, Some(514));
+    let PdfLinkTarget::SubmitForm(second) = &page_links[1].target else {
+        panic!("expected indirect SubmitForm widget action");
+    };
+    assert!(matches!(second.file, PdfSubmitFormFile::Object(_)));
+    assert_eq!(second.fields, vec![page_links[0].source_id]);
+    assert_eq!(second.flags, Some(28));
+    assert_eq!(outlines.len(), 1);
+    let PdfOutlineTarget::SubmitForm(outline) = &outlines[0].target else {
+        panic!("expected SubmitForm outline action");
+    };
+    assert!(matches!(
+        &outline.file,
+        PdfSubmitFormFile::Direct(url) if url.as_ref() == b"https://example.com/outline"
+    ));
+    assert_eq!(outline.flags, Some(256));
+
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let annotations = annotation_ids(&objects, pages[0]);
+    assert_eq!(annotations.len(), 2, "{objects:?}");
+    let first = compact(&objects[&annotations[0]]);
+    assert!(
+        first.contains(&format!(
+            "/A << /S /SubmitForm /F << /FS /URL /F {} >> /Flags 514 >>",
+            pdf_hex(b"https://example.com/direct")
+        )),
+        "{first}"
+    );
+    let url_id = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            (body.contains("/Type /Filespec")
+                && body.contains(&format!("/F {}", pdf_hex(b"https://example.com/indirect"))))
+            .then_some(id)
+        })
+        .expect("indirect URL file specification object");
+    let second = compact(&objects[&annotations[1]]);
+    assert!(
+        second.contains(&format!(
+            "/A << /S /SubmitForm /F {url_id} 0 R /Fields [ {} 0 R] /Flags 28 >>",
+            annotations[0]
+        )),
+        "{second}"
+    );
+    let outline = objects
+        .values()
+        .find(|body| body.contains(&format!("/Title {}", pdf_hex(b"Submit outline"))))
+        .expect("SubmitForm outline object");
+    assert!(
+        outline.contains(&format!(
+            "/A << /S /SubmitForm /F << /FS /URL /F {} >> /Flags 256 >>",
+            pdf_hex(b"https://example.com/outline")
+        )),
+        "{outline}"
+    );
+    let catalog = compact(
+        objects
+            .values()
+            .find(|body| body.contains("/Type /Catalog"))
+            .expect("catalog"),
+    );
+    assert!(
+        catalog.contains(&format!(
+            "/Fields [ {} 0 R {} 0 R ]",
+            annotations[0], annotations[1]
+        )),
+        "{catalog}"
+    );
+}
+
+#[test]
+fn submit_form_actions_validate_url_filespecs_fields_flags_and_references() {
+    let base = "\\catcode123=1 \\catcode125=2 \\pdfoutput=1 \\pdfcompresslevel=0 \\pdfobjcompresslevel=0\\def\\space{ }\n";
+    for (body, expected) in [
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype /Widget /FT /Btn /A << /S /SubmitForm >>}\vrule width 1pt\pdfendlink}",
+            "PDF SubmitForm action requires a URL file specification dictionary or indirect reference /F",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype /Widget /FT /Btn /A << /S /SubmitForm /F (https://example.com) >>}\vrule width 1pt\pdfendlink}",
+            "PDF SubmitForm action /F requires a URL file specification dictionary or indirect reference",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype /Widget /FT /Btn /A << /S /SubmitForm /F << /F (x) >> >>}\vrule width 1pt\pdfendlink}",
+            "PDF SubmitForm /F file specification requires /FS /URL",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype /Widget /FT /Btn /A << /S /SubmitForm /F << /FS /URL /F () >> >>}\vrule width 1pt\pdfendlink}",
+            "PDF SubmitForm /F URL file specification requires a non-empty string /F",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype /Widget /FT /Btn /A << /S /SubmitForm /F << /FS /URL /F (x) >> /Flags -1 >>}\vrule width 1pt\pdfendlink}",
+            "PDF SubmitForm action /Flags requires a nonnegative 32-bit integer",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype /Widget /FT /Btn /A << /S /SubmitForm /F << /FS /URL /F (x) >> /Fields [] >>}\vrule width 1pt\pdfendlink}",
+            "PDF SubmitForm action /Fields requires an array of 1..=1024 field references",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype /Widget /FT /Btn /A << /S /SubmitForm /F << /FS /URL /F (x) >> /Fields [(x)] >>}\vrule width 1pt\pdfendlink}",
+            "PDF SubmitForm action /Fields entries require indirect field references",
+        ),
+    ] {
+        let source = format!("{base}{body}\\end");
+        let error = execution_error(&source);
+        assert!(error.contains(expected), "{body}: {error}");
+    }
+
+    let dangling_file = format!(
+        "{base}\\shipout\\hbox{{\\pdfstartlink user{{/Subtype /Widget /FT /Btn /A << /S /SubmitForm /F 99 0 R >>}}\\vrule width 1pt\\pdfendlink}}\\end"
+    );
+    let error = render_error(&dangling_file);
+    assert!(
+        error.contains("PDF SubmitForm URL file specification reference 99 0 R")
+            && error.contains("no emitted source PDF object"),
+        "{error}"
+    );
+    let dangling_field = format!(
+        "{base}\\shipout\\hbox{{\\pdfstartlink user{{/Subtype /Widget /FT /Btn /A << /S /SubmitForm /F << /FS /URL /F (x) >> /Fields [99 0 R] >>}}\\vrule width 1pt\\pdfendlink}}\\end"
+    );
+    let error = render_error(&dangling_field);
+    assert!(
+        error.contains("PDF reference 99 0 R") && error.contains("no emitted source object"),
+        "{error}"
+    );
+    let bad_indirect_file = format!(
+        "{base}\\pdfobj reserveobjnum \\edef\\spec{{\\the\\pdflastobj}}\n\
+         \\immediate\\pdfobj useobjnum \\spec {{<< /FS /URL /F (x) /Type /Wrong >>}}\n\
+         \\shipout\\hbox{{\\pdfstartlink user{{/Subtype /Widget /FT /Btn /A << /S /SubmitForm /F \\spec\\space 0 R >>}}\\vrule width 1pt\\pdfendlink}}\\end"
+    );
+    let error = render_error(&bad_indirect_file);
+    assert!(
+        error.contains("PDF SubmitForm URL file specification reference")
+            && error.contains("/Type requires /Filespec"),
         "{error}"
     );
 }

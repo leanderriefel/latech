@@ -167,6 +167,44 @@ impl PdfResetFormAction {
 }
 
 #[derive(Clone, Debug)]
+pub struct PdfSubmitFormAction {
+    pub file: PdfSubmitFormFile,
+    /// Generation-zero references to emitted form field objects.
+    pub fields: Vec<u32>,
+    pub flags: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub enum PdfSubmitFormFile {
+    /// A direct URL file specification string emitted with `/FS /URL`.
+    Direct(Rc<[u8]>),
+    /// Generation-zero reference to an emitted URL file specification object.
+    Object(u32),
+}
+
+impl PdfSubmitFormFile {
+    pub(crate) fn payload_len(&self) -> usize {
+        match self {
+            Self::Direct(file) => file.len() + 24,
+            Self::Object(source) => format!("{source} 0 R").len() + 12,
+        }
+    }
+}
+
+impl PdfSubmitFormAction {
+    pub(crate) fn payload_len(&self) -> usize {
+        self.file.payload_len()
+            + self
+                .fields
+                .iter()
+                .map(|source| format!("{source} 0 R").len())
+                .sum::<usize>()
+            + usize::from(self.flags.is_some()) * 8
+            + 16
+    }
+}
+
+#[derive(Clone, Debug)]
 pub enum PdfActionStep {
     Inline(Box<PdfAction>),
     Object(u32),
@@ -259,6 +297,7 @@ pub enum PdfLinkTarget {
     JavaScript(PdfJavaScriptAction),
     SetOcgState(PdfSetOcgStateAction),
     ResetForm(PdfResetFormAction),
+    SubmitForm(PdfSubmitFormAction),
     Viewer(PdfViewerAction),
 }
 
@@ -282,6 +321,7 @@ impl PdfLinkTarget {
             Self::JavaScript(action) => action.payload_len(),
             Self::SetOcgState(action) => action.payload_len(),
             Self::ResetForm(action) => action.payload_len(),
+            Self::SubmitForm(action) => action.payload_len(),
             Self::Viewer(action) => action.name().len(),
         }
     }
@@ -409,6 +449,7 @@ pub enum PdfOutlineTarget {
     JavaScript(PdfJavaScriptAction),
     SetOcgState(PdfSetOcgStateAction),
     ResetForm(PdfResetFormAction),
+    SubmitForm(PdfSubmitFormAction),
     Viewer(PdfViewerAction),
 }
 
@@ -766,8 +807,11 @@ fn action_target_at(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<P
     if action.is_name(b"S", b"ResetForm") {
         return reset_form_action(action, depth);
     }
+    if action.is_name(b"S", b"SubmitForm") {
+        return submit_form_action(action, depth);
+    }
     Err(
-        "unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch, /Named, /JavaScript or /SetOCGState)"
+        "unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch, /Named, /JavaScript, /SetOCGState, /ResetForm or /SubmitForm)"
             .into(),
     )
 }
@@ -1029,7 +1073,6 @@ fn ocg_state_changes(values: &[Value]) -> PdfResult<Vec<PdfOcgStateChange>> {
 }
 
 fn reset_form_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<PdfAction> {
-    const MAX_RESET_FORM_FIELDS: usize = 1024;
     let mut fields = Vec::new();
     let mut flags = None;
     let mut next = Vec::new();
@@ -1039,24 +1082,7 @@ fn reset_form_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<
             (b"Type", Value::Name(name)) if name.as_ref() == b"Action" => {}
             (b"S", Value::Name(name)) if name.as_ref() == b"ResetForm" => has_s = true,
             (b"Fields", Value::Array(values)) => {
-                if values.is_empty() || values.len() > MAX_RESET_FORM_FIELDS {
-                    return Err(
-                        "PDF ResetForm action /Fields requires an array of 1..=1024 field references"
-                            .into(),
-                    );
-                }
-                for value in values.iter() {
-                    let Value::Ref(reference) = value else {
-                        return Err(
-                            "PDF ResetForm action /Fields entries require indirect field references"
-                                .into(),
-                        );
-                    };
-                    fields.push(source_object_ref(
-                        *reference,
-                        "PDF ResetForm action /Fields reference",
-                    )?);
-                }
+                fields = form_action_fields(values, "ResetForm")?;
             }
             (b"Fields", _) => {
                 return Err("PDF ResetForm action /Fields requires an array".into());
@@ -1082,6 +1108,140 @@ fn reset_form_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<
         structure: None,
         next,
     })
+}
+
+fn form_action_fields(values: &[Value], action: &str) -> PdfResult<Vec<u32>> {
+    const MAX_FORM_FIELDS: usize = 1024;
+    if values.is_empty() || values.len() > MAX_FORM_FIELDS {
+        return Err(format!(
+            "PDF {action} action /Fields requires an array of 1..=1024 field references"
+        ));
+    }
+    let mut fields = Vec::with_capacity(values.len());
+    for value in values {
+        let Value::Ref(reference) = value else {
+            return Err(format!(
+                "PDF {action} action /Fields entries require indirect field references"
+            ));
+        };
+        fields.push(source_object_ref(
+            *reference,
+            &format!("PDF {action} action /Fields reference"),
+        )?);
+    }
+    Ok(fields)
+}
+
+fn submit_form_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<PdfAction> {
+    let mut file = None;
+    let mut fields = Vec::new();
+    let mut flags = None;
+    let mut next = Vec::new();
+    let mut has_s = false;
+    for (key, value) in action.entries() {
+        match (key.as_ref(), value) {
+            (b"Type", Value::Name(name)) if name.as_ref() == b"Action" => {}
+            (b"S", Value::Name(name)) if name.as_ref() == b"SubmitForm" => has_s = true,
+            (b"F", Value::Dict(spec)) => {
+                file = Some(PdfSubmitFormFile::Direct(parse_submit_form_file_spec(
+                    spec,
+                )?));
+            }
+            (b"F", Value::Ref(reference)) => {
+                file = Some(PdfSubmitFormFile::Object(source_object_ref(
+                    *reference,
+                    "PDF SubmitForm action /F reference",
+                )?));
+            }
+            (b"F", _) => {
+                return Err(
+                    "PDF SubmitForm action /F requires a URL file specification dictionary or indirect reference"
+                        .into(),
+                );
+            }
+            (b"Fields", Value::Array(values)) => {
+                fields = form_action_fields(values, "SubmitForm")?;
+            }
+            (b"Fields", _) => {
+                return Err("PDF SubmitForm action /Fields requires an array".into());
+            }
+            (b"Flags", Value::Integer(flag)) if (0..=i64::from(u32::MAX)).contains(flag) => {
+                flags = Some(*flag as u32);
+            }
+            (b"Flags", _) => {
+                return Err(
+                    "PDF SubmitForm action /Flags requires a nonnegative 32-bit integer".into(),
+                );
+            }
+            (b"Next", value) => next = parse_next_actions(value, depth)?,
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid PDF SubmitForm action dictionary entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    if !has_s {
+        return Err("unsupported or invalid PDF SubmitForm action".into());
+    }
+    let file = file.ok_or(
+        "PDF SubmitForm action requires a URL file specification dictionary or indirect reference /F",
+    )?;
+    Ok(PdfAction {
+        target: PdfLinkTarget::SubmitForm(PdfSubmitFormAction {
+            file,
+            fields,
+            flags,
+        }),
+        structure: None,
+        next,
+    })
+}
+
+pub(super) fn parse_submit_form_file_spec(
+    dictionary: &Dictionary<SourceRef>,
+) -> PdfResult<Rc<[u8]>> {
+    let mut is_url = false;
+    let mut file = None;
+    for (key, value) in dictionary.entries() {
+        match (key.as_ref(), value) {
+            (b"Type", Value::Name(kind)) if kind.as_ref() == b"Filespec" => {}
+            (b"Type", _) => {
+                return Err(
+                    "PDF SubmitForm /F URL file specification /Type requires /Filespec".into(),
+                );
+            }
+            (b"FS", Value::Name(kind)) if kind.as_ref() == b"URL" => is_url = true,
+            (b"FS", _) => {
+                return Err("PDF SubmitForm /F file specification requires /FS /URL".into());
+            }
+            (b"F", Value::String(name)) if !name.is_empty() => {
+                file = Some(Rc::clone(name));
+            }
+            (b"F", Value::String(_)) => {
+                return Err(
+                    "PDF SubmitForm /F URL file specification requires a non-empty string /F"
+                        .into(),
+                );
+            }
+            (b"F", _) => {
+                return Err("PDF SubmitForm /F URL file specification /F requires a string".into());
+            }
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid PDF SubmitForm /F URL file specification entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    if !is_url {
+        return Err("PDF SubmitForm /F file specification requires /FS /URL".into());
+    }
+    let file =
+        file.ok_or("PDF SubmitForm /F URL file specification requires a non-empty string /F")?;
+    Ok(file)
 }
 
 fn goto_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<PdfAction> {

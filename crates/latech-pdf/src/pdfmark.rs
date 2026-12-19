@@ -20,7 +20,7 @@ use latech_core::{
     PdfAction, PdfActionStep, PdfActionStructureDestination, PdfAnnotation, PdfAnnotationAction,
     PdfAnnotationAdditionalAction, PdfDestinationKey, PdfJavaScriptAction, PdfJavaScriptSource,
     PdfLaunchTarget, PdfLinkSubtype, PdfLinkTarget, PdfPageDestination, PdfRemoteFile,
-    PdfResetFormAction, PdfSetOcgStateAction, PdfUriTarget,
+    PdfResetFormAction, PdfSetOcgStateAction, PdfSubmitFormAction, PdfSubmitFormFile, PdfUriTarget,
     pdf_catalog::StartView,
     pdf_objects::{DestinationObject, PdfEntries, RemoteDestinationObject},
 };
@@ -174,6 +174,7 @@ pub(super) enum LinkTarget {
     JavaScript(PdfJavaScriptAction),
     SetOcgState(PdfSetOcgStateAction),
     ResetForm(PdfResetFormAction),
+    SubmitForm(PdfSubmitFormAction),
     ActionObject(u32),
     Viewer(latech_core::PdfViewerAction),
 }
@@ -197,6 +198,7 @@ impl LinkTarget {
             PdfLinkTarget::JavaScript(action) => Self::JavaScript(action.clone()),
             PdfLinkTarget::SetOcgState(action) => Self::SetOcgState(action.clone()),
             PdfLinkTarget::ResetForm(action) => Self::ResetForm(action.clone()),
+            PdfLinkTarget::SubmitForm(action) => Self::SubmitForm(action.clone()),
             PdfLinkTarget::Viewer(action) => Self::Viewer(*action),
         }
     }
@@ -482,6 +484,33 @@ fn write_action_dict(
                 put!(body, " /Flags {flags}");
             }
         }
+        LinkTarget::SubmitForm(action) => {
+            require_no_structure()?;
+            body.extend_from_slice(b" /S /SubmitForm /F ");
+            match &action.file {
+                PdfSubmitFormFile::Direct(file) => {
+                    body.extend_from_slice(b"<< /FS /URL /F ");
+                    string(body, file);
+                    body.extend_from_slice(b" >>");
+                }
+                PdfSubmitFormFile::Object(source) => {
+                    validate_submit_form_file(*source, objects, "")?;
+                    let id = objects.resolve(*source)?;
+                    put!(body, "{id} 0 R");
+                }
+            }
+            if !action.fields.is_empty() {
+                body.extend_from_slice(b" /Fields [");
+                for &source in &action.fields {
+                    let id = objects.resolve(source)?;
+                    put!(body, " {id} 0 R");
+                }
+                body.push(b']');
+            }
+            if let Some(flags) = action.flags {
+                put!(body, " /Flags {flags}");
+            }
+        }
         LinkTarget::JavaScript(action) => {
             require_no_structure()?;
             body.extend_from_slice(b" /S /JavaScript /JS ");
@@ -743,6 +772,18 @@ fn validate_file_spec(
         .map_err(|error| format!("PDF FileSpec reference {source} 0 R: {error}"))
 }
 
+fn validate_submit_form_file(
+    source: u32,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    source_pdf_object(source, objects)
+        .and_then(|object| object.submit_form_url().map(|_| ()))
+        .map_err(|error| {
+            format!("{prefix}PDF SubmitForm URL file specification reference {source} 0 R: {error}")
+        })
+}
+
 fn validate_javascript_object(
     source: u32,
     objects: &crate::source_objects::NumberedObjects<'_>,
@@ -945,6 +986,14 @@ fn validate_parsed_action(
             }
         }
         PdfLinkTarget::ResetForm(action) => {
+            for &source in &action.fields {
+                objects.resolve(source)?;
+            }
+        }
+        PdfLinkTarget::SubmitForm(action) => {
+            if let PdfSubmitFormFile::Object(source) = &action.file {
+                validate_submit_form_file(*source, objects, &prefix)?;
+            }
             for &source in &action.fields {
                 objects.resolve(source)?;
             }

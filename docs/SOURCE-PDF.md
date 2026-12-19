@@ -380,8 +380,8 @@ same optional local `struct` form.
 PDF-management hyperref annotation attributes may also contain `/Subtype
 /Link`, `/Contents` (a PDF string), `/StructParent` (a nonnegative integer),
 and a direct `/A` URI, named, local `/GoTo`, `/GoToR`, `/Launch`, `/JavaScript`,
-`/SetOCGState` or `/ResetForm` action dictionary. A local `/GoTo` action accepts `/D` as a
-nonempty PDF string
+`/SetOCGState`, `/ResetForm` or `/SubmitForm` action dictionary. A local
+`/GoTo` action accepts `/D` as a nonempty PDF string
 naming a local destination, a `[<page-ref> <view>]` array whose first
 element is a generation-zero source page reference such as `\pdfpageref`, or
 a generation-zero indirect reference to an emitted destination object whose
@@ -409,10 +409,16 @@ objects with `/Type /OCG` and a nonempty string `/Name`, plus optional
 `/PreserveRB` boolean and `/Next`. A `/ResetForm` action accepts optional
 `/Fields` as an array of 1 through 1024 generation-zero references to emitted
 objects and optional `/Flags` as 0 (include listed fields) or 1 (exclude them),
-plus `/Next`. The writer validates JavaScript script, OCG and ResetForm
-references, relocates indirect references through source object renumbering
-and preserves group order, `/PreserveRB`, `/Fields` and `/Flags`. `user{}` may be empty
-when `/A` is supplied in the attributes. A non-empty user dictionary requires
+plus `/Next`. A `/SubmitForm` action requires `/F` as a URL file specification
+dictionary with `/FS /URL` and a nonempty `/F` string, or a generation-zero
+indirect reference to an emitted URL file specification object with that shape.
+It accepts optional `/Fields` as an array of 1 through 1024 generation-zero
+references to emitted objects, optional `/Flags` as a nonnegative 32-bit
+integer, and `/Next`. The writer validates JavaScript script, OCG, ResetForm
+and SubmitForm references, relocates indirect references through source object
+renumbering and preserves group order, `/PreserveRB`, `/Fields`, `/Flags` and
+URL file specification forms. `user{}` may be empty when `/A` is supplied in
+the attributes. A non-empty user dictionary requires
 `/Subtype /Link` or `/Subtype /Widget`. A `/Link` dictionary requires `/A`,
 while a `/Widget` dictionary may omit `/A` and emit no annotation action. Both
 subtypes accept the link annotation attributes accepted by `attr{}`
@@ -426,23 +432,24 @@ references in those entries are validated and relocated through source object
 renumbering. A widget without `/A` emits no action. `/AA` on link and widget
 annotations is bounded to 1 through 32 standard annotation events. These
 `user{}` forms accept the same local `/GoTo`, `/GoToR`, `/Launch`,
-`/JavaScript`, `/SetOCGState` and `/ResetForm` actions and support hyperref
-`\begin{Form}` text fields, choice menus, checkboxes, push buttons and reset
-buttons, including focus and blur actions. `/SubmitForm` actions remain
-unsupported.
+`/JavaScript`, `/SetOCGState`, `/ResetForm` and `/SubmitForm` actions and support
+hyperref `\begin{Form}` text fields, choice menus, checkboxes, push buttons,
+reset buttons and `\Submit` buttons, including focus and blur actions.
 `/A` may also be a generation-zero indirect object reference emitted by
 hyperref's PDF-management links. The writer relocates both the annotation
 action reference and action `/F` references to their final PDF object numbers.
 The referenced action object must be a bounded `/GoTo`, `/URI`, `/Named`,
-`/GoToR`, `/Launch`, `/JavaScript`, `/SetOCGState` or `/ResetForm`
-dictionary. Local `/GoTo` dictionaries support named destinations,
+`/GoToR`, `/Launch`, `/JavaScript`, `/SetOCGState`, `/ResetForm` or
+`/SubmitForm` dictionary. Local `/GoTo` dictionaries support named destinations,
 page-reference arrays, and inline or indirect `/SD` structure destinations;
 `/URI` actions require an ASCII HTTP, HTTPS or mailto URI; `/Named` actions
 accept the four bounded viewer commands; `/GoToR` and `/Launch` actions are
-validated as above; `/JavaScript`, `/SetOCGState` and `/ResetForm` validate
-their referenced script, OCG and field objects. A referenced
-FileSpec object must be a dictionary with `/Type /Filespec` when present and a
-nonempty `/F` string.
+validated as above; `/JavaScript`, `/SetOCGState`, `/ResetForm` and
+`/SubmitForm` validate their referenced script, OCG, field and URL file
+specification objects. A referenced FileSpec object must be a dictionary with
+`/Type /Filespec` when present and a nonempty `/F` string; a referenced
+SubmitForm URL file specification must have `/FS /URL` and a nonempty `/F`
+string.
 Any accepted action dictionary may also carry `/Next` holding either one
 action dictionary, an indirect action object reference, or an array of 1
 through 64 action dictionaries and indirect references. Inline chain entries
@@ -459,11 +466,11 @@ dictionaries, arbitrary other actions and conflicting actions are rejected.
 {view}`, `goto num number` and named targets. `\pdfoutline` also accepts a user
 action dictionary as `\pdfoutline user{<< ... >>} count n {title}`, where the
 dictionary is a bounded `/GoTo`, `/URI`, `/Named`, `/GoToR`, `/Launch`,
-`/JavaScript`, `/SetOCGState` or `/ResetForm` action, with the same optional
-`/Next` chains, URI `/IsMap` flag and indirect script, OCG or field references
-as link actions. Local `/GoTo` user outlines support named destinations,
-page-reference arrays, emitted destination objects and inline or indirect `/SD`
-structure destinations.
+`/JavaScript`, `/SetOCGState`, `/ResetForm` or `/SubmitForm` action, with the
+same optional `/Next` chains, URI `/IsMap` flag and indirect script, OCG, field
+and URL file specification references as link actions. Local `/GoTo` user
+outlines support named destinations, page-reference arrays, emitted destination
+objects and inline or indirect `/SD` structure destinations.
 `\pdfsetmatrix` transforms link
 rectangles and destinations for translation, scaling, rotation, reflection
 and nested
@@ -573,23 +580,24 @@ values whose indirect references are relocated, including widget and
 appearance entries such as `/F`, `/Ff`, `/FT`, `/AS`, `/T`, `/BS` and `/AP`.
 `/A` and `/AA` accept direct action dictionaries or generation-zero action
 object references using the supported action grammar above, including
-`/ResetForm`; `/AA` is a bounded dictionary of 1 through 32 standard
-annotation events (`D`, `E`, `U`, `X`, `PO`, `PC`, `PV`, `PI`, `K`, `F`, `V`,
+`/ResetForm` and `/SubmitForm`; `/AA` is a bounded dictionary of 1 through 32
+standard annotation events (`D`, `E`, `U`, `X`, `PO`, `PC`, `PV`, `PI`, `K`, `F`, `V`,
 `C`, `Fo` and `Bl`). The braced operand is limited to 64 KiB. `\pdflastannot` returns the
 last annotation's source object number. Annotations in copied boxes ship for
 every copy, annotations inside repeated leaders are suppressed, and PDF forms
 reject annotations, matching pdfTeX. Per-page and job annotation counts share
 the 8191 and 65535 link limits. `\pdfannot` requires PDF output and recapture
 of older formats for the new primitives; real `ocgx2`/`pdfbase` widget
-annotations with `/ResetForm` actions and form appearance resources are
-supported. Within each page `/Annots` array, generic `\pdfannot` annotations
-are listed before link annotations regardless of source order, preserving
+annotations with `/ResetForm` or `/SubmitForm` actions and form appearance
+resources are supported. Within each page `/Annots` array, generic `\pdfannot`
+annotations are listed before link annotations regardless of source order, preserving
 creation order within each group; this matches pdfTeX and keeps widget field
 order stable. Real `ocgx2` mouse triggers using `D`, `E`, `U` or `X` widget
 additional actions, `/SetOCGState` links and widget triggers, mouse-up links
 and `/AcroForm` field registration are supported. Hyperref `\begin{Form}`
 widget links using `\pdfstartlink user{}` emit their field dictionaries,
-appearance references, action dictionaries and `/Fo`/`Bl` focus and blur
+appearance references, action dictionaries, `/SubmitForm` submission buttons
+(`/FS /URL` file specifications, fields and flags) and `/Fo`/`Bl` focus and blur
 additional actions end to end.
 
 `\pdfinfo` supplies document information, including Unicode strings, explicit

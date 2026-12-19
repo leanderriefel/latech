@@ -532,3 +532,67 @@ fn pdfannot_accepts_widget_focus_and_blur_additional_actions() {
         "{widget}"
     );
 }
+
+#[test]
+fn pdfannot_submits_form_actions_with_fields_flags_and_indirect_objects() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\pdfobj reserveobjnum \edef\urlspec{\the\pdflastobj}
+\immediate\pdfobj useobjnum \urlspec {<< /FS /URL /F (https://example.com/annot-indirect) >>}
+\pdfobj reserveobjnum \edef\submitact{\the\pdflastobj}
+\immediate\pdfobj useobjnum \submitact {<< /Type /Action /S /SubmitForm /F \urlspec\space 0 R /Flags 514 >>}
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Btn /T (submit)
+    /A << /S /SubmitForm /F << /FS /URL /F (https://example.com/annot-direct) >> /Flags 256 >>}%
+  \edef\fieldref{\the\pdflastannot}%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Link
+    /A << /S /SubmitForm /F \urlspec\space 0 R /Fields [\fieldref\space 0 R] /Flags 28 >>}%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Link /A \submitact\space 0 R}%
+  \vrule width 1pt height 1pt}
+\end"#;
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let annotations = page_annotations(&objects, pages[0]);
+    assert_eq!(annotations.len(), 3, "{objects:?}");
+    let widget = &objects[&annotations[0]];
+    assert!(
+        widget.contains(&format!(
+            "/A << /S /SubmitForm /F << /FS /URL /F {} >> /Flags 256 >>",
+            pdf_hex(b"https://example.com/annot-direct")
+        )),
+        "{widget}"
+    );
+    let url_id = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            (body.contains("/FS /URL")
+                && body.contains(&format!(
+                    "/F {}",
+                    pdf_hex(b"https://example.com/annot-indirect")
+                )))
+            .then_some(id)
+        })
+        .expect("indirect SubmitForm URL file specification object");
+    let link = &objects[&annotations[1]];
+    assert!(
+        link.contains(&format!(
+            "/A << /S /SubmitForm /F {url_id} 0 R /Fields [ {} 0 R] /Flags 28 >>",
+            annotations[0]
+        )),
+        "{link}"
+    );
+    let action_id = parse_reference_after(&objects[&annotations[2]], " /A ");
+    assert!(
+        objects[&annotations[2]].contains(&format!("/A {action_id} 0 R")),
+        "{}",
+        objects[&annotations[2]]
+    );
+    let action = &objects[&action_id];
+    assert!(
+        action.contains("/S /SubmitForm")
+            && action.contains(&format!("/F {url_id} 0 R"))
+            && action.contains("/Flags 514"),
+        "{action}"
+    );
+}

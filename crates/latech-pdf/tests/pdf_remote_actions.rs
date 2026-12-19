@@ -525,7 +525,7 @@ fn indirect_actions_validate_references_and_filespec_objects() {
     assert!(
         error.contains("PDF action reference")
             && error.contains(
-                "unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch, /Named, /JavaScript or /SetOCGState)"
+                "unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch, /Named, /JavaScript, /SetOCGState, /ResetForm or /SubmitForm)"
             ),
         "{error}"
     );
@@ -778,7 +778,7 @@ fn indirect_local_actions_and_user_outlines_validate_references_and_actions() {
         ),
         (
             r"\pdfoutline user{<< /S /Sound /Sound (bell) >>} count 0 {Bad}",
-            "unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch, /Named, /JavaScript or /SetOCGState)",
+            "unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch, /Named, /JavaScript, /SetOCGState, /ResetForm or /SubmitForm)",
         ),
         (
             r"\pdfoutline user{(not a dictionary)} count 0 {Bad}",
@@ -1064,7 +1064,7 @@ fn launch_ismap_and_chained_actions_validate_bounds_and_references() {
         ),
         (
             "<< /S /URI /URI (https://example.com/) /Next << /S /Sound /Sound (bell) >> >>",
-            "unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch, /Named, /JavaScript or /SetOCGState)",
+            "unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch, /Named, /JavaScript, /SetOCGState, /ResetForm or /SubmitForm)",
         ),
     ] {
         let error = execution_error(&user(action));

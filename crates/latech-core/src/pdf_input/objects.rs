@@ -458,6 +458,16 @@ impl PdfObject {
         })
     }
 
+    /// Validate an indirect SubmitForm URL file specification dictionary.
+    pub fn submit_form_url(&self) -> Result<Rc<[u8]>, String> {
+        let Body::Plain(Value::Dict(dictionary)) = &self.body else {
+            return Err(
+                "PDF SubmitForm URL file specification object requires a dictionary".into(),
+            );
+        };
+        super::links::parse_submit_form_file_spec(dictionary)
+    }
+
     /// Validate a FileSpec object and return its non-empty `/F` file name.
     pub fn filespec_name(&self) -> Result<Rc<[u8]>, String> {
         let Body::Plain(Value::Dict(entries)) = &self.body else {

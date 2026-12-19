@@ -719,6 +719,7 @@ fn outline_target(target: PdfLinkTarget) -> PdfOutlineTarget {
         PdfLinkTarget::JavaScript(action) => PdfOutlineTarget::JavaScript(action),
         PdfLinkTarget::SetOcgState(action) => PdfOutlineTarget::SetOcgState(action),
         PdfLinkTarget::ResetForm(action) => PdfOutlineTarget::ResetForm(action),
+        PdfLinkTarget::SubmitForm(action) => PdfOutlineTarget::SubmitForm(action),
         PdfLinkTarget::Viewer(viewer) => PdfOutlineTarget::Viewer(viewer),
         PdfLinkTarget::ActionObject(_) => {
             unreachable!("direct action dictionaries never decode as indirect action objects")
