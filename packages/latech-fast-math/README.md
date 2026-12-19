@@ -106,7 +106,7 @@ argument consumes one token, as in `\frac12` or `x^2`.
 | Built-in aliases | `\varGamma`, `\Bbbk`, `\N`, `\Alpha`, `\empty`, `\darr`, `\lang`, `\rang`, `\clubs`, `\plusmn` |
 | Extended relations and operators | `\dblcolon`, `\coloneqq`, `\Coloneqq`, `\vcentcolon`, `\simcolon`, `\simcoloncolon`, `\approxcolon`, `\approxcoloncolon`, `\iff`, `\implies`, `\impliedby`, `\vdots`, `\llbracket`, `\lBrace`, `\minuso`, `\mapsfrom`, `\ulcorner`, `\argmax`, `\argmin`, `\injlim`, `\projlim`, `\plim`, `\varlimsup`, `\varliminf`, `\varinjlim`, `\varprojlim`, `\arcctg`, `\tg` |
 | Sized delimiters | `\bigl\langle x\bigr\rangle`, `\Big.`, `\bigm|`, `\Bigg(` |
-| Modular arithmetic | `a\bmod b`, `a\pmod{n^2}`, `a\mod b`, `a\pod x` |
+| Modular arithmetic | `a\bmod b`, `a\pmod{n^2}`, `a\mod b`, `a\pod x`, `\pod\frac12` |
 | Negation | `\not\in`, `\not=`, `\not b` |
 | Extended symbols and spacing | `\square`, `\blacksquare`, `\measuredangle`, `\therefore`, `\owns`, `\eqsim`, `\bigsqcup`, `\oiint`, `\space`, `\nobreakspace`, `\allowbreak`, `\tmspace+{3mu}{.1667em}`, `\colon`, `\dots`, `\dotso`, `\dotsc`, `\dotsb`, `\dotsm`, `\dotsi`, `\dotsx`, `\DOTSI`, `\DOTSB`, `\DOTSX` |
 | Local operator declarations | `\DeclareMathOperator{\rank}{rank}\rank A`, `\DeclareMathOperator*{\argmax}{arg\,max}\argmax_x f(x)` |
@@ -444,7 +444,11 @@ variants of `\big`, `\Big`, `\bigg`, and `\Bigg` size one delimiter at
 `\pmod` and `\pod` adding parentheses. Braced multi-token arguments keep their
 outer group flattened inside the parentheses or trailing argument, so
 `\pmod{a b}`, `\pod{a b}`, and `\mod{a b}` match KaTeX; empty and `\relax`
-arguments omit the empty row. `\not` overlays a slash on the next symbol where
+arguments omit the empty row. `\mod`, `\pmod`, and `\pod` expand like their
+KaTeX macros and consume one token or a brace group, so unbraced primitive
+arguments and script-only forms such as `\pod\frac12`, `\pmod\text{ab}`, and
+`\mod^2` follow KaTeX's expansion and spacing behavior. `\not` overlays a
+slash on the next symbol where
 possible, including a single grouped atom such as `\not{x}`, `\not{=}`, or
 `\not{\mathbf{x}}`, and otherwise places a combining slash before it; repeated
 `\not` commands accumulate slashes, and bare scripts attach to the slash as in
@@ -505,8 +509,9 @@ groups inside a label keep an empty `mrow` wrapper (`\operatorname{\text{}}`),
 and complex labels keep their nested MathML inside the identifier. Ordinary
 spaces inside a label disappear. Use `\,` for a thin space, `\;` or `\:` for
 larger spaces, or `\ ` for a word space. The browser draws explicit spaces
-with Unicode spacing characters. Labels that only use the older text-label
-commands, such as `\operatorname{\textdegree}`, keep their previous rendering.
+with Unicode spacing characters. Text-only control sequences such as
+`\textdegree` are rejected directly in math-mode labels; wrap them in a text
+command as in `\operatorname{\text{\textdegree}}` to match KaTeX.
 Operator fragments inside braced math arguments unwrap like KaTeX's
 single-child groups: `\sqrt{\operatorname@{x}}`,
 `\frac{\operatorname{x}}{y}`, `\overline{\sin}`,
@@ -766,7 +771,10 @@ replacements leave later text bars literal (`\Set{a|\text{b|c}}`), while
 `\Braket` and `\Set` still expand their active bar into `\middle` inside a
 plain text group and reject there as in KaTeX. Each macro accepts a braced
 group or one unbraced token; a missing argument raises a `ParseError`. Scripts
-attach to the whole padded bra-ket expression.
+attach to the whole padded bra-ket expression. Braced script bodies such as
+`\Set{^2}` and `\set{^2}` attach to an empty script base as in KaTeX, while
+script-only or unbraced argument-consuming bodies such as `\Set^2`, `\set^2`,
+`\Set\sqrt{x}`, and `\set\frac12` raise a `ParseError` as in KaTeX.
 
 ## Macro tools, aliases, and color shortcuts
 
@@ -984,11 +992,12 @@ phantom bodies, braced multi-token modular arguments, relation and integral
 script placement, empty-row scripts after `\notag`/`\nonumber`/`\html@mathml`,
 escaped control-symbol classes, text `\ordinarycolon` and ignored tag controls,
 multi-column `gathered` rows, and empty `gathered`/`alignedat` rows now follow
-KaTeX. `\mod`, `\pmod`, and `\pod` still use Latech's argument grouping for
-unbraced primitive control-word arguments such as `\pod\frac12` and
-`\pod\text{ab}`, and still reject script-only forms such as `\mod^2`, `\pod^2`,
-and `\pmod^2` that KaTeX parses with spacing quirks; `\Set^2` and `\set^2` are
-still accepted while KaTeX rejects them. The optional centered `[c]` position
+KaTeX. `\mod`, `\pmod`, and `\pod` now expand as KaTeX macros, including
+unbraced primitive arguments such as `\pod\frac12` and `\pod\text{ab}` and
+script-only forms such as `\mod^2`, `\pod^2`, and `\pmod^2`; `\Set` and `\set`
+reject script-only and unbraced argument-consuming bodies as in KaTeX, and
+text-only control sequences inside `\operatorname` labels reject unless wrapped
+in `\text`. The optional centered `[c]` position
 on `aligned` and `gathered` remains a Latech extension. Frozen script grouping
 for horizontal braces and box commands can also differ for unbraced `\relax`,
 as in `\underbrace\relax^2` and `\phantom\relax^2`, and for nonempty frozen
@@ -996,10 +1005,9 @@ arguments. Raw `|`, `\|`, `\%`, and `\_` keep their legacy frozen markup
 instead of KaTeX's upright bar or ord classification, and frozen raw `\,` and
 `\ ` spacing markup remains for differential compatibility. Pre-existing
 exploratory parity differences remain for a standalone literal `.` outside
-dot-command expressions, decimal or comma punctuation grouping across groups
-such as `1.2.3` and `1{.}2`, and the legacy `\operatorname{\textdegree}`
-fallback output. Native MathML spacing and glyph metrics can vary by browser
-and installed math fonts.
+dot-command expressions, and decimal or comma punctuation grouping across
+groups such as `1.2.3` and `1{.}2`. Native MathML spacing and glyph metrics
+can vary by browser and installed math fonts.
 
 ## Feature checks
 

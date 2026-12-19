@@ -838,6 +838,14 @@ function isControlWordLetter(code: number): boolean {
   return isLetter(code) || code === 64;
 }
 
+function isControlWord(name: string): boolean {
+  if (name.length === 0) return false;
+  for (let i = 0; i < name.length; i++) {
+    if (!isControlWordLetter(name.charCodeAt(i))) return false;
+  }
+  return true;
+}
+
 function isDigit(code: number): boolean {
   return code >= 48 && code <= 57;
 }
@@ -1892,8 +1900,6 @@ for (const markup of binRelMarkups) {
 
 const MOD_MARKUP = "<mrow><mi mathvariant=\"normal\">m</mi><mi mathvariant=\"normal\">o</mi>" +
   "<mi mathvariant=\"normal\">d</mi></mrow>";
-const MOD_OPEN = '<mo stretchy="false">(</mo>';
-const MOD_CLOSE = '<mo stretchy="false">)</mo>';
 const NOT_SLASH = '<mi mathvariant="normal">\u0338</mi>';
 
 function notSlashes(count: number): string {
@@ -2120,8 +2126,8 @@ const builtinMacroSources: Record<string, string> = Object.assign(Object.create(
   impliedby: "\\DOTSB\\;\\@impliedbyarrow\\;",
   "@ifstar": "\\@ifnextchar *{\\@firstoftwo{#1}}",
   Braket: "\\bra@ket{\\left\\langle}{\\,\\middle\\vert\\,}{\\,\\middle\\vert\\,}{\\right\\rangle}",
-  Set: "\\bra@set{\\left\\{\\@braketmed}{\\@braketthick\\middle\\vert\\@braketthick}{\\@braketthick\\middle\\Vert\\@braketthick}{\\@braketmed\\right\\}}",
-  set: "\\bra@set{\\{\\,}{\\mid}{}{\\,\\}}",
+  Set: "\\bra@set{\\left\\{\\@braketmed\\relax}{\\@braketthick\\relax\\middle\\vert\\@braketthick\\relax}{\\@braketthick\\relax\\middle\\Vert\\@braketthick\\relax}{\\@braketmed\\relax\\right\\}}",
+  set: "\\bra@set{\\{\\,\\relax}{\\mid}{}{\\,\\relax\\}}",
   lq: "`", rq: "'", aa: "\\r a", AA: "\\r A",
   angln: "{\\angl n}",
   dotsb: "\\cdots", dotsm: "\\cdots",
@@ -2142,6 +2148,9 @@ const builtinMacroSources: Record<string, string> = Object.assign(Object.create(
   "@hspace": "\\hskip #1\\relax",
   "@hspacer": "\\rule{0pt}{0pt}\\hskip #1\\relax",
   colon: "\\nobreak\\mskip2mu\\mathpunct{}\\mathchoice{\\mkern-3mu}{\\mkern-3mu}{}{}{:}\\mskip6mu\\relax",
+  pod: "\\allowbreak\\mathchoice{\\mkern18mu}{\\mkern8mu}{\\mkern8mu}{\\mkern8mu}(#1)",
+  pmod: "\\pod{{\\rm mod}\\mkern6mu#1}",
+  mod: "\\allowbreak\\mathchoice{\\mkern18mu}{\\mkern12mu}{\\mkern12mu}{\\mkern12mu}{\\rm mod}\\thinspace\\thinspace#1",
   simcolon: "\\mathrel{\\sim\\mathrel{\\mkern-1.2mu}\\vcentcolon}",
   simcoloncolon: "\\mathrel{\\sim\\mathrel{\\mkern-1.2mu}\\dblcolon}",
   approxcolon: "\\mathrel{\\approx\\mathrel{\\mkern-1.2mu}\\vcentcolon}",
@@ -2172,6 +2181,15 @@ const specialMacroNames = new Set([
   "\\braket", "\\Bra", "\\Ket", "\\bra@ket", "\\bra@set",
   "\\TextOrMath", "\\message", "\\errmessage", "\\show",
   "\\cdots", "\\dots", "\\dotso", "\\dotsc",
+]);
+
+const braketSetRejectedKinds = new Set<CommandKind>([
+  CommandKind.PlainFraction, CommandKind.Fraction, CommandKind.Sqrt,
+  CommandKind.Font, CommandKind.Accent, CommandKind.TextAccent,
+  CommandKind.Underline, CommandKind.Phantom, CommandKind.Stack,
+  CommandKind.Enclose, CommandKind.OperatorName, CommandKind.Text,
+  CommandKind.TextFont, CommandKind.Arrow, CommandKind.Field,
+  CommandKind.Verb, CommandKind.NoTag,
 ]);
 
 const dotsByToken: Record<string, string> = Object.assign(Object.create(null), {
@@ -2384,8 +2402,7 @@ function ensureMacroTables(): void {
     reserved.add(key);
   }
   for (const [name, count] of [["textcolor", 2], ["color", 1], ["colorbox", 2], ["fcolorbox", 3],
-    ["boxed", 1], ["overset", 2], ["underset", 2], ["stackrel", 2],
-    ["mod", 1], ["pmod", 1], ["pod", 1]] as const) {
+    ["boxed", 1], ["overset", 2], ["underset", 2], ["stackrel", 2]] as const) {
     const key = "\\" + name;
     controls.set(key, count);
     reserved.add(key);
@@ -2476,7 +2493,7 @@ registerCommandKind(["boxed"], CommandKind.Boxed);
 registerCommandKind(Object.keys(textBoxes), CommandKind.TextBox);
 registerCommandKind(["overset", "underset", "stackrel"], CommandKind.Stack);
 registerCommandKind(Object.keys(delimiterSizes), CommandKind.DelimiterSize);
-registerCommandKind(["bmod", "mod", "pmod", "pod"], CommandKind.Mod);
+registerCommandKind(["bmod"], CommandKind.Mod);
 registerCommandKind(["not"], CommandKind.Not);
 registerCommandKind(Object.keys(horizontalMarks), CommandKind.HorizontalMark);
 registerCommandKind(["underline"], CommandKind.Underline);
@@ -3841,6 +3858,22 @@ class MacroExpander {
       const right = this.takeArgument();
       const body = this.takeArgument();
       const one = name === "\\bra@set";
+      if (one && body.length === 1) {
+        const first = body[0]!;
+        const firstCode = first.text.charCodeAt(0);
+        if (first.text === "^" || first.text === "_") {
+          throw new ParseError("Expected a math argument", first.position);
+        }
+        if (firstCode === Code.Backslash) {
+          const raw = first.text.slice(1);
+          if (isControlWord(raw)) {
+            const kind = commandKinds[raw];
+            if (kind !== undefined && braketSetRejectedKinds.has(kind)) {
+              throw new ParseError("Expected a math argument", first.position);
+            }
+          }
+        }
+      }
       const textMask = one ? this.textModeMask(body) : undefined;
       const transformed: MacroToken[] = [];
       let used = false;
@@ -5144,35 +5177,10 @@ class Parser {
         }
         return { declaration: "not" };
       case CommandKind.Mod: {
-        if (name === "bmod") {
-          const space = muSpace(style <= MathStyle.Text ? 1 : 5, style);
-          return {
-            prefix: space + '<mo lspace="0.22em" rspace="0.22em">' + MOD_MARKUP + "</mo>",
-            atom: space,
-          };
-        }
-        const argument = this.readArgument(depth + 1, font, style);
-        const unwrapped = unwrapOuterRow(argument);
-        const elements = unwrapped === "" ? [] : topLevelElements(unwrapped);
-        const body = elements.length === 0 ? "" : elements.length > 1 ? unwrapped : argument;
-        if (name === "pod") {
-          return {
-            prefix: "<mspace></mspace>" + muSpace(style === MathStyle.Display ? 18 : 8, style) +
-              MOD_OPEN + body,
-            atom: MOD_CLOSE,
-          };
-        }
-        if (name === "mod") {
-          return {
-            prefix: "<mspace></mspace>" + muSpace(style === MathStyle.Display ? 18 : 12, style) +
-              MOD_MARKUP + muSpace(3, style) + muSpace(3, style),
-            atom: body,
-          };
-        }
+        const space = muSpace(style <= MathStyle.Text ? 1 : 5, style);
         return {
-          prefix: "<mspace></mspace>" + muSpace(style === MathStyle.Display ? 18 : 8, style) +
-            MOD_OPEN + MOD_MARKUP + muSpace(6, style) + body,
-          atom: MOD_CLOSE,
+          prefix: space + '<mo lspace="0.22em" rspace="0.22em">' + MOD_MARKUP + "</mo>",
+          atom: space,
         };
       }
       case CommandKind.OperatorName: {
@@ -8482,6 +8490,9 @@ class Parser {
         while (isSpace(source.charCodeAt(this.position))) this.position++;
       } else if (code === Code.Backslash) {
         const name = this.readControlName();
+        if (mode === "operator" && !isMathTextControl(name)) {
+          throw new ParseError("Unsupported text command \\" + shortName(name), start);
+        }
         const value = controls[name];
         if (value === undefined) {
           throw new ParseError("Unsupported text command \\" + shortName(name), start);
@@ -8844,6 +8855,15 @@ function isOperatorFragment(markup: string): boolean {
 
 function shortName(name: string): string {
   return name.length > 40 ? name.slice(0, 40) + "…" : name;
+}
+
+function isMathTextControl(name: string): boolean {
+  if (builtinMacros === undefined) ensureMacroTables();
+  const control = "\\" + name;
+  return commands[name] !== undefined || commandKinds[name] !== undefined ||
+    builtinMacros!.has(control) || specialMacroNames.has(control) ||
+    expansionControls!.get(control) !== undefined || reservedControls!.has(control) ||
+    delimiters[control] !== undefined;
 }
 
 /** Render a bare TeX math expression to standalone MathML. */

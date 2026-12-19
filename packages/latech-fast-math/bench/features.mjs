@@ -241,10 +241,10 @@ expectMath(String.raw`\bigm|`,
 
 expectMath(String.raw`a\pmod{n^2}`,
   '<mi>a</mi><mspace></mspace><mspace width="0.4444em"></mspace>' +
-  '<mo stretchy="false">(</mo><mrow><mi mathvariant="normal">m</mi>' +
+  '<mo stretchy="false" lspace="0" rspace="0">(</mo><mrow><mi mathvariant="normal">m</mi>' +
   '<mi mathvariant="normal">o</mi><mi mathvariant="normal">d</mi></mrow>' +
-  '<mspace width="0.3333em"></mspace><mrow><msup><mi>n</mi><mn>2</mn></msup></mrow>' +
-  '<mo stretchy="false">)</mo>');
+  '<mspace width="0.3333em"></mspace><msup><mi>n</mi><mn>2</mn></msup>' +
+  '<mo stretchy="false" lspace="0" rspace="0">)</mo>');
 expectMath(String.raw`a\bmod b`,
   '<mi>a</mi><mtext>\u200a</mtext><mo lspace="0.22em" rspace="0.22em">' +
   '<mrow><mi mathvariant="normal">m</mi><mi mathvariant="normal">o</mi>' +
@@ -256,13 +256,14 @@ expectMath(String.raw`\scriptstyle a\mod b`,
   '<mspace width="0.1952em"></mspace><mspace width="0.1952em"></mspace><mi>b</mi></mstyle>');
 expectMath(String.raw`a\pod x`,
   '<mi>a</mi><mspace></mspace><mspace width="0.4444em"></mspace>' +
-  '<mo stretchy="false">(</mo><mi>x</mi><mo stretchy="false">)</mo>');
+  '<mo stretchy="false" lspace="0" rspace="0">(</mo><mi>x</mi>' +
+  '<mo stretchy="false" lspace="0" rspace="0">)</mo>');
 expectMath(String.raw`a\pmod b^2`,
   '<mi>a</mi><mspace></mspace><mspace width="0.4444em"></mspace>' +
-  '<mo stretchy="false">(</mo><mrow><mi mathvariant="normal">m</mi>' +
+  '<mo stretchy="false" lspace="0" rspace="0">(</mo><mrow><mi mathvariant="normal">m</mi>' +
   '<mi mathvariant="normal">o</mi><mi mathvariant="normal">d</mi></mrow>' +
   '<mspace width="0.3333em"></mspace><mi>b</mi>' +
-  '<msup><mo stretchy="false">)</mo><mn>2</mn></msup>');
+  '<msup><mo stretchy="false" lspace="0" rspace="0">)</mo><mn>2</mn></msup>');
 expectMath(String.raw`\bmod^2`,
   '<mtext>\u200a</mtext><mo lspace="0.22em" rspace="0.22em">' +
   '<mrow><mi mathvariant="normal">m</mi><mi mathvariant="normal">o</mi>' +
@@ -506,9 +507,16 @@ expectError(String.raw`\cancel`, "Expected a math argument", 7);
 expectError(String.raw`\overset{a}`, "Expected a math argument", 11);
 expectError(String.raw`\big`, "Expected a delimiter", 4);
 expectError(String.raw`\big x`, "Invalid delimiter x", 5);
-expectError(String.raw`\pmod`, "Expected a math argument", 5);
-expectError(String.raw`\mod^2`, "Expected a math argument", 4);
-expectError(String.raw`\pod^2`, "Expected a math argument", 4);
+expectError(String.raw`\pmod`, "Incomplete macro or argument", 5);
+expectMath(String.raw`\mod^2`,
+  '<mspace></mspace><mspace width="0.6667em"></mspace><mrow>' +
+  '<mi mathvariant="normal">m</mi><mi mathvariant="normal">o</mi>' +
+  '<mi mathvariant="normal">d</mi></mrow><mtext>\u2009</mtext><mtext>\u2009</mtext>' +
+  "<msup><mrow></mrow><mn>2</mn></msup>");
+expectMath(String.raw`\pod^2`,
+  '<mspace></mspace><mspace width="0.4444em"></mspace>' +
+  '<msup><mo stretchy="false" lspace="0" rspace="0">(</mo>' +
+  '<mo stretchy="false" lspace="0" rspace="0">)</mo></msup><mn>2</mn>');
 expectError(String.raw`\text`, "Expected a text group", 5);
 expectMath(String.raw`\textbf x`, '<mtext mathvariant="bold">x</mtext>');
 expectError(String.raw`\text{a \dfrac12 b}`, "Unsupported text command \\dfrac", 8);
@@ -1270,8 +1278,7 @@ expectMath(String.raw`\operatorname{\left(x\right)}`,
 expectMath(String.raw`\operatorname{\sin x}`,
   OPERATOR_MI + OPERATOR_MI + 'sin</mi><mo lspace="0" rspace="0.166667em">\u2061</mo>' +
   '<mi mathvariant="normal">x</mi></mi>' + OPERATOR_CALL);
-expectMath(String.raw`\operatorname{\textdegree}`,
-  OPERATOR_MI + "°</mi>" + OPERATOR_CALL);
+expectError(String.raw`\operatorname{\textdegree}`, "Unsupported command \\textdegree", 14);
 expectMath(String.raw`\operatorname x`, OPERATOR_MI + "x</mi>" + OPERATOR_CALL);
 expectMath(String.raw`\operatorname\alpha`, OPERATOR_MI + "α</mi>" + OPERATOR_CALL);
 expectMath(String.raw`\operatorname1`, OPERATOR_MI + "1</mi>" + OPERATOR_CALL);
@@ -3647,16 +3654,19 @@ expectMath(String.raw`\hphantom{ab}`,
   '<mpadded height="0" depth="0"><mphantom aria-hidden="true"><mi>a</mi>' +
   "<mi>b</mi></mphantom></mpadded>");
 expectMath(String.raw`\pmod{a b}`,
-  '<mspace></mspace><mspace width="0.4444em"></mspace><mo stretchy="false">(</mo>' +
+  '<mspace></mspace><mspace width="0.4444em"></mspace>' +
+  '<mo stretchy="false" lspace="0" rspace="0">(</mo>' +
   '<mrow><mi mathvariant="normal">m</mi><mi mathvariant="normal">o</mi>' +
   '<mi mathvariant="normal">d</mi></mrow><mspace width="0.3333em"></mspace>' +
-  '<mi>a</mi><mi>b</mi><mo stretchy="false">)</mo>');
+  '<mi>a</mi><mi>b</mi><mo stretchy="false" lspace="0" rspace="0">)</mo>');
 expectMath(String.raw`\pod{a b}`,
-  '<mspace></mspace><mspace width="0.4444em"></mspace><mo stretchy="false">(</mo>' +
-  '<mi>a</mi><mi>b</mi><mo stretchy="false">)</mo>');
+  '<mspace></mspace><mspace width="0.4444em"></mspace>' +
+  '<mo stretchy="false" lspace="0" rspace="0">(</mo>' +
+  '<mi>a</mi><mi>b</mi><mo stretchy="false" lspace="0" rspace="0">)</mo>');
 expectMath(String.raw`\pod{}`,
-  '<mspace></mspace><mspace width="0.4444em"></mspace><mo stretchy="false">(</mo>' +
-  '<mo stretchy="false">)</mo>');
+  '<mspace></mspace><mspace width="0.4444em"></mspace>' +
+  '<mo stretchy="false" lspace="0" rspace="0">(</mo>' +
+  '<mo stretchy="false" lspace="0" rspace="0">)</mo>');
 expectMath(String.raw`\mod{a b}`,
   '<mspace></mspace><mspace width="0.6667em"></mspace><mrow>' +
   '<mi mathvariant="normal">m</mi><mi mathvariant="normal">o</mi>' +
@@ -3689,6 +3699,29 @@ expectMath(String.raw`\begin{gathered}a&b\\c&d\end{gathered}`,
   "</mtr></mtable>");
 expectMath(String.raw`\begin{gathered}\end{gathered}`,
   '<mtable scriptlevel="0" displaystyle="true"><mtr><mtd></mtd></mtr></mtable>');
+
+expectMath(String.raw`\pod\frac12`,
+  '<mspace></mspace><mspace width="0.4444em"></mspace>' +
+  '<mo stretchy="false" lspace="0" rspace="0">(</mo><mfrac>' +
+  '<mo stretchy="false" lspace="0" rspace="0">)</mo><mn>1</mn></mfrac><mn>2</mn>');
+expectMath(String.raw`\pmod\text{ab}`,
+  '<mspace></mspace><mspace width="0.4444em"></mspace>' +
+  '<mo stretchy="false" lspace="0" rspace="0">(</mo><mrow>' +
+  '<mi mathvariant="normal">m</mi><mi mathvariant="normal">o</mi>' +
+  '<mi mathvariant="normal">d</mi></mrow><mspace width="0.3333em"></mspace>' +
+  '<mtext>)</mtext><mrow><mi>a</mi><mi>b</mi></mrow>');
+expectMath(String.raw`\Set{^2}`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" rspace="0">{</mo>' +
+  '<mtext>\u2005</mtext><msup><mrow></mrow><mn>2</mn></msup><mtext>\u2005</mtext>' +
+  '<mo fence="true" stretchy="true" symmetric="true" form="postfix" lspace="0" rspace="0">}</mo></mrow>');
+expectMath(String.raw`\set{^2}`,
+  '<mo stretchy="false" lspace="0" rspace="0">{</mo>' +
+  '<mtext style="width:0.166667em">\u2009</mtext><msup><mrow></mrow><mn>2</mn></msup>' +
+  '<mtext style="width:0.166667em">\u2009</mtext>' +
+  '<mo stretchy="false" lspace="0" rspace="0">}</mo>');
+expectError(String.raw`\Set^2`, "Expected a math argument", 4);
+expectError(String.raw`\set^2`, "Expected a math argument", 4);
+expectError(String.raw`\Set\sqrt{x}`, "Expected a math argument", 4);
 
 const internalSymbolNames = [
   "@gvertneqq", "@lvertneqq", "@ngeqq", "@ngeqslant", "@nleqq", "@nleqslant",
@@ -5472,6 +5505,89 @@ const gatheredAlignedatParityCases = [
   "\\begin{alignedat}{2}a&=b\\end{alignedat}",
 ];
 
+const modularCommandMacroParityCases = [
+  "\\mod^2", "\\mod_1", "\\mod_1^2", "\\mod ^2", "\\mod{}^2", "\\mod^2 x", "\\mod_1^2 x",
+  "\\pmod^2", "\\pmod_1", "\\pmod_1^2", "\\pmod ^2", "\\pmod^2 x", "\\pmod_1^2 x",
+  "\\pod^2", "\\pod_1", "\\pod_1^2", "\\pod ^2", "\\pod^2 x", "\\pod_1^2 x",
+  "\\pod\\frac12", "\\pod\\frac{a}{b}", "\\pmod\\frac12", "\\pmod\\frac{a}{b}",
+  "\\mod\\frac12", "\\mod\\frac{a}{b}", "\\pod\\text{ab}", "\\pod\\text{a b}",
+  "\\pmod\\text{ab}", "\\pmod\\text{a b}", "\\mod\\text{ab}", "\\mod\\text{a b}",
+  "\\pod\\sqrt{x}", "\\pmod\\sqrt{x}", "\\mod\\sqrt{x}",
+  "\\pod\\alpha", "\\pmod\\alpha", "\\mod\\alpha",
+  "\\pod\\frac12^2", "\\pmod\\frac12^2", "\\mod\\frac12^2",
+  "\\pod\\text{ab}^2", "\\pmod\\text{ab}^2",
+  "\\scriptstyle\\mod^2", "\\displaystyle\\pod^2", "\\scriptscriptstyle\\pmod_1^2",
+  "x+\\pod\\frac12+y", "\\pmod{\\pod{a}}", "\\pod{a\\pmod b}", "\\mod\\frac{a}{b}^2",
+  "\\def\\m{mod}\\m^2", "\\pod\\relax^2", "\\pmod\\relax^2", "\\mod\\relax^2",
+];
+
+const braketSetBodyParityCases = [
+  "\\Set{^2}", "\\Set{_2}", "\\Set{_1^2}", "\\set{^2}", "\\set{_2}", "\\set{_1^2}",
+  "\\Set{x^2}", "\\Set x^2", "\\Set{{^2}}", "\\set x^2", "\\set{{^2}}",
+  "\\Set{\\frac12}^2", "\\set{\\frac{a}{b}}^2", "\\Set{\\sqrt{x}}^2", "\\set{\\sqrt{x}}_i",
+  "\\Set{\\mathbf{x}}_i", "\\Set{\\text{a b}}^2", "\\set{\\alpha}^2",
+  "\\Set{a|b}^2", "\\set{a|b}^2", "\\Set{}^2", "\\set{}^2", "\\Set\\alpha^2", "\\set\\sum^2",
+];
+
+const operatorNameValidTextControlParityCases = [
+  "\\operatorname{\\text{\\textdegree}}", "\\operatorname{\\text{a\\textdegree b}}",
+  "\\operatorname{\\degree}", "\\operatorname{\\S}", "\\operatorname{\\P}",
+  "\\operatorname{\\pounds}", "\\operatorname{\\yen}", "\\operatorname{\\checkmark}",
+  "\\operatorname{\\textcopyright}", "\\operatorname{\\textregistered}",
+  "\\operatorname{\\text{\\i}}", "\\operatorname{\\text{\\j}}", "\\operatorname{\\text{\\ss}}",
+  "\\operatorname{\\text{a b}}", "\\operatorname*{\\text{argmax}}",
+];
+
+const modularCommandMacroErrorParityCases = [
+  ["{\\mod}^2", false], ["{\\mod}^2", true],
+  ["\\mod{", false], ["\\pod{", false], ["\\pmod{", false],
+  ["\\mod{a", false], ["\\pod{a b", false], ["\\pmod{a b", false],
+  ["\\mod\\unknown", false], ["\\pod\\unknown", false], ["\\pmod\\unknown", false],
+  ["\\mod^2\\unknown", false], ["\\pod^2\\unknown", false], ["\\pmod^2\\unknown", false],
+  ["\\mod\\frac", false], ["\\pod\\frac", false], ["\\pmod\\frac", false],
+  ["\\mod\\frac12\\right)", false], ["\\pmod{\\unknown}", false], ["\\pod{a\\unknown}", false],
+];
+
+const braketSetBodyErrorParityCases = [
+  ["\\Set^2", false], ["\\Set_2", false], ["\\Set^2 x", false], ["\\Set_2 x", false],
+  ["\\Set ^2", false], ["\\Set _2", false], ["\\set^2", false], ["\\set_2", false],
+  ["\\set^2 x", false], ["\\set_2 x", false], ["\\set ^2", false], ["\\set _2", false],
+  ["\\Set{^}", false], ["\\Set{_}", false], ["\\set{^}", false], ["\\set{_}", false],
+  ["\\Set\\frac12", false], ["\\Set\\frac{a}{b}", false],
+  ["\\set\\frac12", false], ["\\set\\frac{a}{b}", false],
+  ["\\Set\\sqrt{x}", false], ["\\Set\\sqrt2", false],
+  ["\\set\\sqrt{x}", false], ["\\set\\sqrt2", false],
+  ["\\Set\\hat{x}", false], ["\\set\\hat{x}", false],
+  ["\\Set\\mathbf{x}", false], ["\\set\\mathrm{x}", false],
+  ["\\Set\\overline{x}", false], ["\\Set\\underline{x}", false],
+  ["\\Set\\operatorname{x}", false], ["\\Set\\phantom{x}", false],
+  ["\\Set\\overset{a}{b}", false], ["\\Set\\cancel{x}", false],
+  ["\\Set\\text{x}", false], ["\\Set\\textbf{x}", false], ["\\Set\\xleftarrow{x}", false],
+  ["\\Set\\frac12", true], ["\\set^2", true], ["\\Set\\sqrt{x}", true],
+];
+
+const operatorNameTextControlErrorParityCases = [
+  ["\\operatorname{\\textdegree}", false], ["\\operatorname{\\textdegree x}", false],
+  ["\\operatorname{\\textdegree}^2", false], ["\\operatorname{\\textdegree}_1", false],
+  ["\\operatorname*{\\textdegree}", false], ["\\operatornamewithlimits{\\textdegree}", false],
+  ["\\operatorname{\\textemdash}", false], ["\\operatorname{\\textendash}", false],
+  ["\\operatorname{\\textbackslash}", false], ["\\operatorname{\\textbackslash x}", false],
+  ["\\operatorname{\\textbar}", false], ["\\operatorname{\\textbardbl}", false],
+  ["\\operatorname{\\textbraceleft}", false], ["\\operatorname{\\textbraceright}", false],
+  ["\\operatorname{\\textdagger}", false], ["\\operatorname{\\textdaggerdbl}", false],
+  ["\\operatorname{\\textdollar}", false], ["\\operatorname{\\textless}", false],
+  ["\\operatorname{\\textgreater}", false], ["\\operatorname{\\textquotedblleft}", false],
+  ["\\operatorname{\\textquotedblright}", false], ["\\operatorname{\\textquoteleft}", false],
+  ["\\operatorname{\\textquoteright}", false], ["\\operatorname{\\textsterling}", false],
+  ["\\operatorname{\\textunderscore}", false], ["\\operatorname{\\textasciicircum}", false],
+  ["\\operatorname{\\textasciitilde}", false],
+  ["\\operatorname{\\i}", false], ["\\operatorname{\\i x}", false], ["\\operatorname{\\j}", false],
+  ["\\operatorname{\\ss}", false], ["\\operatorname{\\ae}", false], ["\\operatorname{\\oe}", false],
+  ["\\operatorname{\\o}", false], ["\\operatorname{\\O}", false], ["\\operatorname{\\AE}", false],
+  ["\\operatorname{\\OE}", false], ["\\operatorname{a\\textdegree b}", false],
+  ["\\operatorname{a\\i b}", false], ["\\operatorname{\\textdegree x}", true],
+];
+
 const spacingCommandErrorParityCases = [
   ["\\@hspace", false],
   ["\\@hspace{1pt", false],
@@ -5608,7 +5724,9 @@ errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParit
   ...genfracArgumentErrorParityCases, ...letSpillErrorParityCases,
   ...genfracSizeErrorParityCases, ...spacingCommandErrorParityCases,
   ...tagInternalErrorParityCases, ...tableArgumentErrorParityCases,
-  ...compatibilitySlice21ErrorParityCases);
+  ...compatibilitySlice21ErrorParityCases,
+  ...modularCommandMacroErrorParityCases, ...braketSetBodyErrorParityCases,
+  ...operatorNameTextControlErrorParityCases);
 displayParityCases.push(...textLigatureDisplayParityCases, ...tagInternalDisplayParityCases);
 
 const parityCases = [
@@ -5658,6 +5776,9 @@ const parityCases = [
   ...controlSymbolParityCases,
   ...textControlParityCases,
   ...gatheredAlignedatParityCases,
+  ...modularCommandMacroParityCases,
+  ...braketSetBodyParityCases,
+  ...operatorNameValidTextControlParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,
