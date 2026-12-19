@@ -75,25 +75,28 @@ log. See the [local replay command](../docs/CONFORMANCE.md#pinned-upstream-input
 
 The reviewed LaTeX2e base cases use their pinned kernel, firstaid, expl3,
 Unicode, and validation support. The `l3build-latex2e-base` adapter verifies
-and extracts one runtime for cases with identical inputs in a run. It builds
-fresh native and reference formats from that runtime. Each engine runs two
-passes per case and must match the complete original baseline; reviewed
-diagnostic cases require nonzero exits and others zero. Cases reviewed for
-layout use native `--typeset` replay. A case that requires persistent native
-auxiliary output receives permission to replace its own `.aux` file. See the
-exact cases and local opt-in commands in
+and extracts one runtime for cases with identical inputs in a run. It stages
+the base `checksuppfiles` support set without `regression-test.cfg` and uses
+base, AMSFonts `cmextra`, and `jknappen/ec` metrics from the supplied TeX
+installation. It builds fresh native and reference formats from that runtime.
+Each engine runs two passes per case and must match the complete original
+baseline; reviewed diagnostic cases require nonzero exits and others zero.
+Cases reviewed for layout use native `--typeset` replay. A case that requires
+persistent native outputs receives permission to replace only its declared
+generated package, class, input, or `.aux` files. See the exact cases and local
+opt-in commands in
 [CONFORMANCE.md](../docs/CONFORMANCE.md#pinned-upstream-inputs).
 
 The `l3build-latex2e-1run`, `l3build-latex2e-lthooks`,
-`l3build-latex2e-ltcmd`, and `l3build-latex2e-lttemplates` adapters replay 39
+`l3build-latex2e-ltcmd`, and `l3build-latex2e-lttemplates` adapters replay 50
 reviewed one-pass cases from the pinned `config-1run.lua`,
 `config-lthooks.lua`, `config-ltcmd.lua`, and `config-lttemplates.lua` base
-configurations. The `l3build-latex2e-lthooks2` adapter adds three reviewed
+configurations. The `l3build-latex2e-lthooks2` adapter adds four reviewed
 two-pass cases from `config-lthooks2.lua` and its helper tree. Each catalog
 entry records its exact `base/build.lua + build-config.lua + config`
-combination, run count, and nested or support-directory file set. Alternative
-base configurations stage the declared `checksuppfiles` support, including
-`test2e.tex` without `regression-test.cfg`, so cases using
+combination, run count, and nested or support-directory file set. The base,
+lthooks, and lthooks2 profiles stage the declared `checksuppfiles` support,
+including `test2e.tex` without `regression-test.cfg`, so cases using
 `regression-test.tex` retain the upstream l3build header. Both engines must
 complete every declared pass and match the complete original normalized
 `.tlg`; reviewed diagnostic cases require nonzero exits, and two cases use

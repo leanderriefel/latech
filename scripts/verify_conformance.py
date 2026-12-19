@@ -212,6 +212,7 @@ class RunnerContracts(unittest.TestCase):
         self.assertIn("regression-test.tex", support_patterns)
         self.assertIn("test2e.tex", support_patterns)
         expected = {
+            "l3build-latex2e-base": (None, "base/build.lua + build-config.lua", 2, "testfiles", (("support", support_patterns), ("base/testfiles/helpers", ("*",)))),
             "l3build-latex2e-1run": ("config-1run.lua", "base/build.lua + build-config.lua + base/config-1run.lua", 1, "testfiles-1run", None),
             "l3build-latex2e-lthooks": ("config-lthooks.lua", "base/build.lua + build-config.lua + base/config-lthooks.lua", 1, "testfiles-lthooks", (("support", support_patterns), ("base/testfiles-lthooks/helpers", ("**/*",)))),
             "l3build-latex2e-lthooks2": ("config-lthooks2.lua", "base/build.lua + build-config.lua + base/config-lthooks2.lua", 2, "testfiles-lthooks2", (("support", support_patterns), ("base/testfiles-lthooks2/helpers", ("**/*",)))),
@@ -240,17 +241,25 @@ class RunnerContracts(unittest.TestCase):
                     self.assertEqual(adapter["l3build"].get("typeset", False), review.typeset)
                     self.assertEqual(adapter["l3build"].get("diagnostics", False), review.diagnostics)
                     reviewed += 1
-        self.assertGreaterEqual(reviewed, 338)
+        self.assertGreaterEqual(reviewed, 394)
         for source, expected in {
             "base/testfiles/github-0102.lvt": (True, False, ["github-0102.aux"]),
             "base/testfiles/github-0199.lvt": (False, True, []),
             "base/testfiles/tlb0002a.lvt": (True, True, ["tlb0002a.aux"]),
+            "base/testfiles/github-0626.lvt": (False, False, ["github-0626-1.tex", "github-0626-2.tex", "github-0626.aux", "github-0626-2.aux"]),
+            "base/testfiles/github-0735.lvt": (False, True, ["github-0735.aux"]),
+            "base/testfiles/github-1641.lvt": (True, True, ["github-1641.aux"]),
+            "base/testfiles/tlb0438.lvt": (True, True, ["tlb0438.aux"]),
+            "base/testfiles/tlb2004.lvt": (False, False, []),
             "base/testfiles-1run/github-1238.lvt": (False, False, []),
             "base/testfiles-lthooks/github-0675.lvt": (False, False, []),
             "base/testfiles-lthooks/lthooks-001.lvt": (False, False, []),
             "base/testfiles-lthooks/lthooks-005.lvt": (False, True, []),
             "base/testfiles-lthooks/github-0818.lvt": (False, True, []),
+            "base/testfiles-lthooks/filehook-012.lvt": (False, True, []),
+            "base/testfiles-lthooks/lthooks-018.lvt": (False, False, []),
             "base/testfiles-lthooks2/lthooks2-005.lvt": (False, False, []),
+            "base/testfiles-lthooks2/ltpara-004.lvt": (False, True, ["ltpara-004.aux"]),
             "base/testfiles-ltcmd/github-0569.lvt": (False, True, []),
             "base/testfiles-ltcmd/ltcmd002.lvt": (True, True, []),
             "base/testfiles-lttemplates/lttemplates005.lvt": (True, True, []),

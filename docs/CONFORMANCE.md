@@ -219,10 +219,10 @@ its complete 17-line `.tlg`, including its configuration-file check and both
 intentional diagnostic contexts. The LaTeX3 `m3plain002.lvt` adapter checks
 recovery from an explicit error and the five group-restoration records that
 follow it. One-pass source-format adapters cover 100 LaTeX3 macro cases.
-Reviewed adapters cover 176 LaTeX2e base cases, 20 AMSMath cases, and 42 cases
+Reviewed adapters cover 220 LaTeX2e base cases, 20 AMSMath cases, and 54 cases
 in five additional LaTeX2e base configurations. Together with the three
-source/protocol adapters above, 341 of the 1,961 upstream entries have reviewed
-execution adapters; the other 1,620 upstream entries still await adapters.
+source/protocol adapters above, 397 of the 1,961 upstream entries have reviewed
+execution adapters; the other 1,564 upstream entries still await adapters.
 TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -453,7 +453,11 @@ unpacks the pinned base and firstaid sources, uses that repository's pinned expl
 Unicode data and unchanged `test2e` support, and builds the real source format.
 It stages the reviewed l3build `checkinit` install-file set from the unpacked
 runtime and the pinned check-support files into each engine workspace without
-overwriting job-support files or the case input. Native transcript extraction
+overwriting job-support files or the case input. The check-support set matches
+the base `checksuppfiles` list and omits `regression-test.cfg`, so cases using
+`regression-test.tex` retain the upstream header. The supplied TeX installation
+provides the base, AMSFonts `cmextra`, and `jknappen/ec` metrics; the setup
+record lists their hashes. Native transcript extraction
 for these reviewed one- and two-pass l3build suites preserves TeX input file
 markers as well as message, write, diagnostic and recovered error events, so
 complete `.tlg` frames compare through the pinned upstream normalizer. It
@@ -485,19 +489,27 @@ also checks the following original logs.
   cases run with `run-format --typeset` and have the same case-local auxiliary
   grant. The contract still compares their log output.
 
-The reviewed base suite now records 176 cases. The 43 earlier additions
+The reviewed base suite now records 220 cases. The 43 earlier additions
 covered diagnostic recovery, class and package loading, rollback, option
-handling, counters, callbacks and two typeset log replays. The newest 115
+handling, counters, callbacks and two typeset log replays. The next 115
 cover further typeset paragraph, box and shipout logs through
 `run-format --typeset`: 74 normal-exit and 27 diagnostic-exit typeset replays
-with their own `.aux` grant, plus 14 non-typeset diagnostic-recovery cases.
+with their own `.aux` grant, plus 14 non-typeset logs (13 diagnostic-recovery
+cases and `tlb2004`, which now replays its normal no-error exit with the
+supplied EC metrics). The newest 44 add 16 `filecontents` package, class and
+input generation cases (three diagnostic-exit; two also grant `.aux`), 24
+`--typeset` replays (18 normal-exit and six diagnostic-exit), two further
+diagnostic-recovery logs (`github-0735`, `sockets-000`), one managed-`.aux`
+label log (`tlb-label-001`), and one ordinary log (`sx237381`). Forty-two grant
+only case-local managed outputs; `github-0735`, `sockets-000`, and
+`tlb-label-001` use `regression-test.tex` without `regression-test.cfg`.
 The catalog records each exact reviewed path and hash.
 
-Five additional LaTeX2e base configurations record 42 more reviewed cases:
-39 one-pass cases in four configurations and three two-pass cases in
+Five additional LaTeX2e base configurations record 54 more reviewed cases:
+50 one-pass cases in four configurations and four two-pass cases in
 `l3build-latex2e-lthooks2`. Each profile names and stages its pinned
 configuration file, `testsuppdir` support set, and declared `checksuppfiles`
-support. Alternative base configurations stage `test2e.tex` and
+support. The base, lthooks, and lthooks2 profiles stage `test2e.tex` and
 `regression-test.tex` without `regression-test.cfg`, so cases that start with
 `regression-test.tex` retain the upstream l3build header. Both native and live
 pdfTeX must complete every declared pass with the complete original normalized
@@ -507,15 +519,20 @@ pdfTeX must complete every declared pass with the complete original normalized
   and one run with the base helpers for `github-1238` and `github-1238b`.
 - `l3build-latex2e-lthooks` uses `base/config-lthooks.lua`,
   `base/testfiles-lthooks`, one run, and that directory's nested helpers for
-  28 reviewed cases. They cover file hooks, command and environment hooks,
-  hook rules, ordering, labels, one-shot code, and nested hook debugging;
-  `github-0818`, `lthooks-005`, `lthooks-019`, and `lthooks-024` recover
-  intentional diagnostics.
+  39 reviewed cases. They cover file hooks, command and environment hooks,
+  hook rules, ordering, labels, one-shot code, and nested hook debugging. The
+  newest 11 add `filehook-002`, `filehook-007`, `filehook-009`, `filehook-011`,
+  and `filehook-012`, command-hook loading-order cases `ltcmdhooks-006` and
+  `ltcmdhooks-007`, `github-0888`, `github-1591`, `lthooks-018`, and
+  `shipout-000`; `github-0818`, `lthooks-005`, `lthooks-019`, `lthooks-024`,
+  `filehook-012`, `github-1591`, `ltcmdhooks-006`, and `ltcmdhooks-007`
+  recover intentional diagnostics.
 - `l3build-latex2e-lthooks2` uses `base/config-lthooks2.lua`,
   `base/testfiles-lthooks2`, two runs, search-enabled configuration, and that
-  directory's helpers for `lthooks2-004`, `lthooks2-005`, and `lthooks2-006`.
-  All three exit zero and check undeclared-hook state, initialization, and
-  ordered hook updates.
+  directory's helpers for `lthooks2-004`, `lthooks2-005`, `lthooks2-006`, and
+  `ltpara-004`. The first three exit zero and check undeclared-hook state,
+  initialization, and ordered hook updates; `ltpara-004` recovers intentional
+  diagnostics and may replace its own `ltpara-004.aux`.
 - `l3build-latex2e-ltcmd` uses `base/config-ltcmd.lua`,
   `base/testfiles-ltcmd`, one run, and the repository `support` directory for
   `github-0569`, `github-0639`, `github-0876`, `github-1009`, `ltcmd002`, and
