@@ -188,9 +188,13 @@ sits to the right. Brackets reject limit controls and optional dimensions.
 `\phantom` reserves all dimensions of its hidden body. `\hphantom` keeps
 only the width, and `\vphantom` keeps the height and depth. `\smash` and
 `\smash[tb]` display the body with zero height and depth. Use `\smash[t]`
-to clear only the height or `\smash[b]` to clear only the depth. Group a
+to clear only the height or `\smash[b]` to clear only the depth. KaTeX's
+optional bracket parsing is followed for other bracket contents as well:
+repeated `t` or `b` letters set the corresponding flag, while empty brackets
+or any other content produce a plain `<mpadded>` with neither flag. Group a
 box command and its argument to attach a script to the box itself, as in
-`{\phantom{x}}^2`.
+`{\phantom{x}}^2`. Phantoms and `\smash` are also accepted inside text
+groups, where their bodies stay in text mode.
 
 `\mathrm` sets Latin letters upright. `\text` accepts plain text groups
 with escaped TeX punctuation, such as `\text{A \& B}`, and spacing controls
@@ -350,18 +354,29 @@ inside italic text, and `\text` clears italic shape while keeping the current
 bold weight and font family. Text groups also accept `\textcolor` and `\color`,
 `\colorbox`, `\fcolorbox`, `\fbox`, `\raisebox`, `\reflectbox`, `\sout`,
 `\textcircled`, `\underline`, and `\hbox`, with the same MathML wrappers as
-their math-mode forms. As in KaTeX, most text arguments can be a single token
-without braces, as in `\text{a \textbf b}` or `\text{a \fbox b}`. Inside text
+their math-mode forms. Text groups also accept KaTeX's `\rule` with its
+optional shift, `\phantom`, `\vphantom`, `\hphantom`, `\smash` with its
+optional bracket, `\mathllap`, `\mathrlap`, `\mathclap`, `\pmb`, the sizing
+declarations `\tiny` through `\Huge`, and the style declarations
+`\displaystyle`, `\textstyle`, `\scriptstyle`, and
+`\scriptscriptstyle`. Empty braced groups inside nonempty text emit an
+empty `mrow` and break ligature runs, as in `\text{-{}-}`, `\text{{}x}`, and
+`\text{x{}y}`; top-level empty text groups keep the legacy flattened
+`mtext` form described under errors and limits. As in KaTeX, most text
+arguments can be a single token without braces, including top-level calls
+such as `\text x`, `\textbf x`, and `\hbox x`, nested calls such as
+`\text{a \textbf b}` or `\text{a \fbox b}`, and unbraced text-font
+arguments to text accents such as `\text{\'\textbf{x}}`. Inside text
 groups, `$...$` and `\(...\)` switch back to text-style math, and LaTeX text
 accents `\'`, `` \` ``, `\^`, `\~`, `\=`, `\u`, `\.`, `\"`, `\c`, `\r`, `\H`,
 and `\v` accent the next token or group, as in `\text{\'{e}}`. The same
 accent commands also work directly in math mode, as in `\'{e}`, `\~x`,
-`\u g`, `\c c`, and `\H o`. They accept a braced group or one primitive math
+`\u g`, `\c c`, and `\H o`. They accept a braced group or one primitive
 token such as a symbol, fraction, font command, or text group; structural
 commands such as `\sqrt` or `\left` are rejected. Scripts attach to the
 accented base (`\'x^2`). As in KaTeX, control-symbol accents such as `\'`
-do not skip following spaces, while control-word accents such as `\u` do.
-The declarations `\rm`, `\sf`,
+do not skip following spaces in text groups, while control-word accents such
+as `\u` do (and consume the following token). The declarations `\rm`, `\sf`,
 `\tt`, `\bf`, `\it`, and `\cal` apply a math-font variant to the rest of the
 current text group; text family, weight, and shape take precedence when both
 are active.
@@ -372,7 +387,10 @@ of the current list or group. `\colorbox{yellow}{a b}` sets a background, and
 `\boxed` draw a box around text or math. `\angl` adds an actuarial angle.
 Color arguments accept CSS color names or 3, 4, 6, or 8 digit hexadecimal
 values, with an optional leading `#`; a six digit value without `#` gains one.
-Other forms raise a `ParseError`.
+An unbraced color argument consumes one token, as in KaTeX, so
+`\textcolor r{x}`, `\color r x`, `\colorbox r{x}`, and `\fcolorbox r b{x}`
+work; multi-letter unbraced names consume only their first token. Other forms
+raise a `ParseError`.
 
 `\cancel`, `\bcancel`, `\xcancel`, `\sout`, and `\phase` enclose math with the
 corresponding strike or phasor notation. `\overset` and `\stackrel` stack one
@@ -500,21 +518,26 @@ and limit operators to control script placement.
 `\kern`, `\mkern`, `\hskip`, and `\mskip` insert an explicit horizontal space.
 They take a signed decimal length, optionally in braces, and accept the length
 units `pt`, `bp`, `pc`, `mm`, `cm`, `in`, `em`, `ex`, `mu`, `px`, `sp`, `dd`,
-`cc`, `nd`, and `nc`. `\hspace{...}` and `\hspace*{...}` require braces; the
-starred form first emits a zero-size rule. `mu` widths scale with script and
-scriptscript style, and the other units follow the current math style
-multiplier. Widths that match TeX space multiples render as the corresponding
-Unicode space in `<mtext>`, matching KaTeX.
+`cc`, `nd`, and `nc`. Empty braces as a mandatory size argument are a zero
+length, as in `\kern{}`, `\mkern{}`, `\hskip{}`, `\mskip{}`, `\rule{}{}`,
+and `\raisebox{}{x}`; whitespace inside the braces is invalid.
+`\hspace{...}` and `\hspace*{...}` require braces and keep rejecting empty
+braces; the starred form first emits a zero-size rule. `mu` widths scale with
+script and scriptscript style, and the other units follow the current math
+style multiplier. Widths that match TeX space multiples render as the
+corresponding Unicode space in `<mtext>`, matching KaTeX.
 
 `\rule[shift]{width}{height}` draws a black rule with
 `mathbackground="black"`. A positive shift raises the rule; a negative shift
 also sets its `depth`. Rules and explicit spaces accept scripts and scale with
-script and scriptscript styles.
+script and scriptscript styles, and work inside text groups as well as math
+mode.
 
 `\mathllap`, `\mathrlap`, and `\mathclap` overlap their math argument at zero
-width using `<mpadded>` and `lspace` offsets. `\llap`, `\rlap`, and `\clap`
-apply the same overlap to a text argument. `\pmb` simulates bold with the KaTeX
-`text-shadow` style. `\vcenter` wraps its argument in
+width using `<mpadded>` and `lspace` offsets, and also work inside text groups.
+`\llap`, `\rlap`, and `\clap` apply the same overlap to a text argument.
+`\pmb` simulates bold with the KaTeX `text-shadow` style and is also available
+in text groups. `\vcenter` wraps its argument in
 `<mpadded class="vcenter">`; vertical centering needs a renderer that
 interprets that class. `\raisebox{length}{text}` shifts a text group with
 `voffset`; its text argument can be a single token without braces. KaTeX
@@ -529,7 +552,7 @@ transform, so the reflected glyphs are not mirrored visually.
 
 `\tiny`, `\sixptsize`, `\scriptsize`, `\footnotesize`, `\small`, `\normalsize`,
 `\large`, `\Large`, `\LARGE`, `\huge`, and `\Huge` are declarations that wrap
-the rest of the current list, group, or table cell in
+the rest of the current list, group, table cell, or text group in
 `<mstyle mathsize="...">`. The size multipliers range from 0.5em to 2.488em.
 
 `\verb|text|` reads verbatim text until a matching delimiter and emits a
@@ -858,19 +881,25 @@ or enclosing commands remain outside this subset. Raw Unicode combining-mark
 handling and precomposed characters outside KaTeX's symbol table keep their
 documented fallback behavior. Raw large-operator characters such as `∑` keep
 their existing large-operator attributes for frozen differential outputs.
-Core built-in command overrides, trailing-token primitive definitions, and raw
-HTML and `\includegraphics` raw arguments now follow KaTeX's token stream.
-`\DeclareMathOperator` and optional default arguments for `\newcommand` remain
-package extensions that KaTeX 0.19.1 rejects. General TeX execution, `\csname`,
-category code changes, and arbitrary expansion quirks beyond the documented
-`\noexpand`, `\expandafter`, and trailing-token definition behavior remain
-unsupported. Frozen script grouping for horizontal braces and box commands can
-also differ for unbraced `\relax`, as in `\underbrace\relax^2` and
-`\phantom\relax^2`, and for nonempty frozen arguments. Pre-existing exploratory
-parity differences remain for a standalone literal `.` outside dot-command
-expressions, legacy math-spacing command markup, and the legacy
-`\operatorname{\textdegree}` fallback output. Native MathML spacing and glyph
-metrics can vary by browser and installed math fonts.
+Core built-in command overrides, trailing-token primitive definitions, raw
+HTML and `\includegraphics` raw arguments, unbraced single-token arguments,
+empty braced groups inside nonempty text, text-mode `\rule`, phantom, smash,
+lap, `\pmb`, sizing, and style declarations, and unbraced color arguments now
+follow KaTeX. `\DeclareMathOperator` and optional default arguments for
+`\newcommand` remain package extensions that KaTeX 0.19.1 rejects. General TeX
+execution, `\csname`, category code changes, and arbitrary expansion quirks
+beyond the documented `\noexpand`, `\expandafter`, and trailing-token
+definition behavior remain unsupported; observed macro-expansion edges outside
+this slice include missing right-hand tokens in a text-group `\let`, internal
+braket bar expansion inside text groups, and digit grouping across some
+macro-expanded argument boundaries such as `\TextOrMath\frac12{3}`. Frozen
+script grouping for horizontal braces and box commands can also differ for
+unbraced `\relax`, as in `\underbrace\relax^2` and `\phantom\relax^2`, and
+for nonempty frozen arguments. Pre-existing exploratory parity differences
+remain for a standalone literal `.` outside dot-command expressions, legacy
+math-spacing command markup, and the legacy `\operatorname{\textdegree}`
+fallback output. Native MathML spacing and glyph metrics can vary by browser
+and installed math fonts.
 
 ## Feature checks
 

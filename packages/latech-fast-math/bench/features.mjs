@@ -510,7 +510,7 @@ expectError(String.raw`\pmod`, "Expected a math argument", 5);
 expectError(String.raw`\mod^2`, "Expected a math argument", 4);
 expectError(String.raw`\pod^2`, "Expected a math argument", 4);
 expectError(String.raw`\text`, "Expected a text group", 5);
-expectError(String.raw`\textbf x`, "Expected a text group", 8);
+expectMath(String.raw`\textbf x`, '<mtext mathvariant="bold">x</mtext>');
 expectError(String.raw`\text{a \dfrac12 b}`, "Unsupported text command \\dfrac", 8);
 expectError(String.raw`\text{a \unknown b}`, "Unsupported text command \\unknown", 8);
 expectError(String.raw`\text{a \textbf{b}`, "Expected }", 18);
@@ -541,7 +541,93 @@ expectError(String.raw`\middle|`, "\\middle without preceding \\left", 0);
 expectError(String.raw`x\middle|y`, "\\middle without preceding \\left", 1);
 expectError(String.raw`\left(\middle x\right)`, "Invalid delimiter x", 14);
 expectError(String.raw`\raisebox{2pt}`, "Expected a text group", 14);
-expectError(String.raw`\raisebox{}`, "Expected a length with a unit", 9);
+expectError(String.raw`\raisebox{ }{x}`, "Expected a length with a unit", 9);
+
+expectMath(String.raw`\text x`, "<mtext>x</mtext>");
+expectMath(String.raw`\text --`, "<mtext>-</mtext><mo>−</mo>");
+expectMath(String.raw`\text\lq`, "<mtext>‘</mtext>");
+expectMath(String.raw`\text\textbackslash`, "<mtext>\\</mtext>");
+expectMath(String.raw`\text{-{}-}`,
+  "<mrow><mtext>-</mtext><mrow></mrow><mtext>-</mtext></mrow>");
+expectMath(String.raw`\text{{}x}`, "<mrow><mrow></mrow><mtext>x</mtext></mrow>");
+expectMath(String.raw`\text{x{}}`, "<mrow><mtext>x</mtext><mrow></mrow></mrow>");
+expectMath(String.raw`\textbf{x{}}`,
+  '<mrow><mtext mathvariant="bold">x</mtext><mrow></mrow></mrow>');
+expectMath(String.raw`\fbox{x{}}`,
+  '<menclose notation="box"><mstyle scriptlevel="0" displaystyle="false">' +
+  "<mrow><mtext>x</mtext><mrow></mrow></mrow></mstyle></menclose>");
+expectMath(String.raw`\colorbox{yellow}{x{}}`,
+  '<mpadded width="+6pt" height="+6pt" lspace="3pt" voffset="3pt" mathbackground="yellow">' +
+  '<mstyle scriptlevel="0" displaystyle="false"><mrow><mtext>x</mtext><mrow></mrow></mrow>' +
+  "</mstyle></mpadded>");
+expectMath(String.raw`\operatorname{\text{x{}}}`,
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">' +
+  '<mrow><mtext>x</mtext><mrow></mrow></mrow></mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectMath(String.raw`\text{\rule{1pt}{2pt}}`,
+  '<mpadded height="0em" voffset="0em"><mspace mathbackground="black" width="0.1em" ' +
+  'height="0.2em"></mspace></mpadded>');
+expectMath(String.raw`\text{\rule[1pt]{1pt}{2pt}}`,
+  '<mpadded height="0.1em" voffset="0.1em"><mspace mathbackground="black" width="0.1em" ' +
+  'height="0.2em"></mspace></mpadded>');
+expectMath(String.raw`\text{\rule 1pt 2pt}`,
+  '<mpadded height="0em" voffset="0em"><mspace mathbackground="black" width="0.1em" ' +
+  'height="0.2em"></mspace></mpadded>');
+expectMath(String.raw`\text{\phantom{x}}`, "<mphantom><mtext>x</mtext></mphantom>");
+expectMath(String.raw`\text{\vphantom{x}}`,
+  '<mpadded width="0px"><mphantom><mtext>x</mtext></mphantom></mpadded>');
+expectMath(String.raw`\text{\hphantom{x}}`,
+  '<mpadded height="0px" depth="0px"><mphantom><mtext>x</mtext></mphantom></mpadded>');
+expectMath(String.raw`\text{\phantom{}}`, "<mphantom></mphantom>");
+expectMath(String.raw`\text{\smash{x}}`,
+  '<mpadded height="0" depth="0"><mtext>x</mtext></mpadded>');
+expectMath(String.raw`\text{\smash[t]{x}}`, '<mpadded height="0"><mtext>x</mtext></mpadded>');
+expectMath(String.raw`\text{\smash[x]{x}}`, "<mpadded><mtext>x</mtext></mpadded>");
+expectMath(String.raw`\text{\mathllap{x}}`,
+  '<mpadded lspace="-1width" width="0px"><mtext>x</mtext></mpadded>');
+expectMath(String.raw`\text{\mathclap{}}`,
+  '<mpadded lspace="-0.5width" width="0px"><mrow></mrow></mpadded>');
+expectMath(String.raw`\text{\pmb{a b}}`,
+  '<mstyle style="text-shadow: 0.02em 0.01em 0.04px"><mtext>a&#160;b</mtext></mstyle>');
+expectMath(String.raw`\text{\pmb{\textbf x y}}`,
+  '<mstyle style="text-shadow: 0.02em 0.01em 0.04px"><mtext mathvariant="bold">x</mtext>' +
+  "<mtext>&#160;y</mtext></mstyle>");
+expectMath(String.raw`\text{\tiny x}`,
+  '<mstyle mathsize="0.5em"><mtext>x</mtext></mstyle>');
+expectMath(String.raw`\text{\tiny x\normalsize y}`,
+  '<mstyle mathsize="0.5em"><mtext>x</mtext><mstyle mathsize="1em">' +
+  "<mtext>y</mtext></mstyle></mstyle>");
+expectMath(String.raw`\text{\displaystyle x y}`,
+  '<mstyle scriptlevel="0" displaystyle="true"><mtext>x&#160;y</mtext></mstyle>');
+expectMath(String.raw`\text{{a\displaystyle b}c}`,
+  '<mrow><mrow><mtext>a</mtext><mstyle scriptlevel="0" displaystyle="true">' +
+  "<mtext>b</mtext></mstyle></mrow><mtext>c</mtext></mrow>");
+expectMath(String.raw`\text{\' x}`,
+  '<mrow><mover accent="true"><mtext>&#160;</mtext><mo>ˊ</mo></mover><mtext>x</mtext></mrow>');
+expectMath(String.raw`\text{\'\textbf{x}}`,
+  '<mover accent="true"><mtext mathvariant="bold">x</mtext><mo>ˊ</mo></mover>');
+expectMath(String.raw`\textcolor r{x}`,
+  '<mstyle mathcolor="r"><mrow><mi>x</mi></mrow></mstyle>');
+expectMath(String.raw`\text{\textcolor r{x} y}`,
+  '<mrow><mstyle mathcolor="r"><mtext>x</mtext></mstyle><mtext>&#160;y</mtext></mrow>');
+expectMath(String.raw`\color r x`, '<mstyle mathcolor="r"><mi>x</mi></mstyle>');
+expectMath(String.raw`\kern{}`, '<mspace width="0em"></mspace>');
+expectMath(String.raw`\rule{}{}`,
+  '<mpadded height="0em" voffset="0em"><mspace mathbackground="black" width="0em" ' +
+  'height="0em"></mspace></mpadded>');
+expectMath(String.raw`\raisebox{}{x}`,
+  '<mpadded voffset="0pt"><mstyle scriptlevel="0" displaystyle="false">' +
+  "<mtext>x</mtext></mstyle></mpadded>");
+expectMath(String.raw`\text{\raisebox{}{x}}`,
+  '<mpadded voffset="0pt"><mstyle scriptlevel="0" displaystyle="false">' +
+  "<mtext>x</mtext></mstyle></mpadded>");
+expectError(String.raw`\text\rule{1pt}{2pt}`, "Unsupported text command \\rule", 5);
+expectError(String.raw`\text{\'}`, "Expected a text argument", 8);
+expectError(String.raw`\hspace{}`, "Expected a length with a unit", 7);
+expectError(String.raw`\kern{ }`, "Expected a length with a unit", 5);
+expectError(String.raw`\textcolor!x`, 'Invalid color "!"', 10);
+expectError(String.raw`\text{\pmb}`, "Expected a text group", 10);
+expectError(String.raw`\smash[t`, "Expected ] after \\smash option", 8);
 expectError(String.raw`\verb`, "\\verb ended by end of line instead of matching delimiter", 0);
 expectError(String.raw`\verb|abc`, "\\verb ended by end of line instead of matching delimiter", 0);
 expectError(String.raw`\mathbin`, "Expected a math argument", 8);
@@ -3855,9 +3941,193 @@ const textVerbErrorParityCases = [
   [String.raw`\text{a\verb|b c}`, false],
   [String.raw`\text{a\verb}`, false],
 ];
+const textArgumentParityCases = [
+  String.raw`\text x`, String.raw`\text  x`,
+  String.raw`\text x y`, String.raw`\text --`,
+  String.raw`\text -`, String.raw`\text ~`,
+  String.raw`\text \%`, String.raw`\text \&`,
+  String.raw`\text \{`, String.raw`\text \textbackslash`,
+  String.raw`\text \i`, String.raw`\text \j`,
+  String.raw`\text \ss`, String.raw`\text \lq`,
+  String.raw`\text \rq`, String.raw`\text \space`,
+  String.raw`\text \nobreakspace`, String.raw`\text \textcopyright`,
+  String.raw`\text \textdegree`, String.raw`\textbf x`,
+  String.raw`\textbf  x`, String.raw`\textit y`,
+  String.raw`\texttt --`, String.raw`\textsf --`,
+  String.raw`\textrm --`, String.raw`\textnormal --`,
+  String.raw`\textmd --`, String.raw`\textup --`,
+  String.raw`\emph --`, String.raw`\hbox x`,
+  String.raw`\text\verb|a b|`, String.raw`\text{a \textbf b}`,
+  String.raw`\text{a \textit b c}`, String.raw`\text{a \fbox b}`,
+  String.raw`\text{a \textbf x{} b}`,
+];
+
+const textEmptyGroupParityCases = [
+  String.raw`\text{-{}-}`, String.raw`\text{{}x}`,
+  String.raw`\text{x{}}`, String.raw`\text{x{}y}`,
+  String.raw`\text{x {} y}`, String.raw`\text{{}{}x}`,
+  String.raw`\text{x{}{}}`, String.raw`\text{a{{}}b}`,
+  String.raw`\text{a{{}b}c}`, String.raw`\text{{}-}`,
+  String.raw`\text{-{}}`, String.raw`\text{a{ }b}`,
+  String.raw`\textbf{x{}}`, String.raw`\textit{x{}}`,
+  String.raw`\texttt{--{}--}`, String.raw`\textsf{x{}}`,
+  String.raw`\textrm{x{}}`, String.raw`\textnormal{x{}}`,
+  String.raw`\textmd{x{}}`, String.raw`\textup{x{}}`,
+  String.raw`\emph{x{}}`, String.raw`\hbox{x{}}`,
+  String.raw`\text{a \textbf{x{}} b}`, String.raw`\text{a \fbox x{} b}`,
+  String.raw`\fbox{x{}}`, String.raw`\angl{x{}}`,
+  String.raw`\colorbox{yellow}{x{}}`, String.raw`\fcolorbox{red}{blue}{x{}}`,
+  String.raw`\raisebox{2pt}{x{}}`, String.raw`\reflectbox{x{}}`,
+  String.raw`\sout{x{}}`, String.raw`\textcolor{red}{x{}}`,
+  String.raw`\text{a \textcolor{red}{x{}} b}`, String.raw`\text{a \color{red}x{} b}`,
+  String.raw`\text{a \colorbox{red}{x{}} b}`, String.raw`\operatorname{\text{x{}}}`,
+  String.raw`\operatorname*{\text{x{}}}`, String.raw`\sqrt{\text{x{}}}`,
+  String.raw`\frac{\text{x{}}}{2}`, String.raw`\boxed{\text{x{}}}`,
+  String.raw`\text{{}x{}}`, String.raw`\text{{}-{}-{}}`,
+];
+
+const textModeCommandParityCases = [
+  String.raw`\text{\rule{1pt}{2pt}}`, String.raw`\text{\rule[1pt]{1pt}{2pt}}`,
+  String.raw`\text{\rule[-1pt]{1pt}{2pt}}`, String.raw`\text{\rule 1pt 2pt}`,
+  String.raw`\text{\rule[0pt]{0pt}{0pt}}`, String.raw`\text{\rule{}{}}`,
+  String.raw`\text{\rule{1em}{2em}}`, String.raw`\text{a\rule{1pt}{2pt}b}`,
+  String.raw`\textbf{\rule{1pt}{2pt}}`, String.raw`\text{\phantom{x}}`,
+  String.raw`\text{\phantom x}`, String.raw`\text{\phantom{}}`,
+  String.raw`\text{\phantom{a b}}`, String.raw`\text{a\phantom{x}b}`,
+  String.raw`\text{\vphantom{x}}`, String.raw`\text{\vphantom x}`,
+  String.raw`\text{\vphantom{}}`, String.raw`\text{\hphantom{x}}`,
+  String.raw`\text{\hphantom x}`, String.raw`\text{\hphantom{}}`,
+  String.raw`\text{\phantom{\textbf x}}`, String.raw`\text{a\vphantom{\textbf x y} b}`,
+  String.raw`\text{\phantom\relax}`, String.raw`\text{\phantom{{}}}`,
+  String.raw`\text{\smash{x}}`, String.raw`\text{\smash x}`,
+  String.raw`\text{\smash{}}`, String.raw`\text{\smash{a b}}`,
+  String.raw`\text{\smash[t]{x}}`, String.raw`\text{\smash[b]{x}}`,
+  String.raw`\text{\smash[tb]{x}}`, String.raw`\text{\smash[x]{x}}`,
+  String.raw`\text{\smash[tt]{x}}`, String.raw`\text{\smash[tB]{x}}`,
+  String.raw`\text{\smash[]{x}}`, String.raw`\text{\smash[ ]{x}}`,
+  String.raw`\text{\smash[ t ]{x}}`, String.raw`\text{\smash[{x}]{y}}`,
+  String.raw`\text{a\smash{x}b}`, String.raw`\text{\smash{\textbf x}}`,
+  String.raw`\smash[x]{x}`, String.raw`\smash[tB]{x}`,
+  String.raw`\smash[tt]{x}`, String.raw`\smash[]{x}`,
+  String.raw`\smash[{x}]{y}`, String.raw`\smash[t t]{x}`,
+  String.raw`\smash[ t ]{x}`, String.raw`\text{\mathllap{x}}`,
+  String.raw`\text{\mathrlap{x}}`, String.raw`\text{\mathclap{x}}`,
+  String.raw`\text{\mathllap x}`, String.raw`\text{\mathrlap{a b}}`,
+  String.raw`\text{\mathclap{}}`, String.raw`\text{a\mathllap{x}b}`,
+  String.raw`\text{\llap{x}}`, String.raw`\text{\rlap{x}}`,
+  String.raw`\text{\clap{x}}`, String.raw`\text{\mathllap{\textbf x}}`,
+  String.raw`\text{\pmb{x}}`, String.raw`\text{\pmb x}`,
+  String.raw`\text{\pmb{}}`, String.raw`\text{\pmb{a b}}`,
+  String.raw`\text{\pmb{\textbf x}}`, String.raw`\text{\pmb{\textbf x y}}`,
+  String.raw`\text{a\pmb{x}b}`, String.raw`\text{\tiny x}`,
+  String.raw`\text{\tiny  x}`, String.raw`\text{\tiny}`,
+  String.raw`\text{\tiny{}}`, String.raw`\text{\tiny x y}`,
+  String.raw`\text{\tiny x\normalsize y}`, String.raw`\text{\sixptsize x}`,
+  String.raw`\text{\scriptsize x}`, String.raw`\text{\footnotesize x}`,
+  String.raw`\text{\small x}`, String.raw`\text{\normalsize x}`,
+  String.raw`\text{\large x}`, String.raw`\text{\Large x}`,
+  String.raw`\text{\LARGE x}`, String.raw`\text{\huge x}`,
+  String.raw`\text{\Huge x}`, String.raw`\text{a\tiny x b}`,
+  String.raw`\text{{a\tiny b}c}`, String.raw`\text{\tiny a\textbf b}`,
+  String.raw`\text{\textbf{\tiny x y}}`, String.raw`\text{\displaystyle x}`,
+  String.raw`\text{\displaystyle  x}`, String.raw`\text{\displaystyle}`,
+  String.raw`\text{\displaystyle x y}`, String.raw`\text{\displaystyle{x}y}`,
+  String.raw`\text{\textstyle x}`, String.raw`\text{\scriptstyle x}`,
+  String.raw`\text{\scriptscriptstyle x}`, String.raw`\text{a\scriptstyle b c}`,
+  String.raw`\text{{a\displaystyle b}c}`, String.raw`\text{\displaystyle\textbf x}`,
+  String.raw`\text{\textcircled\textbf{x}}`, String.raw`\text{\textcircled\textbf x}`,
+];
+
+const textAccentSpaceParityCases = [
+  String.raw`\text{\' x}`, String.raw`\text{\'  x}`,
+  String.raw`\text{\'\textbf{x}}`, String.raw`\text{\'\textbf x}`,
+  String.raw`\text{\u\textbf{x}}`, String.raw`\text{\u\textbf x}`,
+  String.raw`\text{\textbf{\' x}}`, String.raw`\text{\textbf{\'  x}}`,
+  String.raw`\text{\'\&}`, String.raw`\text{\'\text{a}}`,
+  String.raw`\text{\'\text{a b}}`,
+];
+
+const unbracedColorParityCases = [
+  String.raw`\textcolor r{x}`, String.raw`\textcolor r x`,
+  String.raw`\textcolor red x`, String.raw`\text{\textcolor r{x}}`,
+  String.raw`\text{\textcolor r{x} y}`, String.raw`\text{\textcolor red x}`,
+  String.raw`\text{\color r{x}}`, String.raw`\text{\color red x}`,
+  String.raw`\color r x`, String.raw`\color red x`,
+  String.raw`\text{\colorbox r{x}}`, String.raw`\text{\fcolorbox r b{x}}`,
+  String.raw`\colorbox r{x}`, String.raw`\fcolorbox r b{x}`,
+];
+
+const blankSizeParityCases = [
+  String.raw`\kern{}`, String.raw`\kern{}2`,
+  String.raw`\mkern{}`, String.raw`\hskip{}`,
+  String.raw`\mskip{}`, String.raw`\rule{}{}`,
+  String.raw`\rule{}1pt`, String.raw`\rule{1pt}{}`,
+  String.raw`\rule[1pt]{}2pt`, String.raw`\rule[1pt]{}{}`,
+  String.raw`\raisebox{}{x}`, String.raw`\raisebox{2pt}{}`,
+  String.raw`\text{\kern{}}`, String.raw`\text{\mkern{}}`,
+  String.raw`\text{\hskip{}}`, String.raw`\text{\mskip{}}`,
+  String.raw`\text{\rule{}{}}`, String.raw`\text{\raisebox{}{x}}`,
+  String.raw`\text{\rule[1pt]{}2pt}`,
+];
+
+const textModeErrorParityCases = [
+  [String.raw`\text`, false],
+  [String.raw`\text\rule{1pt}{2pt}`, false],
+  [String.raw`\text\phantom{x}`, false],
+  [String.raw`\text\textbf x`, false],
+  [String.raw`\text{a\rule}`, false],
+  [String.raw`\text{a\rule{1pt}}`, false],
+  [String.raw`\text{a\phantom}`, false],
+  [String.raw`\text{a\phantom{x`, false],
+  [String.raw`\text{\smash[t}{x}}`, false],
+  [String.raw`\text{\smash[x`, false],
+  [String.raw`\text{\mathllap}`, false],
+  [String.raw`\text{\pmb}`, false],
+  [String.raw`\text{\pmb x^2}`, false],
+  [String.raw`\text{\tiny x^2}`, false],
+  [String.raw`\text{\rule{1zz}{2pt}}`, false],
+  [String.raw`\text{\rule{1pt}}`, false],
+  [String.raw`\text{\rule{`, false],
+  [String.raw`\text{\phantom{`, false],
+  [String.raw`\text{\textcolor}`, false],
+  [String.raw`\text{\color}`, false],
+  [String.raw`\text{\textcolor!x}`, false],
+  [String.raw`\smash[t`, false],
+  [String.raw`\smash[t]{x`, false],
+  [String.raw`\text{\smash[t}{x}}`, false],
+  [String.raw`\text{\smash[t`, false],
+  [String.raw`\hspace{}`, false],
+  [String.raw`\hspace*{}`, false],
+  [String.raw`\kern{ }`, false],
+  [String.raw`\kern{\t}`, false],
+  [String.raw`\rule[]{1pt}{2pt}`, false],
+  [String.raw`\rule[ ]{1pt}{2pt}`, false],
+  [String.raw`\rule{ }{ }`, false],
+  [String.raw`\raisebox{ }{x}`, false],
+  [String.raw`\text{\hspace{}}`, false],
+  [String.raw`\text{\kern{ }}`, false],
+  [String.raw`\text{\raisebox{ }{x}}`, false],
+  [String.raw`\text{\rule[ ]{1pt}{2pt}}`, false],
+  [String.raw`\textcolor!x`, false],
+  [String.raw`\color!x`, false],
+  [String.raw`\textcolor \alpha{x}`, false],
+  [String.raw`\text{\textcolor!x}`, false],
+  [String.raw`\textcolor#ff0000{x}`, false],
+  [String.raw`\text{\'}`, false],
+  [String.raw`\text{\'\relax}`, false],
+  [String.raw`\text{\'\'x}`, false],
+  [String.raw`\text{\u}`, false],
+  [String.raw`\text{\'\rule{1pt}{2pt}}`, false],
+  [String.raw`\text{\tiny x`, false],
+  [String.raw`\text{\displaystyle`, false],
+  [String.raw`\text{\color r{x}`, false],
+  [String.raw`\text \~`, false],
+];
+
 trustedParityCases.push(...rawArgumentParityCases);
 errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases,
-  ...unicodeScriptErrorParityCases, ...textVerbErrorParityCases);
+  ...unicodeScriptErrorParityCases, ...textVerbErrorParityCases,
+  ...textModeErrorParityCases);
 displayParityCases.push(...textLigatureDisplayParityCases);
 
 const parityCases = [
@@ -3885,6 +4155,12 @@ const parityCases = [
   ...unicodeScriptParityCases,
   ...textLigatureParityCases,
   ...textVerbParityCases,
+  ...textArgumentParityCases,
+  ...textEmptyGroupParityCases,
+  ...textModeCommandParityCases,
+  ...textAccentSpaceParityCases,
+  ...unbracedColorParityCases,
+  ...blankSizeParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,

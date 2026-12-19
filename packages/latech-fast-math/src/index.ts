@@ -4757,12 +4757,13 @@ class Parser {
         let box: string;
         if (name === "smash") {
           box = token("mrow", argument, ' style="display:inline-flex;math-shift:normal"');
+          box = token("mpadded", box, dimensions);
         } else {
           const inner = argument === EMPTY_ROW || argument === ""
             ? "" : token("mrow", argument, ' style="display:inline-flex;math-shift:normal"');
           box = token("mphantom", inner, ' aria-hidden="true"');
+          if (dimensions) box = token("mpadded", box, dimensions);
         }
-        if (dimensions) box = token("mpadded", box, dimensions);
         return this.appendScriptsOnEmptyBase(box, depth, font, style);
       }
       case CommandKind.Substack:
@@ -5078,7 +5079,7 @@ class Parser {
         return this.appendScriptsOnEmptyBase(markup, depth, font, style);
       }
       case CommandKind.Kern:
-        return spaceMarkup(this.lengthEm(this.readLength(false), style));
+        return spaceMarkup(this.lengthEm(this.readLength(false, true), style));
       case CommandKind.Hspace: {
         this.skipSpace();
         let star = false;
@@ -5094,29 +5095,8 @@ class Parser {
           : space;
         return this.appendScriptsOnEmptyBase(markup, depth, font, style);
       }
-      case CommandKind.Rule: {
-        let shift: MathLength | undefined;
-        if (this.skipSpace() === Code.OpenBracket) {
-          this.position++;
-          const startPosition = this.position;
-          const end = this.source.indexOf("]", startPosition);
-          if (end < 0) throw new ParseError("Expected ] after a rule shift", this.source.length);
-          shift = this.lengthFromLiteral(this.source.slice(startPosition, end), startPosition);
-          this.position = end + 1;
-        }
-        const width = this.lengthEm(this.readLength(false), style);
-        const height = this.lengthEm(this.readLength(false), style);
-        const offset = shift ? this.lengthEm(shift, style) : 0;
-        const rule = '<mspace mathbackground="black" width="' + formatEm(width) +
-          '" height="' + formatEm(height) + '"></mspace>';
-        let wrapper = "<mpadded";
-        if (offset >= 0) {
-          wrapper += ' height="' + formatEm(offset) + '"';
-        } else {
-          wrapper += ' height="' + formatEm(offset) + '" depth="' + formatEm(-offset) + '"';
-        }
-        return wrapper + ' voffset="' + formatEm(offset) + '">' + rule + "</mpadded>";
-      }
+      case CommandKind.Rule:
+        return this.readRuleMarkup(style);
       case CommandKind.Lap: {
         const body = unwrapSingleRow(this.readArgument(depth + 1, font, style));
         const offset = name === "mathllap" ? ' lspace="-1width"' :
@@ -5131,7 +5111,7 @@ class Parser {
         return '<mrow><mpadded class="vcenter">' + body + "</mpadded></mrow>";
       }
       case CommandKind.RaiseBox: {
-        const size = this.readLength(false);
+        const size = this.readLength(false, true);
         const arg = this.readTextArgumentItems(depth + 1, DEFAULT_TEXT_STATE, true);
         return '<mpadded voffset="' + size.number + size.unit + '">' +
           '<mstyle scriptlevel="0" displaystyle="false">' + this.topLevelTextMarkup(arg, false) +
@@ -5474,7 +5454,7 @@ class Parser {
     return '<mspace linebreak="newline"' + (size ?? "") + "></mspace>";
   }
 
-  private readLength(requireBraces: boolean): MathLength {
+  private readLength(requireBraces: boolean, allowBlank = false): MathLength {
     const start = this.position;
     let code = this.source.charCodeAt(this.position);
     if (!(code > Code.Percent)) code = this.skipSpace();
@@ -5484,7 +5464,9 @@ class Parser {
       const end = this.source.indexOf("}", contentStart);
       if (end < 0) throw new ParseError("Expected } after a length", this.source.length);
       this.position = end + 1;
-      return this.lengthFromLiteral(this.source.slice(contentStart, end), start);
+      const raw = this.source.slice(contentStart, end);
+      if (allowBlank && raw === "") return { number: 0, unit: "pt" };
+      return this.lengthFromLiteral(raw, start);
     }
     if (requireBraces) throw new ParseError("Expected a braced length", this.position);
     const match = /^[ \t\r\n]*([-+]?)[ \t\r\n]*(\d+(?:\.\d*)?|\.\d+)[ \t\r\n]*([a-z]{2})/
@@ -5547,24 +5529,48 @@ class Parser {
   }
 
   private readColor(): string {
-    if (this.skipSpace() !== Code.OpenBrace) {
+    const code = this.skipSpace();
+    if (code === Code.OpenBrace) {
+      this.position++;
+      const { source } = this;
+      const start = this.position;
+      let end = start;
+      while (end < source.length) {
+        const current = source.charCodeAt(end);
+        if (current === Code.CloseBrace) break;
+        if (current === Code.OpenBrace || current === Code.Backslash) {
+          throw new ParseError("Invalid color", start);
+        }
+        end++;
+      }
+      if (end >= source.length) throw new ParseError("Expected } after a color", end);
+      const raw = source.slice(start, end);
+      this.position = end + 1;
+      const match = /^(#[a-f0-9]{3,4}|#[a-f0-9]{6}|#[a-f0-9]{8}|[a-f0-9]{6}|[a-z]+)$/i.exec(raw);
+      if (!match) throw new ParseError("Invalid color " + JSON.stringify(raw), start);
+      let color = match[0];
+      if (/^[0-9a-f]{6}$/i.test(color)) color = "#" + color;
+      return color;
+    }
+    if (code === End.Source || code === Code.CloseBrace) {
       throw new ParseError("Expected a braced color", this.position);
     }
-    this.position++;
     const { source } = this;
     const start = this.position;
-    let end = start;
-    while (end < source.length) {
-      const code = source.charCodeAt(end);
-      if (code === Code.CloseBrace) break;
-      if (code === Code.OpenBrace || code === Code.Backslash) {
-        throw new ParseError("Invalid color", start);
+    let raw: string;
+    if (code === Code.Backslash) {
+      this.position++;
+      this.readControlName();
+      raw = source.slice(start, this.position);
+    } else {
+      const point = source.codePointAt(start)!;
+      const character = String.fromCodePoint(point);
+      this.position = start + character.length;
+      while (this.position < source.length && isCombiningAccent(source.charCodeAt(this.position))) {
+        this.position++;
       }
-      end++;
+      raw = source.slice(start, this.position);
     }
-    if (end >= source.length) throw new ParseError("Expected } after a color", end);
-    const raw = source.slice(start, end);
-    this.position = end + 1;
     const match = /^(#[a-f0-9]{3,4}|#[a-f0-9]{6}|#[a-f0-9]{8}|[a-f0-9]{6}|[a-z]+)$/i.exec(raw);
     if (!match) throw new ParseError("Invalid color " + JSON.stringify(raw), start);
     let color = match[0];
@@ -5721,23 +5727,88 @@ class Parser {
     return isScript(code) ? body + this.readScripts(EMPTY_ROW, code, depth, font, style) : body;
   }
 
-  private readSmashDimensions(): string {
+  private readSmashDimensions(textMode = false): string {
     if (this.skipSpace() !== Code.OpenBracket) return ZERO_HEIGHT_AND_DEPTH;
 
-    const { source, position: start } = this;
-    if (source.startsWith("[t]", start)) {
-      this.position += 3;
-      return ' height="0"';
+    const { source } = this;
+    const start = this.position;
+    this.position++;
+    let depth = 0;
+    let content = "";
+    let closed = false;
+    while (this.position < source.length) {
+      const code = source.charCodeAt(this.position);
+      if (code === Code.Percent) {
+        this.position++;
+        const commentStart = this.position;
+        while (this.position < source.length) {
+          const current = source.charCodeAt(this.position);
+          if (current === Code.LineFeed || current === Code.CarriageReturn) break;
+          this.position++;
+        }
+        content += source.slice(commentStart, this.position);
+        continue;
+      }
+      if (code === Code.OpenBrace) {
+        depth++;
+        content += "{";
+        this.position++;
+      } else if (code === Code.CloseBrace) {
+        if (depth === 0) throw new ParseError("Expected ] after \\smash option", this.position);
+        depth--;
+        content += "}";
+        this.position++;
+      } else if (code === Code.CloseBracket && depth === 0) {
+        this.position++;
+        closed = true;
+        break;
+      } else {
+        content += source[this.position]!;
+        this.position++;
+      }
     }
-    if (source.startsWith("[b]", start)) {
-      this.position += 3;
-      return ' depth="0"';
+    if (!closed) throw new ParseError("Expected ] after \\smash option", source.length);
+    if (content === "" || (textMode && /[ \t\r\n]/.test(content))) return "";
+    const letters = textMode ? content : content.replace(/[ \t\r\n]+/g, "");
+    let height = false;
+    let depthFlag = false;
+    for (const letter of letters) {
+      if (letter === "t") height = true;
+      else if (letter === "b") depthFlag = true;
+      else {
+        height = false;
+        depthFlag = false;
+        break;
+      }
     }
-    if (source.startsWith("[tb]", start)) {
-      this.position += 4;
-      return ZERO_HEIGHT_AND_DEPTH;
+    if (height && depthFlag) return ZERO_HEIGHT_AND_DEPTH;
+    if (height) return ' height="0"';
+    if (depthFlag) return ' depth="0"';
+    return "";
+  }
+
+  private readRuleMarkup(style: MathStyle): string {
+    let shift: MathLength | undefined;
+    if (this.skipSpace() === Code.OpenBracket) {
+      this.position++;
+      const startPosition = this.position;
+      const end = this.source.indexOf("]", startPosition);
+      if (end < 0) throw new ParseError("Expected ] after a rule shift", this.source.length);
+      shift = this.lengthFromLiteral(this.source.slice(startPosition, end), startPosition);
+      this.position = end + 1;
     }
-    throw new ParseError("Expected [t], [b], or [tb] after \\smash", start);
+    const width = this.lengthEm(this.readLength(false, true), style);
+    const height = this.lengthEm(this.readLength(false, true), style);
+    const offset = shift ? this.lengthEm(shift, style) : 0;
+    const rule = '<mspace mathbackground="black" width="' + formatEm(width) +
+      '" height="' + formatEm(height) + '"></mspace>';
+    let wrapper = "<mpadded";
+    if (offset >= 0) {
+      wrapper += ' height="' + formatEm(offset) + '"';
+    } else {
+      wrapper += ' height="' + formatEm(offset) + '" depth="' + formatEm(-offset) + '"';
+    }
+    return wrapper + ' voffset="' + formatEm(offset) + '">' + rule + "</mpadded>";
   }
 
   private readDelimiter(allowed: Delimiters): string {
@@ -6693,16 +6764,67 @@ class Parser {
       this.position++;
       return this.readTextItems(depth, state);
     }
-    if (!nested) {
-      if (code === Code.Backslash && this.atControl("relax")) {
-        this.position++;
-        this.readControlName();
-        return { items: [], legacy: "", complex: true };
-      }
-      throw new ParseError("Expected a text group", this.position);
+    if (!nested && code === Code.Backslash && this.atControl("relax")) {
+      this.position++;
+      this.readControlName();
+      return { items: [], legacy: "", complex: true };
     }
     if (code === End.Source || code === Code.CloseBrace) {
       throw new ParseError("Expected a text group", this.position);
+    }
+    return this.readTextSingleToken(depth, state);
+  }
+
+  private skipTextComment(): void {
+    const { source } = this;
+    this.skipComment();
+    const newline = source.charCodeAt(this.position);
+    if (newline === Code.CarriageReturn && source.charCodeAt(this.position + 1) === Code.LineFeed) {
+      this.position += 2;
+    } else if (newline === Code.LineFeed || newline === Code.CarriageReturn) {
+      this.position++;
+    }
+  }
+
+  private readTextAccentItems(depth: number, state: TextState, name: string): TextParseResult {
+    this.checkDepth(depth);
+    const { source } = this;
+    if (isControlWordLetter(name.charCodeAt(0))) {
+      this.skipSpace();
+    } else {
+      while (source.charCodeAt(this.position) === Code.Percent) this.skipTextComment();
+    }
+    let code = source.charCodeAt(this.position);
+    if (code === End.Source || code === Code.CloseBrace) {
+      throw new ParseError("Expected a text argument", this.position);
+    }
+    if (code === Code.OpenBrace) {
+      this.position++;
+      return this.readTextItems(depth + 1, state);
+    }
+    if (isSpace(code)) {
+      do {
+        this.position++;
+        code = source.charCodeAt(this.position);
+      } while (isSpace(code));
+      return {
+        items: [{ kind: "text", text: "&#160;", variant: "" }],
+        legacy: "&#160;",
+        complex: false,
+      };
+    }
+    if (code === Code.Backslash) {
+      const saved = this.position;
+      this.position++;
+      const innerName = this.readControlName();
+      if (innerName === "relax") {
+        throw new ParseError("Got group of unknown type: 'internal'", saved);
+      }
+      if (innerName !== "hbox" && Object.prototype.hasOwnProperty.call(textFonts, innerName)) {
+        const derived = applyTextFontState(state, innerName);
+        return this.readTextArgumentItems(depth + 1, derived, true);
+      }
+      this.position = saved;
     }
     return this.readTextSingleToken(depth, state);
   }
@@ -6749,6 +6871,11 @@ class Parser {
           items: [{ kind: "markup", markup: this.readVerb(start) }],
           legacy: "", complex: true,
         };
+      }
+      if (builtinMacros === undefined) ensureMacroTables();
+      if (builtinMacros!.has("\\" + name) || specialMacroNames.has("\\" + name) ||
+        expansionControls!.get("\\" + name) === 0 || name === "expandafter") {
+        throw NEEDS_EXPANSION;
       }
       const value = textControls[name];
       if (value === undefined) {
@@ -6829,6 +6956,17 @@ class Parser {
     const variant = textStateVariant(state);
     const monospace = variant === "monospace";
     let direct = "";
+    let emptyGroup = false;
+    const finish = (): TextParseResult => {
+      if (!complex && emptyGroup) {
+        const merged = mergeTextItems(items);
+        if (merged.some((item) =>
+          item.kind === "text" ? item.text !== "" : item.markup !== EMPTY_ROW)) {
+          complex = true;
+        }
+      }
+      return { items, legacy, complex };
+    };
     const flushDirect = (): void => {
       if (direct === "") return;
       const text = ligateText(direct, monospace);
@@ -6909,12 +7047,16 @@ class Parser {
         direct += source.slice(start, this.position);
       } else if (code === Code.CloseBrace) {
         flushDirect();
-        return { items, legacy, complex };
+        return finish();
       } else if (code === Code.OpenBrace) {
         flushDirect();
         const inner = this.readTextItems(depth + 1, state);
-        if (inner.complex || mergeTextItems(inner.items).length > 1) complex = true;
-        else legacy += inner.legacy;
+        const innerMerged = mergeTextItems(inner.items);
+        const innerEmpty = inner.legacy === "" &&
+          innerMerged.every((item) => item.kind === "markup" && item.markup === EMPTY_ROW);
+        if (innerEmpty) emptyGroup = true;
+        if (inner.complex || innerMerged.length > 1) complex = true;
+        else if (!innerEmpty) legacy += inner.legacy;
         this.appendTextGroupItems(items, inner.items, variant !== "");
       } else if (isSpace(code)) {
         flushDirect();
@@ -6957,7 +7099,7 @@ class Parser {
         const handled = this.parseTextControl(name, start, depth, state, items);
         if (handled !== undefined) {
           complex = true;
-          if (handled.stop) return { items, legacy, complex };
+          if (handled.stop) return finish();
           continue;
         }
         if (builtinMacros === undefined) ensureMacroTables();
@@ -7015,6 +7157,7 @@ class Parser {
   private parseTextControl(
     name: string, start: number, depth: number, state: TextState, items: TextItem[],
   ): { stop: boolean } | undefined {
+    const literal = textStateVariant(state) !== "";
     if (name === "\\") {
       items.push({ kind: "markup", markup: this.readLineBreak(MathStyle.Text) });
       return { stop: false };
@@ -7040,6 +7183,26 @@ class Parser {
       this.appendTextGroupItems(items, rest.items, textStateVariant(nextState) !== "");
       return { stop: true };
     }
+    if (Object.prototype.hasOwnProperty.call(mathSizes, name)) {
+      this.skipSpace();
+      const rest = this.readTextItems(depth + 1, state);
+      items.push({
+        kind: "markup",
+        markup: '<mstyle mathsize="' + mathSizes[name] + '">' +
+          serializeTextNodes(mergeTextItems(rest.items), literal) + "</mstyle>",
+      });
+      return { stop: true };
+    }
+    if (Object.prototype.hasOwnProperty.call(mathStyles, name)) {
+      this.skipSpace();
+      const rest = this.readTextItems(depth + 1, state);
+      items.push({
+        kind: "markup",
+        markup: "<mstyle" + fractionAttributes[mathStyles[name]!] + ">" +
+          serializeTextNodes(mergeTextItems(rest.items), literal) + "</mstyle>",
+      });
+      return { stop: true };
+    }
     if (Object.prototype.hasOwnProperty.call(textFonts, name)) {
       if (name === "hbox") {
         const arg = this.readTextArgumentItems(depth + 1, state, true);
@@ -7057,7 +7220,7 @@ class Parser {
     }
     const accentGlyph = textAccentGlyphs[name];
     if (accentGlyph !== undefined) {
-      const arg = this.readTextArgumentItems(depth + 1, state, true);
+      const arg = this.readTextAccentItems(depth, state, name);
       const base = renderTextExpression(mergeTextItems(arg.items), textStateVariant(state) !== "");
       items.push({
         kind: "markup",
@@ -7067,7 +7230,7 @@ class Parser {
     }
     if (name === "kern" || name === "mkern" || name === "hskip" || name === "mskip") {
       const braced = this.skipSpace() === Code.OpenBrace;
-      const length = this.readLength(false);
+      const length = this.readLength(false, true);
       if (!braced) this.skipSpace();
       items.push({ kind: "markup", markup: spaceMarkup(this.lengthEm(length, MathStyle.Text)) });
       return { stop: false };
@@ -7091,7 +7254,6 @@ class Parser {
       items.push({ kind: "markup", markup: space });
       return { stop: false };
     }
-    const literal = textStateVariant(state) !== "";
     switch (name) {
       case "ldots": {
         while (isSpace(this.source.charCodeAt(this.position))) this.position++;
@@ -7177,7 +7339,7 @@ class Parser {
         return { stop: false };
       }
       case "raisebox": {
-        const size = this.readLength(false);
+        const size = this.readLength(false, true);
         const arg = this.readTextArgumentItems(depth + 1, state, true);
         const inner = renderTextExpression(mergeTextItems(arg.items), literal);
         items.push({
@@ -7203,9 +7365,50 @@ class Parser {
         return { stop: false };
       }
       case "textcircled": {
-        const arg = this.readTextArgumentItems(depth + 1, state, true);
+        const arg = this.readTextAccentItems(depth, state, name);
         const inner = renderTextExpression(mergeTextItems(arg.items), literal);
         items.push({ kind: "markup", markup: '<mover accent="true">' + inner + "<mo>◯</mo></mover>" });
+        return { stop: false };
+      }
+      case "rule":
+        items.push({ kind: "markup", markup: this.readRuleMarkup(MathStyle.Text) });
+        return { stop: false };
+      case "phantom":
+      case "vphantom":
+      case "hphantom": {
+        const arg = this.readTextArgumentItems(depth + 1, state, true);
+        const body = serializeTextNodes(mergeTextItems(arg.items), literal);
+        const phantom = "<mphantom>" + body + "</mphantom>";
+        const markup = name === "phantom" ? phantom :
+          name === "vphantom" ? '<mpadded width="0px">' + phantom + "</mpadded>" :
+            '<mpadded height="0px" depth="0px">' + phantom + "</mpadded>";
+        items.push({ kind: "markup", markup });
+        return { stop: false };
+      }
+      case "smash": {
+        const dimensions = this.readSmashDimensions(true);
+        const arg = this.readTextArgumentItems(depth + 1, state, true);
+        const body = renderTextExpression(mergeTextItems(arg.items), literal);
+        items.push({ kind: "markup", markup: "<mpadded" + dimensions + ">" + body + "</mpadded>" });
+        return { stop: false };
+      }
+      case "mathllap":
+      case "mathrlap":
+      case "mathclap": {
+        const arg = this.readTextArgumentItems(depth + 1, state, true);
+        const body = renderTextExpression(mergeTextItems(arg.items), literal);
+        const offset = name === "mathllap" ? ' lspace="-1width"' :
+          name === "mathclap" ? ' lspace="-0.5width"' : "";
+        items.push({ kind: "markup", markup: '<mpadded' + offset + ' width="0px">' + body + "</mpadded>" });
+        return { stop: false };
+      }
+      case "pmb": {
+        const arg = this.readTextArgumentItems(depth + 1, state, true);
+        const body = serializeTextNodes(mergeTextItems(arg.items), literal);
+        items.push({
+          kind: "markup",
+          markup: '<mstyle style="text-shadow: 0.02em 0.01em 0.04px">' + body + "</mstyle>",
+        });
         return { stop: false };
       }
       case "underline": {
