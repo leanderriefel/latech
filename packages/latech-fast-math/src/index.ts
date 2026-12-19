@@ -2458,7 +2458,7 @@ function ensureMacroTables(): void {
   for (const name of [
     ...infixFractions.keys(), ...Object.keys(fontDeclarations), ...Object.keys(mathStyles),
     ...Object.keys(mathSizes), ...Object.keys(delimiterSizes),
-    "bmod", "not", "begingroup", "endgroup", "left", "right", "begin", "end", "cr", "crcr",
+    "bmod", "not", "begingroup", "endgroup", "left", "right", "begin", "end", "cr",
     "limits", "nolimits", "displaylimits", "mathchoice", "hline", "hdashline", "cline", "multicolumn",
     "middle", "kern", "mkern", "hskip", "mskip", "hspace", "rule", "verb",
     "tag", "tag@literal", "tag@paren", "notag", "nonumber", "href", "url", "htmlClass", "htmlId", "htmlStyle",
@@ -4703,7 +4703,7 @@ class MacroExpander {
               if (value === "\\endgroup") continue;
             } else if (value === "\\endgroup" || value === "\\right" || value === "\\end") {
               throw new ParseError("Unexpected " + value, token.position);
-            } else if (value === "\\\\" || value === "\\cr" || value === "\\crcr") {
+            } else if (value === "\\\\" || value === "\\cr") {
               this.clearCurrentScope();
             }
           }
@@ -4935,9 +4935,23 @@ class Parser {
   }
 
   private readList(end: End, depth: number, font: MathFont, outerStyle: MathStyle, part?: "denominator"): string {
+    if (this.fractionStarts?.has(this.position)) {
+      const previousSpacingStyle = this.spacingStyle;
+      if (previousSpacingStyle === undefined) this.spacingStyle = outerStyle;
+      try {
+        return this.readListCore(end, depth, font, outerStyle, part, fractionStyle(outerStyle));
+      } finally {
+        this.spacingStyle = previousSpacingStyle;
+      }
+    }
+    return this.readListCore(end, depth, font, outerStyle, part, outerStyle);
+  }
+
+  private readListCore(
+    end: End, depth: number, font: MathFont, outerStyle: MathStyle, part: "denominator" | undefined, style: MathStyle,
+  ): string {
     this.checkDepth(depth);
     const { source, position: start } = this;
-    const style = this.fractionStarts?.has(start) ? fractionStyle(outerStyle) : outerStyle;
     const closing = end === End.Stack ? Code.CloseBrace : end;
     const stopAtControl = end <= End.Cell;
     let body = "";
@@ -4977,7 +4991,7 @@ class Parser {
           }
         } else if (next === Code.Backslash ||
           (end === End.Cell && next === 101 && this.atControl("end")) ||
-          (next === 99 && (this.atControl("cr") || this.atControl("crcr")))) {
+          (next === 99 && this.atControl("cr"))) {
           return finish();
         }
       }
@@ -5016,7 +5030,9 @@ class Parser {
             throw new ParseError("Only one infix fraction is allowed per list", item.position);
           }
           if (this.lastStyleChoice >= start) (this.fractionStarts ??= new Set()).add(start);
-          return this.readInfixFraction(item.infix, row(merge(body)), end, depth, font, outerStyle);
+          const numerator = merge(body);
+          return this.readInfixFraction(item.infix,
+            isOperatorFragment(numerator) ? numerator : row(numerator), end, depth, font, outerStyle);
         }
         if (typeof item !== "string" && "declaration" in item) {
           if (item.declaration === "not") {
@@ -5112,9 +5128,19 @@ class Parser {
       } else {
         rendered = markup(atom);
         if (pendingNot) {
-          rendered = pendingNot === 1
-            ? overlayNot(rendered) ?? (NOT_SLASH + rendered)
-            : notSlashes(pendingNot) + rendered;
+          const operatorFragment = isOperatorFragment(rendered);
+          if (pendingNot === 1) {
+            const overlaid = overlayNot(rendered);
+            if (overlaid !== undefined) rendered = overlaid;
+            else {
+              rendered = NOT_SLASH + rendered;
+              if (operatorFragment) {
+                blockedStarts.add(body.length + prefix.length + NOT_SLASH.length);
+              }
+            }
+          } else {
+            rendered = notSlashes(pendingNot) + rendered;
+          }
           pendingNot = 0;
         }
       }
@@ -5149,7 +5175,9 @@ class Parser {
   ): string {
     const rule = infix === "above" ? this.readRuleThickness("above") : infix === "over" ? "default" : "none";
     if (isScript(this.skipSpace())) throw new ParseError("Expected a denominator before the script", this.position);
-    const denominator = row(this.readList(end, depth, font, fractionStyle(style), "denominator"));
+    const denominatorContent = this.withSpacingStyle(style, () =>
+      this.readList(end, depth, font, fractionStyle(style), "denominator"));
+    const denominator = isOperatorFragment(denominatorContent) ? denominatorContent : row(denominatorContent);
     if (typeof infix !== "string") return fraction(numerator + denominator, rule, infix[0], infix[1]);
     return fraction(numerator + denominator, rule);
   }
@@ -5677,9 +5705,6 @@ class Parser {
           rule = sizeAndStyle.rule;
           forcedStyle = sizeAndStyle.style;
         } else {
-          if (name === "cfrac" && this.skipSpace() === Code.OpenBracket) {
-            throw new ParseError("Unsupported alignment option for \\cfrac", this.position);
-          }
           if (name[0] === "d" || name === "cfrac") forcedStyle = MathStyle.Display;
           else if (name[0] === "t") forcedStyle = MathStyle.Text;
           if (name.endsWith("binom")) {
@@ -5935,9 +5960,6 @@ class Parser {
       case CommandKind.HorizontalMark: {
         if (context !== AtomContext.List) {
           throw new ParseError("Expected a grouped argument for \\" + name, start);
-        }
-        if ((name === "overbracket" || name === "underbracket") && this.skipSpace() === Code.OpenBracket) {
-          throw new ParseError("Unsupported bracket dimension option", this.position);
         }
         const body = this.readArgument(depth + 1, font, MathStyle.Display, AtomContext.SimpleArgument);
         return horizontalMark(body, name as keyof typeof horizontalMarks, !isOperatorFragment(body));
@@ -6554,7 +6576,7 @@ class Parser {
 
   private lengthEm(length: MathLength, style: MathStyle): number {
     if (length.unit === "mu") return length.number * this.muScaleFor(style) / 18;
-    return length.number * lengthUnits[length.unit]! * lengthScale(style);
+    return length.number * lengthUnits[length.unit]! * lengthScale(this.spacingStyle ?? style);
   }
 
   private readVerb(start: number): string {
@@ -7642,12 +7664,11 @@ class Parser {
       const sepNext = source.charCodeAt(separator + 1);
       const rowBreak = sepNext === Code.Backslash;
       const closesTable = !rowBreak && sepNext === 101 && this.atControl("end");
-      const crcr = !rowBreak && !closesTable && sepNext === 99 && this.atControl("crcr");
       let spacing = "";
       if (rowBreak) {
-        if (this.readRowBreak(alignedAt || array) === Code.OpenBracket) spacing = this.readTableSpacing();
+        if (this.readRowBreak() === Code.OpenBracket) spacing = this.readTableSpacing();
       } else {
-        this.position += closesTable ? 4 : crcr ? 5 : 3;
+        this.position += closesTable ? 4 : 3;
       }
       let tagged = false;
       if (tagContext !== undefined) {
@@ -7655,7 +7676,7 @@ class Parser {
         tagContext.manual = false;
         tagContext.notag = false;
       }
-      if ((!closesTable && !crcr) || hasCell ||
+      if (!closesTable || hasCell ||
         (rowCount === 0 && environment.emptySingleRow) || (closesTable && tagged)) {
         const trOpen = alignedAt && rowCount > 0 ? '<mtr style="border-top:0.3em solid transparent">' : "<mtr>";
         const open = trOpen + (tagged ? TAG_GLUE : "");
@@ -7964,7 +7985,7 @@ class Parser {
         }
         if (name === "begin") return { kind: "group", start, end: this.cdSkipEnvironment(start) };
         if (name === "end") return { kind: "end", start, end: pos };
-        if (name === "cr" || name === "crcr") return { kind: "row", start, end: pos };
+        if (name === "cr") return { kind: "row", start, end: pos };
         return { kind: "command", start, end: pos };
       }
       if (next === Code.Backslash) return { kind: "row", start, end: pos + 1 };
@@ -8127,7 +8148,7 @@ class Parser {
     const next = this.skipSpace();
     if (next !== Code.Ampersand && (next !== Code.Backslash ||
       !(this.source[this.position + 1] === "\\" || this.atControl("end") ||
-        this.atControl("cr") || this.atControl("crcr")))) {
+        this.atControl("cr")))) {
       throw new ParseError("Expected a cell separator after \\multicolumn", this.position);
     }
     return { body, style: format[0]!, span };
@@ -8359,7 +8380,6 @@ class Parser {
     let rows = "";
     for (;;) {
       this.skipSpace();
-      const start = this.position;
       const body = this.readList(End.Stack, depth, font, MathStyle.Script);
       if (source.charCodeAt(this.position) === Code.CloseBrace) {
         if (body !== "") rows += stackRow(body);
@@ -8367,13 +8387,12 @@ class Parser {
         return table + rows + "</mtable>";
       }
       const rowBreak = source.charCodeAt(this.position + 1) === Code.Backslash;
-      const crcr = !rowBreak && this.atControl("crcr");
       if (rowBreak) {
         const spacing = this.readRowBreak() === Code.OpenBracket ? this.readStackSpacing() : 0;
         rows += stackRow(body, spacing);
       } else {
-        if (!crcr || this.position !== start) rows += stackRow(body);
-        this.position += crcr ? 5 : 3;
+        rows += stackRow(body);
+        this.position += 3;
       }
     }
   }
@@ -8389,15 +8408,21 @@ class Parser {
     return points * 96 / 72.27;
   }
 
-  private readRowBreak(allowSpaces = false): number {
+  private readRowBreak(): number {
     this.position += 2;
     const { source } = this;
     let option = source.charCodeAt(this.position);
-    if (allowSpaces || option === Code.Percent) option = this.skipSpace();
-    if (option === Code.Star) {
+    while (option === Code.Percent) {
       this.position++;
+      this.skipComment();
+      const newline = source.charCodeAt(this.position);
+      if (newline === Code.CarriageReturn) {
+        this.position++;
+        if (source.charCodeAt(this.position) === Code.LineFeed) this.position++;
+      } else if (newline === Code.LineFeed) {
+        this.position++;
+      }
       option = source.charCodeAt(this.position);
-      if (allowSpaces || option === Code.Percent) option = this.skipSpace();
     }
     return option;
   }
@@ -9177,14 +9202,38 @@ class Parser {
         items.push({ kind: "markup", markup: this.readRuleMarkup(MathStyle.Text) });
         return { stop: false };
       case "boxed": {
-        if (this.skipSpace() !== Code.OpenBrace) {
-          throw new ParseError("Expected a braced group", this.position);
+        let body: string;
+        if (this.skipSpace() === Code.OpenBrace) {
+          const open = this.position;
+          const close = this.findGroupEnd(open);
+          if (close < 0) throw new ParseError("Expected }", this.source.length);
+          this.position = close + 1;
+          body = this.parseRange(open + 1, close, depth + 1, MathStyle.Display);
+        } else {
+          const start = this.position;
+          const code = this.source.charCodeAt(start);
+          if (start >= this.source.length || code === Code.CloseBrace) {
+            throw new ParseError("Expected a math argument", start);
+          }
+          if (code === Code.Backslash) {
+            this.position++;
+            this.readControlName();
+            if (isControlWordLetter(this.source.charCodeAt(start + 1))) {
+              while (this.position < this.source.length &&
+                isSpace(this.source.charCodeAt(this.position))) {
+                this.position++;
+              }
+            }
+          } else {
+            const point = this.source.codePointAt(start)!;
+            this.position = start + (point > 0xffff ? 2 : 1);
+            while (this.position < this.source.length &&
+              isCombiningAccent(this.source.charCodeAt(this.position))) {
+              this.position++;
+            }
+          }
+          body = this.parseRange(start, this.position, depth + 1, MathStyle.Display);
         }
-        const open = this.position;
-        const close = this.findGroupEnd(open);
-        if (close < 0) throw new ParseError("Expected }", this.source.length);
-        this.position = close + 1;
-        const body = this.parseRange(open + 1, close, depth + 1, MathStyle.Display);
         items.push({
           kind: "markup",
           markup: '<menclose notation="box"><mstyle' + fractionAttributes[MathStyle.Text] +

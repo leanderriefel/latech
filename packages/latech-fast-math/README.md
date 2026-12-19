@@ -154,7 +154,12 @@ A second infix command in the same list raises a `ParseError`.
 unbraced scanned argument, `\over`, `\atop`, `\choose`, `\brace`, and `\brack`
 produce an empty fraction with their delimiters and bar style as in KaTeX, so
 `\frac\over2` and `\hat\choose` match, while primitive positions such as
-`\sqrt\over` reject. `\above` takes a signed decimal length, optionally in braces. It accepts
+`\sqrt\over` reject. Named operators and `\operatorname` fragments in either
+operand keep KaTeX's unwrapped MathML grouping, and spacing commands inside
+operand lists and fraction, script, root, stack, or arrow arguments use the
+surrounding style, so `\atop{\operatorname{x}}`, `\sin\over x`,
+`\mod{a\over b}`, `\set{a\over b}`, `\frac{\kern.1667em}{2}`, and
+`x^{\kern.1667em}` match KaTeX. `\above` takes a signed decimal length, optionally in braces. It accepts
 `pt`, `bp`, `pc`, `mm`, `cm`, `in`, `em`, `ex`, `mu`, `px`, `sp`, `dd`, `cc`, `nd`,
 and `nc`. A zero or negative length omits the bar. The size parser follows
 KaTeX: a braced value may contain spaces, comments, nested braces, or other
@@ -184,8 +189,10 @@ non-text node raises a `ParseError`. For example,
 `\genfrac{(}{)}{0pt}{}{n}{k}` gives `\binom{n}{k}`, and
 `\genfrac{(}{)}{}{2}{a}{b}` renders in script style.
 
-Use `\cfrac` for centered, display-style continued fractions. The alignment
-options `[l]` and `[r]` raise a `ParseError`.
+Use `\cfrac` for display-style continued fractions. It takes two ordinary
+arguments like KaTeX, so a leading `[` is an unbraced argument token rather
+than an alignment option; `\cfrac[a]{x}` sets `[` over `a` and leaves `]x`
+after the fraction.
 
 `\mathchoice` selects its display, text, script, or scriptscript branch from the
 surrounding math style. Each branch is a braced group or one primitive math
@@ -222,10 +229,14 @@ brace, annotations stack by default. Use `\nolimits` for side placement or
 
 An overbracket stacks a lone superscript above the mark. An underbracket
 stacks a lone subscript below it. An opposite script or a pair of scripts
-sits to the right. Brackets reject limit controls and optional dimensions.
+sits to the right. Brackets reject limit controls. A leading `[` token is an
+ordinary argument rather than a dimension option, so `\overbracket[a]{x}`
+brackets `[` and leaves `a]x` after it.
 
 `\substack` centers one column of script-style rows. Separate the rows with
-`\\`, `\\*`, `\cr`, or `\crcr`. Add space after a row with an option such as
+`\\` or `\cr`. A `*` immediately after `\\` is ordinary content, so
+`\substack{a\\*b}` starts its second row with `∗`; `\crcr` raises a
+`ParseError` like KaTeX. Add space after a row with an option such as
 `\\[2pt]`. The length must be a whole number from `0pt` to `16383pt`.
 
 `\phantom` reserves all dimensions of its hidden body. `\hphantom` keeps
@@ -256,7 +267,9 @@ declarations, and dots commands KaTeX allows, such as `\text\,`,
 `\text\scriptstyle`, `\text\rm`, `\text\bf`, `\text\tiny`, `\text\Huge`,
 and `\text\vdots`, including inside text-font and box commands such as
 `\textbf\,` and `\fbox\tiny`. `\boxed` and `\verb` work inside braced text
-groups. Inside text groups, `\\` (and `\\\relax` from `\newline`) starts a new line
+groups. `\boxed` also accepts one unbraced math token inside text, so
+`\text{\boxed x}`, `\text{a\boxed\alpha b}`, and `\textbf{\boxed x}` match
+KaTeX; a control-word token consumes following spaces like TeX. Inside text groups, `\\` (and `\\\relax` from `\newline`) starts a new line
 and emits `<mspace linebreak="newline"></mspace>`. An immediately following
 bracket size adds a `height` attribute, as in `\text{a\\[1em]b}`; it accepts
 the same signed decimal lengths and units as `\kern`, including negative
@@ -516,7 +529,9 @@ places a combining slash before it; repeated `\not` commands accumulate
 slashes, and bare scripts attach to the slash as in `\not^2`. As an unbraced
 scanned argument `\not` produces the standalone combining slash, and font
 arguments such as `\mathrm\not=` or `\boldsymbol\not` match KaTeX's slash
-overlay and wrapper behavior.
+overlay and wrapper behavior. A following named or `\operatorname` operator
+keeps the combining slash separate before the operator, as in `\not\sin` and
+`\not{\operatorname{x}}`.
 
 The symbol tables include the common AMS relations, negated relations, arrows,
 harpoons, geometric and set symbols, and large operators such as `\bigsqcup`
@@ -723,7 +738,9 @@ as already defined, while `\renewcommand` and `\def` can replace them.
 ## Matrices and arrays
 
 Use `&` between columns and `\\` between rows. Tables accept empty cells,
-ragged rows, and nested tables. Row breaks also accept `\\*`, `\cr`, and `\crcr`.
+ragged rows, and nested tables. Row breaks also accept `\cr`. A `*`
+immediately after `\\` is ordinary content, so `a\\*b` starts the next row
+with `∗`; `\crcr` raises a `ParseError` like KaTeX.
 
 Matrix cells are centered. Use a starred matrix with `[l]`, `[c]`, or `[r]` to
 set the alignment of all columns. For example, `\begin{pmatrix*}[r]1&2\\123&456\end{pmatrix*}`
@@ -769,9 +786,10 @@ extensions. Extra cells beyond the declared array columns render as additional
 columns like KaTeX's non-strict array behavior, including when rules are
 present; oversized spans and invalid rule ranges raise a `ParseError`.
 
-Write `\\[2pt]` or `\\*[.5em]` to add space after a row. The length must be
+Write `\\[2pt]` to add space after a row. The length must be
 nonnegative and use `pt`, `bp`, `pc`, `mm`, `cm`, `in`, `em`, or `ex`.
-In a matrix, a space before the bracket makes it part of the next cell.
+In all tables, a space before the bracket makes it part of the next cell;
+comments immediately after `\\` are skipped before the optional bracket.
 Use a local definition such as `\renewcommand{\arraystretch}{1.5}` to scale
 the minimum row height of arrays and full-size matrices. The factor must be
 a positive decimal literal at most 1,000.
@@ -846,8 +864,9 @@ C @>>> D
 ```
 
 Even rows hold cells and horizontal arrows; odd rows hold vertical arrows and
-empty cells. Rows end with `\\`, `\cr`, or `\crcr`, and a final row break is
-accepted before `\end{CD}`. The closing environment name must match `CD`.
+empty cells. Rows end with `\\` or `\cr`, and a final row break is
+accepted before `\end{CD}`. `\crcr` raises a `ParseError` like KaTeX.
+The closing environment name must match `CD`.
 
 ## Bra-ket notation
 
@@ -1138,13 +1157,20 @@ match across parser commands, while primitive argument positions and unbraced
 script bodies reject as in KaTeX. `\text{\textslash}` rejects as an
 unsupported text command like KaTeX instead of acting as a legacy extension.
 Unbraced text arguments accept spacing controls, declarations, `\vdots`,
-`\boxed` inside braced text groups, and
+`\boxed` with either a braced body or one unbraced math token, and
 `\verb` in braced text and unbraced math argument positions. Unbraced scanned
 arguments for infix fractions (`\over`, `\atop`, `\choose`, `\brace`, `\brack`),
 `\not`, and `\bmod` now follow KaTeX, producing empty fractions, standalone
 combining slashes with font and class overlays, and style-aware modular
-spacing in fractions such as `\frac\bmod2` and `\frac{a\bmod b}{2}`; `\@char`
-also accepts one unbraced token so `\@char65` matches KaTeX. `\Set`, `\set`,
+spacing in fractions such as `\frac\bmod2`, `\frac{a\bmod b}{2}`, and
+`\mod{a\over b}`; `\@char`
+also accepts one unbraced token so `\@char65` matches KaTeX.
+Bracket-like unbraced arguments for `\cfrac`, `\overbracket`, and
+`\underbracket` follow the same single-token rule, infix operands keep
+operator fragments and surrounding-style spacing, `\not` keeps a separate
+slash before named operators, and table row breaks treat `\\*` as a normal
+row break with `*` content, honor comments before optional spacing, and
+reject `\crcr` like KaTeX. `\Set`, `\set`,
 and internal `\bra@set`/`\bra@ket` bodies now use style- and size-aware spacing,
 including `\Set\substack`, `\Set\tiny x`, and `\set\tiny x`; their internal
 helper names are not exposed directly, and math-class bodies such as
@@ -1226,10 +1252,12 @@ standalone KaTeX command. The optional centered `[c]` position
 on `aligned` and `gathered` remains a Latech extension. Frozen script grouping
 for horizontal braces and box commands can also differ for unbraced `\relax`,
 as in `\underbrace\relax^2` and `\phantom\relax^2`, and for nonempty frozen
-arguments. Raw `|`, `\|`, `\%`, and `\_` keep their legacy frozen markup
-instead of KaTeX's upright bar or ord classification, and frozen raw `\,` and
-`\ ` spacing markup remains for differential compatibility. Raw `/`, `"`, and
-`@` now render as upright `mi` tokens like KaTeX. Pre-existing exploratory
+arguments. Frozen fraction style placement for movable large operators in
+infix fractions keeps the existing differential output. Raw `|`, `\|`, `\%`,
+and `\_` keep their legacy frozen markup instead of KaTeX's upright bar or ord
+classification, and frozen raw `\,` and `\ ` spacing markup remains for
+differential compatibility. Raw `/`, `"`, and `@` now render as upright `mi`
+tokens like KaTeX. Pre-existing exploratory
 parity differences remain for a standalone literal `.` outside dot-command
 expressions and decimal or comma punctuation grouping across groups such as
 `1.2.3` and `1{.}2`. Unlisted internal-command boundary interactions remain

@@ -4117,6 +4117,81 @@ expectMath(String.raw`\url{a\dots b}`,
 expectMath(String.raw`\url{\show x} y`, '<mrow href=""></mrow><mi>y</mi>', TRUST_OPTIONS);
 expectError(String.raw`\def\a#1{\show #1}\hphantom{\a} y`, "Expected a macro argument", 18);
 
+expectMath(String.raw`\cfrac[l]{a}{b}`,
+  '<mfrac scriptlevel="0" displaystyle="true">' +
+  '<mo stretchy="false" lspace="0" rspace="0">[</mo><mi>l</mi></mfrac>' +
+  '<mo stretchy="false" lspace="0" rspace="0">]</mo>' +
+  '<mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow>');
+expectMath(String.raw`\overbracket[a]{x}`,
+  '<mover accent="true"><mstyle scriptlevel="0" displaystyle="true">' +
+  '<mo stretchy="false" lspace="0" rspace="0">[</mo></mstyle>' +
+  '<mo stretchy="true">⎴</mo></mover><mi>a</mi>' +
+  '<mo stretchy="false" lspace="0" rspace="0">]</mo><mrow><mi>x</mi></mrow>');
+expectMath(String.raw`\underbracket[a]{x}`,
+  '<munder accentunder="true"><mstyle scriptlevel="0" displaystyle="true">' +
+  '<mo stretchy="false" lspace="0" rspace="0">[</mo></mstyle>' +
+  '<mo stretchy="true">⎵</mo></munder><mi>a</mi>' +
+  '<mo stretchy="false" lspace="0" rspace="0">]</mo><mrow><mi>x</mi></mrow>');
+expectMath(String.raw`\text{a\boxed xb}`,
+  '<mrow><mtext>a</mtext><menclose notation="box">' +
+  '<mstyle scriptlevel="0" displaystyle="false"><mstyle scriptlevel="0" displaystyle="true">' +
+  '<mi>x</mi></mstyle></mstyle></menclose><mtext>b</mtext></mrow>');
+expectMath(String.raw`\text{a\boxed\alpha b}`,
+  '<mrow><mtext>a</mtext><menclose notation="box">' +
+  '<mstyle scriptlevel="0" displaystyle="false"><mstyle scriptlevel="0" displaystyle="true">' +
+  '<mi>α</mi></mstyle></mstyle></menclose><mtext>b</mtext></mrow>');
+expectMath(String.raw`\text{a\boxed x}^2`,
+  '<msup><mrow><mtext>a</mtext><menclose notation="box">' +
+  '<mstyle scriptlevel="0" displaystyle="false"><mstyle scriptlevel="0" displaystyle="true">' +
+  '<mi>x</mi></mstyle></mstyle></menclose></mrow><mn>2</mn></msup>');
+expectMath(String.raw`\atop{\operatorname{x}}`,
+  '<mfrac linethickness="0"><mrow></mrow>' +
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">x</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo></mfrac>');
+expectMath(String.raw`\sin\over x`,
+  '<mfrac><mi mathvariant="normal" style="margin-inline-start:0.166667em">sin</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo><mrow><mi>x</mi></mrow></mfrac>');
+expectMath(String.raw`\mod{a\over b}`,
+  '<mfrac><mrow><mspace></mspace><mspace width="0.6667em"></mspace>' +
+  '<mrow><mi mathvariant="normal">m</mi><mi mathvariant="normal">o</mi>' +
+  '<mi mathvariant="normal">d</mi></mrow><mtext>\u2009</mtext>' +
+  '<mtext>\u2009</mtext><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>');
+expectMath(String.raw`\set{a\over b}`,
+  '<mfrac><mrow><mo stretchy="false" lspace="0" rspace="0">{</mo>' +
+  '<mtext style="width:0.166667em">\u2009</mtext><mi>a</mi></mrow>' +
+  '<mrow><mi>b</mi><mtext style="width:0.166667em">\u2009</mtext>' +
+  '<mo stretchy="false" lspace="0" rspace="0">}</mo></mrow></mfrac>');
+expectMath(String.raw`\Set{a\over b}`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" ' +
+  'lspace="0" rspace="0">{</mo><mfrac><mrow><mtext>\u2005</mtext><mi>a</mi></mrow>' +
+  '<mrow><mi>b</mi><mtext>\u2005</mtext></mrow></mfrac>' +
+  '<mo fence="true" stretchy="true" symmetric="true" form="postfix" ' +
+  'lspace="0" rspace="0">}</mo></mrow>');
+expectMath(String.raw`\not\sin`,
+  '<mi mathvariant="normal">\u0338</mi>' +
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">sin</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectMath(String.raw`\frac{\kern.1667em}{2}`,
+  '<mfrac><mrow><mtext>\u2009</mtext></mrow><mrow><mn>2</mn></mrow></mfrac>');
+expectMath(String.raw`x^{\kern.1667em}`,
+  '<msup><mi>x</mi><mrow><mtext>\u2009</mtext></mrow></msup>');
+expectMath(String.raw`\begin{matrix}a\\*b\end{matrix}`,
+  '<mtable scriptlevel="0" displaystyle="false"><mtr><mtd><mi>a</mi></mtd></mtr>' +
+  '<mtr><mtd><mo>∗</mo><mi>b</mi></mtd></mtr></mtable>');
+expectMath(String.raw`\def\crcr{x}\crcr`, "<mi>x</mi>");
+expectError(String.raw`\cfrac`, "Expected a math argument", 6);
+expectError(String.raw`\overbracket`, "Expected a math argument", 12);
+expectError(String.raw`\text{a\boxed}`, "Expected a math argument", 13);
+expectError(String.raw`\text{a\boxed\show x b}`,
+  "Unexpected argument boundary control after \\boxed", 13);
+expectError(String.raw`\Set\frac12`, "Expected a math argument", 4);
+expectError(String.raw`\begin{array}{c}a\crcr b\end{array}`,
+  "Unsupported command \\crcr", 17);
+expectError(String.raw`\substack{a\crcr b}`,
+  "Unsupported command \\crcr", 11);
+expectError(String.raw`\begin{CD}A\crcr B\end{CD}`,
+  "Unsupported command \\crcr", 11, { displayMode: true });
+
 const internalSymbolNames = [
   "@gvertneqq", "@lvertneqq", "@ngeqq", "@ngeqslant", "@nleqq", "@nleqslant",
   "@not", "@nshortmid", "@nshortparallel", "@nsubseteqq", "@nsupseteqq",
@@ -9068,6 +9143,197 @@ const alignedatArgumentErrorParityCases = [
   "\\begin{subarray}{c}a&b\\end{subarray}",
 ];
 
+const optionBracketRenderParityCases = [
+  "\\cfrac[a]{x}", "\\cfrac[l]{a}{b}", "\\cfrac[r]{a}{b}", "\\cfrac[l]{x}",
+  "\\cfrac[ a ]{x}", "\\cfrac[a][b]{x}", "\\cfrac[]{x}", "\\cfrac[{a}]{x}",
+  "\\cfrac[a]", "\\cfrac[a]x", "\\cfrac [a]{x}", "\\cfrac%c\n[a]{x}",
+  "\\cfrac[l]{a}{b}^2", "\\cfrac[a]{x}_i", "\\cfrac[\\alpha]{x}",
+  "\\dfrac[a]{x}", "\\frac[a]{x}", "\\tfrac[a]{x}", "\\binom[a]{x}", "\\dbinom[a]{x}",
+  "\\cfrac[{a}{b}]{x}", "\\def\\a{[}\\cfrac\\a a", "\\def\\a{c}\\cfrac[\\a]{x}",
+  "\\cfrac[a", "\\cfrac[\\alpha",
+  "\\overbracket[a]{x}", "\\underbracket[a]{x}", "\\overbracket[l]{x}",
+  "\\underbracket[l]{a}{b}", "\\overbracket[ a ]{x}", "\\overbracket[]{x}",
+  "\\overbracket[a]", "\\underbracket[a]", "\\overbracket[", "\\underbracket[",
+  "\\overbracket[a", "\\underbracket[a",
+  "\\overbracket[a]{x}^2", "\\underbracket[a]{x}_2", "\\overbracket[a]{x}_2",
+  "\\overbracket[a]{x}^2_i", "\\overbrace[a]{x}", "\\underbrace[a]{x}",
+  "\\overbracket\\relax[a]{x}", "\\underbracket\\relax[a]{x}",
+  "\\overbracket[\\alpha]{x}", "\\def\\a{[}\\overbracket\\a a",
+  "\\overbracket%c\n[a]{x}", "\\underbracket[{a}]{x}", "\\overbracket[[]",
+];
+
+const optionBracketErrorParityCases = [
+  "\\cfrac", "\\cfrac[", "\\cfrac\\unknown",
+  "\\overbracket", "\\underbracket", "\\overbracket\\unknown", "\\underbracket\\unknown",
+  "\\overbracket[\\unknown", "\\underbracket[\\unknown",
+];
+
+const textBoxedArgumentRenderParityCases = [
+  "\\text{\\boxed x}", "\\text{a\\boxed xb}", "\\text{a\\boxed {xy}b}",
+  "\\text{a\\boxed  xb}", "\\text{a\\boxed\\alpha b}", "\\text{a\\boxed\\alpha}",
+  "\\text{\\boxed\\alpha}", "\\textbf{\\boxed x}", "\\textit{\\boxed y}",
+  "\\texttt{\\boxed x}", "\\textsf{\\boxed x}", "\\textrm{\\boxed x}", "\\textnormal{\\boxed x}",
+  "\\textmd{\\boxed x}", "\\textup{\\boxed x}", "\\emph{\\boxed x}",
+  "\\text{a\\boxed x+y}", "\\text{a\\boxed 2}", "\\text{a\\boxed 1.5b}",
+  "\\text{a\\boxed\\infty b}", "\\text{a\\boxed\\sum b}", "\\text{a\\boxed\\lim b}",
+  "\\text{a\\boxed\\relax b}", "\\text{a\\boxed x}^2", "\\text{\\boxed x}^2",
+  "\\text{\\boxed x}2", "\\text{a\\boxed{x}b}", "\\text{a\\boxed{b c}d}",
+  "\\text{a\\boxed{}b}", "\\text{a\\boxed{x+y}b}", "\\text{a\\boxed{b}c}",
+  "\\text{a\\boxed πb}", "\\text{a\\boxed +}", "\\text{a\\boxed --}",
+  "\\text{a\\boxed\\expandafter x b}", "\\text{\\boxed\\expandafter x}",
+  "\\text{a\\boxed\\{b}", "\\text{a\\boxed\\,b}", "\\text{a\\boxed\\\\b}",
+  "\\text{a\\boxed\\{x}", "\\text{a\\boxed\\;x}", "\\text{a\\boxed\\alpha  b}",
+  "\\text{a\\boxed\\alpha\tb}", "\\text{a\\boxed\\alpha\nb}",
+  "\\text{a\\boxed\\alpha%c\nb}", "\\text{a\\boxed\\alpha %c\nb}",
+  "\\text{a\\boxed x b}", "\\textbf{a\\boxed\\alpha b}",
+  "\\text{a\\boxed\\pi b}", "\\text{a\\boxed\\dots b}", "\\text{a\\boxed\\# b}",
+  "\\text{a\\boxed x}^2",
+];
+
+const textBoxedArgumentErrorParityCases = [
+  "\\text{a\\boxed}", "\\text{\\boxed}", "\\text{a\\boxed\\show x b}",
+  "\\text{a\\boxed\\frac12b}", "\\text{a\\boxed\\sqrt{x}b}",
+  "\\text{a\\boxed\\operatorname{x}b}", "\\text{a\\boxed\\hat x b}",
+  "\\text{a\\boxed\\unknown b}", "\\text{a\\boxed}b}",
+  "\\text{a\\boxed x_y}", "\\text{a\\boxed{x}_y}", "\\text{a\\boxed x&y}",
+  "\\text{a\\boxed\\@char{65}b}", "\\text{a\\boxed\\text{x}b}",
+  "\\text{a\\boxed\\textbf{x}b}", "\\text{a\\boxed\\boxed x b}",
+  "\\text{a\\boxed", "\\text{a\\boxed\\show x}", "\\text{a\\boxed\\unknown}",
+];
+
+const infixOperandRenderParityCases = [
+  "\\atop{\\operatorname{x}}", "\\over{\\operatorname{x}}", "\\choose{\\operatorname{x}}",
+  "\\brace{\\operatorname{x}}", "\\brack{\\operatorname{x}}", "\\above 1pt{\\operatorname{x}}",
+  "\\sin\\over x", "{x\\over\\sin}", "{\\operatorname{x}\\over y}",
+  "{\\sin\\over \\operatorname{y}}", "{\\operatorname{x}\\over\\operatorname{y}}",
+  "{\\lim\\over x}", "{\\operatorname{x}\\over}", "{\\over\\operatorname{x}}",
+  "{\\operatorname{x}\\choose y}", "{\\operatorname{x}\\brace y}",
+  "{\\operatorname{x}\\brack y}", "{\\operatorname{x}\\atop y}",
+  "\\operatorname{x}\\over y", "\\sin\\choose y", "\\sin\\atop y",
+  "\\sin\\brace y", "\\sin\\brack y", "{\\sin x\\over y}",
+  "{\\operatorname{x}^2\\over y}", "{\\cos+1\\over\\tan}",
+  "\\log\\over\\exp", "\\operatorname*{argmax}\\over x",
+  "\\operatornamewithlimits{x}\\choose y",
+  "\\sin\\over\\cos", "\\lim\\over\\sin",
+  "\\mod{a\\over b}", "\\mod a\\over b", "\\mod{a}\\over b",
+  "\\textstyle\\mod{a\\over b}", "{\\scriptstyle\\mod a\\over b}",
+  "\\set{a\\over b}", "\\set a\\over b", "\\Set{a\\over b}", "\\Set a\\over b",
+  "\\set{a\\over\\operatorname{x}}", "\\Set{a\\over\\operatorname{x}}",
+  "{\\scriptstyle\\set{a\\over b}}", "{\\scriptstyle\\Set{a\\over b}}",
+  "{\\scriptscriptstyle\\Set{a\\over b}}",
+  "\\displaystyle\\mod{a\\over b}", "\\displaystyle\\Set{a\\over b}",
+  "\\frac{\\mod a}{b}", "\\frac{\\mod{a\\over b}}{c}",
+  "\\mod{\\Set{a\\over b}}", "\\set{\\mod a\\over b}",
+  "\\bmod\\over x", "x\\over\\bmod", "\\mod\\frac12",
+  "\\frac{\\kern.1667em}{2}", "\\frac{2}{\\kern.1667em}",
+  "\\frac{\\hspace{1em}}{2}", "\\frac{\\rule{1em}{1em}}{2}",
+  "\\kern.1667em\\over 2", "2\\over\\kern.1667em",
+  "\\kern.1667em\\over\\kern.1667em", "\\frac{a\\kern.1667em b}{c}",
+  "\\scriptstyle\\frac{\\kern.1667em}{2}",
+  "\\frac{\\scriptstyle\\kern.1667em}{2}",
+  "x^{\\kern.1667em}", "x_{\\kern.1667em}", "x^{\\hspace{1em}}",
+  "\\sqrt[\\kern.1667em]{x}", "\\overset{\\kern.1667em}{x}",
+  "\\underset{\\kern.1667em}{x}", "\\stackrel{\\kern.1667em}{=}",
+  "\\xrightarrow[\\kern.1667em]{x}", "\\xleftarrow{\\kern.1667em}",
+  "\\scriptstyle\\mod a", "\\textstyle\\Set{a}",
+  "\\frac{\\kern.1667em}{\\kern.1667em}", "\\frac{a\\kern.1667em b}{c}",
+  "\\rule{1em}{1em}", "\\hspace{1em}", "\\kern1em",
+];
+
+const infixOperandErrorParityCases = [
+  "\\Set\\frac12", "\\set\\frac12",
+];
+
+const notOperatorFragmentRenderParityCases = [
+  "\\not{\\operatorname{x}}", "\\not\\operatorname{x}", "\\not\\sin",
+  "\\not{\\sin}", "\\not\\lim", "\\not{\\lim}", "\\not\\operatorname{x}^2",
+  "\\not{\\operatorname{x}^2}", "\\not{\\operatorname{x}+y}",
+  "\\not{\\sin x}", "x\\not\\sin y", "\\not\\operatorname{x}y",
+  "\\not\\sin^2 x", "\\not{\\sin^2 x}", "a\\not\\sin b",
+  "\\not\\operatorname*{argmax}", "\\not\\operatornamewithlimits{x}",
+  "\\not\\log", "\\not\\exp", "\\not\\cos", "{\\not\\sin}", "\\not{\\operatorname{x}}^2",
+  "\\not\\operatorname{x}\\limits", "\\not{\\lim\\limits}",
+  "\\not x", "\\not{x}", "\\not\\le", "\\not\\sum", "\\not{\\sum}",
+  "\\not\\alpha", "\\not\\frac12",
+];
+const notOperatorFragmentErrorParityCases = ["\\not\\unknown"];
+
+const tableRowBreakInlineEnvironments = [
+  ["array}{c", "array"], ["darray}{c", "darray"], ["matrix", "matrix"],
+  ["pmatrix", "pmatrix"], ["smallmatrix", "smallmatrix"], ["aligned", "aligned"],
+  ["gathered", "gathered"], ["cases", "cases"], ["subarray}{c", "subarray"],
+  ["alignedat}{1", "alignedat"],
+];
+const tableRowBreakRowBodies = [
+  "a\\\\b", "a\\\\*b", "a\\\\*[2pt]b", "a\\\\* b", "a\\\\**b", "a\\\\*", "\\\\*a",
+  "a\\\\ [2pt]b", "a\\\\\t[2pt]b", "a\\\\\n[2pt]b", "a\\\\%c\n[2pt]b",
+  "a\\\\%c\n [2pt]b", "a\\\\%c\r\n[2pt]b", "a\\\\%c\r\n [2pt]b",
+  "a\\\\%c\n% d\n[2pt]b", "a\\\\%c\n% d\n [2pt]b",
+  "a\\\\[2pt]b", "a\\\\ [2pt] b", "a\\\\*b\\\\*c", "a\\\\*b\\\\c",
+  "a\\\\%c\nb", "a\\\\%\nb", "a\\\\\r\n[2pt]b",
+  "\\hline a\\\\*b", "a\\\\*b\\\\\\hline",
+];
+const tableRowBreakRenderParityCases = [];
+for (const [env, name] of tableRowBreakInlineEnvironments) {
+  for (const body of tableRowBreakRowBodies) {
+    tableRowBreakRenderParityCases.push(`\\begin{${env}}${body}\\end{${name}}`);
+  }
+  if (name !== "subarray") {
+    for (const body of ["a&b\\\\*c&d", "a&b\\\\ [2pt]c&d", "a&b\\\\*c&d\\\\*e&f"]) {
+      tableRowBreakRenderParityCases.push(`\\begin{${env}}${body}\\end{${name}}`);
+    }
+  }
+}
+tableRowBreakRenderParityCases.push(
+  "\\substack{a\\\\*b}", "\\substack{a\\\\*[2pt]b}", "\\substack{a\\\\ [2pt]b}",
+  "\\substack{a\\\\%c\n[2pt]b}", "\\substack{a\\\\%c\n [2pt]b}",
+  "\\substack{a\\\\* b}", "\\substack{a\\\\ [2pt] b}",
+  "\\substack{a\\cr b}", "\\substack{\\cr}", "\\substack{a\\cr}",
+  "\\def\\crcr{x}\\crcr", "\\newcommand{\\crcr}{x}\\crcr",
+  "\\def\\crcr{x}\\begin{array}{c}\\crcr\\end{array}",
+  "\\def\\crcr{x}\\begin{matrix}a\\crcr b\\end{matrix}",
+  "\\def\\crcr{x}\\substack{\\crcr}", "\\let\\crcr\\alpha\\crcr",
+);
+
+const tableRowBreakDisplayEnvironments = [
+  ["align", "align"], ["align*", "align*"], ["alignat}{1", "alignat"],
+  ["alignat*}{1", "alignat*"], ["split", "split"], ["equation", "equation"],
+];
+const tableRowBreakDisplayParityCases = [];
+for (const [env, name] of tableRowBreakDisplayEnvironments) {
+  const bodies = name === "equation"
+    ? ["a\\\\*b", "a\\\\ [2pt]b", "a\\\\%c\n [2pt]b", "a\\\\[2pt]b"]
+    : ["a\\\\*b", "a\\\\ [2pt]b", "a\\\\%c\n[2pt]b", "a\\\\%c\n [2pt]b",
+      "a&b\\\\*c&d", "a&b\\\\ [2pt]c&d"];
+  for (const body of bodies) {
+    tableRowBreakDisplayParityCases.push(`\\begin{${env}}${body}\\end{${name}}`);
+  }
+}
+tableRowBreakDisplayParityCases.push(
+  "\\begin{CD}A\\\\*B\\end{CD}", "\\begin{CD}A\\\\*B\\cr C\\end{CD}",
+  "\\begin{CD}A\\\\ [2pt]B\\end{CD}", "\\begin{CD}A%c\n\\\\B\\end{CD}",
+  "\\begin{CD}A\\cr B\\end{CD}", "\\begin{CD}A\\\\B\\end{CD}",
+);
+
+const tableRowBreakErrorParityCases = [];
+for (const [env, name] of tableRowBreakInlineEnvironments) {
+  for (const body of ["a\\crcr b", "a\\crcr", "\\crcr a", "\\crcr"]) {
+    tableRowBreakErrorParityCases.push([`\\begin{${env}}${body}\\end{${name}}`, false]);
+  }
+}
+for (const [env, name] of tableRowBreakDisplayEnvironments) {
+  for (const body of ["a\\crcr b", "a\\crcr", "\\crcr a", "\\crcr"]) {
+    tableRowBreakErrorParityCases.push([`\\begin{${env}}${body}\\end{${name}}`, true]);
+  }
+}
+tableRowBreakErrorParityCases.push(
+  ["\\begin{CD}A\\crcr B\\end{CD}", true],
+  ["\\begin{CD}A\\crcr\\end{CD}", true],
+  ["\\substack{a\\crcr b}", false],
+  ["\\substack{\\crcr}", false],
+  ["\\text{a\\crcr b}", false],
+);
+
 trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParityCases,
   ...rawUrlExpansionParityCases, ...trustBoundaryRenderParityCases, ...punctuationParityCases);
 errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases,
@@ -9095,10 +9361,15 @@ errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParit
   ...trustBoundaryErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...legacyTextSlashErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...arrayArgumentErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
-  ...alignedatArgumentErrorParityCases.flatMap((source) => [[source, false], [source, true]]));
+  ...alignedatArgumentErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...optionBracketErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...textBoxedArgumentErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...infixOperandErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...notOperatorFragmentErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...tableRowBreakErrorParityCases);
 displayParityCases.push(...textLigatureDisplayParityCases, ...tagInternalDisplayParityCases,
   ...expansionControlDisplayParityCases, ...macroBoundaryDisplayParityCases,
-  ...alignedatArgumentDisplayParityCases);
+  ...alignedatArgumentDisplayParityCases, ...tableRowBreakDisplayParityCases);
 
 const parityCases = [
   ...validSources,
@@ -9180,6 +9451,11 @@ const parityCases = [
   ...arrayArgumentRenderParityCases,
   ...arrayOverflowRenderParityCases,
   ...alignedatArgumentRenderParityCases,
+  ...optionBracketRenderParityCases,
+  ...textBoxedArgumentRenderParityCases,
+  ...infixOperandRenderParityCases,
+  ...notOperatorFragmentRenderParityCases,
+  ...tableRowBreakRenderParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,
