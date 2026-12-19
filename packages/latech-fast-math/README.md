@@ -731,12 +731,18 @@ right-aligns both columns. The unstarred forms treat brackets as cell content.
 For script-style cells, replace `matrix` with `smallmatrix` in any of the six
 matrix names. The compact forms also accept a star and alignment option.
 
-`array` uses text style and `darray` uses display style. The braced preamble
-declares left (`l`), centered (`c`), or right (`r`) columns. A single `|`
-draws a vertical rule, `||` draws a double rule, and `:` draws a dashed rule.
-Use `*{3}{c|}` to repeat a column pattern three times. An empty `@{}` removes
-the default padding at a column boundary. Other preamble modifiers raise a
-`ParseError`.
+`array` uses text style and `darray` uses display style. The preamble follows
+KaTeX's argument parsing: it may be a braced group or one unbraced `l`, `c`,
+`r`, `|`, or `:` token, while an empty, whitespace-only, or comment-only
+braced group leaves column alignment unstyled. Inside the preamble, spaces and
+comments are ignored, `\relax` is skipped, and macros, `\char`, and `\@char`
+expand before column parsing, so `\begin{array}{\relax c}a\end{array}`,
+`\begin{array}c a\end{array}`, and `\begin{array}{\@char{99}}a\end{array}`
+match KaTeX. A single `|` draws a vertical rule, `||` draws a double rule,
+and `:` draws a dashed rule; a preamble containing only rule separators wraps
+the table in KaTeX's edge-rule `menclose`. Use `*{3}{c|}` to repeat a column
+pattern three times. An empty `@{}` removes the default padding at a column
+boundary. Other preamble modifiers raise a `ParseError`.
 
 ```tex
 \begin{array}{|l|r|r|}
@@ -759,8 +765,9 @@ as a whole cell. Consecutive `\cline` commands draw on the same line. Column
 numbers start at one and include both endpoints. `\multicolumn` replaces the
 spanned columns with one alignment and optional rules for that row; tables
 using `\multicolumn` or `\cline` keep the cell-border rule styling for those
-extensions. Extra cells, oversized spans, and invalid rule ranges raise a
-`ParseError`.
+extensions. Extra cells beyond the declared array columns render as additional
+columns like KaTeX's non-strict array behavior, including when rules are
+present; oversized spans and invalid rule ranges raise a `ParseError`.
 
 Write `\\[2pt]` or `\\*[.5em]` to add space after a row. The length must be
 nonnegative and use `pt`, `bp`, `pc`, `mm`, `cm`, `in`, `em`, or `ex`.
@@ -783,8 +790,13 @@ in display style.
 the default alignment. Its cells use script style, and more than one column
 raises a `ParseError`.
 
-`alignedat`, `alignat`, and `alignat*` use a braced positive decimal pair
-count and add no space between pairs. For example,
+`alignedat`, `alignat`, and `alignat*` take a positive digit pair count and
+add no space between pairs. The count follows KaTeX's single argument: it may
+be braced or one unbraced digit token, spaces, comments, and `\relax` inside
+braces are ignored, leading zeroes are allowed, and zero or a sign is rejected.
+An unbraced count consumes only its first digit token, so
+`\begin{alignedat}12a\end{alignedat}` uses count `1` and leaves `2a` in the
+cell. For example,
 `\begin{alignedat}{2}a&=b &u&=v\\c&=d &x&=y\end{alignedat}` allows up to four
 cells per row.
 
@@ -1157,7 +1169,11 @@ parsing now follow KaTeX, including looser braced sizes and unbraced thickness
 lookahead behavior. Internal `\tag@literal`/`\tag@paren` commands, empty tag
 labels, and missing tag arguments now follow KaTeX; `cases` environments accept
 more than two columns and `subarray` accepts an unbraced single-column
-preamble. Definitions inside `\left...\right` now remain visible after the
+preamble. Array and `darray` preambles accept KaTeX's empty and unbraced
+single-token forms with macro/character expansion and ignored `\relax`, extra
+array cells render beyond the declared columns, and `alignedat`/`alignat`
+accept one unbraced count digit while rejecting signs, zero, and empty or
+non-digit counts. Definitions inside `\left...\right` now remain visible after the
 closing delimiter like KaTeX. `\dddot`/`\ddddot`, grouped `\not`, multi-token
 phantom bodies, braced multi-token modular arguments, relation and integral
 script placement, empty-row scripts after `\notag`/`\nonumber`/`\html@mathml`,

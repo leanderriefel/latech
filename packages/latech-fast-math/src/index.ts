@@ -7554,7 +7554,7 @@ class Parser {
       trailingColumnRule = columnsInfo.trailingRule;
       maxColumns = columns.length;
     } else if (environment.preamble === "pairs") {
-      maxColumns = 2 * this.readColumnCount(1_073_741_823);
+      maxColumns = 2 * this.readPairColumnCount(1_073_741_823);
     } else if (environment.preamble === "subarray") {
       columns = this.readSubarrayColumn();
       maxColumns = 1;
@@ -7566,6 +7566,7 @@ class Parser {
     let rowCount = 0;
     let width = 0;
     const cells: TableCell[] | undefined = source.indexOf("[", this.position) !== -1 ? [] : undefined;
+    const columnLimit = array ? MAX_COLUMNS : maxColumns;
     let column = 0;
     let cellCount = 0;
     let rowMarkup = "";
@@ -7627,7 +7628,7 @@ class Parser {
       }
       cellCount++;
       if (code === Code.Ampersand) {
-        if (nextColumn >= maxColumns) {
+        if (nextColumn >= columnLimit) {
           const message = layout === TableLayout.Subarray
             ? "A subarray row can have only one column"
             : "Too many columns in " + name + " row";
@@ -7689,7 +7690,7 @@ class Parser {
 
     if (tagContext !== undefined) this.tagContexts.pop();
     this.singleRowCell = previousSingleRow;
-    const ruleWidth = columns?.length ?? Math.max(1, width);
+    const ruleWidth = Math.max(1, width, columns?.length ?? 0);
     this.remainingTableSlots -= ruleWidth * rowCount;
     if (this.remainingTableSlots < 0) throw new ParseError("Table layout exceeds " + MAX_TABLE_SLOTS + " slots", start);
     const hasPartialRule = rows.some((entry) => typeof entry !== "string" && entry.kind === "partial");
@@ -8192,11 +8193,55 @@ class Parser {
     return count;
   }
 
+  private readPairColumnCount(limit = 1_073_741_823): number {
+    const start = this.position;
+    const first = this.skipSpace();
+    if (first !== Code.OpenBrace) {
+      const position = this.position;
+      if (first === Code.Backslash) {
+        if (!this.preExpanded) throw NEEDS_EXPANSION;
+        throw new ParseError("Expected a positive column number", position);
+      }
+      if (first >= 48 && first <= 57) {
+        this.position++;
+        const value = first - 48;
+        if (value === 0) throw new ParseError("Expected a positive column number", position);
+        return value;
+      }
+      throw new ParseError("Expected a braced column count", start);
+    }
+    this.position++;
+    let value = 0;
+    let digits = 0;
+    for (;;) {
+      const code = this.skipSpace();
+      if (code === Code.CloseBrace) {
+        this.position++;
+        break;
+      }
+      if (code === Code.Backslash) {
+        if (!this.preExpanded) throw NEEDS_EXPANSION;
+        const position = this.position;
+        this.position++;
+        const name = this.readControlName();
+        if (name === "relax") continue;
+        throw new ParseError("Expected a positive column number", position);
+      }
+      if (code === End.Source) throw new ParseError("Expected } after column count", this.position);
+      if (code < 48 || code > 57) throw new ParseError("Expected a positive column number", this.position);
+      value = value * 10 + code - 48;
+      if (value > limit) throw new ParseError("Column number exceeds " + limit, start);
+      this.position++;
+      digits++;
+    }
+    if (digits === 0 || value === 0) throw new ParseError("Expected a positive column number", start);
+    return value;
+  }
+
   private readArrayColumns(depth: number): { styles: string[]; leadingRule: boolean; trailingRule: boolean } {
     const start = this.position;
     const tokens = this.readPreamble(depth);
     const styles = arrayColumnStyles(tokens);
-    if (styles.length === 0) throw new ParseError("Expected at least one array column", start);
     if (styles.length > MAX_COLUMNS) throw new ParseError("Too many array columns", start);
     let firstAlignment = -1;
     let lastAlignment = -1;
@@ -8207,22 +8252,60 @@ class Parser {
         lastAlignment = i;
       }
     }
-    const leadingRule = firstAlignment > 0 && tokens.slice(0, firstAlignment)
-      .some((token) => token.symbol === "|" || token.symbol === ":");
-    const trailingRule = lastAlignment >= 0 && tokens.slice(lastAlignment + 1)
-      .some((token) => token.symbol === "|" || token.symbol === ":");
+    const isRule = (token: ColumnToken | undefined): boolean =>
+      token !== undefined && (token.symbol === "|" || token.symbol === ":");
+    const leadingRule = isRule(tokens[0]) ||
+      (firstAlignment > 0 && tokens.slice(0, firstAlignment).some(isRule));
+    const trailingRule = isRule(tokens.at(-1)) ||
+      (lastAlignment >= 0 && tokens.slice(lastAlignment + 1).some(isRule));
     return { styles, leadingRule, trailingRule };
   }
 
   private readPreamble(depth: number): ColumnToken[] {
     this.checkDepth(depth);
-    if (this.skipSpace() !== Code.OpenBrace) {
-      throw new ParseError("Expected a braced array column preamble", this.position);
+    const first = this.skipSpace();
+    if (first !== Code.OpenBrace) {
+      const position = this.position;
+      if (first === Code.Backslash) {
+        if (!this.preExpanded) throw NEEDS_EXPANSION;
+        this.position++;
+        const name = this.readControlName();
+        if (name === "relax") return [];
+        if (name === "@char") {
+          const symbol = String.fromCodePoint(this.readAttCharCode());
+          if (symbol === "l" || symbol === "c" || symbol === "r" || symbol === "|" || symbol === ":") {
+            return [{ symbol, position }];
+          }
+          throw new ParseError("Unsupported array column " + JSON.stringify(symbol), position);
+        }
+        throw new ParseError("Unsupported array column \\" + name, position);
+      }
+      const symbol = this.source[position];
+      if (symbol === "l" || symbol === "c" || symbol === "r" || symbol === "|" || symbol === ":") {
+        this.position++;
+        return [{ symbol, position }];
+      }
+      throw new ParseError("Expected a braced array column preamble", position);
     }
     this.position++;
     const tokens: ColumnToken[] = [];
     while (this.skipSpace() !== Code.CloseBrace) {
       const position = this.position;
+      if (this.source.charCodeAt(position) === Code.Backslash) {
+        if (!this.preExpanded) throw NEEDS_EXPANSION;
+        this.position++;
+        const name = this.readControlName();
+        if (name === "relax") continue;
+        if (name === "@char") {
+          const character = String.fromCodePoint(this.readAttCharCode());
+          if (character === "l" || character === "c" || character === "r" || character === "|" || character === ":") {
+            tokens.push({ symbol: character, position });
+            continue;
+          }
+          throw new ParseError("Unsupported array column " + JSON.stringify(character), position);
+        }
+        throw new ParseError("Unsupported array column \\" + name, position);
+      }
       const symbol = this.source[position];
       if (!symbol) throw new ParseError("Expected } after the array column preamble", position);
       this.position++;
@@ -8246,7 +8329,6 @@ class Parser {
         throw new ParseError("Unsupported array column " + JSON.stringify(symbol), position);
       }
     }
-    if (tokens.length === 0) throw new ParseError("Expected an array column preamble", this.position);
     this.position++;
     return tokens;
   }

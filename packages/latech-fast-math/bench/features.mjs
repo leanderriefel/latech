@@ -1331,6 +1331,38 @@ expectMath(String.raw`\begin{array}{cc}a&b\\\hline c&d\end{array}`,
   '<mspace width="0" height="0.84em" depth="0.36em" aria-hidden="true"></mspace>' +
   '<mrow><mi>c</mi></mrow></mtd>' +
   '<mtd style="text-align:center;text-align:-webkit-center;padding:0 0.5em"><mi>d</mi></mtd></mtr></mtable>');
+expectMath(String.raw`\begin{array}{}a\end{array}`,
+  '<mtable scriptlevel="0" displaystyle="false" style="border-spacing:0">' +
+  '<mtr><mtd><mspace width="0" height="0.84em" depth="0.36em" aria-hidden="true"></mspace>' +
+  '<mrow><mi>a</mi></mrow></mtd></mtr></mtable>');
+expectMath(String.raw`\begin{array}c a\end{array}`,
+  '<mtable scriptlevel="0" displaystyle="false" style="border-spacing:0">' +
+  '<mtr><mtd style="text-align:center;text-align:-webkit-center;padding:0 0.5em">' +
+  '<mspace width="0" height="0.84em" depth="0.36em" aria-hidden="true"></mspace>' +
+  '<mrow><mi>a</mi></mrow></mtd></mtr></mtable>');
+expectMath(String.raw`\begin{array}{c}a&b\end{array}`,
+  '<mtable scriptlevel="0" displaystyle="false" style="border-spacing:0"><mtr>' +
+  '<mtd style="text-align:center;text-align:-webkit-center;padding:0 0.5em">' +
+  '<mspace width="0" height="0.84em" depth="0.36em" aria-hidden="true"></mspace>' +
+  '<mrow><mi>a</mi></mrow></mtd><mtd><mi>b</mi></mtd></mtr></mtable>');
+expectMath(String.raw`\begin{array}{|}a\end{array}`,
+  '<menclose notation="top bottom"><mtable scriptlevel="0" displaystyle="false" style="border-spacing:0">' +
+  '<mtr><mtd><mspace width="0" height="0.84em" depth="0.36em" aria-hidden="true"></mspace>' +
+  '<mrow><mi>a</mi></mrow></mtd></mtr></mtable></menclose>');
+expectMath(String.raw`\begin{array}{\relax c}a\end{array}`,
+  '<mtable scriptlevel="0" displaystyle="false" style="border-spacing:0">' +
+  '<mtr><mtd style="text-align:center;text-align:-webkit-center;padding:0 0.5em">' +
+  '<mspace width="0" height="0.84em" depth="0.36em" aria-hidden="true"></mspace>' +
+  '<mrow><mi>a</mi></mrow></mtd></mtr></mtable>');
+expectMath(String.raw`\begin{alignedat}1a\end{alignedat}`,
+  '<mtable scriptlevel="0" displaystyle="true" style="border-collapse:collapse"><mtr>' +
+  '<mtd style="text-align:right;text-align:-webkit-right;padding:0">' +
+  '<mspace width="0" height="0.84em" depth="0.36em" aria-hidden="true"></mspace>' +
+  '<mrow><mi>a</mi></mrow></mtd></mtr></mtable>', { displayMode: true });
+expectError(String.raw`\begin{alignedat}{+2}a\end{alignedat}`,
+  "Expected a positive column number", 18, { displayMode: true });
+expectError(String.raw`\begin{array}{x}a\end{array}`,
+  'Unsupported array column "x"', 14);
 expectError(String.raw`\def\a#1{#1\expandafter}\a\rule{0pt}{0pt}`, 'Invalid size: "{"', 31);
 expectError(String.raw`\def\a#1{#1\noexpand}\text{a \a \rule{0pt}{0pt} b} y`,
   'Invalid size: "{"', 37);
@@ -8908,6 +8940,134 @@ const legacyTextSlashErrorParityCases = [
   "\\text{\\textslash a}",
 ];
 
+const arrayArgumentRenderParityCases = [
+  "\\begin{array}{}a\\end{array}",
+  "\\begin{array}{   }a&b\\end{array}",
+  "\\begin{array}{}a&b&c\\end{array}",
+  "\\begin{array}{}a&b\\\\c&d\\end{array}",
+  "\\begin{array}c a\\end{array}",
+  "\\begin{array} c a\\end{array}",
+  "\\begin{array}l a&b\\end{array}",
+  "\\begin{array}r a&b\\end{array}",
+  "\\begin{array}|a\\end{array}",
+  "\\begin{array}:a\\end{array}",
+  "\\begin{array}\\relax c a\\end{array}",
+  "\\begin{array}\\relax a\\end{array}",
+  "\\begin{array}\\relax\\relax a\\end{array}",
+  "\\begin{array}{c\\relax}a\\end{array}",
+  "\\begin{array}{\\relax c}a\\end{array}",
+  "\\begin{array}{\\relax}a\\end{array}",
+  "\\begin{array}{\\relax\\relax c}a\\end{array}",
+  "\\def\\a{c}\\begin{array}{\\a}a\\end{array}",
+  "\\def\\a{c}\\begin{array}\\a a\\end{array}",
+  "\\begin{array}{\\def\\x{c}\\x}a\\end{array}",
+  "\\begin{array}{\\char99}a\\end{array}",
+  "\\begin{array}{\\@char{99}}a\\end{array}",
+  "\\begin{array}{\\show c}a\\end{array}",
+  "\\begin{array}{\\expandafter c}a\\end{array}",
+  "\\begin{array}{\\noexpand c}a\\end{array}",
+  "\\begin{darray}ca\\end{darray}",
+  "\\begin{darray}{}a&b\\end{darray}",
+  "\\begin{darray}{c}a&b&c\\end{darray}",
+  "\\begin{array}{|}a\\end{array}",
+  "\\begin{array}{||}a\\end{array}",
+  "\\begin{array}{:}a\\end{array}",
+  "\\begin{array}{|}a&b\\end{array}",
+  "\\begin{array}{:}a&b&c\\end{array}",
+  "\\begin{array}{}a&b\\\\\\hline c&d\\end{array}",
+  "\\begin{array}{c}a&b\\end{array}^2",
+  "\\begin{pmatrix}\\begin{array}{c}a&b\\end{array}\\end{pmatrix}",
+  "\\begin{array}{c}a&b\\cr c&d&e\\end{array}",
+  "\\begin{array}{c}a&b\\\\[2pt]c&d&e\\end{array}",
+];
+
+const arrayOverflowRenderParityCases = [];
+for (const preamble of ["c", "cc", "lr", "|c|", "c|c", "c:c", "||c||"]) {
+  for (const body of [
+    "a&b", "a&b&c", "a&b&c&d", "a&", "&a", "&", "&&", "a&&b",
+    "a&b\\\\c", "a&b\\\\c&d&e", "\\hline a&b", "a&b\\\\\\hline c&d&e",
+    "\\hdashline a&b", "a&b\\\\\\hdashline c&d",
+  ]) {
+    arrayOverflowRenderParityCases.push(
+      "\\begin{array}{" + preamble + "}" + body + "\\end{array}");
+  }
+}
+
+const alignedatArgumentRenderParityCases = [
+  "\\begin{alignedat}1a\\end{alignedat}",
+  "\\begin{alignedat}1a&b\\end{alignedat}",
+  "\\begin{alignedat}2a&b&c&d\\end{alignedat}",
+  "\\begin{alignedat}12a\\end{alignedat}",
+  "\\begin{alignedat}1.5a\\end{alignedat}",
+  "\\begin{alignedat}1a\\\\b\\end{alignedat}",
+  "\\begin{alignedat} 1 a\\end{alignedat}",
+  "\\begin{alignedat}{1 2}a\\end{alignedat}",
+  "\\begin{alignedat}{\\relax 2}a\\end{alignedat}",
+  "\\begin{alignedat}{2\\relax}a\\end{alignedat}",
+  "\\def\\a{1}\\begin{alignedat}\\a a\\end{alignedat}",
+  "\\def\\a{1}\\begin{alignedat}{\\a}a\\end{alignedat}",
+  "\\begin{alignedat}{02}a\\end{alignedat}",
+  "\\begin{alignedat}2a\\end{alignedat}",
+  "\\begin{alignedat}{2}a&b&c&d\\\\e&f&g&h\\end{alignedat}",
+];
+
+const alignedatArgumentDisplayParityCases = [
+  "\\begin{alignat}1a\\end{alignat}",
+  "\\begin{alignat}1a&b\\end{alignat}",
+  "\\begin{alignat}2a&b&c&d\\end{alignat}",
+  "\\begin{alignat}12a\\end{alignat}",
+  "\\begin{alignat}{1 2}a\\end{alignat}",
+  "\\begin{alignat*}1a\\end{alignat*}",
+  "\\begin{alignat*}{2}a&b&c&d\\end{alignat*}",
+  "\\begin{alignat}{2}a&b&c&d\\\\e&f&g&h\\end{alignat}",
+];
+
+const arrayArgumentErrorParityCases = [
+  "\\begin{array}x a\\end{array}",
+  "\\begin{array}{x}a\\end{array}",
+  "\\begin{array}{{c}}a\\end{array}",
+  "\\begin{array}{\\frac12}a\\end{array}",
+  "\\begin{array}{c^2}a\\end{array}",
+  "\\begin{array}{\\begin{matrix}c\\end{matrix}}a\\end{array}",
+  "\\begin{array}{\\vert c}a\\end{array}",
+  "\\begin{array}{@{}x}a\\end{array}",
+  "\\begin{array}{c\\end{array}",
+  "\\begin{array}\\end{array}",
+  "\\begin{darray}{x}a\\end{darray}",
+  "\\begin{array}{c}a&b\\end{array",
+  "\\begin{array}{c}a&b\\end{darray}",
+  "\\begin{array}{\\char65}a\\end{array}",
+  "\\begin{array}{\\@char{65}}a\\end{array}",
+  "\\begin{array}{\\unknown}a\\end{array}",
+];
+
+const alignedatArgumentErrorParityCases = [
+  "\\begin{alignedat}{+2}a\\end{alignedat}",
+  "\\begin{alignedat}{0}a\\end{alignedat}",
+  "\\begin{alignedat}{-1}a\\end{alignedat}",
+  "\\begin{alignedat}{x}a\\end{alignedat}",
+  "\\begin{alignedat}{}a\\end{alignedat}",
+  "\\begin{alignedat}{\\alpha}a\\end{alignedat}",
+  "\\begin{alignedat}\\relax a\\end{alignedat}",
+  "\\begin{alignedat}\\alpha a\\end{alignedat}",
+  "\\begin{alignedat}0a\\end{alignedat}",
+  "\\begin{alignedat}02a\\end{alignedat}",
+  "\\begin{alignedat}{1}a&b&c\\end{alignedat}",
+  "\\begin{alignedat}{2}a&b&c&d&e\\end{alignedat}",
+  "\\begin{alignedat}1a&b&c\\end{alignedat}",
+  "\\begin{alignedat}{1}a&b&c&d&e\\end{alignedat}",
+  "\\begin{alignedat}{\\relax}a\\end{alignedat}",
+  "\\begin{alignat}0a\\end{alignat}",
+  "\\begin{alignat}{+2}a\\end{alignat}",
+  "\\begin{alignat}{x}a\\end{alignat}",
+  "\\begin{alignat*}{0}a\\end{alignat*}",
+  "\\begin{alignat*}{+2}a\\end{alignat*}",
+  "\\begin{alignat}1a&b&c\\end{alignat}",
+  "\\begin{alignat*}{1}a&b&c\\end{alignat*}",
+  "\\begin{alignat}2a&b&c&d&e\\end{alignat}",
+  "\\begin{subarray}{c}a&b\\end{subarray}",
+];
+
 trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParityCases,
   ...rawUrlExpansionParityCases, ...trustBoundaryRenderParityCases, ...punctuationParityCases);
 errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases,
@@ -8933,9 +9093,12 @@ errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParit
   ...argumentBoundaryPrimitiveErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...rawUrlErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...trustBoundaryErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
-  ...legacyTextSlashErrorParityCases.flatMap((source) => [[source, false], [source, true]]));
+  ...legacyTextSlashErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...arrayArgumentErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...alignedatArgumentErrorParityCases.flatMap((source) => [[source, false], [source, true]]));
 displayParityCases.push(...textLigatureDisplayParityCases, ...tagInternalDisplayParityCases,
-  ...expansionControlDisplayParityCases, ...macroBoundaryDisplayParityCases);
+  ...expansionControlDisplayParityCases, ...macroBoundaryDisplayParityCases,
+  ...alignedatArgumentDisplayParityCases);
 
 const parityCases = [
   ...validSources,
@@ -9014,6 +9177,9 @@ const parityCases = [
   ...rawUrlExpansionParityCases,
   ...trustBoundaryRenderParityCases,
   ...punctuationParityCases,
+  ...arrayArgumentRenderParityCases,
+  ...arrayOverflowRenderParityCases,
+  ...alignedatArgumentRenderParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,
