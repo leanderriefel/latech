@@ -11,6 +11,17 @@ const MAX_OC_CONFIGURATIONS: usize = 64;
 const MAX_OC_USAGE_APPLICATIONS: usize = 64;
 const MAX_OC_VISIBILITY_DEPTH: usize = 16;
 const MAX_OC_VISIBILITY_OPERANDS: usize = 4096;
+const MAX_OC_USAGE_NAMES: usize = 64;
+const OC_USAGE_CATEGORIES: &[&[u8]] = &[
+    b"CreatorInfo",
+    b"Language",
+    b"Export",
+    b"Zoom",
+    b"Print",
+    b"View",
+    b"User",
+    b"PageElement",
+];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PdfOcBaseState {
@@ -655,6 +666,15 @@ fn parse_usage_application(
                     if name.is_empty() {
                         return Err(format!("{field} /Category entries require nonempty names"));
                     }
+                    if !OC_USAGE_CATEGORIES
+                        .iter()
+                        .any(|category| *category == name.as_ref())
+                    {
+                        return Err(format!(
+                            "{field} /Category entry /{} is not a standard usage category",
+                            String::from_utf8_lossy(name)
+                        ));
+                    }
                     names.push(Rc::clone(name));
                 }
                 categories = Some(names);
@@ -679,17 +699,314 @@ fn parse_usage_application(
     })
 }
 
-fn validate_ocg_dictionary(dictionary: &Dictionary<SourceRef>) -> PdfResult<()> {
+pub(super) fn validate_ocg_dictionary(dictionary: &Dictionary<SourceRef>) -> PdfResult<()> {
     if !dictionary.is_name(b"Type", b"OCG") {
         return Err("PDF OCG object requires /Type /OCG".into());
     }
     match dictionary.get(b"Name") {
-        Some(Value::String(name)) if !name.is_empty() => Ok(()),
+        Some(Value::String(name)) if !name.is_empty() => {}
         Some(Value::String(_)) => {
-            Err("PDF OCG object requires a non-empty name string /Name".into())
+            return Err("PDF OCG object requires a non-empty name string /Name".into());
         }
-        _ => Err("PDF OCG object requires a name string /Name".into()),
+        _ => return Err("PDF OCG object requires a name string /Name".into()),
     }
+    if let Some(usage) = dictionary.get(b"Usage") {
+        validate_oc_usage(usage, "PDF OCG object")?;
+    }
+    Ok(())
+}
+
+fn validate_oc_usage(value: &Value, field: &str) -> PdfResult<()> {
+    let Value::Dict(usage) = value else {
+        return Err(format!("{field} /Usage requires a dictionary"));
+    };
+    for (key, value) in usage.entries() {
+        let prefix = format!("{field} /Usage /{}", String::from_utf8_lossy(key));
+        match key.as_ref() {
+            b"View" => validate_oc_view_usage(value, &prefix)?,
+            b"Print" => validate_oc_print_usage(value, &prefix)?,
+            b"Export" => validate_oc_export_usage(value, &prefix)?,
+            b"Zoom" => validate_oc_zoom_usage(value, &prefix)?,
+            b"Language" => validate_oc_language_usage(value, &prefix)?,
+            b"User" => validate_oc_user_usage(value, &prefix)?,
+            b"PageElement" => validate_oc_page_element_usage(value, &prefix)?,
+            b"CreatorInfo" => validate_oc_creator_info(value, &prefix)?,
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid {field} /Usage entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn oc_usage_dictionary<'a>(value: &'a Value, field: &str) -> PdfResult<&'a Dictionary<SourceRef>> {
+    let Value::Dict(dictionary) = value else {
+        return Err(format!("{field} requires a dictionary"));
+    };
+    Ok(dictionary)
+}
+
+fn validate_oc_usage_state(value: &Value, field: &str) -> PdfResult<()> {
+    match value {
+        Value::Name(name) if matches!(name.as_ref(), b"ON" | b"OFF") => Ok(()),
+        _ => Err(format!("{field} requires /ON or /OFF")),
+    }
+}
+
+fn validate_oc_view_usage(value: &Value, field: &str) -> PdfResult<()> {
+    let dictionary = oc_usage_dictionary(value, field)?;
+    let mut state = false;
+    for (key, value) in dictionary.entries() {
+        match key.as_ref() {
+            b"ViewState" => {
+                validate_oc_usage_state(value, &format!("{field} /ViewState"))?;
+                state = true;
+            }
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid {field} entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    if !state {
+        return Err(format!("{field} requires /ViewState"));
+    }
+    Ok(())
+}
+
+fn validate_oc_print_usage(value: &Value, field: &str) -> PdfResult<()> {
+    let dictionary = oc_usage_dictionary(value, field)?;
+    for (key, value) in dictionary.entries() {
+        match key.as_ref() {
+            b"PrintState" => validate_oc_usage_state(value, &format!("{field} /PrintState"))?,
+            b"Subtype" => match value {
+                Value::Name(name) if !name.is_empty() => {}
+                _ => return Err(format!("{field} /Subtype requires a nonempty name")),
+            },
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid {field} entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_oc_export_usage(value: &Value, field: &str) -> PdfResult<()> {
+    let dictionary = oc_usage_dictionary(value, field)?;
+    let mut state = false;
+    for (key, value) in dictionary.entries() {
+        match key.as_ref() {
+            b"ExportState" => {
+                validate_oc_usage_state(value, &format!("{field} /ExportState"))?;
+                state = true;
+            }
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid {field} entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    if !state {
+        return Err(format!("{field} requires /ExportState"));
+    }
+    Ok(())
+}
+
+fn oc_usage_number(value: &Value, field: &str) -> PdfResult<f64> {
+    value
+        .numeric()
+        .filter(|number| number.is_finite() && *number >= 0.0)
+        .ok_or_else(|| format!("{field} requires a finite nonnegative number"))
+}
+
+fn validate_oc_zoom_usage(value: &Value, field: &str) -> PdfResult<()> {
+    let dictionary = oc_usage_dictionary(value, field)?;
+    let mut min = None;
+    let mut max = None;
+    for (key, value) in dictionary.entries() {
+        match key.as_ref() {
+            b"min" => min = Some(oc_usage_number(value, &format!("{field} /min"))?),
+            b"max" => max = Some(oc_usage_number(value, &format!("{field} /max"))?),
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid {field} entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    if min.is_none() && max.is_none() {
+        return Err(format!("{field} requires /min or /max"));
+    }
+    if let (Some(min), Some(max)) = (min, max)
+        && min > max
+    {
+        return Err(format!("{field} requires /min less than or equal to /max"));
+    }
+    Ok(())
+}
+
+fn validate_oc_language_usage(value: &Value, field: &str) -> PdfResult<()> {
+    let dictionary = oc_usage_dictionary(value, field)?;
+    let mut language = false;
+    for (key, value) in dictionary.entries() {
+        match key.as_ref() {
+            b"Lang" => match value {
+                Value::String(name) if !name.is_empty() => language = true,
+                _ => return Err(format!("{field} /Lang requires a nonempty string")),
+            },
+            b"Preferred" => validate_oc_usage_state(value, &format!("{field} /Preferred"))?,
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid {field} entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    if !language {
+        return Err(format!("{field} requires /Lang"));
+    }
+    Ok(())
+}
+
+fn validate_oc_user_usage(value: &Value, field: &str) -> PdfResult<()> {
+    let dictionary = oc_usage_dictionary(value, field)?;
+    let mut kind = false;
+    let mut name = false;
+    for (key, value) in dictionary.entries() {
+        match key.as_ref() {
+            b"Type" => match value {
+                Value::Name(name) if matches!(name.as_ref(), b"Ind" | b"Ttl" | b"Org") => {
+                    kind = true;
+                }
+                _ => return Err(format!("{field} /Type requires /Ind, /Ttl or /Org")),
+            },
+            b"Name" => {
+                match value {
+                    Value::String(name) if !name.is_empty() => {}
+                    Value::Array(values)
+                        if !values.is_empty() && values.len() <= MAX_OC_USAGE_NAMES =>
+                    {
+                        for value in values.iter() {
+                            match value {
+                                Value::String(name) if !name.is_empty() => {}
+                                _ => {
+                                    return Err(format!(
+                                        "{field} /Name entries require nonempty strings"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        return Err(format!(
+                            "{field} /Name requires a nonempty string or array of strings"
+                        ));
+                    }
+                }
+                name = true;
+            }
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid {field} entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    if !kind {
+        return Err(format!("{field} requires /Type"));
+    }
+    if !name {
+        return Err(format!("{field} requires /Name"));
+    }
+    Ok(())
+}
+
+fn validate_oc_page_element_usage(value: &Value, field: &str) -> PdfResult<()> {
+    let dictionary = oc_usage_dictionary(value, field)?;
+    let mut subtype = false;
+    for (key, value) in dictionary.entries() {
+        match key.as_ref() {
+            b"Subtype" => match value {
+                Value::Name(name) if matches!(name.as_ref(), b"HF" | b"FG" | b"BG" | b"L") => {
+                    subtype = true;
+                }
+                _ => return Err(format!("{field} /Subtype requires /HF, /FG, /BG or /L")),
+            },
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid {field} entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    if !subtype {
+        return Err(format!("{field} requires /Subtype"));
+    }
+    Ok(())
+}
+
+fn reject_indirect_usage_references(value: &Value, field: &str) -> PdfResult<()> {
+    match value {
+        Value::Ref(_) => Err(format!("{field} cannot contain indirect references")),
+        Value::Array(values) => {
+            for value in values.iter() {
+                reject_indirect_usage_references(value, field)?;
+            }
+            Ok(())
+        }
+        Value::Dict(dictionary) => {
+            for (_, value) in dictionary.entries() {
+                reject_indirect_usage_references(value, field)?;
+            }
+            Ok(())
+        }
+        Value::Null
+        | Value::Bool(_)
+        | Value::Integer(_)
+        | Value::Real(_)
+        | Value::Name(_)
+        | Value::String(_) => Ok(()),
+    }
+}
+
+fn validate_oc_creator_info(value: &Value, field: &str) -> PdfResult<()> {
+    let dictionary = oc_usage_dictionary(value, field)?;
+    let mut creator = false;
+    let mut subtype = false;
+    for (key, value) in dictionary.entries() {
+        match key.as_ref() {
+            b"Creator" => match value {
+                Value::String(name) if !name.is_empty() => creator = true,
+                _ => return Err(format!("{field} /Creator requires a nonempty string")),
+            },
+            b"Subtype" => match value {
+                Value::Name(name) if !name.is_empty() => subtype = true,
+                _ => return Err(format!("{field} /Subtype requires a nonempty name")),
+            },
+            _ => reject_indirect_usage_references(value, field)?,
+        }
+    }
+    if !creator {
+        return Err(format!("{field} requires /Creator"));
+    }
+    if !subtype {
+        return Err(format!("{field} requires /Subtype"));
+    }
+    Ok(())
 }
 
 fn parse_ocmd_groups(value: &Value, allow_references: bool, field: &str) -> PdfResult<Vec<u32>> {

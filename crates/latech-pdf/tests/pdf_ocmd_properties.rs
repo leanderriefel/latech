@@ -540,3 +540,77 @@ fn oc_properties_validate_indirect_arrays_configurations_and_intent() {
         assert!(error.contains(expected), "{expected}: {error}");
     }
 }
+
+#[test]
+fn visibility_expressions_require_pdf_16() {
+    let base = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=200bp \pdfpageheight=100bp
+\def\space{ }
+\pdfobj reserveobjnum \edef\ocga{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\ocgb{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\ve{\the\pdflastobj}
+\immediate\pdfobj useobjnum \ocga {<< /Type /OCG /Name (Layer A) >>}
+\immediate\pdfobj useobjnum \ocgb {<< /Type /OCG /Name (Layer B) >>}
+\immediate\pdfobj useobjnum \ve {<< /Type /OCMD /P /AnyOn /OCGs [\ocga\space 0 R \ocgb\space 0 R] /VE [/Or [/And \ocga\space 0 R \ocgb\space 0 R] [/Not \ocgb\space 0 R]] >>}
+\edef\setup{\pdfpageresources={/Properties << /ve \ve\space 0 R >>}}
+\setup
+\pdfcatalog {/OCProperties << /OCGs [\ocga\space 0 R \ocgb\space 0 R] /D << /BaseState /ON /OFF [\ocgb\space 0 R] >> >>}
+\shipout\hbox{\pdfliteral{/OC /ve BDC}VE visible\pdfliteral{EMC}\vrule width 1pt height 1pt}
+\end"#;
+    let versioned = |minor: u32| format!("\\pdfminorversion={minor}\n{base}");
+    let error = render_error(&versioned(5));
+    assert!(
+        error.contains("PDF optional content /VE requires PDF 1.6"),
+        "{error}"
+    );
+    assert!(
+        error.contains("\\pdfminorversion selected PDF 1.5"),
+        "{error}"
+    );
+    let pdf = render(&versioned(6));
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.starts_with("%PDF-1.6"), "{text}");
+    assert!(text.contains("/VE "), "{text}");
+
+    let without_ve = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfminorversion=5
+\def\space{ }
+\pdfobj reserveobjnum \edef\ocga{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\ocmb{\the\pdflastobj}
+\immediate\pdfobj useobjnum \ocga {<< /Type /OCG /Name (Layer A) >>}
+\immediate\pdfobj useobjnum \ocmb {<< /Type /OCMD /P /AllOn /OCGs [\ocga\space 0 R] >>}
+\edef\setup{\pdfpageresources={/Properties << /m \ocmb\space 0 R >>}}
+\setup
+\pdfcatalog {/OCProperties << /OCGs [\ocga\space 0 R] /D << /BaseState /ON >> >>}
+\shipout\hbox{\pdfliteral{/OC /m BDC}Member\pdfliteral{EMC}\vrule width 1pt height 1pt}
+\end"#;
+    let pdf = render(without_ve);
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.starts_with("%PDF-1.5"), "{text}");
+
+    let inline_base = r#"\catcode123=1 \catcode125=2 \pdfoutput=1
+\shipout\hbox{\pdfliteral{/OC << /Type /OCMD /VE [/And << /Type /OCG /Name (A) >>] >> BDC}Inline VE\pdfliteral{EMC}\vrule width 1pt height 1pt}\end"#;
+    let error = render_error(&format!("\\pdfminorversion=5\n{inline_base}"));
+    assert!(
+        error.contains("PDF optional content /VE requires PDF 1.6"),
+        "{error}"
+    );
+    let pdf = render(&format!("\\pdfminorversion=6\n{inline_base}"));
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.starts_with("%PDF-1.6"), "{text}");
+    assert!(text.contains("/VE "), "{text}");
+
+    let unreferenced = r#"\catcode123=1 \catcode125=2 \pdfoutput=1
+\pdfminorversion=5
+\def\space{ }
+\pdfobj reserveobjnum \edef\ocga{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\ve{\the\pdflastobj}
+\immediate\pdfobj useobjnum \ocga {<< /Type /OCG /Name (Layer A) >>}
+\immediate\pdfobj useobjnum \ve {<< /Type /OCMD /VE [/Not \ocga\space 0 R] >>}
+\shipout\hbox{\vrule width 1pt height 1pt}\end"#;
+    let error = render_error(unreferenced);
+    assert!(
+        error.contains("PDF optional content /VE requires PDF 1.6"),
+        "{error}"
+    );
+}

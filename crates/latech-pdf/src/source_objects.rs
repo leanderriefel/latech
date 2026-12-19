@@ -415,9 +415,9 @@ impl NumberedObjects<'_> {
         &self,
         entries: &Dictionaries<'_>,
         resource: LiteralResource<'_>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<latech_core::PdfVersion>, String> {
         let resources = entries.resources.ok_or("missing PDF literal resources")?;
-        resources.check_literal(
+        resources.check_literal_version(
             resource,
             |id| self.by_id.get(&id).copied(),
             |id| {
@@ -492,6 +492,11 @@ impl NumberedObjects<'_> {
     }
 
     pub fn write(&self, pdf: &mut Pdf) -> Result<(), String> {
+        for object in self.bodies {
+            if let Some(version) = object.body.minimum_version() {
+                pdf.require_version(version, "PDF optional content /VE")?;
+            }
+        }
         for object in self.bodies {
             let id = self.resolve(object.id)?;
             let mut body = object.body.encode(|reference| self.resolve(reference))?;

@@ -73,6 +73,10 @@ pub(super) fn parse_oc_property_list(
     ocg::parse_oc_property_list(dictionary, allow_references, field)
 }
 
+pub(super) fn validate_ocg_dictionary(dictionary: &Dictionary<SourceRef>) -> PdfResult<()> {
+    ocg::validate_ocg_dictionary(dictionary)
+}
+
 #[derive(Clone, Copy)]
 pub enum PageMode {
     UseNone,

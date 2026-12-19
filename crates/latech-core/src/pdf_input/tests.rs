@@ -745,3 +745,97 @@ fn submit_form_actions_parse_url_filespecs_fields_flags_and_next() {
         );
     }
 }
+
+#[test]
+fn ocg_usage_and_ocmd_visibility_report_requirements() {
+    use super::objects::PdfObject;
+    let valid = PdfObject::parse(
+        b"<< /Type /OCG /Name (Layer) /Usage <<
+            /View << /ViewState /ON >>
+            /Print << /PrintState /OFF /Subtype /Watermark >>
+            /Export << /ExportState /ON >>
+            /Zoom << /min 0.25 /max 4 >>
+            /Language << /Lang (en-US) /Preferred /OFF >>
+            /User << /Type /Ind /Name [(Alice) (Bob)] >>
+            /PageElement << /Subtype /FG >>
+            /CreatorInfo << /Creator (Example) /Subtype /Artwork /Vendor (Acme) >>
+        >> >>",
+    )
+    .unwrap();
+    assert!(valid.ocg().is_ok());
+    assert_eq!(valid.minimum_version(), None);
+    assert_eq!(
+        PdfObject::parse(b"<< /Type /OCMD /VE [/And 1 0 R] >>")
+            .unwrap()
+            .minimum_version(),
+        Some(crate::PdfVersion::V1_6)
+    );
+    assert_eq!(
+        PdfObject::parse(b"<< /Type /OCMD /P /AllOn /OCGs [1 0 R] >>")
+            .unwrap()
+            .minimum_version(),
+        None
+    );
+    assert_eq!(
+        super::objects::validate_inline_oc_dictionary_version(
+            b"<< /Type /OCMD /VE [/Not << /Type /OCG /Name (A) >>] >>"
+        )
+        .unwrap(),
+        Some(crate::PdfVersion::V1_6)
+    );
+
+    for (body, expected) in [
+        (
+            b"<< /Type /OCG /Name (A) /Usage 1 >>".as_slice(),
+            "/Usage requires a dictionary",
+        ),
+        (
+            b"<< /Type /OCG /Name (A) /Usage << /Bogus << >> >> >>",
+            "unsupported or invalid PDF OCG object /Usage entry /Bogus",
+        ),
+        (
+            b"<< /Type /OCG /Name (A) /Usage << /View << /ViewState /Maybe >> >> >>",
+            "/Usage /View /ViewState requires /ON or /OFF",
+        ),
+        (
+            b"<< /Type /OCG /Name (A) /Usage << /View << >> >> >>",
+            "/Usage /View requires /ViewState",
+        ),
+        (
+            b"<< /Type /OCG /Name (A) /Usage << /Print << /Subtype () >> >> >>",
+            "/Usage /Print /Subtype requires a nonempty name",
+        ),
+        (
+            b"<< /Type /OCG /Name (A) /Usage << /Export << >> >> >>",
+            "/Usage /Export requires /ExportState",
+        ),
+        (
+            b"<< /Type /OCG /Name (A) /Usage << /Zoom << /min 2 /max 1 >> >> >>",
+            "/Usage /Zoom requires /min less than or equal to /max",
+        ),
+        (
+            b"<< /Type /OCG /Name (A) /Usage << /Language << /Lang () >> >> >>",
+            "/Usage /Language /Lang requires a nonempty string",
+        ),
+        (
+            b"<< /Type /OCG /Name (A) /Usage << /User << /Type /Bogus /Name (A) >> >> >>",
+            "/Usage /User /Type requires /Ind, /Ttl or /Org",
+        ),
+        (
+            b"<< /Type /OCG /Name (A) /Usage << /PageElement << /Subtype /Bad >> >> >>",
+            "/Usage /PageElement /Subtype requires /HF, /FG, /BG or /L",
+        ),
+        (
+            b"<< /Type /OCG /Name (A) /Usage << /CreatorInfo << /Creator (App) >> >> >>",
+            "/Usage /CreatorInfo requires /Subtype",
+        ),
+    ] {
+        let parsed = PdfObject::parse(body).unwrap();
+        let error = parsed.ocg().unwrap_err();
+        assert!(
+            error.contains(expected),
+            "{:?}: {error}",
+            String::from_utf8_lossy(body)
+        );
+    }
+}

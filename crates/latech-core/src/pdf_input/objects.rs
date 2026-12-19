@@ -323,21 +323,24 @@ impl PdfObject {
         super::catalog::parse_oc_properties(dictionary)
     }
 
+    /// Minimum PDF version required by this object's own dictionary entries.
+    pub fn minimum_version(&self) -> Option<crate::PdfVersion> {
+        match &self.body {
+            Body::Plain(Value::Dict(dictionary))
+                if dictionary.is_name(b"Type", b"OCMD") && dictionary.get(b"VE").is_some() =>
+            {
+                Some(crate::PdfVersion::V1_6)
+            }
+            _ => None,
+        }
+    }
+
     /// Validate an optional content group referenced by a SetOCGState action.
     pub fn ocg(&self) -> Result<(), String> {
         let Body::Plain(Value::Dict(entries)) = &self.body else {
             return Err("PDF OCG object requires a dictionary".into());
         };
-        if !entries.is_name(b"Type", b"OCG") {
-            return Err("PDF OCG object requires /Type /OCG".into());
-        }
-        match entries.get(b"Name") {
-            Some(Value::String(name)) if !name.is_empty() => Ok(()),
-            Some(Value::String(_)) => {
-                Err("PDF OCG object requires a non-empty name string /Name".into())
-            }
-            _ => Err("PDF OCG object requires a name string /Name".into()),
-        }
+        super::catalog::validate_ocg_dictionary(entries)
     }
 
     /// Parse a bounded optional content membership dictionary.
@@ -581,6 +584,18 @@ impl PdfEntries {
         resolve: impl Fn(u32) -> Option<&'a PdfObject>,
         form_attributes: impl Fn(u32) -> Option<&'a PdfEntries>,
     ) -> Result<(), String> {
+        self.check_literal_version(resource, resolve, form_attributes)
+            .map(|_| ())
+    }
+
+    /// Validate a literal resource and report any PDF version it requires.
+    pub fn check_literal_version<'a>(
+        &'a self,
+        resource: LiteralResource<'_>,
+        resolve: impl Fn(u32) -> Option<&'a PdfObject>,
+        form_attributes: impl Fn(u32) -> Option<&'a PdfEntries>,
+    ) -> Result<Option<crate::PdfVersion>, String> {
+        let mut required_version = None;
         fn plain<'a>(
             value: &'a Value,
             resolve: &impl Fn(u32) -> Option<&'a PdfObject>,
@@ -618,10 +633,19 @@ impl PdfEntries {
                         let Some(object) = resolve(id.number) else {
                             return Err(invalid_oc(None));
                         };
-                        if object.ocg().is_ok() {
-                            return Ok(());
+                        if let Err(error) = object.ocg() {
+                            if matches!(&object.body, Body::Plain(Value::Dict(dictionary))
+                                if dictionary.is_name(b"Type", b"OCG"))
+                            {
+                                return Err(invalid_oc(Some(error)));
+                            }
+                        } else {
+                            return Ok(None);
                         }
                         let membership = object.ocmd().map_err(|error| invalid_oc(Some(error)))?;
+                        if membership.visibility.is_some() {
+                            required_version = Some(crate::PdfVersion::V1_6);
+                        }
                         for source in membership.group_references() {
                             let valid = resolve(source).is_some_and(|object| object.ocg().is_ok());
                             if !valid {
@@ -644,6 +668,9 @@ impl PdfEntries {
                         {
                             crate::pdf_catalog::PdfOcPropertyList::Group => {}
                             crate::pdf_catalog::PdfOcPropertyList::Membership(membership) => {
+                                if membership.visibility.is_some() {
+                                    required_version = Some(crate::PdfVersion::V1_6);
+                                }
                                 for source in membership.group_references() {
                                     let valid =
                                         resolve(source).is_some_and(|object| object.ocg().is_ok());
@@ -738,7 +765,7 @@ impl PdfEntries {
                 }
             }
         }
-        Ok(())
+        Ok(required_version)
     }
 
     /// Each encoded field begins with one space.
@@ -756,6 +783,13 @@ impl PdfEntries {
 /// Validate a direct optional-content property dictionary embedded in a
 /// content stream. Content streams cannot resolve indirect references.
 pub fn validate_inline_oc_dictionary(bytes: &[u8]) -> Result<(), String> {
+    validate_inline_oc_dictionary_version(bytes).map(|_| ())
+}
+
+/// Validate an inline optional-content dictionary and report its PDF version.
+pub fn validate_inline_oc_dictionary_version(
+    bytes: &[u8],
+) -> Result<Option<crate::PdfVersion>, String> {
     let mut budget = Budget::default();
     let mut syntax = budget.object_syntax(bytes)?;
     let value = syntax.value(&mut budget)?;
@@ -770,12 +804,20 @@ pub fn validate_inline_oc_dictionary(bytes: &[u8]) -> Result<(), String> {
     let Value::Dict(dictionary) = &value else {
         return Err("inline PDF optional-content dictionary requires a dictionary".into());
     };
-    super::catalog::parse_oc_property_list(
+    let parsed = super::catalog::parse_oc_property_list(
         dictionary,
         false,
         "inline PDF optional-content dictionary",
     )?;
-    Ok(())
+    Ok(match parsed {
+        crate::pdf_catalog::PdfOcPropertyList::Membership(membership)
+            if membership.visibility.is_some() =>
+        {
+            Some(crate::PdfVersion::V1_6)
+        }
+        crate::pdf_catalog::PdfOcPropertyList::Group
+        | crate::pdf_catalog::PdfOcPropertyList::Membership(_) => None,
+    })
 }
 
 fn contains_reference(value: &Value) -> bool {

@@ -491,3 +491,223 @@ fn marked_content_depends_on_the_shipped_page_resources() {
         "{error}"
     );
 }
+
+#[test]
+fn ocg_usage_entries_validate_and_preserve_standard_categories() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=300bp \pdfpageheight=150bp
+\def\space{ }
+\pdfobj reserveobjnum \edef\ocga{\the\pdflastobj}
+\immediate\pdfobj useobjnum \ocga {<< /Type /OCG /Name (Layer A) /Usage <<
+  /View << /ViewState /ON >>
+  /Print << /PrintState /OFF /Subtype /Watermark >>
+  /Export << /ExportState /ON >>
+  /Zoom << /min 0.5 /max 2.5 >>
+  /Language << /Lang (en-US) /Preferred /ON >>
+  /User << /Type /Ind /Name [(Alice) (Bob)] >>
+  /PageElement << /Subtype /BG >>
+  /CreatorInfo << /Creator (Latech) /Subtype /Artwork /Vendor (Example) >>
+>> >>}
+\edef\setup{\pdfpageresources={/Properties << /ocA \ocga\space 0 R >>}}
+\setup
+\pdfcatalog {/OCProperties <<
+  /OCGs [\ocga\space 0 R]
+  /D << /BaseState /ON /ON [\ocga\space 0 R] /AS [
+    << /Event /View /OCGs [\ocga\space 0 R]
+       /Category [/View /Print /Export /Zoom /Language /User /PageElement /CreatorInfo] >>
+  ] >>
+>>}
+\shipout\hbox{\pdfliteral{/OC /ocA BDC}\vrule width 10pt height 4pt depth 0pt\pdfliteral{EMC}%
+  \pdfliteral{/OC << /Type /OCG /Name (Inline) /Usage << /View << /ViewState /OFF >> /Print << /PrintState /ON >> >> >> BDC}%
+  \vrule width 10pt height 4pt depth 0pt\pdfliteral{EMC}}
+\end"#;
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let ocga = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            (body.contains("/Type /OCG")
+                && body.contains(&format!("/Name {}", pdf_hex(b"Layer A"))))
+            .then_some(id)
+        })
+        .expect("OCG object");
+    let ocga_body = compact(&objects[&ocga]);
+    for expected in [
+        "/Usage <<".to_string(),
+        "/View << /ViewState /ON >>".to_string(),
+        "/Print << /PrintState /OFF /Subtype /Watermark >>".to_string(),
+        "/Export << /ExportState /ON >>".to_string(),
+        "/Zoom << /max 2.5 /min 0.5 >>".to_string(),
+        format!("/Language << /Lang {} /Preferred /ON >>", pdf_hex(b"en-US")),
+        format!(
+            "/User << /Name [{} {}] /Type /Ind >>",
+            pdf_hex(b"Alice"),
+            pdf_hex(b"Bob")
+        ),
+        "/PageElement << /Subtype /BG >>".to_string(),
+        format!(
+            "/CreatorInfo << /Creator {} /Subtype /Artwork /Vendor {} >>",
+            pdf_hex(b"Latech"),
+            pdf_hex(b"Example")
+        ),
+    ] {
+        assert!(ocga_body.contains(&expected), "{ocga_body}");
+    }
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog object");
+    let catalog = compact(catalog);
+    assert!(
+        catalog.contains(
+            "/Category [ /View /Print /Export /Zoom /Language /User /PageElement /CreatorInfo ]"
+        ),
+        "{catalog}"
+    );
+    let page = objects
+        .values()
+        .find(|body| body.contains("/Type /Page "))
+        .or_else(|| objects.values().find(|body| body.contains("/Type /Page\n")))
+        .expect("page object");
+    let content_id = compact(page)
+        .split("/Contents ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|id| id.parse::<u32>().ok())
+        .expect("page content object");
+    let content = &objects[&content_id];
+    assert!(
+        content.contains(
+            "/OC << /Type /OCG /Name (Inline) /Usage << /View << /ViewState /OFF >> /Print << /PrintState /ON >> >> >> BDC"
+        ),
+        "{content}"
+    );
+}
+
+#[test]
+fn ocg_usage_rejects_malformed_entries_and_categories() {
+    let base = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+"#;
+    let source = |usage: &str| {
+        format!(
+            r#"{base}\pdfobj reserveobjnum \edef\ocga{{\the\pdflastobj}}
+\immediate\pdfobj useobjnum \ocga {{<< /Type /OCG /Name (Layer A) {usage} >>}}
+\pdfcatalog {{/OCProperties << /OCGs [\ocga\space 0 R] /D << /ON [\ocga\space 0 R] >> >>}}
+\shipout\hbox{{\vrule width 1pt height 1pt}}\end"#
+        )
+    };
+    for (usage, expected) in [
+        ("/Usage 1", "/Usage requires a dictionary"),
+        (
+            "/Usage << /Bogus << >> >>",
+            "unsupported or invalid PDF OCG object /Usage entry /Bogus",
+        ),
+        (
+            "/Usage << /View << /ViewState /Maybe >> >>",
+            "/Usage /View /ViewState requires /ON or /OFF",
+        ),
+        (
+            "/Usage << /View << /ViewState /ON /Extra 1 >> >>",
+            "unsupported or invalid PDF OCG object /Usage /View entry /Extra",
+        ),
+        (
+            "/Usage << /Print << /PrintState 1 >> >>",
+            "/Usage /Print /PrintState requires /ON or /OFF",
+        ),
+        (
+            "/Usage << /Print << /Subtype () >> >>",
+            "/Usage /Print /Subtype requires a nonempty name",
+        ),
+        (
+            "/Usage << /Export << >> >>",
+            "/Usage /Export requires /ExportState",
+        ),
+        (
+            "/Usage << /Zoom << >> >>",
+            "/Usage /Zoom requires /min or /max",
+        ),
+        (
+            "/Usage << /Zoom << /min -1 >> >>",
+            "/Usage /Zoom /min requires a finite nonnegative number",
+        ),
+        (
+            "/Usage << /Zoom << /min 2 /max 1 >> >>",
+            "/Usage /Zoom requires /min less than or equal to /max",
+        ),
+        (
+            "/Usage << /Language << /Lang () >> >>",
+            "/Usage /Language /Lang requires a nonempty string",
+        ),
+        (
+            "/Usage << /Language << /Lang (en-US) /Preferred /Maybe >> >>",
+            "/Usage /Language /Preferred requires /ON or /OFF",
+        ),
+        (
+            "/Usage << /User << /Type /Ind >> >>",
+            "/Usage /User requires /Name",
+        ),
+        (
+            "/Usage << /User << /Type /Ind /Name [] >> >>",
+            "/Usage /User /Name requires a nonempty string or array of strings",
+        ),
+        (
+            "/Usage << /User << /Type /Ind /Name [(A) 1] >> >>",
+            "/Usage /User /Name entries require nonempty strings",
+        ),
+        (
+            "/Usage << /PageElement << /Subtype /Bad >> >>",
+            "/Usage /PageElement /Subtype requires /HF, /FG, /BG or /L",
+        ),
+        (
+            "/Usage << /CreatorInfo << /Subtype /Artwork >> >>",
+            "/Usage /CreatorInfo requires /Creator",
+        ),
+        (
+            "/Usage << /CreatorInfo << /Creator (App) /Subtype () >> >>",
+            "/Usage /CreatorInfo /Subtype requires a nonempty name",
+        ),
+        (
+            "/Usage << /CreatorInfo << /Creator (App) /Subtype /Artwork /Vendor 1 0 R >> >>",
+            "/Usage /CreatorInfo cannot contain indirect references",
+        ),
+    ] {
+        let error = render_error(&source(usage));
+        assert!(error.contains(expected), "{usage}: {error}");
+    }
+
+    let category = format!(
+        r#"{base}\pdfobj reserveobjnum \edef\ocga{{\the\pdflastobj}}
+\immediate\pdfobj useobjnum \ocga {{<< /Type /OCG /Name (Layer A) >>}}
+\pdfcatalog {{/OCProperties << /OCGs [\ocga\space 0 R] /D << /AS [
+  << /Event /View /OCGs [\ocga\space 0 R] /Category [/Bogus] >>
+] >> >>}}
+\shipout\hbox{{\vrule width 1pt height 1pt}}\end"#
+    );
+    let error = execution_error(&category);
+    assert!(
+        error.contains("/Category entry /Bogus is not a standard usage category"),
+        "{error}"
+    );
+
+    let inline_base = r#"\catcode123=1 \catcode125=2 \pdfoutput=1
+\shipout\hbox{\pdfliteral direct{/OC << /Type /OCG /Name (A) /Usage << /View << /ViewState /Maybe >> >> >> BDC}\vrule width 1pt\pdfliteral direct{EMC}}\end"#;
+    let error = render_error(inline_base);
+    assert!(
+        error.contains("/Usage /View /ViewState requires /ON or /OFF"),
+        "{error}"
+    );
+
+    let resource = format!(
+        r#"{base}\pdfobj reserveobjnum \edef\ocga{{\the\pdflastobj}}
+\immediate\pdfobj useobjnum \ocga {{<< /Type /OCG /Name (A) /Usage << /View << /ViewState /Maybe >> >> >>}}
+\edef\setup{{\pdfpageresources {{/Properties << /ocA \ocga\space 0 R >>}}}}
+\setup
+\shipout\hbox{{\pdfliteral{{/OC /ocA BDC}}\vrule width 1pt height 1pt\pdfliteral{{EMC}}}}\end"#
+    );
+    let error = render_error(&resource);
+    assert!(
+        error.contains("/Usage /View /ViewState requires /ON or /OFF"),
+        "{error}"
+    );
+}

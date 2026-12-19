@@ -512,14 +512,27 @@ Configurations accept `/Name`, `/Intent` as one name or a nonempty array of
 nonempty names, `/BaseState /ON` or `/OFF`, `/ON`, `/OFF`, nested `/Order`
 reference arrays, `/RBGroups`, `/Locked`, `/ListMode /AllPages` or
 `/VisiblePages`, and `/AS` usage applications with `/Event /View`, `/Print` or
-`/Export`, `/OCGs`, and an optional `/Category` name array. Each list field and
-usage `/OCGs` entry accepts a direct array or a generation-zero reference to an
-emitted array object of the corresponding shape. Optional `/Configs` is a
+`/Export`, `/OCGs`, and an optional `/Category` array of standard usage
+category names (`/CreatorInfo`, `/Language`, `/Export`, `/Zoom`, `/Print`,
+`/View`, `/User` and `/PageElement`). Each list field and usage `/OCGs` entry
+accepts a direct array or a generation-zero reference to an emitted array
+object of the corresponding shape. Optional `/Configs` is a
 direct array whose entries are direct configuration dictionaries or
 generation-zero references to emitted configuration objects. Every OCG
 referenced by a configuration or usage application must also appear in
 `/OCGs`. Configuration dictionaries, configuration arrays and group references
-are validated and relocated, and `/OCProperties` requires PDF 1.5.
+are validated and relocated, and `/OCProperties` requires PDF 1.5. Optional
+content group dictionaries accept a direct `/Usage` dictionary with any
+combination of `/View` (`/ViewState /ON` or `/OFF`), `/Print` (optional
+`/PrintState` `/ON` or `/OFF` and nonempty `/Subtype` name), `/Export`
+(`/ExportState` `/ON` or `/OFF`), `/Zoom` (one or both nonnegative numbers
+`/min` and `/max` with `/min` at most `/max`), `/Language` (nonempty `/Lang`
+string and optional `/Preferred` `/ON` or `/OFF`), `/User` (`/Type /Ind`,
+`/Ttl` or `/Org`, and a nonempty `/Name` string or array of up to 64 nonempty
+strings), `/PageElement` (`/Subtype /HF`, `/FG`, `/BG` or `/L`) and
+`/CreatorInfo` (required nonempty `/Creator` string and `/Subtype` name, with
+extra direct entries allowed). Unknown usage categories, malformed usage
+fields and indirect references inside `/CreatorInfo` entries are rejected.
 Optional content membership dictionaries (`/Type /OCMD`) are emitted as source
 PDF objects or validated when used as marked-content property lists. An OCMD
 requires `/Type /OCMD`; optional `/OCGs` is an OCG dictionary or array of OCG
@@ -530,8 +543,9 @@ visibility expression array whose first element is `/And`, `/Or` or `/Not`.
 operands are generation-zero references to emitted OCGs, direct OCG
 dictionaries, or nested visibility expressions. Visibility nesting is limited
 to 16 levels and 4096 operands. Referenced OCGs must be emitted `/Type /OCG`
-objects with a nonempty `/Name`; `/VE` version bumping beyond the
-`/OCProperties` PDF 1.5 requirement is not automatic.
+objects with a nonempty `/Name`; an emitted OCMD object or inline marked-content
+dictionary carrying `/VE` requires PDF 1.6, and an explicitly selected lower
+version fails with a diagnostic.
 
 A catalog `/AcroForm` entry accepts a direct dictionary or a generation-zero
 indirect reference to an emitted dictionary. It requires `/Fields` as a
@@ -564,8 +578,8 @@ and `/VE` references resolve to emitted OCG objects; `EMC` closes it. `/OC << ..
 accepts a bounded direct OCG or OCMD dictionary in the literal itself, with no
 indirect references inside the direct dictionary. The writer validates the
 resource against the shipped page or form and preserves literal order,
-including nested marked-content scopes. Deeper OCG `/Usage` validation remains
-open.
+including nested marked-content scopes. OCG `/Usage` entries and usage
+application categories are validated as described above.
 
 `\pdfannot` appends an annotation using pdfTeX's `width`, `height` and `depth`
 dimension spec followed by a braced PDF annotation dictionary. Omitted

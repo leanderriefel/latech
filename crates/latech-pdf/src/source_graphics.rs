@@ -1,6 +1,6 @@
 use crate::source_objects::{Dictionaries, NumberedObjects};
-use latech_core::pdf_objects::LiteralResource;
-use latech_core::{PdfDeviceColor, PdfGraphicsOperation, PdfLiteralMode, PdfLiteralOp};
+use latech_core::pdf_objects::{LiteralResource, validate_inline_oc_dictionary_version};
+use latech_core::{PdfDeviceColor, PdfGraphicsOperation, PdfLiteralMode, PdfLiteralOp, PdfVersion};
 use std::fmt;
 use std::io::Write;
 
@@ -17,6 +17,7 @@ pub(super) struct PdfGraphicsState<'a> {
     position: [f64; 2],
     origin: [f64; 2],
     path: Path,
+    required_version: Option<PdfVersion>,
 }
 
 #[derive(Default, PartialEq)]
@@ -43,6 +44,7 @@ impl<'a> PdfGraphicsState<'a> {
             position: [0.; 2],
             origin: [0.; 2],
             path: Path::Empty,
+            required_version: None,
         }
     }
 
@@ -83,6 +85,19 @@ impl<'a> PdfGraphicsState<'a> {
         Ok(())
     }
 
+    fn require_version(&mut self, version: Option<PdfVersion>) {
+        if let Some(version) = version {
+            self.required_version = Some(
+                self.required_version
+                    .map_or(version, |current| current.max(version)),
+            );
+        }
+    }
+
+    pub(super) fn required_version(&self) -> Option<PdfVersion> {
+        self.required_version
+    }
+
     fn literal_op(&mut self, op: PdfLiteralOp<'_>) -> Result<(), String> {
         use PdfLiteralOp::*;
         match op {
@@ -102,12 +117,19 @@ impl<'a> PdfGraphicsState<'a> {
                 self.matrix = saved.matrix;
             }
             Matrix(operand) => self.update_matrix(operand)?,
-            Resource(resource) => self.objects.check_literal(self.entries, resource)?,
-            BeginMarkedContentProperty(name) => self
-                .objects
-                .check_literal(self.entries, LiteralResource::Properties(name))?,
+            Resource(resource) => {
+                let version = self.objects.check_literal(self.entries, resource)?;
+                self.require_version(version);
+            }
+            BeginMarkedContentProperty(name) => {
+                let version = self
+                    .objects
+                    .check_literal(self.entries, LiteralResource::Properties(name))?;
+                self.require_version(version);
+            }
             BeginMarkedContentOcDictionary(dictionary) => {
-                latech_core::pdf_objects::validate_inline_oc_dictionary(dictionary.as_bytes())?
+                let version = validate_inline_oc_dictionary_version(dictionary.as_bytes())?;
+                self.require_version(version);
             }
             State | BeginMarkedContent(_) | EndMarkedContent => {}
         }
@@ -147,8 +169,10 @@ impl<'a> PdfGraphicsState<'a> {
             }
             PdfGraphicsOperation::Color(color) => {
                 for name in color.graphics_states() {
-                    self.objects
+                    let version = self
+                        .objects
                         .check_literal(self.entries, LiteralResource::ExtGState(name))?;
+                    self.require_version(version);
                     content.push(b'/');
                     content.extend_from_slice(name);
                     content.extend_from_slice(b" gs\n");

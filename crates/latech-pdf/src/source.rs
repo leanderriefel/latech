@@ -1602,6 +1602,9 @@ fn render_cached(
         }
         text_run.finish(&mut content);
         graphics.native_paint(false, &mut content)?;
+        if let Some(version) = graphics.required_version() {
+            pdf.require_version(version, "PDF optional content /VE")?;
+        }
         if is_page {
             special_handler.end_page(paint_page, &mut content)?;
         }
