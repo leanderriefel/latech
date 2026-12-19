@@ -340,16 +340,16 @@ function ensureTableEnvironments(): void {
   if (tableEnvironments !== undefined) return;
   const envs = new Map<string, TableEnvironment>([
     ["cases", tableEnvironment("cases", {
-      layout: TableLayout.Cases, cellStyle: MathStyle.Text, opening: "{", maxColumns: 2,
+      layout: TableLayout.Cases, cellStyle: MathStyle.Text, opening: "{",
     })],
     ["dcases", tableEnvironment("dcases", {
-      layout: TableLayout.Cases, cellStyle: MathStyle.Display, opening: "{", maxColumns: 2,
+      layout: TableLayout.Cases, cellStyle: MathStyle.Display, opening: "{",
     })],
     ["rcases", tableEnvironment("rcases", {
-      layout: TableLayout.Cases, cellStyle: MathStyle.Text, closing: "}", maxColumns: 2,
+      layout: TableLayout.Cases, cellStyle: MathStyle.Text, closing: "}",
     })],
     ["drcases", tableEnvironment("drcases", {
-      layout: TableLayout.Cases, cellStyle: MathStyle.Display, closing: "}", maxColumns: 2,
+      layout: TableLayout.Cases, cellStyle: MathStyle.Display, closing: "}",
     })],
     ["aligned", tableEnvironment("aligned", {
       layout: TableLayout.Aligned, cellStyle: MathStyle.Display,
@@ -1692,12 +1692,8 @@ commands["plim"] = {
 
 const thinSpace = '<mtext style="width:0.166667em">\u2009</mtext>';
 commands[","] = thinSpace;
-commands["thinspace"] = thinSpace;
 for (const [name, width] of Object.entries({
-  ":": "0.222222em", ";": "0.277778em", "!": "-0.166667em",
-  ">": "0.222222em", " ": "0.333333em", quad: "1em", qquad: "2em",
-  enspace: "0.5em", medspace: "0.222222em",
-  thickspace: "0.277778em", negthinspace: "-0.166667em",
+  " ": "0.333333em", enspace: "0.5em",
 })) {
   commands[name] = width.startsWith("-")
     ? '<mspace style="margin-inline-end:' + width + '"></mspace>'
@@ -2117,6 +2113,18 @@ const builtinMacroSources: Record<string, string> = Object.assign(Object.create(
   dotsx: "\\@dotsord\\ldots\\tmspace+{3mu}{.1667em}",
   DOTSI: "\\relax", DOTSB: "\\relax", DOTSX: "\\relax",
   tmspace: "\\TextOrMath{\\kern#1#3}{\\mskip#1#2}\\relax",
+  thinspace: "\\tmspace+{3mu}{.1667em}",
+  ":": "\\tmspace+{4mu}{.2222em}",
+  ";": "\\tmspace+{5mu}{.2777em}",
+  "!": "\\tmspace-{3mu}{.1667em}",
+  ">": "\\mskip{4mu}",
+  medspace: "\\:",
+  thickspace: "\\;",
+  negthinspace: "\\!",
+  quad: "\\hskip1em\\relax",
+  qquad: "\\hskip2em\\relax",
+  "@hspace": "\\hskip #1\\relax",
+  "@hspacer": "\\rule{0pt}{0pt}\\hskip #1\\relax",
   colon: "\\nobreak\\mskip2mu\\mathpunct{}\\mathchoice{\\mkern-3mu}{\\mkern-3mu}{}{}{:}\\mskip6mu\\relax",
   simcolon: "\\mathrel{\\sim\\mathrel{\\mkern-1.2mu}\\vcentcolon}",
   simcoloncolon: "\\mathrel{\\sim\\mathrel{\\mkern-1.2mu}\\dblcolon}",
@@ -2137,6 +2145,11 @@ const builtinMacroSources: Record<string, string> = Object.assign(Object.create(
   grayD: "\\textcolor{##d6d8da}{#1}", grayE: "\\textcolor{##babec2}{#1}", grayF: "\\textcolor{##888d93}{#1}", grayG: "\\textcolor{##626569}{#1}",
   grayH: "\\textcolor{##3b3e40}{#1}", grayI: "\\textcolor{##21242c}{#1}", kaBlue: "\\textcolor{##314453}{#1}", kaGreen: "\\textcolor{##71B307}{#1}",
 });
+
+const spacingMacroNames = new Set([
+  ":", ";", "!", ">", "thinspace", "medspace", "thickspace", "negthinspace",
+  "quad", "qquad", "@hspace", "@hspacer",
+]);
 
 const specialMacroNames = new Set([
   "\\@firstoftwo", "\\@secondoftwo", "\\@ifnextchar", "\\char", "\\bra", "\\ket",
@@ -2265,7 +2278,7 @@ const dotsbUnicodeTokens = new Set<string>([
 const textArgumentTargets: Record<string, number | undefined> = Object.assign(Object.create(null), {
   text: 1, textrm: 1, textnormal: 1, textsf: 1, texttt: 1, textbf: 1, textmd: 1,
   textit: 1, textup: 1, emph: 1, hbox: 1, fbox: 1, angl: 1, reflectbox: 1,
-  colorbox: 2, fcolorbox: 3, raisebox: 2, tag: 1,
+  colorbox: 2, fcolorbox: 3, raisebox: 2, tag: 1, "tag@literal": 1, "tag@paren": 1,
 });
 
 let expansionControls: Map<string, 0 | 1 | 2 | 3 | 6> | undefined;
@@ -2367,7 +2380,7 @@ function ensureMacroTables(): void {
     "bmod", "not", "begingroup", "endgroup", "left", "right", "begin", "end", "cr", "crcr",
     "limits", "nolimits", "displaylimits", "mathchoice", "hline", "hdashline", "cline", "multicolumn",
     "middle", "kern", "mkern", "hskip", "mskip", "hspace", "rule", "verb",
-    "tag", "notag", "nonumber", "href", "url", "htmlClass", "htmlId", "htmlStyle",
+    "tag", "tag@literal", "tag@paren", "notag", "nonumber", "href", "url", "htmlClass", "htmlId", "htmlStyle",
     "htmlData", "includegraphics",
   ]) {
     reserved.add("\\" + name);
@@ -2472,7 +2485,7 @@ registerCommandKind(["reflectbox"], CommandKind.ReflectBox);
 registerCommandKind(["mathreflectbox"], CommandKind.MathReflectBox);
 registerCommandKind(["verb"], CommandKind.Verb);
 registerCommandKind(Object.keys(mathSizes), CommandKind.Sizing);
-registerCommandKind(["tag"], CommandKind.Tag);
+registerCommandKind(["tag", "tag@literal", "tag@paren"], CommandKind.Tag);
 registerCommandKind(["notag", "nonumber"], CommandKind.NoTag);
 registerCommandKind(["href"], CommandKind.Href);
 registerCommandKind(["url"], CommandKind.Url);
@@ -2722,11 +2735,12 @@ class MacroExpander {
   private readonly scopeModes: ("math" | "text")[] = ["math"];
   private readonly scopeInlineMath: boolean[] = [false];
   private readonly scopeBoundary: boolean[] = [false];
+  private readonly scopeMerge: boolean[] = [false];
   private readonly scopeSpilled: boolean[] = [false];
   private readonly scopeTextArg: boolean[] = [false];
   private readonly scopeHadAssignment: boolean[] = [false];
   private readonly scopeOutputStart: number[] = [0];
-  private readonly pendingTextArgs: ({ target: number; seen: number } | undefined)[] = [undefined];
+  private readonly pendingTextArgs: ({ target: number; seen: number; allowStar: boolean } | undefined)[] = [undefined];
   private scopeDepth = 0;
   private singleName = "";
   private singleMacro: Macro | undefined = undefined;
@@ -2781,7 +2795,9 @@ class MacroExpander {
     return this.scopeModes[depth] === "text" && !this.scopeInlineMath[depth] ? "text" : "math";
   }
 
-  private pushScope(end: string, position: number, mode?: "text", boundary = false, outputStart = 0): void {
+  private pushScope(
+    end: string, position: number, mode?: "text", boundary = false, outputStart = 0, merge = false,
+  ): void {
     const nextDepth = this.scopeDepth + 1;
     if (nextDepth > MAX_DEPTH) {
       throw new ParseError("Macro scope nesting exceeds " + MAX_DEPTH, position);
@@ -2789,6 +2805,7 @@ class MacroExpander {
     const parentDepth = this.scopeDepth;
     this.scopeEnd[nextDepth] = end;
     this.scopeNames[nextDepth] = undefined;
+    this.scopeMerge[nextDepth] = merge;
     if (mode === "text") {
       this.scopeModes[nextDepth] = "text";
       this.scopeInlineMath[nextDepth] = false;
@@ -2809,10 +2826,28 @@ class MacroExpander {
 
   private popScope(): void {
     const depth = this.scopeDepth;
-    if (this.scopeNames[depth] !== undefined) {
+    const names = this.scopeNames[depth];
+    if (names !== undefined) {
       this.scopeNames[depth] = undefined;
-      this.localScopeCount--;
+      if (this.scopeMerge[depth]) {
+        const parent = depth - 1;
+        if (parent >= 1) {
+          const parentNames = this.scopeNames[parent];
+          if (parentNames === undefined) {
+            this.scopeNames[parent] = names;
+          } else {
+            for (const [key, macro] of names) parentNames.set(key, macro);
+            this.localScopeCount--;
+          }
+        } else {
+          for (const [key, macro] of names) this.storeRoot(key, macro);
+          this.localScopeCount--;
+        }
+      } else {
+        this.localScopeCount--;
+      }
     }
+    this.scopeMerge[depth] = false;
     this.scopeBoundary[depth] = false;
     this.scopeSpilled[depth] = false;
     this.scopeTextArg[depth] = false;
@@ -3932,7 +3967,9 @@ class MacroExpander {
         continue;
       }
       const start = this.take();
-      if (start.text.charCodeAt(0) === Code.Backslash &&
+      const spacingUnderTextAccent = mathTextAccents[control.slice(1)] !== undefined &&
+        spacingMacroNames.has(start.text.slice(1));
+      if (start.text.charCodeAt(0) === Code.Backslash && !spacingUnderTextAccent &&
         (this.lookup(start.text) !== undefined || builtinMacros?.has(start.text) ||
           specialMacroNames.has(start.text))) {
         tokens.push({ text: "{", position: start.position }, start, { text: "}", position: start.position });
@@ -4030,13 +4067,18 @@ class MacroExpander {
 
       const depth = this.scopeDepth;
       if (firstCode !== Code.OpenBrace && value !== " ") {
-        if (this.pendingTextArgs[depth] !== undefined) this.pendingTextArgs[depth] = undefined;
+        const pending = this.pendingTextArgs[depth];
+        if (pending !== undefined && !(pending.allowStar && value === "*")) {
+          this.pendingTextArgs[depth] = undefined;
+        }
       }
       if (backslash) {
         const commandName = value.slice(1);
         const textTarget = textArgumentTargets[commandName];
         if (textTarget !== undefined) {
-          this.pendingTextArgs[depth] = { target: textTarget, seen: 0 };
+          this.pendingTextArgs[depth] = {
+            target: textTarget, seen: 0, allowStar: commandName === "tag",
+          };
         } else if ((value === "\\(" || value === "\\)") && this.scopeModes[depth] === "text") {
           this.scopeInlineMath[depth] = !this.scopeInlineMath[depth];
         }
@@ -4052,7 +4094,7 @@ class MacroExpander {
         if (c1 === 108 || c1 === 98 || c1 === 101 || c1 === 114 || c1 === 92 || c1 === 99) {
           if (value === "\\left" || value === "\\begin" || value === "\\begingroup") {
             this.pushScope(value === "\\left" ? "\\right" : value === "\\begin" ? "\\end" : "\\endgroup",
-              token.position, undefined, false, text.length);
+              token.position, undefined, false, text.length, value === "\\left");
             if (value === "\\begin") {
               const stretch = this.arrayStretch(token.position);
               if (stretch !== 1) (tableStretches ??= new Map()).set(text.length, stretch);
@@ -5256,7 +5298,7 @@ class Parser {
       }
       case CommandKind.Spacing: {
         const markup = name === "enskip" ? '<mspace width="0.5em"></mspace>' :
-          name === "negmedspace" ? spaceMarkup(-4 / 18) : spaceMarkup(-5 / 18);
+          name === "negmedspace" ? spaceMarkup(muWidth(-4, style)) : spaceMarkup(muWidth(-5, style));
         return this.appendScriptsOnEmptyBase(markup, depth, font, style);
       }
       case CommandKind.Kern:
@@ -5310,17 +5352,30 @@ class Parser {
         return { declaration: "size", size: mathSizes[name]! };
       case CommandKind.Tag: {
         if (!this.displayMode) throw new ParseError("\\tag works only in display equations", start);
-        const starred = this.skipSpace() === Code.Star;
-        if (starred) this.position++;
+        let starred = false;
+        if (name === "tag") {
+          starred = this.skipSpace() === Code.Star;
+          if (starred) this.position++;
+        }
+        const literal = name === "tag@literal" || starred;
         const label = this.readTagText(depth + 1);
         let markup: string;
-        if (label.complex) {
+        if (literal) {
+          markup = label.complex
+            ? renderTextExpression(mergeTextItems(label.items), false)
+            : label.legacy === "" ? EMPTY_ROW : textGroupMarkup(label.legacy, "");
+        } else if (label.complex) {
           const nodes = mergeTextItems(label.items);
-          markup = starred
-            ? renderTextExpression(nodes, false)
-            : "<mrow><mtext>(</mtext>" + serializeTextNodes(nodes, false) + "<mtext>)</mtext></mrow>";
+          const items: TextItem[] = [{ kind: "text", text: "(", variant: "" }];
+          if (nodes.length === 0) items.push({ kind: "markup", markup: EMPTY_ROW });
+          else if (nodes.length === 1) items.push(nodes[0]!);
+          else items.push({ kind: "markup", markup: "<mrow>" + serializeTextNodes(nodes, false) + "</mrow>" });
+          items.push({ kind: "text", text: ")", variant: "" });
+          markup = renderTextExpression(mergeTextItems(items), false);
+        } else if (label.legacy === "") {
+          markup = "<mrow><mtext>(</mtext><mrow></mrow><mtext>)</mtext></mrow>";
         } else {
-          markup = textGroupMarkup(starred ? label.legacy : "(" + label.legacy + ")", "");
+          markup = textGroupMarkup("(" + label.legacy + ")", "");
         }
         const target = this.tagContexts.at(-1);
         if (target !== undefined) {
@@ -5330,7 +5385,9 @@ class Parser {
           if (this.topTag !== undefined) throw new ParseError("Multiple \\tag", start);
           this.topTag = markup;
         }
-        return "";
+        const next = this.skipSpace();
+        return isScript(next)
+          ? this.readScripts(EMPTY_ROW, next, depth, font, style) : "";
       }
       case CommandKind.NoTag: {
         const target = this.tagContexts.at(-1);
@@ -6444,8 +6501,14 @@ class Parser {
 
   private readSubarrayColumn(): string[] | undefined {
     const start = this.position;
-    if (this.skipSpace() !== Code.OpenBrace) {
-      throw new ParseError("Expected a braced subarray column", this.position);
+    const code = this.skipSpace();
+    if (code !== Code.OpenBrace) {
+      if (code === End.Source) throw new ParseError("Expected a subarray column", start);
+      const position = this.position;
+      const symbol = this.source[position]!;
+      this.position++;
+      if (symbol === "l" || symbol === "c") return [alignmentStyles[symbol]];
+      throw new ParseError("Unknown column alignment: " + symbol, position);
     }
     this.position++;
     let alignment: Alignment | undefined;
@@ -6525,7 +6588,7 @@ class Parser {
       columns = this.readSubarrayColumn();
       maxColumns = 1;
     } else {
-      maxColumns = environment.maxColumns ?? (layout === TableLayout.Cases ? 2 : MAX_COLUMNS);
+      maxColumns = environment.maxColumns ?? MAX_COLUMNS;
     }
     let tableBody = "";
     let rows: TableRow[] | undefined;
@@ -6594,9 +6657,9 @@ class Parser {
       cellCount++;
       if (code === Code.Ampersand) {
         if (nextColumn >= maxColumns) {
-          const message = layout === TableLayout.Cases ? "A cases row can have at most two columns" :
-            subarray ? "A subarray row can have only one column" :
-            "Too many columns in " + name + " row";
+          const message = layout === TableLayout.Subarray
+            ? "A subarray row can have only one column"
+            : "Too many columns in " + name + " row";
           throw new ParseError(message, separator);
         }
         column = nextColumn;
@@ -7233,7 +7296,11 @@ class Parser {
   }
 
   private readTagText(depth: number): TextParseResult {
-    if (this.skipSpace() === Code.OpenBrace) {
+    const codeAfterSpace = this.skipSpace();
+    if (codeAfterSpace === End.Source) {
+      throw new ParseError("Expected a text group", this.position);
+    }
+    if (codeAfterSpace === Code.OpenBrace) {
       this.position++;
       return this.readTextItems(depth, DEFAULT_TEXT_STATE);
     }

@@ -3478,6 +3478,150 @@ expectError(String.raw`\text{\verb}`,
 expectError(String.raw`\text{a\verb|b`,
   "\\verb ended by end of line instead of matching delimiter", 7);
 
+expectMath(String.raw`\!`, "<mtext>\u2009\u2063</mtext>");
+expectMath(String.raw`\:`, "<mtext>\u2005</mtext>");
+expectMath(String.raw`\;`, "<mtext>\u2005\u200a</mtext>");
+expectMath(String.raw`\>`, "<mtext>\u2005</mtext>");
+expectMath(String.raw`\thinspace`, "<mtext>\u2009</mtext>");
+expectMath(String.raw`\medspace`, "<mtext>\u2005</mtext>");
+expectMath(String.raw`\thickspace`, "<mtext>\u2005\u200a</mtext>");
+expectMath(String.raw`\negthinspace`, "<mtext>\u2009\u2063</mtext>");
+expectMath(String.raw`\quad`, '<mspace width="1em"></mspace>');
+expectMath(String.raw`\qquad`, '<mspace width="2em"></mspace>');
+expectMath(String.raw`\!^2`,
+  "<mtext>\u2009\u2063</mtext><msup><mrow></mrow><mn>2</mn></msup>");
+expectMath(String.raw`\>^2`, "<msup><mtext>\u2005</mtext><mn>2</mn></msup>");
+expectMath(String.raw`x\quad^2`,
+  '<mi>x</mi><mspace width="1em"></mspace><msup><mrow></mrow><mn>2</mn></msup>');
+expectMath(String.raw`\scriptstyle \thinspace`,
+  '<mstyle scriptlevel="1" displaystyle="false"><mspace width="0.1952em"></mspace></mstyle>');
+expectMath(String.raw`\scriptstyle \negmedspace`,
+  '<mstyle scriptlevel="1" displaystyle="false"><mspace width="-0.2602em"></mspace></mstyle>');
+expectMath(String.raw`\scriptstyle \negthickspace`,
+  '<mstyle scriptlevel="1" displaystyle="false"><mspace width="-0.3253em"></mspace></mstyle>');
+expectMath(String.raw`\@hspace{1pt}`, '<mspace width="0.1em"></mspace>');
+expectMath(String.raw`\@hspacer{1pt}`,
+  '<mpadded height="0em" voffset="0em"><mspace mathbackground="black" width="0em" ' +
+  'height="0em"></mspace></mpadded><mspace width="0.1em"></mspace>');
+expectMath(String.raw`\@hspace{1pt}^2`,
+  '<mspace width="0.1em"></mspace><msup><mrow></mrow><mn>2</mn></msup>');
+expectMath(String.raw`\@hspacer{1mu}`,
+  '<mpadded height="0em" voffset="0em"><mspace mathbackground="black" width="0em" ' +
+  'height="0em"></mspace></mpadded><mtext>\u200a</mtext>');
+expectMath(String.raw`\@hspace{1 em}`, '<mspace width="1em"></mspace>');
+expectMath(String.raw`\@hspacer{-1pt}`,
+  '<mpadded height="0em" voffset="0em"><mspace mathbackground="black" width="0em" ' +
+  'height="0em"></mspace></mpadded><mspace width="-0.1em"></mspace>');
+expectMath(String.raw`\text{a\@hspace{1pt}b}`,
+  '<mrow><mtext>a</mtext><mspace width="0.1em"></mspace><mtext>b</mtext></mrow>');
+expectMath(String.raw`\text{a\@hspacer{1pt}b}`,
+  '<mrow><mtext>a</mtext><mpadded height="0em" voffset="0em">' +
+  '<mspace mathbackground="black" width="0em" height="0em"></mspace></mpadded>' +
+  '<mspace width="0.1em"></mspace><mtext>b</mtext></mrow>');
+expectMath(String.raw`\text{a\!b}`,
+  '<mrow><mtext>a</mtext><mtext>\u2009\u2063</mtext><mtext>b</mtext></mrow>');
+expectMath(String.raw`\operatorname{a\!b}`,
+  OPERATOR_MI + "a\u2009\u2063b</mi>" + OPERATOR_CALL);
+expectError(String.raw`\@hspace`, "Incomplete macro or argument", 8);
+expectError(String.raw`\@hspace{1zz}`, 'Invalid length unit "zz"', 9);
+expectError(String.raw`\@hspace*{1em}`, "Expected a length with a unit", 8);
+expectError(String.raw`\@hspacer`, "Incomplete macro or argument", 9);
+expectError(String.raw`\@hspacer{1zz}`, 'Invalid length unit "zz"', 10);
+
+expectMath(String.raw`\tag@literal{1}`,
+  '<mtable width="100%"><mtr><mtd width="50%"></mtd><mtd></mtd><mtd width="50%"></mtd>' +
+  "<mtd><mtext>1</mtext></mtd></mtr></mtable>", { displayMode: true });
+expectMath(String.raw`\tag@paren{1}`,
+  '<mtable width="100%"><mtr><mtd width="50%"></mtd><mtd></mtd><mtd width="50%"></mtd>' +
+  "<mtd><mtext>(1)</mtext></mtd></mtr></mtable>", { displayMode: true });
+expectMath(String.raw`\tag@literal{}`,
+  '<mtable width="100%"><mtr><mtd width="50%"></mtd><mtd></mtd><mtd width="50%"></mtd>' +
+  "<mtd><mrow></mrow></mtd></mtr></mtable>", { displayMode: true });
+expectMath(String.raw`\tag@paren{}`,
+  '<mtable width="100%"><mtr><mtd width="50%"></mtd><mtd></mtd><mtd width="50%"></mtd>' +
+  "<mtd><mrow><mtext>(</mtext><mrow></mrow><mtext>)</mtext></mrow></mtd></mtr></mtable>",
+  { displayMode: true });
+expectMath(String.raw`\tag@literal{a b}`,
+  '<mtable width="100%"><mtr><mtd width="50%"></mtd><mtd></mtd><mtd width="50%"></mtd>' +
+  "<mtd><mtext>a&#160;b</mtext></mtd></mtr></mtable>", { displayMode: true });
+expectMath(String.raw`\tag@literal{\textbf{x}}`,
+  '<mtable width="100%"><mtr><mtd width="50%"></mtd><mtd></mtd><mtd width="50%"></mtd>' +
+  '<mtd><mtext mathvariant="bold">x</mtext></mtd></mtr></mtable>', { displayMode: true });
+expectMath(String.raw`\tag@paren{\textbf{a}\text{b}}`,
+  '<mtable width="100%"><mtr><mtd width="50%"></mtd><mtd></mtd><mtd width="50%"></mtd>' +
+  '<mtd><mrow><mtext>(</mtext><mrow><mtext mathvariant="bold">a</mtext>' +
+  "<mtext>b</mtext></mrow><mtext>)</mtext></mrow></mtd></mtr></mtable>", { displayMode: true });
+expectMath(String.raw`\tag@literal{1}^2`,
+  '<mtable width="100%"><mtr><mtd width="50%"></mtd><mtd><msup><mrow></mrow>' +
+  '<mn>2</mn></msup></mtd><mtd width="50%"></mtd><mtd><mtext>1</mtext></mtd></mtr></mtable>',
+  { displayMode: true });
+expectMath(String.raw`\tag@literal{a\text{b}c}`,
+  '<mtable width="100%"><mtr><mtd width="50%"></mtd><mtd></mtd><mtd width="50%"></mtd>' +
+  "<mtd><mtext>abc</mtext></mtd></mtr></mtable>", { displayMode: true });
+expectMath(String.raw`x\tag{}`,
+  '<mtable width="100%"><mtr><mtd width="50%"></mtd><mtd><mi>x</mi></mtd>' +
+  '<mtd width="50%"></mtd><mtd><mrow><mtext>(</mtext><mrow></mrow><mtext>)</mtext></mrow>' +
+  "</mtd></mtr></mtable>", { displayMode: true });
+expectMath(String.raw`x\tag*{}`,
+  '<mtable width="100%"><mtr><mtd width="50%"></mtd><mtd><mi>x</mi></mtd>' +
+  '<mtd width="50%"></mtd><mtd><mrow></mrow></mtd></mtr></mtable>', { displayMode: true });
+expectMath(String.raw`x\tag{\text{a}}`,
+  '<mtable width="100%"><mtr><mtd width="50%"></mtd><mtd><mi>x</mi></mtd>' +
+  '<mtd width="50%"></mtd><mtd><mtext>(a)</mtext></mtd></mtr></mtable>', { displayMode: true });
+expectMath(String.raw`x\tag*{\relax}`,
+  '<mtable width="100%"><mtr><mtd width="50%"></mtd><mtd><mi>x</mi></mtd>' +
+  '<mtd width="50%"></mtd><mtd><mrow></mrow></mtd></mtr></mtable>', { displayMode: true });
+expectMath(String.raw`x\tag{\textbf{a}\text{b}}`,
+  '<mtable width="100%"><mtr><mtd width="50%"></mtd><mtd><mi>x</mi></mtd>' +
+  '<mtd width="50%"></mtd><mtd><mrow><mtext>(</mtext><mrow><mtext mathvariant="bold">a</mtext>' +
+  "<mtext>b</mtext></mrow><mtext>)</mtext></mrow></mtd></mtr></mtable>", { displayMode: true });
+expectError(String.raw`\tag@literal{1}`, "\\tag works only in display equations", 0);
+expectError(String.raw`\tag@paren{1}`, "\\tag works only in display equations", 0);
+expectError(String.raw`\tag@literal`, "Expected a text group", 12, { displayMode: true });
+expectError(String.raw`\tag@literal{x}\tag@literal{y}`, "Multiple \\tag", 15, { displayMode: true });
+
+expectMath(String.raw`\def\a{x}\left(\def\a{y}\a\right)\a`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" ' +
+  'rspace="0">(</mo><mi>y</mi><mo fence="true" stretchy="true" symmetric="true" ' +
+  'form="postfix" lspace="0" rspace="0">)</mo></mrow><mi>y</mi>');
+expectMath(String.raw`\left(\def\a{x}\a\right)\a`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" ' +
+  'rspace="0">(</mo><mi>x</mi><mo fence="true" stretchy="true" symmetric="true" ' +
+  'form="postfix" lspace="0" rspace="0">)</mo></mrow><mi>x</mi>');
+expectMath(String.raw`\def\a{x}\left({\def\a{y}\a}\right)\a`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" ' +
+  'rspace="0">(</mo><mrow><mi>y</mi></mrow><mo fence="true" stretchy="true" ' +
+  'symmetric="true" form="postfix" lspace="0" rspace="0">)</mo></mrow><mi>x</mi>');
+expectMath(String.raw`\def\a{x}\left(\def\a{y}\right)\a`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" ' +
+  'rspace="0">(</mo><mo fence="true" stretchy="true" symmetric="true" form="postfix" ' +
+  'lspace="0" rspace="0">)</mo></mrow><mi>y</mi>');
+
+expectMath(String.raw`\begin{cases}a&b&c\end{cases}`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" ' +
+  'rspace="0">{</mo><mtable scriptlevel="0" displaystyle="false">' +
+  '<mtr><mtd style="text-align:left"><mi>a</mi></mtd>' +
+  '<mtd style="text-align:left"><mi>b</mi></mtd>' +
+  '<mtd style="text-align:left"><mi>c</mi></mtd></mtr></mtable></mrow>');
+expectMath(String.raw`\begin{dcases}a&b&c&d\end{dcases}`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" ' +
+  'rspace="0">{</mo><mtable scriptlevel="0" displaystyle="true">' +
+  '<mtr><mtd style="text-align:left"><mi>a</mi></mtd>' +
+  '<mtd style="text-align:left"><mi>b</mi></mtd>' +
+  '<mtd style="text-align:left"><mi>c</mi></mtd>' +
+  '<mtd style="text-align:left"><mi>d</mi></mtd></mtr></mtable></mrow>');
+expectMath(String.raw`\begin{subarray}c a\end{subarray}`,
+  '<mtable scriptlevel="1" displaystyle="false" style="border-spacing:0 0.1em">' +
+  '<mtr><mtd style="text-align:center;text-align:-webkit-center"><mi>a</mi></mtd></mtr></mtable>');
+expectMath(String.raw`\begin{subarray}l a\\b\end{subarray}`,
+  '<mtable scriptlevel="1" displaystyle="false" style="border-spacing:0 0.1em">' +
+  '<mtr><mtd style="text-align:left"><mi>a</mi></mtd></mtr>' +
+  '<mtr><mtd style="text-align:left"><mi>b</mi></mtd></mtr></mtable>');
+expectMath(String.raw`\begin{subarray}c\end{subarray}`,
+  '<mtable scriptlevel="1" displaystyle="false" style="border-spacing:0 0.1em"></mtable>');
+expectError(String.raw`\begin{subarray} x\end{subarray}`,
+  "Unknown column alignment: x", 17);
+
 const internalSymbolNames = [
   "@gvertneqq", "@lvertneqq", "@ngeqq", "@ngeqslant", "@nleqq", "@nleqslant",
   "@not", "@nshortmid", "@nshortparallel", "@nsubseteqq", "@nsupseteqq",
@@ -5022,6 +5166,250 @@ const genfracSizeErrorParityCases = [
   [String.raw`a\above{1pt b`, true],
 ];
 
+const spacingCommandParityCases = [
+  "\\!",
+  "\\:",
+  "\\;",
+  "\\>",
+  "\\thinspace",
+  "\\medspace",
+  "\\thickspace",
+  "\\negthinspace",
+  "\\quad",
+  "\\qquad",
+  "\\@hspace{1pt}",
+  "\\@hspace{1em}",
+  "\\@hspace{-1pt}",
+  "\\@hspace{+1pt}",
+  "\\@hspace{.5em}",
+  "\\@hspace{2.5pt}",
+  "\\@hspace{1 pt}",
+  "\\@hspace {2pt}",
+  "\\@hspace%c\n{1pt}",
+  "\\@hspacer{1pt}",
+  "\\@hspacer{0pt}",
+  "\\@hspacer{-1pt}",
+  "\\@hspacer{1mu}",
+  "\\@hspacer{2.5pt}",
+  "\\@hspacer {1em}",
+  "a\\!b",
+  "a\\:b",
+  "a\\;b",
+  "a\\>b",
+  "a\\thinspace b",
+  "a\\medspace b",
+  "a\\thickspace b",
+  "a\\negthinspace b",
+  "a\\quad b",
+  "a\\qquad b",
+  "a\\@hspace{1pt}b",
+  "a\\@hspacer{1pt}b",
+  "{x}\\!y",
+  "x\\!{y}",
+  "x\\!2",
+  "\\!x",
+  "\\!{x}",
+  "\\!\\relax",
+  "\\!\\left(x\\right)",
+  "\\!^2",
+  "\\!_1^2",
+  "\\:^2",
+  "\\;_1^2",
+  "\\>^2",
+  "\\>_1^2",
+  "\\medspace^2",
+  "\\negthinspace_1^2",
+  "\\thickspace^2",
+  "\\thinspace^2",
+  "\\quad^2",
+  "\\quad_1^2",
+  "\\qquad^2",
+  "\\qquad_1^2",
+  "\\@hspace{1pt}^2",
+  "\\@hspacer{1pt}^2",
+  "\\scriptstyle \\!a",
+  "\\scriptstyle \\:a",
+  "\\scriptstyle \\;a",
+  "\\scriptstyle \\>a",
+  "\\scriptstyle \\thinspace a",
+  "\\scriptstyle \\negthinspace a",
+  "\\scriptstyle \\negmedspace",
+  "\\scriptstyle \\negthickspace",
+  "\\scriptscriptstyle \\quad",
+  "\\text{a\\!b}",
+  "\\text{a\\:b}",
+  "\\text{a\\;b}",
+  "\\text{a\\>b}",
+  "\\text{a\\thinspace b}",
+  "\\text{a\\medspace b}",
+  "\\text{a\\thickspace b}",
+  "\\text{a\\negthinspace b}",
+  "\\text{a\\quad b}",
+  "\\text{a\\qquad b}",
+  "\\text{a\\@hspace{1pt}b}",
+  "\\text{a\\@hspacer{1pt}b}",
+  "\\text{\\@hspace{1pt}}",
+  "\\text{\\@hspacer{1pt}}",
+  "\\operatorname{a\\!b}",
+  "\\operatorname{a\\:b}",
+  "\\operatorname{a\\;b}",
+  "\\operatorname{a\\>b}",
+  "\\operatorname{a\\medspace b}",
+  "\\operatorname{a\\thickspace b}",
+  "\\operatorname{a\\negthinspace b}",
+  "\\operatorname{a\\quad b}",
+  "\\operatorname{a\\qquad b}",
+  "\\operatorname{a\\@hspace{1pt}b}",
+  "\\frac{\\@hspace{1pt}}{2}",
+  "\\frac{1}{\\@hspace{1pt}}",
+  "\\@hspacer{1pt}\\@hspace{2pt}",
+];
+
+const tagInternalDisplayParityCases = [
+  "\\tag@literal{x}",
+  "\\tag@literal{a b}",
+  "\\tag@literal{a+b}",
+  "\\tag@literal{1}",
+  "\\tag@literal{}",
+  "\\tag@literal{\\relax}",
+  "\\tag@literal{\\textbf{x}}",
+  "\\tag@literal{a\\text{b}c}",
+  "\\tag@literal{a--b}",
+  "\\tag@literal{\\'{e}}",
+  "\\tag@literal{\\verb|x|}",
+  "\\tag@literal {x}",
+  "\\tag@literal%c\n{x}",
+  "\\tag@literal{x}y",
+  "\\tag@literal{x}y^2",
+  "\\tag@literal*{x}",
+  "\\tag@literal{x}^2",
+  "{\\tag@literal{x}}",
+  "\\frac{\\tag@literal{x}}{2}",
+  "\\tag@paren{x}",
+  "\\tag@paren{a b}",
+  "\\tag@paren{a+b}",
+  "\\tag@paren{}",
+  "\\tag@paren{\\relax}",
+  "\\tag@paren{\\textbf{x}}",
+  "\\tag@paren{a\\text{b}c}",
+  "\\tag@paren{\\textbf{a}\\text{b}}",
+  "\\tag@paren*{x}",
+  "\\tag@paren{x}y",
+  "\\tag@paren{x}^2",
+  "x\\tag{}",
+  "x\\tag*{}",
+  "x\\tag{ }",
+  "x\\tag*{ }",
+  "x\\tag{\\text{a}}",
+  "x\\tag{\\text{a}\\text{b}}",
+  "x\\tag{\\textbf{a}\\text{b}}",
+  "x\\tag{\\relax}",
+  "x\\tag*{\\relax}",
+  "x\\tag*{\\text{}}",
+  "x\\tag{1}^2",
+  "x\\tag*{1}^2",
+  "\\tag{\\TextOrMath{T}{M}}x",
+  "x\\tag{--}",
+  "\\begin{align}a&=b\\tag@literal{x}\\end{align}",
+  "\\begin{align}a&=b\\tag@paren{x}\\end{align}",
+  "\\begin{align}a&=b\\tag@literal{x}\\\\c&=d\\tag@literal{y}\\end{align}",
+  "\\begin{align}a&=b\\tag@literal{x}\\\\c&=d\\tag@paren{y}\\end{align}",
+  "\\begin{align*}a&=b\\tag@literal{x}\\end{align*}",
+];
+
+const macroScopeParityCases = [
+  "\\def\\a{x}\\left(\\def\\a{y}\\a\\right)\\a",
+  "\\left(\\def\\a{x}\\a\\right)\\a",
+  "\\left(\\def\\a{x}\\right)\\a",
+  "\\def\\a{x}\\left.\\def\\a{y}\\right.\\a",
+  "\\def\\a{x}\\left(\\gdef\\a{y}\\right)\\a",
+  "\\def\\a{x}\\left({\\def\\a{y}\\a}\\right)\\a",
+  "\\def\\a{x}{\\left(\\def\\a{y}\\a\\right)\\a}\\a",
+  "\\def\\a{x}\\left(\\def\\a{y}\\a\\right)\\text{\\a}",
+  "\\def\\a{x}\\left(\\def\\a{y}\\right)\\a^2",
+  "\\newcommand{\\a}{x}\\left(\\renewcommand{\\a}{y}\\a\\right)\\a",
+  "\\def\\a{x}\\left(\\let\\b=\\a\\def\\a{y}\\b\\right)\\b",
+  "\\left(\\def\\a{x}\\a\\middle|\\a\\right)\\a",
+  "\\left(\\left.\\def\\a{x}\\right.\\right)\\a",
+  "\\def\\a{x}\\begin{matrix}\\left(\\def\\a{y}\\right)\\end{matrix}\\a",
+];
+
+const tableArgumentParityCases = [
+  "\\begin{cases}a&b&c\\end{cases}",
+  "\\begin{cases}a&b&c&d\\end{cases}",
+  "\\begin{dcases}a&b&c\\end{dcases}",
+  "\\begin{rcases}a&b&c\\end{rcases}",
+  "\\begin{drcases}a&b&c\\end{drcases}",
+  "\\begin{cases}a&b&c\\\\d&e&f\\end{cases}",
+  "\\begin{dcases}a&b&c\\end{dcases}^2",
+  "\\begin{cases}a&\\frac12&\\text{x}\\end{cases}",
+  "\\begin{subarray}c a\\end{subarray}",
+  "\\begin{subarray}l a\\\\b\\end{subarray}",
+  "\\begin{subarray}c\\end{subarray}",
+  "\\begin{subarray}l\\end{subarray}",
+  "\\begin{subarray}c\\begin{subarray}l a\\end{subarray}\\end{subarray}",
+];
+
+const spacingCommandErrorParityCases = [
+  ["\\@hspace", false],
+  ["\\@hspace{1pt", false],
+  ["\\@hspace{ }", false],
+  ["\\@hspace{1zz}", false],
+  ["\\@hspace{1}", false],
+  ["\\@hspace*{1em}", false],
+  ["\\@hspace 1pt", false],
+  ["\\@hspacer", false],
+  ["\\@hspacer{1pt", false],
+  ["\\@hspacer{ }", false],
+  ["\\@hspacer{1zz}", false],
+  ["\\@hspacer{1}", false],
+  ["\\@hspacer*{1em}", false],
+  ["\\@hspacer 1em", false],
+  ["\\text{\\@hspace{1pt}", false],
+  ["\\text{\\@hspace{1zz}}", false],
+  ["\\text{\\@hspacer{1pt}", false],
+  ["\\text{\\@hspacer{1zz}}", false],
+  ["\\@hspace", true],
+  ["\\@hspace{1pt", true],
+  ["\\@hspace{ }", true],
+  ["\\@hspace{1zz}", true],
+  ["\\@hspace*{1em}", true],
+  ["\\@hspacer", true],
+  ["\\@hspacer{1zz}", true],
+  ["\\@hspacer*{1em}", true],
+];
+
+const tagInternalErrorParityCases = [
+  ["\\tag@literal{x}", false],
+  ["\\tag@paren{x}", false],
+  ["\\tag@literal", false],
+  ["\\tag@paren", false],
+  ["\\tag@literal{}", false],
+  ["\\tag@paren{}", false],
+  ["\\tag@literal", true],
+  ["\\tag@paren", true],
+  ["\\tag@literal{x}\\tag@literal{y}", true],
+  ["\\tag@literal{x}\\tag{y}", true],
+  ["\\tag@paren{x}\\tag@literal{y}", true],
+  ["\\tag@literal{\\unknown}", true],
+  ["\\tag@literal{\\alpha}", true],
+  ["\\tag@paren{\\alpha}", true],
+  ["\\begin{align}a&=b\\tag@literal{x}\\end{align}", false],
+  ["\\begin{align}a&=b\\tag@paren{x}\\end{align}", false],
+  ["x\\tag", true],
+  ["x\\tag{", true],
+  ["x\\tag{1", true],
+  ["x\\tag^2", true],
+  ["x\\tag*{\\unknown}", true],
+];
+
+const tableArgumentErrorParityCases = [
+  ["\\begin{subarray} x\\end{subarray}", false],
+  ["\\begin{subarray}\\end{subarray}", false],
+  ["\\begin{subarray} r a\\end{subarray}", false],
+  ["\\begin{cases}a&b&c", false],
+];
+
 const textModeErrorParityCases = [
   [String.raw`\text`, false],
   [String.raw`\text\rule{1pt}{2pt}`, false],
@@ -5081,8 +5469,9 @@ errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParit
   ...unicodeScriptErrorParityCases, ...textVerbErrorParityCases,
   ...textModeErrorParityCases, ...macroArgumentBoundaryErrorParityCases,
   ...genfracArgumentErrorParityCases, ...letSpillErrorParityCases,
-  ...genfracSizeErrorParityCases);
-displayParityCases.push(...textLigatureDisplayParityCases);
+  ...genfracSizeErrorParityCases, ...spacingCommandErrorParityCases,
+  ...tagInternalErrorParityCases, ...tableArgumentErrorParityCases);
+displayParityCases.push(...textLigatureDisplayParityCases, ...tagInternalDisplayParityCases);
 
 const parityCases = [
   ...validSources,
@@ -5123,6 +5512,9 @@ const parityCases = [
   ...adjacentTextParityCases,
   ...letSpillParityCases,
   ...genfracSizeParityCases,
+  ...spacingCommandParityCases,
+  ...macroScopeParityCases,
+  ...tableArgumentParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,

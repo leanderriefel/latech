@@ -90,14 +90,14 @@ argument consumes one token, as in `\frac12` or `x^2`.
 | Fixed and stretchy delimiters | `(x)`, `[x]`, `\langle x \rangle`, `\left\{x\right\}`, `\left. x \right\rvert` |
 | Named operators and plain text | `\sin x`, `\log x`, `\operatorname{rank} A`, `\operatorname{\text{rank}} A`, `\operatorname x`, `\operatorname*{argmax}_{x} f(x)`, `\mathrm{d}x`, `\text{for all }` |
 | Line breaks | `\text{a\\b}`, `\text{a\\[1em]b}`, `\\[1em]` |
-| Internal KaTeX commands | `\html@mathml{html}{mathml}`, `\@binrel{=}{y}`, `\operatorname@{x}`, `\@nleqq`, `\@imath`, `\@ulcorner` |
+| Internal KaTeX commands | `\html@mathml{html}{mathml}`, `\@binrel{=}{y}`, `\operatorname@{x}`, `\tag@literal{x}`, `\tag@paren{x}`, `\@hspace{1em}`, `\@hspacer{1em}`, `\@nleqq`, `\@imath`, `\@ulcorner` |
 | Math classes and operator bodies | `\mathord{x}`, `\mathbin{+}`, `\mathrel{=}`, `\mathopen{(}`, `\mathclose{)}`, `\mathpunct{,}`, `\mathinner{x+y}`, `\mathop{x}_0^1`, `\mathop{x}\limits_0^1` |
 | Middle delimiters | `\left(x\middle|y\right)`, `\left(\middle\Vert\right)` |
 | Text fonts and nested text | `\textbf{text}`, `\textit{text}`, `\texttt{text}`, `\textsf{text}`, `\textrm{text}`, `\textnormal{text}`, `\textmd{text}`, `\textup{text}`, `\emph{text}`, `\hbox{text}`, `\text{a \textbf{b} \textcolor{red}{c}}`, `\text{a $b+c$ d}`, `\text{a}\text{b}` |
 | Colors and boxes | `\textcolor{red}{x+y}`, `\color{blue}x`, `\colorbox{yellow}{a b}`, `\fcolorbox{red}{blue}{x}`, `\boxed{x+y}`, `\fbox{a b}`, `\angl{x}` |
 | Enclosures | `\cancel{x+y}`, `\bcancel{x}`, `\xcancel{x}`, `\sout{x}`, `\phase{x}` |
 | Stacked labels | `\overset{a}{b}`, `\underset{x}{\max}`, `\stackrel{a}{=}` |
-| Explicit spacing and rules | `\kern1em`, `\mkern-3mu`, `\hskip1pt`, `\mskip9mu`, `\hspace{1em}`, `\hspace*{1em}`, `\rule{1em}{2pt}`, `\rule[1pt]{1em}{2pt}` |
+| Explicit spacing and rules | `\kern1em`, `\mkern-3mu`, `\hskip1pt`, `\mskip9mu`, `\hspace{1em}`, `\hspace*{1em}`, `\@hspace{1em}`, `\@hspacer{1em}`, `\rule{1em}{2pt}`, `\rule[1pt]{1em}{2pt}` |
 | Overlapping boxes | `\mathllap{x}`, `\mathrlap{xy}`, `\mathclap{x+y}`, `\llap{ab}`, `\rlap{xy}`, `\clap{ab}` |
 | Boxes and shifting | `\pmb{x+y}`, `\vcenter{\frac12}`, `\raisebox{2pt}{text}`, `\reflectbox{text}`, `\mathreflectbox{\frac12}` |
 | Size declarations | `\tiny`, `\sixptsize`, `\scriptsize`, `\footnotesize`, `\small`, `\normalsize`, `\large`, `\Large`, `\LARGE`, `\huge`, `\Huge` |
@@ -563,7 +563,14 @@ and `\raisebox{}{x}`; whitespace inside the braces is invalid.
 braces; the starred form first emits a zero-size rule. `mu` widths scale with
 script and scriptscript style, and the other units follow the current math
 style multiplier. Widths that match TeX space multiples render as the
-corresponding Unicode space in `<mtext>`, matching KaTeX.
+corresponding Unicode space in `<mtext>`, matching KaTeX. The spacing commands
+`\!`, `\:`, `\;`, `\>`, `\thinspace`, `\medspace`, `\thickspace`,
+`\negthinspace`, `\quad`, and `\qquad` follow KaTeX's macro expansion behavior,
+including scaled script-style widths and scripts attached to an empty base
+where KaTeX attaches them there. `\,` and the control space `\ ` keep their
+legacy raw markup for frozen differential compatibility. The internal commands
+`\@hspace{...}` and `\@hspacer{...}` mirror `\hspace` and `\hspace*` with a
+size argument and reject malformed sizes like KaTeX.
 
 `\rule[shift]{width}{height}` draws a black rule with
 `mathbackground="black"`. A positive shift raises the rule; a negative shift
@@ -657,14 +664,15 @@ a positive decimal literal at most 1,000.
 
 ## Aligned equations
 
-`cases` allows up to two left-aligned columns in text style with a left brace.
-`dcases` uses display style, while `rcases` and `drcases` put the brace on the
+`cases` allows left-aligned columns in text style with a left brace. `dcases`
+uses display style, while `rcases` and `drcases` put the brace on the
 right. `gathered` centers one column in display style. `aligned` and
 `alignedat` use right-left column pairs in display style.
 
-`subarray` takes a braced single-column preamble: `c` centers the column, `l`
-left-aligns it, and an empty preamble keeps the default alignment. Its cells
-use script style, and more than one column raises a `ParseError`.
+`subarray` takes a single-column preamble, either braced or one unbraced token:
+`c` centers the column, `l` left-aligns it, and an empty braced preamble keeps
+the default alignment. Its cells use script style, and more than one column
+raises a `ParseError`.
 
 `alignedat`, `alignat`, and `alignat*` use a braced positive decimal pair
 count and add no space between pairs. For example,
@@ -687,7 +695,11 @@ per-row tag cells, such as `aligned`, `gathered`, or `split`, wraps the whole
 expression in a tag table; `\tag` adds parentheses around the label and `\tag*`
 does not. Tags require display mode. More than one `\tag` in a tagged row or
 top-level expression raises a `ParseError`, and `\notag` or `\nonumber` outside
-a tagged row has no effect.
+a tagged row has no effect. The internal commands `\tag@literal{...}` and
+`\tag@paren{...}` are accepted directly and produce literal and parenthesized
+labels like `\tag*` and `\tag`. Empty labels produce an empty node, or an empty
+group between parentheses, and missing arguments or malformed labels reject as
+in KaTeX.
 
 `aligned`, `alignedat`, `gathered`, `array`, and `darray` accept their default
 centered position and the explicit `[c]` option. The `[t]` and `[b]` positions
@@ -800,8 +812,9 @@ produce KaTeX's empty nodes.
 Define a macro name before its first use in the same expression. Control-word
 names use ASCII letters and `@`, matching KaTeX, and ordinary token names are
 also accepted as described below. Each render starts with the built-in
-commands. Braces, `\begingroup` and `\endgroup`, paired `\left` and `\right`
-delimiters, and table cells limit the lifetime of a definition.
+commands. Braces, `\begingroup` and `\endgroup`, and table cells limit the
+lifetime of a definition. Definitions inside a `\left...\right` pair remain
+visible after `\right`, matching KaTeX.
 
 ```tex
 \newcommand{\coef}[2][n]{\binom{#1}{#2}}
@@ -828,8 +841,9 @@ An indexed root such as `\sqrt[3]\term` already takes the whole expansion.
 an undefined control sequence encountered during that expansion raises a
 `ParseError`. Prefix `\def`, `\gdef`, `\edef`, `\xdef`, `\let`, or
 `\futurelet` with `\global` to make the definition global. `\long` is accepted
-as a definition prefix. Braces, groups, and delimiter scopes restore local
-definitions when they close.
+as a definition prefix. Braces, groups, and `\begingroup...\endgroup` restore
+local definitions when they close, while definitions inside `\left...\right`
+remain visible after the closing delimiter like KaTeX.
 
 Macro names are token texts, not only control words, matching KaTeX. `\def[a]{x}`,
 `\def1{a}1`, `\def a{x}a`, `\let[a]{x}`, `\futurelet[a]{x}`,
@@ -856,9 +870,10 @@ commands such as `\frac`, `\left`, `\begin`, `\color`, and `\text`. `\def`,
 `\renewcommand`, `\let`, `\futurelet`, `\edef`, and `\xdef` accept those
 targets. `\newcommand` still rejects an existing built-in name, while
 `\providecommand` leaves it unchanged, matching KaTeX's defined-name check.
-Definitions inside braces, `\begingroup...\endgroup`, table cells, and
-`\left...\right` groups remain scoped, and exiting the scope restores the
-original built-in behavior.
+Definitions inside braces, `\begingroup...\endgroup`, and table cells remain
+scoped, and exiting the scope restores the original built-in behavior.
+Definitions written inside `\left...\right` are not isolated from the
+surrounding scope and remain visible after `\right`, matching KaTeX.
 
 In a primitive definition, a trailing `#` immediately before the replacement
 group inserts `{` into the final parameter delimiter and appends the group's
@@ -939,14 +954,20 @@ one `mtext` node where KaTeX does, except that adjacent text groups duplicated
 by a macro expansion keep separate `mtext` nodes for frozen differential
 compatibility. Generalized fraction math delimiters, style arguments, and size
 parsing now follow KaTeX, including looser braced sizes and unbraced thickness
-lookahead behavior. Frozen script grouping for horizontal braces and box
-commands can also differ for unbraced `\relax`, as in `\underbrace\relax^2`
-and `\phantom\relax^2`, and for nonempty frozen arguments. Pre-existing
+lookahead behavior. Internal `\tag@literal`/`\tag@paren` commands, empty tag
+labels, and missing tag arguments now follow KaTeX; `cases` environments accept
+more than two columns and `subarray` accepts an unbraced single-column
+preamble. Definitions inside `\left...\right` now remain visible after the
+closing delimiter like KaTeX. Frozen script grouping for horizontal braces and
+box commands can also differ for unbraced `\relax`, as in `\underbrace\relax^2`
+and `\phantom\relax^2`, and for nonempty frozen arguments. Raw `|` remains
+delimiter markup rather than KaTeX's upright bar, and frozen raw `\,` and `\ `
+spacing markup remains for differential compatibility. Pre-existing
 exploratory parity differences remain for a standalone literal `.` outside
 dot-command expressions, decimal or comma punctuation grouping across groups
-such as `1.2.3` and `1{.}2`, legacy math-spacing command markup, and the legacy
-`\operatorname{\textdegree}` fallback output. Native MathML spacing and glyph
-metrics can vary by browser and installed math fonts.
+such as `1.2.3` and `1{.}2`, and the legacy `\operatorname{\textdegree}`
+fallback output. Native MathML spacing and glyph metrics can vary by browser
+and installed math fonts.
 
 ## Feature checks
 
