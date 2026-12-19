@@ -67,6 +67,13 @@ LATEX2E_ALTERNATE_SUPPORT_PATTERNS = (
     "load-unicode-xetex-classes.tex", "lualibs*.lua", "fontloader*.lua",
     "luaotfload*.lua", "fixup_mathaxis.lua",
 )
+LATEXLAB_SUPPORT_TREES = (
+    ("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
+    ("support", ("supp-pdf.mkii",)),
+    ("texmf/tex/latex/tagpdf", ("*",)),
+    ("texmf/tex/latex/pdfmanagement", ("*",)),
+    ("texmf/tex/latex/mwe", ("*",)),
+)
 
 
 class Latex2eSuite(NamedTuple):
@@ -175,6 +182,16 @@ def combined_package(module, primary, *dependencies):
 
 TOOLS_SEARCH_PACKAGE = combined_package("required/tools", TOOLS_PACKAGE, AMSMATH_PACKAGE, GRAPHICS_PACKAGE)
 TOOLS_LEGACY_PACKAGE = combined_package("required/tools", TOOLS_PACKAGE, CYRILLIC_PACKAGE)
+LATEXLAB_PACKAGE = Latex2ePackage(
+    ("*.dtx", "*.ins", "*-????-??-??.sty", "glyphtounicode-cmex.tex"),
+    ("latex-lab.ins",),
+    (),
+    (),
+    module="required/latex-lab",
+    generated_patterns=("*.sty", "*.ltx", "*.def"),
+)
+LATEXLAB_DEPENDENCY_PACKAGE = combined_package(
+    "required/latex-lab", LATEXLAB_PACKAGE, AMSMATH_PACKAGE, TOOLS_PACKAGE, GRAPHICS_PACKAGE)
 L3BUILD_REGRESSION_PACKAGE = Latex2ePackage(
     ("l3build.ins", "l3build.dtx"),
     ("l3build.ins",),
@@ -838,6 +855,26 @@ LATEX2E_SUITES = {
         "firstaid-000.lvt": Latex2eCase(),
     }, FIRSTAID_DEPENDENCY_PACKAGE, checkruns=2,
         support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),)),
+    "l3build-latex2e-latex-lab": Latex2eSuite("required/latex-lab", {
+        "documentmetadata-support-002-language.lvt": Latex2eCase(),
+        "gh-tagging998.lvt": Latex2eCase(("gh-tagging998.aux",), compare_final_pass=True),
+        "tlb-context-002.lvt": Latex2eCase(("tlb-context-002.aux",), compare_final_pass=True),
+    }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=4, support_trees=LATEXLAB_SUPPORT_TREES),
+    "l3build-latex2e-latex-lab-footnote": Latex2eSuite("required/latex-lab", {
+        "check-declarations.lvt": Latex2eCase(("check-declarations.aux",), typeset=True),
+    }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=2, testfiles="testfiles-footnote",
+        config="config-footnote.lua", support_trees=LATEXLAB_SUPPORT_TREES),
+    "l3build-latex2e-latex-lab-math": Latex2eSuite("required/latex-lab", {
+        "mathcapture-003.lvt": Latex2eCase(("mathcapture-003.aux",), typeset=True),
+        "mathcapture-015.lvt": Latex2eCase(("mathcapture-015.aux",), typeset=True),
+    }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=2, testfiles="testfiles-math",
+        config="config-math.lua",
+        support_trees=(*LATEXLAB_SUPPORT_TREES,
+                       ("required/latex-lab/testfiles-math/support", ("*",)))),
+    "l3build-latex2e-latex-lab-block": Latex2eSuite("required/latex-lab", {
+        "blocks-gh2015.lvt": Latex2eCase(("blocks-gh2015.aux",), typeset=True),
+    }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=3, testfiles="testfiles-block",
+        config="config-block.lua", support_trees=LATEXLAB_SUPPORT_TREES),
     "l3build-testfiles": Latex2eSuite("", {
         "02-OMIT.lvt": Latex2eCase(),
     }, L3BUILD_REGRESSION_PACKAGE, upstream="l3build", checkruns=1,

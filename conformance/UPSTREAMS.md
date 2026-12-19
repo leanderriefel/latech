@@ -118,6 +118,17 @@ declared pinned amsmath and tools dependency packages. The
 pinned cyrillic configuration with its generated DocStrip files. Other
 configurations remain inventory-only.
 
+Four `l3build-latex2e-latex-lab` profiles cover the default
+`required/latex-lab` configuration and `config-footnote.lua`,
+`config-math.lua`, and `config-block.lua`. They extract the pinned latex-lab,
+amsmath, tools, and graphics DocStrip packages, stage the base
+`checksuppfiles` set with `supp-pdf.mkii` and the pinned tagpdf,
+pdfmanagement, and mwe trees, and include the math test support directory.
+Seven reviewed cases record complete normalized `.tlg` passes, case-local
+`.aux` grants, evaluated-typeset replay for four cases, and final-pass
+comparison for two cases. Other latex-lab configurations remain
+inventory-only.
+
 The `l3build-latex2e-amsmath` adapter uses the same transcript and exit-mode
 checks under AMSMath's default pdfTeX configuration. Its catalog records the
 pinned bundle sources, configuration, and license notice. Both engines use

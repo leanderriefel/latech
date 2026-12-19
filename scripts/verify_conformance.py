@@ -210,6 +210,13 @@ class RunnerContracts(unittest.TestCase):
             ("l3build-latex2e-legacy", "base/testfiles-legacy/github-0069.lvt", "github-0069.lvt"),
             ("l3build-latex2e-search", "base/testfiles-search/github-0277b.lvt", "github-0277b.lvt"),
             ("l3build-latex2e-firstaid", "required/firstaid/testfiles/firstaid-000.lvt", "firstaid-000.lvt"),
+            ("l3build-latex2e-latex-lab", "required/latex-lab/testfiles/documentmetadata-support-002-language.lvt", "documentmetadata-support-002-language.lvt"),
+            ("l3build-latex2e-latex-lab", "required/latex-lab/testfiles/gh-tagging998.lvt", "gh-tagging998.lvt"),
+            ("l3build-latex2e-latex-lab", "required/latex-lab/testfiles/tlb-context-002.lvt", "tlb-context-002.lvt"),
+            ("l3build-latex2e-latex-lab-footnote", "required/latex-lab/testfiles-footnote/check-declarations.lvt", "check-declarations.lvt"),
+            ("l3build-latex2e-latex-lab-math", "required/latex-lab/testfiles-math/mathcapture-003.lvt", "mathcapture-003.lvt"),
+            ("l3build-latex2e-latex-lab-math", "required/latex-lab/testfiles-math/mathcapture-015.lvt", "mathcapture-015.lvt"),
+            ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/blocks-gh2015.lvt", "blocks-gh2015.lvt"),
             ("l3build-testfiles", "testfiles/02-OMIT.lvt", "02-OMIT.lvt"),
             ("l3build-example-simple-flat", "examples/Simple-Flat/testfiles/simple-flat-001.lvt", "simple-flat-001.lvt"),
             ("l3build-example-simple-tree", "examples/Simple-Tree/testfiles/simple-tree-001.lvt", "simple-tree-001.lvt"),
@@ -240,6 +247,10 @@ class RunnerContracts(unittest.TestCase):
             ("l3build-latex2e-legacy", "base/testfiles-doc/github-0750.lvt"),
             ("l3build-latex2e-search", "base/testfiles-lthooks/github-0675.lvt"),
             ("l3build-latex2e-firstaid", "base/testfiles/github-0042.lvt"),
+            ("l3build-latex2e-latex-lab", "required/latex-lab/testfiles-block/blocks-gh2015.lvt"),
+            ("l3build-latex2e-latex-lab-footnote", "required/latex-lab/testfiles/documentmetadata-support-002-language.lvt"),
+            ("l3build-latex2e-latex-lab-math", "required/latex-lab/testfiles-math/BROKEN/mathcapture-007.lvt"),
+            ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-footnote/check-declarations.lvt"),
             ("l3build-testfiles", "testfiles-plain/plain-pdftex.lvt"),
             ("l3build-example-simple-flat", "examples/Simple-Tree/testfiles/simple-tree-001.lvt"),
         ]:
@@ -329,6 +340,27 @@ class RunnerContracts(unittest.TestCase):
                 "required/firstaid/build.lua + build-config.lua",
                 (("support", runner.LATEX2E_ALTERNATE_SUPPORT_PATTERNS),),
             ),
+            "l3build-latex2e-latex-lab": (
+                "required/latex-lab", "latex2e", "testfiles", None, 4,
+                "required/latex-lab/build.lua + build-config.lua",
+                runner.LATEXLAB_SUPPORT_TREES,
+            ),
+            "l3build-latex2e-latex-lab-footnote": (
+                "required/latex-lab", "latex2e", "testfiles-footnote", "config-footnote.lua", 2,
+                "required/latex-lab/build.lua + build-config.lua + required/latex-lab/config-footnote.lua",
+                runner.LATEXLAB_SUPPORT_TREES,
+            ),
+            "l3build-latex2e-latex-lab-math": (
+                "required/latex-lab", "latex2e", "testfiles-math", "config-math.lua", 2,
+                "required/latex-lab/build.lua + build-config.lua + required/latex-lab/config-math.lua",
+                (*runner.LATEXLAB_SUPPORT_TREES,
+                 ("required/latex-lab/testfiles-math/support", ("*",))),
+            ),
+            "l3build-latex2e-latex-lab-block": (
+                "required/latex-lab", "latex2e", "testfiles-block", "config-block.lua", 3,
+                "required/latex-lab/build.lua + build-config.lua + required/latex-lab/config-block.lua",
+                runner.LATEXLAB_SUPPORT_TREES,
+            ),
             "l3build-testfiles": ("", "l3build", "testfiles", None, 1, "build.lua",
                                   (("testfiles/support", ("regression-test.cfg",)),)),
             "l3build-example-simple-flat": ("examples/Simple-Flat", "l3build", "testfiles", None, 1,
@@ -386,6 +418,25 @@ class RunnerContracts(unittest.TestCase):
         self.assertEqual((firstaid.module, firstaid.extra_sources),
                          ("required/amsmath", (("required/tools", runner.TOOLS_PACKAGE.source_patterns),)))
         self.assertEqual(firstaid.drivers, (*runner.AMSMATH_PACKAGE.drivers, *runner.TOOLS_PACKAGE.drivers))
+        latexlab = runner.LATEX2E_SUITES["l3build-latex2e-latex-lab"].package
+        self.assertIs(latexlab, runner.LATEXLAB_DEPENDENCY_PACKAGE)
+        self.assertEqual((latexlab.module, latexlab.source_patterns, latexlab.generated_patterns),
+                         ("required/latex-lab",
+                          ("*.dtx", "*.ins", "*-????-??-??.sty", "glyphtounicode-cmex.tex"),
+                          ("*.sty", "*.ltx", "*.def")))
+        self.assertEqual(latexlab.drivers, (
+            "latex-lab.ins", *runner.AMSMATH_PACKAGE.drivers,
+            *runner.TOOLS_PACKAGE.drivers, *runner.GRAPHICS_PACKAGE.drivers))
+        self.assertEqual(latexlab.extra_sources, (
+            ("required/amsmath", runner.AMSMATH_PACKAGE.source_patterns),
+            ("required/tools", runner.TOOLS_PACKAGE.source_patterns),
+            ("required/graphics", runner.GRAPHICS_PACKAGE.source_patterns),
+        ))
+        self.assertTrue({"amsmath.sty", "array.sty", "graphics.sty"} <= set(latexlab.generated_files))
+        for profile in ("l3build-latex2e-latex-lab-footnote",
+                        "l3build-latex2e-latex-lab-math",
+                        "l3build-latex2e-latex-lab-block"):
+            self.assertIs(runner.LATEX2E_SUITES[profile].package, latexlab)
         root = runner.LATEX2E_SUITES["l3build-testfiles"].package
         self.assertEqual((root.module, root.drivers, root.generated_files),
                          ("", ("l3build.ins",), ("regression-test.tex",)))
@@ -417,7 +468,7 @@ class RunnerContracts(unittest.TestCase):
                     self.assertEqual(adapter["l3build"].get("diagnostics", False), review.diagnostics)
                     self.assertEqual(adapter["l3build"].get("compare_final_pass", False), review.compare_final_pass)
                     reviewed += 1
-        self.assertGreaterEqual(reviewed, 544)
+        self.assertGreaterEqual(reviewed, 551)
         final_pass_sources = {
             "required/amsmath/testfiles/tlb-amsmath-load.lvt",
             "required/amsmath/testfiles/github-0423.lvt",
@@ -469,6 +520,8 @@ class RunnerContracts(unittest.TestCase):
             "required/tools/testfiles/tlb-multicol-004.lvt",
             "required/tools/testfiles/tlb2131.lvt",
             "required/tools/testfiles/tlb4173.lvt",
+            "required/latex-lab/testfiles/gh-tagging998.lvt",
+            "required/latex-lab/testfiles/tlb-context-002.lvt",
         }
         for source, expected in {
             "base/testfiles/github-0102.lvt": (True, False, ["github-0102.aux"]),
@@ -545,6 +598,13 @@ class RunnerContracts(unittest.TestCase):
             "required/cyrillic/testfiles/tlb2888.lvt": (False, True, []),
             "required/firstaid/testfiles/firstaid-000.lvt": (False, False, []),
             "testfiles/02-OMIT.lvt": (False, False, []),
+            "required/latex-lab/testfiles/documentmetadata-support-002-language.lvt": (False, False, []),
+            "required/latex-lab/testfiles/gh-tagging998.lvt": (False, False, ["gh-tagging998.aux"]),
+            "required/latex-lab/testfiles/tlb-context-002.lvt": (False, False, ["tlb-context-002.aux"]),
+            "required/latex-lab/testfiles-footnote/check-declarations.lvt": (True, False, ["check-declarations.aux"]),
+            "required/latex-lab/testfiles-math/mathcapture-003.lvt": (True, False, ["mathcapture-003.aux"]),
+            "required/latex-lab/testfiles-math/mathcapture-015.lvt": (True, False, ["mathcapture-015.aux"]),
+            "required/latex-lab/testfiles-block/blocks-gh2015.lvt": (True, False, ["blocks-gh2015.aux"]),
             "examples/Simple-Flat/testfiles/simple-flat-001.lvt": (False, False, []),
             "examples/Simple-Tree/testfiles/simple-tree-001.lvt": (False, False, []),
             "examples/Bundle-Flat/Module-One/testfiles/module-one-001.lvt": (False, False, []),
