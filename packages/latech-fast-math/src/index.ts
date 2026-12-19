@@ -1310,9 +1310,12 @@ ascii[42] = "<mo>∗</mo>";
 ascii[45] = "<mo>−</mo>";
 ascii[46] = '<mo lspace="0" rspace="0">.</mo>';
 ascii[96] = '<mi mathvariant="normal">‘</mi>';
+ascii[34] = '<mi mathvariant="normal">&quot;</mi>';
+ascii[47] = '<mi mathvariant="normal">/</mi>';
+ascii[64] = '<mi mathvariant="normal">@</mi>';
 ascii[126] = "<mtext>\u00a0</mtext>";
 commands["arraystretch"] = "<mn>1</mn>";
-for (const character of "()[]|/") {
+for (const character of "()[]|") {
   ascii[character.charCodeAt(0)] = staticToken(
     "mo", character, ' stretchy="false" lspace="0" rspace="0"',
   );
@@ -1854,7 +1857,7 @@ const textControls: Record<string, string | undefined> = Object.assign(Object.cr
   textquoteright: "’", textquotedblleft: "“", textquotedblright: "”",
   textless: "&lt;", textgreater: "&gt;", textbar: "|", textbardbl: "∥",
   textellipsis: "\u0000", textdagger: "†", textdaggerdbl: "‡",
-  textunderscore: "_", textbraceleft: "{", textbraceright: "}", textslash: "/",
+  textunderscore: "_", textbraceleft: "{", textbraceright: "}",
   copyright: "©", circledR: "®", i: "ı", j: "ȷ", ss: "ß", ae: "æ", oe: "œ",
   o: "ø", AE: "Æ", OE: "Œ", O: "Ø", S: "§", P: "¶", dag: "†", ddag: "‡",
   pounds: "£", checkmark: "✓", degree: "°", yen: "¥", maltese: "✠",
@@ -2060,6 +2063,7 @@ type MacroToken = {
   rejectNoexpandBoundary?: boolean;
   urlArgument?: boolean;
   fromExpansion?: boolean;
+  rawEnd?: boolean;
   comment?: string;
   commentPosition?: number;
   end?: number;
@@ -3159,7 +3163,7 @@ class MacroExpander {
   }
 
   private isExpandableToken(token: MacroToken): boolean {
-    if (token.frozen) return false;
+    if (token.frozen || token.rawEnd) return false;
     if (token.text === "\\\\" || token.text === "\\," || token.text === "\\begin" ||
       token.text === "\\end" || token.text === "\\hline" || token.text === "$" ||
       token.text === "\\(" || token.text === "\\)" || token.text === "\\[" ||
@@ -3247,27 +3251,34 @@ class MacroExpander {
     return code >= 0x0300 && code <= 0x036f;
   }
 
-  private readExpandedRawArgument(): string {
+  private readRawTokenGroup(mode: "brace" | "bracket"): MacroToken[] | undefined {
     this.skipSpaces();
     const pending = this.pending;
-    if (!pending.length) throw new ParseError("Expected a braced group", this.source.length);
-    const first = pending[pending.length - 1]!;
-    if (first.text === "}") throw new ParseError("Expected a braced group", first.position);
-    if (first.text !== "{") {
+    if (mode === "bracket") {
+      if (!pending.length || pending[pending.length - 1]!.text !== "[") return undefined;
       pending.pop();
-      const tokens = [first];
-      while (pending.length) {
-        const top = pending[pending.length - 1]!;
-        if (!this.isCombiningMarkToken(top)) break;
-        tokens.push(pending.pop()!);
+    } else {
+      if (!pending.length) throw new ParseError("Expected a braced group", this.source.length);
+      const first = pending[pending.length - 1]!;
+      if (first.text === "}") throw new ParseError("Expected a braced group", first.position);
+      if (first.text !== "{") {
+        const tokens = [pending.pop()!];
+        while (pending.length) {
+          const top = pending[pending.length - 1]!;
+          if (!this.isCombiningMarkToken(top)) break;
+          tokens.push(pending.pop()!);
+        }
+        return tokens;
       }
-      return this.expandRawTokens(tokens);
+      pending.pop();
     }
-    pending.pop();
     const tokens: MacroToken[] = [];
     let depth = 0;
     for (;;) {
-      if (!pending.length) throw new ParseError("Expected }", this.source.length);
+      if (!pending.length) {
+        throw new ParseError(mode === "bracket"
+          ? "Expected ] after \\includegraphics options" : "Expected }", this.source.length);
+      }
       const top = pending[pending.length - 1]!;
       if (top.comment !== undefined) {
         pending.pop();
@@ -3275,7 +3286,20 @@ class MacroExpander {
         continue;
       }
       const token = pending.pop()!;
-      if (token.text === "{") {
+      if (mode === "bracket") {
+        if (token.text === "]") {
+          if (depth === 0) break;
+          tokens.push(token);
+        } else if (token.text === "{") {
+          depth++;
+          tokens.push(token);
+        } else if (token.text === "}") {
+          if (depth > 0) depth--;
+          tokens.push(token);
+        } else {
+          tokens.push(token);
+        }
+      } else if (token.text === "{") {
         depth++;
         tokens.push(token);
       } else if (token.text === "}") {
@@ -3286,49 +3310,65 @@ class MacroExpander {
         tokens.push(token);
       }
     }
-    return this.expandRawTokens(tokens);
+    return tokens;
+  }
+
+  private expandSharedRawGroup(tokens: readonly MacroToken[]): string {
+    const pending = this.pending;
+    const position = tokens[0]?.position ?? this.source.length;
+    pending.push({ text: "", position, rawEnd: true });
+    for (let i = tokens.length - 1; i >= 0; i--) pending.push({ ...tokens[i]! });
+    let result = "";
+    let depth = 0;
+    for (;;) {
+      this.dropComments();
+      if (!pending.length) break;
+      if (this.expandOnce(true)) continue;
+      const token = pending.pop()!;
+      if (token.rawEnd) break;
+      if (token.text === "}") {
+        if (depth > 0) {
+          depth--;
+          result += "}";
+        } else if (this.scopeDepth > 0) {
+          this.scopeSpilled[this.scopeDepth] = true;
+          break;
+        } else {
+          result += "}";
+        }
+      } else if (token.text === "{") {
+        depth++;
+        result += "{";
+      } else {
+        result += token.treatAsRelax ? "\\relax" : token.text;
+      }
+    }
+    return result;
+  }
+
+  private readExpandedRawArgument(): string {
+    return this.expandSharedRawGroup(this.readRawTokenGroup("brace")!);
   }
 
   private readExpandedRawBracket(): string | undefined {
-    this.skipSpaces();
-    const pending = this.pending;
-    if (!pending.length || pending[pending.length - 1]!.text !== "[") return undefined;
-    pending.pop();
-    const tokens: MacroToken[] = [];
-    let depth = 0;
-    for (;;) {
-      if (!pending.length) {
-        throw new ParseError("Expected ] after \\includegraphics options", this.source.length);
-      }
-      const top = pending[pending.length - 1]!;
-      if (top.comment !== undefined) {
-        pending.pop();
-        this.expandRawComment(top);
-        continue;
-      }
-      const token = pending.pop()!;
-      if (token.text === "{") {
-        depth++;
-        tokens.push(token);
-      } else if (token.text === "}") {
-        if (depth > 0) depth--;
-        tokens.push(token);
-      } else if (token.text === "]" && depth === 0) {
-        break;
-      } else {
-        tokens.push(token);
-      }
-    }
-    return this.expandRawTokens(tokens);
+    const tokens = this.readRawTokenGroup("bracket");
+    return tokens === undefined ? undefined : this.expandSharedRawGroup(tokens);
   }
 
   private rawCommandTail(value: string): string | null {
     if (value === "\\htmlClass" || value === "\\htmlId" ||
       value === "\\htmlStyle" || value === "\\htmlData") {
-      return "{" + this.readExpandedRawArgument() + "}";
+      const raw = this.readExpandedRawArgument();
+      const body: MacroToken[] = [];
+      this.protectArgument(value, 1, 2, body, false, true, false);
+      this.pushForward(body);
+      return "{" + raw + "}";
     }
     if (value === "\\includegraphics") {
       const raw = this.readExpandedRawBracket();
+      const url: MacroToken[] = [];
+      this.protectArgument(value, 0, 1, url, false, true, false);
+      this.pushForward(url);
       return raw === undefined ? "" : "[" + raw + "]";
     }
     return null;
@@ -3339,7 +3379,7 @@ class MacroExpander {
     this.dropComments();
     if (!pending.length) return false;
     const token = pending[pending.length - 1]!;
-    if (token.frozen) return false;
+    if (token.frozen || token.rawEnd) return false;
     if (token.text.charCodeAt(0) !== Code.Backslash) {
       if (!this.hasNonControlMacros) return false;
       const macro = this.lookup(token.text);
@@ -4238,6 +4278,164 @@ class MacroExpander {
     else tokens.push({ text: "{", position }, ...forward, { text: "}", position });
   }
 
+  private protectArgument(
+    control: string, i: number, count: number, tokens: MacroToken[],
+    primitiveArguments: boolean, scannedArgument: boolean, rejectNoexpandBoundary: boolean,
+  ): void {
+    this.skipSpaces();
+    if (control === "\\hphantom" && this.peek() === "{") {
+      const group = this.peekTopGroup();
+      if (group !== undefined) {
+        const expanded = this.expandBoundaryShowPrefix(group.tokens);
+        if (expanded !== undefined) {
+          const rest = this.pending.slice(0, this.pending.length - group.count).reverse();
+          if (rest.some((token) => token.comment === undefined && token.text !== " ")) {
+            this.validateShowArgumentRest(rest);
+            this.pending.length = 0;
+            this.skipCurrentControl = true;
+            const pos = group.tokens[0]?.position ?? 0;
+            tokens.push(
+              { text: "\\smash", position: pos, fromExpansion: true }, { text: "{", position: pos },
+              { text: "\\phantom", position: pos, fromExpansion: true }, { text: "{", position: pos },
+              ...expanded, { text: "}", position: pos }, ...rest, { text: "}", position: pos },
+            );
+            return;
+          }
+        }
+      }
+    }
+    if (this.peek() === "{") {
+      const command = control.slice(1);
+      const preservesBoundary = control !== "\\boxed" && control !== "\\substack" &&
+        control !== "\\mathop" && control !== "\\sqrt" &&
+        !Object.prototype.hasOwnProperty.call(mathClassNames, command);
+      const urlArgument = control === "\\url" || control === "\\includegraphics" ||
+        (control === "\\href" && i === 0);
+      this.copyGroup(tokens, "}", false, i + 1 === count && preservesBoundary, scannedArgument,
+        rejectNoexpandBoundary, urlArgument);
+      return;
+    }
+    const start = this.take();
+    const primitiveArgControl = Object.prototype.hasOwnProperty.call(mathTextAccents, control.slice(1));
+    // Primitive arguments expand boundary controls before reading the next group.
+    if (primitiveArgControl &&
+      (start.text === "\\expandafter" || start.text === "\\noexpand" || start.text === "\\show")) {
+      if (start.text === "\\show") {
+        this.dropComments();
+        this.pending.pop();
+      } else if (start.text === "\\noexpand") {
+        this.noexpand();
+      } else {
+        this.expandAfter();
+      }
+      this.protectArgument(control, i, count, tokens,
+        primitiveArguments, scannedArgument, rejectNoexpandBoundary);
+      return;
+    }
+    if (control === "\\raisebox" && i === 0 &&
+      (start.text === "\\show" || start.text === "\\expandafter" || start.text === "\\noexpand")) {
+      throw new ParseError("Invalid size: '" + start.text + "'", start.position);
+    }
+    if (!primitiveArguments) {
+      if ((control === "\\boxed" || control === "\\substack") && start.text === "\\show") {
+        throw new ParseError("Unexpected argument boundary control after " + control, start.position);
+      }
+      if (control === "\\substack" && start.text === "\\noexpand") {
+        throw new ParseError("Unexpected argument boundary control after " + control, start.position);
+      }
+      if (control === "\\text" && (start.text === "\\expandafter" || start.text === "\\noexpand" ||
+        start.text === "\\nonumber" || start.text === "\\notag")) {
+        if (start.text === "\\expandafter") this.expandOnce();
+        this.skipCurrentControl = true;
+        if (start.text === "\\nonumber" || start.text === "\\notag") {
+          tokens.push({ text: "{", position: start.position }, start, { text: "}", position: start.position });
+        } else {
+          tokens.push({ text: "{", position: start.position }, { text: "}", position: start.position });
+        }
+        return;
+      }
+      if (control === "\\text" && start.text === "\\show") {
+        const scoped = this.takeScopedShowRest();
+        if (scoped !== undefined) {
+          if (!scoped.some((token) => token.comment === undefined && token.text !== " ")) {
+            this.skipCurrentControl = true;
+            this.pushShowArgument(tokens, start.position, [], false);
+          } else {
+            this.pushShowArgument(tokens, start.position, scoped, false);
+          }
+          return;
+        }
+        const rest = this.pending.splice(0).reverse();
+        if (!rest.some((token) => token.comment === undefined && token.text !== " ")) {
+          this.skipCurrentControl = true;
+          tokens.push({ text: "{", position: start.position }, { text: "}", position: start.position });
+        } else {
+          this.pushShowArgument(tokens, start.position, rest, true);
+        }
+        return;
+      }
+      if (control === "\\hphantom") {
+        const expanded = this.expandBoundaryShowPrefix([start]);
+        if (expanded !== undefined) {
+          const scoped = this.takeScopedShowRest();
+          const rest = scoped ?? this.pending.splice(0).reverse();
+          if (rest.some((token) => token.comment === undefined && token.text !== " ")) {
+            if (scoped === undefined) this.validateShowArgumentRest(rest);
+            this.skipCurrentControl = true;
+            const pos = start.position;
+            tokens.push(
+              { text: "\\smash", position: pos, fromExpansion: true }, { text: "{", position: pos },
+              { text: "\\phantom", position: pos, fromExpansion: true }, { text: "{", position: pos },
+              ...expanded, { text: "}", position: pos }, ...rest, { text: "}", position: pos },
+            );
+            return;
+          }
+          if (scoped === undefined) this.pending.push(...rest.reverse());
+        }
+      }
+      if (start.text === "\\expandafter") {
+        this.expandOnce();
+        tokens.push({ text: "{", position: start.position }, { text: "}", position: start.position });
+        return;
+      }
+      if (start.text === "\\noexpand") {
+        tokens.push({ text: "{", position: start.position }, { text: "}", position: start.position });
+        return;
+      }
+      if (start.text === "\\nonumber" || start.text === "\\notag") {
+        tokens.push({ text: "{", position: start.position }, start, { text: "}", position: start.position });
+        return;
+      }
+      if (start.text === "\\show") {
+        const scoped = this.takeScopedShowRest();
+        if (scoped !== undefined) {
+          this.pushShowArgument(tokens, start.position, scoped, false);
+          return;
+        }
+        const rest = this.pending.splice(0).reverse();
+        this.pushShowArgument(tokens, start.position, rest, true);
+        return;
+      }
+    }
+    const spacingUnderTextAccent = mathTextAccents[control.slice(1)] !== undefined &&
+      spacingMacroNames.has(start.text.slice(1));
+    if (start.text.charCodeAt(0) === Code.Backslash && !spacingUnderTextAccent &&
+      !primitiveArguments &&
+      (this.lookup(start.text) !== undefined || builtinMacros?.has(start.text) ||
+        specialMacroNames.has(start.text))) {
+      const close: MacroToken = { text: "}", position: start.position };
+      const open: MacroToken = { text: "{", position: start.position };
+      if (scannedArgument || rejectNoexpandBoundary) open.argumentClose = close;
+      if (scannedArgument) open.argSentinel = true;
+      if (rejectNoexpandBoundary) open.rejectNoexpandBoundary = true;
+      if (control === "\\url" || control === "\\includegraphics" ||
+        (control === "\\href" && i === 0)) open.urlArgument = true;
+      tokens.push(open, start, close);
+    } else {
+      tokens.push(start);
+    }
+  }
+
   private protectArguments(control: string, count: 1 | 2 | 3 | 6): void {
     // LaTeX collects arguments before expansion. An unindexed radical scans a math field instead.
     const tokens: MacroToken[] = [];
@@ -4263,155 +4461,8 @@ class MacroExpander {
       return;
     }
     for (let i = 0; i < count; i++) {
-      this.skipSpaces();
-      if (control === "\\hphantom" && this.peek() === "{") {
-        const group = this.peekTopGroup();
-        if (group !== undefined) {
-          const expanded = this.expandBoundaryShowPrefix(group.tokens);
-          if (expanded !== undefined) {
-            const rest = this.pending.slice(0, this.pending.length - group.count).reverse();
-            if (rest.some((token) => token.comment === undefined && token.text !== " ")) {
-              this.validateShowArgumentRest(rest);
-              this.pending.length = 0;
-              this.skipCurrentControl = true;
-              const pos = group.tokens[0]?.position ?? 0;
-              tokens.push(
-                { text: "\\smash", position: pos, fromExpansion: true }, { text: "{", position: pos },
-                { text: "\\phantom", position: pos, fromExpansion: true }, { text: "{", position: pos },
-                ...expanded, { text: "}", position: pos }, ...rest, { text: "}", position: pos },
-              );
-              continue;
-            }
-          }
-        }
-      }
-      if (this.peek() === "{") {
-        const command = control.slice(1);
-        const preservesBoundary = control !== "\\boxed" && control !== "\\substack" &&
-          control !== "\\mathop" && control !== "\\sqrt" &&
-          !Object.prototype.hasOwnProperty.call(mathClassNames, command);
-        const urlArgument = control === "\\url" || (control === "\\href" && i === 0);
-        this.copyGroup(tokens, "}", false, i + 1 === count && preservesBoundary, scannedArgument,
-          rejectNoexpandBoundary, urlArgument);
-        continue;
-      }
-      const start = this.take();
-      const primitiveArgControl = Object.prototype.hasOwnProperty.call(mathTextAccents, control.slice(1));
-      // Primitive arguments expand boundary controls before reading the next group.
-      if (primitiveArgControl &&
-        (start.text === "\\expandafter" || start.text === "\\noexpand" || start.text === "\\show")) {
-        if (start.text === "\\show") {
-          this.dropComments();
-          this.pending.pop();
-        } else if (start.text === "\\noexpand") {
-          this.noexpand();
-        } else {
-          this.expandAfter();
-        }
-        i--;
-        continue;
-      }
-      if (control === "\\raisebox" && i === 0 &&
-        (start.text === "\\show" || start.text === "\\expandafter" || start.text === "\\noexpand")) {
-        throw new ParseError("Invalid size: '" + start.text + "'", start.position);
-      }
-      if (!primitiveArguments) {
-        if ((control === "\\boxed" || control === "\\substack") && start.text === "\\show") {
-          throw new ParseError("Unexpected argument boundary control after " + control, start.position);
-        }
-        if (control === "\\substack" && start.text === "\\noexpand") {
-          throw new ParseError("Unexpected argument boundary control after " + control, start.position);
-        }
-        if (control === "\\text" && (start.text === "\\expandafter" || start.text === "\\noexpand" ||
-          start.text === "\\nonumber" || start.text === "\\notag")) {
-          if (start.text === "\\expandafter") this.expandOnce();
-          this.skipCurrentControl = true;
-          if (start.text === "\\nonumber" || start.text === "\\notag") {
-            tokens.push({ text: "{", position: start.position }, start, { text: "}", position: start.position });
-          } else {
-            tokens.push({ text: "{", position: start.position }, { text: "}", position: start.position });
-          }
-          continue;
-        }
-        if (control === "\\text" && start.text === "\\show") {
-          const scoped = this.takeScopedShowRest();
-          if (scoped !== undefined) {
-            if (!scoped.some((token) => token.comment === undefined && token.text !== " ")) {
-              this.skipCurrentControl = true;
-              this.pushShowArgument(tokens, start.position, [], false);
-            } else {
-              this.pushShowArgument(tokens, start.position, scoped, false);
-            }
-            continue;
-          }
-          const rest = this.pending.splice(0).reverse();
-          if (!rest.some((token) => token.comment === undefined && token.text !== " ")) {
-            this.skipCurrentControl = true;
-            tokens.push({ text: "{", position: start.position }, { text: "}", position: start.position });
-          } else {
-            this.pushShowArgument(tokens, start.position, rest, true);
-          }
-          continue;
-        }
-        if (control === "\\hphantom") {
-          const expanded = this.expandBoundaryShowPrefix([start]);
-          if (expanded !== undefined) {
-            const scoped = this.takeScopedShowRest();
-            const rest = scoped ?? this.pending.splice(0).reverse();
-            if (rest.some((token) => token.comment === undefined && token.text !== " ")) {
-              if (scoped === undefined) this.validateShowArgumentRest(rest);
-              this.skipCurrentControl = true;
-              const pos = start.position;
-              tokens.push(
-                { text: "\\smash", position: pos, fromExpansion: true }, { text: "{", position: pos },
-                { text: "\\phantom", position: pos, fromExpansion: true }, { text: "{", position: pos },
-                ...expanded, { text: "}", position: pos }, ...rest, { text: "}", position: pos },
-              );
-              continue;
-            }
-            if (scoped === undefined) this.pending.push(...rest.reverse());
-          }
-        }
-        if (start.text === "\\expandafter") {
-          this.expandOnce();
-          tokens.push({ text: "{", position: start.position }, { text: "}", position: start.position });
-          continue;
-        }
-        if (start.text === "\\noexpand") {
-          tokens.push({ text: "{", position: start.position }, { text: "}", position: start.position });
-          continue;
-        }
-        if (start.text === "\\nonumber" || start.text === "\\notag") {
-          tokens.push({ text: "{", position: start.position }, start, { text: "}", position: start.position });
-          continue;
-        }
-        if (start.text === "\\show") {
-          const scoped = this.takeScopedShowRest();
-          if (scoped !== undefined) {
-            this.pushShowArgument(tokens, start.position, scoped, false);
-            continue;
-          }
-          const rest = this.pending.splice(0).reverse();
-          this.pushShowArgument(tokens, start.position, rest, true);
-          continue;
-        }
-      }
-      const spacingUnderTextAccent = mathTextAccents[control.slice(1)] !== undefined &&
-        spacingMacroNames.has(start.text.slice(1));
-      if (start.text.charCodeAt(0) === Code.Backslash && !spacingUnderTextAccent &&
-        !primitiveArguments &&
-        (this.lookup(start.text) !== undefined || builtinMacros?.has(start.text) ||
-          specialMacroNames.has(start.text))) {
-        const close: MacroToken = { text: "}", position: start.position };
-        const open: MacroToken = { text: "{", position: start.position };
-        if (scannedArgument || rejectNoexpandBoundary) open.argumentClose = close;
-        if (scannedArgument) open.argSentinel = true;
-        if (rejectNoexpandBoundary) open.rejectNoexpandBoundary = true;
-        if (control === "\\url" || (control === "\\href" && i === 0)) open.urlArgument = true;
-        tokens.push(open, start, close);
-      } else {
-        tokens.push(start);
-      }
+      this.protectArgument(control, i, count, tokens,
+        primitiveArguments, scannedArgument, rejectNoexpandBoundary);
     }
     // AMS checks the next token before expansion. A macro that emits \limits still stacks scripts.
     if (unstarredOperator) {
@@ -9330,8 +9381,12 @@ class Parser {
       const body = this.readTextArgumentItems(depth + 1, state, true);
       if (!this.isTrusted({ command: "\\href", url: href })) {
         items.push({ kind: "markup", markup: this.unsupportedCommand("\\href") });
+      } else if (textStateVariant(state) !== "") {
+        this.appendTextGroupItems(items, body.items, true);
       } else {
-        for (const item of mergeTextItems(body.items)) items.push(item);
+        const merged = mergeTextItems(body.items);
+        if (merged.length === 0) items.push({ kind: "markup", markup: EMPTY_ROW });
+        else for (const item of merged) items.push(item);
       }
       return true;
     }
@@ -9351,8 +9406,12 @@ class Parser {
     const body = this.readTextArgumentItems(depth + 1, state, true);
     if (!this.isTrusted(this.htmlTrustContext(name, value, start))) {
       items.push({ kind: "markup", markup: this.unsupportedCommand("\\" + name) });
+    } else if (textStateVariant(state) !== "") {
+      this.appendTextGroupItems(items, body.items, true);
     } else {
-      for (const item of mergeTextItems(body.items)) items.push(item);
+      const merged = mergeTextItems(body.items);
+      if (merged.length === 0) items.push({ kind: "markup", markup: EMPTY_ROW });
+      else for (const item of merged) items.push(item);
     }
     return true;
   }
@@ -9455,6 +9514,16 @@ class Parser {
     return this.preExpanded ? slice : new MacroExpander(slice, true).resolveRawArgument();
   }
 
+  private rawSliceHasBoundaryControl(slice: string): boolean {
+    if (this.preExpanded) return false;
+    for (const token of rawMacroTokens(slice)) {
+      if (token.text === "\\show" || token.text === "\\expandafter" || token.text === "\\noexpand") {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private readRawArgument(): string {
     const code = this.skipSpace();
     if (code !== Code.OpenBrace) {
@@ -9465,6 +9534,7 @@ class Parser {
       const first = rawMacroTokens(this.source.slice(start), start, 1)[0];
       if (first === undefined) throw new ParseError("Expected a braced group", start);
       const end = first.end!;
+      if (this.rawSliceHasBoundaryControl(this.source.slice(start, end))) throw NEEDS_EXPANSION;
       this.position = end;
       return this.expandRawSlice(this.source.slice(start, end));
     }
@@ -9486,6 +9556,7 @@ class Parser {
       }
     }
     if (closeStart < 0) throw new ParseError("Expected }", source.length);
+    if (this.rawSliceHasBoundaryControl(source.slice(contentStart, closeStart))) throw NEEDS_EXPANSION;
     this.position = closeStart + 1;
     return this.expandRawSlice(source.slice(contentStart, closeStart));
   }
@@ -9509,6 +9580,7 @@ class Parser {
     if (closeStart < 0) {
       throw new ParseError("Expected ] after \\includegraphics options", source.length);
     }
+    if (this.rawSliceHasBoundaryControl(source.slice(contentStart, closeStart))) throw NEEDS_EXPANSION;
     this.position = closeStart + 1;
     return this.expandRawSlice(source.slice(contentStart, closeStart));
   }

@@ -378,6 +378,15 @@ rejected before the predicate runs.
   replacement), while primitive definitions and assignments remain literal
   text instead of running. Definitions inside a raw value therefore stay in
   the attribute rather than changing later expansion state.
+- Boundary controls around trusted commands follow KaTeX's lazy argument
+  scanning. A `\show`, `\expandafter`, or `\noexpand` emitted before or inside
+  the raw attribute group of `\htmlClass`/`\htmlId`/`\htmlStyle`/`\htmlData`,
+  the optional raw bracket or source URL of `\includegraphics`, or the URL and
+  body arguments of `\href`/`\url` widens through the enclosing scope, consumes
+  the remaining input, or rejects exactly as in KaTeX across direct,
+  parameterized macro, nested macro, and text-wrapper forms. Trusted `\href`
+  and `\html*` bodies preserve KaTeX's inner `mrow` grouping in styled text,
+  and empty trusted bodies in text groups emit an empty `mrow`.
 - `\includegraphics[options]{src}` accepts optional `alt`, `width`, `height`,
   and `totalheight` entries. Widths and heights default to no width and
   `0.9em` height; bare numbers default to `bp`. Length units `pt`, `bp`, `pc`,
@@ -1114,8 +1123,10 @@ braket single-token arguments, empty braced groups inside nonempty text,
 text-mode `\rule`, phantom, smash, lap, `\pmb`, sizing, and style declarations,
 and unbraced color arguments now follow KaTeX. Unbraced declaration arguments
 match across parser commands, while primitive argument positions and unbraced
-script bodies reject as in KaTeX. Unbraced text arguments accept spacing
-controls, declarations, `\vdots`, `\boxed` inside braced text groups, and
+script bodies reject as in KaTeX. `\text{\textslash}` rejects as an
+unsupported text command like KaTeX instead of acting as a legacy extension.
+Unbraced text arguments accept spacing controls, declarations, `\vdots`,
+`\boxed` inside braced text groups, and
 `\verb` in braced text and unbraced math argument positions. Unbraced scanned
 arguments for infix fractions (`\over`, `\atop`, `\choose`, `\brace`, `\brack`),
 `\not`, and `\bmod` now follow KaTeX, producing empty fractions, standalone
@@ -1131,7 +1142,11 @@ KaTeX. `\DeclareMathOperator` and optional default arguments for
 and primitive argument positions, text groups, operators, tagged rows,
 `\hphantom`, and `\href`/`\url` arguments, including parameterized and nested
 macro definitions, widening, direct literal raw `\url{a\show}` forms, and
-shared rejection forms. General TeX execution, `\csname`, category code
+shared rejection forms. Boundary controls around trusted commands also match
+KaTeX across the raw groups of `\htmlClass`/`\htmlId`/`\htmlStyle`/`\htmlData`,
+the optional bracket and source of `\includegraphics`, and the parsed body
+arguments, including text styling and empty-body `mrow` grouping. General TeX
+execution, `\csname`, category code
 changes, and arbitrary expansion quirks beyond the documented `\noexpand`,
 `\expandafter`, trailing-token definitions, and boundary controls remain
 unsupported. Adjacent text commands now merge into
@@ -1197,10 +1212,11 @@ for horizontal braces and box commands can also differ for unbraced `\relax`,
 as in `\underbrace\relax^2` and `\phantom\relax^2`, and for nonempty frozen
 arguments. Raw `|`, `\|`, `\%`, and `\_` keep their legacy frozen markup
 instead of KaTeX's upright bar or ord classification, and frozen raw `\,` and
-`\ ` spacing markup remains for differential compatibility. Pre-existing
-exploratory parity differences remain for a standalone literal `.` outside
-dot-command expressions and decimal or comma punctuation grouping across groups
-such as `1.2.3` and `1{.}2`. Unlisted raw-command boundary interactions remain
+`\ ` spacing markup remains for differential compatibility. Raw `/`, `"`, and
+`@` now render as upright `mi` tokens like KaTeX. Pre-existing exploratory
+parity differences remain for a standalone literal `.` outside dot-command
+expressions and decimal or comma punctuation grouping across groups such as
+`1.2.3` and `1{.}2`. Unlisted internal-command boundary interactions remain
 outside the documented subset. Native MathML spacing and glyph metrics can vary
 by browser and installed math fonts.
 
