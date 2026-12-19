@@ -1584,7 +1584,8 @@ function operatorNameElementText(element: string): string | undefined {
   }
   if (tag === "mo") {
     if (inner === "" || inner.includes("<")) return undefined;
-    return inner.replace(/\u2212/g, "-").replace(/\u2217/g, "*").replace(/\|/g, "∣");
+    const text = inner.replace(/\u2212/g, "-").replace(/\u2217/g, "*");
+    return / fence="true"/.test(attributes) ? text : text.replace(/\|/g, "∣");
   }
   if (tag === "mrow") {
     const children = topLevelElements(inner);
@@ -1988,6 +1989,7 @@ type MacroToken = {
   frozen?: boolean;
   literal?: boolean;
   treatAsRelax?: boolean;
+  boundary?: boolean;
   comment?: string;
   commentPosition?: number;
   end?: number;
@@ -2699,6 +2701,10 @@ class MacroExpander {
   private readonly scopeNames: (Map<string, Macro> | undefined)[] = [undefined];
   private readonly scopeModes: ("math" | "text")[] = ["math"];
   private readonly scopeInlineMath: boolean[] = [false];
+  private readonly scopeBoundary: boolean[] = [false];
+  private readonly scopeTextArg: boolean[] = [false];
+  private readonly scopeHadAssignment: boolean[] = [false];
+  private readonly scopeOutputStart: number[] = [0];
   private readonly pendingTextArgs: ({ target: number; seen: number } | undefined)[] = [undefined];
   private scopeDepth = 0;
   private singleName = "";
@@ -2754,7 +2760,7 @@ class MacroExpander {
     return this.scopeModes[depth] === "text" && !this.scopeInlineMath[depth] ? "text" : "math";
   }
 
-  private pushScope(end: string, position: number, mode?: "text"): void {
+  private pushScope(end: string, position: number, mode?: "text", boundary = false, outputStart = 0): void {
     const nextDepth = this.scopeDepth + 1;
     if (nextDepth > MAX_DEPTH) {
       throw new ParseError("Macro scope nesting exceeds " + MAX_DEPTH, position);
@@ -2765,10 +2771,16 @@ class MacroExpander {
     if (mode === "text") {
       this.scopeModes[nextDepth] = "text";
       this.scopeInlineMath[nextDepth] = false;
+      this.scopeTextArg[nextDepth] = true;
+      this.scopeBoundary[nextDepth] = true;
     } else {
       this.scopeModes[nextDepth] = this.scopeModes[parentDepth]!;
       this.scopeInlineMath[nextDepth] = this.scopeInlineMath[parentDepth]!;
+      this.scopeTextArg[nextDepth] = false;
+      this.scopeBoundary[nextDepth] = boundary;
     }
+    this.scopeHadAssignment[nextDepth] = false;
+    this.scopeOutputStart[nextDepth] = outputStart;
     this.pendingTextArgs[nextDepth] = undefined;
     this.scopeDepth = nextDepth;
   }
@@ -2779,6 +2791,9 @@ class MacroExpander {
       this.scopeNames[depth] = undefined;
       this.localScopeCount--;
     }
+    this.scopeBoundary[depth] = false;
+    this.scopeTextArg[depth] = false;
+    this.scopeHadAssignment[depth] = false;
     this.scopeDepth = depth - 1;
   }
 
@@ -3235,19 +3250,33 @@ class MacroExpander {
     const target = this.take();
     const targetText = this.checkMacroTarget(control, target);
     this.skipSpaces();
-    let rhs = this.takeOptional();
+    let rhs = this.takeOptionalRhs();
     if (rhs.text === "=") {
-      rhs = this.takeOptional();
-      if (rhs.text === " ") rhs = this.takeOptional();
+      rhs = this.takeOptionalRhs();
+      if (rhs.text === " ") rhs = this.takeOptionalRhs();
     }
     this.bindLet(targetText, rhs, global);
+  }
+
+  private atArgumentEnd(): boolean {
+    const depth = this.scopeDepth;
+    if (!this.scopeBoundary[depth] || this.scopeEnd[depth] !== "}") return false;
+    this.dropComments();
+    const pending = this.pending;
+    return pending.length > 0 && pending[pending.length - 1]!.text === "}";
+  }
+
+  private takeOptionalRhs(): MacroToken {
+    this.dropComments();
+    if (this.atArgumentEnd()) return { text: "", position: this.source.length };
+    return this.pending.pop() ?? { text: "", position: this.source.length };
   }
 
   private futureletDefinition(control: string, global: boolean): void {
     const target = this.take();
     const targetText = this.checkMacroTarget(control, target);
-    const middle = this.takeOptional();
-    const tok = this.takeOptional();
+    const middle = this.takeOptionalRhs();
+    const tok = this.takeOptionalRhs();
     this.bindLet(targetText, tok, global);
     if (tok.text) this.pending.push(tok);
     if (middle.text) this.pending.push(middle);
@@ -3565,10 +3594,57 @@ class MacroExpander {
     ]);
   }
 
+  private textModeMask(body: readonly MacroToken[]): boolean[] {
+    const mask = new Array<boolean>(body.length).fill(false);
+    const frames: { mode: "math" | "text"; inline: boolean; pending: number }[] = [
+      { mode: "math", inline: false, pending: 0 },
+    ];
+    for (let i = 0; i < body.length; i++) {
+      const token = body[i]!;
+      const text = token.text;
+      if (token.comment !== undefined || text === "") continue;
+      const frame = frames[frames.length - 1]!;
+      mask[i] = frame.mode === "text" && !frame.inline;
+      if (text === "}") {
+        if (frames.length > 1) frames.pop();
+        continue;
+      }
+      if (text === "{") {
+        let childText = frame.mode === "text" && !frame.inline;
+        let childInline = frame.inline;
+        if (frame.pending > 0) {
+          frame.pending--;
+          childText = true;
+          childInline = false;
+        }
+        frames.push({ mode: childText ? "text" : "math", inline: childInline, pending: 0 });
+        continue;
+      }
+      if (frame.pending > 0) {
+        if (text === " ") continue;
+        mask[i] = true;
+        frame.pending--;
+        if (text !== "$" && text !== "\\(" && text !== "\\)") continue;
+      }
+      if (text === "$" || text === "\\(" || text === "\\)") {
+        if (frame.mode === "text") frame.inline = !frame.inline;
+        continue;
+      }
+      if (text.charCodeAt(0) === Code.Backslash) {
+        const count = textArgumentTargets[text.slice(1)];
+        if (count !== undefined) frame.pending += count;
+      }
+    }
+    return mask;
+  }
+
   private replaceOrdinaryBars(body: readonly MacroToken[]): MacroToken[] {
+    const mask = this.textModeMask(body);
     const output: MacroToken[] = [];
-    for (const token of body) {
-      if (token.text === "|") output.push({ text: "\\@braketbar", position: token.position });
+    for (let i = 0; i < body.length; i++) {
+      const token = body[i]!;
+      if (mask[i]) output.push(token);
+      else if (token.text === "|") output.push({ text: "\\@braketbar", position: token.position });
       else if (token.text === "\\|") output.push({ text: "\\@braketvert", position: token.position });
       else output.push(token);
     }
@@ -3685,6 +3761,7 @@ class MacroExpander {
       const right = this.takeArgument();
       const body = this.takeArgument();
       const one = name === "\\bra@set";
+      const textMask = one ? this.textModeMask(body) : undefined;
       const transformed: MacroToken[] = [];
       let used = false;
       for (let i = 0; i < body.length; i++) {
@@ -3707,9 +3784,13 @@ class MacroExpander {
           if (one) used = true;
           continue;
         }
-        if (bar) transformed.push({ text: "\\@braketbar", position: token.position });
-        else if (doubleBar) transformed.push({ text: "\\@braketvert", position: token.position });
-        else transformed.push(token);
+        if (bar) {
+          if (textMask?.[i]) transformed.push(token);
+          else transformed.push({ text: "\\@braketbar", position: token.position });
+        } else if (doubleBar) {
+          if (textMask?.[i]) transformed.push(token);
+          else transformed.push({ text: "\\@braketvert", position: token.position });
+        } else transformed.push(token);
       }
       this.pushForward([...left, ...transformed, ...right]);
       return;
@@ -3778,9 +3859,9 @@ class MacroExpander {
     }
   }
 
-  private copyGroup(tokens: MacroToken[], end: "]" | "}", scoped = false): void {
+  private copyGroup(tokens: MacroToken[], end: "]" | "}", scoped = false, boundary = false): void {
     const opening = this.take();
-    tokens.push(opening);
+    tokens.push(boundary ? { ...opening, boundary: true } : opening);
     if (scoped) tokens.push({ text: "{", position: opening.position });
     let depth = 0;
     for (;;) {
@@ -3814,8 +3895,10 @@ class MacroExpander {
     for (let i = 0; i < count; i++) {
       this.skipSpaces();
       if (this.peek() === "{") {
-        if (i + 1 === count && !unstarredOperator) break;
-        this.copyGroup(tokens, "}");
+        const command = control.slice(1);
+        const preservesBoundary = control !== "\\boxed" && control !== "\\substack" &&
+          control !== "\\mathop" && !Object.prototype.hasOwnProperty.call(mathClassNames, command);
+        this.copyGroup(tokens, "}", false, i + 1 === count && preservesBoundary);
         continue;
       }
       const start = this.take();
@@ -3853,10 +3936,12 @@ class MacroExpander {
     text: string;
     positions: number[] | undefined;
     tableStretches: Map<number, number> | undefined;
+    emptyTextGroups: Set<number> | undefined;
   } {
     let text = "";
     const positions: number[] | undefined = recordPositions ? [] : undefined;
     let tableStretches: Map<number, number> | undefined;
+    let emptyTextGroups: Set<number> | undefined;
     let afterWord = false;
     const pending = this.pending;
     const scopeEnd = this.scopeEnd;
@@ -3902,6 +3987,9 @@ class MacroExpander {
         if (action !== undefined) {
           if (action === 0) {
             this.assignment(value, token.position);
+            for (let i = this.scopeDepth; i >= 1; i--) {
+              if (this.scopeTextArg[i]) this.scopeHadAssignment[i] = true;
+            }
             continue;
           }
           this.protectArguments(value, action);
@@ -3933,7 +4021,8 @@ class MacroExpander {
         const c1 = value.charCodeAt(1);
         if (c1 === 108 || c1 === 98 || c1 === 101 || c1 === 114 || c1 === 92 || c1 === 99) {
           if (value === "\\left" || value === "\\begin" || value === "\\begingroup") {
-            this.pushScope(value === "\\left" ? "\\right" : value === "\\begin" ? "\\end" : "\\endgroup", token.position);
+            this.pushScope(value === "\\left" ? "\\right" : value === "\\begin" ? "\\end" : "\\endgroup",
+              token.position, undefined, false, text.length);
             if (value === "\\begin") {
               const stretch = this.arrayStretch(token.position);
               if (stretch !== 1) (tableStretches ??= new Map()).set(text.length, stretch);
@@ -3952,19 +4041,26 @@ class MacroExpander {
       } else if (firstCode === Code.OpenBrace) {
         const pending = this.pendingTextArgs[depth];
         if (pending === undefined) {
-          this.pushScope("}", token.position);
+          this.pushScope("}", token.position, undefined, token.boundary === true, text.length);
         } else {
           pending.seen++;
           if (pending.seen >= pending.target) {
             this.pendingTextArgs[depth] = undefined;
-            this.pushScope("}", token.position, "text");
+            this.pushScope("}", token.position, "text", true, text.length);
           } else {
-            this.pushScope("}", token.position);
+            this.pushScope("}", token.position, undefined, token.boundary === true, text.length);
           }
         }
       } else if (firstCode === Code.CloseBrace) {
-        if (curEnd === "}") this.popScope();
-        else throw new ParseError("Unexpected }", token.position);
+        if (curEnd === "}") {
+          if (this.scopeTextArg[depth] && this.scopeHadAssignment[depth] &&
+            text.length === this.scopeOutputStart[depth]! + 1) {
+            (emptyTextGroups ??= new Set()).add(this.scopeOutputStart[depth]!);
+          }
+          this.popScope();
+        } else {
+          throw new ParseError("Unexpected }", token.position);
+        }
       } else if (firstCode === Code.Ampersand) {
         this.clearCurrentScope();
       }
@@ -3988,7 +4084,7 @@ class MacroExpander {
       throw new ParseError("Expected " + scopeEnd[this.scopeDepth], this.source.length);
     }
     if (positions) positions.push(this.source.length);
-    return { text, positions, tableStretches };
+    return { text, positions, tableStretches, emptyTextGroups };
   }
 }
 
@@ -4146,34 +4242,41 @@ class Parser {
     const stopAtControl = end <= End.Cell;
     let body = "";
     let pendingNot = 0;
+    const blockedStarts = new Set<number>();
+    const merge = (markup: string): string => mergeAdjacentNodes(markup, blockedStarts);
+    const finish = (): string => {
+      const merged = merge(body);
+      return pendingNot ? merged + notSlashes(pendingNot) : merged;
+    };
     let code = source.charCodeAt(this.position);
     if (!(code > Code.Percent)) code = this.skipSpace();
     while (this.position < source.length) {
       if (code === closing) {
         if (!stopAtControl) this.position++;
-        return pendingNot ? body + notSlashes(pendingNot) : body;
+        return finish();
       }
       if (stopAtControl && code === Code.Backslash) {
         const next = source.charCodeAt(this.position + 1);
         if (end === End.Fence) {
           if (next === 114 && this.atControl("right")) {
             this.position += 6;
-            return pendingNot ? body + notSlashes(pendingNot) : body;
+            return finish();
           }
         } else if (end === End.Cell && this.singleRowCell) {
           if (next === 101 && this.atControl("end")) {
-            return pendingNot ? body + notSlashes(pendingNot) : body;
+            return finish();
           }
         } else if (next === Code.Backslash ||
           (end === End.Cell && next === 101 && this.atControl("end")) ||
           (next === 99 && (this.atControl("cr") || this.atControl("crcr")))) {
-          return pendingNot ? body + notSlashes(pendingNot) : body;
+          return finish();
         }
       }
 
       let atom: Atom;
       let prefix = "";
       let singleCharacterAtom = false;
+      let commandNumberAtom = false;
       const simple = listAscii[code];
       if (simple !== undefined) {
         this.position++;
@@ -4188,13 +4291,14 @@ class Parser {
       } else if (code === Code.Backslash) {
         const atomStart = this.position;
         this.position++;
-        const item = this.readCommand(this.readKnownCommand(), atomStart, depth, font, style, AtomContext.List);
+        const command = this.readKnownCommand();
+        const item = this.readCommand(command, atomStart, depth, font, style, AtomContext.List);
         if (typeof item !== "string" && "infix" in item) {
           if (part === "denominator") {
             throw new ParseError("Only one infix fraction is allowed per list", item.position);
           }
           if (this.lastStyleChoice >= start) (this.fractionStarts ??= new Set()).add(start);
-          return this.readInfixFraction(item.infix, row(body), end, depth, font, outerStyle);
+          return this.readInfixFraction(item.infix, row(merge(body)), end, depth, font, outerStyle);
         }
         if (typeof item !== "string" && "declaration" in item) {
           if (item.declaration === "not") {
@@ -4209,24 +4313,27 @@ class Parser {
           }
           if (item.declaration === "style") {
             const rest = this.readList(end, depth + 1, font, item.style, part);
-            return body + "<mstyle" + fractionAttributes[item.style] + ">" + rest + "</mstyle>";
+            return merge(body) + "<mstyle" + fractionAttributes[item.style] + ">" + rest + "</mstyle>";
           }
           if (item.declaration === "font") {
             const rest = this.readList(end, depth + 1, item.font, style, part);
-            return body + (rest === "" ? EMPTY_ROW : rest);
+            return merge(body) + (rest === "" ? EMPTY_ROW : rest);
           }
           if (item.declaration === "size") {
             const rest = this.readList(end, depth + 1, font, style, part);
-            return body + '<mstyle mathsize="' + item.size + '">' + rest + "</mstyle>";
+            return merge(body) + '<mstyle mathsize="' + item.size + '">' + rest + "</mstyle>";
           }
           const rest = this.readList(end, depth + 1, font, style, part);
-          return body + '<mstyle mathcolor="' + item.color + '">' + rest + "</mstyle>";
+          return merge(body) + '<mstyle mathcolor="' + item.color + '">' + rest + "</mstyle>";
         }
         if (typeof item !== "string" && "prefix" in item) {
           prefix = item.prefix;
           atom = item.atom;
         } else {
           atom = item;
+        }
+        if (command?.atom !== undefined && typeof atom === "string" && atom.startsWith("<mn")) {
+          commandNumberAtom = true;
         }
       } else if (code === Code.OpenBrace) {
         this.position++;
@@ -4278,10 +4385,12 @@ class Parser {
           pendingNot = 0;
         }
       }
-      body += prefix + rendered;
+      const chunk = prefix + rendered;
+      if (commandNumberAtom) blockedStarts.add(body.length + prefix.length);
+      body += chunk;
     }
 
-    if (end === End.Source || end === End.Cell) return pendingNot ? body + notSlashes(pendingNot) : body;
+    if (end === End.Source || end === End.Cell) return finish();
     const token = closing === Code.CloseBrace ? "}" : end === End.Index ? "]" : "\\right";
     throw new ParseError("Expected " + token, this.position);
   }
@@ -5055,7 +5164,8 @@ class Parser {
         this.emptyTextMrowDepth++;
         try {
           this.readFlatArgument(depth + 1, font, style);
-          return this.readFlatArgument(depth + 1, font, style);
+          const mathml = this.readFlatArgument(depth + 1, font, style);
+          return topLevelElements(mathml).length > 1 ? row(mathml) : mathml;
         } finally {
           this.emptyTextMrowDepth--;
         }
@@ -6726,6 +6836,7 @@ class Parser {
   private parseRange(start: number, end: number, depth: number, style: MathStyle): string {
     if (end <= start) return "";
     const sub = new Parser(this.source.slice(start, end), undefined, this.displayMode, this.trust, this.preExpanded);
+    sub.fenceDepth = this.fenceDepth;
     try {
       return sub.readList(End.Source, depth, "", style);
     } catch (error) {
@@ -6761,8 +6872,20 @@ class Parser {
     this.checkDepth(depth);
     const code = this.skipSpace();
     if (code === Code.OpenBrace) {
+      const open = this.position;
       this.position++;
-      return this.readTextItems(depth, state);
+      const result = this.readTextItems(depth, state);
+      if (this.expansion?.emptyTextGroups?.has(open)) {
+        const items = mergeTextItems(result.items);
+        if (result.legacy === "" && items.length === 0) {
+          return {
+            items: [{ kind: "markup", markup: EMPTY_ROW }],
+            legacy: "",
+            complex: true,
+          };
+        }
+      }
+      return result;
     }
     if (!nested && code === Code.Backslash && this.atControl("relax")) {
       this.position++;
@@ -8004,8 +8127,10 @@ function mathClassMarkup(name: string, body: string, forceNonCharacter = false):
   return "<mo" + attributes + ">" + body + "</mo>";
 }
 
-function topLevelElements(markup: string): string[] {
-  const elements: string[] = [];
+type MarkupElement = { text: string; start: number };
+
+function topLevelElementSpans(markup: string): MarkupElement[] {
+  const elements: MarkupElement[] = [];
   let depth = 0;
   let start = 0;
   let i = 0;
@@ -8016,7 +8141,7 @@ function topLevelElements(markup: string): string[] {
     if (close < 0) break;
     if (markup.charCodeAt(open + 1) === 47) {
       depth--;
-      if (depth === 0) elements.push(markup.slice(start, close + 1));
+      if (depth === 0) elements.push({ text: markup.slice(start, close + 1), start });
     } else {
       if (depth === 0) start = open;
       depth++;
@@ -8024,6 +8149,83 @@ function topLevelElements(markup: string): string[] {
     i = close + 1;
   }
   return elements;
+}
+
+function topLevelElements(markup: string): string[] {
+  return topLevelElementSpans(markup).map((element) => element.text);
+}
+
+type NumberElement = { digits: string; opening: string };
+
+function numberElement(element: string): NumberElement | undefined {
+  let current = element;
+  for (;;) {
+    const number = /^<mn([^>]*)>([0-9]+)<\/mn>$/.exec(current);
+    if (number) return { digits: number[2]!, opening: "<mn" + number[1] + ">" };
+    if (!current.startsWith("<mrow>") || !current.endsWith("</mrow>")) return undefined;
+    const children = topLevelElements(current.slice(6, -7));
+    if (children.length !== 1) return undefined;
+    current = children[0]!;
+  }
+}
+
+function numberMarkup(number: NumberElement): string {
+  return number.opening + number.digits + "</mn>";
+}
+
+function mergeNumberIntoScript(number: NumberElement, element: string): string | undefined {
+  const opening = /^<(msup|msub)([^>]*)>/.exec(element);
+  if (!opening) return undefined;
+  const tag = opening[1]!;
+  const closing = "</" + tag + ">";
+  if (!element.endsWith(closing)) return undefined;
+  const inner = element.slice(opening[0].length, -closing.length);
+  const children = topLevelElements(inner);
+  if (children.length !== 2) return undefined;
+  const base = numberElement(children[0]!);
+  if (!base) return undefined;
+  const merged = numberMarkup({
+    digits: number.digits + base.digits,
+    opening: base.opening,
+  });
+  return "<" + tag + opening[2] + ">" + merged + children[1]! + closing;
+}
+
+function mergeAdjacentNodes(body: string, blocked?: ReadonlySet<number>): string {
+  if (body.length < 2) return body;
+  const spans = topLevelElementSpans(body);
+  if (spans.length < 2 || spans.map((element) => element.text).join("") !== body) return body;
+  const merged: string[] = [];
+  let previous: { number: NumberElement; start: number } | undefined;
+  for (const span of spans) {
+    const element = span.text;
+    const number = numberElement(element);
+    if (number) {
+      if (previous && !blocked?.has(span.start)) {
+        const combined: NumberElement = {
+          digits: previous.number.digits + number.digits,
+          opening: previous.number.opening,
+        };
+        merged[merged.length - 1] = numberMarkup(combined);
+        previous = { number: combined, start: previous.start };
+      } else {
+        merged.push(element);
+        previous = blocked?.has(span.start) ? undefined : { number, start: span.start };
+      }
+      continue;
+    }
+    if (previous && !blocked?.has(span.start)) {
+      const script = mergeNumberIntoScript(previous.number, element);
+      if (script !== undefined) {
+        merged[merged.length - 1] = script;
+        previous = undefined;
+        continue;
+      }
+    }
+    merged.push(element);
+    previous = undefined;
+  }
+  return merged.join("");
 }
 
 function isOperatorFragment(markup: string): boolean {

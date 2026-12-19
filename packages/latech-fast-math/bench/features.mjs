@@ -637,6 +637,73 @@ expectError(String.raw`\mathop`, "Expected a math argument", 7);
 expectError(String.raw`\newcommand{\N}{x}`, "Already defined \\N", 12);
 expectMath(String.raw`\renewcommand{\N}{x}\N`, "<mi>x</mi>");
 
+expectMath(String.raw`\text{\let x}`, "<mrow></mrow>");
+expectMath(String.raw`\text{a\let x}`, "<mtext>a</mtext>");
+expectMath(String.raw`\text{\let\foo}`, "<mrow></mrow>");
+expectMath(String.raw`\text{\let\foo=}`, "<mrow></mrow>");
+expectMath(String.raw`\text{\let\foo y}`, "<mrow></mrow>");
+expectMath(String.raw`\text{\futurelet x}`, "<mrow></mrow>");
+expectMath(String.raw`\text{\def\x{a}}`, "<mrow></mrow>");
+expectMath(String.raw`\text{ \let x}`, "<mtext>&#160;</mtext>");
+expectMath(String.raw`\textbf{\let x}`, "<mrow></mrow>");
+expectMath(String.raw`\fbox{\let x}`,
+  '<menclose notation="box"><mstyle scriptlevel="0" displaystyle="false">' +
+  "<mrow></mrow></mstyle></menclose>");
+expectMath(String.raw`\operatorname{\let x}`,
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em"></mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectMath(String.raw`\frac{2}{\let x}`, "<mfrac><mrow><mn>2</mn></mrow><mrow></mrow></mfrac>");
+expectMath(String.raw`\hat{\let x}`,
+  '<mover accent="true"><mrow></mrow><mo stretchy="false">^</mo></mover>');
+expectMath(String.raw`\phantom{\let x}`, '<mphantom aria-hidden="true"></mphantom>');
+expectMath(String.raw`\cancel{\let x}`,
+  '<menclose notation="updiagonalstrike"><mrow></mrow></menclose>');
+expectMath(String.raw`\textcolor{red}{\let x}`,
+  '<mstyle mathcolor="red"><mrow></mrow></mstyle>');
+
+expectMath(String.raw`\braket{\text{a|b}|c}`,
+  '<mpadded><mo stretchy="false" lspace="0" rspace="0">⟨</mo>' +
+  '<mrow><mtext>a|b</mtext><mi mathvariant="normal">∣</mi><mi>c</mi></mrow>' +
+  '<mo stretchy="false" lspace="0" rspace="0">⟩</mo></mpadded>');
+expectMath(String.raw`\braket{a|\text{b|c}}`,
+  '<mpadded><mo stretchy="false" lspace="0" rspace="0">⟨</mo>' +
+  '<mrow><mi>a</mi><mi mathvariant="normal">∣</mi><mtext>b|c</mtext></mrow>' +
+  '<mo stretchy="false" lspace="0" rspace="0">⟩</mo></mpadded>');
+expectMath(String.raw`\bra{\text{a|b}}`,
+  '<mpadded><mo stretchy="false" lspace="0" rspace="0">⟨</mo>' +
+  '<mrow><mtext>a|b</mtext></mrow><mi mathvariant="normal">∣</mi></mpadded>');
+expectMath(String.raw`\braket{\text{a\textbf{b|c}}}`,
+  '<mpadded><mo stretchy="false" lspace="0" rspace="0">⟨</mo><mrow><mrow>' +
+  '<mtext>a</mtext><mtext mathvariant="bold">b|c</mtext></mrow></mrow>' +
+  '<mo stretchy="false" lspace="0" rspace="0">⟩</mo></mpadded>');
+expectMath(String.raw`\html@mathml{a}{x+y}^2`,
+  "<msup><mrow><mi>x</mi><mo>+</mo><mi>y</mi></mrow><mn>2</mn></msup>");
+expectMath(String.raw`\left(\html@mathml{a}{x+y}\right)`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" rspace="0">' +
+  '(</mo><mrow><mi>x</mi><mo>+</mo><mi>y</mi></mrow>' +
+  '<mo fence="true" stretchy="true" symmetric="true" form="postfix" lspace="0" rspace="0">' +
+  ")</mo></mrow>");
+
+expectMath(String.raw`\TextOrMath\frac12{3}`, "<mn>123</mn>");
+expectMath(String.raw`1 2`, "<mn>12</mn>");
+expectMath(String.raw`1{2}3`, "<mn>123</mn>");
+expectMath(String.raw`{1}{2}`, "<mn>12</mn>");
+expectMath(String.raw`1{{2}}3`, "<mn>123</mn>");
+expectMath(String.raw`1{2}^3`, "<msup><mn>12</mn><mn>3</mn></msup>");
+expectMath(String.raw`1{2}_3`, "<msub><mn>12</mn><mn>3</mn></msub>");
+expectMath(String.raw`1\relax2`, "<mn>12</mn>");
+expectMath(String.raw`\mathbf{1}2`, '<mn mathvariant="bold">12</mn>');
+expectMath(String.raw`1\mathbf{2}3`, "<mn>123</mn>");
+expectMath(String.raw`\mathbf{1{2}}3`, '<mn mathvariant="bold">123</mn>');
+expectMath(String.raw`\frac{1{2}}{3}`,
+  "<mfrac><mrow><mn>12</mn></mrow><mrow><mn>3</mn></mrow></mfrac>");
+expectMath(String.raw`\sqrt{1{2}}`, "<msqrt><mrow><mn>12</mn></mrow></msqrt>");
+expectMath(String.raw`\arraystretch1`, "<mn>1</mn><mn>1</mn>");
+expectError(String.raw`\frac{\let x}{2}`, "Expected }", 16);
+expectError(String.raw`\sqrt{\let x}`, "Expected }", 13);
+expectError(String.raw`\boxed{\let x}`, "Expected }", 14);
+expectError(String.raw`\mathord{\let x}`, "Expected }", 16);
+
 const target = { innerHTML: "previous" };
 checks++;
 try {
@@ -4070,6 +4137,152 @@ const blankSizeParityCases = [
   String.raw`\text{\rule[1pt]{}2pt}`,
 ];
 
+const macroArgumentBoundaryParityCases = [
+  String.raw`\text{\let x}`, String.raw`\text{\let\foo}`,
+  String.raw`\text{\let\foo=}`, String.raw`\text{\let\foo y}`,
+  String.raw`\text{a\let x}`, String.raw`\text{a\let\foo}`,
+  String.raw`\text{a\let\foo=}`, String.raw`\text{a\let\foo y}`,
+  String.raw`\text{\futurelet x}`, String.raw`\text{\futurelet\foo}`,
+  String.raw`\text{\futurelet\foo\relax}`, String.raw`\text{a\futurelet\foo}`,
+  String.raw`\text{\def\x{a}}`, String.raw`\text{\gdef\x{a}}`,
+  String.raw`\text{\edef\x{a}}`, String.raw`\text{\xdef\x{a}}`,
+  String.raw`\text{ \let x}`, String.raw`\text{\let x }`,
+  String.raw`\textbf{\let x}`, String.raw`\textit{\let\foo}`,
+  String.raw`\texttt{a\let x}`, String.raw`\textsf{\futurelet\foo}`,
+  String.raw`\hbox{\let x}`, String.raw`\hbox{a\futurelet\foo}`,
+  String.raw`\fbox{\let x}`, String.raw`\fbox{a\let x}`,
+  String.raw`\colorbox{yellow}{\let x}`,
+  String.raw`\colorbox{yellow}{a\let x}`,
+  String.raw`\fcolorbox{red}{blue}{\let x}`,
+  String.raw`\raisebox{2pt}{\let x}`, String.raw`\raisebox{2pt}{a\futurelet\foo}`,
+  String.raw`\reflectbox{\let x}`, String.raw`\angl{\let x}`,
+  String.raw`\sout{\let x}`, String.raw`\textcolor{red}{\let x}`,
+  String.raw`\textcolor{red}{a\let x}`, String.raw`\frac{2}{\let x}`,
+  String.raw`\dfrac{2}{\let x}`, String.raw`\tfrac{2}{\let x}`,
+  String.raw`\binom{2}{\let x}`, String.raw`\genfrac{[}{]}{1pt}{0}{1}{\let x}`,
+  String.raw`\hat{\let x}`, String.raw`\overline{\let x}`,
+  String.raw`\underline{\let x}`, String.raw`\overbrace{\let x}`,
+  String.raw`\underbrace{\let x}`, String.raw`\overbracket{\let x}`,
+  String.raw`\underbracket{\let x}`, String.raw`\phantom{\let x}`,
+  String.raw`\hphantom{\let x}`, String.raw`\vphantom{\let x}`,
+  String.raw`\smash{\let x}`, String.raw`\cancel{\let x}`,
+  String.raw`\bcancel{\let x}`, String.raw`\xcancel{\let x}`,
+  String.raw`\phase{\let x}`, String.raw`\overset{a}{\let x}`,
+  String.raw`\underset{a}{\let x}`, String.raw`\stackrel{a}{\let x}`,
+  String.raw`\xrightarrow{\let x}`, String.raw`\xleftarrow{\let x}`,
+  String.raw`\operatorname{\let x}`, String.raw`\operatorname*{\let x}`,
+  String.raw`\operatornamewithlimits{\let x}`, String.raw`\operatorname@{\let x}`,
+  String.raw`\operatorname{a\let x}`, String.raw`\operatorname{\futurelet\foo}`,
+  String.raw`\mathbf{\let x}`, String.raw`\mathrm{\let x}`,
+  String.raw`\mathit{\let x}`, String.raw`\mathsf{\let x}`,
+  String.raw`\mathtt{\let x}`, String.raw`\mathcal{\let x}`,
+  String.raw`\mathbb{\let x}`, String.raw`\mathfrak{\let x}`,
+  String.raw`\boldsymbol{\let x}`, String.raw`\bm{\let x}`,
+  String.raw`\mathllap{\let x}`, String.raw`\mathrlap{\let x}`,
+  String.raw`\mathclap{\let x}`, String.raw`\pmb{\let x}`,
+  String.raw`\vcenter{\let x}`,
+  String.raw`\text{a\textbf{b\let x}}`,
+  String.raw`\text{\let\f\TextOrMath\f{T}{M}}`,
+];
+
+const braketTextParityCases = [
+  String.raw`\braket{\text{a|b}}`, String.raw`\braket{\text{a|b}|c}`,
+  String.raw`\braket{a|\text{b|c}}`, String.raw`\braket{\text{|}}`,
+  String.raw`\braket{a|\text{b|c|d}|e}`, String.raw`\bra{\text{a|b}}`,
+  String.raw`\bra{\text|}`, String.raw`\bra{a|\text{b|c}|}`,
+  String.raw`\ket{\text{a|b}}`, String.raw`\ket{\text|a|}`,
+  String.raw`\ket{|a|\text{b|c}}`, String.raw`\Bra{\text{a|b}}`,
+  String.raw`\Ket{\text{a|b}}`, String.raw`\Bra{a|\text{b|c}}`,
+  String.raw`\Ket{\text{a|b}|c}`,
+  String.raw`\braket{\text{a\textbf{b|c}}}`,
+  String.raw`\braket{\text{a\textit{b|c}}}`,
+  String.raw`\braket{\text{a\textnormal{b|c}}}`,
+  String.raw`\braket{\text{a\fbox{b|c}}}`,
+  String.raw`\braket{\text{a\textcolor{red}{b|c}}}`,
+  String.raw`\braket{\text{a\color{red}b|c}}`,
+  String.raw`\braket{\text{a\raisebox{2pt}{b|c}}}`,
+  String.raw`\braket{\text{a\underline{b|c}}}`,
+  String.raw`\braket{\text{a\sout{b|c}}}`,
+  String.raw`\braket{\text{a\phantom{b|c}}}`,
+  String.raw`\braket{\text{a\textcircled{b|c}}}`,
+  String.raw`\braket{\text{a\html@mathml{x|y}{b|c}}}`,
+  String.raw`\braket{\text{\textbf{a|b}}|c}`,
+  "\\braket{\\text{a|${b|c}$d}}",
+  String.raw`\braket{\text{a\(b|c\)d}}`,
+  String.raw`\braket{\text{a\verb|b|c|d}}`,
+  String.raw`\braket{\text{\relax|a|}}`,
+  String.raw`\braket{\operatorname{a|b}}`,
+  String.raw`\braket{\sqrt{a|b}}`, String.raw`\braket{\left(a|b\right)}`,
+  String.raw`\Braket{\text{$a|b$}}`, String.raw`\Set{\text{$a|b$}}`,
+  String.raw`\Braket{\operatorname{a|b}}`, String.raw`\Set{\operatorname{a|b}}`,
+  String.raw`\Braket{\html@mathml{a}{c|d}}`,
+  String.raw`\Set{a|\text{b|c}}`, String.raw`\set{a|\text{b|c}}`,
+  String.raw`\Set{a|b|\text{c|d}}`, String.raw`\set{a|b|\text{c|d}}`,
+  String.raw`\Set{a|b|c}`, String.raw`\set{a|b|c}`,
+  String.raw`\Braket{{a|b}}`, String.raw`\Set{{a|b}}`,
+  String.raw`\html@mathml{a}{x+y}^2`,
+  String.raw`\html@mathml{a}{xy}^2`,
+  String.raw`\left(\html@mathml{a}{x+y}\right)`,
+  String.raw`\Braket{\html@mathml{a}{x+y}}`,
+  String.raw`\sqrt{\html@mathml{a}{x+y}}`,
+  String.raw`\frac{\html@mathml{a}{x+y}}{2}`,
+  String.raw`\mathbin{\html@mathml{a}{xy}}`,
+  String.raw`\text{\html@mathml{a}{c|d}}`,
+];
+
+const digitGroupingParityCases = [
+  String.raw`\TextOrMath\frac12{3}`,
+  String.raw`\TextOrMath{a}{1}{2}`,
+  String.raw`\TextOrMath{a}{1}2{3}`,
+  String.raw`\TextOrMath\frac12{3}{4}`,
+  String.raw`\TextOrMath\frac {1}{2}`,
+  String.raw`\TextOrMath\frac{1}{2}{3}`,
+  String.raw`\TextOrMath\mathbf{1}{2}`,
+  String.raw`\TextOrMath\mathrm{1}{2}`,
+  String.raw`1 2`, String.raw`1   2`, String.raw`1 2 3`,
+  String.raw`1{2}`, String.raw`{1}2`, String.raw`1{2}3`,
+  String.raw`{1}{2}`, String.raw`1{{2}}3`, String.raw`1{2}{3}`,
+  String.raw`1{2}{}3`, String.raw`12{3}`,
+  String.raw`1\relax2`, String.raw`1\relax{2}3`,
+  "1%comment\n2", "1{2}%comment\n3",
+  String.raw`1{2}^3`, String.raw`1{2}_3`,
+  String.raw`1{2}_3^4`, String.raw`1_2 3`, String.raw`1^2 3`,
+  String.raw`\mathbf{1}2`, String.raw`1\mathbf{2}3`,
+  String.raw`\mathbf{1{2}}3`, String.raw`\mathbf{1}{2}_3`,
+  String.raw`1\mathbf{2}^3`, String.raw`{\mathbf1}{2}^3`,
+  String.raw`\@nleqq{1}{2}`, String.raw`\@cdots{1}{2}`,
+  String.raw`\@gvertneqq{1}{2}`, String.raw`\@imath{1}{2}`,
+  String.raw`\frac{1{2}}{3}`, String.raw`\sqrt{1{2}}`,
+  String.raw`\frac12{3}`, String.raw`\begin{matrix}1{2}&1 2\end{matrix}`,
+  String.raw`1{}2`, String.raw`1{ }2`, String.raw`1\,2`,
+  String.raw`1\mathord{2}`, String.raw`1\text{2}`,
+  String.raw`\begin{matrix}1&2\\34&56\end{matrix}`,
+];
+
+const macroArgumentBoundaryErrorParityCases = [
+  [String.raw`\frac{\let x}{2}`, false],
+  [String.raw`\sqrt{\let x}`, false],
+  [String.raw`\boxed{\let x}`, false],
+  [String.raw`\mathord{\let x}`, false],
+  [String.raw`\mathbin{\let x}`, false],
+  [String.raw`\mathrel{\let x}`, false],
+  [String.raw`\mathinner{\let x}`, false],
+  [String.raw`\mathop{\let x}`, false],
+  [String.raw`\substack{\let x}`, false],
+  [String.raw`{\let\foo}`, false],
+  [String.raw`\left(\let\foo\right)`, false],
+  [String.raw`\text{\let}`, false],
+  [String.raw`\text{\futurelet}`, false],
+  [String.raw`\text{{\let x}}`, false],
+  [String.raw`\text{\let x`, false],
+  [String.raw`\text{a\let x`, false],
+  [String.raw`\Set{\text{a|b}}`, false],
+  [String.raw`\Braket{\text{a|b}}`, false],
+  [String.raw`\text{$\middle|x$}`, false],
+  [String.raw`\braket{\text{a\|b}}`, false],
+  [String.raw`\braket{\text{a|b}`, false],
+];
+
 const textModeErrorParityCases = [
   [String.raw`\text`, false],
   [String.raw`\text\rule{1pt}{2pt}`, false],
@@ -4127,7 +4340,7 @@ const textModeErrorParityCases = [
 trustedParityCases.push(...rawArgumentParityCases);
 errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases,
   ...unicodeScriptErrorParityCases, ...textVerbErrorParityCases,
-  ...textModeErrorParityCases);
+  ...textModeErrorParityCases, ...macroArgumentBoundaryErrorParityCases);
 displayParityCases.push(...textLigatureDisplayParityCases);
 
 const parityCases = [
@@ -4161,6 +4374,9 @@ const parityCases = [
   ...textAccentSpaceParityCases,
   ...unbracedColorParityCases,
   ...blankSizeParityCases,
+  ...macroArgumentBoundaryParityCases,
+  ...braketTextParityCases,
+  ...digitGroupingParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,

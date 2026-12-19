@@ -58,7 +58,11 @@ under [trusted commands](#trusted-urls-html-attributes-and-images).
 Pass the math expression itself, such as `x^2 + 1`. Use braces to group
 multiple tokens in an argument or script. Ordinary math whitespace and `%` line
 comments are ignored. A decimal literal in a math list is grouped into one
-number. An unbraced number or symbol argument consumes one token, as in `\frac12` or `x^2`.
+number. Adjacent digit runs also merge across groups, whitespace, comments,
+`\relax`, and macro-expanded argument boundaries, so `1{2}3`, `1 2`, and
+`\TextOrMath\frac12{3}` each produce one number. Empty groups, explicit
+spacing, and nonnumeric atoms stop the run. An unbraced number or symbol
+argument consumes one token, as in `\frac12` or `x^2`.
 
 | Feature | Examples |
 | --- | --- |
@@ -216,7 +220,16 @@ Empty text groups at the top level (`\text{}`, `\text{{}}`, `\text{\relax}`)
 keep the legacy flattened `<mtext></mtext>` output for frozen compatibility.
 Inside math arguments and nested lists they emit an empty `mrow` instead, so
 `\sqrt{\text{}}`, `\frac{\text{}}{2}`, `\boxed{\text{}}`,
-`\left(\text{}\right)`, and `\overset{\text{}}{x}` match KaTeX.
+`\left(\text{}\right)`, and `\overset{\text{}}{x}` match KaTeX. A text or last
+argument group whose content is only an assignment or definition emits the
+same empty `mrow`; for example, `\text{\let x}`, `\text{\futurelet x}`,
+`\text{\def\x{a}}`, `\textbf{\let x}`, `\fbox{\let x}`,
+`\operatorname{\let x}`, and `\frac{2}{\let x}` match KaTeX, while
+`\text{a\let x}` keeps the visible `a`. Missing right-hand tokens stop at the
+argument boundary instead of consuming its closing brace. Primitive single-group
+arguments and non-final arguments still reject like KaTeX for forms such as
+`\sqrt{\let x}`, `\mathord{\let x}`, `\boxed{\let x}`, and
+`\frac{\let x}{2}`.
 Accepted raw math symbols follow KaTeX's Unicode symbol table. For example,
 `·` renders `⋅`, uppercase Greek input `Α` maps to `A`, blackboard letters
 `ℂ`–`ℤ` map to `C`–`Z`, `ℎ` maps to `h`, mathematical alphanumeric symbols
@@ -465,7 +478,11 @@ directly in the enclosing node without an extra `mrow`.
 The internal KaTeX commands behind these macros are also available directly.
 `\html@mathml{html}{mathml}` parses both arguments and emits only the MathML
 branch; it works in math and text groups, accepts unbraced single-token
-arguments, and still rejects an invalid command in either branch.
+arguments, and still rejects an invalid command in either branch. When the
+visible MathML branch contains multiple top-level atoms it is emitted as one
+`mrow` node, so scripts, fences, and enclosing arguments group it as in KaTeX:
+`\html@mathml{a}{x+y}^2` and `\left(\html@mathml{a}{x+y}\right)` attach to the
+whole branch.
 `\@binrel{style}{body}` renders `body` as `\mathord`, `\mathbin`, or
 `\mathrel` according to whether the first atom of `style` is a binary operator
 or relation; a nested group or function such as `{=}` or `\mathrel{x}` gives
@@ -686,9 +703,16 @@ and `\Set` use stretchy fences and middle bars, while `\set` uses compact
 braces and thin spacing. Bars and double bars inside the body are handled as
 in KaTeX: `\braket{a|b}`, `\Braket{x|y}`, `\Set{a||b}`, and `\set{a|b}` all
 preserve the expected inner bar or double-bar symbols, with `\Braket` and
-`\Set` replacing `|` or `||` by their middle-bar forms. Each macro accepts a
-braced group or one unbraced token; a missing argument raises a `ParseError`.
-Scripts attach to the whole padded bra-ket expression.
+`\Set` replacing `|` or `||` by their middle-bar forms. Inside text arguments
+to `\bra`, `\ket`, `\braket`, `\Bra`, and `\Ket`, bars stay literal text while
+bars inside `$...$` or `\(...\)` math switches keep their math rendering, so
+`\braket{\text{a|b}|c}`, `\braket{a|\text{b|c}}`, and
+`\braket{\text{a|${b|c}$d}}` match KaTeX. The one-shot `\Set` and `\set`
+replacements leave later text bars literal (`\Set{a|\text{b|c}}`), while
+`\Braket` and `\Set` still expand their active bar into `\middle` inside a
+plain text group and reject there as in KaTeX. Each macro accepts a braced
+group or one unbraced token; a missing argument raises a `ParseError`. Scripts
+attach to the whole padded bra-ket expression.
 
 ## Macro tools, aliases, and color shortcuts
 
@@ -890,15 +914,16 @@ follow KaTeX. `\DeclareMathOperator` and optional default arguments for
 execution, `\csname`, category code changes, and arbitrary expansion quirks
 beyond the documented `\noexpand`, `\expandafter`, and trailing-token
 definition behavior remain unsupported; observed macro-expansion edges outside
-this slice include missing right-hand tokens in a text-group `\let`, internal
-braket bar expansion inside text groups, and digit grouping across some
-macro-expanded argument boundaries such as `\TextOrMath\frac12{3}`. Frozen
-script grouping for horizontal braces and box commands can also differ for
-unbraced `\relax`, as in `\underbrace\relax^2` and `\phantom\relax^2`, and
-for nonempty frozen arguments. Pre-existing exploratory parity differences
-remain for a standalone literal `.` outside dot-command expressions, legacy
-math-spacing command markup, and the legacy `\operatorname{\textdegree}`
-fallback output. Native MathML spacing and glyph metrics can vary by browser
+this slice include tokens following a missing right-hand token spilling
+differently (for example `\text{\let x}2` and `a\text{\let x}b`) and adjacent
+text commands remaining separate `mtext` nodes where KaTeX merges them (for
+example `\text{a}\text{b}`). Frozen script grouping for horizontal braces and
+box commands can also differ for unbraced `\relax`, as in
+`\underbrace\relax^2` and `\phantom\relax^2`, and for nonempty frozen
+arguments. Pre-existing exploratory parity differences remain for a standalone
+literal `.` outside dot-command expressions, decimal or comma punctuation
+grouping across groups such as `1.2.3` and `1{.}2`, legacy math-spacing
+command markup, and the legacy `\operatorname{\textdegree}` fallback output. Native MathML spacing and glyph metrics can vary by browser
 and installed math fonts.
 
 ## Feature checks
