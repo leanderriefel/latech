@@ -647,7 +647,11 @@ corresponding Unicode space in `<mtext>`, matching KaTeX. The spacing commands
 `\!`, `\:`, `\;`, `\>`, `\thinspace`, `\medspace`, `\thickspace`,
 `\negthinspace`, `\quad`, and `\qquad` follow KaTeX's macro expansion behavior,
 including scaled script-style widths and scripts attached to an empty base
-where KaTeX attaches them there. `\tiny`, `\sixptsize`, `\scriptsize`, and
+where KaTeX attaches them there. Expanded text spaces stay distinct through
+macro substitution while still acting as whitespace to command argument
+scanners, so lengths, color or box arguments, and unbraced spacing commands
+consume their boundary spaces like KaTeX, as in
+`\def\a{x}\text{a \a \kern1em b}`. `\tiny`, `\sixptsize`, `\scriptsize`, and
 `\footnotesize` select the matching tighter `mu` spacing metric, while spacing
 inside fractions, scripts, accent labels, stacked labels, and arrows keeps the
 enclosing style as in KaTeX: `\tiny\:`, `\scriptsize\:`, `x^{\:}`,
@@ -735,12 +739,19 @@ the default padding at a column boundary. Other preamble modifiers raise a
 \end{array}
 ```
 
-In arrays and full-size matrices, put `\hline`, `\hdashline`, or `\cline{2-3}`
-before the first row or after a row break. Consecutive `\cline` commands draw
-on the same line. Column numbers start at one and include both endpoints.
-Use `\multicolumn{count}{format}{body}` as a whole cell. Its format replaces
-the spanned columns with one alignment and optional rules for that row.
-Extra cells, oversized spans, and invalid rule ranges raise a `ParseError`.
+In arrays, matrices, `cases`, `aligned`, and `gathered` tables, put `\hline`
+or `\hdashline` before the first row or after a row break. Full-row rules and
+outer column separators use KaTeX's MathML table representation: rule rows
+are omitted from the table, interior rules set `rowlines`, and top, bottom, or
+outer-edge rules wrap the table in `menclose` instead of drawing empty rule
+rows. In arrays and full-size matrices, `\cline{2-3}` is also available as a
+partial-rule extension, and `\multicolumn{count}{format}{body}` spans columns
+as a whole cell. Consecutive `\cline` commands draw on the same line. Column
+numbers start at one and include both endpoints. `\multicolumn` replaces the
+spanned columns with one alignment and optional rules for that row; tables
+using `\multicolumn` or `\cline` keep the cell-border rule styling for those
+extensions. Extra cells, oversized spans, and invalid rule ranges raise a
+`ParseError`.
 
 Write `\\[2pt]` or `\\*[.5em]` to add space after a row. The length must be
 nonnegative and use `pt`, `bp`, `pc`, `mm`, `cm`, `in`, `em`, or `ex`.
@@ -1027,7 +1038,14 @@ consuming forms such as `\def\a#1{#1\show}\hphantom{\a x} y`,
 `\def\a#1{\show #1}\text{a \a x b} y`; the latter keeps both separate
 text spaces. Separate text space tokens produced by expansion stay distinct
 instead of collapsing into one, while a leading space before a text argument
-still merges normally.
+still merges normally. When a macro expansion ends in `\show`, `\expandafter`,
+or `\noexpand` after `\rule` and its arguments follow, the parser interleaves
+the boundary control with rule size parsing like KaTeX:
+`\def\a#1{#1\show}\text{a \a \rule{0pt}{0pt} b} y` renders the rule, while
+`\def\a#1{#1\expandafter}` and `\def\a#1{#1\noexpand}` before
+`\rule{0pt}{0pt}` reject like KaTeX. Braced and unbraced rule sizes, shifted
+rules such as `\rule[1pt]{1em}{2pt}`, direct `\rule\show...` forms, nested
+definitions, and two-parameter calls follow KaTeX in both modes.
 
 The built-in macros include the package logos `\TeX`, `\LaTeX`, and `\KaTeX`,
 which render upright text in math and text groups. The macro argument tools
@@ -1165,10 +1183,11 @@ arguments. Raw `|`, `\|`, `\%`, and `\_` keep their legacy frozen markup
 instead of KaTeX's upright bar or ord classification, and frozen raw `\,` and
 `\ ` spacing markup remains for differential compatibility. Pre-existing
 exploratory parity differences remain for a standalone literal `.` outside
-dot-command expressions, decimal or comma punctuation grouping across groups
-such as `1.2.3` and `1{.}2`, and arrays with rules retaining their existing
-cell-border styling instead of KaTeX's `menclose` wrapper. Native MathML spacing
-and glyph metrics can vary by browser and installed math fonts.
+dot-command expressions and decimal or comma punctuation grouping across groups
+such as `1.2.3` and `1{.}2`. Boundary controls before other argument-consuming
+text commands such as group-taking `\fbox`, `\textbf`, `\phantom`, and some
+size commands can still differ from KaTeX. Native MathML spacing and glyph
+metrics can vary by browser and installed math fonts.
 
 ## Feature checks
 
