@@ -676,10 +676,31 @@ matching: comments are ignored, nested braces and other tokens may surround
 the first signed number with a two-letter unit, and trailing tokens do not
 change the matched size, so `\kern{1em x}x`, `\kern{1ptx}x`,
 `\rule{1%c` + newline + `em}{2pt}`, and `\rule[1ptx]{1em}{2pt}` match KaTeX.
-`\relax` control words inside those braced sizes are skipped like KaTeX's
-empty expansion, while `\char` sizes reject as they do in KaTeX.
-`\hspace{...}` and `\hspace*{...}` require braces and keep rejecting empty
-braces; the starred form first emits a zero-size rule. `mu` widths scale with
+Braced sizes also expand spacing macros like KaTeX before matching: `\,`,
+`\thinspace`, `\quad`, `\qquad`, `\enspace`, `\enskip`, `\medspace`,
+`\thickspace`, `\negthinspace`, `\negmedspace`, `\negthickspace`, `\:`,
+`\;`, `\!`, and `\>` contribute their token text, so `\kern{\,}x`,
+`\kern{1\,em}x`, `\kern{\thinspace}x`, `\kern{\enspace}x`,
+`\raisebox{\,}{x}`, and `\genfrac{(}{)}{1\,em}{}{a}{b}` match KaTeX.
+Since the first signed number with a two-letter unit is taken from the
+expanded token text, `\kern{\,1em}x` matches the thin-space expansion while
+`\kern{1em\,}x` keeps `1em`. `\char` expands to its `\@char` token form, so
+`\kern{\char49 2pt}x` matches `2pt` while `\kern{\char49em}x` rejects,
+and `\relax` remains token text, so `\kern{\relax1em}x` and
+`\kern{1em\relax}x` match while `\kern{1\relax em}x` rejects. Text groups
+use the text-mode spacing expansion, as in
+`\text{a\raisebox{\thinspace}{b}c}`. `\hspace{...}` and `\hspace*{...}`
+expand through KaTeX's `\@ifstar`, `\@hspacer`, and `\@hspace` macros and
+therefore require a braced size in practice; empty or malformed arguments
+reject like KaTeX, and the starred form first emits a zero-size rule. Trailing
+tokens after a matched braced size follow KaTeX's macro tokenization and can
+appear after the space, so `\hspace{1em x}x` emits the 1em space followed by
+both `x` tokens, `\hspace*{1em x}x` emits the zero-size rule first,
+`\hspace{{1em}{2em}}x` takes the first braced group as the space and renders
+`{2em}` after it, and comments or `\relax` after the size stay hidden, as in
+`\hspace{1em%c` + newline + `x}x` and `\hspace{1em\relax}x`. In contrast,
+`\hspace{\relax1em}`, `\hspace{1.2.3em}x`, and `\hspace{1\,em}x` reject
+like KaTeX. `mu` widths scale with
 script and scriptscript style, and the other units follow the current math
 style multiplier. Widths that match TeX space multiples render as the
 corresponding Unicode space in `<mtext>`, matching KaTeX. The spacing commands
@@ -697,8 +718,9 @@ enclosing style as in KaTeX: `\tiny\:`, `\scriptsize\:`, `x^{\:}`,
 `\frac{\:}{b}`, `\overset{\negmedspace}{a}`, and `\substack\,` match KaTeX's
 normalized output. `\,` and the control space `\ ` keep their
 legacy raw markup for frozen differential compatibility. The internal commands
-`\@hspace{...}` and `\@hspacer{...}` mirror `\hspace` and `\hspace*` with a
-size argument and reject malformed sizes like KaTeX.
+`\@hspace{...}` and `\@hspacer{...}` are the internal size macros behind
+`\hspace` and `\hspace*`, remain callable directly, and reject malformed
+sizes like KaTeX.
 
 `\rule[shift]{width}{height}` draws a black rule with
 `mathbackground="black"`. A positive shift raises the rule; a negative shift
@@ -1282,11 +1304,12 @@ tokens like KaTeX. Pre-existing exploratory
 parity differences remain for a standalone literal `.` outside dot-command
 expressions and decimal or comma punctuation grouping across groups such as
 `1.2.3` and `1{.}2`. Unlisted internal-command boundary interactions remain
-outside the documented subset. Macro-expanded braced size arguments (for
-example `\,` or `\char` inside `\kern`, `\rule`, `\raisebox`, or `\genfrac`)
-and `\hspace`/`\hspace*` trailing content after a matched braced size still
-differ where KaTeX's macro expansion leaks or retokenizes the argument.
-Native MathML spacing and glyph metrics can vary
+outside the documented subset. User macro expansions that begin with a braced
+group inside `\hspace` or `\hspace*` arguments, such as
+`\def\a{{1em}}\hspace{\a}x`, and other arbitrary expansion interactions
+beyond the documented spacing macros remain outside this slice. Raw macro
+expansion in URL arguments such as `\url{a\,b}` also remains outside the
+documented subset. Native MathML spacing and glyph metrics can vary
 by browser and installed math fonts.
 
 ## Feature checks

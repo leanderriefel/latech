@@ -138,7 +138,6 @@ const enum CommandKind {
   Middle,
   Kern,
   Spacing,
-  Hspace,
   Rule,
   Lap,
   Pmb,
@@ -2188,6 +2187,7 @@ const builtinMacroSources: Record<string, string> = Object.assign(Object.create(
   qquad: "\\hskip2em\\relax",
   "@hspace": "\\hskip #1\\relax",
   "@hspacer": "\\rule{0pt}{0pt}\\hskip #1\\relax",
+  hspace: "\\@ifstar\\@hspacer\\@hspace",
   colon: "\\nobreak\\mskip2mu\\mathpunct{}\\mathchoice{\\mkern-3mu}{\\mkern-3mu}{}{}{:}\\mskip6mu\\relax",
   pod: "\\allowbreak\\mathchoice{\\mkern18mu}{\\mkern8mu}{\\mkern8mu}{\\mkern8mu}(#1)",
   pmod: "\\pod{{\\rm mod}\\mkern6mu#1}",
@@ -2363,6 +2363,8 @@ let builtinDefinedControls: Set<string> | undefined;
 let extensibleArrowControls: Set<string> | undefined;
 let builtinMacros: Map<string, Macro> | undefined;
 let hphantomMacro: Macro | undefined;
+// KaTeX retokenizes these spacing macros inside size strings; ordinary math keeps direct markup.
+let sizeSpacingMacros: Map<string, Macro> | undefined;
 let primitiveExpansionControls: Set<string> | undefined;
 
 function compileBuiltinMacro(bodyText: string): Macro {
@@ -2505,6 +2507,14 @@ function ensureMacroTables(): void {
     builtinMacros.set("\\" + name, compileBuiltinMacro(source));
   }
   hphantomMacro = compileBuiltinMacro("\\smash{\\phantom{#1}}");
+  sizeSpacingMacros = new Map<string, Macro>();
+  for (const [name, source] of Object.entries({
+    "\\,": "\\tmspace+{3mu}{.1667em}",
+    "\\enspace": "\\kern.5em ",
+    "\\enskip": "\\hskip.5em\\relax",
+    "\\negmedspace": "\\tmspace-{4mu}{.2222em}",
+    "\\negthickspace": "\\tmspace-{5mu}{.277em}",
+  })) sizeSpacingMacros.set(name, compileBuiltinMacro(source));
   expansionControls = controls;
   reservedControls = reserved;
   builtinDefinedControls = defined;
@@ -2557,7 +2567,6 @@ registerCommandKind(["middle"], CommandKind.Middle);
 registerCommandKind(["kern", "mkern", "hskip", "mskip"], CommandKind.Kern);
 registerCommandKind(["enskip", "negmedspace", "negthickspace"], CommandKind.Spacing);
 registerCommandKind(["\uE002", "\uE003"], CommandKind.BraketSpacing);
-registerCommandKind(["hspace"], CommandKind.Hspace);
 registerCommandKind(["rule"], CommandKind.Rule);
 registerCommandKind(["mathllap", "mathrlap", "mathclap"], CommandKind.Lap);
 registerCommandKind(["pmb"], CommandKind.Pmb);
@@ -2865,10 +2874,14 @@ class MacroExpander {
   // Calls never overlap. Each pushes its replacement onto the stack before the next reads arguments.
   private readonly args: MacroArgument[] = [];
   private readonly argWork: number[] = [];
+  private readonly sizeExpansion: boolean;
 
-  constructor(private readonly source: string, rawArgument = false) {
+  constructor(private readonly source: string, rawArgument = false,
+    initialMode: "math" | "text" = "math", sizeExpansion = false) {
     if (expansionControls === undefined) ensureMacroTables();
     this.pending = rawArgument ? rawMacroTokens(source).reverse() : macroTokens(source);
+    this.scopeModes[0] = initialMode;
+    this.sizeExpansion = sizeExpansion;
   }
 
   private dropComments(): void {
@@ -3396,6 +3409,14 @@ class MacroExpander {
       pending.pop();
       this.noexpand();
       return true;
+    }
+    if (this.sizeExpansion) {
+      const sizeMacro = sizeSpacingMacros!.get(token.text);
+      if (sizeMacro !== undefined) {
+        pending.pop();
+        this.expand(sizeMacro, token);
+        return true;
+      }
     }
     const macro = this.lookup(token.text);
     if (macro !== undefined) {
@@ -4593,9 +4614,19 @@ class MacroExpander {
             this.expand(hphantomMacro, token);
             continue;
           }
-          const builtIn = value === "\\relax" &&
-            (this.currentMode() === "math" || this.inUrlContent())
-            ? undefined : builtinMacros?.get(value);
+          if (this.sizeExpansion) {
+            const sizeMacro = sizeSpacingMacros!.get(value);
+            if (sizeMacro !== undefined) {
+              this.expand(sizeMacro, token);
+              continue;
+            }
+          }
+          if (value === "\\hspace" && !token.frozen && !this.inUrlContent() &&
+            (this.peek() === "\\show" || this.peek() === "\\expandafter" ||
+              this.peek() === "\\noexpand")) {
+            throw new ParseError("Invalid size: '\\relax'", token.position);
+          }
+          const builtIn = value === "\\relax" ? undefined : builtinMacros?.get(value);
           if (builtIn !== undefined) {
             this.expand(builtIn, token);
             continue;
@@ -4641,11 +4672,6 @@ class MacroExpander {
             }
           }
         }
-      }
-      if (value === "\\hspace" && !token.frozen && !this.inUrlContent() &&
-        (this.peek() === "\\show" || this.peek() === "\\expandafter" ||
-          this.peek() === "\\noexpand")) {
-        throw new ParseError("Invalid size: '\\relax'", token.position);
       }
       const rawTail = backslash && !this.inUrlContent() ? this.rawCommandTail(value) : null;
       let emitted = rawTail === null ? value : value + rawTail;
@@ -6064,22 +6090,7 @@ class Parser {
         return this.appendScriptsOnEmptyBase(markup, depth, font, style);
       }
       case CommandKind.Kern:
-        return spaceMarkup(this.lengthEm(this.readLength(false, true), style));
-      case CommandKind.Hspace: {
-        this.skipSpace();
-        let star = false;
-        if (this.source.charCodeAt(this.position) === Code.Star) {
-          star = true;
-          this.position++;
-          this.skipSpace();
-        }
-        const space = spaceMarkup(this.lengthEm(this.readLength(true), style));
-        const markup = star
-          ? '<mpadded height="0em" voffset="0em">' +
-            '<mspace mathbackground="black" width="0em" height="0em"></mspace></mpadded>' + space
-          : space;
-        return this.appendScriptsOnEmptyBase(markup, depth, font, style);
-      }
+        return spaceMarkup(this.lengthEm(this.readLength(true), style));
       case CommandKind.Rule:
         return this.readRuleMarkup(style);
       case CommandKind.Lap: {
@@ -6096,7 +6107,7 @@ class Parser {
         return '<mrow><mpadded class="vcenter">' + body + "</mpadded></mrow>";
       }
       case CommandKind.RaiseBox: {
-        const size = this.readLength(false, true);
+        const size = this.readLength(true);
         const arg = this.readTextArgumentItems(depth + 1, DEFAULT_TEXT_STATE, true);
         return '<mpadded voffset="' + size.number + size.unit + '">' +
           '<mstyle scriptlevel="0" displaystyle="false">' + this.topLevelTextMarkup(arg, false) +
@@ -6580,10 +6591,19 @@ class Parser {
     return undefined;
   }
 
-  private lengthFromBracedText(raw: string, position: number): MathLength {
-    if (/\\char(?![a-zA-Z@])/.test(raw)) return this.lengthFromLiteral(raw, position);
-    const normalized = raw.replace(/\\relax(?![a-zA-Z@])/g, "");
-    const match = /([-+]?) *(\d+(?:\.\d*)?|\.\d+) *([a-z]{2})/.exec(normalized);
+  private expandSizeText(raw: string, position: number, textMode = false): string {
+    if (!raw.includes("\\")) return raw;
+    try {
+      return new MacroExpander(raw, false, textMode ? "text" : "math", true).resolve(true).text;
+    } catch (error) {
+      if (error instanceof ParseError) throw new ParseError(error.message, position);
+      throw error;
+    }
+  }
+
+  private lengthFromBracedText(raw: string, position: number, textMode = false): MathLength {
+    const expanded = this.expandSizeText(raw, position, textMode);
+    const match = /([-+]?) *(\d+(?:\.\d*)?|\.\d+) *([a-z]{2})/.exec(expanded);
     if (!match) throw new ParseError("Expected a length with a unit", position);
     const unit = match[3]!;
     if (lengthUnits[unit] === undefined && unit !== "mu") {
@@ -6592,28 +6612,18 @@ class Parser {
     return { number: Number((match[1] ?? "") + match[2]!), unit };
   }
 
-  private readLength(requireBraces: boolean, allowBlank = false): MathLength {
+  private readLength(allowBlank = false, textMode = false): MathLength {
     const start = this.position;
     let code = this.source.charCodeAt(this.position);
     if (!(code > Code.Percent) || code === TEXT_SPACE_MARKER_CODE) code = this.skipSpace();
     if (code === Code.OpenBrace) {
       this.position++;
-      if (requireBraces) {
-        const contentStart = this.position;
-        const end = this.source.indexOf("}", contentStart);
-        if (end < 0) throw new ParseError("Expected } after a length", this.source.length);
-        this.position = end + 1;
-        const raw = this.source.slice(contentStart, end);
-        if (allowBlank && raw === "") return { number: 0, unit: "pt" };
-        return this.lengthFromLiteral(raw, start);
-      }
       const scan = this.scanBracedLength(this.position);
       if (scan === undefined) throw new ParseError("Expected } after a length", this.source.length);
       this.position = scan.end;
       if (allowBlank && scan.raw === "") return { number: 0, unit: "pt" };
-      return this.lengthFromBracedText(scan.raw, start);
+      return this.lengthFromBracedText(scan.raw, start, textMode);
     }
-    if (requireBraces) throw new ParseError("Expected a braced length", this.position);
     const match = /^[ \t\r\n\uE008]*([-+]?)[ \t\r\n\uE008]*(\d+(?:\.\d*)?|\.\d+)[ \t\r\n\uE008]*([a-z]{2})[ \t\r\n\uE008]*/
       .exec(this.source.slice(this.position));
     if (!match) throw new ParseError("Expected a length with a unit", start);
@@ -7083,6 +7093,8 @@ class Parser {
           if (depth > 0) text += token.text;
         } else {
           text += token.text;
+          if (token.text.charCodeAt(0) === Code.Backslash && token.text.length > 1 &&
+            isControlWordLetter(token.text.charCodeAt(1))) text += " ";
         }
       }
       this.position = p;
@@ -7098,8 +7110,9 @@ class Parser {
 
   private ruleFromSize(text: string, blank: boolean, command: "above" | "genfrac"): FractionRule {
     if (blank) return command === "above" ? "none" : "default";
-    const match = /([-+]?) *(\d+(?:\.\d*)?|\.\d+) *([a-z]{2})/.exec(text);
-    if (!match) throw new ParseError("Invalid size: '" + text + "'", this.position);
+    const expanded = this.expandSizeText(text, this.position);
+    const match = /([-+]?) *(\d+(?:\.\d*)?|\.\d+) *([a-z]{2})/.exec(expanded);
+    if (!match) throw new ParseError("Invalid size: '" + expanded + "'", this.position);
     const unit = match[3]!;
     const scale = rulePointsPerUnit.get(unit);
     if (scale === undefined) throw new ParseError("Invalid unit: '" + unit + "'", this.position);
@@ -7390,8 +7403,8 @@ class Parser {
       shift = this.lengthFromBracedText(scan.raw, startPosition);
       this.position = scan.end;
     }
-    const width = this.readLength(false, true);
-    const height = this.readLength(false, true);
+    const width = this.readLength(true);
+    const height = this.readLength(true);
     return this.ruleMarkup(style, shift, width, height);
   }
 
@@ -9186,28 +9199,9 @@ class Parser {
     }
     if (name === "kern" || name === "mkern" || name === "hskip" || name === "mskip") {
       const braced = this.skipSpace() === Code.OpenBrace;
-      const length = this.readLength(false, true);
+      const length = this.readLength(true, true);
       if (!braced) this.skipSpace();
       items.push({ kind: "markup", markup: spaceMarkup(this.lengthEm(length, MathStyle.Text)) });
-      return { stop: false };
-    }
-    if (name === "hspace") {
-      this.skipSpace();
-      let star = false;
-      if (this.source.charCodeAt(this.position) === Code.Star) {
-        star = true;
-        this.position++;
-        this.skipSpace();
-      }
-      const space = spaceMarkup(this.lengthEm(this.readLength(true), MathStyle.Text));
-      if (star) {
-        items.push({
-          kind: "markup",
-          markup: '<mpadded height="0em" voffset="0em">' +
-            '<mspace mathbackground="black" width="0em" height="0em"></mspace></mpadded>',
-        });
-      }
-      items.push({ kind: "markup", markup: space });
       return { stop: false };
     }
     switch (name) {
@@ -9295,7 +9289,7 @@ class Parser {
         return { stop: false };
       }
       case "raisebox": {
-        const size = this.readLength(false, true);
+        const size = this.readLength(true, true);
         const arg = this.readTextArgumentItems(depth + 1, state, true);
         const inner = renderTextExpression(mergeTextItems(arg.items), literal);
         items.push({

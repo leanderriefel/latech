@@ -542,8 +542,8 @@ expectError("\\mathbf{".repeat(65) + "x" + "}".repeat(65), "Expression nesting e
 expectError("\\color{red} ".repeat(65) + "x", "Expression nesting exceeds 64", 779);
 expectError(String.raw`\kern1`, "Expected a length with a unit", 5);
 expectError(String.raw`\kern1zz`, 'Invalid length unit "zz"', 5);
-expectError(String.raw`\hspace1em`, "Expected a braced length", 7);
-expectError(String.raw`\hspace{1em`, "Expected } after a length", 11);
+expectError(String.raw`\hspace1em`, "Expected a length with a unit", 7);
+expectError(String.raw`\hspace{1em`, "Incomplete macro or argument", 11);
 expectError(String.raw`\rule{1em}`, "Expected a length with a unit", 10);
 expectError(String.raw`\rule{1em}{2pt`, "Expected } after a length", 14);
 expectError(String.raw`\middle|`, "\\middle without preceding \\left", 0);
@@ -632,7 +632,7 @@ expectMath(String.raw`\text{\raisebox{}{x}}`,
   "<mtext>x</mtext></mstyle></mpadded>");
 expectError(String.raw`\text\rule{1pt}{2pt}`, "Unsupported text command \\rule", 5);
 expectError(String.raw`\text{\'}`, "Expected a text argument", 8);
-expectError(String.raw`\hspace{}`, "Expected a length with a unit", 7);
+expectError(String.raw`\hspace{}`, "Expected a length with a unit", 0);
 expectError(String.raw`\kern{ }`, "Expected a length with a unit", 5);
 expectError(String.raw`\textcolor!x`, 'Invalid color "!"', 10);
 expectError(String.raw`\text{\pmb}`, "Expected a text group", 10);
@@ -4232,6 +4232,60 @@ expectError(String.raw`\kern{\char49em}`, "Expected a length with a unit", 5);
 expectError(String.raw`\rule[1zz]{1em}{2pt}`, 'Invalid length unit "zz"', 6);
 expectError(String.raw`\texttt{\verb|b`,
   "\\verb ended by end of line instead of matching delimiter", 8);
+
+expectMath(String.raw`\kern{\,}x`, "<mtext>\u2009</mtext><mi>x</mi>");
+expectMath(String.raw`\kern{1\,em}x`, "<mtext>\u2009</mtext><mi>x</mi>");
+expectMath(String.raw`\kern{\thinspace}x`, "<mtext>\u2009</mtext><mi>x</mi>");
+expectMath(String.raw`\kern{\enspace}x`, '<mspace width="0.5em"></mspace><mi>x</mi>');
+expectMath(String.raw`\kern{\enskip}x`, '<mspace width="0.5em"></mspace><mi>x</mi>');
+expectMath(String.raw`\kern{\negmedspace}x`, "<mtext>\u205f\u2063</mtext><mi>x</mi>");
+expectMath(String.raw`\kern{\negthickspace}x`, "<mtext>\u2005\u2063</mtext><mi>x</mi>");
+expectMath(String.raw`\kern{\char49 2pt}x`, '<mspace width="0.2em"></mspace><mi>x</mi>');
+expectMath(String.raw`\kern{\relax1em}x`, '<mspace width="1em"></mspace><mi>x</mi>');
+expectMath(String.raw`\rule{\,}{1pt}x`,
+  '<mpadded height="0em" voffset="0em">' +
+  '<mspace mathbackground="black" width="0.1667em" height="0.1em"></mspace></mpadded><mi>x</mi>');
+expectMath(String.raw`\rule[\,]{1pt}{1pt}x`,
+  '<mpadded height="0.1667em" voffset="0.1667em">' +
+  '<mspace mathbackground="black" width="0.1em" height="0.1em"></mspace></mpadded><mi>x</mi>');
+expectMath(String.raw`\raisebox{\,}{x}`,
+  '<mpadded voffset="3mu"><mstyle scriptlevel="0" displaystyle="false">' +
+  "<mtext>x</mtext></mstyle></mpadded>");
+expectMath(String.raw`\text{a\raisebox{\thinspace}{b}c}`,
+  '<mrow><mtext>a</mtext><mpadded voffset="0.1667em">' +
+  '<mstyle scriptlevel="0" displaystyle="false"><mtext>b</mtext></mstyle></mpadded>' +
+  "<mtext>c</mtext></mrow>");
+expectMath(String.raw`\genfrac{(}{)}{1\,em}{}{a}{b}`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" rspace="0">(</mo>' +
+  '<mfrac linethickness="0.1667em"><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>' +
+  '<mo fence="true" stretchy="true" symmetric="true" form="postfix" lspace="0" rspace="0">)</mo></mrow>');
+expectMath(String.raw`\hspace{1em x}x`,
+  '<mspace width="1em"></mspace><mi>x</mi><mi>x</mi>');
+expectMath(String.raw`\hspace*{1em x}x`,
+  '<mpadded height="0em" voffset="0em"><mspace mathbackground="black" width="0em" ' +
+  'height="0em"></mspace></mpadded><mspace width="1em"></mspace><mi>x</mi><mi>x</mi>');
+expectMath(String.raw`\hspace{{1em}{2em}}x`,
+  '<mspace width="1em"></mspace><mrow><mn>2</mn><mi>e</mi><mi>m</mi></mrow><mi>x</mi>');
+expectMath("\\hspace{1em%c\nx}x", '<mspace width="1em"></mspace><mi>x</mi><mi>x</mi>');
+expectMath(String.raw`\hspace{1em\relax}x`, '<mspace width="1em"></mspace><mi>x</mi>');
+expectMath(String.raw`\hspace{1em\show x}x`, '<mspace width="1em"></mspace><mi>x</mi>');
+expectMath(String.raw`\text{a\hspace{.1667em} b}`,
+  '<mrow><mtext>a</mtext><mtext>\u2009</mtext><mtext>&#160;b</mtext></mrow>');
+expectMath(String.raw`\textbf{a\hspace{1em} b}`,
+  '<mrow><mtext mathvariant="bold">a</mtext><mspace width="1em"></mspace>' +
+  '<mtext>\u00a0</mtext><mtext mathvariant="bold">b</mtext></mrow>');
+expectMath(String.raw`\def\a{\,}\kern{\a}x`, "<mtext>\u2009</mtext><mi>x</mi>");
+expectMath(String.raw`\def\a{1em x}\hspace{\a}y`,
+  '<mspace width="1em"></mspace><mi>x</mi><mi>y</mi>');
+expectMath(String.raw`\def\a{\enspace}\raisebox{\a}{x}`,
+  '<mpadded voffset="0.5em"><mstyle scriptlevel="0" displaystyle="false">' +
+  "<mtext>x</mtext></mstyle></mpadded>");
+expectError(String.raw`\kern{1\relax em}x`, "Expected a length with a unit", 5);
+expectError(String.raw`\genfrac{(}{)}{\char49em}{}{a}{b}`,
+  "Invalid size: '\\@char{49}em'", 25);
+expectError(String.raw`\hspace{1.2.3em}x`, "Expected a length with a unit", 8);
+expectError(String.raw`\hspace{\relax1em}x`, "Expected a length with a unit", 8);
+expectError(String.raw`\hspace{1\,em}x`, "Expected a length with a unit", 8);
 
 const internalSymbolNames = [
   "@gvertneqq", "@lvertneqq", "@ngeqq", "@ngeqslant", "@nleqq", "@nleqslant",
@@ -9532,6 +9586,133 @@ const alignedRuleOnlyDisplayParityCases = [];
   }
 }
 
+const spacingExpansionRenderParityCases = [];
+{
+  const sizes = [
+    "\\,", "\\thinspace", "\\quad", "\\qquad", "\\enspace", "\\enskip",
+    "\\medspace", "\\thickspace", "\\negthinspace", "\\negmedspace", "\\negthickspace",
+    "\\:", "\\;", "\\!", "\\>",
+    "x\\,y", "1\\,em", "\\,1em", "1em\\,", "2\\,", "\\,\\,", "\\thinspace\\quad",
+    "\\thinspace x", "x\\thinspace 2em", "\\, 2pt",
+    "\\char49 2pt", "\\@char{49} 2pt", "\\relax1em", "1em\\relax",
+    "\\relax 1em", "{\\relax1em}", "1em%c\nx", "1em%c\n", "%c\n1em", "1%c\nem",
+    "\\mskip+3mu", "\\hskip1em", "\\kern1em", "\\text{1em}",
+    "1.2.3em", "..5em", ".5em", "0pt", "-1.5mu", "+2pt", "1 em",
+    "{1em}", "{{1em}}", "{1pt}{2pt}",
+  ];
+  for (const size of sizes) {
+    for (const command of ["\\kern", "\\mkern", "\\hskip", "\\mskip"]) {
+      spacingExpansionRenderParityCases.push(`${command}{${size}}x`);
+    }
+    spacingExpansionRenderParityCases.push(
+      `a\\kern{${size}}b`, `\\frac{\\kern{${size}}}{2}`, `x^{\\kern{${size}}}`,
+      `\\text{a \\kern{${size}} b}`,
+      `\\rule{${size}}{1pt}x`, `\\rule{1pt}{${size}}x`, `\\rule[${size}]{1pt}{1pt}x`,
+      `\\raisebox{${size}}{x}`, `\\text{a\\raisebox{${size}}{b}c}`,
+      `\\genfrac{(}{)}{${size}}{}{a}{b}`,
+    );
+  }
+  for (const size of [
+    "\\,", "\\thinspace", "\\enspace", "\\enskip", "\\negmedspace", "\\negthickspace",
+    "1em x", "1em\\relax", "\\thinspace x", "\\,2pt", "\\char49 2pt", "\\relax1em",
+  ]) {
+    spacingExpansionRenderParityCases.push(
+      `\\def\\a{${size}}\\kern{\\a}x`,
+      `\\def\\a{${size}}\\rule{\\a}{1pt}x`,
+      `\\def\\a{${size}}\\raisebox{\\a}{x}`,
+      `\\def\\a{${size}}\\genfrac{(}{)}{\\a}{}{a}{b}`,
+    );
+  }
+  for (const size of ["\\,", "\\thinspace", "\\enspace", "\\,2pt"]) {
+    spacingExpansionRenderParityCases.push(
+      `\\text{a\\rule{${size}}{1pt}b}`, `\\text{a\\rule{1pt}{${size}}b}`,
+      `\\raisebox{${size}}{x}^2`, `\\frac{\\raisebox{${size}}{x}}{2}`,
+    );
+  }
+}
+
+const hspaceMacroRenderParityCases = [];
+{
+  const args = [
+    "1em", "1em x", "1em  x", "1em%c\nx", "1em%c\n", "1em%c\n x",
+    "{{1em}}", "{{1em}{2em}}", "{{}{1em}}", "{1 pt}", "{ 1em }", "{1em }",
+    "1em\\relax", "1em\\show x", "1em\\,", "0pt", "-1pt", "+1mu", ".5em",
+    "1em%c\r\nx", "1em}{2em",
+  ];
+  for (const arg of args) {
+    for (const command of ["\\hspace", "\\hspace*"]) {
+      hspaceMacroRenderParityCases.push(
+        `${command}{${arg}}x`, `a${command}{${arg}}b`,
+        `\\frac{${command}{${arg}}}{2}`, `x^{${command}{${arg}}}`,
+        `\\text{a ${command}{${arg}} b}`, `\\textbf{a${command}{${arg}}b}`,
+        `{\\scriptstyle${command}{${arg}}}`,
+        `\\begin{matrix}${command}{${arg}}&b\\end{matrix}`,
+      );
+    }
+  }
+  for (const arg of ["1em", "1em x", "{{1em}}", "{{1em}{2em}}", "1em%c\nx", "{1 pt}"]) {
+    for (const command of ["\\hspace", "\\hspace*"]) {
+      hspaceMacroRenderParityCases.push(`\\operatorname{a${command}{${arg}}b}`);
+    }
+  }
+  for (const arg of [
+    "1em", "1em x", "1em%c\nx", "1em\\relax", "1em\\,", "0pt", "-1pt", "+1mu", ".5em",
+  ]) {
+    hspaceMacroRenderParityCases.push(
+      `\\def\\a{${arg}}\\hspace{\\a}x`, `\\def\\a{${arg}}\\hspace*{\\a}x`,
+    );
+  }
+}
+
+const spacingExpansionErrorParityCases = [];
+{
+  const sizes = [
+    "\\char49em", "\\char\"31em", "\\char'61em", "\\char`x", "\\@char{49}em",
+    "1\\relax em", "\\relax", "\\alpha", "\\frac12", "1e m", "{}", " ", "\\ ",
+  ];
+  for (const size of sizes) {
+    for (const command of ["\\kern", "\\mkern", "\\hskip", "\\mskip"]) {
+      spacingExpansionErrorParityCases.push(`${command}{${size}}x`);
+    }
+    spacingExpansionErrorParityCases.push(
+      `\\frac{\\kern{${size}}}{2}`, `x^{\\kern{${size}}}`, `\\text{a \\kern{${size}} b}`,
+      `\\rule{${size}}{1pt}x`, `\\rule{1pt}{${size}}x`, `\\rule[${size}]{1pt}{1pt}x`,
+      `\\raisebox{${size}}{x}`, `\\text{a\\raisebox{${size}}{b}c}`,
+      `\\genfrac{(}{)}{${size}}{}{a}{b}`,
+    );
+  }
+  for (const size of ["\\char49em", "1\\relax em", "\\relax", "\\alpha"]) {
+    spacingExpansionErrorParityCases.push(
+      `\\def\\a{${size}}\\kern{\\a}x`, `\\def\\a{${size}}\\rule{\\a}{1pt}x`,
+      `\\def\\a{${size}}\\raisebox{\\a}{x}`, `\\def\\a{${size}}\\genfrac{(}{)}{\\a}{}{a}{b}`,
+    );
+  }
+}
+
+const hspaceMacroErrorParityCases = [];
+{
+  const args = [
+    "\\thinspace", "\\quad", "\\enspace", "\\enskip", "\\negmedspace", "\\negthickspace",
+    "\\relax1em", "\\relax", "1\\,em", "\\,1em", "\\char49em", "\\char49 2pt",
+    "1.2.3em", "..5em", ".", "+", "-", "", " ", "\\unknown", "\\frac12", "\\text{1em}",
+    "1\\relax em",
+  ];
+  for (const arg of args) {
+    for (const command of ["\\hspace", "\\hspace*"]) {
+      hspaceMacroErrorParityCases.push(`${command}{${arg}}x`, `a${command}{${arg}}b`);
+    }
+  }
+  for (const arg of ["1.2.3em", "..5em", "\\relax1em", "1\\,em", "\\char49em", "\\unknown", "", " "]) {
+    for (const command of ["\\hspace", "\\hspace*"]) {
+      hspaceMacroErrorParityCases.push(
+        `\\frac{${command}{${arg}}}{2}`, `\\text{a ${command}{${arg}} b}`,
+        `\\textbf{a${command}{${arg}}b}`, `\\operatorname{a${command}{${arg}}b}`,
+        `\\begin{matrix}${command}{${arg}}x&y\\end{matrix}`,
+      );
+    }
+  }
+}
+
 trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParityCases,
   ...rawUrlExpansionParityCases, ...trustBoundaryRenderParityCases, ...punctuationParityCases);
 errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases,
@@ -9567,7 +9748,9 @@ errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParit
   ...tableRowBreakErrorParityCases,
   ...colorCommentErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...bracedLengthErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
-  ...monospaceVerbErrorParityCases.flatMap((source) => [[source, false], [source, true]]));
+  ...monospaceVerbErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...spacingExpansionErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...hspaceMacroErrorParityCases.flatMap((source) => [[source, false], [source, true]]));
 displayParityCases.push(...textLigatureDisplayParityCases, ...tagInternalDisplayParityCases,
   ...expansionControlDisplayParityCases, ...macroBoundaryDisplayParityCases,
   ...alignedatArgumentDisplayParityCases, ...tableRowBreakDisplayParityCases,
@@ -9662,6 +9845,8 @@ const parityCases = [
   ...bracedLengthRenderParityCases,
   ...monospaceVerbRenderParityCases,
   ...alignedRuleOnlyRenderParityCases,
+  ...spacingExpansionRenderParityCases,
+  ...hspaceMacroRenderParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,
