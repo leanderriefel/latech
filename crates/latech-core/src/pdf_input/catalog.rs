@@ -4,8 +4,11 @@ use super::links::{self, PdfActionStep, PdfActionStructureDestination};
 use super::syntax::{Dictionary, SourceRef, Syntax, Value};
 use super::{Budget, PdfResult, form};
 use crate::{Origin, PdfVersion};
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::rc::Rc;
+
+const MAX_ACRO_FORM_FIELDS: usize = 4096;
 
 mod ocg;
 pub use ocg::{
@@ -113,6 +116,7 @@ pub struct PdfCatalog {
     pub page_labels: Option<Vec<PageLabel>>,
     pub open_action: Option<OpenAction>,
     pub optional_content: Option<PdfOcPropertiesSource>,
+    pub acro_form: Option<PdfAcroFormSource>,
     direct: Vec<Dictionary<SourceRef>>,
     pub(super) linked: Vec<(CatalogKey, u32)>,
     minimum_version: Option<PdfVersion>,
@@ -148,6 +152,26 @@ pub struct PageLabel {
     pub style: Option<Box<str>>,
     pub prefix: Option<Rc<[u8]>>,
     pub start: Option<NonZeroU32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PdfAcroForm {
+    pub fields: PdfAcroFormFields,
+    pub need_appearances: Option<bool>,
+}
+
+#[derive(Clone, Debug)]
+pub enum PdfAcroFormFields {
+    /// Generation-zero references to emitted field/widget annotations.
+    Direct(Vec<u32>),
+    /// Generation-zero reference to an emitted source array object.
+    Object(u32),
+}
+
+#[derive(Clone, Debug)]
+pub enum PdfAcroFormSource {
+    Direct(Box<PdfAcroForm>),
+    Object(u32),
 }
 
 #[derive(Clone)]
@@ -399,9 +423,80 @@ fn no_reference(_: &SourceRef) -> PdfResult<u32> {
     Err("indirect object references are unsupported in PDF catalog attributes".into())
 }
 
+pub(super) fn parse_acro_form(dictionary: &Dictionary<SourceRef>) -> PdfResult<PdfAcroForm> {
+    let mut fields = None;
+    let mut need_appearances = None;
+    for (key, value) in dictionary.entries() {
+        match (key.as_ref(), value) {
+            (b"Fields", Value::Array(values)) => {
+                fields = Some(PdfAcroFormFields::Direct(parse_acro_form_fields(values)?));
+            }
+            (b"Fields", Value::Ref(reference)) => {
+                fields = Some(PdfAcroFormFields::Object(source_object_ref(
+                    *reference,
+                    "PDF AcroForm /Fields reference",
+                )?));
+            }
+            (b"Fields", _) => {
+                return Err("PDF AcroForm /Fields requires an array or indirect reference".into());
+            }
+            (b"NeedAppearances", Value::Bool(value)) => need_appearances = Some(*value),
+            (b"NeedAppearances", _) => {
+                return Err("PDF AcroForm /NeedAppearances requires a boolean".into());
+            }
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid PDF AcroForm entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    let fields = fields.ok_or("PDF AcroForm requires /Fields")?;
+    Ok(PdfAcroForm {
+        fields,
+        need_appearances,
+    })
+}
+
+pub(super) fn parse_acro_form_fields(values: &[Value]) -> PdfResult<Vec<u32>> {
+    if values.is_empty() || values.len() > MAX_ACRO_FORM_FIELDS {
+        return Err(format!(
+            "PDF AcroForm /Fields requires 1..={MAX_ACRO_FORM_FIELDS} field references"
+        ));
+    }
+    let mut fields = Vec::with_capacity(values.len());
+    let mut seen = BTreeSet::new();
+    for value in values {
+        let Value::Ref(reference) = value else {
+            return Err("PDF AcroForm /Fields entries require indirect field references".into());
+        };
+        let source = source_object_ref(*reference, "PDF AcroForm /Fields entry")?;
+        if !seen.insert(source) {
+            return Err(format!(
+                "PDF AcroForm /Fields repeats field reference {source} 0 R"
+            ));
+        }
+        fields.push(source);
+    }
+    Ok(fields)
+}
+
 impl PdfCatalog {
     pub fn minimum_version(&self) -> PdfVersion {
         self.minimum_version.unwrap_or(PdfVersion::V1_4)
+    }
+
+    /// Direct `/AcroForm /Fields` annotation references that must reserve IDs.
+    pub fn annotation_references(&self) -> impl Iterator<Item = u32> + '_ {
+        let fields = match &self.acro_form {
+            Some(PdfAcroFormSource::Direct(form)) => match &form.fields {
+                PdfAcroFormFields::Direct(fields) => fields.as_slice(),
+                PdfAcroFormFields::Object(_) => &[],
+            },
+            Some(PdfAcroFormSource::Object(_)) | None => &[],
+        };
+        fields.iter().copied()
     }
 
     /// The remaining keys cannot overlap backend-managed catalog objects.
@@ -537,6 +632,27 @@ impl PdfCatalog {
                     return Err(
                         "PDF catalog /OCProperties requires a dictionary or indirect reference"
                             .into(),
+                    );
+                }
+                (b"AcroForm", Value::Dict(form)) => {
+                    if self.acro_form.is_some() {
+                        return Err(duplicate());
+                    }
+                    self.acro_form =
+                        Some(PdfAcroFormSource::Direct(Box::new(parse_acro_form(form)?)));
+                    continue;
+                }
+                (b"AcroForm", Value::Ref(reference)) => {
+                    if self.acro_form.is_some() {
+                        return Err(duplicate());
+                    }
+                    let source = source_object_ref(*reference, "PDF catalog /AcroForm reference")?;
+                    self.acro_form = Some(PdfAcroFormSource::Object(source));
+                    continue;
+                }
+                (b"AcroForm", _) => {
+                    return Err(
+                        "PDF catalog /AcroForm requires a dictionary or indirect reference".into(),
                     );
                 }
                 _ => return Err(invalid()),

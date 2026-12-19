@@ -11,10 +11,10 @@ use crate::source::allocate_id;
 use crate::source_objects::NumberedObjects;
 use latech_core::PdfActionStructureDestination;
 use latech_core::pdf_catalog::{
-    GoToSourceDestination, OpenAction as NativeAction, PdfCatalog, PdfOcConfiguration,
-    PdfOcConfigurationSource, PdfOcIntent, PdfOcOrderEntry, PdfOcOrderList, PdfOcProperties,
-    PdfOcPropertiesSource, PdfOcRadioGroups, PdfOcReferenceList, PdfOcUsageApplication,
-    PdfOcUsageList,
+    GoToSourceDestination, OpenAction as NativeAction, PdfAcroForm, PdfAcroFormFields,
+    PdfAcroFormSource, PdfCatalog, PdfOcConfiguration, PdfOcConfigurationSource, PdfOcIntent,
+    PdfOcOrderEntry, PdfOcOrderList, PdfOcProperties, PdfOcPropertiesSource, PdfOcRadioGroups,
+    PdfOcReferenceList, PdfOcUsageApplication, PdfOcUsageList,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
@@ -411,8 +411,117 @@ impl MarkWriter {
             }
             self.optional_content = Some(encode_oc_properties(properties, objects)?);
         }
+        if let Some(form) = &catalog.acro_form {
+            if self.acro_form.is_some() {
+                return Err("duplicate catalog /AcroForm".into());
+            }
+            self.acro_form = Some(encode_acro_form(form, objects)?);
+        }
         Ok(())
     }
+}
+
+fn encode_acro_form(
+    source: &PdfAcroFormSource,
+    objects: &NumberedObjects<'_>,
+) -> Result<Vec<u8>, String> {
+    let prefix = r"\pdfcatalog: /AcroForm ";
+    match source {
+        PdfAcroFormSource::Direct(form) => {
+            let mut out = Vec::new();
+            write_acro_form(&mut out, form, objects, prefix)?;
+            Ok(out)
+        }
+        PdfAcroFormSource::Object(source) => {
+            let object = objects.source_object(*source).ok_or_else(|| {
+                format!("{prefix}reference {source} 0 R has no emitted source PDF object")
+            })?;
+            let form = object
+                .acro_form()
+                .map_err(|error| format!("{prefix}reference {source} 0 R: {error}"))?;
+            validate_acro_form(&form, objects, &format!("{prefix}reference {source} 0 R: "))?;
+            let id = objects
+                .resolve(*source)
+                .map_err(|error| format!("{prefix}reference {source} 0 R: {error}"))?;
+            let mut out = Vec::new();
+            put!(out, "{id} 0 R");
+            Ok(out)
+        }
+    }
+}
+
+fn resolve_acro_form_fields(
+    fields: &PdfAcroFormFields,
+    objects: &NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<Vec<u32>, String> {
+    match fields {
+        PdfAcroFormFields::Direct(values) => Ok(values.clone()),
+        PdfAcroFormFields::Object(source) => {
+            let object = objects.source_object(*source).ok_or_else(|| {
+                format!("{prefix}/Fields reference {source} 0 R has no emitted source PDF object")
+            })?;
+            object
+                .acro_form_fields()
+                .map_err(|error| format!("{prefix}/Fields reference {source} 0 R: {error}"))
+        }
+    }
+}
+
+fn validate_acro_form_fields(
+    fields: &[u32],
+    objects: &NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    for &source in fields {
+        objects
+            .resolve_annotation(source)
+            .map_err(|error| format!("{prefix}/Fields {error}"))?;
+    }
+    Ok(())
+}
+
+fn validate_acro_form(
+    form: &PdfAcroForm,
+    objects: &NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    let fields = resolve_acro_form_fields(&form.fields, objects, prefix)?;
+    validate_acro_form_fields(&fields, objects, prefix)
+}
+
+fn write_acro_form(
+    out: &mut Vec<u8>,
+    form: &PdfAcroForm,
+    objects: &NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    let fields = resolve_acro_form_fields(&form.fields, objects, prefix)?;
+    validate_acro_form_fields(&fields, objects, prefix)?;
+    out.extend_from_slice(b"<< /Fields ");
+    match &form.fields {
+        PdfAcroFormFields::Direct(_) => {
+            out.push(b'[');
+            for &source in &fields {
+                let id = objects
+                    .resolve_annotation(source)
+                    .map_err(|error| format!("{prefix}/Fields {error}"))?;
+                put!(out, " {id} 0 R");
+            }
+            out.extend_from_slice(b" ]");
+        }
+        PdfAcroFormFields::Object(source) => {
+            let id = objects
+                .resolve(*source)
+                .map_err(|error| format!("{prefix}/Fields reference {source} 0 R: {error}"))?;
+            put!(out, "{id} 0 R");
+        }
+    }
+    if let Some(need_appearances) = form.need_appearances {
+        put!(out, " /NeedAppearances {need_appearances}");
+    }
+    out.extend_from_slice(b" >>");
+    Ok(())
 }
 
 fn encode_oc_properties(

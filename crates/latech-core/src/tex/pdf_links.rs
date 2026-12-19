@@ -648,34 +648,16 @@ impl TexEngine<'_> {
             let action = self.pdf_link_bytes(origin)?;
             let user = links::user_action(&action, &mut self.pdf_input_budget)
                 .map_err(|message| self.source_map.error(origin, message))?;
-            let (target, action_structure, action_next, flags) =
-                match (attributes.target.take(), user) {
-                    (Some(target), None) => (
-                        target,
-                        attributes.action_structure.take(),
-                        std::mem::take(&mut attributes.action_next),
-                        None,
-                    ),
-                    (None, Some(user)) => {
-                        (user.target, user.action_structure, user.next, user.flags)
-                    }
-                    (Some(_), Some(_)) => {
-                        return Err(self.source_map.error(
-                            origin,
-                            "\\pdfstartlink user action conflicts with /A attributes",
-                        ));
-                    }
-                    (None, None) => {
-                        return Err(self
-                            .source_map
-                            .error(origin, "\\pdfstartlink user action requires /A"));
-                    }
-                };
-            attributes.action_structure = action_structure;
-            attributes.action_next = action_next;
-            if let Some(flags) = flags {
-                attributes.flags = Some(flags);
+            if let Some(user) = user {
+                attributes
+                    .merge_user(user)
+                    .map_err(|message| self.source_map.error(origin, message))?;
             }
+            let Some(target) = attributes.target.take() else {
+                return Err(self
+                    .source_map
+                    .error(origin, "\\pdfstartlink user action requires /A"));
+            };
             (target, None)
         } else {
             return Err(self.source_map.error(

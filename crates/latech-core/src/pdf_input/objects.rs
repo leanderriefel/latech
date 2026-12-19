@@ -398,6 +398,22 @@ impl PdfObject {
         super::catalog::parse_oc_usage_array(values, "PDF OC usage application object")
     }
 
+    /// Parse an indirect AcroForm dictionary object.
+    pub fn acro_form(&self) -> Result<crate::pdf_catalog::PdfAcroForm, String> {
+        let Body::Plain(Value::Dict(dictionary)) = &self.body else {
+            return Err("PDF AcroForm object requires a dictionary".into());
+        };
+        super::catalog::parse_acro_form(dictionary)
+    }
+
+    /// Parse an indirect AcroForm `/Fields` array object.
+    pub fn acro_form_fields(&self) -> Result<Vec<u32>, String> {
+        let Body::Plain(Value::Array(values)) = &self.body else {
+            return Err("PDF AcroForm /Fields object requires an array".into());
+        };
+        super::catalog::parse_acro_form_fields(values)
+    }
+
     /// Parse a structure destination array `[<StructElem-ref> <view>]`.
     pub fn structure_destination(
         &self,

@@ -412,8 +412,11 @@ objects and optional `/Flags` as 0 (include listed fields) or 1 (exclude them),
 plus `/Next`. The writer validates JavaScript script, OCG and ResetForm
 references, relocates indirect references through source object renumbering
 and preserves group order, `/PreserveRB`, `/Fields` and `/Flags`. `user{}` may be empty
-when `/A` is supplied in the attributes; an explicit user dictionary
-containing `/Subtype /Link` and `/A` remains accepted, including the same
+when `/A` is supplied in the attributes. A non-empty user dictionary requires
+`/Subtype /Link` and `/A`; it may also carry the link annotation attributes
+accepted by `attr{}` (`/Type /Annot`, `/Border`, `/C`, `/H`, `/F`, `/Contents`
+and `/StructParent`) and merges them with `attr{}`. Conflicting values in
+`attr{}` and `user{}` are rejected with a diagnostic. It accepts the same
 local `/GoTo`, `/GoToR`, `/Launch`, `/JavaScript`, `/SetOCGState` and
 `/ResetForm` actions.
 `/A` may also be a generation-zero indirect object reference emitted by
@@ -511,6 +514,18 @@ dictionaries, or nested visibility expressions. Visibility nesting is limited
 to 16 levels and 4096 operands. Referenced OCGs must be emitted `/Type /OCG`
 objects with a nonempty `/Name`; `/VE` version bumping beyond the
 `/OCProperties` PDF 1.5 requirement is not automatic.
+
+A catalog `/AcroForm` entry accepts a direct dictionary or a generation-zero
+indirect reference to an emitted dictionary. It requires `/Fields` as a
+nonempty direct array of 1 through 4096 unique generation-zero references to
+emitted annotations, or a generation-zero indirect reference to an emitted
+array object with that shape, and accepts an optional boolean
+`/NeedAppearances`. The writer validates every field reference, relocates
+direct and indirect field lists through source object renumbering, and rejects
+missing, duplicate, dangling or non-annotation entries. This lets real
+`ocgx2` mouse-trigger Widget annotations register in the catalog
+`/AcroForm`.
+
 A page or form `/Properties` resource dictionary can map names to optional
 content groups or optional content membership dictionaries. In a `\pdfliteral`,
 `/OC /name BDC` or `/OC/name BDC` opens a marked-content sequence when `name`
@@ -522,6 +537,7 @@ indirect references inside the direct dictionary. The writer validates the
 resource against the shipped page or form and preserves literal order,
 including nested marked-content scopes. Deeper OCG `/Usage` validation remains
 open.
+
 `\pdfannot` appends an annotation using pdfTeX's `width`, `height` and `depth`
 dimension spec followed by a braced PDF annotation dictionary. Omitted
 dimensions use the containing shipped box: in a horizontal list, remaining
@@ -544,7 +560,13 @@ reject annotations, matching pdfTeX. Per-page and job annotation counts share
 the 8191 and 65535 link limits. `\pdfannot` requires PDF output and recapture
 of older formats for the new primitives; real `ocgx2`/`pdfbase` widget
 annotations with `/ResetForm` actions and form appearance resources are
-supported.
+supported. Within each page `/Annots` array, generic `\pdfannot` annotations
+are listed before link annotations regardless of source order, preserving
+creation order within each group; this matches pdfTeX and keeps widget field
+order stable. Real `ocgx2` mouse triggers using `D`, `E`, `U` or `X` widget
+additional actions, `/SetOCGState` links and widget triggers, mouse-up links
+and `/AcroForm` field registration are supported.
+
 `\pdfinfo` supplies document information, including Unicode strings, explicit
 dates and the trapped flag. Later calls replace earlier values for the same
 key. Repeating a key inside one dictionary is an error. No current date is
@@ -930,12 +952,17 @@ Its PDF matched the native file byte for byte.
 ## PDF drawing operations
 
 The native writer accepts positioned, `direct` and `page` forms of
-`\pdfliteral` for paths, clipping, color, line styles, graphics state and
-coordinate transforms. It checks named graphics states, shadings and
-pattern selections against the page or form resources. Unsupported
-operators and missing resources produce errors. Use TeX for labels.
-Raw PDF text operators and arbitrary PDF programs are outside the literal
-grammar. A soft mask can paint on a page or within a form. Its target
+`\pdfliteral` for paths, clipping, color, line styles, graphics state,
+text rendering modes and coordinate transforms. It checks named graphics
+states, shadings and pattern selections against the page or form resources.
+Unsupported operators and missing resources produce errors. Use TeX for
+labels. Raw text-showing operators such as `Tj` and `TJ` and arbitrary PDF
+programs are outside the literal grammar. The `Tr` operator accepts an
+integral text rendering mode from 0 through 7 as a bounded graphics-state
+change, enabling real `ocgx2` `ocgcolorlinks` clipping sequences such as
+`q 7 Tr ... re f ... 0 Tr Q`. The writer preserves their order with
+surrounding text runs and rendered content. A soft mask can paint on a page
+or within a form. Its target
 must be a transparency group. Luminosity masks need a device color space.
 A mask group and the forms it paints cannot activate another mask.
 Externalization through shell commands is unavailable.

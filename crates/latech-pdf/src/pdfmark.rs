@@ -1026,6 +1026,7 @@ pub(super) struct MarkWriter {
     view: DocumentView,
     language: Option<DocumentLanguage>,
     optional_content: Option<Vec<u8>>,
+    acro_form: Option<Vec<u8>>,
     structure: StructureTree,
     document_uuid: Option<DeviceUuid>,
 }
@@ -1038,6 +1039,8 @@ impl MarkWriter {
         mut page: Option<(usize, &mut Vec<u8>)>,
     ) -> Result<(), String> {
         let first = self.annotations.len();
+        let mut generic_ids = Vec::new();
+        let mut link_ids = Vec::new();
         if let Some(uuid) = marks.document_uuid {
             self.document_uuid = Some(uuid);
         }
@@ -1078,6 +1081,7 @@ impl MarkWriter {
                     }
                     self.annotations
                         .push((id, AnnotationEntry::Link(Box::new(link))));
+                    link_ids.push(id);
                 }
                 PdfMark::Annotation(annotation) => {
                     let id = match annotation.reserved_id {
@@ -1086,6 +1090,7 @@ impl MarkWriter {
                     };
                     self.annotations
                         .push((id, AnnotationEntry::Generic(annotation)));
+                    generic_ids.push(id);
                 }
                 PdfMark::Destination(name, destination) => {
                     if self.destinations.len() + self.numeric_destinations.len() >= 4095 {
@@ -1136,14 +1141,16 @@ impl MarkWriter {
             }
         }
 
-        let annotations = &self.annotations[first..];
-        if !annotations.is_empty() {
-            if annotations.len() > 8191 {
+        let count = self.annotations.len() - first;
+        if count > 0 {
+            if count > 8191 {
                 return Err("PDF /Annots exceeds the 8191-link page limit".into());
             }
             let (_, body) = page.ok_or("PDF link emitted outside a native page")?;
             body.extend_from_slice(b" /Annots [");
-            for (id, _) in annotations {
+            // pdfTeX emits generic annotations before links regardless of
+            // source order, preserving creation order within each group.
+            for &id in generic_ids.iter().chain(&link_ids) {
                 put!(body, " {id} 0 R");
             }
             body.extend_from_slice(b" ]");
@@ -1182,6 +1189,10 @@ impl MarkWriter {
             if let Some(properties) = self.optional_content.take() {
                 catalog.extend_from_slice(b" /OCProperties ");
                 catalog.extend_from_slice(&properties);
+            }
+            if let Some(acro_form) = self.acro_form.take() {
+                catalog.extend_from_slice(b" /AcroForm ");
+                catalog.extend_from_slice(&acro_form);
             }
         }
         let mut structure_destination_ids = BTreeMap::new();

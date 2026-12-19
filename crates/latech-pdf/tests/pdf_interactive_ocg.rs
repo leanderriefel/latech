@@ -1,0 +1,567 @@
+use latech_core::{PdfLinkTarget, ShippedPage, ShippedPdfMark, TexEngine, TexInputMode};
+use latech_pdf::{SourceExecution, execute_source};
+use std::collections::BTreeMap;
+
+fn engine(source: &str) -> TexEngine<'_> {
+    let mut engine = TexEngine::new_initialization(source);
+    engine.set_input_mode(TexInputMode::ClassicBytes).unwrap();
+    engine.enable_pdftex_compatibility().unwrap();
+    engine.enable_source_typesetting().unwrap();
+    engine
+}
+
+fn execute(source: &str) -> SourceExecution {
+    let mut engine = engine(source);
+    execute_source(&mut engine)
+        .unwrap_or_else(|error| panic!("source execution failed: {}", error.error.message))
+}
+
+fn execution_error(source: &str) -> String {
+    let mut engine = engine(source);
+    loop {
+        match engine.next() {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("expected source error for {source}"),
+            Err(error) => return error.message,
+        }
+    }
+}
+
+fn render(source: &str) -> Vec<u8> {
+    let mut engine = engine(source);
+    let mut job = execute_source(&mut engine).expect("source execution");
+    job.pages
+        .render(&[], Default::default())
+        .expect("source PDF rendering")
+}
+
+fn render_error(source: &str) -> String {
+    let mut engine = engine(source);
+    let mut job = match execute_source(&mut engine) {
+        Ok(job) => job,
+        Err(error) => return error.error.message,
+    };
+    job.pages
+        .render(&[], Default::default())
+        .expect_err("expected render failure")
+}
+
+fn parse_pdf_objects(pdf: &[u8]) -> BTreeMap<u32, String> {
+    let text = String::from_utf8_lossy(pdf);
+    let mut objects = BTreeMap::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let Some(id) = line
+            .strip_suffix(" 0 obj")
+            .and_then(|id| id.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let mut body = String::new();
+        for line in lines.by_ref() {
+            if line == "endobj" {
+                break;
+            }
+            body.push_str(line);
+            body.push('\n');
+        }
+        objects.insert(id, body);
+    }
+    objects
+}
+
+fn compact(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn parse_reference_after(text: &str, marker: &str) -> u32 {
+    let rest = text
+        .split_once(marker)
+        .unwrap_or_else(|| panic!("missing {marker:?} in {text}"))
+        .1
+        .trim_start();
+    let digits = rest
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(rest.len());
+    let id = rest[..digits].parse().expect("PDF reference number");
+    assert!(rest[digits..].trim_start().starts_with("0 R"));
+    id
+}
+
+fn page_ids(objects: &BTreeMap<u32, String>) -> Vec<u32> {
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog object");
+    let root = parse_reference_after(catalog, "/Pages ");
+    let mut pages = Vec::new();
+    collect_pages(objects, root, &mut pages);
+    pages
+}
+
+fn collect_pages(objects: &BTreeMap<u32, String>, id: u32, pages: &mut Vec<u32>) {
+    let body = objects.get(&id).expect("page tree object");
+    if body.contains("/Type /Pages") {
+        let rest = body
+            .split_once("/Kids [")
+            .unwrap_or_else(|| panic!("missing /Kids in page tree {id}"))
+            .1;
+        let end = rest.find(']').expect("unterminated page kids");
+        for window in rest[..end]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .windows(3)
+        {
+            if window[1] == "0" && window[2] == "R" {
+                collect_pages(objects, window[0].parse().expect("page id"), pages);
+            }
+        }
+    } else {
+        pages.push(id);
+    }
+}
+
+fn annotation_ids(objects: &BTreeMap<u32, String>, page: u32) -> Vec<u32> {
+    let Some(rest) = objects[&page].split_once("/Annots [").map(|(_, rest)| rest) else {
+        return Vec::new();
+    };
+    let end = rest.find(']').expect("unterminated annotations");
+    let mut ids = Vec::new();
+    let tokens: Vec<_> = rest[..end].split_whitespace().collect();
+    for window in tokens.windows(3) {
+        if window[1] == "0" && window[2] == "R" {
+            ids.push(window[0].parse().expect("annotation id"));
+        }
+    }
+    ids
+}
+
+fn pdf_hex(bytes: &[u8]) -> String {
+    let mut out = String::from("<");
+    for &byte in bytes {
+        out.push_str(&format!("{byte:02X}"));
+    }
+    out.push('>');
+    out
+}
+
+fn links(page: &ShippedPage) -> Vec<&latech_core::PdfLink> {
+    page.pdf_marks()
+        .iter()
+        .filter_map(|mark| match mark {
+            ShippedPdfMark::Link { link, .. } => Some(link.as_ref()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn pdfstartlink_user_dictionary_accepts_link_annotation_attributes() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=200bp \pdfpageheight=100bp
+\pdfhorigin=10bp \pdfvorigin=10bp
+\shipout\hbox{\pdfdest name{dest} fit
+  \pdfstartlink attr{/Border [0 0 2]}
+    user{/Type /Annot /Subtype /Link /H /I /C [0.1 0.2 0.3] /F 4
+      /Contents (full user attributes) /StructParent 3
+      /A << /S /GoTo /D (dest) >>}
+    \vrule width 20pt height 8pt depth 0pt\pdfendlink
+  \vrule width 1pt height 1pt}
+\end"#;
+    let execution = execute(source);
+    assert!(
+        execution.pages.pages()[0]
+            .pdf_marks()
+            .iter()
+            .any(|mark| matches!(
+                mark,
+                ShippedPdfMark::Destination { name, .. } if name.as_ref() == b"dest"
+            )),
+        "missing destination mark"
+    );
+    let page_links = links(&execution.pages.pages()[0]);
+    assert_eq!(page_links.len(), 1);
+    let link = page_links[0];
+    assert_eq!(link.border, Some([0.0, 0.0, 2.0]));
+    assert_eq!(link.color, Some([0.1, 0.2, 0.3]));
+    assert_eq!(link.highlight, Some("I"));
+    assert_eq!(link.flags, Some(4));
+    assert_eq!(
+        link.contents.as_deref().map(Vec::from),
+        Some(b"full user attributes".to_vec())
+    );
+    assert_eq!(link.struct_parent, Some(3));
+    assert!(matches!(
+        &link.target,
+        PdfLinkTarget::GoTo(name) if name.as_ref() == b"dest"
+    ));
+
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let annotations = annotation_ids(&objects, pages[0]);
+    assert_eq!(annotations.len(), 1, "{objects:?}");
+    let annotation = &objects[&annotations[0]];
+    assert!(
+        annotation.contains("/Type /Annot /Subtype /Link"),
+        "{annotation}"
+    );
+    assert!(
+        annotation.contains("/Border [ 0.0000000000 0.0000000000 2.0000000000 ]"),
+        "{annotation}"
+    );
+    assert!(
+        annotation.contains("/C [ 0.1000000000 0.2000000000 0.3000000000 ]"),
+        "{annotation}"
+    );
+    assert!(annotation.contains("/H /I"), "{annotation}");
+    assert!(annotation.contains("/F 4"), "{annotation}");
+    assert!(
+        annotation.contains(&format!("/Contents {}", pdf_hex(b"full user attributes"))),
+        "{annotation}"
+    );
+    assert!(annotation.contains("/StructParent 3"), "{annotation}");
+    assert!(
+        annotation.contains("/A << /S /GoTo /D <64657374> >>"),
+        "{annotation}"
+    );
+}
+
+#[test]
+fn pdfstartlink_user_dictionary_validates_attribute_conflicts_and_forms() {
+    let base = "\\catcode123=1 \\catcode125=2 \\pdfoutput=1 \\def\\space{ }\n";
+    for (body, expected) in [
+        (
+            r"\shipout\hbox{\pdfstartlink attr{/Border [0 0 1]} user{/Subtype /Link /Border [0 0 2] /A << /S /Named /N /Find >>}\vrule width 1pt\pdfendlink}",
+            "PDF link attribute /Border conflicts between attr and user",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink attr{/A << /S /Named /N /Find >>} user{/Subtype /Link /A << /S /Named /N /Find >>}\vrule width 1pt\pdfendlink}",
+            "PDF link attribute /A conflicts between attr and user",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype /Link /Border [0 0 1]}\vrule width 1pt\pdfendlink}",
+            "expected /Subtype /Link and /A in PDF user action",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype /Link /A (not a dictionary)}\vrule width 1pt\pdfendlink}",
+            "missing /A dictionary in PDF user action",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype /Link /A 1 1 R}\vrule width 1pt\pdfendlink}",
+            "PDF user action reference requires generation zero",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype /Link /A << /S /Named /N /Find >> /Bogus 1}\vrule width 1pt\pdfendlink}",
+            "unsupported or repeated PDF link attribute /Bogus",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink attr{/Border [0 0 1]} user{}\vrule width 1pt\pdfendlink}",
+            "\\pdfstartlink user action requires /A",
+        ),
+    ] {
+        let source = format!("{base}{body}\\end");
+        let error = execution_error(&source);
+        assert!(error.contains(expected), "{body}: {error}");
+    }
+}
+
+#[test]
+fn generic_annotations_precede_links_in_page_annots_like_pdftex() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=200bp \pdfpageheight=100bp
+\def\space{ }
+\shipout\hbox{%
+  \pdfstartlink attr{/Border [0 0 0]} user{/Subtype /Link /A << /S /Named /N /Find >>}%
+    \vrule width 10pt height 4pt\pdfendlink
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Text /Contents (generic one)}%
+  \pdfstartlink attr{/Border [0 0 0]} user{/Subtype /Link /A << /S /Named /N /GoBack >>}%
+    \vrule width 10pt height 4pt\pdfendlink
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Text /Contents (generic two)}%
+  \vrule width 1pt height 1pt}
+\end"#;
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let annotations = annotation_ids(&objects, pages[0]);
+    assert_eq!(annotations.len(), 4, "{objects:?}");
+    let types: Vec<_> = annotations
+        .iter()
+        .map(|id| {
+            let body = &objects[id];
+            if body.contains("/Subtype /Text") {
+                "text"
+            } else if body.contains("/Subtype /Link") {
+                "link"
+            } else {
+                panic!("unexpected annotation: {body}")
+            }
+        })
+        .collect();
+    assert_eq!(types, ["text", "text", "link", "link"], "{objects:?}");
+    assert!(
+        objects[&annotations[0]].contains(&format!("/Contents {}", pdf_hex(b"generic one"))),
+        "{}",
+        objects[&annotations[0]]
+    );
+    assert!(
+        objects[&annotations[1]].contains(&format!("/Contents {}", pdf_hex(b"generic two"))),
+        "{}",
+        objects[&annotations[1]]
+    );
+}
+
+#[test]
+fn acro_form_catalog_emits_direct_indirect_and_object_fields() {
+    let direct = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Btn /T (first)}%
+  \xdef\first{\the\pdflastannot}%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Btn /T (second)}%
+  \xdef\second{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+\pdfcatalog {/AcroForm << /Fields [\first\space 0 R \second\space 0 R] /NeedAppearances true >>}
+\end"#;
+    let mut engine = engine(direct);
+    while engine.next().unwrap().is_some() {}
+    let catalog = engine.take_pdf_catalog().expect("catalog");
+    assert!(matches!(
+        catalog.acro_form.as_ref(),
+        Some(latech_core::pdf_catalog::PdfAcroFormSource::Direct(form))
+            if matches!(&form.fields, latech_core::pdf_catalog::PdfAcroFormFields::Direct(fields) if fields.len() == 2)
+                && form.need_appearances == Some(true)
+    ));
+    let pdf = render(direct);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let annotations = annotation_ids(&objects, pages[0]);
+    assert_eq!(annotations.len(), 2, "{objects:?}");
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog");
+    assert!(
+        catalog.contains(&format!(
+            "/AcroForm << /Fields [ {} 0 R {} 0 R ] /NeedAppearances true >>",
+            annotations[0], annotations[1]
+        )),
+        "{catalog}"
+    );
+
+    let indirect_fields = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\pdfobj reserveobjnum \edef\fields{\the\pdflastobj}
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Btn /T (first)}%
+  \xdef\first{\the\pdflastannot}%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Btn /T (second)}%
+  \xdef\second{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+\immediate\pdfobj useobjnum \fields {[\first\space 0 R \second\space 0 R]}
+\pdfcatalog {/AcroForm << /Fields \fields\space 0 R /NeedAppearances false >>}
+\end"#;
+    let pdf = render(indirect_fields);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let annotations = annotation_ids(&objects, pages[0]);
+    assert_eq!(annotations.len(), 2, "{objects:?}");
+    let fields_id = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            (compact(body) == format!("[{} 0 R {} 0 R]", annotations[0], annotations[1]))
+                .then_some(id)
+        })
+        .expect("relocated indirect fields array");
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog");
+    assert!(
+        catalog.contains(&format!(
+            "/AcroForm << /Fields {fields_id} 0 R /NeedAppearances false >>"
+        )),
+        "{catalog}"
+    );
+
+    let indirect_form = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\pdfobj reserveobjnum \edef\form{\the\pdflastobj}
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Btn /T (field)}%
+  \xdef\field{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+\immediate\pdfobj useobjnum \form {<< /Fields [\field\space 0 R] /NeedAppearances true >>}
+\pdfcatalog {/AcroForm \form\space 0 R}
+\end"#;
+    let pdf = render(indirect_form);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let annotations = annotation_ids(&objects, pages[0]);
+    assert_eq!(annotations.len(), 1, "{objects:?}");
+    let form_id = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            let body = compact(body);
+            (body.contains(&format!("/Fields [ {} 0 R ]", annotations[0]))
+                || body.contains(&format!("/Fields [{} 0 R]", annotations[0])))
+            .then_some(id)
+            .filter(|_| body.contains("/NeedAppearances true"))
+        })
+        .expect("relocated indirect AcroForm object");
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog");
+    assert!(
+        catalog.contains(&format!("/AcroForm {form_id} 0 R")),
+        "{catalog}"
+    );
+}
+
+#[test]
+fn acro_form_catalog_validates_fields_and_references() {
+    let base = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Btn /T (field)}%
+  \xdef\field{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+"#;
+    for (body, expected) in [
+        (
+            r"\pdfcatalog{/AcroForm 42}",
+            "PDF catalog /AcroForm requires a dictionary or indirect reference",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << >>}",
+            "PDF AcroForm requires /Fields",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << /Fields [\field\space 0 R] /Bogus 1 >>}",
+            "unsupported or invalid PDF AcroForm entry /Bogus",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << /Fields 42 >>}",
+            "PDF AcroForm /Fields requires an array or indirect reference",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << /Fields [\field\space 0 R] /NeedAppearances 1 >>}",
+            "PDF AcroForm /NeedAppearances requires a boolean",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << /Fields [] >>}",
+            "PDF AcroForm /Fields requires 1..=4096 field references",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << /Fields [\field] >>}",
+            "PDF AcroForm /Fields entries require indirect field references",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << /Fields [\field\space 1 R] >>}",
+            "PDF AcroForm /Fields entry requires generation zero",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << /Fields [\field\space 0 R \field\space 0 R] >>}",
+            "PDF AcroForm /Fields repeats field reference",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << /Fields [\field\space 0 R] >>}
+\pdfcatalog{/AcroForm << /Fields [\field\space 0 R] >>}",
+            "duplicate PDF catalog /AcroForm",
+        ),
+    ] {
+        let source = format!("{base}{body}\\end");
+        let error = execution_error(&source);
+        assert!(error.contains(expected), "{body}: {error}");
+    }
+
+    for (extra, body, expected) in [
+        (
+            r#"\pdfobj reserveobjnum \edef\bad{\the\pdflastobj}
+\immediate\pdfobj useobjnum \bad {42}"#,
+            r"\pdfcatalog{/AcroForm \bad\space 0 R}",
+            "PDF AcroForm object requires a dictionary",
+        ),
+        (
+            r#"\pdfobj reserveobjnum \edef\fields{\the\pdflastobj}
+\immediate\pdfobj useobjnum \fields {42}"#,
+            r"\pdfcatalog{/AcroForm << /Fields \fields\space 0 R >>}",
+            "PDF AcroForm /Fields object requires an array",
+        ),
+        (
+            r"\pdfobj reserveobjnum \edef\other{\the\pdflastobj}
+\immediate\pdfobj useobjnum \other {42}",
+            r"\pdfcatalog{/AcroForm << /Fields [\other\space 0 R] >>}",
+            "does not describe an emitted annotation",
+        ),
+        (
+            "",
+            r"\pdfcatalog{/AcroForm << /Fields [99 0 R] >>}",
+            "PDF reference 99 0 R does not describe an emitted annotation",
+        ),
+        (
+            "",
+            r"\pdfcatalog{/AcroForm << /Fields \field\space 0 R >>}",
+            "/AcroForm /Fields reference",
+        ),
+    ] {
+        let source = format!("{base}{extra}\n{body}\n\\end");
+        let error = render_error(&source);
+        assert!(error.contains(expected), "{body}: {error}");
+    }
+}
+
+#[test]
+fn text_rendering_mode_literal_emits_ocg_colorlink_clipping_sequence() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=200bp \pdfpageheight=100bp
+\pdfhorigin=10bp \pdfvorigin=10bp
+\def\space{ }
+\shipout\hbox{%
+  \pdfliteral page{q 7 Tr}%
+  \pdfliteral page{-88888 -88888 99999 99999 re f}%
+  \pdfliteral page{0 1 0 0 k 0 1 0 0 K}%
+  \pdfliteral page{-88888 -88888 99999 99999 re f}%
+  \pdfliteral page{0 g 0 G}%
+  \pdfliteral page{0 Tr Q}%
+  \vrule width 1pt height 1pt}
+\end"#;
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let page = &objects[&pages[0]];
+    let content_id = parse_reference_after(page, "/Contents ");
+    let content = &objects[&content_id];
+    let expected = [
+        "q 7 Tr",
+        "-88888 -88888 99999 99999 re f",
+        "0 1 0 0 k 0 1 0 0 K",
+        "0 g 0 G",
+        "0 Tr Q",
+    ];
+    let mut offset = 0;
+    for text in expected {
+        let position = content[offset..]
+            .find(text)
+            .unwrap_or_else(|| panic!("missing {text:?} in {content}"))
+            + offset;
+        assert!(position >= offset, "{content}");
+        offset = position + text.len();
+    }
+
+    for literal in [
+        "Tr", "7.5 Tr", "8 Tr", "-1 Tr", "0 1 Tr", "7 7 Tr", "q 7 Tr",
+    ] {
+        let source = format!(
+            r"\catcode123=1 \catcode125=2 \pdfoutput=1
+\shipout\hbox{{\pdfliteral page{{{literal}}}\vrule width 1pt height 1pt}}\end"
+        );
+        let error = render_error(&source);
+        assert!(
+            error.contains("unsupported or malformed \\pdfliteral drawing operator")
+                || error.contains("unmatched q in \\pdfliteral"),
+            "{literal}: {error}"
+        );
+    }
+}

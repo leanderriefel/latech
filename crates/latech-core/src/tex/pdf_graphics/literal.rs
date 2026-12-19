@@ -247,6 +247,9 @@ impl PdfLiteral {
                 ("d", 1) => State,
                 ("M", 1) if operands[0] >= 1. => State,
                 ("J" | "j", 1) if matches!(operands[0], 0. | 1. | 2.) => State,
+                ("Tr", 1) if (0. ..=7.).contains(&operands[0]) && operands[0].fract() == 0. => {
+                    State
+                }
                 _ => return Err(INVALID.into()),
             };
             apply(op)?;
@@ -891,6 +894,39 @@ mod tests {
             "/Span <</Custom 1.2.3>> BDC",
         ] {
             assert!(marked_starts(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn text_rendering_mode_is_a_bounded_state_operator() {
+        let valid = PdfLiteral {
+            mode: PdfLiteralMode::Page,
+            text: "q 7 Tr -88888 -88888 99999 99999 re f 0 Tr Q".into(),
+        };
+        let mut states = 0;
+        valid
+            .visit(|op| {
+                if matches!(op, PdfLiteralOp::State) {
+                    states += 1;
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(states, 2);
+
+        for text in ["0 Tr", "7 Tr", "7 Tr 0 Tr Q"] {
+            let valid = PdfLiteral {
+                mode: PdfLiteralMode::Page,
+                text: text.into(),
+            };
+            assert!(valid.visit(|_| Ok(())).is_ok(), "{text}");
+        }
+        for text in ["Tr", "7.5 Tr", "8 Tr", "-1 Tr", "0 1 Tr", "7 7 Tr"] {
+            let invalid = PdfLiteral {
+                mode: PdfLiteralMode::Page,
+                text: text.into(),
+            };
+            assert!(invalid.visit(|_| Ok(())).is_err(), "{text}");
         }
     }
 }

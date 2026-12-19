@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct SourceObjects {
     bodies: Vec<ShippedPdfObject>,
     links: BTreeSet<u32>,
+    annotations: BTreeSet<u32>,
     page_refs: BTreeMap<u32, usize>,
     pub graphics: BTreeMap<u32, SourceImage>,
     pub font_attributes: BTreeMap<u16, PdfEntries>,
@@ -27,6 +28,7 @@ impl SourceObjects {
     pub fn is_empty(&self) -> bool {
         self.bodies.is_empty()
             && self.links.is_empty()
+            && self.annotations.is_empty()
             && self.page_refs.is_empty()
             && self.graphics.is_empty()
             && self.font_attributes.is_empty()
@@ -39,7 +41,10 @@ impl SourceObjects {
             .or_else(|| self.font_attributes.values().find_map(PdfEntries::origin))
     }
 
-    pub fn take(engine: &mut TexEngine<'_>) -> Result<Self, CompileError> {
+    pub fn take(
+        engine: &mut TexEngine<'_>,
+        catalog: Option<&PdfCatalog>,
+    ) -> Result<Self, CompileError> {
         let bodies = engine.take_pdf_objects();
         let font_attributes = engine.take_pdf_font_attributes();
         let map = engine.source_map();
@@ -185,11 +190,13 @@ impl SourceObjects {
                 links.insert(id);
             }
         };
+        let mut annotations = BTreeSet::new();
         for page in engine.shipped_pages() {
             for mark in page.pdf_marks() {
                 let ShippedPdfMark::Annotation { annotation, .. } = mark else {
                     continue;
                 };
+                annotations.insert(annotation.source_id);
                 for id in annotation.entries.references() {
                     register_annotation_reference(id);
                 }
@@ -205,9 +212,15 @@ impl SourceObjects {
                 }
             }
         }
+        if let Some(catalog) = catalog {
+            for id in catalog.annotation_references() {
+                register_annotation_reference(id);
+            }
+        }
         Ok(Self {
             bodies,
             links,
+            annotations,
             page_refs,
             graphics,
             font_attributes,
@@ -260,6 +273,7 @@ impl SourceObjects {
                 .map(|object| (object.id, &object.body))
                 .collect(),
             page_sources: self.page_refs.clone(),
+            annotations: &self.annotations,
         })
     }
 }
@@ -346,6 +360,7 @@ pub(super) struct NumberedObjects<'a> {
     mask_members: BTreeSet<*const ShippedForm>,
     by_id: BTreeMap<u32, &'a PdfObject>,
     page_sources: BTreeMap<u32, usize>,
+    annotations: &'a BTreeSet<u32>,
 }
 
 impl NumberedObjects<'_> {
@@ -387,6 +402,16 @@ impl NumberedObjects<'_> {
             .get(&id)
             .copied()
             .ok_or_else(|| unknown_reference(id))
+    }
+
+    /// Resolve a generation-zero reference to an emitted annotation source ID.
+    pub(super) fn resolve_annotation(&self, source: u32) -> Result<u32, String> {
+        if !self.annotations.contains(&source) {
+            return Err(format!(
+                "PDF reference {source} 0 R does not describe an emitted annotation"
+            ));
+        }
+        self.resolve(source)
     }
 
     pub(super) fn page_index(&self, source: u32) -> Option<usize> {

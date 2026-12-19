@@ -471,8 +471,52 @@ pub(crate) struct LinkAttributes {
     pub action_next: Vec<PdfActionStep>,
 }
 
+impl LinkAttributes {
+    /// Merge keys from a `\pdfstartlink user{}` dictionary into `attr{}` values.
+    pub(crate) fn merge_user(&mut self, user: Self) -> Result<(), String> {
+        fn merge<T>(
+            slot: &mut Option<T>,
+            incoming: Option<T>,
+            name: &'static str,
+        ) -> Result<(), String> {
+            if incoming.is_some() && slot.is_some() {
+                return Err(format!(
+                    "PDF link attribute /{name} conflicts between attr and user"
+                ));
+            }
+            if incoming.is_some() {
+                *slot = incoming;
+            }
+            Ok(())
+        }
+        merge(&mut self.border, user.border, "Border")?;
+        merge(&mut self.color, user.color, "C")?;
+        merge(&mut self.highlight, user.highlight, "H")?;
+        merge(&mut self.flags, user.flags, "F")?;
+        merge(&mut self.contents, user.contents, "Contents")?;
+        merge(&mut self.struct_parent, user.struct_parent, "StructParent")?;
+        if user.target.is_some() {
+            if self.target.is_some() {
+                return Err("PDF link attribute /A conflicts between attr and user".into());
+            }
+            self.target = user.target;
+            self.action_structure = user.action_structure;
+            self.action_next = user.action_next;
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn link_attributes(bytes: &[u8], budget: &mut Budget) -> PdfResult<LinkAttributes> {
     let attributes = Syntax::new(bytes, 0).attribute_entries(budget)?;
+    parse_link_attributes(attributes, "PDF link action reference", None)
+}
+
+fn parse_link_attributes(
+    attributes: Dictionary<SourceRef>,
+    action_reference_label: &str,
+    invalid_action_message: Option<&'static str>,
+) -> PdfResult<LinkAttributes> {
     let mut link = LinkAttributes {
         target: None,
         border: None,
@@ -526,8 +570,13 @@ pub(crate) fn link_attributes(bytes: &[u8], budget: &mut Budget) -> PdfResult<Li
             (b"A", Value::Ref(reference)) => {
                 link.target = Some(PdfLinkTarget::ActionObject(source_object_ref(
                     *reference,
-                    "PDF link action reference",
+                    action_reference_label,
                 )?));
+            }
+            (b"A", _) => {
+                return Err(invalid_action_message
+                    .unwrap_or("unsupported or repeated PDF link attribute /A")
+                    .into());
             }
             _ => {
                 return Err(format!(
@@ -561,45 +610,23 @@ pub(crate) fn link(
     }
 }
 
-pub(crate) struct UserAction {
-    pub target: PdfLinkTarget,
-    pub action_structure: Option<PdfActionStructureDestination>,
-    pub next: Vec<PdfActionStep>,
-    pub flags: Option<u32>,
-}
-
-pub(crate) fn user_action(bytes: &[u8], budget: &mut Budget) -> PdfResult<Option<UserAction>> {
+pub(crate) fn user_action(bytes: &[u8], budget: &mut Budget) -> PdfResult<Option<LinkAttributes>> {
     let annotation = Syntax::new(bytes, 0).attribute_entries(budget)?;
     if annotation.entries().is_empty() {
         return Ok(None);
     }
-    let flags = annotation.get(b"F").map(flags).transpose()?;
-    if annotation.entries().len() != 2 + usize::from(flags.is_some())
-        || !annotation.is_name(b"Subtype", b"Link")
-    {
+    if !annotation.is_name(b"Subtype", b"Link") || annotation.get(b"A").is_none() {
         return Err("expected /Subtype /Link and /A in PDF user action".into());
     }
-    let (target, action_structure, next) = match annotation.get(b"A") {
-        Some(Value::Dict(action)) => {
-            let action = action_target(action)?;
-            (action.target, action.structure, action.next)
-        }
-        Some(Value::Ref(reference)) => (
-            PdfLinkTarget::ActionObject(source_object_ref(
-                *reference,
-                "PDF user action reference",
-            )?),
-            None,
-            Vec::new(),
-        ),
-        _ => return Err("missing /A dictionary in PDF user action".into()),
-    };
-    Ok(Some(UserAction {
-        target,
-        action_structure,
-        next,
-        flags,
-    }))
+    let attributes = parse_link_attributes(
+        annotation,
+        "PDF user action reference",
+        Some("missing /A dictionary in PDF user action"),
+    )?;
+    if attributes.target.is_none() {
+        return Err("expected /Subtype /Link and /A in PDF user action".into());
+    }
+    Ok(Some(attributes))
 }
 
 pub(super) fn source_object_ref(reference: SourceRef, label: &str) -> PdfResult<u32> {

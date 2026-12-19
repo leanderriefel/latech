@@ -245,13 +245,15 @@ pub fn execute_source(engine: &mut TexEngine<'_>) -> Result<SourceExecution, Pro
                 ));
             }
         }
-        SourceObjects::take(engine)
+        let catalog = engine.take_pdf_catalog();
+        let objects = SourceObjects::take(engine, catalog.as_deref())?;
+        Ok((objects, catalog))
     })();
     match result {
-        Ok(objects) => {
+        Ok((objects, catalog)) => {
             let mut pages = SourcePdfPages::new(engine.take_shipped_pages());
             pages.settings = crate::PdfSettings {
-                catalog: engine.take_pdf_catalog(),
+                catalog,
                 info: engine.take_pdf_info(),
                 outlines: engine.take_pdf_outlines(),
                 objects,
