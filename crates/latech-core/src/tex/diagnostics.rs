@@ -332,12 +332,22 @@ impl TexEngine<'_> {
             .sum()
     }
 
+    fn print_diagnostic(&self, text: &str, newlinechar: i64, byte_print: bool) -> String {
+        print_diagnostic_with_breaks(
+            text,
+            newlinechar,
+            byte_print,
+            self.runtime.max_print_line,
+            |_| true,
+        )
+    }
+
     pub(super) fn queue_execution_diagnostic_trace(
         &mut self,
         text: String,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        let text = print_diagnostic(
+        let text = self.print_diagnostic(
             &text,
             self.integer_parameters[5],
             self.diagnostic_byte_print(),
@@ -1821,7 +1831,7 @@ impl TexEngine<'_> {
             VsplitError::InfiniteShrink => {
                 let message = "Infinite glue shrinkage found in box being split";
                 if self.count_value(super::parameters::IGNORE_PRIMITIVE_ERROR) & 1 != 0 {
-                    let text = print_diagnostic(
+                    let text = self.print_diagnostic(
                         &format!("ignored: {message}"),
                         self.integer_parameters[5],
                         self.diagnostic_byte_print(),
@@ -2006,7 +2016,7 @@ impl TexEngine<'_> {
             let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
                 self.source_map.error(
                     origin,
-                    print_diagnostic(
+                    self.print_diagnostic(
                         &format!("! {message}."),
                         newline,
                         self.diagnostic_byte_print(),
@@ -2032,7 +2042,7 @@ impl TexEngine<'_> {
         force_online: bool,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        let text = print_diagnostic(
+        let text = self.print_diagnostic(
             &text,
             self.integer_parameters[5],
             self.diagnostic_byte_print(),
@@ -2629,7 +2639,7 @@ impl TexEngine<'_> {
         } else {
             None
         };
-        let mut text = print_diagnostic(&format!("! {message}."), newlinechar, byte_print);
+        let mut text = self.print_diagnostic(&format!("! {message}."), newlinechar, byte_print);
         if !text.ends_with('\n') {
             text.push('\n');
         }
@@ -2641,12 +2651,12 @@ impl TexEngine<'_> {
             // the context already supplies the line break.
             context.pop();
         }
-        text.push_str(&print_diagnostic(&context, newlinechar, byte_print));
+        text.push_str(&self.print_diagnostic(&context, newlinechar, byte_print));
         let mut help_origin = None;
         if let Some((origin, help)) = custom_help {
             help_origin = Some(origin);
             let help = diagnostic_literal_lf(help, newlinechar);
-            text.push_str(&print_diagnostic(&help, newlinechar, byte_print));
+            text.push_str(&self.print_diagnostic(&help, newlinechar, byte_print));
             text.push('\n');
         } else if !limit_reached {
             let help = builtin_help.unwrap_or(if recovery.long_help_seen {
@@ -2658,7 +2668,7 @@ impl TexEngine<'_> {
                 if !text.ends_with('\n') {
                     text.push('\n');
                 }
-                text.push_str(&print_diagnostic(line, newlinechar, byte_print));
+                text.push_str(&self.print_diagnostic(line, newlinechar, byte_print));
             }
             text.push('\n');
             recovery.long_help_seen |= explicit;
@@ -2774,6 +2784,7 @@ impl TexEngine<'_> {
             &text,
             self.integer_parameters[5],
             self.diagnostic_byte_print(),
+            self.runtime.max_print_line,
             |offset| offset >= meaning_end || Some(offset) == meaning_break,
         );
         self.charge_printed_diagnostic(text.len(), origin)?;
@@ -2809,8 +2820,8 @@ impl TexEngine<'_> {
         self.append_diagnostic_context(&mut report, origin)?;
         let newlinechar = self.integer_parameters[5];
         let byte_print = self.diagnostic_byte_print();
-        let report = print_diagnostic(&report, newlinechar, byte_print);
-        let body = print_diagnostic(&body, newlinechar, byte_print);
+        let report = self.print_diagnostic(&report, newlinechar, byte_print);
+        let body = self.print_diagnostic(&body, newlinechar, byte_print);
         self.charge_printed_diagnostic(body.len() + report.len(), origin)?;
         if log_only {
             self.queue_log_write(origin, format!("TeX diagnostic (log): {body}"))?;
@@ -2864,7 +2875,7 @@ impl TexEngine<'_> {
         line.extend(self.input_mode.characters(name));
         line.push_str(quote);
         line.push_str("'.");
-        let text = print_diagnostic(
+        let text = self.print_diagnostic(
             &line,
             self.integer_parameters[5],
             self.diagnostic_byte_print(),
@@ -2902,7 +2913,7 @@ impl TexEngine<'_> {
                 "TeX shipout: "
             };
         let newline = self.integer_parameters[5];
-        let text = print_diagnostic(&number, newline, self.diagnostic_byte_print());
+        let text = self.print_diagnostic(&number, newline, self.diagnostic_byte_print());
         self.charge_printed_diagnostic(text.len(), origin)?;
         let closing = if newline == i64::from(b']') {
             "\n"
@@ -2950,7 +2961,7 @@ impl TexEngine<'_> {
     }
 
     fn report_box_log(&mut self, body: String, origin: Origin) -> Result<(), CompileError> {
-        let text = print_diagnostic(
+        let text = self.print_diagnostic(
             &body,
             self.integer_parameters[5],
             self.diagnostic_byte_print(),
@@ -3567,14 +3578,11 @@ fn append_context_lines(
     }
 }
 
-fn print_diagnostic(text: &str, newlinechar: i64, byte_print: bool) -> String {
-    print_diagnostic_with_breaks(text, newlinechar, byte_print, |_| true)
-}
-
 fn print_diagnostic_with_breaks(
     text: &str,
     newlinechar: i64,
     byte_print: bool,
+    line_width: usize,
     structural_break: impl Fn(usize) -> bool,
 ) -> String {
     let mut out = String::new();
@@ -3589,7 +3597,7 @@ fn print_diagnostic_with_breaks(
         for &ch in &sequence[..length] {
             out.push(ch);
             column += 1;
-            if column == ERROR_LINE {
+            if column == line_width {
                 out.push('\n');
                 column = 0;
             }

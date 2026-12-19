@@ -66,6 +66,7 @@ pub(crate) fn replay(mut args: impl Iterator<Item = OsString>) -> Result<ExitCod
             return Ok(ExitCode::FAILURE);
         }
     };
+    crate::apply_print_layout(&mut engine)?;
     limits.set_token_budget(&mut engine)?;
     if let Some(mode) = interaction {
         engine.enable_error_recovery(mode)?;

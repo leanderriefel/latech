@@ -5,8 +5,6 @@ use super::{InputFrame, TexEngine};
 use crate::{CompileError, Origin};
 use std::path::Path;
 
-pub(super) const LINE_WIDTH: usize = 79;
-
 pub(super) enum Boundary<'a> {
     Open(&'a str),
     Close,
@@ -23,10 +21,10 @@ impl<'a> Boundary<'a> {
         }
     }
 
-    pub(super) fn write_line(&self, text: &mut String) {
+    pub(super) fn write_line(&self, text: &mut String, line_width: usize) {
         let (punctuation, name) = self.parts(0);
         for (index, ch) in punctuation.chars().chain(name.chars()).enumerate() {
-            if index != 0 && index % LINE_WIDTH == 0 {
+            if index != 0 && index % line_width == 0 {
                 text.push('\n');
             }
             text.push(ch);

@@ -212,14 +212,19 @@ impl TexEngine<'_> {
             .transpose()?;
         let file;
         let inline;
+        let mut embedded_name = None;
         let data = if body.file {
             let requested = self.pdf_object_filename(&body.tokens, origin)?;
             file = self.pdf_object_file(&requested, body.parent, origin)?;
+            embedded_name = Some(requested);
             file.as_ref()
         } else {
             inline = self.whatsit_bytes(&body.tokens, origin)?;
             inline.as_slice()
         };
+        if let Some(name) = embedded_name {
+            self.queue_inline_fragment(origin, &format!("<<{name}>>"))?;
+        }
         let compression = self.pdf_stream_compression();
         let body = match attributes {
             Some(attributes) => PdfObject::stream_with_budget(

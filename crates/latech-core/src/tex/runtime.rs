@@ -318,6 +318,7 @@ pub(super) struct State {
     // TeX keeps the mode outside eqtb, so neither groups nor globaldefs restore it.
     interaction_mode: TexInteractionMode,
     pub(super) code_limits: TexCodeLimits,
+    pub(super) max_print_line: usize,
     pub(super) error_recovery: Option<ErrorRecovery>,
     // This timestamp is job metadata, independent from mutable TeX registers.
     // The creation date retains the precision and zone supplied by the host.
@@ -349,6 +350,7 @@ impl Default for State {
             stop_token: None,
             interaction_mode: TexInteractionMode::default(),
             code_limits: TexCodeLimits::default(),
+            max_print_line: 79,
             error_recovery: None,
             creation_date,
             read_creation_date: false,
@@ -396,6 +398,7 @@ impl State {
             stop_token: self.stop_token,
             interaction_mode: self.interaction_mode,
             code_limits: self.code_limits,
+            max_print_line: self.max_print_line,
             error_recovery: self.error_recovery,
             creation_date: self.creation_date.clone(),
             read_creation_date: self.read_creation_date,
@@ -412,6 +415,7 @@ impl State {
             native_bootstrap: false,
             interaction_mode: self.interaction_mode,
             code_limits: self.code_limits,
+            max_print_line: self.max_print_line,
             ..Self::default()
         }
     }
@@ -429,6 +433,21 @@ impl TexEngine<'_> {
 
     pub fn code_limits(&self) -> TexCodeLimits {
         self.runtime.code_limits
+    }
+
+    /// Configure TeX's maximum printed line width before execution. The
+    /// default is 79 columns; values match TeX's lower bound and remain
+    /// bounded so diagnostics cannot request unbounded formatting work.
+    pub fn set_max_print_line(&mut self, width: usize) -> Result<(), &'static str> {
+        if !(60..=1_000_000).contains(&width) {
+            return Err("max_print_line must be between 60 and 1000000");
+        }
+        self.runtime.max_print_line = width;
+        Ok(())
+    }
+
+    pub(super) fn max_print_line(&self) -> usize {
+        self.runtime.max_print_line
     }
 
     pub(super) fn max_register_index(&self) -> u16 {

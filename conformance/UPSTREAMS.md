@@ -118,19 +118,22 @@ declared pinned amsmath and tools dependency packages. The
 pinned cyrillic configuration with its generated DocStrip files. Other
 configurations remain inventory-only.
 
-Four `l3build-latex2e-latex-lab` profiles cover the default
+Ten `l3build-latex2e-latex-lab` profiles cover the default
 `required/latex-lab` configuration and `config-footnote.lua`,
-`config-math.lua`, and `config-block.lua`. They extract the pinned latex-lab,
-amsmath, tools, and graphics DocStrip packages, stage the base
+`config-math.lua`, `config-block.lua`, `config-sec.lua`,
+`config-table-pdftex.lua`, `config-float.lua`, `config-bib.lua`,
+`config-minipage.lua`, and `config-toc.lua`. They extract the pinned
+latex-lab, amsmath, tools, and graphics DocStrip packages, stage the base
 `checksuppfiles` set with `supp-pdf.mkii` and the pinned tagpdf,
-pdfmanagement, and mwe trees, and include the math test support directory.
-Fifteen reviewed cases record complete normalized `.tlg` passes, case-local
-`.aux` grants for fourteen, evaluated-typeset replay for twelve, final-pass
-comparison for ten, and explicit `pdf_output` PDF-mode initialization for
-eight. Those eight stage the pinned `pdftexconfig.tex` and add the supplied
-`public/pdftex` metric directory; both engines load the PDF configuration and
-kernel, with `--pdftex-compat` on the native side. Other latex-lab
-configurations remain inventory-only.
+pdfmanagement, and mwe trees, and include the math, bib, and toc test support
+directories. Fifty-three reviewed cases match complete normalized `.tlg` baselines,
+case-local output grants for 52, evaluated-typeset replay for 50,
+final-pass comparison for 48, explicit `pdf_output` PDF-mode initialization
+for 46, and reviewed diagnostic exits for four. Those 46 stage the pinned
+`pdftexconfig.tex` and add the supplied `public/pdftex` metric directory; both
+engines load the PDF configuration and kernel, with `--pdftex-compat` on the
+native side, and execute with the reviewed `max_print_line=9999` layout
+environment. Other latex-lab configurations remain inventory-only.
 
 The `l3build-latex2e-amsmath` adapter uses the same transcript and exit-mode
 checks under AMSMath's default pdfTeX configuration. Its catalog records the

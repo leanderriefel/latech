@@ -71,6 +71,18 @@ impl ExecutionLimits {
     }
 }
 
+pub(crate) fn apply_print_layout(engine: &mut TexEngine<'_>) -> Result<(), Box<dyn Error>> {
+    if let Some(value) = env::var_os("max_print_line") {
+        let width = value
+            .to_str()
+            .ok_or("max_print_line is not UTF-8")?
+            .parse::<usize>()
+            .map_err(|_| "max_print_line must be a positive integer")?;
+        engine.set_max_print_line(width)?;
+    }
+    Ok(())
+}
+
 fn parse_interaction_option(
     option: &str,
     args: &mut impl Iterator<Item = OsString>,
@@ -275,6 +287,7 @@ fn run_source_format(
         &initialization_path.to_string_lossy(),
         &mut initialization_files,
     );
+    apply_print_layout(&mut engine)?;
     limits.set_initial_codes(&mut engine)?;
     engine.enable_format_capture()?;
     limits.set_token_budget(&mut engine)?;
@@ -348,6 +361,7 @@ fn run_source_format(
             return Ok(ExitCode::FAILURE);
         }
     };
+    apply_print_layout(&mut engine)?;
     limits.set_token_budget(&mut engine)?;
     if let Some(mode) = interaction {
         engine.enable_error_recovery(mode)?;
@@ -856,6 +870,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         } else {
             TexEngine::with_provider(&source, &absolute.to_string_lossy(), &mut files)
         };
+        apply_print_layout(&mut engine)?;
         limits.set_initial_codes(&mut engine)?;
         limits.set_token_budget(&mut engine)?;
         if let Some(mode) = interaction {

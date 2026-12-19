@@ -4,7 +4,7 @@
 //! owns the resource/option lifecycle; it never scans ahead through their code.
 
 use super::format_io::{Decoder, Encoder, MAX_COLLECTION, Result as FormatResult};
-use super::input_transcript::{Boundary, LINE_WIDTH};
+use super::input_transcript::Boundary;
 use super::*;
 
 const MAX_RESOURCES: usize = 256;
@@ -14,6 +14,7 @@ const MAX_WARNINGS: usize = 256;
 const MAX_INITIALIZATION_WARNINGS: usize = 4_096;
 const MAX_LOG_WRITES: usize = 4_096;
 const MAX_NOTICE_BYTES: usize = 16 * 1024 * 1024;
+const WRITE_LOG_PREFIX: &str = "TeX write (log): ";
 const KERNEL_DATE: u32 = 20261013;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -160,6 +161,7 @@ struct ExecutionNotices {
     warnings: usize,
     log_writes: usize,
     bytes: usize,
+    inline_open: bool,
 }
 
 impl ExecutionNotices {
@@ -194,6 +196,46 @@ impl ExecutionNotices {
             diagnostic,
         });
         self.bytes += bytes;
+        self.inline_open = false;
+        Ok(())
+    }
+
+    fn push_inline(
+        &mut self,
+        source_map: &SourceMap,
+        origin: Origin,
+        text: String,
+    ) -> Result<(), CompileError> {
+        self.push(
+            NoticeKind::LogOnly,
+            source_map,
+            origin,
+            format!("{WRITE_LOG_PREFIX}{text}"),
+        )?;
+        self.inline_open = true;
+        Ok(())
+    }
+
+    fn append_inline(
+        &mut self,
+        source_map: &SourceMap,
+        origin: Origin,
+        text: &str,
+    ) -> Result<(), CompileError> {
+        let Some(last) = self.pending.last_mut() else {
+            return self.push_inline(source_map, origin, text.to_owned());
+        };
+        if text.len() > MAX_NOTICE_BYTES - self.bytes {
+            return Err(
+                source_map.error(origin, "TeX execution notices exceed the 16 MiB job budget")
+            );
+        }
+        last.diagnostic
+            .message
+            .try_reserve(text.len())
+            .map_err(|_| source_map.error(origin, "could not allocate TeX execution notices"))?;
+        last.diagnostic.message.push_str(text);
+        self.bytes += text.len();
         Ok(())
     }
 
@@ -203,6 +245,7 @@ impl ExecutionNotices {
         origin: Origin,
         boundary: Boundary<'_>,
         interaction: u8,
+        line_width: usize,
     ) -> Result<(), CompileError> {
         let kind = NoticeKind::Input(interaction);
         let prefix = if interaction == crate::TexInteractionMode::Batch as u8 {
@@ -210,6 +253,36 @@ impl ExecutionNotices {
         } else {
             "TeX input: "
         };
+        if self.inline_open
+            && let Some(last) = self.pending.last_mut()
+        {
+            let content = last
+                .diagnostic
+                .message
+                .strip_prefix(WRITE_LOG_PREFIX)
+                .unwrap_or(&last.diagnostic.message);
+            let column = content
+                .rsplit('\n')
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .count();
+            let (punctuation, name) = boundary.parts(column);
+            let appended = punctuation.len() + name.chars().count();
+            if column + appended <= line_width && appended <= MAX_NOTICE_BYTES - self.bytes {
+                last.diagnostic.message.try_reserve(appended).map_err(|_| {
+                    source_map.error(origin, "could not allocate TeX execution notices")
+                })?;
+                last.diagnostic.message.push_str(punctuation);
+                last.diagnostic.message.push_str(name);
+                self.bytes += appended;
+                if matches!(boundary, Boundary::Close | Boundary::EndJob) {
+                    self.inline_open = false;
+                }
+                return Ok(());
+            }
+            self.inline_open = false;
+        }
         let count = self.drained + self.pending.len();
         if source_map
             .recovered_errors
@@ -225,7 +298,7 @@ impl ExecutionNotices {
                 .chars()
                 .count();
             let (punctuation, name) = boundary.parts(column);
-            if column + punctuation.len() + name.chars().count() <= LINE_WIDTH
+            if column + punctuation.len() + name.chars().count() <= line_width
                 && punctuation.len() + name.len() <= text.capacity() - text.len()
             {
                 text.push_str(punctuation);
@@ -236,8 +309,8 @@ impl ExecutionNotices {
 
         // Reserve room for appending the remainder of the current printed line.
         let mut text = String::new();
-        boundary.write_line(&mut text);
-        let mut message = String::with_capacity(prefix.len() + text.len() + LINE_WIDTH * 4);
+        boundary.write_line(&mut text, line_width);
+        let mut message = String::with_capacity(prefix.len() + text.len() + line_width * 4);
         message.push_str(prefix);
         message.push_str(&text);
         self.push(kind, source_map, origin, message)
@@ -329,6 +402,7 @@ impl State {
     pub(super) fn take_notices(&mut self) -> Vec<QueuedNotice> {
         let notices = std::mem::take(&mut self.notices.pending);
         self.notices.drained += notices.len();
+        self.notices.inline_open = false;
         notices
     }
 
@@ -924,6 +998,22 @@ impl TexEngine<'_> {
             .push(NoticeKind::LogOnly, &self.source_map, origin, message)
     }
 
+    pub(super) fn queue_inline_fragment(
+        &mut self,
+        origin: Origin,
+        text: &str,
+    ) -> Result<(), CompileError> {
+        if self.latex.notices.inline_open && !self.latex.notices.pending.is_empty() {
+            self.latex
+                .notices
+                .append_inline(&self.source_map, origin, text)
+        } else {
+            self.latex
+                .notices
+                .push_inline(&self.source_map, origin, text.to_owned())
+        }
+    }
+
     pub(super) fn queue_input_boundary(
         &mut self,
         origin: Origin,
@@ -934,6 +1024,7 @@ impl TexEngine<'_> {
             origin,
             boundary,
             self.runtime.format_interaction_mode(),
+            self.runtime.max_print_line,
         )
     }
 

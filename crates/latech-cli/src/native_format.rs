@@ -89,6 +89,7 @@ pub(super) fn capture(
         files.add_texmf_tree(Rc::clone(tree));
     }
     let mut engine = TexEngine::initialization_with_source(source, mode, &mut files)?;
+    super::apply_print_layout(&mut engine)?;
     limits.set_initial_codes(&mut engine)?;
     if pdftex_compat {
         engine.enable_pdftex_compatibility()?;

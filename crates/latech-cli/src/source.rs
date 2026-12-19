@@ -742,6 +742,7 @@ fn run_job(
                 }
                 engine
             };
+            crate::apply_print_layout(&mut engine)?;
             if let Some(mode) = config.input_mode {
                 engine.set_input_mode(mode)?;
             }

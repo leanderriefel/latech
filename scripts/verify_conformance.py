@@ -218,10 +218,13 @@ class RunnerContracts(unittest.TestCase):
             ("l3build-latex2e-latex-lab", "required/latex-lab/testfiles/gh-tagging998.lvt", "gh-tagging998.lvt"),
             ("l3build-latex2e-latex-lab", "required/latex-lab/testfiles/tlb-context-002.lvt", "tlb-context-002.lvt"),
             ("l3build-latex2e-latex-lab", "required/latex-lab/testfiles/gh-tagging994.lvt", "gh-tagging994.lvt"),
+            ("l3build-latex2e-latex-lab", "required/latex-lab/testfiles/tagging-gh34.lvt", "tagging-gh34.lvt"),
             ("l3build-latex2e-latex-lab-footnote", "required/latex-lab/testfiles-footnote/check-declarations.lvt", "check-declarations.lvt"),
+            ("l3build-latex2e-latex-lab-footnote", "required/latex-lab/testfiles-footnote/footnote-float-above.lvt", "footnote-float-above.lvt"),
             ("l3build-latex2e-latex-lab-math", "required/latex-lab/testfiles-math/mathcapture-003.lvt", "mathcapture-003.lvt"),
             ("l3build-latex2e-latex-lab-math", "required/latex-lab/testfiles-math/mathcapture-015.lvt", "mathcapture-015.lvt"),
             ("l3build-latex2e-latex-lab-math", "required/latex-lab/testfiles-math/mathcapture-016.lvt", "mathcapture-016.lvt"),
+            ("l3build-latex2e-latex-lab-math", "required/latex-lab/testfiles-math/mtag-005-intertext.lvt", "mtag-005-intertext.lvt"),
             ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/blocks-gh2015.lvt", "blocks-gh2015.lvt"),
             ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/blocks-quote-03.lvt", "blocks-quote-03.lvt"),
             ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/blocks-verse-01.lvt", "blocks-verse-01.lvt"),
@@ -229,6 +232,41 @@ class RunnerContracts(unittest.TestCase):
             ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/tagging-1276.lvt", "tagging-1276.lvt"),
             ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/tagging-1279.lvt", "tagging-1279.lvt"),
             ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/tagging-1328.lvt", "tagging-1328.lvt"),
+            ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/blocks-alltt.lvt", "blocks-alltt.lvt"),
+            ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/blocks-item-02.lvt", "blocks-item-02.lvt"),
+            ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/blocks-item-03.lvt", "blocks-item-03.lvt"),
+            ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/blocks-verbatim-02.lvt", "blocks-verbatim-02.lvt"),
+            ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/problem-blocks-tabbing.lvt", "problem-blocks-tabbing.lvt"),
+            ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/tagging-0730.lvt", "tagging-0730.lvt"),
+            ("l3build-latex2e-latex-lab-sec", "required/latex-lab/testfiles-sec/tagging-1521.lvt", "tagging-1521.lvt"),
+            ("l3build-latex2e-latex-lab-sec", "required/latex-lab/testfiles-sec/test-gh725-opt-arg.lvt", "test-gh725-opt-arg.lvt"),
+            ("l3build-latex2e-latex-lab-sec", "required/latex-lab/testfiles-sec/test-gh830-comma.lvt", "test-gh830-comma.lvt"),
+            ("l3build-latex2e-latex-lab-sec", "required/latex-lab/testfiles-sec/test-prefix.lvt", "test-prefix.lvt"),
+            ("l3build-latex2e-latex-lab-sec", "required/latex-lab/testfiles-sec/test-report-gh1984.lvt", "test-report-gh1984.lvt"),
+            ("l3build-latex2e-latex-lab-sec", "required/latex-lab/testfiles-sec/test-runin.lvt", "test-runin.lvt"),
+            ("l3build-latex2e-latex-lab-sec", "required/latex-lab/testfiles-sec/test-sec-running.lvt", "test-sec-running.lvt"),
+            ("l3build-latex2e-latex-lab-sec", "required/latex-lab/testfiles-sec/test-startsection-def.lvt", "test-startsection-def.lvt"),
+            ("l3build-latex2e-latex-lab-table-pdftex", "required/latex-lab/testfiles-table-pdftex/table-001.lvt", "table-001.lvt"),
+            ("l3build-latex2e-latex-lab-table-pdftex", "required/latex-lab/testfiles-table-pdftex/table-002.lvt", "table-002.lvt"),
+            ("l3build-latex2e-latex-lab-table-pdftex", "required/latex-lab/testfiles-table-pdftex/table-003.lvt", "table-003.lvt"),
+            ("l3build-latex2e-latex-lab-table-pdftex", "required/latex-lab/testfiles-table-pdftex/table-004-tabularx.lvt", "table-004-tabularx.lvt"),
+            ("l3build-latex2e-latex-lab-table-pdftex", "required/latex-lab/testfiles-table-pdftex/table-005.lvt", "table-005.lvt"),
+            ("l3build-latex2e-latex-lab-table-pdftex", "required/latex-lab/testfiles-table-pdftex/table-006-longtable.lvt", "table-006-longtable.lvt"),
+            ("l3build-latex2e-latex-lab-table-pdftex", "required/latex-lab/testfiles-table-pdftex/table-007-longtable.lvt", "table-007-longtable.lvt"),
+            ("l3build-latex2e-latex-lab-table-pdftex", "required/latex-lab/testfiles-table-pdftex/table-008-disable.lvt", "table-008-disable.lvt"),
+            ("l3build-latex2e-latex-lab-table-pdftex", "required/latex-lab/testfiles-table-pdftex/table-008-multi.lvt", "table-008-multi.lvt"),
+            ("l3build-latex2e-latex-lab-table-pdftex", "required/latex-lab/testfiles-table-pdftex/table-009.lvt", "table-009.lvt"),
+            ("l3build-latex2e-latex-lab-table-pdftex", "required/latex-lab/testfiles-table-pdftex/table-012-caption.lvt", "table-012-caption.lvt"),
+            ("l3build-latex2e-latex-lab-table-pdftex", "required/latex-lab/testfiles-table-pdftex/table-016-math.lvt", "table-016-math.lvt"),
+            ("l3build-latex2e-latex-lab-table-pdftex", "required/latex-lab/testfiles-table-pdftex/table-026-multirow.lvt", "table-026-multirow.lvt"),
+            ("l3build-latex2e-latex-lab-float", "required/latex-lab/testfiles-float/float-001.lvt", "float-001.lvt"),
+            ("l3build-latex2e-latex-lab-float", "required/latex-lab/testfiles-float/float-002.lvt", "float-002.lvt"),
+            ("l3build-latex2e-latex-lab-float", "required/latex-lab/testfiles-float/float-003.lvt", "float-003.lvt"),
+            ("l3build-latex2e-latex-lab-float", "required/latex-lab/testfiles-float/float-007-gh55.lvt", "float-007-gh55.lvt"),
+            ("l3build-latex2e-latex-lab-bib", "required/latex-lab/testfiles-bib/bib-001.lvt", "bib-001.lvt"),
+            ("l3build-latex2e-latex-lab-bib", "required/latex-lab/testfiles-bib/bib-003.lvt", "bib-003.lvt"),
+            ("l3build-latex2e-latex-lab-minipage", "required/latex-lab/testfiles-minipage/minipage-005-footnote.lvt", "minipage-005-footnote.lvt"),
+            ("l3build-latex2e-latex-lab-toc", "required/latex-lab/testfiles-toc/toc-math-leaders.lvt", "toc-math-leaders.lvt"),
             ("l3build-testfiles", "testfiles/02-OMIT.lvt", "02-OMIT.lvt"),
             ("l3build-example-simple-flat", "examples/Simple-Flat/testfiles/simple-flat-001.lvt", "simple-flat-001.lvt"),
             ("l3build-example-simple-tree", "examples/Simple-Tree/testfiles/simple-tree-001.lvt", "simple-tree-001.lvt"),
@@ -260,11 +298,17 @@ class RunnerContracts(unittest.TestCase):
             ("l3build-latex2e-search", "base/testfiles-lthooks/github-0675.lvt"),
             ("l3build-latex2e-firstaid", "base/testfiles/github-0042.lvt"),
             ("l3build-latex2e-latex-lab", "required/latex-lab/testfiles-block/blocks-gh2015.lvt"),
+            ("l3build-latex2e-latex-lab", "required/latex-lab/testfiles-block/blocks-alltt.lvt"),
             ("l3build-latex2e-latex-lab-footnote", "required/latex-lab/testfiles/documentmetadata-support-002-language.lvt"),
             ("l3build-latex2e-latex-lab-math", "required/latex-lab/testfiles-math/BROKEN/mathcapture-007.lvt"),
-            ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-footnote/check-declarations.lvt"),
             ("l3build-latex2e-latex-lab-math", "required/latex-lab/testfiles-math/mathcapture-001.lvt"),
-            ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/blocks-alltt.lvt"),
+            ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-footnote/check-declarations.lvt"),
+            ("l3build-latex2e-latex-lab-sec", "required/latex-lab/testfiles-table-pdftex/table-001.lvt"),
+            ("l3build-latex2e-latex-lab-table-pdftex", "required/latex-lab/testfiles-sec/tagging-1521.lvt"),
+            ("l3build-latex2e-latex-lab-float", "required/latex-lab/testfiles-bib/bib-001.lvt"),
+            ("l3build-latex2e-latex-lab-bib", "required/latex-lab/testfiles-float/float-001.lvt"),
+            ("l3build-latex2e-latex-lab-minipage", "required/latex-lab/testfiles-toc/toc-math-leaders.lvt"),
+            ("l3build-latex2e-latex-lab-toc", "required/latex-lab/testfiles-minipage/minipage-005-footnote.lvt"),
             ("l3build-testfiles", "testfiles-plain/plain-pdftex.lvt"),
             ("l3build-example-simple-flat", "examples/Simple-Tree/testfiles/simple-tree-001.lvt"),
         ]:
@@ -375,6 +419,38 @@ class RunnerContracts(unittest.TestCase):
                 "required/latex-lab/build.lua + build-config.lua + required/latex-lab/config-block.lua",
                 runner.LATEXLAB_SUPPORT_TREES,
             ),
+            "l3build-latex2e-latex-lab-sec": (
+                "required/latex-lab", "latex2e", "testfiles-sec", "config-sec.lua", 3,
+                "required/latex-lab/build.lua + build-config.lua + required/latex-lab/config-sec.lua",
+                runner.LATEXLAB_SUPPORT_TREES,
+            ),
+            "l3build-latex2e-latex-lab-table-pdftex": (
+                "required/latex-lab", "latex2e", "testfiles-table-pdftex", "config-table-pdftex.lua", 2,
+                "required/latex-lab/build.lua + build-config.lua + required/latex-lab/config-table-pdftex.lua",
+                runner.LATEXLAB_SUPPORT_TREES,
+            ),
+            "l3build-latex2e-latex-lab-float": (
+                "required/latex-lab", "latex2e", "testfiles-float", "config-float.lua", 3,
+                "required/latex-lab/build.lua + build-config.lua + required/latex-lab/config-float.lua",
+                runner.LATEXLAB_SUPPORT_TREES,
+            ),
+            "l3build-latex2e-latex-lab-bib": (
+                "required/latex-lab", "latex2e", "testfiles-bib", "config-bib.lua", 4,
+                "required/latex-lab/build.lua + build-config.lua + required/latex-lab/config-bib.lua",
+                (*runner.LATEXLAB_SUPPORT_TREES,
+                 ("required/latex-lab/testfiles-bib/support", ("*",))),
+            ),
+            "l3build-latex2e-latex-lab-minipage": (
+                "required/latex-lab", "latex2e", "testfiles-minipage", "config-minipage.lua", 3,
+                "required/latex-lab/build.lua + build-config.lua + required/latex-lab/config-minipage.lua",
+                runner.LATEXLAB_SUPPORT_TREES,
+            ),
+            "l3build-latex2e-latex-lab-toc": (
+                "required/latex-lab", "latex2e", "testfiles-toc", "config-toc.lua", 3,
+                "required/latex-lab/build.lua + build-config.lua + required/latex-lab/config-toc.lua",
+                (*runner.LATEXLAB_SUPPORT_TREES,
+                 ("required/latex-lab/testfiles-toc/support", ("*",))),
+            ),
             "l3build-testfiles": ("", "l3build", "testfiles", None, 1, "build.lua",
                                   (("testfiles/support", ("regression-test.cfg",)),)),
             "l3build-example-simple-flat": ("examples/Simple-Flat", "l3build", "testfiles", None, 1,
@@ -449,7 +525,13 @@ class RunnerContracts(unittest.TestCase):
         self.assertTrue({"amsmath.sty", "array.sty", "graphics.sty"} <= set(latexlab.generated_files))
         for profile in ("l3build-latex2e-latex-lab-footnote",
                         "l3build-latex2e-latex-lab-math",
-                        "l3build-latex2e-latex-lab-block"):
+                        "l3build-latex2e-latex-lab-block",
+                        "l3build-latex2e-latex-lab-sec",
+                        "l3build-latex2e-latex-lab-table-pdftex",
+                        "l3build-latex2e-latex-lab-float",
+                        "l3build-latex2e-latex-lab-bib",
+                        "l3build-latex2e-latex-lab-minipage",
+                        "l3build-latex2e-latex-lab-toc"):
             self.assertIs(runner.LATEX2E_SUITES[profile].package, latexlab)
         root = runner.LATEX2E_SUITES["l3build-testfiles"].package
         self.assertEqual((root.module, root.drivers, root.generated_files),
@@ -493,7 +575,47 @@ class RunnerContracts(unittest.TestCase):
                         self.assertEqual(pdf_config_trees[0].get("patterns"), ["pdftexconfig.tex"])
                         self.assertEqual(pdf_config_trees[0].get("files"), 1)
                     reviewed += 1
-        self.assertGreaterEqual(reviewed, 559)
+        self.assertGreaterEqual(reviewed, 597)
+        new_latexlab_cases = {
+            "required/latex-lab/testfiles/tagging-gh34.lvt": (False, ["tagging-gh34.aux"]),
+            "required/latex-lab/testfiles-footnote/footnote-float-above.lvt": (False, ["footnote-float-above.aux"]),
+            "required/latex-lab/testfiles-math/mtag-005-intertext.lvt": (False, ["mtag-005-intertext.aux"]),
+            "required/latex-lab/testfiles-block/blocks-alltt.lvt": (False, ["blocks-alltt.aux"]),
+            "required/latex-lab/testfiles-block/blocks-item-02.lvt": (True, ["blocks-item-02.aux"]),
+            "required/latex-lab/testfiles-block/blocks-item-03.lvt": (True, ["blocks-item-03.aux"]),
+            "required/latex-lab/testfiles-block/blocks-verbatim-02.lvt": (False, ["blocks-verbatim-02.aux"]),
+            "required/latex-lab/testfiles-block/problem-blocks-tabbing.lvt": (False, ["problem-blocks-tabbing.aux"]),
+            "required/latex-lab/testfiles-block/tagging-0730.lvt": (False, ["tagging-0730.aux"]),
+            "required/latex-lab/testfiles-sec/tagging-1521.lvt": (True, ["tagging-1521.aux"]),
+            "required/latex-lab/testfiles-sec/test-gh725-opt-arg.lvt": (False, ["test-gh725-opt-arg.aux"]),
+            "required/latex-lab/testfiles-sec/test-gh830-comma.lvt": (False, ["test-gh830-comma.aux"]),
+            "required/latex-lab/testfiles-sec/test-prefix.lvt": (True, ["test-prefix.aux"]),
+            "required/latex-lab/testfiles-sec/test-report-gh1984.lvt": (False, ["test-report-gh1984.aux"]),
+            "required/latex-lab/testfiles-sec/test-runin.lvt": (False, ["test-runin.aux"]),
+            "required/latex-lab/testfiles-sec/test-sec-running.lvt": (False, ["test-sec-running.aux"]),
+            "required/latex-lab/testfiles-sec/test-startsection-def.lvt": (False, ["test-startsection-def.aux"]),
+            "required/latex-lab/testfiles-table-pdftex/table-001.lvt": (False, ["table-001.aux"]),
+            "required/latex-lab/testfiles-table-pdftex/table-002.lvt": (False, ["table-002.aux"]),
+            "required/latex-lab/testfiles-table-pdftex/table-003.lvt": (False, ["table-003.aux"]),
+            "required/latex-lab/testfiles-table-pdftex/table-004-tabularx.lvt": (False, ["table-004-tabularx.aux"]),
+            "required/latex-lab/testfiles-table-pdftex/table-005.lvt": (False, ["table-005.aux"]),
+            "required/latex-lab/testfiles-table-pdftex/table-006-longtable.lvt": (False, ["table-006-longtable.aux"]),
+            "required/latex-lab/testfiles-table-pdftex/table-007-longtable.lvt": (False, ["table-007-longtable.aux"]),
+            "required/latex-lab/testfiles-table-pdftex/table-008-disable.lvt": (False, ["table-008-disable.aux"]),
+            "required/latex-lab/testfiles-table-pdftex/table-008-multi.lvt": (False, ["table-008-multi.aux"]),
+            "required/latex-lab/testfiles-table-pdftex/table-009.lvt": (False, ["table-009.aux"]),
+            "required/latex-lab/testfiles-table-pdftex/table-012-caption.lvt": (False, ["table-012-caption.aux"]),
+            "required/latex-lab/testfiles-table-pdftex/table-016-math.lvt": (False, ["table-016-math.aux"]),
+            "required/latex-lab/testfiles-table-pdftex/table-026-multirow.lvt": (False, ["table-026-multirow.aux"]),
+            "required/latex-lab/testfiles-float/float-001.lvt": (False, ["float-001.aux"]),
+            "required/latex-lab/testfiles-float/float-002.lvt": (False, ["float-002.aux"]),
+            "required/latex-lab/testfiles-float/float-003.lvt": (False, ["float-003.aux"]),
+            "required/latex-lab/testfiles-float/float-007-gh55.lvt": (False, ["float-007-gh55.aux", "float-007-gh55.lof"]),
+            "required/latex-lab/testfiles-bib/bib-001.lvt": (False, ["bib-001.aux"]),
+            "required/latex-lab/testfiles-bib/bib-003.lvt": (False, ["bib-003.aux"]),
+            "required/latex-lab/testfiles-minipage/minipage-005-footnote.lvt": (False, ["minipage-005-footnote.aux"]),
+            "required/latex-lab/testfiles-toc/toc-math-leaders.lvt": (False, ["toc-math-leaders.aux", "toc-math-leaders.toc"]),
+        }
         final_pass_sources = {
             "required/amsmath/testfiles/tlb-amsmath-load.lvt",
             "required/amsmath/testfiles/github-0423.lvt",
@@ -566,6 +688,8 @@ class RunnerContracts(unittest.TestCase):
             "required/latex-lab/testfiles-block/tagging-1279.lvt",
             "required/latex-lab/testfiles-block/tagging-1328.lvt",
         }
+        final_pass_sources.update(new_latexlab_cases)
+        pdf_output_sources.update(new_latexlab_cases)
         for source, expected in {
             "base/testfiles/github-0102.lvt": (True, False, ["github-0102.aux"]),
             "base/testfiles/github-0199.lvt": (False, True, []),
@@ -715,6 +839,15 @@ class RunnerContracts(unittest.TestCase):
                                   adapter.get("managed_outputs", [])), expected)
                 self.assertEqual(adapter["l3build"].get("compare_final_pass", False), source in final_pass_sources)
                 self.assertEqual(adapter["l3build"].get("pdf_output", False), source in pdf_output_sources)
+        for source, (diagnostics, managed_outputs) in new_latexlab_cases.items():
+            with self.subTest(source=source):
+                adapter = adapted[source]["adapter"]
+                self.assertEqual((adapter["l3build"].get("typeset", False),
+                                  adapter["l3build"].get("diagnostics", False),
+                                  adapter.get("managed_outputs", [])),
+                                 (True, diagnostics, managed_outputs))
+                self.assertTrue(adapter["l3build"].get("compare_final_pass", False))
+                self.assertTrue(adapter["l3build"].get("pdf_output", False))
 
     def test_document_tokens_cannot_be_semantic_pass(self):
         allowed = 'Space 1..2 expansion=None\nControl("par") 2..3 expansion=None\nCharacter(\'{\', BeginGroup) 3..4 expansion=None\n'

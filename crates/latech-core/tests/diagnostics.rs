@@ -1,7 +1,10 @@
 use latech_core::{CatCode, TexEngine, TexInteractionMode, TexTokenKind};
 
-fn messages(source: &str) -> (usize, Vec<String>) {
+fn messages_with_width(source: &str, width: Option<usize>) -> (usize, Vec<String>) {
     let mut engine = TexEngine::new_initialization(source);
+    if let Some(width) = width {
+        engine.set_max_print_line(width).unwrap();
+    }
     while let Some(token) = engine.next().unwrap() {
         assert!(
             matches!(
@@ -22,6 +25,10 @@ fn messages(source: &str) -> (usize, Vec<String>) {
             .map(|warning| warning.message)
             .collect(),
     )
+}
+
+fn messages(source: &str) -> (usize, Vec<String>) {
+    messages_with_width(source, None)
 }
 
 #[test]
@@ -240,4 +247,34 @@ fn literal_lf_tokens_are_distinct_from_the_diagnostic_printers_line_breaks() {
     assert_eq!(count, 2);
     assert!(actual[0].starts_with("TeX diagnostic: > L^^JR.\n"));
     assert!(actual[1].starts_with("TeX diagnostic: > L\nR.\n"));
+}
+
+#[test]
+fn max_print_line_controls_diagnostic_wrapping_and_validates_bounds() {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6
+\def\Long{abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz}
+\show\Long
+\end";
+    let (_, narrow) = messages_with_width(source, Some(60));
+    let (_, wide) = messages_with_width(source, Some(120));
+    assert!(
+        narrow[0].contains(
+            "> \\Long=macro:\n->abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012345\n6789abcdefghijklmnopqrstuvwxyz."
+        ),
+        "{:?}",
+        narrow[0]
+    );
+    assert!(
+        wide[0].contains(
+            "> \\Long=macro:\n->abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz."
+        ),
+        "{:?}",
+        wide[0]
+    );
+    let mut engine = TexEngine::new_initialization("");
+    for invalid in [0, 1, 59, 1_000_001] {
+        assert!(engine.set_max_print_line(invalid).is_err(), "{invalid}");
+    }
+    assert!(engine.set_max_print_line(60).is_ok());
+    assert!(engine.set_max_print_line(1_000_000).is_ok());
 }

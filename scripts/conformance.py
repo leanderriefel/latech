@@ -862,9 +862,13 @@ LATEX2E_SUITES = {
         "tlb-context-002.lvt": Latex2eCase(("tlb-context-002.aux",), compare_final_pass=True),
         "gh-tagging994.lvt": Latex2eCase(
             ("gh-tagging994.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "tagging-gh34.lvt": Latex2eCase(
+            ("tagging-gh34.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
     }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=4, support_trees=LATEXLAB_SUPPORT_TREES),
     "l3build-latex2e-latex-lab-footnote": Latex2eSuite("required/latex-lab", {
         "check-declarations.lvt": Latex2eCase(("check-declarations.aux",), typeset=True),
+        "footnote-float-above.lvt": Latex2eCase(
+            ("footnote-float-above.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
     }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=2, testfiles="testfiles-footnote",
         config="config-footnote.lua", support_trees=LATEXLAB_SUPPORT_TREES),
     "l3build-latex2e-latex-lab-math": Latex2eSuite("required/latex-lab", {
@@ -872,6 +876,8 @@ LATEX2E_SUITES = {
         "mathcapture-015.lvt": Latex2eCase(("mathcapture-015.aux",), typeset=True),
         "mathcapture-016.lvt": Latex2eCase(
             ("mathcapture-016.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "mtag-005-intertext.lvt": Latex2eCase(
+            ("mtag-005-intertext.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
     }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=2, testfiles="testfiles-math",
         config="config-math.lua",
         support_trees=(*LATEXLAB_SUPPORT_TREES,
@@ -890,8 +896,107 @@ LATEX2E_SUITES = {
             ("tagging-1279.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
         "tagging-1328.lvt": Latex2eCase(
             ("tagging-1328.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "blocks-alltt.lvt": Latex2eCase(
+            ("blocks-alltt.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "blocks-item-02.lvt": Latex2eCase(
+            ("blocks-item-02.aux",), typeset=True, diagnostics=True,
+            compare_final_pass=True, pdf_output=True),
+        "blocks-item-03.lvt": Latex2eCase(
+            ("blocks-item-03.aux",), typeset=True, diagnostics=True,
+            compare_final_pass=True, pdf_output=True),
+        "blocks-verbatim-02.lvt": Latex2eCase(
+            ("blocks-verbatim-02.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "problem-blocks-tabbing.lvt": Latex2eCase(
+            ("problem-blocks-tabbing.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "tagging-0730.lvt": Latex2eCase(
+            ("tagging-0730.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
     }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=3, testfiles="testfiles-block",
         config="config-block.lua", support_trees=LATEXLAB_SUPPORT_TREES),
+    "l3build-latex2e-latex-lab-sec": Latex2eSuite("required/latex-lab", {
+        "tagging-1521.lvt": Latex2eCase(
+            ("tagging-1521.aux",), typeset=True, diagnostics=True,
+            compare_final_pass=True, pdf_output=True),
+        "test-gh725-opt-arg.lvt": Latex2eCase(
+            ("test-gh725-opt-arg.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "test-gh830-comma.lvt": Latex2eCase(
+            ("test-gh830-comma.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "test-prefix.lvt": Latex2eCase(
+            ("test-prefix.aux",), typeset=True, diagnostics=True,
+            compare_final_pass=True, pdf_output=True),
+        "test-report-gh1984.lvt": Latex2eCase(
+            ("test-report-gh1984.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "test-runin.lvt": Latex2eCase(
+            ("test-runin.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "test-sec-running.lvt": Latex2eCase(
+            ("test-sec-running.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "test-startsection-def.lvt": Latex2eCase(
+            ("test-startsection-def.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+    }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=3, testfiles="testfiles-sec",
+        config="config-sec.lua", support_trees=LATEXLAB_SUPPORT_TREES),
+    "l3build-latex2e-latex-lab-table-pdftex": Latex2eSuite("required/latex-lab", {
+        "table-001.lvt": Latex2eCase(
+            ("table-001.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "table-002.lvt": Latex2eCase(
+            ("table-002.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "table-003.lvt": Latex2eCase(
+            ("table-003.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "table-004-tabularx.lvt": Latex2eCase(
+            ("table-004-tabularx.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "table-005.lvt": Latex2eCase(
+            ("table-005.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "table-006-longtable.lvt": Latex2eCase(
+            ("table-006-longtable.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "table-007-longtable.lvt": Latex2eCase(
+            ("table-007-longtable.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "table-008-disable.lvt": Latex2eCase(
+            ("table-008-disable.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "table-008-multi.lvt": Latex2eCase(
+            ("table-008-multi.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "table-009.lvt": Latex2eCase(
+            ("table-009.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "table-012-caption.lvt": Latex2eCase(
+            ("table-012-caption.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "table-016-math.lvt": Latex2eCase(
+            ("table-016-math.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "table-026-multirow.lvt": Latex2eCase(
+            ("table-026-multirow.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+    }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=2, testfiles="testfiles-table-pdftex",
+        config="config-table-pdftex.lua", support_trees=LATEXLAB_SUPPORT_TREES),
+    "l3build-latex2e-latex-lab-float": Latex2eSuite("required/latex-lab", {
+        "float-001.lvt": Latex2eCase(
+            ("float-001.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "float-002.lvt": Latex2eCase(
+            ("float-002.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "float-003.lvt": Latex2eCase(
+            ("float-003.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "float-007-gh55.lvt": Latex2eCase(
+            ("float-007-gh55.aux", "float-007-gh55.lof"), typeset=True,
+            compare_final_pass=True, pdf_output=True),
+    }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=3, testfiles="testfiles-float",
+        config="config-float.lua", support_trees=LATEXLAB_SUPPORT_TREES),
+    "l3build-latex2e-latex-lab-bib": Latex2eSuite("required/latex-lab", {
+        "bib-001.lvt": Latex2eCase(
+            ("bib-001.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "bib-003.lvt": Latex2eCase(
+            ("bib-003.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+    }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=4, testfiles="testfiles-bib",
+        config="config-bib.lua",
+        support_trees=(*LATEXLAB_SUPPORT_TREES,
+                       ("required/latex-lab/testfiles-bib/support", ("*",)))),
+    "l3build-latex2e-latex-lab-minipage": Latex2eSuite("required/latex-lab", {
+        "minipage-005-footnote.lvt": Latex2eCase(
+            ("minipage-005-footnote.aux",), typeset=True,
+            compare_final_pass=True, pdf_output=True),
+    }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=3, testfiles="testfiles-minipage",
+        config="config-minipage.lua", support_trees=LATEXLAB_SUPPORT_TREES),
+    "l3build-latex2e-latex-lab-toc": Latex2eSuite("required/latex-lab", {
+        "toc-math-leaders.lvt": Latex2eCase(
+            ("toc-math-leaders.aux", "toc-math-leaders.toc"), typeset=True,
+            compare_final_pass=True, pdf_output=True),
+    }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=3, testfiles="testfiles-toc",
+        config="config-toc.lua",
+        support_trees=(*LATEXLAB_SUPPORT_TREES,
+                       ("required/latex-lab/testfiles-toc/support", ("*",)))),
     "l3build-testfiles": Latex2eSuite("", {
         "02-OMIT.lvt": Latex2eCase(),
     }, L3BUILD_REGRESSION_PACKAGE, upstream="l3build", checkruns=1,
@@ -1955,7 +2060,7 @@ def execute_l3build_latex2e(case, args, directory, result, latex_runtimes):
                 interaction = ["--interaction=nonstopmode"] if review.diagnostics else []
                 command = [str(args.binary), "run-format", "--format", str(runtime.native_format),
                            str(staged), *interaction, *runtime.native_options, *job_options]
-            process = run(command, workspace, label, runtime.tex_environment if role == "reference" else None)
+            process = run(command, workspace, label, runtime.tex_environment)
             exits.append(process["exit"])
             if process_limit(process):
                 return dict(result, status=process_limit(process), reason=f"{role} pass {iteration} exceeded its process bound")

@@ -18,7 +18,6 @@ mod math;
 pub(super) mod paragraph;
 
 const MAX_DISPLAY_DEPTH: i64 = 64;
-const TOKEN_PREVIEW_BYTES: usize = 79;
 
 pub(super) fn shipout_number(counts: &[i64; 10]) -> String {
     let last = counts.iter().rposition(|&n| n != 0).unwrap_or(0);
@@ -959,7 +958,7 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
 
     fn tokens(&mut self, tokens: &[TexToken]) -> fmt::Result {
         self.write_char('{')?;
-        let mut remaining = TOKEN_PREVIEW_BYTES;
+        let mut remaining = self.engine.max_print_line();
         for token in tokens {
             let text = self.engine.converted_token(token.kind, true, true);
             if text.len() > remaining {

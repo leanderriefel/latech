@@ -1,7 +1,7 @@
 //! e-TeX's incremental paragraph preview and line-break trace.
 
 use super::{BoxNode, ListDisplay, TexEngine, print_scaled};
-use crate::tex::diagnostics::{ERROR_LINE, diagnostic_literal_lf};
+use crate::tex::diagnostics::diagnostic_literal_lf;
 use crate::tex::line_break::{self, BreakTrace, LineBreakError, ParagraphBreaks, Parameters};
 use crate::tex::parameters::{TRACING_LOST_CHARS, TRACING_PARAGRAPHS};
 use crate::{CompileError, Origin};
@@ -196,7 +196,7 @@ impl ListDisplay<'_, '_> {
         if !self
             .engine
             .diagnostic_print_width(tail)
-            .is_multiple_of(ERROR_LINE)
+            .is_multiple_of(self.engine.max_print_line())
         {
             self.write_char('\n')?;
         }
