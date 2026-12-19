@@ -1,6 +1,6 @@
 //! Document-level pdfTeX catalog entries. Incoming PDF syntax never passes
 //! through to the writer without validation and re-encoding.
-use super::links::{self, PdfActionStep, PdfActionStructureDestination};
+use super::links::{self, PdfAction, PdfActionStep, PdfActionStructureDestination};
 use super::objects::PdfEntries;
 use super::syntax::{Dictionary, SourceRef, Syntax, Value};
 use super::{Budget, PdfResult, form};
@@ -200,6 +200,10 @@ pub enum OpenAction {
         structure: Option<PdfActionStructureDestination>,
         next: Vec<PdfActionStep>,
     },
+    Action {
+        has_type: bool,
+        action: PdfAction,
+    },
     ActionObject(u32),
 }
 
@@ -356,6 +360,12 @@ fn direct_open_action(value: &Value) -> PdfResult<(OpenAction, bool)> {
             )?),
             false,
         )),
+        Value::Dict(action) if !action.is_name(b"S", b"GoTo") => {
+            let has_type = action.is_name(b"Type", b"Action");
+            let action = links::action_target(action)
+                .map_err(|error| format!("PDF catalog /OpenAction: {error}"))?;
+            Ok((OpenAction::Action { has_type, action }, false))
+        }
         Value::Dict(action) => {
             let mut has_type = false;
             let mut destination = None;

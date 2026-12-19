@@ -747,6 +747,173 @@ fn submit_form_actions_parse_url_filespecs_fields_flags_and_next() {
 }
 
 #[test]
+fn direct_open_action_accepts_non_goto_action_dictionaries() {
+    let origin = crate::Origin {
+        span: crate::Span { start: 0, end: 0 },
+        expansion: None,
+    };
+    let parse = |action: &[u8]| -> Result<catalog::PdfCatalog, String> {
+        let mut text = b"/OpenAction ".to_vec();
+        text.extend_from_slice(action);
+        let mut catalog = catalog::PdfCatalog::default();
+        catalog.append(&text, origin, &mut Budget::default())?;
+        Ok(catalog)
+    };
+
+    let uri = parse(
+        b"<< /Type /Action /S /URI /URI (https://example.org/open) /IsMap true /Next [<< /S /Named /N /Find >> << /S /Launch /F (readme.txt) /NewWindow true >>] >>",
+    )
+    .unwrap();
+    let Some(catalog::OpenAction::Action {
+        has_type: true,
+        action,
+    }) = uri.open_action
+    else {
+        panic!("expected a direct URI opening action");
+    };
+    assert!(matches!(
+        &action.target,
+        crate::PdfLinkTarget::Uri(uri)
+            if uri.uri.as_ref() == b"https://example.org/open" && uri.is_map
+    ));
+    let [
+        crate::PdfActionStep::Inline(find),
+        crate::PdfActionStep::Inline(launch),
+    ] = action.next.as_slice()
+    else {
+        panic!("expected two inline /Next actions");
+    };
+    assert!(matches!(
+        find.target,
+        crate::PdfLinkTarget::Viewer(crate::PdfViewerAction::Find)
+    ));
+    assert!(matches!(
+        &launch.target,
+        crate::PdfLinkTarget::Launch(launch) if launch.new_window == Some(true)
+    ));
+
+    let launch = parse(
+        b"<< /S /Launch /F (readme.txt) /NewWindow true /Win << /F (readme.txt) /P (-open) /O /Print >> >>",
+    )
+    .unwrap();
+    let Some(catalog::OpenAction::Action {
+        has_type: false,
+        action,
+    }) = launch.open_action
+    else {
+        panic!("expected a direct Launch opening action");
+    };
+    let crate::PdfLinkTarget::Launch(launch) = action.target else {
+        panic!("expected a Launch target");
+    };
+    assert!(matches!(
+        &launch.file,
+        crate::PdfRemoteFile::Direct(file) if file.as_ref() == b"readme.txt"
+    ));
+    let win = launch.win.expect("Launch /Win");
+    assert_eq!(win.parameter.as_deref(), Some(b"-open".as_slice()));
+    assert_eq!(win.operation, Some(crate::PdfLaunchOperation::Print));
+
+    let remote = parse(b"<< /S /GoToR /F (other.pdf) /D [0 /Fit] /NewWindow false >>").unwrap();
+    let Some(catalog::OpenAction::Action { action, .. }) = remote.open_action else {
+        panic!("expected a direct GoToR opening action");
+    };
+    assert!(matches!(
+        &action.target,
+        crate::PdfLinkTarget::GoToRemote(remote)
+            if remote.new_window == Some(false)
+                && matches!(&remote.file, crate::PdfRemoteFile::Direct(file) if file.as_ref() == b"other.pdf")
+                && matches!(&remote.destination, crate::PdfRemoteDestination::Page { index: 0, view } if view.encoded() == b"/Fit")
+    ));
+
+    let named = parse(b"<< /S /Named /N /GoForward >>").unwrap();
+    assert!(matches!(
+        named.open_action,
+        Some(catalog::OpenAction::Action { action, .. })
+            if matches!(action.target, crate::PdfLinkTarget::Viewer(crate::PdfViewerAction::GoForward))
+    ));
+
+    let javascript = parse(b"<< /S /JavaScript /JS 7 0 R >>").unwrap();
+    assert!(matches!(
+        javascript.open_action,
+        Some(catalog::OpenAction::Action { action, .. })
+            if matches!(&action.target, crate::PdfLinkTarget::JavaScript(action) if matches!(&action.script, crate::PdfJavaScriptSource::Object(7)))
+    ));
+
+    let ocg =
+        parse(b"<< /S /SetOCGState /State [/ON 5 0 R /Toggle 6 0 R] /PreserveRB false >>").unwrap();
+    assert!(matches!(
+        ocg.open_action,
+        Some(catalog::OpenAction::Action { action, .. })
+            if matches!(&action.target, crate::PdfLinkTarget::SetOcgState(action)
+                if action.preserve_rb == Some(false)
+                    && action.changes.len() == 2
+                    && action.changes[0].groups == [5]
+                    && action.changes[1].groups == [6])
+    ));
+
+    let reset = parse(b"<< /S /ResetForm /Fields [12 0 R] /Flags 1 >>").unwrap();
+    assert!(matches!(
+        reset.open_action,
+        Some(catalog::OpenAction::Action { action, .. })
+            if matches!(&action.target, crate::PdfLinkTarget::ResetForm(action)
+                if action.fields == [12] && action.flags == Some(1))
+    ));
+
+    let submit = parse(
+        b"<< /S /SubmitForm /F << /Type /Filespec /FS /URL /F (https://example.com/submit) >> /Fields [12 0 R] /Flags 256 >>",
+    )
+    .unwrap();
+    assert!(matches!(
+        submit.open_action,
+        Some(catalog::OpenAction::Action { action, .. })
+            if matches!(&action.target, crate::PdfLinkTarget::SubmitForm(action)
+                if matches!(&action.file, crate::PdfSubmitFormFile::Direct(url) if url.as_ref() == b"https://example.com/submit")
+                    && action.fields == [12]
+                    && action.flags == Some(256))
+    ));
+
+    for (dictionary, expected) in [
+        (
+            b"<< /S /Sound /Sound (bell) >>".as_slice(),
+            "PDF catalog /OpenAction: unsupported PDF link action",
+        ),
+        (
+            b"<< /S /URI /URI (ftp://example.org) >>",
+            "PDF catalog /OpenAction: PDF link URI must be an ASCII http, https, or mailto URI",
+        ),
+        (
+            b"<< /Type /Annot /S /URI /URI (https://example.org) >>",
+            "PDF catalog /OpenAction: PDF link action /Type requires /Action",
+        ),
+        (
+            b"<< /S /ResetForm /Fields [(x)] >>",
+            "/Fields entries require indirect field references",
+        ),
+        (
+            b"<< /S /SetOCGState /State [/ON] >>",
+            "sequence requires at least one OCG reference",
+        ),
+        (
+            b"<< /S /SubmitForm /F (https://example.com) >>",
+            "requires a URL file specification dictionary or indirect reference",
+        ),
+    ] {
+        let Err(error) = parse(dictionary) else {
+            panic!(
+                "expected an error for {}",
+                String::from_utf8_lossy(dictionary)
+            );
+        };
+        assert!(
+            error.contains(expected),
+            "{:?}: {error}",
+            String::from_utf8_lossy(dictionary)
+        );
+    }
+}
+
+#[test]
 fn ocg_usage_and_ocmd_visibility_report_requirements() {
     use super::objects::PdfObject;
     let valid = PdfObject::parse(

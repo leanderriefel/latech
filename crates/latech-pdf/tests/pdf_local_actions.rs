@@ -1130,6 +1130,204 @@ fn catalog_direct_open_action_accepts_next_chains_and_destination_references() {
 }
 
 #[test]
+fn direct_open_action_accepts_non_goto_action_dictionaries() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\pdfhorigin=72bp \pdfvorigin=72bp
+\def\space{ }
+\pdfobj reserveobjnum \edef\jsobj{\the\pdflastobj}
+\immediate\pdfobj useobjnum \jsobj {(open.action)}
+\shipout\hbox{\vrule width 1pt height 1pt}
+\pdfcatalog{/OpenAction << /Type /Action /S /JavaScript /JS \jsobj\space 0 R /Next [<< /S /URI /URI (https://example.org/next) /IsMap true >> << /S /Named /N /Find >>] >>}
+\end"#;
+    let execution = execute(source);
+    assert!(
+        execution.warnings.is_empty(),
+        "unexpected warnings: {:?}",
+        execution.warnings
+    );
+    let Some(latech_core::pdf_catalog::OpenAction::Action {
+        has_type: true,
+        action,
+    }) = execution
+        .catalog
+        .as_deref()
+        .and_then(|catalog| catalog.open_action.as_ref())
+    else {
+        panic!("expected a direct JavaScript opening action");
+    };
+    assert!(matches!(
+        action.target,
+        PdfLinkTarget::JavaScript(latech_core::PdfJavaScriptAction {
+            script: latech_core::PdfJavaScriptSource::Object(_)
+        })
+    ));
+    assert_eq!(action.next.len(), 2);
+
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog");
+    let script_id = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            (body.contains("open.action")
+                || body.contains("6F70656E2E616374696F6E")
+                || body.contains("6f70656e2e616374696f6e"))
+            .then_some(id)
+        })
+        .expect("JavaScript string object");
+    assert!(
+        catalog.contains(&format!(
+            "/OpenAction << /Type /Action /S /JavaScript /JS {script_id} 0 R /Next [<< /S /URI /URI <68747470733A2F2F6578616D706C652E6F72672F6E657874> /IsMap true >> << /S /Named /N /Find >>] >>"
+        )),
+        "{catalog}"
+    );
+
+    for (action, expected) in [
+        (
+            r#"<< /S /Launch /F (readme.txt) /NewWindow true /Win << /F (readme.txt) /P (-open) /O /Print >> >>"#,
+            "/OpenAction << /S /Launch /F <726561646D652E747874> /NewWindow true /Win << /F <726561646D652E747874> /P <2D6F70656E> /O /Print >> >>",
+        ),
+        (
+            r#"<< /S /GoToR /F (other.pdf) /D [0 /Fit] /NewWindow false >>"#,
+            "/OpenAction << /F <6F746865722E706466> /NewWindow false /S /GoToR /D [0 /Fit] >>",
+        ),
+        (
+            r#"<< /S /Named /N /GoForward >>"#,
+            "/OpenAction << /S /Named /N /GoForward >>",
+        ),
+        (
+            r#"<< /S /SubmitForm /F << /FS /URL /F (https://example.com/submit) >> /Flags 256 >>"#,
+            "/OpenAction << /S /SubmitForm /F << /FS /URL /F <68747470733A2F2F6578616D706C652E636F6D2F7375626D6974> >> /Flags 256 >>",
+        ),
+    ] {
+        let document = format!(
+            r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\shipout\hbox{{\vrule width 1pt height 1pt}}
+\pdfcatalog{{/OpenAction {action}}}
+\end"#
+        );
+        let pdf = render(&document);
+        let objects = parse_pdf_objects(&pdf);
+        let catalog = objects
+            .values()
+            .find(|body| body.contains("/Type /Catalog"))
+            .expect("catalog");
+        assert!(catalog.contains(expected), "{action}: {catalog}");
+    }
+}
+
+#[test]
+fn direct_open_action_relocates_form_field_references() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\pdfhorigin=72bp \pdfvorigin=72bp
+\def\space{ }
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Btn /T (field)}%
+  \xdef\fieldref{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+\pdfcatalog{/OpenAction << /S /ResetForm /Fields [\fieldref\space 0 R] /Flags 1 >>}
+\end"#;
+    let execution = execute(source);
+    assert!(
+        execution.warnings.is_empty(),
+        "unexpected warnings: {:?}",
+        execution.warnings
+    );
+    let Some(latech_core::pdf_catalog::OpenAction::Action { action, .. }) = execution
+        .catalog
+        .as_deref()
+        .and_then(|catalog| catalog.open_action.as_ref())
+    else {
+        panic!("expected a direct ResetForm opening action");
+    };
+    assert!(matches!(
+        &action.target,
+        PdfLinkTarget::ResetForm(action) if action.fields.len() == 1 && action.flags == Some(1)
+    ));
+
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let page_annotations = annotations(&objects, pages[0]);
+    assert_eq!(page_annotations.len(), 1, "{objects:?}");
+    let field = page_annotations[0];
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog");
+    assert!(
+        catalog.contains(&format!(
+            "/OpenAction << /S /ResetForm /Fields [ {field} 0 R] /Flags 1 >>"
+        )),
+        "{catalog}"
+    );
+}
+
+#[test]
+fn direct_open_action_validates_non_goto_actions_and_references() {
+    let base = "\\catcode123=1 \\catcode125=2 \\pdfoutput=1 \\def\\space{ }\n";
+    for (action, expected) in [
+        (
+            r"\pdfcatalog{/OpenAction << /S /Sound /Sound (bell) >>}",
+            "PDF catalog /OpenAction: unsupported PDF link action",
+        ),
+        (
+            r"\pdfcatalog{/OpenAction << /S /URI /URI (ftp://example.org) >>}",
+            "PDF catalog /OpenAction: PDF link URI must be an ASCII http, https, or mailto URI",
+        ),
+        (
+            r"\pdfcatalog{/OpenAction << /Type /Annot /S /URI /URI (https://example.org) >>}",
+            "PDF catalog /OpenAction: PDF link action /Type requires /Action",
+        ),
+        (
+            r"\pdfcatalog{/OpenAction << /S /ResetForm /Fields [(x)] >>}",
+            "/Fields entries require indirect field references",
+        ),
+        (
+            r"\pdfcatalog{/OpenAction << /S /SetOCGState /State [/ON] >>}",
+            "sequence requires at least one OCG reference",
+        ),
+        (
+            r"\pdfcatalog{/OpenAction << /S /SubmitForm /F (https://example.com) >>}",
+            "requires a URL file specification dictionary or indirect reference",
+        ),
+        (
+            r#"\pdfcatalog{/OpenAction << /S /URI /URI (https://example.org) >>}\pdfcatalog{/OpenAction << /S /URI /URI (https://example.org) >>}"#,
+            "duplicate PDF catalog /OpenAction",
+        ),
+    ] {
+        let source = format!("{base}{action}\n\\end");
+        let error = execution_error(&source);
+        assert!(error.contains(expected), "{action}: {error}");
+    }
+
+    let shipout = "\\shipout\\hbox{\\vrule width 1pt height 1pt}\n";
+    for (action, expected) in [
+        (
+            r"\pdfcatalog{/OpenAction << /S /JavaScript /JS 99 0 R >>}",
+            "PDF JavaScript object reference 99 0 R",
+        ),
+        (
+            r"\pdfcatalog{/OpenAction << /S /GoToR /F 99 0 R /D [0 /Fit] >>}",
+            "PDF FileSpec reference 99 0 R",
+        ),
+        (
+            r"\pdfcatalog{/OpenAction << /S /SetOCGState /State [/ON 99 0 R] >>}",
+            "PDF OCG object reference 99 0 R",
+        ),
+    ] {
+        let source = format!("{base}{shipout}{action}\n\\end");
+        let error = render_error(&source);
+        assert!(error.contains(expected), "{action}: {error}");
+    }
+}
+
+#[test]
 fn catalog_open_action_objects_validate_references_destinations_and_cycles() {
     let base = "\\catcode123=1 \\catcode125=2 \\pdfoutput=1 \\def\\space{ }\n";
     let execution_cases = [

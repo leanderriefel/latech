@@ -485,23 +485,27 @@ remain open. `\pdfcatalog` validates supported dictionary entries and opening ac
 before the writer emits them. The `\pdfcatalog{} openaction` command writes
 an indirect `/S /GoTo` action object referenced from the catalog, matching
 pdfTeX. Direct `/OpenAction` entries accept a page destination array
-`[<page-ref> /View]`, a bounded `/S /GoTo` dictionary, or a generation-zero
-indirect reference to an emitted action object. A direct dictionary accepts
-`/D` as a page reference array, a nonempty named destination string, or a
-generation-zero reference to an emitted destination object as above, optional
-`/SD` as an inline destination array or a generation-zero indirect reference
-to an emitted `[<StructElem-ref> <view>]` array object, and optional `/Next`
-chains with the same bounded forms as other actions. Page and `/SD` destination
-first elements must be generation-zero indirect references; `\pdfpageref`
-supplies page references and structure elements must be emitted `/StructElem`
-objects. The writer validates and relocates inline `/SD` arrays and indirect
-`/SD` objects while preserving their form. `/SD` requires PDF 2.0, and the
-writer resolves references through source object renumbering.
-A referenced catalog action object may contain any supported action dictionary
-above, including `/Next` chains, FileSpec references, destination objects and
-structure destinations; the writer validates it recursively and emits the
-relocated object reference. Other direct opening action dictionaries remain
-unsupported.
+`[<page-ref> /View]`, a bounded action dictionary, or a generation-zero
+indirect reference to an emitted action object. Direct action dictionaries
+accept `/S /GoTo` as well as the bounded `/URI`, `/Named`, `/GoToR`, `/Launch`,
+`/JavaScript`, `/SetOCGState`, `/ResetForm` and `/SubmitForm` actions above,
+with optional `/Type /Action` preserved and optional `/Next` chains. A direct
+`/GoTo` dictionary accepts `/D` as a page reference array, a nonempty named
+destination string, or a generation-zero reference to an emitted destination
+object as above, plus optional `/SD` as an inline destination array or a
+generation-zero indirect reference to an emitted `[<StructElem-ref> <view>]`
+array object. Page and `/SD` destination first elements must be generation-zero
+indirect references; `\pdfpageref` supplies page references and structure
+elements must be emitted `/StructElem` objects. The writer validates and
+relocates inline `/SD` arrays and indirect `/SD` objects while preserving their
+form. `/SD` requires PDF 2.0, and the writer resolves references through source
+object renumbering. Direct non-`GoTo` opening actions validate and relocate
+their FileSpec, JavaScript, OCG, form field and destination references like
+other actions, including form field annotation references. A referenced catalog
+action object may contain any supported action dictionary above, including
+`/Next` chains, FileSpec references, destination objects and structure
+destinations; the writer validates it recursively and emits the relocated
+object reference. Arbitrary opening actions remain unsupported.
 A catalog `/OCProperties` entry accepts a direct dictionary or a generation-zero
 indirect reference to an emitted dictionary. It requires `/OCGs`, either a
 direct array or a generation-zero reference to an emitted array object holding

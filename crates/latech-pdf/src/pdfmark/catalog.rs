@@ -9,7 +9,6 @@ use super::{
 };
 use crate::source::allocate_id;
 use crate::source_objects::NumberedObjects;
-use latech_core::PdfActionStructureDestination;
 use latech_core::pdf_catalog::{
     GoToSourceDestination, OpenAction as NativeAction, PdfAcroForm, PdfAcroFormFields,
     PdfAcroFormSource, PdfCatalog, PdfOcConfiguration, PdfOcConfigurationSource, PdfOcIntent,
@@ -17,6 +16,7 @@ use latech_core::pdf_catalog::{
     PdfOcReferenceList, PdfOcUsageApplication, PdfOcUsageList,
 };
 use latech_core::pdf_objects::PdfEntries;
+use latech_core::{PdfAction, PdfActionStructureDestination};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 
@@ -26,6 +26,7 @@ pub(crate) enum OpenAction {
     Page(Destination),
     GoTo(Box<GoToAction>),
     GoToObject(Box<GoToAction>),
+    Action { has_type: bool, action: PdfAction },
     ActionObject(u32),
 }
 
@@ -68,7 +69,9 @@ impl OpenAction {
                 | Some(StructureDestination::Object(_))
                 | None => None,
             },
-            Self::Page(_) | Self::GoToObject(_) | Self::ActionObject(_) => None,
+            Self::Page(_) | Self::GoToObject(_) | Self::Action { .. } | Self::ActionObject(_) => {
+                None
+            }
         }
     }
 
@@ -97,6 +100,26 @@ impl OpenAction {
                 pdf.object(id, &body);
                 put!(out, "{id} 0 R");
                 Ok(())
+            }
+            Self::Action { has_type, action } => {
+                let target = super::LinkTarget::from_core(&action.target);
+                if matches!(target, super::LinkTarget::ActionObject(_)) {
+                    return Err("PDF nested indirect action reference is unsupported".into());
+                }
+                let mut stack = std::collections::BTreeSet::new();
+                super::write_action_dict(
+                    out,
+                    &target,
+                    pages,
+                    names,
+                    numeric_objects,
+                    None,
+                    action.structure.as_ref(),
+                    &action.next,
+                    objects,
+                    &mut stack,
+                    *has_type,
+                )
             }
             Self::ActionObject(source) => {
                 super::validate_action_object(*source, pages, names, numeric_objects, objects)?;
@@ -365,6 +388,10 @@ impl MarkWriter {
                         .transpose()?,
                     next: next.clone(),
                 })),
+                NativeAction::Action { has_type, action } => OpenAction::Action {
+                    has_type: *has_type,
+                    action: action.clone(),
+                },
                 NativeAction::ActionObject(source) => OpenAction::ActionObject(*source),
             };
             self.view.open_action = Some(action);

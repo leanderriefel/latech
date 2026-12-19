@@ -306,6 +306,7 @@ impl LinkTarget {
                     action_next,
                     objects,
                     &mut stack,
+                    false,
                 )
             }
         }
@@ -324,6 +325,7 @@ fn write_action_dict(
     action_next: &[PdfActionStep],
     objects: &crate::source_objects::NumberedObjects<'_>,
     stack: &mut BTreeSet<u32>,
+    has_type: bool,
 ) -> Result<(), String> {
     let require_no_structure = || {
         if structure_id.is_some() || action_structure.is_some() {
@@ -333,6 +335,9 @@ fn write_action_dict(
         }
     };
     body.extend_from_slice(b"<<");
+    if has_type {
+        body.extend_from_slice(b" /Type /Action");
+    }
     match target {
         LinkTarget::NoAction => {
             return Err("PDF action requires a link target".into());
@@ -628,6 +633,7 @@ fn write_action_step(
                 &action.next,
                 objects,
                 stack,
+                false,
             )
         }
         PdfActionStep::Object(source) => {
@@ -672,6 +678,7 @@ fn write_annotation_action(
                 &action.next,
                 objects,
                 &mut stack,
+                false,
             )
         }
         PdfAnnotationAction::Object(source) => {

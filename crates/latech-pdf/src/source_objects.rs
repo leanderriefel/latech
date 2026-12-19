@@ -4,7 +4,7 @@ use crate::pdfmark::{PdfMark, SourcePdfMarks, structure::StructureMark};
 use crate::source::allocate_id;
 use crate::source_images::PageImages;
 use crate::{Pdf, pdf_name_bytes};
-use latech_core::pdf_catalog::{CatalogKey, PdfCatalog};
+use latech_core::pdf_catalog::{CatalogKey, GoToSourceDestination, OpenAction, PdfCatalog};
 use latech_core::pdf_objects::{LiteralResource, PdfEntries, PdfObject};
 use latech_core::{
     CompileError, Origin, PdfAction, PdfActionStep, PdfActionStructureDestination,
@@ -240,6 +240,43 @@ impl SourceObjects {
         }
         if let Some(catalog) = catalog {
             for id in catalog.annotation_references() {
+                register_annotation_reference(id);
+            }
+            let mut references = Vec::new();
+            match catalog.open_action.as_ref() {
+                Some(OpenAction::PageSource { source, .. }) => references.push(*source),
+                Some(OpenAction::GoToSource {
+                    destination,
+                    structure,
+                    next,
+                    ..
+                }) => {
+                    match destination {
+                        GoToSourceDestination::PageSource { source, .. } => {
+                            references.push(*source)
+                        }
+                        GoToSourceDestination::Object(source) => references.push(*source),
+                        GoToSourceDestination::Named(_) | GoToSourceDestination::Numeric(_) => {}
+                    }
+                    if let Some(structure) = structure {
+                        action_structure_references(structure, &mut references);
+                    }
+                    for step in next {
+                        action_step_references(step, &mut references);
+                    }
+                }
+                Some(OpenAction::Action { action, .. }) => {
+                    action_references(action, &mut references);
+                }
+                Some(
+                    OpenAction::Page { .. }
+                    | OpenAction::Named(_)
+                    | OpenAction::Numeric(_)
+                    | OpenAction::ActionObject(_),
+                )
+                | None => {}
+            }
+            for id in references {
                 register_annotation_reference(id);
             }
         }
