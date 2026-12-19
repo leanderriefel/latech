@@ -210,19 +210,6 @@ fn transformed_links_fixture_matches_reference_pdftex() {
 }
 
 #[test]
-fn transformed_destinations_remain_rejected() {
-    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1
-\shipout\hbox{\pdfsave\pdfsetmatrix{2 0 0 2}\pdfdest name{here} fit
-  \vrule width 1pt height 1pt\pdfrestore}
-\end";
-    let error = execution_error(source);
-    assert!(
-        error.contains("PDF destinations inside a transformed graphics state are unsupported"),
-        "{error}"
-    );
-}
-
-#[test]
 fn transformed_links_report_rectangle_overflow() {
     let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1
 \shipout\hbox{\pdfsave\pdfsetmatrix{100000000000000000000000000000000000000 0 0 1}

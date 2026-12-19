@@ -213,6 +213,13 @@ impl TexEngine<'_> {
                 parameters::PDF_SUPPRESS_WARNING_DUP_DEST,
             )),
         );
+        self.restore_primitive(
+            "pdfdestmargin",
+            Primitive::Parameter(parameters::Command::Measurement(
+                dimensions::RegisterKind::Dimen,
+                parameters::PDF_DEST_MARGIN,
+            )),
+        );
         for command in [InterwordSpace(true), InterwordSpace(false), FakeSpace] {
             self.restore_primitive(command.name(), Primitive::PdfGraphics(command));
         }

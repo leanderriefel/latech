@@ -1,0 +1,40 @@
+base_fit	1	Fit
+base_fitb	1	FitB
+base_fitbh	1	FitBH	704.06
+base_fitbv	1	FitBV	82
+base_fith	1	FitH	704.06
+base_fitr	1	FitR	82	699.06	102	714.06
+base_fitv	1	FitV	82
+base_xyz	1	XYZ	82	704.06	1.500
+half_fitr	1	FitR	77	701.56	87	709.06
+half_xyz	1	XYZ	77	704.06	null
+id_fith	1	FitH	704.06
+id_fitr	1	FitR	82	699.06	102	714.06
+id_fitv	1	FitV	82
+id_xyz	1	XYZ	82	704.06	1.500
+literal_cm_xyz	1	XYZ	82	704.06	null
+literal_q_xyz	1	XYZ	92	704.06	null
+nested_fitr	1	FitR	92	699.06	112	754.06
+nested_xyz	1	XYZ	92	704.06	null
+raised_fitr	1	FitR	92	729.948	112	741.948
+raised_xyz	1	XYZ	92	733.948	null
+refl_fitr	1	FitR	42	694.06	62	709.06
+refl_xyz	1	XYZ	62	704.06	null
+rot_fith	1	FitH	714.06
+rot_fitr	1	FitR	62	714.06	77	734.06
+rot_fitv	1	FitV	72
+rot_xyz	1	XYZ	72	714.06	1.500
+running_fitr	1	FitR	72	696.06	92	720
+s2_fit	1	Fit
+s2_fitb	1	FitB
+s2_fitbh	1	FitBH	704.06
+s2_fitbv	1	FitBV	92
+s2_fith	1	FitH	704.06
+s2_fitr	1	FitR	92	694.06	132	724.06
+s2_fitv	1	FitV	92
+s2_xyz	1	XYZ	92	704.06	1.500
+sequence_after	1	XYZ	92	704.06	null
+sequence_after_fitr	1	FitR	92	699.06	112	714.06
+sequence_before	1	XYZ	92	704.06	null
+shear_fitr	1	FitR	76	702.56	87.5	712.06
+shear_xyz	1	XYZ	77	705.06	null

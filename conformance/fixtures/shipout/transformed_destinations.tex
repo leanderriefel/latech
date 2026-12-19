@@ -1,0 +1,23 @@
+% Transformed PDF destinations compared with reference pdfTeX.
+\catcode123=1 \catcode125=2 \catcode35=6
+\pdfoutput=1
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\pdfhorigin=72bp \pdfvorigin=72bp
+\pdfcompresslevel=0 \pdfobjcompresslevel=0 \pdfdecimaldigits=3
+\def\z#1{\hbox to 0pt{#1\kern 0pt\hbox to 0pt{\vrule width 0pt height 8pt depth 2pt\hss}\hss}}
+\shipout\hbox{%
+\z{\kern 10bp \pdfdest name{base_xyz} xyz zoom 1500 \pdfdest name{base_fit} fit \pdfdest name{base_fitb} fitb \pdfdest name{base_fith} fith \pdfdest name{base_fitv} fitv \pdfdest name{base_fitbh} fitbh \pdfdest name{base_fitbv} fitbv \pdfdest name{base_fitr} fitr width 20bp height 10bp depth 5bp}%
+\z{\pdfsave\pdfsetmatrix{1 0 0 1}\kern 10bp \pdfdest name{id_xyz} xyz zoom 1500 \pdfdest name{id_fith} fith \pdfdest name{id_fitv} fitv \pdfdest name{id_fitr} fitr width 20bp height 10bp depth 5bp\kern -10bp\pdfrestore}%
+\z{\pdfsave\pdfsetmatrix{2 0 0 2}\kern 10bp \pdfdest name{s2_xyz} xyz zoom 1500 \pdfdest name{s2_fit} fit \pdfdest name{s2_fitb} fitb \pdfdest name{s2_fith} fith \pdfdest name{s2_fitv} fitv \pdfdest name{s2_fitbh} fitbh \pdfdest name{s2_fitbv} fitbv \pdfdest name{s2_fitr} fitr width 20bp height 10bp depth 5bp\kern -10bp\pdfrestore}%
+\z{\pdfsave\pdfsetmatrix{.5 0 0 .5}\kern 10bp \pdfdest name{half_xyz} xyz \pdfdest name{half_fitr} fitr width 20bp height 10bp depth 5bp\kern -10bp\pdfrestore}%
+\z{\pdfsave\pdfsetmatrix{0 1 -1 0}\kern 10bp \pdfdest name{rot_xyz} xyz zoom 1500 \pdfdest name{rot_fith} fith \pdfdest name{rot_fitv} fitv \pdfdest name{rot_fitr} fitr width 20bp height 10bp depth 5bp\kern -10bp\pdfrestore}%
+\z{\pdfsave\pdfsetmatrix{-1 0 0 -1}\kern 10bp \pdfdest name{refl_xyz} xyz \pdfdest name{refl_fitr} fitr width 20bp height 10bp depth 5bp\kern -10bp\pdfrestore}%
+\z{\pdfsave\pdfsetmatrix{.5 .1 -.1 .5}\kern 10bp \pdfdest name{shear_xyz} xyz \pdfdest name{shear_fitr} fitr width 20bp height 10bp depth 5bp\kern -10bp\pdfrestore}%
+\z{\pdfsave\pdfsetmatrix{2 0 0 2}\kern 10bp \pdfsave\pdfsetmatrix{.5 1 0 .5}\pdfdest name{nested_xyz} xyz \pdfdest name{nested_fitr} fitr width 20bp height 10bp depth 5bp\pdfrestore\kern -10bp\pdfrestore}%
+\z{\pdfsave\pdfsetmatrix{2 0 0 2}\kern 10bp \pdfdest name{sequence_before} xyz \pdfsetmatrix{.5 0 0 .5}\pdfdest name{sequence_after} xyz \pdfdest name{sequence_after_fitr} fitr width 20bp height 10bp depth 5bp\kern -10bp\pdfrestore}%
+\z{\pdfsave\pdfliteral{2 0 0 2 0 0 cm}\kern 10bp \pdfdest name{literal_cm_xyz} xyz \kern -10bp\pdfrestore}%
+\z{\pdfsave\pdfliteral{q}\pdfsetmatrix{2 0 0 2}\pdfliteral{Q}\kern 10bp \pdfdest name{literal_q_xyz} xyz \kern -10bp\pdfrestore}%
+\z{\pdfsave\pdfsetmatrix{2 0 0 2}\raise 15pt\hbox to 0pt{\kern 10bp\pdfdest name{raised_xyz} xyz \pdfdest name{raised_fitr} fitr width 10bp height 4bp depth 2bp \vrule width 1pt height 1pt depth 0pt\hss}\pdfrestore}%
+\z{\pdfsave\pdfsetmatrix{2 0 0 2}\kern 10bp \pdfdest name{running_fitr} fitr depth 4bp\kern -10bp\pdfrestore\hbox to 100bp{\hss}}%
+}
+\end

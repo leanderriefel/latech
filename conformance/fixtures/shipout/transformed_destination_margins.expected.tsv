@@ -1,0 +1,20 @@
+margin_base_fith	1	FitH	712.03
+margin_base_fitr	1	FitR	80	705.03	104	724.03
+margin_base_fitv	1	FitV	82
+margin_base_xyz	1	XYZ	82	712.03	null
+margin_id_fith	1	FitH	714.03
+margin_id_fitr	1	FitR	80	705.03	104	724.03
+margin_id_fitv	1	FitV	80
+margin_id_xyz	1	XYZ	80	714.03	null
+margin_rot_fith	1	FitH	724.03
+margin_rot_fitr	1	FitR	60	720.03	79	744.03
+margin_rot_fitv	1	FitV	70
+margin_rot_xyz	1	XYZ	70	724.03	null
+margin_s2_fit	1	Fit
+margin_s2_fitb	1	FitB
+margin_s2_fith	1	FitH	714.03
+margin_s2_fitr	1	FitR	90	700.03	134	734.03
+margin_s2_fitv	1	FitV	90
+margin_s2_xyz	1	XYZ	90	714.03	null
+margin_shear_fitr	1	FitR	74	708.53	89.5	722.03
+margin_shear_xyz	1	XYZ	75	715.03	null

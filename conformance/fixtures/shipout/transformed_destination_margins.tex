@@ -1,0 +1,16 @@
+% Transformed PDF destinations with \pdfdestmargin compared with reference pdfTeX.
+\catcode123=1 \catcode125=2 \catcode35=6
+\pdfoutput=1
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\pdfhorigin=72bp \pdfvorigin=72bp
+\pdfcompresslevel=0 \pdfobjcompresslevel=0 \pdfdecimaldigits=3
+\pdfdestmargin=2bp
+\def\z#1{\hbox to 0pt{#1\kern 0pt\hbox to 0pt{\vrule width 0pt height 8pt depth 2pt\hss}\hss}}
+\shipout\hbox{%
+\z{\kern 10bp \pdfdest name{margin_base_xyz} xyz \pdfdest name{margin_base_fith} fith \pdfdest name{margin_base_fitv} fitv \pdfdest name{margin_base_fitr} fitr width 20bp height 10bp depth 5bp}%
+\z{\pdfsave\pdfsetmatrix{1 0 0 1}\kern 10bp \pdfdest name{margin_id_xyz} xyz \pdfdest name{margin_id_fith} fith \pdfdest name{margin_id_fitv} fitv \pdfdest name{margin_id_fitr} fitr width 20bp height 10bp depth 5bp\kern -10bp\pdfrestore}%
+\z{\pdfsave\pdfsetmatrix{2 0 0 2}\kern 10bp \pdfdest name{margin_s2_xyz} xyz \pdfdest name{margin_s2_fit} fit \pdfdest name{margin_s2_fitb} fitb \pdfdest name{margin_s2_fith} fith \pdfdest name{margin_s2_fitv} fitv \pdfdest name{margin_s2_fitr} fitr width 20bp height 10bp depth 5bp\kern -10bp\pdfrestore}%
+\z{\pdfsave\pdfsetmatrix{0 1 -1 0}\kern 10bp \pdfdest name{margin_rot_xyz} xyz \pdfdest name{margin_rot_fith} fith \pdfdest name{margin_rot_fitv} fitv \pdfdest name{margin_rot_fitr} fitr width 20bp height 10bp depth 5bp\kern -10bp\pdfrestore}%
+\z{\pdfsave\pdfsetmatrix{.5 .1 -.1 .5}\kern 10bp \pdfdest name{margin_shear_xyz} xyz \pdfdest name{margin_shear_fitr} fitr width 20bp height 10bp depth 5bp\kern -10bp\pdfrestore}%
+}
+\end

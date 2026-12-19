@@ -81,3 +81,32 @@ pdftex -interaction=nonstopmode -halt-on-error transformed_links.tex
 
 `crates/latech-pdf/tests/pdf_transformed_links.rs` renders the same source
 with Latech and checks the link annotations against these reference rectangles.
+
+## Reference transformed destinations
+
+`transformed_destinations.tex` exercises `\pdfdest` inside `\pdfsetmatrix`
+for XYZ, Fit, FitB, FitH, FitV, FitBH, FitBV and FitR views, including explicit
+and running FitR dimensions, nested saves, translations, rotations, reflections,
+shears, and raw `\pdfliteral` matrix or `q`/`Q` operators that must not affect
+destinations.
+`transformed_destinations.expected.tsv` records the destination page, view and
+coordinates captured from pdfTeX 1.40.28 (TeX Live 2025/Debian):
+
+```powershell
+pdftex -interaction=nonstopmode -halt-on-error transformed_destinations.tex
+```
+
+`transformed_destination_margins.tex` compares positive `\pdfdestmargin`
+behavior for untransformed point views and transformed point and FitR views.
+`transformed_destination_margins.expected.tsv` records the corresponding PDF
+coordinates from the same reference:
+
+```powershell
+pdftex -interaction=nonstopmode -halt-on-error transformed_destination_margins.tex
+```
+
+Both fixtures use a single page so reference pdfTeX 1.40.28 allocates fresh
+destination nodes; this agrees with the upstream 1.40.29 node-initialization
+fix. `crates/latech-pdf/tests/pdf_transformed_destinations.rs` renders both
+fixtures with Latech and checks every destination against these reference
+records.

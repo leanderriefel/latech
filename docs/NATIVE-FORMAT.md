@@ -284,12 +284,15 @@ octal escapes outside printable ASCII. Output bytes become category-12
 tokens, except byte 0x20 becomes a space token. Converted input bytes and
 output are limited to 1 MiB. Aliases and redefinitions survive a dump;
 recapture older formats to add these bindings.
+Opcode 538 adds the scoped `\pdfdestmargin` dimension. Its value survives a
+dump; captures without an assignment leave it at 0.
 
 When an older snapshot lacks both a primitive label and a saved binding,
-the reader adds the raw space commands and `\pdfmajorversion`. It also
-adds `\pdfpageref` under the same conditions in pdfTeX compatibility
-mode. Existing definitions and deliberate removals survive replay.
-Recapture the format to rebuild aliases made during kernel initialization.
+the reader adds the raw space commands, `\pdfmajorversion` and
+`\pdfdestmargin`. It also adds `\pdfpageref` under the same conditions in
+pdfTeX compatibility mode. Existing definitions and deliberate removals
+survive replay. Recapture the format to rebuild aliases made during kernel
+initialization.
 
 `\pdfmatch` matches byte patterns with grouping, character classes,
 alternatives, anchors, repetitions, `icase` and `subcount`. Slot 0

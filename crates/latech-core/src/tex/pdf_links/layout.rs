@@ -41,35 +41,42 @@ impl Affine {
         }
     }
 
-    fn apply(self, x: i64, y: i64) -> Result<[i64; 2]> {
+    fn apply(self, x: i64, y: i64, error: &'static str) -> Result<[i64; 2]> {
         let [a, b, c, d] = self.linear;
         let [tx, ty] = self.translation;
         let x = x as f64;
         let y = y as f64;
         Ok([
-            rounded_sp(a * x + b * y + tx)?,
-            rounded_sp(c * x + d * y + ty)?,
+            rounded_sp(a * x + b * y + tx, error)?,
+            rounded_sp(c * x + d * y + ty, error)?,
         ])
     }
 }
 
-fn rounded_sp(value: f64) -> Result<i64> {
+const LINK_RECT_OVERFLOW: &str = "PDF link rectangle overflow";
+const DEST_RECT_OVERFLOW: &str = "PDF destination rectangle overflow";
+
+fn rounded_sp(value: f64, error: &'static str) -> Result<i64> {
     if !value.is_finite() {
-        return Err("PDF link rectangle overflow");
+        return Err(error);
     }
     let rounded = value.round();
     if rounded < i64::MIN as f64 || rounded > i64::MAX as f64 {
-        return Err("PDF link rectangle overflow");
+        return Err(error);
     }
     Ok(rounded as i64)
 }
 
-fn transform_rect(transform: Affine, [left, top, right, bottom]: [i64; 4]) -> Result<[i64; 4]> {
+fn transform_rect(
+    transform: Affine,
+    [left, top, right, bottom]: [i64; 4],
+    error: &'static str,
+) -> Result<[i64; 4]> {
     let corners = [
-        transform.apply(left, top)?,
-        transform.apply(left, bottom)?,
-        transform.apply(right, top)?,
-        transform.apply(right, bottom)?,
+        transform.apply(left, top, error)?,
+        transform.apply(left, bottom, error)?,
+        transform.apply(right, top, error)?,
+        transform.apply(right, bottom, error)?,
     ];
     let mut rect = [corners[0][0], corners[0][1], corners[0][0], corners[0][1]];
     for [x, y] in corners.into_iter().skip(1) {
@@ -81,19 +88,69 @@ fn transform_rect(transform: Affine, [left, top, right, bottom]: [i64; 4]) -> Re
     Ok(rect)
 }
 
-fn with_margin([left, top, right, bottom]: [i64; 4], margin: i64) -> Result<[i64; 4]> {
+fn with_margin(
+    [left, top, right, bottom]: [i64; 4],
+    margin: i64,
+    error: &'static str,
+) -> Result<[i64; 4]> {
     Ok([
-        left.checked_sub(margin)
-            .ok_or("PDF link rectangle overflow")?,
-        top.checked_sub(margin)
-            .ok_or("PDF link rectangle overflow")?,
-        right
-            .checked_add(margin)
-            .ok_or("PDF link rectangle overflow")?,
-        bottom
-            .checked_add(margin)
-            .ok_or("PDF link rectangle overflow")?,
+        left.checked_sub(margin).ok_or(error)?,
+        top.checked_sub(margin).ok_or(error)?,
+        right.checked_add(margin).ok_or(error)?,
+        bottom.checked_add(margin).ok_or(error)?,
     ])
+}
+
+fn transform_destination(
+    point: [i64; 2],
+    view: super::PdfDestinationView,
+    transform: Option<Affine>,
+    margin: i64,
+) -> Result<([i64; 2], super::PdfDestinationView)> {
+    use super::PdfDestinationView as View;
+    match view {
+        View::FitR {
+            width,
+            height,
+            depth,
+        } => {
+            if transform.is_none() && margin == 0 {
+                return Ok((point, view));
+            }
+            let [x, y] = point;
+            let raw = [
+                x,
+                y.checked_sub(height).ok_or(DEST_RECT_OVERFLOW)?,
+                x.checked_add(width).ok_or(DEST_RECT_OVERFLOW)?,
+                y.checked_add(depth).ok_or(DEST_RECT_OVERFLOW)?,
+            ];
+            let rect = match transform {
+                Some(transform) => transform_rect(transform, raw, DEST_RECT_OVERFLOW)?,
+                None => raw,
+            };
+            let [left, top, right, bottom] = with_margin(rect, margin, DEST_RECT_OVERFLOW)?;
+            // FitR extents are relative to an anchor. Use the transformed
+            // top-left so the writer reconstructs the axis-aligned rectangle.
+            Ok((
+                [left, top],
+                View::FitR {
+                    width: right.checked_sub(left).ok_or(DEST_RECT_OVERFLOW)?,
+                    height: 0,
+                    depth: bottom.checked_sub(top).ok_or(DEST_RECT_OVERFLOW)?,
+                },
+            ))
+        }
+        View::Xyz { .. } | View::FitH | View::FitBH | View::FitV | View::FitBV => {
+            let Some(transform) = transform else {
+                return Ok((point, view));
+            };
+            let [x, y] = point;
+            let transformed = transform_rect(transform, [x, y, x, y], DEST_RECT_OVERFLOW)?;
+            let [left, top, _, _] = with_margin(transformed, margin, DEST_RECT_OVERFLOW)?;
+            Ok(([left, top], view))
+        }
+        View::Fit | View::FitB => Ok((point, view)),
+    }
 }
 
 #[derive(Clone, Default)]
@@ -151,13 +208,15 @@ struct Active {
 pub(in crate::tex) struct Page {
     pub(in crate::tex) marks: Vec<ShippedPdfMark>,
     margin: i64,
+    dest_margin: i64,
     links: usize,
 }
 
 impl Page {
-    pub(in crate::tex) fn new(margin: i64) -> Self {
+    pub(in crate::tex) fn new(margin: i64, dest_margin: i64) -> Self {
         Self {
             margin,
+            dest_margin,
             ..Self::default()
         }
     }
@@ -189,10 +248,10 @@ impl Page {
             .ok_or("PDF link rectangle overflow")?;
         let raw = [start, top, right, bottom];
         let transformed = match transform {
-            Some(transform) => transform_rect(transform, raw)?,
+            Some(transform) => transform_rect(transform, raw, LINK_RECT_OVERFLOW)?,
             None => raw,
         };
-        let rect_sp = with_margin(transformed, self.margin)?;
+        let rect_sp = with_margin(transformed, self.margin, LINK_RECT_OVERFLOW)?;
         budget.charge_link(&active.link)?;
         self.marks
             .try_reserve(1)
@@ -339,8 +398,12 @@ impl State {
                 let raw_right = x
                     .checked_add(page.margin)
                     .ok_or("PDF link rectangle overflow")?;
-                let transformed = transform_rect(transform, [left, top, raw_right, bottom])?;
-                *rect_sp = with_margin(transformed, page.margin)?;
+                let transformed = transform_rect(
+                    transform,
+                    [left, top, raw_right, bottom],
+                    LINK_RECT_OVERFLOW,
+                )?;
+                *rect_sp = with_margin(transformed, page.margin, LINK_RECT_OVERFLOW)?;
             } else {
                 rect_sp[2] = x
                     .checked_add(page.margin)
@@ -359,12 +422,11 @@ impl State {
         origin: Origin,
         transform: Option<Affine>,
     ) -> Result<bool> {
-        if transform.is_some() {
-            return Err("PDF destinations inside a transformed graphics state are unsupported");
-        }
-        if !self.destinations.insert(target.clone()) {
+        if self.destinations.contains(&target) {
             return Ok(false);
         }
+        let (point_sp, view) = transform_destination(point_sp, view, transform, page.dest_margin)?;
+        self.destinations.insert(target.clone());
         self.unresolved.remove(&target);
         if self.destinations.len() + self.unresolved.len() > 4095 {
             return Err("PDF destinations exceed the 4095-name limit");

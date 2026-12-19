@@ -1089,9 +1089,12 @@ impl TexEngine<'_> {
         let margin = self
             .measurement_value(RegisterKind::Dimen, parameters::PDF_LINK_MARGIN)
             .width;
+        let dest_margin = self
+            .measurement_value(RegisterKind::Dimen, parameters::PDF_DEST_MARGIN)
+            .width;
         self.page.pdf_links.begin_page();
         let mut effects = ShipoutEffects {
-            links: pdf_links::Page::new(margin),
+            links: pdf_links::Page::new(margin, dest_margin),
             ..ShipoutEffects::new(self.page.interword_enabled)
         };
         self.execute_shipout_nodes(&value, [0, value.height], 0, &mut effects, false)?;

@@ -66,6 +66,7 @@ pub(super) const PDF_PAGE_HEIGHT: u16 = DIMENSION_BASE + 17;
 pub(super) const PDF_H_ORIGIN: u16 = DIMENSION_BASE + 18;
 pub(super) const PDF_V_ORIGIN: u16 = DIMENSION_BASE + 19;
 pub(super) const PDF_LINK_MARGIN: u16 = DIMENSION_BASE + 20;
+pub(super) const PDF_DEST_MARGIN: u16 = DIMENSION_BASE + 21;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Command {
@@ -344,6 +345,7 @@ impl TexEngine<'_> {
             ("pdfhorigin", PDF_H_ORIGIN),
             ("pdfvorigin", PDF_V_ORIGIN),
             ("pdflinkmargin", PDF_LINK_MARGIN),
+            ("pdfdestmargin", PDF_DEST_MARGIN),
         ] {
             self.bind_parameter(name, Command::Measurement(RegisterKind::Dimen, index));
         }
