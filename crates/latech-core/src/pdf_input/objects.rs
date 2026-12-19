@@ -403,15 +403,24 @@ impl PdfObject {
         let Body::Plain(Value::Dict(dictionary)) = &self.body else {
             return Err("PDF AcroForm object requires a dictionary".into());
         };
-        super::catalog::parse_acro_form(dictionary)
+        super::catalog::parse_acro_form(dictionary, &mut Budget::default())
+    }
+
+    fn acro_form_reference_array(&self, field: &str) -> Result<Vec<u32>, String> {
+        let Body::Plain(Value::Array(values)) = &self.body else {
+            return Err(format!("PDF AcroForm {field} object requires an array"));
+        };
+        super::catalog::parse_acro_form_references(values, field)
     }
 
     /// Parse an indirect AcroForm `/Fields` array object.
     pub fn acro_form_fields(&self) -> Result<Vec<u32>, String> {
-        let Body::Plain(Value::Array(values)) = &self.body else {
-            return Err("PDF AcroForm /Fields object requires an array".into());
-        };
-        super::catalog::parse_acro_form_fields(values)
+        self.acro_form_reference_array("/Fields")
+    }
+
+    /// Parse an indirect AcroForm `/CO` array object.
+    pub fn acro_form_calculation_order(&self) -> Result<Vec<u32>, String> {
+        self.acro_form_reference_array("/CO")
     }
 
     /// Parse a structure destination array `[<StructElem-ref> <view>]`.

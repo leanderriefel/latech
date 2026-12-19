@@ -519,12 +519,22 @@ A catalog `/AcroForm` entry accepts a direct dictionary or a generation-zero
 indirect reference to an emitted dictionary. It requires `/Fields` as a
 nonempty direct array of 1 through 4096 unique generation-zero references to
 emitted annotations, or a generation-zero indirect reference to an emitted
-array object with that shape, and accepts an optional boolean
-`/NeedAppearances`. The writer validates every field reference, relocates
-direct and indirect field lists through source object renumbering, and rejects
-missing, duplicate, dangling or non-annotation entries. This lets real
-`ocgx2` mouse-trigger Widget annotations register in the catalog
-`/AcroForm`.
+array object with that shape. Optional `/CO` calculation order uses the same
+direct-array or indirect-object forms and unique generation-zero annotation
+references. Optional `/DR` is a direct default resource dictionary with
+`/ExtGState`, `/ColorSpace`, `/Pattern`, `/Shading`, `/XObject`, `/Font` or
+`/Properties` subdictionaries whose values are nonempty names, dictionaries,
+arrays or generation-zero indirect references, plus a `/ProcSet` array of 1
+through 64 nonempty names. Optional `/DA` is a PDF string, and optional
+`/NeedAppearances` is a boolean. The writer validates every field and
+calculation-order reference, relocates direct and indirect reference lists and
+default resource references through source object renumbering, and rejects
+missing, duplicate, dangling, malformed or non-annotation entries. This
+accepts the `/Fields`, `/CO`, `/DR`, `/DA` and `/NeedAppearances` shape emitted
+by hyperref's standard form setup and lets real `ocgx2` mouse-trigger Widget
+annotations register in the catalog `/AcroForm`. Separate field trees, `/XFA`,
+`/SigFlags`, `/Q` and per-category indirect `/DR` dictionaries remain bounded
+out.
 
 A page or form `/Properties` resource dictionary can map names to optional
 content groups or optional content membership dictionaries. In a `\pdfliteral`,

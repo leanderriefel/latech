@@ -16,6 +16,7 @@ use latech_core::pdf_catalog::{
     PdfOcOrderEntry, PdfOcOrderList, PdfOcProperties, PdfOcPropertiesSource, PdfOcRadioGroups,
     PdfOcReferenceList, PdfOcUsageApplication, PdfOcUsageList,
 };
+use latech_core::pdf_objects::PdfEntries;
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 
@@ -450,33 +451,51 @@ fn encode_acro_form(
     }
 }
 
-fn resolve_acro_form_fields(
-    fields: &PdfAcroFormFields,
+fn resolve_acro_form_array(
+    field: &str,
+    values: &PdfAcroFormFields,
     objects: &NumberedObjects<'_>,
     prefix: &str,
 ) -> Result<Vec<u32>, String> {
-    match fields {
+    match values {
         PdfAcroFormFields::Direct(values) => Ok(values.clone()),
         PdfAcroFormFields::Object(source) => {
             let object = objects.source_object(*source).ok_or_else(|| {
-                format!("{prefix}/Fields reference {source} 0 R has no emitted source PDF object")
+                format!("{prefix}{field} reference {source} 0 R has no emitted source PDF object")
             })?;
-            object
-                .acro_form_fields()
-                .map_err(|error| format!("{prefix}/Fields reference {source} 0 R: {error}"))
+            let values = match field {
+                "/Fields" => object.acro_form_fields(),
+                "/CO" => object.acro_form_calculation_order(),
+                _ => unreachable!("supported AcroForm reference array field"),
+            };
+            values.map_err(|error| format!("{prefix}{field} reference {source} 0 R: {error}"))
         }
     }
 }
 
-fn validate_acro_form_fields(
-    fields: &[u32],
+fn validate_acro_form_array(
+    field: &str,
+    values: &[u32],
     objects: &NumberedObjects<'_>,
     prefix: &str,
 ) -> Result<(), String> {
-    for &source in fields {
+    for &source in values {
         objects
             .resolve_annotation(source)
-            .map_err(|error| format!("{prefix}/Fields {error}"))?;
+            .map_err(|error| format!("{prefix}{field} {error}"))?;
+    }
+    Ok(())
+}
+
+fn validate_acro_form_resources(
+    resources: &PdfEntries,
+    objects: &NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    for source in resources.references() {
+        objects
+            .resolve(source)
+            .map_err(|error| format!("{prefix}/DR {error}"))?;
     }
     Ok(())
 }
@@ -486,8 +505,47 @@ fn validate_acro_form(
     objects: &NumberedObjects<'_>,
     prefix: &str,
 ) -> Result<(), String> {
-    let fields = resolve_acro_form_fields(&form.fields, objects, prefix)?;
-    validate_acro_form_fields(&fields, objects, prefix)
+    let fields = resolve_acro_form_array("/Fields", &form.fields, objects, prefix)?;
+    validate_acro_form_array("/Fields", &fields, objects, prefix)?;
+    if let Some(order) = &form.calculation_order {
+        let order = resolve_acro_form_array("/CO", order, objects, prefix)?;
+        validate_acro_form_array("/CO", &order, objects, prefix)?;
+    }
+    if let Some(resources) = &form.default_resources {
+        validate_acro_form_resources(resources, objects, prefix)?;
+    }
+    Ok(())
+}
+
+fn write_acro_form_array(
+    out: &mut Vec<u8>,
+    field: &str,
+    values: &PdfAcroFormFields,
+    objects: &NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    let resolved = resolve_acro_form_array(field, values, objects, prefix)?;
+    validate_acro_form_array(field, &resolved, objects, prefix)?;
+    put!(out, " {field} ");
+    match values {
+        PdfAcroFormFields::Direct(_) => {
+            out.push(b'[');
+            for &source in &resolved {
+                let id = objects
+                    .resolve_annotation(source)
+                    .map_err(|error| format!("{prefix}{field} {error}"))?;
+                put!(out, " {id} 0 R");
+            }
+            out.extend_from_slice(b" ]");
+        }
+        PdfAcroFormFields::Object(source) => {
+            let id = objects
+                .resolve(*source)
+                .map_err(|error| format!("{prefix}{field} reference {source} 0 R: {error}"))?;
+            put!(out, "{id} 0 R");
+        }
+    }
+    Ok(())
 }
 
 fn write_acro_form(
@@ -496,26 +554,23 @@ fn write_acro_form(
     objects: &NumberedObjects<'_>,
     prefix: &str,
 ) -> Result<(), String> {
-    let fields = resolve_acro_form_fields(&form.fields, objects, prefix)?;
-    validate_acro_form_fields(&fields, objects, prefix)?;
-    out.extend_from_slice(b"<< /Fields ");
-    match &form.fields {
-        PdfAcroFormFields::Direct(_) => {
-            out.push(b'[');
-            for &source in &fields {
-                let id = objects
-                    .resolve_annotation(source)
-                    .map_err(|error| format!("{prefix}/Fields {error}"))?;
-                put!(out, " {id} 0 R");
-            }
-            out.extend_from_slice(b" ]");
-        }
-        PdfAcroFormFields::Object(source) => {
-            let id = objects
-                .resolve(*source)
-                .map_err(|error| format!("{prefix}/Fields reference {source} 0 R: {error}"))?;
-            put!(out, "{id} 0 R");
-        }
+    out.extend_from_slice(b"<<");
+    write_acro_form_array(out, "/Fields", &form.fields, objects, prefix)?;
+    if let Some(order) = &form.calculation_order {
+        write_acro_form_array(out, "/CO", order, objects, prefix)?;
+    }
+    if let Some(resources) = &form.default_resources {
+        validate_acro_form_resources(resources, objects, prefix)?;
+        out.extend_from_slice(b" /DR <<");
+        let entries = resources
+            .encode(|source| objects.resolve(source))
+            .map_err(|error| format!("{prefix}/DR {error}"))?;
+        out.extend_from_slice(&entries);
+        out.extend_from_slice(b" >>");
+    }
+    if let Some(appearance) = &form.default_appearance {
+        out.extend_from_slice(b" /DA ");
+        string(out, appearance);
     }
     if let Some(need_appearances) = form.need_appearances {
         put!(out, " /NeedAppearances {need_appearances}");

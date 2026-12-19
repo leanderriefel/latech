@@ -565,3 +565,320 @@ fn text_rendering_mode_literal_emits_ocg_colorlink_clipping_sequence() {
         );
     }
 }
+
+#[test]
+fn acro_form_extended_entries_emit_and_relocate_direct_and_indirect() {
+    let direct = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\pdfobj reserveobjnum \edef\helv{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\zadb{\the\pdflastobj}
+\immediate\pdfobj useobjnum \helv {<< /Type /Font /Subtype /Type1 /Name /Helv /BaseFont /Helvetica >>}
+\immediate\pdfobj useobjnum \zadb {<< /Type /Font /Subtype /Type1 /Name /ZaDb /BaseFont /ZapfDingbats >>}
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Tx /T (first) /DA (/Helv 10 Tf 0 g)}%
+  \xdef\first{\the\pdflastannot}%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Tx /T (second) /DA (/Helv 10 Tf 0 g)}%
+  \xdef\second{\the\pdflastannot}%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Btn /T (third)}%
+  \xdef\third{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+\pdfcatalog {/AcroForm <<
+  /Fields [\first\space 0 R \second\space 0 R \third\space 0 R]
+  /CO [\second\space 0 R \first\space 0 R]
+  /DR << /Font << /Helv \helv\space 0 R /ZaDb \zadb\space 0 R >> >>
+  /DA (/Helv 10 Tf 0 g)
+  /NeedAppearances true
+>>}
+\end"#;
+    let mut engine = engine(direct);
+    while engine.next().unwrap().is_some() {}
+    let catalog = engine.take_pdf_catalog().expect("catalog");
+    let Some(latech_core::pdf_catalog::PdfAcroFormSource::Direct(form)) = catalog.acro_form else {
+        panic!("expected a direct AcroForm");
+    };
+    assert!(matches!(
+        &form.fields,
+        latech_core::pdf_catalog::PdfAcroFormFields::Direct(fields) if fields.len() == 3
+    ));
+    assert!(matches!(
+        &form.calculation_order,
+        Some(latech_core::pdf_catalog::PdfAcroFormFields::Direct(order))
+            if order.len() == 2 && order[0] != order[1]
+    ));
+    assert_eq!(
+        form.default_appearance.as_deref(),
+        Some(b"/Helv 10 Tf 0 g".as_slice())
+    );
+    assert_eq!(form.need_appearances, Some(true));
+    let resources = form.default_resources.as_ref().expect("default resources");
+    assert!(resources.keys().any(|key| key == b"Font"));
+    assert_eq!(resources.references().count(), 2);
+
+    let pdf = render(direct);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let annotations = annotation_ids(&objects, pages[0]);
+    assert_eq!(annotations.len(), 3, "{objects:?}");
+    let helv_id = objects
+        .iter()
+        .find_map(|(&id, body)| body.contains("/BaseFont /Helvetica").then_some(id))
+        .expect("Helvetica font object");
+    let zadb_id = objects
+        .iter()
+        .find_map(|(&id, body)| body.contains("/BaseFont /ZapfDingbats").then_some(id))
+        .expect("ZapfDingbats font object");
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog");
+    let catalog = compact(catalog);
+    let expected = format!(
+        "/AcroForm << /Fields [ {} 0 R {} 0 R {} 0 R ] /CO [ {} 0 R {} 0 R ] /DR << /Font << /Helv {helv_id} 0 R /ZaDb {zadb_id} 0 R >> >> /DA {} /NeedAppearances true >>",
+        annotations[0],
+        annotations[1],
+        annotations[2],
+        annotations[1],
+        annotations[0],
+        pdf_hex(b"/Helv 10 Tf 0 g")
+    );
+    assert!(catalog.contains(&expected), "{catalog}\nmissing {expected}");
+
+    let indirect_co = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Tx /T (first)}%
+  \xdef\first{\the\pdflastannot}%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Tx /T (second)}%
+  \xdef\second{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+\pdfobj reserveobjnum \edef\co{\the\pdflastobj}
+\immediate\pdfobj useobjnum \co {[\second\space 0 R \first\space 0 R]}
+\pdfcatalog {/AcroForm << /Fields [\first\space 0 R \second\space 0 R] /CO \co\space 0 R >>}
+\end"#;
+    let pdf = render(indirect_co);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let annotations = annotation_ids(&objects, pages[0]);
+    assert_eq!(annotations.len(), 2, "{objects:?}");
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog");
+    let catalog = compact(catalog);
+    assert!(
+        catalog.contains(&format!(
+            "/Fields [ {} 0 R {} 0 R ]",
+            annotations[0], annotations[1]
+        )),
+        "{catalog}"
+    );
+    let co_id = parse_reference_after(&catalog, "/CO ");
+    let co_body = compact(&objects[&co_id]);
+    assert!(
+        co_body.contains(&format!("[{} 0 R {} 0 R]", annotations[1], annotations[0])),
+        "{co_body}"
+    );
+
+    let indirect = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\pdfobj reserveobjnum \edef\helv{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\zadb{\the\pdflastobj}
+\immediate\pdfobj useobjnum \helv {<< /Type /Font /Subtype /Type1 /Name /Helv /BaseFont /Helvetica >>}
+\immediate\pdfobj useobjnum \zadb {<< /Type /Font /Subtype /Type1 /Name /ZaDb /BaseFont /ZapfDingbats >>}
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Tx /T (first)}%
+  \xdef\first{\the\pdflastannot}%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Tx /T (second)}%
+  \xdef\second{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+\pdfobj reserveobjnum \edef\form{\the\pdflastobj}
+\immediate\pdfobj useobjnum \form {<<
+  /Fields [\first\space 0 R \second\space 0 R]
+  /CO [\second\space 0 R \first\space 0 R]
+  /DR << /Font << /Helv \helv\space 0 R /ZaDb \zadb\space 0 R >> /ProcSet [/PDF /Text] >>
+  /DA (/Helv 10 Tf 0 g)
+  /NeedAppearances false
+>>}
+\pdfcatalog {/AcroForm \form\space 0 R}
+\end"#;
+    let pdf = render(indirect);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let annotations = annotation_ids(&objects, pages[0]);
+    assert_eq!(annotations.len(), 2, "{objects:?}");
+    let helv_id = objects
+        .iter()
+        .find_map(|(&id, body)| body.contains("/BaseFont /Helvetica").then_some(id))
+        .expect("Helvetica font object");
+    let zadb_id = objects
+        .iter()
+        .find_map(|(&id, body)| body.contains("/BaseFont /ZapfDingbats").then_some(id))
+        .expect("ZapfDingbats font object");
+    let form = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            (body.contains("/NeedAppearances false") && body.contains("/Fields "))
+                .then_some((id, compact(body)))
+        })
+        .expect("indirect AcroForm object");
+    let (form_id, form) = form;
+    assert!(
+        form.contains(&format!(
+            "/Fields [{} 0 R {} 0 R]",
+            annotations[0], annotations[1]
+        )),
+        "{form}"
+    );
+    assert!(
+        form.contains(&format!(
+            "/CO [{} 0 R {} 0 R]",
+            annotations[1], annotations[0]
+        )),
+        "{form}"
+    );
+    assert!(
+        form.contains(&format!(
+            "/DR << /Font << /Helv {helv_id} 0 R /ZaDb {zadb_id} 0 R >> /ProcSet [/PDF /Text] >>"
+        )),
+        "{form}"
+    );
+    assert!(
+        form.contains(&format!("/DA {}", pdf_hex(b"/Helv 10 Tf 0 g"))),
+        "{form}"
+    );
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog");
+    assert!(
+        compact(catalog).contains(&format!("/AcroForm {form_id} 0 R")),
+        "{catalog}"
+    );
+}
+
+#[test]
+fn acro_form_extended_entries_validate_dictionaries_and_references() {
+    let base = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\pdfobj reserveobjnum \edef\fontobj{\the\pdflastobj}
+\immediate\pdfobj useobjnum \fontobj {<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>}
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Tx /T (field)}%
+  \xdef\field{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+"#;
+    for (body, expected) in [
+        (
+            r"\pdfcatalog{/AcroForm << /Fields [\field\space 0 R] /CO 42 >>}",
+            "PDF AcroForm /CO requires an array or indirect reference",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << /Fields [\field\space 0 R] /CO \field\space 1 R >>}",
+            "PDF AcroForm /CO reference requires generation zero",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << /Fields [\field\space 0 R] /CO [] >>}",
+            "PDF AcroForm /CO requires 1..=4096 field references",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << /Fields [\field\space 0 R] /CO [\field] >>}",
+            "PDF AcroForm /CO entries require indirect field references",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << /Fields [\field\space 0 R] /CO [\field\space 1 R] >>}",
+            "PDF AcroForm /CO entry requires generation zero",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << /Fields [\field\space 0 R] /CO [\field\space 0 R \field\space 0 R] >>}",
+            "PDF AcroForm /CO repeats field reference",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << /Fields [\field\space 0 R] /DR 42 >>}",
+            "PDF AcroForm /DR requires a dictionary",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << /Fields [\field\space 0 R] /DR << /Bogus << >> >> >>}",
+            "unsupported or invalid PDF AcroForm /DR entry /Bogus",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << /Fields [\field\space 0 R] /DR << /Font 42 >> >>}",
+            "PDF AcroForm /DR /Font requires a dictionary",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << /Fields [\field\space 0 R] /DR << /Font << /Helv (bad) >> >> >>}",
+            "PDF AcroForm /DR /Font entry /Helv requires a name, dictionary, array or indirect reference",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << /Fields [\field\space 0 R] /DR << /ProcSet [42] >> >>}",
+            "PDF AcroForm /DR /ProcSet requires 1..=64 non-empty names",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << /Fields [\field\space 0 R] /DA 42 >>}",
+            "PDF AcroForm /DA requires a string",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << /Fields [\field\space 0 R] /SigFlags 1 >>}",
+            "unsupported or invalid PDF AcroForm entry /SigFlags",
+        ),
+        (
+            r"\pdfcatalog{/AcroForm << /Fields [\field\space 0 R] /DA [/Helv] >>}",
+            "PDF AcroForm /DA requires a string",
+        ),
+    ] {
+        let source = format!("{base}{body}\n\\end");
+        let error = execution_error(&source);
+        assert!(error.contains(expected), "{body}: {error}");
+    }
+
+    let bad_co = format!(
+        "{base}\\pdfobj reserveobjnum \\edef\\badco{{\\the\\pdflastobj}}\n\
+         \\immediate\\pdfobj useobjnum \\badco {{42}}\n\
+         \\pdfcatalog{{/AcroForm << /Fields [\\field\\space 0 R] /CO \\badco\\space 0 R >>}}\n\\end"
+    );
+    let error = render_error(&bad_co);
+    assert!(
+        error.contains("PDF AcroForm /CO object requires an array"),
+        "{error}"
+    );
+
+    let font_as_co = format!(
+        "{base}\\pdfcatalog{{/AcroForm << /Fields [\\field\\space 0 R] /CO [\\fontobj\\space 0 R] >>}}\n\\end"
+    );
+    let error = render_error(&font_as_co);
+    assert!(
+        error.contains("/AcroForm /CO")
+            && error.contains("does not describe an emitted annotation"),
+        "{error}"
+    );
+
+    let missing_dr = format!(
+        "{base}\\pdfcatalog{{/AcroForm << /Fields [\\field\\space 0 R] /DR << /Font << /Helv 99 0 R >> >> >>}}\n\\end"
+    );
+    let error = render_error(&missing_dr);
+    assert!(
+        error.contains("/AcroForm /DR") && error.contains("99 0 R"),
+        "{error}"
+    );
+
+    let indirect_bad_dr = format!(
+        "{base}\\pdfobj reserveobjnum \\edef\\form{{\\the\\pdflastobj}}\n\
+         \\immediate\\pdfobj useobjnum \\form {{<< /Fields [\\field\\space 0 R] /DR 42 >>}}\n\
+         \\pdfcatalog{{/AcroForm \\form\\space 0 R}}\n\\end"
+    );
+    let error = render_error(&indirect_bad_dr);
+    assert!(
+        error.contains("PDF AcroForm /DR requires a dictionary"),
+        "{error}"
+    );
+
+    let indirect_bad_co = format!(
+        "{base}\\pdfobj reserveobjnum \\edef\\form{{\\the\\pdflastobj}}\n\
+         \\immediate\\pdfobj useobjnum \\form {{<< /Fields [\\field\\space 0 R] /CO [\\fontobj\\space 0 R] >>}}\n\
+         \\pdfcatalog{{/AcroForm \\form\\space 0 R}}\n\\end"
+    );
+    let error = render_error(&indirect_bad_co);
+    assert!(
+        error.contains("/CO") && error.contains("does not describe an emitted annotation"),
+        "{error}"
+    );
+}

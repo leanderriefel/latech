@@ -1,6 +1,7 @@
 //! Document-level pdfTeX catalog entries. Incoming PDF syntax never passes
 //! through to the writer without validation and re-encoding.
 use super::links::{self, PdfActionStep, PdfActionStructureDestination};
+use super::objects::PdfEntries;
 use super::syntax::{Dictionary, SourceRef, Syntax, Value};
 use super::{Budget, PdfResult, form};
 use crate::{Origin, PdfVersion};
@@ -157,6 +158,9 @@ pub struct PageLabel {
 #[derive(Clone, Debug)]
 pub struct PdfAcroForm {
     pub fields: PdfAcroFormFields,
+    pub calculation_order: Option<PdfAcroFormFields>,
+    pub default_resources: Option<PdfEntries>,
+    pub default_appearance: Option<Rc<[u8]>>,
     pub need_appearances: Option<bool>,
 }
 
@@ -423,13 +427,21 @@ fn no_reference(_: &SourceRef) -> PdfResult<u32> {
     Err("indirect object references are unsupported in PDF catalog attributes".into())
 }
 
-pub(super) fn parse_acro_form(dictionary: &Dictionary<SourceRef>) -> PdfResult<PdfAcroForm> {
+pub(super) fn parse_acro_form(
+    dictionary: &Dictionary<SourceRef>,
+    budget: &mut Budget,
+) -> PdfResult<PdfAcroForm> {
     let mut fields = None;
+    let mut calculation_order = None;
+    let mut default_resources = None;
+    let mut default_appearance = None;
     let mut need_appearances = None;
     for (key, value) in dictionary.entries() {
         match (key.as_ref(), value) {
             (b"Fields", Value::Array(values)) => {
-                fields = Some(PdfAcroFormFields::Direct(parse_acro_form_fields(values)?));
+                fields = Some(PdfAcroFormFields::Direct(parse_acro_form_references(
+                    values, "/Fields",
+                )?));
             }
             (b"Fields", Value::Ref(reference)) => {
                 fields = Some(PdfAcroFormFields::Object(source_object_ref(
@@ -440,6 +452,33 @@ pub(super) fn parse_acro_form(dictionary: &Dictionary<SourceRef>) -> PdfResult<P
             (b"Fields", _) => {
                 return Err("PDF AcroForm /Fields requires an array or indirect reference".into());
             }
+            (b"CO", Value::Array(values)) => {
+                calculation_order = Some(PdfAcroFormFields::Direct(parse_acro_form_references(
+                    values, "/CO",
+                )?));
+            }
+            (b"CO", Value::Ref(reference)) => {
+                calculation_order = Some(PdfAcroFormFields::Object(source_object_ref(
+                    *reference,
+                    "PDF AcroForm /CO reference",
+                )?));
+            }
+            (b"CO", _) => {
+                return Err("PDF AcroForm /CO requires an array or indirect reference".into());
+            }
+            (b"DR", Value::Dict(resources)) => {
+                validate_acro_form_resources(resources)?;
+                default_resources = Some(PdfEntries::from_dictionary(
+                    resources.clone(),
+                    None,
+                    budget,
+                )?);
+            }
+            (b"DR", _) => return Err("PDF AcroForm /DR requires a dictionary".into()),
+            (b"DA", Value::String(contents)) => {
+                default_appearance = Some(Rc::clone(contents));
+            }
+            (b"DA", _) => return Err("PDF AcroForm /DA requires a string".into()),
             (b"NeedAppearances", Value::Bool(value)) => need_appearances = Some(*value),
             (b"NeedAppearances", _) => {
                 return Err("PDF AcroForm /NeedAppearances requires a boolean".into());
@@ -455,26 +494,92 @@ pub(super) fn parse_acro_form(dictionary: &Dictionary<SourceRef>) -> PdfResult<P
     let fields = fields.ok_or("PDF AcroForm requires /Fields")?;
     Ok(PdfAcroForm {
         fields,
+        calculation_order,
+        default_resources,
+        default_appearance,
         need_appearances,
     })
 }
 
-pub(super) fn parse_acro_form_fields(values: &[Value]) -> PdfResult<Vec<u32>> {
+const ACRO_FORM_RESOURCE_CATEGORIES: &[&[u8]] = &[
+    b"ExtGState",
+    b"ColorSpace",
+    b"Pattern",
+    b"Shading",
+    b"XObject",
+    b"Font",
+    b"Properties",
+];
+
+fn validate_acro_form_resources(dictionary: &Dictionary<SourceRef>) -> PdfResult<()> {
+    for (key, value) in dictionary.entries() {
+        match (key.as_ref(), value) {
+            (b"ProcSet", Value::Array(values)) => {
+                if values.is_empty()
+                    || values.len() > 64
+                    || !values
+                        .iter()
+                        .all(|value| matches!(value, Value::Name(name) if !name.is_empty()))
+                {
+                    return Err("PDF AcroForm /DR /ProcSet requires 1..=64 non-empty names".into());
+                }
+            }
+            (key, Value::Dict(resources)) if ACRO_FORM_RESOURCE_CATEGORIES.contains(&key) => {
+                for (name, value) in resources.entries() {
+                    if name.is_empty() {
+                        return Err(format!(
+                            "PDF AcroForm /DR /{} requires non-empty resource names",
+                            String::from_utf8_lossy(key)
+                        ));
+                    }
+                    match value {
+                        Value::Name(name) if !name.is_empty() => {}
+                        Value::Dict(_) | Value::Array(_) | Value::Ref(_) => {}
+                        _ => {
+                            return Err(format!(
+                                "PDF AcroForm /DR /{} entry /{} requires a name, dictionary, array or indirect reference",
+                                String::from_utf8_lossy(key),
+                                String::from_utf8_lossy(name)
+                            ));
+                        }
+                    }
+                }
+            }
+            (key, _) if ACRO_FORM_RESOURCE_CATEGORIES.contains(&key) => {
+                return Err(format!(
+                    "PDF AcroForm /DR /{} requires a dictionary",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid PDF AcroForm /DR entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn parse_acro_form_references(values: &[Value], field: &str) -> PdfResult<Vec<u32>> {
     if values.is_empty() || values.len() > MAX_ACRO_FORM_FIELDS {
         return Err(format!(
-            "PDF AcroForm /Fields requires 1..={MAX_ACRO_FORM_FIELDS} field references"
+            "PDF AcroForm {field} requires 1..={MAX_ACRO_FORM_FIELDS} field references"
         ));
     }
     let mut fields = Vec::with_capacity(values.len());
     let mut seen = BTreeSet::new();
     for value in values {
         let Value::Ref(reference) = value else {
-            return Err("PDF AcroForm /Fields entries require indirect field references".into());
+            return Err(format!(
+                "PDF AcroForm {field} entries require indirect field references"
+            ));
         };
-        let source = source_object_ref(*reference, "PDF AcroForm /Fields entry")?;
+        let source = source_object_ref(*reference, &format!("PDF AcroForm {field} entry"))?;
         if !seen.insert(source) {
             return Err(format!(
-                "PDF AcroForm /Fields repeats field reference {source} 0 R"
+                "PDF AcroForm {field} repeats field reference {source} 0 R"
             ));
         }
         fields.push(source);
@@ -487,16 +592,26 @@ impl PdfCatalog {
         self.minimum_version.unwrap_or(PdfVersion::V1_4)
     }
 
-    /// Direct `/AcroForm /Fields` annotation references that must reserve IDs.
+    /// Direct `/AcroForm /Fields` and `/CO` annotation references that must reserve IDs.
     pub fn annotation_references(&self) -> impl Iterator<Item = u32> + '_ {
-        let fields = match &self.acro_form {
-            Some(PdfAcroFormSource::Direct(form)) => match &form.fields {
+        let form = match &self.acro_form {
+            Some(PdfAcroFormSource::Direct(form)) => Some(form.as_ref()),
+            Some(PdfAcroFormSource::Object(_)) | None => None,
+        };
+        let fields = form
+            .map(|form| match &form.fields {
                 PdfAcroFormFields::Direct(fields) => fields.as_slice(),
                 PdfAcroFormFields::Object(_) => &[],
-            },
-            Some(PdfAcroFormSource::Object(_)) | None => &[],
-        };
-        fields.iter().copied()
+            })
+            .unwrap_or(&[]);
+        let calculation_order = form
+            .and_then(|form| form.calculation_order.as_ref())
+            .map(|order| match order {
+                PdfAcroFormFields::Direct(order) => order.as_slice(),
+                PdfAcroFormFields::Object(_) => &[],
+            })
+            .unwrap_or(&[]);
+        fields.iter().chain(calculation_order).copied()
     }
 
     /// The remaining keys cannot overlap backend-managed catalog objects.
@@ -638,8 +753,9 @@ impl PdfCatalog {
                     if self.acro_form.is_some() {
                         return Err(duplicate());
                     }
-                    self.acro_form =
-                        Some(PdfAcroFormSource::Direct(Box::new(parse_acro_form(form)?)));
+                    self.acro_form = Some(PdfAcroFormSource::Direct(Box::new(parse_acro_form(
+                        form, budget,
+                    )?)));
                     continue;
                 }
                 (b"AcroForm", Value::Ref(reference)) => {
