@@ -711,6 +711,31 @@ def stream_bytes(obj):
     return result
 
 
+def native_pdf_text(contents, cmap):
+    """Decode CID text blocks, joining positioned glyphs on the same baseline."""
+    lines = []
+    baseline = None
+    number = rb"[-+]?(?:\d+(?:\.\d*)?|\.\d+)"
+    matrix_pattern = rb"\s+".join(b"(" + number + b")" for _ in range(6)) + rb"\s+Tm\b"
+    for block in re.findall(rb"\bBT\b(.*?)\bET\b", contents, re.S):
+        line = []
+        for encoded in re.findall(rb"<([0-9A-Fa-f]*)>", block):
+            if len(encoded) % 4:
+                raise ContractError("invalid two-byte CID text")
+            for offset in range(0, len(encoded), 4):
+                cid = int(encoded[offset:offset + 4], 16)
+                if cid not in cmap:
+                    raise ContractError(f"CID {cid} has no ToUnicode entry")
+                line.append(cmap[cid])
+        matrix = re.search(matrix_pattern, block)
+        y = float(re.findall(number, matrix.group(0))[-1]) if matrix else None
+        if not lines or y is None or baseline is None or abs(y - baseline) > 0.01:
+            lines.append([])
+        baseline = y
+        lines[-1].extend(line)
+    return " ".join("".join(line) for line in lines)
+
+
 def native_pdf_observations(path):
     """Read our writer's xref/CID format, not a general-purpose PDF parser."""
     data = path.read_bytes()
@@ -760,17 +785,7 @@ def native_pdf_observations(path):
             raise ContractError("page has no direct contents reference")
         contents = stream_bytes(objects[int(content[1])])
         rule_count += len(re.findall(rb"\bre\s+f\b", contents))
-        for block in re.findall(rb"\bBT\b(.*?)\bET\b", contents, re.S):
-            line = []
-            for encoded in re.findall(rb"<([0-9A-Fa-f]*)>", block):
-                if len(encoded) % 4:
-                    raise ContractError("invalid two-byte CID text")
-                for offset in range(0, len(encoded), 4):
-                    cid = int(encoded[offset:offset + 4], 16)
-                    if cid not in cmap:
-                        raise ContractError(f"CID {cid} has no ToUnicode entry")
-                    line.append(cmap[cid])
-            text.append("".join(line))
+        text.append(native_pdf_text(contents, cmap))
     return {"pages": len(pages), "text": " ".join(" ".join(text).split()),
             "embedded_font": any(b"/FontFile2" in obj for obj in objects.values()),
             "rules": rule_count, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}

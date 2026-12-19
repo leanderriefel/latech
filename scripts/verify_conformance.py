@@ -354,6 +354,30 @@ class RunnerContracts(unittest.TestCase):
                 with self.subTest(destination=name), self.assertRaises(runner.ContractError):
                     runner.copy_workspace(case, directory / ("existing" if name == "scopes.tex" else "escaping"))
 
+    def test_positioned_pdf_glyph_blocks_keep_same_baseline_text_together(self):
+        cmap = {1: " ", 2: "H", 3: "i"}
+        positioned = (
+            b"q 0.2 w BT /F1 10 Tf 0 Tr 1 0 0 1 72 700 Tm [<0002>] TJ ET Q\n"
+            b"q 0.2 w BT /F1 10 Tf 0 Tr 1 0 0 1 78 700 Tm [<0003>] TJ ET Q\n"
+            b"q 0.2 w BT /F1 10 Tf 0 Tr 1 0 0 1 84 700 Tm [<0001>] TJ ET Q\n"
+            b"q 0.2 w BT /F1 10 Tf 0 Tr 1 0 0 1 90 700 Tm [<0002>] TJ ET Q\n"
+            b"q 0.2 w BT /F1 10 Tf 0 Tr 1 0 0 1 72 688 Tm [<0002>] TJ ET Q\n"
+        )
+        self.assertEqual(runner.native_pdf_text(positioned, cmap), "Hi H H")
+        legacy = (
+            b"BT /F1 10 Tf 1 0 0 1 72 700 Tm <0002000300010002> Tj ET\n"
+            b"BT /F1 10 Tf 1 0 0 1 72 688 Tm <00020003> Tj ET\n"
+        )
+        self.assertEqual(runner.native_pdf_text(legacy, cmap), "Hi H Hi")
+
+    def test_native_pdf_text_groups_positioned_glyphs_by_baseline(self):
+        cmap = {1: " ", 3: "H", 0x0B: "e", 0x0C: "l", 0x0F: "o"}
+        content = b"\n".join(
+            b"q 0.2 w BT /F1 10 Tf 0 Tr 1 0 0 1 %d 700 Tm [<%04X>] TJ ET Q" % (72 + 6 * i, cid)
+            for i, cid in enumerate((3, 0x0B, 0x0C, 0x0C, 0x0F))
+        ) + b"\nBT /F1 10 Tf 1 0 0 1 72 680 Tm <0003000B000C000C000F> Tj ET\n"
+        self.assertEqual(runner.native_pdf_text(content, cmap), "Hello Hello")
+
     def test_malformed_pdf_is_a_case_error_and_does_not_abort_the_suite(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
