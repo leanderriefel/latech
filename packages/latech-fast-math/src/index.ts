@@ -2060,7 +2060,8 @@ type MacroToken = {
   argSentinel?: boolean;
   rejectNoexpandBoundary?: boolean;
   urlArgument?: boolean;
-  sizeMacroArgument?: boolean;
+  urlCommentScan?: boolean;
+  rawWhitespace?: string;
   fromExpansion?: boolean;
   rawEnd?: boolean;
   comment?: string;
@@ -2670,7 +2671,11 @@ function macroTokens(source: string): MacroToken[] {
         source.charCodeAt(end) === Code.Space || source.charCodeAt(end) === Code.Tab ||
         source.charCodeAt(end) === Code.LineFeed || source.charCodeAt(end) === Code.CarriageReturn
       );
-      if (!skipSpace) tokens.push({ text: " ", position });
+      if (!skipSpace) {
+        const token: MacroToken = { text: " ", position };
+        if (urlDepth > 0) token.rawWhitespace = source.slice(position, end);
+        tokens.push(token);
+      }
       continue;
     }
     const control = code === Code.Backslash;
@@ -2857,6 +2862,7 @@ class MacroExpander {
   private readonly scopeCloseToken: (MacroToken | undefined)[] = [undefined];
   private readonly scopeRejectNoexpandBoundary: boolean[] = [false];
   private readonly scopeUrl: boolean[] = [false];
+  private readonly scopeUrlStrip: boolean[] = [false];
   private readonly scopeMerge: boolean[] = [false];
   private readonly scopeSpilled: boolean[] = [false];
   private readonly scopeTextArg: boolean[] = [false];
@@ -2929,7 +2935,7 @@ class MacroExpander {
   private pushScope(
     end: string, position: number, mode?: "text", boundary = false, outputStart = 0, merge = false,
     argumentClose?: MacroToken, argSentinel = false, rejectNoexpandBoundary = false,
-    urlArgument = false,
+    urlArgument = false, urlCommentScan = false,
   ): void {
     const nextDepth = this.scopeDepth + 1;
     if (nextDepth > MAX_DEPTH) {
@@ -2956,9 +2962,61 @@ class MacroExpander {
     this.scopeCloseToken[nextDepth] = argumentClose;
     this.scopeRejectNoexpandBoundary[nextDepth] = rejectNoexpandBoundary;
     this.scopeUrl[nextDepth] = urlArgument;
+    const parentUrlStrip = this.scopeDepth > 0 && this.scopeUrlStrip[this.scopeDepth] === true;
+    this.scopeUrlStrip[nextDepth] = urlArgument
+      ? parentUrlStrip
+      : parentUrlStrip || argSentinel || mode === "text" || urlCommentScan;
     this.scopeOutputStart[nextDepth] = outputStart;
     this.pendingTextArgs[nextDepth] = undefined;
     this.scopeDepth = nextDepth;
+    if (urlArgument && parentUrlStrip) this.stripUrlComments();
+  }
+
+  private stripUrlComments(): void {
+    const pending = this.pending;
+    let depth = 0;
+    let closeIndex = -1;
+    for (let i = pending.length - 1; i >= 0; i--) {
+      const token = pending[i]!;
+      if (token.comment !== undefined) continue;
+      if (token.text === "{") depth++;
+      else if (token.text === "}") {
+        if (depth === 0) {
+          closeIndex = i;
+          break;
+        }
+        depth--;
+      }
+    }
+    if (closeIndex < 0) return;
+    const forward: MacroToken[] = [];
+    for (let i = pending.length - 1; i > closeIndex; i--) forward.push(pending[i]!);
+    const output: MacroToken[] = [];
+    let inComment = false;
+    for (const token of forward) {
+      if (inComment) {
+        if (token.comment !== undefined) continue;
+        const raw = token.rawWhitespace;
+        if (raw !== undefined) {
+          const match = /\r\n|\r|\n/.exec(raw);
+          if (match === null) continue;
+          inComment = false;
+          const rest = raw.slice(match.index + match[0].length);
+          if (rest.length > 0) {
+            output.push({ ...token, text: " ", rawWhitespace: rest });
+          }
+        }
+        continue;
+      }
+      if (token.comment === undefined && token.text === "%") {
+        inComment = true;
+        continue;
+      }
+      output.push(token);
+    }
+    if (inComment) return;
+    pending.length = closeIndex + 1;
+    for (let i = output.length - 1; i >= 0; i--) pending.push(output[i]!);
   }
 
   private popScope(): void {
@@ -2990,6 +3048,7 @@ class MacroExpander {
     this.scopeCloseToken[depth] = undefined;
     this.scopeRejectNoexpandBoundary[depth] = false;
     this.scopeUrl[depth] = false;
+    this.scopeUrlStrip[depth] = false;
     this.scopeSpilled[depth] = false;
     this.scopeTextArg[depth] = false;
     this.scopeHadAssignment[depth] = false;
@@ -4302,6 +4361,7 @@ class MacroExpander {
   private protectArgument(
     control: string, i: number, count: number, tokens: MacroToken[],
     primitiveArguments: boolean, scannedArgument: boolean, rejectNoexpandBoundary: boolean,
+    skipMacroWrap = false,
   ): void {
     this.skipSpaces();
     if (control === "\\hphantom" && this.peek() === "{") {
@@ -4332,8 +4392,12 @@ class MacroExpander {
         !Object.prototype.hasOwnProperty.call(mathClassNames, command);
       const urlArgument = control === "\\url" || control === "\\includegraphics" ||
         (control === "\\href" && i === 0);
+      const openIndex = tokens.length;
       this.copyGroup(tokens, "}", false, i + 1 === count && preservesBoundary, scannedArgument,
         rejectNoexpandBoundary, urlArgument);
+      if (control === "\\boxed" || control === "\\substack") {
+        tokens[openIndex]!.urlCommentScan = true;
+      }
       return;
     }
     const start = this.take();
@@ -4350,7 +4414,7 @@ class MacroExpander {
         this.expandAfter();
       }
       this.protectArgument(control, i, count, tokens,
-        primitiveArguments, scannedArgument, rejectNoexpandBoundary);
+        primitiveArguments, scannedArgument, rejectNoexpandBoundary, skipMacroWrap);
       return;
     }
     if (control === "\\raisebox" && i === 0 &&
@@ -4440,8 +4504,10 @@ class MacroExpander {
     }
     const spacingUnderTextAccent = mathTextAccents[control.slice(1)] !== undefined &&
       spacingMacroNames.has(start.text.slice(1));
+    const unbracedSizeMacro = (control === "\\raisebox" && i === 0) ||
+      (control === "\\genfrac" && i === 2);
     if (start.text.charCodeAt(0) === Code.Backslash && !spacingUnderTextAccent &&
-      !primitiveArguments &&
+      !unbracedSizeMacro && !skipMacroWrap && !primitiveArguments &&
       (this.lookup(start.text) !== undefined || builtinMacros?.has(start.text) ||
         specialMacroNames.has(start.text))) {
       const close: MacroToken = { text: "}", position: start.position };
@@ -4451,10 +4517,7 @@ class MacroExpander {
       if (rejectNoexpandBoundary) open.rejectNoexpandBoundary = true;
       if (control === "\\url" || control === "\\includegraphics" ||
         (control === "\\href" && i === 0)) open.urlArgument = true;
-      if ((control === "\\raisebox" && i === 0) || (control === "\\genfrac" && i === 2)) {
-        // Keep the wrapped macro's braced expansion visible to size parsing.
-        open.sizeMacroArgument = true;
-      }
+      if (control === "\\boxed" || control === "\\substack") open.urlCommentScan = true;
       tokens.push(open, start, close);
     } else {
       tokens.push(start);
@@ -4485,9 +4548,21 @@ class MacroExpander {
     } else if (control === "\\sqrt") {
       return;
     }
+    let raiseboxUnbracedSize = false;
+    let genfracUnbracedSize = false;
     for (let i = 0; i < count; i++) {
+      if (control === "\\raisebox" && i === 0) {
+        this.skipSpaces();
+        raiseboxUnbracedSize = this.peek() !== "{";
+      }
+      if (control === "\\genfrac" && i === 2) {
+        this.skipSpaces();
+        genfracUnbracedSize = this.peek() !== "{";
+      }
+      const skipMacroWrap = (control === "\\raisebox" && i === 1 && raiseboxUnbracedSize) ||
+        (control === "\\genfrac" && i === 3 && genfracUnbracedSize);
       this.protectArgument(control, i, count, tokens,
-        primitiveArguments, scannedArgument, rejectNoexpandBoundary);
+        primitiveArguments, scannedArgument, rejectNoexpandBoundary, skipMacroWrap);
     }
     // AMS checks the next token before expansion. A macro that emits \limits still stacks scripts.
     if (unstarredOperator) {
@@ -4586,7 +4661,6 @@ class MacroExpander {
     // "{" from that expansion rejects instead of parsing as a braced group.
     let macroBraceStarts: Map<number, number> | undefined;
     let macroHead = false;
-    let pendingSizeWrapper: number | undefined;
     let afterWord = false;
     let previousToken = "";
     const pending = this.pending;
@@ -4703,7 +4777,9 @@ class MacroExpander {
       let emitted = rawTail === null ? value : value + rawTail;
       if (this.inUrlContent() && rawTail === null && (value === "\\nonumber" || value === "\\notag")) {
         emitted = "\\gdef\\@eqnsw{0}";
-      } else if (value === " " && (this.inUrlContent() || this.currentMode() === "text")) {
+      } else if (value === " " && this.inUrlContent()) {
+        emitted = token.rawWhitespace ?? TEXT_SPACE_MARKER;
+      } else if (value === " " && this.currentMode() === "text") {
         emitted = TEXT_SPACE_MARKER;
       } else if (this.inUrlContent() && rawTail === null &&
         (value === "{" || (value === "}" && token !== this.scopeCloseToken[this.scopeDepth]))) {
@@ -4765,18 +4841,20 @@ class MacroExpander {
           if (pending === undefined) {
             this.pushScope("}", token.position, undefined, token.boundary === true, text.length,
               false, token.argumentClose, token.argSentinel === true,
-              token.rejectNoexpandBoundary === true, token.urlArgument === true);
+              token.rejectNoexpandBoundary === true, token.urlArgument === true,
+              token.urlCommentScan === true);
           } else {
             pending.seen++;
             if (pending.seen >= pending.target) {
               this.pendingTextArgs[depth] = undefined;
               this.pushScope("}", token.position, "text", true, text.length, false, token.argumentClose,
                 token.argSentinel === true, token.rejectNoexpandBoundary === true,
-                token.urlArgument === true);
+                token.urlArgument === true, token.urlCommentScan === true);
             } else {
               this.pushScope("}", token.position, undefined, token.boundary === true, text.length,
                 false, token.argumentClose, token.argSentinel === true,
-                token.rejectNoexpandBoundary === true, token.urlArgument === true);
+                token.rejectNoexpandBoundary === true, token.urlArgument === true,
+                token.urlCommentScan === true);
             }
           }
         }
@@ -4813,15 +4891,8 @@ class MacroExpander {
         if (emitted.charCodeAt(0) === Code.OpenBrace) {
           macroBraceStarts ??= new Map();
           macroBraceStarts.set(text.length, text.length);
-          if (pendingSizeWrapper !== undefined) macroBraceStarts.set(pendingSizeWrapper, text.length);
         }
         macroHead = false;
-        pendingSizeWrapper = undefined;
-      } else if (value !== " " && emitted.length > 0 && pendingSizeWrapper !== undefined) {
-        pendingSizeWrapper = undefined;
-      }
-      if (token.sizeMacroArgument && emitted === "{" && value !== " ") {
-        pendingSizeWrapper = text.length;
       }
       text += emitted;
       if (positions) {
@@ -4849,6 +4920,286 @@ class MacroExpander {
   }
 }
 
+type KaTeXToken = { text: string; start: number; end: number };
+
+function katexTokenAt(source: string, position: number): KaTeXToken | undefined {
+  const length = source.length;
+  let p = position;
+  for (;;) {
+    if (p >= length) return undefined;
+    const code = source.charCodeAt(p);
+    if (code === Code.Percent) {
+      p++;
+      while (p < length) {
+        const next = source.charCodeAt(p);
+        if (next === Code.LineFeed || next === Code.CarriageReturn) {
+          p += next === Code.CarriageReturn && source.charCodeAt(p + 1) === Code.LineFeed ? 2 : 1;
+          break;
+        }
+        p++;
+      }
+      continue;
+    }
+    if (isSpace(code) || code === TEXT_SPACE_MARKER_CODE || code === SHOW_SPACE_MARKER_CODE) {
+      const start = p;
+      do {
+        p++;
+      } while (p < length && (isSpace(source.charCodeAt(p)) ||
+        source.charCodeAt(p) === TEXT_SPACE_MARKER_CODE ||
+        source.charCodeAt(p) === SHOW_SPACE_MARKER_CODE));
+      return { text: " ", start, end: p };
+    }
+    if (code === Code.Backslash) {
+      const start = p;
+      let end = p + 1;
+      if (end >= length) return { text: "\\", start, end };
+      const next = source.charCodeAt(end);
+      if (isControlWordLetter(next)) {
+        do {
+          end++;
+        } while (end < length && isControlWordLetter(source.charCodeAt(end)));
+        const textEnd = end;
+        while (end < length && (isSpace(source.charCodeAt(end)) ||
+          source.charCodeAt(end) === TEXT_SPACE_MARKER_CODE ||
+          source.charCodeAt(end) === SHOW_SPACE_MARKER_CODE)) end++;
+        return { text: source.slice(start, textEnd), start, end };
+      }
+      if (isSpace(next) || next === TEXT_SPACE_MARKER_CODE || next === SHOW_SPACE_MARKER_CODE) {
+        do {
+          end++;
+        } while (end < length && (isSpace(source.charCodeAt(end)) ||
+          source.charCodeAt(end) === TEXT_SPACE_MARKER_CODE ||
+          source.charCodeAt(end) === SHOW_SPACE_MARKER_CODE));
+        return { text: "\\ ", start, end };
+      }
+      const point = source.codePointAt(end)!;
+      end += point > 0xffff ? 2 : 1;
+      return { text: source.slice(start, end), start, end };
+    }
+    const point = source.codePointAt(p)!;
+    let end = p + (point > 0xffff ? 2 : 1);
+    while (end < length) {
+      const mark = source.charCodeAt(end);
+      if (mark < 0x0300 || mark > 0x036f) break;
+      end++;
+    }
+    return { text: source.slice(p, end), start: p, end };
+  }
+}
+
+class KaTeXArgumentStream {
+  private readonly stack: KaTeXToken[] = [];
+  private cached: KaTeXToken | null = null;
+  position: number;
+
+  constructor(private readonly source: string, position: number) {
+    this.position = position;
+  }
+
+  private lex(): KaTeXToken {
+    const token = katexTokenAt(this.source, this.position);
+    if (token === undefined) {
+      const end = this.source.length;
+      return { text: "EOF", start: end, end };
+    }
+    this.position = token.end;
+    return token;
+  }
+
+  private futureGullet(): KaTeXToken {
+    if (this.stack.length === 0) this.stack.push(this.lex());
+    return this.stack[this.stack.length - 1]!;
+  }
+
+  private popGullet(): KaTeXToken {
+    this.futureGullet();
+    return this.stack.pop()!;
+  }
+
+  private pushForward(tokens: readonly KaTeXToken[]): void {
+    for (let i = tokens.length - 1; i >= 0; i--) this.stack.push(tokens[i]!);
+  }
+
+  private consumeSpaces(): void {
+    for (;;) {
+      const token = this.futureGullet();
+      if (token.text !== " ") break;
+      this.stack.pop();
+    }
+  }
+
+  private fetch(): KaTeXToken {
+    if (this.cached !== null) return this.cached;
+    this.cached = this.stack.length ? this.stack.pop()! : this.lex();
+    return this.cached;
+  }
+
+  private consume(): void {
+    this.cached = null;
+  }
+
+  private consumeArg(): { tokens: KaTeXToken[]; start: KaTeXToken; end: KaTeXToken } {
+    this.consumeSpaces();
+    const start = this.futureGullet();
+    const tokens: KaTeXToken[] = [];
+    let depth = 0;
+    let token: KaTeXToken;
+    do {
+      token = this.popGullet();
+      tokens.push(token);
+      if (token.text === "{") {
+        depth++;
+      } else if (token.text === "}") {
+        depth--;
+        if (depth === -1) throw new ParseError("Extra }", token.start);
+      } else if (token.text === "EOF") {
+        throw new ParseError("Unexpected end of input in a macro argument, expected '}'", token.start);
+      }
+    } while (depth !== 0);
+    if (start.text === "{" && tokens[tokens.length - 1]!.text === "}") {
+      tokens.pop();
+      tokens.shift();
+    }
+    return { tokens, start, end: token };
+  }
+
+  private consumeDelimitedArg(delims: readonly string[]): {
+    tokens: KaTeXToken[]; start: KaTeXToken; end: KaTeXToken;
+  } {
+    const start = this.futureGullet();
+    const tokens: KaTeXToken[] = [];
+    let depth = 0;
+    let match = 0;
+    let token: KaTeXToken;
+    do {
+      token = this.popGullet();
+      tokens.push(token);
+      if (token.text === "{") {
+        depth++;
+      } else if (token.text === "}") {
+        depth--;
+        if (depth === -1) throw new ParseError("Extra }", token.start);
+      } else if (token.text === "EOF") {
+        throw new ParseError("Unexpected end of input in a macro argument, expected '" +
+          (delims[match] ?? "}") + "'", token.start);
+      }
+      if ((depth === 0 || (depth === 1 && delims[match] === "{")) &&
+        token.text === delims[match]) {
+        match++;
+        if (match === delims.length) {
+          tokens.splice(-match, match);
+          break;
+        }
+      } else {
+        match = 0;
+      }
+    } while (true);
+    if (start.text === "{" && tokens[tokens.length - 1]?.text === "}") {
+      tokens.pop();
+      tokens.shift();
+    }
+    return { tokens, start, end: token };
+  }
+
+  private scanArgument(optional: boolean): { token: KaTeXToken; tokens: KaTeXToken[] } | null {
+    if (optional) {
+      this.consumeSpaces();
+      if (this.futureGullet().text !== "[") return null;
+      const start = this.popGullet();
+      const { tokens, end } = this.consumeDelimitedArg(["]"]);
+      this.stack.push({ text: "EOF", start: end.start, end: end.end });
+      this.pushForward(tokens);
+      return { token: { text: "", start: start.start, end: end.end }, tokens };
+    }
+    const { tokens, start, end } = this.consumeArg();
+    this.stack.push({ text: "EOF", start: end.start, end: end.end });
+    this.pushForward(tokens);
+    return { token: { text: "", start: start.start, end: end.end }, tokens };
+  }
+
+  private parseStringGroup(optional: boolean): { text: string; token: KaTeXToken } | null {
+    const arg = this.scanArgument(optional);
+    if (arg === null) return null;
+    let text = "";
+    for (;;) {
+      const next = this.fetch();
+      if (next.text === "EOF") break;
+      text += next.text;
+      this.consume();
+    }
+    this.consume();
+    return { text, token: { ...arg.token, text } };
+  }
+
+  private parseRegexGroup(regex: RegExp): { text: string; token: KaTeXToken } {
+    const first = this.fetch();
+    let last = first;
+    let text = "";
+    for (;;) {
+      const next = this.fetch();
+      if (next.text === "EOF") break;
+      if (!regex.test(text + next.text)) break;
+      last = next;
+      text += last.text;
+      this.consume();
+    }
+    if (text === "") throw new ParseError("Invalid size: '" + first.text + "'", first.start);
+    return { text, token: { text, start: first.start, end: last.end } };
+  }
+
+  parseSizeGroup(optional: boolean): {
+    number: number; unit: string; blank: boolean; token: KaTeXToken;
+  } | null {
+    this.consumeSpaces();
+    let res: { text: string; token: KaTeXToken } | null;
+    if (!optional && this.futureGullet().text !== "{") {
+      res = this.parseRegexGroup(/^[-+]? *(?:$|\d+|\d+\.\d*|\.\d*) *[a-z]{0,2} *$/);
+    } else {
+      res = this.parseStringGroup(optional);
+    }
+    if (res === null) return null;
+    let text = res.text;
+    let blank = false;
+    if (!optional && text.length === 0) {
+      text = "0pt";
+      blank = true;
+    }
+    const match = /([-+]?) *(\d+(?:\.\d*)?|\.\d+) *([a-z]{2})/.exec(text);
+    if (!match) throw new ParseError("Invalid size: '" + text + "'", res.token.start);
+    const unit = match[3]!;
+    if (lengthUnits[unit] === undefined && unit !== "mu") {
+      throw new ParseError("Invalid unit: '" + unit + "'", res.token.start);
+    }
+    return {
+      number: Number((match[1] ?? "") + match[2]!), unit, blank, token: { ...res.token, text },
+    };
+  }
+
+  takeArgumentTokens(): KaTeXToken[] | null {
+    const cached = this.cached !== null && this.cached.text !== "EOF" ? this.cached : undefined;
+    const arg = this.scanArgument(false);
+    if (arg === null) return null;
+    this.cached = null;
+    for (let i = 0; i < arg.tokens.length; i++) this.popGullet();
+    this.popGullet();
+    const tokens: KaTeXToken[] = [];
+    if (cached !== undefined) tokens.push(cached);
+    tokens.push(...arg.tokens);
+    return tokens;
+  }
+
+  remainingPosition(): number {
+    let position = this.position;
+    if (this.cached !== null && this.cached.text !== "EOF") {
+      position = Math.min(position, this.cached.start);
+    }
+    for (const token of this.stack) {
+      if (token.text !== "EOF") position = Math.min(position, token.start);
+    }
+    return position;
+  }
+}
+
 type RowTagState = { auto: boolean; manual: boolean; notag: boolean };
 
 class Parser {
@@ -4864,6 +5215,8 @@ class Parser {
   private genfracStyleParsing = false;
   private sizeCategory: number | undefined = undefined;
   private spacingStyle: MathStyle | undefined = undefined;
+  private scannedArgumentDepth = 0;
+  private localMacroBraceStarts: Map<number, number> | undefined = undefined;
   private readonly tagContexts: RowTagState[] = [];
   private topTag: string | undefined;
 
@@ -5507,8 +5860,13 @@ class Parser {
           }
         }
       }
-      const content = this.readList(End.Group, depth + 1, font, style);
-      return isOperatorFragment(content) ? content : row(content);
+      if (!primitive) this.scannedArgumentDepth++;
+      try {
+        const content = this.readList(End.Group, depth + 1, font, style);
+        return isOperatorFragment(content) ? content : row(content);
+      } finally {
+        if (!primitive) this.scannedArgumentDepth--;
+      }
     }
     return argumentMarkup(this.readSymbol(code, font));
   }
@@ -5982,12 +6340,14 @@ class Parser {
           this.position++;
           let mathError: ParseError | undefined;
           this.emptyTextMrowDepth++;
+          this.scannedArgumentDepth++;
           try {
             labelMarkup = this.readList(End.Group, depth + 1, "normal", style);
           } catch (error) {
             if (!(error instanceof ParseError)) throw error;
             mathError = error;
           } finally {
+            this.scannedArgumentDepth--;
             this.emptyTextMrowDepth--;
           }
           if (mathError !== undefined) {
@@ -6147,8 +6507,7 @@ class Parser {
         return '<mrow><mpadded class="vcenter">' + body + "</mpadded></mrow>";
       }
       case CommandKind.RaiseBox: {
-        const size = this.readLength(true);
-        const arg = this.readTextArgumentItems(depth + 1, DEFAULT_TEXT_STATE, true);
+        const { size, arg } = this.readRaiseBoxArguments(depth);
         return '<mpadded voffset="' + size.number + size.unit + '">' +
           '<mstyle scriptlevel="0" displaystyle="false">' + this.topLevelTextMarkup(arg, false) +
           "</mstyle></mpadded>";
@@ -6519,7 +6878,12 @@ class Parser {
     }
     if (code === Code.OpenBrace) {
       this.position++;
-      return this.readList(End.Group, depth + 1, font, style);
+      if (!primitive) this.scannedArgumentDepth++;
+      try {
+        return this.readList(End.Group, depth + 1, font, style);
+      } finally {
+        if (!primitive) this.scannedArgumentDepth--;
+      }
     }
     return this.readArgument(depth, font, style, AtomContext.Argument, allowDeclaration, primitive, true);
   }
@@ -6652,12 +7016,17 @@ class Parser {
     return { number: Number((match[1] ?? "") + match[2]!), unit };
   }
 
+  private macroBraceStartAt(position: number): number | undefined {
+    if (this.localMacroBraceStarts !== undefined) return this.localMacroBraceStarts.get(position);
+    return this.expansion?.macroBraceStarts?.get(position);
+  }
+
   private readLength(allowBlank = false, textMode = false): MathLength {
     const start = this.position;
     let code = this.source.charCodeAt(this.position);
     if (!(code > Code.Percent) || code === TEXT_SPACE_MARKER_CODE) code = this.skipSpace();
     if (code === Code.OpenBrace) {
-      const macroBrace = this.expansion?.macroBraceStarts?.get(this.position);
+      const macroBrace = this.macroBraceStartAt(this.position);
       if (macroBrace !== undefined) throw new ParseError("Invalid size: '{'", macroBrace);
       this.position++;
       const scan = this.scanBracedLength(this.position);
@@ -7120,7 +7489,7 @@ class Parser {
     this.skipSpace();
     const start = this.position;
     if (source.charCodeAt(this.position) === Code.OpenBrace) {
-      const macroBrace = this.expansion?.macroBraceStarts?.get(this.position);
+      const macroBrace = this.macroBraceStartAt(this.position);
       if (macroBrace !== undefined) throw new ParseError("Invalid size: '{'", macroBrace);
       let p = this.position + 1;
       let depth = 1;
@@ -7224,7 +7593,8 @@ class Parser {
       inner = token.text;
       end = token.end;
     }
-    const combined = cached.text + inner;
+    const separator = /^\\[A-Za-z@]+$/.test(cached.text) && /^[A-Za-z@]/.test(inner) ? " " : "";
+    const combined = cached.text + separator + inner;
     let style: MathStyle | undefined;
     try {
       style = new Parser("{" + combined + "}", undefined, this.displayMode, this.trust, true).readGenfracStyle(0);
@@ -7427,6 +7797,63 @@ class Parser {
     return undefined;
   }
 
+  private tokensToSource(tokens: readonly KaTeXToken[]): { source: string; positions: number[] } {
+    let source = "";
+    const positions: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i]!;
+      if (i > 0) {
+        const previous = tokens[i - 1]!;
+        if (/^\\[A-Za-z@]+$/.test(previous.text) && /^[A-Za-z@]/.test(token.text)) {
+          source += " ";
+          positions.push(previous.start + previous.text.length);
+        }
+      }
+      source += token.text;
+      for (let j = 0; j < token.text.length; j++) positions.push(token.start + j);
+    }
+    return { source, positions };
+  }
+
+  private parseTextTokenBody(
+    tokens: readonly KaTeXToken[], depth: number, state: TextState,
+  ): TextParseResult {
+    const { source, positions } = this.tokensToSource(tokens);
+    const synthetic = "{" + source + "}";
+    const parser = new Parser(synthetic, undefined, this.displayMode, this.trust, this.preExpanded);
+    try {
+      return parser.readTextArgumentItems(depth + 1, state, true);
+    } catch (error) {
+      if (!(error instanceof ParseError)) throw error;
+      const position = error.position;
+      const fallback = tokens.length > 0
+        ? tokens[tokens.length - 1]!.start
+        : this.position;
+      let mapped: number;
+      if (position <= 0) mapped = tokens[0]?.start ?? fallback;
+      else if (position > source.length) mapped = fallback;
+      else mapped = positions[position - 1] ?? fallback;
+      throw new ParseError(error.message, mapped);
+    }
+  }
+
+  private readRaiseBoxArguments(depth: number, textMode = false): { size: MathLength; arg: TextParseResult } {
+    const lookahead = this.skipSpace();
+    if (lookahead !== Code.OpenBrace && this.position < this.source.length) {
+      const stream = new KaTeXArgumentStream(this.source, this.position);
+      const size = stream.parseSizeGroup(false);
+      if (size === null) throw new ParseError("Expected a length with a unit", this.position);
+      const tokens = stream.takeArgumentTokens();
+      if (tokens === null) throw new ParseError("Expected a text group", stream.position);
+      const arg = this.parseTextTokenBody(tokens, depth, DEFAULT_TEXT_STATE);
+      this.position = stream.remainingPosition();
+      return { size: { number: size.number, unit: size.unit }, arg };
+    }
+    const size = this.readLength(true, textMode);
+    const arg = this.readTextArgumentItems(depth + 1, DEFAULT_TEXT_STATE, true);
+    return { size, arg };
+  }
+
   private readRuleMarkup(style: MathStyle): string {
     let shift: MathLength | undefined;
     const first = this.skipSpace();
@@ -7446,6 +7873,18 @@ class Parser {
       if (scan === undefined) throw new ParseError("Expected ] after a rule shift", this.source.length);
       shift = this.lengthFromBracedText(scan.raw, startPosition);
       this.position = scan.end;
+    }
+    const code = this.skipSpace();
+    if (code !== Code.OpenBrace && this.position < this.source.length) {
+      const stream = new KaTeXArgumentStream(this.source, this.position);
+      const width = stream.parseSizeGroup(false);
+      if (width === null) throw new ParseError("Expected a length with a unit", this.position);
+      const height = stream.parseSizeGroup(false);
+      if (height === null) throw new ParseError("Expected a length with a unit", stream.position);
+      this.position = stream.remainingPosition();
+      return this.ruleMarkup(style, shift,
+        { number: width.number, unit: width.unit },
+        { number: height.number, unit: height.unit });
     }
     const width = this.readLength(true);
     const height = this.readLength(true);
@@ -8661,6 +9100,15 @@ class Parser {
     if (end <= start) return "";
     const sub = new Parser(this.source.slice(start, end), undefined, this.displayMode, this.trust, this.preExpanded);
     sub.fenceDepth = this.fenceDepth;
+    sub.scannedArgumentDepth = this.scannedArgumentDepth;
+    const macroBraces = this.expansion?.macroBraceStarts;
+    if (macroBraces !== undefined) {
+      const shifted = new Map<number, number>();
+      for (const [key, value] of macroBraces) {
+        if (key >= start && key <= end) shifted.set(key - start, value - start);
+      }
+      sub.localMacroBraceStarts = shifted;
+    }
     try {
       return sub.readList(End.Source, depth, "", style);
     } catch (error) {
@@ -8698,7 +9146,13 @@ class Parser {
     if (code === Code.OpenBrace) {
       const open = this.position;
       this.position++;
-      const result = this.readTextItems(depth, state);
+      this.scannedArgumentDepth++;
+      let result: TextParseResult;
+      try {
+        result = this.readTextItems(depth, state);
+      } finally {
+        this.scannedArgumentDepth--;
+      }
       if (this.expansion?.emptyTextGroups?.has(open)) {
         const items = mergeTextItems(result.items);
         if (result.legacy === "" && items.length === 0) {
@@ -9333,8 +9787,7 @@ class Parser {
         return { stop: false };
       }
       case "raisebox": {
-        const size = this.readLength(true, true);
-        const arg = this.readTextArgumentItems(depth + 1, state, true);
+        const { size, arg } = this.readRaiseBoxArguments(depth, true);
         const inner = renderTextExpression(mergeTextItems(arg.items), literal);
         items.push({
           kind: "markup",
@@ -9733,6 +10186,7 @@ class Parser {
   }
 
   private readUrlArgument(textContext = false): string {
+    const comments = textContext || this.scannedArgumentDepth > 0;
     let code = this.skipSpace();
     if (!this.preExpanded && this.rawUrlContainsControl(code)) throw NEEDS_EXPANSION;
     if (code !== Code.OpenBrace) {
@@ -9767,7 +10221,7 @@ class Parser {
         this.position++;
         continue;
       }
-      if (textContext && code === Code.Percent) {
+      if (comments && code === Code.Percent) {
         this.skipComment();
         const newline = source.charCodeAt(this.position);
         if (newline === Code.CarriageReturn && source.charCodeAt(this.position + 1) === Code.LineFeed) {

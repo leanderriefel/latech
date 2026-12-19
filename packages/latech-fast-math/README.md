@@ -385,7 +385,15 @@ rejected before the predicate runs.
   controls follow the same rules in `\url`, `\href`, and `\includegraphics`
   arguments. A boundary control inside a nested URL can reject
   or absorb its surrounding argument just as in KaTeX. `%` is literal in a
-  top-level braced URL argument.
+  top-level braced URL argument, a plain brace group, a script, or an
+  unindexed radical. Inside an argument KaTeX scans as raw tokens, such as a
+  text group, fraction numerator, indexed radical, font, operator, or
+  boxed-body argument, a nested URL's `%` starts a comment through the
+  following newline and is removed before URL text is assembled. This also
+  applies after outer macro expansion, so
+  `\def\a{\,}\text{\url{\a %c` + newline + `x}}` renders
+  `\kern+.1667em\relaxx`. A percent comment without a terminating newline in
+  such a scanned position rejects like KaTeX.
 - `\htmlClass`, `\htmlId`, `\htmlStyle`, and `\htmlData` parse their raw
   attribute group and body. `\htmlData` splits comma-separated `key=value`
   items, trims keys, and uses `{,}` to escape a literal comma. A missing equals
@@ -721,7 +729,20 @@ rejection with `Invalid size: '{'` at the expanding brace across `\kern`,
 `\@hspacer` forms, including parameterized, nested, `\edef`, `\let`, text-mode,
 fraction, script, operator-label, and table-cell expansions. For example,
 `\def\a{{1em}}\kern\a x`, `\def\a{{1em}}\hspace{\a}x`, and
-`\def\a{{1pt}}\raisebox\a{x}` reject like KaTeX. `mu` widths scale with
+`\def\a{{1pt}}\raisebox\a{x}` reject like KaTeX. Unbraced size macros that
+expand to plain number tokens follow KaTeX's lookahead token cache for
+`\raisebox`, `\rule`, and `\genfrac`. The first size parser expands the macro
+and leaves the first following token as lookahead, so
+`\def\a{1pt}\raisebox\a{x}`, `\def\a{1pt}\rule\a{1pt}x`, and
+`\def\a{1pt}\genfrac{(}{)}\a{a}{b}{c}` reject like KaTeX, as do their
+literal forms `\raisebox1pt{x}`, `\rule1pt{1pt}x`, and
+`\genfrac{(}{)}1pt{a}{b}{c}`. When the following token is not a braced group,
+the lookahead token is shared with the next argument, so examples such as
+`\raisebox1pt[2pt]{x}`, `\raisebox1pt 2pt{x}`,
+`\def\a{1pt}\raisebox\a[2pt]{x}`, `\def\a{1pt}\rule\a1pt x`,
+`\def\a{1ptx}\raisebox\a{x}`, and
+`\def\a{1pt\relax}\genfrac{(}{)}\a{0}{a}{b}` match KaTeX's normalized
+output, including token-split text and remainder nodes. `mu` widths scale with
 script and scriptscript style, and the other units follow the current math
 style multiplier. Widths that match TeX space multiples render as the
 corresponding Unicode space in `<mtext>`, matching KaTeX. The spacing commands
@@ -1330,11 +1351,17 @@ arguments now reject like KaTeX across the documented spacing, rule, raisebox,
 genfrac, above, and hspace macros, while literal braced size arguments keep
 accepting nested macro braces. Built-in spacing macros and local spacing
 expansions now expand inside URL arguments, including `\url{a\,b}` and
-`\text{\url{a\,b}}`. Unbraced size macros that expand to plain number tokens
-without a leading braced group (for example `\def\a{1pt}\raisebox\a{x}` or
-`\def\a{1pt}\rule\a{1pt}x`), text-mode URL `%` interactions after an outer
-macro expansion, and other arbitrary expansion interactions beyond the
-documented controls remain outside the documented subset. Native MathML
+`\text{\url{a\,b}}`. Unbraced size arguments and nested URL `%` comments
+now follow KaTeX's lookahead and token-scanning behavior, including
+plain-number macros, literal unbraced forms, optional and spaced following
+arguments, scanned text and math contexts, and unterminated-comment
+rejections. Two-macro expansion stacks with trailing tokens, such as
+`\def\a{1ptx}\raisebox\a\a{x}` and
+`\def\a{1ptx}\genfrac{(}{)}\a\a{0}{a}{b}`, a macro alias that expands to
+`\url` before a percent-bearing argument, such as
+`\def\u{\url}\u{a%c` + newline + `b}`, and other arbitrary expansion
+interactions beyond the documented controls remain outside the documented
+subset. Native MathML
 spacing and glyph metrics can vary by browser and installed math fonts.
 
 ## Feature checks
