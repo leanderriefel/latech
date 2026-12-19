@@ -2910,7 +2910,7 @@ The four commands took 2.670–3.801 s and the combined command took 1.327–1.8
 PDF, AUX, BBL and BLG bytes matched in every pair. This comparison covers
 one document. Single-pass execution and other compilers were outside its scope.
 
-## Native CLI memory budgets
+## Native CLI memory and allocation budgets
 
 The [memory check](../scripts/check-memory.py) compares each process's peak
 memory with a limit after exit. It leaves the compiler and allocator unchanged.
@@ -2998,36 +2998,86 @@ calibrated default for this workload. The defaults are fixed constants in the
 script, not values sampled from the active host. Recalibrate them when the
 saved format or measured corpus changes materially.
 
-### Local allocation experiment
+### Native CLI allocation budgets
 
-A separate private observer counted Rust allocation requests during the CLI
-main function across all threads. It counted each zeroed allocation once and
-charged each reallocation its full new size. The byte counts measure cumulative
-requests. They exclude allocations outside Rust's global allocator and do
-not measure live memory or elapsed time.
+The [allocation checker](../scripts/check-allocations.py) compares cumulative
+Rust allocation requests and requested bytes with fixed per-job limits after
+exit. The audited `latech-alloc-observer` target in
+`crates/latech-alloc-observer` links the shared `latech-cli` library entry
+point with a counted `GlobalAlloc` proxy. The crate denies unsafe Rust and
+allows one `#[allow(unsafe_code)]` module around the delegating allocator;
+every other workspace crate keeps `unsafe_code = "forbid"`. The observer counts
+each `alloc`, `alloc_zeroed` and `realloc` request before delegation, charges
+allocation requests `Layout::size()` and reallocations the full new size, and
+does not charge deallocation. Failed attempts still count. The totals exclude
+allocations outside Rust's global allocator and do not measure live memory,
+peak memory or elapsed time. With `LATECH_ALLOCATION_REPORT` set, the observer
+writes the stable two-line `allocation_requests=<n>` and `requested_bytes=<n>`
+report after the CLI returns; it returns the CLI exit code, or failure if the
+report cannot be written.
 
-After five calibration runs per example, a second set of 45 instrumented jobs
-matched the stock PDFs and generated streams byte for byte. All five repeats
-of each restored job gave the same counts. The local limits allow 5% above the
-calibration maxima, rounded up to 100 requests and 64 KiB.
+From the repository root, build the observer once and check the seven bundled
+compile examples with Python 3:
 
-| Restored job | Requests | Request limit | Requested bytes | Byte limit |
+```sh
+cargo build --release --locked -p latech-alloc-observer
+python scripts/check-allocations.py
+```
+
+For restored article and book builds, pass the saved format and installation:
+
+```sh
+python scripts/check-allocations.py --format D:/formats/pdflatex.ltf --texlive-root D:/texlive/2026
+```
+
+Each example or restored job runs five times in fresh directories by default.
+The checker disables disk caches (`LATECH_CACHE_DIR=""`) and clears
+`LATECH_BUILD_CACHE`, `LATECH_TIMINGS` and `LATECH_TEXLIVE_ROOT` so counts do not
+depend on host cache or instrumentation state. It compares each report's
+counters against the per-job limits, validates the expected page/pass line,
+PDF header, trailer and generated streams, and rejects changed inputs or PDFs
+and changed counts across repeats. Missing or malformed reports, timeouts,
+nonzero exits and over-budget counts fail with exit status 1. Reports, project
+copies, logs and outputs stay under `target/allocations` by default. Use
+`--binary`, `--runs`, `--timeout`, `--requests`, `--bytes` or `--output` to
+override the defaults; other platforms require both `--requests` and `--bytes`.
+Run `python scripts/test_check_allocations.py -v` for the checker's contract
+tests; the cross-platform runner also executes `python.allocations-selftest`
+and `python.check-allocations-help`.
+
+Calibration on Linux x86_64 (kernel 7.0.0-38-generic, glibc 2.43, Rust 1.92.0)
+used the release observer with SHA-256
+`40f4cd0e46efeed5bb71fc204030a461b03a77e6c1474901e2d8e2b5b3962391`, the profile
+3 stock `pdflatex` format with SHA-256
+`1ba0fd6e567cc69a49ac11a0fe7c7815ae9bd40ef10a90eb4b37cfff0fb5c9d6` and local
+TeX Live 2025 trees (`texmf-var` ls-R SHA-256
+`023bc9ef6d0d352523b3209ed5f4c099f198f4b9355066a1cd5efe887ff385b4` and
+`texmf-dist` ls-R SHA-256
+`e25742edcdf025ca6b5582bc5b15888e625d8a01f55caa113e3a2ea3b5f55951`). Five
+checker repeats gave identical counts per job. Limits allow 5% above the
+observed maxima, rounded up to 100 requests and 64 KiB.
+
+| Job | Requests | Request limit | Requested bytes | Byte limit |
 | --- | ---: | ---: | ---: | ---: |
-| Article | 1,482,443 | 1,556,600 | 395,189,984 | 414,973,952 |
-| Book | 1,832,671 | 1,924,400 | 482,744,093 | 506,920,960 |
+| Bundled `project` | 8,119 | 8,600 | 2,725,918 | 2,883,584 |
+| Bundled `kernel` | 8,595 | 9,100 | 2,905,960 | 3,080,192 |
+| Bundled `boxes` | 7,036 | 7,400 | 3,420,727 | 3,604,480 |
+| Bundled `execution` | 7,404 | 7,800 | 2,594,014 | 2,752,512 |
+| Bundled `expansion` | 7,330 | 7,700 | 2,534,026 | 2,686,976 |
+| Bundled `splitting` | 6,618 | 7,000 | 2,852,216 | 3,014,656 |
+| Bundled `measurements` | 6,110 | 6,500 | 1,982,066 | 2,097,152 |
+| Restored article (`main`) | 317,683 | 333,600 | 150,008,528 | 157,548,544 |
+| Restored book | 508,819 | 534,300 | 224,059,974 | 235,274,240 |
 
-The observer detected a forced one-byte limit on the article and a one-request
-limit on the book. Its separate Rust library implements `GlobalAlloc`, which
-requires unsafe code. The library stays outside this repository because every
-native workspace crate forbids unsafe Rust, and the stock CLI exposes no
-allocation counters. The checked-in memory script measures OS peak RSS or
-working set only, so it cannot fail when allocation requests or cumulative
-requested bytes regress at the same peak. A fresh checkout can verify peak
-memory with `scripts/check-memory.py`, but reproducible allocation checks
-remain open. Closing that gap requires an audited in-repo observer target or
-build feature with an explicit unsafe-code exception, fixed calibration, and
-pass/fail checks for the article and book. No milestone closure is claimed
-from the local experiment.
+The stock `latech` binary and observer produced byte-identical PDFs, generated
+streams and normalized diagnostics for all seven compile examples and both
+restored jobs during verification. Limits: the observer counts Rust global
+allocation requests, not OS peak memory, live memory or allocations outside
+Rust; use `scripts/check-memory.py` for resident or private memory. Reallocation
+charges the full new size, failed requests still count, and longer absolute
+workspace paths slightly increase path-string allocation bytes, so keep the
+5% headroom when recalibrating. Linux defaults were calibrated with disk caches
+disabled; other hosts need explicit budgets.
 
 ## Paragraph solver measurements
 

@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "latech-alloc-observer"
+version = "0.1.0"
+dependencies = [
+ "latech-cli",
+]
+
+[[package]]
 name = "latech-cli"
 version = "0.1.0"
 dependencies = [

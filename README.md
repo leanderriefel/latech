@@ -8,7 +8,7 @@ analysis; the execution frontend additionally uses lazy, dynamic catcodes.
 
 [Render gallery](docs/showcase/README.md) · [Four-engine benchmarks](docs/showcase/README.md#build-times) · [Run locally](docs/showcase/README.md#refresh-locally)
 
-**64 of 85 milestones verified (75% overall).** Each item separated by `·`
+**65 of 85 milestones verified (76% overall).** Each item separated by `·`
 is one milestone. The percentages count verified milestones on `main` and
 round to the nearest whole percent. A milestone moves to Verified after it
 works on representative inputs using the published code. A completed row
@@ -27,7 +27,7 @@ remain open.
 | [Browser Workbench](docs/WEB.md) | 100% (6/6) | Multi-file editor and PDF preview · Worker compilation and diagnostics · Retained formats and auxiliary files · Format creation and persistent bundles · Automatic reference and bibliography reruns · Cross-browser project checks | — |
 | [Fast Math](packages/latech-fast-math/README.md) | 100% (7/7) | Synchronous MathML API with zero runtime dependencies · Common math, infix, generalized and continued fractions, matrices, fixed-column arrays and alignment · Browser playground · Local expression benchmark · Scoped macros, AMS operator declarations, 22 labeled arrow commands and 22 additional accents and brackets · Array rules, spanning cells, and matrix controls · [Matched-feature browser comparisons](docs/PERFORMANCE.md#fast-math-in-browsers) | — |
 | [Conformance suite](docs/CONFORMANCE.md) | 57% (4/7) | Pinned TeX Live, LaTeX2e, LaTeX3, and l3build inputs · Reviewed upstream transcript and DVI adapters · Local native, LSP, and WASM checks · [Complete TRIP and e-TRIP protocol automation](docs/CONFORMANCE.md#trip-and-e-trip-protocol-automation) | Remaining upstream execution adapters · Full-document and package matrix · Cross-platform regression runs (Linux runner verified; native Windows/macOS execution pending) |
-| [Performance](docs/PERFORMANCE.md) | 57% (4/7) | Cold and warm native baselines · Framed editor and browser timing · Paired measurements for shipped changes · [Equal-output native engine comparisons](docs/PERFORMANCE.md#native-builds-against-pdflatex) | Safe incremental TeX execution · Allocation and peak memory budgets · Cross-engine performance targets on the shared corpus |
+| [Performance](docs/PERFORMANCE.md) | 71% (5/7) | Cold and warm native baselines · Framed editor and browser timing · Paired measurements for shipped changes · [Equal-output native engine comparisons](docs/PERFORMANCE.md#native-builds-against-pdflatex) · [Allocation and peak memory budgets](docs/PERFORMANCE.md#native-cli-memory-and-allocation-budgets) | Safe incremental TeX execution · Cross-engine performance targets on the shared corpus |
 
 **Build and editor latency.** [Paired release runs](docs/PERFORMANCE.md#build-and-editor-latency-on-2026-12-12)
 reduced median build time for Rain Gauge from 2.56 to 1.59 seconds and

@@ -80,6 +80,8 @@ The host checks validate actual output, not just exit codes:
 | `node.web-help` | Node | `scripts/web.mjs --help` prints both build and serve usage lines |
 | `node.web-invalid` | Node | `scripts/web.mjs invalid` exits nonzero with both usage lines on stderr |
 | `python.memory-selftest` | Python | `scripts/test_check_memory.py -v` reports a positive test count and `OK` |
+| `python.allocations-selftest` | Python | `scripts/test_check_allocations.py -v` reports a positive test count and `OK` |
+| `python.check-allocations-help` | Python | `scripts/check-allocations.py --help` exposes observer, budget and restored-build options |
 | `python.trip-selftest` | Python | `scripts/check-trip.py --self-test` prints `check-trip self-test: PASS` |
 | `python.check-memory-help` | Python | `scripts/check-memory.py --help` exposes binary, format, RSS and commit options |
 | `python.package-release-selftest` | Python | `scripts/test_package_release.py -v` reports a positive test count and `OK` |
@@ -134,10 +136,13 @@ tests are plan and accounting checks, not native execution.
 - **Remaining native checks.** A native Windows or macOS run still needs
   the platform-specific checks in `scripts/check-memory.py` (Windows working set
   and private commit, Linux GNU time RSS, macOS BSD time with explicit
-  `--rss-mib`), `scripts/package-release.py` (host-OS execution verification
-  rejects cross-OS targets), and the document matrix or upstream adapters with
-  their explicit host tool paths. Record that evidence on the native host under
-  its own output directory rather than copying it from a mocked plan.
+  `--rss-mib`), explicit `--requests` and `--bytes` budgets for
+  `scripts/check-allocations.py` (Linux defaults are calibrated; the observer
+  itself is platform-neutral), `scripts/package-release.py` (host-OS execution
+  verification rejects cross-OS targets), and the document matrix or upstream
+  adapters with their explicit host tool paths. Record that evidence on the
+  native host under its own output directory rather than copying it from a
+  mocked plan.
 
 ## Base classes and required packages
 

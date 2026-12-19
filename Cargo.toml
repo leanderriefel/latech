@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/latech-core", "crates/latech-pdf", "crates/latech-cli", "crates/latech-lsp", "crates/latech-wasm", "crates/latech-host", "crates/latech-json", "crates/latech-lsp-wire"]
+members = ["crates/latech-core", "crates/latech-pdf", "crates/latech-cli", "crates/latech-alloc-observer", "crates/latech-lsp", "crates/latech-wasm", "crates/latech-host", "crates/latech-json", "crates/latech-lsp-wire"]
 default-members = ["crates/latech-cli", "crates/latech-lsp"]
 resolver = "3"
 
@@ -10,6 +10,7 @@ rust-version = "1.92"
 publish = false
 
 [workspace.dependencies]
+latech-cli = { path = "crates/latech-cli" }
 latech-core = { path = "crates/latech-core" }
 latech-pdf = { path = "crates/latech-pdf" }
 latech-host = { path = "crates/latech-host" }
