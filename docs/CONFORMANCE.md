@@ -221,11 +221,13 @@ recovery from an explicit error and the five group-restoration records that
 follow it. One-pass source-format adapters cover 105 LaTeX3 macro cases,
 and package-backed one-pass adapters cover four xparse, four xtemplate, one
 xfp, one l3keys2e and one xcoffins case, plus two LaTeX3 backend cases.
-Reviewed LaTeX2e adapters cover 220 base cases, 20 AMSMath cases, 56 cases in
-five additional base configurations, 39 tools cases and 18 graphics cases.
-Together with the three source/protocol adapters above, 474 of the 1,961
-upstream entries have reviewed execution adapters; the other 1,487 upstream
-entries still await adapters.
+Reviewed LaTeX2e adapters cover 220 base cases, 20 AMSMath cases, 68 cases in
+eight additional base configurations, 39 tools cases, 18 graphics cases and
+one firstaid case. Six l3build example cases and one l3build root test also
+replay from the pinned l3build repository. Together with the three
+source/protocol adapters above, 494 of the 1,961 upstream entries have
+reviewed execution adapters; the other 1,467 upstream entries still await
+adapters.
 TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -511,11 +513,12 @@ only case-local managed outputs; `github-0735`, `sockets-000`, and
 `tlb-label-001` use `regression-test.tex` without `regression-test.cfg`.
 The catalog records each exact reviewed path and hash.
 
-Five additional LaTeX2e base configurations record 56 more reviewed cases:
-52 one-pass cases in four configurations and four two-pass cases in
-`l3build-latex2e-lthooks2`. Each profile names and stages its pinned
-configuration file, `testsuppdir` support set, and declared `checksuppfiles`
-support. The base, lthooks, and lthooks2 profiles stage `test2e.tex` and
+Eight additional LaTeX2e base configurations record 68 more reviewed cases:
+52 one-pass cases in four configurations, four two-pass cases in
+`l3build-latex2e-lthooks2`, and 12 two-pass cases in the doc, legacy, and
+search configurations. Each profile names and stages its pinned configuration
+file, `testsuppdir` support set, and declared `checksuppfiles` support. The
+base, lthooks, and lthooks2 profiles stage `test2e.tex` and
 `regression-test.tex` without `regression-test.cfg`, so cases that start with
 `regression-test.tex` retain the upstream l3build header. Both native and live
 pdfTeX must complete every declared pass with the complete original normalized
@@ -550,6 +553,29 @@ pdfTeX must complete every declared pass with the complete original normalized
   directory for `lttemplates005`, `lttemplates006`, and `lttemplates009`. All
   three recover intentional diagnostics; `lttemplates005` also uses
   `run-format --typeset`.
+- `l3build-latex2e-doc` uses `base/config-doc.lua`, `base/testfiles-doc`, two
+  runs, the base helpers, and the pinned tools DocStrip package for
+  `github-0750`, `github-0205`, `github-0023`, and `github-0075`.
+  `github-0750` and `github-0205` recover intentional diagnostics with nonzero
+  exits; the latter and `github-0023`/`github-0075` use evaluated native
+  typesetting with case-local `.aux` grants.
+- `l3build-latex2e-legacy` uses `base/config-legacy.lua`,
+  `base/testfiles-legacy`, two runs, the base helpers, and the pinned cyrillic
+  DocStrip package for `github-1333-rollback`, `github-0069`,
+  `tlb-textcomp-005`, `github-0663`, `github-0255`, and `github-0255-2019`.
+  Four use evaluated typesetting with `.aux` grants, `github-0663` grants only
+  its `.aux`, and `github-1333-rollback` is a non-typeset log.
+- `l3build-latex2e-search` uses `base/config-search.lua`,
+  `base/testfiles-search`, two runs, and the base `checksuppfiles` support set
+  for `tlb-nfssaxes-003` and `github-0277b`. The declared `testsuppdir` path is
+  absent in the pinned tree, so no testsuppdir files are staged; the latter
+  uses evaluated typesetting and both grant only their own `.aux` file.
+
+The `l3build-latex2e-firstaid` adapter replays `firstaid-000` from
+`required/firstaid/testfiles` in two passes under the default pdfTeX
+configuration. It stages the declared amsmath and tools dependency DocStrip
+packages with the base checksuppfiles set and verifies the normal-exit
+complete normalized `.tlg`.
 
 These reviewed protocols do not cover other configurations or the remaining
 cases in those directories.
@@ -610,16 +636,26 @@ python scripts/conformance.py --suite upstream `
   --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
 ```
 
-The new package-backed suites resolve the missing xparse and xtemplate trees
-for reviewed logs and add pinned tools, graphics, xfp, l3keys2e, xcoffins and
-backend support. This batch adds 14 reviewed cases: five LaTeX3 macro replays,
-one xparse case, four tools cases, two graphics cases, and two lthooks cases.
-Remaining upstream gaps include pass-1/pass-2 auxiliary
-message differences, rerun warnings, missing Latin Modern metrics, native
-79-column wrapping differences, unsupported TeX or document features,
-DVI-vs-PDF backend baseline differences, empty/non-contract root baselines,
-and the other unadapted AMSMath, LaTeX3, LaTeX2e and l3build cases. No upstream
-expected output was modified.
+The package-backed suites resolve the missing xparse, xtemplate, tools,
+graphics, xfp, l3keys2e, xcoffins, backend, cyrillic and amsmath dependency
+trees for reviewed logs. The `l3build-example-simple-flat`,
+`l3build-example-simple-tree`, `l3build-example-bundle-flat-module-one`,
+`l3build-example-bundle-flat-module-two`,
+`l3build-example-bundle-tree-module-one` and
+`l3build-example-bundle-tree-module-two` adapters extract the pinned
+`l3build.ins`/`l3build.dtx` regression support and each example's DocStrip
+package, then replay one DVI source-format pass per test. The
+`l3build-testfiles` adapter replays `testfiles/02-OMIT.lvt` in one pass with
+the pinned root `build.lua`, regression-test extraction, and
+`testfiles/support/regression-test.cfg`. This batch adds 20 reviewed cases:
+six legacy-configuration, four doc-configuration, two search-configuration and
+one firstaid case, six l3build example cases and one l3build root test.
+Remaining upstream gaps include pass-1/pass-2 auxiliary message differences,
+rerun warnings, missing Latin Modern metrics, native 79-column wrapping
+differences, unsupported TeX or document features, DVI-vs-PDF backend
+baseline differences, empty/non-contract root baselines, and the other
+unadapted AMSMath, LaTeX3, LaTeX2e, l3build, latex-lab, firstaid and draw
+cases. No upstream expected output was modified.
 
 The adapter fingerprints source files, licenses, and configuration before
 extraction and records them in the run's manifest. Fetching a fresh cache sets

@@ -297,27 +297,39 @@ def add_latex2e_adapter(result, cache):
             else:
                 resolution = "reviewed one-pass l3kernel/pdftex DVI source-log protocol"
         else:
-            trees = [tree_metadata(cache / "base", "base"),
-                     tree_metadata(cache / "support", "base", (
+            base_cache = CACHE / "latex2e" if suite.upstream == "l3build" else cache
+            trees = [tree_metadata(base_cache / "base", "base"),
+                     tree_metadata(base_cache / "support", "base", (
                          "glyphtounicode.tex", "hyphen.cfg", "UShyphen.tex", "ot1lmr.fd", "t1lmr.fd", "t1lmss.fd", "t1lmtt.fd", "ts1lmr.fd")),
-                     tree_metadata(cache / "required/firstaid", "firstaid"),
-                     tree_metadata(cache / "texmf/tex/latex/l3kernel", "expl3"),
-                     tree_metadata(cache / "texmf/tex/generic/unicode-data", "unicode")]
+                     tree_metadata(base_cache / "required/firstaid", "firstaid"),
+                     tree_metadata(base_cache / "texmf/tex/latex/l3kernel", "expl3"),
+                     tree_metadata(base_cache / "texmf/tex/generic/unicode-data", "unicode")]
             if suite.support_trees is None:
-                trees += [tree_metadata(cache / "support", "job-support", LATEX2E_SUPPORT_PATTERNS),
-                          tree_metadata(cache / "base/testfiles/helpers", "job-support")]
+                trees += [tree_metadata(base_cache / "support", "job-support", LATEX2E_SUPPORT_PATTERNS),
+                          tree_metadata(base_cache / "base/testfiles/helpers", "job-support")]
             else:
-                trees += [tree_metadata(cache / directory, "job-support", patterns)
+                support_cache = cache if suite.upstream == "l3build" else base_cache
+                trees += [tree_metadata(support_cache / directory, "job-support", patterns)
                           for directory, patterns in suite.support_trees]
-            trees += [tree_metadata(cache, "provenance", ("build-config.lua", "LICENSE")),
+            if suite.upstream == "l3build":
+                trees.append(tree_metadata(base_cache / "support", "job-support", ("etex.sty",)))
+            trees += [tree_metadata(base_cache, "provenance", ("build-config.lua", "LICENSE")),
                       tree_metadata(CACHE / "l3build", "normalizer", ("l3build-check.lua", "l3build-async.lua", "l3build-variables.lua", "LICENSE"))]
             passes = {1: "one-pass", 2: "two-pass", 3: "three-pass"}.get(suite.checkruns, f"{suite.checkruns}-pass")
-            config = f" ({suite.module}/{suite.config})" if suite.config else ""
-            resolution = f"reviewed {passes} {suite.module}/pdftex{config} source-log protocol"
+            prefix = f"{suite.module}/" if suite.module else ""
+            config = f" ({prefix}{suite.config})" if suite.config else ""
+            if suite.upstream == "l3build":
+                resolution = f"reviewed {passes} {prefix}build.lua l3build source-log protocol"
+            else:
+                resolution = f"reviewed {passes} {prefix}pdftex{config} source-log protocol"
         if suite.package:
             provenance_stage = "package-provenance" if suite.upstream == "latex3" else "provenance"
-            trees += [tree_metadata(cache / suite.module, "package-unpack", suite.package.source_patterns),
-                      tree_metadata(cache / suite.module, provenance_stage, ("build.lua", "README.md", "manifest.txt")),
+            package_module = suite.package.module or suite.module
+            trees.append(tree_metadata(cache / package_module, "package-unpack", suite.package.source_patterns))
+            trees += [tree_metadata(cache / directory, "package-unpack", patterns)
+                      for directory, patterns in suite.package.extra_sources]
+            provenance_module = suite.module if suite.upstream == "l3build" else package_module
+            trees += [tree_metadata(cache / provenance_module, provenance_stage, ("build.lua", "README.md", "manifest.txt")),
                       tree_metadata(CACHE / "l3build", "provenance", ("l3build-unpack.lua",))]
         result["adapter"] = {"profile": profile, "max_tokens": 512000000,
                              "l3build": {"checkruns": suite.checkruns, "configuration": suite.configuration,
@@ -387,7 +399,7 @@ def test_case(item, path, cache, config_index):
                              "l3build": {"checkruns": 1, "configuration": "l3kernel/config-plain.lua",
                                          "runtime_trees": trees}}
         result["configuration"]["resolution"] = "reviewed one-pass plain/pdftex log and explicit error continuation protocol"
-    if item["id"] in {"latex2e", "latex3"}:
+    if item["id"] in {"latex2e", "latex3", "l3build"}:
         add_latex2e_adapter(result, cache)
     return result
 

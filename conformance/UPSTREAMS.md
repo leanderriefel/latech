@@ -102,8 +102,13 @@ including `test2e.tex` without `regression-test.cfg`, so cases using
 `regression-test.tex` retain the upstream l3build header. Both engines must
 complete every declared pass and match the complete original normalized
 `.tlg`; reviewed diagnostic cases require nonzero exits, and four cases use
-native `--typeset` (two in lthooks and one each in ltcmd and lttemplates). Other
-configurations remain inventory-only.
+native `--typeset` (two in lthooks and one each in ltcmd and lttemplates).
+Three more base configurations add four `config-doc.lua` cases with the pinned
+tools package, six `config-legacy.lua` cases with the pinned cyrillic package,
+and two `config-search.lua` cases with the declared base support set. The
+`l3build-latex2e-firstaid` adapter replays one two-pass firstaid case with the
+declared pinned amsmath and tools dependency packages. Other configurations
+remain inventory-only.
 
 The `l3build-latex2e-amsmath` adapter uses the same transcript and exit-mode
 checks under AMSMath's default pdfTeX configuration. Its catalog records the
@@ -133,6 +138,16 @@ exit. The `l3build-latex3-backend` adapter uses `l3kernel/config-backend.lua`
 and the pinned backend support tree for two reviewed diagnostic DVI source
 replays. The catalog pins every inspected source, configuration, runtime tree
 and baseline; other cases in these modules remain unadapted.
+
+The six `l3build-example-*` adapters replay the pinned `Simple-Flat`,
+`Simple-Tree`, `Bundle-Flat` and `Bundle-Tree` example tests in one DVI
+source-format pass each. They extract `regression-test.tex` from the pinned
+`l3build.ins`/`l3build.dtx`, extract the example package with its own DocStrip
+driver, and compare the complete normalized `.tlg`. The `l3build-testfiles`
+adapter replays `testfiles/02-OMIT.lvt` in one pass with the root `build.lua`,
+the pinned regression-test extraction, and `testfiles/support/regression-test.cfg`.
+The remaining l3build PDF, tagging, context and root baseline cases remain
+inventory-only.
 
 The image and paragraph-token protocols remain explicit gaps until their real
 protocols are adapted. Helper fonts, images and output fixtures are supporting

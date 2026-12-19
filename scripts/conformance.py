@@ -54,6 +54,9 @@ class Latex2ePackage(NamedTuple):
     drivers: tuple[str, ...]
     generated_files: tuple[str, ...]
     metric_dirs: tuple[str, ...]
+    module: str | None = None
+    generated_patterns: tuple[str, ...] = ()
+    extra_sources: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 LATEX2E_SUPPORT_PATTERNS = ("*.cfg", "*.sty", "*.tex", "*.fd", "*.lua", "*.txt", "*.icc", "*.mkii")
@@ -77,20 +80,86 @@ class Latex2eSuite(NamedTuple):
 
     @property
     def configuration(self):
-        configuration = f"{self.module}/build.lua + build-config.lua"
+        prefix = f"{self.module}/" if self.module else ""
+        if self.upstream == "l3build":
+            configuration = f"{prefix}build.lua"
+        else:
+            configuration = f"{prefix}build.lua + build-config.lua"
         if self.config:
-            configuration += f" + {self.module}/{self.config}"
+            configuration += f" + {prefix}{self.config}"
         if self.upstream == "latex3":
             configuration += " (DVI source-format replay)"
         return configuration
 
     def review(self, source):
-        if source.parent.as_posix() == f"{self.module}/{self.testfiles}":
+        prefix = f"{self.module}/" if self.module else ""
+        if source.parent.as_posix() == f"{prefix}{self.testfiles}":
             return self.cases.get(source.name)
         return None
 
 
 AMSMATH_DOCSTRIP_MODULES = ("amsbsy", "amscd", "amsgen", "amsmath", "amsopn", "amstext", "amsxtra")
+AMSMATH_PACKAGE = Latex2ePackage(
+    ("*.dtx", "*.ins", "amstex.sty", "amsmath-2018-12-01.sty"),
+    tuple(f"{module}.ins" for module in AMSMATH_DOCSTRIP_MODULES),
+    tuple(f"{module}.sty" for module in AMSMATH_DOCSTRIP_MODULES),
+    ("public/amsfonts/cmextra",),
+    module="required/amsmath",
+)
+TOOLS_PACKAGE = Latex2ePackage(
+    ("*.dtx", "*.ins", "*.tex", "*-????-??-??.sty"),
+    ("tools.ins",),
+    (
+        "afterpage.sty", "array.sty", "bm.sty", "calc.sty", "dcolumn.sty",
+        "delarray.sty", "e.tex", "enumerate.sty", "fontsmpl.sty", "fontsmpl.tex",
+        "ftnright.sty", "h.tex", "hhline.sty", "indentfirst.sty", "l3sys-query.sty",
+        "layout.sty", "longtable.sty", "multicol.sty", "q.tex", "r.tex",
+        "rawfonts.sty", "rename-to-empty-base.tex", "s.tex", "shellesc.sty",
+        "showkeys.sty", "somedefs.sty", "tabularx.sty", "thb.sty", "thcb.sty",
+        "thc.sty", "theorem.sty", "thm.sty", "thmb.sty", "thp.sty", "trace.sty",
+        "varioref.sty", "verbatim.sty", "verbtest.tex", "x.tex", "xr.sty", "xspace.sty",
+    ),
+    (),
+    module="required/tools",
+)
+CYRILLIC_PACKAGE = Latex2ePackage(
+    ("*.dtx", "*.fdd", "*.ins"),
+    ("cyrlatex.ins",),
+    (),
+    (),
+    module="required/cyrillic",
+    generated_patterns=("*.def", "*.fd", "*.sty", "*.tex"),
+)
+FIRSTAID_DEPENDENCY_PACKAGE = Latex2ePackage(
+    AMSMATH_PACKAGE.source_patterns,
+    (*AMSMATH_PACKAGE.drivers, *TOOLS_PACKAGE.drivers),
+    (*AMSMATH_PACKAGE.generated_files, *TOOLS_PACKAGE.generated_files),
+    AMSMATH_PACKAGE.metric_dirs,
+    module="required/amsmath",
+    extra_sources=(("required/tools", TOOLS_PACKAGE.source_patterns),),
+)
+L3BUILD_REGRESSION_PACKAGE = Latex2ePackage(
+    ("l3build.ins", "l3build.dtx"),
+    ("l3build.ins",),
+    ("regression-test.tex",),
+    (),
+    module="",
+)
+
+
+def l3build_example_suite(module, source_module, stem):
+    package = Latex2ePackage(
+        ("*.dtx", "*.ins"),
+        ("l3build.ins", f"{stem}.ins"),
+        ("regression-test.tex", f"{stem}.sty"),
+        (),
+        module=source_module,
+        extra_sources=(("", ("l3build.ins", "l3build.dtx")),),
+    )
+    return Latex2eSuite(module, {f"{stem}-001.lvt": Latex2eCase()}, package,
+                        upstream="l3build", checkruns=1, support_trees=())
+
+
 LATEX2E_SUITES = {
     "l3build-latex2e-base": Latex2eSuite("base", {
         "github-0186.lvt": Latex2eCase(),
@@ -408,12 +477,7 @@ LATEX2E_SUITES = {
         "tlb-intertext-001.lvt": Latex2eCase(("tlb-intertext-001.aux",), diagnostics=True),
         "tlb-muskip-001.lvt": Latex2eCase(("tlb-muskip-001.aux",), typeset=True),
         "tlb-overunderset01.lvt": Latex2eCase(("tlb-overunderset01.aux",), typeset=True),
-    }, Latex2ePackage(
-        ("*.dtx", "*.ins", "amstex.sty", "amsmath-2018-12-01.sty"),
-        tuple(f"{module}.ins" for module in AMSMATH_DOCSTRIP_MODULES),
-        tuple(f"{module}.sty" for module in AMSMATH_DOCSTRIP_MODULES),
-        ("public/amsfonts/cmextra",),
-    )),
+    }, AMSMATH_PACKAGE),
     "l3build-latex3-format": Latex2eSuite("l3kernel", {
         "m3clist006.lvt": Latex2eCase(("m3clist006.aux",)),
         "m3fp-logic003.lvt": Latex2eCase(("m3fp-logic003.aux",)),
@@ -561,21 +625,7 @@ LATEX2E_SUITES = {
         "tlb3572.lvt": Latex2eCase(diagnostics=True),
         "github-0766.lvt": Latex2eCase(("github-0766.aux",), typeset=True, diagnostics=True),
         "sx197130.lvt": Latex2eCase(("sx197130.aux",), typeset=True, diagnostics=True),
-    }, Latex2ePackage(
-        ("*.dtx", "*.ins", "*.tex", "*-????-??-??.sty"),
-        ("tools.ins",),
-        (
-            "afterpage.sty", "array.sty", "bm.sty", "calc.sty", "dcolumn.sty",
-            "delarray.sty", "e.tex", "enumerate.sty", "fontsmpl.sty", "fontsmpl.tex",
-            "ftnright.sty", "h.tex", "hhline.sty", "indentfirst.sty", "l3sys-query.sty",
-            "layout.sty", "longtable.sty", "multicol.sty", "q.tex", "r.tex",
-            "rawfonts.sty", "rename-to-empty-base.tex", "s.tex", "shellesc.sty",
-            "showkeys.sty", "somedefs.sty", "tabularx.sty", "thb.sty", "thcb.sty",
-            "thc.sty", "theorem.sty", "thm.sty", "thmb.sty", "thp.sty", "trace.sty",
-            "varioref.sty", "verbatim.sty", "verbtest.tex", "x.tex", "xr.sty", "xspace.sty",
-        ),
-        (),
-    ), checkruns=3, testfiles="testfiles", support_trees=(
+    }, TOOLS_PACKAGE, checkruns=3, testfiles="testfiles", support_trees=(
         ("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
         ("required/tools/testfiles/support", ("**/*",)))),
     "l3build-latex2e-graphics": Latex2eSuite("required/graphics", {
@@ -662,6 +712,49 @@ LATEX2E_SUITES = {
     }, upstream="latex3", checkruns=1, testfiles="testfiles-backend",
         config="config-backend.lua",
         support_trees=(("l3kernel/testfiles-backend/support", ("**/*",)),)),
+    "l3build-latex2e-doc": Latex2eSuite("base", {
+        "github-0750.lvt": Latex2eCase(diagnostics=True),
+        "github-0205.lvt": Latex2eCase(("github-0205.aux",), typeset=True, diagnostics=True),
+        "github-0023.lvt": Latex2eCase(("github-0023.aux",), typeset=True),
+        "github-0075.lvt": Latex2eCase(("github-0075.aux",), typeset=True),
+    }, TOOLS_PACKAGE, checkruns=2, testfiles="testfiles-doc", config="config-doc.lua",
+        support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
+                       ("base/testfiles/helpers", ("*",)))),
+    "l3build-latex2e-legacy": Latex2eSuite("base", {
+        "github-1333-rollback.lvt": Latex2eCase(),
+        "github-0069.lvt": Latex2eCase(("github-0069.aux",), typeset=True),
+        "tlb-textcomp-005.lvt": Latex2eCase(("tlb-textcomp-005.aux",), typeset=True),
+        "github-0663.lvt": Latex2eCase(("github-0663.aux",)),
+        "github-0255.lvt": Latex2eCase(("github-0255.aux",), typeset=True),
+        "github-0255-2019.lvt": Latex2eCase(("github-0255-2019.aux",), typeset=True),
+    }, CYRILLIC_PACKAGE, checkruns=2, testfiles="testfiles-legacy", config="config-legacy.lua",
+        support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
+                       ("base/testfiles/helpers", ("*",)))),
+    "l3build-latex2e-search": Latex2eSuite("base", {
+        "tlb-nfssaxes-003.lvt": Latex2eCase(("tlb-nfssaxes-003.aux",)),
+        "github-0277b.lvt": Latex2eCase(("github-0277b.aux",), typeset=True),
+    }, checkruns=2, testfiles="testfiles-search", config="config-search.lua",
+        support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),)),
+    "l3build-latex2e-firstaid": Latex2eSuite("required/firstaid", {
+        "firstaid-000.lvt": Latex2eCase(),
+    }, FIRSTAID_DEPENDENCY_PACKAGE, checkruns=2,
+        support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),)),
+    "l3build-testfiles": Latex2eSuite("", {
+        "02-OMIT.lvt": Latex2eCase(),
+    }, L3BUILD_REGRESSION_PACKAGE, upstream="l3build", checkruns=1,
+        support_trees=(("testfiles/support", ("regression-test.cfg",)),)),
+    "l3build-example-simple-flat": l3build_example_suite(
+        "examples/Simple-Flat", "examples/Simple-Flat", "simple-flat"),
+    "l3build-example-simple-tree": l3build_example_suite(
+        "examples/Simple-Tree", "examples/Simple-Tree/code", "simple-tree"),
+    "l3build-example-bundle-flat-module-one": l3build_example_suite(
+        "examples/Bundle-Flat/Module-One", "examples/Bundle-Flat/Module-One", "module-one"),
+    "l3build-example-bundle-flat-module-two": l3build_example_suite(
+        "examples/Bundle-Flat/Module-Two", "examples/Bundle-Flat/Module-Two", "module-two"),
+    "l3build-example-bundle-tree-module-one": l3build_example_suite(
+        "examples/Bundle-Tree/Module-One", "examples/Bundle-Tree/Module-One/code", "module-one"),
+    "l3build-example-bundle-tree-module-two": l3build_example_suite(
+        "examples/Bundle-Tree/Module-Two", "examples/Bundle-Tree/Module-Two/code", "module-two"),
 }
 PROFILES = {"native-pdf", "source-initex", "source-format", "l3build-plain", *LATEX2E_SUITES}
 
@@ -1477,6 +1570,7 @@ class Latex2eRuntime:
 
     def _build(self, trees, evidence):
         stage_pinned_trees(trees, self.runtime)
+        (self.runtime / "job-support").mkdir(exist_ok=True)
         if not all(path.is_dir() for path in self.roots):
             raise ContractError("pinned LaTeX2e runtime is incomplete")
         evidence["installedMetricInputs"] = [{"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
@@ -1516,6 +1610,11 @@ class Latex2eRuntime:
                     return "FAIL", f"pinned package extraction did not produce {filename}"
             package_files = {*package.glob("*.sty"), *package.glob("*.cls")}
             package_files.update(package / filename for filename in self.suite.package.generated_files)
+            for pattern in self.suite.package.generated_patterns:
+                matches = {path for path in package.glob(pattern) if path.is_file()}
+                if not matches:
+                    return "FAIL", f"pinned package extraction produced no files matching {pattern}"
+                package_files.update(matches)
             self.package_files = sorted(package_files)
             evidence["packageFiles"] = [{"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
                                         for path in self.package_files]

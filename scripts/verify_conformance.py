@@ -199,6 +199,17 @@ class RunnerContracts(unittest.TestCase):
             ("l3build-latex3-l3keys2e", "l3packages/l3keys2e/testfiles/m3keys2e000.lvt", "m3keys2e000.lvt"),
             ("l3build-latex3-xcoffins", "l3experimental/xcoffins/testfiles/xcoffins000.lvt", "xcoffins000.lvt"),
             ("l3build-latex3-backend", "l3kernel/testfiles-backend/d3dvips.lvt", "d3dvips.lvt"),
+            ("l3build-latex2e-doc", "base/testfiles-doc/github-0750.lvt", "github-0750.lvt"),
+            ("l3build-latex2e-legacy", "base/testfiles-legacy/github-0069.lvt", "github-0069.lvt"),
+            ("l3build-latex2e-search", "base/testfiles-search/github-0277b.lvt", "github-0277b.lvt"),
+            ("l3build-latex2e-firstaid", "required/firstaid/testfiles/firstaid-000.lvt", "firstaid-000.lvt"),
+            ("l3build-testfiles", "testfiles/02-OMIT.lvt", "02-OMIT.lvt"),
+            ("l3build-example-simple-flat", "examples/Simple-Flat/testfiles/simple-flat-001.lvt", "simple-flat-001.lvt"),
+            ("l3build-example-simple-tree", "examples/Simple-Tree/testfiles/simple-tree-001.lvt", "simple-tree-001.lvt"),
+            ("l3build-example-bundle-flat-module-one", "examples/Bundle-Flat/Module-One/testfiles/module-one-001.lvt", "module-one-001.lvt"),
+            ("l3build-example-bundle-flat-module-two", "examples/Bundle-Flat/Module-Two/testfiles/module-two-001.lvt", "module-two-001.lvt"),
+            ("l3build-example-bundle-tree-module-one", "examples/Bundle-Tree/Module-One/testfiles/module-one-001.lvt", "module-one-001.lvt"),
+            ("l3build-example-bundle-tree-module-two", "examples/Bundle-Tree/Module-Two/testfiles/module-two-001.lvt", "module-two-001.lvt"),
         ]
         for profile, source, name in cases:
             with self.subTest(profile=profile, source=source):
@@ -215,6 +226,12 @@ class RunnerContracts(unittest.TestCase):
             ("l3build-latex3-xparse", "l3packages/xtemplate/testfiles/xtemplate000.lvt"),
             ("l3build-latex3-backend", "l3kernel/testfiles/d3dvips.lvt"),
             ("l3build-latex3-format", "l3kernel/testfiles-backend/d3dvips.lvt"),
+            ("l3build-latex2e-doc", "base/testfiles/github-0042.lvt"),
+            ("l3build-latex2e-legacy", "base/testfiles-doc/github-0750.lvt"),
+            ("l3build-latex2e-search", "base/testfiles-lthooks/github-0675.lvt"),
+            ("l3build-latex2e-firstaid", "base/testfiles/github-0042.lvt"),
+            ("l3build-testfiles", "testfiles-plain/plain-pdftex.lvt"),
+            ("l3build-example-simple-flat", "examples/Simple-Tree/testfiles/simple-tree-001.lvt"),
         ]:
             with self.subTest(profile=profile, source=source):
                 self.assertIsNone(runner.LATEX2E_SUITES[profile].review(Path(source)))
@@ -231,6 +248,9 @@ class RunnerContracts(unittest.TestCase):
             "l3build-latex2e-lthooks2": ("config-lthooks2.lua", "base/build.lua + build-config.lua + base/config-lthooks2.lua", 2, "testfiles-lthooks2", (("support", support_patterns), ("base/testfiles-lthooks2/helpers", ("**/*",)))),
             "l3build-latex2e-ltcmd": ("config-ltcmd.lua", "base/build.lua + build-config.lua + base/config-ltcmd.lua", 1, "testfiles-ltcmd", (("support", ("*",)),)),
             "l3build-latex2e-lttemplates": ("config-lttemplates.lua", "base/build.lua + build-config.lua + base/config-lttemplates.lua", 1, "testfiles-lttemplates", (("support", ("*",)),)),
+            "l3build-latex2e-doc": ("config-doc.lua", "base/build.lua + build-config.lua + base/config-doc.lua", 2, "testfiles-doc", (("support", support_patterns), ("base/testfiles/helpers", ("*",)))),
+            "l3build-latex2e-legacy": ("config-legacy.lua", "base/build.lua + build-config.lua + base/config-legacy.lua", 2, "testfiles-legacy", (("support", support_patterns), ("base/testfiles/helpers", ("*",)))),
+            "l3build-latex2e-search": ("config-search.lua", "base/build.lua + build-config.lua + base/config-search.lua", 2, "testfiles-search", (("support", support_patterns),)),
         }
         for profile, (config, configuration, checkruns, testfiles, support) in expected.items():
             suite = runner.LATEX2E_SUITES[profile]
@@ -262,6 +282,46 @@ class RunnerContracts(unittest.TestCase):
                 "l3kernel/build.lua + build-config.lua + l3kernel/config-backend.lua (DVI source-format replay)",
                 (("l3kernel/testfiles-backend/support", ("**/*",)),),
             ),
+            "l3build-latex2e-doc": (
+                "base", "latex2e", "testfiles-doc", "config-doc.lua", 2,
+                "base/build.lua + build-config.lua + base/config-doc.lua",
+                (("support", runner.LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
+                 ("base/testfiles/helpers", ("*",))),
+            ),
+            "l3build-latex2e-legacy": (
+                "base", "latex2e", "testfiles-legacy", "config-legacy.lua", 2,
+                "base/build.lua + build-config.lua + base/config-legacy.lua",
+                (("support", runner.LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
+                 ("base/testfiles/helpers", ("*",))),
+            ),
+            "l3build-latex2e-search": (
+                "base", "latex2e", "testfiles-search", "config-search.lua", 2,
+                "base/build.lua + build-config.lua + base/config-search.lua",
+                (("support", runner.LATEX2E_ALTERNATE_SUPPORT_PATTERNS),),
+            ),
+            "l3build-latex2e-firstaid": (
+                "required/firstaid", "latex2e", "testfiles", None, 2,
+                "required/firstaid/build.lua + build-config.lua",
+                (("support", runner.LATEX2E_ALTERNATE_SUPPORT_PATTERNS),),
+            ),
+            "l3build-testfiles": ("", "l3build", "testfiles", None, 1, "build.lua",
+                                  (("testfiles/support", ("regression-test.cfg",)),)),
+            "l3build-example-simple-flat": ("examples/Simple-Flat", "l3build", "testfiles", None, 1,
+                                            "examples/Simple-Flat/build.lua", ()),
+            "l3build-example-simple-tree": ("examples/Simple-Tree", "l3build", "testfiles", None, 1,
+                                            "examples/Simple-Tree/build.lua", ()),
+            "l3build-example-bundle-flat-module-one": (
+                "examples/Bundle-Flat/Module-One", "l3build", "testfiles", None, 1,
+                "examples/Bundle-Flat/Module-One/build.lua", ()),
+            "l3build-example-bundle-flat-module-two": (
+                "examples/Bundle-Flat/Module-Two", "l3build", "testfiles", None, 1,
+                "examples/Bundle-Flat/Module-Two/build.lua", ()),
+            "l3build-example-bundle-tree-module-one": (
+                "examples/Bundle-Tree/Module-One", "l3build", "testfiles", None, 1,
+                "examples/Bundle-Tree/Module-One/build.lua", ()),
+            "l3build-example-bundle-tree-module-two": (
+                "examples/Bundle-Tree/Module-Two", "l3build", "testfiles", None, 1,
+                "examples/Bundle-Tree/Module-Two/build.lua", ()),
         }
         for profile, expected in sets.items():
             suite = runner.LATEX2E_SUITES[profile]
@@ -277,14 +337,36 @@ class RunnerContracts(unittest.TestCase):
         xparse = runner.LATEX2E_SUITES["l3build-latex3-xparse"].package
         self.assertIn("xparse-generic.tex", xparse.generated_files)
         self.assertIsNone(runner.LATEX2E_SUITES["l3build-latex3-backend"].package)
+        self.assertIs(runner.LATEX2E_SUITES["l3build-latex2e-doc"].package, runner.TOOLS_PACKAGE)
+        self.assertIs(runner.LATEX2E_SUITES["l3build-latex2e-tools"].package, runner.TOOLS_PACKAGE)
+        legacy = runner.LATEX2E_SUITES["l3build-latex2e-legacy"].package
+        self.assertEqual((legacy.module, legacy.drivers, legacy.generated_patterns),
+                         ("required/cyrillic", ("cyrlatex.ins",), ("*.def", "*.fd", "*.sty", "*.tex")))
+        firstaid = runner.LATEX2E_SUITES["l3build-latex2e-firstaid"].package
+        self.assertEqual((firstaid.module, firstaid.extra_sources),
+                         ("required/amsmath", (("required/tools", runner.TOOLS_PACKAGE.source_patterns),)))
+        self.assertEqual(firstaid.drivers, (*runner.AMSMATH_PACKAGE.drivers, *runner.TOOLS_PACKAGE.drivers))
+        root = runner.LATEX2E_SUITES["l3build-testfiles"].package
+        self.assertEqual((root.module, root.drivers, root.generated_files),
+                         ("", ("l3build.ins",), ("regression-test.tex",)))
+        simple = runner.LATEX2E_SUITES["l3build-example-simple-flat"].package
+        self.assertEqual((simple.module, simple.drivers, simple.generated_files, simple.extra_sources),
+                         ("examples/Simple-Flat", ("l3build.ins", "simple-flat.ins"),
+                          ("regression-test.tex", "simple-flat.sty"),
+                          (("", ("l3build.ins", "l3build.dtx")),)))
+        tree = runner.LATEX2E_SUITES["l3build-example-simple-tree"].package
+        self.assertEqual((tree.module, tree.drivers, tree.generated_files),
+                         ("examples/Simple-Tree/code", ("l3build.ins", "simple-tree.ins"),
+                          ("regression-test.tex", "simple-tree.sty")))
 
     def test_reviewed_l3build_cases_match_catalog_modes_and_new_batch(self):
         catalog = json.loads((runner.ROOT / "conformance/upstream.json").read_text(encoding="utf-8"))
         adapted = {case["sourcePath"]: case for case in catalog["cases"] if isinstance(case.get("adapter"), dict)}
         reviewed = 0
         for profile, suite in runner.LATEX2E_SUITES.items():
+            prefix = f"{suite.module}/" if suite.module else ""
             for filename, review in suite.cases.items():
-                source = f"{suite.module}/{suite.testfiles}/{filename}"
+                source = f"{prefix}{suite.testfiles}/{filename}"
                 with self.subTest(profile=profile, source=source):
                     adapter = adapted[source]["adapter"]
                     self.assertEqual(adapter["profile"], profile)
@@ -294,7 +376,7 @@ class RunnerContracts(unittest.TestCase):
                     self.assertEqual(adapter["l3build"].get("typeset", False), review.typeset)
                     self.assertEqual(adapter["l3build"].get("diagnostics", False), review.diagnostics)
                     reviewed += 1
-        self.assertGreaterEqual(reviewed, 471)
+        self.assertGreaterEqual(reviewed, 491)
         for source, expected in {
             "base/testfiles/github-0102.lvt": (True, False, ["github-0102.aux"]),
             "base/testfiles/github-0199.lvt": (False, True, []),
@@ -346,6 +428,26 @@ class RunnerContracts(unittest.TestCase):
             "l3packages/l3keys2e/testfiles/m3keys2e000.lvt": (False, False, []),
             "l3experimental/xcoffins/testfiles/xcoffins000.lvt": (False, False, []),
             "l3kernel/testfiles-backend/d3dvips.lvt": (False, True, []),
+            "base/testfiles-legacy/github-1333-rollback.lvt": (False, False, []),
+            "base/testfiles-legacy/github-0069.lvt": (True, False, ["github-0069.aux"]),
+            "base/testfiles-legacy/tlb-textcomp-005.lvt": (True, False, ["tlb-textcomp-005.aux"]),
+            "base/testfiles-legacy/github-0663.lvt": (False, False, ["github-0663.aux"]),
+            "base/testfiles-legacy/github-0255.lvt": (True, False, ["github-0255.aux"]),
+            "base/testfiles-legacy/github-0255-2019.lvt": (True, False, ["github-0255-2019.aux"]),
+            "base/testfiles-doc/github-0750.lvt": (False, True, []),
+            "base/testfiles-doc/github-0205.lvt": (True, True, ["github-0205.aux"]),
+            "base/testfiles-doc/github-0023.lvt": (True, False, ["github-0023.aux"]),
+            "base/testfiles-doc/github-0075.lvt": (True, False, ["github-0075.aux"]),
+            "base/testfiles-search/tlb-nfssaxes-003.lvt": (False, False, ["tlb-nfssaxes-003.aux"]),
+            "base/testfiles-search/github-0277b.lvt": (True, False, ["github-0277b.aux"]),
+            "required/firstaid/testfiles/firstaid-000.lvt": (False, False, []),
+            "testfiles/02-OMIT.lvt": (False, False, []),
+            "examples/Simple-Flat/testfiles/simple-flat-001.lvt": (False, False, []),
+            "examples/Simple-Tree/testfiles/simple-tree-001.lvt": (False, False, []),
+            "examples/Bundle-Flat/Module-One/testfiles/module-one-001.lvt": (False, False, []),
+            "examples/Bundle-Flat/Module-Two/testfiles/module-two-001.lvt": (False, False, []),
+            "examples/Bundle-Tree/Module-One/testfiles/module-one-001.lvt": (False, False, []),
+            "examples/Bundle-Tree/Module-Two/testfiles/module-two-001.lvt": (False, False, []),
         }.items():
             with self.subTest(source=source):
                 adapter = adapted[source]["adapter"]
