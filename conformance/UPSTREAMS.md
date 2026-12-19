@@ -93,8 +93,11 @@ generated package, class, input, or `.aux` files. The newest 38 base cases
 review `compare_final_pass`: both engines still execute both passes and check
 frames, exit modes and case-local managed outputs, then require the final
 normalized transcript to match the complete `.tlg` after the first pass
-creates its auxiliary or generated files. See the exact cases and local
-opt-in commands in
+creates its auxiliary or generated files. The newest 17 add UTF-8/inputenc
+decoding and rollback, `\DeclareUppercaseMapping`, `\listfiles`, `\nofiles`,
+and a Unicode `föö.tex` `filecontents` case: 14 use PDF output mode, 15 grant
+case-local managed outputs, and `github-0415` compares only the final pass.
+See the exact cases and local opt-in commands in
 [CONFORMANCE.md](../docs/CONFORMANCE.md#pinned-upstream-inputs).
 
 The `l3build-latex2e-1run`, `l3build-latex2e-lthooks`,
@@ -136,10 +139,10 @@ Ten `l3build-latex2e-latex-lab` profiles cover the default
 latex-lab, amsmath, tools, and graphics DocStrip packages, stage the base
 `checksuppfiles` set with `supp-pdf.mkii` and the pinned tagpdf,
 pdfmanagement, and mwe trees, and include the math, bib, and toc test support
-directories. Sixty reviewed cases match complete normalized `.tlg` baselines,
-case-local output grants for 58, evaluated-typeset replay for 57,
-final-pass comparison for 52, explicit `pdf_output` PDF-mode initialization
-for 53, and reviewed diagnostic exits for seven. Those 53 stage the pinned
+directories. Seventy-nine reviewed cases match complete normalized `.tlg`
+baselines, case-local output grants for 76, evaluated-typeset replay for 76,
+final-pass comparison for 64, explicit `pdf_output` PDF-mode initialization
+for 72, and reviewed diagnostic exits for nine. Those 72 stage the pinned
 `pdftexconfig.tex` and add the supplied `public/pdftex` metric directory; both
 engines load the PDF configuration and kernel, with `--pdftex-compat` on the
 native side, and execute with the reviewed `max_print_line=9999` layout
@@ -149,7 +152,11 @@ environment. The newest seven PDF-mode cases use evaluated typesetting:
 final-pass comparison), `tagging-762` and `tagging-809` (final-pass comparison
 after matching an `.aux`), `blocks-key-handling` (diagnostic exit with its
 `.aux`), and `blocks-verbatim-03` (final-pass comparison after the first pass
-creates its `.aux`). Other latex-lab configurations remain inventory-only.
+creates its `.aux`). The newest 19 add 18 evaluated-typesetting footnote
+transcripts and one minipage transcript; 18 grant their own `.aux` files,
+12 use final-pass comparison, and `footmisc-symbols-001` and
+`footmisc-symbols-002` review intentional diagnostic exits. Other latex-lab
+configurations remain inventory-only.
 
 The `l3build-latex2e-amsmath` adapter uses the same transcript and exit-mode
 checks under AMSMath's default pdfTeX configuration. Its catalog records the
@@ -159,7 +166,10 @@ hashes. The newest seven reviewed cases declare `compare_final_pass` for
 auxiliary-dependent logs: both engines execute both passes and check frames and
 exit modes, then compare the final normalized transcript with the complete
 original `.tlg`, matching l3build's final-run comparison after pass one creates
-the case's `.aux` file.
+the case's `.aux` file. Four further cases use evaluated typesetting and their
+own `.aux` files: `github-1289` in PDF output mode, `github-amsmath-0049` and
+`github-amsmath-0049b` in DVI mode, and `github-amsmath-1815` with
+final-pass comparison after its first pass adds a label rerun warning.
 
 The `l3build-latex2e-tools` adapter extracts the pinned tools DocStrip drivers
 and installs their declared generated package and support files, then replays
@@ -167,7 +177,9 @@ and installs their declared generated package and support files, then replays
 `required/tools/testfiles/support`. The `l3build-latex2e-graphics` adapter
 extracts both pinned graphics DocStrip drivers, including `mathcolor.ltx` and
 the driver definitions, stages `required/graphics/testfiles/support`, and
-replays 18 reviewed two-pass cases. Both use the base `checksuppfiles` support
+replays 19 reviewed two-pass cases, including `github-0178` with evaluated
+typesetting, an intentional diagnostic exit and its own `.aux` grant. Both use
+the base `checksuppfiles` support
 and supplied metrics; complete normalized `.tlg` frames, diagnostic exit modes,
 typeset replay and case-local managed outputs are checked as for the base
 suite. The newest tools and graphics cases include evaluated-typeset and
@@ -178,13 +190,14 @@ newest tools cases (`tlb-multicol-002`, `tlb-multicol-004`, `tlb2131`,
 `tlb4173`) declare `compare_final_pass` for auxiliary-dependent reruns: both
 engines execute all three passes and check frames, exits and case-local `.aux`
 grants, then compare the final normalized transcript with the complete
-original `.tlg`. Two further three-pass tools configurations replay one
-reviewed case each:
-`l3build-latex2e-tools-search` stages the pinned tools, amsmath and graphics
-DocStrip packages for `xr-properties-6`, while
-`l3build-latex2e-tools-legacy` stages the pinned tools and cyrillic packages
-for `github-0212`. Both use the base checksuppfiles set and review evaluated
-typesetting, diagnostic exits and case-local `.aux` managed outputs.
+original `.tlg`. Two further three-pass tools configurations replay reviewed
+cases: `l3build-latex2e-tools-search` stages the pinned tools, amsmath and
+graphics DocStrip packages for `xr-properties-6` and `tlb2563`; the latter uses
+PDF output mode and grants its own `.aux` and `.idx` outputs. The
+`l3build-latex2e-tools-legacy` adapter stages the pinned tools and cyrillic
+packages for `github-0212`. Both use the base checksuppfiles set and review
+evaluated typesetting and case-local managed outputs; `xr-properties-6` and
+`github-0212` also review diagnostic exits.
 
 The reviewed `l3build-latex3-xparse`, `l3build-latex3-xtemplate`,
 `l3build-latex3-xfp`, `l3build-latex3-l3keys2e` and

@@ -483,6 +483,34 @@ LATEX2E_SUITES = {
         "tlb4179.lvt": Latex2eCase(("tlb4179.aux",), diagnostics=True, compare_final_pass=True),
         "tlxs09.lvt": Latex2eCase(("tlxs09.aux",), typeset=True, compare_final_pass=True),
         "tlb-rollback-005.lvt": Latex2eCase(("tlb-rollback-005.aux",), typeset=True, diagnostics=True),
+        "github-0415.lvt": Latex2eCase(("föö.tex",), compare_final_pass=True, pdf_output=True),
+        "github-0479-often.lvt": Latex2eCase(("github-0479-often.aux",), diagnostics=True),
+        "github-1033.lvt": Latex2eCase(("github-1033.aux",), typeset=True, pdf_output=True),
+        "github-1712.lvt": Latex2eCase(
+            ("github-1712.aux",), typeset=True, diagnostics=True, pdf_output=True),
+        "github-2070.lvt": Latex2eCase(("github-2070.aux",), typeset=True, pdf_output=True),
+        "tlb-inputenc-001.lvt": Latex2eCase(
+            ("tlb-inputenc-001.aux",), typeset=True, diagnostics=True, pdf_output=True),
+        "tlb-rollback-004-often.lvt": Latex2eCase(),
+        "tlb-utf8-dec-cp1252-2017.lvt": Latex2eCase(
+            ("tlb-utf8-dec-cp1252-2017.aux",), typeset=True, pdf_output=True),
+        "tlb-utf8-dec-cp1252.lvt": Latex2eCase(
+            ("tlb-utf8-dec-cp1252.aux",), typeset=True, pdf_output=True),
+        "tlb-utf8-dec-utf8-2017.lvt": Latex2eCase(
+            ("tlb-utf8-dec-utf8-2017.aux",), typeset=True, pdf_output=True),
+        "tlb-utf8-dec-utf8.lvt": Latex2eCase(
+            ("tlb-utf8-dec-utf8.aux",), typeset=True, pdf_output=True),
+        "tlb-utf8-filecontents-1.lvt": Latex2eCase(
+            ("tlb-utf8-filecontents-1.aux",), pdf_output=True),
+        "tlb-utf8-undec-cp1252-2017.lvt": Latex2eCase(
+            ("tlb-utf8-undec-cp1252-2017.aux",), typeset=True, pdf_output=True),
+        "tlb-utf8-undec-cp1252.lvt": Latex2eCase(
+            ("tlb-utf8-undec-cp1252.aux",), typeset=True, diagnostics=True, pdf_output=True),
+        "tlb-utf8-undec-utf8-2017.lvt": Latex2eCase(
+            ("tlb-utf8-undec-utf8-2017.aux",), typeset=True, pdf_output=True),
+        "tlb-utf8-undec-utf8.lvt": Latex2eCase(
+            ("tlb-utf8-undec-utf8.aux",), typeset=True, pdf_output=True),
+        "tlb1135.lvt": Latex2eCase(typeset=True),
     }, support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
                        ("base/testfiles/helpers", ("*",)))),
     "l3build-latex2e-1run": Latex2eSuite("base", {
@@ -604,6 +632,11 @@ LATEX2E_SUITES = {
         "amsldoc-2.lvt": Latex2eCase(("amsldoc-2.aux",), typeset=True, compare_final_pass=True),
         "amsldoc-4.lvt": Latex2eCase(("amsldoc-4.aux",), typeset=True, compare_final_pass=True),
         "amsldoc-4-fleqn.lvt": Latex2eCase(("amsldoc-4-fleqn.aux",), typeset=True, compare_final_pass=True),
+        "github-1289.lvt": Latex2eCase(("github-1289.aux",), typeset=True, pdf_output=True),
+        "github-amsmath-0049.lvt": Latex2eCase(("github-amsmath-0049.aux",), typeset=True),
+        "github-amsmath-0049b.lvt": Latex2eCase(("github-amsmath-0049b.aux",), typeset=True),
+        "github-amsmath-1815.lvt": Latex2eCase(
+            ("github-amsmath-1815.aux",), typeset=True, compare_final_pass=True),
     }, AMSMATH_PACKAGE),
     "l3build-latex3-format": Latex2eSuite("l3kernel", {
         "m3clist006.lvt": Latex2eCase(("m3clist006.aux",)),
@@ -795,6 +828,7 @@ LATEX2E_SUITES = {
     "l3build-latex2e-tools-search": Latex2eSuite("required/tools", {
         "xr-properties-6.lvt": Latex2eCase(("test-aux6.aux", "xr-properties-6.aux"),
                                           typeset=True, diagnostics=True),
+        "tlb2563.lvt": Latex2eCase(("tlb2563.aux", "tlb2563.idx"), typeset=True, pdf_output=True),
     }, TOOLS_SEARCH_PACKAGE, checkruns=3, testfiles="testfiles-search",
         config="config-search.lua",
         support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),)),
@@ -826,6 +860,7 @@ LATEX2E_SUITES = {
         "tlb3635.lvt": Latex2eCase(),
         "tlb-clubpenalty-001.lvt": Latex2eCase(("tlb-clubpenalty-001.aux",), typeset=True, diagnostics=True),
         "github-0516.lvt": Latex2eCase(("graph-test.1",), diagnostics=True),
+        "github-0178.lvt": Latex2eCase(("github-0178.aux",), typeset=True, diagnostics=True),
     }, GRAPHICS_PACKAGE, testfiles="testfiles", support_trees=(
         ("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
         ("required/graphics/testfiles/support", ("**/*",)))),
@@ -938,6 +973,42 @@ LATEX2E_SUITES = {
         "footnote-patches-failed.lvt": Latex2eCase(
             ("footnote-patches-failed.aux",), typeset=True, diagnostics=True,
             compare_final_pass=True, pdf_output=True),
+        "footmisc-000.lvt": Latex2eCase(typeset=True, pdf_output=True),
+        "footmisc-009-multiple.lvt": Latex2eCase(
+            ("footmisc-009-multiple.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "footmisc-011-para.lvt": Latex2eCase(
+            ("footmisc-011-para.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "footmisc-floats-000.lvt": Latex2eCase(
+            ("footmisc-floats-000.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "footmisc-floats-001.lvt": Latex2eCase(
+            ("footmisc-floats-001.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "footmisc-floats-002.lvt": Latex2eCase(
+            ("footmisc-floats-002.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "footmisc-floats-003.lvt": Latex2eCase(
+            ("footmisc-floats-003.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "footmisc-floats-004.lvt": Latex2eCase(
+            ("footmisc-floats-004.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "footmisc-floats-005.lvt": Latex2eCase(
+            ("footmisc-floats-005.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "footmisc-floats-abovefloats-flushbottom.lvt": Latex2eCase(
+            ("footmisc-floats-abovefloats-flushbottom.aux",), typeset=True,
+            compare_final_pass=True, pdf_output=True),
+        "footmisc-floats-abovefloats.lvt": Latex2eCase(
+            ("footmisc-floats-abovefloats.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "footmisc-floats-latex-flushbottom.lvt": Latex2eCase(
+            ("footmisc-floats-latex-flushbottom.aux",), typeset=True, pdf_output=True),
+        "footmisc-floats-latex.lvt": Latex2eCase(
+            ("footmisc-floats-latex.aux",), typeset=True, pdf_output=True),
+        "footmisc-symbols-001.lvt": Latex2eCase(
+            ("footmisc-symbols-001.aux",), typeset=True, diagnostics=True, pdf_output=True),
+        "footmisc-symbols-002.lvt": Latex2eCase(
+            ("footmisc-symbols-002.aux",), typeset=True, diagnostics=True, pdf_output=True),
+        "footmisc-twocol-floats-latex-flushbottom.lvt": Latex2eCase(
+            ("footmisc-twocol-floats-latex-flushbottom.aux",), typeset=True, pdf_output=True),
+        "footmisc-twocol-floats-latex.lvt": Latex2eCase(
+            ("footmisc-twocol-floats-latex.aux",), typeset=True, pdf_output=True),
+        "tagging-845.lvt": Latex2eCase(
+            ("tagging-845.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
     }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=2, testfiles="testfiles-footnote",
         config="config-footnote.lua", support_trees=LATEXLAB_SUPPORT_TREES),
     "l3build-latex2e-latex-lab-math": Latex2eSuite("required/latex-lab", {
@@ -1063,6 +1134,9 @@ LATEX2E_SUITES = {
     "l3build-latex2e-latex-lab-minipage": Latex2eSuite("required/latex-lab", {
         "minipage-005-footnote.lvt": Latex2eCase(
             ("minipage-005-footnote.aux",), typeset=True,
+            compare_final_pass=True, pdf_output=True),
+        "text-phantom.lvt": Latex2eCase(
+            ("text-phantom.aux",), typeset=True,
             compare_final_pass=True, pdf_output=True),
     }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=3, testfiles="testfiles-minipage",
         config="config-minipage.lua", support_trees=LATEXLAB_SUPPORT_TREES),

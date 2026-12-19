@@ -195,15 +195,19 @@ class RunnerContracts(unittest.TestCase):
                 self.assertIsNone(suite.review(Path(source)))
         cases = [
             ("l3build-latex2e-1run", "base/testfiles-1run/github-1238.lvt", "github-1238.lvt"),
+            ("l3build-latex2e-base", "base/testfiles/github-0415.lvt", "github-0415.lvt"),
+            ("l3build-latex2e-amsmath", "required/amsmath/testfiles/github-amsmath-0049.lvt", "github-amsmath-0049.lvt"),
             ("l3build-latex2e-lthooks", "base/testfiles-lthooks/github-0675.lvt", "github-0675.lvt"),
             ("l3build-latex2e-lthooks2", "base/testfiles-lthooks2/lthooks2-004.lvt", "lthooks2-004.lvt"),
             ("l3build-latex2e-ltcmd", "base/testfiles-ltcmd/ltcmd002.lvt", "ltcmd002.lvt"),
             ("l3build-latex2e-lttemplates", "base/testfiles-lttemplates/lttemplates005.lvt", "lttemplates005.lvt"),
             ("l3build-latex2e-tools", "required/tools/testfiles/github-0822.lvt", "github-0822.lvt"),
             ("l3build-latex2e-tools-search", "required/tools/testfiles-search/xr-properties-6.lvt", "xr-properties-6.lvt"),
+            ("l3build-latex2e-tools-search", "required/tools/testfiles-search/tlb2563.lvt", "tlb2563.lvt"),
             ("l3build-latex2e-tools-legacy", "required/tools/testfiles-legacy/github-0212.lvt", "github-0212.lvt"),
             ("l3build-latex2e-cyrillic", "required/cyrillic/testfiles/tlb2888.lvt", "tlb2888.lvt"),
             ("l3build-latex2e-graphics", "required/graphics/testfiles/mathcolor-01.lvt", "mathcolor-01.lvt"),
+            ("l3build-latex2e-graphics", "required/graphics/testfiles/github-0178.lvt", "github-0178.lvt"),
             ("l3build-latex3-xparse", "l3packages/xparse/testfiles/xparse000.lvt", "xparse000.lvt"),
             ("l3build-latex3-xtemplate", "l3packages/xtemplate/testfiles/xtemplate006.lvt", "xtemplate006.lvt"),
             ("l3build-latex3-xfp", "l3packages/xfp/testfiles/xfp000.lvt", "xfp000.lvt"),
@@ -221,6 +225,7 @@ class RunnerContracts(unittest.TestCase):
             ("l3build-latex2e-latex-lab", "required/latex-lab/testfiles/tagging-gh34.lvt", "tagging-gh34.lvt"),
             ("l3build-latex2e-latex-lab-footnote", "required/latex-lab/testfiles-footnote/check-declarations.lvt", "check-declarations.lvt"),
             ("l3build-latex2e-latex-lab-footnote", "required/latex-lab/testfiles-footnote/footnote-float-above.lvt", "footnote-float-above.lvt"),
+            ("l3build-latex2e-latex-lab-footnote", "required/latex-lab/testfiles-footnote/footmisc-000.lvt", "footmisc-000.lvt"),
             ("l3build-latex2e-latex-lab-math", "required/latex-lab/testfiles-math/mathcapture-003.lvt", "mathcapture-003.lvt"),
             ("l3build-latex2e-latex-lab-math", "required/latex-lab/testfiles-math/mathcapture-015.lvt", "mathcapture-015.lvt"),
             ("l3build-latex2e-latex-lab-math", "required/latex-lab/testfiles-math/mathcapture-016.lvt", "mathcapture-016.lvt"),
@@ -266,6 +271,7 @@ class RunnerContracts(unittest.TestCase):
             ("l3build-latex2e-latex-lab-bib", "required/latex-lab/testfiles-bib/bib-001.lvt", "bib-001.lvt"),
             ("l3build-latex2e-latex-lab-bib", "required/latex-lab/testfiles-bib/bib-003.lvt", "bib-003.lvt"),
             ("l3build-latex2e-latex-lab-minipage", "required/latex-lab/testfiles-minipage/minipage-005-footnote.lvt", "minipage-005-footnote.lvt"),
+            ("l3build-latex2e-latex-lab-minipage", "required/latex-lab/testfiles-minipage/text-phantom.lvt", "text-phantom.lvt"),
             ("l3build-latex2e-latex-lab-toc", "required/latex-lab/testfiles-toc/toc-math-leaders.lvt", "toc-math-leaders.lvt"),
             ("l3build-testfiles", "testfiles/02-OMIT.lvt", "02-OMIT.lvt"),
             ("l3build-example-simple-flat", "examples/Simple-Flat/testfiles/simple-flat-001.lvt", "simple-flat-001.lvt"),
@@ -575,7 +581,7 @@ class RunnerContracts(unittest.TestCase):
                         self.assertEqual(pdf_config_trees[0].get("patterns"), ["pdftexconfig.tex"])
                         self.assertEqual(pdf_config_trees[0].get("files"), 1)
                     reviewed += 1
-        self.assertGreaterEqual(reviewed, 666)
+        self.assertGreaterEqual(reviewed, 708)
         new_latexlab_cases = {
             "required/latex-lab/testfiles/tagging-gh34.lvt": (False, ["tagging-gh34.aux"]),
             "required/latex-lab/testfiles-footnote/footnote-float-above.lvt": (False, ["footnote-float-above.aux"]),
@@ -955,6 +961,111 @@ class RunnerContracts(unittest.TestCase):
                                  (True, True, managed_outputs))
                 self.assertFalse(adapter["l3build"].get("compare_final_pass", False))
                 self.assertFalse(adapter["l3build"].get("pdf_output", False))
+        new_latex2e16_cases = {
+            "base/testfiles/github-0415.lvt": (
+                False, False, ["föö.tex"], True, True),
+            "base/testfiles/github-0479-often.lvt": (
+                False, True, ["github-0479-often.aux"], False, False),
+            "base/testfiles/github-1033.lvt": (
+                True, False, ["github-1033.aux"], False, True),
+            "base/testfiles/github-1712.lvt": (
+                True, True, ["github-1712.aux"], False, True),
+            "base/testfiles/github-2070.lvt": (
+                True, False, ["github-2070.aux"], False, True),
+            "base/testfiles/tlb-inputenc-001.lvt": (
+                True, True, ["tlb-inputenc-001.aux"], False, True),
+            "base/testfiles/tlb-rollback-004-often.lvt": (
+                False, False, [], False, False),
+            "base/testfiles/tlb-utf8-dec-cp1252-2017.lvt": (
+                True, False, ["tlb-utf8-dec-cp1252-2017.aux"], False, True),
+            "base/testfiles/tlb-utf8-dec-cp1252.lvt": (
+                True, False, ["tlb-utf8-dec-cp1252.aux"], False, True),
+            "base/testfiles/tlb-utf8-dec-utf8-2017.lvt": (
+                True, False, ["tlb-utf8-dec-utf8-2017.aux"], False, True),
+            "base/testfiles/tlb-utf8-dec-utf8.lvt": (
+                True, False, ["tlb-utf8-dec-utf8.aux"], False, True),
+            "base/testfiles/tlb-utf8-filecontents-1.lvt": (
+                False, False, ["tlb-utf8-filecontents-1.aux"], False, True),
+            "base/testfiles/tlb-utf8-undec-cp1252-2017.lvt": (
+                True, False, ["tlb-utf8-undec-cp1252-2017.aux"], False, True),
+            "base/testfiles/tlb-utf8-undec-cp1252.lvt": (
+                True, True, ["tlb-utf8-undec-cp1252.aux"], False, True),
+            "base/testfiles/tlb-utf8-undec-utf8-2017.lvt": (
+                True, False, ["tlb-utf8-undec-utf8-2017.aux"], False, True),
+            "base/testfiles/tlb-utf8-undec-utf8.lvt": (
+                True, False, ["tlb-utf8-undec-utf8.aux"], False, True),
+            "base/testfiles/tlb1135.lvt": (
+                True, False, [], False, False),
+            "required/amsmath/testfiles/github-1289.lvt": (
+                True, False, ["github-1289.aux"], False, True),
+            "required/amsmath/testfiles/github-amsmath-0049.lvt": (
+                True, False, ["github-amsmath-0049.aux"], False, False),
+            "required/amsmath/testfiles/github-amsmath-0049b.lvt": (
+                True, False, ["github-amsmath-0049b.aux"], False, False),
+            "required/amsmath/testfiles/github-amsmath-1815.lvt": (
+                True, False, ["github-amsmath-1815.aux"], True, False),
+            "required/graphics/testfiles/github-0178.lvt": (
+                True, True, ["github-0178.aux"], False, False),
+            "required/tools/testfiles-search/tlb2563.lvt": (
+                True, False, ["tlb2563.aux", "tlb2563.idx"], False, True),
+        }
+        for source, expected in new_latex2e16_cases.items():
+            with self.subTest(source=source):
+                adapter = adapted[source]["adapter"]
+                self.assertEqual((adapter["l3build"].get("typeset", False),
+                                  adapter["l3build"].get("diagnostics", False),
+                                  adapter.get("managed_outputs", []),
+                                  adapter["l3build"].get("compare_final_pass", False),
+                                  adapter["l3build"].get("pdf_output", False)), expected)
+        new_latexlab16_cases = {
+            "required/latex-lab/testfiles-footnote/footmisc-000.lvt": (
+                False, [], False),
+            "required/latex-lab/testfiles-footnote/footmisc-009-multiple.lvt": (
+                False, ["footmisc-009-multiple.aux"], True),
+            "required/latex-lab/testfiles-footnote/footmisc-011-para.lvt": (
+                False, ["footmisc-011-para.aux"], True),
+            "required/latex-lab/testfiles-footnote/footmisc-floats-000.lvt": (
+                False, ["footmisc-floats-000.aux"], True),
+            "required/latex-lab/testfiles-footnote/footmisc-floats-001.lvt": (
+                False, ["footmisc-floats-001.aux"], True),
+            "required/latex-lab/testfiles-footnote/footmisc-floats-002.lvt": (
+                False, ["footmisc-floats-002.aux"], True),
+            "required/latex-lab/testfiles-footnote/footmisc-floats-003.lvt": (
+                False, ["footmisc-floats-003.aux"], True),
+            "required/latex-lab/testfiles-footnote/footmisc-floats-004.lvt": (
+                False, ["footmisc-floats-004.aux"], True),
+            "required/latex-lab/testfiles-footnote/footmisc-floats-005.lvt": (
+                False, ["footmisc-floats-005.aux"], True),
+            "required/latex-lab/testfiles-footnote/footmisc-floats-abovefloats-flushbottom.lvt": (
+                False, ["footmisc-floats-abovefloats-flushbottom.aux"], True),
+            "required/latex-lab/testfiles-footnote/footmisc-floats-abovefloats.lvt": (
+                False, ["footmisc-floats-abovefloats.aux"], True),
+            "required/latex-lab/testfiles-footnote/footmisc-floats-latex-flushbottom.lvt": (
+                False, ["footmisc-floats-latex-flushbottom.aux"], False),
+            "required/latex-lab/testfiles-footnote/footmisc-floats-latex.lvt": (
+                False, ["footmisc-floats-latex.aux"], False),
+            "required/latex-lab/testfiles-footnote/footmisc-symbols-001.lvt": (
+                True, ["footmisc-symbols-001.aux"], False),
+            "required/latex-lab/testfiles-footnote/footmisc-symbols-002.lvt": (
+                True, ["footmisc-symbols-002.aux"], False),
+            "required/latex-lab/testfiles-footnote/footmisc-twocol-floats-latex-flushbottom.lvt": (
+                False, ["footmisc-twocol-floats-latex-flushbottom.aux"], False),
+            "required/latex-lab/testfiles-footnote/footmisc-twocol-floats-latex.lvt": (
+                False, ["footmisc-twocol-floats-latex.aux"], False),
+            "required/latex-lab/testfiles-footnote/tagging-845.lvt": (
+                False, ["tagging-845.aux"], True),
+            "required/latex-lab/testfiles-minipage/text-phantom.lvt": (
+                False, ["text-phantom.aux"], True),
+        }
+        for source, (diagnostics, managed_outputs, final_pass) in new_latexlab16_cases.items():
+            with self.subTest(source=source):
+                adapter = adapted[source]["adapter"]
+                self.assertEqual((adapter["l3build"].get("typeset", False),
+                                  adapter["l3build"].get("diagnostics", False),
+                                  adapter.get("managed_outputs", [])),
+                                 (True, diagnostics, managed_outputs))
+                self.assertEqual(adapter["l3build"].get("compare_final_pass", False), final_pass)
+                self.assertTrue(adapter["l3build"].get("pdf_output", False))
 
     def test_document_tokens_cannot_be_semantic_pass(self):
         allowed = 'Space 1..2 expansion=None\nControl("par") 2..3 expansion=None\nCharacter(\'{\', BeginGroup) 3..4 expansion=None\n'
