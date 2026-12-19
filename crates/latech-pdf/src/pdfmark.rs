@@ -1085,7 +1085,13 @@ pub(super) struct Outline {
     pub count: i32,
     pub flags: Option<u32>,
     pub color: Option<[f64; 3]>,
-    pub structure_element: Option<u32>,
+    pub structure_element: Option<OutlineStructureElement>,
+}
+
+pub(super) enum OutlineStructureElement {
+    Reference(u32),
+    Direct(PdfEntries),
+    Named(ObjectName),
 }
 
 #[derive(Default)]
@@ -1461,7 +1467,15 @@ impl MarkWriter {
             pdf.object(id, &body);
         }
 
-        let structure_id = self.structure.finish(
+        let named_outline_structure_elements: BTreeSet<ObjectName> = self
+            .outlines
+            .iter()
+            .filter_map(|entry| match &entry.structure_element {
+                Some(OutlineStructureElement::Named(name)) => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        let structure_finish = self.structure.finish(
             &mut pdf,
             pages,
             next,
@@ -1470,7 +1484,9 @@ impl MarkWriter {
                 .open_action
                 .as_ref()
                 .and_then(OpenAction::structure_target),
+            &named_outline_structure_elements,
         )?;
+        let structure_id = structure_finish.structure_target;
         if !explicit_metadata && let Some(uuid) = self.document_uuid {
             uuid.write_xmp(&mut pdf, &mut catalog, next)?;
         }
@@ -1498,6 +1514,7 @@ impl MarkWriter {
                 &self.destinations,
                 &numeric_objects,
                 &structure_destination_ids,
+                &structure_finish.outline_targets,
                 objects,
             )?;
             put!(catalog, " /Outlines {root} 0 R");

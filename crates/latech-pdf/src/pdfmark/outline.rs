@@ -1,46 +1,64 @@
 //! pdfTeX counts immediate children in preorder. PDF counts the descendants
 //! visible when an item opens, including the sign of its initial open state.
 use super::{
-    Destination, LinkTarget, MarkWriter, Outline, Pdf, RemoteTarget, allocate_id,
-    destination_label, numbers, string,
+    Destination, LinkTarget, MarkWriter, Outline, OutlineStructureElement, Pdf, RemoteTarget,
+    allocate_id, destination_label, numbers, string,
 };
-use latech_core::{PdfDestinationKey, PdfOutlineTarget};
+use latech_core::{PdfDestinationKey, PdfOutlineStructureElement, PdfOutlineTarget};
 use std::collections::BTreeMap;
 use std::io::Write;
 
 impl MarkWriter {
     pub(crate) fn add_outlines(&mut self, entries: &[latech_core::PdfOutline]) {
-        self.outlines.extend(entries.iter().map(|entry| Outline {
-            title: entry.title.to_vec(),
-            target: match &entry.target {
-                PdfOutlineTarget::Named(name) => LinkTarget::GoTo(name.to_vec()),
-                PdfOutlineTarget::Numeric(number) => LinkTarget::GoToNumber(*number),
-                PdfOutlineTarget::Page(destination) => LinkTarget::GoToPage(destination.clone()),
-                PdfOutlineTarget::GoToSourcePage { source, view } => LinkTarget::GoToSourcePage {
-                    source: *source,
-                    view: view.clone(),
+        self.outlines.extend(entries.iter().map(|entry| {
+            Outline {
+                title: entry.title.to_vec(),
+                target: match &entry.target {
+                    PdfOutlineTarget::Named(name) => LinkTarget::GoTo(name.to_vec()),
+                    PdfOutlineTarget::Numeric(number) => LinkTarget::GoToNumber(*number),
+                    PdfOutlineTarget::Page(destination) => {
+                        LinkTarget::GoToPage(destination.clone())
+                    }
+                    PdfOutlineTarget::GoToSourcePage { source, view } => {
+                        LinkTarget::GoToSourcePage {
+                            source: *source,
+                            view: view.clone(),
+                        }
+                    }
+                    PdfOutlineTarget::GoToDestinationObject(source) => {
+                        LinkTarget::GoToDestinationObject(*source)
+                    }
+                    PdfOutlineTarget::Remote(remote) => {
+                        LinkTarget::GoToRemote(RemoteTarget::from_core(remote))
+                    }
+                    PdfOutlineTarget::Uri(uri) => LinkTarget::Uri(uri.clone()),
+                    PdfOutlineTarget::Launch(launch) => LinkTarget::Launch(launch.clone()),
+                    PdfOutlineTarget::JavaScript(action) => LinkTarget::JavaScript(action.clone()),
+                    PdfOutlineTarget::SetOcgState(action) => {
+                        LinkTarget::SetOcgState(action.clone())
+                    }
+                    PdfOutlineTarget::ResetForm(action) => LinkTarget::ResetForm(action.clone()),
+                    PdfOutlineTarget::SubmitForm(action) => LinkTarget::SubmitForm(action.clone()),
+                    PdfOutlineTarget::Viewer(action) => LinkTarget::Viewer(*action),
                 },
-                PdfOutlineTarget::GoToDestinationObject(source) => {
-                    LinkTarget::GoToDestinationObject(*source)
-                }
-                PdfOutlineTarget::Remote(remote) => {
-                    LinkTarget::GoToRemote(RemoteTarget::from_core(remote))
-                }
-                PdfOutlineTarget::Uri(uri) => LinkTarget::Uri(uri.clone()),
-                PdfOutlineTarget::Launch(launch) => LinkTarget::Launch(launch.clone()),
-                PdfOutlineTarget::JavaScript(action) => LinkTarget::JavaScript(action.clone()),
-                PdfOutlineTarget::SetOcgState(action) => LinkTarget::SetOcgState(action.clone()),
-                PdfOutlineTarget::ResetForm(action) => LinkTarget::ResetForm(action.clone()),
-                PdfOutlineTarget::SubmitForm(action) => LinkTarget::SubmitForm(action.clone()),
-                PdfOutlineTarget::Viewer(action) => LinkTarget::Viewer(*action),
-            },
-            structure: entry.structure.clone(),
-            action_structure: entry.action_structure.clone(),
-            action_next: entry.action_next.clone(),
-            count: entry.count,
-            color: entry.color,
-            flags: entry.flags,
-            structure_element: entry.structure_element,
+                structure: entry.structure.clone(),
+                action_structure: entry.action_structure.clone(),
+                action_next: entry.action_next.clone(),
+                count: entry.count,
+                color: entry.color,
+                flags: entry.flags,
+                structure_element: entry
+                    .structure_element
+                    .as_ref()
+                    .map(|element| match element {
+                        PdfOutlineStructureElement::Reference(source) => {
+                            OutlineStructureElement::Reference(*source)
+                        }
+                        PdfOutlineStructureElement::Direct(entries) => {
+                            OutlineStructureElement::Direct(entries.clone())
+                        }
+                    }),
+            }
         }));
     }
 }
@@ -104,6 +122,7 @@ pub(super) fn write(
     destinations: &BTreeMap<Vec<u8>, Destination>,
     numeric_objects: &BTreeMap<u32, u32>,
     structure_destinations: &BTreeMap<PdfDestinationKey, u32>,
+    named_structure_elements: &BTreeMap<super::ObjectName, u32>,
     objects: &crate::source_objects::NumberedObjects<'_>,
 ) -> Result<u32, String> {
     if entries
@@ -150,11 +169,31 @@ pub(super) fn write(
             if let Some(flags) = entry.flags {
                 put!(body, " /F {flags}");
             }
-            if let Some(source) = entry.structure_element {
-                let id = objects
-                    .resolve_structure_element(source)
-                    .map_err(|error| format!("PDF outline /SE reference {source} 0 R: {error}"))?;
-                put!(body, " /SE {id} 0 R");
+            if let Some(element) = &entry.structure_element {
+                match element {
+                    OutlineStructureElement::Reference(source) => {
+                        let id = objects
+                            .resolve_structure_element(*source)
+                            .map_err(|error| {
+                                format!("PDF outline /SE reference {source} 0 R: {error}")
+                            })?;
+                        put!(body, " /SE {id} 0 R");
+                    }
+                    OutlineStructureElement::Direct(entries) => {
+                        let encoded = entries
+                            .encode(|source| objects.resolve(source))
+                            .map_err(|error| format!("PDF outline /SE dictionary: {error}"))?;
+                        body.extend_from_slice(b" /SE <<");
+                        body.extend_from_slice(&encoded);
+                        body.extend_from_slice(b" >>");
+                    }
+                    OutlineStructureElement::Named(name) => {
+                        let id = named_structure_elements.get(name).ok_or_else(|| {
+                            format!("undefined pdfmark outline /SE structure element {name}")
+                        })?;
+                        put!(body, " /SE {id} 0 R");
+                    }
+                }
             }
             if let Some(color) = entry.color {
                 body.extend_from_slice(b" /C ");

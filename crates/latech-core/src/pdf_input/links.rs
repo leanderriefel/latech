@@ -434,8 +434,15 @@ pub struct PdfOutline {
     pub count: i32,
     pub flags: Option<u32>,
     pub color: Option<[f64; 3]>,
+    pub structure_element: Option<PdfOutlineStructureElement>,
+}
+
+#[derive(Clone, Debug)]
+pub enum PdfOutlineStructureElement {
     /// Generation-zero reference to an emitted /StructElem object.
-    pub structure_element: Option<u32>,
+    Reference(u32),
+    /// Direct /StructElem dictionary whose references are relocated inline.
+    Direct(PdfEntries),
 }
 
 #[derive(Clone, Debug)]
@@ -495,16 +502,51 @@ pub(crate) fn outline(
             b"F" => outline.flags = Some(flags(value)?),
             b"C" => outline.color = Some(rgb(value)?),
             b"SE" => {
-                let Value::Ref(reference) = value else {
-                    return Err("PDF outline /SE requires an indirect reference".into());
-                };
-                outline.structure_element =
-                    Some(source_object_ref(*reference, "PDF outline /SE reference")?);
+                outline.structure_element = Some(match value {
+                    Value::Ref(reference) => PdfOutlineStructureElement::Reference(
+                        source_object_ref(*reference, "PDF outline /SE reference")?,
+                    ),
+                    Value::Dict(dictionary) => PdfOutlineStructureElement::Direct(
+                        direct_outline_structure_element(dictionary.clone(), budget)?,
+                    ),
+                    _ => {
+                        return Err(
+                            "PDF outline /SE requires an indirect reference or direct dictionary"
+                                .into(),
+                        );
+                    }
+                });
             }
             _ => return Err("unsupported PDF outline attribute".into()),
         }
     }
     Ok(outline)
+}
+
+fn direct_outline_structure_element(
+    dictionary: Dictionary<SourceRef>,
+    budget: &mut Budget,
+) -> PdfResult<PdfEntries> {
+    if !matches!(
+        dictionary.get(b"Type"),
+        Some(Value::Name(kind)) if kind.as_ref() == b"StructElem"
+    ) {
+        return Err("PDF outline /SE dictionary requires /Type /StructElem".into());
+    }
+    if !matches!(
+        dictionary.get(b"S"),
+        Some(Value::Name(role)) if !role.is_empty()
+    ) {
+        return Err("PDF outline /SE dictionary requires a nonempty /S role name".into());
+    }
+    match dictionary.get(b"P") {
+        Some(Value::Ref(reference)) if reference.generation == 0 && reference.number != 0 => {}
+        Some(Value::Ref(_)) => {
+            return Err("PDF outline /SE dictionary /P reference requires generation zero".into());
+        }
+        _ => return Err("PDF outline /SE dictionary requires a /P reference".into()),
+    }
+    PdfEntries::from_dictionary(dictionary, None, budget)
 }
 
 fn rgb(value: &Value) -> PdfResult<[f64; 3]> {

@@ -1,7 +1,7 @@
 use super::{McidKind, NamedAnnotation, PageContentCoverage, string};
 use crate::{Pdf, PdfVersion, pdf_name, source::allocate_id};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, hash_map::Entry},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry},
     io::Write,
     rc::Rc,
 };
@@ -114,6 +114,11 @@ enum NamedObject {
 struct ParentOwners<'a> {
     content: HashMap<(usize, u32), &'a ObjectName>,
     annotations: HashMap<u32, &'a ObjectName>,
+}
+
+pub(super) struct StructureFinish {
+    pub structure_target: Option<u32>,
+    pub outline_targets: BTreeMap<ObjectName, u32>,
 }
 
 #[derive(Default)]
@@ -422,6 +427,7 @@ impl StructureTree {
         page_count: usize,
         mut seen: HashSet<&'a ObjectName>,
         structure_target: Option<&ObjectName>,
+        outline_targets: &BTreeSet<ObjectName>,
     ) -> Result<PdfVersion, String> {
         let StructureObject::Root {
             kids,
@@ -575,7 +581,10 @@ impl StructureTree {
             );
         }
         if let Some(target) = structure_target {
-            self.validate_structure_destination(target, &hierarchy)?;
+            self.validate_structure_target(target, &hierarchy, "pdfmark /OpenAction /SD target")?;
+        }
+        for target in outline_targets {
+            self.validate_structure_target(target, &hierarchy, "pdfmark /OUT /SE target")?;
         }
         seen.extend(hierarchy);
         if let Some(id_tree) = id_tree {
@@ -591,20 +600,19 @@ impl StructureTree {
         })
     }
 
-    fn validate_structure_destination(
+    fn validate_structure_target(
         &self,
         target: &ObjectName,
         hierarchy: &HashSet<&ObjectName>,
+        label: &str,
     ) -> Result<(), String> {
         match self.object(target) {
             Ok(StructureObject::Element { .. }) if hierarchy.contains(target) => Ok(()),
             Ok(StructureObject::Element { .. }) => Err(format!(
-                "pdfmark /OpenAction /SD target {target} must be linked through /StructTreeRoot /K"
+                "{label} {target} must be linked through /StructTreeRoot /K"
             )),
-            Ok(_) => Err(format!(
-                "pdfmark /OpenAction /SD target {target} must be a /StructElem"
-            )),
-            Err(error) => Err(format!("pdfmark /OpenAction /SD target {target}: {error}")),
+            Ok(_) => Err(format!("{label} {target} must be a /StructElem")),
+            Err(error) => Err(format!("{label} {target}: {error}")),
         }
     }
 
@@ -615,7 +623,8 @@ impl StructureTree {
         next: &mut u32,
         catalog: &mut Vec<u8>,
         structure_target: Option<&ObjectName>,
-    ) -> Result<Option<u32>, String> {
+        outline_targets: &BTreeSet<ObjectName>,
+    ) -> Result<StructureFinish, String> {
         if let Some(name) = &self.metadata {
             let NamedObject::Stream(stream) = self.named_object(name)? else {
                 return Err("catalog /Metadata must reference a /stream object".into());
@@ -640,7 +649,13 @@ impl StructureTree {
         self.validate_page_labels(pages.len(), &mut associated)?;
         if let Some(root) = &self.root {
             pdf.require_version(
-                self.validate(root, pages.len(), associated, structure_target)?,
+                self.validate(
+                    root,
+                    pages.len(),
+                    associated,
+                    structure_target,
+                    outline_targets,
+                )?,
                 "pdfmark structure",
             )?;
             if let Some(page) = (0..pages.len())
@@ -654,6 +669,9 @@ impl StructureTree {
         } else {
             if structure_target.is_some() {
                 return Err("pdfmark /OpenAction /SD requires a catalog /StructTreeRoot".into());
+            }
+            if !outline_targets.is_empty() {
+                return Err("pdfmark /OUT /SE requires a catalog /StructTreeRoot".into());
             }
             if !self.page_parents.is_empty() {
                 return Err("linked pdfmark structure requires a catalog /StructTreeRoot".into());
@@ -709,6 +727,11 @@ impl StructureTree {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let id = |name: &ObjectName| ids[self.indices[name]];
+        let structure_target_id = structure_target.map(&id);
+        let outline_target_ids = outline_targets
+            .iter()
+            .map(|name| (name.clone(), id(name)))
+            .collect();
         if let Some(root) = &self.root {
             put!(catalog, " /StructTreeRoot {} 0 R", id(root));
         }
@@ -849,6 +872,9 @@ impl StructureTree {
             body.extend_from_slice(b" >>\n");
             pdf.object(ids[slot], &body);
         }
-        Ok(structure_target.map(id))
+        Ok(StructureFinish {
+            structure_target: structure_target_id,
+            outline_targets: outline_target_ids,
+        })
     }
 }

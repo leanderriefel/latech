@@ -637,9 +637,11 @@ native default indexed map; DVI mode fails, other map declarations fail
 explicitly, and additional maps use `--dvips-map`.
 `\pdfoutline` writes hierarchical bookmarks with `goto` primitives or bounded
 `user{...}` action dictionaries, and accepts `/F`, `/C` and `/SE` outline
-attributes. `/SE` must be a generation-zero indirect reference to an emitted
-`/StructElem` dictionary with `/S` and `/P`. The writer validates the
-structure element, relocates its source object reference, and requires PDF
+attributes. `/SE` accepts a generation-zero indirect reference to an emitted
+`/StructElem` dictionary with `/S` and `/P`, or a direct `/StructElem`
+dictionary with `/Type /StructElem`, a nonempty `/S` role name and a `/P`
+reference. The writer validates the structure element, relocates source object
+references in both forms, emits direct dictionaries inline and requires PDF
 1.6 for the outline item. Recapture older formats to enable the new
 primitives.
 
@@ -871,8 +873,9 @@ object. Catalog opening actions can reference action and destination objects
 or use the indirect object form emitted for hyperref's `pdfstartpage` and
 `pdfstartview` settings. Local page bookmarks and direct local `/GoTo` actions
 preserve page references and validated opening views. Bookmarks can also
-reference emitted structure elements through `/SE`. A successful build alone
-cannot certify PDF/UA compliance.
+reference emitted structure elements through indirect or direct `/SE` forms;
+dvips `/OUT` pdfmarks can reference linked named structure elements with
+`/SE {name}`. A successful build alone cannot certify PDF/UA compliance.
 
 Save this example as `tide.tex` and run `latech build tide.tex`.
 Use `pdfinfo -struct-text tide.pdf` to inspect the heading, paragraph,
@@ -1465,8 +1468,9 @@ Inline `!` prologs execute in the bounded VM before page one. With `special.pro`
 and the ordinary color and backend resources, stock `hyperref` in dvips mode
 can emit internal links, HTTP/HTTPS/mailto links, named destinations, flat
 bookmarks, document metadata and opening views. A flat bookmark accepts a named
-`/Dest`, including the bookmark package's explicit `/Action /GoTo` form.
-The backend accepts `/Fit` and `/XYZ` views and three-number annotation
+`/Dest`, including the bookmark package's explicit `/Action /GoTo` form, and
+`/SE {name}` referencing a linked named `/StructElem` object. The backend
+accepts `/Fit` and `/XYZ` views and three-number annotation
 borders. Link annotations can use `/Action << /S /GoTo /D (name) >>` to
 refer to a named destination defined in the document. Nested bookmarks,
 other annotation actions and forms remain unsupported.
@@ -1599,6 +1603,9 @@ later.
   A structure element selects classes by name in `/C`. The writer keeps the
   order of a class list and requires every class name to exist in the map.
 - Point `{Catalog}` at the named `/StructTreeRoot`.
+- A `/OUT` pdfmark bookmark accepts `/SE {name}` referencing a named
+  `/StructElem` that is linked through `/StructTreeRoot` `/K`. The writer
+  validates the target and emits its relocated indirect `/SE` reference.
 
 Before publishing, the writer follows the tree, checks child and parent
 links in both directions, and verifies each content reference against the

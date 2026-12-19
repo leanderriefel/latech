@@ -380,8 +380,15 @@ impl State {
         if let Some(structure) = &outline.action_structure {
             self.budget.charge(structure.payload_len())?;
         }
-        if let Some(source) = outline.structure_element {
-            self.budget.charge(format!("{source} 0 R").len())?;
+        if let Some(element) = &outline.structure_element {
+            match element {
+                crate::PdfOutlineStructureElement::Reference(source) => {
+                    self.budget.charge(format!("{source} 0 R").len())?;
+                }
+                crate::PdfOutlineStructureElement::Direct(entries) => {
+                    self.budget.charge(entries.encoded_size_bound())?;
+                }
+            }
         }
         for step in &outline.action_next {
             self.budget.charge(step.payload_len())?;

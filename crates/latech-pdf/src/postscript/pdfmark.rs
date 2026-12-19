@@ -3,7 +3,8 @@ use crate::{
     MAX_PAGE_POINTS,
     pdfmark::{
         Destination, DocumentView, Link, LinkTarget, NamedAnnotation, OpenAction, Outline,
-        PageMode, PdfMark, SourcePdfMarks, View, structure::AttachmentInputs,
+        OutlineStructureElement, PageMode, PdfMark, SourcePdfMarks, View,
+        structure::AttachmentInputs,
     },
 };
 use std::collections::BTreeMap;
@@ -297,8 +298,21 @@ impl Vm {
         }
         let title = self.pdfmark_string(fields.require("Title")?)?.to_vec();
         let target = self.destination_name(fields.require("Dest")?)?;
+        let structure_element = fields
+            .0
+            .remove("SE")
+            .map(|value| {
+                self.structure_object_name(value)
+                    .map(OutlineStructureElement::Named)
+                    .map_err(|error| format!("pdfmark /OUT /SE: {error}"))
+            })
+            .transpose()?;
         fields.finish()?;
-        let bytes = title.len() + target.len();
+        let structure_bytes = match &structure_element {
+            Some(OutlineStructureElement::Named(name)) => name.len(),
+            _ => 0,
+        };
+        let bytes = title.len() + target.len() + structure_bytes;
         Ok((
             PdfMark::Outline(Outline {
                 title,
@@ -309,7 +323,7 @@ impl Vm {
                 count: 0,
                 flags: None,
                 color: None,
-                structure_element: None,
+                structure_element,
             }),
             bytes,
         ))

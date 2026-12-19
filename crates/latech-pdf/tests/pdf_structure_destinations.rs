@@ -586,11 +586,23 @@ fn outline_se_attributes_validate_references_and_version() {
     for (attributes, expected) in [
         (
             r"/SE (not a reference)",
-            "PDF outline /SE requires an indirect reference",
+            "PDF outline /SE requires an indirect reference or direct dictionary",
         ),
         (
-            r"/SE << /Type /StructElem /S /Document /P 1 0 R >>",
-            "PDF outline /SE requires an indirect reference",
+            r"/SE << /Type /Page /S /Document /P 1 0 R >>",
+            "PDF outline /SE dictionary requires /Type /StructElem",
+        ),
+        (
+            r"/SE << /Type /StructElem /S () /P 1 0 R >>",
+            "PDF outline /SE dictionary requires a nonempty /S role name",
+        ),
+        (
+            r"/SE << /Type /StructElem /S /Document >>",
+            "PDF outline /SE dictionary requires a /P reference",
+        ),
+        (
+            r"/SE << /Type /StructElem /S /Document /P 1 1 R >>",
+            "PDF outline /SE dictionary /P reference requires generation zero",
         ),
         (
             r"/SE 2 1 R",
@@ -615,6 +627,14 @@ fn outline_se_attributes_validate_references_and_version() {
         error.contains("PDF outline /SE reference 99 0 R"),
         "{error}"
     );
+
+    let dangling_direct = format!(
+        r"{base}{shipout}
+\pdfoutline attr{{/SE << /Type /StructElem /S /Document /P 99 0 R >>}} goto name{{x}} count 0 {{Dangling Direct}}
+\end"
+    );
+    let error = render_error_contains(&dangling_direct, "no emitted source object");
+    assert!(error.contains("PDF outline /SE dictionary"), "{error}");
 
     let non_structure = format!(
         r"{base}\pdfobj reserveobjnum \edef\other{{\the\pdflastobj}}
@@ -674,6 +694,62 @@ fn render_error_contains(source: &str, expected: &str) -> String {
         },
         Err(error) => panic!("unexpected source error: {}", error.error.message),
     }
+}
+
+#[test]
+fn outline_direct_se_dictionaries_emit_relocated_references() {
+    let source = format!(
+        r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfminorversion=7 \pdfpagewidth=300bp \pdfpageheight=120bp \def\space{{ }}
+{STRUCTURE_OBJECTS}
+\shipout\hbox{{\pdfdest name{{x}} fit \vrule width 1pt height 1pt}}
+\pdfoutline attr{{/SE << /Type /StructElem /S /Sect /P \root\space 0 R /K [\elem\space 0 R] /T (Direct Section) >>}} goto name{{x}} count 0 {{Direct SE}}
+\pdfoutline attr{{/SE \elem\space 0 R}} goto name{{x}} count 0 {{Indirect SE}}
+\end"#
+    );
+    let mut tex = engine(&source);
+    let mut job = execute_source(&mut tex).expect("source execution");
+    let pdf = job.pages.render(&[], Default::default()).expect("render");
+    let objects = parse_pdf_objects(&pdf);
+    let root_id = objects
+        .iter()
+        .find_map(|(&id, body)| (body.contains("/Type /StructTreeRoot")).then_some(id))
+        .expect("structure tree root");
+    let elem_id = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            (body.contains("/Type /StructElem") && body.contains("/S /Document")).then_some(id)
+        })
+        .expect("structure element");
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog");
+    let outline_root = parse_reference_after(catalog, "/Outlines ");
+    let first = parse_reference_after(&objects[&outline_root], "/First ");
+    let second = parse_reference_after(&objects[&first], "/Next ");
+    let direct = &objects[&first];
+    assert!(
+        direct.contains(&format!(
+            " /SE << /K [{elem_id} 0 R] /P {root_id} 0 R /S /Sect /T <4469726563742053656374696F6E> /Type /StructElem >>"
+        )),
+        "{direct}"
+    );
+    assert_eq!(parse_reference_after(&objects[&second], "/SE "), elem_id);
+
+    let low = format!(
+        r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfminorversion=5 \def\space{{ }}
+{STRUCTURE_OBJECTS}
+\shipout\hbox{{\pdfdest name{{x}} fit \vrule width 1pt height 1pt}}
+\pdfoutline attr{{/SE << /Type /StructElem /S /Sect /P \root\space 0 R >>}} goto name{{x}} count 0 {{Direct}}
+\end"#
+    );
+    let error = render_error_contains(&low, "PDF outline /SE requires PDF 1.6");
+    assert!(
+        error.contains("\\pdfminorversion selected PDF 1.5"),
+        "{error}"
+    );
 }
 
 #[test]

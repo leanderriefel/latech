@@ -600,6 +600,7 @@ fn annotation_dictionaries_parse_actions_and_reject_generated_entries() {
 #[test]
 fn outline_se_attributes_parse_structure_element_references() {
     use super::links::{PdfOutlineTarget, outline};
+    use crate::PdfOutlineStructureElement;
     let target = || PdfOutlineTarget::Named(b"dest".to_vec().into());
     let parsed = outline(
         b"/F 2 /C [0.1 0.2 0.3] /SE 17 0 R",
@@ -612,18 +613,67 @@ fn outline_se_attributes_parse_structure_element_references() {
         &mut Budget::default(),
     )
     .unwrap();
-    assert_eq!(parsed.structure_element, Some(17));
+    assert!(matches!(
+        parsed.structure_element,
+        Some(PdfOutlineStructureElement::Reference(17))
+    ));
     assert_eq!(parsed.flags, Some(2));
     assert_eq!(parsed.color, Some([0.1, 0.2, 0.3]));
+
+    let direct = outline(
+        b"/SE << /K [3 0 R] /P 1 0 R /S /Sect /T (Section) /Type /StructElem >>",
+        target(),
+        None,
+        None,
+        Vec::new(),
+        0,
+        b"Direct SE outline",
+        &mut Budget::default(),
+    )
+    .unwrap();
+    let Some(PdfOutlineStructureElement::Direct(entries)) = direct.structure_element else {
+        panic!("expected direct /SE dictionary");
+    };
+    assert!(entries.contains(b"Type"));
+    assert!(entries.contains(b"S"));
+    assert_eq!(entries.indirect_reference(b"P"), Some(1));
+    assert_eq!(
+        String::from_utf8(entries.encode(Ok).unwrap()).unwrap(),
+        " /K [3 0 R] /P 1 0 R /S /Sect /T <53656374696F6E> /Type /StructElem"
+    );
 
     for (attributes, expected) in [
         (
             b"/SE (not a reference)".as_slice(),
-            "PDF outline /SE requires an indirect reference",
+            "PDF outline /SE requires an indirect reference or direct dictionary",
+        ),
+        (
+            b"/SE << /Type /Page /S /Document /P 1 0 R >>",
+            "PDF outline /SE dictionary requires /Type /StructElem",
         ),
         (
             b"/SE << /Type /StructElem >>",
-            "PDF outline /SE requires an indirect reference",
+            "PDF outline /SE dictionary requires a nonempty /S role name",
+        ),
+        (
+            b"/SE << /Type /StructElem /S () /P 1 0 R >>",
+            "PDF outline /SE dictionary requires a nonempty /S role name",
+        ),
+        (
+            b"/SE << /Type /StructElem /S /Document >>",
+            "PDF outline /SE dictionary requires a /P reference",
+        ),
+        (
+            b"/SE << /Type /StructElem /S /Document /P (parent) >>",
+            "PDF outline /SE dictionary requires a /P reference",
+        ),
+        (
+            b"/SE << /Type /StructElem /S /Document /P 1 1 R >>",
+            "PDF outline /SE dictionary /P reference requires generation zero",
+        ),
+        (
+            b"/SE << /K 2 1 R /P 1 0 R /S /Document /Type /StructElem >>",
+            "PDF object reference 2 1 R requires generation zero",
         ),
         (
             b"/SE 17 1 R",
