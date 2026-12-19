@@ -1828,6 +1828,81 @@ expectMath(String.raw`\operatorname{\frac{😀}{2}}`,
 expectError("x\u0323", "Unknown accent '̣'", 1);
 expectError("\u0301", 'Unexpected character "́"', 0);
 expectError("\\text{é", "Expected }", 7);
+
+expectMath("😀", "<mtext>😀</mtext>");
+expectMath("a中b", "<mi>a</mi><mtext>中</mtext><mi>b</mi>");
+expectMath("😀\u0301",
+  '<mover accent="true"><mtext>😀</mtext><mo>ˊ</mo></mover>');
+expectMath("中\u0301\u0308",
+  '<mover accent="true"><mover accent="true"><mtext>中</mtext><mo>ˊ</mo></mover><mo>¨</mo></mover>');
+expectMath("ℬ\u0301",
+  '<mover accent="true"><mtext>ℬ</mtext><mo>ˊ</mo></mover>');
+expectMath("∑\u0301",
+  '<mover accent="true"><mtext>∑</mtext><mo>ˊ</mo></mover>');
+expectMath(String.raw`\mathbf{😀}`, '<mrow><mtext mathvariant="bold">😀</mtext></mrow>');
+expectMath(String.raw`\mathrm{中}`, "<mrow><mtext>中</mtext></mrow>");
+expectMath(String.raw`\boldsymbol{😀}`, '<mi mathvariant="bold">😀</mi>');
+expectMath("\\boldsymbol{😀\u0301}",
+  '<mi><mover accent="true"><mtext mathvariant="bold">😀</mtext><mo>ˊ</mo></mover></mi>');
+expectMath("\\operatorname{😀\u0301}",
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">' +
+  '<mover accent="true"><mtext>😀</mtext><mo>ˊ</mo></mover></mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectMath("\\operatorname x\u0301",
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">' +
+  '<mover accent="true"><mi mathvariant="normal">x</mi><mo>ˊ</mo></mover></mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectMath("\\operatorname 😀\u0301",
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">' +
+  '<mover accent="true"><mtext>😀</mtext><mo>ˊ</mo></mover></mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectMath("\\operatorname ℬ",
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">B</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectMath("\\operatorname ℬ\u0301",
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">' +
+  '<mover accent="true"><mtext>ℬ</mtext><mo>ˊ</mo></mover></mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectMath("·", "<mo>⋅</mo>");
+expectMath("Α", '<mi mathvariant="normal">A</mi>');
+expectMath("ℂ", '<mi mathvariant="normal">C</mi>');
+expectMath("ℎ", "<mi>h</mi>");
+expectMath("┌", "<mo>┌</mo>");
+expectMath("Ð", "<mi>Ð</mi>");
+expectMath("𝒜", "<mi>𝒜</mi>");
+expectMath("𝐀", "<mi>𝐀</mi>");
+expectMath("𝟎", "<mi>𝟎</mi>");
+expectMath(String.raw`\mathbf{𝒜}`, '<mrow><mi mathvariant="bold">𝒜</mi></mrow>');
+expectMath("𝓐", "<mtext>𝓐</mtext>");
+expectMath("√", "<mtext>√</mtext>");
+expectMath("′", "<mtext>′</mtext>");
+expectMath("∑", '<mo form="prefix" largeop="true" movablelimits="false">∑</mo>');
+expectMath("∫", '<mo form="prefix" largeop="true" movablelimits="false">∫</mo>');
+expectMath(String.raw`\boldsymbol{·}`, "<mi>⋅</mi>");
+expectMath("\\text{·}", "<mtext>⋅</mtext>");
+expectMath("\\textbf{·}", '<mtext mathvariant="bold">⋅</mtext>');
+expectMath("\\text{…}", "<mo>…</mo>");
+expectMath("\\text{a…b}", '<mrow><mtext>a</mtext><mo>…</mo><mtext>b</mtext></mrow>');
+expectMath("\\text{ℂ}", "<mtext>C</mtext>");
+expectMath("\\text{ℎ}", "<mi>h</mi>");
+expectMath("\\text{ℎ}^2", "<msup><mi>h</mi><mn>2</mn></msup>");
+expectMath("\\text{ℬ\u0301}",
+  '<mover accent="true"><mtext>ℬ</mtext><mo>ˊ</mo></mover>');
+expectMath("\\text{😀\u0301}",
+  '<mover accent="true"><mtext>😀</mtext><mo>ˊ</mo></mover>');
+expectMath("\\text{∫\u0301}",
+  '<mover accent="true"><mtext>∫</mtext><mo>ˊ</mo></mover>');
+expectMath("\\text{\uFFFE}", "<mtext>\uFFFE</mtext>");
+expectError("\ue000", 'Unexpected character "\ue000"', 0);
+expectError("\u2028", 'Unexpected character "\u2028"', 0);
+expectError("\u007f", 'Unexpected character "\u007f"', 0);
+expectError("\\text{\ue000}", 'Unexpected character "\ue000"', 6);
+expectError("\\text{\u2028}", 'Unexpected character "\u2028"', 6);
+expectError("\\text{\u007f}", 'Unexpected character "\u007f"', 6);
+expectError("\\text{\u0301}", 'Unexpected character "́"', 6);
+expectError("\\text{ \u0301}", 'Unexpected character "́"', 7);
+expectError("\\text{∫}", "Can't use function '∫' in text mode", 6);
+expectError("\\operatorname{\ue000}", 'Unexpected character "\ue000"', 14);
 expectMath(String.raw`\TextOrMath{T}{M}`, "<mi>M</mi>");
 expectMath(String.raw`\TextOrMath{T}{\frac12}`, "<mfrac><mn>1</mn><mn>2</mn></mfrac>");
 expectMath(String.raw`\TextOrMath{T}{a+b}`, "<mi>a</mi><mo>+</mo><mi>b</mi>");
@@ -2252,6 +2327,29 @@ const errorParityCases = [
   [String.raw`\text{\dotsb}`, false],
   [String.raw`\text{\cdots}`, false],
   [String.raw`\text{\colon}`, false],
+  ["\ue000", false],
+  ["x\uf8ff", false],
+  ["\u2028", false],
+  ["\u2029", false],
+  ["\u007f", false],
+  ["\ud800", false],
+  ["\udc00", false],
+  ["😀\u0323", false],
+  ["😀\u0345", false],
+  ["\\text{\ue000}", false],
+  ["\\text{\u2028}", false],
+  ["\\text{\u2029}", false],
+  ["\\text{\u007f}", false],
+  ["\\text{\u0301}", false],
+  ["\\text{ \u0301}", false],
+  ["\\text{\u0301\u0308}", false],
+  ["\\text{\ud800}", false],
+  ["\\text{\udc00}", false],
+  ["\\text{∫}", false],
+  ["\\text{∏}", false],
+  ["\\text{∑}", false],
+  ["\\operatorname{\ue000}", false],
+  ["\\operatorname{\u0301}", false],
 ];
 
 const trustParityCases = [
@@ -2376,6 +2474,35 @@ const unicodeParityCases = [
   String.raw`\operatorname{\frac{😀}{2}}`, String.raw`\operatorname{\sqrt{é}}`,
   String.raw`\operatorname é`, String.raw`\operatorname 😀`,
   String.raw`\operatorname{😀}_1^2`,
+  "😀", "a😀b", "中", "あ", "한", "Ж", "א", "ع", "अ", "€", "™", "‰", "🚀",
+  "\u{1FFFE}", "\u{10FFFF}", "\u009f", "\u00a0", "\uFFFE", "\uFFFF",
+  "😀^2", "x中_y", "\\frac{😀}{中}", "\\sqrt{😀}", "\\hat{😀}", "\\hat😀",
+  "\\mathrm{中}", "\\mathbf{中}", "\\mathit{😀}", "\\boldsymbol{😀}", "\\bm{中}",
+  "\\mathbb{😀}", "\\mathsf{😀}", "\\mathtt{😀}", "\\mathcal{😀}", "\\mathfrak{😀}",
+  "\\mathsfit{😀}", "\\mathbf{😀}^2", "\\mathbf{😀\u0301}", "\\mathrm{😀\u0301}",
+  "\\boldsymbol{😀\u0301}", "\\operatorname{😀\u0301}", "\\operatorname x\u0301",
+  "\\operatorname 😀\u0301", "\\operatorname ℬ", "\\operatorname ℬ\u0301",
+  "\\operatorname ∫\u0301",
+  "·", "Ð", "Þ", "þ", "Α", "Β", "Ρ", "Χ", "ℂ", "ℍ", "ℎ", "ℕ", "ℝ",
+  "┌", "┐", "└", "┘", "·^2", "Α^2", "ℎ^2", "Ⓢ", "╱", "╲", "□", "∅", "†",
+  "∥", "−", "∗", "√", "′", "∏", "∑", "∫", "∬", "⋂", "⨆", "⨿",
+  "𝒜", "𝐀", "𝔸", "𝓐", "𝔄", "𝕬", "𝗔", "𝘈", "𝘼", "𝙰", "𝟎", "𝒶",
+  "\\mathbf{𝒜}", "\\mathbb{𝒜}", "\\operatorname{𝒜}", "\\operatorname{·}",
+  "\\operatorname{∫}", "\\operatorname{Α}", "\\operatorname{ℂ}",
+  "\\operatorname{ℎ}", "\\boldsymbol{·}", "\\boldsymbol{·\\alpha}",
+  "😀\u0301", "😀\u0301\u0308", "中\u0301", "中\u030b", "😀\u0327",
+  "𝒜\u0301", "𝒜\u0301\u0302\u0303", "ℬ\u0301", "≠\u0301", "∑\u0301",
+  "∏\u0301", "∫\u0301", "·\u0301", "Α\u0301", "ℂ\u0301", "ℎ\u0301",
+  "😀\u0301^2", "\\sqrt{😀\u0301}", "\\frac{😀\u0301}{2}",
+  "é\u0301", "ǟ\u0301", "ά\u0308", "ΐ\u0301", "á\u0327",
+  "\\text{😀\u0301}", "\\text{ℬ\u0301}", "\\text{·\u0301}",
+  "\\text{…\u0301}", "\\text{ℎ\u0301}", "\\text{∫\u0301}", "\\text{∑\u0301}",
+  "\\text{·}", "\\text{…}", "\\text{a…b}", "\\text{ℂ}", "\\text{ℍ}",
+  "\\text{ℕ}", "\\text{ℙ}", "\\text{ℚ}", "\\text{ℝ}", "\\text{ℤ}",
+  "\\text{ℎ}", "\\text{ℎ}^2", "\\textbf{·}", "\\textbf{…}", "\\textbf{ℎ}",
+  "\\text{a·b}", "\\text{a\\textbf 😀 b}", "\\text{a\\textbf · b}",
+  "\\text{a\\textbf … b}", "\\text{a\\textbf ℎ b}",
+  "\\text{a\\textbf ℬ\u0301 b}", "\\text{\uFFFE}", "\\text{\uFFFF}",
 ];
 
 const macroFeatureParityCases = [
@@ -2517,6 +2644,8 @@ const rawUnicodeAliasParityCases = [
   String.raw`\text{a\vdots b}`,
   String.raw`\text{a\copyright b}`,
   String.raw`\text{\textregistered}`,
+  "ℬ\u0301", "≠\u0301", "‼\u0301", "⋮\u0301",
+  "\\text{ℬ\u0301}", "\\text{⋮\u0301}", "\\operatorname ℬ\u0301",
 ];
 
 const colorShortcutParityCases = [

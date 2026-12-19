@@ -1078,6 +1078,20 @@ function textStateVariant(state: TextState): string {
   return "";
 }
 
+const textUnicodeReplacements: Record<string, string | undefined> = Object.assign(Object.create(null), {
+  "·": "⋅", "ℂ": "C", "ℍ": "H", "ℕ": "N", "ℙ": "P", "ℚ": "Q", "ℝ": "R", "ℤ": "Z",
+  "`": "‘", "'": "’",
+});
+
+function textUnicodeRawMarkup(character: string, state: TextState): string | undefined {
+  if (character === "…") return "<mo>…</mo>";
+  if (character === "ℎ") {
+    const variant = textStateVariant(state);
+    return variant ? '<mi mathvariant="' + variant + '">h</mi>' : "<mi>h</mi>";
+  }
+  return undefined;
+}
+
 function applyTextFontState(state: TextState, name: string): TextState {
   switch (name) {
     case "text": return { ...state, shape: "" };
@@ -1324,6 +1338,46 @@ const rawUnicodeTextRejected = new Set([
   "⌜", "⌝", "⌞", "⌟", "∷", "∹", "≔", "≕", "⩴",
   "⟦", "⟧", "⦃", "⦄", "↤", "⦵",
 ]);
+const rawMathUnicodeSymbols = new Set(
+  "£¥§¬°±¶·Ð×Þð÷þıȷΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩαβγδεζηθικλμνξοπρςστυφχψωϑϕϖϝϱϵ…ℂℍℎℏℑℓℕ℘ℙℚℜℝℤℲℵℶℷℸ⅁←↑→↓↔↕↖↗↘↙↚↛↞↠↢↣↦↩↪↫↬↭↮↰↱↶↷↺↻↼↽↾↿⇀⇁⇂⇃⇄⇆⇇⇈⇉⇊⇋⇌⇍⇎⇏⇐⇑⇒⇓⇔⇕⇚⇛⇝⇠⇢∀∁∂∃∇∈∋−∓∔∖∗∘∙∝∞∠∡∢∣∤∦∧∨∩∪∴∵∼∽≀≁≂≃≅≆≈≊≍≎≏≐≑≒≓≖≗≜≡≤≥≦≧≨≩≪≫≬≮≯≰≱≲≳≶≷≺≻≼≽≾≿⊀⊁⊂⊃⊆⊇⊈⊉⊊⊋⊎⊏⊐⊑⊒⊓⊔⊕⊖⊗⊘⊙⊚⊛⊝⊞⊟⊠⊡⊢⊣⊨⊩⊪⊬⊭⊮⊯⊶⊷⊸⊺⊻⊼⋅⋇⋈⋉⋊⋋⋌⋍⋎⋏⋐⋑⋒⋓⋔⋘⋙⋚⋛⋞⋟⋠⋡⋦⋧⋨⋩⋬⋭⋯⋱⌈⌉⌊⌋⌢⌣⎰⎱┌┐└┘◯♠♡♢♣♭♮♯✓⟨⟩⟮⟯⟵⟶⟷⟸⟹⟺⟼⩞⩽⩾⪅⪆⪇⪈⪉⪊⪋⪌⪕⪖⪯⪰⪵⪶⪷⪸⪹⪺⫅⫆⫋⫌",
+);
+const rawMathUnicodeExtras: Record<string, string> = Object.assign(Object.create(null), {
+  "·": "<mo>⋅</mo>",
+  "Ð": "<mi>Ð</mi>", "Þ": "<mi>Þ</mi>", "þ": "<mi>þ</mi>",
+  "Α": '<mi mathvariant="normal">A</mi>', "Β": '<mi mathvariant="normal">B</mi>',
+  "Ε": '<mi mathvariant="normal">E</mi>', "Ζ": '<mi mathvariant="normal">Z</mi>',
+  "Η": '<mi mathvariant="normal">H</mi>', "Ι": '<mi mathvariant="normal">I</mi>',
+  "Κ": '<mi mathvariant="normal">K</mi>', "Μ": '<mi mathvariant="normal">M</mi>',
+  "Ν": '<mi mathvariant="normal">N</mi>', "Ο": '<mi mathvariant="normal">O</mi>',
+  "Ρ": '<mi mathvariant="normal">P</mi>', "Τ": '<mi mathvariant="normal">T</mi>',
+  "Χ": '<mi mathvariant="normal">X</mi>',
+  "ℂ": '<mi mathvariant="normal">C</mi>', "ℍ": '<mi mathvariant="normal">H</mi>',
+  "ℕ": '<mi mathvariant="normal">N</mi>', "ℙ": '<mi mathvariant="normal">P</mi>',
+  "ℚ": '<mi mathvariant="normal">Q</mi>', "ℝ": '<mi mathvariant="normal">R</mi>',
+  "ℤ": '<mi mathvariant="normal">Z</mi>', "ℎ": "<mi>h</mi>",
+  "┌": "<mo>┌</mo>", "┐": "<mo>┐</mo>", "└": "<mo>└</mo>", "┘": "<mo>┘</mo>",
+});
+const rawMathUnicodeOperators = new Set("∏∐∑⋀⋁⋂⋃⨀⨁⨂⨄⨆∫∬∭∮∯∰");
+const wideMathUnicodeRanges: readonly (readonly [number, number])[] = [
+  [0x1d400, 0x1d433], [0x1d434, 0x1d467], [0x1d468, 0x1d49b],
+  [0x1d49c, 0x1d4b5], [0x1d504, 0x1d537], [0x1d538, 0x1d551],
+  [0x1d55c, 0x1d55c], [0x1d56c, 0x1d59f], [0x1d5a0, 0x1d5d3],
+  [0x1d5d4, 0x1d607], [0x1d608, 0x1d63b], [0x1d670, 0x1d6a3],
+  [0x1d7ce, 0x1d7d7], [0x1d7e2, 0x1d7eb], [0x1d7ec, 0x1d7f5],
+  [0x1d7f6, 0x1d7ff],
+];
+
+function isWideMathUnicodeCharacter(point: number): boolean {
+  for (const [first, last] of wideMathUnicodeRanges) {
+    if (point >= first && point <= last) return true;
+  }
+  return false;
+}
+
+function isExcludedUnicodeCharacter(point: number): boolean {
+  return point === 0x7f || point === 0x2028 || point === 0x2029 ||
+    (point >= 0xe000 && point <= 0xf8ff);
+}
 const textVdotsMarkup = '<mrow><mtext>⋮</mtext>' +
   '<mpadded height="0em" voffset="0em"><mspace mathbackground="black" width="0em" height="1.5em"></mspace></mpadded></mrow>';
 
@@ -1774,6 +1828,16 @@ function applyFont(markup: string, font: MathFont): string {
 
 function applyAtomFont(atom: Atom, font: MathFont): Atom {
   return typeof atom === "string" ? applyFont(atom, font) : atom;
+}
+
+function unicodeFallbackMarkup(character: string, font: MathFont, marked: boolean): string {
+  const text = escapeText(character);
+  if (font === "boldsymbol" && !marked) return '<mi mathvariant="bold">' + text + "</mi>";
+  const variant = font === "boldsymbol" ? "bold" :
+    font === "" || font === "normal" ? "" : mathFontVariant[font];
+  return variant
+    ? '<mtext mathvariant="' + variant + '">' + text + "</mtext>"
+    : "<mtext>" + text + "</mtext>";
 }
 
 type MacroToken = { text: string; position: number; frozen?: boolean; literal?: boolean };
@@ -3439,7 +3503,6 @@ class Parser {
   private singleRowCell = false;
   // Empty text groups keep an empty mrow inside operator labels and accent bases.
   private emptyTextMrowDepth = 0;
-  private operatorLabelDepth = 0;
   private readonly tagContexts: RowTagState[] = [];
   private topTag: string | undefined;
 
@@ -3798,21 +3861,26 @@ class Parser {
     if (point >= 0xd800 && point <= 0xdfff) {
       throw new ParseError("Unexpected character " + JSON.stringify(source[start]), start);
     }
+    if (isCombiningAccent(point)) {
+      throw new ParseError("Unexpected character " + JSON.stringify(source[start]), start);
+    }
     const character = String.fromCodePoint(point);
     this.position = start + character.length;
+    const hasTrailingMark = this.position < source.length &&
+      isCombiningAccent(source.charCodeAt(this.position));
     const alias = rawUnicodeAliases[character];
-    if (alias !== undefined) {
-      let result = alias;
-      const marks = this.readTrailingAccentMarks();
-      if (marks.length) result = applyUnicodeAccents(result, marks, "math");
-      return result;
-    }
-    const value = code >= 128 ? unicode[character] : undefined;
-    if (value !== undefined) {
-      let result = applyAtomFont(value, font);
+    if (alias !== undefined && !hasTrailingMark) return alias;
+    if (code >= 128 && (rawMathUnicodeSymbols.has(character) || isWideMathUnicodeCharacter(point))) {
+      const value = unicode[character] ?? rawMathUnicodeExtras[character];
+      let result: Atom = value === undefined
+        ? applyAtomFont("<mi>" + escapeText(character) + "</mi>", font)
+        : applyAtomFont(value, font);
       const marks = this.readTrailingAccentMarks();
       if (marks.length) result = applyUnicodeAccents(markup(result), marks, "math");
       return result;
+    }
+    if (rawMathUnicodeOperators.has(character) && !hasTrailingMark) {
+      return applyAtomFont(unicode[character]!, font);
     }
     const decomposed = decomposeUnicodeAccents(character);
     if (decomposed !== undefined) {
@@ -3822,11 +3890,10 @@ class Parser {
         return applyUnicodeAccents(base, marks, "math");
       }
     }
-    if (this.operatorLabelDepth > 0 && point >= 128 && !isCombiningAccent(code)) {
-      let result = "<mtext>" + escapeText(character) + "</mtext>";
+    if (point >= 0x80 && !isExcludedUnicodeCharacter(point)) {
+      const base = unicodeFallbackMarkup(character, font, hasTrailingMark);
       const marks = this.readTrailingAccentMarks();
-      if (marks.length) result = applyUnicodeAccents(result, marks, "math");
-      return result;
+      return marks.length ? applyUnicodeAccents(base, marks, "math") : base;
     }
     throw new ParseError("Unexpected character " + JSON.stringify(character), start);
   }
@@ -4165,6 +4232,7 @@ class Parser {
             const token = /^<(mi|mo|mn)([^>]*)>([^<]*)<\/\1>$/.exec(element);
             if (token) {
               if (token[1] === "mn") return "<mi" + element.slice(3, -5) + "</mi>";
+              if (token[1] === "mo" && token[2] === "" && token[3] === "⋅") return "<mi>⋅</mi>";
               if (token[1] === "mi" || !element.includes("largeop=\"true\"")) return content;
             }
           }
@@ -4299,14 +4367,12 @@ class Parser {
           this.position++;
           let mathError: ParseError | undefined;
           this.emptyTextMrowDepth++;
-          this.operatorLabelDepth++;
           try {
             labelMarkup = this.readList(End.Group, depth + 1, "normal", style);
           } catch (error) {
             if (!(error instanceof ParseError)) throw error;
             mathError = error;
           } finally {
-            this.operatorLabelDepth--;
             this.emptyTextMrowDepth--;
           }
           if (mathError !== undefined) {
@@ -4703,10 +4769,13 @@ class Parser {
     } else {
       const point = source.codePointAt(start)!;
       this.position = start + (point > 0xffff ? 2 : 1);
+      while (this.position < source.length &&
+        isCombiningAccent(source.charCodeAt(this.position))) {
+        this.position++;
+      }
       tokenSource = source.slice(start, this.position);
     }
     const sub = new Parser(tokenSource, undefined, this.displayMode, this.trust);
-    sub.operatorLabelDepth = 1;
     try {
       return sub.readList(End.Source, depth + 1, "normal", style);
     } catch (error) {
@@ -5906,6 +5975,13 @@ class Parser {
     return applyUnicodeAccents(this.textAccentBaseMarkup(base, state), marks, "text");
   }
 
+  private readTextAccentedRawChar(character: string, state: TextState): string {
+    const rawMarkup = textUnicodeRawMarkup(character, state);
+    const base = rawMarkup ?? this.textAccentBaseMarkup(
+      textUnicodeReplacements[character] ?? character, state);
+    return applyUnicodeAccents(base, this.readTrailingAccentMarks(), "text");
+  }
+
   private readTextSingleToken(depth: number, state: TextState): TextParseResult {
     this.checkDepth(depth);
     const { source } = this;
@@ -5928,24 +6004,33 @@ class Parser {
       return { items, legacy: value, complex: false };
     }
     const point = source.codePointAt(start)!;
-    if (point < 32 || (point >= 0xd800 && point <= 0xdfff) || point === 0xfffe || point === 0xffff) {
+    if (point < 32 || (point >= 0xd800 && point <= 0xdfff)) {
       throw new ParseError("Invalid text character", start);
     }
-    this.position = start + (point > 0xffff ? 2 : 1);
+    const character = String.fromCodePoint(point);
+    if (isExcludedUnicodeCharacter(point) || isCombiningAccent(point)) {
+      throw new ParseError("Unexpected character " + JSON.stringify(character), start);
+    }
+    this.position = start + character.length;
     if (code === 36 || code === 38 || code === 35 || code === 94 || code === 95) {
       throw new ParseError("Unexpected character " + JSON.stringify(source[start]), start);
     }
     if (code === 126) {
       return { items: [{ kind: "text", text: "&#160;", variant: "" }], legacy: "&#160;", complex: false };
     }
-    const raw = source.slice(start, this.position);
-    if (rawUnicodeTextRejected.has(raw)) {
+    const raw = character;
+    const hasMark = this.position < source.length &&
+      isCombiningAccent(source.charCodeAt(this.position));
+    if (rawUnicodeTextRejected.has(raw) && !hasMark) {
       throw new ParseError("Unsupported text character " + JSON.stringify(raw), start);
     }
-    if (raw === "⋮") {
+    if (rawMathUnicodeOperators.has(raw) && !hasMark) {
+      throw new ParseError("Can't use function '" + raw + "' in text mode", start);
+    }
+    if (raw === "⋮" && !hasMark) {
       return { items: [{ kind: "markup", markup: textVdotsMarkup }], legacy: "", complex: true };
     }
-    if (raw === "`" || raw === "'") {
+    if ((raw === "`" || raw === "'") && !hasMark) {
       const quote = raw === "`" ? "‘" : "’";
       return { items: [{ kind: "text", text: quote, variant: textStateVariant(state) }], legacy: quote, complex: false };
     }
@@ -5956,13 +6041,18 @@ class Parser {
         legacy: "", complex: true,
       };
     }
-    if (isCombiningAccent(source.charCodeAt(this.position))) {
+    if (hasMark) {
       return {
-        items: [{ kind: "markup", markup: this.readTextAccentedChar(raw, state, []) }],
+        items: [{ kind: "markup", markup: this.readTextAccentedRawChar(raw, state) }],
         legacy: "", complex: true,
       };
     }
-    const text = point === 60 ? "&lt;" : point === 62 ? "&gt;" : raw;
+    const rawMarkup = textUnicodeRawMarkup(raw, state);
+    if (rawMarkup !== undefined) {
+      return { items: [{ kind: "markup", markup: rawMarkup }], legacy: "", complex: true };
+    }
+    const replacement = textUnicodeReplacements[raw] ?? raw;
+    const text = point === 60 ? "&lt;" : point === 62 ? "&gt;" : replacement;
     return {
       items: [{ kind: "text", text, variant: textStateVariant(state) }],
       legacy: text,
@@ -5981,19 +6071,30 @@ class Parser {
       const code = source.charCodeAt(start);
       if (code >= 128) {
         const point = source.codePointAt(start)!;
+        if (point >= 0xd800 && point <= 0xdfff) {
+          throw new ParseError("Invalid text character", start);
+        }
         const character = String.fromCodePoint(point);
-        if (rawUnicodeTextRejected.has(character)) {
+        if (isExcludedUnicodeCharacter(point) || isCombiningAccent(point)) {
+          throw new ParseError("Unexpected character " + JSON.stringify(character), start);
+        }
+        const end = start + character.length;
+        this.position = end;
+        const hasMark = this.position < source.length &&
+          isCombiningAccent(source.charCodeAt(this.position));
+        if (rawUnicodeTextRejected.has(character) && !hasMark) {
           throw new ParseError("Unsupported text character " + JSON.stringify(character), start);
         }
-        if (character === "⋮") {
-          this.position = start + character.length;
+        if (rawMathUnicodeOperators.has(character) && !hasMark) {
+          throw new ParseError("Can't use function '" + character + "' in text mode", start);
+        }
+        if (character === "⋮" && !hasMark) {
           complex = true;
           items.push({ kind: "markup", markup: textVdotsMarkup });
           continue;
         }
         const decomposed = decomposeUnicodeAccents(character);
         if (decomposed !== undefined) {
-          this.position = start + character.length;
           complex = true;
           items.push({
             kind: "markup",
@@ -6001,6 +6102,24 @@ class Parser {
           });
           continue;
         }
+        if (hasMark) {
+          complex = true;
+          items.push({
+            kind: "markup",
+            markup: this.readTextAccentedRawChar(character, state),
+          });
+          continue;
+        }
+        const rawMarkup = textUnicodeRawMarkup(character, state);
+        if (rawMarkup !== undefined) {
+          complex = true;
+          items.push({ kind: "markup", markup: rawMarkup });
+          continue;
+        }
+        const replacement = textUnicodeReplacements[character] ?? character;
+        legacy += replacement;
+        items.push({ kind: "text", text: replacement, variant: textStateVariant(state) });
+        continue;
       }
       if (isLetter(code)) {
         if (isCombiningAccent(source.charCodeAt(this.position))) {
@@ -6074,11 +6193,12 @@ class Parser {
         throw new ParseError("Unexpected character " + JSON.stringify(source[start]), start);
       } else {
         const point = source.codePointAt(start)!;
-        if (point < 32 || (point >= 0xd800 && point <= 0xdfff) ||
-          point === 0xfffe || point === 0xffff) {
+        if (point < 32 || (point >= 0xd800 && point <= 0xdfff)) {
           throw new ParseError("Invalid text character", start);
         }
-        if (point > 0xffff) this.position++;
+        if (isExcludedUnicodeCharacter(point)) {
+          throw new ParseError("Unexpected character " + JSON.stringify(source[start]), start);
+        }
         const raw = source.slice(start, this.position);
         if (isCombiningAccent(source.charCodeAt(this.position))) {
           complex = true;
@@ -6737,9 +6857,11 @@ class Parser {
         throw new ParseError("Unexpected character " + JSON.stringify(source[start]), start);
       } else {
         const point = source.codePointAt(start)!;
-        if (point < 32 || (point >= 0xd800 && point <= 0xdfff) ||
-          point === 0xfffe || point === 0xffff) {
+        if (point < 32 || (point >= 0xd800 && point <= 0xdfff)) {
           throw new ParseError("Invalid text character", start);
+        }
+        if (isExcludedUnicodeCharacter(point) || isCombiningAccent(point)) {
+          throw new ParseError("Unexpected character " + JSON.stringify(String.fromCodePoint(point)), start);
         }
         if (point > 0xffff) this.position++;
         body += point === 60 ? "&lt;" : point === 62 ? "&gt;" : source.slice(start, this.position);

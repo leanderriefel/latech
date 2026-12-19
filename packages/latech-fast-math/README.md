@@ -103,7 +103,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Extended symbols and spacing | `\square`, `\blacksquare`, `\measuredangle`, `\therefore`, `\owns`, `\eqsim`, `\bigsqcup`, `\oiint`, `\space`, `\nobreakspace`, `\allowbreak`, `\tmspace+{3mu}{.1667em}`, `\colon`, `\dots`, `\dotso`, `\dotsc`, `\dotsb`, `\dotsm`, `\dotsi`, `\dotsx`, `\DOTSI`, `\DOTSB`, `\DOTSX` |
 | Local operator declarations | `\DeclareMathOperator{\rank}{rank}\rank A`, `\DeclareMathOperator*{\argmax}{arg\,max}\argmax_x f(x)` |
 | Accents and spacing | `\hat{x}`, `\vec{v}`, `\overline{AB}`, `\underline{x}`, `\'{e}`, `\~x`, `\textcircled{x}`, `\,`, `\!`, `\quad` |
-| Unicode accents and operator labels | `é`, `x` + U+0301, `i` + U+0301, `\text{é}`, `\mathbf{é}`, `\operatorname{é}`, `\operatorname{😀}`, `\operatorname{x😀y}` |
+| Unicode tokens and operator labels | `😀`, `中`, `·`, `Α`, `ℂ`, `ℎ`, `𝒜`, `é`, `x` + U+0301, `😀` + U+0301, `\text{é}`, `\text{·}`, `\text{…}`, `\mathbf{é}`, `\operatorname{é}`, `\operatorname{😀}`, `\operatorname{x😀y}`, `\operatorname x` + U+0301 |
 | Fixed accents | `\acute{x}`, `\grave{x}`, `\breve{x}`, `\check{x}`, `\mathring{x}`, `\dddot{x}`, `\ddddot{x}` |
 | Stretchy accents | `\widecheck{ABC}`, `\utilde{abc}`, `\overgroup{a+b}`, `\undergroup{a+b}` |
 | Arrow accents | `\overrightarrow{AB}`, `\overleftarrow{AB}`, `\overleftrightarrow{AB}`, `\Overrightarrow{AB}`, `\overleftharpoon{AB}`, `\overrightharpoon{AB}`, `\underrightarrow{AB}`, `\underleftarrow{AB}`, `\underleftrightarrow{AB}` |
@@ -190,19 +190,39 @@ such as `\,`, `\:`, `\;`, `\!`, `\>`, `\quad`, `\qquad`, `\enspace`,
 following spaces, and braced lengths retain them. Text groups also accept
 `\ldots`.
 Several common symbols also work directly as Unicode, such as `π`, `∞` and `≤`.
+Accepted raw math symbols follow KaTeX's Unicode symbol table. For example,
+`·` renders `⋅`, uppercase Greek input `Α` maps to `A`, blackboard letters
+`ℂ`–`ℤ` map to `C`–`Z`, `ℎ` maps to `h`, mathematical alphanumeric symbols
+such as `𝒜` and `𝟎` render as `mi`, and raw large operators such as `∑`, `∏`,
+and `∫` render as large operators. Raw characters outside that table, including
+bare emoji, CJK text, and symbols such as `√` and `′`, become `mtext` tokens as
+in KaTeX. DEL, private-use characters, U+2028, U+2029, controls, and unpaired
+surrogates are rejected. A combining mark on a raw large-operator character
+uses KaTeX's text fallback, as in `∑` plus U+0301.
 
 Precomposed Unicode letters with supported combining accents, such as `é`,
 `Ü`, `ά`, `ő`, and `ǘ`, decompose into their base symbol and accent marks in
 both math and text mode. The marks use the same accents as `\'`, `\~`, `\^`,
 `\u`, `\v`, `\.`, `\"`, `\r`, `\H`, `\c`, and `\=`, including multiple marks
 stacked in source order (`x` plus U+0301 plus U+0308). Supported combining
-marks after an ASCII letter, digit, operator, or symbol are also accepted, as
-in `x` plus U+0301, `1` plus U+0301, or `∞` plus U+0301. As in KaTeX, accented
-`i` and `j` use dotless bases. In math mode, the double-acute and cedilla marks
-fall back to the literal labels `\H` and `\c` inside `mo` because KaTeX's
-MathML builder has no math accent glyph entry for those two marks; text groups
-use the usual `˝` and `¸` glyphs. Unknown combining marks and a combining mark
-without a base raise a `ParseError`.
+marks attach to any single-symbol base, as in `x` plus U+0301, `1` plus
+U+0301, `∞` plus U+0301, `😀` plus U+0301, or `𝒜` plus U+0301. A raw Unicode
+macro alias followed by a combining mark does not expand, matching KaTeX:
+`ℬ` plus U+0301 accents `mtext` `ℬ`. As in KaTeX, accented `i` and `j` use
+dotless bases. In math mode, the double-acute and cedilla marks fall back to
+the literal labels `\H` and `\c` inside `mo` because KaTeX's MathML builder has
+no math accent glyph entry for those two marks; text groups use the usual `˝`
+and `¸` glyphs. Unknown combining marks and a combining mark without a base
+raise a `ParseError`.
+
+Text groups accept arbitrary Unicode tokens as `mtext` and apply KaTeX's raw
+text-symbol replacements: `·` becomes `⋅`, `…` renders as `mo`, `ℂ`–`ℤ`
+become `C`–`Z`, and `ℎ` becomes an `mi` `h`. Combining marks attach to raw text
+tokens and to raw aliases followed by a mark. Raw large-operator function tokens
+such as `∫` and `∑` are rejected in text mode unless a combining mark follows
+them. Text groups reject DEL, private-use characters, U+2028, U+2029, controls,
+unpaired surrogates, and lone combining marks; U+FFFE and U+FFFF remain text
+tokens as in KaTeX.
 
 ## Trusted URLs, HTML attributes, and images
 
@@ -355,10 +375,11 @@ such as emoji: `\operatorname{é}`, `\operatorname{😀}`, `\operatorname{x😀y
 and `\operatorname*{😀}` flatten or preserve their nested math MathML in the
 same way as KaTeX. Unicode tokens are flattened into the identifier text and
 may appear inside fractions or radicals in a label.
-Unbraced arguments consume one token, so `\operatorname x`,
-`\operatorname\alpha`, `\operatorname1`, `\operatorname😀`, and
-`\operatorname x^2` work, while commands that need their own arguments, such
-as `\operatorname\sqrt2` or `\operatorname\frac12`, are rejected as in KaTeX.
+Unbraced arguments consume one token including trailing combining marks, so
+`\operatorname x`, `\operatorname x` plus U+0301, `\operatorname\alpha`,
+`\operatorname1`, `\operatorname😀`, and `\operatorname x^2` work, while
+commands that need their own arguments, such as `\operatorname\sqrt2` or
+`\operatorname\frac12`, are rejected as in KaTeX.
 All-text labels flatten into one normal identifier as in KaTeX; empty text
 groups inside a label keep an empty `mrow` wrapper (`\operatorname{\text{}}`),
 and complex labels keep their nested MathML inside the identifier. Ordinary
@@ -722,15 +743,16 @@ Use the separate LaTech compiler for documents and broader TeX execution.
 Unsupported commands and unlisted environments raise a `ParseError`. Full
 KaTeX coverage is not implemented: `\csname` and general TeX execution,
 top-level empty text groups that keep the legacy flattened `mtext` form (for
-example `\text{}`), arbitrary unmapped Unicode tokens outside operator labels
-(such as a bare emoji), combining accents on unknown precomposed bases outside
-KaTeX's `unicodeSymbols` table, and other unlisted internal or package-specific
-macros, SVG or enclosing commands remain outside this subset. Macros inside raw
-HTML attribute arguments follow the renderer's source-wide macro expansion pass
-rather than KaTeX's literal token handling. KaTeX's trailing-token `\edef`
-behavior and general expansion quirks beyond the documented `\TextOrMath` scope
-handling remain, including some `\relax` internal-node edge cases. Native
-MathML spacing and glyph metrics can vary by browser and installed math fonts.
+example `\text{}`), unknown combining marks or combining marks without a base,
+and other unlisted internal or package-specific macros, SVG or enclosing
+commands remain outside this subset. Raw large-operator characters such as
+`∑` keep their existing large-operator attributes for frozen differential
+outputs. Macros inside raw HTML attribute arguments follow the renderer's
+source-wide macro expansion pass rather than KaTeX's literal token handling.
+KaTeX's trailing-token `\edef` behavior and general expansion quirks beyond the
+documented `\TextOrMath` scope handling remain, including some `\relax`
+internal-node edge cases. Native MathML spacing and glyph metrics can vary by
+browser and installed math fonts.
 
 ## Feature checks
 
