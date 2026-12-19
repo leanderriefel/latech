@@ -419,6 +419,51 @@ LATEX2E_SUITES = {
         "tlb2727.lvt": Latex2eCase(("tlb2727.aux",), typeset=True),
         "tlb2783.lvt": Latex2eCase(("tlb2783.aux",), typeset=True, diagnostics=True),
         "tlb3480.lvt": Latex2eCase(("tlb3480.aux",), typeset=True, diagnostics=True),
+        "github-0198.lvt": Latex2eCase(
+            ("test-base.sty", "test-sub.sty", "github-0198.aux"), compare_final_pass=True),
+        "github-0385.lvt": Latex2eCase(("github-0385.aux",), typeset=True, compare_final_pass=True),
+        "github-0418.lvt": Latex2eCase(("github-0418.aux",), compare_final_pass=True),
+        "github-0504.lvt": Latex2eCase(("myexpl3pkg.sty",), compare_final_pass=True),
+        "github-0938.lvt": Latex2eCase(("myclass.cls", "github-0938.aux"), compare_final_pass=True),
+        "github-1099.lvt": Latex2eCase(("github-1099.aux",), diagnostics=True, compare_final_pass=True),
+        "tlb-ealloc-002.lvt": Latex2eCase(("tlb-ealloc-002.aux",), typeset=True, compare_final_pass=True),
+        "tlb-filename-01.lvt": Latex2eCase(
+            ("file here.txt", "tlb-filename-01.aux"), diagnostics=True, compare_final_pass=True),
+        "tlb-footref-001.lvt": Latex2eCase(("tlb-footref-001.aux",), typeset=True, compare_final_pass=True),
+        "tlb-latexrelease-rollback-001.lvt": Latex2eCase(
+            ("tlb-latexrelease-rollback-001.aux",), diagnostics=True, compare_final_pass=True),
+        "tlb-latexrelease-rollback-2020-10-01.lvt": Latex2eCase(
+            ("tlb-latexrelease-rollback-2020-10-01.aux",), compare_final_pass=True),
+        "tlb-latexrelease-rollback-2026-11-01.lvt": Latex2eCase(
+            ("tlb-latexrelease-rollback-2026-11-01.aux",), compare_final_pass=True),
+        "tlb00009-fleqn.lvt": Latex2eCase(
+            ("tlb00009-fleqn.aux",), typeset=True, diagnostics=True, compare_final_pass=True),
+        "tlb0009.lvt": Latex2eCase(("tlb0009.aux",), typeset=True, diagnostics=True, compare_final_pass=True),
+        "tlb0024.lvt": Latex2eCase(("tlb0024.aux",), typeset=True, diagnostics=True, compare_final_pass=True),
+        "tlb0084-2015.lvt": Latex2eCase(("tlb0084-2015.aux",), typeset=True, compare_final_pass=True),
+        "tlb0202.lvt": Latex2eCase(("tlb0202.aux",), typeset=True, compare_final_pass=True),
+        "tlb0613.lvt": Latex2eCase(("tlb0613.aux",), typeset=True, compare_final_pass=True),
+        "tlb1573.lvt": Latex2eCase(("tlb1573.aux",), diagnostics=True, compare_final_pass=True),
+        "tlb1638.lvt": Latex2eCase(("tlb1638.aux",), typeset=True, compare_final_pass=True),
+        "tlb1683.lvt": Latex2eCase(("tlb1683.aux",), typeset=True, compare_final_pass=True),
+        "tlb1944.lvt": Latex2eCase(("tlb1944.aux",), typeset=True, compare_final_pass=True),
+        "tlb2133.lvt": Latex2eCase(("tlb2133.aux",), typeset=True, compare_final_pass=True),
+        "tlb2138.lvt": Latex2eCase(("tlb2138.aux",), typeset=True, compare_final_pass=True),
+        "tlb2153.lvt": Latex2eCase(("tlb2153.sty", "tlb2153.aux"), diagnostics=True, compare_final_pass=True),
+        "tlb2153a.lvt": Latex2eCase(("tlb2153a.sty", "tlb2153.sty", "tlb2153a.aux"), compare_final_pass=True),
+        "tlb2153b.lvt": Latex2eCase(("tlb2153b.sty", "tlb2153.sty", "tlb2153b.aux"), compare_final_pass=True),
+        "tlb2153c.lvt": Latex2eCase(("tlb2153c.sty", "tlb2153.sty", "tlb2153c.aux"), compare_final_pass=True),
+        "tlb2203.lvt": Latex2eCase(("tlb2203.aux",), typeset=True, compare_final_pass=True),
+        "tlb2499.lvt": Latex2eCase(("tlb2499.aux",), typeset=True, compare_final_pass=True),
+        "tlb2558.lvt": Latex2eCase(("tlb2558.aux",), typeset=True, diagnostics=True, compare_final_pass=True),
+        "tlb2583-2015.lvt": Latex2eCase(("tlb2583-2015.aux",), typeset=True, compare_final_pass=True),
+        "tlb2583.lvt": Latex2eCase(("tlb2583.aux",), typeset=True, compare_final_pass=True),
+        "tlb3752.lvt": Latex2eCase(("tlb3752.aux",), typeset=True, diagnostics=True, compare_final_pass=True),
+        "tlb3752e.lvt": Latex2eCase(
+            ("tlb3752e.aux",), typeset=True, diagnostics=True, compare_final_pass=True),
+        "tlb4169.lvt": Latex2eCase(("tlb4169.aux",), diagnostics=True, compare_final_pass=True),
+        "tlb4179.lvt": Latex2eCase(("tlb4179.aux",), diagnostics=True, compare_final_pass=True),
+        "tlxs09.lvt": Latex2eCase(("tlxs09.aux",), typeset=True, compare_final_pass=True),
     }, support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
                        ("base/testfiles/helpers", ("*",)))),
     "l3build-latex2e-1run": Latex2eSuite("base", {
@@ -669,6 +714,10 @@ LATEX2E_SUITES = {
         "tlb3572.lvt": Latex2eCase(diagnostics=True),
         "github-0766.lvt": Latex2eCase(("github-0766.aux",), typeset=True, diagnostics=True),
         "sx197130.lvt": Latex2eCase(("sx197130.aux",), typeset=True, diagnostics=True),
+        "tlb-multicol-002.lvt": Latex2eCase(("tlb-multicol-002.aux",), typeset=True, compare_final_pass=True),
+        "tlb-multicol-004.lvt": Latex2eCase(("tlb-multicol-004.aux",), typeset=True, compare_final_pass=True),
+        "tlb2131.lvt": Latex2eCase(("tlb2131.aux",), typeset=True, compare_final_pass=True),
+        "tlb4173.lvt": Latex2eCase(("tlb4173.aux",), typeset=True, compare_final_pass=True),
     }, TOOLS_PACKAGE, checkruns=3, testfiles="testfiles", support_trees=(
         ("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
         ("required/tools/testfiles/support", ("**/*",)))),
@@ -782,6 +831,7 @@ LATEX2E_SUITES = {
     "l3build-latex2e-search": Latex2eSuite("base", {
         "tlb-nfssaxes-003.lvt": Latex2eCase(("tlb-nfssaxes-003.aux",)),
         "github-0277b.lvt": Latex2eCase(("github-0277b.aux",), typeset=True),
+        "github-0621.lvt": Latex2eCase(("github-0621.aux",), compare_final_pass=True),
     }, checkruns=2, testfiles="testfiles-search", config="config-search.lua",
         support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),)),
     "l3build-latex2e-firstaid": Latex2eSuite("required/firstaid", {

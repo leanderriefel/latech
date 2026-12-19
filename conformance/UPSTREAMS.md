@@ -85,7 +85,11 @@ Each engine runs two passes per case and must match the complete original
 baseline; reviewed diagnostic cases require nonzero exits and others zero.
 Cases reviewed for layout use native `--typeset` replay. A case that requires
 persistent native outputs receives permission to replace only its declared
-generated package, class, input, or `.aux` files. See the exact cases and local
+generated package, class, input, or `.aux` files. The newest 38 base cases
+review `compare_final_pass`: both engines still execute both passes and check
+frames, exit modes and case-local managed outputs, then require the final
+normalized transcript to match the complete `.tlg` after the first pass
+creates its auxiliary or generated files. See the exact cases and local
 opt-in commands in
 [CONFORMANCE.md](../docs/CONFORMANCE.md#pinned-upstream-inputs).
 
@@ -105,7 +109,9 @@ complete every declared pass and match the complete original normalized
 native `--typeset` (two in lthooks and one each in ltcmd and lttemplates).
 Three more base configurations add four `config-doc.lua` cases with the pinned
 tools package, six `config-legacy.lua` cases with the pinned cyrillic package,
-and two `config-search.lua` cases with the declared base support set. The
+and three `config-search.lua` cases with the declared base support set. The
+newest `github-0621` search case reviews final-pass comparison for its
+generated `.aux` file. The
 `l3build-latex2e-firstaid` adapter replays one two-pass firstaid case with the
 declared pinned amsmath and tools dependency packages. The
 `l3build-latex2e-cyrillic` adapter adds one reviewed two-pass case from the
@@ -124,7 +130,7 @@ the case's `.aux` file.
 
 The `l3build-latex2e-tools` adapter extracts the pinned tools DocStrip drivers
 and installs their declared generated package and support files, then replays
-39 reviewed cases in three passes each with the repository support set and
+43 reviewed cases in three passes each with the repository support set and
 `required/tools/testfiles/support`. The `l3build-latex2e-graphics` adapter
 extracts both pinned graphics DocStrip drivers, including `mathcolor.ltx` and
 the driver definitions, stages `required/graphics/testfiles/support`, and
@@ -132,8 +138,13 @@ replays 18 reviewed two-pass cases. Both use the base `checksuppfiles` support
 and supplied metrics; complete normalized `.tlg` frames, diagnostic exit modes,
 typeset replay and case-local managed outputs are checked as for the base
 suite. The newest tools and graphics cases include evaluated-typeset and
-diagnostic-exit logs and a generated `graph-test.1` managed output. Two
-further three-pass tools configurations replay one reviewed case each:
+diagnostic-exit logs and a generated `graph-test.1` managed output. Four
+newest tools cases (`tlb-multicol-002`, `tlb-multicol-004`, `tlb2131`,
+`tlb4173`) declare `compare_final_pass` for auxiliary-dependent reruns: both
+engines execute all three passes and check frames, exits and case-local `.aux`
+grants, then compare the final normalized transcript with the complete
+original `.tlg`. Two further three-pass tools configurations replay one
+reviewed case each:
 `l3build-latex2e-tools-search` stages the pinned tools, amsmath and graphics
 DocStrip packages for `xr-properties-6`, while
 `l3build-latex2e-tools-legacy` stages the pinned tools and cyrillic packages
