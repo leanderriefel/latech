@@ -3,8 +3,8 @@
 use super::boxes::{BoxNode, SemanticMode};
 use super::{Key, Meaning, Primitive, TexEngine};
 use crate::pdf_input::links::{
-    self, PdfDestinationKey, PdfLink, PdfLinkTarget, PdfOutlineTarget, PdfRemoteDestination,
-    PdfRemoteFile, PdfRemoteTarget,
+    self, PdfDestinationKey, PdfLink, PdfLinkTarget, PdfOutlineTarget, PdfPageDestination,
+    PdfRemoteDestination, PdfRemoteFile, PdfRemoteTarget,
 };
 use crate::{CompileError, Origin};
 use std::rc::Rc;
@@ -322,9 +322,15 @@ impl TexEngine<'_> {
         let target = match goto.target {
             PdfLinkTarget::GoTo(name) => PdfOutlineTarget::Named(name),
             PdfLinkTarget::GoToNumber(number) => PdfOutlineTarget::Numeric(number),
+            PdfLinkTarget::GoToPage(destination) => PdfOutlineTarget::Page(destination),
             PdfLinkTarget::GoToRemote(remote) => PdfOutlineTarget::Remote(remote),
-            PdfLinkTarget::ActionObject(_) | PdfLinkTarget::Uri(_) | PdfLinkTarget::Viewer(_) => {
-                unreachable!("goto actions never decode as indirect, URI or viewer actions")
+            PdfLinkTarget::GoToSourcePage { .. }
+            | PdfLinkTarget::ActionObject(_)
+            | PdfLinkTarget::Uri(_)
+            | PdfLinkTarget::Viewer(_) => {
+                unreachable!(
+                    "goto actions never decode as source page, indirect, URI or viewer actions"
+                )
             }
         };
         let count = if self.measurement_keyword("count", origin)? {
@@ -488,28 +494,39 @@ impl TexEngine<'_> {
             }
         }
         let destination = if self.measurement_keyword("page", origin)? {
-            if file.is_none() {
-                return Err(self.source_map.error(
-                    origin,
-                    format!("{primitive} goto page is only supported with a file action"),
-                ));
-            }
+            let remote = file.is_some();
             let page = self.read_integer(origin)?;
             let index = u32::try_from(page)
                 .ok()
                 .filter(|&page| page > 0)
                 .map(|page| page - 1)
                 .ok_or_else(|| {
-                    self.source_map
-                        .error(origin, "PDF remote page destination must be positive")
+                    self.source_map.error(
+                        origin,
+                        if remote {
+                            "PDF remote page destination must be positive"
+                        } else {
+                            "PDF page destination must be positive"
+                        },
+                    )
                 })?;
             let view_text = self.pdf_link_bytes(origin)?;
             let view = crate::pdf_catalog::StartView::parse(&view_text, &mut self.pdf_input_budget)
                 .map_err(|detail| {
-                    self.source_map
-                        .error(origin, format!("PDF remote page destination: {detail}"))
+                    self.source_map.error(
+                        origin,
+                        if remote {
+                            format!("PDF remote page destination: {detail}")
+                        } else {
+                            format!("PDF page destination: {detail}")
+                        },
+                    )
                 })?;
-            Destination::Remote(PdfRemoteDestination::Page { index, view })
+            if remote {
+                Destination::Remote(PdfRemoteDestination::Page { index, view })
+            } else {
+                Destination::Local(PdfLinkTarget::GoToPage(PdfPageDestination { index, view }))
+            }
         } else if self.measurement_keyword("name", origin)? {
             let bytes = self.pdf_link_bytes(origin)?;
             let name = crate::pdf_input::destination_name(&bytes, &mut self.pdf_input_budget)
@@ -531,7 +548,7 @@ impl TexEngine<'_> {
         } else {
             return Err(self
                 .source_map
-                .error(origin, "expected a named or numeric PDF destination"));
+                .error(origin, "expected a named, numeric or page PDF destination"));
         };
         let new_window = if self.measurement_keyword("newwindow", origin)? {
             Some(true)
@@ -613,7 +630,7 @@ impl TexEngine<'_> {
         } else {
             return Err(self.source_map.error(
                 origin,
-                "unsupported \\pdfstartlink action (expected goto name, goto num or user)",
+                "unsupported \\pdfstartlink action (expected goto name, goto num, goto page or user)",
             ));
         };
         let link = links::link(self.images.register_link(), attributes, target, structure);

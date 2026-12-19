@@ -377,6 +377,16 @@ impl TexEngine<'_> {
                 .source_map
                 .error(start, "unclosed \\pdfstartlink at end of job"));
         }
+        let shipped_pages = self.page.shipped.len();
+        for (page, origin) in self.page.pdf_links.take_missing_pages(shipped_pages) {
+            self.queue_execution_warning(
+                origin,
+                format!(
+                    "Page {} has been referenced but does not exist!",
+                    u64::from(page) + 1
+                ),
+            )?;
+        }
         for (target, origin) in self.page.pdf_links.take_unresolved() {
             self.queue_execution_warning(
                 origin,

@@ -58,6 +58,7 @@ impl Affine {
 
 const LINK_RECT_OVERFLOW: &str = "PDF link rectangle overflow";
 const DEST_RECT_OVERFLOW: &str = "PDF destination rectangle overflow";
+const MAX_PDF_PAGE_REFERENCES: usize = 10_000;
 
 fn rounded_sp(value: f64, error: &'static str) -> Result<i64> {
     if !value.is_finite() {
@@ -165,6 +166,7 @@ pub(in crate::tex) struct State {
     structure_destinations: HashSet<DestinationId>,
     unresolved: BTreeMap<DestinationId, Origin>,
     unresolved_structures: BTreeMap<DestinationId, Origin>,
+    referenced_pages: BTreeMap<u32, Origin>,
     budget: JobBudget,
 }
 
@@ -192,6 +194,12 @@ impl JobBudget {
         self.charge(match &link.target {
             PdfLinkTarget::GoTo(name) | PdfLinkTarget::Uri(name) => name.len(),
             PdfLinkTarget::GoToNumber(number) => format!("num{number}").len(),
+            PdfLinkTarget::GoToPage(destination) => {
+                format!("page{}", destination.index).len() + destination.view.encoded().len()
+            }
+            PdfLinkTarget::GoToSourcePage { source, view } => {
+                format!("{source} 0 R").len() + view.encoded().len()
+            }
             PdfLinkTarget::GoToRemote(remote) => remote.payload_len(),
             PdfLinkTarget::ActionObject(source) => format!("{source} 0 R").len(),
             PdfLinkTarget::Viewer(action) => action.name().len(),
@@ -293,6 +301,15 @@ impl State {
                     .charge(outline.title.len() + format!("num{number}").len())?;
                 Some(DestinationId::Numeric(*number))
             }
+            PdfOutlineTarget::Page(destination) => {
+                self.budget.charge(
+                    outline.title.len()
+                        + format!("page{}", destination.index).len()
+                        + destination.view.encoded().len(),
+                )?;
+                self.reference_page(destination.index, origin)?;
+                None
+            }
             PdfOutlineTarget::Remote(remote) => {
                 self.budget
                     .charge(outline.title.len() + remote.payload_len())?;
@@ -330,6 +347,16 @@ impl State {
         Ok(())
     }
 
+    fn reference_page(&mut self, page: u32, origin: Origin) -> Result<()> {
+        if !self.referenced_pages.contains_key(&page)
+            && self.referenced_pages.len() >= MAX_PDF_PAGE_REFERENCES
+        {
+            return Err("PDF page destinations exceed the 10000-page reference limit");
+        }
+        self.referenced_pages.entry(page).or_insert(origin);
+        Ok(())
+    }
+
     pub(in crate::tex) fn reference_numeric(&mut self, number: u32, origin: Origin) -> Result<()> {
         self.reference(DestinationId::Numeric(number), origin)
     }
@@ -340,6 +367,16 @@ impl State {
 
     pub(in crate::tex) fn take_unresolved_structures(&mut self) -> BTreeMap<DestinationId, Origin> {
         std::mem::take(&mut self.unresolved_structures)
+    }
+
+    pub(in crate::tex) fn take_missing_pages(
+        &mut self,
+        shipped_pages: usize,
+    ) -> BTreeMap<u32, Origin> {
+        std::mem::take(&mut self.referenced_pages)
+            .into_iter()
+            .filter(|&(page, _)| page as usize >= shipped_pages)
+            .collect()
     }
 
     pub(in crate::tex) fn unfinished(&self) -> Option<Origin> {
@@ -397,7 +434,11 @@ impl State {
             PdfLinkTarget::GoToNumber(number) => {
                 self.reference(DestinationId::Numeric(*number), origin)?
             }
-            PdfLinkTarget::GoToRemote(_)
+            PdfLinkTarget::GoToPage(destination) => {
+                self.reference_page(destination.index, origin)?
+            }
+            PdfLinkTarget::GoToSourcePage { .. }
+            | PdfLinkTarget::GoToRemote(_)
             | PdfLinkTarget::ActionObject(_)
             | PdfLinkTarget::Uri(_)
             | PdfLinkTarget::Viewer(_) => {}
@@ -535,6 +576,7 @@ impl State {
             && self.structure_destinations.is_empty()
             && self.unresolved.is_empty()
             && self.unresolved_structures.is_empty()
+            && self.referenced_pages.is_empty()
             && self.budget.payload_bytes == 0
             && self.budget.annotations == 0
     }

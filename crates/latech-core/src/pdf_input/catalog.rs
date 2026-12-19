@@ -239,6 +239,9 @@ fn direct_open_action(value: &Value) -> PdfResult<(OpenAction, bool)> {
                             source_page_destination(values, "PDF catalog /OpenAction /D")?;
                         destination = Some(GoToSourceDestination::PageSource { source, view });
                     }
+                    (b"D", Value::String(name)) if !name.is_empty() => {
+                        destination = Some(GoToSourceDestination::Named(Rc::clone(name)));
+                    }
                     (b"SD", Value::Array(values)) => {
                         let Some((element, operands)) = values.split_first() else {
                             return Err(
@@ -261,7 +264,7 @@ fn direct_open_action(value: &Value) -> PdfResult<(OpenAction, bool)> {
                 return Err("PDF catalog /OpenAction requires /S /GoTo".into());
             }
             let destination = destination
-                .ok_or("PDF catalog /OpenAction requires a page destination array /D")?;
+                .ok_or("PDF catalog /OpenAction requires a page destination array or named /D")?;
             Ok((
                 OpenAction::GoToSource {
                     has_type,

@@ -1,0 +1,630 @@
+use latech_core::{
+    PdfDestinationKey, PdfLinkTarget, PdfOutline, PdfOutlineTarget, ShippedPage, ShippedPdfMark,
+    TexEngine, TexInputMode,
+};
+use latech_pdf::execute_source;
+use std::collections::BTreeMap;
+
+fn engine(source: &str) -> TexEngine<'_> {
+    let mut engine = TexEngine::new_initialization(source);
+    engine.set_input_mode(TexInputMode::ClassicBytes).unwrap();
+    engine.enable_pdftex_compatibility().unwrap();
+    engine.enable_source_typesetting().unwrap();
+    engine
+}
+
+struct Execution {
+    pages: Vec<ShippedPage>,
+    outlines: Vec<PdfOutline>,
+    catalog: Option<Box<latech_core::pdf_catalog::PdfCatalog>>,
+    warnings: Vec<String>,
+}
+
+fn execute(source: &str) -> Execution {
+    let mut engine = engine(source);
+    loop {
+        match engine.next() {
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(error) => panic!("source execution failed: {}", error.message),
+        }
+    }
+    let outlines = engine.take_pdf_outlines();
+    let catalog = engine.take_pdf_catalog();
+    let pages = engine.take_shipped_pages();
+    let warnings = engine
+        .take_source_map()
+        .warnings
+        .into_iter()
+        .map(|warning| warning.message)
+        .collect();
+    Execution {
+        pages,
+        outlines,
+        catalog,
+        warnings,
+    }
+}
+
+fn execution_error(source: &str) -> String {
+    let mut engine = engine(source);
+    loop {
+        match engine.next() {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("expected source error"),
+            Err(error) => return error.message,
+        }
+    }
+}
+
+fn render(source: &str) -> Vec<u8> {
+    let mut engine = engine(source);
+    let mut job = execute_source(&mut engine).expect("source execution");
+    job.pages
+        .render(&[], Default::default())
+        .expect("source PDF rendering")
+}
+
+fn render_error(source: &str) -> String {
+    let mut engine = engine(source);
+    let mut job = execute_source(&mut engine).expect("source execution");
+    job.pages
+        .render(&[], Default::default())
+        .expect_err("expected render failure")
+}
+
+fn parse_pdf_objects(pdf: &[u8]) -> BTreeMap<u32, String> {
+    let text = String::from_utf8_lossy(pdf);
+    let mut objects = BTreeMap::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let Some(id) = line
+            .strip_suffix(" 0 obj")
+            .and_then(|id| id.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let mut body = String::new();
+        for line in lines.by_ref() {
+            if line == "endobj" {
+                break;
+            }
+            body.push_str(line);
+            body.push('\n');
+        }
+        objects.insert(id, body);
+    }
+    objects
+}
+
+fn parse_reference_after(text: &str, marker: &str) -> u32 {
+    let rest = text
+        .split_once(marker)
+        .unwrap_or_else(|| panic!("missing {marker:?} in {text}"))
+        .1
+        .trim_start();
+    let digits = rest
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(rest.len());
+    let id = rest[..digits].parse().expect("PDF reference number");
+    assert!(rest[digits..].trim_start().starts_with("0 R"));
+    id
+}
+
+fn page_ids(objects: &BTreeMap<u32, String>) -> Vec<u32> {
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog object");
+    let root = parse_reference_after(catalog, "/Pages ");
+    let mut pages = Vec::new();
+    collect_pages(objects, root, &mut pages);
+    pages
+}
+
+fn collect_pages(objects: &BTreeMap<u32, String>, id: u32, pages: &mut Vec<u32>) {
+    let body = objects.get(&id).expect("page tree object");
+    if body.contains("/Type /Pages") {
+        let rest = body
+            .split_once("/Kids [")
+            .unwrap_or_else(|| panic!("missing /Kids in page tree {id}"))
+            .1;
+        let end = rest.find(']').expect("unterminated page kids");
+        for window in rest[..end]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .windows(3)
+        {
+            if window[1] == "0" && window[2] == "R" {
+                collect_pages(objects, window[0].parse().expect("page id"), pages);
+            }
+        }
+    } else {
+        pages.push(id);
+    }
+}
+
+fn links(page: &ShippedPage) -> Vec<&latech_core::PdfLink> {
+    page.pdf_marks()
+        .iter()
+        .filter_map(|mark| match mark {
+            ShippedPdfMark::Link { link, .. } => Some(link.as_ref()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn annotations(objects: &BTreeMap<u32, String>, page: u32) -> Vec<u32> {
+    let body = &objects[&page];
+    let Some(rest) = body.split_once("/Annots [").map(|(_, rest)| rest) else {
+        return Vec::new();
+    };
+    let end = rest.find(']').expect("unterminated annotations");
+    rest[..end]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .windows(3)
+        .filter_map(|window| {
+            (window[1] == "0" && window[2] == "R")
+                .then(|| window[0].parse::<u32>().ok())
+                .flatten()
+        })
+        .collect()
+}
+
+fn outline_objects(objects: &BTreeMap<u32, String>) -> Vec<u32> {
+    let Some(root) = objects
+        .values()
+        .find(|body| body.contains("/Type /Outlines"))
+    else {
+        return Vec::new();
+    };
+    let mut result = Vec::new();
+    let mut next = Some(parse_reference_after(root, "/First "));
+    while let Some(id) = next {
+        result.push(id);
+        next = objects[&id]
+            .find("/Next ")
+            .map(|_| parse_reference_after(&objects[&id], "/Next "));
+    }
+    result
+}
+
+#[test]
+fn local_goto_page_links_and_outlines_emit_page_destinations() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\pdfhorigin=72bp \pdfvorigin=72bp
+\def\space{ }
+\pdfobj reserveobjnum \edef\root{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\elem{\the\pdflastobj}
+\immediate\pdfobj useobjnum \root {<< /Type /StructTreeRoot >>}
+\immediate\pdfobj useobjnum \elem {<< /Type /StructElem /S /Document /P \root\space 0 R >>}
+\edef\pagetwo{\pdfpageref 2}
+\shipout\hbox{\pdfdest struct \elem name{sd} fit
+  \pdfdest name{named} fit
+  \pdfstartlink goto struct name{sd} page 2 {/FitV 40}\vrule width 10pt height 4pt\pdfendlink
+  \pdfstartlink attr{/A << /S /GoTo /D [\pagetwo\space 0 R /FitH 75] >>} user{}
+    \vrule width 10pt height 4pt\pdfendlink
+  \vrule width 1pt height 1pt}
+\shipout\hbox{second
+  \pdfstartlink goto page 1 {/FitH 100}\vrule width 10pt height 4pt\pdfendlink
+  \pdfstartlink user{/Subtype /Link /A << /Type /Action /S /GoTo /D (named) >>}
+    \vrule width 10pt height 4pt\pdfendlink
+  \pdfstartlink attr{/Border [0 0 1] /A << /S /GoTo /D (named) >>} user{}
+    \vrule width 10pt height 4pt\pdfendlink
+  \vrule width 1pt height 1pt}
+\shipout\hbox{third
+  \pdfstartlink goto page 2 {/XYZ 10 20 null}\vrule width 10pt height 4pt\pdfendlink
+  \pdfstartlink goto page 3 {/FitB}\vrule width 10pt height 4pt\pdfendlink
+  \vrule width 1pt height 1pt}
+\pdfoutline goto page 2 {/FitH 50} count 0 {Page Two}
+\pdfoutline goto page 1 {/XYZ null 100 150} count 0 {Page One}
+\pdfoutline goto struct name{sd} page 2 {/Fit} count 0 {Struct Page}
+\end"#;
+    let execution = execute(source);
+    assert!(
+        execution.warnings.is_empty(),
+        "unexpected warnings: {:?}",
+        execution.warnings
+    );
+    assert_eq!(execution.pages.len(), 3);
+
+    let first = links(&execution.pages[0]);
+    assert_eq!(first.len(), 2);
+    let PdfLinkTarget::GoToPage(destination) = &first[0].target else {
+        panic!("expected local page action");
+    };
+    assert_eq!(destination.index, 1);
+    assert_eq!(destination.view.encoded(), b"/FitV 40");
+    let sd_key = PdfDestinationKey::Named(b"sd".to_vec().into());
+    assert_eq!(first[0].structure.as_ref(), Some(&sd_key));
+    assert!(matches!(
+        &first[1].target,
+        PdfLinkTarget::GoToSourcePage { source, view }
+            if *source > 0 && view.encoded() == b"/FitH 75"
+    ));
+
+    let second = links(&execution.pages[1]);
+    assert_eq!(second.len(), 3);
+    let PdfLinkTarget::GoToPage(destination) = &second[0].target else {
+        panic!("expected backward local page action");
+    };
+    assert_eq!(destination.index, 0);
+    assert_eq!(destination.view.encoded(), b"/FitH 100");
+    assert!(matches!(
+        &second[1].target,
+        PdfLinkTarget::GoTo(name) if name.as_ref() == b"named"
+    ));
+    assert!(matches!(
+        &second[2].target,
+        PdfLinkTarget::GoTo(name) if name.as_ref() == b"named"
+    ));
+    assert_eq!(second[2].border, Some([0.0, 0.0, 1.0]));
+
+    let third = links(&execution.pages[2]);
+    assert_eq!(third.len(), 2);
+    let PdfLinkTarget::GoToPage(destination) = &third[0].target else {
+        panic!("expected local page action");
+    };
+    assert_eq!(destination.index, 1);
+    assert_eq!(destination.view.encoded(), b"/XYZ 10 20 null");
+    let PdfLinkTarget::GoToPage(destination) = &third[1].target else {
+        panic!("expected self local page action");
+    };
+    assert_eq!(destination.index, 2);
+    assert_eq!(destination.view.encoded(), b"/FitB");
+
+    assert_eq!(execution.outlines.len(), 3);
+    let PdfOutlineTarget::Page(destination) = &execution.outlines[0].target else {
+        panic!("expected page outline");
+    };
+    assert_eq!(destination.index, 1);
+    assert_eq!(destination.view.encoded(), b"/FitH 50");
+    let PdfOutlineTarget::Page(destination) = &execution.outlines[1].target else {
+        panic!("expected page outline");
+    };
+    assert_eq!(destination.index, 0);
+    assert_eq!(destination.view.encoded(), b"/XYZ null 100 150");
+    let PdfOutlineTarget::Page(destination) = &execution.outlines[2].target else {
+        panic!("expected structure page outline");
+    };
+    assert_eq!(destination.index, 1);
+    assert_eq!(destination.view.encoded(), b"/Fit");
+    assert_eq!(execution.outlines[2].structure.as_ref(), Some(&sd_key));
+
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    assert_eq!(pages.len(), 3);
+
+    let page_one_annots = annotations(&objects, pages[0]);
+    assert_eq!(page_one_annots.len(), 2);
+    let first_action = &objects[&page_one_annots[0]];
+    assert!(
+        first_action.contains(&format!(
+            "/A << /S /GoTo /D [{} 0 R /FitV 40] /SD ",
+            pages[1]
+        )),
+        "{first_action}"
+    );
+    let structure_destination = parse_reference_after(first_action, "/SD ");
+    assert!(objects[&structure_destination].contains("/Fit"));
+    assert!(
+        objects[&page_one_annots[1]]
+            .contains(&format!("/A << /S /GoTo /D [{} 0 R /FitH 75] >>", pages[1])),
+        "{}",
+        objects[&page_one_annots[1]]
+    );
+
+    let page_two_annots = annotations(&objects, pages[1]);
+    assert_eq!(page_two_annots.len(), 3);
+    assert!(
+        objects[&page_two_annots[0]].contains(&format!(
+            "/A << /S /GoTo /D [{} 0 R /FitH 100] >>",
+            pages[0]
+        )),
+        "{}",
+        objects[&page_two_annots[0]]
+    );
+    for id in &page_two_annots[1..] {
+        assert!(
+            objects[id].contains("/A << /S /GoTo /D <6E616D6564> >>"),
+            "{}",
+            objects[id]
+        );
+    }
+
+    let page_three_annots = annotations(&objects, pages[2]);
+    assert_eq!(page_three_annots.len(), 2);
+    assert!(
+        objects[&page_three_annots[0]].contains(&format!(
+            "/A << /S /GoTo /D [{} 0 R /XYZ 10 20 null] >>",
+            pages[1]
+        )),
+        "{}",
+        objects[&page_three_annots[0]]
+    );
+    assert!(
+        objects[&page_three_annots[1]]
+            .contains(&format!("/A << /S /GoTo /D [{} 0 R /FitB] >>", pages[2])),
+        "{}",
+        objects[&page_three_annots[1]]
+    );
+
+    let outlines = outline_objects(&objects);
+    assert_eq!(outlines.len(), 3);
+    assert!(
+        objects[&outlines[0]]
+            .contains(&format!("/A << /S /GoTo /D [{} 0 R /FitH 50] >>", pages[1])),
+        "{}",
+        objects[&outlines[0]]
+    );
+    assert!(
+        objects[&outlines[1]].contains(&format!(
+            "/A << /S /GoTo /D [{} 0 R /XYZ null 100 150] >>",
+            pages[0]
+        )),
+        "{}",
+        objects[&outlines[1]]
+    );
+    assert!(
+        objects[&outlines[2]].contains(&format!("/A << /S /GoTo /D [{} 0 R /Fit] /SD ", pages[1])),
+        "{}",
+        objects[&outlines[2]]
+    );
+    assert_eq!(
+        parse_reference_after(&objects[&outlines[2]], "/SD "),
+        structure_destination
+    );
+}
+
+#[test]
+fn direct_goto_named_actions_and_open_action_are_supported() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\shipout\hbox{\pdfdest name{start} fit \pdfstartlink attr{/A << /Type /Action /S /GoTo /D (start) >>} user{} \vrule width 10pt height 4pt\pdfendlink}
+\shipout\hbox{second \vrule width 1pt height 1pt}
+\pdfcatalog{/OpenAction << /Type /Action /S /GoTo /D (start) >>}
+\end"#;
+    let execution = execute(source);
+    assert!(
+        execution.warnings.is_empty(),
+        "unexpected warnings: {:?}",
+        execution.warnings
+    );
+    assert!(matches!(
+        execution
+            .catalog
+            .as_deref()
+            .and_then(|catalog| catalog.open_action.as_ref()),
+        Some(latech_core::pdf_catalog::OpenAction::GoToSource {
+            has_type: true,
+            destination: latech_core::pdf_catalog::GoToSourceDestination::Named(name),
+            structure: None,
+        }) if name.as_ref() == b"start"
+    ));
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let page_annots = annotations(&objects, pages[0]);
+    assert_eq!(page_annots.len(), 1);
+    assert!(
+        objects[&page_annots[0]].contains("/A << /S /GoTo /D <7374617274> >>"),
+        "{}",
+        objects[&page_annots[0]]
+    );
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog");
+    assert!(
+        catalog.contains("/OpenAction << /Type /Action /S /GoTo /D <7374617274> >>"),
+        "{catalog}"
+    );
+}
+
+#[test]
+fn direct_goto_action_dictionaries_validate_destinations_and_references() {
+    let base = "\\catcode123=1 \\catcode125=2 \\pdfoutput=1 \\def\\space{ }\n";
+    for (body, expected) in [
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype/Link /A << /S /GoTo >>}\vrule width 1pt\pdfendlink}",
+            "PDF GoTo action requires a destination /D",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype/Link /A << /S /GoTo /D () >>}\vrule width 1pt\pdfendlink}",
+            "unsupported or invalid PDF GoTo action dictionary entry /D",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype/Link /A << /S /GoTo /D /start >>}\vrule width 1pt\pdfendlink}",
+            "unsupported or invalid PDF GoTo action dictionary entry /D",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype/Link /A << /S /GoTo /D 1 >>}\vrule width 1pt\pdfendlink}",
+            "unsupported or invalid PDF GoTo action dictionary entry /D",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype/Link /A << /S /GoTo /D [1 0 R] >>}\vrule width 1pt\pdfendlink}",
+            "PDF GoTo action /D requires a PDF view",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype/Link /A << /S /GoTo /D [0 /Fit] >>}\vrule width 1pt\pdfendlink}",
+            "PDF GoTo action /D requires a page reference",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype/Link /A << /S /GoTo /D [1 1 R /Fit] >>}\vrule width 1pt\pdfendlink}",
+            "PDF GoTo action /D page reference requires generation zero",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype/Link /A << /S /GoTo /D [1 0 R /Bogus] >>}\vrule width 1pt\pdfendlink}",
+            "unsupported PDF opening view /Bogus",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype/Link /A << /S /GoTo /D (start) /SD [1 0 R /Fit] >>}\vrule width 1pt\pdfendlink}",
+            "unsupported or invalid PDF GoTo action dictionary entry /SD",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype/Link /A << /Type /Annot /S /GoTo /D (start) >>}\vrule width 1pt\pdfendlink}",
+            "PDF link action /Type requires /Action",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype/Link /A << /S /GoTo /D (start) /Bogus 1 >>}\vrule width 1pt\pdfendlink}",
+            "unsupported or invalid PDF GoTo action dictionary entry /Bogus",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink attr{/A << /S /GoTo /D () >>} user{}\vrule width 1pt\pdfendlink}",
+            "unsupported or invalid PDF GoTo action dictionary entry /D",
+        ),
+        (
+            r"\pdfcatalog{/OpenAction << /S /GoTo /D () >>}",
+            "unsupported or invalid PDF catalog /OpenAction dictionary",
+        ),
+        (
+            r"\pdfcatalog{/OpenAction << /S /GoTo /D /start >>}",
+            "unsupported or invalid PDF catalog /OpenAction dictionary",
+        ),
+    ] {
+        let source = format!("{base}{body}\\end");
+        let error = execution_error(&source);
+        assert!(error.contains(expected), "{body}: {error}");
+    }
+
+    let dangling_page = format!(
+        r"{base}\shipout\hbox{{\pdfstartlink attr{{/A << /S /GoTo /D [99 0 R /Fit] >>}} user{{}}\vrule width 1pt\pdfendlink}}\end"
+    );
+    let error = render_error(&dangling_page);
+    assert!(
+        error.contains("PDF GoTo action page reference 99 0 R has no shipped page"),
+        "{error}"
+    );
+
+    let indirect_goto = format!(
+        r"{base}\pdfobj reserveobjnum \edef\actionobj{{\the\pdflastobj}}
+\immediate\pdfobj useobjnum \actionobj {{<< /Type /Action /S /GoTo /D (start) >>}}
+\shipout\hbox{{\pdfstartlink attr{{/A \actionobj\space 0 R}} user{{}}\vrule width 1pt\pdfendlink}}
+\end"
+    );
+    let error = render_error(&indirect_goto);
+    assert!(
+        error.contains("PDF action reference") && error.contains("requires a /GoToR action"),
+        "{error}"
+    );
+}
+
+#[test]
+fn local_goto_page_validates_numbers_views_and_newwindow() {
+    let base = "\\catcode123=1 \\catcode125=2 \\pdfoutput=1\n";
+    for (body, expected) in [
+        (
+            r"\shipout\hbox{\pdfstartlink goto page 0 {/Fit}\vrule width 1pt\pdfendlink}",
+            "PDF page destination must be positive",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink goto page -1 {/Fit}\vrule width 1pt\pdfendlink}",
+            "PDF page destination must be positive",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink goto page 1 {/Bogus}\vrule width 1pt\pdfendlink}",
+            "PDF page destination: unsupported PDF opening view /Bogus",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink goto page 1 {}\vrule width 1pt\pdfendlink}",
+            "PDF page destination",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink goto page 1 {/Fit} newwindow\vrule width 1pt\pdfendlink}",
+            "newwindow options require a file action",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink goto page 1 {/Fit} nonewwindow\vrule width 1pt\pdfendlink}",
+            "newwindow options require a file action",
+        ),
+        (
+            r"\pdfoutline goto page 0 {/Fit} count 0 {Bad}",
+            "PDF page destination must be positive",
+        ),
+        (
+            r"\pdfoutline goto page 1 {/Bogus} count 0 {Bad}",
+            "PDF page destination: unsupported PDF opening view /Bogus",
+        ),
+    ] {
+        let source = format!("{base}{body}\\end");
+        let error = execution_error(&source);
+        assert!(error.contains(expected), "{body}: {error}");
+    }
+}
+
+#[test]
+fn missing_local_goto_pages_warn_once_and_use_first_page_fit() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\pdfhorigin=72bp \pdfvorigin=72bp
+\shipout\hbox{one
+  \pdfstartlink goto page 9 {/FitH 100}\vrule width 10pt height 4pt\pdfendlink
+  \pdfstartlink attr{/A << /S /GoTo /D (absent) >>} user{}
+    \vrule width 10pt height 4pt\pdfendlink
+  \vrule width 1pt height 1pt}
+\shipout\hbox{two \vrule width 1pt height 1pt}
+\pdfoutline goto page 9 {/XYZ 10 20 null} count 0 {Missing}
+\pdfoutline goto page 9 {/Fit} count 0 {Missing Two}
+\end"#;
+    let execution = execute(source);
+    assert_eq!(execution.warnings.len(), 2, "{:?}", execution.warnings);
+    assert!(
+        execution.warnings[0].contains("Page 9 has been referenced but does not exist!"),
+        "{:?}",
+        execution.warnings
+    );
+    assert!(
+        execution.warnings[1].contains("PDF destination \"absent\"")
+            && execution.warnings[1].contains("replaced by a fixed one"),
+        "{:?}",
+        execution.warnings
+    );
+
+    let first_links = links(&execution.pages[0]);
+    assert_eq!(first_links.len(), 2);
+    let PdfLinkTarget::GoToPage(destination) = &first_links[0].target else {
+        panic!("expected local page target");
+    };
+    assert_eq!(destination.index, 8);
+    assert_eq!(destination.view.encoded(), b"/FitH 100");
+    assert!(matches!(
+        &first_links[1].target,
+        PdfLinkTarget::GoTo(name) if name.as_ref() == b"absent"
+    ));
+    assert_eq!(execution.outlines.len(), 2);
+    assert!(matches!(
+        &execution.outlines[0].target,
+        PdfOutlineTarget::Page(destination)
+            if destination.index == 8 && destination.view.encoded() == b"/XYZ 10 20 null"
+    ));
+
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    assert_eq!(pages.len(), 2);
+    let expected = format!("/A << /S /GoTo /D [{} 0 R /Fit] >>", pages[0]);
+    let page_annots = annotations(&objects, pages[0]);
+    assert_eq!(page_annots.len(), 2);
+    assert!(
+        objects[&page_annots[0]].contains(&expected),
+        "{}",
+        objects[&page_annots[0]]
+    );
+    assert!(
+        objects[&page_annots[1]].contains("/A << /S /GoTo /D <616273656E74> >>"),
+        "{}",
+        objects[&page_annots[1]]
+    );
+    let names = objects
+        .values()
+        .find(|body| body.contains("/Names ["))
+        .expect("named destination tree");
+    assert!(names.contains("<616273656E74>"), "{names}");
+    let outlines = outline_objects(&objects);
+    assert_eq!(outlines.len(), 2);
+    for id in outlines {
+        assert!(objects[&id].contains(&expected), "{}", objects[&id]);
+    }
+}

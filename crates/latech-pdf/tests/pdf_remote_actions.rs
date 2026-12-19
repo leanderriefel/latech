@@ -261,8 +261,8 @@ fn remote_file_actions_validate_file_identifiers_and_destinations() {
             "newwindow options require a file action",
         ),
         (
-            r"\shipout\hbox{\pdfstartlink goto page 1 {/Fit}\vrule width 1pt\pdfendlink}",
-            "goto page is only supported with a file action",
+            r"\shipout\hbox{\pdfstartlink goto page 0 {/Fit}\vrule width 1pt\pdfendlink}",
+            "must be positive",
         ),
         (
             r"\shipout\hbox{\pdfstartlink user{/Subtype/Link /A << /S /GoToR /F (x) >>}\vrule width 1pt\pdfendlink}",

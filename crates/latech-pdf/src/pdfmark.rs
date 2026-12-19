@@ -13,7 +13,7 @@ pub(super) use catalog::{
     DocumentLanguage, GoToAction, GoToDestination, OpenAction, PageMode, StructureDestination,
     StructureTarget,
 };
-use latech_core::{PdfDestinationKey, PdfRemoteFile, pdf_catalog::StartView};
+use latech_core::{PdfDestinationKey, PdfPageDestination, PdfRemoteFile, pdf_catalog::StartView};
 use structure::{CatalogLinks, ObjectName, StructureMark, StructureTree};
 
 #[derive(Default)]
@@ -143,6 +143,8 @@ pub(super) enum LinkTarget {
     Uri(Vec<u8>),
     GoTo(Vec<u8>),
     GoToNumber(u32),
+    GoToPage(PdfPageDestination),
+    GoToSourcePage { source: u32, view: StartView },
     GoToRemote(RemoteTarget),
     ActionObject(u32),
     Viewer(latech_core::PdfViewerAction),
@@ -204,6 +206,7 @@ impl LinkTarget {
     fn write(
         &self,
         body: &mut Vec<u8>,
+        pages: &[(u32, u32)],
         destinations: &BTreeMap<Vec<u8>, Destination>,
         numeric_objects: &BTreeMap<u32, u32>,
         structure_id: Option<u32>,
@@ -256,6 +259,26 @@ impl LinkTarget {
                 body.extend_from_slice(b" /A << /S /GoTo /D ");
                 put!(body, "{id} 0 R");
                 write_structure(body);
+                body.extend_from_slice(b" >>");
+            }
+            LinkTarget::GoToPage(destination) => {
+                body.extend_from_slice(b" /A << /S /GoTo /D ");
+                write_pdf_page_destination(
+                    body,
+                    destination.index as usize,
+                    &destination.view,
+                    pages,
+                )?;
+                write_structure(body);
+                body.extend_from_slice(b" >>");
+            }
+            LinkTarget::GoToSourcePage { source, view } => {
+                require_no_structure()?;
+                let index = objects.page_index(*source).ok_or_else(|| {
+                    format!("PDF GoTo action page reference {source} 0 R has no shipped page")
+                })?;
+                body.extend_from_slice(b" /A << /S /GoTo /D ");
+                write_pdf_page_destination(body, index, view, pages)?;
                 body.extend_from_slice(b" >>");
             }
             LinkTarget::ActionObject(source) => {
@@ -618,6 +641,7 @@ impl MarkWriter {
                 .transpose()?;
             link.target.write(
                 &mut body,
+                pages,
                 &self.destinations,
                 &numeric_objects,
                 structure_id,
@@ -676,6 +700,7 @@ impl MarkWriter {
                 &mut pdf,
                 next,
                 &self.outlines,
+                pages,
                 &self.destinations,
                 &numeric_objects,
                 &structure_destination_ids,
@@ -729,6 +754,30 @@ fn destination_label(key: &PdfDestinationKey) -> String {
             format!("name{:?}", String::from_utf8_lossy(name))
         }
         PdfDestinationKey::Numeric(number) => format!("num{number}"),
+    }
+}
+
+fn write_pdf_page_destination(
+    out: &mut Vec<u8>,
+    page_index: usize,
+    view: &StartView,
+    pages: &[(u32, u32)],
+) -> Result<(), String> {
+    match pages.get(page_index) {
+        Some(&(id, _)) => {
+            View::Start(view.clone()).write_on(out, id);
+            Ok(())
+        }
+        None => {
+            let &(id, _) = pages.first().ok_or_else(|| {
+                format!(
+                    "PDF page destination references missing page {} with no shipped pages",
+                    page_index + 1
+                )
+            })?;
+            View::Fit.write_on(out, id);
+            Ok(())
+        }
     }
 }
 

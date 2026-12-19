@@ -72,6 +72,13 @@ pub(super) fn append(
                 let target = match &link.target {
                     PdfLinkTarget::GoTo(name) => LinkTarget::GoTo(name.to_vec()),
                     PdfLinkTarget::GoToNumber(number) => LinkTarget::GoToNumber(*number),
+                    PdfLinkTarget::GoToPage(destination) => {
+                        LinkTarget::GoToPage(destination.clone())
+                    }
+                    PdfLinkTarget::GoToSourcePage { source, view } => LinkTarget::GoToSourcePage {
+                        source: *source,
+                        view: view.clone(),
+                    },
                     PdfLinkTarget::GoToRemote(remote) => {
                         LinkTarget::GoToRemote(RemoteTarget::from_core(remote))
                     }

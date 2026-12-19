@@ -335,14 +335,20 @@ destination warns and becomes a shared fixed `/Fit` destination using the
 first page, matching pdfTeX.
 
 `\pdfstartlink` and `\pdfendlink` place clickable rectangles across lines and
-pages, with the current `\pdflinkmargin`. Supported actions include named and
-numeric jumps (`goto name{target}` and `goto num number`) and HTTP, HTTPS and
-mail links. Numeric references accept positive 32-bit TeX integers up to
-2147483647; a missing reference warns and becomes a shared fixed `/Fit`
-destination on the first page, matching pdfTeX. Beamer's navigation bar uses
-four named viewer commands. Latech writes `GoToPage`, `GoBack`, `Find` and
-`GoForward` as `/Named` actions. Their behavior depends on the viewer. Other
-viewer commands and chained actions are rejected.
+pages, with the current `\pdflinkmargin`. Supported actions include named,
+numeric and local page jumps (`goto name{target}`, `goto num number` and
+`goto page number {view}`) and HTTP, HTTPS and mail links. Numeric references
+accept positive 32-bit TeX integers up to 2147483647; a missing reference
+warns and becomes a shared fixed `/Fit` destination on the first page,
+matching pdfTeX. `goto page` accepts a positive one-based TeX page number and
+a standard opening view (`XYZ`, `Fit`, `FitB`, `FitH`, `FitV`, `FitBH`,
+`FitBV` or `FitR`). The writer resolves the physical page to a page reference
+array in `/D`, including forward references. A page beyond the shipped pages
+warns with pdfTeX's page warning and falls back to a `/Fit` destination on the
+first page. Beamer's navigation bar uses four named viewer commands. Latech
+writes `GoToPage`, `GoBack`, `Find` and `GoForward` as `/Named` actions. Their
+behavior depends on the viewer. Other viewer commands and chained actions are
+rejected.
 Destination views include XYZ, Fit, FitB, FitH, FitV, FitBH and FitBV.
 `\pdfdest name{target} fitr` and `\pdfdest num number fitr` also accept
 optional `width`, `height` and `depth` dimensions, in any order. The `/FitR`
@@ -353,10 +359,11 @@ width to its right edge, and distance to its top and bottom edges.
 shrinks `/FitR` rectangles, and with an active `\pdfsetmatrix` it offsets the
 transformed point views, matching pdfTeX.
 `goto struct <name-or-num> <regular-target>` selects a structure destination
-for a `goto name` or `goto num` link, and `\pdfoutline goto struct ...` does
-the same for a bookmark. The regular target remains `/D`; the structure
-destination is shared as an indirect destination array and referenced by
-`/SD` in the GoTo action.
+for a `goto name`, `goto num` or local `goto page` link, and
+`\pdfoutline goto struct ...` does the same for a bookmark. The regular target
+remains `/D`; the structure destination is shared as an indirect destination
+array and referenced by `/SD` in the GoTo action. For a local page destination
+the order is `goto struct <name-or-num> page number {view}`.
 `goto file {path}` writes a `/GoToR` action with `/F` set to the PDF string
 file name. It accepts `name{target}`, a remote page destination
 `page number {view}` where the one-based TeX page number becomes a zero-based
@@ -366,16 +373,21 @@ standard opening-view grammar. `newwindow` and `nonewwindow` add
 `/NewWindow true` or `/NewWindow false`; they require `file`. Combining
 `file` and `num` is rejected because remote numeric destinations are
 ambiguous. `\pdfoutline goto file ...` accepts the same action. Local
-`goto page` actions remain unsupported.
+`goto page` without `file` emits a local `/GoTo` page action and accepts the
+same optional local `struct` form.
 PDF-management hyperref annotation attributes may also contain `/Subtype
 /Link`, `/Contents` (a PDF string), `/StructParent` (a nonnegative integer),
-and a direct `/A` URI, named, or `/GoToR` remote-file action dictionary. A
-`/GoToR` action accepts `/F` (a nonempty PDF string or generation-zero indirect
-reference to a FileSpec object), `/D` (a nonempty PDF string or
-`[page-index view]` array), optional `/SD` and `/NewWindow`, and optional
-`/Type /Action`. `user{}` may be empty when `/A` is supplied in the
-attributes; an explicit user dictionary containing `/Subtype /Link` and `/A`
-remains accepted, including the same `/GoToR` action.
+and a direct `/A` URI, named, local `/GoTo`, or `/GoToR` remote-file action
+dictionary. A local `/GoTo` action accepts `/D` as a nonempty PDF string
+naming a local destination or a `[<page-ref> <view>]` array whose first
+element is a generation-zero source page reference such as `\pdfpageref`;
+optional `/Type /Action` is accepted. A `/GoToR` action accepts `/F` (a
+nonempty PDF string or generation-zero indirect reference to a FileSpec
+object), `/D` (a nonempty PDF string or `[page-index view]` array), optional
+`/SD` and `/NewWindow`, and optional `/Type /Action`. `user{}` may be empty
+when `/A` is supplied in the attributes; an explicit user dictionary
+containing `/Subtype /Link` and `/A` remains accepted, including the same
+local `/GoTo` and `/GoToR` actions.
 `/A` may also be a generation-zero indirect object reference emitted by
 hyperref's PDF-management links. The writer relocates both the annotation
 action reference and action `/F` references to their final PDF object numbers.
@@ -383,11 +395,13 @@ The referenced action object must be a bounded `/GoToR` dictionary, and a
 referenced FileSpec object must be a dictionary with `/Type /Filespec` when
 present and a nonempty `/F` string. Dangling references, wrong generations,
 malformed actions or FileSpecs, other link attributes, `/Launch`, `/Thread`,
-chained actions and conflicting actions are rejected.
+chained actions, `/SD` inside direct `/GoTo` dictionaries, indirect non-GoToR
+action objects and conflicting actions are rejected.
 
-`\pdfoutline` bookmarks and `\pdfcatalog openaction` accept `goto num number`
-as well as named targets. `\pdfsetmatrix` transforms link rectangles and
-destinations for translation, scaling, rotation, reflection and nested
+`\pdfoutline` bookmarks and `\pdfcatalog openaction` accept `goto page number
+{view}`, `goto num number` and named targets. `\pdfsetmatrix` transforms link
+rectangles and destinations for translation, scaling, rotation, reflection
+and nested
 `\pdfsave` and `\pdfrestore` stacks, including `\pdflinkmargin` and
 `\pdfdestmargin`. Latech follows pdfTeX's annotation matrix and takes the
 axis-aligned bounds of the transformed corners rounded to scaled points. Point
@@ -398,11 +412,12 @@ rectangles or destinations, also matching pdfTeX. Arbitrary actions remain
 open. `\pdfcatalog` validates supported dictionary entries and opening actions
 before the writer emits them. Direct `/OpenAction` entries accept a page
 destination array `[<page-ref> /View]` or a bounded `/S /GoTo` dictionary with
-`/D` and optional `/SD` destination arrays. `/D` and `/SD` first elements must
-be generation-zero indirect references; `\pdfpageref` supplies page references
-and structure elements must be emitted `/StructElem` objects. `/SD` requires
-PDF 2.0, and the writer resolves both references through source object
-renumbering. Other opening action dictionaries remain unsupported.
+`/D` as a page reference array or a nonempty named destination string and
+optional `/SD` destination arrays. Page and `/SD` destination first elements
+must be generation-zero indirect references; `\pdfpageref` supplies page
+references and structure elements must be emitted `/StructElem` objects. `/SD`
+requires PDF 2.0, and the writer resolves both references through source
+object renumbering. Other opening action dictionaries remain unsupported.
 `\pdfinfo` supplies document information, including Unicode strings, explicit
 dates and the trapped flag. Later calls replace earlier values for the same
 key. Repeating a key inside one dictionary is an error. No current date is
@@ -633,8 +648,9 @@ structure opening action; Latech preserves those links when writing the tagged
 PDF, including hyperref PDF-management external-file links whose annotation
 `/A` points to an action object and whose `/GoToR` `/F` points to a FileSpec
 object. Remote-file `/GoToR` actions can carry an identifier string and view
-in their remote `/SD` array. A successful build alone cannot certify PDF/UA
-compliance.
+in their remote `/SD` array. Local page bookmarks and direct local `/GoTo`
+actions preserve page references and validated opening views. A successful
+build alone cannot certify PDF/UA compliance.
 
 Save this example as `tide.tex` and run `latech build tide.tex`.
 Use `pdfinfo -struct-text tide.pdf` to inspect the heading, paragraph,

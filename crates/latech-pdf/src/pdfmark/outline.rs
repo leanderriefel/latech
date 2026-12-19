@@ -15,6 +15,7 @@ impl MarkWriter {
             target: match &entry.target {
                 PdfOutlineTarget::Named(name) => LinkTarget::GoTo(name.to_vec()),
                 PdfOutlineTarget::Numeric(number) => LinkTarget::GoToNumber(*number),
+                PdfOutlineTarget::Page(destination) => LinkTarget::GoToPage(destination.clone()),
                 PdfOutlineTarget::Remote(remote) => {
                     LinkTarget::GoToRemote(RemoteTarget::from_core(remote))
                 }
@@ -77,10 +78,12 @@ fn hierarchy(entries: &[Outline]) -> Vec<Node> {
     nodes
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn write(
     pdf: &mut Pdf,
     next: &mut u32,
     entries: &[Outline],
+    pages: &[(u32, u32)],
     destinations: &BTreeMap<Vec<u8>, Destination>,
     numeric_objects: &BTreeMap<u32, u32>,
     structure_destinations: &BTreeMap<PdfDestinationKey, u32>,
@@ -113,6 +116,7 @@ pub(super) fn write(
                 .transpose()?;
             entry.target.write(
                 &mut body,
+                pages,
                 destinations,
                 numeric_objects,
                 structure_id,

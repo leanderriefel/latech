@@ -16,11 +16,23 @@ pub enum PdfDestinationKey {
 pub enum PdfLinkTarget {
     GoTo(Rc<[u8]>),
     GoToNumber(u32),
+    GoToPage(PdfPageDestination),
+    GoToSourcePage {
+        source: u32,
+        view: StartView,
+    },
     GoToRemote(PdfRemoteTarget),
     /// An indirect `/A <object> 0 R` reference validated by the PDF writer.
     ActionObject(u32),
     Uri(Rc<[u8]>),
     Viewer(PdfViewerAction),
+}
+
+#[derive(Clone, Debug)]
+pub struct PdfPageDestination {
+    /// Zero-based physical page index.
+    pub index: u32,
+    pub view: StartView,
 }
 
 #[derive(Clone, Debug)]
@@ -120,6 +132,7 @@ pub struct PdfOutline {
 pub enum PdfOutlineTarget {
     Named(Rc<[u8]>),
     Numeric(u32),
+    Page(PdfPageDestination),
     Remote(PdfRemoteTarget),
 }
 
@@ -324,6 +337,9 @@ pub(super) fn action_target(action: &Dictionary<SourceRef>) -> PdfResult<PdfLink
     if action.is_name(b"S", b"GoToR") {
         return remote_action(action);
     }
+    if action.is_name(b"S", b"GoTo") {
+        return goto_action(action);
+    }
     if action.entries().len() != 2 + usize::from(has_type) {
         return Err("unsupported PDF link action dictionary".into());
     }
@@ -336,7 +352,7 @@ pub(super) fn action_target(action: &Dictionary<SourceRef>) -> PdfResult<PdfLink
         return Ok(PdfLinkTarget::Viewer(viewer));
     }
     if !action.is_name(b"S", b"URI") {
-        return Err("unsupported PDF link action (expected /URI, /GoToR or /Named)".into());
+        return Err("unsupported PDF link action (expected /URI, /GoTo, /GoToR or /Named)".into());
     }
     let Some(Value::String(uri)) = action.get(b"URI") else {
         return Err("missing /URI string in PDF link action".into());
@@ -351,6 +367,41 @@ pub(super) fn action_target(action: &Dictionary<SourceRef>) -> PdfResult<PdfLink
         return Ok(PdfLinkTarget::Uri(Rc::clone(uri)));
     }
     Err("PDF link URI must be an ASCII http, https, or mailto URI".into())
+}
+
+fn goto_action(action: &Dictionary<SourceRef>) -> PdfResult<PdfLinkTarget> {
+    let mut destination = None;
+    let mut has_s = false;
+    for (key, value) in action.entries() {
+        match (key.as_ref(), value) {
+            (b"Type", Value::Name(name)) if name.as_ref() == b"Action" => {}
+            (b"S", Value::Name(name)) if name.as_ref() == b"GoTo" => has_s = true,
+            (b"D", Value::String(name)) if !name.is_empty() => {
+                destination = Some(PdfLinkTarget::GoTo(Rc::clone(name)));
+            }
+            (b"D", Value::Array(values)) => {
+                let Some((page, operands)) = values.split_first() else {
+                    return Err("PDF GoTo action /D requires a page reference and view".into());
+                };
+                let Value::Ref(reference) = page else {
+                    return Err("PDF GoTo action /D requires a page reference".into());
+                };
+                let source = source_object_ref(*reference, "PDF GoTo action /D page reference")?;
+                let view = StartView::from_values(operands, "PDF GoTo action /D")?;
+                destination = Some(PdfLinkTarget::GoToSourcePage { source, view });
+            }
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid PDF GoTo action dictionary entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    if !has_s {
+        return Err("unsupported or invalid PDF GoTo action".into());
+    }
+    destination.ok_or_else(|| "PDF GoTo action requires a destination /D".into())
 }
 
 pub(crate) fn remote_file_string(bytes: &[u8], budget: &mut Budget) -> PdfResult<Rc<[u8]>> {
