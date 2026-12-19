@@ -405,6 +405,28 @@ impl TexEngine<'_> {
             };
             first.pdf_marks.push(mark);
         }
+        for (target, origin) in self.page.pdf_links.take_unresolved_structures() {
+            self.queue_execution_warning(
+                origin,
+                format!(
+                    "PDF structure destination {} has been referenced but does not exist, replaced by a fixed one",
+                    target.warning_label()
+                ),
+            )?;
+            let first = self.page.shipped.first_mut().ok_or_else(|| {
+                self.source_map.error(
+                    origin,
+                    "missing first page for unresolved PDF structure destination",
+                )
+            })?;
+            first.pdf_marks.push(ShippedPdfMark::StructureDestination {
+                key: target,
+                target: super::pdf_links::PdfStructureDestinationTarget::FirstPage,
+                point_sp: [0, 0],
+                view: PdfDestinationView::Fit,
+                origin,
+            });
+        }
         Ok(())
     }
 
@@ -1318,7 +1340,12 @@ impl TexEngine<'_> {
                                 .end(&mut effects.links, depth, pen, transform)
                         }
                         Operation::Destination { .. } if doing_leaders => Ok(()),
-                        Operation::Destination { target, view } => {
+                        Operation::Destination {
+                            kind,
+                            target,
+                            structure,
+                            view,
+                        } => {
                             let defaults = if horizontal {
                                 let remaining = pen
                                     .checked_sub(coordinates.start())
@@ -1352,18 +1379,34 @@ impl TexEngine<'_> {
                             };
                             let view = view.resolve(defaults);
                             let transform = effects.link_transform;
-                            let inserted = self
-                                .page
-                                .pdf_links
-                                .destination(
-                                    &mut effects.links,
-                                    target.clone(),
-                                    coordinates.at(pen),
-                                    view,
-                                    *origin,
-                                    transform,
-                                )
-                                .map_err(|message| self.source_map.error(*origin, message))?;
+                            let point = coordinates.at(pen);
+                            let inserted = match kind {
+                                pdf_links::DestinationKind::Page => {
+                                    self.page.pdf_links.destination(
+                                        &mut effects.links,
+                                        target.clone(),
+                                        point,
+                                        view,
+                                        *origin,
+                                        transform,
+                                    )
+                                }
+                                pdf_links::DestinationKind::Structure => {
+                                    let spec = pdf_links::StructureDestinationSpec {
+                                        target: target.clone(),
+                                        object: structure.expect("structure destination object"),
+                                    };
+                                    self.page.pdf_links.structure_destination(
+                                        &mut effects.links,
+                                        &spec,
+                                        point,
+                                        view,
+                                        *origin,
+                                        transform,
+                                    )
+                                }
+                            }
+                            .map_err(|message| self.source_map.error(*origin, message))?;
                             if !inserted && self.count_value(PDF_SUPPRESS_WARNING_DUP_DEST) <= 0 {
                                 self.queue_execution_warning(*origin, target.duplicate_warning())?;
                             }

@@ -70,8 +70,12 @@ impl TexEngine<'_> {
                 self.source_map
                     .error(origin, format!(r"\pdfcatalog: {detail}"))
             })?;
-        if let Some(action) = action {
-            catalog.open_action = Some(action);
+        if let Some(action) = action
+            && catalog.open_action.replace(action).is_some()
+        {
+            return Err(self
+                .source_map
+                .error(origin, r"duplicate \pdfcatalog openaction"));
         }
         if let Some(metadata) = catalog.metadata {
             self.retain_special_trace(metadata.origin, origin)?;

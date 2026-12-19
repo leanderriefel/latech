@@ -207,6 +207,7 @@ impl SourceObjects {
                 .iter()
                 .map(|object| (object.id, &object.body))
                 .collect(),
+            page_sources: self.page_refs.clone(),
         })
     }
 }
@@ -239,6 +240,7 @@ pub(super) struct NumberedObjects<'a> {
     mask_groups: BTreeMap<u32, &'a PdfEntries>,
     mask_members: BTreeSet<*const ShippedForm>,
     by_id: BTreeMap<u32, &'a PdfObject>,
+    page_sources: BTreeMap<u32, usize>,
 }
 
 impl NumberedObjects<'_> {
@@ -280,6 +282,22 @@ impl NumberedObjects<'_> {
             .get(&id)
             .copied()
             .ok_or_else(|| unknown_reference(id))
+    }
+
+    pub(super) fn page_index(&self, source: u32) -> Option<usize> {
+        self.page_sources.get(&source).copied()
+    }
+
+    pub(super) fn resolve_structure_element(&self, source: u32) -> Result<u32, String> {
+        let Some(object) = self.by_id.get(&source) else {
+            return Err(unknown_reference(source));
+        };
+        if !object.is_structure_element() {
+            return Err(format!(
+                "PDF reference {source} 0 R does not describe an emitted /StructElem"
+            ));
+        }
+        self.resolve(source)
     }
 
     pub fn append(&self, out: &mut Vec<u8>, entries: Option<&PdfEntries>) -> Result<(), String> {

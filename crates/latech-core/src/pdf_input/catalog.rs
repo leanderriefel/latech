@@ -88,9 +88,34 @@ pub struct PageLabel {
 
 #[derive(Clone)]
 pub enum OpenAction {
-    Page { index: usize, view: StartView },
+    Page {
+        index: usize,
+        view: StartView,
+    },
     Named(Rc<[u8]>),
     Numeric(u32),
+    PageSource {
+        source: u32,
+        view: StartView,
+    },
+    GoToSource {
+        has_type: bool,
+        destination: GoToSourceDestination,
+        structure: Option<SourceStructureDestination>,
+    },
+}
+
+#[derive(Clone)]
+pub enum GoToSourceDestination {
+    PageSource { source: u32, view: StartView },
+    Named(Rc<[u8]>),
+    Numeric(u32),
+}
+
+#[derive(Clone)]
+pub struct SourceStructureDestination {
+    pub source: u32,
+    pub view: StartView,
 }
 
 #[derive(Clone)]
@@ -107,22 +132,48 @@ impl StartView {
         let Value::Name(name) = &kind else {
             return Err("expected a PDF view name".into());
         };
-        let count = match name.as_ref() {
-            b"Fit" | b"FitB" => 0,
-            b"FitH" | b"FitV" | b"FitBH" | b"FitBV" => 1,
-            b"XYZ" => 3,
-            b"FitR" => 4,
-            _ => {
-                return Err(format!(
-                    "unsupported PDF opening view /{}",
-                    String::from_utf8_lossy(name)
-                ));
-            }
+        let count = view_operand_count(name).ok_or_else(|| {
+            format!(
+                "unsupported PDF opening view /{}",
+                String::from_utf8_lossy(name)
+            )
+        })?;
+        let mut operands = Vec::with_capacity(count);
+        for _ in 0..count {
+            operands.push(syntax.value(budget)?);
+        }
+        if !syntax.at_end() {
+            return Err(syntax.error("unexpected text after PDF opening view"));
+        }
+        Self::from_parts(&kind, &operands)
+    }
+
+    fn from_values(values: &[Value], field: &str) -> PdfResult<Self> {
+        let Some((kind, operands)) = values.split_first() else {
+            return Err(format!("{field} requires a PDF view"));
+        };
+        let Value::Name(name) = kind else {
+            return Err(format!("{field} requires a PDF view name"));
+        };
+        let count = view_operand_count(name).ok_or_else(|| {
+            format!(
+                "unsupported PDF opening view /{}",
+                String::from_utf8_lossy(name)
+            )
+        })?;
+        if operands.len() != count {
+            return Err(format!("{field} has the wrong number of view operands"));
+        }
+        Self::from_parts(kind, operands)
+    }
+
+    fn from_parts(kind: &Value, operands: &[Value]) -> PdfResult<Self> {
+        let Value::Name(name) = kind else {
+            return Err("expected a PDF view name".into());
         };
         let mut view = Vec::new();
-        form::encode_value(&kind, no_reference, &mut view)?;
-        for index in 0..count {
-            let operand = syntax.value(budget)?;
+        form::encode_value(kind, no_reference, &mut view)?;
+        for (index, operand) in operands.iter().enumerate() {
             let valid = match operand {
                 Value::Null => name.as_ref() != b"FitR",
                 _ => operand.numeric().is_some_and(|number| {
@@ -134,12 +185,95 @@ impl StartView {
                 return Err("invalid PDF opening view coordinate or zoom".into());
             }
             view.push(b' ');
-            form::encode_value(&operand, no_reference, &mut view)?;
-        }
-        if !syntax.at_end() {
-            return Err(syntax.error("unexpected text after PDF opening view"));
+            form::encode_value(operand, no_reference, &mut view)?;
         }
         Ok(Self(view.into()))
+    }
+}
+
+fn view_operand_count(name: &[u8]) -> Option<usize> {
+    match name {
+        b"Fit" | b"FitB" => Some(0),
+        b"FitH" | b"FitV" | b"FitBH" | b"FitBV" => Some(1),
+        b"XYZ" => Some(3),
+        b"FitR" => Some(4),
+        _ => None,
+    }
+}
+
+fn source_reference(value: &Value, field: &str) -> PdfResult<u32> {
+    match value {
+        Value::Ref(reference) if reference.generation == 0 => Ok(reference.number),
+        Value::Ref(_) => Err(format!("{field} requires generation zero")),
+        _ => Err(format!("{field} requires an indirect reference")),
+    }
+}
+
+fn source_page_destination(values: &[Value], field: &str) -> PdfResult<(u32, StartView)> {
+    let Some((page, operands)) = values.split_first() else {
+        return Err(format!("{field} requires a page reference and view"));
+    };
+    let source = source_reference(page, field)?;
+    let view = StartView::from_values(operands, field)?;
+    Ok((source, view))
+}
+
+fn direct_open_action(value: &Value) -> PdfResult<(OpenAction, bool)> {
+    match value {
+        Value::Array(values) => {
+            let (source, view) = source_page_destination(values, "PDF catalog /OpenAction")?;
+            Ok((OpenAction::PageSource { source, view }, false))
+        }
+        Value::Dict(action) => {
+            let mut has_type = false;
+            let mut destination = None;
+            let mut structure = None;
+            for (key, value) in action.entries() {
+                match (key.as_ref(), value) {
+                    (b"Type", Value::Name(name)) if name.as_ref() == b"Action" => {
+                        has_type = true;
+                    }
+                    (b"S", Value::Name(name)) if name.as_ref() == b"GoTo" => {}
+                    (b"D", Value::Array(values)) => {
+                        let (source, view) =
+                            source_page_destination(values, "PDF catalog /OpenAction /D")?;
+                        destination = Some(GoToSourceDestination::PageSource { source, view });
+                    }
+                    (b"SD", Value::Array(values)) => {
+                        let Some((element, operands)) = values.split_first() else {
+                            return Err(
+                                "PDF catalog /OpenAction /SD requires a structure element and view"
+                                    .into(),
+                            );
+                        };
+                        let source = source_reference(element, "PDF catalog /OpenAction /SD")?;
+                        let view = StartView::from_values(operands, "PDF catalog /OpenAction /SD")?;
+                        structure = Some(SourceStructureDestination { source, view });
+                    }
+                    _ => {
+                        return Err(
+                            "unsupported or invalid PDF catalog /OpenAction dictionary".into()
+                        );
+                    }
+                }
+            }
+            if !action.is_name(b"S", b"GoTo") {
+                return Err("PDF catalog /OpenAction requires /S /GoTo".into());
+            }
+            let destination = destination
+                .ok_or("PDF catalog /OpenAction requires a page destination array /D")?;
+            Ok((
+                OpenAction::GoToSource {
+                    has_type,
+                    destination,
+                    structure: structure.clone(),
+                },
+                structure.is_some(),
+            ))
+        }
+        _ => Err(
+            "PDF catalog /OpenAction requires a page destination array or /GoTo dictionary".into(),
+        ),
     }
 }
 
@@ -250,6 +384,17 @@ impl PdfCatalog {
                     for (field, setting) in preferences.entries() {
                         self.require(viewer_preference(field, setting)?);
                     }
+                }
+                (b"OpenAction", value) => {
+                    if self.open_action.is_some() {
+                        return Err(duplicate());
+                    }
+                    let (action, requires_pdf_20) = direct_open_action(value)?;
+                    if requires_pdf_20 {
+                        self.require(PdfVersion::V2_0);
+                    }
+                    self.open_action = Some(action);
+                    continue;
                 }
                 _ => return Err(invalid()),
             }

@@ -1,6 +1,10 @@
 //! pdfTeX counts immediate children in preorder. PDF counts the descendants
 //! visible when an item opens, including the sign of its initial open state.
-use super::{Destination, LinkTarget, MarkWriter, Outline, Pdf, allocate_id, numbers, string};
+use super::{
+    Destination, LinkTarget, MarkWriter, Outline, Pdf, allocate_id, destination_label, numbers,
+    string,
+};
+use latech_core::PdfDestinationKey;
 use std::collections::BTreeMap;
 use std::io::Write;
 
@@ -12,6 +16,7 @@ impl MarkWriter {
                 Some(number) => LinkTarget::GoToNumber(number),
                 None => LinkTarget::GoTo(entry.target.to_vec()),
             },
+            structure: entry.structure.clone(),
             count: entry.count,
             color: entry.color,
             flags: entry.flags,
@@ -75,6 +80,7 @@ pub(super) fn write(
     entries: &[Outline],
     destinations: &BTreeMap<Vec<u8>, Destination>,
     numeric_objects: &BTreeMap<u32, u32>,
+    structure_destinations: &BTreeMap<PdfDestinationKey, u32>,
 ) -> Result<u32, String> {
     let nodes = hierarchy(entries);
     let ids = (0..nodes.len())
@@ -89,9 +95,21 @@ pub(super) fn write(
             let entry = &entries[index - 1];
             put!(body, "<< /Parent {} 0 R /Title ", ids[node.parent]);
             string(&mut body, &entry.title);
+            let structure_id = entry
+                .structure
+                .as_ref()
+                .map(|key| {
+                    structure_destinations.get(key).copied().ok_or_else(|| {
+                        format!(
+                            "undefined PDF structure destination {}",
+                            destination_label(key)
+                        )
+                    })
+                })
+                .transpose()?;
             entry
                 .target
-                .write(&mut body, destinations, numeric_objects)?;
+                .write(&mut body, destinations, numeric_objects, structure_id)?;
             if let Some(flags) = entry.flags {
                 put!(body, " /F {flags}");
             }

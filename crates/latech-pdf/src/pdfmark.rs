@@ -11,7 +11,9 @@ pub(crate) mod structure;
 pub(crate) mod text;
 pub(super) use catalog::{
     DocumentLanguage, GoToAction, GoToDestination, OpenAction, PageMode, StructureDestination,
+    StructureTarget,
 };
+use latech_core::PdfDestinationKey;
 use structure::{CatalogLinks, ObjectName, StructureMark, StructureTree};
 
 #[derive(Default)]
@@ -99,11 +101,22 @@ pub(super) enum PdfMark {
     Link(Link),
     Destination(Vec<u8>, Destination),
     NumericDestination(u32, Destination),
+    StructureDestination {
+        key: PdfDestinationKey,
+        target: StructureDestinationTarget,
+        view: View,
+    },
     Outline(Outline),
     Info(BTreeMap<&'static str, Vec<u8>>),
     DocumentView(DocumentView),
     Catalog(CatalogMark),
     Structure(StructureMark),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum StructureDestinationTarget {
+    SourceObject(u32),
+    Page(usize),
 }
 
 pub(super) struct Link {
@@ -113,7 +126,10 @@ pub(super) struct Link {
     pub color: Option<[f64; 3]>,
     pub highlight: Option<&'static str>,
     pub flags: Option<u32>,
+    pub contents: Option<Vec<u8>>,
+    pub struct_parent: Option<u32>,
     pub target: LinkTarget,
+    pub structure: Option<PdfDestinationKey>,
     pub annotation: Option<NamedAnnotation>,
 }
 
@@ -136,18 +152,34 @@ impl LinkTarget {
         body: &mut Vec<u8>,
         destinations: &BTreeMap<Vec<u8>, Destination>,
         numeric_objects: &BTreeMap<u32, u32>,
+        structure_id: Option<u32>,
     ) -> Result<(), String> {
+        let require_no_structure = || {
+            if structure_id.is_some() {
+                Err("PDF structure destination requires a /GoTo link target".to_owned())
+            } else {
+                Ok(())
+            }
+        };
+        let write_structure = |body: &mut Vec<u8>| {
+            if let Some(id) = structure_id {
+                put!(body, " /SD {id} 0 R");
+            }
+        };
         match self {
             LinkTarget::Named(name) => {
+                require_no_structure()?;
                 body.extend_from_slice(b" /Dest ");
                 string(body, name);
             }
             LinkTarget::Uri(uri) => {
+                require_no_structure()?;
                 body.extend_from_slice(b" /A << /S /URI /URI ");
                 string(body, uri);
                 body.extend_from_slice(b" >>");
             }
             LinkTarget::Viewer(action) => {
+                require_no_structure()?;
                 put!(body, " /A << /S /Named /N /{} >>", action.name());
             }
             LinkTarget::GoTo(name) => {
@@ -159,6 +191,7 @@ impl LinkTarget {
                 }
                 body.extend_from_slice(b" /A << /S /GoTo /D ");
                 string(body, name);
+                write_structure(body);
                 body.extend_from_slice(b" >>");
             }
             LinkTarget::GoToNumber(number) => {
@@ -167,6 +200,7 @@ impl LinkTarget {
                     .ok_or_else(|| format!("undefined /GoTo numeric destination num{number}"))?;
                 body.extend_from_slice(b" /A << /S /GoTo /D ");
                 put!(body, "{id} 0 R");
+                write_structure(body);
                 body.extend_from_slice(b" >>");
             }
         }
@@ -194,6 +228,7 @@ pub(super) enum View {
 pub(super) struct Outline {
     pub title: Vec<u8>,
     pub target: LinkTarget,
+    pub structure: Option<PdfDestinationKey>,
     pub count: i32,
     pub flags: Option<u32>,
     pub color: Option<[f64; 3]>,
@@ -225,6 +260,7 @@ pub(super) struct MarkWriter {
     links: Vec<(u32, Link)>,
     destinations: BTreeMap<Vec<u8>, Destination>,
     numeric_destinations: BTreeMap<u32, Destination>,
+    structure_destinations: BTreeMap<PdfDestinationKey, (StructureDestinationTarget, View)>,
     outlines: Vec<Outline>,
     info: BTreeMap<&'static str, Vec<u8>>,
     view: DocumentView,
@@ -301,6 +337,18 @@ impl MarkWriter {
                         return Err("duplicate pdfmark /DEST number".into());
                     }
                 }
+                PdfMark::StructureDestination { key, target, view } => {
+                    if self.structure_destinations.len() >= 4095 {
+                        return Err("PDF structure destinations exceed the 4095-name limit".into());
+                    }
+                    if self
+                        .structure_destinations
+                        .insert(key, (target, view))
+                        .is_some()
+                    {
+                        return Err("duplicate PDF structure destination".into());
+                    }
+                }
                 PdfMark::Outline(outline) => self.outlines.push(outline),
                 PdfMark::Info(info) => self.info.extend(info),
                 PdfMark::DocumentView(view) => self.view.apply(view),
@@ -345,7 +393,7 @@ impl MarkWriter {
         let mut explicit_metadata = self.structure.has_explicit_metadata();
         if let Some(native) = &settings.catalog {
             pdf.require_version(native.minimum_version(), r"\pdfcatalog")?;
-            self.apply_catalog(native)?;
+            self.apply_catalog(native, objects)?;
             native.encode_direct_entries(&mut catalog)?;
             for (key, id) in objects.catalog_links(native)? {
                 if self.structure.has_catalog_key(key) {
@@ -361,6 +409,31 @@ impl MarkWriter {
                 put!(catalog, " /Metadata {id} 0 R");
                 explicit_metadata = true;
             }
+        }
+        let mut structure_destination_ids = BTreeMap::new();
+        let mut structure_destination_bodies = Vec::new();
+        for (key, (target, view)) in std::mem::take(&mut self.structure_destinations) {
+            let target_id = match target {
+                StructureDestinationTarget::SourceObject(source) => objects
+                    .resolve_structure_element(source)
+                    .map_err(|detail| {
+                        format!(
+                            "PDF structure destination {}: {detail}",
+                            destination_label(&key)
+                        )
+                    })?,
+                StructureDestinationTarget::Page(index) => {
+                    pages.get(index).map(|&(id, _)| id).ok_or_else(|| {
+                        format!(
+                            "PDF structure destination {} names a missing page",
+                            destination_label(&key)
+                        )
+                    })?
+                }
+            };
+            let id = allocate_id(next)?;
+            structure_destination_ids.insert(key, id);
+            structure_destination_bodies.push((id, target_id, view));
         }
         let mut numeric_objects = BTreeMap::new();
         for &number in self.numeric_destinations.keys() {
@@ -387,12 +460,46 @@ impl MarkWriter {
             if let Some(flags) = link.flags {
                 put!(body, " /F {flags}");
             }
-            if let Some(annotation) = link.annotation {
-                put!(body, " /StructParent {}", annotation.struct_parent);
+            if let Some(contents) = &link.contents {
+                body.extend_from_slice(b" /Contents ");
+                string(&mut body, contents);
             }
-            link.target
-                .write(&mut body, &self.destinations, &numeric_objects)?;
+            let struct_parent = match (link.annotation, link.struct_parent) {
+                (Some(annotation), None) => Some(annotation.struct_parent),
+                (None, Some(parent)) => Some(parent),
+                (None, None) => None,
+                (Some(_), Some(_)) => {
+                    return Err("duplicate PDF annotation /StructParent".into());
+                }
+            };
+            if let Some(parent) = struct_parent {
+                put!(body, " /StructParent {parent}");
+            }
+            let structure_id = link
+                .structure
+                .as_ref()
+                .map(|key| {
+                    structure_destination_ids.get(key).copied().ok_or_else(|| {
+                        format!(
+                            "undefined PDF structure destination {}",
+                            destination_label(key)
+                        )
+                    })
+                })
+                .transpose()?;
+            link.target.write(
+                &mut body,
+                &self.destinations,
+                &numeric_objects,
+                structure_id,
+            )?;
             body.extend_from_slice(b" >>\n");
+            pdf.object(id, &body);
+        }
+        for (id, target_id, view) in structure_destination_bodies {
+            body.clear();
+            view.write_on(&mut body, target_id);
+            body.push(b'\n');
             pdf.object(id, &body);
         }
         for (&number, &id) in &numeric_objects {
@@ -441,6 +548,7 @@ impl MarkWriter {
                 &self.outlines,
                 &self.destinations,
                 &numeric_objects,
+                &structure_destination_ids,
             )?;
             put!(catalog, " /Outlines {root} 0 R");
         }
@@ -481,6 +589,15 @@ impl MarkWriter {
         };
         pdf.extend_catalog(&catalog);
         pdf.finish_with_info(info_id)
+    }
+}
+
+fn destination_label(key: &PdfDestinationKey) -> String {
+    match key {
+        PdfDestinationKey::Named(name) => {
+            format!("name{:?}", String::from_utf8_lossy(name))
+        }
+        PdfDestinationKey::Numeric(number) => format!("num{number}"),
     }
 }
 

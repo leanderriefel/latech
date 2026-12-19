@@ -6,7 +6,10 @@ use super::{
     },
     text::{PdfTextString, decode_text_string},
 };
-use latech_core::pdf_catalog::{OpenAction as NativeAction, PdfCatalog};
+use crate::source_objects::NumberedObjects;
+use latech_core::pdf_catalog::{
+    GoToSourceDestination, OpenAction as NativeAction, PdfCatalog, SourceStructureDestination,
+};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 
@@ -29,8 +32,13 @@ pub(crate) enum GoToDestination {
     Number(u32),
 }
 
+pub(crate) enum StructureTarget {
+    Named(ObjectName),
+    Resolved(u32),
+}
+
 pub(crate) struct StructureDestination {
-    pub target: ObjectName,
+    pub target: StructureTarget,
     pub view: View,
 }
 
@@ -38,10 +46,15 @@ impl OpenAction {
     pub(super) fn structure_target(&self) -> Option<&ObjectName> {
         match self {
             Self::Page(_) => None,
-            Self::GoTo(action) => action
-                .structure
-                .as_ref()
-                .map(|destination| &destination.target),
+            Self::GoTo(action) => {
+                action
+                    .structure
+                    .as_ref()
+                    .and_then(|destination| match &destination.target {
+                        StructureTarget::Named(name) => Some(name),
+                        StructureTarget::Resolved(_) => None,
+                    })
+            }
         }
     }
 
@@ -82,7 +95,12 @@ impl OpenAction {
         }
         if let Some(structure) = &action.structure {
             out.extend_from_slice(b" /SD ");
-            let id = structure_id.expect("validated /OpenAction structure destination");
+            let id = match &structure.target {
+                StructureTarget::Named(_) => {
+                    structure_id.expect("validated /OpenAction structure destination")
+                }
+                StructureTarget::Resolved(id) => *id,
+            };
             structure.view.write_on(out, id);
         }
         out.extend_from_slice(b" >>");
@@ -214,7 +232,11 @@ fn private_use<'a>(mut subtags: impl Iterator<Item = &'a str>) -> bool {
 }
 
 impl MarkWriter {
-    pub(super) fn apply_catalog(&mut self, catalog: &PdfCatalog) -> Result<(), String> {
+    pub(super) fn apply_catalog(
+        &mut self,
+        catalog: &PdfCatalog,
+        objects: &NumberedObjects<'_>,
+    ) -> Result<(), String> {
         if let Some(mode) = catalog.page_mode
             && self.view.mode.replace(mode).is_some()
         {
@@ -230,19 +252,43 @@ impl MarkWriter {
             if self.view.open_action.is_some() {
                 return Err("duplicate catalog /OpenAction".into());
             }
-            let destination = match action {
-                NativeAction::Page { index, view } => GoToDestination::Page(Destination {
-                    page_index: *index,
+            let action = match action {
+                NativeAction::Page { index, view } => OpenAction::GoTo(Box::new(GoToAction {
+                    has_type: false,
+                    destination: GoToDestination::Page(Destination {
+                        page_index: *index,
+                        view: View::Start(view.clone()),
+                    }),
+                    structure: None,
+                })),
+                NativeAction::Named(name) => OpenAction::GoTo(Box::new(GoToAction {
+                    has_type: false,
+                    destination: GoToDestination::Named(name.to_vec()),
+                    structure: None,
+                })),
+                NativeAction::Numeric(number) => OpenAction::GoTo(Box::new(GoToAction {
+                    has_type: false,
+                    destination: GoToDestination::Number(*number),
+                    structure: None,
+                })),
+                NativeAction::PageSource { source, view } => OpenAction::Page(Destination {
+                    page_index: source_page_index(*source, objects)?,
                     view: View::Start(view.clone()),
                 }),
-                NativeAction::Named(name) => GoToDestination::Named(name.to_vec()),
-                NativeAction::Numeric(number) => GoToDestination::Number(*number),
+                NativeAction::GoToSource {
+                    has_type,
+                    destination,
+                    structure,
+                } => OpenAction::GoTo(Box::new(GoToAction {
+                    has_type: *has_type,
+                    destination: source_destination(destination, objects)?,
+                    structure: structure
+                        .as_ref()
+                        .map(|structure| source_structure(structure, objects))
+                        .transpose()?,
+                })),
             };
-            self.view.open_action = Some(OpenAction::GoTo(Box::new(GoToAction {
-                has_type: false,
-                destination,
-                structure: None,
-            })));
+            self.view.open_action = Some(action);
         }
         if let Some(labels) = &catalog.page_labels {
             let mut rows = BTreeMap::new();
@@ -283,4 +329,37 @@ impl MarkWriter {
         }
         Ok(())
     }
+}
+
+fn source_page_index(source: u32, objects: &NumberedObjects<'_>) -> Result<usize, String> {
+    objects.page_index(source).ok_or_else(|| {
+        format!(r"\pdfcatalog: /OpenAction page reference {source} 0 R has no shipped page")
+    })
+}
+
+fn source_destination(
+    destination: &GoToSourceDestination,
+    objects: &NumberedObjects<'_>,
+) -> Result<GoToDestination, String> {
+    Ok(match destination {
+        GoToSourceDestination::PageSource { source, view } => GoToDestination::Page(Destination {
+            page_index: source_page_index(*source, objects)?,
+            view: View::Start(view.clone()),
+        }),
+        GoToSourceDestination::Named(name) => GoToDestination::Named(name.to_vec()),
+        GoToSourceDestination::Numeric(number) => GoToDestination::Number(*number),
+    })
+}
+
+fn source_structure(
+    structure: &SourceStructureDestination,
+    objects: &NumberedObjects<'_>,
+) -> Result<StructureDestination, String> {
+    let target = objects
+        .resolve_structure_element(structure.source)
+        .map_err(|detail| format!(r"\pdfcatalog: /OpenAction /SD {detail}"))?;
+    Ok(StructureDestination {
+        target: StructureTarget::Resolved(target),
+        view: View::Start(structure.view.clone()),
+    })
 }

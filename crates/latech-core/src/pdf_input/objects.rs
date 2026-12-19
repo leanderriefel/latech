@@ -181,6 +181,16 @@ impl PdfObject {
         matches!(self.body, Body::Stream { .. })
     }
 
+    /// Whether this object is a directly emitted PDF structure element.
+    pub fn is_structure_element(&self) -> bool {
+        let Body::Plain(Value::Dict(dictionary)) = &self.body else {
+            return false;
+        };
+        dictionary.is_name(b"Type", b"StructElem")
+            && matches!(dictionary.get(b"S"), Some(Value::Name(_)))
+            && matches!(dictionary.get(b"P"), Some(Value::Ref(_)))
+    }
+
     pub fn references(&self) -> impl Iterator<Item = u32> + '_ {
         self.encoding.references.iter().copied()
     }

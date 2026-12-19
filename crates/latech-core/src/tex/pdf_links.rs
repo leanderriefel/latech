@@ -2,24 +2,16 @@
 //! and the margin in force at shipout, even when the box was built earlier.
 use super::boxes::{BoxNode, SemanticMode};
 use super::{Key, Meaning, Primitive, TexEngine};
-use crate::pdf_input::links::{self, PdfLink, PdfLinkTarget};
+use crate::pdf_input::links::{self, PdfDestinationKey, PdfLink, PdfLinkTarget};
 use crate::{CompileError, Origin};
 use std::rc::Rc;
 
 mod layout;
 
 pub(super) use layout::{Affine, Page, State};
+pub(crate) type DestinationId = PdfDestinationKey;
 
-const MAX_PDF_NUMERIC_DESTINATION: u32 = 268_435_455;
-const MAX_PDF_DESTINATION_REFERENCE: u32 = i32::MAX as u32;
-
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(crate) enum DestinationId {
-    Named(Rc<[u8]>),
-    Numeric(u32),
-}
-
-impl DestinationId {
+impl PdfDestinationKey {
     fn payload_len(&self) -> usize {
         match self {
             Self::Named(name) => name.len(),
@@ -41,6 +33,9 @@ impl DestinationId {
         }
     }
 }
+
+const MAX_PDF_NUMERIC_DESTINATION: u32 = 268_435_455;
+const MAX_PDF_DESTINATION_REFERENCE: u32 = i32::MAX as u32;
 
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
 pub(crate) enum Command {
@@ -121,6 +116,24 @@ impl DestinationSpec {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DestinationKind {
+    Page,
+    Structure,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct StructureDestinationSpec {
+    pub target: DestinationId,
+    pub object: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PdfStructureDestinationTarget {
+    Object(u32),
+    FirstPage,
+}
+
 /// Nonpainting PDF annotations and named anchors in the same scaled-point
 /// coordinate space as the shipped display list, before page offsets.
 #[derive(Clone, Debug)]
@@ -143,6 +156,13 @@ pub enum ShippedPdfMark {
         view: PdfDestinationView,
         origin: Origin,
     },
+    StructureDestination {
+        key: PdfDestinationKey,
+        target: PdfStructureDestinationTarget,
+        point_sp: [i64; 2],
+        view: PdfDestinationView,
+        origin: Origin,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -158,7 +178,9 @@ pub(crate) enum Operation {
     End,
     Running(bool),
     Destination {
+        kind: DestinationKind,
         target: DestinationId,
+        structure: Option<u32>,
         view: DestinationSpec,
     },
 }
@@ -231,10 +253,24 @@ impl TexEngine<'_> {
             Command::End | Command::Running(_) => return Ok(()),
             Command::Start => self.scan_pdf_startlink(origin)?,
             Command::Destination => {
+                let structure = if self.measurement_keyword("struct", origin)? {
+                    Some(self.scan_pdf_structure_object(origin)?)
+                } else {
+                    None
+                };
                 let target =
                     self.scan_pdf_destination_target(origin, MAX_PDF_NUMERIC_DESTINATION)?;
                 let view = self.scan_pdf_destination_view(origin)?;
-                Operation::Destination { target, view }
+                Operation::Destination {
+                    kind: if structure.is_some() {
+                        DestinationKind::Structure
+                    } else {
+                        DestinationKind::Page
+                    },
+                    target,
+                    structure,
+                    view,
+                }
             }
         };
         let tail = if self.in_source_math() {
@@ -274,6 +310,11 @@ impl TexEngine<'_> {
                 "unsupported \\pdfoutline action (expected goto name or num)",
             ));
         }
+        let structure = if self.measurement_keyword("struct", origin)? {
+            Some(self.scan_pdf_destination_target(origin, MAX_PDF_DESTINATION_REFERENCE)?)
+        } else {
+            None
+        };
         let (target, target_number) =
             match self.scan_pdf_destination_target(origin, MAX_PDF_DESTINATION_REFERENCE)? {
                 DestinationId::Named(name) => (name, None),
@@ -294,6 +335,7 @@ impl TexEngine<'_> {
             &attributes,
             target,
             target_number,
+            structure,
             count,
             &title,
             &mut self.pdf_input_budget,
@@ -416,35 +458,73 @@ impl TexEngine<'_> {
         } else {
             Vec::new()
         };
-        let (target, flags) = if self.measurement_keyword("goto", origin)? {
+        let mut attributes = links::link_attributes(&attributes, &mut self.pdf_input_budget)
+            .map_err(|message| self.source_map.error(origin, message))?;
+        let (target, structure) = if self.measurement_keyword("goto", origin)? {
+            if attributes.target.is_some() {
+                return Err(self.source_map.error(
+                    origin,
+                    "\\pdfstartlink cannot combine /A attributes with goto",
+                ));
+            }
+            let structure = if self.measurement_keyword("struct", origin)? {
+                Some(self.scan_pdf_destination_target(origin, MAX_PDF_DESTINATION_REFERENCE)?)
+            } else {
+                None
+            };
             let target =
                 match self.scan_pdf_destination_target(origin, MAX_PDF_DESTINATION_REFERENCE)? {
                     DestinationId::Named(name) => PdfLinkTarget::GoTo(name),
                     DestinationId::Numeric(number) => PdfLinkTarget::GoToNumber(number),
                 };
-            (target, None)
+            (target, structure)
         } else if self.measurement_keyword("user", origin)? {
             let action = self.pdf_link_bytes(origin)?;
-            links::user_action(&action, &mut self.pdf_input_budget)
-                .map_err(|message| self.source_map.error(origin, message))?
+            let user = links::user_action(&action, &mut self.pdf_input_budget)
+                .map_err(|message| self.source_map.error(origin, message))?;
+            let (target, flags) = match (attributes.target.take(), user) {
+                (Some(target), None) => (target, None),
+                (None, Some((target, flags))) => (target, flags),
+                (Some(_), Some(_)) => {
+                    return Err(self.source_map.error(
+                        origin,
+                        "\\pdfstartlink user action conflicts with /A attributes",
+                    ));
+                }
+                (None, None) => {
+                    return Err(self
+                        .source_map
+                        .error(origin, "\\pdfstartlink user action requires /A"));
+                }
+            };
+            if let Some(flags) = flags {
+                attributes.flags = Some(flags);
+            }
+            (target, None)
         } else {
             return Err(self.source_map.error(
                 origin,
                 "unsupported \\pdfstartlink action (expected goto name, goto num or user)",
             ));
         };
-        let link = links::link(
-            self.images.register_link(),
-            &attributes,
-            target,
-            flags,
-            &mut self.pdf_input_budget,
-        )
-        .map_err(|message| self.source_map.error(origin, message))?;
+        let link = links::link(self.images.register_link(), attributes, target, structure);
         Ok(Operation::Start(LinkSpec {
             dimensions,
             link: Rc::new(link),
         }))
+    }
+
+    fn scan_pdf_structure_object(&mut self, origin: Origin) -> Result<u32, CompileError> {
+        let number = self.read_integer(origin)?;
+        u32::try_from(number)
+            .ok()
+            .filter(|&number| number != 0 && number <= MAX_PDF_DESTINATION_REFERENCE)
+            .ok_or_else(|| {
+                self.source_map.error(
+                    origin,
+                    "\\pdfdest struct requires a positive PDF object number",
+                )
+            })
     }
 
     fn pdf_link_bytes(&mut self, origin: Origin) -> Result<Vec<u8>, CompileError> {

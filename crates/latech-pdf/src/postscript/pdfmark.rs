@@ -197,6 +197,9 @@ impl Vm {
                 color,
                 highlight,
                 target,
+                contents: None,
+                struct_parent: None,
+                structure: None,
                 annotation,
             }),
             bytes,
@@ -288,6 +291,7 @@ impl Vm {
             PdfMark::Outline(Outline {
                 title,
                 target: LinkTarget::Named(target),
+                structure: None,
                 count: 0,
                 flags: None,
                 color: None,

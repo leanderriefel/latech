@@ -1,4 +1,7 @@
-use super::{DestinationId, PdfLink, PdfLinkTarget, ShippedPdfMark};
+use super::{
+    DestinationId, PdfLink, PdfLinkTarget, PdfStructureDestinationTarget, ShippedPdfMark,
+    StructureDestinationSpec,
+};
 use crate::Origin;
 use crate::tex::boxes::TexBox;
 use std::collections::{BTreeMap, HashSet};
@@ -159,7 +162,9 @@ pub(in crate::tex) struct State {
     suppress_running: bool,
     pub(in crate::tex) outlines: Vec<crate::PdfOutline>,
     destinations: HashSet<DestinationId>,
+    structure_destinations: HashSet<DestinationId>,
     unresolved: BTreeMap<DestinationId, Origin>,
+    unresolved_structures: BTreeMap<DestinationId, Origin>,
     budget: JobBudget,
 }
 
@@ -189,6 +194,9 @@ impl JobBudget {
             PdfLinkTarget::GoToNumber(number) => format!("num{number}").len(),
             PdfLinkTarget::Viewer(action) => action.name().len(),
         })?;
+        if let Some(structure) = &link.structure {
+            self.charge(structure.payload_len())?;
+        }
         self.annotations += 1;
         Ok(())
     }
@@ -275,6 +283,10 @@ impl State {
         }
         self.budget
             .charge(outline.title.len() + outline.target.len())?;
+        if let Some(structure) = &outline.structure {
+            self.budget.charge(structure.payload_len())?;
+            self.reference_structure(structure.clone(), origin)?;
+        }
         let target = match outline.target_number {
             Some(number) => DestinationId::Numeric(number),
             None => DestinationId::Named(Rc::clone(&outline.target)),
@@ -294,12 +306,26 @@ impl State {
         Ok(())
     }
 
+    fn reference_structure(&mut self, target: DestinationId, origin: Origin) -> Result<()> {
+        if !self.structure_destinations.contains(&target) {
+            self.unresolved_structures.entry(target).or_insert(origin);
+            if self.structure_destinations.len() + self.unresolved_structures.len() > 4095 {
+                return Err("PDF structure destinations exceed the 4095-name limit");
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::tex) fn reference_numeric(&mut self, number: u32, origin: Origin) -> Result<()> {
         self.reference(DestinationId::Numeric(number), origin)
     }
 
     pub(in crate::tex) fn take_unresolved(&mut self) -> BTreeMap<DestinationId, Origin> {
         std::mem::take(&mut self.unresolved)
+    }
+
+    pub(in crate::tex) fn take_unresolved_structures(&mut self) -> BTreeMap<DestinationId, Origin> {
+        std::mem::take(&mut self.unresolved_structures)
     }
 
     pub(in crate::tex) fn unfinished(&self) -> Option<Origin> {
@@ -346,6 +372,9 @@ impl State {
     ) -> Result<()> {
         if self.active.len() == 10 {
             return Err("PDF link stack size exceeded (10)");
+        }
+        if let Some(structure) = &spec.link.structure {
+            self.reference_structure(structure.clone(), origin)?;
         }
         match &spec.link.target {
             PdfLinkTarget::GoTo(name) => {
@@ -449,6 +478,35 @@ impl State {
         page.marks.push(mark);
         Ok(true)
     }
+
+    pub(in crate::tex) fn structure_destination(
+        &mut self,
+        page: &mut Page,
+        spec: &StructureDestinationSpec,
+        point_sp: [i64; 2],
+        view: super::PdfDestinationView,
+        origin: Origin,
+        transform: Option<Affine>,
+    ) -> Result<bool> {
+        if self.structure_destinations.contains(&spec.target) {
+            return Ok(false);
+        }
+        let (point_sp, view) = transform_destination(point_sp, view, transform, page.dest_margin)?;
+        self.structure_destinations.insert(spec.target.clone());
+        self.unresolved_structures.remove(&spec.target);
+        if self.structure_destinations.len() + self.unresolved_structures.len() > 4095 {
+            return Err("PDF structure destinations exceed the 4095-name limit");
+        }
+        self.budget.charge(spec.target.payload_len())?;
+        page.marks.push(ShippedPdfMark::StructureDestination {
+            key: spec.target.clone(),
+            target: PdfStructureDestinationTarget::Object(spec.object),
+            point_sp,
+            view,
+            origin,
+        });
+        Ok(true)
+    }
 }
 
 impl State {
@@ -457,7 +515,9 @@ impl State {
             && !self.suppress_running
             && self.outlines.is_empty()
             && self.destinations.is_empty()
+            && self.structure_destinations.is_empty()
             && self.unresolved.is_empty()
+            && self.unresolved_structures.is_empty()
             && self.budget.payload_bytes == 0
             && self.budget.annotations == 0
     }

@@ -1,6 +1,10 @@
 use super::Geometry;
-use crate::pdfmark::{Destination, Link, LinkTarget, PdfMark, SourcePdfMarks, View};
-use latech_core::{PdfDestinationView, PdfLinkTarget, ShippedPdfMark};
+use crate::pdfmark::{
+    Destination, Link, LinkTarget, PdfMark, SourcePdfMarks, StructureDestinationTarget, View,
+};
+use latech_core::{
+    PdfDestinationView, PdfLinkTarget, PdfStructureDestinationTarget, ShippedPdfMark,
+};
 
 pub(super) fn append(
     output: &mut SourcePdfMarks,
@@ -39,6 +43,24 @@ pub(super) fn append(
                     view: destination_view(view, [*x, *y], &point)?,
                 },
             ),
+            ShippedPdfMark::StructureDestination {
+                key,
+                target,
+                point_sp: [x, y],
+                view,
+                ..
+            } => PdfMark::StructureDestination {
+                key: key.clone(),
+                target: match target {
+                    PdfStructureDestinationTarget::Object(object) => {
+                        StructureDestinationTarget::SourceObject(*object)
+                    }
+                    PdfStructureDestinationTarget::FirstPage => {
+                        StructureDestinationTarget::Page(page_index)
+                    }
+                },
+                view: destination_view(view, [*x, *y], &point)?,
+            },
             ShippedPdfMark::Link {
                 rect_sp: [left, top, right, bottom],
                 link,
@@ -59,6 +81,9 @@ pub(super) fn append(
                     highlight: link.highlight,
                     flags: link.flags,
                     target,
+                    contents: link.contents.as_ref().map(|bytes| bytes.to_vec()),
+                    struct_parent: link.struct_parent,
+                    structure: link.structure.clone(),
                     annotation: None,
                     // Only the first shipped segment owns the source number, even in copied boxes.
                     reserved_id: reserved_links.remove(&link.source_id),

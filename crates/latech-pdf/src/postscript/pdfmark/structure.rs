@@ -7,7 +7,7 @@ use crate::pdfmark::structure::{
 use crate::pdfmark::text::PdfTextString;
 use crate::pdfmark::{
     CatalogMark, Destination, DocumentLanguage, DocumentView, GoToAction, GoToDestination,
-    OpenAction, StructureDestination, View,
+    OpenAction, StructureDestination, StructureTarget, View,
 };
 use std::{collections::BTreeMap, rc::Rc};
 
@@ -240,7 +240,7 @@ impl Vm {
             .map(|value| {
                 let (target, view) = self.explicit_destination(value, "pdfmark /OpenAction /SD")?;
                 Ok::<_, String>(StructureDestination {
-                    target: self.structure_object_name(target)?,
+                    target: StructureTarget::Named(self.structure_object_name(target)?),
                     view,
                 })
             })

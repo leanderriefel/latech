@@ -61,7 +61,7 @@ pub use pdf_graphics::{
     PdfColor, PdfDeviceColor, PdfGraphicsOperation, PdfLiteral, PdfLiteralMode, PdfLiteralOp,
     PdfTransform,
 };
-pub use pdf_links::{PdfDestinationView, ShippedPdfMark};
+pub use pdf_links::{PdfDestinationView, PdfStructureDestinationTarget, ShippedPdfMark};
 mod paragraph;
 mod paragraph_hyphenation;
 pub use page::ShippedPage;

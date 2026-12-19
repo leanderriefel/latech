@@ -1,8 +1,15 @@
 //! Decode supported PDF attributes into typed links. Raw dictionary fragments
 //! never reach the PDF writer.
 
+use super::syntax::{Dictionary, SourceRef};
 use super::{Budget, PdfResult, Syntax, Value};
 use std::rc::Rc;
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PdfDestinationKey {
+    Named(Rc<[u8]>),
+    Numeric(u32),
+}
 
 #[derive(Clone, Debug)]
 pub enum PdfLinkTarget {
@@ -47,6 +54,9 @@ pub struct PdfLink {
     pub color: Option<[f64; 3]>,
     pub highlight: Option<&'static str>,
     pub flags: Option<u32>,
+    pub contents: Option<Rc<[u8]>>,
+    pub struct_parent: Option<u32>,
+    pub structure: Option<PdfDestinationKey>,
 }
 
 #[derive(Clone, Debug)]
@@ -55,6 +65,8 @@ pub struct PdfOutline {
     pub target: Rc<[u8]>,
     /// Set when the bookmark targets a numeric rather than named destination.
     pub target_number: Option<u32>,
+    /// Optional structure destination referenced in addition to the regular target.
+    pub structure: Option<PdfDestinationKey>,
     /// Signed number of immediate children in the following entries.
     pub count: i32,
     pub flags: Option<u32>,
@@ -65,6 +77,7 @@ pub(crate) fn outline(
     attributes: &[u8],
     target: Rc<[u8]>,
     target_number: Option<u32>,
+    structure: Option<PdfDestinationKey>,
     count: i32,
     title: &[u8],
     budget: &mut Budget,
@@ -85,6 +98,7 @@ pub(crate) fn outline(
         title,
         target,
         target_number,
+        structure,
         count,
         flags: None,
         color: None,
@@ -126,24 +140,31 @@ fn flags(value: &Value) -> PdfResult<u32> {
         .ok_or_else(|| "invalid PDF link flags".into())
 }
 
-pub(crate) fn link(
-    source_id: u32,
-    bytes: &[u8],
-    target: PdfLinkTarget,
-    action_flags: Option<u32>,
-    budget: &mut Budget,
-) -> PdfResult<PdfLink> {
-    let mut link = PdfLink {
-        source_id,
-        target,
+pub(crate) struct LinkAttributes {
+    pub target: Option<PdfLinkTarget>,
+    pub border: Option<[f64; 3]>,
+    pub color: Option<[f64; 3]>,
+    pub highlight: Option<&'static str>,
+    pub flags: Option<u32>,
+    pub contents: Option<Rc<[u8]>>,
+    pub struct_parent: Option<u32>,
+}
+
+pub(crate) fn link_attributes(bytes: &[u8], budget: &mut Budget) -> PdfResult<LinkAttributes> {
+    let attributes = Syntax::new(bytes, 0).attribute_entries(budget)?;
+    let mut link = LinkAttributes {
+        target: None,
         border: None,
         color: None,
         highlight: None,
-        flags: action_flags,
+        flags: None,
+        contents: None,
+        struct_parent: None,
     };
-    let attributes = Syntax::new(bytes, 0).attribute_entries(budget)?;
     for (name, value) in attributes.entries() {
         match (name.as_ref(), value) {
+            (b"Subtype", Value::Name(subtype)) if **subtype == *b"Link" => {}
+            (b"Type", Value::Name(kind)) if **kind == *b"Annot" => {}
             (b"Border", _) => {
                 let values = triple(value)?;
                 if values.iter().any(|&v| v < 0.) {
@@ -161,18 +182,59 @@ pub(crate) fn link(
                     _ => return Err("unsupported PDF link highlighting mode".into()),
                 });
             }
-            (b"F", _) if link.flags.is_none() => link.flags = Some(flags(value)?),
-            _ => return Err("unsupported or repeated PDF link attribute".into()),
+            (b"F", _) => link.flags = Some(flags(value)?),
+            (b"Contents", Value::String(contents)) => {
+                link.contents = Some(Rc::clone(contents));
+            }
+            (b"StructParent", value) => {
+                link.struct_parent = Some(
+                    value
+                        .integer()
+                        .and_then(|value| u32::try_from(value).ok())
+                        .ok_or("PDF link /StructParent requires a nonnegative integer")?,
+                );
+            }
+            (b"A", Value::Dict(action)) => {
+                link.target = Some(action_target(action, budget)?);
+            }
+            _ => {
+                return Err(format!(
+                    "unsupported or repeated PDF link attribute /{}",
+                    String::from_utf8_lossy(name)
+                ));
+            }
         }
     }
     Ok(link)
 }
 
+pub(crate) fn link(
+    source_id: u32,
+    attributes: LinkAttributes,
+    target: PdfLinkTarget,
+    structure: Option<PdfDestinationKey>,
+) -> PdfLink {
+    PdfLink {
+        source_id,
+        target,
+        border: attributes.border,
+        color: attributes.color,
+        highlight: attributes.highlight,
+        flags: attributes.flags,
+        contents: attributes.contents,
+        struct_parent: attributes.struct_parent,
+        structure,
+    }
+}
+
 pub(crate) fn user_action(
     bytes: &[u8],
     budget: &mut Budget,
-) -> PdfResult<(PdfLinkTarget, Option<u32>)> {
+) -> PdfResult<Option<(PdfLinkTarget, Option<u32>)>> {
     let annotation = Syntax::new(bytes, 0).attribute_entries(budget)?;
+    if annotation.entries().is_empty() {
+        return Ok(None);
+    }
     let flags = annotation.get(b"F").map(flags).transpose()?;
     if annotation.entries().len() != 2 + usize::from(flags.is_some())
         || !annotation.is_name(b"Subtype", b"Link")
@@ -183,7 +245,16 @@ pub(crate) fn user_action(
         .get(b"A")
         .and_then(Value::dictionary)
         .ok_or("missing /A dictionary in PDF user action")?;
-    if action.entries().len() != 2 + usize::from(action.is_name(b"Type", b"Action")) {
+    Ok(Some((action_target(action, budget)?, flags)))
+}
+
+fn action_target(action: &Dictionary<SourceRef>, _budget: &mut Budget) -> PdfResult<PdfLinkTarget> {
+    let has_type = match action.get(b"Type") {
+        None => false,
+        Some(Value::Name(name)) if name.as_ref() == b"Action" => true,
+        Some(_) => return Err("PDF link action /Type requires /Action".into()),
+    };
+    if action.entries().len() != 2 + usize::from(has_type) {
         return Err("unsupported PDF link action dictionary".into());
     }
     if action.is_name(b"S", b"Named") {
@@ -192,7 +263,7 @@ pub(crate) fn user_action(
         };
         let viewer =
             PdfViewerAction::from_name(name).ok_or("unsupported named PDF viewer action")?;
-        return Ok((PdfLinkTarget::Viewer(viewer), flags));
+        return Ok(PdfLinkTarget::Viewer(viewer));
     }
     if !action.is_name(b"S", b"URI") {
         return Err("unsupported PDF link action (expected /URI or /Named)".into());
@@ -207,7 +278,7 @@ pub(crate) fn user_action(
                 uri.len() > prefix.len() && uri[..prefix.len()].eq_ignore_ascii_case(prefix)
             })
     {
-        return Ok((PdfLinkTarget::Uri(Rc::clone(uri)), flags));
+        return Ok(PdfLinkTarget::Uri(Rc::clone(uri)));
     }
     Err("PDF link URI must be an ASCII http, https, or mailto URI".into())
 }

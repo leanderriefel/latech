@@ -324,6 +324,16 @@ A positive value at shipout suppresses that duplicate warning without changing
 which definition is kept. Zero and negative values keep the warning, and
 unresolved destination warnings are unaffected.
 
+`\pdfdest struct <object> name{target}` and
+`\pdfdest struct <object> num number` define structure destinations in a
+separate namespace. The object number must name an emitted `/StructElem`
+dictionary with `/S` and `/P`; the writer relocates it during source object
+renumbering. Structure destinations accept the same views, `\pdfdestmargin`
+and `\pdfsetmatrix` transforms as regular destinations, and duplicate
+definitions use the same first-wins warning rules. A missing structure
+destination warns and becomes a shared fixed `/Fit` destination using the
+first page, matching pdfTeX.
+
 `\pdfstartlink` and `\pdfendlink` place clickable rectangles across lines and
 pages, with the current `\pdflinkmargin`. Supported actions include named and
 numeric jumps (`goto name{target}` and `goto num number`) and HTTP, HTTPS and
@@ -342,6 +352,18 @@ width to its right edge, and distance to its top and bottom edges.
 `\pdfdestmargin` is a scoped dimension that defaults to 0. It expands or
 shrinks `/FitR` rectangles, and with an active `\pdfsetmatrix` it offsets the
 transformed point views, matching pdfTeX.
+`goto struct <name-or-num> <regular-target>` selects a structure destination
+for a `goto name` or `goto num` link, and `\pdfoutline goto struct ...` does
+the same for a bookmark. The regular target remains `/D`; the structure
+destination is shared as an indirect destination array and referenced by
+`/SD` in the GoTo action. External-file `goto file struct` forms remain
+unsupported. PDF-management hyperref annotation attributes may also contain
+`/Subtype /Link`, `/Contents` (a PDF string), `/StructParent` (a nonnegative
+integer), and a direct `/A` URI or named action dictionary. `user{}` may be
+empty when `/A` is supplied in the attributes; an explicit user dictionary
+containing `/Subtype /Link` and `/A` remains accepted. Other link attributes
+and conflicting actions are rejected.
+
 `\pdfoutline` bookmarks and `\pdfcatalog openaction` accept `goto num number`
 as well as named targets. `\pdfsetmatrix` transforms link rectangles and
 destinations for translation, scaling, rotation, reflection and nested
@@ -352,9 +374,14 @@ views transform their destination point, including XYZ, FitH, FitV, FitBH and
 FitBV; Fit and FitB have no coordinates; and FitR transforms all four corners.
 Raw `\pdfliteral` `cm`, `q` and `Q` operators do not change annotation
 rectangles or destinations, also matching pdfTeX. Arbitrary actions remain
-open. `\pdfcatalog`
-validates supported dictionary entries and opening actions before the writer
-emits them.
+open. `\pdfcatalog` validates supported dictionary entries and opening actions
+before the writer emits them. Direct `/OpenAction` entries accept a page
+destination array `[<page-ref> /View]` or a bounded `/S /GoTo` dictionary with
+`/D` and optional `/SD` destination arrays. `/D` and `/SD` first elements must
+be generation-zero indirect references; `\pdfpageref` supplies page references
+and structure elements must be emitted `/StructElem` objects. `/SD` requires
+PDF 2.0, and the writer resolves both references through source object
+renumbering. Other opening action dictionaries remain unsupported.
 `\pdfinfo` supplies document information, including Unicode strings, explicit
 dates and the trapped flag. Later calls replace earlier values for the same
 key. Repeating a key inside one dictionary is an error. No current date is
@@ -579,7 +606,10 @@ For the [article and list example](CONFORMANCE.md#base-classes-and-required-pack
 the package supplies the structure tree, parent tree, namespaces, role
 mappings and marked content. Latech resolves deferred PDF objects and
 checks the catalog’s `/MarkInfo` and `/StructTreeRoot` entries before
-publication. A successful build alone cannot certify PDF/UA compliance.
+publication. Hyperref links and bookmarks under this profile use structure
+destinations, annotation `/StructParent` records, `/SD` actions and a
+structure opening action; Latech preserves those links when writing the tagged
+PDF. A successful build alone cannot certify PDF/UA compliance.
 
 Save this example as `tide.tex` and run `latech build tide.tex`.
 Use `pdfinfo -struct-text tide.pdf` to inspect the heading, paragraph,
