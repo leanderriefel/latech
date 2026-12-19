@@ -6,6 +6,66 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Frame-token emission and provenance lookups on 2026-12-19
+
+Expanded token reads now emit plain tokens already stored in replacement,
+argument and replay frames (characters, spaces, font identifiers and math
+characters) directly in `next_expanded_token_in` instead of routing them
+through the generic raw-token dispatcher. The fast path preserves frozen
+replay dispatch, expansion trace origins, finished-frame diagnostic
+retention, token-budget and cancellation checks and the expansion-cycle
+counter, while leaving File frames, Control/Active dispatch, parameters,
+alignment, lookahead and depth limits on the existing path. Format provenance
+restore and job-time trace recording now index the 4,096-entry recent
+definition cache with a fixed bit mask rather than a dynamic modulo, reuse
+the vacant slot found while probing so new definitions avoid a second hash
+probe, record inserted definitions in the recent cache, and store
+`ControlNames` lengths explicitly instead of walking the last page and `Rc`
+header for every name-ID bounds check. Native format bytes, logical trace
+rows and IDs, limits and execution behavior are unchanged. The accepted
+change is `4dd90f4`, merged as `415375e`.
+
+Deterministic pinned `perf stat instructions:u` counts fell on every fixture:
+main 867,116,934→858,336,270 (-1.01%), footnotes 903,866,614→894,885,589
+(-0.99%), alignments 909,110,094→900,494,061 (-0.95%), book
+1,444,358,422→1,429,819,251 (-1.01%), longtable 977,101,114→968,220,618
+(-0.91%) and research-paper 6,659,156,811→6,576,626,212 (-1.24%); user
+branches fell 0.61–1.13%. Two windows of 15 alternating pinned release pairs
+on one logical CPU, with 30–1,005 ms total ranges and shared-host load 1.2–2.9,
+gave overlapping ranges on every fixture. Combined paired wall medians leaned
+lower, matching CPU medians, but ranges and per-window signs varied:
+
+| Fixture | Median wall baseline → candidate | Paired median | Wins |
+| --- | ---: | ---: | ---: |
+| [Article](../examples/source-latex/main.tex) | 165.65→163.82 ms | -3.08% | 17/30 |
+| [Footnotes](../examples/source-latex/footnotes.tex) | 174.51→171.47 ms | -1.43% | 19/30 |
+| [Alignments](../examples/source-latex/alignments.tex) | 180.45→171.93 ms | -2.76% | 22/30 |
+| [Book](../examples/source-latex/book.tex) | 267.83→258.44 ms | -2.54% | 22/30 |
+| [Long table](../examples/source-latex/longtable.tex) | 187.37→183.32 ms | -2.69% | 19/30 |
+| [Paper with BibTeX](../examples/research-paper/main.tex) | 1135.73→1115.47 ms | -2.18% | 22/30 |
+
+All 180 timed runs matched baseline PDF, stdout, stderr and exit-code hashes.
+A separate `TexFormat::from_bytes` probe (327,790 expansion traces, 29,238
+names) preserved byte-identical re-encoding and across 11 alternating process
+pairs measured 44.902→44.201 ms median run time, -0.481 ms paired median
+(6/11, overlapping ranges), with five-load `instructions:u`
+2,651,443,653→2,630,661,942 (-0.78%). Added tests cover cached name lengths
+across pages and clones, masked recent-cache collisions and wide definition
+ends, and body/argument frame-token origins; 99 unit tests, focused
+provenance/input/dispatch/preamble/snapshot integration suites, 20 CLI build
+cache tests, formatting and strict Clippy passed.
+
+Limits: only Linux x86-64 native release CLI builds were timed, with unrelated
+workers active; wall ranges overlap and small differences should not be read
+as isolated speedups beyond the deterministic instruction/branch reduction.
+The fast path only covers plain tokens already in frames, so source scanning,
+argument collection and control-sequence dispatch remain dominant. Format
+decode alone improves modestly (about 0.5 ms); `ControlNames` retains 8 extra
+bytes per source map, the recent cache stays 16 KiB per job and no new heap
+allocations were added. A prototype that generalized frame-token removal into
+`next_raw` was discarded because it added about 0.04% instructions without a
+repeatable wall gain. Browser/WASM timings were not measured here.
+
 ## PDF Flate decoding, streaming validation and predictor reuse on 2026-12-17
 
 PDF Flate decoding now builds compact two-level Huffman tables (10-bit

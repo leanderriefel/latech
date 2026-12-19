@@ -4205,3 +4205,23 @@ strict workspace Clippy, workspace tests, release CLI/LSP builds, release
 WASM/TypeScript builds, 12/12 frontend contracts, strict smoke conformance
 (4 compatible passed, 1 expected rejection) and the 26-test conformance
 verifier (1 skipped).
+
+## Frame-token emission and provenance lookup verification, 2026-12-19
+
+The direct frame-token path and provenance lookup cleanup were checked on the
+six shared-corpus projects with separate warm baseline and candidate format
+caches: two windows of 15 alternating pinned release pairs produced identical
+PDF SHA-256, stdout, stderr and exit status in all 180 timed runs. Deterministic
+`perf stat instructions:u` fell 0.91–1.24% and user branches 0.61–1.13% across
+all six fixtures; wall and CPU paired medians leaned 1.4–3.1% lower (17–22 wins
+of 30 per fixture) with overlapping total ranges under shared-host load.
+A standalone format probe (327,790 traces, 29,238 names) round-tripped bytes
+identically and measured -0.481 ms paired median over 11 process pairs (6/11,
+overlapping ranges) with five-load instructions -0.78%. New tests cover cached
+name lengths across pages and clones, masked recent-cache collisions and wide
+definition ends, and body/argument frame-token origins. The final tree passed
+formatting, strict Clippy for `latech-core` and `latech-cli` all targets, 99
+unit tests, 38 focused integration tests across four suites, 13 additional
+format/input tests and 20 CLI build-cache tests. Limits: native Linux release
+CLI only; host ranges overlap; format decode gains alone are modest; browser
+and WASM builds were not benchmarked.
