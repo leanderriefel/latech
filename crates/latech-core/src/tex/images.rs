@@ -35,6 +35,7 @@ pub(super) enum ImageInteger {
     LastForm,
     LastObject,
     LastLink,
+    LastAnnot,
 }
 
 impl ImageInteger {
@@ -45,6 +46,7 @@ impl ImageInteger {
             Self::LastForm => "pdflastxform",
             Self::LastObject => "pdflastobj",
             Self::LastLink => "pdflastlink",
+            Self::LastAnnot => "pdflastannot",
         }
     }
 }
@@ -67,6 +69,7 @@ pub(super) struct State {
     last_id: u32,
     pub(super) registered: Vec<(u32, Registration)>,
     last_link: u32,
+    last_annot: u32,
     pub(super) shipped_objects: Vec<ShippedPdfObject>,
     pub(super) font_attributes: BTreeMap<u16, crate::pdf_objects::PdfEntries>,
     pub(super) object_tokens: usize,
@@ -90,6 +93,7 @@ impl State {
             ImageInteger::LastForm => self.last_form as i64,
             ImageInteger::LastObject => i64::from(self.last_object),
             ImageInteger::LastLink => i64::from(self.last_link),
+            ImageInteger::LastAnnot => i64::from(self.last_annot),
         }
     }
 
@@ -105,6 +109,11 @@ impl State {
     pub(super) fn register_link(&mut self) -> u32 {
         self.last_link = self.next_id();
         self.last_link
+    }
+
+    pub(super) fn register_annotation(&mut self) -> u32 {
+        self.last_annot = self.next_id();
+        self.last_annot
     }
 
     pub(super) fn registration_index(&self, id: u32) -> Option<usize> {
@@ -671,6 +680,7 @@ impl State {
     pub(super) fn write_checkpoint(&self, w: &mut super::format_io::Encoder) -> Result<(), String> {
         if self.last_id as usize != self.registered.len()
             || self.last_link != 0
+            || self.last_annot != 0
             || !self.shipped_objects.is_empty()
             || !self.font_attributes.is_empty()
             || self.object_tokens != 0

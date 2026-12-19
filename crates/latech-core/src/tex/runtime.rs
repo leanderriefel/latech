@@ -233,12 +233,20 @@ pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 14] = [
         "pdfnobuiltintounicode",
         Primitive::Runtime(Command::PdfNoBuiltinToUnicode),
     )],
-    &[(
-        "pdflastlink",
-        Primitive::Image(super::images::Command::Integer(
-            super::images::ImageInteger::LastLink,
-        )),
-    )],
+    &[
+        (
+            "pdflastlink",
+            Primitive::Image(super::images::Command::Integer(
+                super::images::ImageInteger::LastLink,
+            )),
+        ),
+        (
+            "pdflastannot",
+            Primitive::Image(super::images::Command::Integer(
+                super::images::ImageInteger::LastAnnot,
+            )),
+        ),
+    ],
     &super::pdf_links::PDFTEX_RUNNING_LINKS,
     &[(
         "pdfpageref",

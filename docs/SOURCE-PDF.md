@@ -379,8 +379,8 @@ ambiguous. `\pdfoutline goto file ...` accepts the same action. Local
 same optional local `struct` form.
 PDF-management hyperref annotation attributes may also contain `/Subtype
 /Link`, `/Contents` (a PDF string), `/StructParent` (a nonnegative integer),
-and a direct `/A` URI, named, local `/GoTo`, `/GoToR`, `/Launch`, `/JavaScript`
-or `/SetOCGState` action dictionary. A local `/GoTo` action accepts `/D` as a
+and a direct `/A` URI, named, local `/GoTo`, `/GoToR`, `/Launch`, `/JavaScript`,
+`/SetOCGState` or `/ResetForm` action dictionary. A local `/GoTo` action accepts `/D` as a
 nonempty PDF string
 naming a local destination, a `[<page-ref> <view>]` array whose first
 element is a generation-zero source page reference such as `\pdfpageref`, or
@@ -406,22 +406,27 @@ string or stream object, plus optional `/Next`. A `/SetOCGState` action accepts
 `/State` as one or more `/ON`, `/OFF` or `/Toggle` name sequences, each followed
 by one or more generation-zero references to emitted optional content group
 objects with `/Type /OCG` and a nonempty string `/Name`, plus optional
-`/PreserveRB` boolean and `/Next`. The writer validates JavaScript script and
-OCG objects, relocates indirect references through source object renumbering
-and preserves group order and `/PreserveRB`. `user{}` may be empty
+`/PreserveRB` boolean and `/Next`. A `/ResetForm` action accepts optional
+`/Fields` as an array of 1 through 1024 generation-zero references to emitted
+objects and optional `/Flags` as 0 (include listed fields) or 1 (exclude them),
+plus `/Next`. The writer validates JavaScript script, OCG and ResetForm
+references, relocates indirect references through source object renumbering
+and preserves group order, `/PreserveRB`, `/Fields` and `/Flags`. `user{}` may be empty
 when `/A` is supplied in the attributes; an explicit user dictionary
 containing `/Subtype /Link` and `/A` remains accepted, including the same
-local `/GoTo`, `/GoToR`, `/Launch`, `/JavaScript` and `/SetOCGState` actions.
+local `/GoTo`, `/GoToR`, `/Launch`, `/JavaScript`, `/SetOCGState` and
+`/ResetForm` actions.
 `/A` may also be a generation-zero indirect object reference emitted by
 hyperref's PDF-management links. The writer relocates both the annotation
 action reference and action `/F` references to their final PDF object numbers.
 The referenced action object must be a bounded `/GoTo`, `/URI`, `/Named`,
-`/GoToR`, `/Launch`, `/JavaScript` or `/SetOCGState` dictionary. Local `/GoTo`
-dictionaries support named destinations, page-reference arrays, and inline or
-indirect `/SD` structure destinations; `/URI` actions require an ASCII HTTP,
-HTTPS or mailto URI; `/Named` actions accept the four bounded viewer commands;
-`/GoToR` and `/Launch` actions are validated as above; `/JavaScript` and
-`/SetOCGState` validate their referenced script and OCG objects. A referenced
+`/GoToR`, `/Launch`, `/JavaScript`, `/SetOCGState` or `/ResetForm`
+dictionary. Local `/GoTo` dictionaries support named destinations,
+page-reference arrays, and inline or indirect `/SD` structure destinations;
+`/URI` actions require an ASCII HTTP, HTTPS or mailto URI; `/Named` actions
+accept the four bounded viewer commands; `/GoToR` and `/Launch` actions are
+validated as above; `/JavaScript`, `/SetOCGState` and `/ResetForm` validate
+their referenced script, OCG and field objects. A referenced
 FileSpec object must be a dictionary with `/Type /Filespec` when present and a
 nonempty `/F` string.
 Any accepted action dictionary may also carry `/Next` holding either one
@@ -440,10 +445,11 @@ dictionaries, arbitrary other actions and conflicting actions are rejected.
 {view}`, `goto num number` and named targets. `\pdfoutline` also accepts a user
 action dictionary as `\pdfoutline user{<< ... >>} count n {title}`, where the
 dictionary is a bounded `/GoTo`, `/URI`, `/Named`, `/GoToR`, `/Launch`,
-`/JavaScript` or `/SetOCGState` action, with the same optional `/Next` chains,
-URI `/IsMap` flag and indirect script or OCG references as link actions. Local
-`/GoTo` user outlines support named destinations, page-reference arrays, emitted
-destination objects and inline or indirect `/SD` structure destinations.
+`/JavaScript`, `/SetOCGState` or `/ResetForm` action, with the same optional
+`/Next` chains, URI `/IsMap` flag and indirect script, OCG or field references
+as link actions. Local `/GoTo` user outlines support named destinations,
+page-reference arrays, emitted destination objects and inline or indirect `/SD`
+structure destinations.
 `\pdfsetmatrix` transforms link
 rectangles and destinations for translation, scaling, rotation, reflection
 and nested
@@ -507,15 +513,38 @@ objects with a nonempty `/Name`; `/VE` version bumping beyond the
 `/OCProperties` PDF 1.5 requirement is not automatic.
 A page or form `/Properties` resource dictionary can map names to optional
 content groups or optional content membership dictionaries. In a `\pdfliteral`,
-`/OC /name BDC` opens a marked-content sequence when `name` resolves through
-the active `/Properties` resource to an OCG dictionary with `/Type /OCG` and a
-nonempty `/Name`, or to an OCMD dictionary whose `/OCGs` and `/VE` references
-resolve to emitted OCG objects; `EMC` closes it. `/OC << ... >> BDC` also
+`/OC /name BDC` or `/OC/name BDC` opens a marked-content sequence when `name`
+resolves through the active `/Properties` resource to an OCG dictionary with
+`/Type /OCG` and a nonempty `/Name`, or to an OCMD dictionary whose `/OCGs`
+and `/VE` references resolve to emitted OCG objects; `EMC` closes it. `/OC << ... >> BDC` also
 accepts a bounded direct OCG or OCMD dictionary in the literal itself, with no
 indirect references inside the direct dictionary. The writer validates the
 resource against the shipped page or form and preserves literal order,
 including nested marked-content scopes. Deeper OCG `/Usage` validation remains
 open.
+`\pdfannot` appends an annotation using pdfTeX's `width`, `height` and `depth`
+dimension spec followed by a braced PDF annotation dictionary. Omitted
+dimensions use the containing shipped box: in a horizontal list, remaining
+width and the box height and depth around the current baseline; in a vertical
+list, the enclosing box width and top/bottom bounds. Fixed dimensions anchor at
+the current point and `\pdfsetmatrix` transforms the rectangle like link
+annotations, while `\pdflinkmargin` does not apply. The dictionary requires a
+nonempty `/Subtype` name; `/Type /Annot` is optional and `/Rect` is generated
+from the shipped position and dimensions. Other entries are validated PDF
+values whose indirect references are relocated, including widget and
+appearance entries such as `/F`, `/Ff`, `/FT`, `/AS`, `/T`, `/BS` and `/AP`.
+`/A` and `/AA` accept direct action dictionaries or generation-zero action
+object references using the supported action grammar above, including
+`/ResetForm`; `/AA` is a bounded dictionary of 1 through 32 standard
+annotation events (`D`, `E`, `U`, `X`, `PO`, `PC`, `PV`, `PI`, `K`, `F`, `V`
+and `C`). The braced operand is limited to 64 KiB. `\pdflastannot` returns the
+last annotation's source object number. Annotations in copied boxes ship for
+every copy, annotations inside repeated leaders are suppressed, and PDF forms
+reject annotations, matching pdfTeX. Per-page and job annotation counts share
+the 8191 and 65535 link limits. `\pdfannot` requires PDF output and recapture
+of older formats for the new primitives; real `ocgx2`/`pdfbase` widget
+annotations with `/ResetForm` actions and form appearance resources are
+supported.
 `\pdfinfo` supplies document information, including Unicode strings, explicit
 dates and the trapped flag. Later calls replace earlier values for the same
 key. Repeating a key inside one dictionary is an error. No current date is
@@ -929,8 +958,10 @@ dictionary preserves its direct operand bytes and accepts string entries
 `/MCID`, and nested direct dictionaries, arrays, names, strings, numbers,
 booleans and `null`. The writer validates the direct property-list
 grammar, bounded nesting and entry counts before emission; indirect
-references, resource-name property lists and malformed values fail with
-an `invalid marked content` diagnostic. Each page or form must balance
+references in direct property dictionaries and malformed values fail with
+an `invalid marked content` diagnostic. The `/OC` resource-name form accepts
+both `/OC /name BDC` and `/OC/name BDC`, without requiring whitespace between
+the tag and the property name. Each page or form must balance
 its own marks, with at most 256 nested levels. An MCID must be a
 nonnegative integer no larger than 2147483647 and unique within that
 stream. These operators alone do not create a structure tree or establish
@@ -1435,8 +1466,8 @@ close its sequences and use each nonnegative integer MCID at most once.
 The `/BDC pdfmark` property dictionary currently accepts only `/MCID`;
 direct tagged property dictionaries are supported in `\pdfliteral`
 content streams. Source PDF optional-content marked content uses
-`/OC /name BDC` with an OCG or OCMD `/Properties` entry, or a direct OCG or
-OCMD dictionary in `/OC << ... >> BDC`, and is described in
+`/OC /name BDC` or `/OC/name BDC` with an OCG or OCMD `/Properties` entry, or
+a direct OCG or OCMD dictionary in `/OC << ... >> BDC`, and is described in
 [PDF links and color](#pdf-links-and-color).
 
 To link marked content into a document structure tree, declare named

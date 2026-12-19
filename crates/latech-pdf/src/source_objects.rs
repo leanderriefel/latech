@@ -7,8 +7,10 @@ use crate::{Pdf, pdf_name_bytes};
 use latech_core::pdf_catalog::{CatalogKey, PdfCatalog};
 use latech_core::pdf_objects::{LiteralResource, PdfEntries, PdfObject};
 use latech_core::{
-    CompileError, Origin, PdfObjectCompression, ShippedForm, ShippedItem, ShippedPage,
-    ShippedPdfMark, ShippedPdfObject, SourceImage, TexEngine,
+    CompileError, Origin, PdfAction, PdfActionStep, PdfActionStructureDestination,
+    PdfAnnotationAction, PdfLinkTarget, PdfObjectCompression, PdfRemoteDestination, PdfRemoteFile,
+    ShippedForm, ShippedItem, ShippedPage, ShippedPdfMark, ShippedPdfObject, SourceImage,
+    TexEngine,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -74,6 +76,9 @@ impl SourceObjects {
                             .flat_map(ShippedPage::pdf_marks)
                             .filter_map(|mark| match mark {
                                 ShippedPdfMark::Link { link, .. } => Some(link.source_id),
+                                ShippedPdfMark::Annotation { annotation, .. } => {
+                                    Some(annotation.source_id)
+                                }
                                 _ => None,
                             })
                             .collect::<BTreeSet<_>>()
@@ -153,6 +158,53 @@ impl SourceObjects {
                 collect(Dictionaries::form(&form))?;
             }
         }
+        let mut register_annotation_reference = |id: u32| {
+            if defined.contains(&id) {
+                return;
+            }
+            if let Some(image) = available
+                .get_or_insert_with(|| engine.shipped_pdf_graphics().collect::<BTreeMap<_, _>>())
+                .remove(&id)
+            {
+                graphics.insert(id, image);
+                return;
+            }
+            let shipped = shipped_links.get_or_insert_with(|| {
+                engine
+                    .shipped_pages()
+                    .iter()
+                    .flat_map(ShippedPage::pdf_marks)
+                    .filter_map(|mark| match mark {
+                        ShippedPdfMark::Link { link, .. } => Some(link.source_id),
+                        ShippedPdfMark::Annotation { annotation, .. } => Some(annotation.source_id),
+                        _ => None,
+                    })
+                    .collect::<BTreeSet<_>>()
+            });
+            if shipped.contains(&id) {
+                links.insert(id);
+            }
+        };
+        for page in engine.shipped_pages() {
+            for mark in page.pdf_marks() {
+                let ShippedPdfMark::Annotation { annotation, .. } = mark else {
+                    continue;
+                };
+                for id in annotation.entries.references() {
+                    register_annotation_reference(id);
+                }
+                let mut action_refs = Vec::new();
+                if let Some(action) = &annotation.action {
+                    annotation_action_references(action, &mut action_refs);
+                }
+                for entry in &annotation.additional_actions {
+                    annotation_action_references(&entry.action, &mut action_refs);
+                }
+                for id in action_refs {
+                    register_annotation_reference(id);
+                }
+            }
+        }
         Ok(Self {
             bodies,
             links,
@@ -214,6 +266,59 @@ impl SourceObjects {
 
 fn unknown_reference(id: u32) -> String {
     format!("PDF reference {id} 0 R has no emitted source object")
+}
+
+fn annotation_action_references(action: &PdfAnnotationAction, out: &mut Vec<u32>) {
+    match action {
+        PdfAnnotationAction::Direct(action) => action_references(action, out),
+        PdfAnnotationAction::Object(source) => out.push(*source),
+    }
+}
+
+fn action_references(action: &PdfAction, out: &mut Vec<u32>) {
+    match &action.target {
+        PdfLinkTarget::GoTo(_) | PdfLinkTarget::GoToNumber(_) | PdfLinkTarget::GoToPage(_) => {}
+        PdfLinkTarget::GoToSourcePage { source, .. } => out.push(*source),
+        PdfLinkTarget::GoToDestinationObject(source) => out.push(*source),
+        PdfLinkTarget::GoToRemote(remote) => {
+            if let PdfRemoteFile::Object(source) = &remote.file {
+                out.push(*source);
+            }
+            if let PdfRemoteDestination::Object(source) = &remote.destination {
+                out.push(*source);
+            }
+        }
+        PdfLinkTarget::ActionObject(source) => out.push(*source),
+        PdfLinkTarget::Uri(_) | PdfLinkTarget::Viewer(_) => {}
+        PdfLinkTarget::Launch(launch) => {
+            if let PdfRemoteFile::Object(source) = &launch.file {
+                out.push(*source);
+            }
+        }
+        PdfLinkTarget::JavaScript(action) => {
+            if let latech_core::PdfJavaScriptSource::Object(source) = &action.script {
+                out.push(*source);
+            }
+        }
+        PdfLinkTarget::SetOcgState(action) => {
+            for change in &action.changes {
+                out.extend(change.groups.iter().copied());
+            }
+        }
+        PdfLinkTarget::ResetForm(action) => out.extend(action.fields.iter().copied()),
+    }
+    if let Some(structure) = &action.structure {
+        match structure {
+            PdfActionStructureDestination::Inline { source, .. } => out.push(*source),
+            PdfActionStructureDestination::Object(source) => out.push(*source),
+        }
+    }
+    for step in &action.next {
+        match step {
+            PdfActionStep::Inline(action) => action_references(action, out),
+            PdfActionStep::Object(source) => out.push(*source),
+        }
+    }
 }
 
 // PGF shares resource dictionaries between a page and its mask. Follow only
@@ -407,7 +512,7 @@ impl<'a> Dictionaries<'a> {
         }
         for mark in &marks.marks {
             match mark {
-                PdfMark::Link(_) if attributes.contains(b"Annots") => {
+                PdfMark::Link(_) | PdfMark::Annotation(_) if attributes.contains(b"Annots") => {
                     return Err(conflict(b"Annots"));
                 }
                 PdfMark::Structure(StructureMark::Page { tabs, .. }) => {

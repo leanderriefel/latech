@@ -130,7 +130,8 @@ fn fitr_destination_views_resolve_reference_geometry_and_pages() {
                 } => Some((name, *point_sp, view)),
                 ShippedPdfMark::NumericDestination { .. }
                 | ShippedPdfMark::StructureDestination { .. }
-                | ShippedPdfMark::Link { .. } => None,
+                | ShippedPdfMark::Link { .. }
+                | ShippedPdfMark::Annotation { .. } => None,
             })
             .collect();
         assert_eq!(marks.len(), 1, "page {name} should have one destination");

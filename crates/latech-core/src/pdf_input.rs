@@ -1,3 +1,4 @@
+pub(crate) mod annotations;
 pub mod catalog;
 mod filters;
 mod form;

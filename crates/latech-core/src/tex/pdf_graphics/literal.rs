@@ -278,13 +278,21 @@ enum MarkedStart<'a> {
 }
 
 fn marked_content(input: &str) -> Result<Option<(MarkedStart<'_>, &str)>, &'static str> {
-    let Some(end) =
-        input.find(|ch: char| ch == '<' || (ch.is_ascii() && is_pdf_whitespace(ch as u8)))
+    let Some(rest) = input.strip_prefix('/') else {
+        return Ok(None);
+    };
+    let Some(offset) = rest
+        .find(|ch: char| ch == '<' || ch == '/' || (ch.is_ascii() && is_pdf_whitespace(ch as u8)))
     else {
         return Ok(None);
     };
+    let end = offset + 1;
     let tag = resource_name(&input[..end]);
-    let tail = skip_pdf_whitespace(&input[end..]);
+    let tail = if input[end..].starts_with('/') {
+        &input[end..]
+    } else {
+        skip_pdf_whitespace(&input[end..])
+    };
     if let Some(dict) = tail.strip_prefix("<<") {
         let (id, after) = parse_marked_dictionary(dict, 0, true)?;
         let rest = skip_pdf_whitespace(after)
@@ -836,6 +844,10 @@ mod tests {
         assert_eq!(
             marked_properties("/OC /one BDC /Span <</MCID 0>> BDC EMC EMC").unwrap(),
             vec![b"one".to_vec()]
+        );
+        assert_eq!(
+            marked_properties("/OC/rm@oc0 BDC EMC").unwrap(),
+            vec![b"rm@oc0".to_vec()]
         );
     }
 

@@ -887,4 +887,9 @@ pub(super) const CATALOGUE: &[(u32, Primitive)] = &[
             PDF_DEST_MARGIN,
         )),
     ),
+    (539, Primitive::PdfLink(PdfLinkCommand::Annot)),
+    (
+        540,
+        Primitive::Image(ImageCommand::Integer(ImageInteger::LastAnnot)),
+    ),
 ];

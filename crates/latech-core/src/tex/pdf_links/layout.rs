@@ -1,8 +1,9 @@
 use super::{
-    DestinationId, PdfLink, PdfLinkTarget, PdfOutlineTarget, PdfStructureDestinationTarget,
-    ShippedPdfMark, StructureDestinationSpec,
+    AnnotationSpec, DestinationId, PdfLink, PdfLinkTarget, PdfOutlineTarget,
+    PdfStructureDestinationTarget, ShippedPdfMark, StructureDestinationSpec,
 };
 use crate::Origin;
+use crate::pdf_input::annotations::PdfAnnotation;
 use crate::tex::boxes::TexBox;
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
@@ -58,6 +59,7 @@ impl Affine {
 
 const LINK_RECT_OVERFLOW: &str = "PDF link rectangle overflow";
 const DEST_RECT_OVERFLOW: &str = "PDF destination rectangle overflow";
+const ANNOTATION_RECT_OVERFLOW: &str = "PDF annotation rectangle overflow";
 const MAX_PDF_PAGE_REFERENCES: usize = 10_000;
 
 fn rounded_sp(value: f64, error: &'static str) -> Result<i64> {
@@ -204,6 +206,15 @@ impl JobBudget {
         self.annotations += 1;
         Ok(())
     }
+
+    fn charge_annotation(&mut self, annotation: &PdfAnnotation) -> Result<()> {
+        if self.annotations >= 65_535 {
+            return Err("PDF job exceeds the 65535-link annotation limit");
+        }
+        self.charge(annotation.payload_len())?;
+        self.annotations += 1;
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -340,6 +351,11 @@ impl State {
                     .charge(outline.title.len() + action.payload_len())?;
                 None
             }
+            PdfOutlineTarget::ResetForm(action) => {
+                self.budget
+                    .charge(outline.title.len() + action.payload_len())?;
+                None
+            }
             PdfOutlineTarget::Viewer(action) => {
                 self.budget
                     .charge(outline.title.len() + action.name().len())?;
@@ -360,6 +376,34 @@ impl State {
             self.reference(target, origin)?;
         }
         self.outlines.push(outline);
+        Ok(())
+    }
+
+    pub(in crate::tex) fn annotation(
+        &mut self,
+        page: &mut Page,
+        spec: &AnnotationSpec,
+        raw_rect: [i64; 4],
+        origin: Origin,
+        transform: Option<Affine>,
+    ) -> Result<()> {
+        if page.links >= 8191 {
+            return Err("PDF page exceeds the 8191-link annotation limit");
+        }
+        let rect_sp = match transform {
+            Some(transform) => transform_rect(transform, raw_rect, ANNOTATION_RECT_OVERFLOW)?,
+            None => raw_rect,
+        };
+        self.budget.charge_annotation(&spec.annotation)?;
+        page.marks
+            .try_reserve(1)
+            .map_err(|_| "could not allocate shipped PDF annotation")?;
+        page.marks.push(ShippedPdfMark::Annotation {
+            rect_sp,
+            annotation: std::rc::Rc::clone(&spec.annotation),
+            origin,
+        });
+        page.links += 1;
         Ok(())
     }
 
@@ -481,6 +525,7 @@ impl State {
             | PdfLinkTarget::Launch(_)
             | PdfLinkTarget::JavaScript(_)
             | PdfLinkTarget::SetOcgState(_)
+            | PdfLinkTarget::ResetForm(_)
             | PdfLinkTarget::Viewer(_) => {}
         }
         let (parent, point, level) = line;

@@ -483,6 +483,14 @@ impl PdfEntries {
         origin: Option<Origin>,
     ) -> PdfResult<Self> {
         let dictionary = budget.object_syntax(bytes)?.attribute_entries(budget)?;
+        Self::from_dictionary(dictionary, origin, budget)
+    }
+
+    pub(super) fn from_dictionary(
+        dictionary: Dictionary<SourceRef>,
+        origin: Option<Origin>,
+        budget: &mut Budget,
+    ) -> PdfResult<Self> {
         let encoding = Encoding::new(
             dictionary.entries().iter().map(|(_, v)| v),
             form::entries_size(&dictionary),

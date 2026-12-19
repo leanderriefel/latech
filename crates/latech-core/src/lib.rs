@@ -58,13 +58,16 @@ pub use math_raster::{
     RasterMathOptions, RasterMathOutput, render_math_raster, render_math_raster_with_font,
 };
 pub use math_render::{MathOptions, MathOutput, render_math, render_math_with_font};
+pub use pdf_input::annotations::{
+    PdfAnnotation, PdfAnnotationAction, PdfAnnotationAdditionalAction,
+};
 pub use pdf_input::catalog as pdf_catalog;
 pub use pdf_input::links::{
     PdfAction, PdfActionStep, PdfActionStructureDestination, PdfDestinationKey,
     PdfJavaScriptAction, PdfJavaScriptSource, PdfLaunchOperation, PdfLaunchTarget, PdfLaunchWin,
     PdfLink, PdfLinkTarget, PdfOcgStateChange, PdfOcgStateOperation, PdfOutline, PdfOutlineTarget,
     PdfPageDestination, PdfRemoteDestination, PdfRemoteFile, PdfRemoteStructureDestination,
-    PdfRemoteTarget, PdfSetOcgStateAction, PdfUriTarget, PdfViewerAction,
+    PdfRemoteTarget, PdfResetFormAction, PdfSetOcgStateAction, PdfUriTarget, PdfViewerAction,
 };
 pub use pdf_input::objects as pdf_objects;
 pub use pdf_input::{

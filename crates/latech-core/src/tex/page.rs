@@ -1333,7 +1333,7 @@ impl TexEngine<'_> {
                 BoxNode::PdfLink { origin, .. } if effects.is_form => {
                     return Err(self.source_map.error(
                         *origin,
-                        "PDF links and destinations are not allowed in a PDF form",
+                        "PDF links, annotations and destinations are not allowed in a PDF form",
                     ));
                 }
                 BoxNode::PdfLink { operation, origin } => {
@@ -1355,6 +1355,51 @@ impl TexEngine<'_> {
                             self.page
                                 .pdf_links
                                 .end(&mut effects.links, depth, pen, transform)
+                        }
+                        Operation::Annotation(_) if doing_leaders => Ok(()),
+                        Operation::Annotation(spec) => {
+                            let [x, y] = coordinates.at(pen);
+                            let overflow = || {
+                                self.source_map
+                                    .error(*origin, "PDF annotation rectangle overflow")
+                            };
+                            let rect = if horizontal {
+                                let used =
+                                    pen.checked_sub(coordinates.start()).ok_or_else(overflow)?;
+                                let remaining =
+                                    value.width.checked_sub(used).ok_or_else(overflow)?;
+                                let width = spec.dimensions[0].unwrap_or(remaining);
+                                let height = spec.dimensions[1].unwrap_or(value.height);
+                                let depth = spec.dimensions[2].unwrap_or(value.depth);
+                                let right = x.checked_add(width).ok_or_else(overflow)?;
+                                let top = y.checked_sub(height).ok_or_else(overflow)?;
+                                let bottom = y.checked_add(depth).ok_or_else(overflow)?;
+                                [x, top, right, bottom]
+                            } else {
+                                let box_top = coordinates.start();
+                                let box_bottom = box_top
+                                    .checked_add(value.height)
+                                    .and_then(|top| top.checked_add(value.depth))
+                                    .ok_or_else(overflow)?;
+                                let width = spec.dimensions[0].unwrap_or(value.width);
+                                let right = x.checked_add(width).ok_or_else(overflow)?;
+                                let top = spec.dimensions[1].map_or(Ok(box_top), |height| {
+                                    y.checked_sub(height).ok_or_else(overflow)
+                                })?;
+                                let bottom = spec.dimensions[2]
+                                    .map_or(Ok(box_bottom), |depth| {
+                                        y.checked_add(depth).ok_or_else(overflow)
+                                    })?;
+                                [x, top, right, bottom]
+                            };
+                            let transform = effects.link_transform;
+                            self.page.pdf_links.annotation(
+                                &mut effects.links,
+                                spec,
+                                rect,
+                                *origin,
+                                transform,
+                            )
                         }
                         Operation::Destination { .. } if doing_leaders => Ok(()),
                         Operation::Destination {

@@ -515,3 +515,84 @@ fn name_charges_stop_at_the_exhausted_byte() {
         assert_eq!(MAX_JOB_STRUCTURE_BYTES - budget.retained, left);
     }
 }
+
+#[test]
+fn annotation_dictionaries_parse_actions_and_reject_generated_entries() {
+    use super::annotations::{PdfAnnotation, PdfAnnotationAction};
+    let mut budget = Budget::default();
+    let annotation = PdfAnnotation::parse(
+        b"/Type /Annot /Subtype /Widget /F 4 /A << /S /ResetForm /Flags 1 >> /AA << /U << /S /JavaScript /JS (x) >> >>",
+        9,
+        &mut budget,
+        None,
+    )
+    .unwrap();
+    assert_eq!(annotation.source_id, 9);
+    assert_eq!(annotation.subtype.as_ref(), b"Widget");
+    assert!(!annotation.entries.contains(b"Type"));
+    assert!(!annotation.entries.contains(b"Subtype"));
+    assert!(!annotation.entries.contains(b"A"));
+    assert!(!annotation.entries.contains(b"AA"));
+    assert!(annotation.entries.contains(b"F"));
+    match &annotation.action {
+        Some(PdfAnnotationAction::Direct(action)) => match &action.target {
+            crate::pdf_input::links::PdfLinkTarget::ResetForm(reset) => {
+                assert_eq!(reset.fields, Vec::<u32>::new());
+                assert_eq!(reset.flags, Some(1));
+            }
+            _ => panic!("expected a ResetForm annotation action"),
+        },
+        _ => panic!("expected a direct annotation action"),
+    }
+    assert_eq!(annotation.additional_actions.len(), 1);
+    assert_eq!(annotation.additional_actions[0].event.as_ref(), b"U");
+    let indirect =
+        PdfAnnotation::parse(b"/Subtype /Link /A 7 0 R", 3, &mut Budget::default(), None).unwrap();
+    assert!(matches!(
+        indirect.action,
+        Some(PdfAnnotationAction::Object(7))
+    ));
+
+    for (dictionary, expected) in [
+        (b"/Contents (x)".as_slice(), "requires /Subtype"),
+        (
+            b"/Subtype /Text /Rect [0 0 1 1]",
+            "/Rect is generated automatically",
+        ),
+        (b"/Type /Widget /Subtype /Text", "/Type requires /Annot"),
+        (
+            b"/Subtype /Text /Contents (a) /Contents (b)",
+            "duplicate PDF dictionary key",
+        ),
+        (b"/Subtype /Text /A 1 1 R", "requires generation zero"),
+        (
+            b"/Subtype /Text /AA << /Bogus << /S /ResetForm >> >>",
+            "/AA event /Bogus",
+        ),
+        (
+            b"/Subtype /Text /A << /S /ResetForm /Fields [(x)] >>",
+            "/Fields entries require indirect field references",
+        ),
+        (
+            b"/Subtype /Text /A << /S /ResetForm /Flags 2 >>",
+            "/Flags requires 0 or 1",
+        ),
+    ] {
+        let mut budget = Budget::default();
+        let error = PdfAnnotation::parse(dictionary, 1, &mut budget, None).unwrap_err();
+        assert!(
+            error.contains(expected),
+            "{:?}: {error}",
+            String::from_utf8_lossy(dictionary)
+        );
+    }
+
+    let error = PdfAnnotation::parse(
+        b"/Subtype /Text /AA << /D << /S /ResetForm >> /D << /S /ResetForm >> >>",
+        1,
+        &mut Budget::default(),
+        None,
+    )
+    .unwrap_err();
+    assert!(error.contains("duplicate PDF dictionary key"), "{error}");
+}

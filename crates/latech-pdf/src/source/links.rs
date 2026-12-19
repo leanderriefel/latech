@@ -1,6 +1,7 @@
 use super::Geometry;
 use crate::pdfmark::{
-    Destination, Link, LinkTarget, PdfMark, SourcePdfMarks, StructureDestinationTarget, View,
+    Annotation, Destination, Link, LinkTarget, PdfMark, SourcePdfMarks, StructureDestinationTarget,
+    View,
 };
 use latech_core::{PdfDestinationView, PdfStructureDestinationTarget, ShippedPdfMark};
 
@@ -82,6 +83,19 @@ pub(super) fn append(
                     annotation: None,
                     // Only the first shipped segment owns the source number, even in copied boxes.
                     reserved_id: reserved_links.remove(&link.source_id),
+                })
+            }
+            ShippedPdfMark::Annotation {
+                rect_sp: [left, top, right, bottom],
+                annotation,
+                ..
+            } => {
+                let (left, bottom) = point(*left, *bottom)?;
+                let (right, top) = point(*right, *top)?;
+                PdfMark::Annotation(Annotation {
+                    reserved_id: reserved_links.remove(&annotation.source_id),
+                    rect: [left, bottom, right, top],
+                    annotation: std::rc::Rc::clone(annotation),
                 })
             }
         });

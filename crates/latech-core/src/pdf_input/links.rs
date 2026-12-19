@@ -146,6 +146,25 @@ impl PdfSetOcgStateAction {
 }
 
 #[derive(Clone, Debug)]
+pub struct PdfResetFormAction {
+    /// Generation-zero references to emitted form field objects.
+    pub fields: Vec<u32>,
+    /// 0 includes only /Fields entries, 1 excludes them.
+    pub flags: Option<u32>,
+}
+
+impl PdfResetFormAction {
+    pub(crate) fn payload_len(&self) -> usize {
+        self.fields
+            .iter()
+            .map(|source| format!("{source} 0 R").len())
+            .sum::<usize>()
+            + usize::from(self.flags.is_some()) * 8
+            + 16
+    }
+}
+
+#[derive(Clone, Debug)]
 pub enum PdfActionStep {
     Inline(Box<PdfAction>),
     Object(u32),
@@ -220,6 +239,7 @@ pub enum PdfLinkTarget {
     Launch(PdfLaunchTarget),
     JavaScript(PdfJavaScriptAction),
     SetOcgState(PdfSetOcgStateAction),
+    ResetForm(PdfResetFormAction),
     Viewer(PdfViewerAction),
 }
 
@@ -241,6 +261,7 @@ impl PdfLinkTarget {
             Self::Launch(launch) => launch.payload_len(),
             Self::JavaScript(action) => action.payload_len(),
             Self::SetOcgState(action) => action.payload_len(),
+            Self::ResetForm(action) => action.payload_len(),
             Self::Viewer(action) => action.name().len(),
         }
     }
@@ -364,6 +385,7 @@ pub enum PdfOutlineTarget {
     Launch(PdfLaunchTarget),
     JavaScript(PdfJavaScriptAction),
     SetOcgState(PdfSetOcgStateAction),
+    ResetForm(PdfResetFormAction),
     Viewer(PdfViewerAction),
 }
 
@@ -580,7 +602,7 @@ pub(crate) fn user_action(bytes: &[u8], budget: &mut Budget) -> PdfResult<Option
     }))
 }
 
-fn source_object_ref(reference: SourceRef, label: &str) -> PdfResult<u32> {
+pub(super) fn source_object_ref(reference: SourceRef, label: &str) -> PdfResult<u32> {
     if reference.generation != 0 {
         return Err(format!("{label} requires generation zero"));
     }
@@ -623,6 +645,9 @@ fn action_target_at(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<P
     }
     if action.is_name(b"S", b"SetOCGState") {
         return set_ocg_state_action(action, depth);
+    }
+    if action.is_name(b"S", b"ResetForm") {
+        return reset_form_action(action, depth);
     }
     Err(
         "unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch, /Named, /JavaScript or /SetOCGState)"
@@ -884,6 +909,62 @@ fn ocg_state_changes(values: &[Value]) -> PdfResult<Vec<PdfOcgStateChange>> {
         changes.push(PdfOcgStateChange { operation, groups });
     }
     Ok(changes)
+}
+
+fn reset_form_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<PdfAction> {
+    const MAX_RESET_FORM_FIELDS: usize = 1024;
+    let mut fields = Vec::new();
+    let mut flags = None;
+    let mut next = Vec::new();
+    let mut has_s = false;
+    for (key, value) in action.entries() {
+        match (key.as_ref(), value) {
+            (b"Type", Value::Name(name)) if name.as_ref() == b"Action" => {}
+            (b"S", Value::Name(name)) if name.as_ref() == b"ResetForm" => has_s = true,
+            (b"Fields", Value::Array(values)) => {
+                if values.is_empty() || values.len() > MAX_RESET_FORM_FIELDS {
+                    return Err(
+                        "PDF ResetForm action /Fields requires an array of 1..=1024 field references"
+                            .into(),
+                    );
+                }
+                for value in values.iter() {
+                    let Value::Ref(reference) = value else {
+                        return Err(
+                            "PDF ResetForm action /Fields entries require indirect field references"
+                                .into(),
+                        );
+                    };
+                    fields.push(source_object_ref(
+                        *reference,
+                        "PDF ResetForm action /Fields reference",
+                    )?);
+                }
+            }
+            (b"Fields", _) => {
+                return Err("PDF ResetForm action /Fields requires an array".into());
+            }
+            (b"Flags", Value::Integer(flag @ (0 | 1))) => flags = Some(*flag as u32),
+            (b"Flags", _) => {
+                return Err("PDF ResetForm action /Flags requires 0 or 1".into());
+            }
+            (b"Next", value) => next = parse_next_actions(value, depth)?,
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid PDF ResetForm action dictionary entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    if !has_s {
+        return Err("unsupported or invalid PDF ResetForm action".into());
+    }
+    Ok(PdfAction {
+        target: PdfLinkTarget::ResetForm(PdfResetFormAction { fields, flags }),
+        structure: None,
+        next,
+    })
 }
 
 fn goto_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<PdfAction> {

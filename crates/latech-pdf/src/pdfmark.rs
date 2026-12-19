@@ -17,9 +17,9 @@ pub(super) use catalog::{
     StructureTarget,
 };
 use latech_core::{
-    PdfAction, PdfActionStep, PdfActionStructureDestination, PdfDestinationKey,
-    PdfJavaScriptAction, PdfJavaScriptSource, PdfLaunchTarget, PdfLinkTarget, PdfPageDestination,
-    PdfRemoteFile, PdfSetOcgStateAction, PdfUriTarget,
+    PdfAction, PdfActionStep, PdfActionStructureDestination, PdfAnnotation, PdfAnnotationAction,
+    PdfDestinationKey, PdfJavaScriptAction, PdfJavaScriptSource, PdfLaunchTarget, PdfLinkTarget,
+    PdfPageDestination, PdfRemoteFile, PdfResetFormAction, PdfSetOcgStateAction, PdfUriTarget,
     pdf_catalog::StartView,
     pdf_objects::{DestinationObject, RemoteDestinationObject},
 };
@@ -108,6 +108,7 @@ impl SourcePdfMarks {
 
 pub(super) enum PdfMark {
     Link(Link),
+    Annotation(Annotation),
     Destination(Vec<u8>, Destination),
     NumericDestination(u32, Destination),
     StructureDestination {
@@ -144,6 +145,12 @@ pub(super) struct Link {
     pub annotation: Option<NamedAnnotation>,
 }
 
+pub(super) struct Annotation {
+    pub reserved_id: Option<u32>,
+    pub rect: [f64; 4],
+    pub annotation: std::rc::Rc<PdfAnnotation>,
+}
+
 pub(super) struct NamedAnnotation {
     pub name: ObjectName,
     pub struct_parent: u32,
@@ -161,6 +168,7 @@ pub(super) enum LinkTarget {
     Launch(PdfLaunchTarget),
     JavaScript(PdfJavaScriptAction),
     SetOcgState(PdfSetOcgStateAction),
+    ResetForm(PdfResetFormAction),
     ActionObject(u32),
     Viewer(latech_core::PdfViewerAction),
 }
@@ -182,6 +190,7 @@ impl LinkTarget {
             PdfLinkTarget::Launch(launch) => Self::Launch(launch.clone()),
             PdfLinkTarget::JavaScript(action) => Self::JavaScript(action.clone()),
             PdfLinkTarget::SetOcgState(action) => Self::SetOcgState(action.clone()),
+            PdfLinkTarget::ResetForm(action) => Self::ResetForm(action.clone()),
             PdfLinkTarget::Viewer(action) => Self::Viewer(*action),
         }
     }
@@ -448,6 +457,21 @@ fn write_action_dict(
                 body.extend_from_slice(b" >>");
             }
         }
+        LinkTarget::ResetForm(action) => {
+            require_no_structure()?;
+            body.extend_from_slice(b" /S /ResetForm");
+            if !action.fields.is_empty() {
+                body.extend_from_slice(b" /Fields [");
+                for &source in &action.fields {
+                    let id = objects.resolve(source)?;
+                    put!(body, " {id} 0 R");
+                }
+                body.push(b']');
+            }
+            if let Some(flags) = action.flags {
+                put!(body, " /Flags {flags}");
+            }
+        }
         LinkTarget::JavaScript(action) => {
             require_no_structure()?;
             body.extend_from_slice(b" /S /JavaScript /JS ");
@@ -578,6 +602,43 @@ fn write_action_step(
             )?;
             let id = objects.resolve(*source)?;
             put!(body, "{id} 0 R");
+            Ok(())
+        }
+    }
+}
+
+fn write_annotation_action(
+    out: &mut Vec<u8>,
+    action: &PdfAnnotationAction,
+    pages: &[(u32, u32)],
+    destinations: &BTreeMap<Vec<u8>, Destination>,
+    numeric_objects: &BTreeMap<u32, u32>,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+) -> Result<(), String> {
+    match action {
+        PdfAnnotationAction::Direct(action) => {
+            let target = LinkTarget::from_core(&action.target);
+            if matches!(target, LinkTarget::ActionObject(_)) {
+                return Err("PDF nested indirect action reference is unsupported".into());
+            }
+            let mut stack = BTreeSet::new();
+            write_action_dict(
+                out,
+                &target,
+                pages,
+                destinations,
+                numeric_objects,
+                None,
+                action.structure.as_ref(),
+                &action.next,
+                objects,
+                &mut stack,
+            )
+        }
+        PdfAnnotationAction::Object(source) => {
+            validate_action_object(*source, pages, destinations, numeric_objects, objects)?;
+            let id = objects.resolve(*source)?;
+            put!(out, "{id} 0 R");
             Ok(())
         }
     }
@@ -841,6 +902,11 @@ fn validate_parsed_action(
                 }
             }
         }
+        PdfLinkTarget::ResetForm(action) => {
+            for &source in &action.fields {
+                objects.resolve(source)?;
+            }
+        }
         PdfLinkTarget::ActionObject(_) => {
             return Err(format!(
                 "{prefix}nested indirect action reference is unsupported"
@@ -944,9 +1010,14 @@ pub(super) struct CatalogMark {
     pub view: DocumentView,
 }
 
+enum AnnotationEntry {
+    Link(Box<Link>),
+    Generic(Annotation),
+}
+
 #[derive(Default)]
 pub(super) struct MarkWriter {
-    links: Vec<(u32, Link)>,
+    annotations: Vec<(u32, AnnotationEntry)>,
     destinations: BTreeMap<Vec<u8>, Destination>,
     numeric_destinations: BTreeMap<u32, Destination>,
     structure_destinations: BTreeMap<PdfDestinationKey, (StructureDestinationTarget, View)>,
@@ -966,7 +1037,7 @@ impl MarkWriter {
         next: &mut u32,
         mut page: Option<(usize, &mut Vec<u8>)>,
     ) -> Result<(), String> {
-        let first = self.links.len();
+        let first = self.annotations.len();
         if let Some(uuid) = marks.document_uuid {
             self.document_uuid = Some(uuid);
         }
@@ -1005,7 +1076,16 @@ impl MarkWriter {
                             .ok_or("PDF link emitted outside a native page")?;
                         self.structure.record_annotation(annotation, id, *page)?;
                     }
-                    self.links.push((id, link));
+                    self.annotations
+                        .push((id, AnnotationEntry::Link(Box::new(link))));
+                }
+                PdfMark::Annotation(annotation) => {
+                    let id = match annotation.reserved_id {
+                        Some(id) => id,
+                        None => allocate_id(next)?,
+                    };
+                    self.annotations
+                        .push((id, AnnotationEntry::Generic(annotation)));
                 }
                 PdfMark::Destination(name, destination) => {
                     if self.destinations.len() + self.numeric_destinations.len() >= 4095 {
@@ -1056,14 +1136,14 @@ impl MarkWriter {
             }
         }
 
-        let links = &self.links[first..];
-        if !links.is_empty() {
-            if links.len() > 8191 {
+        let annotations = &self.annotations[first..];
+        if !annotations.is_empty() {
+            if annotations.len() > 8191 {
                 return Err("PDF /Annots exceeds the 8191-link page limit".into());
             }
             let (_, body) = page.ok_or("PDF link emitted outside a native page")?;
             body.extend_from_slice(b" /Annots [");
-            for (id, _) in links {
+            for (id, _) in annotations {
                 put!(body, " {id} 0 R");
             }
             body.extend_from_slice(b" ]");
@@ -1135,62 +1215,107 @@ impl MarkWriter {
         }
         let mut body = Vec::new();
         // Page /Annots arrays keep display order. Object bodies must be sequential.
-        self.links.sort_unstable_by_key(|(id, _)| *id);
-        for (id, link) in self.links {
+        self.annotations.sort_unstable_by_key(|(id, _)| *id);
+        for (id, entry) in self.annotations {
             body.clear();
-            body.extend_from_slice(b"<< /Type /Annot /Subtype /Link /Rect ");
-            numbers(&mut body, link.rect);
-            if let Some(border) = link.border {
-                body.extend_from_slice(b" /Border ");
-                numbers(&mut body, border);
-            }
-            if let Some(color) = link.color {
-                body.extend_from_slice(b" /C ");
-                numbers(&mut body, color);
-            }
-            if let Some(highlight) = link.highlight {
-                put!(body, " /H /{highlight}");
-            }
-            if let Some(flags) = link.flags {
-                put!(body, " /F {flags}");
-            }
-            if let Some(contents) = &link.contents {
-                body.extend_from_slice(b" /Contents ");
-                string(&mut body, contents);
-            }
-            let struct_parent = match (link.annotation, link.struct_parent) {
-                (Some(annotation), None) => Some(annotation.struct_parent),
-                (None, Some(parent)) => Some(parent),
-                (None, None) => None,
-                (Some(_), Some(_)) => {
-                    return Err("duplicate PDF annotation /StructParent".into());
+            match entry {
+                AnnotationEntry::Link(link) => {
+                    body.extend_from_slice(b"<< /Type /Annot /Subtype /Link /Rect ");
+                    numbers(&mut body, link.rect);
+                    if let Some(border) = link.border {
+                        body.extend_from_slice(b" /Border ");
+                        numbers(&mut body, border);
+                    }
+                    if let Some(color) = link.color {
+                        body.extend_from_slice(b" /C ");
+                        numbers(&mut body, color);
+                    }
+                    if let Some(highlight) = link.highlight {
+                        put!(body, " /H /{highlight}");
+                    }
+                    if let Some(flags) = link.flags {
+                        put!(body, " /F {flags}");
+                    }
+                    if let Some(contents) = &link.contents {
+                        body.extend_from_slice(b" /Contents ");
+                        string(&mut body, contents);
+                    }
+                    let struct_parent = match (link.annotation, link.struct_parent) {
+                        (Some(annotation), None) => Some(annotation.struct_parent),
+                        (None, Some(parent)) => Some(parent),
+                        (None, None) => None,
+                        (Some(_), Some(_)) => {
+                            return Err("duplicate PDF annotation /StructParent".into());
+                        }
+                    };
+                    if let Some(parent) = struct_parent {
+                        put!(body, " /StructParent {parent}");
+                    }
+                    let structure_id = link
+                        .structure
+                        .as_ref()
+                        .map(|key| {
+                            structure_destination_ids.get(key).copied().ok_or_else(|| {
+                                format!(
+                                    "undefined PDF structure destination {}",
+                                    destination_label(key)
+                                )
+                            })
+                        })
+                        .transpose()?;
+                    link.target.write(
+                        &mut body,
+                        pages,
+                        &self.destinations,
+                        &numeric_objects,
+                        structure_id,
+                        link.action_structure.as_ref(),
+                        &link.action_next,
+                        objects,
+                    )?;
                 }
-            };
-            if let Some(parent) = struct_parent {
-                put!(body, " /StructParent {parent}");
+                AnnotationEntry::Generic(annotation) => {
+                    body.extend_from_slice(b"<< /Type /Annot /Subtype /");
+                    body.extend_from_slice(
+                        crate::pdf_name_bytes(&annotation.annotation.subtype).as_bytes(),
+                    );
+                    body.extend_from_slice(b" /Rect ");
+                    numbers(&mut body, annotation.rect);
+                    let entries = annotation
+                        .annotation
+                        .entries
+                        .encode(|source| objects.resolve(source))?;
+                    body.extend_from_slice(&entries);
+                    if let Some(action) = &annotation.annotation.action {
+                        body.extend_from_slice(b" /A ");
+                        write_annotation_action(
+                            &mut body,
+                            action,
+                            pages,
+                            &self.destinations,
+                            &numeric_objects,
+                            objects,
+                        )?;
+                    }
+                    if !annotation.annotation.additional_actions.is_empty() {
+                        body.extend_from_slice(b" /AA <<");
+                        for item in &annotation.annotation.additional_actions {
+                            body.extend_from_slice(b" /");
+                            body.extend_from_slice(crate::pdf_name_bytes(&item.event).as_bytes());
+                            body.push(b' ');
+                            write_annotation_action(
+                                &mut body,
+                                &item.action,
+                                pages,
+                                &self.destinations,
+                                &numeric_objects,
+                                objects,
+                            )?;
+                        }
+                        body.extend_from_slice(b" >>");
+                    }
+                }
             }
-            let structure_id = link
-                .structure
-                .as_ref()
-                .map(|key| {
-                    structure_destination_ids.get(key).copied().ok_or_else(|| {
-                        format!(
-                            "undefined PDF structure destination {}",
-                            destination_label(key)
-                        )
-                    })
-                })
-                .transpose()?;
-            link.target.write(
-                &mut body,
-                pages,
-                &self.destinations,
-                &numeric_objects,
-                structure_id,
-                link.action_structure.as_ref(),
-                &link.action_next,
-                objects,
-            )?;
             body.extend_from_slice(b" >>\n");
             pdf.object(id, &body);
         }

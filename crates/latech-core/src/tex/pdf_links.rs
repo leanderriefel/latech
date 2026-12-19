@@ -2,6 +2,7 @@
 //! and the margin in force at shipout, even when the box was built earlier.
 use super::boxes::{BoxNode, SemanticMode};
 use super::{Key, Meaning, Primitive, TexEngine};
+use crate::pdf_input::annotations::PdfAnnotation;
 use crate::pdf_input::links::{
     self, PdfDestinationKey, PdfLink, PdfLinkTarget, PdfOutlineTarget, PdfPageDestination,
     PdfRemoteDestination, PdfRemoteFile, PdfRemoteTarget,
@@ -47,6 +48,7 @@ pub(crate) enum Command {
     Running(bool),
     Destination,
     Outline,
+    Annot,
 }
 
 pub(super) const PDFTEX_RUNNING_LINKS: [(&str, Primitive); 2] = [
@@ -67,6 +69,7 @@ impl Command {
             Self::Running(true) => "pdfrunninglinkon",
             Self::Destination => "pdfdest",
             Self::Outline => "pdfoutline",
+            Self::Annot => "pdfannot",
         }
     }
 }
@@ -147,6 +150,12 @@ pub enum ShippedPdfMark {
         link: Rc<PdfLink>,
         origin: Origin,
     },
+    Annotation {
+        /// Left, top, right and bottom in display coordinates.
+        rect_sp: [i64; 4],
+        annotation: Rc<PdfAnnotation>,
+        origin: Origin,
+    },
     Destination {
         name: Rc<[u8]>,
         point_sp: [i64; 2],
@@ -174,6 +183,12 @@ pub(crate) struct LinkSpec {
     link: Rc<PdfLink>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct AnnotationSpec {
+    pub dimensions: [Option<i64>; 3],
+    pub annotation: Rc<PdfAnnotation>,
+}
+
 struct ScannedGoto {
     target: PdfLinkTarget,
     structure: Option<DestinationId>,
@@ -191,6 +206,7 @@ pub(crate) enum Operation {
         structure: Option<u32>,
         view: DestinationSpec,
     },
+    Annotation(AnnotationSpec),
 }
 
 impl Operation {
@@ -201,6 +217,7 @@ impl Operation {
             Self::End => Command::End,
             Self::Running(enabled) => Command::Running(*enabled),
             Self::Destination { .. } => Command::Destination,
+            Self::Annotation(_) => Command::Annot,
         }
     }
 }
@@ -212,6 +229,7 @@ impl TexEngine<'_> {
             Command::End,
             Command::Destination,
             Command::Outline,
+            Command::Annot,
         ] {
             let (name, primitive) = command.binding();
             let id = self.intern(name);
@@ -279,6 +297,22 @@ impl TexEngine<'_> {
                     structure,
                     view,
                 }
+            }
+            Command::Annot => {
+                let dimensions = self.scan_pdf_rule_dimensions(origin)?;
+                let bytes = self.pdf_link_bytes(origin)?;
+                let source_id = self.images.register_annotation();
+                let annotation = PdfAnnotation::parse(
+                    &bytes,
+                    source_id,
+                    &mut self.pdf_input_budget,
+                    Some(origin),
+                )
+                .map_err(|message| self.source_map.error(origin, message))?;
+                Operation::Annotation(AnnotationSpec {
+                    dimensions,
+                    annotation: Rc::new(annotation),
+                })
             }
         };
         let tail = if self.in_source_math() {
@@ -698,6 +732,7 @@ fn outline_target(target: PdfLinkTarget) -> PdfOutlineTarget {
         PdfLinkTarget::Launch(launch) => PdfOutlineTarget::Launch(launch),
         PdfLinkTarget::JavaScript(action) => PdfOutlineTarget::JavaScript(action),
         PdfLinkTarget::SetOcgState(action) => PdfOutlineTarget::SetOcgState(action),
+        PdfLinkTarget::ResetForm(action) => PdfOutlineTarget::ResetForm(action),
         PdfLinkTarget::Viewer(viewer) => PdfOutlineTarget::Viewer(viewer),
         PdfLinkTarget::ActionObject(_) => {
             unreachable!("direct action dictionaries never decode as indirect action objects")
