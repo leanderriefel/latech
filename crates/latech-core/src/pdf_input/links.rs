@@ -5,6 +5,7 @@ use super::annotations::{PdfAnnotationAdditionalAction, parse_additional_actions
 use super::catalog::source_structure_destination;
 use super::objects::PdfEntries;
 use super::syntax::{Dictionary, SourceRef};
+use super::threads::{PdfThreadAction, PdfThreadDestination};
 use super::{Budget, PdfResult, Syntax, Value};
 use crate::pdf_catalog::StartView;
 use std::rc::Rc;
@@ -298,6 +299,7 @@ pub enum PdfLinkTarget {
     SetOcgState(PdfSetOcgStateAction),
     ResetForm(PdfResetFormAction),
     SubmitForm(PdfSubmitFormAction),
+    Thread(PdfThreadAction),
     Viewer(PdfViewerAction),
 }
 
@@ -322,6 +324,7 @@ impl PdfLinkTarget {
             Self::SetOcgState(action) => action.payload_len(),
             Self::ResetForm(action) => action.payload_len(),
             Self::SubmitForm(action) => action.payload_len(),
+            Self::Thread(action) => action.payload_len(),
             Self::Viewer(action) => action.name().len(),
         }
     }
@@ -459,6 +462,7 @@ pub enum PdfOutlineTarget {
     SetOcgState(PdfSetOcgStateAction),
     ResetForm(PdfResetFormAction),
     SubmitForm(PdfSubmitFormAction),
+    Thread(PdfThreadAction),
     Viewer(PdfViewerAction),
 }
 
@@ -862,10 +866,80 @@ fn action_target_at(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<P
     if action.is_name(b"S", b"SubmitForm") {
         return submit_form_action(action, depth);
     }
+    if action.is_name(b"S", b"Thread") {
+        return thread_action(action, depth);
+    }
     Err(
-        "unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch, /Named, /JavaScript, /SetOCGState, /ResetForm or /SubmitForm)"
+        "unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch, /Named, /JavaScript, /SetOCGState, /ResetForm, /SubmitForm or /Thread)"
             .into(),
     )
+}
+
+fn thread_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<PdfAction> {
+    let mut destination = None;
+    let mut file = None;
+    let mut next = Vec::new();
+    let mut has_s = false;
+    for (key, value) in action.entries() {
+        match (key.as_ref(), value) {
+            (b"Type", Value::Name(name)) if name.as_ref() == b"Action" => {}
+            (b"S", Value::Name(name)) if name.as_ref() == b"Thread" => has_s = true,
+            (b"D", Value::String(name)) if !name.is_empty() => {
+                destination = Some(PdfThreadDestination::Named(Rc::clone(name)));
+            }
+            (b"D", Value::String(_)) => {
+                return Err("PDF Thread action /D requires a non-empty string".into());
+            }
+            (b"D", Value::Ref(_)) => {
+                return Err(
+                    "PDF Thread action /D indirect thread references are unsupported".into(),
+                );
+            }
+            (b"D", _) => {
+                return Err(
+                    "PDF Thread action /D requires a non-empty string or indirect thread reference"
+                        .into(),
+                );
+            }
+            (b"F", Value::String(name)) if !name.is_empty() => {
+                file = Some(PdfRemoteFile::Direct(Rc::clone(name)));
+            }
+            (b"F", Value::String(_)) => {
+                return Err("PDF Thread action /F requires a non-empty file string".into());
+            }
+            (b"F", Value::Ref(reference)) => {
+                file = Some(PdfRemoteFile::Object(source_object_ref(
+                    *reference,
+                    "PDF Thread action /F reference",
+                )?));
+            }
+            (b"F", _) => {
+                return Err(
+                    "PDF Thread action /F requires a non-empty file string or FileSpec reference"
+                        .into(),
+                );
+            }
+            (b"B", _) => {
+                return Err("PDF Thread action /B bead references are unsupported".into());
+            }
+            (b"Next", value) => next = parse_next_actions(value, depth)?,
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid PDF Thread action dictionary entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    if !has_s {
+        return Err("unsupported or invalid PDF Thread action".into());
+    }
+    let destination = destination.ok_or("PDF Thread action requires /D")?;
+    Ok(PdfAction {
+        target: PdfLinkTarget::Thread(PdfThreadAction { destination, file }),
+        structure: None,
+        next,
+    })
 }
 
 pub(super) fn parse_next_actions(value: &Value, depth: usize) -> PdfResult<Vec<PdfActionStep>> {

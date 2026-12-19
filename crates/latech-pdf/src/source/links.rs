@@ -101,6 +101,19 @@ pub(super) fn append(
                     annotation: std::rc::Rc::clone(annotation),
                 })
             }
+            ShippedPdfMark::Thread {
+                rect_sp: [left, top, right, bottom],
+                bead,
+                ..
+            } => {
+                let (left, bottom) = point(*left, *bottom)?;
+                let (right, top) = point(*right, *top)?;
+                PdfMark::ThreadBead {
+                    page_index,
+                    rect: [left, bottom, right, top],
+                    bead: std::rc::Rc::clone(bead),
+                }
+            }
         });
     }
     Ok(())

@@ -234,6 +234,13 @@ impl SourceObjects {
                             register_annotation_reference(id);
                         }
                     }
+                    ShippedPdfMark::Thread { bead, .. } => {
+                        if let Some(entries) = &bead.attributes {
+                            for id in entries.references() {
+                                register_annotation_reference(id);
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -391,6 +398,11 @@ fn target_references(target: &PdfLinkTarget, out: &mut Vec<u32>) {
                 out.push(*source);
             }
             out.extend(action.fields.iter().copied());
+        }
+        PdfLinkTarget::Thread(action) => {
+            if let Some(PdfRemoteFile::Object(source)) = &action.file {
+                out.push(*source);
+            }
         }
     }
 }

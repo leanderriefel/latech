@@ -741,6 +741,14 @@ fn render_cached(
                 .map_err(|error| format!("source PDF page {}: {error}", index + 1))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let first_page_rect = page_geometry.first().map(|geometry| {
+        [
+            0.0,
+            0.0,
+            geometry.paper(geometry.width).value(),
+            geometry.paper(geometry.height).value(),
+        ]
+    });
     let mut bindings = BTreeMap::new();
     for font in fonts {
         if bindings.insert(font.id, font).is_some() {
@@ -1714,9 +1722,14 @@ fn render_cached(
             .collect(last_marks, &mut next_id, None)?;
     }
     let pdf = if marks.is_some() || settings.catalog.is_some() || settings.info.is_some() {
-        marks
-            .unwrap_or_default()
-            .finish(pdf, &page_objects, &mut next_id, settings, &objects)
+        marks.unwrap_or_default().finish(
+            pdf,
+            &page_objects,
+            &mut next_id,
+            settings,
+            first_page_rect,
+            &objects,
+        )
     } else {
         pdf.finish()
     }?;

@@ -7,6 +7,10 @@ use crate::pdf_input::links::{
     self, PdfDestinationKey, PdfLink, PdfLinkTarget, PdfOutlineTarget, PdfPageDestination,
     PdfRemoteDestination, PdfRemoteFile, PdfRemoteTarget,
 };
+use crate::pdf_input::threads::{
+    PdfThreadAction, PdfThreadBead, PdfThreadDestination, PdfThreadKey,
+};
+use crate::pdf_objects::PdfEntries;
 use crate::{CompileError, Origin};
 use std::rc::Rc;
 
@@ -49,6 +53,9 @@ pub(crate) enum Command {
     Destination,
     Outline,
     Annot,
+    Thread,
+    StartThread,
+    EndThread,
 }
 
 pub(super) const PDFTEX_RUNNING_LINKS: [(&str, Primitive); 2] = [
@@ -70,6 +77,9 @@ impl Command {
             Self::Destination => "pdfdest",
             Self::Outline => "pdfoutline",
             Self::Annot => "pdfannot",
+            Self::Thread => "pdfthread",
+            Self::StartThread => "pdfstartthread",
+            Self::EndThread => "pdfendthread",
         }
     }
 }
@@ -175,6 +185,18 @@ pub enum ShippedPdfMark {
         view: PdfDestinationView,
         origin: Origin,
     },
+    Thread {
+        /// Left, top, right and bottom, including the thread margin.
+        rect_sp: [i64; 4],
+        bead: Rc<PdfThreadBead>,
+        origin: Origin,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ThreadSpec {
+    pub dimensions: [Option<i64>; 3],
+    pub bead: Rc<PdfThreadBead>,
 }
 
 #[derive(Clone, Debug)]
@@ -207,6 +229,9 @@ pub(crate) enum Operation {
         view: DestinationSpec,
     },
     Annotation(AnnotationSpec),
+    Thread(ThreadSpec),
+    StartThread(ThreadSpec),
+    EndThread,
 }
 
 impl Operation {
@@ -218,6 +243,9 @@ impl Operation {
             Self::Running(enabled) => Command::Running(*enabled),
             Self::Destination { .. } => Command::Destination,
             Self::Annotation(_) => Command::Annot,
+            Self::Thread(_) => Command::Thread,
+            Self::StartThread(_) => Command::StartThread,
+            Self::EndThread => Command::EndThread,
         }
     }
 }
@@ -230,6 +258,9 @@ impl TexEngine<'_> {
             Command::Destination,
             Command::Outline,
             Command::Annot,
+            Command::Thread,
+            Command::StartThread,
+            Command::EndThread,
         ] {
             let (name, primitive) = command.binding();
             let id = self.intern(name);
@@ -263,6 +294,7 @@ impl TexEngine<'_> {
         let node = BoxNode::PdfLink {
             operation: match command {
                 Command::End => Operation::End,
+                Command::EndThread => Operation::EndThread,
                 Command::Running(enabled) => Operation::Running(enabled),
                 _ => Operation::Pending(command),
             },
@@ -276,8 +308,22 @@ impl TexEngine<'_> {
         }
         let operation = match command {
             Command::Outline => unreachable!("outlines do not produce list nodes"),
-            Command::End | Command::Running(_) => return Ok(()),
+            Command::End | Command::EndThread | Command::Running(_) => return Ok(()),
             Command::Start => self.scan_pdf_startlink(origin)?,
+            Command::Thread | Command::StartThread => {
+                let dimensions = self.scan_pdf_rule_dimensions(origin)?;
+                let attributes = self.scan_pdf_thread_attributes(origin)?;
+                let key = self.scan_pdf_thread_key(origin)?;
+                let spec = ThreadSpec {
+                    dimensions,
+                    bead: Rc::new(PdfThreadBead { key, attributes }),
+                };
+                if command == Command::Thread {
+                    Operation::Thread(spec)
+                } else {
+                    Operation::StartThread(spec)
+                }
+            }
             Command::Destination => {
                 let structure = if self.measurement_keyword("struct", origin)? {
                     Some(self.scan_pdf_structure_object(origin)?)
@@ -365,10 +411,13 @@ impl TexEngine<'_> {
                     action.structure,
                     action.next,
                 )
+            } else if self.measurement_keyword("thread", origin)? {
+                let action = self.scan_pdf_thread_action(origin, "\\pdfoutline")?;
+                (PdfOutlineTarget::Thread(action), None, None, Vec::new())
             } else {
                 return Err(self.source_map.error(
                     origin,
-                    "unsupported \\pdfoutline action (expected goto or user)",
+                    "unsupported \\pdfoutline action (expected goto, user or thread)",
                 ));
             };
         let count = if self.measurement_keyword("count", origin)? {
@@ -644,6 +693,15 @@ impl TexEngine<'_> {
             }
             let goto = self.scan_pdf_goto_action(origin, "\\pdfstartlink")?;
             (goto.target, goto.structure)
+        } else if self.measurement_keyword("thread", origin)? {
+            if attributes.target.is_some() {
+                return Err(self.source_map.error(
+                    origin,
+                    "\\pdfstartlink cannot combine /A attributes with thread",
+                ));
+            }
+            let action = self.scan_pdf_thread_action(origin, "\\pdfstartlink")?;
+            (PdfLinkTarget::Thread(action), None)
         } else if self.measurement_keyword("user", origin)? {
             let action = self.pdf_link_bytes(origin)?;
             let user = links::user_action(&action, &mut self.pdf_input_budget)
@@ -666,7 +724,7 @@ impl TexEngine<'_> {
         } else {
             return Err(self.source_map.error(
                 origin,
-                "unsupported \\pdfstartlink action (expected goto name, goto num, goto page or user)",
+                "unsupported \\pdfstartlink action (expected goto name, goto num, goto page, thread or user)",
             ));
         };
         let link = links::link(self.images.register_link(), attributes, target, structure);
@@ -674,6 +732,104 @@ impl TexEngine<'_> {
             dimensions,
             link: Rc::new(link),
         }))
+    }
+
+    fn scan_pdf_thread_attributes(
+        &mut self,
+        origin: Origin,
+    ) -> Result<Option<PdfEntries>, CompileError> {
+        if !self.measurement_keyword("attr", origin)? {
+            return Ok(None);
+        }
+        let bytes = self.pdf_link_bytes(origin)?;
+        let entries =
+            PdfEntries::parse_with_budget(&bytes, &mut self.pdf_input_budget, Some(origin))
+                .map_err(|message| {
+                    self.source_map
+                        .error(origin, format!("\\pdfthread attr: {message}"))
+                })?;
+        if entries.contains(b"F") {
+            return Err(self
+                .source_map
+                .error(origin, "\\pdfthread attr cannot contain /F"));
+        }
+        Ok(Some(entries))
+    }
+
+    fn scan_pdf_thread_key(&mut self, origin: Origin) -> Result<PdfThreadKey, CompileError> {
+        if self.measurement_keyword("name", origin)? {
+            let bytes = self.pdf_link_bytes(origin)?;
+            let name = crate::pdf_input::destination_name(&bytes, &mut self.pdf_input_budget)
+                .map_err(|message| self.source_map.error(origin, message))?;
+            Ok(PdfThreadKey::Named(name))
+        } else if self.measurement_keyword("num", origin)? {
+            let value = self.read_integer(origin)?;
+            let limit = MAX_PDF_NUMERIC_DESTINATION;
+            if value <= 0 {
+                return Err(self
+                    .source_map
+                    .error(origin, "PDF thread num identifier must be positive"));
+            }
+            if value > i64::from(limit) {
+                return Err(self.source_map.error(
+                    origin,
+                    format!("PDF thread num number too big (maximum {limit})"),
+                ));
+            }
+            Ok(PdfThreadKey::Numeric(value as u32))
+        } else {
+            Err(self
+                .source_map
+                .error(origin, "expected a named or numeric PDF thread identifier"))
+        }
+    }
+
+    fn scan_pdf_thread_action(
+        &mut self,
+        origin: Origin,
+        primitive: &str,
+    ) -> Result<PdfThreadAction, CompileError> {
+        let file = if self.measurement_keyword("file", origin)? {
+            let bytes = self.pdf_link_bytes(origin)?;
+            Some(PdfRemoteFile::Direct(
+                links::remote_file_string(&bytes, &mut self.pdf_input_budget)
+                    .map_err(|message| self.source_map.error(origin, message))?,
+            ))
+        } else {
+            None
+        };
+        let destination = if self.measurement_keyword("name", origin)? {
+            let bytes = self.pdf_link_bytes(origin)?;
+            let name = crate::pdf_input::destination_name(&bytes, &mut self.pdf_input_budget)
+                .map_err(|message| self.source_map.error(origin, message))?;
+            PdfThreadDestination::Named(name)
+        } else if self.measurement_keyword("num", origin)? {
+            if file.is_some() {
+                return Err(self.source_map.error(
+                    origin,
+                    format!("{primitive} thread file cannot use a numeric thread"),
+                ));
+            }
+            let value = self.read_integer(origin)?;
+            let limit = MAX_PDF_NUMERIC_DESTINATION;
+            if value <= 0 {
+                return Err(self
+                    .source_map
+                    .error(origin, "PDF thread num identifier must be positive"));
+            }
+            if value > i64::from(limit) {
+                return Err(self.source_map.error(
+                    origin,
+                    format!("PDF thread num number too big (maximum {limit})"),
+                ));
+            }
+            PdfThreadDestination::Numeric(value as u32)
+        } else {
+            return Err(self
+                .source_map
+                .error(origin, "expected a named or numeric PDF thread identifier"));
+        };
+        Ok(PdfThreadAction { destination, file })
     }
 
     fn scan_pdf_structure_object(&mut self, origin: Origin) -> Result<u32, CompileError> {
@@ -720,6 +876,7 @@ fn outline_target(target: PdfLinkTarget) -> PdfOutlineTarget {
         PdfLinkTarget::SetOcgState(action) => PdfOutlineTarget::SetOcgState(action),
         PdfLinkTarget::ResetForm(action) => PdfOutlineTarget::ResetForm(action),
         PdfLinkTarget::SubmitForm(action) => PdfOutlineTarget::SubmitForm(action),
+        PdfLinkTarget::Thread(action) => PdfOutlineTarget::Thread(action),
         PdfLinkTarget::Viewer(viewer) => PdfOutlineTarget::Viewer(viewer),
         PdfLinkTarget::ActionObject(_) => {
             unreachable!("direct action dictionaries never decode as indirect action objects")

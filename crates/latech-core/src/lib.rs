@@ -71,6 +71,7 @@ pub use pdf_input::links::{
     PdfSetOcgStateAction, PdfSubmitFormAction, PdfSubmitFormFile, PdfUriTarget, PdfViewerAction,
 };
 pub use pdf_input::objects as pdf_objects;
+pub use pdf_input::threads::{PdfThreadAction, PdfThreadBead, PdfThreadDestination, PdfThreadKey};
 pub use pdf_input::{
     EncodedBody, ImportObjectKey, ImportObjectView, ImportSlot, PageGeometry, PdfInfo,
     PdfPageImage, SourceImage,

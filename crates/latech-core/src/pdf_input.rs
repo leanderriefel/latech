@@ -9,6 +9,7 @@ mod page;
 mod syntax;
 #[cfg(test)]
 mod tests;
+pub(crate) mod threads;
 mod xref;
 
 pub use form::{EncodedBody, ImportObjectKey, ImportObjectView, ImportSlot, PdfPageImage};

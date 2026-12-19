@@ -337,7 +337,8 @@ first page, matching pdfTeX.
 `\pdfstartlink` and `\pdfendlink` place clickable rectangles across lines and
 pages, with the current `\pdflinkmargin`. Supported actions include named,
 numeric and local page jumps (`goto name{target}`, `goto num number` and
-`goto page number {view}`) and HTTP, HTTPS and mail links. Numeric references
+`goto page number {view}`), HTTP, HTTPS and mail links, and article-thread
+actions (`thread [file {path}] name{target}` and `thread num number`). Numeric references
 accept positive 32-bit TeX integers up to 2147483647; a missing reference
 warns and becomes a shared fixed `/Fit` destination on the first page,
 matching pdfTeX. `goto page` accepts a positive one-based TeX page number and
@@ -380,7 +381,7 @@ same optional local `struct` form.
 PDF-management hyperref annotation attributes may also contain `/Subtype
 /Link`, `/Contents` (a PDF string), `/StructParent` (a nonnegative integer),
 and a direct `/A` URI, named, local `/GoTo`, `/GoToR`, `/Launch`, `/JavaScript`,
-`/SetOCGState`, `/ResetForm` or `/SubmitForm` action dictionary. A local
+`/SetOCGState`, `/ResetForm`, `/SubmitForm` or `/Thread` action dictionary. A local
 `/GoTo` action accepts `/D` as a nonempty PDF string
 naming a local destination, a `[<page-ref> <view>]` array whose first
 element is a generation-zero source page reference such as `\pdfpageref`, or
@@ -439,8 +440,16 @@ reset buttons and `\Submit` buttons, including focus and blur actions.
 hyperref's PDF-management links. The writer relocates both the annotation
 action reference and action `/F` references to their final PDF object numbers.
 The referenced action object must be a bounded `/GoTo`, `/URI`, `/Named`,
-`/GoToR`, `/Launch`, `/JavaScript`, `/SetOCGState`, `/ResetForm` or
-`/SubmitForm` dictionary. Local `/GoTo` dictionaries support named destinations,
+`/GoToR`, `/Launch`, `/JavaScript`, `/SetOCGState`, `/ResetForm`, `/SubmitForm`
+or `/Thread` dictionary. A `/Thread` action requires `/S /Thread` and `/D` as
+a nonempty thread name string, plus optional `/F` as a nonempty remote PDF
+file string or generation-zero FileSpec reference. Native numeric thread
+actions reference an emitted thread dictionary for `/D`; `/D` indirect thread
+references and `/B` bead references written by users are rejected, and the
+primitive `thread file{...} num number` form is rejected. A missing
+local named or numeric thread reference creates a fixed single-bead fallback
+thread covering the first page MediaBox, while a remote `/F` named action does
+not require a local thread. Local `/GoTo` dictionaries support named destinations,
 page-reference arrays, and inline or indirect `/SD` structure destinations;
 `/URI` actions require an ASCII HTTP, HTTPS or mailto URI; `/Named` actions
 accept the four bounded viewer commands; `/GoToR` and `/Launch` actions are
@@ -459,18 +468,20 @@ structure destinations and cycles. Chained actions are limited to 16 nesting
 levels.
 Dangling references, missing named destinations, wrong generations, malformed
 actions, destination objects or FileSpecs, cycles, other link attributes,
-`/Thread`, malformed or out-of-bounds optional-content profiles and OCMD
-dictionaries, arbitrary other actions and conflicting actions are rejected.
+malformed or out-of-bounds optional-content profiles and OCMD dictionaries,
+arbitrary other actions and conflicting actions are rejected.
 
 `\pdfoutline` bookmarks and `\pdfcatalog openaction` accept `goto page number
-{view}`, `goto num number` and named targets. `\pdfoutline` also accepts a user
-action dictionary as `\pdfoutline user{<< ... >>} count n {title}`, where the
-dictionary is a bounded `/GoTo`, `/URI`, `/Named`, `/GoToR`, `/Launch`,
-`/JavaScript`, `/SetOCGState`, `/ResetForm` or `/SubmitForm` action, with the
-same optional `/Next` chains, URI `/IsMap` flag and indirect script, OCG, field
-and URL file specification references as link actions. Local `/GoTo` user
-outlines support named destinations, page-reference arrays, emitted destination
-objects and inline or indirect `/SD` structure destinations.
+{view}`, `goto num number` and named targets. `\pdfoutline` also accepts
+`thread [file {path}] name{target}` and `thread num number` article-thread
+actions, and a user action dictionary as
+`\pdfoutline user{<< ... >>} count n {title}`, where the dictionary is a bounded
+`/GoTo`, `/URI`, `/Named`, `/GoToR`, `/Launch`, `/JavaScript`, `/SetOCGState`,
+`/ResetForm`, `/SubmitForm` or `/Thread` action, with the same optional `/Next`
+chains, URI `/IsMap` flag and indirect script, OCG, field, URL file and thread
+references as link actions. Local `/GoTo` user outlines support named
+destinations, page-reference arrays, emitted destination objects and inline or
+indirect `/SD` structure destinations.
 `\pdfsetmatrix` transforms link
 rectangles and destinations for translation, scaling, rotation, reflection
 and nested
@@ -488,8 +499,9 @@ pdfTeX. Direct `/OpenAction` entries accept a page destination array
 `[<page-ref> /View]`, a bounded action dictionary, or a generation-zero
 indirect reference to an emitted action object. Direct action dictionaries
 accept `/S /GoTo` as well as the bounded `/URI`, `/Named`, `/GoToR`, `/Launch`,
-`/JavaScript`, `/SetOCGState`, `/ResetForm` and `/SubmitForm` actions above,
-with optional `/Type /Action` preserved and optional `/Next` chains. A direct
+`/JavaScript`, `/SetOCGState`, `/ResetForm`, `/SubmitForm` and `/Thread`
+actions above, with optional `/Type /Action` preserved and optional `/Next`
+chains. A direct
 `/GoTo` dictionary accepts `/D` as a page reference array, a nonempty named
 destination string, or a generation-zero reference to an emitted destination
 object as above, plus optional `/SD` as an inline destination array or a
@@ -627,6 +639,33 @@ appearance references, action dictionaries, `/SubmitForm` submission buttons
 (`/FS /URL` file specifications, fields and flags) and `/Fo`/`Bl` focus and blur
 additional actions end to end.
 
+`\pdfthread [rule dimensions] [attr {...}] name{identifier}` and `num number`
+append one article-thread bead to the current horizontal or vertical list.
+`\pdfstartthread` takes the same dimensions, attributes and identifier and
+marks the start of a vertical-list bead; `\pdfendthread` closes the innermost
+same-list span. Material between the markers determines omitted bead bounds,
+and explicit dimensions anchor at the start marker position. An unmatched
+`\pdfendthread` does nothing, an unmatched `\pdfstartthread` closes at the end
+of its vertical list, and spans in horizontal lists, nested spans and threads
+inside PDF forms are rejected. `\pdfthreadmargin` is a scoped dimension that
+defaults to 0pt and expands or shrinks bead rectangles like `\pdflinkmargin`;
+`\pdfsetmatrix` transforms bead rectangles with annotation matrix semantics.
+Identifier names and numbers share the destination identifier limits and
+separate namespaces. `attr{...}` supplies raw validated thread dictionary
+entries such as `/I` (and rejects `/F`, which the writer appends); when no
+attribute dictionary is supplied, the thread dictionary gets
+`/I << /Title (identifier) >>`. When several beads carry attributes, the latest
+attribute dictionary supplied wins, while a bead without `attr{}` leaves
+earlier attributes in place. Indirect references inside attributes are
+relocated through source object renumbering. Beads with the same identifier are
+linked in creation order in circular `/V` and `/N` chains with `/T`, `/P`,
+`/R` records; each page with native beads gets a `/B` array of those bead
+references, and the catalog gets a `/Threads` array of thread dictionaries
+(newest thread first). Fallback fixed beads created for unresolved thread
+actions are catalog entries and are not added to the page `/B` array, matching
+pdfTeX. Article-thread primitives require PDF output and recapture older formats
+to enable the new primitives and parameter.
+
 `\pdfinfo` supplies document information, including Unicode strings, explicit
 dates and the trapped flag. Later calls replace earlier values for the same
 key. Repeating a key inside one dictionary is an error. No current date is
@@ -640,7 +679,7 @@ digest, while an empty seed omits `/ID`. A DVI-mode `\pdftrailerid` warns and
 leaves the identifier policy unchanged. `\pdfmapfile{pdftex.map}` accepts the
 native default indexed map; DVI mode fails, other map declarations fail
 explicitly, and additional maps use `--dvips-map`.
-`\pdfoutline` writes hierarchical bookmarks with `goto` primitives or bounded
+`\pdfoutline` writes hierarchical bookmarks with `goto`, `thread` or bounded
 `user{...}` action dictionaries, and accepts `/F`, `/C` and `/SE` outline
 attributes. `/SE` accepts a generation-zero indirect reference to an emitted
 `/StructElem` dictionary with `/S` and `/P`, or a direct `/StructElem`
@@ -1478,7 +1517,8 @@ bookmarks, document metadata and opening views. A flat bookmark accepts a named
 accepts `/Fit` and `/XYZ` views and three-number annotation
 borders. Link annotations can use `/Action << /S /GoTo /D (name) >>` to
 refer to a named destination defined in the document. Nested bookmarks,
-other annotation actions and forms remain unsupported.
+other annotation actions, article threads and forms remain unsupported through
+PostScript pdfmark.
 
 During setup before the first paint or page, `setpagedevice` accepts `/DocumentUUID` and
 `/InstanceUUID` strings containing 1–39 ASCII letters, digits, periods,

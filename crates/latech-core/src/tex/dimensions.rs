@@ -6,7 +6,7 @@
 use super::expressions::Expression;
 use super::parameters::{
     DEFAULT_MAG, MAG, PDF_DEST_MARGIN, PDF_H_ORIGIN, PDF_LINK_MARGIN, PDF_PAGE_HEIGHT,
-    PDF_PAGE_WIDTH, PDF_V_ORIGIN,
+    PDF_PAGE_WIDTH, PDF_THREAD_MARGIN, PDF_V_ORIGIN,
 };
 use super::register_map::RegisterMap;
 use super::{
@@ -544,6 +544,7 @@ fn valid_format_register(kind: RegisterKind, index: u16, max_register: u16) -> b
                     | PDF_V_ORIGIN
                     | PDF_LINK_MARGIN
                     | PDF_DEST_MARGIN
+                    | PDF_THREAD_MARGIN
             ),
             RegisterKind::Skip => matches!(index, 40010 | 40011 | 40014 | 40015 | 43000..=43010),
             RegisterKind::Muskip => matches!(index, 44000..=44002),

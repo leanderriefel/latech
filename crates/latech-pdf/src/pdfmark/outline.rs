@@ -39,6 +39,7 @@ impl MarkWriter {
                     }
                     PdfOutlineTarget::ResetForm(action) => LinkTarget::ResetForm(action.clone()),
                     PdfOutlineTarget::SubmitForm(action) => LinkTarget::SubmitForm(action.clone()),
+                    PdfOutlineTarget::Thread(action) => LinkTarget::Thread(action.clone()),
                     PdfOutlineTarget::Viewer(action) => LinkTarget::Viewer(*action),
                 },
                 structure: entry.structure.clone(),
@@ -123,6 +124,7 @@ pub(super) fn write(
     numeric_objects: &BTreeMap<u32, u32>,
     structure_destinations: &BTreeMap<PdfDestinationKey, u32>,
     named_structure_elements: &BTreeMap<super::ObjectName, u32>,
+    threads: &super::ThreadTable,
     objects: &crate::source_objects::NumberedObjects<'_>,
 ) -> Result<u32, String> {
     if entries
@@ -164,6 +166,7 @@ pub(super) fn write(
                 structure_id,
                 entry.action_structure.as_ref(),
                 &entry.action_next,
+                threads,
                 objects,
             )?;
             if let Some(flags) = entry.flags {

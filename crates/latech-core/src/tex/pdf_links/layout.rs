@@ -1,6 +1,6 @@
 use super::{
     AnnotationSpec, DestinationId, PdfLink, PdfLinkTarget, PdfOutlineTarget,
-    PdfStructureDestinationTarget, ShippedPdfMark, StructureDestinationSpec,
+    PdfStructureDestinationTarget, ShippedPdfMark, StructureDestinationSpec, ThreadSpec,
 };
 use crate::Origin;
 use crate::pdf_input::annotations::PdfAnnotation;
@@ -60,6 +60,7 @@ impl Affine {
 const LINK_RECT_OVERFLOW: &str = "PDF link rectangle overflow";
 const DEST_RECT_OVERFLOW: &str = "PDF destination rectangle overflow";
 const ANNOTATION_RECT_OVERFLOW: &str = "PDF annotation rectangle overflow";
+const THREAD_RECT_OVERFLOW: &str = "PDF thread rectangle overflow";
 const MAX_PDF_PAGE_REFERENCES: usize = 10_000;
 
 fn rounded_sp(value: f64, error: &'static str) -> Result<i64> {
@@ -221,6 +222,10 @@ impl JobBudget {
         self.annotations += 1;
         Ok(())
     }
+
+    fn charge_thread(&mut self, bead: &crate::PdfThreadBead) -> Result<()> {
+        self.charge(bead.payload_len())
+    }
 }
 
 #[derive(Clone)]
@@ -238,14 +243,16 @@ pub(in crate::tex) struct Page {
     pub(in crate::tex) marks: Vec<ShippedPdfMark>,
     margin: i64,
     dest_margin: i64,
+    thread_margin: i64,
     links: usize,
 }
 
 impl Page {
-    pub(in crate::tex) fn new(margin: i64, dest_margin: i64) -> Self {
+    pub(in crate::tex) fn new(margin: i64, dest_margin: i64, thread_margin: i64) -> Self {
         Self {
             margin,
             dest_margin,
+            thread_margin,
             ..Self::default()
         }
     }
@@ -367,6 +374,11 @@ impl State {
                     .charge(outline.title.len() + action.payload_len())?;
                 None
             }
+            PdfOutlineTarget::Thread(action) => {
+                self.budget
+                    .charge(outline.title.len() + action.payload_len())?;
+                None
+            }
             PdfOutlineTarget::Viewer(action) => {
                 self.budget
                     .charge(outline.title.len() + action.name().len())?;
@@ -425,6 +437,31 @@ impl State {
             origin,
         });
         page.links += 1;
+        Ok(())
+    }
+
+    pub(in crate::tex) fn thread(
+        &mut self,
+        page: &mut Page,
+        spec: &ThreadSpec,
+        raw_rect: [i64; 4],
+        origin: Origin,
+        transform: Option<Affine>,
+    ) -> Result<()> {
+        let transformed = match transform {
+            Some(transform) => transform_rect(transform, raw_rect, THREAD_RECT_OVERFLOW)?,
+            None => raw_rect,
+        };
+        let rect_sp = with_margin(transformed, page.thread_margin, THREAD_RECT_OVERFLOW)?;
+        self.budget.charge_thread(&spec.bead)?;
+        page.marks
+            .try_reserve(1)
+            .map_err(|_| "could not allocate shipped PDF thread bead")?;
+        page.marks.push(ShippedPdfMark::Thread {
+            rect_sp,
+            bead: std::rc::Rc::clone(&spec.bead),
+            origin,
+        });
         Ok(())
     }
 
@@ -549,6 +586,7 @@ impl State {
             | PdfLinkTarget::SetOcgState(_)
             | PdfLinkTarget::ResetForm(_)
             | PdfLinkTarget::SubmitForm(_)
+            | PdfLinkTarget::Thread(_)
             | PdfLinkTarget::Viewer(_) => {}
         }
         let (parent, point, level) = line;

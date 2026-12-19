@@ -12,6 +12,7 @@ pub(crate) mod date;
 mod outline;
 pub(crate) mod structure;
 pub(crate) mod text;
+mod threads;
 pub(super) use catalog::{
     DocumentLanguage, GoToAction, GoToDestination, OpenAction, PageMode, StructureDestination,
     StructureTarget,
@@ -20,11 +21,13 @@ use latech_core::{
     PdfAction, PdfActionStep, PdfActionStructureDestination, PdfAnnotation, PdfAnnotationAction,
     PdfAnnotationAdditionalAction, PdfDestinationKey, PdfJavaScriptAction, PdfJavaScriptSource,
     PdfLaunchTarget, PdfLinkSubtype, PdfLinkTarget, PdfPageDestination, PdfRemoteFile,
-    PdfResetFormAction, PdfSetOcgStateAction, PdfSubmitFormAction, PdfSubmitFormFile, PdfUriTarget,
+    PdfResetFormAction, PdfSetOcgStateAction, PdfSubmitFormAction, PdfSubmitFormFile,
+    PdfThreadAction, PdfThreadDestination, PdfThreadKey, PdfUriTarget,
     pdf_catalog::StartView,
     pdf_objects::{DestinationObject, PdfEntries, RemoteDestinationObject},
 };
 use structure::{CatalogLinks, ObjectName, StructureMark, StructureTree};
+use threads::{ThreadSlot, ThreadTable};
 
 #[derive(Default)]
 #[doc(hidden)]
@@ -110,6 +113,11 @@ impl SourcePdfMarks {
 pub(super) enum PdfMark {
     Link(Box<Link>),
     Annotation(Annotation),
+    ThreadBead {
+        page_index: usize,
+        rect: [f64; 4],
+        bead: std::rc::Rc<latech_core::PdfThreadBead>,
+    },
     Destination(Vec<u8>, Destination),
     NumericDestination(u32, Destination),
     StructureDestination {
@@ -175,6 +183,7 @@ pub(super) enum LinkTarget {
     SetOcgState(PdfSetOcgStateAction),
     ResetForm(PdfResetFormAction),
     SubmitForm(PdfSubmitFormAction),
+    Thread(PdfThreadAction),
     ActionObject(u32),
     Viewer(latech_core::PdfViewerAction),
 }
@@ -199,6 +208,7 @@ impl LinkTarget {
             PdfLinkTarget::SetOcgState(action) => Self::SetOcgState(action.clone()),
             PdfLinkTarget::ResetForm(action) => Self::ResetForm(action.clone()),
             PdfLinkTarget::SubmitForm(action) => Self::SubmitForm(action.clone()),
+            PdfLinkTarget::Thread(action) => Self::Thread(action.clone()),
             PdfLinkTarget::Viewer(action) => Self::Viewer(*action),
         }
     }
@@ -271,6 +281,7 @@ impl LinkTarget {
         structure_id: Option<u32>,
         action_structure: Option<&PdfActionStructureDestination>,
         action_next: &[PdfActionStep],
+        threads: &ThreadTable,
         objects: &crate::source_objects::NumberedObjects<'_>,
     ) -> Result<(), String> {
         match self {
@@ -287,7 +298,14 @@ impl LinkTarget {
                 if structure_id.is_some() || action_structure.is_some() || !action_next.is_empty() {
                     return Err("PDF structure destination requires a /GoTo link target".to_owned());
                 }
-                validate_action_object(*source, pages, destinations, numeric_objects, objects)?;
+                validate_action_object(
+                    *source,
+                    pages,
+                    destinations,
+                    numeric_objects,
+                    threads,
+                    objects,
+                )?;
                 let id = objects.resolve(*source)?;
                 put!(body, " /A {id} 0 R");
                 Ok(())
@@ -304,6 +322,7 @@ impl LinkTarget {
                     structure_id,
                     action_structure,
                     action_next,
+                    threads,
                     objects,
                     &mut stack,
                     false,
@@ -323,6 +342,7 @@ fn write_action_dict(
     structure_id: Option<u32>,
     action_structure: Option<&PdfActionStructureDestination>,
     action_next: &[PdfActionStep],
+    threads: &ThreadTable,
     objects: &crate::source_objects::NumberedObjects<'_>,
     stack: &mut BTreeSet<u32>,
     has_type: bool,
@@ -516,6 +536,10 @@ fn write_action_dict(
                 put!(body, " /Flags {flags}");
             }
         }
+        LinkTarget::Thread(action) => {
+            require_no_structure()?;
+            write_thread_action(body, action, threads, objects)?;
+        }
         LinkTarget::JavaScript(action) => {
             require_no_structure()?;
             body.extend_from_slice(b" /S /JavaScript /JS ");
@@ -555,10 +579,60 @@ fn write_action_dict(
         pages,
         destinations,
         numeric_objects,
+        threads,
         objects,
         stack,
     )?;
     body.extend_from_slice(b" >>");
+    Ok(())
+}
+
+fn thread_action_key(action: &PdfThreadAction) -> PdfThreadKey {
+    match &action.destination {
+        PdfThreadDestination::Named(name) => PdfThreadKey::Named(name.clone()),
+        PdfThreadDestination::Numeric(number) => PdfThreadKey::Numeric(*number),
+    }
+}
+
+fn write_thread_action(
+    out: &mut Vec<u8>,
+    action: &PdfThreadAction,
+    threads: &ThreadTable,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+) -> Result<(), String> {
+    if let Some(file) = &action.file {
+        out.extend_from_slice(b" /F ");
+        match file {
+            PdfRemoteFile::Direct(file) => string(out, file),
+            PdfRemoteFile::Object(source) => {
+                validate_file_spec(*source, objects)?;
+                let id = objects.resolve(*source)?;
+                put!(out, "{id} 0 R");
+            }
+        }
+    }
+    out.extend_from_slice(b" /S /Thread /D ");
+    match &action.destination {
+        PdfThreadDestination::Named(name) => {
+            if action.file.is_none() && threads.id_for(&PdfThreadKey::Named(name.clone())).is_none()
+            {
+                return Err(format!(
+                    "undefined PDF article thread name {:?}",
+                    String::from_utf8_lossy(name)
+                ));
+            }
+            string(out, name);
+        }
+        PdfThreadDestination::Numeric(number) => {
+            if action.file.is_some() {
+                return Err("PDF Thread action file cannot use a numeric thread".into());
+            }
+            let id = threads
+                .id_for(&PdfThreadKey::Numeric(*number))
+                .ok_or_else(|| format!("undefined PDF article thread num{number}"))?;
+            put!(out, "{id} 0 R");
+        }
+    }
     Ok(())
 }
 
@@ -569,6 +643,7 @@ fn write_action_next(
     pages: &[(u32, u32)],
     destinations: &BTreeMap<Vec<u8>, Destination>,
     numeric_objects: &BTreeMap<u32, u32>,
+    threads: &ThreadTable,
     objects: &crate::source_objects::NumberedObjects<'_>,
     stack: &mut BTreeSet<u32>,
 ) -> Result<(), String> {
@@ -583,6 +658,7 @@ fn write_action_next(
             pages,
             destinations,
             numeric_objects,
+            threads,
             objects,
             stack,
         );
@@ -598,6 +674,7 @@ fn write_action_next(
             pages,
             destinations,
             numeric_objects,
+            threads,
             objects,
             stack,
         )?;
@@ -613,6 +690,7 @@ fn write_action_step(
     pages: &[(u32, u32)],
     destinations: &BTreeMap<Vec<u8>, Destination>,
     numeric_objects: &BTreeMap<u32, u32>,
+    threads: &ThreadTable,
     objects: &crate::source_objects::NumberedObjects<'_>,
     stack: &mut BTreeSet<u32>,
 ) -> Result<(), String> {
@@ -631,6 +709,7 @@ fn write_action_step(
                 None,
                 action.structure.as_ref(),
                 &action.next,
+                threads,
                 objects,
                 stack,
                 false,
@@ -642,6 +721,7 @@ fn write_action_step(
                 pages,
                 destinations,
                 numeric_objects,
+                threads,
                 objects,
                 stack,
             )?;
@@ -658,6 +738,7 @@ fn write_annotation_action(
     pages: &[(u32, u32)],
     destinations: &BTreeMap<Vec<u8>, Destination>,
     numeric_objects: &BTreeMap<u32, u32>,
+    threads: &ThreadTable,
     objects: &crate::source_objects::NumberedObjects<'_>,
 ) -> Result<(), String> {
     match action {
@@ -676,13 +757,21 @@ fn write_annotation_action(
                 None,
                 action.structure.as_ref(),
                 &action.next,
+                threads,
                 objects,
                 &mut stack,
                 false,
             )
         }
         PdfAnnotationAction::Object(source) => {
-            validate_action_object(*source, pages, destinations, numeric_objects, objects)?;
+            validate_action_object(
+                *source,
+                pages,
+                destinations,
+                numeric_objects,
+                threads,
+                objects,
+            )?;
             let id = objects.resolve(*source)?;
             put!(out, "{id} 0 R");
             Ok(())
@@ -696,6 +785,7 @@ fn write_additional_actions(
     pages: &[(u32, u32)],
     destinations: &BTreeMap<Vec<u8>, Destination>,
     numeric_objects: &BTreeMap<u32, u32>,
+    threads: &ThreadTable,
     objects: &crate::source_objects::NumberedObjects<'_>,
 ) -> Result<(), String> {
     if actions.is_empty() {
@@ -712,10 +802,155 @@ fn write_additional_actions(
             pages,
             destinations,
             numeric_objects,
+            threads,
             objects,
         )?;
     }
     out.extend_from_slice(b" >>");
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_link_target_threads(
+    target: &LinkTarget,
+    threads: &mut ThreadTable,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+    next: &mut u32,
+    first_page_rect: Option<[f64; 4]>,
+    stack: &mut BTreeSet<u32>,
+    depth: usize,
+) -> Result<(), String> {
+    match target {
+        LinkTarget::Thread(action) => threads.ensure_action(action, first_page_rect, next),
+        LinkTarget::ActionObject(source) => scan_source_action_threads(
+            *source,
+            threads,
+            objects,
+            next,
+            first_page_rect,
+            stack,
+            depth,
+        ),
+        _ => Ok(()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_action_step_threads(
+    step: &PdfActionStep,
+    threads: &mut ThreadTable,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+    next: &mut u32,
+    first_page_rect: Option<[f64; 4]>,
+    stack: &mut BTreeSet<u32>,
+    depth: usize,
+) -> Result<(), String> {
+    match step {
+        PdfActionStep::Inline(action) => scan_parsed_action_threads(
+            action,
+            threads,
+            objects,
+            next,
+            first_page_rect,
+            stack,
+            depth,
+        ),
+        PdfActionStep::Object(source) => scan_source_action_threads(
+            *source,
+            threads,
+            objects,
+            next,
+            first_page_rect,
+            stack,
+            depth,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_parsed_action_threads(
+    action: &PdfAction,
+    threads: &mut ThreadTable,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+    next: &mut u32,
+    first_page_rect: Option<[f64; 4]>,
+    stack: &mut BTreeSet<u32>,
+    depth: usize,
+) -> Result<(), String> {
+    let target = LinkTarget::from_core(&action.target);
+    scan_link_target_threads(
+        &target,
+        threads,
+        objects,
+        next,
+        first_page_rect,
+        stack,
+        depth,
+    )?;
+    for step in &action.next {
+        scan_action_step_threads(step, threads, objects, next, first_page_rect, stack, depth)?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_annotation_action_threads(
+    action: &PdfAnnotationAction,
+    threads: &mut ThreadTable,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+    next: &mut u32,
+    first_page_rect: Option<[f64; 4]>,
+    stack: &mut BTreeSet<u32>,
+    depth: usize,
+) -> Result<(), String> {
+    match action {
+        PdfAnnotationAction::Direct(action) => scan_parsed_action_threads(
+            action,
+            threads,
+            objects,
+            next,
+            first_page_rect,
+            stack,
+            depth,
+        ),
+        PdfAnnotationAction::Object(source) => scan_source_action_threads(
+            *source,
+            threads,
+            objects,
+            next,
+            first_page_rect,
+            stack,
+            depth,
+        ),
+    }
+}
+
+fn scan_source_action_threads(
+    source: u32,
+    threads: &mut ThreadTable,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+    next: &mut u32,
+    first_page_rect: Option<[f64; 4]>,
+    stack: &mut BTreeSet<u32>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth >= 16 || !stack.insert(source) {
+        return Ok(());
+    }
+    if let Some(object) = objects.source_object(source)
+        && let Ok(action) = object.action()
+    {
+        scan_parsed_action_threads(
+            &action,
+            threads,
+            objects,
+            next,
+            first_page_rect,
+            stack,
+            depth + 1,
+        )?;
+    }
+    stack.remove(&source);
     Ok(())
 }
 
@@ -866,6 +1101,7 @@ fn validate_action_object(
     pages: &[(u32, u32)],
     destinations: &BTreeMap<Vec<u8>, Destination>,
     numeric_objects: &BTreeMap<u32, u32>,
+    threads: &ThreadTable,
     objects: &crate::source_objects::NumberedObjects<'_>,
 ) -> Result<(), String> {
     let mut stack = BTreeSet::new();
@@ -874,6 +1110,7 @@ fn validate_action_object(
         pages,
         destinations,
         numeric_objects,
+        threads,
         objects,
         &mut stack,
     )
@@ -884,6 +1121,7 @@ fn validate_action_object_with(
     pages: &[(u32, u32)],
     destinations: &BTreeMap<Vec<u8>, Destination>,
     numeric_objects: &BTreeMap<u32, u32>,
+    threads: &ThreadTable,
     objects: &crate::source_objects::NumberedObjects<'_>,
     stack: &mut BTreeSet<u32>,
 ) -> Result<(), String> {
@@ -906,6 +1144,7 @@ fn validate_action_object_with(
             pages,
             destinations,
             numeric_objects,
+            threads,
             objects,
             stack,
         )
@@ -921,6 +1160,7 @@ fn validate_parsed_action(
     pages: &[(u32, u32)],
     destinations: &BTreeMap<Vec<u8>, Destination>,
     numeric_objects: &BTreeMap<u32, u32>,
+    threads: &ThreadTable,
     objects: &crate::source_objects::NumberedObjects<'_>,
     stack: &mut BTreeSet<u32>,
 ) -> Result<(), String> {
@@ -1005,6 +1245,27 @@ fn validate_parsed_action(
                 objects.resolve(source)?;
             }
         }
+        PdfLinkTarget::Thread(action) => {
+            if let Some(PdfRemoteFile::Object(source)) = &action.file {
+                validate_file_spec(*source, objects)?;
+            }
+            if action.file.is_some() {
+                if matches!(action.destination, PdfThreadDestination::Numeric(_)) {
+                    return Err(format!(
+                        "{prefix}PDF Thread action file cannot use a numeric thread"
+                    ));
+                }
+            } else if threads.id_for(&thread_action_key(action)).is_none() {
+                return Err(format!(
+                    "{prefix}undefined PDF article thread {}",
+                    match &action.destination {
+                        PdfThreadDestination::Named(name) =>
+                            format!("name{:?}", String::from_utf8_lossy(name)),
+                        PdfThreadDestination::Numeric(number) => format!("num{number}"),
+                    }
+                ));
+            }
+        }
         PdfLinkTarget::ActionObject(_) => {
             return Err(format!(
                 "{prefix}nested indirect action reference is unsupported"
@@ -1023,6 +1284,7 @@ fn validate_parsed_action(
                 pages,
                 destinations,
                 numeric_objects,
+                threads,
                 objects,
                 stack,
             )?,
@@ -1031,6 +1293,7 @@ fn validate_parsed_action(
                 pages,
                 destinations,
                 numeric_objects,
+                threads,
                 objects,
                 stack,
             )?,
@@ -1123,6 +1386,7 @@ enum AnnotationEntry {
 #[derive(Default)]
 pub(super) struct MarkWriter {
     annotations: Vec<(u32, AnnotationEntry)>,
+    threads: ThreadTable,
     destinations: BTreeMap<Vec<u8>, Destination>,
     numeric_destinations: BTreeMap<u32, Destination>,
     structure_destinations: BTreeMap<PdfDestinationKey, (StructureDestinationTarget, View)>,
@@ -1146,6 +1410,7 @@ impl MarkWriter {
         let first = self.annotations.len();
         let mut generic_ids = Vec::new();
         let mut link_ids = Vec::new();
+        let mut thread_ids = Vec::new();
         if let Some(uuid) = marks.document_uuid {
             self.document_uuid = Some(uuid);
         }
@@ -1195,6 +1460,27 @@ impl MarkWriter {
                     self.annotations
                         .push((id, AnnotationEntry::Generic(annotation)));
                     generic_ids.push(id);
+                }
+                PdfMark::ThreadBead {
+                    page_index,
+                    rect,
+                    bead,
+                } => {
+                    let active = page
+                        .as_ref()
+                        .map(|(index, _)| *index)
+                        .ok_or("PDF thread bead emitted outside a native page")?;
+                    if active != page_index {
+                        return Err("PDF thread bead page does not match its active page".into());
+                    }
+                    let id = self.threads.add_bead(
+                        bead.key.clone(),
+                        bead.attributes.clone(),
+                        page_index,
+                        rect,
+                        next,
+                    )?;
+                    thread_ids.push(id);
                 }
                 PdfMark::Destination(name, destination) => {
                     if self.destinations.len() + self.numeric_destinations.len() >= 4095 {
@@ -1246,18 +1532,162 @@ impl MarkWriter {
         }
 
         let count = self.annotations.len() - first;
-        if count > 0 {
-            if count > 8191 {
-                return Err("PDF /Annots exceeds the 8191-link page limit".into());
-            }
+        if count > 0 || !thread_ids.is_empty() {
             let (_, body) = page.ok_or("PDF link emitted outside a native page")?;
-            body.extend_from_slice(b" /Annots [");
-            // pdfTeX emits generic annotations before links regardless of
-            // source order, preserving creation order within each group.
-            for &id in generic_ids.iter().chain(&link_ids) {
-                put!(body, " {id} 0 R");
+            if count > 0 {
+                if count > 8191 {
+                    return Err("PDF /Annots exceeds the 8191-link page limit".into());
+                }
+                body.extend_from_slice(b" /Annots [");
+                // pdfTeX emits generic annotations before links regardless of
+                // source order, preserving creation order within each group.
+                for &id in generic_ids.iter().chain(&link_ids) {
+                    put!(body, " {id} 0 R");
+                }
+                body.extend_from_slice(b" ]");
             }
-            body.extend_from_slice(b" ]");
+            if !thread_ids.is_empty() {
+                body.extend_from_slice(b" /B [");
+                for id in thread_ids {
+                    put!(body, " {id} 0 R");
+                }
+                body.extend_from_slice(b" ]");
+            }
+        }
+        Ok(())
+    }
+
+    fn register_thread_references(
+        &self,
+        threads: &mut ThreadTable,
+        objects: &crate::source_objects::NumberedObjects<'_>,
+        next: &mut u32,
+        first_page_rect: Option<[f64; 4]>,
+    ) -> Result<(), String> {
+        let mut order: Vec<usize> = (0..self.annotations.len()).collect();
+        order.sort_unstable_by_key(|&index| self.annotations[index].0);
+        for index in order {
+            match &self.annotations[index].1 {
+                AnnotationEntry::Link(link) => {
+                    let mut stack = BTreeSet::new();
+                    scan_link_target_threads(
+                        &link.target,
+                        threads,
+                        objects,
+                        next,
+                        first_page_rect,
+                        &mut stack,
+                        0,
+                    )?;
+                    for step in &link.action_next {
+                        scan_action_step_threads(
+                            step,
+                            threads,
+                            objects,
+                            next,
+                            first_page_rect,
+                            &mut stack,
+                            0,
+                        )?;
+                    }
+                    for item in &link.additional_actions {
+                        scan_annotation_action_threads(
+                            &item.action,
+                            threads,
+                            objects,
+                            next,
+                            first_page_rect,
+                            &mut stack,
+                            0,
+                        )?;
+                    }
+                }
+                AnnotationEntry::Generic(annotation) => {
+                    let mut stack = BTreeSet::new();
+                    for action in &annotation.annotation.actions {
+                        scan_annotation_action_threads(
+                            action,
+                            threads,
+                            objects,
+                            next,
+                            first_page_rect,
+                            &mut stack,
+                            0,
+                        )?;
+                    }
+                    for item in &annotation.annotation.additional_actions {
+                        scan_annotation_action_threads(
+                            &item.action,
+                            threads,
+                            objects,
+                            next,
+                            first_page_rect,
+                            &mut stack,
+                            0,
+                        )?;
+                    }
+                }
+            }
+        }
+        for outline in &self.outlines {
+            let mut stack = BTreeSet::new();
+            scan_link_target_threads(
+                &outline.target,
+                threads,
+                objects,
+                next,
+                first_page_rect,
+                &mut stack,
+                0,
+            )?;
+            for step in &outline.action_next {
+                scan_action_step_threads(
+                    step,
+                    threads,
+                    objects,
+                    next,
+                    first_page_rect,
+                    &mut stack,
+                    0,
+                )?;
+            }
+        }
+        if let Some(action) = &self.view.open_action {
+            let mut stack = BTreeSet::new();
+            match action {
+                OpenAction::Action { action, .. } => scan_parsed_action_threads(
+                    action,
+                    threads,
+                    objects,
+                    next,
+                    first_page_rect,
+                    &mut stack,
+                    0,
+                )?,
+                OpenAction::ActionObject(source) => scan_source_action_threads(
+                    *source,
+                    threads,
+                    objects,
+                    next,
+                    first_page_rect,
+                    &mut stack,
+                    0,
+                )?,
+                OpenAction::GoTo(action) | OpenAction::GoToObject(action) => {
+                    for step in &action.next {
+                        scan_action_step_threads(
+                            step,
+                            threads,
+                            objects,
+                            next,
+                            first_page_rect,
+                            &mut stack,
+                            0,
+                        )?;
+                    }
+                }
+                OpenAction::Page(_) => {}
+            }
         }
         Ok(())
     }
@@ -1268,6 +1698,7 @@ impl MarkWriter {
         pages: &[(u32, u32)],
         next: &mut u32,
         settings: &crate::PdfSettings,
+        first_page_rect: Option<[f64; 4]>,
         objects: &crate::source_objects::NumberedObjects<'_>,
     ) -> Result<Vec<u8>, String> {
         let mut catalog = Vec::new();
@@ -1299,6 +1730,13 @@ impl MarkWriter {
                 catalog.extend_from_slice(&acro_form);
             }
         }
+        let mut threads = std::mem::take(&mut self.threads);
+        self.register_thread_references(&mut threads, objects, next, first_page_rect)?;
+        let threads_array_id = if threads.is_empty() {
+            None
+        } else {
+            Some(allocate_id(next)?)
+        };
         let mut structure_destination_ids = BTreeMap::new();
         let mut structure_destination_bodies = Vec::new();
         for (key, (target, view)) in std::mem::take(&mut self.structure_destinations) {
@@ -1331,7 +1769,28 @@ impl MarkWriter {
         let mut body = Vec::new();
         // Page /Annots arrays keep display order. Object bodies must be sequential.
         self.annotations.sort_unstable_by_key(|(id, _)| *id);
-        for (id, entry) in self.annotations {
+        let annotations = std::mem::take(&mut self.annotations);
+        enum FinishSlot {
+            Annotation(usize),
+            Thread(ThreadSlot),
+        }
+        let mut slots: Vec<(u32, FinishSlot)> = Vec::new();
+        for (index, (id, _)) in annotations.iter().enumerate() {
+            slots.push((*id, FinishSlot::Annotation(index)));
+        }
+        for (id, slot) in threads.slots() {
+            slots.push((id, FinishSlot::Thread(slot)));
+        }
+        slots.sort_unstable_by_key(|(id, _)| *id);
+        for (id, slot) in slots {
+            let index = match slot {
+                FinishSlot::Thread(thread_slot) => {
+                    threads.write_slot(thread_slot, &mut pdf, pages, objects)?;
+                    continue;
+                }
+                FinishSlot::Annotation(index) => index,
+            };
+            let (_, entry) = &annotations[index];
             body.clear();
             match entry {
                 AnnotationEntry::Link(link) => {
@@ -1361,7 +1820,7 @@ impl MarkWriter {
                         let entries = entries.encode(|source| objects.resolve(source))?;
                         body.extend_from_slice(&entries);
                     }
-                    let struct_parent = match (link.annotation, link.struct_parent) {
+                    let struct_parent = match (link.annotation.as_ref(), link.struct_parent) {
                         (Some(annotation), None) => Some(annotation.struct_parent),
                         (None, Some(parent)) => Some(parent),
                         (None, None) => None,
@@ -1402,6 +1861,7 @@ impl MarkWriter {
                             structure_id,
                             link.action_structure.as_ref(),
                             &link.action_next,
+                            &threads,
                             objects,
                         )?;
                     }
@@ -1411,6 +1871,7 @@ impl MarkWriter {
                         pages,
                         &self.destinations,
                         &numeric_objects,
+                        &threads,
                         objects,
                     )?;
                 }
@@ -1429,6 +1890,7 @@ impl MarkWriter {
                             pages,
                             &self.destinations,
                             &numeric_objects,
+                            &threads,
                             objects,
                         )?;
                     }
@@ -1439,6 +1901,7 @@ impl MarkWriter {
                             pages,
                             &self.destinations,
                             &numeric_objects,
+                            &threads,
                             objects,
                         )?;
                     }
@@ -1448,6 +1911,9 @@ impl MarkWriter {
             }
             body.extend_from_slice(b" >>\n");
             pdf.object(id, &body);
+        }
+        if let Some(id) = threads_array_id {
+            threads.write_array(id, &mut pdf);
         }
         for (id, target_id, view) in structure_destination_bodies {
             body.clear();
@@ -1514,9 +1980,13 @@ impl MarkWriter {
                 &numeric_objects,
                 &structure_destination_ids,
                 &structure_finish.outline_targets,
+                &threads,
                 objects,
             )?;
             put!(catalog, " /Outlines {root} 0 R");
+        }
+        if let Some(id) = threads_array_id {
+            put!(catalog, " /Threads {id} 0 R");
         }
         if let Some(mode) = self.view.mode {
             put!(catalog, " /PageMode /{}", mode.name());
@@ -1533,6 +2003,7 @@ impl MarkWriter {
                 &self.destinations,
                 &numeric_objects,
                 structure_id,
+                &threads,
                 objects,
                 next,
                 &mut pdf,

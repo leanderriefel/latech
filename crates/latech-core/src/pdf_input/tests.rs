@@ -1188,3 +1188,102 @@ fn acro_form_extended_entries_parse_quadding_flags_and_indirect_resource_categor
         );
     }
 }
+
+#[test]
+fn thread_actions_parse_and_validate_bounded_dictionaries() {
+    use super::links::PdfLinkTarget;
+    use super::threads::PdfThreadDestination;
+
+    let mut budget = Budget::default();
+    let action =
+        super::links::action_dictionary(b"<< /Type /Action /S /Thread /D (alpha) >>", &mut budget)
+            .unwrap();
+    let PdfLinkTarget::Thread(thread) = action.target else {
+        panic!("expected a Thread action");
+    };
+    assert!(matches!(
+        thread.destination,
+        PdfThreadDestination::Named(ref name) if name.as_ref() == b"alpha"
+    ));
+    assert!(thread.file.is_none());
+    assert!(action.next.is_empty());
+
+    let action = super::links::action_dictionary(
+        b"<< /S /Thread /D (alpha) /F 7 0 R /Next [<< /S /Thread /D (beta) /F (other.pdf) >>] >>",
+        &mut budget,
+    )
+    .unwrap();
+    let PdfLinkTarget::Thread(thread) = action.target else {
+        panic!("expected a Thread action");
+    };
+    assert!(matches!(
+        thread.destination,
+        PdfThreadDestination::Named(ref name) if name.as_ref() == b"alpha"
+    ));
+    assert!(matches!(
+        thread.file,
+        Some(super::links::PdfRemoteFile::Object(7))
+    ));
+    assert_eq!(action.next.len(), 1);
+    let crate::PdfActionStep::Inline(next) = &action.next[0] else {
+        panic!("expected inline chained action");
+    };
+    let PdfLinkTarget::Thread(next) = &next.target else {
+        panic!("expected chained Thread action");
+    };
+    assert!(matches!(
+        next.destination,
+        PdfThreadDestination::Named(ref name) if name.as_ref() == b"beta"
+    ));
+    assert!(matches!(
+        next.file,
+        Some(super::links::PdfRemoteFile::Direct(ref file)) if file.as_ref() == b"other.pdf"
+    ));
+
+    for (dictionary, expected) in [
+        (
+            b"<< /S /Thread >>".as_slice(),
+            "PDF Thread action requires /D",
+        ),
+        (
+            b"<< /S /Thread /D () >>",
+            "PDF Thread action /D requires a non-empty string",
+        ),
+        (
+            b"<< /S /Thread /D 7 0 R >>",
+            "PDF Thread action /D indirect thread references are unsupported",
+        ),
+        (
+            b"<< /S /Thread /D 7 >>",
+            "PDF Thread action /D requires a non-empty string or indirect thread reference",
+        ),
+        (
+            b"<< /S /Thread /D (alpha) /F () >>",
+            "PDF Thread action /F requires a non-empty file string",
+        ),
+        (
+            b"<< /S /Thread /D (alpha) /F 7 1 R >>",
+            "PDF Thread action /F reference requires generation zero",
+        ),
+        (
+            b"<< /S /Thread /D (alpha) /B 7 0 R >>",
+            "PDF Thread action /B bead references are unsupported",
+        ),
+        (
+            b"<< /S /Thread /D (alpha) /Bogus 1 >>",
+            "unsupported or invalid PDF Thread action dictionary entry /Bogus",
+        ),
+        (
+            b"<< /S /Thread /D (alpha) /D (beta) >>",
+            "duplicate PDF dictionary key",
+        ),
+    ] {
+        let error =
+            super::links::action_dictionary(dictionary, &mut Budget::default()).unwrap_err();
+        assert!(
+            error.contains(expected),
+            "{:?}: {error}",
+            String::from_utf8_lossy(dictionary)
+        );
+    }
+}

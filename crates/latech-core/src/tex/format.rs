@@ -201,6 +201,7 @@ impl TexFormat {
 impl TexEngine<'_> {
     fn restore_missing_primitives(&mut self) {
         use pdf_graphics::Command::{FakeSpace, InterwordSpace};
+        use pdf_links::Command as PdfLinkCommand;
 
         self.restore_primitive("accent", Primitive::Character(characters::Command::Accent));
         self.restore_primitive(
@@ -234,6 +235,20 @@ impl TexEngine<'_> {
                 parameters::PDF_DEST_MARGIN,
             )),
         );
+        self.restore_primitive(
+            "pdfthreadmargin",
+            Primitive::Parameter(parameters::Command::Measurement(
+                dimensions::RegisterKind::Dimen,
+                parameters::PDF_THREAD_MARGIN,
+            )),
+        );
+        for command in [
+            PdfLinkCommand::Thread,
+            PdfLinkCommand::StartThread,
+            PdfLinkCommand::EndThread,
+        ] {
+            self.restore_primitive(command.name(), Primitive::PdfLink(command));
+        }
         for command in [InterwordSpace(true), InterwordSpace(false), FakeSpace] {
             self.restore_primitive(command.name(), Primitive::PdfGraphics(command));
         }

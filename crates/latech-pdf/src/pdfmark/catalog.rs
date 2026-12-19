@@ -83,19 +83,34 @@ impl OpenAction {
         names: &BTreeMap<Vec<u8>, Destination>,
         numeric_objects: &BTreeMap<u32, u32>,
         structure_id: Option<u32>,
+        threads: &super::ThreadTable,
         objects: &NumberedObjects<'_>,
         next: &mut u32,
         pdf: &mut crate::Pdf,
     ) -> Result<(), String> {
         match self {
             Self::Page(page) => page.write(out, pages),
-            Self::GoTo(action) => {
-                action.write_dict(out, pages, names, numeric_objects, structure_id, objects)
-            }
+            Self::GoTo(action) => action.write_dict(
+                out,
+                pages,
+                names,
+                numeric_objects,
+                structure_id,
+                threads,
+                objects,
+            ),
             Self::GoToObject(action) => {
                 let id = allocate_id(next)?;
                 let mut body = Vec::new();
-                action.write_dict(&mut body, pages, names, numeric_objects, None, objects)?;
+                action.write_dict(
+                    &mut body,
+                    pages,
+                    names,
+                    numeric_objects,
+                    None,
+                    threads,
+                    objects,
+                )?;
                 body.push(b'\n');
                 pdf.object(id, &body);
                 put!(out, "{id} 0 R");
@@ -116,13 +131,21 @@ impl OpenAction {
                     None,
                     action.structure.as_ref(),
                     &action.next,
+                    threads,
                     objects,
                     &mut stack,
                     *has_type,
                 )
             }
             Self::ActionObject(source) => {
-                super::validate_action_object(*source, pages, names, numeric_objects, objects)?;
+                super::validate_action_object(
+                    *source,
+                    pages,
+                    names,
+                    numeric_objects,
+                    threads,
+                    objects,
+                )?;
                 let id = objects.resolve(*source)?;
                 put!(out, "{id} 0 R");
                 Ok(())
@@ -132,6 +155,7 @@ impl OpenAction {
 }
 
 impl GoToAction {
+    #[allow(clippy::too_many_arguments)]
     fn write_dict(
         &self,
         out: &mut Vec<u8>,
@@ -139,6 +163,7 @@ impl GoToAction {
         names: &BTreeMap<Vec<u8>, Destination>,
         numeric_objects: &BTreeMap<u32, u32>,
         structure_id: Option<u32>,
+        threads: &super::ThreadTable,
         objects: &NumberedObjects<'_>,
     ) -> Result<(), String> {
         out.extend_from_slice(b"<<");
@@ -194,6 +219,7 @@ impl GoToAction {
             pages,
             names,
             numeric_objects,
+            threads,
             objects,
             &mut stack,
         )?;
