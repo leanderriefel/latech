@@ -84,6 +84,8 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Labeled arrows | `A\xrightarrow[g]{f}B`, `\xleftarrow{n+1}`, `\xRightarrow{\text{by induction}}`, `\xmapsto{f}` |
 | Fixed and stretchy delimiters | `(x)`, `[x]`, `\langle x \rangle`, `\left\{x\right\}`, `\left. x \right\rvert` |
 | Named operators and plain text | `\sin x`, `\log x`, `\operatorname{rank} A`, `\operatorname{\text{rank}} A`, `\operatorname x`, `\operatorname*{argmax}_{x} f(x)`, `\mathrm{d}x`, `\text{for all }` |
+| Line breaks | `\text{a\\b}`, `\text{a\\[1em]b}`, `\\[1em]` |
+| Internal KaTeX commands | `\html@mathml{html}{mathml}`, `\@binrel{=}{y}`, `\operatorname@{x}`, `\@nleqq`, `\@imath`, `\@ulcorner` |
 | Math classes and operator bodies | `\mathord{x}`, `\mathbin{+}`, `\mathrel{=}`, `\mathopen{(}`, `\mathclose{)}`, `\mathpunct{,}`, `\mathinner{x+y}`, `\mathop{x}_0^1`, `\mathop{x}\limits_0^1` |
 | Middle delimiters | `\left(x\middle|y\right)`, `\left(\middle\Vert\right)` |
 | Text fonts and nested text | `\textbf{text}`, `\textit{text}`, `\texttt{text}`, `\textsf{text}`, `\textrm{text}`, `\textnormal{text}`, `\textmd{text}`, `\textup{text}`, `\emph{text}`, `\hbox{text}`, `\text{a \textbf{b} \textcolor{red}{c}}`, `\text{a $b+c$ d}` |
@@ -189,6 +191,14 @@ such as `\,`, `\:`, `\;`, `\!`, `\>`, `\quad`, `\qquad`, `\enspace`,
 `\hskip`, `\mskip`, and `\hspace`. Unbraced `\kern` and similar lengths consume
 following spaces, and braced lengths retain them. Text groups also accept
 `\ldots`.
+Inside text groups, `\\` (and `\\\relax` from `\newline`) starts a new line
+and emits `<mspace linebreak="newline"></mspace>`. An immediately following
+bracket size adds a `height` attribute, as in `\text{a\\[1em]b}`; it accepts
+the same signed decimal lengths and units as `\kern`, including negative
+values such as `\\[-1pt]`. A space before the bracket remains text. The same
+line break and optional size work at top level in math mode, for example
+`\\[1.5pt]`. Invalid or unterminated sizes raise a `ParseError`. In math
+tables and substacks, `\\` continues to end the current row.
 Several common symbols also work directly as Unicode, such as `π`, `∞` and `≤`.
 Accepted raw math symbols follow KaTeX's Unicode symbol table. For example,
 `·` renders `⋅`, uppercase Greek input `Α` maps to `A`, blackboard letters
@@ -387,6 +397,23 @@ spaces inside a label disappear. Use `\,` for a thin space, `\;` or `\:` for
 larger spaces, or `\ ` for a word space. The browser draws explicit spaces
 with Unicode spacing characters. Labels that only use the older text-label
 commands, such as `\operatorname{\textdegree}`, keep their previous rendering.
+
+The internal KaTeX commands behind these macros are also available directly.
+`\html@mathml{html}{mathml}` parses both arguments and emits only the MathML
+branch; it works in math and text groups, accepts unbraced single-token
+arguments, and still rejects an invalid command in either branch.
+`\@binrel{style}{body}` renders `body` as `\mathord`, `\mathbin`, or
+`\mathrel` according to whether the first atom of `style` is a binary operator
+or relation; a nested group or function such as `{=}` or `\mathrel{x}` gives
+`\mathord`, while scripts on the first atom also give `\mathord`.
+`\operatorname@` is the unstarred operator-name function behind
+`\operatorname`, with the same argument and limit behavior. The internal
+symbol commands `\@gvertneqq`, `\@lvertneqq`, `\@ngeqq`, `\@ngeqslant`,
+`\@nleqq`, `\@nleqslant`, `\@not`, `\@nshortmid`, `\@nshortparallel`,
+`\@nsubseteqq`, `\@nsupseteqq`, `\@varsubsetneq`, `\@varsubsetneqq`,
+`\@varsupsetneq`, `\@varsupsetneqq`, `\@imath`, `\@jmath`, `\@ulcorner`,
+`\@urcorner`, `\@llcorner`, and `\@lrcorner` emit KaTeX's private-use or
+corner glyphs, accept scripts and fonts, and reject in text groups.
 
 To reuse a name, put the declaration before its first use in the expression.
 The control word must be new. The declaration follows the same scope rules
@@ -648,6 +675,11 @@ scaled `mu` glue and text mode uses the width in `em`, matching KaTeX's
 `\mskip` and `\kern` behavior. `\colon` expands to KaTeX's punctuation relation
 with its style-dependent kerning. `\relax` is accepted by the math parser and
 can receive scripts on an empty base, matching KaTeX's internal-node handling.
+Unbraced `\relax` follows KaTeX's node rules in arguments: fractions, fonts,
+accents, text boxes, and phantoms accept it, while `\sqrt`, `\mathop`, the
+math class commands, and script operands such as `x^\relax` reject it. Empty
+text boxes (`\fbox{}`), phantoms (`\phantom{}`), and bold math arguments
+produce KaTeX's empty nodes.
 
 ## Local macros
 
@@ -743,16 +775,27 @@ Use the separate LaTech compiler for documents and broader TeX execution.
 Unsupported commands and unlisted environments raise a `ParseError`. Full
 KaTeX coverage is not implemented: `\csname` and general TeX execution,
 top-level empty text groups that keep the legacy flattened `mtext` form (for
-example `\text{}`), unknown combining marks or combining marks without a base,
-and other unlisted internal or package-specific macros, SVG or enclosing
-commands remain outside this subset. Raw large-operator characters such as
+example `\text{}`, `\text{{}}`, and `\text{\relax}`), empty text groups in
+some other math argument positions such as `\sqrt{\text{}}`, unknown combining
+marks or combining marks without a base, and other unlisted package-specific,
+SVG-only, or enclosing commands remain outside this subset. Raw Unicode
+combining-mark handling and precomposed characters outside KaTeX's symbol table
+keep their documented fallback behavior. Raw large-operator characters such as
 `∑` keep their existing large-operator attributes for frozen differential
-outputs. Macros inside raw HTML attribute arguments follow the renderer's
-source-wide macro expansion pass rather than KaTeX's literal token handling.
-KaTeX's trailing-token `\edef` behavior and general expansion quirks beyond the
-documented `\TextOrMath` scope handling remain, including some `\relax`
-internal-node edge cases. Native MathML spacing and glyph metrics can vary by
-browser and installed math fonts.
+outputs. Raw HTML attribute argument values run through the source-wide macro
+expansion pass: whitespace and control-word spacing tokenization, definitions
+inside a raw value, and unbraced macro arguments can differ from KaTeX's raw
+token stream. KaTeX's trailing-token `\edef` behavior and general expansion
+quirks beyond the documented `\TextOrMath` scope handling remain, including
+macro-definition edge cases such as `\def[a]{x}`, `\let[a]{x}`, missing
+`\futurelet` tokens, non-control `\renewcommand` targets, and leading-bracket
+or leading-space `\mathchoice` forms. Frozen script grouping for horizontal
+braces and box commands can also differ for unbraced `\relax`, as in
+`\underbrace\relax^2` and `\phantom\relax^2`. Pre-existing exploratory
+parity differences remain for a standalone literal `.` outside dot-command
+expressions, legacy math-spacing command markup, and the legacy
+`\operatorname{\textdegree}` fallback output. Native MathML spacing and
+glyph metrics can vary by browser and installed math fonts.
 
 ## Feature checks
 

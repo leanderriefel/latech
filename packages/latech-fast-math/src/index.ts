@@ -154,6 +154,8 @@ const enum CommandKind {
   Char,
   Relax,
   DotsOrd,
+  BinRel,
+  HtmlMathml,
 }
 
 type MathFont =
@@ -553,6 +555,8 @@ const extraMiSymbols: Record<string, string> = {
   pounds: "£",
   mathsterling: "£",
   maltese: "✠",
+  "@imath": "\ue131",
+  "@jmath": "\ue237",
 };
 
 const extraMoSymbols: Record<string, string> = {
@@ -780,6 +784,21 @@ const extraMoSymbols: Record<string, string> = {
   varsubsetneqq: "⫋",
   varsupsetneq: "⊋",
   varsupsetneqq: "⫌",
+  "@gvertneqq": "\ue00d",
+  "@lvertneqq": "\ue00c",
+  "@ngeqq": "\ue00e",
+  "@ngeqslant": "\ue00f",
+  "@nleqq": "\ue011",
+  "@nleqslant": "\ue010",
+  "@not": "\ue020",
+  "@nshortmid": "\ue006",
+  "@nshortparallel": "\ue007",
+  "@nsubseteqq": "\ue016",
+  "@nsupseteqq": "\ue018",
+  "@varsubsetneq": "\ue01a",
+  "@varsubsetneqq": "\ue017",
+  "@varsupsetneq": "\ue01b",
+  "@varsupsetneqq": "\ue019",
 };
 
 const extraNbspCommands = ["space","nobreakspace"];
@@ -1276,6 +1295,10 @@ commands["ulcorner"] = '<mo><mi mathvariant="normal">⌜</mi></mo>';
 commands["urcorner"] = '<mo><mi mathvariant="normal">⌝</mi></mo>';
 commands["llcorner"] = '<mo><mi mathvariant="normal">⌞</mi></mo>';
 commands["lrcorner"] = '<mo><mi mathvariant="normal">⌟</mi></mo>';
+commands["@ulcorner"] = '<mo stretchy="false">┌</mo>';
+commands["@urcorner"] = '<mo stretchy="false">┐</mo>';
+commands["@llcorner"] = '<mo stretchy="false">└</mo>';
+commands["@lrcorner"] = '<mo stretchy="false">┘</mo>';
 commands["llbracket"] = '<mo lspace="0em" rspace="0em">⟦</mo>';
 commands["rrbracket"] = '<mo lspace="0em" rspace="0em">⟧</mo>';
 commands["lBrace"] = '<mo lspace="0em" rspace="0em">⦃</mo>';
@@ -1727,6 +1750,47 @@ for (const name of [
   if (typeof atom === "string") binRelMarkups.add(atom);
 }
 
+const binAtomCommands = new Set([
+  "mp", "ominus", "uplus", "sqcap", "ast", "sqcup", "bigcirc", "bullet", "ddagger", "wr", "amalg",
+  "And", "unlhd", "unrhd", "lessdot", "gtrdot", "lhd", "rhd", "dotplus", "smallsetminus", "Cap",
+  "Cup", "doublebarwedge", "boxminus", "boxplus", "divideontimes", "ltimes", "rtimes",
+  "leftthreetimes", "rightthreetimes", "curlywedge", "curlyvee", "circleddash", "circledast",
+  "centerdot", "intercal", "doublecap", "doublecup", "boxtimes", "*", "+", "-", "cdot", "circ",
+  "div", "pm", "times", "cap", "cup", "setminus", "land", "lor", "wedge", "vee", "barwedge",
+  "veebar", "odot", "oplus", "otimes", "oslash", "circledcirc", "boxdot", "bigtriangleup",
+  "bigtriangledown", "dagger", "diamond", "star", "triangleleft", "triangleright",
+]);
+const macroBackedAtomCommands = new Set([
+  "!", ",", ":", ";", ">", "Colonapprox", "Coloneq", "Coloneqq", "Colonsim", "Eqcolon", "Eqqcolon",
+  "colonapprox", "coloncolon", "coloncolonapprox", "coloncolonequals", "coloncolonminus",
+  "coloncolonsim", "coloneq", "coloneqq", "colonequals", "colonminus", "colonsim", "dblcolon",
+  "enspace", "eqcolon", "eqqcolon", "equalscolon", "equalscoloncolon", "gvertneqq", "iff", "imath",
+  "impliedby", "implies", "jmath", "lBrace", "llbracket", "llcorner", "lrcorner", "lvertneqq",
+  "mapsfrom", "medspace", "minuscolon", "minuscoloncolon", "minuso", "ne", "negthinspace", "neq",
+  "ngeqq", "ngeqslant", "nleqq", "nleqslant", "notin", "notni", "nshortmid", "nshortparallel",
+  "nsubseteqq", "nsupseteqq", "qquad", "quad", "rBrace", "ratio", "rrbracket",
+  "textcopyright", "textregistered", "thickspace", "thinspace", "ulcorner", "urcorner",
+  "varsubsetneq", "varsubsetneqq", "varsupsetneq", "varsupsetneqq", "vcentcolon", "vdots",
+]);
+const ordOnlyAtomCommands = new Set(["ldotp", "cdotp", "prime", "mathellipsis"]);
+const binSymbolMarkups = new Set<string>();
+for (const character of "+-*") {
+  const markup = ascii[character.charCodeAt(0)];
+  if (markup !== undefined) binSymbolMarkups.add(markup);
+}
+for (const name of binAtomCommands) {
+  const atom = commands[name];
+  if (typeof atom === "string") binSymbolMarkups.add(atom);
+}
+const relSymbolMarkups = new Set<string>();
+for (const character of "=<>:") {
+  const markup = ascii[character.charCodeAt(0)];
+  if (markup !== undefined) relSymbolMarkups.add(markup);
+}
+for (const markup of binRelMarkups) {
+  if (!binSymbolMarkups.has(markup)) relSymbolMarkups.add(markup);
+}
+
 const MOD_MARKUP = "<mrow><mi mathvariant=\"normal\">m</mi><mi mathvariant=\"normal\">o</mi>" +
   "<mi mathvariant=\"normal\">d</mi></mrow>";
 const MOD_OPEN = '<mo stretchy="false">(</mo>';
@@ -2164,7 +2228,7 @@ function ensureMacroTables(): void {
   }
   for (const name of [
     "phantom", "hphantom", "vphantom", "smash", "sqrt", "substack", "mathrm", "text",
-    "operatorname", "operatornamewithlimits", "underline",
+    "operatorname", "operatorname@", "operatornamewithlimits", "underline",
     ...Object.keys(mathFonts), ...Object.keys(textFonts), ...Object.keys(mathClassNames),
     ...Object.keys(encloseNotations), ...Object.keys(textBoxes),
     ...Object.keys(horizontalMarks), ...Object.keys(extensibleArrows), ...Object.keys(fieldAccents),
@@ -2176,6 +2240,11 @@ function ensureMacroTables(): void {
     reserved.add(key);
   }
   controls.set("\\raisebox", 2);
+  for (const name of ["@binrel", "html@mathml"]) {
+    const key = "\\" + name;
+    controls.set(key, 2);
+    reserved.add(key);
+  }
   for (const [name, count] of [["textcolor", 2], ["color", 1], ["colorbox", 2], ["fcolorbox", 3],
     ["boxed", 1], ["overset", 2], ["underset", 2], ["stackrel", 2],
     ["mod", 1], ["pmod", 1], ["pod", 1]] as const) {
@@ -2253,7 +2322,7 @@ registerCommandKind(Object.keys(mathFonts), CommandKind.Font);
 registerCommandKind(Object.keys(fontDeclarations), CommandKind.FontDeclaration);
 registerCommandKind(Object.keys(mathStyles), CommandKind.Style);
 registerCommandKind(Object.keys(textFonts), CommandKind.TextFont);
-registerCommandKind(["operatorname", "operatornamewithlimits"], CommandKind.OperatorName);
+registerCommandKind(["operatorname", "operatorname@", "operatornamewithlimits"], CommandKind.OperatorName);
 registerCommandKind(["textcolor"], CommandKind.TextColor);
 registerCommandKind(["color"], CommandKind.Color);
 registerCommandKind(Object.keys(encloseNotations), CommandKind.Enclose);
@@ -2300,6 +2369,8 @@ registerCommandKind(["@firstoftwo", "@secondoftwo", "@ifnextchar", "char", "bra"
 CommandKind.Macro);
 registerCommandKind(["relax"], CommandKind.Relax);
 registerCommandKind(["@dotsord"], CommandKind.DotsOrd);
+registerCommandKind(["@binrel"], CommandKind.BinRel);
+registerCommandKind(["html@mathml"], CommandKind.HtmlMathml);
 
 type Command = { name: string; atom: Atom | undefined; kind: CommandKind | undefined };
 // Recognizes names already seen one letter at a time, so repeated commands are neither copied nor interned.
@@ -3310,7 +3381,8 @@ class MacroExpander {
     const tokens: MacroToken[] = [];
     const arrow = extensibleArrowControls!.has(control);
     this.skipSpaces();
-    const unstarredOperator = control === "\\operatorname" && this.peek() !== "*";
+    const unstarredOperator = control === "\\operatorname@"
+      ? true : control === "\\operatorname" && this.peek() !== "*";
     if (control === "\\operatorname" && this.peek() === "*") {
       tokens.push(this.take());
     } else if ((control === "\\sqrt" || control === "\\smash" || arrow) && this.peek() === "[") {
@@ -4056,10 +4128,16 @@ class Parser {
       if (code === Code.Subscript) {
         if (sub !== undefined) throw new ParseError("Double subscript", position);
         this.position++;
+        if (this.atControl("relax")) {
+          throw new ParseError("Expected group after '_'", this.position);
+        }
         sub = this.readArgument(depth + 1, font, argumentStyle);
       } else if (code === Code.Superscript) {
         if (sup !== undefined) throw new ParseError("Double superscript", position);
         this.position++;
+        if (this.atControl("relax")) {
+          throw new ParseError("Expected group after '^'", this.position);
+        }
         sup = this.readArgument(depth + 1, font, argumentStyle);
       } else if (code === Code.Prime) {
         if (sup !== undefined) throw new ParseError("Double superscript", position);
@@ -4073,6 +4151,9 @@ class Parser {
         const primes = PRIME.repeat(count);
         if (code === Code.Superscript) {
           this.position++;
+          if (this.atControl("relax")) {
+            throw new ParseError("Expected group after '^'", this.position);
+          }
           sup = row(primes + this.readArgument(depth + 1, font, argumentStyle));
         } else {
           sup = count === 1 ? PRIME : row(primes);
@@ -4131,7 +4212,10 @@ class Parser {
   private readCommand(
     command: Command | undefined, start: number, depth: number, font: MathFont, style: MathStyle, context: AtomContext,
   ): ListItem {
-    if (command?.atom !== undefined) return applyAtomFont(command.atom, font);
+    if (command?.atom !== undefined) {
+      if (command.name === "\\") return this.readLineBreak(style);
+      return applyAtomFont(command.atom, font);
+    }
     if (command?.kind === CommandKind.Macro) throw NEEDS_EXPANSION;
     if (command?.kind === CommandKind.Relax && context === AtomContext.SimpleArgument) return EMPTY_ROW;
 
@@ -4172,6 +4256,9 @@ class Parser {
       }
       case CommandKind.Sqrt: {
         if (this.skipSpace() !== Code.OpenBracket) {
+          if (this.atControl("relax")) {
+            throw new ParseError("Got group of unknown type: 'internal'", this.position);
+          }
           return "<msqrt>" + this.readArgument(depth + 1, font, style) + "</msqrt>";
         }
         this.position++;
@@ -4204,8 +4291,14 @@ class Parser {
           name === "hphantom" ? ZERO_HEIGHT_AND_DEPTH : name === "vphantom" ? ' width="0"' : "";
         const argument = this.readArgument(depth + 1, font, style, AtomContext.SimpleArgument);
         // Keep operator spacing inside the box and start its scripts uncramped.
-        let box = token("mrow", argument, ' style="display:inline-flex;math-shift:normal"');
-        if (name !== "smash") box = token("mphantom", box, ' aria-hidden="true"');
+        let box: string;
+        if (name === "smash") {
+          box = token("mrow", argument, ' style="display:inline-flex;math-shift:normal"');
+        } else {
+          const inner = argument === EMPTY_ROW || argument === ""
+            ? "" : token("mrow", argument, ' style="display:inline-flex;math-shift:normal"');
+          box = token("mphantom", inner, ' aria-hidden="true"');
+        }
         if (dimensions) box = token("mpadded", box, dimensions);
         return this.appendScriptsOnEmptyBase(box, depth, font, style);
       }
@@ -4233,11 +4326,18 @@ class Parser {
             if (token) {
               if (token[1] === "mn") return "<mi" + element.slice(3, -5) + "</mi>";
               if (token[1] === "mo" && token[2] === "" && token[3] === "⋅") return "<mi>⋅</mi>";
-              if (token[1] === "mi" || !element.includes("largeop=\"true\"")) return content;
+              if (token[1] === "mi") return content;
+              if (token[1] === "mo") {
+                if (!element.includes("largeop=\"true\"") && !isBinRelMarkup(element)) {
+                  return element.replace(/^<mo/, "<mi").replace(/<\/mo>$/, "</mi>");
+                }
+                return content;
+              }
             }
           }
           const outer = elements.length > 0 && isBinRelMarkup(elements[0]!) ? "mo" : "mi";
-          const inner = elements.length > 1 ? "<mrow>" + content + "</mrow>" : content;
+          const inner = body === EMPTY_ROW ? EMPTY_ROW :
+            elements.length > 1 ? "<mrow>" + content + "</mrow>" : content;
           return "<" + outer + ">" + inner + "</" + outer + ">";
         }
         return this.readArgument(depth + 1, selected, style, AtomContext.SimpleArgument);
@@ -4449,9 +4549,56 @@ class Parser {
         const base = this.readAccentArgument(depth + 1, font, style, isLetter(name.charCodeAt(0)));
         return '<mover accent="true">' + base + "<mo>" + glyph + "</mo></mover>";
       }
-      case CommandKind.MathClass:
-        return mathClassMarkup(name, this.readFlatArgument(depth + 1, font, style));
+      case CommandKind.MathClass: {
+        if (this.atUnbracedRelax()) {
+          throw new ParseError("Got group of unknown type: 'internal'", this.position);
+        }
+        const argumentStart = this.position;
+        const body = this.readFlatArgument(depth + 1, font, style);
+        let raw = this.source.slice(argumentStart, this.position);
+        if (this.source.charCodeAt(argumentStart) === Code.OpenBrace && raw.endsWith("}")) {
+          raw = raw.slice(1, -1);
+        }
+        return mathClassMarkup(name, body, startsWithNonCharacterFunction(raw));
+      }
+      case CommandKind.BinRel: {
+        this.emptyTextMrowDepth++;
+        try {
+          this.skipSpace();
+          const firstStart = this.position;
+          const first = this.readFlatArgument(depth + 1, font, style);
+          const firstEnd = this.position;
+          let raw = this.source.slice(firstStart, firstEnd);
+          if (this.source.charCodeAt(firstStart) === Code.OpenBrace && raw.endsWith("}")) {
+            raw = raw.slice(1, -1);
+          }
+          const className = classifyBinRelArgument(raw, first);
+          this.skipSpace();
+          const bodyStart = this.position;
+          const body = this.readFlatArgument(depth + 1, font, style);
+          let rawBody = this.source.slice(bodyStart, this.position);
+          const bracedBody = this.source.charCodeAt(bodyStart) === Code.OpenBrace;
+          if (bracedBody && rawBody.endsWith("}")) rawBody = rawBody.slice(1, -1);
+          const normalizedBody = !bracedBody && body === EMPTY_ROW ? "" : body;
+          return mathClassMarkup("math" + (className ?? "ord"), normalizedBody,
+            startsWithNonCharacterFunction(rawBody));
+        } finally {
+          this.emptyTextMrowDepth--;
+        }
+      }
+      case CommandKind.HtmlMathml: {
+        this.emptyTextMrowDepth++;
+        try {
+          this.readFlatArgument(depth + 1, font, style);
+          return this.readFlatArgument(depth + 1, font, style);
+        } finally {
+          this.emptyTextMrowDepth--;
+        }
+      }
       case CommandKind.MathOp: {
+        if (this.atUnbracedRelax()) {
+          throw new ParseError("Got group of unknown type: 'internal'", this.position);
+        }
         const body = this.readFlatArgument(depth + 1, font, style);
         const atom: Operator = { kind: "mathop", markup: "<mo>" + body + "</mo>", defaultLimits: "side" };
         return atom;
@@ -4798,6 +4945,68 @@ class Parser {
       return this.readList(End.Group, depth + 1, font, style);
     }
     return this.readArgument(depth, font, style);
+  }
+
+  private atUnbracedRelax(): boolean {
+    this.skipSpace();
+    return this.atControl("relax");
+  }
+
+  private readLineBreakSize(style: MathStyle): string | undefined {
+    if (this.source.charCodeAt(this.position) !== Code.OpenBracket) return undefined;
+    this.position++;
+    const { source } = this;
+    const start = this.position;
+    let depth = 0;
+    let content = "";
+    let closed = false;
+    while (this.position < source.length) {
+      const code = source.charCodeAt(this.position);
+      if (code === Code.Percent) {
+        this.position++;
+        while (this.position < source.length) {
+          const next = source.charCodeAt(this.position);
+          if (next === Code.LineFeed || next === Code.CarriageReturn) break;
+          this.position++;
+        }
+        continue;
+      }
+      if (code === Code.OpenBrace) {
+        depth++;
+        content += "{";
+        this.position++;
+        continue;
+      }
+      if (code === Code.CloseBrace) {
+        if (depth > 0) depth--;
+        content += "}";
+        this.position++;
+        continue;
+      }
+      if (code === Code.CloseBracket && depth === 0) {
+        this.position++;
+        closed = true;
+        break;
+      }
+      const point = source.codePointAt(this.position)!;
+      const character = String.fromCodePoint(point);
+      content += character;
+      this.position += character.length;
+    }
+    if (!closed) throw new ParseError("Expected ] after a line break size", this.position);
+    const match = /([-+]?) *(\d+(?:\.\d*)?|\.\d+) *([a-z]{2})/.exec(content);
+    if (!match) throw new ParseError("Invalid size: '" + content + "'", start);
+    const unit = match[3]!;
+    if (lengthUnits[unit] === undefined && unit !== "mu") {
+      throw new ParseError("Invalid unit: '" + unit + "'", start);
+    }
+    const size: MathLength = { number: Number((match[1] ?? "") + match[2]!), unit };
+    return ' height="' + formatEm(this.lengthEm(size, style)) + '"';
+  }
+
+  private readLineBreak(style: MathStyle): string {
+    const size = this.readLineBreakSize(style);
+    return '<mspace linebreak="newline"' + (size ?? "") + "></mspace>";
   }
 
   private readLength(requireBraces: boolean): MathLength {
@@ -5888,6 +6097,13 @@ class Parser {
     if (code === Code.Backslash) {
       this.position++;
       const name = this.readControlName();
+      if (name === "\\") {
+        return {
+          items: [{ kind: "markup", markup: this.readLineBreak(MathStyle.Text) }],
+          legacy: "", complex: true,
+        };
+      }
+      if (name === "relax") return { items: [], legacy: "", complex: true };
       const value = textControls[name];
       if (value === undefined) {
         throw new ParseError("Unsupported text command \\" + shortName(name), start);
@@ -5927,6 +6143,7 @@ class Parser {
   }
 
   private topLevelTextMarkup(arg: TextParseResult, literalPlainSpaces: boolean): string {
+    if (!arg.complex && arg.legacy === "") return EMPTY_ROW;
     return arg.complex
       ? renderTextExpression(mergeTextItems(arg.items), literalPlainSpaces)
       : textGroupMarkup(arg.legacy, "");
@@ -5953,7 +6170,14 @@ class Parser {
       this.position++;
       return this.readTextItems(depth, state);
     }
-    if (!nested) throw new ParseError("Expected a text group", this.position);
+    if (!nested) {
+      if (code === Code.Backslash && this.atControl("relax")) {
+        this.position++;
+        this.readControlName();
+        return { items: [], legacy: "", complex: true };
+      }
+      throw new ParseError("Expected a text group", this.position);
+    }
     if (code === End.Source || code === Code.CloseBrace) {
       throw new ParseError("Expected a text group", this.position);
     }
@@ -5990,6 +6214,13 @@ class Parser {
     if (code === Code.Backslash) {
       this.position++;
       const name = this.readControlName();
+      if (name === "\\") {
+        return {
+          items: [{ kind: "markup", markup: this.readLineBreak(MathStyle.Text) }],
+          legacy: "", complex: true,
+        };
+      }
+      if (name === "relax") return { items: [], legacy: "", complex: true };
       const value = textControls[name];
       if (value === undefined) {
         throw new ParseError("Unsupported text command \\" + shortName(name), start);
@@ -6219,6 +6450,10 @@ class Parser {
   private parseTextControl(
     name: string, start: number, depth: number, state: TextState, items: TextItem[],
   ): { stop: boolean } | undefined {
+    if (name === "\\") {
+      items.push({ kind: "markup", markup: this.readLineBreak(MathStyle.Text) });
+      return { stop: false };
+    }
     if (name === "(") {
       this.readTextMathParen(depth, items);
       return { stop: false };
@@ -6237,6 +6472,12 @@ class Parser {
       return { stop: false };
     }
     if (name === "@dotsord") return { stop: false };
+    if (name === "html@mathml") {
+      this.readTextArgumentItems(depth + 1, state, true);
+      const arg = this.readTextArgumentItems(depth + 1, state, true);
+      this.appendTextGroupItems(items, arg.items, textStateVariant(state) !== "");
+      return { stop: false };
+    }
     if (Object.prototype.hasOwnProperty.call(textFontDeclarations, name)) {
       const nextState: TextState = { ...state, mathFont: textFontDeclarations[name]! };
       this.skipSpace();
@@ -6885,6 +7126,105 @@ function isBinRelMarkup(body: string): boolean {
   }
 }
 
+function startsWithNonCharacterFunction(rawSource: string): boolean {
+  const length = rawSource.length;
+  let index = 0;
+  while (index < length) {
+    const code = rawSource.charCodeAt(index);
+    if (code === 32 || code === 9 || code === 10 || code === 13) {
+      index++;
+      continue;
+    }
+    if (code === Code.Percent) {
+      index++;
+      while (index < length) {
+        const next = rawSource.charCodeAt(index);
+        if (next === Code.LineFeed || next === Code.CarriageReturn) break;
+        index++;
+      }
+      continue;
+    }
+    break;
+  }
+  if (index >= length || rawSource.charCodeAt(index) !== Code.Backslash) return false;
+  let end = index + 1;
+  if (end >= length) return false;
+  const next = rawSource.charCodeAt(end);
+  if (isControlWordLetter(next)) {
+    end++;
+    while (end < length && isControlWordLetter(rawSource.charCodeAt(end))) end++;
+  } else {
+    const point = rawSource.codePointAt(end)!;
+    end += point > 0xffff ? 2 : 1;
+  }
+  const kind = commandKinds[rawSource.slice(index + 1, end)];
+  return kind === CommandKind.BinRel || kind === CommandKind.HtmlMathml || kind === CommandKind.MathOp;
+}
+
+function classifyBinRelArgument(rawSource: string, markup: string): "bin" | "rel" | null {
+  const length = rawSource.length;
+  let index = 0;
+  while (index < length) {
+    const code = rawSource.charCodeAt(index);
+    if (code === 32 || code === 9 || code === 10 || code === 13) {
+      index++;
+      continue;
+    }
+    if (code === Code.Percent) {
+      index++;
+      while (index < length) {
+        const next = rawSource.charCodeAt(index);
+        if (next === Code.LineFeed || next === Code.CarriageReturn) break;
+        index++;
+      }
+      continue;
+    }
+    break;
+  }
+  if (index >= length) return null;
+  const firstCode = rawSource.charCodeAt(index);
+  if (firstCode === Code.OpenBrace) return null;
+  if (firstCode === Code.Backslash) {
+    let end = index + 1;
+    if (end < length) {
+      const next = rawSource.charCodeAt(end);
+      if (isControlWordLetter(next)) {
+        end++;
+        while (end < length && isControlWordLetter(rawSource.charCodeAt(end))) end++;
+      } else {
+        const point = rawSource.codePointAt(end)!;
+        end += point > 0xffff ? 2 : 1;
+      }
+      const name = rawSource.slice(index + 1, end);
+      if (commandKinds[name] !== undefined || macroBackedAtomCommands.has(name)) return null;
+      if (Object.prototype.hasOwnProperty.call(builtinMacroSources, name) ||
+        specialMacroNames.has("\\" + name)) return null;
+    }
+  } else if (firstCode >= 128) {
+    const character = String.fromCodePoint(rawSource.codePointAt(index)!);
+    if (Object.prototype.hasOwnProperty.call(rawUnicodeAliases, character)) return null;
+  }
+  if (firstCode === Code.Backslash) {
+    let end = index + 1;
+    if (end < length) {
+      const next = rawSource.charCodeAt(end);
+      if (isControlWordLetter(next)) {
+        end++;
+        while (end < length && isControlWordLetter(rawSource.charCodeAt(end))) end++;
+      } else {
+        const point = rawSource.codePointAt(end)!;
+        end += point > 0xffff ? 2 : 1;
+      }
+      if (ordOnlyAtomCommands.has(rawSource.slice(index + 1, end))) return null;
+    }
+  }
+  const first = topLevelElements(markup)[0];
+  if (first === undefined) return null;
+  if (binSymbolMarkups.has(first)) return "bin";
+  if (relSymbolMarkups.has(first)) return "rel";
+  return null;
+}
+
 function unwrapSingleRow(markup: string): string {
   let current = markup;
   while (current.startsWith("<mrow>") && current.endsWith("</mrow>")) {
@@ -6901,12 +7241,12 @@ function setMarkupAttribute(attributes: string, name: string, value: string): st
   return match.test(attributes) ? attributes.replace(match, attribute) : attributes + attribute;
 }
 
-function mathClassMarkup(name: string, body: string): string {
+function mathClassMarkup(name: string, body: string, forceNonCharacter = false): string {
   const className = name.slice(4);
   if (className === "inner") return "<mpadded>" + body + "</mpadded>";
   const elements = topLevelElements(unwrapSingleRow(body));
   let character: RegExpExecArray | undefined;
-  if (elements.length === 1) {
+  if (!forceNonCharacter && elements.length === 1) {
     const match = /^<(mi|mn|mo)([^>]*)>([^<]*)<\/\1>$/.exec(elements[0]!);
     if (match && !/largeop="true"/.test(match[2]!) && !match[2]!.includes("bold-italic")) {
       character = match;
