@@ -2,7 +2,10 @@
 //! and the margin in force at shipout, even when the box was built earlier.
 use super::boxes::{BoxNode, SemanticMode};
 use super::{Key, Meaning, Primitive, TexEngine};
-use crate::pdf_input::links::{self, PdfDestinationKey, PdfLink, PdfLinkTarget};
+use crate::pdf_input::links::{
+    self, PdfDestinationKey, PdfLink, PdfLinkTarget, PdfOutlineTarget, PdfRemoteDestination,
+    PdfRemoteTarget,
+};
 use crate::{CompileError, Origin};
 use std::rc::Rc;
 
@@ -171,6 +174,11 @@ pub(crate) struct LinkSpec {
     link: Rc<PdfLink>,
 }
 
+struct ScannedGoto {
+    target: PdfLinkTarget,
+    structure: Option<DestinationId>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Operation {
     Pending(Command),
@@ -310,18 +318,15 @@ impl TexEngine<'_> {
                 "unsupported \\pdfoutline action (expected goto name or num)",
             ));
         }
-        let structure = if self.measurement_keyword("struct", origin)? {
-            Some(self.scan_pdf_destination_target(origin, MAX_PDF_DESTINATION_REFERENCE)?)
-        } else {
-            None
+        let goto = self.scan_pdf_goto_action(origin, "\\pdfoutline")?;
+        let target = match goto.target {
+            PdfLinkTarget::GoTo(name) => PdfOutlineTarget::Named(name),
+            PdfLinkTarget::GoToNumber(number) => PdfOutlineTarget::Numeric(number),
+            PdfLinkTarget::GoToRemote(remote) => PdfOutlineTarget::Remote(remote),
+            PdfLinkTarget::Uri(_) | PdfLinkTarget::Viewer(_) => {
+                unreachable!("goto actions never decode as URI or viewer actions")
+            }
         };
-        let (target, target_number) =
-            match self.scan_pdf_destination_target(origin, MAX_PDF_DESTINATION_REFERENCE)? {
-                DestinationId::Named(name) => (name, None),
-                DestinationId::Numeric(number) => {
-                    (Rc::from(format!("num{number}").into_bytes()), Some(number))
-                }
-            };
         let count = if self.measurement_keyword("count", origin)? {
             i32::try_from(self.read_integer(origin)?).map_err(|_| {
                 self.source_map
@@ -334,8 +339,7 @@ impl TexEngine<'_> {
         let outline = links::outline(
             &attributes,
             target,
-            target_number,
-            structure,
+            goto.structure,
             count,
             &title,
             &mut self.pdf_input_budget,
@@ -451,6 +455,120 @@ impl TexEngine<'_> {
         Ok(value as u32)
     }
 
+    fn scan_pdf_goto_action(
+        &mut self,
+        origin: Origin,
+        primitive: &str,
+    ) -> Result<ScannedGoto, CompileError> {
+        enum Destination {
+            Local(PdfLinkTarget),
+            Remote(PdfRemoteDestination),
+        }
+        let file = if self.measurement_keyword("file", origin)? {
+            let bytes = self.pdf_link_bytes(origin)?;
+            Some(
+                links::remote_file_string(&bytes, &mut self.pdf_input_budget)
+                    .map_err(|message| self.source_map.error(origin, message))?,
+            )
+        } else {
+            None
+        };
+        let mut local_structure = None;
+        let mut remote_structure = None;
+        if self.measurement_keyword("struct", origin)? {
+            if file.is_some() {
+                let bytes = self.pdf_link_bytes(origin)?;
+                remote_structure = Some(
+                    links::remote_structure_destination(&bytes, &mut self.pdf_input_budget)
+                        .map_err(|message| self.source_map.error(origin, message))?,
+                );
+            } else {
+                local_structure =
+                    Some(self.scan_pdf_destination_target(origin, MAX_PDF_DESTINATION_REFERENCE)?);
+            }
+        }
+        let destination = if self.measurement_keyword("page", origin)? {
+            if file.is_none() {
+                return Err(self.source_map.error(
+                    origin,
+                    format!("{primitive} goto page is only supported with a file action"),
+                ));
+            }
+            let page = self.read_integer(origin)?;
+            let index = u32::try_from(page)
+                .ok()
+                .filter(|&page| page > 0)
+                .map(|page| page - 1)
+                .ok_or_else(|| {
+                    self.source_map
+                        .error(origin, "PDF remote page destination must be positive")
+                })?;
+            let view_text = self.pdf_link_bytes(origin)?;
+            let view = crate::pdf_catalog::StartView::parse(&view_text, &mut self.pdf_input_budget)
+                .map_err(|detail| {
+                    self.source_map
+                        .error(origin, format!("PDF remote page destination: {detail}"))
+                })?;
+            Destination::Remote(PdfRemoteDestination::Page { index, view })
+        } else if self.measurement_keyword("name", origin)? {
+            let bytes = self.pdf_link_bytes(origin)?;
+            let name = crate::pdf_input::destination_name(&bytes, &mut self.pdf_input_budget)
+                .map_err(|message| self.source_map.error(origin, message))?;
+            if file.is_some() {
+                Destination::Remote(PdfRemoteDestination::Named(name))
+            } else {
+                Destination::Local(PdfLinkTarget::GoTo(name))
+            }
+        } else if self.measurement_keyword("num", origin)? {
+            if file.is_some() {
+                return Err(self.source_map.error(
+                    origin,
+                    format!("{primitive} goto file cannot use a numeric destination"),
+                ));
+            }
+            let number = self.scan_pdf_destination_number(origin, MAX_PDF_DESTINATION_REFERENCE)?;
+            Destination::Local(PdfLinkTarget::GoToNumber(number))
+        } else {
+            return Err(self
+                .source_map
+                .error(origin, "expected a named or numeric PDF destination"));
+        };
+        let new_window = if self.measurement_keyword("newwindow", origin)? {
+            Some(true)
+        } else if self.measurement_keyword("nonewwindow", origin)? {
+            Some(false)
+        } else {
+            None
+        };
+        if new_window.is_some() && file.is_none() {
+            return Err(self.source_map.error(
+                origin,
+                format!("{primitive} newwindow options require a file action"),
+            ));
+        }
+        let Some(file) = file else {
+            let Destination::Local(target) = destination else {
+                unreachable!("remote destinations require a file action")
+            };
+            return Ok(ScannedGoto {
+                target,
+                structure: local_structure,
+            });
+        };
+        let Destination::Remote(destination) = destination else {
+            unreachable!("local destinations have no file action")
+        };
+        Ok(ScannedGoto {
+            target: PdfLinkTarget::GoToRemote(PdfRemoteTarget {
+                file,
+                destination,
+                new_window,
+                structure: remote_structure,
+            }),
+            structure: None,
+        })
+    }
+
     fn scan_pdf_startlink(&mut self, origin: Origin) -> Result<Operation, CompileError> {
         let dimensions = self.scan_pdf_rule_dimensions(origin)?;
         let attributes = if self.measurement_keyword("attr", origin)? {
@@ -467,17 +585,8 @@ impl TexEngine<'_> {
                     "\\pdfstartlink cannot combine /A attributes with goto",
                 ));
             }
-            let structure = if self.measurement_keyword("struct", origin)? {
-                Some(self.scan_pdf_destination_target(origin, MAX_PDF_DESTINATION_REFERENCE)?)
-            } else {
-                None
-            };
-            let target =
-                match self.scan_pdf_destination_target(origin, MAX_PDF_DESTINATION_REFERENCE)? {
-                    DestinationId::Named(name) => PdfLinkTarget::GoTo(name),
-                    DestinationId::Numeric(number) => PdfLinkTarget::GoToNumber(number),
-                };
-            (target, structure)
+            let goto = self.scan_pdf_goto_action(origin, "\\pdfstartlink")?;
+            (goto.target, goto.structure)
         } else if self.measurement_keyword("user", origin)? {
             let action = self.pdf_link_bytes(origin)?;
             let user = links::user_action(&action, &mut self.pdf_input_budget)

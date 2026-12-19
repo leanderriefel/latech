@@ -1,6 +1,6 @@
 use super::{
-    DestinationId, PdfLink, PdfLinkTarget, PdfStructureDestinationTarget, ShippedPdfMark,
-    StructureDestinationSpec,
+    DestinationId, PdfLink, PdfLinkTarget, PdfOutlineTarget, PdfStructureDestinationTarget,
+    ShippedPdfMark, StructureDestinationSpec,
 };
 use crate::Origin;
 use crate::tex::boxes::TexBox;
@@ -192,6 +192,7 @@ impl JobBudget {
         self.charge(match &link.target {
             PdfLinkTarget::GoTo(name) | PdfLinkTarget::Uri(name) => name.len(),
             PdfLinkTarget::GoToNumber(number) => format!("num{number}").len(),
+            PdfLinkTarget::GoToRemote(remote) => remote.payload_len(),
             PdfLinkTarget::Viewer(action) => action.name().len(),
         })?;
         if let Some(structure) = &link.structure {
@@ -281,17 +282,29 @@ impl State {
         if self.outlines.len() >= 65535 {
             return Err("PDF outline count exceeds 65535");
         }
-        self.budget
-            .charge(outline.title.len() + outline.target.len())?;
+        let target = match &outline.target {
+            PdfOutlineTarget::Named(name) => {
+                self.budget.charge(outline.title.len() + name.len())?;
+                Some(DestinationId::Named(Rc::clone(name)))
+            }
+            PdfOutlineTarget::Numeric(number) => {
+                self.budget
+                    .charge(outline.title.len() + format!("num{number}").len())?;
+                Some(DestinationId::Numeric(*number))
+            }
+            PdfOutlineTarget::Remote(remote) => {
+                self.budget
+                    .charge(outline.title.len() + remote.payload_len())?;
+                None
+            }
+        };
         if let Some(structure) = &outline.structure {
             self.budget.charge(structure.payload_len())?;
             self.reference_structure(structure.clone(), origin)?;
         }
-        let target = match outline.target_number {
-            Some(number) => DestinationId::Numeric(number),
-            None => DestinationId::Named(Rc::clone(&outline.target)),
-        };
-        self.reference(target, origin)?;
+        if let Some(target) = target {
+            self.reference(target, origin)?;
+        }
         self.outlines.push(outline);
         Ok(())
     }
@@ -383,7 +396,7 @@ impl State {
             PdfLinkTarget::GoToNumber(number) => {
                 self.reference(DestinationId::Numeric(*number), origin)?
             }
-            PdfLinkTarget::Uri(_) | PdfLinkTarget::Viewer(_) => {}
+            PdfLinkTarget::GoToRemote(_) | PdfLinkTarget::Uri(_) | PdfLinkTarget::Viewer(_) => {}
         }
         let (parent, point, level) = line;
         let mut active = Active {

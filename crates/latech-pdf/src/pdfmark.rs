@@ -13,7 +13,7 @@ pub(super) use catalog::{
     DocumentLanguage, GoToAction, GoToDestination, OpenAction, PageMode, StructureDestination,
     StructureTarget,
 };
-use latech_core::PdfDestinationKey;
+use latech_core::{PdfDestinationKey, pdf_catalog::StartView};
 use structure::{CatalogLinks, ObjectName, StructureMark, StructureTree};
 
 #[derive(Default)]
@@ -143,7 +143,52 @@ pub(super) enum LinkTarget {
     Uri(Vec<u8>),
     GoTo(Vec<u8>),
     GoToNumber(u32),
+    GoToRemote(RemoteTarget),
     Viewer(latech_core::PdfViewerAction),
+}
+
+pub(super) struct RemoteTarget {
+    pub file: Vec<u8>,
+    pub destination: RemoteDestination,
+    pub new_window: Option<bool>,
+    pub structure: Option<RemoteStructureDestination>,
+}
+
+impl RemoteTarget {
+    pub(super) fn from_core(target: &latech_core::PdfRemoteTarget) -> Self {
+        Self {
+            file: target.file.to_vec(),
+            destination: match &target.destination {
+                latech_core::PdfRemoteDestination::Named(name) => {
+                    RemoteDestination::Named(name.to_vec())
+                }
+                latech_core::PdfRemoteDestination::Page { index, view } => {
+                    RemoteDestination::Page {
+                        index: *index,
+                        view: view.clone(),
+                    }
+                }
+            },
+            new_window: target.new_window,
+            structure: target
+                .structure
+                .as_ref()
+                .map(|structure| RemoteStructureDestination {
+                    id: structure.id.to_vec(),
+                    view: structure.view.clone(),
+                }),
+        }
+    }
+}
+
+pub(super) enum RemoteDestination {
+    Named(Vec<u8>),
+    Page { index: u32, view: StartView },
+}
+
+pub(super) struct RemoteStructureDestination {
+    pub id: Vec<u8>,
+    pub view: StartView,
 }
 
 impl LinkTarget {
@@ -201,6 +246,36 @@ impl LinkTarget {
                 body.extend_from_slice(b" /A << /S /GoTo /D ");
                 put!(body, "{id} 0 R");
                 write_structure(body);
+                body.extend_from_slice(b" >>");
+            }
+            LinkTarget::GoToRemote(remote) => {
+                require_no_structure()?;
+                body.extend_from_slice(b" /A << /F ");
+                string(body, &remote.file);
+                if let Some(new_window) = remote.new_window {
+                    body.extend_from_slice(if new_window {
+                        b" /NewWindow true".as_slice()
+                    } else {
+                        b" /NewWindow false".as_slice()
+                    });
+                }
+                body.extend_from_slice(b" /S /GoToR /D ");
+                match &remote.destination {
+                    RemoteDestination::Named(name) => string(body, name),
+                    RemoteDestination::Page { index, view } => {
+                        body.push(b'[');
+                        put!(body, "{index} ");
+                        body.extend_from_slice(view.encoded());
+                        body.push(b']');
+                    }
+                }
+                if let Some(structure) = &remote.structure {
+                    body.extend_from_slice(b" /SD [");
+                    string(body, &structure.id);
+                    body.push(b' ');
+                    body.extend_from_slice(structure.view.encoded());
+                    body.push(b']');
+                }
                 body.extend_from_slice(b" >>");
             }
         }

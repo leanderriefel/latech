@@ -3,6 +3,7 @@
 
 use super::syntax::{Dictionary, SourceRef};
 use super::{Budget, PdfResult, Syntax, Value};
+use crate::pdf_catalog::StartView;
 use std::rc::Rc;
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -15,8 +16,43 @@ pub enum PdfDestinationKey {
 pub enum PdfLinkTarget {
     GoTo(Rc<[u8]>),
     GoToNumber(u32),
+    GoToRemote(PdfRemoteTarget),
     Uri(Rc<[u8]>),
     Viewer(PdfViewerAction),
+}
+
+#[derive(Clone, Debug)]
+pub struct PdfRemoteTarget {
+    pub file: Rc<[u8]>,
+    pub destination: PdfRemoteDestination,
+    pub new_window: Option<bool>,
+    pub structure: Option<PdfRemoteStructureDestination>,
+}
+
+#[derive(Clone, Debug)]
+pub enum PdfRemoteDestination {
+    Named(Rc<[u8]>),
+    Page { index: u32, view: StartView },
+}
+
+#[derive(Clone, Debug)]
+pub struct PdfRemoteStructureDestination {
+    pub id: Rc<[u8]>,
+    pub view: StartView,
+}
+
+impl PdfRemoteTarget {
+    pub(crate) fn payload_len(&self) -> usize {
+        self.file.len()
+            + match &self.destination {
+                PdfRemoteDestination::Named(name) => name.len(),
+                PdfRemoteDestination::Page { view, .. } => view.encoded().len() + 8,
+            }
+            + self.structure.as_ref().map_or(0, |structure| {
+                structure.id.len() + structure.view.encoded().len() + 4
+            })
+            + usize::from(self.new_window.is_some())
+    }
 }
 
 /// A PDF /Named action asks the viewer to run a command. It does not
@@ -62,9 +98,7 @@ pub struct PdfLink {
 #[derive(Clone, Debug)]
 pub struct PdfOutline {
     pub title: Rc<[u8]>,
-    pub target: Rc<[u8]>,
-    /// Set when the bookmark targets a numeric rather than named destination.
-    pub target_number: Option<u32>,
+    pub target: PdfOutlineTarget,
     /// Optional structure destination referenced in addition to the regular target.
     pub structure: Option<PdfDestinationKey>,
     /// Signed number of immediate children in the following entries.
@@ -73,10 +107,16 @@ pub struct PdfOutline {
     pub color: Option<[f64; 3]>,
 }
 
+#[derive(Clone, Debug)]
+pub enum PdfOutlineTarget {
+    Named(Rc<[u8]>),
+    Numeric(u32),
+    Remote(PdfRemoteTarget),
+}
+
 pub(crate) fn outline(
     attributes: &[u8],
-    target: Rc<[u8]>,
-    target_number: Option<u32>,
+    target: PdfOutlineTarget,
     structure: Option<PdfDestinationKey>,
     count: i32,
     title: &[u8],
@@ -97,7 +137,6 @@ pub(crate) fn outline(
     let mut outline = PdfOutline {
         title,
         target,
-        target_number,
         structure,
         count,
         flags: None,
@@ -254,6 +293,9 @@ fn action_target(action: &Dictionary<SourceRef>, _budget: &mut Budget) -> PdfRes
         Some(Value::Name(name)) if name.as_ref() == b"Action" => true,
         Some(_) => return Err("PDF link action /Type requires /Action".into()),
     };
+    if action.is_name(b"S", b"GoToR") {
+        return remote_action(action);
+    }
     if action.entries().len() != 2 + usize::from(has_type) {
         return Err("unsupported PDF link action dictionary".into());
     }
@@ -266,7 +308,7 @@ fn action_target(action: &Dictionary<SourceRef>, _budget: &mut Budget) -> PdfRes
         return Ok(PdfLinkTarget::Viewer(viewer));
     }
     if !action.is_name(b"S", b"URI") {
-        return Err("unsupported PDF link action (expected /URI or /Named)".into());
+        return Err("unsupported PDF link action (expected /URI, /GoToR or /Named)".into());
     }
     let Some(Value::String(uri)) = action.get(b"URI") else {
         return Err("missing /URI string in PDF link action".into());
@@ -281,4 +323,119 @@ fn action_target(action: &Dictionary<SourceRef>, _budget: &mut Budget) -> PdfRes
         return Ok(PdfLinkTarget::Uri(Rc::clone(uri)));
     }
     Err("PDF link URI must be an ASCII http, https, or mailto URI".into())
+}
+
+pub(crate) fn remote_file_string(bytes: &[u8], budget: &mut Budget) -> PdfResult<Rc<[u8]>> {
+    let direct = (bytes.len() >= 2 && bytes.first() == Some(&b'(') && bytes.last() == Some(&b')'))
+        || (bytes.len() >= 2
+            && bytes.first() == Some(&b'<')
+            && bytes.last() == Some(&b'>')
+            && (bytes.len() - 2).is_multiple_of(2)
+            && bytes[1..bytes.len() - 1].iter().all(u8::is_ascii_hexdigit));
+    let encoded;
+    let input = if direct {
+        bytes
+    } else {
+        encoded = [b"(".as_slice(), bytes, b")"].concat();
+        &encoded
+    };
+    let mut syntax = Syntax::new(input, 0);
+    let file = match syntax.value(budget)? {
+        Value::String(file) if syntax.at_end() => file,
+        _ => return Err("invalid PDF remote file name".into()),
+    };
+    if file.is_empty() {
+        return Err("PDF remote file name must not be empty".into());
+    }
+    Ok(file)
+}
+
+pub(crate) fn remote_structure_destination(
+    bytes: &[u8],
+    budget: &mut Budget,
+) -> PdfResult<PdfRemoteStructureDestination> {
+    let mut syntax = Syntax::new(bytes, 0);
+    let value = syntax.value(budget)?;
+    if !syntax.at_end() {
+        return Err("unexpected text after PDF remote structure destination".into());
+    }
+    let Value::Array(values) = value else {
+        return Err(
+            "PDF remote structure destination requires an array [<identifier string> <view>]"
+                .into(),
+        );
+    };
+    remote_structure_from_values(&values)
+}
+
+fn remote_structure_from_values(values: &[Value]) -> PdfResult<PdfRemoteStructureDestination> {
+    let Some((identifier, operands)) = values.split_first() else {
+        return Err(
+            "PDF remote structure destination requires an identifier string and view".into(),
+        );
+    };
+    let Value::String(id) = identifier else {
+        return Err(
+            "PDF remote structure destination requires a string structure identifier".into(),
+        );
+    };
+    if id.is_empty() {
+        return Err("PDF remote structure destination identifier must not be empty".into());
+    }
+    let view = StartView::from_values(operands, "PDF remote structure destination")?;
+    Ok(PdfRemoteStructureDestination {
+        id: Rc::clone(id),
+        view,
+    })
+}
+
+fn remote_action(action: &Dictionary<SourceRef>) -> PdfResult<PdfLinkTarget> {
+    let mut file = None;
+    let mut destination = None;
+    let mut new_window = None;
+    let mut structure = None;
+    for (key, value) in action.entries() {
+        match (key.as_ref(), value) {
+            (b"Type", Value::Name(name)) if name.as_ref() == b"Action" => {}
+            (b"S", Value::Name(name)) if name.as_ref() == b"GoToR" => {}
+            (b"F", Value::String(name)) if !name.is_empty() => {
+                file = Some(Rc::clone(name));
+            }
+            (b"D", Value::String(name)) if !name.is_empty() => {
+                destination = Some(PdfRemoteDestination::Named(Rc::clone(name)));
+            }
+            (b"D", Value::Array(values)) => {
+                let Some((page, operands)) = values.split_first() else {
+                    return Err(
+                        "PDF GoToR action /D requires a page index and destination view".into(),
+                    );
+                };
+                let Value::Integer(index) = page else {
+                    return Err("PDF GoToR action /D requires an integer page index".into());
+                };
+                let index = u32::try_from(*index)
+                    .map_err(|_| "PDF GoToR action /D page index must be nonnegative")?;
+                let view = StartView::from_values(operands, "PDF GoToR action /D")?;
+                destination = Some(PdfRemoteDestination::Page { index, view });
+            }
+            (b"SD", Value::Array(values)) => {
+                structure = Some(remote_structure_from_values(values)?);
+            }
+            (b"NewWindow", Value::Bool(flag)) => new_window = Some(*flag),
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid PDF GoToR action dictionary entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    let file = file.ok_or("PDF GoToR action requires a non-empty file string /F")?;
+    let destination = destination.ok_or("PDF GoToR action requires a destination /D")?;
+    Ok(PdfLinkTarget::GoToRemote(PdfRemoteTarget {
+        file,
+        destination,
+        new_window,
+        structure,
+    }))
 }

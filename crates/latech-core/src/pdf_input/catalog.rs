@@ -118,7 +118,7 @@ pub struct SourceStructureDestination {
     pub view: StartView,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct StartView(Rc<[u8]>);
 
 impl StartView {
@@ -148,7 +148,7 @@ impl StartView {
         Self::from_parts(&kind, &operands)
     }
 
-    fn from_values(values: &[Value], field: &str) -> PdfResult<Self> {
+    pub(super) fn from_values(values: &[Value], field: &str) -> PdfResult<Self> {
         let Some((kind, operands)) = values.split_first() else {
             return Err(format!("{field} requires a PDF view"));
         };

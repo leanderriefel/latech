@@ -1,6 +1,7 @@
 use super::Geometry;
 use crate::pdfmark::{
-    Destination, Link, LinkTarget, PdfMark, SourcePdfMarks, StructureDestinationTarget, View,
+    Destination, Link, LinkTarget, PdfMark, RemoteTarget, SourcePdfMarks,
+    StructureDestinationTarget, View,
 };
 use latech_core::{
     PdfDestinationView, PdfLinkTarget, PdfStructureDestinationTarget, ShippedPdfMark,
@@ -71,6 +72,9 @@ pub(super) fn append(
                 let target = match &link.target {
                     PdfLinkTarget::GoTo(name) => LinkTarget::GoTo(name.to_vec()),
                     PdfLinkTarget::GoToNumber(number) => LinkTarget::GoToNumber(*number),
+                    PdfLinkTarget::GoToRemote(remote) => {
+                        LinkTarget::GoToRemote(RemoteTarget::from_core(remote))
+                    }
                     PdfLinkTarget::Uri(uri) => LinkTarget::Uri(uri.to_vec()),
                     PdfLinkTarget::Viewer(action) => LinkTarget::Viewer(*action),
                 };

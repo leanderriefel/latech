@@ -1,7 +1,7 @@
 use latech_core::pdf_catalog::OpenAction;
 use latech_core::{
-    PdfDestinationView, PdfLinkTarget, PdfOutline, ShippedPage, ShippedPdfMark, TexEngine,
-    TexInputMode,
+    PdfDestinationView, PdfLinkTarget, PdfOutline, PdfOutlineTarget, ShippedPage, ShippedPdfMark,
+    TexEngine, TexInputMode,
 };
 use latech_pdf::{SourceExecution, execute_source};
 use std::collections::{BTreeMap, BTreeSet};
@@ -518,9 +518,14 @@ fn numeric_and_named_destinations_have_distinct_namespaces_and_first_duplicate_w
     assert!(matches!(links[1], PdfLinkTarget::GoTo(name) if name.as_ref() == b"num5"));
 
     assert_eq!(execution.outlines.len(), 2);
-    assert_eq!(execution.outlines[0].target_number, Some(5));
-    assert_eq!(execution.outlines[1].target_number, None);
-    assert_eq!(execution.outlines[1].target.as_ref(), b"num5");
+    assert!(matches!(
+        execution.outlines[0].target,
+        PdfOutlineTarget::Numeric(5)
+    ));
+    assert!(matches!(
+        &execution.outlines[1].target,
+        PdfOutlineTarget::Named(name) if name.as_ref() == b"num5"
+    ));
 }
 
 #[test]
@@ -539,7 +544,10 @@ fn unresolved_numeric_destinations_share_one_fixed_fit_destination() {
         execution.warnings
     );
     assert_eq!(execution.outlines.len(), 1);
-    assert_eq!(execution.outlines[0].target_number, Some(99));
+    assert!(matches!(
+        execution.outlines[0].target,
+        PdfOutlineTarget::Numeric(99)
+    ));
     assert!(matches!(
         execution
             .catalog
@@ -629,7 +637,10 @@ fn numeric_destination_ranges_and_reference_limits() {
     );
     let execution = execute(&boundary);
     assert!(execution.warnings.is_empty(), "{:?}", execution.warnings);
-    assert_eq!(execution.outlines[0].target_number, Some(268_435_455));
+    assert!(matches!(
+        execution.outlines[0].target,
+        PdfOutlineTarget::Numeric(268_435_455)
+    ));
     assert!(execution.pages[1].pdf_marks().iter().any(|mark| matches!(
         mark,
         ShippedPdfMark::Link { link, .. }

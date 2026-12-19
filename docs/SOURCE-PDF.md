@@ -356,13 +356,27 @@ transformed point views, matching pdfTeX.
 for a `goto name` or `goto num` link, and `\pdfoutline goto struct ...` does
 the same for a bookmark. The regular target remains `/D`; the structure
 destination is shared as an indirect destination array and referenced by
-`/SD` in the GoTo action. External-file `goto file struct` forms remain
-unsupported. PDF-management hyperref annotation attributes may also contain
-`/Subtype /Link`, `/Contents` (a PDF string), `/StructParent` (a nonnegative
-integer), and a direct `/A` URI or named action dictionary. `user{}` may be
-empty when `/A` is supplied in the attributes; an explicit user dictionary
-containing `/Subtype /Link` and `/A` remains accepted. Other link attributes
-and conflicting actions are rejected.
+`/SD` in the GoTo action.
+`goto file {path}` writes a `/GoToR` action with `/F` set to the PDF string
+file name. It accepts `name{target}`, a remote page destination
+`page number {view}` where the one-based TeX page number becomes a zero-based
+PDF page index, and optional `struct {[<identifier-string> <view>]}`. The
+remote `/SD` identifier must be a nonempty PDF string and the view uses the
+standard opening-view grammar. `newwindow` and `nonewwindow` add
+`/NewWindow true` or `/NewWindow false`; they require `file`. Combining
+`file` and `num` is rejected because remote numeric destinations are
+ambiguous. `\pdfoutline goto file ...` accepts the same action. Local
+`goto page` actions remain unsupported.
+PDF-management hyperref annotation attributes may also contain `/Subtype
+/Link`, `/Contents` (a PDF string), `/StructParent` (a nonnegative integer),
+and a direct `/A` URI, named, or `/GoToR` remote-file action dictionary. A
+`/GoToR` action accepts `/F` (a nonempty PDF string), `/D` (a nonempty PDF
+string or `[page-index view]` array), optional `/SD` and `/NewWindow`, and
+optional `/Type /Action`. `user{}` may be empty when `/A` is supplied in the
+attributes; an explicit user dictionary containing `/Subtype /Link` and `/A`
+remains accepted, including the same `/GoToR` action. Other link attributes,
+indirect `/A` action references, FileSpec-based `/F` references, `/Launch`,
+`/Thread`, chained actions and conflicting actions are rejected.
 
 `\pdfoutline` bookmarks and `\pdfcatalog openaction` accept `goto num number`
 as well as named targets. `\pdfsetmatrix` transforms link rectangles and
@@ -609,7 +623,9 @@ checks the catalog’s `/MarkInfo` and `/StructTreeRoot` entries before
 publication. Hyperref links and bookmarks under this profile use structure
 destinations, annotation `/StructParent` records, `/SD` actions and a
 structure opening action; Latech preserves those links when writing the tagged
-PDF. A successful build alone cannot certify PDF/UA compliance.
+PDF. Remote-file `/GoToR` actions can carry an identifier string and view in
+their remote `/SD` array. A successful build alone cannot certify PDF/UA
+compliance.
 
 Save this example as `tide.tex` and run `latech build tide.tex`.
 Use `pdfinfo -struct-text tide.pdf` to inspect the heading, paragraph,

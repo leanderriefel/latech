@@ -1,10 +1,10 @@
 //! pdfTeX counts immediate children in preorder. PDF counts the descendants
 //! visible when an item opens, including the sign of its initial open state.
 use super::{
-    Destination, LinkTarget, MarkWriter, Outline, Pdf, allocate_id, destination_label, numbers,
-    string,
+    Destination, LinkTarget, MarkWriter, Outline, Pdf, RemoteTarget, allocate_id,
+    destination_label, numbers, string,
 };
-use latech_core::PdfDestinationKey;
+use latech_core::{PdfDestinationKey, PdfOutlineTarget};
 use std::collections::BTreeMap;
 use std::io::Write;
 
@@ -12,9 +12,12 @@ impl MarkWriter {
     pub(crate) fn add_outlines(&mut self, entries: &[latech_core::PdfOutline]) {
         self.outlines.extend(entries.iter().map(|entry| Outline {
             title: entry.title.to_vec(),
-            target: match entry.target_number {
-                Some(number) => LinkTarget::GoToNumber(number),
-                None => LinkTarget::GoTo(entry.target.to_vec()),
+            target: match &entry.target {
+                PdfOutlineTarget::Named(name) => LinkTarget::GoTo(name.to_vec()),
+                PdfOutlineTarget::Numeric(number) => LinkTarget::GoToNumber(*number),
+                PdfOutlineTarget::Remote(remote) => {
+                    LinkTarget::GoToRemote(RemoteTarget::from_core(remote))
+                }
             },
             structure: entry.structure.clone(),
             count: entry.count,

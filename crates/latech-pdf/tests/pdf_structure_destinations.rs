@@ -1,6 +1,6 @@
 use latech_core::{
-    PdfDestinationKey, PdfDestinationView, PdfLinkTarget, PdfOutline, ShippedPage, ShippedPdfMark,
-    TexEngine, TexInputMode,
+    PdfDestinationKey, PdfDestinationView, PdfLinkTarget, PdfOutline, PdfOutlineTarget,
+    ShippedPage, ShippedPdfMark, TexEngine, TexInputMode,
 };
 use latech_pdf::execute_source;
 use std::collections::BTreeMap;
@@ -195,7 +195,10 @@ fn structure_destinations_resolve_links_outlines_and_open_action() {
     assert!(matches!(links[1].target, PdfLinkTarget::GoToNumber(7)));
     assert_eq!(links[1].structure, Some(PdfDestinationKey::Numeric(42)));
     assert_eq!(execution.outlines.len(), 1);
-    assert_eq!(execution.outlines[0].target.as_ref(), b"reg");
+    assert!(matches!(
+        &execution.outlines[0].target,
+        PdfOutlineTarget::Named(name) if name.as_ref() == b"reg"
+    ));
     assert_eq!(execution.outlines[0].structure.as_ref(), Some(&sect_key));
     let catalog = execution.catalog.as_deref().expect("catalog");
     assert!(matches!(

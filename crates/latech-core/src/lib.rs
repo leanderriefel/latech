@@ -60,7 +60,8 @@ pub use math_raster::{
 pub use math_render::{MathOptions, MathOutput, render_math, render_math_with_font};
 pub use pdf_input::catalog as pdf_catalog;
 pub use pdf_input::links::{
-    PdfDestinationKey, PdfLink, PdfLinkTarget, PdfOutline, PdfViewerAction,
+    PdfDestinationKey, PdfLink, PdfLinkTarget, PdfOutline, PdfOutlineTarget, PdfRemoteDestination,
+    PdfRemoteStructureDestination, PdfRemoteTarget, PdfViewerAction,
 };
 pub use pdf_input::objects as pdf_objects;
 pub use pdf_input::{
