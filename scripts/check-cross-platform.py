@@ -46,6 +46,7 @@ REQUIRED_INPUTS = (
     "scripts/check-trip.py",
     "scripts/check-memory.py",
     "scripts/package-release.py",
+    "scripts/test_package_release.py",
     "scripts/check-document-matrix.py",
     "scripts/verify_document_matrix.py",
 )
@@ -744,6 +745,14 @@ def build_check_plans(
             (python_command, str(root / "scripts/check-memory.py"), "--help"),
             root,
             stdout_contains=("--binary", "--rss-mib", "--commit-mib", "--format"),
+        ),
+        CheckPlan(
+            "python.package-release-selftest",
+            "python",
+            "release packager archive and manifest self-tests pass under unittest",
+            (python_command, str(root / "scripts/test_package_release.py"), "-v"),
+            root,
+            special="unittest",
         ),
         CheckPlan(
             "python.package-release-help",

@@ -82,6 +82,7 @@ The host checks validate actual output, not just exit codes:
 | `python.memory-selftest` | Python | `scripts/test_check_memory.py -v` reports a positive test count and `OK` |
 | `python.trip-selftest` | Python | `scripts/check-trip.py --self-test` prints `check-trip self-test: PASS` |
 | `python.check-memory-help` | Python | `scripts/check-memory.py --help` exposes binary, format, RSS and commit options |
+| `python.package-release-selftest` | Python | `scripts/test_package_release.py -v` reports a positive test count and `OK` |
 | `python.package-release-help` | Python | `scripts/package-release.py --help` exposes binary, version, target and output options |
 | `python.document-matrix-selftest` | Python | `scripts/verify_document_matrix.py -v` reports a positive test count and `OK` |
 | `python.document-matrix-help` | Python | `scripts/check-document-matrix.py --help` exposes binary, reference and strict options |
