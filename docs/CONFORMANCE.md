@@ -222,12 +222,12 @@ follow it. One-pass source-format adapters cover 105 LaTeX3 macro cases,
 and package-backed one-pass adapters cover four xparse, four xtemplate, one
 xfp, one l3keys2e and one xcoffins case, plus two LaTeX3 backend cases.
 Reviewed LaTeX2e adapters cover 220 base cases, 20 AMSMath cases, 68 cases in
-eight additional base configurations, 39 tools cases, 18 graphics cases and
-one firstaid case. Six l3build example cases and one l3build root test also
-replay from the pinned l3build repository. Together with the three
-source/protocol adapters above, 494 of the 1,961 upstream entries have
-reviewed execution adapters; the other 1,467 upstream entries still await
-adapters.
+eight additional base configurations, 39 default tools cases, one tools-search
+case, one tools-legacy case, 18 graphics cases, one cyrillic case and one
+firstaid case. Six l3build example cases and one l3build root test also replay
+from the pinned l3build repository. Together with the three source/protocol
+adapters above, 497 of the 1,961 upstream entries have reviewed execution
+adapters; the other 1,464 upstream entries still await adapters.
 TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -577,6 +577,12 @@ configuration. It stages the declared amsmath and tools dependency DocStrip
 packages with the base checksuppfiles set and verifies the normal-exit
 complete normalized `.tlg`.
 
+The `l3build-latex2e-cyrillic` adapter replays `tlb2888` from
+`required/cyrillic/testfiles` in two passes under the pinned cyrillic
+configuration. It stages the generated `cyrlatex.ins` definition and support
+files with the base checksuppfiles set, requires the reviewed nonzero
+diagnostic exit, and compares the complete original `.tlg`.
+
 These reviewed protocols do not cover other configurations or the remaining
 cases in those directories.
 
@@ -599,6 +605,21 @@ receive only case-local managed-output grants. The newest four tools cases
 baselines; three tools cases and one graphics case use evaluated typesetting,
 `tlb3572` is a non-typeset diagnostic-exit log, and `github-0516` grants only
 its generated `graph-test.1` file.
+
+Two further tools configurations are explicitly opt-in. The
+`l3build-latex2e-tools-search` adapter uses `required/tools/config-search.lua`
+and `required/tools/testfiles-search` for three passes of
+`xr-properties-6`. It extracts the pinned tools, amsmath and graphics DocStrip
+packages, stages the base checksuppfiles set, and reviews evaluated native
+typesetting with a diagnostic exit plus the case's own `test-aux6.aux` and
+`xr-properties-6.aux` managed outputs. The
+`l3build-latex2e-tools-legacy` adapter uses
+`required/tools/config-legacy.lua` and `required/tools/testfiles-legacy` for
+three passes of `github-0212`. It extracts the pinned tools and cyrillic
+DocStrip packages, stages the base checksuppfiles set, and reviews evaluated
+native typesetting with a diagnostic exit and the case's own
+`github-0212.aux` managed output. Both compare every declared pass with the
+complete normalized `.tlg` baseline.
 
 The `l3build-latex3-xparse`, `l3build-latex3-xtemplate`,
 `l3build-latex3-xfp`, `l3build-latex3-l3keys2e` and
@@ -647,9 +668,10 @@ trees for reviewed logs. The `l3build-example-simple-flat`,
 package, then replay one DVI source-format pass per test. The
 `l3build-testfiles` adapter replays `testfiles/02-OMIT.lvt` in one pass with
 the pinned root `build.lua`, regression-test extraction, and
-`testfiles/support/regression-test.cfg`. This batch adds 20 reviewed cases:
-six legacy-configuration, four doc-configuration, two search-configuration and
-one firstaid case, six l3build example cases and one l3build root test.
+`testfiles/support/regression-test.cfg`. This batch adds three reviewed cases
+for the remaining cyrillic, tools-search and tools-legacy configurations,
+with declared support sets, complete normalized `.tlg` comparisons, reviewed
+diagnostic exits, evaluated typesetting and case-local managed output grants.
 Remaining upstream gaps include pass-1/pass-2 auxiliary message differences,
 rerun warnings, missing Latin Modern metrics, native 79-column wrapping
 differences, unsupported TeX or document features, DVI-vs-PDF backend

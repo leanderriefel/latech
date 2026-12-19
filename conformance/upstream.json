@@ -25443,9 +25443,164 @@
           "target/conformance/upstream/latex2e/required/tools/config-search.lua",
           "target/conformance/upstream/latex2e/required/tools/config-TU.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed three-pass required/tools/pdftex (required/tools/config-legacy.lua) source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex2e-tools-legacy",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 3,
+          "configuration": "required/tools/build.lua + build-config.lua + required/tools/config-legacy.lua",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex2e/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 154,
+              "sha256": "eea93bfc3949c50566076746f8b87eac03ef325ccb470e9228e5b1d86a172dee"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/support",
+              "stage": "base",
+              "patterns": [
+                "glyphtounicode.tex",
+                "hyphen.cfg",
+                "UShyphen.tex",
+                "ot1lmr.fd",
+                "t1lmr.fd",
+                "t1lmss.fd",
+                "t1lmtt.fd",
+                "ts1lmr.fd"
+              ],
+              "files": 8,
+              "sha256": "80dcd68afb23636449acefdf48ff7dbb165731889a44164ef15ac689fbb3b50c"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/required/firstaid",
+              "stage": "firstaid",
+              "patterns": [
+                "*"
+              ],
+              "files": 10,
+              "sha256": "fae8a541f38acfb8ef3ac6a1a8118ef39fe2b71df28f3c408b255efb7491263c"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/texmf/tex/latex/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*"
+              ],
+              "files": 31,
+              "sha256": "9531d9e721b6088f5a955a25aa73a253ec545059c5b4ea06975a0b5399ea0fd7"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "9432aa11ba5b7cc882e6fedcafa74fb123beefc0ad87b4d6659dddde623be5ce"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/support",
+              "stage": "job-support",
+              "patterns": [
+                "color.cfg",
+                "etex.sty",
+                "graphics.cfg",
+                "test209.tex",
+                "test2e.tex",
+                "regression-test.tex",
+                "lipsum.ltd.tex",
+                "lipsum.sty",
+                "*.fd",
+                "*.txt",
+                "load-unicode-xetex-classes.tex",
+                "lualibs*.lua",
+                "fontloader*.lua",
+                "luaotfload*.lua",
+                "fixup_mathaxis.lua"
+              ],
+              "files": 14,
+              "sha256": "769113e932fbd74828e31d8a347fb9cdcd856bdc9df795b53d8d5e5fadf460ec"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "60f22dafbd98b7a22656f4ec85c016bd21d2f8fa1b60ab48871d951884a72ec8"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/required/tools",
+              "stage": "package-unpack",
+              "patterns": [
+                "*.dtx",
+                "*.ins",
+                "*.tex",
+                "*-????-??-??.sty"
+              ],
+              "files": 48,
+              "sha256": "91e349db0ec50c67556c448985fca65f3b2e8cbad7327f1b799fea0aa1f09607"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/required/cyrillic",
+              "stage": "package-unpack",
+              "patterns": [
+                "*.dtx",
+                "*.fdd",
+                "*.ins"
+              ],
+              "files": 9,
+              "sha256": "159c3904950e4de7122be2fb3fe72ec4cf5b4ce91c3cecff7d74a6e6f43fb1bc"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/required/tools",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md",
+                "manifest.txt"
+              ],
+              "files": 3,
+              "sha256": "53c340f7b2aae2b462b27e3bbbd4aa477b1f57dc71d9bc771e1e3e69889cfab2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "provenance",
+              "patterns": [
+                "l3build-unpack.lua"
+              ],
+              "files": 1,
+              "sha256": "25b33d03a9b5eeaa29ee3c0d5d96a730fd835fb9618575432b8aeae14e38d383"
+            }
+          ],
+          "typeset": true,
+          "diagnostics": true
+        },
+        "managed_outputs": [
+          "github-0212.aux"
+        ]
+      }
     },
     {
       "id": "upstream.latex2e.github-0216.6bcc2a4c50ad",
@@ -125349,9 +125504,148 @@
           "target/conformance/upstream/latex2e/build.lua",
           "target/conformance/upstream/latex2e/required/cyrillic/build.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed two-pass required/cyrillic/pdftex source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex2e-cyrillic",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 2,
+          "configuration": "required/cyrillic/build.lua + build-config.lua",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex2e/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 154,
+              "sha256": "eea93bfc3949c50566076746f8b87eac03ef325ccb470e9228e5b1d86a172dee"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/support",
+              "stage": "base",
+              "patterns": [
+                "glyphtounicode.tex",
+                "hyphen.cfg",
+                "UShyphen.tex",
+                "ot1lmr.fd",
+                "t1lmr.fd",
+                "t1lmss.fd",
+                "t1lmtt.fd",
+                "ts1lmr.fd"
+              ],
+              "files": 8,
+              "sha256": "80dcd68afb23636449acefdf48ff7dbb165731889a44164ef15ac689fbb3b50c"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/required/firstaid",
+              "stage": "firstaid",
+              "patterns": [
+                "*"
+              ],
+              "files": 10,
+              "sha256": "fae8a541f38acfb8ef3ac6a1a8118ef39fe2b71df28f3c408b255efb7491263c"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/texmf/tex/latex/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*"
+              ],
+              "files": 31,
+              "sha256": "9531d9e721b6088f5a955a25aa73a253ec545059c5b4ea06975a0b5399ea0fd7"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "9432aa11ba5b7cc882e6fedcafa74fb123beefc0ad87b4d6659dddde623be5ce"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/support",
+              "stage": "job-support",
+              "patterns": [
+                "color.cfg",
+                "etex.sty",
+                "graphics.cfg",
+                "test209.tex",
+                "test2e.tex",
+                "regression-test.tex",
+                "lipsum.ltd.tex",
+                "lipsum.sty",
+                "*.fd",
+                "*.txt",
+                "load-unicode-xetex-classes.tex",
+                "lualibs*.lua",
+                "fontloader*.lua",
+                "luaotfload*.lua",
+                "fixup_mathaxis.lua"
+              ],
+              "files": 14,
+              "sha256": "769113e932fbd74828e31d8a347fb9cdcd856bdc9df795b53d8d5e5fadf460ec"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "60f22dafbd98b7a22656f4ec85c016bd21d2f8fa1b60ab48871d951884a72ec8"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/required/cyrillic",
+              "stage": "package-unpack",
+              "patterns": [
+                "*.dtx",
+                "*.fdd",
+                "*.ins"
+              ],
+              "files": 9,
+              "sha256": "159c3904950e4de7122be2fb3fe72ec4cf5b4ce91c3cecff7d74a6e6f43fb1bc"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/required/cyrillic",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md",
+                "manifest.txt"
+              ],
+              "files": 3,
+              "sha256": "11df93c47698cc0c73b315e68d2648d6abaee3e3661c884b0264189ca5d70072"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "provenance",
+              "patterns": [
+                "l3build-unpack.lua"
+              ],
+              "files": 1,
+              "sha256": "25b33d03a9b5eeaa29ee3c0d5d96a730fd835fb9618575432b8aeae14e38d383"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex2e.tlb2914.460b918dcdb2",
@@ -138186,9 +138480,178 @@
           "target/conformance/upstream/latex2e/required/tools/config-search.lua",
           "target/conformance/upstream/latex2e/required/tools/config-TU.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed three-pass required/tools/pdftex (required/tools/config-search.lua) source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex2e-tools-search",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 3,
+          "configuration": "required/tools/build.lua + build-config.lua + required/tools/config-search.lua",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex2e/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 154,
+              "sha256": "eea93bfc3949c50566076746f8b87eac03ef325ccb470e9228e5b1d86a172dee"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/support",
+              "stage": "base",
+              "patterns": [
+                "glyphtounicode.tex",
+                "hyphen.cfg",
+                "UShyphen.tex",
+                "ot1lmr.fd",
+                "t1lmr.fd",
+                "t1lmss.fd",
+                "t1lmtt.fd",
+                "ts1lmr.fd"
+              ],
+              "files": 8,
+              "sha256": "80dcd68afb23636449acefdf48ff7dbb165731889a44164ef15ac689fbb3b50c"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/required/firstaid",
+              "stage": "firstaid",
+              "patterns": [
+                "*"
+              ],
+              "files": 10,
+              "sha256": "fae8a541f38acfb8ef3ac6a1a8118ef39fe2b71df28f3c408b255efb7491263c"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/texmf/tex/latex/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*"
+              ],
+              "files": 31,
+              "sha256": "9531d9e721b6088f5a955a25aa73a253ec545059c5b4ea06975a0b5399ea0fd7"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "9432aa11ba5b7cc882e6fedcafa74fb123beefc0ad87b4d6659dddde623be5ce"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/support",
+              "stage": "job-support",
+              "patterns": [
+                "color.cfg",
+                "etex.sty",
+                "graphics.cfg",
+                "test209.tex",
+                "test2e.tex",
+                "regression-test.tex",
+                "lipsum.ltd.tex",
+                "lipsum.sty",
+                "*.fd",
+                "*.txt",
+                "load-unicode-xetex-classes.tex",
+                "lualibs*.lua",
+                "fontloader*.lua",
+                "luaotfload*.lua",
+                "fixup_mathaxis.lua"
+              ],
+              "files": 14,
+              "sha256": "769113e932fbd74828e31d8a347fb9cdcd856bdc9df795b53d8d5e5fadf460ec"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "60f22dafbd98b7a22656f4ec85c016bd21d2f8fa1b60ab48871d951884a72ec8"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/required/tools",
+              "stage": "package-unpack",
+              "patterns": [
+                "*.dtx",
+                "*.ins",
+                "*.tex",
+                "*-????-??-??.sty"
+              ],
+              "files": 48,
+              "sha256": "91e349db0ec50c67556c448985fca65f3b2e8cbad7327f1b799fea0aa1f09607"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/required/amsmath",
+              "stage": "package-unpack",
+              "patterns": [
+                "*.dtx",
+                "*.ins",
+                "amstex.sty",
+                "amsmath-2018-12-01.sty"
+              ],
+              "files": 16,
+              "sha256": "45cd23550b117ccdebaf5ce8d241abd55643edece2e4a94137b630fece7309b2"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/required/graphics",
+              "stage": "package-unpack",
+              "patterns": [
+                "*.dtx",
+                "*.ins",
+                "*-????-??-??.sty",
+                "*.tex"
+              ],
+              "files": 15,
+              "sha256": "66a1c9db41de59ce3dceb020cb8f331afdbfe9bc5da5d3e0966c3b8e9ca7be25"
+            },
+            {
+              "path": "target/conformance/upstream/latex2e/required/tools",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md",
+                "manifest.txt"
+              ],
+              "files": 3,
+              "sha256": "53c340f7b2aae2b462b27e3bbbd4aa477b1f57dc71d9bc771e1e3e69889cfab2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "provenance",
+              "patterns": [
+                "l3build-unpack.lua"
+              ],
+              "files": 1,
+              "sha256": "25b33d03a9b5eeaa29ee3c0d5d96a730fd835fb9618575432b8aeae14e38d383"
+            }
+          ],
+          "typeset": true,
+          "diagnostics": true
+        },
+        "managed_outputs": [
+          "test-aux6.aux",
+          "xr-properties-6.aux"
+        ]
+      }
     },
     {
       "id": "upstream.latex3.d3dvipdfmx.6c049fe8d91f",

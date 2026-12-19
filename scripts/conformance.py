@@ -130,6 +130,18 @@ CYRILLIC_PACKAGE = Latex2ePackage(
     module="required/cyrillic",
     generated_patterns=("*.def", "*.fd", "*.sty", "*.tex"),
 )
+GRAPHICS_PACKAGE = Latex2ePackage(
+    ("*.dtx", "*.ins", "*-????-??-??.sty", "*.tex"),
+    ("graphics.ins", "graphics-drivers.ins"),
+    (
+        "graphics.sty", "color.sty", "graphicx.sty", "trig.sty", "keyval.sty",
+        "epsfig.sty", "lscape.sty", "rotating.sty", "mathcolor.ltx", "dvipdf.def",
+        "dvipsnam.def", "dvipsone.def", "dviwin.def", "emtex.def", "pctex32.def",
+        "pctexhp.def", "pctexps.def", "pctexwin.def", "tcidvi.def", "truetex.def",
+    ),
+    (),
+    module="required/graphics",
+)
 FIRSTAID_DEPENDENCY_PACKAGE = Latex2ePackage(
     AMSMATH_PACKAGE.source_patterns,
     (*AMSMATH_PACKAGE.drivers, *TOOLS_PACKAGE.drivers),
@@ -138,6 +150,30 @@ FIRSTAID_DEPENDENCY_PACKAGE = Latex2ePackage(
     module="required/amsmath",
     extra_sources=(("required/tools", TOOLS_PACKAGE.source_patterns),),
 )
+
+
+def combined_package(module, primary, *dependencies):
+    extras = []
+    for dependency in dependencies:
+        dependency_module = dependency.module or module
+        extras.append((dependency_module, dependency.source_patterns))
+        extras.extend(dependency.extra_sources)
+    extras.extend(primary.extra_sources)
+    patterns = tuple(dict.fromkeys(pattern for dependency in (primary, *dependencies)
+                                   for pattern in dependency.generated_patterns))
+    return Latex2ePackage(
+        primary.source_patterns,
+        tuple(driver for dependency in (primary, *dependencies) for driver in dependency.drivers),
+        tuple(name for dependency in (primary, *dependencies) for name in dependency.generated_files),
+        tuple(dict.fromkeys(path for dependency in (primary, *dependencies) for path in dependency.metric_dirs)),
+        module=module,
+        generated_patterns=patterns,
+        extra_sources=tuple(extras),
+    )
+
+
+TOOLS_SEARCH_PACKAGE = combined_package("required/tools", TOOLS_PACKAGE, AMSMATH_PACKAGE, GRAPHICS_PACKAGE)
+TOOLS_LEGACY_PACKAGE = combined_package("required/tools", TOOLS_PACKAGE, CYRILLIC_PACKAGE)
 L3BUILD_REGRESSION_PACKAGE = Latex2ePackage(
     ("l3build.ins", "l3build.dtx"),
     ("l3build.ins",),
@@ -628,6 +664,21 @@ LATEX2E_SUITES = {
     }, TOOLS_PACKAGE, checkruns=3, testfiles="testfiles", support_trees=(
         ("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
         ("required/tools/testfiles/support", ("**/*",)))),
+    "l3build-latex2e-tools-search": Latex2eSuite("required/tools", {
+        "xr-properties-6.lvt": Latex2eCase(("test-aux6.aux", "xr-properties-6.aux"),
+                                          typeset=True, diagnostics=True),
+    }, TOOLS_SEARCH_PACKAGE, checkruns=3, testfiles="testfiles-search",
+        config="config-search.lua",
+        support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),)),
+    "l3build-latex2e-tools-legacy": Latex2eSuite("required/tools", {
+        "github-0212.lvt": Latex2eCase(("github-0212.aux",), typeset=True, diagnostics=True),
+    }, TOOLS_LEGACY_PACKAGE, checkruns=3, testfiles="testfiles-legacy",
+        config="config-legacy.lua",
+        support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),)),
+    "l3build-latex2e-cyrillic": Latex2eSuite("required/cyrillic", {
+        "tlb2888.lvt": Latex2eCase(diagnostics=True),
+    }, CYRILLIC_PACKAGE, checkruns=2,
+        support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),)),
     "l3build-latex2e-graphics": Latex2eSuite("required/graphics", {
         "endlinechar-gh286.lvt": Latex2eCase(("endlinechar-gh286.aux",), typeset=True),
         "github-0355.lvt": Latex2eCase(),
@@ -647,17 +698,7 @@ LATEX2E_SUITES = {
         "tlb3635.lvt": Latex2eCase(),
         "tlb-clubpenalty-001.lvt": Latex2eCase(("tlb-clubpenalty-001.aux",), typeset=True, diagnostics=True),
         "github-0516.lvt": Latex2eCase(("graph-test.1",), diagnostics=True),
-    }, Latex2ePackage(
-        ("*.dtx", "*.ins", "*-????-??-??.sty", "*.tex"),
-        ("graphics.ins", "graphics-drivers.ins"),
-        (
-            "graphics.sty", "color.sty", "graphicx.sty", "trig.sty", "keyval.sty",
-            "epsfig.sty", "lscape.sty", "rotating.sty", "mathcolor.ltx", "dvipdf.def",
-            "dvipsnam.def", "dvipsone.def", "dviwin.def", "emtex.def", "pctex32.def",
-            "pctexhp.def", "pctexps.def", "pctexwin.def", "tcidvi.def", "truetex.def",
-        ),
-        (),
-    ), testfiles="testfiles", support_trees=(
+    }, GRAPHICS_PACKAGE, testfiles="testfiles", support_trees=(
         ("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
         ("required/graphics/testfiles/support", ("**/*",)))),
     "l3build-latex3-xparse": Latex2eSuite("l3packages/xparse", {

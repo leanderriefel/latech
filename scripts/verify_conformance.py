@@ -192,6 +192,9 @@ class RunnerContracts(unittest.TestCase):
             ("l3build-latex2e-ltcmd", "base/testfiles-ltcmd/ltcmd002.lvt", "ltcmd002.lvt"),
             ("l3build-latex2e-lttemplates", "base/testfiles-lttemplates/lttemplates005.lvt", "lttemplates005.lvt"),
             ("l3build-latex2e-tools", "required/tools/testfiles/github-0822.lvt", "github-0822.lvt"),
+            ("l3build-latex2e-tools-search", "required/tools/testfiles-search/xr-properties-6.lvt", "xr-properties-6.lvt"),
+            ("l3build-latex2e-tools-legacy", "required/tools/testfiles-legacy/github-0212.lvt", "github-0212.lvt"),
+            ("l3build-latex2e-cyrillic", "required/cyrillic/testfiles/tlb2888.lvt", "tlb2888.lvt"),
             ("l3build-latex2e-graphics", "required/graphics/testfiles/mathcolor-01.lvt", "mathcolor-01.lvt"),
             ("l3build-latex3-xparse", "l3packages/xparse/testfiles/xparse000.lvt", "xparse000.lvt"),
             ("l3build-latex3-xtemplate", "l3packages/xtemplate/testfiles/xtemplate006.lvt", "xtemplate006.lvt"),
@@ -222,6 +225,9 @@ class RunnerContracts(unittest.TestCase):
             ("l3build-latex2e-lttemplates", "base/testfiles-lthooks/github-0675.lvt"),
             ("l3build-latex2e-amsmath", "base/testfiles-ltcmd/ltcmd002.lvt"),
             ("l3build-latex2e-tools", "base/testfiles/github-0042.lvt"),
+            ("l3build-latex2e-tools-search", "required/tools/testfiles/github-0042.lvt"),
+            ("l3build-latex2e-tools-legacy", "required/tools/testfiles-search/xr-properties-6.lvt"),
+            ("l3build-latex2e-cyrillic", "base/testfiles/github-0042.lvt"),
             ("l3build-latex2e-graphics", "required/tools/testfiles/github-0042.lvt"),
             ("l3build-latex3-xparse", "l3packages/xtemplate/testfiles/xtemplate000.lvt"),
             ("l3build-latex3-backend", "l3kernel/testfiles/d3dvips.lvt"),
@@ -265,6 +271,21 @@ class RunnerContracts(unittest.TestCase):
                 "required/tools/build.lua + build-config.lua",
                 (("support", runner.LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
                  ("required/tools/testfiles/support", ("**/*",))),
+            ),
+            "l3build-latex2e-tools-search": (
+                "required/tools", "latex2e", "testfiles-search", "config-search.lua", 3,
+                "required/tools/build.lua + build-config.lua + required/tools/config-search.lua",
+                (("support", runner.LATEX2E_ALTERNATE_SUPPORT_PATTERNS),),
+            ),
+            "l3build-latex2e-tools-legacy": (
+                "required/tools", "latex2e", "testfiles-legacy", "config-legacy.lua", 3,
+                "required/tools/build.lua + build-config.lua + required/tools/config-legacy.lua",
+                (("support", runner.LATEX2E_ALTERNATE_SUPPORT_PATTERNS),),
+            ),
+            "l3build-latex2e-cyrillic": (
+                "required/cyrillic", "latex2e", "testfiles", None, 2,
+                "required/cyrillic/build.lua + build-config.lua",
+                (("support", runner.LATEX2E_ALTERNATE_SUPPORT_PATTERNS),),
             ),
             "l3build-latex2e-graphics": (
                 "required/graphics", "latex2e", "testfiles", None, 2,
@@ -332,6 +353,7 @@ class RunnerContracts(unittest.TestCase):
         self.assertEqual((tools.drivers, tools.source_patterns), (("tools.ins",), ("*.dtx", "*.ins", "*.tex", "*-????-??-??.sty")))
         self.assertTrue({"array.sty", "showkeys.sty", "thm.sty", "verbtest.tex"} <= set(tools.generated_files))
         graphics = runner.LATEX2E_SUITES["l3build-latex2e-graphics"].package
+        self.assertIs(graphics, runner.GRAPHICS_PACKAGE)
         self.assertEqual(graphics.drivers, ("graphics.ins", "graphics-drivers.ins"))
         self.assertTrue({"graphics.sty", "color.sty", "mathcolor.ltx", "dvipsnam.def"} <= set(graphics.generated_files))
         xparse = runner.LATEX2E_SUITES["l3build-latex3-xparse"].package
@@ -339,6 +361,20 @@ class RunnerContracts(unittest.TestCase):
         self.assertIsNone(runner.LATEX2E_SUITES["l3build-latex3-backend"].package)
         self.assertIs(runner.LATEX2E_SUITES["l3build-latex2e-doc"].package, runner.TOOLS_PACKAGE)
         self.assertIs(runner.LATEX2E_SUITES["l3build-latex2e-tools"].package, runner.TOOLS_PACKAGE)
+        search = runner.LATEX2E_SUITES["l3build-latex2e-tools-search"].package
+        self.assertIs(search, runner.TOOLS_SEARCH_PACKAGE)
+        self.assertEqual(search.module, "required/tools")
+        self.assertEqual(search.drivers, (*runner.TOOLS_PACKAGE.drivers, *runner.AMSMATH_PACKAGE.drivers,
+                                          *runner.GRAPHICS_PACKAGE.drivers))
+        self.assertTrue({("required/amsmath", runner.AMSMATH_PACKAGE.source_patterns),
+                         ("required/graphics", runner.GRAPHICS_PACKAGE.source_patterns)} <= set(search.extra_sources))
+        self.assertTrue({"array.sty", "amsmath.sty", "graphics.sty"} <= set(search.generated_files))
+        tools_legacy = runner.LATEX2E_SUITES["l3build-latex2e-tools-legacy"].package
+        self.assertIs(tools_legacy, runner.TOOLS_LEGACY_PACKAGE)
+        self.assertEqual(tools_legacy.module, "required/tools")
+        self.assertEqual(tools_legacy.drivers, ("tools.ins", "cyrlatex.ins"))
+        self.assertEqual(tools_legacy.extra_sources, (("required/cyrillic", runner.CYRILLIC_PACKAGE.source_patterns),))
+        self.assertIs(runner.LATEX2E_SUITES["l3build-latex2e-cyrillic"].package, runner.CYRILLIC_PACKAGE)
         legacy = runner.LATEX2E_SUITES["l3build-latex2e-legacy"].package
         self.assertEqual((legacy.module, legacy.drivers, legacy.generated_patterns),
                          ("required/cyrillic", ("cyrlatex.ins",), ("*.def", "*.fd", "*.sty", "*.tex")))
@@ -376,7 +412,7 @@ class RunnerContracts(unittest.TestCase):
                     self.assertEqual(adapter["l3build"].get("typeset", False), review.typeset)
                     self.assertEqual(adapter["l3build"].get("diagnostics", False), review.diagnostics)
                     reviewed += 1
-        self.assertGreaterEqual(reviewed, 491)
+        self.assertGreaterEqual(reviewed, 494)
         for source, expected in {
             "base/testfiles/github-0102.lvt": (True, False, ["github-0102.aux"]),
             "base/testfiles/github-0199.lvt": (False, True, []),
@@ -440,6 +476,9 @@ class RunnerContracts(unittest.TestCase):
             "base/testfiles-doc/github-0075.lvt": (True, False, ["github-0075.aux"]),
             "base/testfiles-search/tlb-nfssaxes-003.lvt": (False, False, ["tlb-nfssaxes-003.aux"]),
             "base/testfiles-search/github-0277b.lvt": (True, False, ["github-0277b.aux"]),
+            "required/tools/testfiles-search/xr-properties-6.lvt": (True, True, ["test-aux6.aux", "xr-properties-6.aux"]),
+            "required/tools/testfiles-legacy/github-0212.lvt": (True, True, ["github-0212.aux"]),
+            "required/cyrillic/testfiles/tlb2888.lvt": (False, True, []),
             "required/firstaid/testfiles/firstaid-000.lvt": (False, False, []),
             "testfiles/02-OMIT.lvt": (False, False, []),
             "examples/Simple-Flat/testfiles/simple-flat-001.lvt": (False, False, []),

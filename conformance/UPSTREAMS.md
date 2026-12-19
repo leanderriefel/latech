@@ -107,8 +107,10 @@ Three more base configurations add four `config-doc.lua` cases with the pinned
 tools package, six `config-legacy.lua` cases with the pinned cyrillic package,
 and two `config-search.lua` cases with the declared base support set. The
 `l3build-latex2e-firstaid` adapter replays one two-pass firstaid case with the
-declared pinned amsmath and tools dependency packages. Other configurations
-remain inventory-only.
+declared pinned amsmath and tools dependency packages. The
+`l3build-latex2e-cyrillic` adapter adds one reviewed two-pass case from the
+pinned cyrillic configuration with its generated DocStrip files. Other
+configurations remain inventory-only.
 
 The `l3build-latex2e-amsmath` adapter uses the same transcript and exit-mode
 checks under AMSMath's default pdfTeX configuration. Its catalog records the
@@ -126,7 +128,13 @@ replays 18 reviewed two-pass cases. Both use the base `checksuppfiles` support
 and supplied metrics; complete normalized `.tlg` frames, diagnostic exit modes,
 typeset replay and case-local managed outputs are checked as for the base
 suite. The newest tools and graphics cases include evaluated-typeset and
-diagnostic-exit logs and a generated `graph-test.1` managed output.
+diagnostic-exit logs and a generated `graph-test.1` managed output. Two
+further three-pass tools configurations replay one reviewed case each:
+`l3build-latex2e-tools-search` stages the pinned tools, amsmath and graphics
+DocStrip packages for `xr-properties-6`, while
+`l3build-latex2e-tools-legacy` stages the pinned tools and cyrillic packages
+for `github-0212`. Both use the base checksuppfiles set and review evaluated
+typesetting, diagnostic exits and case-local `.aux` managed outputs.
 
 The reviewed `l3build-latex3-xparse`, `l3build-latex3-xtemplate`,
 `l3build-latex3-xfp`, `l3build-latex3-l3keys2e` and
