@@ -219,8 +219,10 @@ its complete 17-line `.tlg`, including its configuration-file check and both
 intentional diagnostic contexts. The LaTeX3 `m3plain002.lvt` adapter checks
 recovery from an explicit error and the five group-restoration records that
 follow it. One-pass source-format adapters cover 100 LaTeX3 macro cases.
-Reviewed two-pass adapters cover 176 LaTeX2e base cases and 20 AMSMath cases.
-The other 1,662 upstream entries still await execution
+Reviewed adapters cover 176 LaTeX2e base cases, 20 AMSMath cases, and 13 cases
+in four additional one-pass LaTeX2e base configurations. Together with the
+three source/protocol adapters above, 312 of the 1,961 upstream entries have
+reviewed execution adapters; the other 1,649 upstream entries still await
 adapters. TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -490,6 +492,40 @@ cover further typeset paragraph, box and shipout logs through
 `run-format --typeset`: 74 normal-exit and 27 diagnostic-exit typeset replays
 with their own `.aux` grant, plus 14 non-typeset diagnostic-recovery cases.
 The catalog records each exact reviewed path and hash.
+
+Four additional one-pass LaTeX2e base configurations record 13 more reviewed
+cases. Each profile names and stages its pinned configuration file and
+`testsuppdir` support set, and both native and live pdfTeX must complete one
+pass with the complete original normalized `.tlg`.
+
+- `l3build-latex2e-1run` uses `base/config-1run.lua`, `base/testfiles-1run`,
+  and one run with the base helpers for `github-1238` and `github-1238b`.
+- `l3build-latex2e-lthooks` uses `base/config-lthooks.lua`,
+  `base/testfiles-lthooks`, one run, and that directory's nested helpers for
+  `github-0675` and `github-0697`.
+- `l3build-latex2e-ltcmd` uses `base/config-ltcmd.lua`,
+  `base/testfiles-ltcmd`, one run, and the repository `support` directory for
+  `github-0569`, `github-0639`, `github-0876`, `github-1009`, `ltcmd002`, and
+  `ltcmd010`. Four recover intentional diagnostics; `ltcmd002` also uses
+  `run-format --typeset`.
+- `l3build-latex2e-lttemplates` uses `base/config-lttemplates.lua`,
+  `base/testfiles-lttemplates`, one run, and the repository `support`
+  directory for `lttemplates005`, `lttemplates006`, and `lttemplates009`. All
+  three recover intentional diagnostics; `lttemplates005` also uses
+  `run-format --typeset`.
+
+These reviewed one-pass protocols do not cover other configurations or the
+remaining cases in those directories.
+
+```powershell
+python scripts/conformance.py --suite upstream `
+  --case upstream.latex2e.github-1238.62dea6b11bba `
+  --case upstream.latex2e.github-0675.7498ec91dc90 `
+  --case upstream.latex2e.ltcmd002.01603412fe53 `
+  --case upstream.latex2e.lttemplates005.ec0a696c9613 `
+  --strict --reference --reference-bin D:/texlive/2026/bin/windows `
+  --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
+```
 
 The adapter fingerprints source files, licenses, and configuration before
 extraction and records them in the run's manifest. Fetching a fresh cache sets

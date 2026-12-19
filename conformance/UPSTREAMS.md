@@ -84,6 +84,17 @@ auxiliary output receives permission to replace its own `.aux` file. See the
 exact cases and local opt-in commands in
 [CONFORMANCE.md](../docs/CONFORMANCE.md#pinned-upstream-inputs).
 
+The `l3build-latex2e-1run`, `l3build-latex2e-lthooks`,
+`l3build-latex2e-ltcmd`, and `l3build-latex2e-lttemplates` adapters replay 13
+reviewed one-pass cases from the pinned `config-1run.lua`,
+`config-lthooks.lua`, `config-ltcmd.lua`, and `config-lttemplates.lua` base
+configurations. Each catalog entry records its exact
+`base/build.lua + build-config.lua + config` combination, one-run count, and
+nested or support-directory file set. Both engines must match the complete
+original normalized `.tlg`; reviewed diagnostic cases require nonzero exits,
+and two cases use native `--typeset`. Other configurations remain
+inventory-only.
+
 The `l3build-latex2e-amsmath` adapter uses the same transcript and exit-mode
 checks under AMSMath's default pdfTeX configuration. Its catalog records the
 pinned bundle sources, configuration, and license notice. Both engines use

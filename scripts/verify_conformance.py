@@ -185,6 +185,36 @@ class RunnerContracts(unittest.TestCase):
                        "required/amsmath/testfiles/github-0216.lvt"):
             with self.subTest(source=source):
                 self.assertIsNone(suite.review(Path(source)))
+        cases = [
+            ("l3build-latex2e-1run", "base/testfiles-1run/github-1238.lvt", "github-1238.lvt"),
+            ("l3build-latex2e-lthooks", "base/testfiles-lthooks/github-0675.lvt", "github-0675.lvt"),
+            ("l3build-latex2e-ltcmd", "base/testfiles-ltcmd/ltcmd002.lvt", "ltcmd002.lvt"),
+            ("l3build-latex2e-lttemplates", "base/testfiles-lttemplates/lttemplates005.lvt", "lttemplates005.lvt"),
+        ]
+        for profile, source, name in cases:
+            with self.subTest(profile=profile, source=source):
+                self.assertEqual(runner.LATEX2E_SUITES[profile].review(Path(source)), runner.LATEX2E_SUITES[profile].cases[name])
+        for profile, source in [
+            ("l3build-latex2e-ltcmd", "base/testfiles/lttemplates001.lvt"),
+            ("l3build-latex2e-lthooks", "base/testfiles-ltcmd/ltcmd002.lvt"),
+            ("l3build-latex2e-lttemplates", "base/testfiles-lthooks/github-0675.lvt"),
+            ("l3build-latex2e-amsmath", "base/testfiles-ltcmd/ltcmd002.lvt"),
+        ]:
+            with self.subTest(profile=profile, source=source):
+                self.assertIsNone(runner.LATEX2E_SUITES[profile].review(Path(source)))
+
+    def test_alternate_base_l3build_configurations_are_exact(self):
+        expected = {
+            "l3build-latex2e-1run": ("config-1run.lua", "base/build.lua + build-config.lua + base/config-1run.lua", 1, "testfiles-1run", None),
+            "l3build-latex2e-lthooks": ("config-lthooks.lua", "base/build.lua + build-config.lua + base/config-lthooks.lua", 1, "testfiles-lthooks", (("support", runner.LATEX2E_SUPPORT_PATTERNS), ("base/testfiles-lthooks/helpers", ("**/*",)))),
+            "l3build-latex2e-ltcmd": ("config-ltcmd.lua", "base/build.lua + build-config.lua + base/config-ltcmd.lua", 1, "testfiles-ltcmd", (("support", ("*",)),)),
+            "l3build-latex2e-lttemplates": ("config-lttemplates.lua", "base/build.lua + build-config.lua + base/config-lttemplates.lua", 1, "testfiles-lttemplates", (("support", ("*",)),)),
+        }
+        for profile, (config, configuration, checkruns, testfiles, support) in expected.items():
+            suite = runner.LATEX2E_SUITES[profile]
+            with self.subTest(profile=profile):
+                self.assertEqual((suite.module, suite.upstream, suite.config, suite.configuration, suite.checkruns, suite.testfiles, suite.support_trees),
+                                 ("base", "latex2e", config, configuration, checkruns, testfiles, support))
 
     def test_reviewed_l3build_cases_match_catalog_modes_and_new_batch(self):
         catalog = json.loads((runner.ROOT / "conformance/upstream.json").read_text(encoding="utf-8"))
@@ -192,7 +222,7 @@ class RunnerContracts(unittest.TestCase):
         reviewed = 0
         for profile, suite in runner.LATEX2E_SUITES.items():
             for filename, review in suite.cases.items():
-                source = f"{suite.module}/testfiles/{filename}"
+                source = f"{suite.module}/{suite.testfiles}/{filename}"
                 with self.subTest(profile=profile, source=source):
                     adapter = adapted[source]["adapter"]
                     self.assertEqual(adapter["profile"], profile)
@@ -202,11 +232,16 @@ class RunnerContracts(unittest.TestCase):
                     self.assertEqual(adapter["l3build"].get("typeset", False), review.typeset)
                     self.assertEqual(adapter["l3build"].get("diagnostics", False), review.diagnostics)
                     reviewed += 1
-        self.assertGreaterEqual(reviewed, 296)
+        self.assertGreaterEqual(reviewed, 309)
         for source, expected in {
             "base/testfiles/github-0102.lvt": (True, False, ["github-0102.aux"]),
             "base/testfiles/github-0199.lvt": (False, True, []),
             "base/testfiles/tlb0002a.lvt": (True, True, ["tlb0002a.aux"]),
+            "base/testfiles-1run/github-1238.lvt": (False, False, []),
+            "base/testfiles-lthooks/github-0675.lvt": (False, False, []),
+            "base/testfiles-ltcmd/github-0569.lvt": (False, True, []),
+            "base/testfiles-ltcmd/ltcmd002.lvt": (True, True, []),
+            "base/testfiles-lttemplates/lttemplates005.lvt": (True, True, []),
             "required/amsmath/testfiles/github-0216.lvt": (False, False, []),
             "required/amsmath/testfiles/tlb-intertext-001.lvt": (False, True, ["tlb-intertext-001.aux"]),
             "l3kernel/testfiles/m3file002.lvt": (False, True, []),

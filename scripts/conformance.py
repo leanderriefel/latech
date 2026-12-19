@@ -56,22 +56,30 @@ class Latex2ePackage(NamedTuple):
     metric_dirs: tuple[str, ...]
 
 
+LATEX2E_SUPPORT_PATTERNS = ("*.cfg", "*.sty", "*.tex", "*.fd", "*.lua", "*.txt", "*.icc", "*.mkii")
+
+
 class Latex2eSuite(NamedTuple):
     module: str
     cases: dict[str, Latex2eCase]
     package: Latex2ePackage | None = None
     upstream: str = "latex2e"
     checkruns: int = 2
+    testfiles: str = "testfiles"
+    config: str | None = None
+    support_trees: tuple[tuple[str, tuple[str, ...]], ...] | None = None
 
     @property
     def configuration(self):
         configuration = f"{self.module}/build.lua + build-config.lua"
+        if self.config:
+            configuration += f" + {self.module}/{self.config}"
         if self.upstream == "latex3":
             configuration += " (DVI source-format replay)"
         return configuration
 
     def review(self, source):
-        if source.parent.as_posix() == f"{self.module}/testfiles":
+        if source.parent.as_posix() == f"{self.module}/{self.testfiles}":
             return self.cases.get(source.name)
         return None
 
@@ -256,6 +264,31 @@ LATEX2E_SUITES = {
         "tlxs03.lvt": Latex2eCase(("tlxs03.aux",), typeset=True),
         "tnfss3.lvt": Latex2eCase(("tnfss3.aux",), typeset=True),
     }),
+    "l3build-latex2e-1run": Latex2eSuite("base", {
+        "github-1238.lvt": Latex2eCase(),
+        "github-1238b.lvt": Latex2eCase(),
+    }, checkruns=1, testfiles="testfiles-1run", config="config-1run.lua"),
+    "l3build-latex2e-lthooks": Latex2eSuite("base", {
+        "github-0675.lvt": Latex2eCase(),
+        "github-0697.lvt": Latex2eCase(),
+    }, checkruns=1, testfiles="testfiles-lthooks", config="config-lthooks.lua",
+        support_trees=(("support", LATEX2E_SUPPORT_PATTERNS),
+                       ("base/testfiles-lthooks/helpers", ("**/*",)))),
+    "l3build-latex2e-ltcmd": Latex2eSuite("base", {
+        "github-0569.lvt": Latex2eCase(diagnostics=True),
+        "github-0639.lvt": Latex2eCase(),
+        "github-0876.lvt": Latex2eCase(diagnostics=True),
+        "github-1009.lvt": Latex2eCase(diagnostics=True),
+        "ltcmd002.lvt": Latex2eCase(diagnostics=True, typeset=True),
+        "ltcmd010.lvt": Latex2eCase(),
+    }, checkruns=1, testfiles="testfiles-ltcmd", config="config-ltcmd.lua",
+        support_trees=(("support", ("*",)),)),
+    "l3build-latex2e-lttemplates": Latex2eSuite("base", {
+        "lttemplates005.lvt": Latex2eCase(diagnostics=True, typeset=True),
+        "lttemplates006.lvt": Latex2eCase(diagnostics=True),
+        "lttemplates009.lvt": Latex2eCase(diagnostics=True),
+    }, checkruns=1, testfiles="testfiles-lttemplates", config="config-lttemplates.lua",
+        support_trees=(("support", ("*",)),)),
     "l3build-latex2e-amsmath": Latex2eSuite("required/amsmath", {
         "github-0793.lvt": Latex2eCase(("github-0793.aux",), typeset=True),
         "github-2025.lvt": Latex2eCase(("github-2025.aux",), typeset=True),

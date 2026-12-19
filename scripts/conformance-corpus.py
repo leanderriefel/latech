@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-from conformance import LATEX2E_SUITES
+from conformance import LATEX2E_SUPPORT_PATTERNS, LATEX2E_SUITES
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "target/conformance/upstream"
@@ -296,13 +296,18 @@ def add_latex2e_adapter(result, cache):
                          "glyphtounicode.tex", "hyphen.cfg", "UShyphen.tex", "ot1lmr.fd", "t1lmr.fd", "t1lmss.fd", "t1lmtt.fd", "ts1lmr.fd")),
                      tree_metadata(cache / "required/firstaid", "firstaid"),
                      tree_metadata(cache / "texmf/tex/latex/l3kernel", "expl3"),
-                     tree_metadata(cache / "texmf/tex/generic/unicode-data", "unicode"),
-                     tree_metadata(cache / "support", "job-support",
-                                   ("*.cfg", "*.sty", "*.tex", "*.fd", "*.lua", "*.txt", "*.icc", "*.mkii")),
-                     tree_metadata(cache / "base/testfiles/helpers", "job-support"),
-                     tree_metadata(cache, "provenance", ("build-config.lua", "LICENSE")),
-                     tree_metadata(CACHE / "l3build", "normalizer", ("l3build-check.lua", "l3build-async.lua", "l3build-variables.lua", "LICENSE"))]
-            resolution = f"reviewed two-pass {suite.module}/pdftex source-log protocol"
+                     tree_metadata(cache / "texmf/tex/generic/unicode-data", "unicode")]
+            if suite.support_trees is None:
+                trees += [tree_metadata(cache / "support", "job-support", LATEX2E_SUPPORT_PATTERNS),
+                          tree_metadata(cache / "base/testfiles/helpers", "job-support")]
+            else:
+                trees += [tree_metadata(cache / directory, "job-support", patterns)
+                          for directory, patterns in suite.support_trees]
+            trees += [tree_metadata(cache, "provenance", ("build-config.lua", "LICENSE")),
+                      tree_metadata(CACHE / "l3build", "normalizer", ("l3build-check.lua", "l3build-async.lua", "l3build-variables.lua", "LICENSE"))]
+            passes = "one-pass" if suite.checkruns == 1 else "two-pass"
+            config = f" ({suite.module}/{suite.config})" if suite.config else ""
+            resolution = f"reviewed {passes} {suite.module}/pdftex{config} source-log protocol"
         if suite.package:
             trees += [tree_metadata(cache / suite.module, "package-unpack", suite.package.source_patterns),
                       tree_metadata(cache / suite.module, "provenance", ("build.lua", "README.md", "manifest.txt")),
@@ -444,10 +449,12 @@ def inventory(items, records, output):
         for profile, suite in LATEX2E_SUITES.items():
             if suite.upstream != item["id"]:
                 continue
-            reviewed = cache / suite.module / "testfiles"
+            reviewed = cache / suite.module / suite.testfiles
             absent = sorted(name for name in suite.cases if not (reviewed / name).is_file())
             if absent:
                 raise CorpusError(f"reviewed {profile} cases are missing from pinned {item['id']}: {', '.join(absent[:8])}")
+            if suite.config and not (cache / suite.module / suite.config).is_file():
+                raise CorpusError(f"reviewed {profile} configuration is missing from pinned {item['id']}: {suite.config}")
         tests = [path for path in present if path.suffix in (".lvt", ".pvt")]
         cases.extend(test_case(item, path, cache, configs) for path in tests)
         protocol_count = 0
