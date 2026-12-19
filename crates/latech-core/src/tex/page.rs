@@ -444,6 +444,9 @@ impl TexEngine<'_> {
                 origin,
             });
         }
+        if !matches!(self.fixed_output_mode(), Some((TexOutputMode::Dvi, _))) {
+            self.warn_missing_threads()?;
+        }
         Ok(())
     }
 

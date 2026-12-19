@@ -264,10 +264,13 @@ fn pdfthread_emits_beads_threads_margins_and_attributes() {
     );
 
     let second_body = &objects[&second];
-    assert_eq!(parse_reference_after(second_body, "/T "), alpha);
     assert_eq!(parse_reference_after(second_body, "/V "), first);
     assert_eq!(parse_reference_after(second_body, "/N "), first);
     assert_eq!(parse_reference_after(second_body, "/P "), pages[1]);
+    assert!(
+        !second_body.contains("/T "),
+        "pdfTeX emits /T only on the first bead of a chain: {second_body}"
+    );
     let rect = parse_rect(&objects, second_body);
     assert!((rect[2] - rect[0] - 34.0).abs() < 0.05, "{rect:?}");
     assert!((rect[3] - rect[1] - 14.0).abs() < 0.05, "{rect:?}");
@@ -605,7 +608,7 @@ fn thread_actions_validate_references_and_filespecs() {
 \shipout\hbox{\pdfstartlink width 30bp height 10bp depth 0bp user{/Subtype /Link /A << /S /Thread /D 7 0 R >>}\vrule width 1pt height 1pt\pdfendlink}\end"#,
     );
     assert!(
-        bad_action.contains("PDF Thread action /D indirect thread references are unsupported"),
+        bad_action.contains("PDF reference 7 0 R has no emitted source PDF object"),
         "{bad_action}"
     );
     let bead_action = render_error(
@@ -613,9 +616,294 @@ fn thread_actions_validate_references_and_filespecs() {
 \shipout\hbox{\pdfstartlink width 30bp height 10bp depth 0bp user{/Subtype /Link /A << /S /Thread /D (a) /B 7 0 R >>}\vrule width 1pt height 1pt\pdfendlink}\end"#,
     );
     assert!(
-        bead_action.contains("PDF Thread action /B bead references are unsupported"),
+        bead_action.contains("PDF reference 7 0 R has no emitted source PDF object"),
         "{bead_action}"
     );
+}
+
+#[test]
+fn thread_actions_support_indirect_thread_and_bead_references() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfminorversion=7 \pdfpagewidth=300bp \pdfpageheight=200bp \pdfhorigin=20bp \pdfvorigin=20bp
+\def\space{ }
+\pdfobj reserveobjnum \edef\threadobj{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\beadobj{\the\pdflastobj}
+\edef\pageone{\pdfpageref 1}
+\immediate\pdfobj useobjnum \beadobj {<< /Type /Bead /T \threadobj\space 0 R /V \beadobj\space 0 R /N \beadobj\space 0 R /P \pageone\space 0 R /R [10 10 30 30] >>}
+\immediate\pdfobj useobjnum \threadobj {<< /Type /Thread /I << /Title (manual) >> /F \beadobj\space 0 R >>}
+\shipout\hbox{%
+  \pdfstartlink width 30bp height 10bp depth 0bp user{/Subtype /Link /A << /S /Thread /D \threadobj\space 0 R /B \beadobj\space 0 R >>}\vrule width 1pt height 1pt\pdfendlink
+  \pdfannot width 30bp height 10bp depth 0bp {/Subtype /Link /A << /S /Thread /D \threadobj\space 0 R >>}%
+  \vrule width 1pt height 1pt}
+\shipout\hbox{%
+  \pdfstartlink width 30bp height 10bp depth 0bp thread file{(other.pdf)} num 12 \vrule width 1pt height 1pt\pdfendlink
+  \hskip 5bp
+  \pdfstartlink width 30bp height 10bp depth 0bp thread num 7 \vrule width 1pt height 1pt\pdfendlink
+  \hskip 5bp
+  \pdfstartlink width 30bp height 10bp depth 0bp thread name{missing} \vrule width 1pt height 1pt\pdfendlink
+  \hskip 5bp
+  \vrule width 1pt height 1pt}
+\pdfoutline thread file{(other.pdf)} num 13 count 0 {Remote numeric}
+\end"#;
+    let mut first = engine(source);
+    let first_job = execute_source(&mut first).expect("source execution");
+    assert_eq!(
+        first_job.map.warnings.len(),
+        2,
+        "{:?}",
+        first_job.map.warnings
+    );
+    assert!(
+        first_job.map.warnings[0]
+            .message
+            .contains("PDF thread destination name{missing} has been referenced but does not exist, replaced by a fixed one"),
+        "{:?}",
+        first_job.map.warnings
+    );
+    assert!(
+        first_job.map.warnings[1]
+            .message
+            .contains("PDF thread destination num7 has been referenced but does not exist, replaced by a fixed one"),
+        "{:?}",
+        first_job.map.warnings
+    );
+
+    let mut second = engine(source);
+    let mut job = execute_source(&mut second).expect("source execution");
+    let pdf = job
+        .pages
+        .render(&[], Default::default())
+        .expect("source PDF rendering");
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    assert_eq!(pages.len(), 2);
+
+    let thread = objects
+        .iter()
+        .find_map(|(&id, body)| body.contains("/Type /Thread").then_some(id))
+        .expect("manual thread object");
+    let bead = objects
+        .iter()
+        .find_map(|(&id, body)| body.contains("/Type /Bead").then_some(id))
+        .expect("manual bead object");
+    assert_ne!(thread, bead);
+    assert!(
+        objects[&thread].contains(&format!("/F {bead} 0 R")),
+        "{}",
+        objects[&thread]
+    );
+    assert!(
+        objects[&bead].contains(&format!("/T {thread} 0 R"))
+            && objects[&bead].contains(&format!("/P {} 0 R", pages[0])),
+        "{}",
+        objects[&bead]
+    );
+    assert_rect_close(
+        parse_rect(&objects, &objects[&bead]),
+        [10.0, 10.0, 30.0, 30.0],
+        "manual bead rect",
+    );
+
+    let first_page_annotations = page_annotations(&objects, pages[0]);
+    assert_eq!(first_page_annotations.len(), 2);
+    let first_page_bodies: Vec<_> = first_page_annotations
+        .iter()
+        .map(|id| objects[id].as_str())
+        .collect();
+    assert!(
+        first_page_bodies.iter().any(|body| body.contains(&format!(
+            "/A << /S /Thread /D {thread} 0 R /B {bead} 0 R >>"
+        ))),
+        "{first_page_bodies:?}"
+    );
+    assert!(
+        first_page_bodies
+            .iter()
+            .any(|body| body.contains(&format!("/A << /S /Thread /D {thread} 0 R >>"))),
+        "{first_page_bodies:?}"
+    );
+
+    let second_page_annotations = page_annotations(&objects, pages[1]);
+    assert_eq!(second_page_annotations.len(), 3);
+    let second_page_bodies: Vec<_> = second_page_annotations
+        .iter()
+        .map(|id| objects[id].as_str())
+        .collect();
+    assert!(
+        second_page_bodies.iter().any(|body| body.contains(&format!(
+            "/A << /F {} /S /Thread /D 12 >>",
+            pdf_hex(b"other.pdf")
+        ))),
+        "{second_page_bodies:?}"
+    );
+    assert!(
+        second_page_bodies
+            .iter()
+            .any(|body| body.contains(&format!("/A << /S /Thread /D {} >>", pdf_hex(b"missing")))),
+        "{second_page_bodies:?}"
+    );
+
+    let threads = thread_ids(&objects);
+    assert_eq!(threads.len(), 2, "{threads:?}");
+    assert!(
+        objects[&threads[0]].contains(&format!("/Title {}", pdf_hex(b"missing")))
+            && objects[&threads[1]].contains(&format!("/Title {}", pdf_hex(b"7"))),
+        "{threads:?}: {objects:?}"
+    );
+    let numeric_body = second_page_bodies
+        .iter()
+        .find(|body| {
+            body.contains("/S /Thread /D ")
+                && body.contains(" 0 R >>")
+                && !body.contains("other.pdf")
+                && !body.contains(&pdf_hex(b"missing"))
+        })
+        .expect("numeric fallback link");
+    let fallback_thread = parse_reference_after(numeric_body, "/D ");
+    let fallback_bead = parse_reference_after(&objects[&fallback_thread], "/F ");
+    assert_eq!(fallback_thread, threads[1]);
+    assert_eq!(
+        parse_reference_after(&objects[&fallback_bead], "/T "),
+        threads[1]
+    );
+    assert_eq!(
+        parse_reference_after(&objects[&fallback_bead], "/P "),
+        pages[0]
+    );
+    assert_rect_close(
+        parse_rect(&objects, &objects[&fallback_bead]),
+        [0.0, 0.0, 300.0, 200.0],
+        "fallback fixed bead",
+    );
+
+    let outlines: Vec<_> = objects
+        .values()
+        .filter(|body| body.contains("/Parent ") && body.contains("/Title "))
+        .collect();
+    assert_eq!(outlines.len(), 1, "{objects:?}");
+    assert!(
+        outlines[0].contains(&format!(
+            "/A << /F {} /S /Thread /D 13 >>",
+            pdf_hex(b"other.pdf")
+        )),
+        "{}",
+        outlines[0]
+    );
+}
+
+#[test]
+fn indirect_thread_references_work_in_action_and_catalog_objects() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfminorversion=7 \pdfpagewidth=300bp \pdfpageheight=200bp \pdfhorigin=20bp \pdfvorigin=20bp
+\def\space{ }
+\pdfobj reserveobjnum \edef\threadobj{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\beadobj{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\actobj{\the\pdflastobj}
+\edef\pageone{\pdfpageref 1}
+\immediate\pdfobj useobjnum \beadobj {<< /Type /Bead /T \threadobj\space 0 R /V \beadobj\space 0 R /N \beadobj\space 0 R /P \pageone\space 0 R /R [5 6 25 26] >>}
+\immediate\pdfobj useobjnum \threadobj {<< /Type /Thread /I << /Title (Manual Action) >> /F \beadobj\space 0 R >>}
+\immediate\pdfobj useobjnum \actobj {<< /S /Thread /D \threadobj\space 0 R /B \beadobj\space 0 R >>}
+\shipout\hbox{%
+  \pdfannot width 26bp height 9bp depth 0bp {/Subtype /Link /A \actobj\space 0 R}%
+  \vrule width 1pt height 1pt}
+\pdfcatalog {/OpenAction << /S /Thread /D \threadobj\space 0 R /B \beadobj\space 0 R >>}
+\end"#;
+    let execution = execute(source);
+    assert_eq!(
+        execution.map.warnings.len(),
+        0,
+        "{:?}",
+        execution.map.warnings
+    );
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let thread = objects
+        .iter()
+        .find_map(|(&id, body)| body.contains("/Type /Thread").then_some(id))
+        .expect("manual thread object");
+    let bead = objects
+        .iter()
+        .find_map(|(&id, body)| body.contains("/Type /Bead").then_some(id))
+        .expect("manual bead object");
+    let action = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            (body.contains("/S /Thread") && body.contains("/D ") && !body.contains("/Type"))
+                .then_some(id)
+        })
+        .expect("action object");
+    assert!(
+        objects[&action].contains("/S /Thread")
+            && objects[&action].contains(&format!("/D {thread} 0 R"))
+            && objects[&action].contains(&format!("/B {bead} 0 R")),
+        "{}",
+        objects[&action]
+    );
+    let annotation = objects
+        .iter()
+        .find_map(|(&id, body)| body.contains("/Type /Annot").then_some(id))
+        .expect("annotation object");
+    assert!(
+        objects[&annotation].contains(&format!("/A {action} 0 R")),
+        "{}",
+        objects[&annotation]
+    );
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog object");
+    assert!(
+        catalog.contains("/OpenAction <<")
+            && catalog.contains("/S /Thread")
+            && catalog.contains(&format!("/D {thread} 0 R"))
+            && catalog.contains(&format!("/B {bead} 0 R")),
+        "{catalog}"
+    );
+}
+
+#[test]
+fn indirect_thread_and_bead_objects_are_validated() {
+    let base = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \def\space{ }
+\pdfpagewidth=200bp \pdfpageheight=100bp
+\pdfobj reserveobjnum \edef\bad{\the\pdflastobj}
+"#;
+    for (object, action, expected) in [
+        (
+            r"{<< /Type /Bad >>}",
+            r"/D \bad\space 0 R",
+            "PDF thread object /Type requires /Thread",
+        ),
+        (
+            r"{<< /Type /Thread >>}",
+            r"/D \bad\space 0 R",
+            "PDF thread object requires a first bead /F reference",
+        ),
+        (
+            r"{<< /Type /Bead /V \bad\space 0 R /N \bad\space 0 R /P \bad\space 0 R /R [0 0 1 1] >>}",
+            r"/D \bad\space 0 R",
+            "PDF thread object /Type requires /Thread",
+        ),
+        (
+            r"{<< /Type /Bad >>}",
+            r"/D (missing) /B \bad\space 0 R",
+            "PDF bead object /Type requires /Bead",
+        ),
+        (
+            r"{<< /Type /Bead /V \bad\space 0 R /N \bad\space 0 R /P \bad\space 0 R >>}",
+            r"/D (missing) /B \bad\space 0 R",
+            "PDF bead object requires a four-number /R array or reference",
+        ),
+    ] {
+        let source = format!(
+            r#"{base}\immediate\pdfobj useobjnum \bad {object}
+\shipout\hbox{{\pdfstartlink width 30bp height 10bp depth 0bp user{{/Subtype /Link /A << /S /Thread {action} >>}}\vrule width 1pt height 1pt\pdfendlink}}\end"#
+        );
+        let error = render_error(&source);
+        assert!(
+            error.contains(expected),
+            "{object}: expected {expected:?}, got {error:?}"
+        );
+    }
 }
 
 fn bead_rect_is_indirect(objects: &BTreeMap<u32, String>, body: &str) -> bool {
@@ -667,9 +955,9 @@ fn nested_and_cross_vbox_startthread_spans_match_pdftex() {
     let sibling = page_beads(&objects, pages[0]);
     assert_eq!(sibling.len(), 2);
     let sibling_thread = parse_reference_after(&objects[&sibling[0]], "/T ");
-    assert_eq!(
-        parse_reference_after(&objects[&sibling[1]], "/T "),
-        sibling_thread
+    assert!(
+        !objects[&sibling[1]].contains("/T "),
+        "pdfTeX emits /T only on the first bead of a chain"
     );
     assert!(objects[&sibling_thread].contains(&pdf_hex(b"sib")));
     assert_rect_close(

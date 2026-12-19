@@ -23,8 +23,10 @@ impl PdfThreadKey {
 pub enum PdfThreadDestination {
     /// A thread referenced by its PDF name string.
     Named(Rc<[u8]>),
-    /// A local numeric thread resolved to its emitted thread dictionary.
+    /// A local numeric thread identifier, or a remote numeric index when `/F` is present.
     Numeric(u32),
+    /// A generation-zero reference to an emitted source thread dictionary.
+    Object(u32),
 }
 
 impl PdfThreadDestination {
@@ -32,6 +34,7 @@ impl PdfThreadDestination {
         match self {
             Self::Named(name) => name.len(),
             Self::Numeric(number) => format!("num{number}").len(),
+            Self::Object(source) => format!("{source} 0 R").len(),
         }
     }
 }
@@ -41,6 +44,8 @@ pub struct PdfThreadAction {
     pub destination: PdfThreadDestination,
     /// A remote PDF file containing the article thread.
     pub file: Option<PdfRemoteFile>,
+    /// An optional generation-zero reference to an emitted bead dictionary.
+    pub bead: Option<u32>,
 }
 
 impl PdfThreadAction {
@@ -51,6 +56,9 @@ impl PdfThreadAction {
                 Some(PdfRemoteFile::Direct(file)) => file.len(),
                 Some(PdfRemoteFile::Object(source)) => format!("{source} 0 R").len(),
             }
+            + self
+                .bead
+                .map_or(0, |source| format!(" /B {source} 0 R").len())
     }
 }
 

@@ -7,6 +7,7 @@ use super::objects::PdfEntries;
 use super::syntax::{Dictionary, SourceRef};
 use super::threads::{PdfThreadAction, PdfThreadDestination};
 use super::{Budget, PdfResult, Syntax, Value};
+use crate::Origin;
 use crate::pdf_catalog::StartView;
 use std::rc::Rc;
 
@@ -429,6 +430,8 @@ pub struct PdfLink {
 pub struct PdfOutline {
     pub title: Rc<[u8]>,
     pub target: PdfOutlineTarget,
+    /// Source origin retained for fallback diagnostics.
+    pub origin: Option<Origin>,
     /// Optional structure destination referenced in addition to the regular target.
     pub structure: Option<PdfDestinationKey>,
     pub action_structure: Option<PdfActionStructureDestination>,
@@ -492,6 +495,7 @@ pub(crate) fn outline(
     let mut outline = PdfOutline {
         title,
         target,
+        origin: None,
         structure,
         action_structure,
         action_next,
@@ -876,8 +880,10 @@ fn action_target_at(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<P
 }
 
 fn thread_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<PdfAction> {
+    const MAX_PDF_THREAD_IDENTIFIER: u32 = 268_435_455;
     let mut destination = None;
     let mut file = None;
+    let mut bead = None;
     let mut next = Vec::new();
     let mut has_s = false;
     for (key, value) in action.entries() {
@@ -890,10 +896,21 @@ fn thread_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<PdfA
             (b"D", Value::String(_)) => {
                 return Err("PDF Thread action /D requires a non-empty string".into());
             }
-            (b"D", Value::Ref(_)) => {
-                return Err(
-                    "PDF Thread action /D indirect thread references are unsupported".into(),
-                );
+            (b"D", Value::Ref(reference)) => {
+                destination = Some(PdfThreadDestination::Object(source_object_ref(
+                    *reference,
+                    "PDF Thread action /D reference",
+                )?));
+            }
+            (b"D", Value::Integer(number)) => {
+                let number = u32::try_from(*number)
+                    .ok()
+                    .filter(|number| *number > 0 && *number <= MAX_PDF_THREAD_IDENTIFIER)
+                    .ok_or_else(|| {
+                        "PDF Thread action /D numeric identifier must be in 1..=268435455"
+                            .to_string()
+                    })?;
+                destination = Some(PdfThreadDestination::Numeric(number));
             }
             (b"D", _) => {
                 return Err(
@@ -919,8 +936,14 @@ fn thread_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<PdfA
                         .into(),
                 );
             }
+            (b"B", Value::Ref(reference)) => {
+                bead = Some(source_object_ref(
+                    *reference,
+                    "PDF Thread action /B reference",
+                )?);
+            }
             (b"B", _) => {
-                return Err("PDF Thread action /B bead references are unsupported".into());
+                return Err("PDF Thread action /B requires an indirect bead reference".into());
             }
             (b"Next", value) => next = parse_next_actions(value, depth)?,
             _ => {
@@ -935,8 +958,20 @@ fn thread_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<PdfA
         return Err("unsupported or invalid PDF Thread action".into());
     }
     let destination = destination.ok_or("PDF Thread action requires /D")?;
+    if matches!(destination, PdfThreadDestination::Numeric(_)) && file.is_none() {
+        return Err(
+            "PDF Thread action /D requires a non-empty string or indirect thread reference".into(),
+        );
+    }
+    if matches!(destination, PdfThreadDestination::Object(_)) && file.is_some() {
+        return Err("PDF Thread action /F cannot use an indirect local thread reference".into());
+    }
     Ok(PdfAction {
-        target: PdfLinkTarget::Thread(PdfThreadAction { destination, file }),
+        target: PdfLinkTarget::Thread(PdfThreadAction {
+            destination,
+            file,
+            bead,
+        }),
         structure: None,
         next,
     })

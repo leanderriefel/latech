@@ -483,6 +483,70 @@ impl PdfObject {
         super::links::parse_submit_form_file_spec(dictionary)
     }
 
+    /// Validate an indirect source thread dictionary body.
+    pub fn thread(&self) -> Result<(), String> {
+        let Body::Plain(Value::Dict(dictionary)) = &self.body else {
+            return Err("PDF thread object requires a dictionary".into());
+        };
+        if let Some(kind) = dictionary.get(b"Type")
+            && !matches!(kind, Value::Name(name) if name.as_ref() == b"Thread")
+        {
+            return Err("PDF thread object /Type requires /Thread".into());
+        }
+        let Some(Value::Ref(first)) = dictionary.get(b"F") else {
+            return Err("PDF thread object requires a first bead /F reference".into());
+        };
+        if first.generation != 0 || first.number == 0 {
+            return Err(
+                "PDF thread object /F reference requires generation zero and a positive object number"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Validate an indirect source bead dictionary body.
+    pub fn bead(&self) -> Result<(), String> {
+        let Body::Plain(Value::Dict(dictionary)) = &self.body else {
+            return Err("PDF bead object requires a dictionary".into());
+        };
+        if let Some(kind) = dictionary.get(b"Type")
+            && !matches!(kind, Value::Name(name) if name.as_ref() == b"Bead")
+        {
+            return Err("PDF bead object /Type requires /Bead".into());
+        }
+        for key in ["V", "N", "P"] {
+            let valid = matches!(
+                dictionary.get(key.as_bytes()),
+                Some(Value::Ref(reference)) if reference.generation == 0 && reference.number != 0
+            );
+            if !valid {
+                return Err(format!(
+                    "PDF bead object requires a generation-zero /{key} reference"
+                ));
+            }
+        }
+        if let Some(Value::Ref(reference)) = dictionary.get(b"T")
+            && (reference.generation != 0 || reference.number == 0)
+        {
+            return Err("PDF bead object /T reference requires generation zero".into());
+        }
+        let rect = match dictionary.get(b"R") {
+            Some(Value::Array(values)) => {
+                values.len() == 4
+                    && values
+                        .iter()
+                        .all(|value| value.numeric().is_some_and(f64::is_finite))
+            }
+            Some(Value::Ref(reference)) => reference.generation == 0 && reference.number != 0,
+            _ => false,
+        };
+        if !rect {
+            return Err("PDF bead object requires a four-number /R array or reference".into());
+        }
+        Ok(())
+    }
+
     /// Validate a FileSpec object and return its non-empty `/F` file name.
     pub fn filespec_name(&self) -> Result<Rc<[u8]>, String> {
         let Body::Plain(Value::Dict(entries)) = &self.body else {

@@ -2,16 +2,17 @@
 //! and the margin in force at shipout, even when the box was built earlier.
 use super::boxes::{BoxNode, SemanticMode};
 use super::{Key, Meaning, Primitive, TexEngine};
-use crate::pdf_input::annotations::PdfAnnotation;
+use crate::pdf_input::annotations::{PdfAnnotation, PdfAnnotationAction};
 use crate::pdf_input::links::{
-    self, PdfDestinationKey, PdfLink, PdfLinkTarget, PdfOutlineTarget, PdfPageDestination,
-    PdfRemoteDestination, PdfRemoteFile, PdfRemoteTarget,
+    self, PdfAction, PdfActionStep, PdfDestinationKey, PdfLink, PdfLinkTarget, PdfOutline,
+    PdfOutlineTarget, PdfPageDestination, PdfRemoteDestination, PdfRemoteFile, PdfRemoteTarget,
 };
 use crate::pdf_input::threads::{
     PdfThreadAction, PdfThreadBead, PdfThreadDestination, PdfThreadKey,
 };
-use crate::pdf_objects::PdfEntries;
+use crate::pdf_objects::{PdfEntries, PdfObject};
 use crate::{CompileError, Origin};
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 mod layout;
@@ -412,7 +413,7 @@ impl TexEngine<'_> {
                     action.next,
                 )
             } else if self.measurement_keyword("thread", origin)? {
-                let action = self.scan_pdf_thread_action(origin, "\\pdfoutline")?;
+                let action = self.scan_pdf_thread_action(origin)?;
                 (PdfOutlineTarget::Thread(action), None, None, Vec::new())
             } else {
                 return Err(self.source_map.error(
@@ -429,7 +430,7 @@ impl TexEngine<'_> {
             0
         };
         let title = self.pdf_link_bytes(origin)?;
-        let outline = links::outline(
+        let mut outline = links::outline(
             &attributes,
             target,
             structure,
@@ -440,6 +441,7 @@ impl TexEngine<'_> {
             &mut self.pdf_input_budget,
         )
         .map_err(|message| self.source_map.error(origin, message))?;
+        outline.origin = Some(origin);
         self.start_pdf_output(origin)?;
         self.page
             .pdf_links
@@ -700,7 +702,7 @@ impl TexEngine<'_> {
                     "\\pdfstartlink cannot combine /A attributes with thread",
                 ));
             }
-            let action = self.scan_pdf_thread_action(origin, "\\pdfstartlink")?;
+            let action = self.scan_pdf_thread_action(origin)?;
             (PdfLinkTarget::Thread(action), None)
         } else if self.measurement_keyword("user", origin)? {
             let action = self.pdf_link_bytes(origin)?;
@@ -784,11 +786,7 @@ impl TexEngine<'_> {
         }
     }
 
-    fn scan_pdf_thread_action(
-        &mut self,
-        origin: Origin,
-        primitive: &str,
-    ) -> Result<PdfThreadAction, CompileError> {
+    fn scan_pdf_thread_action(&mut self, origin: Origin) -> Result<PdfThreadAction, CompileError> {
         let file = if self.measurement_keyword("file", origin)? {
             let bytes = self.pdf_link_bytes(origin)?;
             Some(PdfRemoteFile::Direct(
@@ -804,12 +802,6 @@ impl TexEngine<'_> {
                 .map_err(|message| self.source_map.error(origin, message))?;
             PdfThreadDestination::Named(name)
         } else if self.measurement_keyword("num", origin)? {
-            if file.is_some() {
-                return Err(self.source_map.error(
-                    origin,
-                    format!("{primitive} thread file cannot use a numeric thread"),
-                ));
-            }
             let value = self.read_integer(origin)?;
             let limit = MAX_PDF_NUMERIC_DESTINATION;
             if value <= 0 {
@@ -829,7 +821,11 @@ impl TexEngine<'_> {
                 .source_map
                 .error(origin, "expected a named or numeric PDF thread identifier"));
         };
-        Ok(PdfThreadAction { destination, file })
+        Ok(PdfThreadAction {
+            destination,
+            file,
+            bead: None,
+        })
     }
 
     fn scan_pdf_structure_object(&mut self, origin: Origin) -> Result<u32, CompileError> {
@@ -855,6 +851,257 @@ impl TexEngine<'_> {
                 .error(origin, "PDF link operand exceeds 64 KiB"));
         }
         Ok(bytes)
+    }
+
+    pub(super) fn warn_missing_threads(&mut self) -> Result<(), CompileError> {
+        let native = self
+            .shipped_pages()
+            .iter()
+            .flat_map(|page| page.pdf_marks())
+            .filter_map(|mark| match mark {
+                ShippedPdfMark::Thread { bead, .. } => Some(bead.key.clone()),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        let default_origin = self.source_map.main_origin();
+        let missing = {
+            let source_objects = self
+                .images
+                .shipped_objects
+                .iter()
+                .map(|object| (object.id, &object.body))
+                .collect::<BTreeMap<_, _>>();
+            let mut scan = ThreadFallbackScan {
+                native,
+                source_objects: &source_objects,
+                missing: Vec::new(),
+                missing_indices: BTreeMap::new(),
+            };
+            enum MarkRef<'a> {
+                Link(&'a PdfLink),
+                Annotation(&'a PdfAnnotation),
+            }
+            let mut marks = Vec::new();
+            for page in self.shipped_pages() {
+                for mark in page.pdf_marks() {
+                    match mark {
+                        ShippedPdfMark::Link { link, origin, .. } => {
+                            marks.push((link.source_id, *origin, MarkRef::Link(link.as_ref())));
+                        }
+                        ShippedPdfMark::Annotation {
+                            annotation, origin, ..
+                        } => {
+                            marks.push((
+                                annotation.source_id,
+                                *origin,
+                                MarkRef::Annotation(annotation.as_ref()),
+                            ));
+                        }
+                        ShippedPdfMark::Destination { .. }
+                        | ShippedPdfMark::NumericDestination { .. }
+                        | ShippedPdfMark::StructureDestination { .. }
+                        | ShippedPdfMark::Thread { .. } => {}
+                    }
+                }
+            }
+            marks.sort_unstable_by_key(|(id, _, _)| *id);
+            for (_, origin, mark) in marks {
+                match mark {
+                    MarkRef::Link(link) => {
+                        let mut stack = BTreeSet::new();
+                        scan.link_target(&link.target, origin, &mut stack, 0);
+                        for step in &link.action_next {
+                            scan.action_step(step, origin, &mut stack, 1);
+                        }
+                        for item in &link.additional_actions {
+                            scan.annotation_action(&item.action, origin, &mut stack, 1);
+                        }
+                    }
+                    MarkRef::Annotation(annotation) => {
+                        let mut stack = BTreeSet::new();
+                        for action in &annotation.actions {
+                            scan.annotation_action(action, origin, &mut stack, 0);
+                        }
+                        for item in &annotation.additional_actions {
+                            scan.annotation_action(&item.action, origin, &mut stack, 0);
+                        }
+                    }
+                }
+            }
+            for outline in &self.page.pdf_links.outlines {
+                scan.outline(outline, outline.origin.unwrap_or(default_origin));
+            }
+            if let Some(catalog) = &self.pdf_catalog {
+                let origin = catalog.open_action_origin.unwrap_or(default_origin);
+                scan.catalog(catalog.open_action.as_ref(), origin);
+            }
+            scan.missing
+        };
+        // pdfTeX warns while emitting the newest-first /Threads array.
+        for (key, origin) in missing.into_iter().rev() {
+            let label = match &key {
+                PdfThreadKey::Named(name) => {
+                    format!("name{{{}}}", String::from_utf8_lossy(name))
+                }
+                PdfThreadKey::Numeric(number) => format!("num{number}"),
+            };
+            self.queue_execution_warning(
+                origin,
+                format!(
+                    "PDF thread destination {label} has been referenced but does not exist, replaced by a fixed one"
+                ),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+struct ThreadFallbackScan<'a> {
+    native: BTreeSet<PdfThreadKey>,
+    source_objects: &'a BTreeMap<u32, &'a PdfObject>,
+    missing: Vec<(PdfThreadKey, Origin)>,
+    missing_indices: BTreeMap<PdfThreadKey, usize>,
+}
+
+impl ThreadFallbackScan<'_> {
+    fn record_action(&mut self, action: &PdfThreadAction, origin: Origin) {
+        if action.file.is_some() {
+            return;
+        }
+        let key = match &action.destination {
+            PdfThreadDestination::Named(name) => PdfThreadKey::Named(name.clone()),
+            PdfThreadDestination::Numeric(number) => PdfThreadKey::Numeric(*number),
+            PdfThreadDestination::Object(_) => return,
+        };
+        if self.native.contains(&key) || self.missing_indices.contains_key(&key) {
+            return;
+        }
+        let index = self.missing.len();
+        self.missing_indices.insert(key.clone(), index);
+        self.missing.push((key, origin));
+    }
+
+    fn link_target(
+        &mut self,
+        target: &PdfLinkTarget,
+        origin: Origin,
+        stack: &mut BTreeSet<u32>,
+        depth: usize,
+    ) {
+        if depth > 16 {
+            return;
+        }
+        match target {
+            PdfLinkTarget::Thread(action) => self.record_action(action, origin),
+            PdfLinkTarget::ActionObject(source) => {
+                self.source_action(*source, origin, stack, depth + 1);
+            }
+            _ => {}
+        }
+    }
+
+    fn parsed_action(
+        &mut self,
+        action: &PdfAction,
+        origin: Origin,
+        stack: &mut BTreeSet<u32>,
+        depth: usize,
+    ) {
+        if depth > 16 {
+            return;
+        }
+        self.link_target(&action.target, origin, stack, depth);
+        for step in &action.next {
+            self.action_step(step, origin, stack, depth + 1);
+        }
+    }
+
+    fn action_step(
+        &mut self,
+        step: &PdfActionStep,
+        origin: Origin,
+        stack: &mut BTreeSet<u32>,
+        depth: usize,
+    ) {
+        if depth > 16 {
+            return;
+        }
+        match step {
+            PdfActionStep::Inline(action) => self.parsed_action(action, origin, stack, depth),
+            PdfActionStep::Object(source) => {
+                self.source_action(*source, origin, stack, depth + 1);
+            }
+        }
+    }
+
+    fn source_action(
+        &mut self,
+        source: u32,
+        origin: Origin,
+        stack: &mut BTreeSet<u32>,
+        depth: usize,
+    ) {
+        if depth > 16 || !stack.insert(source) {
+            return;
+        }
+        if let Some(object) = self.source_objects.get(&source)
+            && let Ok(action) = object.action()
+        {
+            self.parsed_action(&action, origin, stack, depth);
+        }
+        stack.remove(&source);
+    }
+
+    fn annotation_action(
+        &mut self,
+        action: &PdfAnnotationAction,
+        origin: Origin,
+        stack: &mut BTreeSet<u32>,
+        depth: usize,
+    ) {
+        match action {
+            PdfAnnotationAction::Direct(action) => {
+                self.parsed_action(action, origin, stack, depth);
+            }
+            PdfAnnotationAction::Object(source) => {
+                self.source_action(*source, origin, stack, depth + 1);
+            }
+        }
+    }
+
+    fn outline(&mut self, outline: &PdfOutline, origin: Origin) {
+        if let PdfOutlineTarget::Thread(action) = &outline.target {
+            self.record_action(action, origin);
+        }
+        let mut stack = BTreeSet::new();
+        for step in &outline.action_next {
+            self.action_step(step, origin, &mut stack, 1);
+        }
+    }
+
+    fn catalog(&mut self, action: Option<&crate::pdf_catalog::OpenAction>, origin: Origin) {
+        use crate::pdf_catalog::OpenAction;
+        let Some(action) = action else {
+            return;
+        };
+        let mut stack = BTreeSet::new();
+        match action {
+            OpenAction::Action { action, .. } => {
+                self.parsed_action(action, origin, &mut stack, 0);
+            }
+            OpenAction::ActionObject(source) => {
+                self.source_action(*source, origin, &mut stack, 0);
+            }
+            OpenAction::GoToSource { next, .. } => {
+                for step in next {
+                    self.action_step(step, origin, &mut stack, 0);
+                }
+            }
+            OpenAction::Page { .. }
+            | OpenAction::Named(_)
+            | OpenAction::Numeric(_)
+            | OpenAction::PageSource { .. } => {}
+        }
     }
 }
 

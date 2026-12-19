@@ -120,6 +120,7 @@ pub struct PdfCatalog {
     pub metadata: Option<MetadataRef>,
     pub page_labels: Option<Vec<PageLabel>>,
     pub open_action: Option<OpenAction>,
+    pub(crate) open_action_origin: Option<Origin>,
     pub optional_content: Option<PdfOcPropertiesSource>,
     pub acro_form: Option<PdfAcroFormSource>,
     direct: Vec<Dictionary<SourceRef>>,
@@ -769,6 +770,7 @@ impl PdfCatalog {
                         self.require(PdfVersion::V2_0);
                     }
                     self.open_action = Some(action);
+                    self.open_action_origin = Some(origin);
                     continue;
                 }
                 (b"OCProperties", Value::Dict(properties)) => {

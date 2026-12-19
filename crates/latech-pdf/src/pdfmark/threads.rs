@@ -92,6 +92,7 @@ impl ThreadTable {
         let key = match &action.destination {
             PdfThreadDestination::Named(name) => PdfThreadKey::Named(name.clone()),
             PdfThreadDestination::Numeric(number) => PdfThreadKey::Numeric(*number),
+            PdfThreadDestination::Object(_) => return Ok(()),
         };
         if self.indices.contains_key(&key) {
             return Ok(());
@@ -185,10 +186,13 @@ impl ThreadTable {
                         bead.page_index + 1
                     )
                 })?;
+                body.extend_from_slice(b"<<");
+                if bead_index == 0 {
+                    put!(body, " /T {} 0 R", entry.id);
+                }
                 put!(
                     body,
-                    "<< /T {} 0 R /V {previous} 0 R /N {following} 0 R /P {page_id} 0 R /R ",
-                    entry.id
+                    " /V {previous} 0 R /N {following} 0 R /P {page_id} 0 R /R "
                 );
                 if let Some(rect_id) = bead.rect_id {
                     put!(body, "{rect_id} 0 R");

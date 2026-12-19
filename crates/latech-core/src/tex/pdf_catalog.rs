@@ -125,6 +125,9 @@ impl TexEngine<'_> {
                 .source_map
                 .error(origin, r"duplicate \pdfcatalog openaction"));
         }
+        if catalog.open_action.is_some() && catalog.open_action_origin.is_none() {
+            catalog.open_action_origin = Some(origin);
+        }
         if let Some(metadata) = catalog.metadata {
             self.retain_special_trace(metadata.origin, origin)?;
         }

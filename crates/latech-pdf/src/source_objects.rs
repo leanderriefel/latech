@@ -9,8 +9,8 @@ use latech_core::pdf_objects::{LiteralResource, PdfEntries, PdfObject};
 use latech_core::{
     CompileError, Origin, PdfAction, PdfActionStep, PdfActionStructureDestination,
     PdfAnnotationAction, PdfLinkSubtype, PdfLinkTarget, PdfObjectCompression, PdfRemoteDestination,
-    PdfRemoteFile, ShippedForm, ShippedItem, ShippedPage, ShippedPdfMark, ShippedPdfObject,
-    SourceImage, TexEngine,
+    PdfRemoteFile, PdfThreadDestination, ShippedForm, ShippedItem, ShippedPage, ShippedPdfMark,
+    ShippedPdfObject, SourceImage, TexEngine,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -402,6 +402,12 @@ fn target_references(target: &PdfLinkTarget, out: &mut Vec<u32>) {
         PdfLinkTarget::Thread(action) => {
             if let Some(PdfRemoteFile::Object(source)) = &action.file {
                 out.push(*source);
+            }
+            if let PdfThreadDestination::Object(source) = &action.destination {
+                out.push(*source);
+            }
+            if let Some(source) = action.bead {
+                out.push(source);
             }
         }
     }

@@ -587,13 +587,6 @@ fn write_action_dict(
     Ok(())
 }
 
-fn thread_action_key(action: &PdfThreadAction) -> PdfThreadKey {
-    match &action.destination {
-        PdfThreadDestination::Named(name) => PdfThreadKey::Named(name.clone()),
-        PdfThreadDestination::Numeric(number) => PdfThreadKey::Numeric(*number),
-    }
-}
-
 fn write_thread_action(
     out: &mut Vec<u8>,
     action: &PdfThreadAction,
@@ -625,13 +618,29 @@ fn write_thread_action(
         }
         PdfThreadDestination::Numeric(number) => {
             if action.file.is_some() {
-                return Err("PDF Thread action file cannot use a numeric thread".into());
+                put!(out, "{number}");
+            } else {
+                let id = threads
+                    .id_for(&PdfThreadKey::Numeric(*number))
+                    .ok_or_else(|| format!("undefined PDF article thread num{number}"))?;
+                put!(out, "{id} 0 R");
             }
-            let id = threads
-                .id_for(&PdfThreadKey::Numeric(*number))
-                .ok_or_else(|| format!("undefined PDF article thread num{number}"))?;
+        }
+        PdfThreadDestination::Object(source) => {
+            if action.file.is_some() {
+                return Err(
+                    "PDF Thread action file cannot use an indirect local thread reference".into(),
+                );
+            }
+            validate_thread_object(*source, objects, "")?;
+            let id = objects.resolve(*source)?;
             put!(out, "{id} 0 R");
         }
+    }
+    if let Some(bead) = action.bead {
+        validate_bead_object(bead, objects, "")?;
+        let id = objects.resolve(bead)?;
+        put!(out, " /B {id} 0 R");
     }
     Ok(())
 }
@@ -1014,6 +1023,26 @@ fn validate_file_spec(
         .map_err(|error| format!("PDF FileSpec reference {source} 0 R: {error}"))
 }
 
+fn validate_thread_object(
+    source: u32,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    source_pdf_object(source, objects)
+        .and_then(|object| object.thread())
+        .map_err(|error| format!("{prefix}PDF thread object reference {source} 0 R: {error}"))
+}
+
+fn validate_bead_object(
+    source: u32,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    source_pdf_object(source, objects)
+        .and_then(|object| object.bead())
+        .map_err(|error| format!("{prefix}PDF bead object reference {source} 0 R: {error}"))
+}
+
 fn validate_submit_form_file(
     source: u32,
     objects: &crate::source_objects::NumberedObjects<'_>,
@@ -1249,21 +1278,35 @@ fn validate_parsed_action(
             if let Some(PdfRemoteFile::Object(source)) = &action.file {
                 validate_file_spec(*source, objects)?;
             }
-            if action.file.is_some() {
-                if matches!(action.destination, PdfThreadDestination::Numeric(_)) {
-                    return Err(format!(
-                        "{prefix}PDF Thread action file cannot use a numeric thread"
-                    ));
-                }
-            } else if threads.id_for(&thread_action_key(action)).is_none() {
-                return Err(format!(
-                    "{prefix}undefined PDF article thread {}",
-                    match &action.destination {
-                        PdfThreadDestination::Named(name) =>
-                            format!("name{:?}", String::from_utf8_lossy(name)),
-                        PdfThreadDestination::Numeric(number) => format!("num{number}"),
+            match &action.destination {
+                PdfThreadDestination::Named(name) => {
+                    if action.file.is_none()
+                        && threads.id_for(&PdfThreadKey::Named(name.clone())).is_none()
+                    {
+                        return Err(format!(
+                            "{prefix}undefined PDF article thread name{:?}",
+                            String::from_utf8_lossy(name)
+                        ));
                     }
-                ));
+                }
+                PdfThreadDestination::Numeric(number) => {
+                    if action.file.is_none()
+                        && threads.id_for(&PdfThreadKey::Numeric(*number)).is_none()
+                    {
+                        return Err(format!("{prefix}undefined PDF article thread num{number}"));
+                    }
+                }
+                PdfThreadDestination::Object(source) => {
+                    if action.file.is_some() {
+                        return Err(format!(
+                            "{prefix}PDF Thread action file cannot use an indirect local thread reference"
+                        ));
+                    }
+                    validate_thread_object(*source, objects, &prefix)?;
+                }
+            }
+            if let Some(bead) = action.bead {
+                validate_bead_object(bead, objects, &prefix)?;
             }
         }
         PdfLinkTarget::ActionObject(_) => {

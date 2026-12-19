@@ -338,7 +338,7 @@ first page, matching pdfTeX.
 pages, with the current `\pdflinkmargin`. Supported actions include named,
 numeric and local page jumps (`goto name{target}`, `goto num number` and
 `goto page number {view}`), HTTP, HTTPS and mail links, and article-thread
-actions (`thread [file {path}] name{target}` and `thread num number`). Numeric references
+actions (`thread [file {path}] name{target}` and `thread [file {path}] num number`). Numeric references
 accept positive 32-bit TeX integers up to 2147483647; a missing reference
 warns and becomes a shared fixed `/Fit` destination on the first page,
 matching pdfTeX. `goto page` accepts a positive one-based TeX page number and
@@ -442,14 +442,21 @@ action reference and action `/F` references to their final PDF object numbers.
 The referenced action object must be a bounded `/GoTo`, `/URI`, `/Named`,
 `/GoToR`, `/Launch`, `/JavaScript`, `/SetOCGState`, `/ResetForm`, `/SubmitForm`
 or `/Thread` dictionary. A `/Thread` action requires `/S /Thread` and `/D` as
-a nonempty thread name string, plus optional `/F` as a nonempty remote PDF
-file string or generation-zero FileSpec reference. Native numeric thread
-actions reference an emitted thread dictionary for `/D`; `/D` indirect thread
-references and `/B` bead references written by users are rejected, and the
-primitive `thread file{...} num number` form is rejected. A missing
-local named or numeric thread reference creates a fixed single-bead fallback
-thread covering the first page MediaBox, while a remote `/F` named action does
-not require a local thread. Local `/GoTo` dictionaries support named destinations,
+a nonempty thread name string, a positive numeric identifier up to 268435455
+with `/F`, or a generation-zero indirect reference to an emitted source thread
+dictionary. A local numeric thread references its emitted thread dictionary;
+remote actions accept `/F` as a nonempty remote PDF file string or
+generation-zero FileSpec reference. Optional `/B` is a generation-zero indirect
+reference to an emitted source bead dictionary. The writer validates thread
+objects (dictionary with optional `/Type /Thread` and a generation-zero `/F`
+first-bead reference) and bead objects (dictionary with optional `/Type /Bead`,
+generation-zero `/V`, `/N` and `/P` references, and a four-number `/R` array or
+generation-zero array reference), preserves and relocates both forms, and
+accepts the `thread file{...} num number` primitive form, emitting pdfTeX's
+remote numeric `/D` integer. A missing local named or numeric thread reference
+creates a fixed single-bead fallback thread covering the first page MediaBox
+and logs a warning naming the missing destination once, while a remote `/F`
+action or indirect thread reference does not require a local thread. Local `/GoTo` dictionaries support named destinations,
 page-reference arrays, and inline or indirect `/SD` structure destinations;
 `/URI` actions require an ASCII HTTP, HTTPS or mailto URI; `/Named` actions
 accept the four bounded viewer commands; `/GoToR` and `/Launch` actions are
@@ -473,8 +480,8 @@ arbitrary other actions and conflicting actions are rejected.
 
 `\pdfoutline` bookmarks and `\pdfcatalog openaction` accept `goto page number
 {view}`, `goto num number` and named targets. `\pdfoutline` also accepts
-`thread [file {path}] name{target}` and `thread num number` article-thread
-actions, and a user action dictionary as
+`thread [file {path}] name{target}` and `thread [file {path}] num number`
+article-thread actions, and a user action dictionary as
 `\pdfoutline user{<< ... >>} count n {title}`, where the dictionary is a bounded
 `/GoTo`, `/URI`, `/Named`, `/GoToR`, `/Launch`, `/JavaScript`, `/SetOCGState`,
 `/ResetForm`, `/SubmitForm` or `/Thread` action, with the same optional `/Next`
@@ -672,14 +679,19 @@ attribute dictionary supplied wins, while a bead without `attr{}` leaves
 earlier attributes in place. Indirect references inside attributes are
 relocated through source object renumbering. Beads with the same identifier are
 linked in creation order in circular `/V` and `/N` chains with `/T`, `/P` and
-`/R` records; each page with native beads gets a `/B` array of those bead
+`/R` records; `/T` is emitted only on the first bead of each chain, matching
+pdfTeX. Each page with native beads gets a `/B` array of those bead
 references, and the catalog gets a `/Threads` array of thread dictionaries
 (newest thread first). Native bead `/R` rectangles are separate indirect arrays
 while fallback fixed beads keep their `/R` inline, matching pdfTeX's object
 forms. Fallback fixed beads created for unresolved thread actions are catalog
-entries and are not added to the page `/B` array, matching pdfTeX.
-Article-thread primitives require PDF output and recapture older formats to
-enable the new primitives and parameter.
+entries and are not added to the page `/B` array, matching pdfTeX. Each missing
+local thread reference logs `PDF thread destination name{...}` or
+`PDF thread destination num...` with `has been referenced but does not exist,
+replaced by a fixed one` once, in reverse creation order; remote file and
+indirect thread actions do not create fallback threads. Article-thread
+primitives require PDF output and recapture older formats to enable the new
+primitives and parameter.
 
 `\pdfinfo` supplies document information, including Unicode strings, explicit
 dates and the trapped flag. Later calls replace earlier values for the same

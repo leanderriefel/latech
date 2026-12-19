@@ -1240,6 +1240,33 @@ fn thread_actions_parse_and_validate_bounded_dictionaries() {
         Some(super::links::PdfRemoteFile::Direct(ref file)) if file.as_ref() == b"other.pdf"
     ));
 
+    let action =
+        super::links::action_dictionary(b"<< /S /Thread /D 7 0 R /B 9 0 R >>", &mut budget)
+            .unwrap();
+    let PdfLinkTarget::Thread(thread) = action.target else {
+        panic!("expected an indirect Thread action");
+    };
+    assert!(matches!(
+        thread.destination,
+        PdfThreadDestination::Object(7)
+    ));
+    assert_eq!(thread.bead, Some(9));
+
+    let action =
+        super::links::action_dictionary(b"<< /S /Thread /F (remote.pdf) /D 12 >>", &mut budget)
+            .unwrap();
+    let PdfLinkTarget::Thread(thread) = action.target else {
+        panic!("expected a remote numeric Thread action");
+    };
+    assert!(matches!(
+        thread.destination,
+        PdfThreadDestination::Numeric(12)
+    ));
+    assert!(matches!(
+        thread.file,
+        Some(super::links::PdfRemoteFile::Direct(ref file)) if file.as_ref() == b"remote.pdf"
+    ));
+
     for (dictionary, expected) in [
         (
             b"<< /S /Thread >>".as_slice(),
@@ -1250,12 +1277,20 @@ fn thread_actions_parse_and_validate_bounded_dictionaries() {
             "PDF Thread action /D requires a non-empty string",
         ),
         (
-            b"<< /S /Thread /D 7 0 R >>",
-            "PDF Thread action /D indirect thread references are unsupported",
+            b"<< /S /Thread /D 0 /F (remote.pdf) >>",
+            "PDF Thread action /D numeric identifier must be in 1..=268435455",
+        ),
+        (
+            b"<< /S /Thread /D 268435456 /F (remote.pdf) >>",
+            "PDF Thread action /D numeric identifier must be in 1..=268435455",
         ),
         (
             b"<< /S /Thread /D 7 >>",
             "PDF Thread action /D requires a non-empty string or indirect thread reference",
+        ),
+        (
+            b"<< /S /Thread /D 7 0 R /F (remote.pdf) >>",
+            "PDF Thread action /F cannot use an indirect local thread reference",
         ),
         (
             b"<< /S /Thread /D (alpha) /F () >>",
@@ -1266,8 +1301,12 @@ fn thread_actions_parse_and_validate_bounded_dictionaries() {
             "PDF Thread action /F reference requires generation zero",
         ),
         (
-            b"<< /S /Thread /D (alpha) /B 7 0 R >>",
-            "PDF Thread action /B bead references are unsupported",
+            b"<< /S /Thread /D (alpha) /B (bead) >>",
+            "PDF Thread action /B requires an indirect bead reference",
+        ),
+        (
+            b"<< /S /Thread /D (alpha) /B 7 1 R >>",
+            "PDF Thread action /B reference requires generation zero",
         ),
         (
             b"<< /S /Thread /D (alpha) /Bogus 1 >>",
