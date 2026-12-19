@@ -10,6 +10,8 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 
 const MAX_ACRO_FORM_FIELDS: usize = 4096;
+const MAX_ACRO_FORM_XFA_PACKETS: usize = 64;
+const MAX_ACRO_FORM_XFA_NAME_BYTES: usize = 255;
 
 mod ocg;
 pub use ocg::{
@@ -169,13 +171,28 @@ pub struct PdfAcroForm {
     pub need_appearances: Option<bool>,
     pub sig_flags: Option<u32>,
     pub quadding: Option<u32>,
+    pub xfa: Option<PdfAcroFormXfa>,
 }
 
 #[derive(Clone, Debug)]
 pub enum PdfAcroFormFields {
-    /// Generation-zero references to emitted field/widget annotations.
+    /// Generation-zero references to emitted field/widget objects.
     Direct(Vec<u32>),
     /// Generation-zero reference to an emitted source array object.
+    Object(u32),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PdfAcroFormXfaPacket {
+    pub name: Rc<[u8]>,
+    pub stream: u32,
+}
+
+#[derive(Clone, Debug)]
+pub enum PdfAcroFormXfa {
+    /// Direct array of name/stream pairs.
+    Packets(Vec<PdfAcroFormXfaPacket>),
+    /// Generation-zero reference to an emitted XFA stream or packet array.
     Object(u32),
 }
 
@@ -499,6 +516,7 @@ pub(super) fn parse_acro_form(
     let mut need_appearances = None;
     let mut sig_flags = None;
     let mut quadding = None;
+    let mut xfa = None;
     for (key, value) in dictionary.entries() {
         match (key.as_ref(), value) {
             (b"Fields", Value::Array(values)) => {
@@ -556,6 +574,9 @@ pub(super) fn parse_acro_form(
                 quadding = Some(*value as u32);
             }
             (b"Q", _) => return Err("PDF AcroForm /Q requires 0, 1 or 2".into()),
+            (b"XFA", value) => {
+                xfa = Some(parse_acro_form_xfa(value, "PDF AcroForm /XFA")?);
+            }
             _ => {
                 return Err(format!(
                     "unsupported or invalid PDF AcroForm entry /{}",
@@ -573,7 +594,64 @@ pub(super) fn parse_acro_form(
         need_appearances,
         sig_flags,
         quadding,
+        xfa,
     })
+}
+
+pub(super) fn parse_acro_form_xfa(value: &Value, field: &str) -> PdfResult<PdfAcroFormXfa> {
+    match value {
+        Value::Array(values) => Ok(PdfAcroFormXfa::Packets(parse_acro_form_xfa_packets(
+            values, field,
+        )?)),
+        Value::Ref(reference) => Ok(PdfAcroFormXfa::Object(source_object_ref(
+            *reference,
+            &format!("{field} reference"),
+        )?)),
+        _ => Err(format!(
+            "{field} requires a stream reference or an array of name/stream pairs"
+        )),
+    }
+}
+
+pub(super) fn parse_acro_form_xfa_packets(
+    values: &[Value],
+    field: &str,
+) -> PdfResult<Vec<PdfAcroFormXfaPacket>> {
+    let (pairs, tail) = values.as_chunks::<2>();
+    if pairs.is_empty() || pairs.len() > MAX_ACRO_FORM_XFA_PACKETS || !tail.is_empty() {
+        return Err(format!(
+            "{field} requires 1..={MAX_ACRO_FORM_XFA_PACKETS} name/stream pairs"
+        ));
+    }
+    let mut packets = Vec::with_capacity(pairs.len());
+    let mut names = BTreeSet::new();
+    for [name, stream] in pairs {
+        let Value::String(name) = name else {
+            return Err(format!("{field} packet names require strings"));
+        };
+        if name.is_empty() || name.len() > MAX_ACRO_FORM_XFA_NAME_BYTES || name.contains(&0) {
+            return Err(format!(
+                "{field} packet names must contain 1..={MAX_ACRO_FORM_XFA_NAME_BYTES} bytes without NUL"
+            ));
+        }
+        if !names.insert(Rc::clone(name)) {
+            return Err(format!(
+                "{field} repeats packet name {:?}",
+                String::from_utf8_lossy(name)
+            ));
+        }
+        let Value::Ref(reference) = stream else {
+            return Err(format!(
+                "{field} packet streams require indirect references"
+            ));
+        };
+        let stream = source_object_ref(*reference, &format!("{field} packet reference"))?;
+        packets.push(PdfAcroFormXfaPacket {
+            name: Rc::clone(name),
+            stream,
+        });
+    }
+    Ok(packets)
 }
 
 const ACRO_FORM_RESOURCE_CATEGORIES: &[&[u8]] = &[
@@ -846,9 +924,11 @@ impl PdfCatalog {
                     if self.acro_form.is_some() {
                         return Err(duplicate());
                     }
-                    self.acro_form = Some(PdfAcroFormSource::Direct(Box::new(parse_acro_form(
-                        form, budget,
-                    )?)));
+                    let form = parse_acro_form(form, budget)?;
+                    if form.xfa.is_some() {
+                        self.require(PdfVersion::V1_5);
+                    }
+                    self.acro_form = Some(PdfAcroFormSource::Direct(Box::new(form)));
                     continue;
                 }
                 (b"AcroForm", Value::Ref(reference)) => {

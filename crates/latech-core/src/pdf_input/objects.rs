@@ -63,6 +63,22 @@ pub enum DestinationObject {
     },
 }
 
+/// A non-widget AcroForm field dictionary referenced by a field tree.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PdfAcroFormField {
+    pub partial_name: Option<Rc<[u8]>>,
+    pub field_type: Option<Rc<[u8]>>,
+    pub parent: Option<u32>,
+    pub kids: Vec<u32>,
+}
+
+/// A validated indirect AcroForm `/XFA` object body.
+#[derive(Clone, Debug)]
+pub enum PdfAcroFormXfaObject {
+    Stream,
+    Packets(Vec<u32>),
+}
+
 /// A remote destination object body: a named destination string or a
 /// `[<page-index> <view>]` array.
 #[derive(Clone, Debug)]
@@ -326,11 +342,21 @@ impl PdfObject {
 
     /// Minimum PDF version required by this object's own dictionary entries.
     pub fn minimum_version(&self) -> Option<crate::PdfVersion> {
+        self.version_requirement().map(|(version, _)| version)
+    }
+
+    /// Minimum PDF version and feature label required by this object body.
+    pub fn version_requirement(&self) -> Option<(crate::PdfVersion, &'static str)> {
         match &self.body {
             Body::Plain(Value::Dict(dictionary))
                 if dictionary.is_name(b"Type", b"OCMD") && dictionary.get(b"VE").is_some() =>
             {
-                Some(crate::PdfVersion::V1_6)
+                Some((crate::PdfVersion::V1_6, "PDF optional content /VE"))
+            }
+            Body::Plain(Value::Dict(dictionary))
+                if dictionary.get(b"Fields").is_some() && dictionary.get(b"XFA").is_some() =>
+            {
+                Some((crate::PdfVersion::V1_5, "PDF AcroForm /XFA"))
             }
             _ => None,
         }
@@ -436,6 +462,115 @@ impl PdfObject {
     /// Parse an indirect AcroForm `/CO` array object.
     pub fn acro_form_calculation_order(&self) -> Result<Vec<u32>, String> {
         self.acro_form_reference_array("/CO")
+    }
+
+    /// Validate an AcroForm field dictionary body that is not an emitted annotation.
+    pub fn acro_form_field(&self) -> Result<PdfAcroFormField, String> {
+        let Body::Plain(Value::Dict(dictionary)) = &self.body else {
+            return Err("PDF AcroForm field object requires a dictionary".into());
+        };
+        if let Some(kind) = dictionary.get(b"Type") {
+            let valid = matches!(kind, Value::Name(name) if name.as_ref() == b"Annot");
+            if valid {
+                return Err(
+                    "PDF AcroForm field /Type /Annot requires an emitted widget annotation".into(),
+                );
+            }
+            return Err("PDF AcroForm field object must not contain /Type".into());
+        }
+        let partial_name = match dictionary.get(b"T") {
+            None => None,
+            Some(Value::String(name)) if !name.is_empty() => Some(Rc::clone(name)),
+            Some(Value::String(_)) => {
+                return Err("PDF AcroForm field /T requires a nonempty string".into());
+            }
+            Some(_) => return Err("PDF AcroForm field /T requires a string".into()),
+        };
+        let field_type = match dictionary.get(b"FT") {
+            None => None,
+            Some(Value::Name(name)) if matches!(name.as_ref(), b"Btn" | b"Tx" | b"Ch" | b"Sig") => {
+                Some(Rc::clone(name))
+            }
+            Some(Value::Name(_)) => {
+                return Err("PDF AcroForm field /FT requires /Btn, /Tx, /Ch or /Sig".into());
+            }
+            Some(_) => return Err("PDF AcroForm field /FT requires a name".into()),
+        };
+        let parent = match dictionary.get(b"Parent") {
+            None => None,
+            Some(Value::Ref(reference)) if reference.generation == 0 && reference.number != 0 => {
+                Some(reference.number)
+            }
+            Some(_) => {
+                return Err(
+                    "PDF AcroForm field /Parent requires a positive generation-zero reference"
+                        .into(),
+                );
+            }
+        };
+        let kids = match dictionary.get(b"Kids") {
+            None => Vec::new(),
+            Some(Value::Array(values)) => {
+                if values.is_empty() || values.len() > 4096 {
+                    return Err("PDF AcroForm field /Kids requires 1..=4096 references".into());
+                }
+                let mut kids = Vec::with_capacity(values.len());
+                let mut seen = std::collections::BTreeSet::new();
+                for value in values.iter() {
+                    let Value::Ref(reference) = value else {
+                        return Err(
+                            "PDF AcroForm field /Kids entries require indirect references".into(),
+                        );
+                    };
+                    if reference.generation != 0 {
+                        return Err(
+                            "PDF AcroForm field /Kids entry requires generation zero".into()
+                        );
+                    }
+                    if reference.number == 0 {
+                        return Err("PDF AcroForm field /Kids entry must be positive".into());
+                    }
+                    if !seen.insert(reference.number) {
+                        return Err(format!(
+                            "PDF AcroForm field /Kids repeats reference {} 0 R",
+                            reference.number
+                        ));
+                    }
+                    kids.push(reference.number);
+                }
+                kids
+            }
+            Some(_) => return Err("PDF AcroForm field /Kids requires an array".into()),
+        };
+        if partial_name.is_none() && field_type.is_none() && kids.is_empty() {
+            return Err("PDF AcroForm field dictionary requires /T, /FT or /Kids".into());
+        }
+        Ok(PdfAcroFormField {
+            partial_name,
+            field_type,
+            parent,
+            kids,
+        })
+    }
+
+    /// Validate an indirect AcroForm `/XFA` stream or packet-array object.
+    pub fn acro_form_xfa(&self) -> Result<PdfAcroFormXfaObject, String> {
+        match &self.body {
+            Body::Stream { .. } => Ok(PdfAcroFormXfaObject::Stream),
+            Body::Plain(Value::Array(values)) => {
+                let packets = super::catalog::parse_acro_form_xfa_packets(
+                    values,
+                    "PDF AcroForm /XFA object",
+                )?;
+                Ok(PdfAcroFormXfaObject::Packets(
+                    packets.into_iter().map(|packet| packet.stream).collect(),
+                ))
+            }
+            _ => Err(
+                "PDF AcroForm /XFA object requires a stream or an array of name/stream pairs"
+                    .into(),
+            ),
+        }
     }
 
     /// Parse a structure destination array `[<StructElem-ref> <view>]`.

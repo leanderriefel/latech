@@ -11,13 +11,13 @@ use crate::source::allocate_id;
 use crate::source_objects::NumberedObjects;
 use latech_core::pdf_catalog::{
     GoToSourceDestination, OpenAction as NativeAction, PdfAcroForm, PdfAcroFormFields,
-    PdfAcroFormSource, PdfCatalog, PdfOcConfiguration, PdfOcConfigurationSource, PdfOcIntent,
-    PdfOcOrderEntry, PdfOcOrderList, PdfOcProperties, PdfOcPropertiesSource, PdfOcRadioGroups,
-    PdfOcReferenceList, PdfOcUsageApplication, PdfOcUsageList,
+    PdfAcroFormSource, PdfAcroFormXfa, PdfCatalog, PdfOcConfiguration, PdfOcConfigurationSource,
+    PdfOcIntent, PdfOcOrderEntry, PdfOcOrderList, PdfOcProperties, PdfOcPropertiesSource,
+    PdfOcRadioGroups, PdfOcReferenceList, PdfOcUsageApplication, PdfOcUsageList,
 };
-use latech_core::pdf_objects::PdfEntries;
+use latech_core::pdf_objects::{PdfAcroFormXfaObject, PdfEntries};
 use latech_core::{PdfAction, PdfActionStructureDestination};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Write;
 
 pub(crate) use latech_core::pdf_catalog::PageMode;
@@ -477,6 +477,9 @@ impl MarkWriter {
     }
 }
 
+const MAX_ACRO_FORM_TREE_NODES: usize = 4096;
+const MAX_ACRO_FORM_FIELD_DEPTH: usize = 32;
+
 fn encode_acro_form(
     source: &PdfAcroFormSource,
     objects: &NumberedObjects<'_>,
@@ -484,6 +487,7 @@ fn encode_acro_form(
     let prefix = r"\pdfcatalog: /AcroForm ";
     match source {
         PdfAcroFormSource::Direct(form) => {
+            validate_acro_form(form, objects, prefix)?;
             let mut out = Vec::new();
             write_acro_form(&mut out, form, objects, prefix)?;
             Ok(out)
@@ -528,17 +532,217 @@ fn resolve_acro_form_array(
     }
 }
 
-fn validate_acro_form_array(
-    field: &str,
+#[derive(Default)]
+struct AcroFormFieldValidation {
+    active: BTreeSet<u32>,
+    nodes: BTreeMap<u32, Option<bool>>,
+}
+
+fn validate_acro_form_fields(
     values: &[u32],
     objects: &NumberedObjects<'_>,
     prefix: &str,
-) -> Result<(), String> {
+) -> Result<BTreeMap<u32, Option<bool>>, String> {
+    let mut state = AcroFormFieldValidation::default();
     for &source in values {
-        objects
-            .resolve_annotation(source)
-            .map_err(|error| format!("{prefix}{field} {error}"))?;
+        validate_acro_form_field(source, None, objects, prefix, 0, &mut state)?;
     }
+    Ok(state.nodes)
+}
+
+fn validate_acro_form_field(
+    source: u32,
+    expected_parent: Option<u32>,
+    objects: &NumberedObjects<'_>,
+    prefix: &str,
+    depth: usize,
+    state: &mut AcroFormFieldValidation,
+) -> Result<bool, String> {
+    if depth >= MAX_ACRO_FORM_FIELD_DEPTH {
+        return Err(format!(
+            "{prefix}/Fields tree depth exceeds {MAX_ACRO_FORM_FIELD_DEPTH} levels"
+        ));
+    }
+    if state.active.contains(&source) {
+        return Err(format!(
+            "{prefix}/Fields field tree contains a cycle at reference {source} 0 R"
+        ));
+    }
+    if state.nodes.contains_key(&source) {
+        return Err(format!(
+            "{prefix}/Fields repeats field reference {source} 0 R"
+        ));
+    }
+    if state.nodes.len() >= MAX_ACRO_FORM_TREE_NODES {
+        return Err(format!(
+            "{prefix}/Fields exceeds {MAX_ACRO_FORM_TREE_NODES} field tree nodes"
+        ));
+    }
+    state.active.insert(source);
+    state.nodes.insert(source, None);
+    let result = (|| {
+        if objects.is_annotation(source) {
+            validate_acro_form_parent(
+                source,
+                expected_parent,
+                objects.annotation_parent(source),
+                prefix,
+            )?;
+            return Ok(true);
+        }
+        let missing = || {
+            format!(
+                "{prefix}PDF reference {source} 0 R does not describe an emitted annotation or field dictionary"
+            )
+        };
+        let object = objects.source_object(source).ok_or_else(missing)?;
+        let field = match object.acro_form_field() {
+            Ok(field) => field,
+            Err(error) if error == "PDF AcroForm field object requires a dictionary" => {
+                return Err(missing());
+            }
+            Err(error) => {
+                return Err(format!(
+                    "{prefix}PDF reference {source} 0 R does not describe a valid field dictionary: {error}"
+                ));
+            }
+        };
+        validate_acro_form_parent(source, expected_parent, field.parent, prefix)?;
+        for &kid in &field.kids {
+            validate_acro_form_field(kid, Some(source), objects, prefix, depth + 1, state)?;
+        }
+        Ok(field.kids.is_empty())
+    })();
+    state.active.remove(&source);
+    match result {
+        Ok(terminal) => {
+            state.nodes.insert(source, Some(terminal));
+            Ok(terminal)
+        }
+        Err(error) => {
+            state.nodes.remove(&source);
+            Err(error)
+        }
+    }
+}
+
+fn validate_acro_form_parent(
+    source: u32,
+    expected: Option<u32>,
+    actual: Option<u32>,
+    prefix: &str,
+) -> Result<(), String> {
+    match (expected, actual) {
+        (None, None) => Ok(()),
+        (None, Some(parent)) => Err(format!(
+            "{prefix}/Fields top-level reference {source} 0 R must not have /Parent {parent} 0 R"
+        )),
+        (Some(parent), None) => Err(format!(
+            "{prefix}/Fields child field {source} 0 R requires /Parent {parent} 0 R"
+        )),
+        (Some(expected), Some(actual)) if expected == actual => Ok(()),
+        (Some(expected), Some(actual)) => Err(format!(
+            "{prefix}/Fields child field {source} 0 R /Parent {actual} 0 R does not match containing field {expected} 0 R"
+        )),
+    }
+}
+
+fn validate_acro_form_calculation_order(
+    order: &[u32],
+    fields: &BTreeMap<u32, Option<bool>>,
+    objects: &NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    for &source in order {
+        let Some(Some(terminal)) = fields.get(&source) else {
+            if !objects.is_annotation(source) {
+                let valid = objects
+                    .source_object(source)
+                    .and_then(|object| object.acro_form_field().ok())
+                    .is_some();
+                if !valid {
+                    return Err(format!(
+                        "{prefix}/CO reference {source} 0 R does not describe an emitted annotation or field dictionary"
+                    ));
+                }
+            }
+            return Err(format!(
+                "{prefix}/CO field reference {source} 0 R is not in the /Fields tree"
+            ));
+        };
+        if !terminal {
+            return Err(format!(
+                "{prefix}/CO entry {source} 0 R must reference a terminal field"
+            ));
+        }
+        objects
+            .resolve(source)
+            .map_err(|error| format!("{prefix}/CO {error}"))?;
+    }
+    Ok(())
+}
+
+fn validate_acro_form_xfa(
+    xfa: &PdfAcroFormXfa,
+    objects: &NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    match xfa {
+        PdfAcroFormXfa::Packets(packets) => {
+            for (index, packet) in packets.iter().enumerate() {
+                validate_acro_form_xfa_stream(
+                    packet.stream,
+                    objects,
+                    prefix,
+                    &format!("/XFA packet {index}"),
+                )?;
+            }
+        }
+        PdfAcroFormXfa::Object(source) => {
+            let object = objects.source_object(*source).ok_or_else(|| {
+                format!("{prefix}/XFA reference {source} 0 R has no emitted source PDF object")
+            })?;
+            match object
+                .acro_form_xfa()
+                .map_err(|error| format!("{prefix}/XFA reference {source} 0 R: {error}"))?
+            {
+                PdfAcroFormXfaObject::Stream => {}
+                PdfAcroFormXfaObject::Packets(streams) => {
+                    for (index, stream) in streams.into_iter().enumerate() {
+                        validate_acro_form_xfa_stream(
+                            stream,
+                            objects,
+                            prefix,
+                            &format!("/XFA reference {source} 0 R packet {index}"),
+                        )?;
+                    }
+                }
+            }
+            objects
+                .resolve(*source)
+                .map_err(|error| format!("{prefix}/XFA reference {source} 0 R: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_acro_form_xfa_stream(
+    stream: u32,
+    objects: &NumberedObjects<'_>,
+    prefix: &str,
+    label: &str,
+) -> Result<(), String> {
+    let object = objects.source_object(stream).ok_or_else(|| {
+        format!("{prefix}{label} reference {stream} 0 R does not describe an emitted PDF stream")
+    })?;
+    if !object.is_stream() {
+        return Err(format!(
+            "{prefix}{label} reference {stream} 0 R does not describe an emitted PDF stream"
+        ));
+    }
+    objects
+        .resolve(stream)
+        .map_err(|error| format!("{prefix}{label} reference {stream} 0 R: {error}"))?;
     Ok(())
 }
 
@@ -578,10 +782,13 @@ fn validate_acro_form(
     prefix: &str,
 ) -> Result<(), String> {
     let fields = resolve_acro_form_array("/Fields", &form.fields, objects, prefix)?;
-    validate_acro_form_array("/Fields", &fields, objects, prefix)?;
+    let tree = validate_acro_form_fields(&fields, objects, prefix)?;
     if let Some(order) = &form.calculation_order {
         let order = resolve_acro_form_array("/CO", order, objects, prefix)?;
-        validate_acro_form_array("/CO", &order, objects, prefix)?;
+        validate_acro_form_calculation_order(&order, &tree, objects, prefix)?;
+    }
+    if let Some(xfa) = &form.xfa {
+        validate_acro_form_xfa(xfa, objects, prefix)?;
     }
     if let Some(resources) = &form.default_resources {
         validate_acro_form_resources(resources, objects, prefix)?;
@@ -597,14 +804,13 @@ fn write_acro_form_array(
     prefix: &str,
 ) -> Result<(), String> {
     let resolved = resolve_acro_form_array(field, values, objects, prefix)?;
-    validate_acro_form_array(field, &resolved, objects, prefix)?;
     put!(out, " {field} ");
     match values {
         PdfAcroFormFields::Direct(_) => {
             out.push(b'[');
             for &source in &resolved {
                 let id = objects
-                    .resolve_annotation(source)
+                    .resolve(source)
                     .map_err(|error| format!("{prefix}{field} {error}"))?;
                 put!(out, " {id} 0 R");
             }
@@ -614,6 +820,39 @@ fn write_acro_form_array(
             let id = objects
                 .resolve(*source)
                 .map_err(|error| format!("{prefix}{field} reference {source} 0 R: {error}"))?;
+            put!(out, "{id} 0 R");
+        }
+    }
+    Ok(())
+}
+
+fn write_acro_form_xfa(
+    out: &mut Vec<u8>,
+    xfa: &PdfAcroFormXfa,
+    objects: &NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    out.extend_from_slice(b" /XFA ");
+    match xfa {
+        PdfAcroFormXfa::Packets(packets) => {
+            out.push(b'[');
+            for packet in packets {
+                let id = objects.resolve(packet.stream).map_err(|error| {
+                    format!(
+                        "{prefix}/XFA stream reference {} 0 R: {error}",
+                        packet.stream
+                    )
+                })?;
+                out.push(b' ');
+                string(out, &packet.name);
+                put!(out, " {id} 0 R");
+            }
+            out.extend_from_slice(b" ]");
+        }
+        PdfAcroFormXfa::Object(source) => {
+            let id = objects
+                .resolve(*source)
+                .map_err(|error| format!("{prefix}/XFA reference {source} 0 R: {error}"))?;
             put!(out, "{id} 0 R");
         }
     }
@@ -652,6 +891,9 @@ fn write_acro_form(
     }
     if let Some(quadding) = form.quadding {
         put!(out, " /Q {quadding}");
+    }
+    if let Some(xfa) = &form.xfa {
+        write_acro_form_xfa(out, xfa, objects, prefix)?;
     }
     out.extend_from_slice(b" >>");
     Ok(())

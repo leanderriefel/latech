@@ -573,28 +573,40 @@ version fails with a diagnostic.
 A catalog `/AcroForm` entry accepts a direct dictionary or a generation-zero
 indirect reference to an emitted dictionary. It requires `/Fields` as a
 nonempty direct array of 1 through 4096 unique generation-zero references to
-emitted annotations, or a generation-zero indirect reference to an emitted
-array object with that shape. Optional `/CO` calculation order uses the same
-direct-array or indirect-object forms and unique generation-zero annotation
-references. Optional `/DR` is a direct default resource dictionary with
-`/ExtGState`, `/ColorSpace`, `/Pattern`, `/Shading`, `/XObject`, `/Font` or
-`/Properties` subdictionaries whose values are nonempty names, dictionaries,
-arrays or generation-zero indirect references, plus a `/ProcSet` array of 1
-through 64 nonempty names. Each category dictionary may also be supplied
-through a generation-zero indirect reference to an emitted dictionary with
-that shape. Optional `/DA` is a PDF string, optional `/NeedAppearances` is a
-boolean, optional `/SigFlags` is an integer from 0 through 3 using the PDF
-signature flags for existing signatures and append-only mode, and optional
-`/Q` is 0, 1 or 2 for left, centered or right quadding. The writer validates
-every field and calculation-order reference, each referenced resource category
-dictionary, relocates direct and indirect reference lists and default resource
-references through source object renumbering, and rejects missing, duplicate,
-dangling, malformed or non-annotation entries. This accepts the `/Fields`,
-`/CO`, `/DR`, `/DA` and `/NeedAppearances` shape emitted by hyperref's standard
-form setup and lets real `ocgx2` mouse-trigger Widget annotations and hyperref
-`\begin{Form}` widget links from `\pdfstartlink` register in the catalog
-`/AcroForm`. Separate field trees, `/XFA` and hierarchical field dictionaries
-remain bounded out.
+emitted annotations or field dictionaries, or a generation-zero indirect
+reference to an emitted array object with that shape. An emitted field
+dictionary may carry `/T` (a nonempty string), `/FT` (`/Btn`, `/Tx`, `/Ch` or
+`/Sig`), `/Parent` and a `/Kids` array of 1 through 4096 unique generation-zero
+field references. The writer walks each `/Fields` tree with a 32-level depth
+limit and a 4096-node total limit. Child `/Parent` links must match their
+containing field, top-level fields must not carry `/Parent`, cycles and
+repeated references are rejected, and emitted widget annotations must not
+declare a mismatched `/Parent`. Optional `/CO` calculation order uses the same
+direct-array or indirect-object forms with unique generation-zero references
+to terminal fields in `/Fields`. Optional `/XFA` accepts a generation-zero
+reference to an emitted stream or an emitted object holding either a stream or
+1 through 64 unique nonempty name/stream pairs, or a direct array of those
+pairs. Packet names contain 1 through 255 bytes without NUL, and packet stream
+references must name emitted PDF streams. `/XFA` requires PDF 1.5. Optional
+`/DR` is a direct default resource dictionary with `/ExtGState`,
+`/ColorSpace`, `/Pattern`, `/Shading`, `/XObject`, `/Font` or `/Properties`
+subdictionaries whose values are nonempty names, dictionaries, arrays or
+generation-zero indirect references, plus a `/ProcSet` array of 1 through 64
+nonempty names. Each category dictionary may also be supplied through a
+generation-zero indirect reference to an emitted dictionary with that shape.
+Optional `/DA` is a PDF string, optional `/NeedAppearances` is a boolean,
+optional `/SigFlags` is an integer from 0 through 3 using the PDF signature
+flags for existing signatures and append-only mode, and optional `/Q` is 0, 1
+or 2 for left, centered or right quadding. The writer validates every field
+tree, calculation-order and XFA reference, each referenced resource category
+dictionary, relocates direct and indirect field, XFA and resource references
+through source object renumbering, and rejects missing, duplicate, dangling or
+malformed entries. This accepts the `/Fields`, `/CO`, `/DR`, `/DA` and
+`/NeedAppearances` shape emitted by hyperref's standard form setup and lets
+real `ocgx2` mouse-trigger Widget annotations and hyperref `\begin{Form}`
+widget links from `\pdfstartlink` register in the catalog `/AcroForm`.
+Hierarchical field trees and XFA packet storage are preserved without
+generating field appearances or processing XFA data.
 
 A page or form `/Properties` resource dictionary can map names to optional
 content groups or optional content membership dictionaries. In a `\pdfliteral`,
@@ -947,8 +959,10 @@ preserve page references and validated opening views. Bookmarks can also
 reference emitted structure elements through indirect or direct `/SE` forms;
 dvips `/OUT` pdfmarks can reference linked named structure elements with
 `/SE {name}`, nested `/Count` bookmarks, and local `/GoTo` action `/SD`
-arrays, while `/GoToR` actions support remote `/SD` identifier arrays. A
-successful build alone cannot certify PDF/UA compliance.
+arrays, while `/GoToR` actions support remote `/SD` identifier arrays. Catalog
+`/AcroForm` field hierarchies and `/XFA` stream or packet-array references are
+validated and relocated. A successful build alone cannot certify PDF/UA
+compliance.
 
 Save this example as `tide.tex` and run `latech build tide.tex`.
 Use `pdfinfo -struct-text tide.pdf` to inspect the heading, paragraph,

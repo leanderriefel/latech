@@ -1499,3 +1499,362 @@ fn submit_form_actions_validate_url_filespecs_fields_flags_and_references() {
         "{error}"
     );
 }
+
+#[test]
+fn acro_form_hierarchy_and_xfa_emit_and_relocate_direct_and_indirect() {
+    let direct = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\pdfpagewidth=200bp \pdfpageheight=100bp
+\pdfobj reserveobjnum \edef\group{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\template{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\datasets{\the\pdflastobj}
+\immediate\pdfobj useobjnum \template stream {<xdp:xdp><template/></xdp:xdp>}
+\immediate\pdfobj useobjnum \datasets stream {<xfa:datasets/>}
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Tx /T (first) /Parent \group\space 0 R}%
+  \xdef\first{\the\pdflastannot}%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Tx /T (second) /Parent \group\space 0 R}%
+  \xdef\second{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+\immediate\pdfobj useobjnum \group {<< /T (group) /FT /Tx /Kids [\first\space 0 R \second\space 0 R] >>}
+\pdfcatalog {/AcroForm <<
+  /Fields [\group\space 0 R]
+  /CO [\second\space 0 R \first\space 0 R]
+  /XFA [ (template) \template\space 0 R (datasets) \datasets\space 0 R ]
+  /NeedAppearances true
+>>}
+\end"#;
+    let pdf = render(direct);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let annotations = annotation_ids(&objects, pages[0]);
+    assert_eq!(annotations.len(), 2, "{annotations:?}");
+    let first = annotations
+        .iter()
+        .copied()
+        .find(|id| objects[id].contains(&format!("/T {}", pdf_hex(b"first"))))
+        .expect("first widget");
+    let second = annotations
+        .iter()
+        .copied()
+        .find(|id| objects[id].contains(&format!("/T {}", pdf_hex(b"second"))))
+        .expect("second widget");
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog");
+    let group = parse_reference_after(catalog, "/Fields [");
+    let template = objects
+        .iter()
+        .find_map(|(&id, body)| body.contains("<xdp:xdp>").then_some(id))
+        .expect("template stream");
+    let datasets = objects
+        .iter()
+        .find_map(|(&id, body)| body.contains("<xfa:datasets/>").then_some(id))
+        .expect("datasets stream");
+    let expected = compact(&format!(
+        "/AcroForm << /Fields [ {group} 0 R ] /CO [ {second} 0 R {first} 0 R ] /NeedAppearances true /XFA [ {} {template} 0 R {} {datasets} 0 R ] >>",
+        pdf_hex(b"template"),
+        pdf_hex(b"datasets"),
+    ));
+    assert!(
+        compact(catalog).contains(&expected),
+        "{catalog}\nmissing {expected}"
+    );
+    let group_body = compact(&objects[&group]);
+    assert!(
+        group_body.contains(&format!("/T {}", pdf_hex(b"group"))),
+        "{group_body}"
+    );
+    assert!(group_body.contains("/FT /Tx"), "{group_body}");
+    assert!(
+        group_body.contains(&format!("{first} 0 R"))
+            && group_body.contains(&format!("{second} 0 R")),
+        "{group_body}"
+    );
+    for id in [first, second] {
+        let body = compact(&objects[&id]);
+        assert!(body.contains(&format!("/Parent {group} 0 R")), "{body}");
+    }
+
+    let indirect_form = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\pdfobj reserveobjnum \edef\template{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\xfa{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\form{\the\pdflastobj}
+\immediate\pdfobj useobjnum \template stream {<xdp:xdp/>}
+\immediate\pdfobj useobjnum \xfa {[ (template) \template\space 0 R ]}
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Tx /T (only)}%
+  \xdef\field{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+\immediate\pdfobj useobjnum \form {<< /Fields [\field\space 0 R] /XFA \xfa\space 0 R /DA (/Helv 10 Tf) >>}
+\pdfcatalog {/AcroForm \form\space 0 R}
+\end"#;
+    let pdf = render(indirect_form);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let annotations = annotation_ids(&objects, pages[0]);
+    assert_eq!(annotations.len(), 1, "{annotations:?}");
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog");
+    let form = parse_reference_after(catalog, "/AcroForm ");
+    let form_body = compact(&objects[&form]);
+    assert!(
+        form_body.contains(&format!("{} 0 R", annotations[0])),
+        "{form_body}"
+    );
+    let xfa = parse_reference_after(&form_body, "/XFA ");
+    assert!(
+        form_body.contains(&format!("/XFA {xfa} 0 R")),
+        "{form_body}"
+    );
+    let xfa_body = compact(&objects[&xfa]);
+    let template = objects
+        .iter()
+        .find_map(|(&id, body)| body.contains("<xdp:xdp/>").then_some(id))
+        .expect("template stream");
+    assert!(
+        xfa_body.contains(&pdf_hex(b"template")) && xfa_body.contains(&format!("{template} 0 R")),
+        "{xfa_body}"
+    );
+
+    let direct_stream_xfa = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\pdfobj reserveobjnum \edef\template{\the\pdflastobj}
+\immediate\pdfobj useobjnum \template stream {<xdp:xdp/>}
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Tx /T (only)}%
+  \xdef\field{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+\pdfcatalog {/AcroForm << /Fields [\field\space 0 R] /XFA \template\space 0 R >>}
+\end"#;
+    let pdf = render(direct_stream_xfa);
+    let objects = parse_pdf_objects(&pdf);
+    let template = objects
+        .iter()
+        .find_map(|(&id, body)| body.contains("<xdp:xdp/>").then_some(id))
+        .expect("template stream");
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog");
+    assert!(
+        compact(catalog).contains(&format!("/XFA {template} 0 R")),
+        "{catalog}"
+    );
+}
+
+#[test]
+fn acro_form_hierarchy_and_xfa_validate_trees_references_and_version() {
+    let missing_parent = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\pdfobj reserveobjnum \edef\parent{\the\pdflastobj}
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Tx /T (child)}%
+  \xdef\child{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+\immediate\pdfobj useobjnum \parent {<< /T (parent) /FT /Tx /Kids [\child\space 0 R] >>}
+\pdfcatalog {/AcroForm << /Fields [\parent\space 0 R] >>}
+\end"#;
+    let error = render_error(missing_parent);
+    assert!(
+        error.contains("/Fields child field") && error.contains("requires /Parent"),
+        "{error}"
+    );
+
+    let parent_mismatch = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\pdfobj reserveobjnum \edef\parent{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\other{\the\pdflastobj}
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Tx /T (child) /Parent \other\space 0 R}%
+  \xdef\child{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+\immediate\pdfobj useobjnum \other {<< /T (other) /FT /Tx >>}
+\immediate\pdfobj useobjnum \parent {<< /T (parent) /FT /Tx /Kids [\child\space 0 R] >>}
+\pdfcatalog {/AcroForm << /Fields [\parent\space 0 R] >>}
+\end"#;
+    let error = render_error(parent_mismatch);
+    assert!(error.contains("does not match containing field"), "{error}");
+
+    let top_level_parent = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Tx /T (field)}%
+  \xdef\field{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+\pdfobj reserveobjnum \edef\parent{\the\pdflastobj}
+\immediate\pdfobj useobjnum \parent {<< /T (parent) /FT /Tx /Parent \field\space 0 R >>}
+\pdfcatalog {/AcroForm << /Fields [\parent\space 0 R] >>}
+\end"#;
+    let error = render_error(top_level_parent);
+    assert!(
+        error.contains("/Fields top-level reference") && error.contains("must not have /Parent"),
+        "{error}"
+    );
+
+    let cycle = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\pdfobj reserveobjnum \edef\a{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\b{\the\pdflastobj}
+\immediate\pdfobj useobjnum \b {<< /T (b) /Parent \a\space 0 R /Kids [\a\space 0 R] >>}
+\immediate\pdfobj useobjnum \a {<< /T (a) /Kids [\b\space 0 R] >>}
+\shipout\hbox{\vrule width 1pt height 1pt}
+\pdfcatalog {/AcroForm << /Fields [\a\space 0 R] >>}
+\end"#;
+    let error = render_error(cycle);
+    assert!(error.contains("cycle"), "{error}");
+
+    for (extra, body, expected) in [
+        (
+            r#"\pdfobj reserveobjnum \edef\parent{\the\pdflastobj}
+\immediate\pdfobj useobjnum \parent {<< /T (parent) /FT /Tx /Kids 1 >>}"#,
+            r#"\pdfcatalog {/AcroForm << /Fields [\parent\space 0 R] >>}"#,
+            "PDF AcroForm field /Kids requires an array",
+        ),
+        (
+            r#"\pdfobj reserveobjnum \edef\parent{\the\pdflastobj}
+\immediate\pdfobj useobjnum \parent {<< /T (parent) /FT /Tx /Kids [] >>}"#,
+            r#"\pdfcatalog {/AcroForm << /Fields [\parent\space 0 R] >>}"#,
+            "PDF AcroForm field /Kids requires 1..=4096 references",
+        ),
+        (
+            r#"\pdfobj reserveobjnum \edef\parent{\the\pdflastobj}
+\immediate\pdfobj useobjnum \parent {<< /T (parent) /FT /Tx /Kids [\field\space 0 R \field\space 0 R] >>}"#,
+            r#"\pdfcatalog {/AcroForm << /Fields [\parent\space 0 R] >>}"#,
+            "PDF AcroForm field /Kids repeats reference",
+        ),
+    ] {
+        let source = format!(
+            r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{{ }}
+\shipout\hbox{{%
+  \pdfannot width 20bp height 10bp depth 0bp {{/Subtype /Widget /FT /Tx /T (field)}}%
+  \xdef\field{{\the\pdflastannot}}%
+  \vrule width 1pt height 1pt}}
+{extra}
+{body}
+\end"#
+        );
+        let error = render_error(&source);
+        assert!(error.contains(expected), "{body}: {error}");
+    }
+
+    let co_parent = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\pdfobj reserveobjnum \edef\parent{\the\pdflastobj}
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Tx /T (child) /Parent \parent\space 0 R}%
+  \xdef\child{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+\immediate\pdfobj useobjnum \parent {<< /T (parent) /FT /Tx /Kids [\child\space 0 R] >>}
+\pdfcatalog {/AcroForm << /Fields [\parent\space 0 R] /CO [\parent\space 0 R] >>}
+\end"#;
+    let error = render_error(co_parent);
+    assert!(
+        error.contains("/CO entry") && error.contains("must reference a terminal field"),
+        "{error}"
+    );
+
+    let co_missing_from_tree = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\pdfobj reserveobjnum \edef\other{\the\pdflastobj}
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Tx /T (field)}%
+  \xdef\field{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+\immediate\pdfobj useobjnum \other {<< /T (other) /FT /Tx >>}
+\pdfcatalog {/AcroForm << /Fields [\field\space 0 R] /CO [\other\space 0 R] >>}
+\end"#;
+    let error = render_error(co_missing_from_tree);
+    assert!(
+        error.contains("/CO field reference") && error.contains("is not in the /Fields tree"),
+        "{error}"
+    );
+
+    let bad_xfa_stream = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Tx /T (field)}%
+  \xdef\field{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+\pdfcatalog {/AcroForm << /Fields [\field\space 0 R] /XFA [ (template) \field\space 0 R ] >>}
+\end"#;
+    let error = render_error(bad_xfa_stream);
+    assert!(
+        error.contains("/XFA packet 0 reference")
+            && error.contains("does not describe an emitted PDF stream"),
+        "{error}"
+    );
+
+    let bad_xfa_object = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\pdfobj reserveobjnum \edef\xfa{\the\pdflastobj}
+\immediate\pdfobj useobjnum \xfa {<< /Type /Metadata >>}
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Tx /T (field)}%
+  \xdef\field{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+\pdfcatalog {/AcroForm << /Fields [\field\space 0 R] /XFA \xfa\space 0 R >>}
+\end"#;
+    let error = render_error(bad_xfa_object);
+    assert!(
+        error.contains("/XFA reference")
+            && error.contains("requires a stream or an array of name/stream pairs"),
+        "{error}"
+    );
+
+    let absent_xfa = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Tx /T (field)}%
+  \xdef\field{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+\pdfcatalog {/AcroForm << /Fields [\field\space 0 R] /XFA 99 0 R >>}
+\end"#;
+    let error = render_error(absent_xfa);
+    assert!(
+        error.contains("/XFA reference 99 0 R")
+            && error.contains("has no emitted source PDF object"),
+        "{error}"
+    );
+
+    let low_version = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfminorversion=4
+\def\space{ }
+\pdfobj reserveobjnum \edef\template{\the\pdflastobj}
+\immediate\pdfobj useobjnum \template stream {<xdp:xdp/>}
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Tx /T (field)}%
+  \xdef\field{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+\pdfcatalog {/AcroForm << /Fields [\field\space 0 R] /XFA \template\space 0 R >>}
+\end"#;
+    let error = render_error(low_version);
+    assert!(
+        error.contains("PDF 1.5") && error.contains("selected PDF 1.4"),
+        "{error}"
+    );
+
+    let low_indirect = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfminorversion=4
+\def\space{ }
+\pdfobj reserveobjnum \edef\template{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\form{\the\pdflastobj}
+\immediate\pdfobj useobjnum \template stream {<xdp:xdp/>}
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 0bp {/Subtype /Widget /FT /Tx /T (field)}%
+  \xdef\field{\the\pdflastannot}%
+  \vrule width 1pt height 1pt}
+\immediate\pdfobj useobjnum \form {<< /Fields [\field\space 0 R] /XFA \template\space 0 R >>}
+\pdfcatalog {/AcroForm \form\space 0 R}
+\end"#;
+    let error = render_error(low_indirect);
+    assert!(
+        error.contains("PDF AcroForm /XFA requires PDF 1.5") && error.contains("selected PDF 1.4"),
+        "{error}"
+    );
+}

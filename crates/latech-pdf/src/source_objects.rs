@@ -19,6 +19,7 @@ pub(super) struct SourceObjects {
     bodies: Vec<ShippedPdfObject>,
     links: BTreeSet<u32>,
     annotations: BTreeSet<u32>,
+    annotation_parents: BTreeMap<u32, Option<u32>>,
     page_refs: BTreeMap<u32, usize>,
     pub graphics: BTreeMap<u32, SourceImage>,
     pub font_attributes: BTreeMap<u16, PdfEntries>,
@@ -29,6 +30,7 @@ impl SourceObjects {
         self.bodies.is_empty()
             && self.links.is_empty()
             && self.annotations.is_empty()
+            && self.annotation_parents.is_empty()
             && self.page_refs.is_empty()
             && self.graphics.is_empty()
             && self.font_attributes.is_empty()
@@ -191,11 +193,16 @@ impl SourceObjects {
             }
         };
         let mut annotations = BTreeSet::new();
+        let mut annotation_parents = BTreeMap::new();
         for page in engine.shipped_pages() {
             for mark in page.pdf_marks() {
                 match mark {
                     ShippedPdfMark::Annotation { annotation, .. } => {
                         annotations.insert(annotation.source_id);
+                        annotation_parents.insert(
+                            annotation.source_id,
+                            annotation.entries.indirect_reference(b"Parent"),
+                        );
                         for id in annotation.entries.references() {
                             register_annotation_reference(id);
                         }
@@ -213,6 +220,12 @@ impl SourceObjects {
                     ShippedPdfMark::Link { link, .. } => {
                         if link.subtype == PdfLinkSubtype::Widget {
                             annotations.insert(link.source_id);
+                            annotation_parents.insert(
+                                link.source_id,
+                                link.entries
+                                    .as_ref()
+                                    .and_then(|entries| entries.indirect_reference(b"Parent")),
+                            );
                         }
                         if let Some(entries) = &link.entries {
                             for id in entries.references() {
@@ -291,6 +304,7 @@ impl SourceObjects {
             bodies,
             links,
             annotations,
+            annotation_parents,
             page_refs,
             graphics,
             font_attributes,
@@ -344,6 +358,7 @@ impl SourceObjects {
                 .collect(),
             page_sources: self.page_refs.clone(),
             annotations: &self.annotations,
+            annotation_parents: &self.annotation_parents,
         })
     }
 }
@@ -463,6 +478,7 @@ pub(super) struct NumberedObjects<'a> {
     by_id: BTreeMap<u32, &'a PdfObject>,
     page_sources: BTreeMap<u32, usize>,
     annotations: &'a BTreeSet<u32>,
+    annotation_parents: &'a BTreeMap<u32, Option<u32>>,
 }
 
 impl NumberedObjects<'_> {
@@ -506,14 +522,12 @@ impl NumberedObjects<'_> {
             .ok_or_else(|| unknown_reference(id))
     }
 
-    /// Resolve a generation-zero reference to an emitted annotation source ID.
-    pub(super) fn resolve_annotation(&self, source: u32) -> Result<u32, String> {
-        if !self.annotations.contains(&source) {
-            return Err(format!(
-                "PDF reference {source} 0 R does not describe an emitted annotation"
-            ));
-        }
-        self.resolve(source)
+    pub(super) fn is_annotation(&self, source: u32) -> bool {
+        self.annotations.contains(&source)
+    }
+
+    pub(super) fn annotation_parent(&self, source: u32) -> Option<u32> {
+        self.annotation_parents.get(&source).copied().flatten()
     }
 
     pub(super) fn page_index(&self, source: u32) -> Option<usize> {
@@ -548,8 +562,8 @@ impl NumberedObjects<'_> {
 
     pub fn write(&self, pdf: &mut Pdf) -> Result<(), String> {
         for object in self.bodies {
-            if let Some(version) = object.body.minimum_version() {
-                pdf.require_version(version, "PDF optional content /VE")?;
+            if let Some((version, feature)) = object.body.version_requirement() {
+                pdf.require_version(version, feature)?;
             }
         }
         for object in self.bodies {

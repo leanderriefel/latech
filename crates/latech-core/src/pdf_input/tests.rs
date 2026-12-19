@@ -1190,6 +1190,224 @@ fn acro_form_extended_entries_parse_quadding_flags_and_indirect_resource_categor
 }
 
 #[test]
+fn acro_form_hierarchy_and_xfa_parse_bounded_definitions() {
+    use super::objects::{PdfAcroFormXfaObject, PdfObject};
+    let origin = crate::Origin {
+        span: crate::Span { start: 0, end: 0 },
+        expansion: None,
+    };
+    let parse = |dictionary: &[u8]| -> Result<catalog::PdfCatalog, String> {
+        let mut text = b"/AcroForm ".to_vec();
+        text.extend_from_slice(dictionary);
+        let mut catalog = catalog::PdfCatalog::default();
+        catalog.append(&text, origin, &mut Budget::default())?;
+        Ok(catalog)
+    };
+
+    let catalog = parse(
+        b"<< /Fields [12 0 R 13 0 R] /CO [13 0 R]
+            /XFA [ (preamble) 20 0 R (template) 21 0 R ] >>",
+    )
+    .unwrap();
+    assert_eq!(catalog.minimum_version(), crate::PdfVersion::V1_5);
+    let Some(catalog::PdfAcroFormSource::Direct(form)) = catalog.acro_form else {
+        panic!("expected a direct AcroForm");
+    };
+    assert!(matches!(
+        &form.fields,
+        catalog::PdfAcroFormFields::Direct(fields) if fields == &[12, 13]
+    ));
+    assert!(matches!(
+        &form.calculation_order,
+        Some(catalog::PdfAcroFormFields::Direct(order)) if order == &[13]
+    ));
+    let Some(catalog::PdfAcroFormXfa::Packets(packets)) = &form.xfa else {
+        panic!("expected direct XFA packets");
+    };
+    assert_eq!(packets.len(), 2);
+    assert_eq!(packets[0].name.as_ref(), b"preamble");
+    assert_eq!(packets[0].stream, 20);
+    assert_eq!(packets[1].name.as_ref(), b"template");
+    assert_eq!(packets[1].stream, 21);
+
+    let catalog = parse(b"<< /Fields [12 0 R] /XFA 20 0 R >>").unwrap();
+    assert_eq!(catalog.minimum_version(), crate::PdfVersion::V1_5);
+    let Some(catalog::PdfAcroFormSource::Direct(form)) = catalog.acro_form else {
+        panic!("expected a direct AcroForm");
+    };
+    assert!(matches!(
+        form.xfa,
+        Some(catalog::PdfAcroFormXfa::Object(20))
+    ));
+
+    let field =
+        PdfObject::parse(b"<< /T (group) /FT /Tx /Parent 12 0 R /Kids [13 0 R 14 0 R] >>").unwrap();
+    let field = field.acro_form_field().unwrap();
+    assert_eq!(field.partial_name.as_deref(), Some(b"group".as_slice()));
+    assert_eq!(field.field_type.as_deref(), Some(b"Tx".as_slice()));
+    assert_eq!(field.parent, Some(12));
+    assert_eq!(field.kids, [13, 14]);
+    assert!(
+        PdfObject::parse(b"<< /T (leaf) /FT /Btn >>")
+            .unwrap()
+            .acro_form_field()
+            .unwrap()
+            .kids
+            .is_empty()
+    );
+
+    let xfa = PdfObject::parse(b"<< /Length 6 >>\nstream\n<xdp/>\nendstream").unwrap();
+    assert!(matches!(
+        xfa.acro_form_xfa().unwrap(),
+        PdfAcroFormXfaObject::Stream
+    ));
+    let packets = PdfObject::parse(b"[ (template) 21 0 R (datasets) 22 0 R ]").unwrap();
+    assert!(matches!(
+        packets.acro_form_xfa().unwrap(),
+        PdfAcroFormXfaObject::Packets(streams) if streams == [21, 22]
+    ));
+    assert_eq!(
+        PdfObject::parse(b"<< /Fields [12 0 R] /XFA 20 0 R >>")
+            .unwrap()
+            .version_requirement(),
+        Some((crate::PdfVersion::V1_5, "PDF AcroForm /XFA"))
+    );
+
+    for (dictionary, expected) in [
+        (
+            b"<< /Fields [12 0 R] /XFA () >>".as_slice(),
+            "PDF AcroForm /XFA requires a stream reference or an array of name/stream pairs",
+        ),
+        (
+            b"<< /Fields [12 0 R] /XFA [] >>",
+            "PDF AcroForm /XFA requires 1..=64 name/stream pairs",
+        ),
+        (
+            b"<< /Fields [12 0 R] /XFA [ (template) ] >>",
+            "PDF AcroForm /XFA requires 1..=64 name/stream pairs",
+        ),
+        (
+            b"<< /Fields [12 0 R] /XFA [ /template 20 0 R ] >>",
+            "PDF AcroForm /XFA packet names require strings",
+        ),
+        (
+            b"<< /Fields [12 0 R] /XFA [ () 20 0 R ] >>",
+            "PDF AcroForm /XFA packet names must contain 1..=255 bytes without NUL",
+        ),
+        (
+            b"<< /Fields [12 0 R] /XFA [ (template) 20 0 R (template) 21 0 R ] >>",
+            "PDF AcroForm /XFA repeats packet name \"template\"",
+        ),
+        (
+            b"<< /Fields [12 0 R] /XFA [ (template) 20 ] >>",
+            "PDF AcroForm /XFA packet streams require indirect references",
+        ),
+        (
+            b"<< /Fields [12 0 R] /XFA [ (template) 20 1 R ] >>",
+            "PDF AcroForm /XFA packet reference requires generation zero",
+        ),
+        (
+            b"<< /Fields [12 0 R] /XFA 20 1 R >>",
+            "PDF AcroForm /XFA reference requires generation zero",
+        ),
+    ] {
+        let error = parse(dictionary)
+            .err()
+            .expect("expected malformed AcroForm XFA");
+        assert!(
+            error.contains(expected),
+            "{:?}: {error}",
+            String::from_utf8_lossy(dictionary)
+        );
+    }
+
+    for (body, expected) in [
+        (
+            b"42".as_slice(),
+            "PDF AcroForm field object requires a dictionary",
+        ),
+        (
+            b"<< /Type /Annot /Subtype /Widget /T (x) >>",
+            "PDF AcroForm field /Type /Annot requires an emitted widget annotation",
+        ),
+        (
+            b"<< /Type /Font /T (x) >>",
+            "PDF AcroForm field object must not contain /Type",
+        ),
+        (
+            b"<< /T () /FT /Tx >>",
+            "PDF AcroForm field /T requires a nonempty string",
+        ),
+        (
+            b"<< /T 1 /FT /Tx >>",
+            "PDF AcroForm field /T requires a string",
+        ),
+        (
+            b"<< /T (x) /FT /Bad >>",
+            "PDF AcroForm field /FT requires /Btn, /Tx, /Ch or /Sig",
+        ),
+        (
+            b"<< /T (x) /FT 1 >>",
+            "PDF AcroForm field /FT requires a name",
+        ),
+        (
+            b"<< /T (x) /FT /Tx /Kids 1 >>",
+            "PDF AcroForm field /Kids requires an array",
+        ),
+        (
+            b"<< /T (x) /FT /Tx /Kids [] >>",
+            "PDF AcroForm field /Kids requires 1..=4096 references",
+        ),
+        (
+            b"<< /T (x) /FT /Tx /Kids [(x)] >>",
+            "PDF AcroForm field /Kids entries require indirect references",
+        ),
+        (
+            b"<< /T (x) /FT /Tx /Kids [13 0 R 13 0 R] >>",
+            "PDF AcroForm field /Kids repeats reference 13 0 R",
+        ),
+        (
+            b"<< /Custom (x) >>",
+            "PDF AcroForm field dictionary requires /T, /FT or /Kids",
+        ),
+    ] {
+        let parsed = PdfObject::parse(body).unwrap();
+        let error = parsed.acro_form_field().unwrap_err();
+        assert!(
+            error.contains(expected),
+            "{:?}: {error}",
+            String::from_utf8_lossy(body)
+        );
+    }
+
+    for (body, expected) in [
+        (
+            b"<< /Type /Metadata >>".as_slice(),
+            "PDF AcroForm /XFA object requires a stream or an array of name/stream pairs",
+        ),
+        (
+            b"[ (template) 20 0 R (template) 21 0 R ]",
+            "PDF AcroForm /XFA object repeats packet name \"template\"",
+        ),
+    ] {
+        let parsed = PdfObject::parse(body).unwrap();
+        let error = parsed.acro_form_xfa().unwrap_err();
+        assert!(
+            error.contains(expected),
+            "{:?}: {error}",
+            String::from_utf8_lossy(body)
+        );
+    }
+    assert!(matches!(
+        PdfObject::parse(b"<< /Length 0 >>\nstream\n\nendstream")
+            .unwrap()
+            .acro_form_xfa()
+            .unwrap(),
+        PdfAcroFormXfaObject::Stream
+    ));
+}
+
+#[test]
 fn thread_actions_parse_and_validate_bounded_dictionaries() {
     use super::links::PdfLinkTarget;
     use super::threads::PdfThreadDestination;
