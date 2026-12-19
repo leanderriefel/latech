@@ -12,6 +12,39 @@ fn text(engine: &mut TexEngine<'_>) -> String {
 }
 
 #[test]
+fn body_and_argument_frame_tokens_keep_origins_and_work_counts() {
+    let source = r"\def\wrap#1{P#1S}\def\body{A\wrap{B}C}\body";
+    let mut engine = TexEngine::new(source);
+    let mut scanned = Vec::new();
+    while let Some(token) = engine.next().unwrap() {
+        scanned.push(token);
+    }
+    let text: String = scanned
+        .iter()
+        .map(|token| match token.kind {
+            TexTokenKind::Character(ch, _) => ch,
+            other => panic!("unexpected token {other:?}"),
+        })
+        .collect();
+    assert_eq!(text, "APBSC");
+    let map = engine.source_map();
+    let body_trace = map
+        .expansions
+        .get(scanned[0].origin.expansion.unwrap() as usize)
+        .unwrap();
+    assert_eq!(engine.name(body_trace.name), "body");
+    assert!(scanned[0].origin.expansion == scanned[4].origin.expansion);
+    let wrapped = map
+        .expansions
+        .get(scanned[2].origin.expansion.unwrap() as usize)
+        .unwrap();
+    assert_eq!(engine.name(wrapped.name), "wrap");
+    assert_eq!(wrapped.call.expansion, scanned[0].origin.expansion);
+    // None of the expanded tokens adds a file-level origin.
+    assert!(scanned.iter().all(|token| token.origin.expansion.is_some()));
+}
+
+#[test]
 fn overlapping_delimiters_strip_only_a_single_enclosing_group() {
     let mut engine = TexEngine::new_initialization(
         r"\catcode123=1 \catcode125=2 \catcode35=6 \def\f#1aab{[\detokenize{#1}]}\f{aab{Z}}aab\f{A}{B}aab\f{C}aaab\f{}aab\f aab\end",

@@ -621,6 +621,17 @@ impl FrameStep {
     }
 }
 
+#[inline(always)]
+fn direct_frame_kind(kind: TexTokenKind) -> bool {
+    matches!(
+        kind,
+        TexTokenKind::Character(_, _)
+            | TexTokenKind::Space
+            | TexTokenKind::Font(_)
+            | TexTokenKind::MathCharacter(_)
+    )
+}
+
 #[derive(Clone)]
 struct ArgumentParent {
     definition: Rc<Macro>,
@@ -2511,6 +2522,9 @@ impl<'a> TexEngine<'a> {
                 )
                 .into());
         }
+        if let Some(token) = self.next_direct_frame_token()? {
+            return Ok(Some(token));
+        }
         self.expanded_token_depth += 1;
         let result = self.next_expanded_token_inner(mode);
         self.expanded_token_depth -= 1;
@@ -2522,6 +2536,104 @@ impl<'a> TexEngine<'a> {
             self.unproductive_expansions = 0;
         }
         result
+    }
+
+    /// Emit a token already sitting in a replacement, argument or replay frame.
+    /// These tokens cannot invoke a control-sequence binding, so scanning them
+    /// through the generic raw-token dispatcher only repeats its bookkeeping.
+    #[inline(always)]
+    fn next_direct_frame_token(
+        &mut self,
+    ) -> Result<Option<(TexToken, Dispatch)>, Box<CompileError>> {
+        if self.lookahead.is_some() || self.alignment_active() {
+            return Ok(None);
+        }
+        let (token, frozen, finished) = match self.frames.last_mut() {
+            Some(
+                InputFrame::Body {
+                    definition,
+                    index,
+                    trace,
+                    ..
+                }
+                | InputFrame::BodyMany {
+                    definition,
+                    index,
+                    trace,
+                    ..
+                },
+            ) => {
+                let at = *index as usize;
+                let Some(&BodyItem::Token(mut token)) = definition.body.get(at) else {
+                    return Ok(None);
+                };
+                if !direct_frame_kind(token.kind) {
+                    return Ok(None);
+                }
+                *index += 1;
+                token.origin.expansion = Some(*trace);
+                (token, false, *index as usize == definition.body.len())
+            }
+            Some(InputFrame::Argument {
+                tokens,
+                index,
+                trace,
+                ..
+            }) => {
+                let Some(&token) = tokens.get(*index) else {
+                    return Ok(None);
+                };
+                if !direct_frame_kind(token.kind) {
+                    return Ok(None);
+                }
+                *index += 1;
+                let mut token = token;
+                token.origin.expansion = Some(*trace);
+                (token, false, *index == tokens.len())
+            }
+            Some(InputFrame::Replay {
+                tokens,
+                index,
+                frozen,
+            }) => {
+                let Some(&token) = tokens.get(*index) else {
+                    return Ok(None);
+                };
+                if !direct_frame_kind(token.kind) {
+                    return Ok(None);
+                }
+                let frozen = *frozen;
+                *index += 1;
+                (token, frozen, *index == tokens.len())
+            }
+            _ => return Ok(None),
+        };
+        self.converted_alias = None;
+        self.raw_noexpand = false;
+        self.diagnostic_backup = None;
+        if finished {
+            self.diagnostic_frame = self.frames.pop();
+        } else {
+            self.diagnostic_frame = None;
+        }
+        self.raw_frozen = frozen;
+        self.raw_tokens += 1;
+        if self.raw_tokens > self.next_token_check {
+            self.check_execution(token.origin)?;
+        }
+        // Useful execution consumes these tokens, so reset the cycle guard
+        // exactly as the generic expanded-token reader does on a returned token.
+        self.unproductive_expansions = 0;
+        let action = if frozen {
+            Dispatch::Frozen
+        } else {
+            match token.kind {
+                TexTokenKind::Font(id) => Dispatch::Font(id),
+                TexTokenKind::MathCharacter(code) => Dispatch::MathCharacter(code),
+                _ => Dispatch::Emit,
+            }
+        };
+        Ok(Some((token, action)))
     }
 
     fn next_expanded_token_inner(

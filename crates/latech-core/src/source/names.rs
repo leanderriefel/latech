@@ -8,13 +8,12 @@ const PAGE_LEN: usize = 128;
 #[derive(Clone, Debug, Default)]
 pub struct ControlNames {
     pages: Vec<Rc<Vec<String>>>,
+    len: usize,
 }
 
 impl ControlNames {
     pub fn len(&self) -> usize {
-        self.pages
-            .last()
-            .map_or(0, |last| (self.pages.len() - 1) * PAGE_LEN + last.len())
+        self.len
     }
 
     pub fn is_empty(&self) -> bool {
@@ -43,6 +42,7 @@ impl ControlNames {
             self.pages.push(Rc::new(Vec::with_capacity(PAGE_LEN)));
         }
         Rc::make_mut(self.pages.last_mut().expect("current name page")).push(name);
+        self.len += 1;
     }
 
     pub(crate) fn decode(reader: &mut Decoder<'_>) -> Result<Self, String> {
@@ -56,7 +56,7 @@ impl ControlNames {
             }
             pages.push(reader.snapshot(page)?);
         }
-        Ok(Self { pages })
+        Ok(Self { pages, len: count })
     }
 }
 
@@ -65,5 +65,25 @@ impl Index<usize> for ControlNames {
 
     fn index(&self, id: usize) -> &String {
         &self.pages[id / PAGE_LEN][id % PAGE_LEN]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_length_tracks_page_boundaries_and_clones() {
+        let mut names = ControlNames::default();
+        for index in 0..PAGE_LEN * 2 + 3 {
+            names.push(format!("name{index}"));
+            assert_eq!(names.len(), index + 1);
+            assert_eq!(names[index], format!("name{index}"));
+        }
+        let mut copy = names.clone();
+        copy.push("extra".into());
+        assert_eq!(copy.len(), names.len() + 1);
+        assert_eq!(names.len(), PAGE_LEN * 2 + 3);
+        assert_eq!(names[PAGE_LEN * 2 + 2], format!("name{}", PAGE_LEN * 2 + 2));
     }
 }

@@ -130,7 +130,12 @@ impl Arena {
             return Ok(index);
         }
 
-        let existing = lookup.find(self, key);
+        let (existing, vacant) = match lookup.find(self, key) {
+            DefinitionLookup::Found(id) => (Some(id), None),
+            DefinitionLookup::Vacant(slot) => (None, Some(slot)),
+            DefinitionLookup::Unindexed => (None, None),
+        };
+        let slots_len = lookup.slots.len();
         let new_definition = existing.is_none();
         let definition_id = existing.unwrap_or(self.definitions.len() as u32);
         let entry = CompactTrace::pack(index, call, definition_id);
@@ -158,7 +163,12 @@ impl Arena {
             if let Some(end) = definition_end {
                 self.definition_ends.push((definition_id, end));
             }
-            lookup.insert(self, key, definition_id);
+            match vacant {
+                Some(slot) if lookup.slots.len() == slots_len => {
+                    lookup.insert_at(slot, key, definition_id);
+                }
+                _ => lookup.insert(self, key, definition_id),
+            }
         }
         if offset == 0 {
             self.start_block();
@@ -385,7 +395,7 @@ const RECENT_DEFINITIONS: usize = 4096;
 pub(crate) struct DefinitionIndex {
     slots: Vec<u32>,
     sites: Vec<u32>,
-    recent: Box<[u32]>,
+    recent: Box<[u32; RECENT_DEFINITIONS]>,
 }
 
 impl Default for DefinitionIndex {
@@ -393,9 +403,19 @@ impl Default for DefinitionIndex {
         Self {
             slots: Vec::new(),
             sites: Vec::new(),
-            recent: vec![0; RECENT_DEFINITIONS].into(),
+            recent: Box::new([0; RECENT_DEFINITIONS]),
         }
     }
+}
+
+fn recent_slot(name: u32) -> usize {
+    (name as usize) & (RECENT_DEFINITIONS - 1)
+}
+
+enum DefinitionLookup {
+    Found(u32),
+    Vacant(usize),
+    Unindexed,
 }
 
 fn site_slot(call: PackedOrigin, name: u32) -> usize {
@@ -434,24 +454,33 @@ impl DefinitionIndex {
         }
     }
 
-    fn find(&mut self, traces: &Arena, key: DefinitionKey) -> Option<u32> {
-        if self.slots.is_empty() {
-            return None;
-        }
-        let slot = key.definition.name as usize % self.recent.len();
-        if let Some(id) = self.recent[slot].checked_sub(1)
+    fn find(&mut self, traces: &Arena, key: DefinitionKey) -> DefinitionLookup {
+        let recent = recent_slot(key.definition.name);
+        if let Some(id) = self.recent[recent].checked_sub(1)
             && traces.definition_key(id) == key
         {
-            return Some(id);
+            return DefinitionLookup::Found(id);
         }
-        let stored = self.slots[self.slot(traces, key)];
-        self.recent[slot] = stored;
-        stored.checked_sub(1)
+        if self.slots.is_empty() {
+            return DefinitionLookup::Unindexed;
+        }
+        let slot = self.slot(traces, key);
+        let stored = self.slots[slot];
+        self.recent[recent] = stored;
+        match stored.checked_sub(1) {
+            Some(id) => DefinitionLookup::Found(id),
+            None => DefinitionLookup::Vacant(slot),
+        }
     }
 
     fn insert(&mut self, traces: &Arena, key: DefinitionKey, id: u32) {
         let slot = self.slot(traces, key);
+        self.insert_at(slot, key, id);
+    }
+
+    fn insert_at(&mut self, slot: usize, key: DefinitionKey, id: u32) {
         self.slots[slot] = id + 1;
+        self.recent[recent_slot(key.definition.name)] = id + 1;
     }
 
     fn rebuild(&mut self, traces: &Arena, slots: usize) {
@@ -645,5 +674,55 @@ mod tests {
         assert_eq!(arena.len(), 1);
         assert_eq!(arena.get(0).unwrap().call, origin);
         assert_eq!(arena.push(trace, &mut lookup, second), Ok(1));
+    }
+
+    #[test]
+    fn masked_recent_cache_reuses_definitions_and_distinguishes_wide_ends() {
+        let mut arena = Arena::default();
+        let mut lookup = DefinitionIndex::default();
+        let origin = |start, end| Origin {
+            span: Span { start, end },
+            expansion: None,
+        };
+        let budget = MAX_TRACE_BYTES;
+        let first = ExpansionTrace {
+            call: origin(0, 1),
+            definition: origin(10, 12),
+            name: 1,
+        };
+        assert_eq!(arena.push(first, &mut lookup, budget), Ok(0));
+        assert_eq!(arena.definitions.len(), 1);
+        assert_eq!(arena.push(first, &mut lookup, budget), Ok(1));
+        assert_eq!(arena.definitions.len(), 1);
+
+        // name 4097 shares the direct-mapped recent slot with name 1.
+        let colliding_name = ExpansionTrace {
+            call: origin(2, 3),
+            definition: origin(13, 15),
+            name: 4097,
+        };
+        assert_eq!(arena.push(colliding_name, &mut lookup, budget), Ok(2));
+        assert_eq!(arena.definitions.len(), 2);
+        assert_eq!(arena.push(first, &mut lookup, budget), Ok(3));
+        assert_eq!(arena.definitions.len(), 2);
+        assert_eq!(arena.get(3).unwrap().definition, first.definition);
+
+        let wide_a = ExpansionTrace {
+            call: origin(4, 5),
+            definition: origin(20, 300),
+            name: 4096,
+        };
+        let wide_b = ExpansionTrace {
+            call: origin(6, 7),
+            definition: origin(20, 301),
+            name: 4096,
+        };
+        assert_eq!(arena.push(wide_a, &mut lookup, budget), Ok(4));
+        assert_eq!(arena.push(wide_b, &mut lookup, budget), Ok(5));
+        assert_eq!(arena.push(wide_a, &mut lookup, budget), Ok(6));
+        assert_eq!(arena.definitions.len(), 4);
+        assert_eq!(arena.get(4).unwrap().definition.span.end, 300);
+        assert_eq!(arena.get(5).unwrap().definition.span.end, 301);
+        assert_eq!(arena.get(6).unwrap().definition.span.end, 300);
     }
 }
