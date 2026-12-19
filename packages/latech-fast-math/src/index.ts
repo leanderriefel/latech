@@ -32,6 +32,8 @@ const DISPLAY_MATH = '<math xmlns="http://www.w3.org/1998/Math/MathML" display="
 const EMPTY_ROW = "<mrow></mrow>";
 const SHOW_SPACE_MARKER = "\uE007";
 const SHOW_SPACE_MARKER_CODE = 0xE007;
+const TEXT_SPACE_MARKER = "\uE008";
+const TEXT_SPACE_MARKER_CODE = 0xE008;
 const TAG_GLUE = '<mtd class="mtr-glue"></mtd>';
 const TAG_NUMBER = '<mtd class="mml-eqn-num"></mtd>';
 const TABLE_ROW_STRUT = rowStrut(1);
@@ -1116,11 +1118,21 @@ function variantTextMarkup(body: string, variant: string): string {
   if (!variant) return "<mtext>" + body + "</mtext>";
   const parts = body.split("&#160;");
   const segments: string[] = [];
+  let spaces = 0;
+  const flushSpaces = (): void => {
+    if (spaces === 0) return;
+    segments.push("<mtext>" + "\u00a0".repeat(spaces) + "</mtext>");
+    spaces = 0;
+  };
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i]!;
-    if (part) segments.push('<mtext mathvariant="' + variant + '">' + part + "</mtext>");
-    if (i + 1 < parts.length) segments.push("<mtext>\u00a0</mtext>");
+    if (part) {
+      flushSpaces();
+      segments.push('<mtext mathvariant="' + variant + '">' + part + "</mtext>");
+    }
+    if (i + 1 < parts.length) spaces++;
   }
+  flushSpaces();
   return segments.length > 1 ? "<mrow>" + segments.join("") + "</mrow>" : segments.join("");
 }
 
@@ -1259,7 +1271,7 @@ function textRunMarkup(item: Extract<TextItem, { kind: "text" }>, literalPlainSp
     return '<mtext mathvariant="' + item.variant + '">' + item.text + "</mtext>";
   }
   if (literalPlainSpaces && /^(?:&#160;)+$/.test(item.text)) {
-    return "<mtext>\u00a0</mtext>".repeat(item.text.length / 6);
+    return "<mtext>" + "\u00a0".repeat(item.text.length / 6) + "</mtext>";
   }
   return "<mtext>" + item.text + "</mtext>";
 }
@@ -2046,6 +2058,7 @@ type MacroToken = {
   argumentClose?: MacroToken;
   argSentinel?: boolean;
   rejectNoexpandBoundary?: boolean;
+  urlArgument?: boolean;
   fromExpansion?: boolean;
   comment?: string;
   commentPosition?: number;
@@ -2142,7 +2155,9 @@ const builtinMacroSources: Record<string, string> = Object.assign(Object.create(
   reals: "\\mathbb{R}", Reals: "\\mathbb{R}",
   sdot: "\\cdot", sect: "\\S", sub: "\\subset", sube: "\\subseteq",
   supe: "\\supseteq", thetasym: "\\vartheta", weierp: "\\wp",
-  TeX: "\\textrm{TeX}", LaTeX: "\\textrm{LaTeX}", KaTeX: "\\textrm{KaTeX}",
+  TeX: "\\textrm{\\html@mathml{T\\kern-.1667em\\raisebox{-.5ex}{E}\\kern-.125emX}{TeX}}",
+  LaTeX: "\\textrm{\\html@mathml{L\\kern-.36em\\raisebox{0.205em}{\\scriptstyle A}\\kern-.15em\\textrm{\\html@mathml{T\\kern-.1667em\\raisebox{-.5ex}{E}\\kern-.125emX}{TeX}}}{LaTeX}}",
+  KaTeX: "\\textrm{\\html@mathml{K\\kern-.17em\\raisebox{0.205em}{\\scriptstyle A}\\kern-.15em\\textrm{\\html@mathml{T\\kern-.1667em\\raisebox{-.5ex}{E}\\kern-.125emX}{TeX}}}{KaTeX}}",
   dddot: "{\\overset{\\raisebox{-0.1ex}{\\normalsize ...}}{#1}}",
   ddddot: "{\\overset{\\raisebox{-0.1ex}{\\normalsize ....}}{#1}}",
   iff: "\\DOTSB\\;\\\uE004\\;",
@@ -2344,6 +2359,7 @@ let reservedControls: Set<string> | undefined;
 let builtinDefinedControls: Set<string> | undefined;
 let extensibleArrowControls: Set<string> | undefined;
 let builtinMacros: Map<string, Macro> | undefined;
+let hphantomMacro: Macro | undefined;
 let primitiveExpansionControls: Set<string> | undefined;
 
 function compileBuiltinMacro(bodyText: string): Macro {
@@ -2485,6 +2501,7 @@ function ensureMacroTables(): void {
   for (const [name, source] of Object.entries(builtinMacroSources)) {
     builtinMacros.set("\\" + name, compileBuiltinMacro(source));
   }
+  hphantomMacro = compileBuiltinMacro("\\smash{\\phantom{#1}}");
   expansionControls = controls;
   reservedControls = reserved;
   builtinDefinedControls = defined;
@@ -2595,10 +2612,29 @@ function macroTokens(source: string): MacroToken[] {
   let skipSpace = false;
   const length = source.length;
   let end = 0;
+  let urlArgsPending = 0;
+  let urlDepth = 0;
+  const trackToken = (text: string): void => {
+    if (urlDepth > 0) {
+      if (text === "{") urlDepth++;
+      else if (text === "}") urlDepth--;
+      return;
+    }
+    if (text === "{" && urlArgsPending > 0) {
+      urlDepth = 1;
+      urlArgsPending = 0;
+      return;
+    }
+    if (text === "\\url" || text === "\\href") {
+      urlArgsPending = 1;
+      return;
+    }
+    if (text !== " ") urlArgsPending = 0;
+  };
   while (end < length) {
     const position = end;
     const code = source.charCodeAt(position);
-    if (code === Code.Percent) {
+    if (code === Code.Percent && urlDepth === 0 && urlArgsPending === 0) {
       end++;
       while (end < length) {
         const c = source.charCodeAt(end);
@@ -2627,7 +2663,9 @@ function macroTokens(source: string): MacroToken[] {
     const control = code === Code.Backslash;
     if (!control && (code < 0xd800 || code > 0xdbff)) {
       skipSpace = false;
-      tokens.push({ text: source[position]!, position });
+      const character = source[position]!;
+      tokens.push({ text: character, position });
+      trackToken(character);
       end++;
       continue;
     }
@@ -2654,7 +2692,9 @@ function macroTokens(source: string): MacroToken[] {
           }
           if (close >= 0) {
             end = close + delimiter.length;
-            tokens.push({ text: source.slice(position, end), position });
+            const verbText = source.slice(position, end);
+            tokens.push({ text: verbText, position });
+            trackToken(verbText);
             skipSpace = false;
             continue;
           }
@@ -2676,7 +2716,9 @@ function macroTokens(source: string): MacroToken[] {
       const low = source.charCodeAt(end + 1);
       end += next >= 0xd800 && next <= 0xdbff && low >= 0xdc00 && low <= 0xdfff ? 2 : 1;
     }
-    tokens.push({ text: source.slice(position, end), position });
+    const tokenText = source.slice(position, end);
+    tokens.push({ text: tokenText, position });
+    trackToken(tokenText);
   }
   return tokens.reverse();
 }
@@ -2801,6 +2843,7 @@ class MacroExpander {
   private readonly scopeArgumentSentinel: boolean[] = [false];
   private readonly scopeCloseToken: (MacroToken | undefined)[] = [undefined];
   private readonly scopeRejectNoexpandBoundary: boolean[] = [false];
+  private readonly scopeUrl: boolean[] = [false];
   private readonly scopeMerge: boolean[] = [false];
   private readonly scopeSpilled: boolean[] = [false];
   private readonly scopeTextArg: boolean[] = [false];
@@ -2862,9 +2905,14 @@ class MacroExpander {
     return this.scopeModes[depth] === "text" && !this.scopeInlineMath[depth] ? "text" : "math";
   }
 
+  private inUrlContent(): boolean {
+    return this.scopeDepth > 0 && this.scopeUrl[this.scopeDepth] === true;
+  }
+
   private pushScope(
     end: string, position: number, mode?: "text", boundary = false, outputStart = 0, merge = false,
     argumentClose?: MacroToken, argSentinel = false, rejectNoexpandBoundary = false,
+    urlArgument = false,
   ): void {
     const nextDepth = this.scopeDepth + 1;
     if (nextDepth > MAX_DEPTH) {
@@ -2890,6 +2938,7 @@ class MacroExpander {
     this.scopeArgumentSentinel[nextDepth] = argSentinel;
     this.scopeCloseToken[nextDepth] = argumentClose;
     this.scopeRejectNoexpandBoundary[nextDepth] = rejectNoexpandBoundary;
+    this.scopeUrl[nextDepth] = urlArgument;
     this.scopeOutputStart[nextDepth] = outputStart;
     this.pendingTextArgs[nextDepth] = undefined;
     this.scopeDepth = nextDepth;
@@ -2923,6 +2972,7 @@ class MacroExpander {
     this.scopeArgumentSentinel[depth] = false;
     this.scopeCloseToken[depth] = undefined;
     this.scopeRejectNoexpandBoundary[depth] = false;
+    this.scopeUrl[depth] = false;
     this.scopeSpilled[depth] = false;
     this.scopeTextArg[depth] = false;
     this.scopeHadAssignment[depth] = false;
@@ -3111,7 +3161,9 @@ class MacroExpander {
   private isExpandableToken(token: MacroToken): boolean {
     if (token.frozen) return false;
     if (token.text === "\\\\" || token.text === "\\," || token.text === "\\begin" ||
-      token.text === "\\end" || token.text === "\\hline") return true;
+      token.text === "\\end" || token.text === "\\hline" || token.text === "$" ||
+      token.text === "\\(" || token.text === "\\)" || token.text === "\\[" ||
+      token.text === "\\]") return true;
     if (token.text.charCodeAt(0) !== Code.Backslash) {
       return this.hasNonControlMacros && this.lookup(token.text) !== undefined;
     }
@@ -3122,6 +3174,9 @@ class MacroExpander {
   }
 
   private isKnownControl(control: string): boolean {
+    if (control === "\\(" || control === "\\)" || control === "\\[" || control === "\\]") {
+      return true;
+    }
     const name = control.slice(1);
     return commands[name] !== undefined || commandKinds[name] !== undefined ||
       expansionControls!.has(control) || reservedControls!.has(control) ||
@@ -3130,7 +3185,7 @@ class MacroExpander {
   }
 
   private noexpand(): void {
-    this.skipSpaces();
+    this.dropComments();
     if (!this.pending.length) return;
     const upcoming = this.pending[this.pending.length - 1]!;
     if (this.scopeDepth > 0 && this.scopeRejectNoexpandBoundary[this.scopeDepth] &&
@@ -3138,13 +3193,17 @@ class MacroExpander {
       throw new ParseError("Expected & or \\\\ or \\cr or \\end at end of input", upcoming.position);
     }
     const next = this.take();
-    if (this.isExpandableToken(next)) {
-      this.pending.push({
-        text: next.text, position: next.position, frozen: true, treatAsRelax: true,
-      });
-      return;
+    const frozen: MacroToken = next.frozen ? next : {
+      ...next,
+      frozen: true,
+      ...(this.isExpandableToken(next) ? { treatAsRelax: true } : {}),
+    };
+    if (frozen !== next) {
+      for (let i = 1; i <= this.scopeDepth; i++) {
+        if (this.scopeCloseToken[i] === next) this.scopeCloseToken[i] = frozen;
+      }
     }
-    this.pending.push(next.frozen ? next : { text: next.text, position: next.position, frozen: true });
+    this.pending.push(frozen);
   }
 
   private expandRawTokens(tokens: MacroToken[]): string {
@@ -3877,6 +3936,7 @@ class MacroExpander {
         this.shiftArgumentSentinel(popped);
         shifted = true;
       }
+      if (this.inUrlContent()) return;
       if (this.currentMode() === "math") {
         if (!shifted) {
           this.dropComments();
@@ -4069,13 +4129,14 @@ class MacroExpander {
 
   private copyGroup(
     tokens: MacroToken[], end: "]" | "}", scoped = false, boundary = false, sentinel = false,
-    rejectNoexpandBoundary = false,
+    rejectNoexpandBoundary = false, urlArgument = false,
   ): void {
     const opening = this.take();
     const openToken: MacroToken = { ...opening };
     if (boundary) openToken.boundary = true;
     if (sentinel) openToken.argSentinel = true;
     if (rejectNoexpandBoundary) openToken.rejectNoexpandBoundary = true;
+    if (urlArgument) openToken.urlArgument = true;
     tokens.push(openToken);
     if (scoped) tokens.push({ text: "{", position: opening.position });
     let depth = 0;
@@ -4203,8 +4264,9 @@ class MacroExpander {
         const preservesBoundary = control !== "\\boxed" && control !== "\\substack" &&
           control !== "\\mathop" && control !== "\\sqrt" &&
           !Object.prototype.hasOwnProperty.call(mathClassNames, command);
+        const urlArgument = control === "\\url" || (control === "\\href" && i === 0);
         this.copyGroup(tokens, "}", false, i + 1 === count && preservesBoundary, scannedArgument,
-          rejectNoexpandBoundary);
+          rejectNoexpandBoundary, urlArgument);
         continue;
       }
       const start = this.take();
@@ -4295,6 +4357,7 @@ class MacroExpander {
         if (scannedArgument || rejectNoexpandBoundary) open.argumentClose = close;
         if (scannedArgument) open.argSentinel = true;
         if (rejectNoexpandBoundary) open.rejectNoexpandBoundary = true;
+        if (control === "\\url" || (control === "\\href" && i === 0)) open.urlArgument = true;
         tokens.push(open, start, close);
       } else {
         tokens.push(start);
@@ -4404,6 +4467,7 @@ class MacroExpander {
       if ((value === "\\@dotsord" || value === "\\@dotsispacing") && !token.internal) {
         throw new ParseError("Undefined control sequence: " + value, token.position);
       }
+      if (this.inUrlContent() && (value === "\\@dotsord" || value === "\\@dotsispacing")) continue;
       const firstCode = value.charCodeAt(0);
       const backslash = firstCode === Code.Backslash;
       if (!backslash && !token.frozen && this.hasNonControlMacros) {
@@ -4422,7 +4486,12 @@ class MacroExpander {
             this.expand(macro, token);
             continue;
           }
-          const builtIn = value === "\\relax" && this.currentMode() === "math"
+          if (value === "\\hphantom" && this.currentMode() === "math" && hphantomMacro !== undefined) {
+            this.expand(hphantomMacro, token);
+            continue;
+          }
+          const builtIn = value === "\\relax" &&
+            (this.currentMode() === "math" || this.inUrlContent())
             ? undefined : builtinMacros?.get(value);
           if (builtIn !== undefined) {
             this.expand(builtIn, token);
@@ -4440,95 +4509,121 @@ class MacroExpander {
             continue;
           }
         }
-        if ((value === "\\nonumber" || value === "\\notag") && token.fromExpansion) {
+        if (value === "\\noexpand") {
+          this.noexpand();
           for (let i = this.scopeDepth; i >= 1; i--) {
             if (this.scopeTextArg[i]) this.scopeHadAssignment[i] = true;
           }
+          continue;
         }
-        const action = expansionControls!.get(value);
-        if (action !== undefined) {
-          if (action === 0) {
-            this.assignment(value, token.position);
+        if (!this.inUrlContent()) {
+          if ((value === "\\nonumber" || value === "\\notag") && token.fromExpansion) {
             for (let i = this.scopeDepth; i >= 1; i--) {
               if (this.scopeTextArg[i]) this.scopeHadAssignment[i] = true;
             }
-            continue;
           }
-          this.protectArguments(value, action);
-          if (this.skipCurrentControl) {
-            this.skipCurrentControl = false;
-            continue;
+          const action = expansionControls!.get(value);
+          if (action !== undefined) {
+            if (action === 0) {
+              this.assignment(value, token.position);
+              for (let i = this.scopeDepth; i >= 1; i--) {
+                if (this.scopeTextArg[i]) this.scopeHadAssignment[i] = true;
+              }
+              continue;
+            }
+            this.protectArguments(value, action);
+            if (this.skipCurrentControl) {
+              this.skipCurrentControl = false;
+              continue;
+            }
           }
         }
       }
-      const rawTail = backslash ? this.rawCommandTail(value) : null;
-      const emitted = rawTail === null ? value : value + rawTail;
+      const rawTail = backslash && !this.inUrlContent() ? this.rawCommandTail(value) : null;
+      let emitted = rawTail === null ? value : value + rawTail;
+      if (this.inUrlContent() && rawTail === null && (value === "\\nonumber" || value === "\\notag")) {
+        emitted = "\\gdef\\@eqnsw{0}";
+      } else if (value === " " && (this.inUrlContent() || this.currentMode() === "text")) {
+        emitted = TEXT_SPACE_MARKER;
+      } else if (this.inUrlContent() && rawTail === null &&
+        (value === "{" || (value === "}" && token !== this.scopeCloseToken[this.scopeDepth]))) {
+        emitted = "\\" + value;
+      }
 
       const depth = this.scopeDepth;
-      if (firstCode !== Code.OpenBrace && value !== " ") {
-        const pending = this.pendingTextArgs[depth];
-        if (pending !== undefined && !(pending.allowStar && value === "*")) {
-          this.pendingTextArgs[depth] = undefined;
+      if (!this.inUrlContent()) {
+        if (firstCode !== Code.OpenBrace && value !== " ") {
+          const pending = this.pendingTextArgs[depth];
+          if (pending !== undefined && !(pending.allowStar && value === "*")) {
+            this.pendingTextArgs[depth] = undefined;
+          }
         }
-      }
-      if (backslash) {
-        const commandName = value.slice(1);
-        const textTarget = textArgumentTargets[commandName];
-        if (textTarget !== undefined) {
-          this.pendingTextArgs[depth] = {
-            target: textTarget, seen: 0, allowStar: commandName === "tag",
-          };
-        } else if ((value === "\\(" || value === "\\)") && this.scopeModes[depth] === "text") {
+        if (backslash) {
+          const commandName = value.slice(1);
+          const textTarget = textArgumentTargets[commandName];
+          if (textTarget !== undefined) {
+            this.pendingTextArgs[depth] = {
+              target: textTarget, seen: 0, allowStar: commandName === "tag",
+            };
+          } else if ((value === "\\(" || value === "\\)") && this.scopeModes[depth] === "text") {
+            this.scopeInlineMath[depth] = !this.scopeInlineMath[depth];
+          }
+        } else if (firstCode === 36 && this.scopeModes[depth] === "text") {
           this.scopeInlineMath[depth] = !this.scopeInlineMath[depth];
         }
-      } else if (firstCode === 36 && this.scopeModes[depth] === "text") {
-        this.scopeInlineMath[depth] = !this.scopeInlineMath[depth];
       }
       const curEnd = scopeEnd[depth]!;
       if (curEnd === "delimiter") {
         if (value === " ") continue;
         this.popScope();
       } else if (backslash) {
-        const c1 = value.charCodeAt(1);
-        if (c1 === 108 || c1 === 98 || c1 === 101 || c1 === 114 || c1 === 92 || c1 === 99) {
-          if (value === "\\left" || value === "\\begin" || value === "\\begingroup") {
-            this.pushScope(value === "\\left" ? "\\right" : value === "\\begin" ? "\\end" : "\\endgroup",
-              token.position, undefined, false, text.length, value === "\\left");
-            if (value === "\\begin") {
-              const stretch = this.arrayStretch(token.position);
-              if (stretch !== 1) (tableStretches ??= new Map()).set(text.length, stretch);
+        if (!this.inUrlContent()) {
+          const c1 = value.charCodeAt(1);
+          if (c1 === 108 || c1 === 98 || c1 === 101 || c1 === 114 || c1 === 92 || c1 === 99) {
+            if (value === "\\left" || value === "\\begin" || value === "\\begingroup") {
+              this.pushScope(value === "\\left" ? "\\right" : value === "\\begin" ? "\\end" : "\\endgroup",
+                token.position, undefined, false, text.length, value === "\\left");
+              if (value === "\\begin") {
+                const stretch = this.arrayStretch(token.position);
+                if (stretch !== 1) (tableStretches ??= new Map()).set(text.length, stretch);
+              }
+              if (value === "\\begingroup") continue;
+            } else if (value === curEnd) {
+              if (value === "\\right") scopeEnd[depth] = "delimiter";
+              else this.popScope();
+              if (value === "\\endgroup") continue;
+            } else if (value === "\\endgroup" || value === "\\right" || value === "\\end") {
+              throw new ParseError("Unexpected " + value, token.position);
+            } else if (value === "\\\\" || value === "\\cr" || value === "\\crcr") {
+              this.clearCurrentScope();
             }
-            if (value === "\\begingroup") continue;
-          } else if (value === curEnd) {
-            if (value === "\\right") scopeEnd[depth] = "delimiter";
-            else this.popScope();
-            if (value === "\\endgroup") continue;
-          } else if (value === "\\endgroup" || value === "\\right" || value === "\\end") {
-            throw new ParseError("Unexpected " + value, token.position);
-          } else if (value === "\\\\" || value === "\\cr" || value === "\\crcr") {
-            this.clearCurrentScope();
           }
         }
       } else if (firstCode === Code.OpenBrace) {
-        const pending = this.pendingTextArgs[depth];
-        if (pending === undefined) {
-          this.pushScope("}", token.position, undefined, token.boundary === true, text.length,
-            false, token.argumentClose, token.argSentinel === true,
-            token.rejectNoexpandBoundary === true);
-        } else {
-          pending.seen++;
-          if (pending.seen >= pending.target) {
-            this.pendingTextArgs[depth] = undefined;
-            this.pushScope("}", token.position, "text", true, text.length, false, token.argumentClose,
-              token.argSentinel === true, token.rejectNoexpandBoundary === true);
-          } else {
+        if (!this.inUrlContent()) {
+          const pending = this.pendingTextArgs[depth];
+          if (pending === undefined) {
             this.pushScope("}", token.position, undefined, token.boundary === true, text.length,
               false, token.argumentClose, token.argSentinel === true,
-              token.rejectNoexpandBoundary === true);
+              token.rejectNoexpandBoundary === true, token.urlArgument === true);
+          } else {
+            pending.seen++;
+            if (pending.seen >= pending.target) {
+              this.pendingTextArgs[depth] = undefined;
+              this.pushScope("}", token.position, "text", true, text.length, false, token.argumentClose,
+                token.argSentinel === true, token.rejectNoexpandBoundary === true,
+                token.urlArgument === true);
+            } else {
+              this.pushScope("}", token.position, undefined, token.boundary === true, text.length,
+                false, token.argumentClose, token.argSentinel === true,
+                token.rejectNoexpandBoundary === true, token.urlArgument === true);
+            }
           }
         }
       } else if (firstCode === Code.CloseBrace) {
-        if (curEnd === "}") {
+        if (this.inUrlContent() && token !== this.scopeCloseToken[depth]) {
+          // Braces inside a URL argument are ordinary tokens, not scope boundaries.
+        } else if (curEnd === "}") {
           const spilled = this.scopeSpilled[depth];
           const parent = depth - 1;
           if (spilled && (parent <= 0 || !this.scopeBoundary[parent])) {
@@ -4543,10 +4638,10 @@ class MacroExpander {
           throw new ParseError("Unexpected }", token.position);
         }
       } else if (firstCode === Code.Ampersand) {
-        this.clearCurrentScope();
+        if (!this.inUrlContent()) this.clearCurrentScope();
       }
 
-      if (afterWord && isControlWordLetter(firstCode)) {
+      if (!this.inUrlContent() && afterWord && isControlWordLetter(firstCode)) {
         text += " ";
         if (positions) positions.push(token.position);
       }
@@ -4748,7 +4843,7 @@ class Parser {
     let code = source.charCodeAt(this.position);
     if (!(code > Code.Percent)) code = this.skipSpace();
     while (this.position < source.length) {
-      if (code === SHOW_SPACE_MARKER_CODE) {
+      if (code === SHOW_SPACE_MARKER_CODE || code === TEXT_SPACE_MARKER_CODE) {
         this.position++;
         code = this.source.charCodeAt(this.position);
         if (!(code > Code.Percent)) code = this.skipSpace();
@@ -7951,6 +8046,9 @@ class Parser {
     }
     this.position++;
     if (code === 126) return { items: [], legacy: "&#160;", complex: false };
+    if (code === TEXT_SPACE_MARKER_CODE) {
+      return { items: [], legacy: "&#160;", complex: false };
+    }
     const point = source.codePointAt(start)!;
     if (point > 0xffff) this.position++;
     if (point < 32 || (point >= 0xd800 && point <= 0xdfff) || point === 0xfffe || point === 0xffff) {
@@ -8114,6 +8212,14 @@ class Parser {
     const { source } = this;
     const start = this.position;
     const code = source.charCodeAt(start);
+    if (code === TEXT_SPACE_MARKER_CODE) {
+      this.position = start + 1;
+      return {
+        items: [{ kind: "text", text: "&#160;", variant: "" }],
+        legacy: "&#160;",
+        complex: false,
+      };
+    }
     if (code === Code.Backslash) {
       this.position++;
       const name = this.readControlName();
@@ -8270,6 +8376,12 @@ class Parser {
     while (this.position < source.length) {
       const start = this.position++;
       const code = source.charCodeAt(start);
+      if (code === TEXT_SPACE_MARKER_CODE) {
+        flushDirect();
+        legacy += "&#160;";
+        items.push({ kind: "text", text: "&#160;", variant: "" });
+        continue;
+      }
       if (code >= 128) {
         flushDirect();
         const point = source.codePointAt(start)!;
@@ -8958,7 +9070,7 @@ class Parser {
     name: string, start: number, depth: number, state: TextState, items: TextItem[],
   ): boolean {
     if (name === "href") {
-      const href = this.readUrlArgument();
+      const href = this.readUrlArgument(true);
       const body = this.readTextArgumentItems(depth + 1, state, true);
       if (!this.isTrusted({ command: "\\href", url: href })) {
         items.push({ kind: "markup", markup: this.unsupportedCommand("\\href") });
@@ -8968,7 +9080,7 @@ class Parser {
       return true;
     }
     if (name === "url") {
-      const href = this.readUrlArgument();
+      const href = this.readUrlArgument(true);
       items.push({
         kind: "markup",
         markup: this.isTrusted({ command: "\\url", url: href })
@@ -8989,8 +9101,28 @@ class Parser {
     return true;
   }
 
-  private readUrlArgument(): string {
+  private rawUrlContainsControl(code: number): boolean {
+    if (code === Code.Backslash) return true;
+    if (code !== Code.OpenBrace) return false;
+    const { source } = this;
+    let depth = 0;
+    let position = this.position;
+    while (position < source.length) {
+      const current = source.charCodeAt(position);
+      if (current === Code.Backslash) return true;
+      if (current === Code.OpenBrace) depth++;
+      else if (current === Code.CloseBrace) {
+        depth--;
+        if (depth === 0) return false;
+      }
+      position++;
+    }
+    return false;
+  }
+
+  private readUrlArgument(textContext = false): string {
     let code = this.skipSpace();
+    if (!this.preExpanded && this.rawUrlContainsControl(code)) throw NEEDS_EXPANSION;
     if (code !== Code.OpenBrace) {
       if (code === End.Source || code === Code.CloseBrace) {
         throw new ParseError("Expected a URL", this.position);
@@ -9023,7 +9155,20 @@ class Parser {
         this.position++;
         continue;
       }
-      if (code === Code.OpenBrace) {
+      if (textContext && code === Code.Percent) {
+        this.skipComment();
+        const newline = source.charCodeAt(this.position);
+        if (newline === Code.CarriageReturn && source.charCodeAt(this.position + 1) === Code.LineFeed) {
+          this.position += 2;
+        } else if (newline === Code.LineFeed || newline === Code.CarriageReturn) {
+          this.position++;
+        }
+        continue;
+      }
+      if (code === TEXT_SPACE_MARKER_CODE) {
+        value += " ";
+        this.position++;
+      } else if (code === Code.OpenBrace) {
         depth++;
         value += "{";
         this.position++;
@@ -9140,7 +9285,9 @@ class Parser {
     while (this.position < source.length) {
       const start = this.position++;
       const code = source.charCodeAt(start);
-      if (isLetter(code)) {
+      if (code === TEXT_SPACE_MARKER_CODE) {
+        if (mode === "text") body += "&#160;";
+      } else if (isLetter(code)) {
         while (isLetter(source.charCodeAt(this.position))) this.position++;
         body += source.slice(start, this.position);
       } else if (code === Code.CloseBrace) {

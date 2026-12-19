@@ -354,6 +354,16 @@ rejected before the predicate runs.
   `\^`, `\{`, and `\}`; other backslashes stay literal. Braced URL groups may
   contain nested braces, while `\href` and `\url` also accept one unbraced
   token.
+- URL arguments follow KaTeX's token stream. Built-in and local macros expand
+  inside the URL, control words consume their trailing whitespace, token-split
+  text keeps separate space tokens, and literal braces remain URL text. Direct
+  forms match KaTeX, including `\url{a\show}`, `\url{a\show} y` (which
+  absorbs `y`), `\url{a\expandafter} y`, `\url{a\noexpand} y`,
+  `\url{a\nonumber} y` (which keeps `\gdef\@eqnsw{0}` in the URL),
+  `\url{a\dots b}`, `\url{a\TeX b}`, `\href{a\dots b}{x}`, and
+  `\text{\url{a\show}} y`. A boundary control inside a nested URL can reject
+  or absorb its surrounding argument just as in KaTeX. `%` is literal in a
+  top-level braced URL argument.
 - `\htmlClass`, `\htmlId`, `\htmlStyle`, and `\htmlData` parse their raw
   attribute group and body. `\htmlData` splits comma-separated `key=value`
   items, trims keys, and uses `{,}` to escape a literal comma. A missing equals
@@ -985,7 +995,9 @@ rules.
 `\noexpand` protects the next expandable macro or command from expansion
 during `\edef` or `\xdef`. During ordinary parsing, an expandable control after
 `\noexpand` behaves like `\relax`, while non-expandable symbols and
-non-expandable definitions remain.
+non-expandable definitions remain. `\noexpand` consumes the next token without
+skipping spaces first, so inside expanded text a following space token stays
+visible instead of being discarded, matching KaTeX.
 
 `\expandafter` reads the next token without expanding it, expands the token
 after it once, and puts the first token back in front of that expansion. User
@@ -1008,7 +1020,14 @@ positions such as `\sqrt\nonumber` and `x^\notag` reject like KaTeX. A space
 left after a token consumed by `\show` rejects in a primitive argument
 position, matching `\sqrt\show x y`, while `\sqrt\show x+y` and `x^\show x y`
 render. `\hphantom\show` follows KaTeX's macro expansion with an empty phantom
-followed by the remaining visible tokens.
+followed by the remaining visible tokens. Parameterized macros follow the same
+boundary behavior, including nested parameterized definitions and argument-
+consuming forms such as `\def\a#1{#1\show}\hphantom{\a x} y`,
+`\def\a#1{\show}\hphantom{\a x} y`, and
+`\def\a#1{\show #1}\text{a \a x b} y`; the latter keeps both separate
+text spaces. Separate text space tokens produced by expansion stay distinct
+instead of collapsing into one, while a leading space before a text argument
+still merges normally.
 
 The built-in macros include the package logos `\TeX`, `\LaTeX`, and `\KaTeX`,
 which render upright text in math and text groups. The macro argument tools
@@ -1076,11 +1095,12 @@ helper names are not exposed directly, and math-class bodies such as
 KaTeX. `\DeclareMathOperator` and optional default arguments for
 `\newcommand` remain package extensions that KaTeX 0.19.1 rejects. Macro expansions that produce boundary controls now match KaTeX across scanned
 and primitive argument positions, text groups, operators, tagged rows,
-`\hphantom`, and trusted `\href`/`\url` bodies, including widening and shared
-rejection forms. General TeX execution, `\csname`, category code changes, and
-arbitrary expansion quirks beyond the documented `\noexpand`, `\expandafter`,
-trailing-token definitions, and boundary controls remain unsupported; raw
-`\url` arguments outside expanded forms keep their existing literal reading. Adjacent text commands now merge into
+`\hphantom`, and `\href`/`\url` arguments, including parameterized and nested
+macro definitions, widening, direct literal raw `\url{a\show}` forms, and
+shared rejection forms. General TeX execution, `\csname`, category code
+changes, and arbitrary expansion quirks beyond the documented `\noexpand`,
+`\expandafter`, trailing-token definitions, and boundary controls remain
+unsupported. Adjacent text commands now merge into
 one `mtext` node where KaTeX does, except that adjacent text groups duplicated
 by a macro expansion keep separate `mtext` nodes for frozen differential
 compatibility. Generalized fraction math delimiters, style arguments, and size
@@ -1118,7 +1138,14 @@ arguments of `\href` and `\url`: `\def\a{\show}\hat\a x` and
 direct forms, `\def\a{\show}\hphantom\a x` keeps the empty phantom beside
 the widened tail, `\def\a{\nonumber}\text\a` and
 `\def\a{\notag}\text\a` render an empty row, and `\text{\expandafter}`
-renders an empty row as well. Missing-argument and enclosing-delimiter forms
+renders an empty row as well. Parameterized macros extend this parity to
+`\def\a#1{#1\show}\hphantom{\a x} y`,
+`\def\a#1{\show}\hphantom{\a x} y`, nested definitions,
+`\def\a#1{\show #1}\text{a \a x b} y`, `\textbf` and other text
+arguments, and direct literal URL forms such as `\url{a\show}`,
+`\url{a\expandafter} y`, `\url{a\noexpand} y`, `\url{a\nonumber} y`,
+`\url{a\dots b}`, and `\text{\url{a\show}} y`. Missing-argument and
+enclosing-delimiter forms
 reject like KaTeX, including `\def\a{\show}\frac\a2` and
 `\def\a{\show}{\hat\a x}`. `\def\a{\noexpand}\substack\a` and
 `\substack{\noexpand}` reject, while `\substack{\nonumber}` and

@@ -3981,6 +3981,32 @@ expectMath(String.raw`\text{{}{}}x`, "<mrow><mrow></mrow><mrow></mrow></mrow><mi
 expectMath(String.raw`\textbf{{}{}}`, "<mrow><mrow></mrow><mrow></mrow></mrow>");
 expectMath(String.raw`\text{{\relax}{}}`, "<mrow><mrow></mrow><mrow></mrow></mrow>");
 expectMath(String.raw`\text{\expandafter}`, "<mrow></mrow>");
+expectMath(String.raw`\def\a#1{#1\show}\hphantom{\a x} y`,
+  '<mpadded height="0" depth="0"><mrow style="display:inline-flex;math-shift:normal">' +
+  '<mrow><mphantom aria-hidden="true"><mrow style="display:inline-flex;math-shift:normal">' +
+  "<mrow><mi>x</mi></mrow></mrow></mphantom><mi>y</mi></mrow></mrow></mpadded>");
+expectMath(String.raw`\def\a#1{\show}\hphantom{\a x} y`,
+  '<mpadded height="0" depth="0"><mrow style="display:inline-flex;math-shift:normal">' +
+  '<mrow><mphantom aria-hidden="true"></mphantom><mi>y</mi></mrow></mrow></mpadded>');
+expectMath(String.raw`\def\a#1{\show #1}\text{a \a x b} y`,
+  "<mtext>a&#160;&#160;b</mtext><mi>y</mi>");
+expectMath(String.raw`\def\a#1{#1\nonumber}\text{a \a x b} y`,
+  "<mtext>a&#160;x&#160;b</mtext><mi>y</mi>");
+expectMath(String.raw`\def\a#1{#1\noexpand}\text{a \a x b} y`,
+  "<mtext>a&#160;x&#160;b</mtext><mi>y</mi>");
+expectMath(String.raw`\def\a#1{\show #1}\textbf{a \a x b} y`,
+  '<mrow><mtext mathvariant="bold">a</mtext><mtext>\u00a0\u00a0</mtext>' +
+  '<mtext mathvariant="bold">b</mtext></mrow><mi>y</mi>');
+expectMath(String.raw`\href{a\dots b}{x}`, '<mi href="a\\ldotsb">x</mi>', TRUST_OPTIONS);
+expectMath(String.raw`\url{a\show}`, '<mtext mathvariant="monospace" href="a">a</mtext>', TRUST_OPTIONS);
+expectMath(String.raw`\url{a\show} y`, '<mtext mathvariant="monospace" href="a y">a\u00a0y</mtext>', TRUST_OPTIONS);
+expectMath(String.raw`\url{a\nonumber} y`,
+  '<mtext mathvariant="monospace" href="a\\gdef\\@eqnsw{0}">a\\gdef\\@eqnsw{0}</mtext>' +
+  "<mi>y</mi>", TRUST_OPTIONS);
+expectMath(String.raw`\url{a\dots b}`,
+  '<mtext mathvariant="monospace" href="a\\ldotsb">a\\ldotsb</mtext>', TRUST_OPTIONS);
+expectMath(String.raw`\url{\show x} y`, '<mrow href=""></mrow><mi>y</mi>', TRUST_OPTIONS);
+expectError(String.raw`\def\a#1{\show #1}\hphantom{\a} y`, "Expected a macro argument", 18);
 
 const internalSymbolNames = [
   "@gvertneqq", "@lvertneqq", "@ngeqq", "@ngeqslant", "@nleqq", "@nleqslant",
@@ -6594,6 +6620,158 @@ const noexpandRowBreakParityCases = [
   "\\def\\a{\\noexpand}\\begin{matrix}a&b\\a\\\\c&d\\end{matrix}",
 ];
 
+const parameterizedBoundaryRenderParityCases = [];
+{
+  const defs = [
+    String.raw`\def\a#1{\show #1}`, String.raw`\def\a#1{#1\show}`, String.raw`\def\a#1{\show}`,
+    String.raw`\def\a#1{\nonumber #1}`, String.raw`\def\a#1{#1\nonumber}`,
+    String.raw`\def\a#1{\notag #1}`, String.raw`\def\a#1{#1\notag}`,
+    String.raw`\def\a#1{\expandafter #1}`, String.raw`\def\a#1{#1\expandafter}`,
+    String.raw`\def\a#1{\noexpand #1}`, String.raw`\def\a#1{#1\noexpand}`,
+  ];
+  const calls = [String.raw`\a x`, String.raw`\a{x}`, String.raw`\a x y`];
+  const wrappers = [
+    (c) => String.raw`\hphantom{` + c + String.raw`} y`,
+    (c) => String.raw`\hphantom{` + c + String.raw`} y z`,
+    (c) => String.raw`\hphantom{` + c + String.raw`}`,
+    (c) => String.raw`\phantom{` + c + String.raw`} y`,
+    (c) => String.raw`\vphantom{` + c + String.raw`} y`,
+    (c) => String.raw`\smash{` + c + String.raw`} y`,
+    (c) => String.raw`\hat{` + c + String.raw`} y`,
+    (c) => String.raw`\text{` + c + String.raw`} y`,
+    (c) => String.raw`\textbf{` + c + String.raw`} y`,
+    (c) => String.raw`\text{a ` + c + String.raw` b} y`,
+    (c) => String.raw`\textbf{a ` + c + String.raw` b} y`,
+    (c) => String.raw`\text{a ` + c + String.raw` b}`,
+    (c) => String.raw`\text{` + c + String.raw` b} y`,
+    (c) => String.raw`\text{a ` + c + String.raw`} y`,
+  ];
+  for (const def of defs) {
+    for (const call of calls) {
+      for (const wrap of wrappers) parameterizedBoundaryRenderParityCases.push(def + wrap(call));
+    }
+  }
+  const nested = [
+    [String.raw`\def\b#1{#1\show}\def\a#1{\b{#1}}`, String.raw`\a x`],
+    [String.raw`\def\b#1{#1\show}\def\a#1{\b #1}`, String.raw`\a x`],
+    [String.raw`\def\b{\show}\def\a#1{\b #1}`, String.raw`\a x`],
+    [String.raw`\def\a#1#2{#1#2\show}`, String.raw`\a x y`],
+    [String.raw`\def\a#1#2{#2#1\show}`, String.raw`\a x y`],
+    [String.raw`\def\a#1#2{#1\show #2}`, String.raw`\a x y`],
+    [String.raw`\def\a#1#2{#1#2\show}`, String.raw`\a{x}{y}`],
+  ];
+  for (const [def, call] of nested) {
+    for (const wrap of wrappers) parameterizedBoundaryRenderParityCases.push(def + wrap(call));
+  }
+}
+
+const parameterizedBoundaryErrorParityCases = [
+  String.raw`\def\a#1{\show #1}\hphantom{\a} y`,
+  String.raw`\def\a#1{#1\show}\hphantom{\a} y`,
+  String.raw`\def\a#1{\show #1}\hat{\a} y`,
+  String.raw`\def\a#1#2{#1#2\show}\hphantom{\a x} y`,
+  String.raw`\def\a#1{\show #1}\text{\a} y`,
+  String.raw`\def\b#1{#1\show}\def\a#1{\b{#1}}\hphantom{\a{x}{y}} y`,
+  String.raw`\def\a#1{\show #1}\textbf{\a} y`,
+  String.raw`\def\a#1{#1\show}{\a x} y`,
+  String.raw`\def\a#1{#1\show}{\a{x}} y`,
+  String.raw`\def\a#1{\show}{\a x} y`,
+  String.raw`\def\a#1{\show}{\a{x}} y`,
+  String.raw`\def\b#1{#1\show}\def\a#1{\b{#1}}{\a x} y`,
+  String.raw`\def\b#1{#1\show}\def\a#1{\b #1}{\a x} y`,
+  String.raw`\def\a#1#2{#1#2\show}{\a x y} y`,
+  String.raw`\def\a#1#2{#2#1\show}{\a x y} y`,
+  String.raw`\def\a#1#2{#1#2\show}{\a{x}{y}} y`,
+];
+
+const textSpaceBoundaryParityCases = [];
+{
+  const defs = [
+    String.raw`\def\a#1{\show #1}`, String.raw`\def\a#1{#1\show}`, String.raw`\def\a#1{\show}`,
+    String.raw`\def\a#1{#1\nonumber}`, String.raw`\def\a#1{\nonumber #1}`,
+    String.raw`\def\a#1{#1\notag}`, String.raw`\def\a#1{\notag #1}`,
+    String.raw`\def\a#1{#1\expandafter}`, String.raw`\def\a#1{\expandafter #1}`,
+    String.raw`\def\a#1{#1\noexpand}`, String.raw`\def\a#1{\noexpand #1}`,
+  ];
+  const calls = [String.raw`\a x`, String.raw`\a{x}`, String.raw`\a x y`];
+  const wrappers = [
+    (c) => String.raw`\text{a ` + c + String.raw` b} y`,
+    (c) => String.raw`\text{` + c + String.raw` b} y`,
+    (c) => String.raw`\text{a ` + c + String.raw`} y`,
+    (c) => String.raw`\text{a` + c + String.raw` b} y`,
+    (c) => String.raw`\textbf{a ` + c + String.raw` b} y`,
+    (c) => String.raw`\textbf{a` + c + String.raw`b} y`,
+    (c) => String.raw`\textit{x ` + c + String.raw` y} z`,
+    (c) => String.raw`\texttt{x ` + c + String.raw` y} z`,
+    (c) => String.raw`\text{ \textbf{a ` + c + String.raw` b}} y`,
+    (c) => String.raw`\text{a \textcolor{red}{` + c + String.raw`} b} y`,
+    (c) => String.raw`\text{a \fbox{` + c + String.raw`} b} y`,
+    (c) => String.raw`\text{a  ` + c + String.raw`  b} y`,
+    (c) => String.raw`\text{a \ ` + c + String.raw` b} y`,
+    (c) => String.raw`\text{a~` + c + String.raw`b} y`,
+    (c) => String.raw`\text{a $x$ ` + c + String.raw` b} y`,
+    (c) => String.raw`\text{a \relax ` + c + String.raw` b} y`,
+    (c) => String.raw`\textcolor{red}{x ` + c + String.raw` y} z`,
+    (c) => String.raw`\fbox{x ` + c + String.raw` y} z`,
+    (c) => String.raw`\text{a {} ` + c + String.raw` b} y`,
+  ];
+  for (const def of defs) {
+    for (const call of calls) {
+      for (const wrap of wrappers) textSpaceBoundaryParityCases.push(def + wrap(call));
+    }
+  }
+}
+
+const textSpaceBoundaryErrorParityCases = [
+  String.raw`\def\a#1{\show #1}\text{a \a} y`,
+  String.raw`\def\a#1{#1\show}\text{a \a} y`,
+  String.raw`\def\a#1{\show}\textbf{a\ab} y`,
+  String.raw`\def\a#1{#1\show}\text{a {\a x} b} y`,
+  String.raw`\def\a#1{#1\show}\text{a {\a{x}} b} y`,
+  String.raw`\def\a#1{\show}\text{a {\a x} b} y`,
+  String.raw`\def\a#1{\show}\text{a {\a{x}} b} y`,
+  String.raw`\def\a#1{#1\show}\text{a \a{x}{y} b} y`,
+  String.raw`\def\a#1{#1\show}\text{\a{x}{y} b} y`,
+  String.raw`\def\a#1{#1\show}\text{a \a{x}{y}} y`,
+];
+
+const rawUrlExpansionParityCases = [
+  String.raw`\url{a\show}`, String.raw`\url{a\show}b`, String.raw`\url{a\show} y`,
+  String.raw`\url{a\expandafter} y`, String.raw`\url{a\noexpand} y`,
+  String.raw`\url{a\nonumber} y`, String.raw`\url{a\notag} y`,
+  String.raw`\url{a\dots b}`, String.raw`\url{a\ldots b}`, String.raw`\url{a\cdots b}`,
+  String.raw`\url{a\alpha b}`, String.raw`\url{a\frac12 b}`, String.raw`\url{a\sqrt{x} b}`,
+  String.raw`\url{a\varGamma b}`, String.raw`\url{a\relax b}`, String.raw`\url{a\TeX b}`,
+  String.raw`\url{a\LaTeX b}`, String.raw`\url{a\KaTeX b}`, String.raw`\url{a\red{x} b}`,
+  String.raw`\url{a\unknown b}`, String.raw`\url{a\noexpand\alpha b}`,
+  String.raw`\url{a\expandafter\alpha b}`, String.raw`\url{a\show b}`,
+  String.raw`\url{a\show{x} b}`, String.raw`\url{a\show{x}} b`,
+  String.raw`\url{a\nonumber b}`, String.raw`\url{a\def b}`, String.raw`\url{a\gdef b}`,
+  String.raw`\url{a\char65 b}`, String.raw`\url{a\@firstoftwo{x}{y} b}`,
+  String.raw`\url{a\@ifnextchar x{y}{z} b}`, String.raw`\url{a%20b}`,
+  String.raw`\url{a~b}`, String.raw`\url{a\%20b}`, String.raw`\url{a\#b}`,
+  String.raw`\url{a b}`, String.raw`\url{a  b}`, String.raw`\url{a{b}c}`,
+  String.raw`\url{\show}`, String.raw`\url{\show x} y`, String.raw`\url{a\show b} c`,
+  String.raw`\url{a\show b}`, String.raw`\url{a\show}{b}`, String.raw`\url\show x`,
+  String.raw`\url\show`, String.raw`\url\expandafter x`, String.raw`\url\noexpand x`,
+  String.raw`\url{\url{a}}`, String.raw`\url{a\verb|x| b}`,
+  String.raw`\url{a\htmlClass{c}{d} b}`, String.raw`\url{a\href{x}{y} b}`,
+  String.raw`\url{a\left(x\right) b}`, String.raw`\url{a\(x\) b}`,
+  String.raw`\href{a\dots b}{x}`, String.raw`\href{a\nonumber b}{x}`,
+  String.raw`\href{a\expandafter}{b}`, String.raw`\href{a\noexpand}{b}`,
+  String.raw`\href{a%20b}{x}`, String.raw`\hat{\url{a\show}} y`,
+  String.raw`\text{\url{a\show}} y`, String.raw`\href{x}{\url{a\show}} y`,
+  String.raw`\textbf{\url{a\show}} y`, String.raw`\text{a \url{a\show} b} y`,
+  String.raw`\text{a \url{a\expandafter} b} y`, String.raw`\text{a \url{a\noexpand} b} y`,
+];
+
+const rawUrlErrorParityCases = [
+  String.raw`\url{a`, String.raw`\url{a\show`, String.raw`\href{a\show}{b}`,
+  String.raw`\href{a\show} b`, String.raw`{\url{a\show}} b`,
+  String.raw`\frac{\url{a\show}}{2} y`, String.raw`\sqrt{\url{a\show}} y`,
+  String.raw`\text{\url{a%20b}} y`,
+];
+
 const spacingCommandErrorParityCases = [
   ["\\@hspace", false],
   ["\\@hspace{1pt", false],
@@ -6723,7 +6901,8 @@ const textModeErrorParityCases = [
   [String.raw`\text \~`, false],
 ];
 
-trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParityCases);
+trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParityCases,
+  ...rawUrlExpansionParityCases);
 errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases,
   ...unicodeScriptErrorParityCases, ...textVerbErrorParityCases,
   ...textModeErrorParityCases, ...macroArgumentBoundaryErrorParityCases,
@@ -6740,7 +6919,10 @@ errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParit
   ...unbracedBmodErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...unbracedAtcharErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...unbracedExpansionErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
-  ...macroBoundaryErrorParityCases.flatMap((source) => [[source, false], [source, true]]));
+  ...macroBoundaryErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...parameterizedBoundaryErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...textSpaceBoundaryErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...rawUrlErrorParityCases.flatMap((source) => [[source, false], [source, true]]));
 displayParityCases.push(...textLigatureDisplayParityCases, ...tagInternalDisplayParityCases,
   ...expansionControlDisplayParityCases, ...macroBoundaryDisplayParityCases);
 
@@ -6812,6 +6994,9 @@ const parityCases = [
   ...multipleEmptyTextParityCases,
   ...expansionTextBoundaryParityCases,
   ...noexpandRowBreakParityCases,
+  ...parameterizedBoundaryRenderParityCases,
+  ...textSpaceBoundaryParityCases,
+  ...rawUrlExpansionParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,
