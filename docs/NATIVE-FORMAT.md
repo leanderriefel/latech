@@ -284,15 +284,22 @@ octal escapes outside printable ASCII. Output bytes become category-12
 tokens, except byte 0x20 becomes a space token. Converted input bytes and
 output are limited to 1 MiB. Aliases and redefinitions survive a dump;
 recapture older formats to add these bindings.
-Opcode 538 adds the scoped `\pdfdestmargin` dimension. Its value survives a
-dump; captures without an assignment leave it at 0.
+Opcode 537 adds the scoped integer `\pdfsuppresswarningdupdest`; opcode 538
+adds the scoped `\pdfdestmargin` dimension. Their values survive a dump;
+captures without an assignment leave them at 0. Opcodes 539 and 540 encode
+`\pdfannot` and `\pdflastannot`. Optional profile 3 opcodes 541–543 add
+`\pdfmapfile`, `\pdftrailerid` and the scoped integer
+`\pdfsuppressptexinfo`. Trailer identifier state is job-local and retained in
+preamble checkpoints; the other two values follow ordinary format and job
+state.
 
 When an older snapshot lacks both a primitive label and a saved binding,
-the reader adds the raw space commands, `\pdfmajorversion` and
-`\pdfdestmargin`. It also adds `\pdfpageref` under the same conditions in
-pdfTeX compatibility mode. Existing definitions and deliberate removals
-survive replay. Recapture the format to rebuild aliases made during kernel
-initialization.
+the reader adds the raw space commands, `\pdfmajorversion`,
+`\pdfsuppresswarningdupdest`, `\pdfsuppressptexinfo`, `\pdfmapfile`,
+`\pdftrailerid` and `\pdfdestmargin`. It also adds `\pdfpageref` under the
+same conditions in pdfTeX compatibility mode. Existing definitions and
+deliberate removals survive replay. Recapture the format to rebuild aliases
+made during kernel initialization.
 
 `\pdfmatch` matches byte patterns with grouping, character classes,
 alternatives, anchors, repetitions, `icase` and `subcount`. Slot 0

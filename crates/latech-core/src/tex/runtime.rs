@@ -80,6 +80,8 @@ pub(super) enum Command {
     Pdftexbanner,
     PdfCatalog,
     PdfInfo,
+    PdfMapFile,
+    PdfTrailerId,
     PdfGlyphToUnicode,
     PdfFontAttr,
     PdfNoBuiltinToUnicode,
@@ -702,6 +704,8 @@ impl TexEngine<'_> {
         self.register_pdf_link_primitives();
         self.register_source_primitive("pdfcatalog", Primitive::Runtime(Command::PdfCatalog));
         self.register_source_primitive("pdfinfo", Primitive::Runtime(Command::PdfInfo));
+        self.register_source_primitive("pdfmapfile", Primitive::Runtime(Command::PdfMapFile));
+        self.register_source_primitive("pdftrailerid", Primitive::Runtime(Command::PdfTrailerId));
         self.register_paragraph_primitives();
         self.register_discretionary_primitives();
         self.register_source_primitive("end", Primitive::Runtime(Command::End));
@@ -832,6 +836,8 @@ impl TexEngine<'_> {
             }
             Command::PdfCatalog => self.execute_pdf_catalog(origin),
             Command::PdfInfo => self.execute_pdf_info(origin),
+            Command::PdfMapFile => self.execute_pdf_map_file(origin),
+            Command::PdfTrailerId => self.execute_pdf_trailer_id(origin),
             Command::PdfGlyphToUnicode => self.execute_pdf_glyph_to_unicode(origin),
             Command::PdfFontAttr => self.execute_pdf_font_attr(origin),
             Command::PdfNoBuiltinToUnicode => self.execute_pdf_no_builtin_to_unicode(origin),

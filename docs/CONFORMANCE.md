@@ -224,11 +224,11 @@ xfp, one l3keys2e and one xcoffins case, plus two LaTeX3 backend cases.
 Reviewed LaTeX2e adapters cover 258 base cases, 27 AMSMath cases, 69 cases in
 eight additional base configurations, 43 default tools cases, one tools-search
 case, one tools-legacy case, 18 graphics cases, one cyrillic case, one
-firstaid case and seven latex-lab cases across four configurations. Six
+firstaid case and 15 latex-lab cases across four configurations. Six
 l3build example cases and one l3build root test also replay
 from the pinned l3build repository. Together with the three source/protocol
-adapters above, 554 of the 1,961 upstream entries have reviewed execution
-adapters; the other 1,407 upstream entries still await adapters.
+adapters above, 562 of the 1,961 upstream entries have reviewed execution
+adapters; the other 1,399 upstream entries still await adapters.
 TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -605,15 +605,30 @@ Four `l3build-latex2e-latex-lab` profiles replay the default
 configurations. They extract the pinned latex-lab, amsmath, tools, and
 graphics DocStrip packages, stage the base `checksuppfiles` set with
 `supp-pdf.mkii` and the pinned tagpdf, pdfmanagement, and mwe trees, and add
-`required/latex-lab/testfiles-math/support` for the math profile. Seven
+`required/latex-lab/testfiles-math/support` for the math profile. Fifteen
 reviewed cases compare complete normalized `.tlg` transcripts:
 `documentmetadata-support-002-language` (four passes, no managed output);
-`gh-tagging998` and `tlb-context-002` (four passes, case-local `.aux` grants,
-`compare_final_pass` after the first pass creates the file);
+`gh-tagging998`, `tlb-context-002`, and `gh-tagging994` (four passes,
+case-local `.aux` grants, `compare_final_pass` after the first pass creates
+the file; `gh-tagging994` also uses evaluated typesetting);
 `check-declarations` (two passes, evaluated typesetting, own `.aux`);
-`mathcapture-003` and `mathcapture-015` (two passes, evaluated typesetting,
-own `.aux`); and `blocks-gh2015` (three passes, evaluated typesetting, own
-`.aux`). Every pass completes its frame with exit zero.
+`mathcapture-003`, `mathcapture-015`, and `mathcapture-016` (two passes,
+evaluated typesetting, own `.aux`, with `mathcapture-016` using
+`compare_final_pass`); and `blocks-gh2015` plus `blocks-quote-03`,
+`blocks-verse-01`, `tagging-0996`, `tagging-1276`, `tagging-1279`, and
+`tagging-1328` (three passes, evaluated typesetting, own `.aux`, with the six
+new cases using `compare_final_pass`). Every pass completes its frame with
+exit zero.
+
+Eight of those cases set `pdf_output` in the catalog and initialize both
+formats in pdfTeX PDF mode. The runner stages the pinned
+`tex-ini-files/pdftexconfig.tex`, includes the supplied `public/pdftex` metric
+directory, builds the reference format from `\input pdftexconfig.tex` and
+`\input latex.ltx`, and builds the native format from the same wrapper with
+`--pdftex-compat`. The other latex-lab cases and all earlier LaTeX2e profiles
+retain DVI-mode initialization. Replaying the selected cases also exercises
+`\pdfmapfile`, `\pdftrailerid`, and `\pdfsuppressptexinfo` through the pinned
+latex-lab backend configuration.
 
 The `l3build-latex2e-tools` adapter replays 43 reviewed cases from
 `required/tools/testfiles` in the default pdfTeX configuration with three
@@ -721,18 +736,19 @@ recover intentional diagnostics. All 43 grant only case-local outputs; eight
 generate package, class, style or input files. Their final normalized pdfTeX
 and native transcripts match all 43 complete baselines. The transient second
 pass of `tlb-multicol-004` differs only in rerun page-target state before its
-third and final pass matches. Seven further reviewed adapters open the
+third and final pass matches. Fifteen further reviewed cases open the
 `required/latex-lab` source suite across its default, footnote, math, and
-block pdfTeX configurations. Both engines execute all declared passes, check
-frames, exit modes and managed outputs, and match all seven complete original
-normalized `.tlg` baselines; four cases use evaluated typesetting and two use
-reviewed `compare_final_pass` comparison after creating their own `.aux` file.
-Remaining upstream gaps include unreviewed pass-1/pass-2 auxiliary message
-differences, rerun warnings, missing Latin Modern metrics, native 79-column
-wrapping differences, unsupported TeX or document features, DVI-vs-PDF backend
-baseline differences, empty/non-contract root baselines, and the other
-unadapted AMSMath, LaTeX3, LaTeX2e, l3build, latex-lab, firstaid and draw
-cases. No upstream expected output was modified.
+block pdfTeX configurations. Both engines execute all declared passes, check frames, exit modes and managed
+outputs, and match all fifteen complete original normalized `.tlg` baselines;
+twelve cases use evaluated typesetting, ten use reviewed `compare_final_pass`
+comparison after creating their own `.aux` file, and eight initialize both
+engines in PDF output mode with the pinned `pdftexconfig.tex` and supplied
+`public/pdftex` metrics. Remaining upstream gaps include unreviewed
+pass-1/pass-2 auxiliary message differences, rerun warnings, missing Latin
+Modern metrics, native 79-column wrapping differences, unsupported TeX or
+document features, DVI-vs-PDF backend baseline differences, empty/non-contract
+root baselines, and the other unadapted AMSMath, LaTeX3, LaTeX2e, l3build,
+latex-lab, firstaid and draw cases. No upstream expected output was modified.
 
 The adapter fingerprints source files, licenses, and configuration before
 extraction and records them in the run's manifest. Fetching a fresh cache sets

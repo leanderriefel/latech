@@ -35,6 +35,7 @@ class Latex2eCase(NamedTuple):
     typeset: bool = False
     diagnostics: bool = False
     compare_final_pass: bool = False
+    pdf_output: bool = False
 
 
 BASE_INSTALL_PATTERNS = (
@@ -859,6 +860,8 @@ LATEX2E_SUITES = {
         "documentmetadata-support-002-language.lvt": Latex2eCase(),
         "gh-tagging998.lvt": Latex2eCase(("gh-tagging998.aux",), compare_final_pass=True),
         "tlb-context-002.lvt": Latex2eCase(("tlb-context-002.aux",), compare_final_pass=True),
+        "gh-tagging994.lvt": Latex2eCase(
+            ("gh-tagging994.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
     }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=4, support_trees=LATEXLAB_SUPPORT_TREES),
     "l3build-latex2e-latex-lab-footnote": Latex2eSuite("required/latex-lab", {
         "check-declarations.lvt": Latex2eCase(("check-declarations.aux",), typeset=True),
@@ -867,12 +870,26 @@ LATEX2E_SUITES = {
     "l3build-latex2e-latex-lab-math": Latex2eSuite("required/latex-lab", {
         "mathcapture-003.lvt": Latex2eCase(("mathcapture-003.aux",), typeset=True),
         "mathcapture-015.lvt": Latex2eCase(("mathcapture-015.aux",), typeset=True),
+        "mathcapture-016.lvt": Latex2eCase(
+            ("mathcapture-016.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
     }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=2, testfiles="testfiles-math",
         config="config-math.lua",
         support_trees=(*LATEXLAB_SUPPORT_TREES,
                        ("required/latex-lab/testfiles-math/support", ("*",)))),
     "l3build-latex2e-latex-lab-block": Latex2eSuite("required/latex-lab", {
         "blocks-gh2015.lvt": Latex2eCase(("blocks-gh2015.aux",), typeset=True),
+        "blocks-quote-03.lvt": Latex2eCase(
+            ("blocks-quote-03.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "blocks-verse-01.lvt": Latex2eCase(
+            ("blocks-verse-01.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "tagging-0996.lvt": Latex2eCase(
+            ("tagging-0996.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "tagging-1276.lvt": Latex2eCase(
+            ("tagging-1276.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "tagging-1279.lvt": Latex2eCase(
+            ("tagging-1279.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "tagging-1328.lvt": Latex2eCase(
+            ("tagging-1328.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
     }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=3, testfiles="testfiles-block",
         config="config-block.lua", support_trees=LATEXLAB_SUPPORT_TREES),
     "l3build-testfiles": Latex2eSuite("", {
@@ -1650,7 +1667,7 @@ def stage_pinned_trees(trees, destination):
 
 
 class Latex2eRuntime:
-    def __init__(self, directory, args, programs, metrics, max_tokens, suite):
+    def __init__(self, directory, args, programs, metrics, max_tokens, suite, pdf_output=False):
         self.directory = directory
         self.runtime = directory / "runtime"
         self.reference_format = directory / "reference-format/latex-reference.fmt"
@@ -1660,6 +1677,7 @@ class Latex2eRuntime:
         self.programs = programs
         self.metrics = metrics
         self.suite = suite
+        self.pdf_output = pdf_output
         self.package_files = []
         self.binary = str(args.binary)
         self.timeout = args.timeout
@@ -1667,6 +1685,10 @@ class Latex2eRuntime:
             directories = ("expl3", "format-support", "base", "unicode", "pdftex", "pdftex-config", "latex-config")
         else:
             directories = ("base", "firstaid", "expl3", "unicode")
+        if pdf_output:
+            if suite.upstream == "latex3":
+                raise ContractError("reviewed PDF output mode requires the LaTeX2e l3build runtime")
+            directories += ("pdftex-config",)
         roots = [self.runtime / name for name in directories]
         self.native_options = [value for root in roots + metrics for value in ("-I", str(root))]
         self.native_options += ["--max-tokens", str(max_tokens)]
@@ -1761,7 +1783,8 @@ class Latex2eRuntime:
             reference_init = "latex.ini"
         else:
             reference_init = "init.tex"
-            (reference_dir / reference_init).write_text("\\input latex.ltx\n", encoding="ascii")
+            content = "\\input pdftexconfig.tex\n\\input latex.ltx\n" if self.pdf_output else "\\input latex.ltx\n"
+            (reference_dir / reference_init).write_text(content, encoding="ascii")
         process = run([self.programs["pdftex"], "-ini", "-etex", "-interaction=nonstopmode", "-halt-on-error",
                        "-no-shell-escape", "-jobname=latex-reference", reference_init],
                       reference_dir, "reference-init", self.tex_environment)
@@ -1773,8 +1796,11 @@ class Latex2eRuntime:
         native_dir = self.native_format.parent
         native_dir.mkdir()
         wrapper = native_dir / "init.tex"
-        wrapper.write_text("\\input latex.ltx\n", encoding="ascii")
-        native_mode = ["--input-mode", "classic-bytes"] if self.suite.upstream == "latex3" else []
+        wrapper.write_text(
+            "\\input pdftexconfig.tex\n\\input latex.ltx\n" if self.pdf_output else "\\input latex.ltx\n",
+            encoding="ascii")
+        native_mode = ["--input-mode", "classic-bytes"] if self.suite.upstream == "latex3" else (
+            ["--pdftex-compat"] if self.pdf_output else [])
         process = run([self.binary, "make-format", str(wrapper), "-o", str(self.native_format), *native_mode, *self.native_options],
                       native_dir, "native-init")
         if process_limit(process):
@@ -1820,6 +1846,8 @@ def execute_l3build_latex2e(case, args, directory, result, latex_runtimes):
         raise ContractError("pinned LaTeX2e case has a different diagnostic-exit mode than its review")
     if config.get("compare_final_pass", False) is not review.compare_final_pass:
         raise ContractError("pinned LaTeX2e case has a different pass-comparison mode than its review")
+    if config.get("pdf_output", False) is not review.pdf_output:
+        raise ContractError("pinned LaTeX2e case has a different PDF output mode than its review")
     pinned_source = Path("target/conformance/upstream") / suite.upstream / source_path
     if (Path(case["path"]) != pinned_source
             or Path(case["expectedfile"]) not in (pinned_source.with_suffix(".tlg"), pinned_source.with_suffix(".pdftex.tlg"))):
@@ -1834,6 +1862,8 @@ def execute_l3build_latex2e(case, args, directory, result, latex_runtimes):
     programs = {name: str(Path(path).absolute()) for name, path in programs.items()}
     metric_dirs = ("public/cm", "public/latex-fonts", "public/knuth-lib",
                    "public/amsfonts/cmextra", "jknappen/ec")
+    if review.pdf_output:
+        metric_dirs += ("public/pdftex",)
     if suite.package:
         metric_dirs += tuple(directory for directory in suite.package.metric_dirs if directory not in metric_dirs)
     metric_root = args.texmf_root.resolve() / "fonts/tfm"
@@ -1852,12 +1882,14 @@ def execute_l3build_latex2e(case, args, directory, result, latex_runtimes):
         raise ContractError("upstream log contract requires a body beyond its header")
 
     trees = config["runtime_trees"]
-    key = json.dumps([case["profile"], trees, programs, list(map(str, metrics)), str(args.binary), case["max_tokens"]], sort_keys=True)
+    key = json.dumps([case["profile"], review.pdf_output, trees, programs, list(map(str, metrics)),
+                      str(args.binary), case["max_tokens"]], sort_keys=True)
     reused = key in latex_runtimes
     if not reused:
         setup_name = case["profile"].removeprefix("l3build-")
         setup_dir = directory.parent / "shared-runtime" / f"{setup_name}-{len(latex_runtimes) + 1}"
-        runtime = Latex2eRuntime(setup_dir, args, programs, metrics, case["max_tokens"], suite)
+        runtime = Latex2eRuntime(
+            setup_dir, args, programs, metrics, case["max_tokens"], suite, review.pdf_output)
         latex_runtimes[key] = runtime, runtime.prepare(trees)
     runtime, setup = latex_runtimes[key]
     result["context"] = {"configuration": config["configuration"], "checkruns": suite.checkruns,
@@ -1865,7 +1897,8 @@ def execute_l3build_latex2e(case, args, directory, result, latex_runtimes):
                          "sourceSha256": case["sha256"], "baselineSha256": case["expectedSha256"],
                          "runtimeManifest": setup["runtimeManifest"],
                          "managedOutputs": list(review.managed_outputs), "typeset": review.typeset,
-                         "diagnostics": review.diagnostics, "compareFinalPass": review.compare_final_pass}
+                         "diagnostics": review.diagnostics, "compareFinalPass": review.compare_final_pass,
+                         "pdfOutput": review.pdf_output}
     processes = []
     result["upstreamRuntime"] = {"setup": str(runtime.report), "reusedSetup": reused, "processes": processes}
     if setup["status"] != "PASS":

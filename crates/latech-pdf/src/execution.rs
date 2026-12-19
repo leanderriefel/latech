@@ -255,6 +255,8 @@ pub fn execute_source(engine: &mut TexEngine<'_>) -> Result<SourceExecution, Pro
             pages.settings = crate::PdfSettings {
                 catalog,
                 info: engine.take_pdf_info(),
+                trailer_id: engine.pdf_trailer_id(),
+                suppress_ptex_info: engine.pdf_suppress_ptex_info(),
                 outlines: engine.take_pdf_outlines(),
                 objects,
                 no_builtin_to_unicode: engine.take_pdf_no_builtin_to_unicode(),

@@ -71,7 +71,7 @@ mod parameters;
 mod pdf_objects;
 pub use pdf_objects::ShippedPdfObject;
 mod pdf_output;
-pub use pdf_output::{PdfObjectCompression, PdfStreamCompression, TexOutputMode};
+pub use pdf_output::{PdfObjectCompression, PdfStreamCompression, PdfTrailerId, TexOutputMode};
 mod pdfmatch;
 mod preamble;
 pub use preamble::{PreamblePoint, TexPreamble};
@@ -720,6 +720,7 @@ pub struct TexEngine<'a> {
     output_lock: Option<pdf_output::OutputLock>,
     pdf_catalog: Option<Box<crate::pdf_catalog::PdfCatalog>>,
     pdf_info: Option<Box<crate::PdfInfo>>,
+    pdf_trailer_seed: Option<Vec<u8>>,
     pdf_glyphs: pdf_glyphs::Mappings,
     pdf_no_builtin_to_unicode: BTreeSet<u16>,
     pdf_input_budget: crate::pdf_input::Budget,
@@ -821,6 +822,7 @@ impl<'a> TexEngine<'a> {
             output_lock: None,
             pdf_catalog: None,
             pdf_info: None,
+            pdf_trailer_seed: None,
             pdf_glyphs: pdf_glyphs::Mappings::default(),
             pdf_no_builtin_to_unicode: BTreeSet::new(),
             pdf_input_budget: crate::pdf_input::Budget::default(),

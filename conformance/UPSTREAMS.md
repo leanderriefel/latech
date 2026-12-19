@@ -124,10 +124,13 @@ Four `l3build-latex2e-latex-lab` profiles cover the default
 amsmath, tools, and graphics DocStrip packages, stage the base
 `checksuppfiles` set with `supp-pdf.mkii` and the pinned tagpdf,
 pdfmanagement, and mwe trees, and include the math test support directory.
-Seven reviewed cases record complete normalized `.tlg` passes, case-local
-`.aux` grants, evaluated-typeset replay for four cases, and final-pass
-comparison for two cases. Other latex-lab configurations remain
-inventory-only.
+Fifteen reviewed cases record complete normalized `.tlg` passes, case-local
+`.aux` grants for fourteen, evaluated-typeset replay for twelve, final-pass
+comparison for ten, and explicit `pdf_output` PDF-mode initialization for
+eight. Those eight stage the pinned `pdftexconfig.tex` and add the supplied
+`public/pdftex` metric directory; both engines load the PDF configuration and
+kernel, with `--pdftex-compat` on the native side. Other latex-lab
+configurations remain inventory-only.
 
 The `l3build-latex2e-amsmath` adapter uses the same transcript and exit-mode
 checks under AMSMath's default pdfTeX configuration. Its catalog records the

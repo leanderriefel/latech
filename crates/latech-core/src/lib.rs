@@ -103,10 +103,11 @@ pub use tex::{
     MAX_TOKEN_BUDGET, MAX_UNPRODUCTIVE_EXPANSIONS, Magnification, ParagraphStatistics, PdfColor,
     PdfDestinationView, PdfDeviceColor, PdfGraphicsOperation, PdfInterwordSpaces, PdfLiteral,
     PdfLiteralMode, PdfLiteralOp, PdfObjectCompression, PdfStreamCompression,
-    PdfStructureDestinationTarget, PdfTransform, PreamblePoint, ShippedForm, ShippedGlyphComponent,
-    ShippedItem, ShippedLayoutError, ShippedPage, ShippedPdfMark, ShippedPdfObject, ShippedSpecial,
-    TexCodeLimits, TexEngine, TexFontSnapshot, TexFontSource, TexFormat, TexInputMode,
-    TexInteractionMode, TexOutputMode, TexPreamble, TexToken, TexTokenKind, builtin_input,
+    PdfStructureDestinationTarget, PdfTrailerId, PdfTransform, PreamblePoint, ShippedForm,
+    ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage, ShippedPdfMark,
+    ShippedPdfObject, ShippedSpecial, TexCodeLimits, TexEngine, TexFontSnapshot, TexFontSource,
+    TexFormat, TexInputMode, TexInteractionMode, TexOutputMode, TexPreamble, TexToken,
+    TexTokenKind, builtin_input,
 };
 pub use tfm::{
     ScaledTfm, ScaledTfmGlyph, Tfm, TfmExtensibleRecipe, TfmGlyph, TfmGlyphTag,

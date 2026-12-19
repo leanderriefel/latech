@@ -1523,7 +1523,13 @@ impl MarkWriter {
             body.clear();
             body.extend_from_slice(b"<<");
             if let Some(native) = &settings.info {
-                write_info(&mut body, native, &self.info, pdf.version)?;
+                write_info(
+                    &mut body,
+                    native,
+                    &self.info,
+                    pdf.version,
+                    settings.suppress_ptex_info,
+                )?;
             }
             for (key, value) in self.info {
                 put!(body, " /{key} ");
@@ -1576,11 +1582,15 @@ fn write_info(
     native: &latech_core::PdfInfo,
     marks: &BTreeMap<&str, Vec<u8>>,
     version: latech_core::PdfVersion,
+    suppress_ptex_info: i64,
 ) -> Result<(), String> {
     let defaults = || {
         native
             .defaults(version)
             .filter(|(key, _)| !marks.contains_key(key))
+            .filter(|(key, _)| {
+                suppressed_ptex_info_bit(key).is_none_or(|bit| suppress_ptex_info & bit == 0)
+            })
     };
     if marks.len() + native.strings().len() + defaults().count() + 1 > 4095 {
         return Err("PDF information dictionary exceeds 4095 entries".into());
@@ -1605,6 +1615,13 @@ fn write_info(
     }
     put!(out, " /Trapped /{}", native.trapped());
     Ok(())
+}
+
+fn suppressed_ptex_info_bit(key: &str) -> Option<i64> {
+    match key {
+        "PTEX.Fullbanner" | "PTEX_Fullbanner" => Some(1),
+        _ => None,
+    }
 }
 
 impl Destination {

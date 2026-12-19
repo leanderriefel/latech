@@ -12,7 +12,7 @@ use crate::{BinarySource, CompileError, Origin};
 use std::cmp::Ordering;
 
 mod md5;
-pub(super) use md5::FileDigests;
+pub(super) use md5::{FileDigests, digest as md5_digest};
 
 const MAX_STRING_BYTES: usize = 1024 * 1024;
 const MAX_FILENAME_BYTES: usize = 4096;

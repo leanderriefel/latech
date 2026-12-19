@@ -6,7 +6,7 @@ use crate::{JobClock, TexLogMessage, TexPreamble, TraceNote};
 use std::collections::HashSet;
 
 const MAGIC: &[u8; 8] = b"LTCHK\0\r\n";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const PROFILE: u32 = 1;
 const LIMIT: usize = 96 * 1024 * 1024;
 
@@ -218,6 +218,10 @@ impl TexPreamble {
         w.bool(s.pdf_info.is_some())?;
         if let Some(info) = &s.pdf_info {
             info.encode_checkpoint(&mut w)?;
+        }
+        w.bool(s.pdf_trailer_seed.is_some())?;
+        if let Some(seed) = &s.pdf_trailer_seed {
+            w.bytes(seed)?;
         }
         s.images.write_checkpoint(&mut w)?;
         for n in s.pdf_input_budget.checkpoint() {
@@ -444,6 +448,13 @@ impl TexPreamble {
         if d.bool()? {
             s.pdf_info = Some(Box::new(crate::PdfInfo::decode_checkpoint(&mut d)?));
         }
+        s.pdf_trailer_seed = if d.bool()? {
+            let seed = d.bytes(crate::tex::pdf_output::MAX_PDF_TRAILER_SEED_BYTES)?;
+            d.claim(seed.len())?;
+            Some(seed.to_vec())
+        } else {
+            None
+        };
         s.images
             .read_checkpoint(&mut d, &mut s.pdf_input_budget, &binary)?;
         s.pdf_input_budget

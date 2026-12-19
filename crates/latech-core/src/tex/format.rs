@@ -214,6 +214,20 @@ impl TexEngine<'_> {
             )),
         );
         self.restore_primitive(
+            "pdfsuppressptexinfo",
+            Primitive::Parameter(parameters::Command::Integer(
+                parameters::PDF_SUPPRESS_PTEX_INFO,
+            )),
+        );
+        self.restore_primitive(
+            "pdfmapfile",
+            Primitive::Runtime(runtime::Command::PdfMapFile),
+        );
+        self.restore_primitive(
+            "pdftrailerid",
+            Primitive::Runtime(runtime::Command::PdfTrailerId),
+        );
+        self.restore_primitive(
             "pdfdestmargin",
             Primitive::Parameter(parameters::Command::Measurement(
                 dimensions::RegisterKind::Dimen,

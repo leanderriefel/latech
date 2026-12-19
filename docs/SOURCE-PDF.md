@@ -617,7 +617,16 @@ additional actions end to end.
 `\pdfinfo` supplies document information, including Unicode strings, explicit
 dates and the trapped flag. Later calls replace earlier values for the same
 key. Repeating a key inside one dictionary is an error. No current date is
-injected automatically.
+injected automatically. `\pdfsuppressptexinfo` is a scoped integer parameter
+that defaults to 0; bit 1 omits the generated `PTEX.Fullbanner` or
+`PTEX_Fullbanner` key while explicit `\pdfinfo` entries remain. Bits 2, 4 and
+8 retain pdfTeX's masks for imported-PDF `PTEX.FileName`,
+`PTEX.PageNumber` and `PTEX.InfoDict` fields. `\pdftrailerid` appends each braced seed to a job seed;
+a nonempty accumulated seed writes both trailer `/ID` strings as its MD5
+digest, while an empty seed omits `/ID`. A DVI-mode `\pdftrailerid` warns and
+leaves the identifier policy unchanged. `\pdfmapfile{pdftex.map}` accepts the
+native default indexed map; DVI mode fails, other map declarations fail
+explicitly, and additional maps use `--dvips-map`.
 `\pdfoutline` writes hierarchical bookmarks with `goto` primitives or bounded
 `user{...}` action dictionaries, and accepts `/F`, `/C` and `/SE` outline
 attributes. `/SE` must be a generation-zero indirect reference to an emitted

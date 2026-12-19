@@ -12,6 +12,54 @@ impl TexEngine<'_> {
         self.pdf_info.take()
     }
 
+    pub(super) fn execute_pdf_map_file(&mut self, origin: Origin) -> Result<(), CompileError> {
+        self.check_pdf_output("pdfmapfile", origin)?;
+        let text = self.pdf_text(origin, r"\pdfmapfile")?;
+        // The native PDF backend already indexes pdftex.map. Additional
+        // explicit maps use the documented --dvips-map host option.
+        if text != b"pdftex.map" {
+            let name = String::from_utf8_lossy(&text);
+            let name: String = name.chars().take(80).collect();
+            return Err(self.source_map.error(
+                origin,
+                format!(r"\pdfmapfile{{{name}}} is unsupported; supply --dvips-map for additional map files"),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn execute_pdf_trailer_id(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let text = self.pdf_text(origin, r"\pdftrailerid")?;
+        if self
+            .counts
+            .get(&PDF_OUTPUT)
+            .is_some_and(|value| *value <= 0)
+        {
+            return self.queue_execution_warning(
+                origin,
+                r"\pdftrailerid not allowed in DVI mode (\pdfoutput <= 0), ignoring it".into(),
+            );
+        }
+        let current_len = self.pdf_trailer_seed.as_ref().map_or(0, Vec::len);
+        let new_len = current_len
+            .checked_add(text.len())
+            .filter(|&len| len <= super::pdf_output::MAX_PDF_TRAILER_SEED_BYTES)
+            .ok_or_else(|| {
+                self.source_map
+                    .error(origin, r"\pdftrailerid seed exceeds the 1 MiB limit")
+            })?;
+        let mut seed = self.pdf_trailer_seed.take().unwrap_or_default();
+        if seed.try_reserve_exact(new_len - seed.len()).is_err() {
+            self.pdf_trailer_seed = Some(seed);
+            return Err(self
+                .source_map
+                .error(origin, r"\pdftrailerid could not allocate seed storage"));
+        }
+        seed.extend_from_slice(&text);
+        self.pdf_trailer_seed = Some(seed);
+        Ok(())
+    }
+
     pub(super) fn execute_pdf_info(&mut self, origin: Origin) -> Result<(), CompileError> {
         let text = self.pdf_text(origin, r"\pdfinfo")?;
         if self

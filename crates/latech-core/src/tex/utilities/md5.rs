@@ -173,7 +173,7 @@ const SINE_CONSTANTS: [u32; 64] = [
     0xf753_7e82, 0xbd3a_f235, 0x2ad7_d2bb, 0xeb86_d391,
 ];
 
-fn digest(input: &[u8]) -> [u8; 16] {
+pub(crate) fn digest(input: &[u8]) -> [u8; 16] {
     let mut state = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
     let (blocks, tail) = input.as_chunks::<64>();
     for block in blocks {

@@ -94,6 +94,7 @@ impl TexEngine<'_> {
             output_lock: self.output_lock.clone(),
             pdf_catalog: self.pdf_catalog.clone(),
             pdf_info: self.pdf_info.clone(),
+            pdf_trailer_seed: self.pdf_trailer_seed.clone(),
             pdf_glyphs: self.pdf_glyphs.clone(),
             pdf_no_builtin_to_unicode: self.pdf_no_builtin_to_unicode.clone(),
             pdf_input_budget: self.pdf_input_budget.clone(),

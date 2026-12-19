@@ -322,6 +322,12 @@ def add_latex2e_adapter(result, cache):
                 resolution = f"reviewed {passes} {prefix}build.lua l3build source-log protocol"
             else:
                 resolution = f"reviewed {passes} {prefix}pdftex{config} source-log protocol"
+        if review.pdf_output:
+            if suite.upstream == "latex3":
+                raise CorpusError("reviewed PDF output mode requires the LaTeX2e l3build runtime")
+            trees.append(tree_metadata(CACHE / "latex2e" / "texmf/tex/generic/tex-ini-files",
+                                       "pdftex-config", ("pdftexconfig.tex",)))
+            resolution += " with PDF output mode"
         if suite.package:
             provenance_stage = "package-provenance" if suite.upstream == "latex3" else "provenance"
             package_module = suite.package.module or suite.module
@@ -342,6 +348,8 @@ def add_latex2e_adapter(result, cache):
             result["adapter"]["l3build"]["diagnostics"] = True
         if review.compare_final_pass:
             result["adapter"]["l3build"]["compare_final_pass"] = True
+        if review.pdf_output:
+            result["adapter"]["l3build"]["pdf_output"] = True
         result["configuration"]["resolution"] = f"{resolution}; other configurations remain inventory-only"
         return
 

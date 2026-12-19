@@ -840,6 +840,8 @@ const OBJECTS_PER_STREAM: usize = 100;
 struct PdfSettings {
     catalog: Option<Box<latech_core::pdf_catalog::PdfCatalog>>,
     info: Option<Box<latech_core::PdfInfo>>,
+    trailer_id: latech_core::PdfTrailerId,
+    suppress_ptex_info: i64,
     outlines: Vec<latech_core::PdfOutline>,
     objects: source_objects::SourceObjects,
     pk_resolution: u16,
@@ -868,6 +870,7 @@ struct Pdf {
     bytes: Vec<u8>,
     object_compression: PdfObjectCompression,
     final_compression: PdfStreamCompression,
+    trailer_id: latech_core::PdfTrailerId,
     locations: Vec<Location>,
     packed: Vec<PackedObject>,
 }
@@ -880,6 +883,7 @@ impl Pdf {
             bytes: b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec(),
             object_compression: settings.object_compression,
             final_compression: settings.final_compression,
+            trailer_id: settings.trailer_id.clone(),
             locations: vec![Location::Free],
             packed: Vec::new(),
         }
@@ -1047,7 +1051,7 @@ impl Pdf {
         if start as u64 > 9_999_999_999_u64 {
             return Err("PDF exceeds classic xref offset range".into());
         }
-        let file_id = (self.version == PdfVersion::V2_0).then(|| file_identifier(&self.bytes));
+        let file_id = self.file_id();
         let count = self.locations.len();
         put!(self.bytes, "xref\n0 {count}\n0000000000 65535 f \n");
         for location in self.locations.iter().skip(1) {
@@ -1109,7 +1113,7 @@ impl Pdf {
         let xref = u32::try_from(self.locations.len()).map_err(|_| "too many PDF objects")?;
         let count = self.locations.len() + 1;
         let mut entries = b" /Type /XRef /W [1 8 2]".to_vec();
-        let file_id = (self.version == PdfVersion::V2_0).then(|| file_identifier(&self.bytes));
+        let file_id = self.file_id();
         write_trailer(&mut entries, count, info, file_id);
         data.clear();
         for location in self.locations.iter().chain([&Location::File(start)]) {
@@ -1129,6 +1133,16 @@ impl Pdf {
         self.generated_stream(xref, &data, None, &entries, self.final_compression)?;
         put!(self.bytes, "startxref\n{start}\n%%EOF\n");
         Ok(self.bytes)
+    }
+
+    fn file_id(&self) -> Option<[u8; 16]> {
+        match &self.trailer_id {
+            latech_core::PdfTrailerId::Default => {
+                (self.version == PdfVersion::V2_0).then(|| file_identifier(&self.bytes))
+            }
+            latech_core::PdfTrailerId::Suppressed => None,
+            latech_core::PdfTrailerId::Seeded(seed) => Some(*seed),
+        }
     }
 }
 

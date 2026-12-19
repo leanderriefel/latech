@@ -178,6 +178,10 @@ class RunnerContracts(unittest.TestCase):
         with self.subTest(field="compare_final_pass"), tempfile.TemporaryDirectory() as temporary, self.assertRaisesRegex(runner.ContractError, "pass-comparison mode"):
             runner.execute_l3build_latex2e(case, args, Path(temporary), result, {})
         case = copy.deepcopy(base)
+        case["l3build"]["pdf_output"] = True
+        with self.subTest(field="pdf_output"), tempfile.TemporaryDirectory() as temporary, self.assertRaisesRegex(runner.ContractError, "PDF output mode"):
+            runner.execute_l3build_latex2e(case, args, Path(temporary), result, {})
+        case = copy.deepcopy(base)
         case["managed_outputs"] = []
         with tempfile.TemporaryDirectory() as temporary, self.assertRaisesRegex(runner.ContractError, "managed output grants"):
             runner.execute_l3build_latex2e(case, args, Path(temporary), result, {})
@@ -213,10 +217,18 @@ class RunnerContracts(unittest.TestCase):
             ("l3build-latex2e-latex-lab", "required/latex-lab/testfiles/documentmetadata-support-002-language.lvt", "documentmetadata-support-002-language.lvt"),
             ("l3build-latex2e-latex-lab", "required/latex-lab/testfiles/gh-tagging998.lvt", "gh-tagging998.lvt"),
             ("l3build-latex2e-latex-lab", "required/latex-lab/testfiles/tlb-context-002.lvt", "tlb-context-002.lvt"),
+            ("l3build-latex2e-latex-lab", "required/latex-lab/testfiles/gh-tagging994.lvt", "gh-tagging994.lvt"),
             ("l3build-latex2e-latex-lab-footnote", "required/latex-lab/testfiles-footnote/check-declarations.lvt", "check-declarations.lvt"),
             ("l3build-latex2e-latex-lab-math", "required/latex-lab/testfiles-math/mathcapture-003.lvt", "mathcapture-003.lvt"),
             ("l3build-latex2e-latex-lab-math", "required/latex-lab/testfiles-math/mathcapture-015.lvt", "mathcapture-015.lvt"),
+            ("l3build-latex2e-latex-lab-math", "required/latex-lab/testfiles-math/mathcapture-016.lvt", "mathcapture-016.lvt"),
             ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/blocks-gh2015.lvt", "blocks-gh2015.lvt"),
+            ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/blocks-quote-03.lvt", "blocks-quote-03.lvt"),
+            ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/blocks-verse-01.lvt", "blocks-verse-01.lvt"),
+            ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/tagging-0996.lvt", "tagging-0996.lvt"),
+            ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/tagging-1276.lvt", "tagging-1276.lvt"),
+            ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/tagging-1279.lvt", "tagging-1279.lvt"),
+            ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/tagging-1328.lvt", "tagging-1328.lvt"),
             ("l3build-testfiles", "testfiles/02-OMIT.lvt", "02-OMIT.lvt"),
             ("l3build-example-simple-flat", "examples/Simple-Flat/testfiles/simple-flat-001.lvt", "simple-flat-001.lvt"),
             ("l3build-example-simple-tree", "examples/Simple-Tree/testfiles/simple-tree-001.lvt", "simple-tree-001.lvt"),
@@ -251,6 +263,8 @@ class RunnerContracts(unittest.TestCase):
             ("l3build-latex2e-latex-lab-footnote", "required/latex-lab/testfiles/documentmetadata-support-002-language.lvt"),
             ("l3build-latex2e-latex-lab-math", "required/latex-lab/testfiles-math/BROKEN/mathcapture-007.lvt"),
             ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-footnote/check-declarations.lvt"),
+            ("l3build-latex2e-latex-lab-math", "required/latex-lab/testfiles-math/mathcapture-001.lvt"),
+            ("l3build-latex2e-latex-lab-block", "required/latex-lab/testfiles-block/blocks-alltt.lvt"),
             ("l3build-testfiles", "testfiles-plain/plain-pdftex.lvt"),
             ("l3build-example-simple-flat", "examples/Simple-Tree/testfiles/simple-tree-001.lvt"),
         ]:
@@ -467,8 +481,19 @@ class RunnerContracts(unittest.TestCase):
                     self.assertEqual(adapter["l3build"].get("typeset", False), review.typeset)
                     self.assertEqual(adapter["l3build"].get("diagnostics", False), review.diagnostics)
                     self.assertEqual(adapter["l3build"].get("compare_final_pass", False), review.compare_final_pass)
+                    self.assertEqual(adapter["l3build"].get("pdf_output", False), review.pdf_output)
+                    trees = adapter["l3build"]["runtime_trees"]
+                    pdf_config_root = "target/conformance/upstream/latex2e/texmf/tex/generic/tex-ini-files"
+                    pdf_config_trees = [tree for tree in trees
+                                        if tree.get("stage") == "pdftex-config"
+                                        and tree.get("path") == pdf_config_root]
+                    self.assertEqual(bool(pdf_config_trees), review.pdf_output)
+                    if review.pdf_output:
+                        self.assertEqual(len(pdf_config_trees), 1)
+                        self.assertEqual(pdf_config_trees[0].get("patterns"), ["pdftexconfig.tex"])
+                        self.assertEqual(pdf_config_trees[0].get("files"), 1)
                     reviewed += 1
-        self.assertGreaterEqual(reviewed, 551)
+        self.assertGreaterEqual(reviewed, 559)
         final_pass_sources = {
             "required/amsmath/testfiles/tlb-amsmath-load.lvt",
             "required/amsmath/testfiles/github-0423.lvt",
@@ -522,6 +547,24 @@ class RunnerContracts(unittest.TestCase):
             "required/tools/testfiles/tlb4173.lvt",
             "required/latex-lab/testfiles/gh-tagging998.lvt",
             "required/latex-lab/testfiles/tlb-context-002.lvt",
+            "required/latex-lab/testfiles/gh-tagging994.lvt",
+            "required/latex-lab/testfiles-math/mathcapture-016.lvt",
+            "required/latex-lab/testfiles-block/blocks-quote-03.lvt",
+            "required/latex-lab/testfiles-block/blocks-verse-01.lvt",
+            "required/latex-lab/testfiles-block/tagging-0996.lvt",
+            "required/latex-lab/testfiles-block/tagging-1276.lvt",
+            "required/latex-lab/testfiles-block/tagging-1279.lvt",
+            "required/latex-lab/testfiles-block/tagging-1328.lvt",
+        }
+        pdf_output_sources = {
+            "required/latex-lab/testfiles/gh-tagging994.lvt",
+            "required/latex-lab/testfiles-math/mathcapture-016.lvt",
+            "required/latex-lab/testfiles-block/blocks-quote-03.lvt",
+            "required/latex-lab/testfiles-block/blocks-verse-01.lvt",
+            "required/latex-lab/testfiles-block/tagging-0996.lvt",
+            "required/latex-lab/testfiles-block/tagging-1276.lvt",
+            "required/latex-lab/testfiles-block/tagging-1279.lvt",
+            "required/latex-lab/testfiles-block/tagging-1328.lvt",
         }
         for source, expected in {
             "base/testfiles/github-0102.lvt": (True, False, ["github-0102.aux"]),
@@ -605,6 +648,14 @@ class RunnerContracts(unittest.TestCase):
             "required/latex-lab/testfiles-math/mathcapture-003.lvt": (True, False, ["mathcapture-003.aux"]),
             "required/latex-lab/testfiles-math/mathcapture-015.lvt": (True, False, ["mathcapture-015.aux"]),
             "required/latex-lab/testfiles-block/blocks-gh2015.lvt": (True, False, ["blocks-gh2015.aux"]),
+            "required/latex-lab/testfiles/gh-tagging994.lvt": (True, False, ["gh-tagging994.aux"]),
+            "required/latex-lab/testfiles-math/mathcapture-016.lvt": (True, False, ["mathcapture-016.aux"]),
+            "required/latex-lab/testfiles-block/blocks-quote-03.lvt": (True, False, ["blocks-quote-03.aux"]),
+            "required/latex-lab/testfiles-block/blocks-verse-01.lvt": (True, False, ["blocks-verse-01.aux"]),
+            "required/latex-lab/testfiles-block/tagging-0996.lvt": (True, False, ["tagging-0996.aux"]),
+            "required/latex-lab/testfiles-block/tagging-1276.lvt": (True, False, ["tagging-1276.aux"]),
+            "required/latex-lab/testfiles-block/tagging-1279.lvt": (True, False, ["tagging-1279.aux"]),
+            "required/latex-lab/testfiles-block/tagging-1328.lvt": (True, False, ["tagging-1328.aux"]),
             "examples/Simple-Flat/testfiles/simple-flat-001.lvt": (False, False, []),
             "examples/Simple-Tree/testfiles/simple-tree-001.lvt": (False, False, []),
             "examples/Bundle-Flat/Module-One/testfiles/module-one-001.lvt": (False, False, []),
@@ -663,6 +714,7 @@ class RunnerContracts(unittest.TestCase):
                                   adapter["l3build"].get("diagnostics", False),
                                   adapter.get("managed_outputs", [])), expected)
                 self.assertEqual(adapter["l3build"].get("compare_final_pass", False), source in final_pass_sources)
+                self.assertEqual(adapter["l3build"].get("pdf_output", False), source in pdf_output_sources)
 
     def test_document_tokens_cannot_be_semantic_pass(self):
         allowed = 'Space 1..2 expansion=None\nControl("par") 2..3 expansion=None\nCharacter(\'{\', BeginGroup) 3..4 expansion=None\n'

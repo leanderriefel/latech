@@ -11,6 +11,17 @@ pub enum TexOutputMode {
     Pdf,
 }
 
+/// Trailer identifier policy requested by `\pdftrailerid`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum PdfTrailerId {
+    #[default]
+    Default,
+    Suppressed,
+    Seeded([u8; 16]),
+}
+
+pub(crate) const MAX_PDF_TRAILER_SEED_BYTES: usize = 1024 * 1024;
+
 /// Cumulative eligibility of non-stream objects for PDF object streams.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub enum PdfObjectCompression {
@@ -95,6 +106,20 @@ impl TexEngine<'_> {
             .and_then(|lock| lock.pdf_header)
             .map(|header| header.object_compression)
             .unwrap_or_default()
+    }
+
+    /// Requested trailer identifier policy, retained independently of the catalog.
+    pub fn pdf_trailer_id(&self) -> PdfTrailerId {
+        match &self.pdf_trailer_seed {
+            None => PdfTrailerId::Default,
+            Some(seed) if seed.is_empty() => PdfTrailerId::Suppressed,
+            Some(seed) => PdfTrailerId::Seeded(super::utilities::md5_digest(seed)),
+        }
+    }
+
+    /// Bitmask of pdfTeX automatic information fields suppressed from the PDF.
+    pub fn pdf_suppress_ptex_info(&self) -> i64 {
+        self.count_value(super::parameters::PDF_SUPPRESS_PTEX_INFO)
     }
 
     pub(super) fn check_pdf_output(
