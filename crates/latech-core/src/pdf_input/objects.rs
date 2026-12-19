@@ -26,6 +26,8 @@ enum Body {
 /// A named operation in a source content stream. Names omit the leading slash.
 #[derive(Clone, Copy, Debug)]
 pub enum LiteralResource<'a> {
+    /// An optional named property resource such as a marked-content `/OC` group.
+    Properties(&'a [u8]),
     ExtGState(&'a [u8]),
     Shading(&'a [u8]),
     Pattern {
@@ -313,6 +315,14 @@ impl PdfObject {
         }
     }
 
+    /// Parse a bounded optional-content catalog `/OCProperties` dictionary.
+    pub fn oc_properties(&self) -> Result<crate::pdf_catalog::PdfOcProperties, String> {
+        let Body::Plain(Value::Dict(dictionary)) = &self.body else {
+            return Err("PDF OCProperties object requires a dictionary".into());
+        };
+        super::catalog::parse_oc_properties(dictionary)
+    }
+
     /// Validate an optional content group referenced by a SetOCGState action.
     pub fn ocg(&self) -> Result<(), String> {
         let Body::Plain(Value::Dict(entries)) = &self.body else {
@@ -487,6 +497,22 @@ impl PdfEntries {
             group.dictionary()?.get(name)
         };
         match resource {
+            LiteralResource::Properties(name) => {
+                let property =
+                    entry(b"Properties", name).ok_or("missing PDF literal /Properties resource")?;
+                let valid = match property {
+                    Value::Ref(id) => resolve(id.number).is_some_and(|object| object.ocg().is_ok()),
+                    value => value.dictionary().is_some_and(|dictionary| {
+                        dictionary.is_name(b"Type", b"OCG")
+                            && matches!(dictionary.get(b"Name"), Some(Value::String(name)) if !name.is_empty())
+                    }),
+                };
+                if !valid {
+                    return Err(
+                        "PDF literal /OC marked content requires an OCG /Properties resource",
+                    );
+                }
+            }
             LiteralResource::ExtGState(name) => {
                 let state = entry(b"ExtGState", name)
                     .and_then(|v| plain(v, &resolve))

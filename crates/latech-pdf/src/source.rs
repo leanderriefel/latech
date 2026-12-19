@@ -1211,6 +1211,7 @@ fn render_cached(
                     && literal
                         .visit(|op| match op {
                             PdfLiteralOp::BeginMarkedContent(_)
+                            | PdfLiteralOp::BeginMarkedContentProperty(_)
                             | PdfLiteralOp::EndMarkedContent
                             | PdfLiteralOp::State => Ok(()),
                             _ => Err("literal interrupts the text object"),

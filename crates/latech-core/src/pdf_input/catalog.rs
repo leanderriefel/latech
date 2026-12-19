@@ -7,6 +7,18 @@ use crate::{Origin, PdfVersion};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
+mod ocg;
+pub use ocg::{
+    PdfOcBaseState, PdfOcConfiguration, PdfOcListMode, PdfOcOrderEntry, PdfOcProperties,
+    PdfOcPropertiesSource, PdfOcUsageApplication, PdfOcUsageEvent,
+};
+
+pub(super) fn parse_oc_properties(
+    dictionary: &Dictionary<SourceRef>,
+) -> PdfResult<PdfOcProperties> {
+    ocg::parse_oc_properties(dictionary)
+}
+
 #[derive(Clone, Copy)]
 pub enum PageMode {
     UseNone,
@@ -50,6 +62,7 @@ pub struct PdfCatalog {
     pub metadata: Option<MetadataRef>,
     pub page_labels: Option<Vec<PageLabel>>,
     pub open_action: Option<OpenAction>,
+    pub optional_content: Option<PdfOcPropertiesSource>,
     direct: Vec<Dictionary<SourceRef>>,
     pub(super) linked: Vec<(CatalogKey, u32)>,
     minimum_version: Option<PdfVersion>,
@@ -450,6 +463,31 @@ impl PdfCatalog {
                     }
                     self.open_action = Some(action);
                     continue;
+                }
+                (b"OCProperties", Value::Dict(properties)) => {
+                    if self.optional_content.is_some() {
+                        return Err(duplicate());
+                    }
+                    let properties = Box::new(parse_oc_properties(properties)?);
+                    self.optional_content = Some(PdfOcPropertiesSource::Direct(properties));
+                    self.require(PdfVersion::V1_5);
+                    continue;
+                }
+                (b"OCProperties", Value::Ref(reference)) => {
+                    if self.optional_content.is_some() {
+                        return Err(duplicate());
+                    }
+                    let source =
+                        source_object_ref(*reference, "PDF catalog /OCProperties reference")?;
+                    self.optional_content = Some(PdfOcPropertiesSource::Object(source));
+                    self.require(PdfVersion::V1_5);
+                    continue;
+                }
+                (b"OCProperties", _) => {
+                    return Err(
+                        "PDF catalog /OCProperties requires a dictionary or indirect reference"
+                            .into(),
+                    );
                 }
                 _ => return Err(invalid()),
             }

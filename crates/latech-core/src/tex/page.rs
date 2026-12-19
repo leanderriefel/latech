@@ -99,6 +99,12 @@ impl ShipoutEffects {
                             }
                             self.marked_content.push(origin);
                         }
+                        PdfLiteralOp::BeginMarkedContentProperty(_) => {
+                            if self.marked_content.len() >= 256 {
+                                return Err("PDF marked content nesting exceeds 256 levels");
+                            }
+                            self.marked_content.push(origin);
+                        }
                         PdfLiteralOp::EndMarkedContent => {
                             self.marked_content
                                 .pop()

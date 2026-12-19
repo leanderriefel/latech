@@ -5,11 +5,15 @@ use super::{
         ObjectName, PageLabel, PageLabelStyle,
     },
     text::{PdfTextString, decode_text_string},
+    validate_ocg_object,
 };
 use crate::source::allocate_id;
 use crate::source_objects::NumberedObjects;
 use latech_core::PdfActionStructureDestination;
-use latech_core::pdf_catalog::{GoToSourceDestination, OpenAction as NativeAction, PdfCatalog};
+use latech_core::pdf_catalog::{
+    GoToSourceDestination, OpenAction as NativeAction, PdfCatalog, PdfOcConfiguration,
+    PdfOcOrderEntry, PdfOcProperties, PdfOcPropertiesSource, PdfOcUsageApplication,
+};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 
@@ -399,8 +403,263 @@ impl MarkWriter {
                 page_labels: Some(Box::new(DirectOrNamed::Direct(tree))),
             })?;
         }
+        if let Some(properties) = &catalog.optional_content {
+            if self.optional_content.is_some() {
+                return Err("duplicate catalog /OCProperties".into());
+            }
+            self.optional_content = Some(encode_oc_properties(properties, objects)?);
+        }
         Ok(())
     }
+}
+
+fn encode_oc_properties(
+    properties: &PdfOcPropertiesSource,
+    objects: &NumberedObjects<'_>,
+) -> Result<Vec<u8>, String> {
+    let prefix = r"\pdfcatalog: /OCProperties ";
+    match properties {
+        PdfOcPropertiesSource::Direct(properties) => {
+            let mut out = Vec::new();
+            write_oc_properties(&mut out, properties, objects, prefix)?;
+            Ok(out)
+        }
+        PdfOcPropertiesSource::Object(source) => {
+            let object = objects.source_object(*source).ok_or_else(|| {
+                format!("{prefix}reference {source} 0 R has no emitted source PDF object")
+            })?;
+            let properties = object
+                .oc_properties()
+                .map_err(|error| format!("{prefix}reference {source} 0 R: {error}"))?;
+            validate_oc_properties(
+                &properties,
+                objects,
+                &format!("{prefix}reference {source} 0 R: "),
+            )?;
+            let id = objects
+                .resolve(*source)
+                .map_err(|error| format!("{prefix}reference {source} 0 R: {error}"))?;
+            let mut out = Vec::new();
+            put!(out, "{id} 0 R");
+            Ok(out)
+        }
+    }
+}
+
+fn validate_oc_properties(
+    properties: &PdfOcProperties,
+    objects: &NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    for &source in &properties.groups {
+        validate_ocg_object(source, objects, prefix)?;
+    }
+    validate_oc_configuration(&properties.default_config, objects, prefix)?;
+    if let Some(configs) = &properties.configs {
+        for configuration in configs {
+            validate_oc_configuration(configuration, objects, prefix)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_oc_configuration(
+    configuration: &PdfOcConfiguration,
+    objects: &NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    if let Some(values) = &configuration.on {
+        validate_ocg_list(values, objects, prefix)?;
+    }
+    if let Some(values) = &configuration.off {
+        validate_ocg_list(values, objects, prefix)?;
+    }
+    if let Some(values) = &configuration.locked {
+        validate_ocg_list(values, objects, prefix)?;
+    }
+    if let Some(entries) = &configuration.order {
+        validate_oc_order(entries, objects, prefix)?;
+    }
+    if let Some(groups) = &configuration.rb_groups {
+        for group in groups {
+            validate_ocg_list(group, objects, prefix)?;
+        }
+    }
+    if let Some(applications) = &configuration.usage {
+        for application in applications {
+            validate_ocg_list(&application.groups, objects, prefix)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_ocg_list(
+    values: &[u32],
+    objects: &NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    for &source in values {
+        validate_ocg_object(source, objects, prefix)?;
+    }
+    Ok(())
+}
+
+fn validate_oc_order(
+    entries: &[PdfOcOrderEntry],
+    objects: &NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    for entry in entries {
+        match entry {
+            PdfOcOrderEntry::Group(source) => validate_ocg_object(*source, objects, prefix)?,
+            PdfOcOrderEntry::Array(nested) => validate_oc_order(nested, objects, prefix)?,
+        }
+    }
+    Ok(())
+}
+
+fn write_oc_properties(
+    out: &mut Vec<u8>,
+    properties: &PdfOcProperties,
+    objects: &NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    validate_oc_properties(properties, objects, prefix)?;
+    out.extend_from_slice(b"<< /OCGs [");
+    write_ocg_refs(out, &properties.groups, objects, prefix)?;
+    out.extend_from_slice(b" ] /D ");
+    write_oc_configuration(out, &properties.default_config, objects, prefix)?;
+    if let Some(configs) = &properties.configs {
+        out.extend_from_slice(b" /Configs [");
+        for configuration in configs {
+            out.push(b' ');
+            write_oc_configuration(out, configuration, objects, prefix)?;
+        }
+        out.extend_from_slice(b" ]");
+    }
+    out.extend_from_slice(b" >>");
+    Ok(())
+}
+
+fn write_oc_configuration(
+    out: &mut Vec<u8>,
+    configuration: &PdfOcConfiguration,
+    objects: &NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    out.extend_from_slice(b"<<");
+    if let Some(name) = &configuration.name {
+        out.extend_from_slice(b" /Name ");
+        string(out, name);
+    }
+    if let Some(base_state) = configuration.base_state {
+        put!(out, " /BaseState /{}", base_state.name());
+    }
+    if let Some(values) = &configuration.on {
+        out.extend_from_slice(b" /ON [");
+        write_ocg_refs(out, values, objects, prefix)?;
+        out.extend_from_slice(b" ]");
+    }
+    if let Some(values) = &configuration.off {
+        out.extend_from_slice(b" /OFF [");
+        write_ocg_refs(out, values, objects, prefix)?;
+        out.extend_from_slice(b" ]");
+    }
+    if let Some(entries) = &configuration.order {
+        out.extend_from_slice(b" /Order [");
+        write_oc_order(out, entries, objects, prefix)?;
+        out.extend_from_slice(b" ]");
+    }
+    if let Some(groups) = &configuration.rb_groups {
+        out.extend_from_slice(b" /RBGroups [");
+        for group in groups {
+            out.extend_from_slice(b" [");
+            write_ocg_refs(out, group, objects, prefix)?;
+            out.extend_from_slice(b" ]");
+        }
+        out.extend_from_slice(b" ]");
+    }
+    if let Some(values) = &configuration.locked {
+        out.extend_from_slice(b" /Locked [");
+        write_ocg_refs(out, values, objects, prefix)?;
+        out.extend_from_slice(b" ]");
+    }
+    if let Some(list_mode) = configuration.list_mode {
+        put!(out, " /ListMode /{}", list_mode.name());
+    }
+    if let Some(applications) = &configuration.usage {
+        out.extend_from_slice(b" /AS [");
+        for application in applications {
+            write_oc_usage_application(out, application, objects, prefix)?;
+        }
+        out.extend_from_slice(b" ]");
+    }
+    out.extend_from_slice(b" >>");
+    Ok(())
+}
+
+fn write_oc_order(
+    out: &mut Vec<u8>,
+    entries: &[PdfOcOrderEntry],
+    objects: &NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    for entry in entries {
+        out.push(b' ');
+        match entry {
+            PdfOcOrderEntry::Group(source) => {
+                let id = objects
+                    .resolve(*source)
+                    .map_err(|error| format!("{prefix}{error}"))?;
+                put!(out, "{id} 0 R");
+            }
+            PdfOcOrderEntry::Array(nested) => {
+                out.push(b'[');
+                write_oc_order(out, nested, objects, prefix)?;
+                out.extend_from_slice(b" ]");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_oc_usage_application(
+    out: &mut Vec<u8>,
+    application: &PdfOcUsageApplication,
+    objects: &NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    out.extend_from_slice(b" << /Event /");
+    out.extend_from_slice(application.event.name().as_bytes());
+    out.extend_from_slice(b" /OCGs [");
+    write_ocg_refs(out, &application.groups, objects, prefix)?;
+    out.extend_from_slice(b" ]");
+    if let Some(categories) = &application.categories {
+        out.extend_from_slice(b" /Category [");
+        for name in categories {
+            out.push(b' ');
+            out.push(b'/');
+            out.extend_from_slice(crate::pdf_name_bytes(name).as_bytes());
+        }
+        out.extend_from_slice(b" ]");
+    }
+    out.extend_from_slice(b" >>");
+    Ok(())
+}
+
+fn write_ocg_refs(
+    out: &mut Vec<u8>,
+    values: &[u32],
+    objects: &NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<(), String> {
+    for &source in values {
+        let id = objects
+            .resolve(source)
+            .map_err(|error| format!("{prefix}{error}"))?;
+        put!(out, " {id} 0 R");
+    }
+    Ok(())
 }
 
 fn source_page_index(source: u32, objects: &NumberedObjects<'_>) -> Result<usize, String> {

@@ -27,6 +27,7 @@ pub struct PdfLiteral {
 pub enum PdfLiteralOp<'a> {
     Resource(LiteralResource<'a>),
     BeginMarkedContent(Option<u32>),
+    BeginMarkedContentProperty(&'a [u8]),
     EndMarkedContent,
     Save,
     Restore,
@@ -176,8 +177,14 @@ impl PdfLiteral {
         let mut dash = false;
         while !input.is_empty() {
             if count == 0 && !dash && input.starts_with('/') {
-                if let Some((id, tail)) = marked_content(input)? {
-                    apply(PdfLiteralOp::BeginMarkedContent(id))?;
+                if let Some((start, tail)) = marked_content(input)? {
+                    match start {
+                        MarkedStart::Plain => apply(PdfLiteralOp::BeginMarkedContent(None))?,
+                        MarkedStart::Dictionary(id) => apply(PdfLiteralOp::BeginMarkedContent(id))?,
+                        MarkedStart::Property(name) => {
+                            apply(PdfLiteralOp::BeginMarkedContentProperty(name))?
+                        }
+                    }
                     input = tail;
                 } else {
                     apply(PdfLiteralOp::Resource(named_operator(&mut input)?))?;
@@ -255,30 +262,72 @@ const MAX_MARKED_PROPERTY_ENTRIES: usize = 64;
 const MAX_MARKED_ARRAY_ENTRIES: usize = 256;
 
 // Accept direct property dictionaries such as tagged LaTeX's
-// /Span <</ActualText<FEFF220E>>> BDC. Indirect references and property
-// resources from /Properties are outside this content-stream grammar.
-type MarkedStart<'a> = (Option<u32>, &'a str);
-fn marked_content(input: &str) -> Result<Option<MarkedStart<'_>>, &'static str> {
+// /Span <</ActualText<FEFF220E>>> BDC and OCG property-list resources such as
+// /OC /ocA BDC. Indirect references inside dictionaries remain outside this
+// content-stream grammar.
+enum MarkedStart<'a> {
+    Plain,
+    Dictionary(Option<u32>),
+    Property(&'a [u8]),
+}
+
+fn marked_content(input: &str) -> Result<Option<(MarkedStart<'_>, &str)>, &'static str> {
     let Some(end) =
         input.find(|ch: char| ch == '<' || (ch.is_ascii() && is_pdf_whitespace(ch as u8)))
     else {
         return Ok(None);
     };
+    let tag = resource_name(&input[..end]);
     let tail = skip_pdf_whitespace(&input[end..]);
-    let (id, rest) = if let Some(dict) = tail.strip_prefix("<<") {
+    if let Some(dict) = tail.strip_prefix("<<") {
         let (id, after) = parse_marked_dictionary(dict, 0, true)?;
-        (
-            id,
-            skip_pdf_whitespace(after)
-                .strip_prefix("BDC")
-                .ok_or(INVALID_MARKED_CONTENT)?,
-        )
-    } else if let Some(after) = tail.strip_prefix("BMC") {
-        (None, after)
-    } else {
-        return Ok(None);
-    };
-    if resource_name(&input[..end]).is_none()
+        let rest = skip_pdf_whitespace(after)
+            .strip_prefix("BDC")
+            .ok_or(INVALID_MARKED_CONTENT)?;
+        validate_marked_tail(tag, rest)?;
+        return Ok(Some((
+            MarkedStart::Dictionary(id),
+            skip_pdf_whitespace(rest),
+        )));
+    }
+    if let Some(after) = tail.strip_prefix("BMC") {
+        validate_marked_tail(tag, after)?;
+        return Ok(Some((MarkedStart::Plain, skip_pdf_whitespace(after))));
+    }
+    if tail.starts_with('/') {
+        if tag != Some(b"OC") {
+            return Err(INVALID_MARKED_CONTENT);
+        }
+        let Some(name) = tail.strip_prefix('/') else {
+            unreachable!("tail starts with slash")
+        };
+        let end = name
+            .find(|ch: char| {
+                ch.is_ascii() && (is_pdf_whitespace(ch as u8) || is_pdf_delimiter(ch as u8))
+            })
+            .ok_or(INVALID_MARKED_CONTENT)?;
+        let property = resource_name(&tail[..=end]).ok_or(INVALID_MARKED_CONTENT)?;
+        let rest = skip_pdf_whitespace(&name[end..])
+            .strip_prefix("BDC")
+            .ok_or(INVALID_MARKED_CONTENT)?;
+        if !rest.is_empty()
+            && !rest
+                .as_bytes()
+                .first()
+                .is_some_and(|byte| is_pdf_whitespace(*byte))
+        {
+            return Err(INVALID_MARKED_CONTENT);
+        }
+        return Ok(Some((
+            MarkedStart::Property(property),
+            skip_pdf_whitespace(rest),
+        )));
+    }
+    Ok(None)
+}
+
+fn validate_marked_tail(tag: Option<&[u8]>, rest: &str) -> Result<(), &'static str> {
+    if tag.is_none()
         || (!rest.is_empty()
             && !rest
                 .as_bytes()
@@ -287,7 +336,7 @@ fn marked_content(input: &str) -> Result<Option<MarkedStart<'_>>, &'static str> 
     {
         return Err(INVALID_MARKED_CONTENT);
     }
-    Ok(Some((id, skip_pdf_whitespace(rest))))
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -658,6 +707,7 @@ mod tests {
             match op {
                 PdfLiteralOp::BeginMarkedContent(id) => starts.push(id),
                 PdfLiteralOp::EndMarkedContent => ends += 1,
+                PdfLiteralOp::BeginMarkedContentProperty(_) => starts.push(None),
                 _ => {}
             }
             Ok(())
@@ -669,6 +719,21 @@ mod tests {
             literal.text
         );
         Ok(starts)
+    }
+
+    fn marked_properties(text: &str) -> Result<Vec<Vec<u8>>, &'static str> {
+        let literal = PdfLiteral {
+            mode: PdfLiteralMode::Direct,
+            text: text.into(),
+        };
+        let mut properties = Vec::new();
+        literal.visit(|op| {
+            if let PdfLiteralOp::BeginMarkedContentProperty(name) = op {
+                properties.push(name.to_vec());
+            }
+            Ok(())
+        })?;
+        Ok(properties)
     }
 
     #[test]
@@ -721,6 +786,37 @@ mod tests {
             marked_starts("/Span <</ActualText <FEFF>>> BDC EMC").unwrap(),
             vec![None]
         );
+    }
+
+    #[test]
+    fn marked_content_accepts_ocg_property_resources() {
+        assert_eq!(
+            marked_properties("/OC /ocA BDC EMC").unwrap(),
+            vec![b"ocA".to_vec()]
+        );
+        assert_eq!(
+            marked_properties("/OC /OC1  BDC\n/OC /Layer.2 BDC EMC EMC").unwrap(),
+            vec![b"OC1".to_vec(), b"Layer.2".to_vec()]
+        );
+        assert_eq!(
+            marked_properties("/OC /one BDC /Span <</MCID 0>> BDC EMC EMC").unwrap(),
+            vec![b"one".to_vec()]
+        );
+    }
+
+    #[test]
+    fn malformed_marked_content_property_resources_are_rejected() {
+        for text in [
+            "/OC /ocA",
+            "/OC /ocA X",
+            "/OC /ocA BDCX",
+            "/OC / BDC",
+            "/Span /ocA BDC",
+            "/OC /bad#name BDC",
+            "/OC<</MCID 1>> /ocA BDC",
+        ] {
+            assert!(marked_properties(text).is_err(), "{text}");
+        }
     }
 
     #[test]

@@ -954,6 +954,7 @@ pub(super) struct MarkWriter {
     info: BTreeMap<&'static str, Vec<u8>>,
     view: DocumentView,
     language: Option<DocumentLanguage>,
+    optional_content: Option<Vec<u8>>,
     structure: StructureTree,
     document_uuid: Option<DeviceUuid>,
 }
@@ -1097,6 +1098,10 @@ impl MarkWriter {
                 let id = objects.resolve(reference.object)?;
                 put!(catalog, " /Metadata {id} 0 R");
                 explicit_metadata = true;
+            }
+            if let Some(properties) = self.optional_content.take() {
+                catalog.extend_from_slice(b" /OCProperties ");
+                catalog.extend_from_slice(&properties);
             }
         }
         let mut structure_destination_ids = BTreeMap::new();
