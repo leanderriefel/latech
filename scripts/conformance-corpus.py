@@ -441,6 +441,13 @@ def inventory(items, records, output):
         missing = [name for name in item["sparse"] if name != "." and not (cache / name).is_dir()]
         # Historic bundle directories can disappear at a pinned upstream
         # revision. Report their absence rather than claiming empty coverage.
+        for profile, suite in LATEX2E_SUITES.items():
+            if suite.upstream != item["id"]:
+                continue
+            reviewed = cache / suite.module / "testfiles"
+            absent = sorted(name for name in suite.cases if not (reviewed / name).is_file())
+            if absent:
+                raise CorpusError(f"reviewed {profile} cases are missing from pinned {item['id']}: {', '.join(absent[:8])}")
         tests = [path for path in present if path.suffix in (".lvt", ".pvt")]
         cases.extend(test_case(item, path, cache, configs) for path in tests)
         protocol_count = 0

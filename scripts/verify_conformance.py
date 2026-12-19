@@ -178,6 +178,46 @@ class RunnerContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary, self.assertRaisesRegex(runner.ContractError, "managed output grants"):
             runner.execute_l3build_latex2e(case, args, Path(temporary), result, {})
 
+    def test_l3build_review_only_accepts_its_reviewed_testfiles_directory(self):
+        suite = runner.LATEX2E_SUITES["l3build-latex2e-base"]
+        for source in ("base/testfiles-1run/github-0569.lvt",
+                       "base/testfiles/sub/github-0043.lvt",
+                       "required/amsmath/testfiles/github-0216.lvt"):
+            with self.subTest(source=source):
+                self.assertIsNone(suite.review(Path(source)))
+
+    def test_reviewed_l3build_cases_match_catalog_modes_and_new_batch(self):
+        catalog = json.loads((runner.ROOT / "conformance/upstream.json").read_text(encoding="utf-8"))
+        adapted = {case["sourcePath"]: case for case in catalog["cases"] if isinstance(case.get("adapter"), dict)}
+        reviewed = 0
+        for profile, suite in runner.LATEX2E_SUITES.items():
+            for filename, review in suite.cases.items():
+                source = f"{suite.module}/testfiles/{filename}"
+                with self.subTest(profile=profile, source=source):
+                    adapter = adapted[source]["adapter"]
+                    self.assertEqual(adapter["profile"], profile)
+                    self.assertEqual(adapter["l3build"]["configuration"], suite.configuration)
+                    self.assertEqual(adapter["l3build"]["checkruns"], suite.checkruns)
+                    self.assertEqual(adapter.get("managed_outputs", []), list(review.managed_outputs))
+                    self.assertEqual(adapter["l3build"].get("typeset", False), review.typeset)
+                    self.assertEqual(adapter["l3build"].get("diagnostics", False), review.diagnostics)
+                    reviewed += 1
+        self.assertGreaterEqual(reviewed, 296)
+        for source, expected in {
+            "base/testfiles/github-0102.lvt": (True, False, ["github-0102.aux"]),
+            "base/testfiles/github-0199.lvt": (False, True, []),
+            "base/testfiles/tlb0002a.lvt": (True, True, ["tlb0002a.aux"]),
+            "required/amsmath/testfiles/github-0216.lvt": (False, False, []),
+            "required/amsmath/testfiles/tlb-intertext-001.lvt": (False, True, ["tlb-intertext-001.aux"]),
+            "l3kernel/testfiles/m3file002.lvt": (False, True, []),
+            "l3kernel/testfiles/m3tl001.lvt": (False, False, []),
+        }.items():
+            with self.subTest(source=source):
+                adapter = adapted[source]["adapter"]
+                self.assertEqual((adapter["l3build"].get("typeset", False),
+                                  adapter["l3build"].get("diagnostics", False),
+                                  adapter.get("managed_outputs", [])), expected)
+
     def test_document_tokens_cannot_be_semantic_pass(self):
         allowed = 'Space 1..2 expansion=None\nControl("par") 2..3 expansion=None\nCharacter(\'{\', BeginGroup) 3..4 expansion=None\n'
         residual = 'Character(\'A\', Letter) 4..5 expansion=None\nControl("unknown") 5..6 expansion=None\n'

@@ -218,9 +218,9 @@ The unchanged l3build `plain-pdftex.lvt` also has a reviewed, opt-in adapter for
 its complete 17-line `.tlg`, including its configuration-file check and both
 intentional diagnostic contexts. The LaTeX3 `m3plain002.lvt` adapter checks
 recovery from an explicit error and the five group-restoration records that
-follow it. One-pass source-format adapters cover 83 LaTeX3 macro cases.
-Reviewed two-pass adapters cover 61 LaTeX2e base cases and five AMSMath cases.
-The other 1,809 upstream entries still await execution
+follow it. One-pass source-format adapters cover 100 LaTeX3 macro cases.
+Reviewed two-pass adapters cover 176 LaTeX2e base cases and 20 AMSMath cases.
+The other 1,662 upstream entries still await execution
 adapters. TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -391,7 +391,7 @@ error came from the extracted loader and that no document tokens remain.
 python scripts/conformance.py --suite upstream --filter upstream.latex3.m3plain002 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 60 --binary target/release/latech.exe
 ```
 
-The `l3build-latex3-format` adapter checks 83 reviewed macro tests in a
+The `l3build-latex3-format` adapter checks 100 reviewed macro tests in a
 one-pass DVI source-format replay. It extracts expl3 with the pinned `l3.ins`
 and uses the LaTeX base, Unicode data, and regression support bundled in the
 same LaTeX3 revision. The live pdfTeX oracle loads the pinned `latex.ini`.
@@ -416,10 +416,13 @@ The original seven checks cover:
 - `m3str002` checks Unicode case folding and string category codes.
 - `m3tl014` checks token-list ranges, including negative indices.
 
-The 76 added cases cover further token-list, sequence, property-list,
+The 76 earlier additions cover further token-list, sequence, property-list,
 key-value, expression, regular-expression, file, error-recovery and
 regression-support behavior, including both successful and reviewed
-diagnostic-exit transcripts. The catalog records each exact reviewed path.
+diagnostic-exit transcripts. The newest 17 cover bitset, clist, file-input,
+key, peek, property-list, regular-expression, skip, string, text, token-list
+and token-list analysis behavior; 16 are reviewed diagnostic-exit transcripts
+and one is a normal-exit replay. The catalog records each exact reviewed path.
 
 ```powershell
 python scripts/conformance.py --suite upstream `
@@ -439,9 +442,9 @@ now reaches the stock `pdflatex.ini` dump with the installed PDF settings.
 With `--pdftex-compat`, an unmodified article and a two-page German
 document loading Babel, amsmath, and amssymb both select the pdfTeX driver.
 The pinned native comparisons above use the DVI replay path.
-`m3plain001` reached the expansion provenance limit while loading expl3, and
-`m3file002` did not satisfy the reviewed exit and frame contract in the live
-oracle. These two fixtures remain unadapted.
+`m3plain001` reached the expansion provenance limit while loading expl3 and
+remains unadapted. The `m3file002` file-input case now has a reviewed
+diagnostic-exit adapter whose complete transcript matches the original `.tlg`.
 
 The LaTeX2e base contracts are also explicitly opt-in. The adapter
 unpacks the pinned base and firstaid sources, uses that repository's pinned expl3,
@@ -480,10 +483,13 @@ also checks the following original logs.
   cases run with `run-format --typeset` and have the same case-local auxiliary
   grant. The contract still compares their log output.
 
-The reviewed base suite now records 61 cases. The 43 additions cover diagnostic
-recovery, class and package loading, rollback, option handling, counters,
-callbacks and two typeset log replays; the catalog records each exact reviewed
-path and hash.
+The reviewed base suite now records 176 cases. The 43 earlier additions
+covered diagnostic recovery, class and package loading, rollback, option
+handling, counters, callbacks and two typeset log replays. The newest 115
+cover further typeset paragraph, box and shipout logs through
+`run-format --typeset`: 74 normal-exit and 27 diagnostic-exit typeset replays
+with their own `.aux` grant, plus 14 non-typeset diagnostic-recovery cases.
+The catalog records each exact reviewed path and hash.
 
 The adapter fingerprints source files, licenses, and configuration before
 extraction and records them in the run's manifest. Fetching a fresh cache sets
@@ -505,14 +511,17 @@ directory. The report links to the shared setup record and each pass log.
 Normal smoke and upstream runs without the explicit reference and input options
 skip these jobs. Keep these source and log checks local.
 
-The AMSMath adapter replays two-pass checks from the default pdfTeX
-configuration in `required/amsmath/build.lua` and `build-config.lua`. It runs
-the seven pinned DocStrip drivers with the pinned kernel's `docstrip.tex` and
-stages the package files in each engine's job directory. Both engines use
+The AMSMath adapter now replays 20 reviewed two-pass checks from the default
+pdfTeX configuration in `required/amsmath/build.lua` and `build-config.lua`. It
+runs the seven pinned DocStrip drivers with the pinned kernel's `docstrip.tex`
+and stages the package files in each engine's job directory. Both engines use
 the AMSFonts `cmextra` metrics from the supplied TeX installation. The setup
 record lists the package and metric hashes. Both passes of each engine must
-match the complete normalized `.tlg` transcript. Native replay uses
-`--typeset` and can replace only each case's own `.aux` file.
+match the complete normalized `.tlg` transcript. Cases reviewed as intentional
+diagnostics require nonzero exits from both engines and native
+`--interaction=nonstopmode`; others require exit zero. Native replay uses
+`--typeset` for reviewed layout cases and can replace only each case's own
+`.aux` file.
 
 - `github-0793` measures the height of a two-line `multline*` display.
 - `github-2025` measures the width of a `fleqn` `multline` display.
@@ -522,13 +531,16 @@ match the complete normalized `.tlg` transcript. Native replay uses
   implication contexts.
 - `tlb-mathstrut-02` checks that starting math mode preserves box register 0.
 
-A local run with the conditional math glue compiler candidate and TeX Live
-2026 matched these five complete baseline logs in both passes of each engine.
-The multline boxes measured `30.60004pt` high and `345.0pt` wide, respectively.
-The ellipsis contexts selected `ldots`, `cdots`, and `cdots`, and box register 0
-measured `0.0pt` wide both times. The robust command adapter depends on the
-compiler's conditional math glue change. Replay these cases with the integrated
-binary before publishing the adapter.
+The five initial baselines above matched TeX Live 2026 in both passes of each
+engine. The multline boxes measured `30.60004pt` high and `345.0pt` wide,
+respectively. The ellipsis contexts selected `ldots`, `cdots`, and `cdots`, and
+box register 0 measured `0.0pt` wide both times. The newest 15 cases add
+AMSMath documentation, `\binom`, `\intertext`, `\overset`/`\underset`, math-skip
+and further diagnostic-recovery logs. Eleven use evaluated typesetting with
+their own `.aux` grant, including two reviewed diagnostic-exit cases; two are
+non-typeset diagnostic-exit logs, one combines diagnostics with a managed
+`.aux` grant, and one is an ordinary log replay. All 20 match their complete
+pinned baselines in both passes.
 
 ```powershell
 python scripts/conformance.py --suite upstream `
@@ -541,13 +553,13 @@ python scripts/conformance.py --suite upstream `
   --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
 ```
 
-The catalog lists 43 more AMSMath cases that need execution adapters. In the
-`99e5ec1` trial, native replay shipped a page in `amsldoc-6`, `github-0126`,
-`github-amsmath-0716`, and `tlb-overunderset01`. Each baseline requires a
-`\showoutput` trace beginning with `Completed box being shipped out [1]`.
-The native transcripts omitted that trace. For `github-amsmath-1815`, the
-first normalized pdfTeX log added a label rerun warning to the baseline. The
-second pass read the generated auxiliary file and matched the full baseline.
+The catalog lists 23 more AMSMath cases that need execution adapters. In the
+earlier `99e5ec1` trial, native replay shipped a page in `amsldoc-6`,
+`github-0126`, `github-amsmath-0716`, and `tlb-overunderset01`. Those baselines
+require a `\showoutput` trace beginning with `Completed box being shipped out
+[1]`. The reviewed typeset adapters above now match them. `github-amsmath-1815`
+remains unadapted because the first normalized pdfTeX log adds a label rerun
+warning to the baseline.
 
 Only `fetch` accesses the network. Sources stay in the ignored
 `target/conformance/upstream` cache. The lock records full commits; the catalog

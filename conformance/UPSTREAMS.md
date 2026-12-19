@@ -68,22 +68,27 @@ engines must report the single group-loading error, continue past `TIMO`, exit
 The `l3build-latex3-format` adapter uses the pinned LaTeX3 vendor kernel and
 fresh DocStrip extraction for a one-pass DVI source replay. The catalog records
 the original tests, pdfTeX baselines, initialization files, regression support,
-Unicode data, and licenses. Both engines must exit zero and match the full
-original normalized log. See the [local replay command](../docs/CONFORMANCE.md#pinned-upstream-inputs).
+Unicode data, and licenses. Cases reviewed as intentional diagnostics require
+matching nonzero exits and complete recovered-error transcripts; other cases
+require exit zero. Every transcript must match the full original normalized
+log. See the [local replay command](../docs/CONFORMANCE.md#pinned-upstream-inputs).
 
 The reviewed LaTeX2e base cases use their pinned kernel, firstaid, expl3,
 Unicode, and validation support. The `l3build-latex2e-base` adapter verifies
 and extracts one runtime for cases with identical inputs in a run. It builds
 fresh native and reference formats from that runtime. Each engine runs two
-passes per case and must match the complete original baseline with exit zero.
-A case that requires persistent native auxiliary output receives permission to
-replace its own `.aux` file. See the exact cases and local opt-in commands in
+passes per case and must match the complete original baseline; reviewed
+diagnostic cases require nonzero exits and others zero. Cases reviewed for
+layout use native `--typeset` replay. A case that requires persistent native
+auxiliary output receives permission to replace its own `.aux` file. See the
+exact cases and local opt-in commands in
 [CONFORMANCE.md](../docs/CONFORMANCE.md#pinned-upstream-inputs).
 
-The `l3build-latex2e-amsmath` adapter uses the same transcript checks under
-AMSMath's default pdfTeX configuration. Its catalog records the pinned bundle
-sources, configuration, and license notice. Both engines use package files
-extracted from those sources. The setup record lists their hashes.
+The `l3build-latex2e-amsmath` adapter uses the same transcript and exit-mode
+checks under AMSMath's default pdfTeX configuration. Its catalog records the
+pinned bundle sources, configuration, and license notice. Both engines use
+package files extracted from those sources. The setup record lists their
+hashes.
 
 The image and paragraph-token protocols remain explicit gaps until their real
 protocols are adapted. Helper fonts, images and output fixtures are supporting
