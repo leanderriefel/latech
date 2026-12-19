@@ -133,6 +133,7 @@ const enum CommandKind {
   MathOp,
   Middle,
   Kern,
+  Spacing,
   Hspace,
   Rule,
   Lap,
@@ -1152,6 +1153,8 @@ for (const character of "+=<>!,;:") {
 ascii[42] = "<mo>∗</mo>";
 ascii[45] = "<mo>−</mo>";
 ascii[46] = '<mo lspace="0" rspace="0">.</mo>';
+ascii[96] = '<mi mathvariant="normal">‘</mi>';
+ascii[126] = "<mtext>\u00a0</mtext>";
 commands["arraystretch"] = "<mn>1</mn>";
 for (const character of "()[]|/") {
   ascii[character.charCodeAt(0)] = staticToken(
@@ -1266,6 +1269,59 @@ commands["iff"] = thickRelationSpace + '<mo>⟺</mo>' + thickRelationSpace;
 commands["implies"] = thickRelationSpace + '<mo>⟹</mo>' + thickRelationSpace;
 commands["impliedby"] = thickRelationSpace + '<mo>⟸</mo>' + thickRelationSpace;
 unicode["−"] = ascii[45];
+
+const rawUnicodeAliases: Record<string, string | undefined> = Object.assign(Object.create(null), {
+  "ℬ": '<mi mathvariant="script">B</mi>',
+  "ℰ": '<mi mathvariant="script">E</mi>',
+  "ℱ": '<mi mathvariant="script">F</mi>',
+  "ℋ": '<mi mathvariant="script">H</mi>',
+  "ℐ": '<mi mathvariant="script">I</mi>',
+  "ℒ": '<mi mathvariant="script">L</mi>',
+  "ℳ": '<mi mathvariant="script">M</mi>',
+  "ℛ": '<mi mathvariant="script">R</mi>',
+  "ℭ": '<mi mathvariant="fraktur">C</mi>',
+  "ℌ": '<mi mathvariant="fraktur">H</mi>',
+  "ℨ": '<mi mathvariant="fraktur">Z</mi>',
+  "≠": commands["ne"]!,
+  "∉": commands["notin"]!,
+  "≘": '<mo mathvariant="normal">≘</mo>',
+  "≙": '<mo mathvariant="normal">≘</mo>',
+  "≚": '<mo mathvariant="normal">≚</mo>',
+  "≛": '<mo mathvariant="normal">≛</mo>',
+  "≝": '<mo mathvariant="normal">≝</mo>',
+  "≞": '<mo mathvariant="normal">≞</mo>',
+  "≟": '<mo mathvariant="normal">≟</mo>',
+  "⟂": commands["perp"]!,
+  "‼": '<mo lspace="0em" rspace="0em"><mo stretchy="false">!</mo>' +
+    '<mspace width="-0.0444em"></mspace><mo stretchy="false">!</mo></mo>',
+  "∌": commands["notni"]!,
+  "⌜": commands["ulcorner"]!,
+  "⌝": commands["urcorner"]!,
+  "⌞": commands["llcorner"]!,
+  "⌟": commands["lrcorner"]!,
+  "©": "<mtext>©</mtext>",
+  "®": '<mi mathvariant="normal">®</mi>',
+  "⋮": commands["vdots"]!,
+  "∷": commands["dblcolon"]!,
+  "∹": commands["eqcolon"]!,
+  "≔": commands["coloneqq"]!,
+  "≕": commands["eqqcolon"]!,
+  "⩴": commands["Coloneqq"]!,
+  "⟦": commands["llbracket"]!,
+  "⟧": commands["rrbracket"]!,
+  "⦃": commands["lBrace"]!,
+  "⦄": commands["rBrace"]!,
+  "↤": commands["mapsfrom"]!,
+  "⦵": commands["minuso"]!,
+});
+const rawUnicodeTextRejected = new Set([
+  "ℬ", "ℰ", "ℱ", "ℋ", "ℐ", "ℒ", "ℳ", "ℛ", "ℭ", "ℌ", "ℨ",
+  "≠", "∉", "≘", "≙", "≚", "≛", "≝", "≞", "≟", "⟂", "‼", "∌",
+  "⌜", "⌝", "⌞", "⌟", "∷", "∹", "≔", "≕", "⩴",
+  "⟦", "⟧", "⦃", "⦄", "↤", "⦵",
+]);
+const textVdotsMarkup = '<mrow><mtext>⋮</mtext>' +
+  '<mpadded height="0em" voffset="0em"><mspace mathbackground="black" width="0em" height="1.5em"></mspace></mpadded></mrow>';
 
 type Delimiters = Record<string, string | undefined>;
 const openingDelimiters: Delimiters = Object.assign(Object.create(null), {
@@ -1579,6 +1635,7 @@ const textControls: Record<string, string | undefined> = Object.assign(Object.cr
   copyright: "©", circledR: "®", i: "ı", j: "ȷ", ss: "ß", ae: "æ", oe: "œ",
   o: "ø", AE: "Æ", OE: "Œ", O: "Ø", S: "§", P: "¶", dag: "†", ddag: "‡",
   pounds: "£", checkmark: "✓", degree: "°", yen: "¥", maltese: "✠",
+  space: "&#160;", nobreakspace: "&#160;",
 });
 const operatorControls: typeof textControls = Object.assign(Object.create(null), textControls, {
   ",": "\u2009", thinspace: "\u2009", ":": "\u205f", ">": "\u205f", medspace: "\u205f",
@@ -1714,7 +1771,7 @@ function applyAtomFont(atom: Atom, font: MathFont): Atom {
   return typeof atom === "string" ? applyFont(atom, font) : atom;
 }
 
-type MacroToken = { text: string; position: number; frozen?: boolean };
+type MacroToken = { text: string; position: number; frozen?: boolean; literal?: boolean };
 type MacroArgument = MacroToken | MacroToken[];
 const closeGroupDelimiter: readonly string[] = ["}"];
 const closeBracketDelimiter: readonly string[] = ["]"];
@@ -1811,12 +1868,39 @@ const builtinMacroSources: Record<string, string> = Object.assign(Object.create(
   Braket: "\\bra@ket{\\left\\langle}{\\,\\middle\\vert\\,}{\\,\\middle\\vert\\,}{\\right\\rangle}",
   Set: "\\bra@set{\\left\\{\\@braketmed}{\\@braketthick\\middle\\vert\\@braketthick}{\\@braketthick\\middle\\Vert\\@braketthick}{\\@braketmed\\right\\}}",
   set: "\\bra@set{\\{\\,}{\\mid}{}{\\,\\}}",
+  lq: "`", rq: "'", aa: "\\r a", AA: "\\r A",
+  angln: "{\\angl n}",
+  simcolon: "\\mathrel{\\sim\\mathrel{\\mkern-1.2mu}\\vcentcolon}",
+  simcoloncolon: "\\mathrel{\\sim\\mathrel{\\mkern-1.2mu}\\dblcolon}",
+  approxcolon: "\\mathrel{\\approx\\mathrel{\\mkern-1.2mu}\\vcentcolon}",
+  approxcoloncolon: "\\mathrel{\\approx\\mathrel{\\mkern-1.2mu}\\dblcolon}",
+  blue: "\\textcolor{##6495ed}{#1}", orange: "\\textcolor{##ffa500}{#1}", pink: "\\textcolor{##ff00af}{#1}", red: "\\textcolor{##df0030}{#1}",
+  green: "\\textcolor{##28ae7b}{#1}", gray: "\\textcolor{gray}{#1}", purple: "\\textcolor{##9d38bd}{#1}", blueA: "\\textcolor{##ccfaff}{#1}",
+  blueB: "\\textcolor{##80f6ff}{#1}", blueC: "\\textcolor{##63d9ea}{#1}", blueD: "\\textcolor{##11accd}{#1}", blueE: "\\textcolor{##0c7f99}{#1}",
+  tealA: "\\textcolor{##94fff5}{#1}", tealB: "\\textcolor{##26edd5}{#1}", tealC: "\\textcolor{##01d1c1}{#1}", tealD: "\\textcolor{##01a995}{#1}",
+  tealE: "\\textcolor{##208170}{#1}", greenA: "\\textcolor{##b6ffb0}{#1}", greenB: "\\textcolor{##8af281}{#1}", greenC: "\\textcolor{##74cf70}{#1}",
+  greenD: "\\textcolor{##1fab54}{#1}", greenE: "\\textcolor{##0d923f}{#1}", goldA: "\\textcolor{##ffd0a9}{#1}", goldB: "\\textcolor{##ffbb71}{#1}",
+  goldC: "\\textcolor{##ff9c39}{#1}", goldD: "\\textcolor{##e07d10}{#1}", goldE: "\\textcolor{##a75a05}{#1}", redA: "\\textcolor{##fca9a9}{#1}",
+  redB: "\\textcolor{##ff8482}{#1}", redC: "\\textcolor{##f9685d}{#1}", redD: "\\textcolor{##e84d39}{#1}", redE: "\\textcolor{##bc2612}{#1}",
+  maroonA: "\\textcolor{##ffbde0}{#1}", maroonB: "\\textcolor{##ff92c6}{#1}", maroonC: "\\textcolor{##ed5fa6}{#1}", maroonD: "\\textcolor{##ca337c}{#1}",
+  maroonE: "\\textcolor{##9e034e}{#1}", purpleA: "\\textcolor{##ddd7ff}{#1}", purpleB: "\\textcolor{##c6b9fc}{#1}", purpleC: "\\textcolor{##aa87ff}{#1}",
+  purpleD: "\\textcolor{##7854ab}{#1}", purpleE: "\\textcolor{##543b78}{#1}", mintA: "\\textcolor{##f5f9e8}{#1}", mintB: "\\textcolor{##edf2df}{#1}",
+  mintC: "\\textcolor{##e0e5cc}{#1}", grayA: "\\textcolor{##f6f7f7}{#1}", grayB: "\\textcolor{##f0f1f2}{#1}", grayC: "\\textcolor{##e3e5e6}{#1}",
+  grayD: "\\textcolor{##d6d8da}{#1}", grayE: "\\textcolor{##babec2}{#1}", grayF: "\\textcolor{##888d93}{#1}", grayG: "\\textcolor{##626569}{#1}",
+  grayH: "\\textcolor{##3b3e40}{#1}", grayI: "\\textcolor{##21242c}{#1}", kaBlue: "\\textcolor{##314453}{#1}", kaGreen: "\\textcolor{##71B307}{#1}",
 });
 
 const specialMacroNames = new Set([
   "\\@firstoftwo", "\\@secondoftwo", "\\@ifnextchar", "\\char", "\\bra", "\\ket",
   "\\braket", "\\Bra", "\\Ket", "\\bra@ket", "\\bra@set",
+  "\\TextOrMath", "\\message", "\\errmessage", "\\show",
 ]);
+
+const textArgumentTargets: Record<string, number | undefined> = Object.assign(Object.create(null), {
+  text: 1, textrm: 1, textnormal: 1, textsf: 1, texttt: 1, textbf: 1, textmd: 1,
+  textit: 1, textup: 1, emph: 1, hbox: 1, fbox: 1, angl: 1, reflectbox: 1,
+  colorbox: 2, fcolorbox: 3, raisebox: 2, tag: 1,
+});
 
 let expansionControls: Map<string, 0 | 1 | 2 | 3 | 6> | undefined;
 let reservedControls: Set<string> | undefined;
@@ -1836,7 +1920,7 @@ function compileBuiltinMacro(bodyText: string): Macro {
     if (token.text === "#") {
       const next = tokens[++i];
       if (next?.text === "#") {
-        body.push({ text: "#", position: 0 });
+        body.push({ text: "#", position: 0, literal: true });
         bodyWork++;
       } else if (next !== undefined && next.text.length === 1 &&
         next.text.charCodeAt(0) >= 49 && next.text.charCodeAt(0) <= 57) {
@@ -1918,6 +2002,7 @@ function ensureMacroTables(): void {
     reserved.add("\\" + name);
   }
   const defined = new Set<string>(reserved);
+  for (const name of ["enskip", "negmedspace", "negthickspace"]) defined.add("\\" + name);
   for (const name of Object.keys(commands)) defined.add("\\" + name);
   for (const name of Object.keys(builtinMacroSources)) defined.add("\\" + name);
   for (const name of Object.keys(accents)) {
@@ -1997,6 +2082,7 @@ registerCommandKind(Object.keys(mathClassNames), CommandKind.MathClass);
 registerCommandKind(["mathop"], CommandKind.MathOp);
 registerCommandKind(["middle"], CommandKind.Middle);
 registerCommandKind(["kern", "mkern", "hskip", "mskip"], CommandKind.Kern);
+registerCommandKind(["enskip", "negmedspace", "negthickspace"], CommandKind.Spacing);
 registerCommandKind(["hspace"], CommandKind.Hspace);
 registerCommandKind(["rule"], CommandKind.Rule);
 registerCommandKind(["mathllap", "mathrlap", "mathclap"], CommandKind.Lap);
@@ -2016,7 +2102,8 @@ registerCommandKind(["includegraphics"], CommandKind.IncludeGraphics);
 registerCommandKind(["@char"], CommandKind.Char);
 registerCommandKind(Object.keys(builtinMacroSources), CommandKind.Macro);
 registerCommandKind(["@firstoftwo", "@secondoftwo", "@ifnextchar", "char", "bra", "ket",
-  "braket", "Bra", "Ket", "bra@ket", "bra@set"], CommandKind.Macro);
+  "braket", "Bra", "Ket", "bra@ket", "bra@set",
+  "TextOrMath", "message", "errmessage", "show"], CommandKind.Macro);
 
 type Command = { name: string; atom: Atom | undefined; kind: CommandKind | undefined };
 // Recognizes names already seen one letter at a time, so repeated commands are neither copied nor interned.
@@ -2141,6 +2228,9 @@ class MacroExpander {
   private readonly pending: MacroToken[];
   private readonly scopeEnd: string[] = [""];
   private readonly scopeNames: (Map<string, Macro> | undefined)[] = [undefined];
+  private readonly scopeModes: ("math" | "text")[] = ["math"];
+  private readonly scopeInlineMath: boolean[] = [false];
+  private readonly pendingTextArgs: ({ target: number; seen: number } | undefined)[] = [undefined];
   private scopeDepth = 0;
   private singleName = "";
   private singleMacro: Macro | undefined = undefined;
@@ -2173,13 +2263,27 @@ class MacroExpander {
     while (pending.length && pending[pending.length - 1]!.text === " ") pending.pop();
   }
 
-  private pushScope(end: string, position: number): void {
+  private currentMode(): "math" | "text" {
+    const depth = this.scopeDepth;
+    return this.scopeModes[depth] === "text" && !this.scopeInlineMath[depth] ? "text" : "math";
+  }
+
+  private pushScope(end: string, position: number, mode?: "text"): void {
     const nextDepth = this.scopeDepth + 1;
     if (nextDepth > MAX_DEPTH) {
       throw new ParseError("Macro scope nesting exceeds " + MAX_DEPTH, position);
     }
+    const parentDepth = this.scopeDepth;
     this.scopeEnd[nextDepth] = end;
     this.scopeNames[nextDepth] = undefined;
+    if (mode === "text") {
+      this.scopeModes[nextDepth] = "text";
+      this.scopeInlineMath[nextDepth] = false;
+    } else {
+      this.scopeModes[nextDepth] = this.scopeModes[parentDepth]!;
+      this.scopeInlineMath[nextDepth] = this.scopeInlineMath[parentDepth]!;
+    }
+    this.pendingTextArgs[nextDepth] = undefined;
     this.scopeDepth = nextDepth;
   }
 
@@ -2437,7 +2541,17 @@ class MacroExpander {
   private bindLet(targetText: string, rhs: MacroToken, global: boolean): void {
     let macro = this.lookup(rhs.text);
     if (macro === undefined) macro = builtinMacros?.get(rhs.text);
-    if (macro === undefined) {
+    if (macro === undefined && specialMacroNames.has(rhs.text)) {
+      macro = {
+        prefix: EMPTY_STRINGS as string[],
+        delimiters: [],
+        firstDefault: undefined,
+        firstDefaultWork: 0,
+        body: [{ text: rhs.text, position: rhs.position }],
+        bodyWork: rhs.text.length,
+        paramIndices: EMPTY_NUMBERS,
+      };
+    } else if (macro === undefined) {
       const frozen: MacroToken = { text: rhs.text, position: rhs.position, frozen: true };
       macro = {
         prefix: EMPTY_STRINGS as string[],
@@ -2596,7 +2710,7 @@ class MacroExpander {
     }
     for (let i = 0; i < replacement.length; i++) {
       const token = replacement[i]!;
-      if (token.text !== "#") {
+      if (token.text !== "#" || token.literal) {
         body.push(token);
         bodyWork += token.text.length;
         continue;
@@ -2604,7 +2718,7 @@ class MacroExpander {
       const parameter = replacement[++i];
       const parameterText = parameter?.text;
       if (parameterText === "#") {
-        body.push(token);
+        body.push({ ...token, literal: true });
         bodyWork += 1;
       } else if (parameterText !== undefined && parameterText.length === 1) {
         const digit = parameterText.charCodeAt(0) - 48;
@@ -2765,6 +2879,20 @@ class MacroExpander {
       throw new ParseError("Macro expansion exceeds " + MAX_EXPANSIONS + " calls", call.position);
     }
     const name = call.text;
+    if (name === "\\TextOrMath") {
+      const text = this.takeArgument();
+      const math = this.takeArgument();
+      this.pushForward(this.currentMode() === "text" ? text : math);
+      return;
+    }
+    if (name === "\\message" || name === "\\errmessage") {
+      this.takeArgument();
+      return;
+    }
+    if (name === "\\show") {
+      this.pending.pop();
+      return;
+    }
     if (name === "\\@firstoftwo" || name === "\\@secondoftwo") {
       const first = this.takeArgument();
       const second = this.takeArgument();
@@ -2906,8 +3034,12 @@ class MacroExpander {
         for (let j = arg.length - 1; j >= 0; j--) {
           pending.push(arg[j]!);
         }
+      } else if (macro.builtin) {
+        const pushed: MacroToken = { text: part.text, position: call.position };
+        if (part.literal) pushed.literal = true;
+        pending.push(pushed);
       } else {
-        pending.push(macro.builtin ? { text: part.text, position: call.position } : part);
+        pending.push(part);
       }
     }
   }
@@ -3032,6 +3164,20 @@ class MacroExpander {
       }
 
       const depth = this.scopeDepth;
+      if (firstCode !== Code.OpenBrace && value !== " ") {
+        if (this.pendingTextArgs[depth] !== undefined) this.pendingTextArgs[depth] = undefined;
+      }
+      if (backslash) {
+        const commandName = value.slice(1);
+        const textTarget = textArgumentTargets[commandName];
+        if (textTarget !== undefined) {
+          this.pendingTextArgs[depth] = { target: textTarget, seen: 0 };
+        } else if ((value === "\\(" || value === "\\)") && this.scopeModes[depth] === "text") {
+          this.scopeInlineMath[depth] = !this.scopeInlineMath[depth];
+        }
+      } else if (firstCode === 36 && this.scopeModes[depth] === "text") {
+        this.scopeInlineMath[depth] = !this.scopeInlineMath[depth];
+      }
       const curEnd = scopeEnd[depth]!;
       if (curEnd === "delimiter") {
         if (value === " ") continue;
@@ -3057,7 +3203,18 @@ class MacroExpander {
           }
         }
       } else if (firstCode === Code.OpenBrace) {
-        this.pushScope("}", token.position);
+        const pending = this.pendingTextArgs[depth];
+        if (pending === undefined) {
+          this.pushScope("}", token.position);
+        } else {
+          pending.seen++;
+          if (pending.seen >= pending.target) {
+            this.pendingTextArgs[depth] = undefined;
+            this.pushScope("}", token.position, "text");
+          } else {
+            this.pushScope("}", token.position);
+          }
+        }
       } else if (firstCode === Code.CloseBrace) {
         if (curEnd === "}") this.popScope();
         else throw new ParseError("Unexpected }", token.position);
@@ -3460,6 +3617,13 @@ class Parser {
     }
     const character = String.fromCodePoint(point);
     this.position = start + character.length;
+    const alias = rawUnicodeAliases[character];
+    if (alias !== undefined) {
+      let result = alias;
+      const marks = this.readTrailingAccentMarks();
+      if (marks.length) result = applyUnicodeAccents(result, marks, "math");
+      return result;
+    }
     const value = code >= 128 ? unicode[character] : undefined;
     if (value !== undefined) {
       let result = applyAtomFont(value, font);
@@ -4044,6 +4208,11 @@ class Parser {
         if (this.fenceDepth <= 0) throw new ParseError("\\middle without preceding \\left", start);
         const delimiter = this.readDelimiter(middleDelimiters);
         return '<mo fence="true" lspace="0.05em" rspace="0.05em">' + delimiter + "</mo>";
+      }
+      case CommandKind.Spacing: {
+        const markup = name === "enskip" ? '<mspace width="0.5em"></mspace>' :
+          name === "negmedspace" ? spaceMarkup(-4 / 18) : spaceMarkup(-5 / 18);
+        return this.appendScriptsOnEmptyBase(markup, depth, font, style);
       }
       case CommandKind.Kern:
         return spaceMarkup(this.lengthEm(this.readLength(false), style));
@@ -5577,6 +5746,16 @@ class Parser {
       return { items: [{ kind: "text", text: "&#160;", variant: "" }], legacy: "&#160;", complex: false };
     }
     const raw = source.slice(start, this.position);
+    if (rawUnicodeTextRejected.has(raw)) {
+      throw new ParseError("Unsupported text character " + JSON.stringify(raw), start);
+    }
+    if (raw === "⋮") {
+      return { items: [{ kind: "markup", markup: textVdotsMarkup }], legacy: "", complex: true };
+    }
+    if (raw === "`" || raw === "'") {
+      const quote = raw === "`" ? "‘" : "’";
+      return { items: [{ kind: "text", text: quote, variant: textStateVariant(state) }], legacy: quote, complex: false };
+    }
     const decomposed = raw.length === 1 ? decomposeUnicodeAccents(raw) : undefined;
     if (decomposed !== undefined) {
       return {
@@ -5610,6 +5789,15 @@ class Parser {
       if (code >= 128) {
         const point = source.codePointAt(start)!;
         const character = String.fromCodePoint(point);
+        if (rawUnicodeTextRejected.has(character)) {
+          throw new ParseError("Unsupported text character " + JSON.stringify(character), start);
+        }
+        if (character === "⋮") {
+          this.position = start + character.length;
+          complex = true;
+          items.push({ kind: "markup", markup: textVdotsMarkup });
+          continue;
+        }
         const decomposed = decomposeUnicodeAccents(character);
         if (decomposed !== undefined) {
           this.position = start + character.length;
@@ -5664,7 +5852,8 @@ class Parser {
           continue;
         }
         if (builtinMacros === undefined) ensureMacroTables();
-        if (builtinMacros!.has("\\" + name) || specialMacroNames.has("\\" + name)) {
+        if (builtinMacros!.has("\\" + name) || specialMacroNames.has("\\" + name) ||
+          expansionControls!.get("\\" + name) === 0 || name === "expandafter") {
           throw NEEDS_EXPANSION;
         }
         const value = textControls[name];
@@ -5681,6 +5870,10 @@ class Parser {
       } else if (code === 126) {
         legacy += "&#160;";
         items.push({ kind: "text", text: "&#160;", variant: "" });
+      } else if (code === 96 || code === 39) {
+        const quote = code === 96 ? "‘" : "’";
+        legacy += quote;
+        items.push({ kind: "text", text: quote, variant: textStateVariant(state) });
       } else if (code === 36) {
         complex = true;
         this.readTextMathDollar(depth, items);
@@ -5858,6 +6051,17 @@ class Parser {
           kind: "markup",
           markup: '<munder accentunder="true">' + inner + '<mo stretchy="true">‾</mo></munder>',
         });
+        return { stop: false };
+      }
+      case "enskip":
+      case "negmedspace":
+      case "negthickspace":
+      case "vdots": {
+        while (isSpace(this.source.charCodeAt(this.position))) this.position++;
+        const markup = name === "enskip" ? '<mspace width="0.5em"></mspace>' :
+          name === "negmedspace" ? spaceMarkup(-4 / 18) :
+          name === "negthickspace" ? spaceMarkup(-0.277) : textVdotsMarkup;
+        items.push({ kind: "markup", markup });
         return { stop: false };
       }
       default:

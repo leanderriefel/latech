@@ -65,7 +65,9 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Variables, numbers, arithmetic and comparisons | `x`, `3.14`, `+`, `-`, `\times`, `\cdot`, `\pm`, `\leq`, `\neq`, `\approx` |
 | Groups, scripts and primes | `{x+y}^2`, `x_i^2`, `f''(x)` |
 | Local and global macros | `\def\sq#1{(#1)^2}\sq{x+y}`, `\newcommand{\norm}[1]{\left\lVert #1\right\rVert}\norm x`, `\gdef\a{x}\a`, `\edef\b{\a}\b`, `\let\c=\frac\c12`, `\futurelet\a\b xy`, `\noexpand\a`, `\def\a{x}\def\b{y}\expandafter\a\b` |
-| Macro tools and package logos | `\TeX`, `\LaTeX`, `\KaTeX`, `\char65`, `\char"1F600`, `\@ifstar{a}{b}*`, `\@ifnextchar x{a}{b}y`, `\@firstoftwo{a}{b}`, `\@secondoftwo{a}{b}` |
+| Macro tools and package logos | `\TeX`, `\LaTeX`, `\KaTeX`, `\char65`, `\char"1F600`, `\@ifstar{a}{b}*`, `\@ifnextchar x{a}{b}y`, `\@firstoftwo{a}{b}`, `\@secondoftwo{a}{b}`, `\TextOrMath{text}{math}`, `\message{...}`, `\errmessage{...}`, `\show\alpha` |
+| Quotes, spacing, and color shortcuts | `~`, `\lq`, `\rq`, `\aa`, `\AA`, `\angln`, `\enskip`, `\negmedspace`, `\negthickspace`, `\blue{x}`, `\red{x}`, `\kaGreen{x}` |
+| Unicode macro aliases | `ℬ`, `≘`, `‼`, `⟂`, `∷`, `⟦`, `↤`, `⦵`, `⋮`, `©`, `®` |
 | Bra-ket notation | `\bra{x}`, `\ket{x}`, `\braket{x|y}`, `\Bra{x}`, `\Ket{x}`, `\Braket{x|y}`, `\Set{a|b}`, `\set{a}` |
 | Trusted URLs, HTML attributes, and images | `\href{https://example.com}{x}`, `\url{https://example.com}`, `\htmlClass{c}{x}`, `\htmlId{id}{x}`, `\htmlStyle{color:red}{x}`, `\htmlData{a=b}{x}`, `\includegraphics[width=2em]{img.png}` with `trust: true` |
 | Math style choices | `\mathchoice{D}{T}{S}{SS}` |
@@ -94,7 +96,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Size declarations | `\tiny`, `\sixptsize`, `\scriptsize`, `\footnotesize`, `\small`, `\normalsize`, `\large`, `\Large`, `\LARGE`, `\huge`, `\Huge` |
 | Verbatim text | `\verb|a+b|`, `\verb*|a b|` |
 | Built-in aliases | `\varGamma`, `\Bbbk`, `\N`, `\Alpha`, `\empty`, `\darr`, `\lang`, `\rang`, `\clubs`, `\plusmn` |
-| Extended relations and operators | `\dblcolon`, `\coloneqq`, `\Coloneqq`, `\vcentcolon`, `\iff`, `\implies`, `\impliedby`, `\vdots`, `\llbracket`, `\lBrace`, `\minuso`, `\mapsfrom`, `\ulcorner`, `\argmax`, `\argmin`, `\injlim`, `\projlim`, `\plim`, `\varlimsup`, `\varliminf`, `\varinjlim`, `\varprojlim`, `\arcctg`, `\tg` |
+| Extended relations and operators | `\dblcolon`, `\coloneqq`, `\Coloneqq`, `\vcentcolon`, `\simcolon`, `\simcoloncolon`, `\approxcolon`, `\approxcoloncolon`, `\iff`, `\implies`, `\impliedby`, `\vdots`, `\llbracket`, `\lBrace`, `\minuso`, `\mapsfrom`, `\ulcorner`, `\argmax`, `\argmin`, `\injlim`, `\projlim`, `\plim`, `\varlimsup`, `\varliminf`, `\varinjlim`, `\varprojlim`, `\arcctg`, `\tg` |
 | Sized delimiters | `\bigl\langle x\bigr\rangle`, `\Big.`, `\bigm|`, `\Bigg(` |
 | Modular arithmetic | `a\bmod b`, `a\pmod{n^2}`, `a\mod b`, `a\pod x` |
 | Negation | `\not\in`, `\not=`, `\not b` |
@@ -256,6 +258,11 @@ commands, `\textless`, `\textgreater`, `\textbar`, `\textbardbl`, `\copyright`,
 `\o`, `\AE`, `\OE`, `\O`, and `\textellipsis`. As in KaTeX,
 `\textellipsis` emits a math `mo` ellipsis, while the other text symbols stay
 inside `mtext`.
+
+Inside text groups, `~` inserts a no-break space, `'` and `` ` `` render as
+right and left curly quotes, and `\lq`, `\rq`, `\space`, and `\nobreakspace`
+are available. In math mode, `~` inserts a no-break space and `` ` `` inserts a
+left quote; primes still use `'`.
 
 Text-mode commands nest inside any text group. Nested font commands combine
 family, weight, and shape, so `\text{a \textbf{b} c}`, `\textbf{a \textit{b} c}`,
@@ -557,6 +564,45 @@ preserve the expected inner bar or double-bar symbols, with `\Braket` and
 braced group or one unbraced token; a missing argument raises a `ParseError`.
 Scripts attach to the whole padded bra-ket expression.
 
+## Macro tools, aliases, and color shortcuts
+
+`\TextOrMath{text}{math}` selects its first argument inside a text group and
+its second argument in math mode, including inside `$...$` or `\(...\)`
+within a text group. The selected tokens are substituted directly, so scripts
+and grouping attach as if the chosen branch had been written in place. The
+unselected branch is not parsed or expanded; a missing or unclosed argument
+raises a `ParseError`. The renderer tracks text and math scopes while expanding
+macros, including text arguments of `\text`, `\fbox`, `\colorbox`,
+`\fcolorbox`, `\raisebox`, `\reflectbox`, and `\tag`.
+
+`\message{...}` and `\errmessage{...}` consume one argument and `\show`
+consumes the next token, all producing no MathML and no console output. A
+missing `\message` or `\errmessage` argument raises a `ParseError`; `\show`
+at the end of input is accepted.
+
+The quote and letter shortcuts `\lq`, `\rq`, `\aa`, and `\AA` expand to
+backtick, apostrophe, and ring-accented letters like their KaTeX definitions.
+`\angln` adds the actuarial angle around `n`. `\enskip`,
+`\negmedspace`, and `\negthickspace` emit the KaTeX spacing values and do not
+accept scripts as their base; their text-mode widths match KaTeX as well.
+`\simcolon`, `\simcoloncolon`, `\approxcolon`, and `\approxcoloncolon`
+join a relation to one or two centered colons.
+
+The 56 KaTeX color shortcuts (`\blue`, `\red`, `\orange`, `\gray`, the
+`\blueA`–`\blueE` through `\grayA`–`\grayI` series, `\mintA`–`\mintC`,
+`\kaBlue`, and `\kaGreen`) expand to `\textcolor` with their KaTeX palette
+colors. They work in math and text groups and can be replaced with local
+definitions.
+
+KaTeX's predefined Unicode macro characters are also supported in math mode:
+script and fraktur letters such as `ℬ`, `ℰ`, and `ℭ`; the stacked relations
+`≘`, `≙`, `≚`, `≛`, `≝`, `≞`, and `≟`; `⟂`, `‼`, `∌`, the corner glyphs
+`⌜`, `⌝`, `⌞`, and `⌟`; `©`, `®`, and `⋮`; the colon relations `∷`, `∹`, `≔`,
+`≕`, and `⩴`; brackets `⟦`, `⟧`, `⦃`, and `⦄`; `↤`, and `⦵`. They accept
+scripts and fonts like their command spellings. In text groups KaTeX rejects
+these macro characters except `©`, `®`, and `⋮`; the renderer matches that
+rejection and renders `\text{⋮}` and `\text{\vdots}` with the vertical rule.
+
 ## Local macros
 
 Define a control word before its first use in the same expression. Names use
@@ -653,11 +699,15 @@ KaTeX coverage is not implemented: `\csname` and general TeX execution,
 top-level empty text groups that keep the legacy flattened `mtext` form (for
 example `\text{}`), arbitrary unmapped Unicode tokens outside operator labels
 (such as a bare emoji), combining accents on unknown precomposed bases outside
-KaTeX's `unicodeSymbols` table, and other unlisted KaTeX macros and packages
-such as `\TextOrMath`, `\message`, `\show`, `\blue`, `\red`, and other color
-shortcuts, enclosing or SVG-based commands, remain outside this subset.
-Macros inside raw HTML attribute arguments follow the renderer's source-wide
-macro expansion pass rather than KaTeX's literal token handling. Native MathML
+KaTeX's `unicodeSymbols` table, and other unlisted KaTeX macros and packages,
+including the AMS dot-selection helpers (`\dots`, `\dotso`, `\dotsc`,
+`\dotsb`, `\dotsm`, `\dotsi`, `\dotsx`, `\DOTSI`, `\DOTSB`, `\DOTSX`),
+`\tmspace`, the line-segment accents `\overlinesegment` and
+`\underlinesegment`, and other unlisted SVG or enclosing commands, remain
+outside this subset. Macros inside raw HTML attribute arguments follow the
+renderer's source-wide macro expansion pass rather than KaTeX's literal token
+handling. KaTeX's trailing-token `\edef` behavior and general expansion quirks
+beyond the documented `\TextOrMath` scope handling remain. Native MathML
 spacing and glyph metrics can vary by browser and installed math fonts.
 
 ## Feature checks

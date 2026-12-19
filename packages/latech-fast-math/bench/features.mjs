@@ -1361,6 +1361,9 @@ const displayParityCases = [
   String.raw`x\tag*{\textcolor{red}{1}}`,
   String.raw`x\tag{\'{e}}`,
   String.raw`x\tag{\textbf{a b}}`,
+  String.raw`\tag{\TextOrMath{T}{M}}x`,
+  String.raw`x\tag{a'b}`,
+  String.raw`x\tag{\lq a \rq}`,
   String.raw`\frac12\tag{1}`,
   String.raw`{a+b}\tag{1}`,
   String.raw`\begin{aligned}a&=b\tag{x}\end{aligned}`,
@@ -1825,6 +1828,186 @@ expectMath(String.raw`\operatorname{\frac{😀}{2}}`,
 expectError("x\u0323", "Unknown accent '̣'", 1);
 expectError("\u0301", 'Unexpected character "́"', 0);
 expectError("\\text{é", "Expected }", 7);
+expectMath(String.raw`\TextOrMath{T}{M}`, "<mi>M</mi>");
+expectMath(String.raw`\TextOrMath{T}{\frac12}`, "<mfrac><mn>1</mn><mn>2</mn></mfrac>");
+expectMath(String.raw`\TextOrMath{T}{a+b}`, "<mi>a</mi><mo>+</mo><mi>b</mi>");
+expectMath(String.raw`\TextOrMath{T}{M}^2`, "<msup><mi>M</mi><mn>2</mn></msup>");
+expectMath(String.raw`\TextOrMath{\unknown}{M}`, "<mi>M</mi>");
+expectMath(String.raw`\TextOrMath{T}{}`, "");
+expectMath(String.raw`\text{a\TextOrMath{T}{M}b}`, "<mtext>aTb</mtext>");
+expectMath(String.raw`\text{\TextOrMath{\textbf{b}}{M}}`,
+  '<mtext mathvariant="bold">b</mtext>');
+expectMath(String.raw`\text{a$\TextOrMath{T}{M}$b}`,
+  '<mrow><mtext>a</mtext><mstyle scriptlevel="0" displaystyle="false"><mi>M</mi></mstyle>' +
+  "<mtext>b</mtext></mrow>");
+expectMath(String.raw`\text{a\(\TextOrMath{T}{M}\)b}`,
+  '<mrow><mtext>a</mtext><mstyle scriptlevel="0" displaystyle="false"><mi>M</mi></mstyle>' +
+  "<mtext>b</mtext></mrow>");
+expectMath(String.raw`\def\f{\TextOrMath{T}{M}}\f`, "<mi>M</mi>");
+expectMath(String.raw`\def\f{\TextOrMath{T}{M}}\text{a\f b}`, "<mtext>aTb</mtext>");
+expectMath(String.raw`\edef\f{\TextOrMath{T}{M}}\f`, "<mi>M</mi>");
+expectMath(String.raw`\def\f{\TextOrMath{T}{\frac12}}\text{a\f b}`, "<mtext>aTb</mtext>");
+expectMath(String.raw`\text{a\TextOrMath T Mb}`, "<mtext>aTb</mtext>");
+
+expectMath(String.raw`\message{hi}x`, "<mi>x</mi>");
+expectMath(String.raw`\errmessage{oops}x`, "<mi>x</mi>");
+expectMath(String.raw`\show\alpha x`, "<mi>x</mi>");
+expectMath(String.raw`\show x`, "");
+expectMath(String.raw`\show`, "");
+expectMath(String.raw`\show\show x`, "<mi>x</mi>");
+expectMath(String.raw`\message{a}{b}`, "<mrow><mi>b</mi></mrow>");
+expectMath(String.raw`\text{a\message{hi}b}`, "<mtext>ab</mtext>");
+expectMath(String.raw`\text{a\show xb}`, "<mtext>ab</mtext>");
+
+expectMath("~", "<mtext>\u00a0</mtext>");
+expectMath("x~y", '<mi>x</mi><mtext>\u00a0</mtext><mi>y</mi>');
+expectMath("~^2", '<msup><mtext>\u00a0</mtext><mn>2</mn></msup>');
+expectMath(String.raw`\text{a~ b}`, "<mtext>a&#160;&#160;b</mtext>");
+expectMath(String.raw`\text{a\nobreakspace b}`, "<mtext>a&#160;b</mtext>");
+expectMath(String.raw`\lq`, '<mi mathvariant="normal">‘</mi>');
+expectMath("`", '<mi mathvariant="normal">‘</mi>');
+expectMath(String.raw`\rq`, '<msup><mrow></mrow><mo lspace="0" rspace="0">′</mo></msup>');
+expectMath(String.raw`x\rq`, '<msup><mi>x</mi><mo lspace="0" rspace="0">′</mo></msup>');
+expectMath(String.raw`\lq\rq`,
+  '<msup><mi mathvariant="normal">‘</mi><mo lspace="0" rspace="0">′</mo></msup>');
+expectMath(String.raw`\text{a \lq b \rq c}`, "<mtext>a&#160;‘b&#160;’c</mtext>");
+expectMath("\\text{a'b}", "<mtext>a’b</mtext>");
+expectMath("\\text{a`b}", "<mtext>a‘b</mtext>");
+expectMath(String.raw`\aa`, '<mover accent="true"><mi>a</mi><mo>˚</mo></mover>');
+expectMath(String.raw`\AA`, '<mover accent="true"><mi>A</mi><mo>˚</mo></mover>');
+expectMath(String.raw`\aa^2`,
+  '<msup><mover accent="true"><mi>a</mi><mo>˚</mo></mover><mn>2</mn></msup>');
+expectMath(String.raw`\text{a \aa b}`,
+  '<mrow><mtext>a&#160;</mtext><mover accent="true"><mtext>a</mtext><mo>˚</mo></mover>' +
+  "<mtext>b</mtext></mrow>");
+expectMath(String.raw`\angln`,
+  '<mrow><menclose notation="actuarial"><mstyle scriptlevel="0" displaystyle="false">' +
+  "<mtext>n</mtext></mstyle></menclose></mrow>");
+expectMath(String.raw`\angln^2`,
+  '<msup><mrow><menclose notation="actuarial"><mstyle scriptlevel="0" displaystyle="false">' +
+  "<mtext>n</mtext></mstyle></menclose></mrow><mn>2</mn></msup>");
+
+expectMath(String.raw`\enskip`, '<mspace width="0.5em"></mspace>');
+expectMath(String.raw`\enskip^2`,
+  '<mspace width="0.5em"></mspace><msup><mrow></mrow><mn>2</mn></msup>');
+expectMath(String.raw`\negmedspace`, "<mtext>\u205f\u2063</mtext>");
+expectMath(String.raw`\negmedspace^2`,
+  "<mtext>\u205f\u2063</mtext><msup><mrow></mrow><mn>2</mn></msup>");
+expectMath(String.raw`\negthickspace`, "<mtext>\u2005\u2063</mtext>");
+expectMath(String.raw`\negthickspace^2`,
+  "<mtext>\u2005\u2063</mtext><msup><mrow></mrow><mn>2</mn></msup>");
+expectMath(String.raw`\text{a\enskip b}`,
+  '<mrow><mtext>a</mtext><mspace width="0.5em"></mspace><mtext>b</mtext></mrow>');
+expectMath(String.raw`\text{a\negmedspace b}`,
+  "<mrow><mtext>a</mtext><mtext>\u205f\u2063</mtext><mtext>b</mtext></mrow>");
+expectMath(String.raw`\text{a\negthickspace b}`,
+  '<mrow><mtext>a</mtext><mspace width="-0.277em"></mspace><mtext>b</mtext></mrow>');
+expectMath(String.raw`\simcolon`,
+  '<mo><mo stretchy="false">∼</mo><mo><mspace width="-0.0667em"></mspace></mo>' +
+  "<mo><mo><mo>:</mo></mo></mo></mo>");
+expectMath(String.raw`\simcoloncolon`,
+  '<mo><mo stretchy="false">∼</mo><mo><mspace width="-0.0667em"></mspace></mo>' +
+  '<mo><mi mathvariant="normal">∷</mi></mo></mo>');
+expectMath(String.raw`\approxcolon`,
+  '<mo><mo stretchy="false">≈</mo><mo><mspace width="-0.0667em"></mspace></mo>' +
+  "<mo><mo><mo>:</mo></mo></mo></mo>");
+expectMath(String.raw`\approxcoloncolon`,
+  '<mo><mo stretchy="false">≈</mo><mo><mspace width="-0.0667em"></mspace></mo>' +
+  '<mo><mi mathvariant="normal">∷</mi></mo></mo>');
+
+const colorShortcuts = [
+  ["blue", "#6495ed"], ["orange", "#ffa500"], ["pink", "#ff00af"], ["red", "#df0030"],
+  ["green", "#28ae7b"], ["gray", "gray"], ["purple", "#9d38bd"],
+  ["blueA", "#ccfaff"], ["blueB", "#80f6ff"], ["blueC", "#63d9ea"],
+  ["blueD", "#11accd"], ["blueE", "#0c7f99"],
+  ["tealA", "#94fff5"], ["tealB", "#26edd5"], ["tealC", "#01d1c1"],
+  ["tealD", "#01a995"], ["tealE", "#208170"],
+  ["greenA", "#b6ffb0"], ["greenB", "#8af281"], ["greenC", "#74cf70"],
+  ["greenD", "#1fab54"], ["greenE", "#0d923f"],
+  ["goldA", "#ffd0a9"], ["goldB", "#ffbb71"], ["goldC", "#ff9c39"],
+  ["goldD", "#e07d10"], ["goldE", "#a75a05"],
+  ["redA", "#fca9a9"], ["redB", "#ff8482"], ["redC", "#f9685d"],
+  ["redD", "#e84d39"], ["redE", "#bc2612"],
+  ["maroonA", "#ffbde0"], ["maroonB", "#ff92c6"], ["maroonC", "#ed5fa6"],
+  ["maroonD", "#ca337c"], ["maroonE", "#9e034e"],
+  ["purpleA", "#ddd7ff"], ["purpleB", "#c6b9fc"], ["purpleC", "#aa87ff"],
+  ["purpleD", "#7854ab"], ["purpleE", "#543b78"],
+  ["mintA", "#f5f9e8"], ["mintB", "#edf2df"], ["mintC", "#e0e5cc"],
+  ["grayA", "#f6f7f7"], ["grayB", "#f0f1f2"], ["grayC", "#e3e5e6"],
+  ["grayD", "#d6d8da"], ["grayE", "#babec2"], ["grayF", "#888d93"],
+  ["grayG", "#626569"], ["grayH", "#3b3e40"], ["grayI", "#21242c"],
+  ["kaBlue", "#314453"], ["kaGreen", "#71B307"],
+];
+for (const [name, color] of colorShortcuts) {
+  expectMath("\\" + name + "{x}",
+    '<mstyle mathcolor="' + color + '"><mrow><mi>x</mi></mrow></mstyle>');
+}
+checks += 2;
+deepStrictEqual(renderToString(String.raw`\blue{x}^2`),
+  INLINE + '<msup><mstyle mathcolor="#6495ed"><mrow><mi>x</mi></mrow></mstyle><mn>2</mn></msup></math>');
+deepStrictEqual(renderToString(String.raw`\text{a \blue{b} c}`),
+  INLINE + '<mrow><mtext>a&#160;</mtext><mstyle mathcolor="#6495ed"><mtext>b</mtext>' +
+  "</mstyle><mtext>&#160;c</mtext></mrow></math>");
+expectMath(String.raw`\edef\c{\blue{x}}\c`,
+  '<mstyle mathcolor="#6495ed"><mrow><mi>x</mi></mrow></mstyle>');
+
+expectMath("ℬ", '<mi mathvariant="script">B</mi>');
+expectMath("ℬ^2", '<msup><mi mathvariant="script">B</mi><mn>2</mn></msup>');
+expectMath(String.raw`\operatorname{ℬ}`,
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">B</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectMath(String.raw`\mathbf{ℬ}`, '<mrow><mi mathvariant="script">B</mi></mrow>');
+expectMath("ℭ", '<mi mathvariant="fraktur">C</mi>');
+expectMath("≘", '<mo mathvariant="normal">≘</mo>');
+expectMath("≙", '<mo mathvariant="normal">≘</mo>');
+expectMath("‼",
+  '<mo lspace="0em" rspace="0em"><mo stretchy="false">!</mo>' +
+  '<mspace width="-0.0444em"></mspace><mo stretchy="false">!</mo></mo>');
+expectMath("∷", '<mo><mi mathvariant="normal">∷</mi></mo>');
+expectMath("∹", '<mo><mi mathvariant="normal">∹</mi></mo>');
+expectMath("≔", '<mo><mi mathvariant="normal">≔</mi></mo>');
+expectMath("≕", '<mo><mi mathvariant="normal">≕</mi></mo>');
+expectMath("⩴", '<mo><mi mathvariant="normal">∷</mi><mi mathvariant="normal">=</mi></mo>');
+expectMath("⌜", '<mo><mi mathvariant="normal">⌜</mi></mo>');
+expectMath("⟦", '<mo lspace="0em" rspace="0em">⟦</mo>');
+expectMath("⦃", '<mo lspace="0em" rspace="0em">⦃</mo>');
+expectMath("↤", '<mo mathvariant="normal">↤</mo>');
+expectMath("⦵", '<mo lspace="0.22em" rspace="0.22em"><mi mathvariant="normal">⦵</mi></mo>');
+expectMath("⟂", '<mo stretchy="false">⊥</mo>');
+expectMath("≠", '<mo stretchy="false">≠</mo>');
+expectMath("∉", '<mo stretchy="false">∉</mo>');
+expectMath("∌", '<mo stretchy="false">∌</mo>');
+expectMath("©", "<mtext>©</mtext>");
+expectMath("®", '<mi mathvariant="normal">®</mi>');
+expectMath("⋮",
+  '<mrow><mi mathvariant="normal">⋮</mi><mpadded height="0em" voffset="0em">' +
+  '<mspace mathbackground="black" width="0em" height="1.5em"></mspace></mpadded></mrow>');
+expectMath("\\text{⋮}",
+  '<mrow><mtext>⋮</mtext><mpadded height="0em" voffset="0em">' +
+  '<mspace mathbackground="black" width="0em" height="1.5em"></mspace></mpadded></mrow>');
+expectMath("\\text{a⋮b}",
+  '<mrow><mtext>a</mtext><mrow><mtext>⋮</mtext><mpadded height="0em" voffset="0em">' +
+  '<mspace mathbackground="black" width="0em" height="1.5em"></mspace></mpadded></mrow>' +
+  "<mtext>b</mtext></mrow>");
+expectMath(String.raw`\text{\vdots}`,
+  '<mrow><mtext>⋮</mtext><mpadded height="0em" voffset="0em">' +
+  '<mspace mathbackground="black" width="0em" height="1.5em"></mspace></mpadded></mrow>');
+expectMath(String.raw`\text{©}`, "<mtext>©</mtext>");
+expectMath(String.raw`\text{®}`, "<mtext>®</mtext>");
+expectMath(String.raw`\char"212C`, '<mi mathvariant="normal">ℬ</mi>');
+
+expectError(String.raw`\TextOrMath`, "Incomplete macro or argument", 11);
+expectError(String.raw`\TextOrMath{T}`, "Incomplete macro or argument", 14);
+expectError(String.raw`\TextOrMath{T}{\unknown}`, "Unsupported command \\unknown", 15);
+expectError(String.raw`\message`, "Incomplete macro or argument", 8);
+expectError(String.raw`\errmessage`, "Incomplete macro or argument", 11);
+expectError(String.raw`\message}`, "Expected a macro argument", 8);
+expectError(String.raw`\show{a}x`, "Unexpected }", 7);
+expectError(String.raw`\blue`, "Incomplete macro or argument", 5);
+expectError("\\text{ℬ}", 'Unsupported text character "ℬ"', 6);
+expectError("\\text{≠}", 'Unsupported text character "≠"', 6);
+expectError("\\text{≘}", 'Unsupported text character "≘"', 6);
+expectError("\\text{∷}", 'Unsupported text character "∷"', 6);
 
 const errorParityCases = [
   [String.raw`\begin{align}a&=b\end{align}`, false],
@@ -1936,6 +2119,57 @@ const errorParityCases = [
   ["é\u0323", false],
   ["\\text{é", false],
   [String.raw`\text{a \includegraphics{x.png} c}`, false],
+  [String.raw`\TextOrMath`, false],
+  [String.raw`\TextOrMath{T}`, false],
+  [String.raw`\TextOrMath{T}{\unknown}`, false],
+  [String.raw`\text{a\TextOrMath{\unknown}{M}b}`, false],
+  [String.raw`\text{\angln}`, false],
+  [String.raw`\text{a \blue\alpha c}`, false],
+  [String.raw`\message`, false],
+  [String.raw`\errmessage`, false],
+  [String.raw`\message}`, false],
+  [String.raw`\show{a}x`, false],
+  [String.raw`\blue`, false],
+  [String.raw`\red`, false],
+  [String.raw`\TextOrMath{\def\a{x}}{M}\a`, false],
+  [String.raw`\text{ℬ}`, false],
+  [String.raw`\text{ℰ}`, false],
+  [String.raw`\text{ℱ}`, false],
+  [String.raw`\text{ℋ}`, false],
+  [String.raw`\text{ℐ}`, false],
+  [String.raw`\text{ℒ}`, false],
+  [String.raw`\text{ℳ}`, false],
+  [String.raw`\text{ℛ}`, false],
+  [String.raw`\text{ℭ}`, false],
+  [String.raw`\text{ℌ}`, false],
+  [String.raw`\text{ℨ}`, false],
+  [String.raw`\text{≠}`, false],
+  [String.raw`\text{∉}`, false],
+  [String.raw`\text{≘}`, false],
+  [String.raw`\text{≙}`, false],
+  [String.raw`\text{≚}`, false],
+  [String.raw`\text{≛}`, false],
+  [String.raw`\text{≝}`, false],
+  [String.raw`\text{≞}`, false],
+  [String.raw`\text{≟}`, false],
+  [String.raw`\text{⟂}`, false],
+  [String.raw`\text{‼}`, false],
+  [String.raw`\text{∌}`, false],
+  [String.raw`\text{⌜}`, false],
+  [String.raw`\text{⌝}`, false],
+  [String.raw`\text{⌞}`, false],
+  [String.raw`\text{⌟}`, false],
+  [String.raw`\text{∷}`, false],
+  [String.raw`\text{∹}`, false],
+  [String.raw`\text{≔}`, false],
+  [String.raw`\text{≕}`, false],
+  [String.raw`\text{⩴}`, false],
+  [String.raw`\text{⟦}`, false],
+  [String.raw`\text{⟧}`, false],
+  [String.raw`\text{⦃}`, false],
+  [String.raw`\text{⦄}`, false],
+  [String.raw`\text{↤}`, false],
+  [String.raw`\text{⦵}`, false],
 ];
 
 const trustParityCases = [
@@ -2062,6 +2296,156 @@ const unicodeParityCases = [
   String.raw`\operatorname{😀}_1^2`,
 ];
 
+const macroFeatureParityCases = [
+  String.raw`\TextOrMath{T}{M}`,
+  String.raw`\TextOrMath{T}{\frac12}`,
+  String.raw`\TextOrMath{T}{a+b}`,
+  String.raw`\TextOrMath{T}{{a+b}}`,
+  String.raw`\TextOrMath{T}{}`,
+  String.raw`\TextOrMath{}{M}`,
+  String.raw`\TextOrMath{T}M`,
+  String.raw`\TextOrMath T M`,
+  String.raw`\TextOrMath{T}{M}^2`,
+  String.raw`\TextOrMath{\unknown}{M}`,
+  String.raw`\TextOrMath{T}{a+b}^2`,
+  String.raw`x+\TextOrMath{T}{a+b}`,
+  String.raw`x+\TextOrMath{T}{ab}`,
+  String.raw`\text{a\TextOrMath{T}{M}b}`,
+  String.raw`\text{\TextOrMath{T}{M}}`,
+  String.raw`\text{\TextOrMath{T}{\frac12}}`,
+  String.raw`\text{\TextOrMath{\textbf{b}}{M}}`,
+  String.raw`\text{a\TextOrMath T Mb}`,
+  String.raw`\text{a$\TextOrMath{T}{M}$b}`,
+  String.raw`\text{a\(\TextOrMath{T}{M}\)b}`,
+  String.raw`\text{a$\TextOrMath{T}{M}^2$b}`,
+  String.raw`\text{a\TextOrMath{T}{\unknown}b}`,
+  String.raw`\def\f{\TextOrMath{T}{M}}\f`,
+  String.raw`\def\f{\TextOrMath{T}{M}}\text{a\f b}`,
+  String.raw`\edef\f{\TextOrMath{T}{M}}\f`,
+  String.raw`\text{\edef\f{\TextOrMath{T}{M}}\f}`,
+  String.raw`\text{\def\f{\TextOrMath{T}{M}}\f}`,
+  String.raw`\text{\let\f\TextOrMath\f{T}{M}}`,
+  String.raw`\def\f#1{#1}\f{\TextOrMath{T}{M}}`,
+  String.raw`\text{\def\f#1{#1}\f{\TextOrMath{T}{M}}}`,
+  String.raw`\mathchoice{\TextOrMath{T}{M}}{\TextOrMath{T2}{M2}}{S}{SS}`,
+  String.raw`\sqrt{\TextOrMath{T}{M}}`,
+  String.raw`\frac{\TextOrMath{T}{M}}{2}`,
+  String.raw`\mathbf{\TextOrMath{T}{M}}`,
+  String.raw`\blue{\TextOrMath{T}{M}}`,
+  String.raw`\textcolor{red}{\TextOrMath{T}{M}}`,
+  String.raw`\def\t{\text}\t{a\TextOrMath{T}{M}b}`,
+  String.raw`\def\m#1{\text{#1}}\m{a\TextOrMath{T}{M}b}`,
+  String.raw`\operatorname{\TextOrMath{T}{M}}`,
+  String.raw`\text{\blue{\TextOrMath{T}{M}}}`,
+  String.raw`\fbox{\TextOrMath{T}{M}}`,
+  String.raw`\colorbox{yellow}{\TextOrMath{T}{M}}`,
+  String.raw`\raisebox{2pt}{\TextOrMath{T}{M}}`,
+  String.raw`\begin{matrix}\TextOrMath{T}{M}&a\end{matrix}`,
+  String.raw`\message{hi}`,
+  String.raw`\message{hi}x`,
+  String.raw`\message hi`,
+  String.raw`\message{a}{b}`,
+  String.raw`\message{\unknown}x`,
+  String.raw`\errmessage{oops}x`,
+  String.raw`\show\alpha x`,
+  String.raw`\show x`,
+  String.raw`\show`,
+  String.raw`\show\show x`,
+  String.raw`\text{a\message{hi}b}`,
+  "~",
+  "x~y",
+  "~^2",
+  "x^~",
+  String.raw`\sqrt{~}`,
+  String.raw`\operatorname{~}`,
+  String.raw`\text{a~b}`,
+  String.raw`\text{a~ b}`,
+  String.raw`\text{a~\textbf{b}}`,
+  String.raw`\text{a\nobreakspace b}`,
+  String.raw`\text{a\space b}`,
+  "`",
+  "'",
+  "``",
+  "''",
+  "`x`",
+  "x'",
+  String.raw`\lq`,
+  String.raw`\rq`,
+  String.raw`x\rq`,
+  String.raw`x\lq`,
+  String.raw`\lq\rq`,
+  "\\text{a'b}",
+  "\\text{a`b}",
+  String.raw`\text{a \lq b \rq c}`,
+  String.raw`\text{\lq}`,
+  String.raw`\text{\rq}`,
+  String.raw`\text{a\lq b}`,
+  String.raw`\text{a\rq b}`,
+  String.raw`\text{\textbf{a'b}}`,
+  String.raw`\aa`,
+  String.raw`\AA`,
+  String.raw`\aa x`,
+  String.raw`\aa^2`,
+  String.raw`\text{a \aa b}`,
+  String.raw`\text{\aa}`,
+  String.raw`\angln`,
+  String.raw`\angln^2`,
+  String.raw`\enskip`,
+  String.raw`a\enskip b`,
+  String.raw`\enskip^2`,
+  String.raw`\text{a\enskip b}`,
+  String.raw`\negmedspace`,
+  String.raw`a\negmedspace b`,
+  String.raw`\negmedspace^2`,
+  String.raw`\text{a\negmedspace b}`,
+  String.raw`\negthickspace`,
+  String.raw`a\negthickspace b`,
+  String.raw`\negthickspace^2`,
+  String.raw`\text{a\negthickspace b}`,
+  String.raw`\simcolon`,
+  String.raw`a\simcolon b`,
+  String.raw`\simcolon^2`,
+  String.raw`\simcoloncolon`,
+  String.raw`\approxcolon`,
+  String.raw`\approxcoloncolon`,
+  String.raw`\operatorname{a'b}`,
+  "\\operatorname{a`b}",
+  String.raw`\def\c{\blue{x}}\c`,
+  String.raw`\edef\c{\blue{x}}\c`,
+  String.raw`\text{a \blue b c}`,
+];
+
+const rawUnicodeAliasParityCases = [
+  "ℬ", "ℰ", "ℱ", "ℋ", "ℐ", "ℒ", "ℳ", "ℛ", "ℭ", "ℌ", "ℨ",
+  "≠", "∉", "≘", "≙", "≚", "≛", "≝", "≞", "≟", "⟂", "‼", "∌",
+  "⌜", "⌝", "⌞", "⌟", "©", "®", "⋮", "∷", "∹", "≔", "≕", "⩴",
+  "⟦", "⟧", "⦃", "⦄", "↤", "⦵",
+  "ℬ^2", "≘^2", "‼^2",
+  String.raw`\operatorname{ℬ}`,
+  String.raw`\operatorname{ℬ}_1^2`,
+  String.raw`\operatorname{≘}`,
+  String.raw`\operatorname{∷}`,
+  String.raw`\mathbf{ℬ}`,
+  String.raw`\mathcal{ℬ}`,
+  String.raw`\text{©}`,
+  String.raw`\text{®}`,
+  String.raw`\text{⋮}`,
+  String.raw`\text{a⋮b}`,
+  String.raw`\text{\vdots}`,
+  String.raw`\text{a\vdots b}`,
+  String.raw`\text{a\copyright b}`,
+  String.raw`\text{\textregistered}`,
+];
+
+const colorShortcutParityCases = [
+  ...colorShortcuts.map(([name]) => "\\" + name + "{x}"),
+  ...colorShortcuts.map(([name]) => "\\" + name + " a"),
+  ...colorShortcuts.map(([name]) => "\\text{a \\" + name + "{b} c}"),
+  String.raw`\blue{x}^2`,
+  String.raw`\blue\alpha`,
+  String.raw`\def\red{red}\textcolor\red{x}`,
+];
+
 const parityCases = [
   ...validSources,
   ...environmentParityCases,
@@ -2071,6 +2455,9 @@ const parityCases = [
   ...trustParityCases,
   ...macroToolParityCases,
   ...unicodeParityCases,
+  ...macroFeatureParityCases,
+  ...rawUnicodeAliasParityCases,
+  ...colorShortcutParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,
@@ -2317,12 +2704,25 @@ if (katexEntry) {
     return [tag, ...children];
   }
 
+  const nativeLog = console.log;
+  const nativeError = console.error;
+  function renderKatex(source, displayMode, extraOptions = {}) {
+    console.log = () => {};
+    console.error = () => {};
+    try {
+      return katex.renderToString(source, {
+        displayMode, output: "mathml", throwOnError: true, strict: false, ...extraOptions,
+      });
+    } finally {
+      console.log = nativeLog;
+      console.error = nativeError;
+    }
+  }
+
   let parityChecks = 0;
   function checkParity(source, displayMode, extraOptions = {}) {
     const ours = renderToString(source, { displayMode, ...extraOptions });
-    const theirs = katex.renderToString(source, {
-      displayMode, output: "mathml", throwOnError: true, strict: false, ...extraOptions,
-    });
+    const theirs = renderKatex(source, displayMode, extraOptions);
     deepStrictEqual(
       normalizedTree(parseMath(ours)),
       normalizedTree(parseMath(theirs)),
@@ -2350,7 +2750,7 @@ if (katexEntry) {
     }
     let theirsRejected = false;
     try {
-      katex.renderToString(source, { displayMode, output: "mathml", throwOnError: true, strict: false });
+      renderKatex(source, displayMode);
     } catch {
       theirsRejected = true;
     }
