@@ -219,11 +219,11 @@ its complete 17-line `.tlg`, including its configuration-file check and both
 intentional diagnostic contexts. The LaTeX3 `m3plain002.lvt` adapter checks
 recovery from an explicit error and the five group-restoration records that
 follow it. One-pass source-format adapters cover 100 LaTeX3 macro cases.
-Reviewed adapters cover 176 LaTeX2e base cases, 20 AMSMath cases, and 13 cases
-in four additional one-pass LaTeX2e base configurations. Together with the
-three source/protocol adapters above, 312 of the 1,961 upstream entries have
-reviewed execution adapters; the other 1,649 upstream entries still await
-adapters. TRIP and e-TRIP remain
+Reviewed adapters cover 176 LaTeX2e base cases, 20 AMSMath cases, and 42 cases
+in five additional LaTeX2e base configurations. Together with the three
+source/protocol adapters above, 341 of the 1,961 upstream entries have reviewed
+execution adapters; the other 1,620 upstream entries still await adapters.
+TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
 input is not a TRIP pass. The primary protocols are documented by
@@ -493,16 +493,29 @@ cover further typeset paragraph, box and shipout logs through
 with their own `.aux` grant, plus 14 non-typeset diagnostic-recovery cases.
 The catalog records each exact reviewed path and hash.
 
-Four additional one-pass LaTeX2e base configurations record 13 more reviewed
-cases. Each profile names and stages its pinned configuration file and
-`testsuppdir` support set, and both native and live pdfTeX must complete one
-pass with the complete original normalized `.tlg`.
+Five additional LaTeX2e base configurations record 42 more reviewed cases:
+39 one-pass cases in four configurations and three two-pass cases in
+`l3build-latex2e-lthooks2`. Each profile names and stages its pinned
+configuration file, `testsuppdir` support set, and declared `checksuppfiles`
+support. Alternative base configurations stage `test2e.tex` and
+`regression-test.tex` without `regression-test.cfg`, so cases that start with
+`regression-test.tex` retain the upstream l3build header. Both native and live
+pdfTeX must complete every declared pass with the complete original normalized
+`.tlg`.
 
 - `l3build-latex2e-1run` uses `base/config-1run.lua`, `base/testfiles-1run`,
   and one run with the base helpers for `github-1238` and `github-1238b`.
 - `l3build-latex2e-lthooks` uses `base/config-lthooks.lua`,
   `base/testfiles-lthooks`, one run, and that directory's nested helpers for
-  `github-0675` and `github-0697`.
+  28 reviewed cases. They cover file hooks, command and environment hooks,
+  hook rules, ordering, labels, one-shot code, and nested hook debugging;
+  `github-0818`, `lthooks-005`, `lthooks-019`, and `lthooks-024` recover
+  intentional diagnostics.
+- `l3build-latex2e-lthooks2` uses `base/config-lthooks2.lua`,
+  `base/testfiles-lthooks2`, two runs, search-enabled configuration, and that
+  directory's helpers for `lthooks2-004`, `lthooks2-005`, and `lthooks2-006`.
+  All three exit zero and check undeclared-hook state, initialization, and
+  ordered hook updates.
 - `l3build-latex2e-ltcmd` uses `base/config-ltcmd.lua`,
   `base/testfiles-ltcmd`, one run, and the repository `support` directory for
   `github-0569`, `github-0639`, `github-0876`, `github-1009`, `ltcmd002`, and
@@ -514,13 +527,14 @@ pass with the complete original normalized `.tlg`.
   three recover intentional diagnostics; `lttemplates005` also uses
   `run-format --typeset`.
 
-These reviewed one-pass protocols do not cover other configurations or the
-remaining cases in those directories.
+These reviewed protocols do not cover other configurations or the remaining
+cases in those directories.
 
 ```powershell
 python scripts/conformance.py --suite upstream `
   --case upstream.latex2e.github-1238.62dea6b11bba `
-  --case upstream.latex2e.github-0675.7498ec91dc90 `
+  --case upstream.latex2e.lthooks-001.2f15cde6e549 `
+  --case upstream.latex2e.lthooks2-005.ecb7526f0c0a `
   --case upstream.latex2e.ltcmd002.01603412fe53 `
   --case upstream.latex2e.lttemplates005.ec0a696c9613 `
   --strict --reference --reference-bin D:/texlive/2026/bin/windows `

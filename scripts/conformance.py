@@ -57,6 +57,12 @@ class Latex2ePackage(NamedTuple):
 
 
 LATEX2E_SUPPORT_PATTERNS = ("*.cfg", "*.sty", "*.tex", "*.fd", "*.lua", "*.txt", "*.icc", "*.mkii")
+LATEX2E_ALTERNATE_SUPPORT_PATTERNS = (
+    "color.cfg", "etex.sty", "graphics.cfg", "test209.tex", "test2e.tex",
+    "regression-test.tex", "lipsum.ltd.tex", "lipsum.sty", "*.fd", "*.txt",
+    "load-unicode-xetex-classes.tex", "lualibs*.lua", "fontloader*.lua",
+    "luaotfload*.lua", "fixup_mathaxis.lua",
+)
 
 
 class Latex2eSuite(NamedTuple):
@@ -271,9 +277,42 @@ LATEX2E_SUITES = {
     "l3build-latex2e-lthooks": Latex2eSuite("base", {
         "github-0675.lvt": Latex2eCase(),
         "github-0697.lvt": Latex2eCase(),
+        "filehook-004.lvt": Latex2eCase(),
+        "filehook-013.lvt": Latex2eCase(),
+        "filehook-bug-140.lvt": Latex2eCase(),
+        "github-0464.lvt": Latex2eCase(),
+        "github-0648b.lvt": Latex2eCase(),
+        "github-0818.lvt": Latex2eCase(diagnostics=True),
+        "github-1243a.lvt": Latex2eCase(),
+        "github-1243b.lvt": Latex2eCase(),
+        "ltcmdhooks-004.lvt": Latex2eCase(),
+        "ltcmdhooks-010.lvt": Latex2eCase(),
+        "ltcmdhooks-012.lvt": Latex2eCase(),
+        "lthooks-001.lvt": Latex2eCase(),
+        "lthooks-002.lvt": Latex2eCase(),
+        "lthooks-003.lvt": Latex2eCase(),
+        "lthooks-004.lvt": Latex2eCase(),
+        "lthooks-005.lvt": Latex2eCase(diagnostics=True),
+        "lthooks-006.lvt": Latex2eCase(),
+        "lthooks-007.lvt": Latex2eCase(),
+        "lthooks-011.lvt": Latex2eCase(),
+        "lthooks-016.lvt": Latex2eCase(),
+        "lthooks-017.lvt": Latex2eCase(),
+        "lthooks-019.lvt": Latex2eCase(diagnostics=True),
+        "lthooks-022.lvt": Latex2eCase(),
+        "lthooks-024.lvt": Latex2eCase(diagnostics=True),
+        "lthooks-025.lvt": Latex2eCase(),
+        "lthooks-032.lvt": Latex2eCase(),
     }, checkruns=1, testfiles="testfiles-lthooks", config="config-lthooks.lua",
-        support_trees=(("support", LATEX2E_SUPPORT_PATTERNS),
+        support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
                        ("base/testfiles-lthooks/helpers", ("**/*",)))),
+    "l3build-latex2e-lthooks2": Latex2eSuite("base", {
+        "lthooks2-004.lvt": Latex2eCase(),
+        "lthooks2-005.lvt": Latex2eCase(),
+        "lthooks2-006.lvt": Latex2eCase(),
+    }, checkruns=2, testfiles="testfiles-lthooks2", config="config-lthooks2.lua",
+        support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
+                       ("base/testfiles-lthooks2/helpers", ("**/*",)))),
     "l3build-latex2e-ltcmd": Latex2eSuite("base", {
         "github-0569.lvt": Latex2eCase(diagnostics=True),
         "github-0639.lvt": Latex2eCase(),

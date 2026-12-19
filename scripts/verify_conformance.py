@@ -188,6 +188,7 @@ class RunnerContracts(unittest.TestCase):
         cases = [
             ("l3build-latex2e-1run", "base/testfiles-1run/github-1238.lvt", "github-1238.lvt"),
             ("l3build-latex2e-lthooks", "base/testfiles-lthooks/github-0675.lvt", "github-0675.lvt"),
+            ("l3build-latex2e-lthooks2", "base/testfiles-lthooks2/lthooks2-004.lvt", "lthooks2-004.lvt"),
             ("l3build-latex2e-ltcmd", "base/testfiles-ltcmd/ltcmd002.lvt", "ltcmd002.lvt"),
             ("l3build-latex2e-lttemplates", "base/testfiles-lttemplates/lttemplates005.lvt", "lttemplates005.lvt"),
         ]
@@ -197,6 +198,8 @@ class RunnerContracts(unittest.TestCase):
         for profile, source in [
             ("l3build-latex2e-ltcmd", "base/testfiles/lttemplates001.lvt"),
             ("l3build-latex2e-lthooks", "base/testfiles-ltcmd/ltcmd002.lvt"),
+            ("l3build-latex2e-lthooks", "base/testfiles-lthooks2/lthooks2-004.lvt"),
+            ("l3build-latex2e-lthooks2", "base/testfiles-lthooks/lthooks-001.lvt"),
             ("l3build-latex2e-lttemplates", "base/testfiles-lthooks/github-0675.lvt"),
             ("l3build-latex2e-amsmath", "base/testfiles-ltcmd/ltcmd002.lvt"),
         ]:
@@ -204,9 +207,14 @@ class RunnerContracts(unittest.TestCase):
                 self.assertIsNone(runner.LATEX2E_SUITES[profile].review(Path(source)))
 
     def test_alternate_base_l3build_configurations_are_exact(self):
+        support_patterns = runner.LATEX2E_ALTERNATE_SUPPORT_PATTERNS
+        self.assertNotIn("*.cfg", support_patterns)
+        self.assertIn("regression-test.tex", support_patterns)
+        self.assertIn("test2e.tex", support_patterns)
         expected = {
             "l3build-latex2e-1run": ("config-1run.lua", "base/build.lua + build-config.lua + base/config-1run.lua", 1, "testfiles-1run", None),
-            "l3build-latex2e-lthooks": ("config-lthooks.lua", "base/build.lua + build-config.lua + base/config-lthooks.lua", 1, "testfiles-lthooks", (("support", runner.LATEX2E_SUPPORT_PATTERNS), ("base/testfiles-lthooks/helpers", ("**/*",)))),
+            "l3build-latex2e-lthooks": ("config-lthooks.lua", "base/build.lua + build-config.lua + base/config-lthooks.lua", 1, "testfiles-lthooks", (("support", support_patterns), ("base/testfiles-lthooks/helpers", ("**/*",)))),
+            "l3build-latex2e-lthooks2": ("config-lthooks2.lua", "base/build.lua + build-config.lua + base/config-lthooks2.lua", 2, "testfiles-lthooks2", (("support", support_patterns), ("base/testfiles-lthooks2/helpers", ("**/*",)))),
             "l3build-latex2e-ltcmd": ("config-ltcmd.lua", "base/build.lua + build-config.lua + base/config-ltcmd.lua", 1, "testfiles-ltcmd", (("support", ("*",)),)),
             "l3build-latex2e-lttemplates": ("config-lttemplates.lua", "base/build.lua + build-config.lua + base/config-lttemplates.lua", 1, "testfiles-lttemplates", (("support", ("*",)),)),
         }
@@ -232,13 +240,17 @@ class RunnerContracts(unittest.TestCase):
                     self.assertEqual(adapter["l3build"].get("typeset", False), review.typeset)
                     self.assertEqual(adapter["l3build"].get("diagnostics", False), review.diagnostics)
                     reviewed += 1
-        self.assertGreaterEqual(reviewed, 309)
+        self.assertGreaterEqual(reviewed, 338)
         for source, expected in {
             "base/testfiles/github-0102.lvt": (True, False, ["github-0102.aux"]),
             "base/testfiles/github-0199.lvt": (False, True, []),
             "base/testfiles/tlb0002a.lvt": (True, True, ["tlb0002a.aux"]),
             "base/testfiles-1run/github-1238.lvt": (False, False, []),
             "base/testfiles-lthooks/github-0675.lvt": (False, False, []),
+            "base/testfiles-lthooks/lthooks-001.lvt": (False, False, []),
+            "base/testfiles-lthooks/lthooks-005.lvt": (False, True, []),
+            "base/testfiles-lthooks/github-0818.lvt": (False, True, []),
+            "base/testfiles-lthooks2/lthooks2-005.lvt": (False, False, []),
             "base/testfiles-ltcmd/github-0569.lvt": (False, True, []),
             "base/testfiles-ltcmd/ltcmd002.lvt": (True, True, []),
             "base/testfiles-lttemplates/lttemplates005.lvt": (True, True, []),
