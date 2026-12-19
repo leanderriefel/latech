@@ -16,11 +16,18 @@ impl MarkWriter {
                 PdfOutlineTarget::Named(name) => LinkTarget::GoTo(name.to_vec()),
                 PdfOutlineTarget::Numeric(number) => LinkTarget::GoToNumber(*number),
                 PdfOutlineTarget::Page(destination) => LinkTarget::GoToPage(destination.clone()),
+                PdfOutlineTarget::GoToSourcePage { source, view } => LinkTarget::GoToSourcePage {
+                    source: *source,
+                    view: view.clone(),
+                },
                 PdfOutlineTarget::Remote(remote) => {
                     LinkTarget::GoToRemote(RemoteTarget::from_core(remote))
                 }
+                PdfOutlineTarget::Uri(uri) => LinkTarget::Uri(uri.to_vec()),
+                PdfOutlineTarget::Viewer(action) => LinkTarget::Viewer(*action),
             },
             structure: entry.structure.clone(),
+            action_structure: entry.action_structure.clone(),
             count: entry.count,
             color: entry.color,
             flags: entry.flags,
@@ -120,6 +127,7 @@ pub(super) fn write(
                 destinations,
                 numeric_objects,
                 structure_id,
+                entry.action_structure.as_ref(),
                 objects,
             )?;
             if let Some(flags) = entry.flags {

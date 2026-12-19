@@ -381,7 +381,11 @@ and a direct `/A` URI, named, local `/GoTo`, or `/GoToR` remote-file action
 dictionary. A local `/GoTo` action accepts `/D` as a nonempty PDF string
 naming a local destination or a `[<page-ref> <view>]` array whose first
 element is a generation-zero source page reference such as `\pdfpageref`;
-optional `/Type /Action` is accepted. A `/GoToR` action accepts `/F` (a
+optional `/Type /Action` is accepted. It may also carry `/SD` as an inline
+`[<StructElem-ref> <view>]` structure destination array or as a generation-zero
+indirect reference to an emitted `[<StructElem-ref> <view>]` array object.
+The writer validates and relocates the structure element reference and
+preserves the inline or indirect form. A `/GoToR` action accepts `/F` (a
 nonempty PDF string or generation-zero indirect reference to a FileSpec
 object), `/D` (a nonempty PDF string or `[page-index view]` array), optional
 `/SD` and `/NewWindow`, and optional `/Type /Action`. `user{}` may be empty
@@ -391,15 +395,23 @@ local `/GoTo` and `/GoToR` actions.
 `/A` may also be a generation-zero indirect object reference emitted by
 hyperref's PDF-management links. The writer relocates both the annotation
 action reference and action `/F` references to their final PDF object numbers.
-The referenced action object must be a bounded `/GoToR` dictionary, and a
-referenced FileSpec object must be a dictionary with `/Type /Filespec` when
-present and a nonempty `/F` string. Dangling references, wrong generations,
-malformed actions or FileSpecs, other link attributes, `/Launch`, `/Thread`,
-chained actions, `/SD` inside direct `/GoTo` dictionaries, indirect non-GoToR
-action objects and conflicting actions are rejected.
+The referenced action object must be a bounded `/GoTo`, `/URI`, `/Named` or
+`/GoToR` dictionary. Local `/GoTo` dictionaries support named destinations,
+page-reference arrays, and inline or indirect `/SD` structure destinations;
+`/URI` actions require an ASCII HTTP, HTTPS or mailto URI; `/Named` actions
+accept the four bounded viewer commands; `/GoToR` actions are validated as
+above. A referenced FileSpec object must be a dictionary with `/Type
+/Filespec` when present and a nonempty `/F` string. Dangling references,
+missing named destinations, wrong generations, malformed actions or
+FileSpecs, other link attributes, `/Launch`, `/Thread`, chained actions,
+nested action references and conflicting actions are rejected.
 
 `\pdfoutline` bookmarks and `\pdfcatalog openaction` accept `goto page number
-{view}`, `goto num number` and named targets. `\pdfsetmatrix` transforms link
+{view}`, `goto num number` and named targets. `\pdfoutline` also accepts a user
+action dictionary as `\pdfoutline user{<< ... >>} count n {title}`, where the
+dictionary is a bounded `/GoTo`, `/URI`, `/Named` or `/GoToR` action. Local
+`/GoTo` user outlines support named destinations, page-reference arrays and
+inline or indirect `/SD` structure destinations. `\pdfsetmatrix` transforms link
 rectangles and destinations for translation, scaling, rotation, reflection
 and nested
 `\pdfsave` and `\pdfrestore` stacks, including `\pdflinkmargin` and
@@ -408,8 +420,8 @@ axis-aligned bounds of the transformed corners rounded to scaled points. Point
 views transform their destination point, including XYZ, FitH, FitV, FitBH and
 FitBV; Fit and FitB have no coordinates; and FitR transforms all four corners.
 Raw `\pdfliteral` `cm`, `q` and `Q` operators do not change annotation
-rectangles or destinations, also matching pdfTeX. Arbitrary actions remain
-open. `\pdfcatalog` validates supported dictionary entries and opening actions
+rectangles or destinations, also matching pdfTeX. Other arbitrary actions
+remain open. `\pdfcatalog` validates supported dictionary entries and opening actions
 before the writer emits them. Direct `/OpenAction` entries accept a page
 destination array `[<page-ref> /View]` or a bounded `/S /GoTo` dictionary with
 `/D` as a page reference array or a nonempty named destination string and
@@ -422,7 +434,8 @@ object renumbering. Other opening action dictionaries remain unsupported.
 dates and the trapped flag. Later calls replace earlier values for the same
 key. Repeating a key inside one dictionary is an error. No current date is
 injected automatically.
-`\pdfoutline` writes hierarchical bookmarks pointing to named destinations.
+`\pdfoutline` writes hierarchical bookmarks with `goto` primitives or bounded
+`user{...}` action dictionaries, and accepts `/F` and `/C` outline attributes.
 Recapture older formats to enable the new primitives.
 
 The native font mapper also recognizes regular and bold Latin Modern math

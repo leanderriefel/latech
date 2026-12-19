@@ -218,6 +218,18 @@ fn source_page_destination(values: &[Value], field: &str) -> PdfResult<(u32, Sta
     Ok((source, view))
 }
 
+pub(super) fn source_structure_destination(
+    values: &[Value],
+    field: &str,
+) -> PdfResult<SourceStructureDestination> {
+    let Some((element, operands)) = values.split_first() else {
+        return Err(format!("{field} requires a structure element and view"));
+    };
+    let source = source_reference(element, field)?;
+    let view = StartView::from_values(operands, field)?;
+    Ok(SourceStructureDestination { source, view })
+}
+
 fn direct_open_action(value: &Value) -> PdfResult<(OpenAction, bool)> {
     match value {
         Value::Array(values) => {
@@ -243,15 +255,10 @@ fn direct_open_action(value: &Value) -> PdfResult<(OpenAction, bool)> {
                         destination = Some(GoToSourceDestination::Named(Rc::clone(name)));
                     }
                     (b"SD", Value::Array(values)) => {
-                        let Some((element, operands)) = values.split_first() else {
-                            return Err(
-                                "PDF catalog /OpenAction /SD requires a structure element and view"
-                                    .into(),
-                            );
-                        };
-                        let source = source_reference(element, "PDF catalog /OpenAction /SD")?;
-                        let view = StartView::from_values(operands, "PDF catalog /OpenAction /SD")?;
-                        structure = Some(SourceStructureDestination { source, view });
+                        structure = Some(source_structure_destination(
+                            values,
+                            "PDF catalog /OpenAction /SD",
+                        )?);
                     }
                     _ => {
                         return Err(

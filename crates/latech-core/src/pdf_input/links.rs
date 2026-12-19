@@ -1,6 +1,7 @@
 //! Decode supported PDF attributes into typed links. Raw dictionary fragments
 //! never reach the PDF writer.
 
+use super::catalog::source_structure_destination;
 use super::syntax::{Dictionary, SourceRef};
 use super::{Budget, PdfResult, Syntax, Value};
 use crate::pdf_catalog::StartView;
@@ -10,6 +11,27 @@ use std::rc::Rc;
 pub enum PdfDestinationKey {
     Named(Rc<[u8]>),
     Numeric(u32),
+}
+
+#[derive(Clone, Debug)]
+pub enum PdfActionStructureDestination {
+    Inline { source: u32, view: StartView },
+    Object(u32),
+}
+
+impl PdfActionStructureDestination {
+    pub(crate) fn payload_len(&self) -> usize {
+        match self {
+            Self::Inline { source, view } => format!("{source} 0 R").len() + view.encoded().len(),
+            Self::Object(source) => format!("{source} 0 R").len(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PdfAction {
+    pub target: PdfLinkTarget,
+    pub structure: Option<PdfActionStructureDestination>,
 }
 
 #[derive(Clone, Debug)]
@@ -114,6 +136,7 @@ pub struct PdfLink {
     pub contents: Option<Rc<[u8]>>,
     pub struct_parent: Option<u32>,
     pub structure: Option<PdfDestinationKey>,
+    pub action_structure: Option<PdfActionStructureDestination>,
 }
 
 #[derive(Clone, Debug)]
@@ -122,6 +145,7 @@ pub struct PdfOutline {
     pub target: PdfOutlineTarget,
     /// Optional structure destination referenced in addition to the regular target.
     pub structure: Option<PdfDestinationKey>,
+    pub action_structure: Option<PdfActionStructureDestination>,
     /// Signed number of immediate children in the following entries.
     pub count: i32,
     pub flags: Option<u32>,
@@ -133,13 +157,18 @@ pub enum PdfOutlineTarget {
     Named(Rc<[u8]>),
     Numeric(u32),
     Page(PdfPageDestination),
+    GoToSourcePage { source: u32, view: StartView },
     Remote(PdfRemoteTarget),
+    Uri(Rc<[u8]>),
+    Viewer(PdfViewerAction),
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn outline(
     attributes: &[u8],
     target: PdfOutlineTarget,
     structure: Option<PdfDestinationKey>,
+    action_structure: Option<PdfActionStructureDestination>,
     count: i32,
     title: &[u8],
     budget: &mut Budget,
@@ -160,6 +189,7 @@ pub(crate) fn outline(
         title,
         target,
         structure,
+        action_structure,
         count,
         flags: None,
         color: None,
@@ -209,6 +239,7 @@ pub(crate) struct LinkAttributes {
     pub flags: Option<u32>,
     pub contents: Option<Rc<[u8]>>,
     pub struct_parent: Option<u32>,
+    pub action_structure: Option<PdfActionStructureDestination>,
 }
 
 pub(crate) fn link_attributes(bytes: &[u8], budget: &mut Budget) -> PdfResult<LinkAttributes> {
@@ -221,6 +252,7 @@ pub(crate) fn link_attributes(bytes: &[u8], budget: &mut Budget) -> PdfResult<Li
         flags: None,
         contents: None,
         struct_parent: None,
+        action_structure: None,
     };
     for (name, value) in attributes.entries() {
         match (name.as_ref(), value) {
@@ -256,7 +288,9 @@ pub(crate) fn link_attributes(bytes: &[u8], budget: &mut Budget) -> PdfResult<Li
                 );
             }
             (b"A", Value::Dict(action)) => {
-                link.target = Some(action_target(action)?);
+                let action = action_target(action)?;
+                link.target = Some(action.target);
+                link.action_structure = action.structure;
             }
             (b"A", Value::Ref(reference)) => {
                 link.target = Some(PdfLinkTarget::ActionObject(source_object_ref(
@@ -291,13 +325,17 @@ pub(crate) fn link(
         contents: attributes.contents,
         struct_parent: attributes.struct_parent,
         structure,
+        action_structure: attributes.action_structure,
     }
 }
 
-pub(crate) fn user_action(
-    bytes: &[u8],
-    budget: &mut Budget,
-) -> PdfResult<Option<(PdfLinkTarget, Option<u32>)>> {
+pub(crate) struct UserAction {
+    pub target: PdfLinkTarget,
+    pub action_structure: Option<PdfActionStructureDestination>,
+    pub flags: Option<u32>,
+}
+
+pub(crate) fn user_action(bytes: &[u8], budget: &mut Budget) -> PdfResult<Option<UserAction>> {
     let annotation = Syntax::new(bytes, 0).attribute_entries(budget)?;
     if annotation.entries().is_empty() {
         return Ok(None);
@@ -308,14 +346,25 @@ pub(crate) fn user_action(
     {
         return Err("expected /Subtype /Link and /A in PDF user action".into());
     }
-    let target = match annotation.get(b"A") {
-        Some(Value::Dict(action)) => action_target(action)?,
-        Some(Value::Ref(reference)) => {
-            PdfLinkTarget::ActionObject(source_object_ref(*reference, "PDF user action reference")?)
+    let (target, action_structure) = match annotation.get(b"A") {
+        Some(Value::Dict(action)) => {
+            let action = action_target(action)?;
+            (action.target, action.structure)
         }
+        Some(Value::Ref(reference)) => (
+            PdfLinkTarget::ActionObject(source_object_ref(
+                *reference,
+                "PDF user action reference",
+            )?),
+            None,
+        ),
         _ => return Err("missing /A dictionary in PDF user action".into()),
     };
-    Ok(Some((target, flags)))
+    Ok(Some(UserAction {
+        target,
+        action_structure,
+        flags,
+    }))
 }
 
 fn source_object_ref(reference: SourceRef, label: &str) -> PdfResult<u32> {
@@ -328,14 +377,17 @@ fn source_object_ref(reference: SourceRef, label: &str) -> PdfResult<u32> {
     Ok(reference.number)
 }
 
-pub(super) fn action_target(action: &Dictionary<SourceRef>) -> PdfResult<PdfLinkTarget> {
+pub(super) fn action_target(action: &Dictionary<SourceRef>) -> PdfResult<PdfAction> {
     let has_type = match action.get(b"Type") {
         None => false,
         Some(Value::Name(name)) if name.as_ref() == b"Action" => true,
         Some(_) => return Err("PDF link action /Type requires /Action".into()),
     };
     if action.is_name(b"S", b"GoToR") {
-        return remote_action(action);
+        return remote_action(action).map(|target| PdfAction {
+            target,
+            structure: None,
+        });
     }
     if action.is_name(b"S", b"GoTo") {
         return goto_action(action);
@@ -349,7 +401,10 @@ pub(super) fn action_target(action: &Dictionary<SourceRef>) -> PdfResult<PdfLink
         };
         let viewer =
             PdfViewerAction::from_name(name).ok_or("unsupported named PDF viewer action")?;
-        return Ok(PdfLinkTarget::Viewer(viewer));
+        return Ok(PdfAction {
+            target: PdfLinkTarget::Viewer(viewer),
+            structure: None,
+        });
     }
     if !action.is_name(b"S", b"URI") {
         return Err("unsupported PDF link action (expected /URI, /GoTo, /GoToR or /Named)".into());
@@ -364,13 +419,29 @@ pub(super) fn action_target(action: &Dictionary<SourceRef>) -> PdfResult<PdfLink
                 uri.len() > prefix.len() && uri[..prefix.len()].eq_ignore_ascii_case(prefix)
             })
     {
-        return Ok(PdfLinkTarget::Uri(Rc::clone(uri)));
+        return Ok(PdfAction {
+            target: PdfLinkTarget::Uri(Rc::clone(uri)),
+            structure: None,
+        });
     }
     Err("PDF link URI must be an ASCII http, https, or mailto URI".into())
 }
 
-fn goto_action(action: &Dictionary<SourceRef>) -> PdfResult<PdfLinkTarget> {
+pub(crate) fn action_dictionary(bytes: &[u8], budget: &mut Budget) -> PdfResult<PdfAction> {
+    let mut syntax = Syntax::new(bytes, 0);
+    let value = syntax.value(budget)?;
+    if !syntax.at_end() {
+        return Err("unexpected text after PDF action dictionary".into());
+    }
+    let Value::Dict(action) = value else {
+        return Err("PDF user action requires a dictionary".into());
+    };
+    action_target(&action)
+}
+
+fn goto_action(action: &Dictionary<SourceRef>) -> PdfResult<PdfAction> {
     let mut destination = None;
+    let mut structure = None;
     let mut has_s = false;
     for (key, value) in action.entries() {
         match (key.as_ref(), value) {
@@ -390,6 +461,19 @@ fn goto_action(action: &Dictionary<SourceRef>) -> PdfResult<PdfLinkTarget> {
                 let view = StartView::from_values(operands, "PDF GoTo action /D")?;
                 destination = Some(PdfLinkTarget::GoToSourcePage { source, view });
             }
+            (b"SD", Value::Array(values)) => {
+                let destination = source_structure_destination(values, "PDF GoTo action /SD")?;
+                structure = Some(PdfActionStructureDestination::Inline {
+                    source: destination.source,
+                    view: destination.view,
+                });
+            }
+            (b"SD", Value::Ref(reference)) => {
+                structure = Some(PdfActionStructureDestination::Object(source_object_ref(
+                    *reference,
+                    "PDF GoTo action /SD reference",
+                )?));
+            }
             _ => {
                 return Err(format!(
                     "unsupported or invalid PDF GoTo action dictionary entry /{}",
@@ -401,7 +485,9 @@ fn goto_action(action: &Dictionary<SourceRef>) -> PdfResult<PdfLinkTarget> {
     if !has_s {
         return Err("unsupported or invalid PDF GoTo action".into());
     }
-    destination.ok_or_else(|| "PDF GoTo action requires a destination /D".into())
+    let target =
+        destination.ok_or_else(|| "PDF GoTo action requires a destination /D".to_string())?;
+    Ok(PdfAction { target, structure })
 }
 
 pub(crate) fn remote_file_string(bytes: &[u8], budget: &mut Budget) -> PdfResult<Rc<[u8]>> {

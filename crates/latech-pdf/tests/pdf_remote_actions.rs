@@ -517,13 +517,15 @@ fn indirect_actions_validate_references_and_filespec_objects() {
 
     let wrong_action = format!(
         r"{base}\pdfobj reserveobjnum \edef\action{{\the\pdflastobj}}
-\immediate\pdfobj useobjnum \action {{<< /Type /Action /S /URI /URI (https://example.com/) >>}}
+\immediate\pdfobj useobjnum \action {{<< /Type /Action /S /Launch /F (other.pdf) >>}}
 \shipout\hbox{{\pdfstartlink attr{{/A \action\space 0 R}} user{{}}\vrule width 1pt\pdfendlink}}
 \end"
     );
     let error = render_error(&wrong_action);
     assert!(
-        error.contains("PDF action reference") && error.contains("requires a /GoToR action"),
+        error.contains("PDF action reference")
+            && error
+                .contains("unsupported PDF link action (expected /URI, /GoTo, /GoToR or /Named)"),
         "{error}"
     );
 
@@ -590,6 +592,246 @@ fn indirect_actions_validate_references_and_filespec_objects() {
     let error = render_error(&missing_filespec);
     assert!(
         error.contains("PDF FileSpec reference") && error.contains("requires a dictionary"),
+        "{error}"
+    );
+}
+
+#[test]
+fn indirect_goto_uri_and_named_action_objects_and_user_outlines_are_supported() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\pdfobj reserveobjnum \edef\root{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\elem{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\sdest{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\actgoto{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\actpage{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\acturi{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\actnamed{\the\pdflastobj}
+\immediate\pdfobj useobjnum \root {<< /Type /StructTreeRoot >>}
+\immediate\pdfobj useobjnum \elem {<< /Type /StructElem /S /Document /P \root\space 0 R >>}
+\edef\pageone{\pdfpageref 1}
+\immediate\pdfobj useobjnum \sdest {[\elem\space 0 R /FitH 70]}
+\immediate\pdfobj useobjnum \actgoto {<< /Type /Action /S /GoTo /D (here) /SD \sdest\space 0 R >>}
+\immediate\pdfobj useobjnum \actpage {<< /Type /Action /S /GoTo /D [\pageone\space 0 R /FitV 45] /SD [\elem\space 0 R /Fit] >>}
+\immediate\pdfobj useobjnum \acturi {<< /Type /Action /S /URI /URI (https://example.com/path) >>}
+\immediate\pdfobj useobjnum \actnamed {<< /Type /Action /S /Named /N /GoToPage >>}
+\shipout\hbox{\pdfdest name{here} fit
+  \pdfstartlink attr{/Border [0 0 1] /Contents (goto) /A \actgoto\space 0 R} user{}\vrule width 10pt height 4pt\pdfendlink
+  \pdfstartlink user{/Subtype /Link /F 4 /A \actpage\space 0 R}\vrule width 10pt height 4pt\pdfendlink
+  \pdfstartlink attr{/Border [0 0 3] /Contents (uri) /A \acturi\space 0 R} user{}\vrule width 10pt height 4pt\pdfendlink
+  \pdfstartlink user{/Subtype /Link /A \actnamed\space 0 R}\vrule width 10pt height 4pt\pdfendlink
+  \vrule width 1pt height 1pt}
+\pdfoutline user{<< /S /URI /URI (https://example.org/outline) >>} count 0 {Web outline}
+\pdfoutline user{<< /S /Named /N /Find >>} count 0 {Find outline}
+\pdfoutline user{<< /S /GoTo /D [\pageone\space 0 R /XYZ 1 2 null] /SD [\elem\space 0 R /FitB] >>} count 0 {Page outline}
+\pdfoutline user{<< /S /GoToR /F (other.pdf) /D [0 /Fit] /NewWindow true >>} count 0 {Remote outline}
+\end"#;
+    let execution = execute(source);
+    assert!(execution.warnings.is_empty(), "{:?}", execution.warnings);
+    let links: Vec<_> = execution.pages[0]
+        .pdf_marks()
+        .iter()
+        .filter_map(|mark| match mark {
+            ShippedPdfMark::Link { link, .. } => Some(link),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(links.len(), 4);
+    for (index, link) in links.iter().enumerate() {
+        assert!(
+            matches!(link.target, PdfLinkTarget::ActionObject(source) if source > 0),
+            "link {index}: {:?}",
+            link.target
+        );
+    }
+    assert_eq!(links[1].flags, Some(4));
+
+    assert_eq!(execution.outlines.len(), 4);
+    assert!(matches!(
+        &execution.outlines[0].target,
+        PdfOutlineTarget::Uri(uri)
+            if uri.as_ref() == b"https://example.org/outline"
+    ));
+    assert!(matches!(
+        &execution.outlines[1].target,
+        PdfOutlineTarget::Viewer(action) if action.name() == "Find"
+    ));
+    assert!(matches!(
+        &execution.outlines[2].target,
+        PdfOutlineTarget::GoToSourcePage { view, .. } if view.encoded() == b"/XYZ 1 2 null"
+    ));
+    assert!(matches!(
+        execution.outlines[2].action_structure,
+        Some(latech_core::PdfActionStructureDestination::Inline { .. })
+    ));
+    assert!(matches!(
+        &execution.outlines[3].target,
+        PdfOutlineTarget::Remote(remote)
+            if matches!(&remote.file, PdfRemoteFile::Direct(file) if file.as_ref() == b"other.pdf")
+                && matches!(&remote.destination, PdfRemoteDestination::Page { index: 0, .. })
+                && remote.new_window == Some(true)
+    ));
+
+    let pdf = render(source);
+    let text = String::from_utf8_lossy(&pdf);
+    let objects = parse_pdf_objects(&pdf);
+    let annotations: Vec<&String> = objects
+        .values()
+        .filter(|body| body.contains("/Type /Annot /Subtype /Link"))
+        .collect();
+    assert_eq!(annotations.len(), 4, "{objects:?}");
+    let annotation = |marker: &str| {
+        annotations
+            .iter()
+            .find(|body| body.contains(marker))
+            .unwrap_or_else(|| panic!("missing annotation {marker}"))
+    };
+    let goto_id = reference_at(annotation("/Contents <676F746F>"), " /A ");
+    let page_id = reference_at(annotation("/F 4"), " /A ");
+    let uri_id = reference_at(annotation("/Contents <757269>"), " /A ");
+    let named_annotation = annotations
+        .iter()
+        .find(|body| !body.contains("/Contents") && !body.contains("/F 4"))
+        .expect("named annotation");
+    let named_id = reference_at(named_annotation, " /A ");
+
+    let elem_id = parse_pdf_objects(&pdf)
+        .into_iter()
+        .find_map(|(id, body)| body.contains("/Type /StructElem").then_some(id))
+        .expect("structure element");
+    let sdest_id = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            body.trim()
+                .starts_with(&format!("[{elem_id} 0 R /FitH 70]"))
+                .then_some(id)
+        })
+        .expect("structure destination object");
+    let goto_body = &objects[&goto_id];
+    assert!(goto_body.contains("/S /GoTo"), "{goto_body}");
+    assert!(goto_body.contains("/D <68657265>"), "{goto_body}");
+    assert!(
+        goto_body.contains(&format!("/SD {sdest_id} 0 R")),
+        "{goto_body}"
+    );
+    let page_body = &objects[&page_id];
+    let page_object = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            (body.contains("/Type /Page") && !body.contains("/Type /Pages")).then_some(id)
+        })
+        .expect("page");
+    assert!(
+        page_body.contains(&format!("/D [{page_object} 0 R /FitV 45]")),
+        "{page_body}"
+    );
+    assert!(
+        page_body.contains(&format!("/SD [{elem_id} 0 R /Fit]")),
+        "{page_body}"
+    );
+    let uri_body = &objects[&uri_id];
+    assert!(uri_body.contains("/S /URI"), "{uri_body}");
+    assert!(
+        uri_body.contains("/URI <68747470733A2F2F6578616D706C652E636F6D2F70617468>"),
+        "{uri_body}"
+    );
+    let named_body = &objects[&named_id];
+    assert!(named_body.contains("/S /Named"), "{named_body}");
+    assert!(named_body.contains("/N /GoToPage"), "{named_body}");
+    assert!(text.contains("/Title <576562206F75746C696E65>"), "{text}");
+    assert!(
+        text.contains(
+            "/A << /S /URI /URI <68747470733A2F2F6578616D706C652E6F72672F6F75746C696E65> >>"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("/A << /S /Named /N /Find >>"), "{text}");
+    assert!(
+        text.contains("/A << /S /GoTo /D [") && text.contains("/FitB] >>"),
+        "{text}"
+    );
+    assert!(
+        text.contains("/F <6F746865722E706466> /NewWindow true /S /GoToR /D [0 /Fit]"),
+        "{text}"
+    );
+}
+
+#[test]
+fn indirect_local_actions_and_user_outlines_validate_references_and_actions() {
+    let base = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\pdfobj reserveobjnum \edef\root{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\elem{\the\pdflastobj}
+\immediate\pdfobj useobjnum \root {<< /Type /StructTreeRoot >>}
+\immediate\pdfobj useobjnum \elem {<< /Type /StructElem /S /Document /P \root\space 0 R >>}
+\shipout\hbox{\pdfdest name{here} fit \vrule width 1pt height 1pt}
+";
+    for (body, expected) in [
+        (
+            r"\shipout\hbox{\pdfstartlink attr{/A << /S /GoTo /D [99 0 R /Fit] >>} user{}\vrule width 1pt\pdfendlink}",
+            "",
+        ),
+        (
+            r"\pdfoutline user{<< /S /GoTo >>} count 0 {Bad}",
+            "PDF GoTo action requires a destination /D",
+        ),
+        (
+            r"\pdfoutline user{<< /S /Launch /F (x) >>} count 0 {Bad}",
+            "unsupported PDF link action (expected /URI, /GoTo, /GoToR or /Named)",
+        ),
+        (
+            r"\pdfoutline user{(not a dictionary)} count 0 {Bad}",
+            "PDF user action requires a dictionary",
+        ),
+    ] {
+        let source = format!("{base}{body}\\end");
+        if expected.is_empty() {
+            let error = render_error(&source);
+            assert!(
+                error.contains("PDF GoTo action page reference 99 0 R has no shipped page"),
+                "{body}: {error}"
+            );
+        } else {
+            let error = execution_error(&source);
+            assert!(error.contains(expected), "{body}: {error}");
+        }
+    }
+
+    let action = |body: &str| {
+        format!(
+            r"{base}\pdfobj reserveobjnum \edef\other{{\the\pdflastobj}}
+\pdfobj reserveobjnum \edef\action{{\the\pdflastobj}}
+\immediate\pdfobj useobjnum \other {{42}}
+\immediate\pdfobj useobjnum \action {{{body}}}
+\shipout\hbox{{\pdfstartlink attr{{/A \action\space 0 R}} user{{}}\vrule width 1pt\pdfendlink}}
+\end"
+        )
+    };
+    let error = render_error(&action("<< /S /GoTo /D [\\other\\space 0 R /Fit] >>"));
+    assert!(
+        error.contains("PDF action reference")
+            && error.contains("PDF GoTo action page reference")
+            && error.contains("has no shipped page"),
+        "{error}"
+    );
+    let error = render_error(&action(
+        "<< /S /GoTo /D (here) /SD [\\other\\space 0 R /Fit] >>",
+    ));
+    assert!(
+        error.contains("PDF action reference")
+            && error.contains("/SD")
+            && error.contains("does not describe an emitted /StructElem"),
+        "{error}"
+    );
+    let error = render_error(&format!(
+        r"{base}\pdfdest name{{here}} fit
+\shipout\hbox{{\pdfstartlink attr{{/A << /S /GoTo /D (here) /SD 99 0 R >>}} user{{}}\vrule width 1pt\pdfendlink}}
+\pdfoutline user{{<< /S /GoTo /D (here) /SD [99 0 R /Fit] >>}} count 0 {{Dangling}}
+\end"
+    ));
+    assert!(
+        error.contains("PDF structure destination reference 99 0 R")
+            && error.contains("no emitted source PDF object"),
         "{error}"
     );
 }

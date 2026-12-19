@@ -195,15 +195,47 @@ impl PdfObject {
         self.encoding.references.iter().copied()
     }
 
-    /// Parse a bounded `/GoToR` action object referenced indirectly by a link.
-    pub fn goto_r_action(&self) -> Result<crate::PdfRemoteTarget, String> {
+    /// Parse a bounded action dictionary referenced indirectly by a link.
+    pub fn action(&self) -> Result<links::PdfAction, String> {
         let Body::Plain(Value::Dict(action)) = &self.body else {
             return Err("PDF indirect action object requires a dictionary".into());
         };
-        match links::action_target(action)? {
-            links::PdfLinkTarget::GoToRemote(remote) => Ok(remote),
-            _ => Err("PDF indirect action object requires a /GoToR action".into()),
+        links::action_target(action)
+    }
+
+    /// Parse a structure destination array `[<StructElem-ref> <view>]`.
+    pub fn structure_destination(
+        &self,
+    ) -> Result<crate::pdf_catalog::SourceStructureDestination, String> {
+        let Body::Plain(Value::Array(values)) = &self.body else {
+            return Err("PDF structure destination object requires an array".into());
+        };
+        let Some((element, operands)) = values.split_first() else {
+            return Err(
+                "PDF structure destination object requires a structure element and view".into(),
+            );
+        };
+        let Value::Ref(reference) = element else {
+            return Err(
+                "PDF structure destination object requires a structure element reference".into(),
+            );
+        };
+        if reference.generation != 0 {
+            return Err(
+                "PDF structure destination object reference requires generation zero".into(),
+            );
         }
+        if reference.number == 0 {
+            return Err("PDF structure destination object reference must be positive".into());
+        }
+        let view = crate::pdf_catalog::StartView::from_values(
+            operands,
+            "PDF structure destination object",
+        )?;
+        Ok(crate::pdf_catalog::SourceStructureDestination {
+            source: reference.number,
+            view,
+        })
     }
 
     /// Validate a FileSpec object and return its non-empty `/F` file name.

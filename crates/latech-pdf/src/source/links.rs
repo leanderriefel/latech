@@ -96,6 +96,7 @@ pub(super) fn append(
                     contents: link.contents.as_ref().map(|bytes| bytes.to_vec()),
                     struct_parent: link.struct_parent,
                     structure: link.structure.clone(),
+                    action_structure: link.action_structure.clone(),
                     annotation: None,
                     // Only the first shipped segment owns the source number, even in copied boxes.
                     reserved_id: reserved_links.remove(&link.source_id),

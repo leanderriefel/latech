@@ -13,7 +13,10 @@ pub(super) use catalog::{
     DocumentLanguage, GoToAction, GoToDestination, OpenAction, PageMode, StructureDestination,
     StructureTarget,
 };
-use latech_core::{PdfDestinationKey, PdfPageDestination, PdfRemoteFile, pdf_catalog::StartView};
+use latech_core::{
+    PdfActionStructureDestination, PdfDestinationKey, PdfLinkTarget, PdfPageDestination,
+    PdfRemoteFile, pdf_catalog::StartView,
+};
 use structure::{CatalogLinks, ObjectName, StructureMark, StructureTree};
 
 #[derive(Default)]
@@ -130,6 +133,7 @@ pub(super) struct Link {
     pub struct_parent: Option<u32>,
     pub target: LinkTarget,
     pub structure: Option<PdfDestinationKey>,
+    pub action_structure: Option<PdfActionStructureDestination>,
     pub annotation: Option<NamedAnnotation>,
 }
 
@@ -203,6 +207,7 @@ pub(super) struct RemoteStructureDestination {
 }
 
 impl LinkTarget {
+    #[allow(clippy::too_many_arguments)]
     fn write(
         &self,
         body: &mut Vec<u8>,
@@ -210,18 +215,14 @@ impl LinkTarget {
         destinations: &BTreeMap<Vec<u8>, Destination>,
         numeric_objects: &BTreeMap<u32, u32>,
         structure_id: Option<u32>,
+        action_structure: Option<&PdfActionStructureDestination>,
         objects: &crate::source_objects::NumberedObjects<'_>,
     ) -> Result<(), String> {
         let require_no_structure = || {
-            if structure_id.is_some() {
+            if structure_id.is_some() || action_structure.is_some() {
                 Err("PDF structure destination requires a /GoTo link target".to_owned())
             } else {
                 Ok(())
-            }
-        };
-        let write_structure = |body: &mut Vec<u8>| {
-            if let Some(id) = structure_id {
-                put!(body, " /SD {id} 0 R");
             }
         };
         match self {
@@ -249,7 +250,7 @@ impl LinkTarget {
                 }
                 body.extend_from_slice(b" /A << /S /GoTo /D ");
                 string(body, name);
-                write_structure(body);
+                write_action_structure(body, structure_id, action_structure, objects)?;
                 body.extend_from_slice(b" >>");
             }
             LinkTarget::GoToNumber(number) => {
@@ -258,7 +259,7 @@ impl LinkTarget {
                     .ok_or_else(|| format!("undefined /GoTo numeric destination num{number}"))?;
                 body.extend_from_slice(b" /A << /S /GoTo /D ");
                 put!(body, "{id} 0 R");
-                write_structure(body);
+                write_action_structure(body, structure_id, action_structure, objects)?;
                 body.extend_from_slice(b" >>");
             }
             LinkTarget::GoToPage(destination) => {
@@ -269,21 +270,21 @@ impl LinkTarget {
                     &destination.view,
                     pages,
                 )?;
-                write_structure(body);
+                write_action_structure(body, structure_id, action_structure, objects)?;
                 body.extend_from_slice(b" >>");
             }
             LinkTarget::GoToSourcePage { source, view } => {
-                require_no_structure()?;
                 let index = objects.page_index(*source).ok_or_else(|| {
                     format!("PDF GoTo action page reference {source} 0 R has no shipped page")
                 })?;
                 body.extend_from_slice(b" /A << /S /GoTo /D ");
                 write_pdf_page_destination(body, index, view, pages)?;
+                write_action_structure(body, structure_id, action_structure, objects)?;
                 body.extend_from_slice(b" >>");
             }
             LinkTarget::ActionObject(source) => {
                 require_no_structure()?;
-                validate_action_object(*source, objects)?;
+                validate_action_object(*source, pages, destinations, numeric_objects, objects)?;
                 let id = objects.resolve(*source)?;
                 put!(body, " /A {id} 0 R");
             }
@@ -347,17 +348,136 @@ fn validate_file_spec(
         .map_err(|error| format!("PDF FileSpec reference {source} 0 R: {error}"))
 }
 
-fn validate_action_object(
+fn write_action_structure(
+    body: &mut Vec<u8>,
+    keyed: Option<u32>,
+    direct: Option<&PdfActionStructureDestination>,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+) -> Result<(), String> {
+    if keyed.is_some() && direct.is_some() {
+        return Err("PDF action combines conflicting structure destinations".into());
+    }
+    if let Some(id) = keyed {
+        put!(body, " /SD {id} 0 R");
+        return Ok(());
+    }
+    let Some(direct) = direct else {
+        return Ok(());
+    };
+    match direct {
+        PdfActionStructureDestination::Inline { source, view } => {
+            let id = objects
+                .resolve_structure_element(*source)
+                .map_err(|error| {
+                    format!("PDF structure destination reference {source} 0 R: {error}")
+                })?;
+            body.extend_from_slice(b" /SD [");
+            put!(body, "{id} 0 R ");
+            body.extend_from_slice(view.encoded());
+            body.push(b']');
+        }
+        PdfActionStructureDestination::Object(source) => {
+            validate_structure_destination_object(*source, objects)?;
+            let id = objects.resolve(*source)?;
+            put!(body, " /SD {id} 0 R");
+        }
+    }
+    Ok(())
+}
+
+fn validate_structure_destination_object(
     source: u32,
     objects: &crate::source_objects::NumberedObjects<'_>,
 ) -> Result<(), String> {
-    let remote = source_pdf_object(source, objects)
-        .and_then(|object| object.goto_r_action())
+    let destination = source_pdf_object(source, objects)
+        .and_then(|object| object.structure_destination())
+        .map_err(|error| format!("PDF structure destination reference {source} 0 R: {error}"))?;
+    objects
+        .resolve_structure_element(destination.source)
+        .map(|_| ())
+        .map_err(|error| format!("PDF structure destination reference {source} 0 R: {error}"))
+}
+
+fn validate_action_object(
+    source: u32,
+    pages: &[(u32, u32)],
+    destinations: &BTreeMap<Vec<u8>, Destination>,
+    numeric_objects: &BTreeMap<u32, u32>,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+) -> Result<(), String> {
+    let action = source_pdf_object(source, objects)
+        .and_then(|object| object.action())
         .map_err(|error| format!("PDF action reference {source} 0 R: {error}"))?;
-    if let PdfRemoteFile::Object(file) = remote.file {
-        validate_file_spec(file, objects)?;
+    match &action.target {
+        PdfLinkTarget::GoTo(name) => {
+            if !destinations.contains_key(name.as_ref()) {
+                return Err(format!(
+                    "PDF action reference {source} 0 R: undefined /GoTo destination {:?}",
+                    String::from_utf8_lossy(name)
+                ));
+            }
+        }
+        PdfLinkTarget::GoToNumber(number) => {
+            if !numeric_objects.contains_key(number) {
+                return Err(format!(
+                    "PDF action reference {source} 0 R: undefined /GoTo numeric destination num{number}"
+                ));
+            }
+        }
+        PdfLinkTarget::GoToPage(destination) => {
+            if pages.get(destination.index as usize).is_none() {
+                return Err(format!(
+                    "PDF action reference {source} 0 R: PDF GoTo action page destination {} has no shipped page",
+                    destination.index + 1
+                ));
+            }
+        }
+        PdfLinkTarget::GoToSourcePage {
+            source: page_source,
+            ..
+        } => {
+            if objects.page_index(*page_source).is_none() {
+                return Err(format!(
+                    "PDF action reference {source} 0 R: PDF GoTo action page reference {page_source} 0 R has no shipped page"
+                ));
+            }
+        }
+        PdfLinkTarget::GoToRemote(remote) => {
+            if let PdfRemoteFile::Object(file) = &remote.file {
+                validate_file_spec(*file, objects)?;
+            }
+        }
+        PdfLinkTarget::ActionObject(_) => {
+            return Err(format!(
+                "PDF action reference {source} 0 R: nested indirect action reference is unsupported"
+            ));
+        }
+        PdfLinkTarget::Uri(_) | PdfLinkTarget::Viewer(_) => {}
+    }
+    if let Some(structure) = &action.structure {
+        validate_action_structure_reference(source, structure, objects)?;
     }
     Ok(())
+}
+
+fn validate_action_structure_reference(
+    action_source: u32,
+    structure: &PdfActionStructureDestination,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+) -> Result<(), String> {
+    match structure {
+        PdfActionStructureDestination::Inline { source, .. } => objects
+            .resolve_structure_element(*source)
+            .map(|_| ())
+            .map_err(|error| {
+                format!("PDF action reference {action_source} 0 R: /SD {source} 0 R: {error}")
+            }),
+        PdfActionStructureDestination::Object(source) => {
+            validate_structure_destination_object(*source, objects).map_err(|error| {
+                format!("PDF action reference {action_source} 0 R: /SD {source} 0 R: {error}")
+            })
+        }
+    }
 }
 
 pub(super) struct Destination {
@@ -381,6 +501,7 @@ pub(super) struct Outline {
     pub title: Vec<u8>,
     pub target: LinkTarget,
     pub structure: Option<PdfDestinationKey>,
+    pub action_structure: Option<PdfActionStructureDestination>,
     pub count: i32,
     pub flags: Option<u32>,
     pub color: Option<[f64; 3]>,
@@ -645,6 +766,7 @@ impl MarkWriter {
                 &self.destinations,
                 &numeric_objects,
                 structure_id,
+                link.action_structure.as_ref(),
                 objects,
             )?;
             body.extend_from_slice(b" >>\n");

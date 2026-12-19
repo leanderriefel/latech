@@ -207,6 +207,9 @@ impl JobBudget {
         if let Some(structure) = &link.structure {
             self.charge(structure.payload_len())?;
         }
+        if let Some(structure) = &link.action_structure {
+            self.charge(structure.payload_len())?;
+        }
         self.annotations += 1;
         Ok(())
     }
@@ -310,15 +313,33 @@ impl State {
                 self.reference_page(destination.index, origin)?;
                 None
             }
+            PdfOutlineTarget::GoToSourcePage { source, view } => {
+                self.budget.charge(
+                    outline.title.len() + format!("{source} 0 R").len() + view.encoded().len(),
+                )?;
+                None
+            }
             PdfOutlineTarget::Remote(remote) => {
                 self.budget
                     .charge(outline.title.len() + remote.payload_len())?;
+                None
+            }
+            PdfOutlineTarget::Uri(uri) => {
+                self.budget.charge(outline.title.len() + uri.len())?;
+                None
+            }
+            PdfOutlineTarget::Viewer(action) => {
+                self.budget
+                    .charge(outline.title.len() + action.name().len())?;
                 None
             }
         };
         if let Some(structure) = &outline.structure {
             self.budget.charge(structure.payload_len())?;
             self.reference_structure(structure.clone(), origin)?;
+        }
+        if let Some(structure) = &outline.action_structure {
+            self.budget.charge(structure.payload_len())?;
         }
         if let Some(target) = target {
             self.reference(target, origin)?;

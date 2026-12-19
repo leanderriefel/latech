@@ -312,26 +312,19 @@ impl TexEngine<'_> {
         } else {
             Vec::new()
         };
-        if !self.measurement_keyword("goto", origin)? {
+        let (target, structure, action_structure) = if self.measurement_keyword("goto", origin)? {
+            let goto = self.scan_pdf_goto_action(origin, "\\pdfoutline")?;
+            (outline_target(goto.target), goto.structure, None)
+        } else if self.measurement_keyword("user", origin)? {
+            let bytes = self.pdf_link_bytes(origin)?;
+            let action = links::action_dictionary(&bytes, &mut self.pdf_input_budget)
+                .map_err(|message| self.source_map.error(origin, message))?;
+            (outline_target(action.target), None, action.structure)
+        } else {
             return Err(self.source_map.error(
                 origin,
-                "unsupported \\pdfoutline action (expected goto name or num)",
+                "unsupported \\pdfoutline action (expected goto or user)",
             ));
-        }
-        let goto = self.scan_pdf_goto_action(origin, "\\pdfoutline")?;
-        let target = match goto.target {
-            PdfLinkTarget::GoTo(name) => PdfOutlineTarget::Named(name),
-            PdfLinkTarget::GoToNumber(number) => PdfOutlineTarget::Numeric(number),
-            PdfLinkTarget::GoToPage(destination) => PdfOutlineTarget::Page(destination),
-            PdfLinkTarget::GoToRemote(remote) => PdfOutlineTarget::Remote(remote),
-            PdfLinkTarget::GoToSourcePage { .. }
-            | PdfLinkTarget::ActionObject(_)
-            | PdfLinkTarget::Uri(_)
-            | PdfLinkTarget::Viewer(_) => {
-                unreachable!(
-                    "goto actions never decode as source page, indirect, URI or viewer actions"
-                )
-            }
         };
         let count = if self.measurement_keyword("count", origin)? {
             i32::try_from(self.read_integer(origin)?).map_err(|_| {
@@ -345,7 +338,8 @@ impl TexEngine<'_> {
         let outline = links::outline(
             &attributes,
             target,
-            goto.structure,
+            structure,
+            action_structure,
             count,
             &title,
             &mut self.pdf_input_budget,
@@ -608,9 +602,9 @@ impl TexEngine<'_> {
             let action = self.pdf_link_bytes(origin)?;
             let user = links::user_action(&action, &mut self.pdf_input_budget)
                 .map_err(|message| self.source_map.error(origin, message))?;
-            let (target, flags) = match (attributes.target.take(), user) {
-                (Some(target), None) => (target, None),
-                (None, Some((target, flags))) => (target, flags),
+            let (target, action_structure, flags) = match (attributes.target.take(), user) {
+                (Some(target), None) => (target, attributes.action_structure.take(), None),
+                (None, Some(user)) => (user.target, user.action_structure, user.flags),
                 (Some(_), Some(_)) => {
                     return Err(self.source_map.error(
                         origin,
@@ -623,6 +617,7 @@ impl TexEngine<'_> {
                         .error(origin, "\\pdfstartlink user action requires /A"));
                 }
             };
+            attributes.action_structure = action_structure;
             if let Some(flags) = flags {
                 attributes.flags = Some(flags);
             }
@@ -663,5 +658,22 @@ impl TexEngine<'_> {
                 .error(origin, "PDF link operand exceeds 64 KiB"));
         }
         Ok(bytes)
+    }
+}
+
+fn outline_target(target: PdfLinkTarget) -> PdfOutlineTarget {
+    match target {
+        PdfLinkTarget::GoTo(name) => PdfOutlineTarget::Named(name),
+        PdfLinkTarget::GoToNumber(number) => PdfOutlineTarget::Numeric(number),
+        PdfLinkTarget::GoToPage(destination) => PdfOutlineTarget::Page(destination),
+        PdfLinkTarget::GoToSourcePage { source, view } => {
+            PdfOutlineTarget::GoToSourcePage { source, view }
+        }
+        PdfLinkTarget::GoToRemote(remote) => PdfOutlineTarget::Remote(remote),
+        PdfLinkTarget::Uri(uri) => PdfOutlineTarget::Uri(uri),
+        PdfLinkTarget::Viewer(viewer) => PdfOutlineTarget::Viewer(viewer),
+        PdfLinkTarget::ActionObject(_) => {
+            unreachable!("direct action dictionaries never decode as indirect action objects")
+        }
     }
 }

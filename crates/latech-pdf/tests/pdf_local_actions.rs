@@ -460,8 +460,20 @@ fn direct_goto_action_dictionaries_validate_destinations_and_references() {
             "unsupported PDF opening view /Bogus",
         ),
         (
-            r"\shipout\hbox{\pdfstartlink user{/Subtype/Link /A << /S /GoTo /D (start) /SD [1 0 R /Fit] >>}\vrule width 1pt\pdfendlink}",
+            r"\shipout\hbox{\pdfstartlink user{/Subtype/Link /A << /S /GoTo /D (start) /SD (start) >>}\vrule width 1pt\pdfendlink}",
             "unsupported or invalid PDF GoTo action dictionary entry /SD",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype/Link /A << /S /GoTo /D (start) /SD [0 /Fit] >>}\vrule width 1pt\pdfendlink}",
+            "PDF GoTo action /SD requires an indirect reference",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype/Link /A << /S /GoTo /D (start) /SD [1 1 R /Fit] >>}\vrule width 1pt\pdfendlink}",
+            "PDF GoTo action /SD requires generation zero",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype/Link /A << /S /GoTo /D (start) /SD [] >>}\vrule width 1pt\pdfendlink}",
+            "PDF GoTo action /SD requires a structure element and view",
         ),
         (
             r"\shipout\hbox{\pdfstartlink user{/Subtype/Link /A << /Type /Annot /S /GoTo /D (start) >>}\vrule width 1pt\pdfendlink}",
@@ -506,7 +518,7 @@ fn direct_goto_action_dictionaries_validate_destinations_and_references() {
     );
     let error = render_error(&indirect_goto);
     assert!(
-        error.contains("PDF action reference") && error.contains("requires a /GoToR action"),
+        error.contains("PDF action reference") && error.contains("undefined /GoTo destination"),
         "{error}"
     );
 }
@@ -627,4 +639,164 @@ fn missing_local_goto_pages_warn_once_and_use_first_page_fit() {
     for id in outlines {
         assert!(objects[&id].contains(&expected), "{}", objects[&id]);
     }
+}
+
+#[test]
+fn direct_goto_actions_accept_inline_and_indirect_structure_destinations() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\pdfhorigin=72bp \pdfvorigin=72bp
+\def\space{ }
+\pdfobj reserveobjnum \edef\root{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\elem{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\sdest{\the\pdflastobj}
+\immediate\pdfobj useobjnum \root {<< /Type /StructTreeRoot >>}
+\immediate\pdfobj useobjnum \elem {<< /Type /StructElem /S /Document /P \root\space 0 R >>}
+\edef\pageone{\pdfpageref 1}
+\immediate\pdfobj useobjnum \sdest {[\elem\space 0 R /FitH 60]}
+\shipout\hbox{\pdfdest name{here} fit
+  \pdfstartlink attr{/Border [0 0 1] /A << /S /GoTo /D (here) /SD [\elem\space 0 R /XYZ 10 20 null] >>} user{}
+    \vrule width 10pt height 4pt\pdfendlink
+  \pdfstartlink user{/Subtype /Link /A << /Type /Action /S /GoTo /D [\pageone\space 0 R /Fit] /SD \sdest\space 0 R >>}
+    \vrule width 10pt height 4pt\pdfendlink
+  \vrule width 1pt height 1pt}
+\pdfoutline user{<< /S /GoTo /D (here) /SD [\elem\space 0 R /FitV 30] >>} count 0 {Struct Outline}
+\end"#;
+    let execution = execute(source);
+    assert!(execution.warnings.is_empty(), "{:?}", execution.warnings);
+    let first = links(&execution.pages[0]);
+    assert_eq!(first.len(), 2);
+    assert!(matches!(
+        &first[0].target,
+        PdfLinkTarget::GoTo(name) if name.as_ref() == b"here"
+    ));
+    assert!(matches!(
+        first[0].action_structure,
+        Some(latech_core::PdfActionStructureDestination::Inline { .. })
+    ));
+    assert!(matches!(
+        &first[1].target,
+        PdfLinkTarget::GoToSourcePage { view, .. } if view.encoded() == b"/Fit"
+    ));
+    assert!(matches!(
+        first[1].action_structure,
+        Some(latech_core::PdfActionStructureDestination::Object(_))
+    ));
+    assert_eq!(execution.outlines.len(), 1);
+    assert!(matches!(
+        &execution.outlines[0].target,
+        PdfOutlineTarget::Named(name) if name.as_ref() == b"here"
+    ));
+    assert!(matches!(
+        execution.outlines[0].action_structure,
+        Some(latech_core::PdfActionStructureDestination::Inline { .. })
+    ));
+
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    assert_eq!(pages.len(), 1);
+    let page_annots = annotations(&objects, pages[0]);
+    assert_eq!(page_annots.len(), 2);
+    let first_action = &objects[&page_annots[0]];
+    assert!(
+        first_action.contains("/A << /S /GoTo /D <68657265> /SD ["),
+        "{first_action}"
+    );
+    let elem_id = parse_reference_after(first_action, "/SD [");
+    let elem_body = &objects[&elem_id];
+    assert!(elem_body.contains("/Type /StructElem"), "{elem_body}");
+    assert!(
+        first_action.contains(&format!("/SD [{elem_id} 0 R /XYZ 10 20 null] >>")),
+        "{first_action}"
+    );
+    let second_action = &objects[&page_annots[1]];
+    assert!(
+        second_action.contains(&format!("/A << /S /GoTo /D [{} 0 R /Fit] /SD ", pages[0])),
+        "{second_action}"
+    );
+    let sdest_id = parse_reference_after(second_action, "/SD ");
+    assert!(
+        objects[&sdest_id].contains(&format!("[{elem_id} 0 R /FitH 60]")),
+        "{}",
+        objects[&sdest_id]
+    );
+    let outlines = outline_objects(&objects);
+    assert_eq!(outlines.len(), 1);
+    let outline = &objects[&outlines[0]];
+    assert!(
+        outline.contains(&format!(
+            "/A << /S /GoTo /D <68657265> /SD [{elem_id} 0 R /FitV 30] >>"
+        )),
+        "{outline}"
+    );
+}
+
+#[test]
+fn direct_goto_structure_destinations_validate_referenced_objects() {
+    let base = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\pdfobj reserveobjnum \edef\root{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\elem{\the\pdflastobj}
+\immediate\pdfobj useobjnum \root {<< /Type /StructTreeRoot >>}
+\immediate\pdfobj useobjnum \elem {<< /Type /StructElem /S /Document /P \root\space 0 R >>}
+\shipout\hbox{\pdfdest name{here} fit \vrule width 1pt height 1pt}
+";
+    let dangling = format!(
+        r"{base}\shipout\hbox{{\pdfstartlink attr{{/A << /S /GoTo /D (here) /SD [99 0 R /Fit] >>}} user{{}}\vrule width 1pt\pdfendlink}}\end"
+    );
+    let error = render_error(&dangling);
+    assert!(
+        error.contains("PDF structure destination reference 99 0 R")
+            && error.contains("no emitted source object"),
+        "{error}"
+    );
+
+    let non_structure = format!(
+        r"{base}\pdfobj reserveobjnum \edef\other{{\the\pdflastobj}}
+\immediate\pdfobj useobjnum \other {{42}}
+\shipout\hbox{{\pdfstartlink attr{{/A << /S /GoTo /D (here) /SD [\other\space 0 R /Fit] >>}} user{{}}\vrule width 1pt\pdfendlink}}\end"
+    );
+    let error = render_error(&non_structure);
+    assert!(
+        error.contains("PDF structure destination reference")
+            && error.contains("does not describe an emitted /StructElem"),
+        "{error}"
+    );
+
+    let bad_object = format!(
+        r"{base}\pdfobj reserveobjnum \edef\sdest{{\the\pdflastobj}}
+\immediate\pdfobj useobjnum \sdest {{42}}
+\shipout\hbox{{\pdfstartlink attr{{/A << /S /GoTo /D (here) /SD \sdest\space 0 R >>}} user{{}}\vrule width 1pt\pdfendlink}}\end"
+    );
+    let error = render_error(&bad_object);
+    assert!(
+        error.contains("PDF structure destination reference")
+            && error.contains("requires an array"),
+        "{error}"
+    );
+
+    let dangling_object = format!(
+        r"{base}\shipout\hbox{{\pdfstartlink attr{{/A << /S /GoTo /D (here) /SD 99 0 R >>}} user{{}}\vrule width 1pt\pdfendlink}}\end"
+    );
+    let error = render_error(&dangling_object);
+    assert!(
+        error.contains("PDF structure destination reference 99 0 R")
+            && error.contains("no emitted source PDF object"),
+        "{error}"
+    );
+
+    let non_structure_object = format!(
+        r"{base}\pdfobj reserveobjnum \edef\other{{\the\pdflastobj}}
+\pdfobj reserveobjnum \edef\sdest{{\the\pdflastobj}}
+\immediate\pdfobj useobjnum \other {{42}}
+\immediate\pdfobj useobjnum \sdest {{[\other\space 0 R /Fit]}}
+\shipout\hbox{{\pdfstartlink attr{{/A << /S /GoTo /D (here) /SD \sdest\space 0 R >>}} user{{}}\vrule width 1pt\pdfendlink}}\end"
+    );
+    let error = render_error(&non_structure_object);
+    assert!(
+        error.contains("PDF structure destination reference")
+            && error.contains("does not describe an emitted /StructElem"),
+        "{error}"
+    );
 }
