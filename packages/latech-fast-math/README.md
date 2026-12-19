@@ -400,7 +400,8 @@ commands, `\textless`, `\textgreater`, `\textbar`, `\textbardbl`, `\copyright`,
 `\o`, `\AE`, `\OE`, `\O`, and `\textellipsis`. As in KaTeX,
 `\textellipsis` emits a math `mo` ellipsis, while the other text symbols stay
 inside `mtext`. `\ordinarycolon` expands to `:` in math and text, including
-operator labels, and `\nonumber` and `\notag` are ignored inside text groups.
+operator labels. `\nonumber` and `\notag` render nothing inside text groups and
+still clear an automatic equation mark in a tagged row.
 
 Inside text groups, `~` inserts a no-break space, `'` and `` ` `` render as
 right and left curly quotes, and `\lq`, `\rq`, `\space`, and `\nobreakspace`
@@ -981,6 +982,20 @@ macros and built-in aliases can be expanded this way, including inside
 exposed to that expansion raises a `ParseError`. `\noexpand\expandafter`
 behaves like `\relax`.
 
+These expansion controls also follow KaTeX at unbraced argument boundaries.
+An unbraced scanned argument consisting of `\expandafter` is empty and expands
+the following main-stream token once, while one consisting of `\noexpand` is
+empty and leaves following tokens untouched. An unbraced `\show` argument
+consumes the argument boundary and expands to the remaining tokens, as in
+`\hat\show x y`; `\frac\show x2` and similar missing-argument forms reject.
+Unbraced `\nonumber` and `\notag` scanned arguments produce an empty argument
+and still clear the current row's automatic tag, while primitive argument
+positions such as `\sqrt\nonumber` and `x^\notag` reject like KaTeX. A space
+left after a token consumed by `\show` rejects in a primitive argument
+position, matching `\sqrt\show x y`, while `\sqrt\show x+y` and `x^\show x y`
+render. `\hphantom\show` follows KaTeX's macro expansion with an empty phantom
+followed by the remaining visible tokens.
+
 The built-in macros include the package logos `\TeX`, `\LaTeX`, and `\KaTeX`,
 which render upright text in math and text groups. The macro argument tools
 `\@firstoftwo{a}{b}` and `\@secondoftwo{a}{b}` select one argument;
@@ -1046,10 +1061,10 @@ helper names are not exposed directly, and math-class bodies such as
 `\Set\mathop x` reject like KaTeX. `\substack\relax` emits an empty table as in
 KaTeX. `\DeclareMathOperator` and optional default arguments for
 `\newcommand` remain package extensions that KaTeX 0.19.1 rejects. General TeX
-execution, `\csname`, category code changes, unbraced expansion-control
-arguments such as `\expandafter`, `\noexpand`, and `\show`, and arbitrary
-expansion quirks beyond the documented `\noexpand`, `\expandafter`, and
-trailing-token definition behavior remain unsupported. Adjacent text commands now merge into
+execution, `\csname`, category code changes, macro expansions that produce
+boundary controls such as `\def\a{\show}\hat\a x`, and arbitrary expansion
+quirks beyond the documented `\noexpand`, `\expandafter`, and trailing-token
+definition behavior remain unsupported. Adjacent text commands now merge into
 one `mtext` node where KaTeX does, except that adjacent text groups duplicated
 by a macro expansion keep separate `mtext` nodes for frozen differential
 compatibility. Generalized fraction math delimiters, style arguments, and size
@@ -1072,7 +1087,13 @@ in `\text`. Unbraced argument positions now match KaTeX for post-baseline
 spacing commands, internal `\@char`/`\@binrel` helpers, trusted commands, and
 dot macros across primitive and scanned argument positions, including
 `\sqrt\enskip`, `\mathord\enskip`, `x^\enskip`, `\hat\@binrel{x}{y}`,
-`\boxed\@char{65}`, and `x^\dots`. Older unbraced argument combinations that
+`\boxed\@char{65}`, and `x^\dots`. Unbraced argument positions now also match
+KaTeX for `\expandafter`, `\noexpand`, `\show`, `\nonumber`, and `\notag`
+across scanned commands, primitive positions, text arguments, operator labels,
+`\mathchoice`, `\genfrac`, `\hphantom`, and tagged rows, including
+`\frac\expandafter x2`, `\def\a{y}\frac\expandafter\a2`, `\hat\show x`,
+`\frac2\show x`, `\text\show`, `\text{\show x}`, `\overset{a}\nonumber`, and
+`\begin{align}\text{a\nonumber b}\end{align}`. Older unbraced argument combinations that
 previously rendered in the frozen baseline keep that output for differential
 compatibility, such as `\hat\frac12`, `\sqrt\mathord{x}`, and `x^\sum`.
 `\arraystretch`

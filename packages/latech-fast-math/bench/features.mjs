@@ -3876,6 +3876,58 @@ expectError(String.raw`\sqrt\dotsi`,
 expectError(String.raw`\@dotsord`, "Unsupported command \\@dotsord", 0);
 expectError(String.raw`\@dotsispacing`, "Unsupported command \\@dotsispacing", 0);
 
+expectMath(String.raw`\hat\noexpand x`,
+  '<mover accent="true"><mrow></mrow><mo stretchy="false">^</mo></mover><mi>x</mi>');
+expectMath(String.raw`\frac\expandafter x2`,
+  '<mfrac><mrow></mrow><mi>x</mi></mfrac><mn>2</mn>');
+expectMath(String.raw`\def\a{y}\frac\expandafter\a2`,
+  '<mfrac><mrow></mrow><mi>y</mi></mfrac><mn>2</mn>');
+expectMath(String.raw`\hat\show x`,
+  '<mover accent="true"><mrow><mi>x</mi></mrow><mo stretchy="false">^</mo></mover>');
+expectMath(String.raw`\hat\show`,
+  '<mover accent="true"><mrow></mrow><mo stretchy="false">^</mo></mover>');
+expectMath(String.raw`\frac2\show x`,
+  '<mfrac><mn>2</mn><mrow><mi>x</mi></mrow></mfrac>');
+expectMath(String.raw`\hat\expandafter`,
+  '<mover accent="true"><mrow></mrow><mo stretchy="false">^</mo></mover>');
+expectMath(String.raw`\hat\nonumber`,
+  '<mover accent="true"><mrow></mrow><mo stretchy="false">^</mo></mover>');
+expectMath(String.raw`\frac\nonumber2`,
+  '<mfrac><mrow></mrow><mn>2</mn></mfrac>');
+expectMath(String.raw`\frac\notag2`,
+  '<mfrac><mrow></mrow><mn>2</mn></mfrac>');
+expectMath(String.raw`\sqrt[3]\nonumber`,
+  '<mroot><mrow></mrow><mrow><mn>3</mn></mrow></mroot>');
+expectMath(String.raw`\overset{a}\nonumber`,
+  "<mi><mover><mo></mo><mrow><mi>a</mi></mrow></mover></mi>");
+expectMath(String.raw`\text\show x`, "<mtext>x</mtext>");
+expectMath(String.raw`\text\expandafter x`, "<mrow></mrow><mi>x</mi>");
+expectMath(String.raw`\text\show`, "<mrow></mrow>");
+expectMath(String.raw`\text\expandafter`, "<mrow></mrow>");
+expectMath(String.raw`\text\nonumber`, "<mrow></mrow>");
+expectMath(String.raw`\def\a{x}\text{\noexpand\a}`, "<mrow></mrow>");
+expectMath(String.raw`\text{\show x}`, "<mrow></mrow>");
+expectError(String.raw`\sqrt\nonumber`,
+  "Got function '\\nonumber' with no arguments as argument", 5);
+expectError(String.raw`\sqrt\notag`,
+  "Got function '\\notag' with no arguments as argument", 5);
+expectError(String.raw`x^\nonumber`,
+  "Got function '\\nonumber' with no arguments as argument", 2);
+expectError(String.raw`x_\notag`,
+  "Got function '\\notag' with no arguments as argument", 2);
+expectError(String.raw`\mathord\nonumber`,
+  "Got function '\\nonumber' with no arguments as argument", 8);
+expectError(String.raw`\boxed\show x`,
+  "Unexpected argument boundary control after \\boxed", 6);
+expectError(String.raw`\substack\show x`,
+  "Unexpected argument boundary control after \\substack", 9);
+expectError(String.raw`\substack\noexpand x`,
+  "Unexpected argument boundary control after \\substack", 9);
+expectError(String.raw`\hat\show x}`, "Expected 'EOF', got '}'", 11);
+expectError(String.raw`\frac\show x2`, "Incomplete macro or argument", 13);
+expectError(String.raw`\sqrt\show x`, "Expected a math argument", 12);
+expectError(String.raw`\mathchoice\show x{a}{b}{c}`, "Expected a group for \\mathchoice", 27);
+
 const internalSymbolNames = [
   "@gvertneqq", "@lvertneqq", "@ngeqq", "@ngeqslant", "@nleqq", "@nleqslant",
   "@not", "@nshortmid", "@nshortparallel", "@nsubseteqq", "@nsupseteqq",
@@ -6182,6 +6234,134 @@ const unbracedAtcharErrorParityCases = [
   "\\text{\\@char}", "\\text{\\@char{x}}", "\\text{\\@char{", "\\text{\\@char65",
 ];
 
+const unbracedExpansionRenderParityCases = [];
+{
+  const args = ["\\expandafter", "\\noexpand", "\\show", "\\nonumber", "\\notag"];
+  const oneArg = [
+    "\\hat", "\\widehat", "\\overline", "\\underline", "\\vec", "\\tilde", "\\acute", "\\grave",
+    "\\breve", "\\check", "\\mathring", "\\overbrace", "\\underbrace", "\\overbracket",
+    "\\underbracket", "\\textcolor{red}", "\\cancel", "\\bcancel", "\\xcancel", "\\sout",
+    "\\phase", "\\phantom", "\\hphantom", "\\vphantom", "\\smash", "\\mathbf", "\\mathrm",
+    "\\mathit", "\\mathsf", "\\mathtt", "\\mathcal", "\\mathbb", "\\mathfrak", "\\mathnormal",
+    "\\mathsfit", "\\boldsymbol", "\\bm", "\\pmb", "\\vcenter", "\\mathllap", "\\mathrlap",
+    "\\mathclap", "\\operatorname", "\\sqrt[3]", "\\@binrel{=}", "\\fbox", "\\angl",
+    "\\colorbox{yellow}", "\\fcolorbox{red}{blue}", "\\raisebox{2pt}", "\\reflectbox",
+  ];
+  const fractions = ["\\frac", "\\dfrac", "\\tfrac", "\\cfrac", "\\binom", "\\dbinom", "\\tbinom"];
+  const stacks = ["\\overset", "\\underset", "\\stackrel"];
+  const primitives = [
+    "\\sqrt", "x^", "x_", "\\mathord", "\\mathbin", "\\mathrel", "\\mathopen",
+    "\\mathclose", "\\mathpunct", "\\mathinner", "\\mathop",
+  ];
+  for (const arg of args) {
+    for (const outer of oneArg) {
+      unbracedExpansionRenderParityCases.push(outer + arg, outer + arg + " x", outer + arg + "{2}");
+    }
+    for (const outer of fractions) {
+      unbracedExpansionRenderParityCases.push(`${outer}2${arg}`, `${outer}2${arg} x`);
+      if (arg !== "\\show") {
+        unbracedExpansionRenderParityCases.push(`${outer}${arg}2`, `${outer}${arg} x`);
+      }
+    }
+    for (const outer of stacks) {
+      unbracedExpansionRenderParityCases.push(`${outer}{a}${arg}`, `${outer}{a}${arg} x`);
+      if (arg !== "\\show") unbracedExpansionRenderParityCases.push(`${outer}${arg}{a}`);
+    }
+    unbracedExpansionRenderParityCases.push(
+      `\\text${arg} x`, `\\textbf${arg} x`, `\\text${arg}{2}`, `\\textbf${arg}{2}`,
+    );
+    if (arg !== "\\show") {
+      unbracedExpansionRenderParityCases.push(`\\text${arg}`, `\\textbf${arg}`);
+    }
+  }
+  for (const outer of primitives) {
+    unbracedExpansionRenderParityCases.push(
+      `${outer}\\expandafter x`, `${outer}\\noexpand x`,
+    );
+  }
+  unbracedExpansionRenderParityCases.push(
+    "\\sqrt\\show x+y", "\\mathord\\show x+y", "\\mathop\\show x+y",
+    "x^\\show x y", "x_\\show x y",
+    "\\sqrt\\show x\\alpha", "\\mathord\\show x\\alpha", "x^\\show x\\alpha",
+    "\\hat\\show", "\\hat\\show x y", "\\hat\\show{x}", "\\hat\\show{x}y",
+    "\\hat\\show 2", "\\hat\\show{}",
+    "\\frac2\\show x", "\\frac2\\show", "\\frac2\\show{2}",
+    "\\sqrt[3]\\show x y",
+    "\\left(\\show x y\\right)",
+    "\\hat\\show\\begin{matrix}a&b\\end{matrix}",
+    "\\hphantom\\show x", "\\hphantom\\show{2}", "\\hphantom\\show x y",
+    "\\boldsymbol\\show{2}", "\\bm\\show{2}",
+    "\\text\\show x", "\\text\\show{x}", "\\text\\show x y",
+    "\\operatorname\\show x", "\\operatorname\\show\\frac12",
+    "\\text\\expandafter x", "\\text\\noexpand x", "\\text\\nonumber x", "\\text\\notag x",
+    "\\text{\\expandafter x}", "\\text{\\noexpand x}", "\\text{\\show x}",
+    "\\def\\a{x}\\text{\\noexpand\\a}", "\\def\\a{x}\\text{\\show\\a}",
+    "\\def\\a{y}\\frac\\expandafter\\a2", "\\def\\a{y}\\hat\\expandafter\\a x",
+    "\\def\\a#1{[#1]}\\frac\\expandafter\\a x2", "\\def\\a#1{[#1]}\\hat\\expandafter\\a x",
+    "\\def\\a{y}\\frac\\noexpand\\a2", "\\def\\a{y}\\hat\\noexpand\\a x",
+    "\\def\\a{x}\\def\\b{y}\\frac\\expandafter\\expandafter\\a\\b2",
+    "\\def\\a{x}\\expandafter\\a\\show y z", "\\def\\a{x}\\show\\a y",
+    "\\def\\a{x}\\frac{\\noexpand\\a}{2}", "\\def\\a{x}\\frac{\\expandafter\\a}{2}",
+    "\\def\\a{x}\\hat{\\noexpand\\a}", "\\def\\a{x}\\hat{\\expandafter\\a}",
+    "\\def\\a{x}\\text{\\noexpand\\a}", "\\def\\a{x}\\text{\\expandafter\\a}",
+    "\\def\\a{x}\\operatorname{\\noexpand\\a}", "\\def\\a{x}\\operatorname{\\expandafter\\a}",
+    "\\def\\a{\\nonumber}\\frac\\a2", "\\def\\a{\\expandafter}\\frac\\a x2",
+    "\\def\\a{\\noexpand}\\frac\\a x2", "\\def\\a{\\expandafter}\\sqrt\\a x",
+    "\\mathchoice\\expandafter x{a}{b}{c}", "\\mathchoice\\expandafter{a}{b}{c}{d}",
+    "\\mathchoice\\noexpand x{a}{b}{c}",
+    "\\mathchoice\\show x{a}{b}{c}{d} y",
+    "\\genfrac{}{}{}{0}\\expandafter2", "\\genfrac{}{}{}{0}\\noexpand2",
+    "\\genfrac{}{}{}{0}2\\show x", "\\genfrac{}{}{}{0}\\nonumber2",
+    "\\@binrel{=}\\expandafter x", "\\@binrel{=}\\noexpand x",
+    "\\@binrel{=}\\show x", "\\@binrel{=}\\nonumber",
+    "\\text\\expandafter", "\\text\\noexpand", "\\text\\show", "\\text\\nonumber", "\\text\\notag",
+  );
+}
+
+const unbracedExpansionErrorParityCases = [];
+{
+  const primitives = [
+    "\\sqrt", "x^", "x_", "\\mathord", "\\mathbin", "\\mathrel", "\\mathopen",
+    "\\mathclose", "\\mathpunct", "\\mathinner", "\\mathop",
+  ];
+  for (const outer of primitives) {
+    for (const arg of ["\\nonumber", "\\notag"]) {
+      unbracedExpansionErrorParityCases.push(outer + arg, outer + arg + " x", outer + arg + "{2}");
+    }
+    unbracedExpansionErrorParityCases.push(outer + "\\show x", outer + "\\show{2}");
+    if (outer !== "x^" && outer !== "x_") unbracedExpansionErrorParityCases.push(outer + "\\show x y");
+    unbracedExpansionErrorParityCases.push(outer + "\\expandafter", outer + "\\noexpand");
+  }
+  unbracedExpansionErrorParityCases.push(
+    "\\sqrt\\noexpand \\frac12", "\\mathord\\noexpand \\frac12",
+    "\\mathop\\noexpand \\frac12",
+    "\\sqrt\\show x y", "\\mathord\\show x y",
+    "\\boxed\\show", "\\boxed\\show x", "\\boxed\\show{2}",
+    "\\substack\\show", "\\substack\\show x", "\\substack\\show{2}",
+    "\\substack\\noexpand", "\\substack\\noexpand x", "\\substack\\noexpand{2}",
+    "\\substack\\noexpand\\alpha",
+    "\\frac\\show2", "\\frac\\show x", "\\frac\\show{2}", "\\frac\\show x2",
+    "\\frac\\show{x}2", "\\dfrac\\show x", "\\tfrac\\show x", "\\binom\\show x",
+    "\\overset\\show{a}", "\\underset\\show{a}", "\\stackrel\\show{a}",
+    "\\sqrt\\show x", "\\sqrt\\show{2}",
+    "\\hat\\show x}", "\\hat\\show x&y", "{\\hat\\show x}",
+    "\\text\\show\\alpha", "\\fbox\\show\\alpha", "\\textit\\show\\alpha",
+    "\\mathchoice\\show x{a}{b}{c}",
+    "\\mathchoice\\nonumber{a}{b}{c}{d}", "\\mathchoice\\notag{a}{b}{c}{d}",
+    "\\frac\\expandafter", "\\frac\\noexpand",
+    "\\sqrt\\show{2}2", "\\mathord\\show{2}2", "x^\\show{2}2", "\\frac\\show{x}",
+  );
+}
+
+const expansionControlDisplayParityCases = [
+  "\\begin{align}\\frac\\nonumber2&x\\end{align}",
+  "\\begin{align}\\hat\\nonumber&x\\end{align}",
+  "\\begin{align}\\overset{a}\\nonumber&x\\end{align}",
+  "\\begin{align}a&=b\\nonumber\\\\c&=d\\end{align}",
+  "\\begin{align}\\text{a\\nonumber b}\\end{align}",
+  "\\begin{gather}\\frac\\nonumber2\\\\b\\end{gather}",
+];
+
 const spacingCommandErrorParityCases = [
   ["\\@hspace", false],
   ["\\@hspace{1pt", false],
@@ -6326,8 +6506,10 @@ errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParit
   ...internalDotsErrorParityCases,
   ...unbracedInfixErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...unbracedBmodErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
-  ...unbracedAtcharErrorParityCases.flatMap((source) => [[source, false], [source, true]]));
-displayParityCases.push(...textLigatureDisplayParityCases, ...tagInternalDisplayParityCases);
+  ...unbracedAtcharErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...unbracedExpansionErrorParityCases.flatMap((source) => [[source, false], [source, true]]));
+displayParityCases.push(...textLigatureDisplayParityCases, ...tagInternalDisplayParityCases,
+  ...expansionControlDisplayParityCases);
 
 const parityCases = [
   ...validSources,
@@ -6390,6 +6572,7 @@ const parityCases = [
   ...unbracedNotRenderParityCases,
   ...unbracedBmodRenderParityCases,
   ...unbracedAtcharRenderParityCases,
+  ...unbracedExpansionRenderParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,
