@@ -2722,6 +2722,7 @@ class MacroExpander {
   private readonly scopeModes: ("math" | "text")[] = ["math"];
   private readonly scopeInlineMath: boolean[] = [false];
   private readonly scopeBoundary: boolean[] = [false];
+  private readonly scopeSpilled: boolean[] = [false];
   private readonly scopeTextArg: boolean[] = [false];
   private readonly scopeHadAssignment: boolean[] = [false];
   private readonly scopeOutputStart: number[] = [0];
@@ -2800,6 +2801,7 @@ class MacroExpander {
       this.scopeBoundary[nextDepth] = boundary;
     }
     this.scopeHadAssignment[nextDepth] = false;
+    this.scopeSpilled[nextDepth] = false;
     this.scopeOutputStart[nextDepth] = outputStart;
     this.pendingTextArgs[nextDepth] = undefined;
     this.scopeDepth = nextDepth;
@@ -2812,6 +2814,7 @@ class MacroExpander {
       this.localScopeCount--;
     }
     this.scopeBoundary[depth] = false;
+    this.scopeSpilled[depth] = false;
     this.scopeTextArg[depth] = false;
     this.scopeHadAssignment[depth] = false;
     this.scopeDepth = depth - 1;
@@ -3270,10 +3273,10 @@ class MacroExpander {
     const target = this.take();
     const targetText = this.checkMacroTarget(control, target);
     this.skipSpaces();
-    let rhs = this.takeOptionalRhs();
+    let rhs = this.takeOptionalRhs(true);
     if (rhs.text === "=") {
-      rhs = this.takeOptionalRhs();
-      if (rhs.text === " ") rhs = this.takeOptionalRhs();
+      rhs = this.takeOptionalRhs(true);
+      if (rhs.text === " ") rhs = this.takeOptionalRhs(true);
     }
     this.bindLet(targetText, rhs, global);
   }
@@ -3286,9 +3289,15 @@ class MacroExpander {
     return pending.length > 0 && pending[pending.length - 1]!.text === "}";
   }
 
-  private takeOptionalRhs(): MacroToken {
+  private takeOptionalRhs(spill = false): MacroToken {
     this.dropComments();
-    if (this.atArgumentEnd()) return { text: "", position: this.source.length };
+    if (this.atArgumentEnd()) {
+      if (spill) {
+        this.pending.pop();
+        this.scopeSpilled[this.scopeDepth] = true;
+      }
+      return { text: "", position: this.source.length };
+    }
     return this.pending.pop() ?? { text: "", position: this.source.length };
   }
 
@@ -3917,7 +3926,8 @@ class MacroExpander {
       if (this.peek() === "{") {
         const command = control.slice(1);
         const preservesBoundary = control !== "\\boxed" && control !== "\\substack" &&
-          control !== "\\mathop" && !Object.prototype.hasOwnProperty.call(mathClassNames, command);
+          control !== "\\mathop" && control !== "\\sqrt" &&
+          !Object.prototype.hasOwnProperty.call(mathClassNames, command);
         this.copyGroup(tokens, "}", false, i + 1 === count && preservesBoundary);
         continue;
       }
@@ -4073,11 +4083,17 @@ class MacroExpander {
         }
       } else if (firstCode === Code.CloseBrace) {
         if (curEnd === "}") {
+          const spilled = this.scopeSpilled[depth];
+          const parent = depth - 1;
+          if (spilled && (parent <= 0 || !this.scopeBoundary[parent])) {
+            throw new ParseError("Expected }", token.position);
+          }
           if (this.scopeTextArg[depth] && this.scopeHadAssignment[depth] &&
             text.length === this.scopeOutputStart[depth]! + 1) {
             (emptyTextGroups ??= new Set()).add(this.scopeOutputStart[depth]!);
           }
           this.popScope();
+          if (spilled) this.scopeSpilled[parent] = true;
         } else {
           throw new ParseError("Unexpected }", token.position);
         }
@@ -4099,6 +4115,17 @@ class MacroExpander {
       }
       afterWord = rawTail === null && backslash && isControlWordLetter(value.charCodeAt(1)) &&
         !(value.startsWith("\\verb") && !isControlWordLetter(value.charCodeAt(5)));
+    }
+    while (this.scopeDepth > 0 && this.scopeSpilled[this.scopeDepth] &&
+      scopeEnd[this.scopeDepth] === "}") {
+      const depth = this.scopeDepth;
+      if (this.scopeTextArg[depth] && this.scopeHadAssignment[depth] &&
+        text.length === this.scopeOutputStart[depth]! + 1) {
+        (emptyTextGroups ??= new Set()).add(this.scopeOutputStart[depth]!);
+      }
+      text += "}";
+      if (positions) positions.push(this.source.length);
+      this.popScope();
     }
     if (this.scopeDepth !== 0) {
       throw new ParseError("Expected " + scopeEnd[this.scopeDepth], this.source.length);
@@ -4145,7 +4172,7 @@ class Parser {
   }
 
   private parseExpanded(style: MathStyle): string {
-    const expansion = new MacroExpander(this.source).resolve();
+    const expansion = new MacroExpander(this.source).resolve(true);
     try {
       return new Parser(expansion.text, expansion, this.displayMode, this.trust, true).readExpression(style);
     } catch (error) {
@@ -4264,6 +4291,9 @@ class Parser {
     let body = "";
     let pendingNot = 0;
     const blockedStarts = new Set<number>();
+    let previousTextOrigin: number | undefined;
+    let previousTextPresent = false;
+    let previousTextMergeable = false;
     const merge = (markup: string): string => mergeAdjacentNodes(markup, blockedStarts);
     const finish = (): string => {
       const merged = merge(body);
@@ -4298,6 +4328,8 @@ class Parser {
       let prefix = "";
       let singleCharacterAtom = false;
       let commandNumberAtom = false;
+      let textMergeWrapper = false;
+      const elementStart = this.position;
       const simple = listAscii[code];
       if (simple !== undefined) {
         this.position++;
@@ -4313,6 +4345,7 @@ class Parser {
         const atomStart = this.position;
         this.position++;
         const command = this.readKnownCommand();
+        if (command?.name === "hbox") textMergeWrapper = true;
         const item = this.readCommand(command, atomStart, depth, font, style, AtomContext.List);
         if (typeof item !== "string" && "infix" in item) {
           if (part === "denominator") {
@@ -4408,6 +4441,22 @@ class Parser {
       }
       const chunk = prefix + rendered;
       if (commandNumberAtom) blockedStarts.add(body.length + prefix.length);
+      const text = textElement(chunk);
+      if (text) {
+        const origin = this.expansion?.positions?.[elementStart] ?? elementStart;
+        const currentMergeable = !textMergeWrapper;
+        if (previousTextPresent &&
+          (!currentMergeable || !previousTextMergeable || previousTextOrigin === origin)) {
+          blockedStarts.add(body.length + prefix.length);
+        }
+        previousTextPresent = true;
+        previousTextMergeable = currentMergeable;
+        previousTextOrigin = origin;
+      } else {
+        previousTextPresent = false;
+        previousTextMergeable = false;
+        previousTextOrigin = undefined;
+      }
       body += chunk;
     }
 
@@ -4830,8 +4879,9 @@ class Parser {
         if (name === "genfrac") {
           opening = this.readGenfracDelimiter(depth, style, false);
           closing = this.readGenfracDelimiter(depth, style, true);
-          rule = this.readRuleThickness("genfrac");
-          forcedStyle = this.readGenfracStyle(depth);
+          const sizeAndStyle = this.readGenfracSizeAndStyle(depth);
+          rule = sizeAndStyle.rule;
+          forcedStyle = sizeAndStyle.style;
         } else {
           if (name === "cfrac" && this.skipSpace() === Code.OpenBracket) {
             throw new ParseError("Unsupported alignment option for \\cfrac", this.position);
@@ -5955,38 +6005,199 @@ class Parser {
     throw new ParseError("Expected a textord in \\genfrac style", start);
   }
 
-  private readRuleThickness(command: "above" | "genfrac"): FractionRule {
-    const grouped = this.skipSpace() === Code.OpenBrace;
-    if (grouped) {
-      this.position++;
-      if (this.skipSpace() === Code.CloseBrace) {
-        this.position++;
-        return command === "above" ? "none" : "default";
+  private sizeToken(position: number): { text: string; end: number } | undefined {
+    const { source } = this;
+    const length = source.length;
+    let p = position;
+    for (;;) {
+      if (p >= length) return undefined;
+      const code = source.charCodeAt(p);
+      if (code === Code.Percent) {
+        p++;
+        while (p < length) {
+          const current = source.charCodeAt(p);
+          if (current === Code.LineFeed || current === Code.CarriageReturn) {
+            p += current === Code.CarriageReturn && source.charCodeAt(p + 1) === Code.LineFeed ? 2 : 1;
+            break;
+          }
+          p++;
+        }
+        continue;
       }
-    } else if (command === "genfrac") {
-      throw new ParseError("Expected a braced rule thickness for \\genfrac", this.position);
+      if (isSpace(code)) {
+        do {
+          p++;
+        } while (p < length && isSpace(source.charCodeAt(p)));
+        return { text: " ", end: p };
+      }
+      if (code === Code.Backslash) {
+        let end = p + 1;
+        if (end >= length) return { text: "\\", end };
+        const next = source.charCodeAt(end);
+        if (isControlWordLetter(next)) {
+          while (end < length && isControlWordLetter(source.charCodeAt(end))) end++;
+          const textEnd = end;
+          while (end < length && isSpace(source.charCodeAt(end))) end++;
+          return { text: source.slice(p, textEnd), end };
+        }
+        if (isSpace(next)) {
+          do {
+            end++;
+          } while (end < length && isSpace(source.charCodeAt(end)));
+          return { text: "\\ ", end };
+        }
+        const point = source.codePointAt(end)!;
+        end += point > 0xffff ? 2 : 1;
+        return { text: source.slice(p, end), end };
+      }
+      const point = source.codePointAt(p)!;
+      let end = p + (point > 0xffff ? 2 : 1);
+      while (end < length) {
+        const mark = source.charCodeAt(end);
+        if (mark < 0x0300 || mark > 0x036f) break;
+        end++;
+      }
+      return { text: source.slice(p, end), end };
     }
+  }
+
+  private collectUnbracedSize(): { text: string; cached: { text: string; start: number; end: number } | undefined; end: number } {
+    const collect = /^[-+]? *(?:$|\d+|\d+\.\d*|\.\d*) *[a-z]{0,2} *$/;
     const start = this.position;
-    const sign = this.source.charCodeAt(start);
-    if (sign === Code.Plus || sign === Code.Minus) {
-      this.position++;
-      this.skipSpace();
+    let p = start;
+    let text = "";
+    let first: string | undefined;
+    for (;;) {
+      const token = this.sizeToken(p);
+      if (token === undefined) break;
+      if (first === undefined) first = token.text;
+      if (!collect.test(text + token.text)) {
+        if (text === "") throw new ParseError("Invalid size: '" + token.text + "'", start);
+        return { text, cached: { text: token.text, start: p, end: token.end }, end: p };
+      }
+      text += token.text;
+      p = token.end;
     }
-    const length = /^(?:\d+(?:\.\d*)?|\.\d+)/.exec(this.source.slice(this.position));
-    if (!length) throw new ParseError("Expected a rule thickness", start);
-    this.position += length[0].length;
+    if (text === "") throw new ParseError("Invalid size: '" + (first ?? "") + "'", start);
+    return { text, cached: undefined, end: p };
+  }
+
+  private readSizeText(requireBraces: boolean): { text: string; blank: boolean } {
+    const { source } = this;
     this.skipSpace();
-    const unit = this.source.slice(this.position, this.position + 2);
-    const scale = rulePointsPerUnit.get(unit);
-    if (!scale) throw new ParseError("Expected a rule thickness with a unit", start);
-    const points = Number(length[0]) * scale;
-    if (points > 16_383) throw new ParseError("Rule thickness exceeds TeX's dimension limit", start);
-    this.position += 2;
-    if (grouped) {
-      if (this.skipSpace() !== Code.CloseBrace) throw new ParseError("Expected }", this.position);
-      this.position++;
+    const start = this.position;
+    if (source.charCodeAt(this.position) === Code.OpenBrace) {
+      let p = this.position + 1;
+      let depth = 1;
+      let text = "";
+      while (depth > 0) {
+        const token = this.sizeToken(p);
+        if (token === undefined) throw new ParseError("Expected } after a size", source.length);
+        p = token.end;
+        if (token.text === "{") {
+          depth++;
+          text += token.text;
+        } else if (token.text === "}") {
+          depth--;
+          if (depth > 0) text += token.text;
+        } else {
+          text += token.text;
+        }
+      }
+      this.position = p;
+      return { text, blank: text === "" };
     }
-    return sign === Code.Minus || points === 0 ? "none" : { em: points / 10, mu: unit === "mu" };
+    if (requireBraces) {
+      throw new ParseError("Expected a braced rule thickness for \\genfrac", start);
+    }
+    const collected = this.collectUnbracedSize();
+    this.position = collected.end;
+    return { text: collected.text, blank: false };
+  }
+
+  private ruleFromSize(text: string, blank: boolean, command: "above" | "genfrac"): FractionRule {
+    if (blank) return command === "above" ? "none" : "default";
+    const match = /([-+]?) *(\d+(?:\.\d*)?|\.\d+) *([a-z]{2})/.exec(text);
+    if (!match) throw new ParseError("Invalid size: '" + text + "'", this.position);
+    const unit = match[3]!;
+    const scale = rulePointsPerUnit.get(unit);
+    if (scale === undefined) throw new ParseError("Invalid unit: '" + unit + "'", this.position);
+    const number = Number((match[1] ?? "") + match[2]!);
+    if (!(number > 0)) return "none";
+    return { em: (number * scale) / 10, mu: unit === "mu" };
+  }
+
+  private readRuleThickness(command: "above" | "genfrac"): FractionRule {
+    const { text, blank } = this.readSizeText(command === "genfrac");
+    return this.ruleFromSize(text, blank, command);
+  }
+
+  private scanRawBraceGroup(start: number): { inner: string; end: number } {
+    const { source } = this;
+    let p = start + 1;
+    let depth = 1;
+    let closeStart = -1;
+    while (depth > 0) {
+      const tokenStart = p;
+      const token = this.sizeToken(p);
+      if (token === undefined) throw new ParseError("Expected }", source.length);
+      p = token.end;
+      if (token.text === "{") depth++;
+      else if (token.text === "}") {
+        depth--;
+        if (depth === 0) closeStart = tokenStart;
+      }
+    }
+    return { inner: source.slice(start + 1, closeStart), end: p };
+  }
+
+  private readGenfracSizeAndStyle(depth: number): { rule: FractionRule; style: MathStyle | undefined } {
+    const { source } = this;
+    this.skipSpace();
+    if (source.charCodeAt(this.position) === Code.OpenBrace) {
+      return {
+        rule: this.readRuleThickness("genfrac"),
+        style: this.readGenfracStyle(depth),
+      };
+    }
+    const collected = this.collectUnbracedSize();
+    const rule = this.ruleFromSize(collected.text, false, "genfrac");
+    const cached = collected.cached;
+    if (cached === undefined) throw new ParseError("Expected a text group", this.position);
+    if (cached.text === "}" || cached.text === "\\endgroup" ||
+      cached.text === "\\end" || cached.text === "\\right" || cached.text === "&") {
+      throw new ParseError("Expected 'EOF', got '" + cached.text + "'", cached.start);
+    }
+    this.position = cached.end;
+    this.skipSpace();
+    const q = this.position;
+    if (q >= source.length || source.charCodeAt(q) === Code.CloseBrace) {
+      throw new ParseError("Expected a text group", q);
+    }
+    let inner: string;
+    let end: number;
+    if (source.charCodeAt(q) === Code.OpenBrace) {
+      const group = this.scanRawBraceGroup(q);
+      inner = group.inner;
+      end = group.end;
+    } else {
+      const token = this.sizeToken(q);
+      if (token === undefined) throw new ParseError("Expected a text group", q);
+      inner = token.text;
+      end = token.end;
+    }
+    const combined = cached.text + inner;
+    let style: MathStyle | undefined;
+    try {
+      style = new Parser("{" + combined + "}", undefined, this.displayMode, this.trust, true).readGenfracStyle(0);
+    } catch (error) {
+      if (error instanceof ParseError) {
+        throw new ParseError(error.message, cached.start + Math.max(0, error.position - 1));
+      }
+      throw error;
+    }
+    this.position = end;
+    return { rule, style };
   }
 
   private skipCommentsOnly(): void {
@@ -8425,14 +8636,69 @@ function mergeNumberIntoScript(number: NumberElement, element: string): string |
   return "<" + tag + opening[2] + ">" + merged + children[1]! + closing;
 }
 
+type TextElement = { attributes: string; variant: string | undefined; content: string };
+
+const spaceNodeCharacters = new Set([
+  "\u200a", "\u2009", "\u2005", "\u2005\u200a",
+  "\u200a\u2063", "\u2009\u2063", "\u205f\u2063", "\u2005\u2063",
+]);
+
+function textElement(element: string): TextElement | undefined {
+  const pattern = /^<mtext([^>]*)>([^<]*)<\/mtext>$/;
+  let current = element;
+  for (;;) {
+    const match = pattern.exec(current);
+    if (match) {
+      const content = match[2]!;
+      if (spaceNodeCharacters.has(content)) return undefined;
+      const attributes = match[1]!;
+      return {
+        attributes,
+        variant: /\bmathvariant="([^"]*)"/.exec(attributes)?.[1],
+        content,
+      };
+    }
+    if (!current.startsWith("<mrow>") || !current.endsWith("</mrow>")) return undefined;
+    const inner = current.slice(6, -7);
+    const children = topLevelElementSpans(inner);
+    if (children.length !== 1 || children[0]!.text !== inner) return undefined;
+    current = inner;
+  }
+}
+
 function mergeAdjacentNodes(body: string, blocked?: ReadonlySet<number>): string {
   if (body.length < 2) return body;
   const spans = topLevelElementSpans(body);
   if (spans.length < 2 || spans.map((element) => element.text).join("") !== body) return body;
   const merged: string[] = [];
   let previous: { number: NumberElement; start: number } | undefined;
+  let previousText: { index: number; attributes: string; variant: string | undefined; content: string } | undefined;
   for (const span of spans) {
     const element = span.text;
+    if (element === "<mtext></mtext>") {
+      merged.push(EMPTY_ROW);
+      previous = undefined;
+      previousText = undefined;
+      continue;
+    }
+    const text = textElement(element);
+    if (text) {
+      if (previousText && !blocked?.has(span.start) && previousText.variant === text.variant) {
+        previousText.content += text.content;
+        merged[previousText.index] = "<mtext" + previousText.attributes + ">" + previousText.content + "</mtext>";
+      } else {
+        previous = undefined;
+        merged.push(element);
+        previousText = {
+          index: merged.length - 1,
+          attributes: text.attributes,
+          variant: text.variant,
+          content: text.content,
+        };
+      }
+      continue;
+    }
+    previousText = undefined;
     const number = numberElement(element);
     if (number) {
       if (previous && !blocked?.has(span.start)) {

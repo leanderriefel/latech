@@ -79,7 +79,7 @@ argument consumes one token, as in `\frac12` or `x^2`.
 | Font selection | `\mathbf{x}`, `\mathit{x}`, `\mathsf{x}`, `\mathtt{x}`, `\mathcal{F}`, `\mathbb{R}`, `\mathfrak{g}`, `\mathscr{L}`, `\mathsfit{x}`, `\mathnormal{x}`, `\boldsymbol{\alpha}`, `\bm{x+y}` |
 | Style and font declarations | `\displaystyle\frac12`, `{\scriptstyle x}`, `\rm x+\bf y`, `\sf x`, `\tt x`, `\it x`, `\cal A` |
 | Fractions and roots | `\frac{a}{b}`, `\dfrac{a}{b}`, `\tfrac{a}{b}`, `\sqrt{x}`, `\sqrt[3]{x}` |
-| Generalized and continued fractions | `\genfrac{[}{]}{1pt}{0}{a}{b}`, `\genfrac{x}{y}{}{}{a}{b}`, `\genfrac{(}{)}{}{2}{a}{b}`, `\cfrac{1}{2+\cfrac{1}{x}}` |
+| Generalized and continued fractions | `\genfrac{[}{]}{1pt}{0}{a}{b}`, `\genfrac{x}{y}{}{}{a}{b}`, `\genfrac{(}{)}{}{2}{a}{b}`, `\genfrac{(}{)}{1ptx}{0}{a}{b}`, `\cfrac{1}{2+\cfrac{1}{x}}` |
 | Infix fractions | `{a+b\over c}`, `{n\choose k}`, `{a\atop b}`, `{n\brace k}`, `{n\brack k}`, `{a\above1pt b}` |
 | Binomial coefficients | `\binom{n}{k}`, `\dbinom{n}{k}`, `\tbinom{n}{k}` |
 | Large operators and limits | `\sum_{k=1}^n`, `\int_0^1`, `\prod`, `\lim_{x\to 0}`, `\limits`, `\nolimits`, `\displaylimits` |
@@ -93,7 +93,7 @@ argument consumes one token, as in `\frac12` or `x^2`.
 | Internal KaTeX commands | `\html@mathml{html}{mathml}`, `\@binrel{=}{y}`, `\operatorname@{x}`, `\@nleqq`, `\@imath`, `\@ulcorner` |
 | Math classes and operator bodies | `\mathord{x}`, `\mathbin{+}`, `\mathrel{=}`, `\mathopen{(}`, `\mathclose{)}`, `\mathpunct{,}`, `\mathinner{x+y}`, `\mathop{x}_0^1`, `\mathop{x}\limits_0^1` |
 | Middle delimiters | `\left(x\middle|y\right)`, `\left(\middle\Vert\right)` |
-| Text fonts and nested text | `\textbf{text}`, `\textit{text}`, `\texttt{text}`, `\textsf{text}`, `\textrm{text}`, `\textnormal{text}`, `\textmd{text}`, `\textup{text}`, `\emph{text}`, `\hbox{text}`, `\text{a \textbf{b} \textcolor{red}{c}}`, `\text{a $b+c$ d}` |
+| Text fonts and nested text | `\textbf{text}`, `\textit{text}`, `\texttt{text}`, `\textsf{text}`, `\textrm{text}`, `\textnormal{text}`, `\textmd{text}`, `\textup{text}`, `\emph{text}`, `\hbox{text}`, `\text{a \textbf{b} \textcolor{red}{c}}`, `\text{a $b+c$ d}`, `\text{a}\text{b}` |
 | Colors and boxes | `\textcolor{red}{x+y}`, `\color{blue}x`, `\colorbox{yellow}{a b}`, `\fcolorbox{red}{blue}{x}`, `\boxed{x+y}`, `\fbox{a b}`, `\angl{x}` |
 | Enclosures | `\cancel{x+y}`, `\bcancel{x}`, `\xcancel{x}`, `\sout{x}`, `\phase{x}` |
 | Stacked labels | `\overset{a}{b}`, `\underset{x}{\max}`, `\stackrel{a}{=}` |
@@ -135,8 +135,10 @@ A second infix command in the same list raises a `ParseError`.
 `\brack` add parentheses, braces, and square brackets, respectively.
 `\above` takes a signed decimal length, optionally in braces. It accepts
 `pt`, `bp`, `pc`, `mm`, `cm`, `in`, `em`, `ex`, `mu`, `px`, `sp`, `dd`, `cc`, `nd`,
-and `nc`. The magnitude must fit within 16,383 TeX points. A zero or negative
-length omits the bar.
+and `nc`. A zero or negative length omits the bar. The size parser follows
+KaTeX: a braced value may contain spaces, comments, nested braces, or other
+tokens around the matched number and unit, while an empty braced value is
+treated as zero.
 
 `\genfrac{left}{right}{thickness}{style}{numerator}{denominator}` sets the
 delimiters, bar, and style for one fraction. Each delimiter argument is parsed
@@ -147,8 +149,11 @@ omits both delimiters. Use `{}` or `.` on either side to omit that delimiter.
 Command delimiters use KaTeX's MathML spelling, for example `\langle` becomes
 the fence text `langle`.
 
-Put the thickness in braces. It takes the same units and range as `\above`.
-An empty thickness keeps the default bar. Use `{0pt}` to remove it.
+The thickness uses KaTeX's size parser. An empty braced thickness keeps the
+default bar. Use `{0pt}` to remove it. Braced values follow KaTeX's looser size
+matching, so `\genfrac{(}{)}{1ptx}{0}{a}{b}` renders a 0.1em bar, and unbraced
+forms such as `\genfrac{(}{)}1ptx{2}{a}{b}` follow KaTeX's token lookahead
+behavior.
 
 The style argument is parsed as text. Its first text character selects display,
 text, script, or scriptscript style for `0`, `1`, `2`, or `3`, respectively.
@@ -225,20 +230,27 @@ line break and optional size work at top level in math mode, for example
 `\\[1.5pt]`. Invalid or unterminated sizes raise a `ParseError`. In math
 tables and substacks, `\\` continues to end the current row.
 Several common symbols also work directly as Unicode, such as `π`, `∞` and `≤`.
-Empty text groups at the top level (`\text{}`, `\text{{}}`, `\text{\relax}`)
-keep the legacy flattened `<mtext></mtext>` output for frozen compatibility.
-Inside math arguments and nested lists they emit an empty `mrow` instead, so
-`\sqrt{\text{}}`, `\frac{\text{}}{2}`, `\boxed{\text{}}`,
+Adjacent text commands with the same math variant merge into one `mtext` node
+like KaTeX, including across groups and comments, so `\text{a}\text{b}` renders
+`<mtext>ab</mtext>` and `\braket{\text{a|b}\text{c|d}}` merges its text run.
+Spacing nodes, boxes, different math variants, and empty groups break the run.
+An empty text group that is the only top-level expression (`\text{}`,
+`\text{{}}`, `\text{\relax}`) keeps the legacy flattened `<mtext></mtext>`
+output for frozen compatibility. Adjacent empty top-level text groups and empty
+groups inside math arguments or nested lists emit an empty `mrow` instead, so
+`\text{a}\text{}`, `\sqrt{\text{}}`, `\frac{\text{}}{2}`, `\boxed{\text{}}`,
 `\left(\text{}\right)`, and `\overset{\text{}}{x}` match KaTeX. A text or last
 argument group whose content is only an assignment or definition emits the
 same empty `mrow`; for example, `\text{\let x}`, `\text{\futurelet x}`,
 `\text{\def\x{a}}`, `\textbf{\let x}`, `\fbox{\let x}`,
 `\operatorname{\let x}`, and `\frac{2}{\let x}` match KaTeX, while
-`\text{a\let x}` keeps the visible `a`. Missing right-hand tokens stop at the
-argument boundary instead of consuming its closing brace. Primitive single-group
-arguments and non-final arguments still reject like KaTeX for forms such as
-`\sqrt{\let x}`, `\mathord{\let x}`, `\boxed{\let x}`, and
-`\frac{\let x}{2}`.
+`\text{a\let x}` keeps the visible `a`. When `\let` is missing its right-hand
+token at the end of a braced argument, it consumes the argument end sentinel as
+KaTeX does and the argument continues with the following input, so
+`\text{\let x}2`, `a\text{\let x}b`, `\text{a\textbf{b\let x}c}`, and
+`\frac{2}{\let x}3` match KaTeX. Primitive single-group arguments and
+non-final arguments still reject like KaTeX for forms such as `\sqrt{\let x}`,
+`\mathord{\let x}`, `\boxed{\let x}`, and `\frac{\let x}{2}`.
 Accepted raw math symbols follow KaTeX's Unicode symbol table. For example,
 `·` renders `⋅`, uppercase Greek input `Α` maps to `A`, blackboard letters
 `ℂ`–`ℤ` map to `C`–`Z`, `ℎ` maps to `h`, mathematical alphanumeric symbols
@@ -907,37 +919,34 @@ its row count, including horizontal rules. Row spacing is limited to
 Use the separate LaTech compiler for documents and broader TeX execution.
 Unsupported commands and unlisted environments raise a `ParseError`. Full
 KaTeX coverage is not implemented: `\csname` and general TeX execution,
-top-level empty text groups that keep the legacy flattened `mtext` form (for
-example `\text{}`, `\text{{}}`, and `\text{\relax}`), unknown combining marks or
-combining marks without a base, and other unlisted package-specific, SVG-only,
-or enclosing commands remain outside this subset. Raw Unicode combining-mark
-handling and precomposed characters outside KaTeX's symbol table keep their
-documented fallback behavior. Raw large-operator characters such as `∑` keep
-their existing large-operator attributes for frozen differential outputs.
-Core built-in command overrides, trailing-token primitive definitions, raw
-HTML and `\includegraphics` raw arguments, unbraced single-token arguments,
+lone top-level empty text groups that keep the legacy flattened `mtext` form
+(for example `\text{}`, `\text{{}}`, and `\text{\relax}`), unknown combining
+marks or combining marks without a base, and other unlisted package-specific,
+SVG-only, or enclosing commands remain outside this subset. Raw Unicode
+combining-mark handling and precomposed characters outside KaTeX's symbol table
+keep their documented fallback behavior. Raw large-operator characters such as
+`∑` keep their existing large-operator attributes for frozen differential
+outputs. Core built-in command overrides, trailing-token primitive definitions,
+raw HTML and `\includegraphics` raw arguments, unbraced single-token arguments,
 empty braced groups inside nonempty text, text-mode `\rule`, phantom, smash,
 lap, `\pmb`, sizing, and style declarations, and unbraced color arguments now
 follow KaTeX. `\DeclareMathOperator` and optional default arguments for
 `\newcommand` remain package extensions that KaTeX 0.19.1 rejects. General TeX
 execution, `\csname`, category code changes, and arbitrary expansion quirks
 beyond the documented `\noexpand`, `\expandafter`, and trailing-token
-definition behavior remain unsupported; observed macro-expansion edges outside
-this slice include tokens following a missing right-hand token spilling
-differently (for example `\text{\let x}2` and `a\text{\let x}b`) and adjacent
-text commands remaining separate `mtext` nodes where KaTeX merges them (for
-example `\text{a}\text{b}`). Generalized fraction arguments follow KaTeX for
-math delimiter arguments and text style arguments, but the thickness still
-requires a braced complete length; KaTeX's looser size parser also accepts
-truncated braced forms such as `\genfrac{(}{)}{1ptx}{0}{a}{b}` and some
-unbraced thickness forms. Frozen script grouping for horizontal braces and
-box commands can also differ for unbraced `\relax`, as in
-`\underbrace\relax^2` and `\phantom\relax^2`, and for nonempty frozen
-arguments. Pre-existing exploratory parity differences remain for a standalone
-literal `.` outside dot-command expressions, decimal or comma punctuation
-grouping across groups such as `1.2.3` and `1{.}2`, legacy math-spacing
-command markup, and the legacy `\operatorname{\textdegree}` fallback output. Native MathML spacing and glyph metrics can vary by browser
-and installed math fonts.
+definition behavior remain unsupported. Adjacent text commands now merge into
+one `mtext` node where KaTeX does, except that adjacent text groups duplicated
+by a macro expansion keep separate `mtext` nodes for frozen differential
+compatibility. Generalized fraction math delimiters, style arguments, and size
+parsing now follow KaTeX, including looser braced sizes and unbraced thickness
+lookahead behavior. Frozen script grouping for horizontal braces and box
+commands can also differ for unbraced `\relax`, as in `\underbrace\relax^2`
+and `\phantom\relax^2`, and for nonempty frozen arguments. Pre-existing
+exploratory parity differences remain for a standalone literal `.` outside
+dot-command expressions, decimal or comma punctuation grouping across groups
+such as `1.2.3` and `1{.}2`, legacy math-spacing command markup, and the legacy
+`\operatorname{\textdegree}` fallback output. Native MathML spacing and glyph
+metrics can vary by browser and installed math fonts.
 
 ## Feature checks
 
