@@ -413,12 +413,23 @@ plus `/Next`. The writer validates JavaScript script, OCG and ResetForm
 references, relocates indirect references through source object renumbering
 and preserves group order, `/PreserveRB`, `/Fields` and `/Flags`. `user{}` may be empty
 when `/A` is supplied in the attributes. A non-empty user dictionary requires
-`/Subtype /Link` and `/A`; it may also carry the link annotation attributes
-accepted by `attr{}` (`/Type /Annot`, `/Border`, `/C`, `/H`, `/F`, `/Contents`
-and `/StructParent`) and merges them with `attr{}`. Conflicting values in
-`attr{}` and `user{}` are rejected with a diagnostic. It accepts the same
-local `/GoTo`, `/GoToR`, `/Launch`, `/JavaScript`, `/SetOCGState` and
-`/ResetForm` actions.
+`/Subtype /Link` or `/Subtype /Widget`. A `/Link` dictionary requires `/A`,
+while a `/Widget` dictionary may omit `/A` and emit no annotation action. Both
+subtypes accept the link annotation attributes accepted by `attr{}`
+(`/Type /Annot`, `/Border`, `/C`, `/H`, `/F`, `/Contents` and
+`/StructParent`), optional `/AA`, and merge them with `attr{}`. Conflicting
+values, subtypes or additional-action dictionaries in `attr{}` and `user{}`
+are rejected with a diagnostic. A widget dictionary also accepts arbitrary
+validated PDF entries such as `/FT`, `/Ff`, `/T`, `/TU`, `/TM`, `/Q`, `/BS`,
+`/MK`, `/DA`, `/DV`, `/V`, `/AS`, `/AP`, `/MaxLen` and `/P`; indirect
+references in those entries are validated and relocated through source object
+renumbering. A widget without `/A` emits no action. `/AA` on link and widget
+annotations is bounded to 1 through 32 standard annotation events. These
+`user{}` forms accept the same local `/GoTo`, `/GoToR`, `/Launch`,
+`/JavaScript`, `/SetOCGState` and `/ResetForm` actions and support hyperref
+`\begin{Form}` text fields, choice menus, checkboxes, push buttons and reset
+buttons, including focus and blur actions. `/SubmitForm` actions remain
+unsupported.
 `/A` may also be a generation-zero indirect object reference emitted by
 hyperref's PDF-management links. The writer relocates both the annotation
 action reference and action `/F` references to their final PDF object numbers.
@@ -532,8 +543,9 @@ default resource references through source object renumbering, and rejects
 missing, duplicate, dangling, malformed or non-annotation entries. This
 accepts the `/Fields`, `/CO`, `/DR`, `/DA` and `/NeedAppearances` shape emitted
 by hyperref's standard form setup and lets real `ocgx2` mouse-trigger Widget
-annotations register in the catalog `/AcroForm`. Separate field trees, `/XFA`,
-`/SigFlags`, `/Q` and per-category indirect `/DR` dictionaries remain bounded
+annotations and hyperref `\begin{Form}` widget links from `\pdfstartlink`
+register in the catalog `/AcroForm`. Separate field trees, `/XFA`, `/SigFlags`,
+catalog-level `/Q` and per-category indirect `/DR` dictionaries remain bounded
 out.
 
 A page or form `/Properties` resource dictionary can map names to optional
@@ -562,8 +574,8 @@ appearance entries such as `/F`, `/Ff`, `/FT`, `/AS`, `/T`, `/BS` and `/AP`.
 `/A` and `/AA` accept direct action dictionaries or generation-zero action
 object references using the supported action grammar above, including
 `/ResetForm`; `/AA` is a bounded dictionary of 1 through 32 standard
-annotation events (`D`, `E`, `U`, `X`, `PO`, `PC`, `PV`, `PI`, `K`, `F`, `V`
-and `C`). The braced operand is limited to 64 KiB. `\pdflastannot` returns the
+annotation events (`D`, `E`, `U`, `X`, `PO`, `PC`, `PV`, `PI`, `K`, `F`, `V`,
+`C`, `Fo` and `Bl`). The braced operand is limited to 64 KiB. `\pdflastannot` returns the
 last annotation's source object number. Annotations in copied boxes ship for
 every copy, annotations inside repeated leaders are suppressed, and PDF forms
 reject annotations, matching pdfTeX. Per-page and job annotation counts share
@@ -575,7 +587,10 @@ are listed before link annotations regardless of source order, preserving
 creation order within each group; this matches pdfTeX and keeps widget field
 order stable. Real `ocgx2` mouse triggers using `D`, `E`, `U` or `X` widget
 additional actions, `/SetOCGState` links and widget triggers, mouse-up links
-and `/AcroForm` field registration are supported.
+and `/AcroForm` field registration are supported. Hyperref `\begin{Form}`
+widget links using `\pdfstartlink user{}` emit their field dictionaries,
+appearance references, action dictionaries and `/Fo`/`Bl` focus and blur
+additional actions end to end.
 
 `\pdfinfo` supplies document information, including Unicode strings, explicit
 dates and the trapped flag. Later calls replace earlier values for the same

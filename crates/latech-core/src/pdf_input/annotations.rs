@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 const MAX_ADDITIONAL_ACTIONS: usize = 32;
 const ADDITIONAL_ACTION_EVENTS: &[&[u8]] = &[
-    b"D", b"E", b"U", b"X", b"PO", b"PC", b"PV", b"PI", b"K", b"F", b"V", b"C",
+    b"D", b"E", b"U", b"X", b"PO", b"PC", b"PV", b"PI", b"K", b"F", b"V", b"C", b"Fo", b"Bl",
 ];
 
 #[derive(Clone, Debug)]
@@ -123,7 +123,9 @@ fn parse_action_binding(value: &Value, context: &str) -> PdfResult<PdfAnnotation
     }
 }
 
-fn parse_additional_actions(value: &Value) -> PdfResult<Vec<PdfAnnotationAdditionalAction>> {
+pub(super) fn parse_additional_actions(
+    value: &Value,
+) -> PdfResult<Vec<PdfAnnotationAdditionalAction>> {
     let Some(dictionary) = value.dictionary() else {
         return Err("PDF annotation /AA requires a dictionary".into());
     };

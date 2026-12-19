@@ -18,10 +18,11 @@ pub(super) use catalog::{
 };
 use latech_core::{
     PdfAction, PdfActionStep, PdfActionStructureDestination, PdfAnnotation, PdfAnnotationAction,
-    PdfDestinationKey, PdfJavaScriptAction, PdfJavaScriptSource, PdfLaunchTarget, PdfLinkTarget,
-    PdfPageDestination, PdfRemoteFile, PdfResetFormAction, PdfSetOcgStateAction, PdfUriTarget,
+    PdfAnnotationAdditionalAction, PdfDestinationKey, PdfJavaScriptAction, PdfJavaScriptSource,
+    PdfLaunchTarget, PdfLinkSubtype, PdfLinkTarget, PdfPageDestination, PdfRemoteFile,
+    PdfResetFormAction, PdfSetOcgStateAction, PdfUriTarget,
     pdf_catalog::StartView,
-    pdf_objects::{DestinationObject, RemoteDestinationObject},
+    pdf_objects::{DestinationObject, PdfEntries, RemoteDestinationObject},
 };
 use structure::{CatalogLinks, ObjectName, StructureMark, StructureTree};
 
@@ -107,7 +108,7 @@ impl SourcePdfMarks {
 }
 
 pub(super) enum PdfMark {
-    Link(Link),
+    Link(Box<Link>),
     Annotation(Annotation),
     Destination(Vec<u8>, Destination),
     NumericDestination(u32, Destination),
@@ -132,6 +133,7 @@ pub(crate) enum StructureDestinationTarget {
 pub(super) struct Link {
     pub reserved_id: Option<u32>,
     pub rect: [f64; 4],
+    pub subtype: PdfLinkSubtype,
     pub border: Option<[f64; 3]>,
     pub color: Option<[f64; 3]>,
     pub highlight: Option<&'static str>,
@@ -142,6 +144,8 @@ pub(super) struct Link {
     pub structure: Option<PdfDestinationKey>,
     pub action_structure: Option<PdfActionStructureDestination>,
     pub action_next: Vec<PdfActionStep>,
+    pub entries: Option<PdfEntries>,
+    pub additional_actions: Vec<PdfAnnotationAdditionalAction>,
     pub annotation: Option<NamedAnnotation>,
 }
 
@@ -157,6 +161,7 @@ pub(super) struct NamedAnnotation {
 }
 
 pub(super) enum LinkTarget {
+    NoAction,
     Named(Vec<u8>),
     Uri(PdfUriTarget),
     GoTo(Vec<u8>),
@@ -176,6 +181,7 @@ pub(super) enum LinkTarget {
 impl LinkTarget {
     pub(super) fn from_core(target: &PdfLinkTarget) -> Self {
         match target {
+            PdfLinkTarget::NoAction => Self::NoAction,
             PdfLinkTarget::GoTo(name) => Self::GoTo(name.to_vec()),
             PdfLinkTarget::GoToNumber(number) => Self::GoToNumber(*number),
             PdfLinkTarget::GoToPage(destination) => Self::GoToPage(destination.clone()),
@@ -266,6 +272,7 @@ impl LinkTarget {
         objects: &crate::source_objects::NumberedObjects<'_>,
     ) -> Result<(), String> {
         match self {
+            LinkTarget::NoAction => Err("PDF link annotation has no action target".into()),
             LinkTarget::Named(name) => {
                 if structure_id.is_some() || action_structure.is_some() || !action_next.is_empty() {
                     return Err("PDF structure destination requires a /GoTo link target".to_owned());
@@ -325,6 +332,9 @@ fn write_action_dict(
     };
     body.extend_from_slice(b"<<");
     match target {
+        LinkTarget::NoAction => {
+            return Err("PDF action requires a link target".into());
+        }
         LinkTarget::Named(_) => {
             return Err("PDF named destination cannot be written as an action dictionary".into());
         }
@@ -644,6 +654,35 @@ fn write_annotation_action(
     }
 }
 
+fn write_additional_actions(
+    out: &mut Vec<u8>,
+    actions: &[PdfAnnotationAdditionalAction],
+    pages: &[(u32, u32)],
+    destinations: &BTreeMap<Vec<u8>, Destination>,
+    numeric_objects: &BTreeMap<u32, u32>,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+) -> Result<(), String> {
+    if actions.is_empty() {
+        return Ok(());
+    }
+    out.extend_from_slice(b" /AA <<");
+    for item in actions {
+        out.extend_from_slice(b" /");
+        out.extend_from_slice(crate::pdf_name_bytes(&item.event).as_bytes());
+        out.push(b' ');
+        write_annotation_action(
+            out,
+            &item.action,
+            pages,
+            destinations,
+            numeric_objects,
+            objects,
+        )?;
+    }
+    out.extend_from_slice(b" >>");
+    Ok(())
+}
+
 fn source_pdf_object<'a>(
     source: u32,
     objects: &'a crate::source_objects::NumberedObjects<'_>,
@@ -841,6 +880,9 @@ fn validate_parsed_action(
         .map(|source| format!("PDF action reference {source} 0 R: "))
         .unwrap_or_default();
     match &action.target {
+        PdfLinkTarget::NoAction => {
+            return Err(format!("{prefix}PDF action requires an action target"));
+        }
         PdfLinkTarget::GoTo(name) => {
             if !destinations.contains_key(name.as_ref()) {
                 return Err(format!(
@@ -1079,8 +1121,7 @@ impl MarkWriter {
                             .ok_or("PDF link emitted outside a native page")?;
                         self.structure.record_annotation(annotation, id, *page)?;
                     }
-                    self.annotations
-                        .push((id, AnnotationEntry::Link(Box::new(link))));
+                    self.annotations.push((id, AnnotationEntry::Link(link)));
                     link_ids.push(id);
                 }
                 PdfMark::Annotation(annotation) => {
@@ -1231,7 +1272,9 @@ impl MarkWriter {
             body.clear();
             match entry {
                 AnnotationEntry::Link(link) => {
-                    body.extend_from_slice(b"<< /Type /Annot /Subtype /Link /Rect ");
+                    body.extend_from_slice(b"<< /Type /Annot /Subtype /");
+                    body.extend_from_slice(link.subtype.name().as_bytes());
+                    body.extend_from_slice(b" /Rect ");
                     numbers(&mut body, link.rect);
                     if let Some(border) = link.border {
                         body.extend_from_slice(b" /Border ");
@@ -1251,6 +1294,10 @@ impl MarkWriter {
                         body.extend_from_slice(b" /Contents ");
                         string(&mut body, contents);
                     }
+                    if let Some(entries) = &link.entries {
+                        let entries = entries.encode(|source| objects.resolve(source))?;
+                        body.extend_from_slice(&entries);
+                    }
                     let struct_parent = match (link.annotation, link.struct_parent) {
                         (Some(annotation), None) => Some(annotation.struct_parent),
                         (None, Some(parent)) => Some(parent),
@@ -1262,26 +1309,45 @@ impl MarkWriter {
                     if let Some(parent) = struct_parent {
                         put!(body, " /StructParent {parent}");
                     }
-                    let structure_id = link
-                        .structure
-                        .as_ref()
-                        .map(|key| {
-                            structure_destination_ids.get(key).copied().ok_or_else(|| {
-                                format!(
-                                    "undefined PDF structure destination {}",
-                                    destination_label(key)
-                                )
+                    if matches!(link.target, LinkTarget::NoAction) {
+                        if link.structure.is_some()
+                            || link.action_structure.is_some()
+                            || !link.action_next.is_empty()
+                        {
+                            return Err(
+                                "PDF annotation action attributes require an /A action".into()
+                            );
+                        }
+                    } else {
+                        let structure_id = link
+                            .structure
+                            .as_ref()
+                            .map(|key| {
+                                structure_destination_ids.get(key).copied().ok_or_else(|| {
+                                    format!(
+                                        "undefined PDF structure destination {}",
+                                        destination_label(key)
+                                    )
+                                })
                             })
-                        })
-                        .transpose()?;
-                    link.target.write(
+                            .transpose()?;
+                        link.target.write(
+                            &mut body,
+                            pages,
+                            &self.destinations,
+                            &numeric_objects,
+                            structure_id,
+                            link.action_structure.as_ref(),
+                            &link.action_next,
+                            objects,
+                        )?;
+                    }
+                    write_additional_actions(
                         &mut body,
+                        &link.additional_actions,
                         pages,
                         &self.destinations,
                         &numeric_objects,
-                        structure_id,
-                        link.action_structure.as_ref(),
-                        &link.action_next,
                         objects,
                     )?;
                 }
@@ -1308,23 +1374,14 @@ impl MarkWriter {
                             objects,
                         )?;
                     }
-                    if !annotation.annotation.additional_actions.is_empty() {
-                        body.extend_from_slice(b" /AA <<");
-                        for item in &annotation.annotation.additional_actions {
-                            body.extend_from_slice(b" /");
-                            body.extend_from_slice(crate::pdf_name_bytes(&item.event).as_bytes());
-                            body.push(b' ');
-                            write_annotation_action(
-                                &mut body,
-                                &item.action,
-                                pages,
-                                &self.destinations,
-                                &numeric_objects,
-                                objects,
-                            )?;
-                        }
-                        body.extend_from_slice(b" >>");
-                    }
+                    write_additional_actions(
+                        &mut body,
+                        &annotation.annotation.additional_actions,
+                        pages,
+                        &self.destinations,
+                        &numeric_objects,
+                        objects,
+                    )?;
                 }
             }
             body.extend_from_slice(b" >>\n");

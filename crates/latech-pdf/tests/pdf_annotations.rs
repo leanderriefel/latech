@@ -508,3 +508,27 @@ fn pdfannot_copies_and_leaders_follow_shipout_rules() {
         3
     );
 }
+
+#[test]
+fn pdfannot_accepts_widget_focus_and_blur_additional_actions() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\shipout\hbox{%
+  \pdfannot width 20bp height 10bp depth 2bp {/Subtype /Widget /FT /Tx
+    /AA << /Fo << /S /JavaScript /JS (focus.field) >>
+           /Bl << /S /ResetForm /Flags 0 >> >>}%
+  \vrule width 1pt height 1pt}
+\end"#;
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let annotations = page_annotations(&objects, pages[0]);
+    assert_eq!(annotations.len(), 1, "{objects:?}");
+    let widget = &objects[&annotations[0]];
+    assert!(
+        widget.contains(&format!(
+            "/AA << /Bl << /S /ResetForm /Flags 0 >> /Fo << /S /JavaScript /JS {} >> >>",
+            pdf_hex(b"focus.field")
+        )),
+        "{widget}"
+    );
+}

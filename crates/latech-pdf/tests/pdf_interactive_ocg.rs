@@ -882,3 +882,246 @@ fn acro_form_extended_entries_validate_dictionaries_and_references() {
         "{error}"
     );
 }
+
+#[test]
+fn pdfstartlink_widgets_emit_hyperref_style_forms_and_additional_actions() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=300bp \pdfpageheight=200bp
+\def\space{ }
+\setbox0=\hbox{\vrule width 5bp height 5bp depth 0bp}
+\immediate\pdfxform 0
+\edef\formobj{\the\pdflastxform}
+\shipout\hbox{%
+  \pdfstartlink user{/Subtype /Widget /FT /Tx /T (name) /Ff 0 /Q 0 /F 4
+    /BS << /W 1 /S /S >>
+    /MK << /BC [1 0 0] /BG [1 1 1] >>
+    /DA (/Helv 10 Tf 0 0 0 rg) /DV () /V (hello) /MaxLen 20
+    /AP << /N \formobj\space 0 R >>
+    /AA << /C << /S /JavaScript /JS (calculate.field) >>
+           /Fo << /S /JavaScript /JS (focus.field) >>
+           /Bl << /S /JavaScript /JS (blur.field) >> >>}%
+    \vrule width 40pt height 10pt depth 0pt\pdfendlink
+  \xdef\first{\the\pdflastlink}%
+  \pdfstartlink user{/Subtype /Widget /FT /Btn /T (reset) /F 4 /H /P
+    /A << /S /ResetForm /Fields [\first\space 0 R] /Flags 1 >>}%
+    \vrule width 20pt height 10pt depth 0pt\pdfendlink
+  \xdef\second{\the\pdflastlink}%
+  \pdfstartlink user{/Subtype /Widget /FT /Btn /T (check) /Ff 1 /AS /Off
+    /AA << /Bl << /S /JavaScript /JS (blur.check) >> >>}%
+    \vrule width 20pt height 10pt depth 0pt\pdfendlink
+  \xdef\third{\the\pdflastlink}%
+  \vrule width 1pt height 1pt}
+\pdfcatalog {/AcroForm <<
+  /Fields [\first\space 0 R \second\space 0 R \third\space 0 R]
+  /CO [\second\space 0 R \first\space 0 R]
+  /DA (/Helv 10 Tf 0 g) /NeedAppearances true
+>>}
+\end"#;
+    let execution = execute(source);
+    let page_links = links(&execution.pages.pages()[0]);
+    assert_eq!(page_links.len(), 3);
+    assert!(
+        page_links
+            .iter()
+            .all(|link| link.subtype == latech_core::PdfLinkSubtype::Widget)
+    );
+    assert!(matches!(page_links[0].target, PdfLinkTarget::NoAction));
+    assert!(matches!(page_links[2].target, PdfLinkTarget::NoAction));
+    let PdfLinkTarget::ResetForm(reset) = &page_links[1].target else {
+        panic!("expected ResetForm widget action");
+    };
+    assert_eq!(reset.fields, vec![page_links[0].source_id]);
+    assert_eq!(reset.flags, Some(1));
+    let events: Vec<_> = page_links[0]
+        .additional_actions
+        .iter()
+        .map(|entry| entry.event.as_ref())
+        .collect();
+    assert_eq!(
+        events,
+        vec![b"Bl".as_slice(), b"C".as_slice(), b"Fo".as_slice()]
+    );
+    let entries = page_links[0]
+        .entries
+        .as_ref()
+        .expect("widget generic entries");
+    for key in [
+        b"FT".as_slice(),
+        b"T".as_slice(),
+        b"DA".as_slice(),
+        b"DV".as_slice(),
+        b"V".as_slice(),
+        b"AP".as_slice(),
+        b"MaxLen".as_slice(),
+    ] {
+        assert!(
+            entries.keys().any(|candidate| candidate == key),
+            "missing widget entry /{}",
+            String::from_utf8_lossy(key)
+        );
+    }
+    assert!(!entries.keys().any(|key| {
+        [
+            b"A".as_slice(),
+            b"AA".as_slice(),
+            b"Rect".as_slice(),
+            b"Type".as_slice(),
+            b"Subtype".as_slice(),
+        ]
+        .contains(&key)
+    }));
+
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let annotations = annotation_ids(&objects, pages[0]);
+    assert_eq!(annotations.len(), 3, "{objects:?}");
+    let first = compact(&objects[&annotations[0]]);
+    assert!(
+        first.contains("/Type /Annot /Subtype /Widget /Rect"),
+        "{first}"
+    );
+    assert!(!first.contains(" /A "), "{first}");
+    assert!(first.contains("/FT /Tx"), "{first}");
+    assert!(
+        first.contains(&format!("/T {}", pdf_hex(b"name"))),
+        "{first}"
+    );
+    assert!(first.contains("/Ff 0"), "{first}");
+    assert!(first.contains("/MaxLen 20"), "{first}");
+    assert!(
+        first.contains(&format!("/DA {}", pdf_hex(b"/Helv 10 Tf 0 0 0 rg"))),
+        "{first}"
+    );
+    assert!(
+        first.contains(&format!("/V {}", pdf_hex(b"hello"))),
+        "{first}"
+    );
+    assert!(first.contains("/BS << /S /S /W 1 >>"), "{first}");
+    assert!(
+        first.contains("/MK << /BC [1 0 0] /BG [1 1 1] >>"),
+        "{first}"
+    );
+    let form_id = objects
+        .iter()
+        .find_map(|(&id, body)| body.contains("/Subtype /Form").then_some(id))
+        .expect("appearance form object");
+    assert!(
+        first.contains(&format!("/AP << /N {form_id} 0 R >>")),
+        "{first}"
+    );
+    let aa = format!(
+        "/AA << /Bl << /S /JavaScript /JS {} >> /C << /S /JavaScript /JS {} >> /Fo << /S /JavaScript /JS {} >> >>",
+        pdf_hex(b"blur.field"),
+        pdf_hex(b"calculate.field"),
+        pdf_hex(b"focus.field")
+    );
+    assert!(first.contains(&aa), "{first}\nmissing {aa}");
+
+    let second = compact(&objects[&annotations[1]]);
+    assert!(second.contains("/Subtype /Widget"), "{second}");
+    assert!(
+        second.contains(&format!(
+            "/A << /S /ResetForm /Fields [ {} 0 R] /Flags 1 >>",
+            annotations[0]
+        )),
+        "{second}"
+    );
+    let third = compact(&objects[&annotations[2]]);
+    assert!(!third.contains(" /A "), "{third}");
+    assert!(third.contains("/Ff 1"), "{third}");
+    assert!(third.contains("/AS /Off"), "{third}");
+    assert!(
+        third.contains(&format!(
+            "/AA << /Bl << /S /JavaScript /JS {} >> >>",
+            pdf_hex(b"blur.check")
+        )),
+        "{third}"
+    );
+
+    let catalog = compact(
+        objects
+            .values()
+            .find(|body| body.contains("/Type /Catalog"))
+            .expect("catalog"),
+    );
+    for expected in [
+        format!(
+            "/Fields [ {} 0 R {} 0 R {} 0 R ]",
+            annotations[0], annotations[1], annotations[2]
+        ),
+        format!("/CO [ {} 0 R {} 0 R ]", annotations[1], annotations[0]),
+        format!("/DA {}", pdf_hex(b"/Helv 10 Tf 0 g")),
+        "/NeedAppearances true".into(),
+    ] {
+        assert!(catalog.contains(&expected), "{catalog}\nmissing {expected}");
+    }
+}
+
+#[test]
+fn pdfstartlink_widgets_validate_entries_actions_and_references() {
+    let base = "\\catcode123=1 \\catcode125=2 \\pdfoutput=1 \\pdfcompresslevel=0 \\pdfobjcompresslevel=0\n";
+    for (body, expected) in [
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype /Widget /Rect [0 0 1 1] /FT /Tx}\vrule width 1pt\pdfendlink}",
+            "PDF annotation /Rect is generated automatically",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype /Widget /Type /Widget /FT /Tx}\vrule width 1pt\pdfendlink}",
+            "PDF annotation /Type requires /Annot",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype /Widget /T (a) /T (b)}\vrule width 1pt\pdfendlink}",
+            "duplicate PDF dictionary key",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype /Widget /FT /Tx /AA << /Bogus << /S /ResetForm >> >>}\vrule width 1pt\pdfendlink}",
+            "unsupported PDF annotation /AA event /Bogus",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype /Widget /FT /Tx /AA << >>}\vrule width 1pt\pdfendlink}",
+            "PDF annotation /AA requires 1..=32 additional actions",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype /Widget /FT /Tx /AA 1}\vrule width 1pt\pdfendlink}",
+            "PDF annotation /AA requires a dictionary",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype /Widget /FT /Tx /A 1 1 R}\vrule width 1pt\pdfendlink}",
+            "PDF user action reference requires generation zero",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype /Widget /FT /Tx /AP 1 1 R}\vrule width 1pt\pdfendlink}",
+            "PDF object reference 1 1 R requires generation zero",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink attr{/Subtype /Link} user{/Subtype /Widget /FT /Tx}\vrule width 1pt\pdfendlink}",
+            "PDF link attribute /Subtype conflicts between attr and user",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink attr{/AA << /D << /S /ResetForm >> >>} user{/Subtype /Widget /AA << /Fo << /S /ResetForm >> >>}\vrule width 1pt\pdfendlink}",
+            "PDF link attribute /AA conflicts between attr and user",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/FT /Tx}\vrule width 1pt\pdfendlink}",
+            "expected /Subtype /Link and /A in PDF user action",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype /Widget /FT /Tx /A << /S /Bogus >>}\vrule width 1pt\pdfendlink}",
+            "unsupported PDF link action",
+        ),
+    ] {
+        let source = format!("{base}{body}\\end");
+        let error = execution_error(&source);
+        assert!(error.contains(expected), "{body}: {error}");
+    }
+
+    let dangling = format!(
+        "{base}\\shipout\\hbox{{\\pdfstartlink user{{/Subtype /Widget /FT /Tx /AP 99 0 R}}\\vrule width 1pt\\pdfendlink}}\\end"
+    );
+    let error = render_error(&dangling);
+    assert!(
+        error.contains("99 0 R") && error.contains("no emitted source object"),
+        "{error}"
+    );
+}

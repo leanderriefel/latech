@@ -197,6 +197,12 @@ impl JobBudget {
         if let Some(structure) = &link.structure {
             self.charge(structure.payload_len())?;
         }
+        if let Some(entries) = &link.entries {
+            self.charge(entries.encoded_size_bound())?;
+        }
+        for item in &link.additional_actions {
+            self.charge(item.event.len() + item.action.payload_len() + 2)?;
+        }
         if let Some(structure) = &link.action_structure {
             self.charge(structure.payload_len())?;
         }
@@ -508,6 +514,7 @@ impl State {
             self.reference_structure(structure.clone(), origin)?;
         }
         match &spec.link.target {
+            PdfLinkTarget::NoAction => {}
             PdfLinkTarget::GoTo(name) => {
                 self.reference(DestinationId::Named(Rc::clone(name)), origin)?
             }

@@ -653,12 +653,16 @@ impl TexEngine<'_> {
                     .merge_user(user)
                     .map_err(|message| self.source_map.error(origin, message))?;
             }
-            let Some(target) = attributes.target.take() else {
-                return Err(self
-                    .source_map
-                    .error(origin, "\\pdfstartlink user action requires /A"));
-            };
-            (target, None)
+            let target = attributes.target.take();
+            match (attributes.subtype, target) {
+                (_, Some(target)) => (target, None),
+                (Some(links::PdfLinkSubtype::Widget), None) => (PdfLinkTarget::NoAction, None),
+                (_, None) => {
+                    return Err(self
+                        .source_map
+                        .error(origin, "\\pdfstartlink user action requires /A"));
+                }
+            }
         } else {
             return Err(self.source_map.error(
                 origin,
@@ -719,5 +723,6 @@ fn outline_target(target: PdfLinkTarget) -> PdfOutlineTarget {
         PdfLinkTarget::ActionObject(_) => {
             unreachable!("direct action dictionaries never decode as indirect action objects")
         }
+        PdfLinkTarget::NoAction => unreachable!("outlines require an action target"),
     }
 }

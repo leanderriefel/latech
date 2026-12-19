@@ -65,9 +65,10 @@ pub use pdf_input::catalog as pdf_catalog;
 pub use pdf_input::links::{
     PdfAction, PdfActionStep, PdfActionStructureDestination, PdfDestinationKey,
     PdfJavaScriptAction, PdfJavaScriptSource, PdfLaunchOperation, PdfLaunchTarget, PdfLaunchWin,
-    PdfLink, PdfLinkTarget, PdfOcgStateChange, PdfOcgStateOperation, PdfOutline, PdfOutlineTarget,
-    PdfPageDestination, PdfRemoteDestination, PdfRemoteFile, PdfRemoteStructureDestination,
-    PdfRemoteTarget, PdfResetFormAction, PdfSetOcgStateAction, PdfUriTarget, PdfViewerAction,
+    PdfLink, PdfLinkSubtype, PdfLinkTarget, PdfOcgStateChange, PdfOcgStateOperation, PdfOutline,
+    PdfOutlineTarget, PdfPageDestination, PdfRemoteDestination, PdfRemoteFile,
+    PdfRemoteStructureDestination, PdfRemoteTarget, PdfResetFormAction, PdfSetOcgStateAction,
+    PdfUriTarget, PdfViewerAction,
 };
 pub use pdf_input::objects as pdf_objects;
 pub use pdf_input::{

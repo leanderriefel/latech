@@ -68,8 +68,9 @@ pub(super) fn append(
                 let (left, bottom) = point(*left, *bottom)?;
                 let (right, top) = point(*right, *top)?;
                 let target = LinkTarget::from_core(&link.target);
-                PdfMark::Link(Link {
+                PdfMark::Link(Box::new(Link {
                     rect: [left, bottom, right, top],
+                    subtype: link.subtype,
                     border: link.border,
                     color: link.color,
                     highlight: link.highlight,
@@ -80,10 +81,12 @@ pub(super) fn append(
                     structure: link.structure.clone(),
                     action_structure: link.action_structure.clone(),
                     action_next: link.action_next.clone(),
+                    entries: link.entries.clone(),
+                    additional_actions: link.additional_actions.clone(),
                     annotation: None,
                     // Only the first shipped segment owns the source number, even in copied boxes.
                     reserved_id: reserved_links.remove(&link.source_id),
-                })
+                }))
             }
             ShippedPdfMark::Annotation {
                 rect_sp: [left, top, right, bottom],

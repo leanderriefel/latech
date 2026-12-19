@@ -8,9 +8,9 @@ use latech_core::pdf_catalog::{CatalogKey, PdfCatalog};
 use latech_core::pdf_objects::{LiteralResource, PdfEntries, PdfObject};
 use latech_core::{
     CompileError, Origin, PdfAction, PdfActionStep, PdfActionStructureDestination,
-    PdfAnnotationAction, PdfLinkTarget, PdfObjectCompression, PdfRemoteDestination, PdfRemoteFile,
-    ShippedForm, ShippedItem, ShippedPage, ShippedPdfMark, ShippedPdfObject, SourceImage,
-    TexEngine,
+    PdfAnnotationAction, PdfLinkSubtype, PdfLinkTarget, PdfObjectCompression, PdfRemoteDestination,
+    PdfRemoteFile, ShippedForm, ShippedItem, ShippedPage, ShippedPdfMark, ShippedPdfObject,
+    SourceImage, TexEngine,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -193,22 +193,48 @@ impl SourceObjects {
         let mut annotations = BTreeSet::new();
         for page in engine.shipped_pages() {
             for mark in page.pdf_marks() {
-                let ShippedPdfMark::Annotation { annotation, .. } = mark else {
-                    continue;
-                };
-                annotations.insert(annotation.source_id);
-                for id in annotation.entries.references() {
-                    register_annotation_reference(id);
-                }
-                let mut action_refs = Vec::new();
-                if let Some(action) = &annotation.action {
-                    annotation_action_references(action, &mut action_refs);
-                }
-                for entry in &annotation.additional_actions {
-                    annotation_action_references(&entry.action, &mut action_refs);
-                }
-                for id in action_refs {
-                    register_annotation_reference(id);
+                match mark {
+                    ShippedPdfMark::Annotation { annotation, .. } => {
+                        annotations.insert(annotation.source_id);
+                        for id in annotation.entries.references() {
+                            register_annotation_reference(id);
+                        }
+                        let mut action_refs = Vec::new();
+                        if let Some(action) = &annotation.action {
+                            annotation_action_references(action, &mut action_refs);
+                        }
+                        for entry in &annotation.additional_actions {
+                            annotation_action_references(&entry.action, &mut action_refs);
+                        }
+                        for id in action_refs {
+                            register_annotation_reference(id);
+                        }
+                    }
+                    ShippedPdfMark::Link { link, .. } => {
+                        if link.subtype == PdfLinkSubtype::Widget {
+                            annotations.insert(link.source_id);
+                        }
+                        if let Some(entries) = &link.entries {
+                            for id in entries.references() {
+                                register_annotation_reference(id);
+                            }
+                        }
+                        let mut action_refs = Vec::new();
+                        target_references(&link.target, &mut action_refs);
+                        if let Some(structure) = &link.action_structure {
+                            action_structure_references(structure, &mut action_refs);
+                        }
+                        for step in &link.action_next {
+                            action_step_references(step, &mut action_refs);
+                        }
+                        for entry in &link.additional_actions {
+                            annotation_action_references(&entry.action, &mut action_refs);
+                        }
+                        for id in action_refs {
+                            register_annotation_reference(id);
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -289,9 +315,12 @@ fn annotation_action_references(action: &PdfAnnotationAction, out: &mut Vec<u32>
     }
 }
 
-fn action_references(action: &PdfAction, out: &mut Vec<u32>) {
-    match &action.target {
-        PdfLinkTarget::GoTo(_) | PdfLinkTarget::GoToNumber(_) | PdfLinkTarget::GoToPage(_) => {}
+fn target_references(target: &PdfLinkTarget, out: &mut Vec<u32>) {
+    match target {
+        PdfLinkTarget::NoAction
+        | PdfLinkTarget::GoTo(_)
+        | PdfLinkTarget::GoToNumber(_)
+        | PdfLinkTarget::GoToPage(_) => {}
         PdfLinkTarget::GoToSourcePage { source, .. } => out.push(*source),
         PdfLinkTarget::GoToDestinationObject(source) => out.push(*source),
         PdfLinkTarget::GoToRemote(remote) => {
@@ -321,17 +350,29 @@ fn action_references(action: &PdfAction, out: &mut Vec<u32>) {
         }
         PdfLinkTarget::ResetForm(action) => out.extend(action.fields.iter().copied()),
     }
+}
+
+fn action_structure_references(structure: &PdfActionStructureDestination, out: &mut Vec<u32>) {
+    match structure {
+        PdfActionStructureDestination::Inline { source, .. } => out.push(*source),
+        PdfActionStructureDestination::Object(source) => out.push(*source),
+    }
+}
+
+fn action_step_references(step: &PdfActionStep, out: &mut Vec<u32>) {
+    match step {
+        PdfActionStep::Inline(action) => action_references(action, out),
+        PdfActionStep::Object(source) => out.push(*source),
+    }
+}
+
+fn action_references(action: &PdfAction, out: &mut Vec<u32>) {
+    target_references(&action.target, out);
     if let Some(structure) = &action.structure {
-        match structure {
-            PdfActionStructureDestination::Inline { source, .. } => out.push(*source),
-            PdfActionStructureDestination::Object(source) => out.push(*source),
-        }
+        action_structure_references(structure, out);
     }
     for step in &action.next {
-        match step {
-            PdfActionStep::Inline(action) => action_references(action, out),
-            PdfActionStep::Object(source) => out.push(*source),
-        }
+        action_step_references(step, out);
     }
 }
 

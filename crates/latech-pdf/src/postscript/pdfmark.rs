@@ -189,8 +189,9 @@ impl Vm {
         };
         fields.finish()?;
         Ok((
-            PdfMark::Link(Link {
+            PdfMark::Link(Box::new(Link {
                 reserved_id: None,
+                subtype: latech_core::PdfLinkSubtype::Link,
                 flags: None,
                 rect,
                 border,
@@ -202,8 +203,10 @@ impl Vm {
                 structure: None,
                 action_structure: None,
                 action_next: Vec::new(),
+                entries: None,
+                additional_actions: Vec::new(),
                 annotation,
-            }),
+            })),
             bytes,
         ))
     }

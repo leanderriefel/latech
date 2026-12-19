@@ -1,7 +1,9 @@
 //! Decode supported PDF attributes into typed links. Raw dictionary fragments
 //! never reach the PDF writer.
 
+use super::annotations::{PdfAnnotationAdditionalAction, parse_additional_actions};
 use super::catalog::source_structure_destination;
+use super::objects::PdfEntries;
 use super::syntax::{Dictionary, SourceRef};
 use super::{Budget, PdfResult, Syntax, Value};
 use crate::pdf_catalog::StartView;
@@ -222,8 +224,25 @@ impl PdfAction {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PdfLinkSubtype {
+    Link,
+    Widget,
+}
+
+impl PdfLinkSubtype {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Link => "Link",
+            Self::Widget => "Widget",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum PdfLinkTarget {
+    /// A widget annotation without an `/A` entry.
+    NoAction,
     GoTo(Rc<[u8]>),
     GoToNumber(u32),
     GoToPage(PdfPageDestination),
@@ -246,6 +265,7 @@ pub enum PdfLinkTarget {
 impl PdfLinkTarget {
     pub(crate) fn payload_len(&self) -> usize {
         match self {
+            Self::NoAction => 0,
             Self::GoTo(name) => name.len(),
             Self::GoToNumber(number) => format!("num{number}").len(),
             Self::GoToPage(destination) => {
@@ -347,6 +367,7 @@ impl PdfViewerAction {
 #[derive(Clone, Debug)]
 pub struct PdfLink {
     pub source_id: u32,
+    pub subtype: PdfLinkSubtype,
     pub target: PdfLinkTarget,
     pub border: Option<[f64; 3]>,
     pub color: Option<[f64; 3]>,
@@ -357,6 +378,8 @@ pub struct PdfLink {
     pub structure: Option<PdfDestinationKey>,
     pub action_structure: Option<PdfActionStructureDestination>,
     pub action_next: Vec<PdfActionStep>,
+    pub entries: Option<PdfEntries>,
+    pub additional_actions: Vec<PdfAnnotationAdditionalAction>,
 }
 
 #[derive(Clone, Debug)]
@@ -460,6 +483,7 @@ fn flags(value: &Value) -> PdfResult<u32> {
 }
 
 pub(crate) struct LinkAttributes {
+    pub subtype: Option<PdfLinkSubtype>,
     pub target: Option<PdfLinkTarget>,
     pub border: Option<[f64; 3]>,
     pub color: Option<[f64; 3]>,
@@ -469,6 +493,8 @@ pub(crate) struct LinkAttributes {
     pub struct_parent: Option<u32>,
     pub action_structure: Option<PdfActionStructureDestination>,
     pub action_next: Vec<PdfActionStep>,
+    pub entries: Option<PdfEntries>,
+    pub additional_actions: Vec<PdfAnnotationAdditionalAction>,
 }
 
 impl LinkAttributes {
@@ -489,12 +515,33 @@ impl LinkAttributes {
             }
             Ok(())
         }
+        match (self.subtype, user.subtype) {
+            (Some(attr), Some(user)) if attr != user => {
+                return Err("PDF link attribute /Subtype conflicts between attr and user".into());
+            }
+            (None, Some(user)) => self.subtype = Some(user),
+            _ => {}
+        }
         merge(&mut self.border, user.border, "Border")?;
         merge(&mut self.color, user.color, "C")?;
         merge(&mut self.highlight, user.highlight, "H")?;
         merge(&mut self.flags, user.flags, "F")?;
         merge(&mut self.contents, user.contents, "Contents")?;
         merge(&mut self.struct_parent, user.struct_parent, "StructParent")?;
+        if user.entries.is_some() {
+            if self.entries.is_some() {
+                return Err(
+                    "PDF link attribute widget entries conflict between attr and user".into(),
+                );
+            }
+            self.entries = user.entries;
+        }
+        if !user.additional_actions.is_empty() {
+            if !self.additional_actions.is_empty() {
+                return Err("PDF link attribute /AA conflicts between attr and user".into());
+            }
+            self.additional_actions = user.additional_actions;
+        }
         if user.target.is_some() {
             if self.target.is_some() {
                 return Err("PDF link attribute /A conflicts between attr and user".into());
@@ -509,15 +556,19 @@ impl LinkAttributes {
 
 pub(crate) fn link_attributes(bytes: &[u8], budget: &mut Budget) -> PdfResult<LinkAttributes> {
     let attributes = Syntax::new(bytes, 0).attribute_entries(budget)?;
-    parse_link_attributes(attributes, "PDF link action reference", None)
+    parse_link_attributes(attributes, "PDF link action reference", None, false, budget)
 }
 
 fn parse_link_attributes(
     attributes: Dictionary<SourceRef>,
     action_reference_label: &str,
     invalid_action_message: Option<&'static str>,
+    allow_widget: bool,
+    budget: &mut Budget,
 ) -> PdfResult<LinkAttributes> {
+    let widget = allow_widget && attributes.is_name(b"Subtype", b"Widget");
     let mut link = LinkAttributes {
+        subtype: None,
         target: None,
         border: None,
         color: None,
@@ -527,11 +578,25 @@ fn parse_link_attributes(
         struct_parent: None,
         action_structure: None,
         action_next: Vec::new(),
+        entries: None,
+        additional_actions: Vec::new(),
     };
+    let mut widget_entries = Vec::new();
     for (name, value) in attributes.entries() {
         match (name.as_ref(), value) {
-            (b"Subtype", Value::Name(subtype)) if **subtype == *b"Link" => {}
+            (b"Subtype", Value::Name(subtype)) if **subtype == *b"Link" => {
+                link.subtype = Some(PdfLinkSubtype::Link);
+            }
+            (b"Subtype", Value::Name(subtype)) if widget && **subtype == *b"Widget" => {
+                link.subtype = Some(PdfLinkSubtype::Widget);
+            }
             (b"Type", Value::Name(kind)) if **kind == *b"Annot" => {}
+            (b"Type", _) => {
+                return Err("PDF annotation /Type requires /Annot".into());
+            }
+            (b"Rect", _) => {
+                return Err("PDF annotation /Rect is generated automatically".into());
+            }
             (b"Border", _) => {
                 let values = triple(value)?;
                 if values.iter().any(|&v| v < 0.) {
@@ -578,6 +643,12 @@ fn parse_link_attributes(
                     .unwrap_or("unsupported or repeated PDF link attribute /A")
                     .into());
             }
+            (b"AA", _) => {
+                link.additional_actions = parse_additional_actions(value)?;
+            }
+            _ if widget => {
+                widget_entries.push((name.clone(), value.clone()));
+            }
             _ => {
                 return Err(format!(
                     "unsupported or repeated PDF link attribute /{}",
@@ -585,6 +656,13 @@ fn parse_link_attributes(
                 ));
             }
         }
+    }
+    if !widget_entries.is_empty() {
+        link.entries = Some(PdfEntries::from_dictionary(
+            Dictionary::from_ordered(widget_entries),
+            None,
+            budget,
+        )?);
     }
     Ok(link)
 }
@@ -597,6 +675,7 @@ pub(crate) fn link(
 ) -> PdfLink {
     PdfLink {
         source_id,
+        subtype: attributes.subtype.unwrap_or(PdfLinkSubtype::Link),
         target,
         border: attributes.border,
         color: attributes.color,
@@ -607,6 +686,8 @@ pub(crate) fn link(
         structure,
         action_structure: attributes.action_structure,
         action_next: attributes.action_next,
+        entries: attributes.entries,
+        additional_actions: attributes.additional_actions,
     }
 }
 
@@ -615,15 +696,24 @@ pub(crate) fn user_action(bytes: &[u8], budget: &mut Budget) -> PdfResult<Option
     if annotation.entries().is_empty() {
         return Ok(None);
     }
-    if !annotation.is_name(b"Subtype", b"Link") || annotation.get(b"A").is_none() {
+    let subtype = if annotation.is_name(b"Subtype", b"Link") {
+        PdfLinkSubtype::Link
+    } else if annotation.is_name(b"Subtype", b"Widget") {
+        PdfLinkSubtype::Widget
+    } else {
+        return Err("expected /Subtype /Link and /A in PDF user action".into());
+    };
+    if subtype == PdfLinkSubtype::Link && annotation.get(b"A").is_none() {
         return Err("expected /Subtype /Link and /A in PDF user action".into());
     }
     let attributes = parse_link_attributes(
         annotation,
         "PDF user action reference",
         Some("missing /A dictionary in PDF user action"),
+        true,
+        budget,
     )?;
-    if attributes.target.is_none() {
+    if subtype == PdfLinkSubtype::Link && attributes.target.is_none() {
         return Err("expected /Subtype /Link and /A in PDF user action".into());
     }
     Ok(Some(attributes))
