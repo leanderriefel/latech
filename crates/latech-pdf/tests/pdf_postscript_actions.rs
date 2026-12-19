@@ -337,6 +337,98 @@ fn postscript_action_dictionaries_emit_bounded_actions_and_next_chains() {
 }
 
 #[test]
+fn postscript_gotor_actions_emit_remote_structure_destinations() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=0
+\shipout\hbox{\special{papersize=200bp,100bp}%
+\special{ps: mark /Dest (here) /Page 1 /View [/Fit] /DEST pdfmark}%
+\special{ps: mark /Rect [5 5 55 25] /Subtype /Link /Action << /S /GoToR /F (remote.pdf) /D (Target) /SD [(remote-id) /FitH 50] /NewWindow true >> /ANN pdfmark}%
+\special{ps: mark /Rect [5 30 55 45] /Subtype /Link /Action << /S /URI /URI (https://example.test/) /Next << /S /GoToR /F (next.pdf) /D [0 /Fit] /SD [(next-id) /XYZ 10 null 20] >> >> /ANN pdfmark}%
+\special{ps: mark /Title (Remote struct) /Action << /S /GoToR /F (outline.pdf) /D [2 /FitB] /SD [(outline-id) /FitR 0 0 10 10] /NewWindow false >> /OUT pdfmark}%
+}\end
+"#;
+    let pdf = render(source).expect("remote structure destinations render");
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let annotations = page_annotations(&objects, pages[0]);
+    assert_eq!(annotations.len(), 2);
+
+    let first = compact(&objects[&annotations[0]]);
+    let expected = compact(&format!(
+        "/A << /F {} /NewWindow true /S /GoToR /D {} /SD [{} /FitH 50] >>",
+        pdf_hex(b"remote.pdf"),
+        pdf_hex(b"Target"),
+        pdf_hex(b"remote-id")
+    ));
+    assert!(first.contains(&expected), "{first}");
+
+    let second = compact(&objects[&annotations[1]]);
+    let expected = compact(&format!(
+        "/A << /S /URI /URI {} /Next << /F {} /S /GoToR /D [0 /Fit] /SD [{} /XYZ 10 null 20] >> >>",
+        pdf_hex(b"https://example.test/"),
+        pdf_hex(b"next.pdf"),
+        pdf_hex(b"next-id")
+    ));
+    assert!(second.contains(&expected), "{second}");
+
+    let outline_root = parse_reference_after(catalog_object(&objects), "/Outlines ");
+    let first_outline = parse_reference_after(&objects[&outline_root], "/First ");
+    let outline = compact(&objects[&first_outline]);
+    let expected = compact(&format!(
+        "/A << /F {} /NewWindow false /S /GoToR /D [2 /FitB] /SD [{} /FitR 0 0 10 10] >>",
+        pdf_hex(b"outline.pdf"),
+        pdf_hex(b"outline-id")
+    ));
+    assert!(outline.contains(&expected), "{outline}");
+}
+
+#[test]
+fn postscript_gotor_structure_destinations_reject_malformed_inputs() {
+    let cases = [
+        (
+            "/SD (id)",
+            "pdfmark /GoToR action /SD requires an [identifier view] array",
+        ),
+        (
+            "/SD []",
+            "pdfmark /GoToR action /SD requires an identifier string and view",
+        ),
+        (
+            "/SD [/id /Fit]",
+            "pdfmark /GoToR action /SD requires a string identifier",
+        ),
+        (
+            "/SD [() /Fit]",
+            "pdfmark /GoToR action /SD identifier must not be empty",
+        ),
+        ("/SD [(id)]", "pdfmark /GoToR action /SD requires a view"),
+        (
+            "/SD [(id) /Bogus]",
+            "unsupported pdfmark /GoToR action /SD view /Bogus",
+        ),
+        (
+            "/SD [(id) /XYZ 1 2]",
+            "pdfmark /GoToR action /SD: PDF opening view has the wrong number of operands",
+        ),
+        (
+            "/SD [(id) /Fit] /NewWindow 1",
+            "pdfmark /GoToR action /NewWindow requires a boolean",
+        ),
+    ];
+    for (extra, expected) in cases {
+        reject(
+            &format!(
+                r"\special{{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /GoToR /F (o.pdf) /D (x) {extra} >> /ANN pdfmark}}%"
+            ),
+            expected,
+        );
+    }
+    reject(
+        r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /URI /URI (https://example.test/) /SD [(id) /Fit] >> /ANN pdfmark}%",
+        "unsupported pdfmark /URI action key /SD",
+    );
+}
+
+#[test]
 fn postscript_action_dictionaries_reject_malformed_and_out_of_bounds_inputs() {
     let cases = [
         (

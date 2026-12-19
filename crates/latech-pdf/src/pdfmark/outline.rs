@@ -44,6 +44,7 @@ impl MarkWriter {
                 },
                 structure: entry.structure.clone(),
                 action_structure: entry.action_structure.clone(),
+                named_action_structure: None,
                 action_has_type: false,
                 action_next: entry
                     .action_next
@@ -52,6 +53,7 @@ impl MarkWriter {
                     .map(ActionStep::Core)
                     .collect(),
                 count: entry.count,
+                validate_count: false,
                 color: entry.color,
                 flags: entry.flags,
                 structure_element: entry
@@ -81,7 +83,7 @@ struct Node {
     visible: i32,
 }
 
-fn hierarchy(entries: &[Outline]) -> Vec<Node> {
+fn hierarchy(entries: &[Outline]) -> Result<Vec<Node>, String> {
     let mut nodes = Vec::with_capacity(entries.len() + 1);
     nodes.push(Node::default());
     let mut parent = 0;
@@ -110,6 +112,14 @@ fn hierarchy(entries: &[Outline]) -> Vec<Node> {
             parent = nodes[parent].parent;
         }
     }
+    if nodes
+        .iter()
+        .skip(1)
+        .enumerate()
+        .any(|(index, node)| entries[index].validate_count && node.remaining != 0)
+    {
+        return Err("pdfmark /OUT /Count expects more child bookmarks".into());
+    }
     for i in (1..nodes.len()).rev() {
         if entries[i - 1].count < 0 {
             nodes[i].visible = -nodes[i].visible;
@@ -117,7 +127,7 @@ fn hierarchy(entries: &[Outline]) -> Vec<Node> {
         let parent = nodes[i].parent;
         nodes[parent].visible += 1 + nodes[i].visible.max(0);
     }
-    nodes
+    Ok(nodes)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -129,7 +139,7 @@ pub(super) fn write(
     destinations: &BTreeMap<Vec<u8>, Destination>,
     numeric_objects: &BTreeMap<u32, u32>,
     structure_destinations: &BTreeMap<PdfDestinationKey, u32>,
-    named_structure_elements: &BTreeMap<super::ObjectName, u32>,
+    named_targets: &BTreeMap<super::ObjectName, u32>,
     threads: &super::ThreadTable,
     objects: &crate::source_objects::NumberedObjects<'_>,
 ) -> Result<u32, String> {
@@ -139,7 +149,7 @@ pub(super) fn write(
     {
         pdf.require_version(crate::PdfVersion::V1_6, "PDF outline /SE")?;
     }
-    let nodes = hierarchy(entries);
+    let nodes = hierarchy(entries)?;
     let ids = (0..nodes.len())
         .map(|_| allocate_id(next))
         .collect::<Result<Vec<_>, _>>()?;
@@ -171,10 +181,12 @@ pub(super) fn write(
                 numeric_objects,
                 structure_id,
                 entry.action_structure.as_ref(),
+                entry.named_action_structure.as_ref(),
                 entry.action_has_type,
                 &entry.action_next,
                 threads,
                 objects,
+                named_targets,
             )?;
             if let Some(flags) = entry.flags {
                 put!(body, " /F {flags}");
@@ -198,7 +210,7 @@ pub(super) fn write(
                         body.extend_from_slice(b" >>");
                     }
                     OutlineStructureElement::Named(name) => {
-                        let id = named_structure_elements.get(name).ok_or_else(|| {
+                        let id = named_targets.get(name).ok_or_else(|| {
                             format!("undefined pdfmark outline /SE structure element {name}")
                         })?;
                         put!(body, " /SE {id} 0 R");

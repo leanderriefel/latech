@@ -946,7 +946,9 @@ or use the indirect object form emitted for hyperref's `pdfstartpage` and
 preserve page references and validated opening views. Bookmarks can also
 reference emitted structure elements through indirect or direct `/SE` forms;
 dvips `/OUT` pdfmarks can reference linked named structure elements with
-`/SE {name}`. A successful build alone cannot certify PDF/UA compliance.
+`/SE {name}`, nested `/Count` bookmarks, and local `/GoTo` action `/SD`
+arrays, while `/GoToR` actions support remote `/SD` identifier arrays. A
+successful build alone cannot certify PDF/UA compliance.
 
 Save this example as `tide.tex` and run `latech build tide.tex`.
 Use `pdfinfo -struct-text tide.pdf` to inspect the heading, paragraph,
@@ -1537,29 +1539,44 @@ positive and at most 14,400 big points.
 
 Inline `!` prologs execute in the bounded VM before page one. With `special.pro`
 and the ordinary color and backend resources, stock `hyperref` in dvips mode
-can emit internal links, HTTP/HTTPS/mailto links, named destinations, flat
-bookmarks, document metadata and opening views. A flat bookmark accepts a named
-`/Dest`, including the bookmark package's explicit `/Action /GoTo` form, and
-`/SE {name}` referencing a linked named `/StructElem` object. The backend
-accepts `/Fit` and `/XYZ` views and three-number annotation borders. Link
-annotations and flat bookmarks accept bounded inline action dictionaries for
-local `/GoTo`, `/URI`, `/Named`, `/GoToR`, `/Launch`, `/JavaScript` and article
-`/Thread` actions. Action dictionaries accept `/S` or `/Subtype` (not both),
-an optional `/Type /Action` preserved in the output, and `/Next` holding one
-action dictionary or an array of 1 through 64 action dictionaries with chains
-at most 16 action dictionaries deep; chained actions are written inline.
-`/GoTo` requires `/D` naming a destination declared by `/DEST`. `/URI` requires
-an ASCII HTTP, HTTPS or mailto `/URI` and accepts an optional boolean `/IsMap`.
-`/Named` accepts
-`GoToPage`, `GoBack`, `Find` and `GoForward` in `/N`. `/GoToR` requires a
-nonempty file string `/F` and `/D` as a destination name or a zero-based
-`[page-index view]` array, with an optional `/NewWindow` boolean. `/Launch`
-requires `/F` and accepts optional `/NewWindow` and a bounded `/Win` dictionary
-with optional nonempty `/F`, `/P` and `/O /Open|/Print`. `/JavaScript`
-requires a byte-string `/JS`. Unsupported action subtypes, other action keys,
-empty or malformed views, empty `/Next` arrays and other annotation actions
-remain rejected. Nested bookmarks, forms and `/SD` structure destinations in
-PostScript action dictionaries remain unsupported through PostScript pdfmark.
+can emit internal links, HTTP/HTTPS/mailto links, named destinations, nested
+bookmarks, document metadata and opening views. An `/OUT` bookmark accepts a
+named `/Dest`, including the bookmark package's explicit `/Action /GoTo`
+form, and `/SE {name}` referencing a linked named `/StructElem` object. Its
+optional signed 32-bit `/Count` gives the number of immediate child bookmarks
+in the following `/OUT` entries: positive counts open the parent, negative
+counts close it, and an omitted or zero count is a leaf. The PostScript writer
+validates that every declared child count is satisfied and emits the PDF outline hierarchy
+with `/First`, `/Last`, `/Next`, `/Prev`, `/Parent` and signed visible-descendant
+`/Count` records. `/C` or `/Color` supplies three RGB components in `0..1`,
+`/F` supplies nonnegative 32-bit outline flags, and combining `/C` with `/Color`
+is rejected. The backend accepts `/Fit` and `/XYZ` legacy view forms and
+three-number annotation borders. Link annotations and bookmarks accept bounded
+inline action dictionaries for local `/GoTo`, `/URI`, `/Named`, `/GoToR`,
+`/Launch`, `/JavaScript` and article `/Thread` actions. Action dictionaries
+accept `/S` or `/Subtype` (not both), an optional `/Type /Action` preserved in
+the output, and `/Next` holding one action dictionary or an array of 1 through
+64 action dictionaries with chains at most 16 action dictionaries deep;
+chained actions are written inline. `/GoTo` requires `/D` naming a destination
+declared by `/DEST` and accepts optional inline `/SD [{StructElem} view]`
+referencing a named `/StructElem` linked through `/StructTreeRoot` `/K`; the
+writer relocates it to the emitted structure element's indirect reference.
+`/URI` requires an ASCII HTTP, HTTPS or mailto `/URI` and accepts an optional
+boolean `/IsMap`. `/Named` accepts `GoToPage`, `GoBack`, `Find` and `GoForward`
+in `/N`. `/GoToR` requires a nonempty file string `/F` and `/D` as a
+destination name or a zero-based `[page-index view]` array, with optional
+`/NewWindow` boolean and optional remote structure destination `/SD
+[(identifier) view]` whose identifier is a nonempty byte string. Remote
+structure destinations and local `/SD` views use the standard opening-view
+grammar. `/Launch` requires `/F` and accepts optional `/NewWindow` and a
+bounded `/Win` dictionary with optional nonempty `/F`, `/P` and
+`/O /Open|/Print`. `/JavaScript` requires a byte-string `/JS`. Named `/SD`
+targets participate in the `/Next` chain grammar, require a catalog structure
+tree, and must be linked `/StructElem` objects. Unsupported action subtypes,
+other action keys, empty or malformed views, empty `/Next` arrays, malformed
+structure destinations and other non-link annotation actions remain rejected.
+PostScript forms, appearance streams and arbitrary actions remain unsupported
+through PostScript pdfmark.
 
 Article threads use `/ARTICLE` pdfmark beads with a required `/Title` byte
 string (1 through 255 bytes), a required four-number `/Rect`, and an optional
@@ -1577,7 +1594,7 @@ text metadata names (up to 64 bytes, excluding dictionaries as values) in the
 thread `/I` information dictionary; metadata on later beads is rejected.
 `/Action /Article` accepts `/Dest` as the thread title byte string or a
 nonnegative zero-based article index, plus an optional `/File` remote PDF file
-string. `/ANN` link annotations and flat `/OUT` bookmarks accept that article
+string. `/ANN` link annotations and `/OUT` bookmarks accept that article
 action, and also accept a `/Thread` action dictionary as
 `<< /Subtype /Thread /D ... [/F (file)] [/B bead] [/Next ...] >>` or the same
 form with `/S /Thread` and optional `/Type /Action` (preserved). Local title

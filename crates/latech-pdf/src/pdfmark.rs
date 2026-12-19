@@ -156,6 +156,7 @@ pub(super) struct Link {
     pub target: LinkTarget,
     pub structure: Option<PdfDestinationKey>,
     pub action_structure: Option<PdfActionStructureDestination>,
+    pub named_action_structure: Option<NamedActionStructure>,
     pub action_has_type: bool,
     pub action_next: Vec<ActionStep>,
     pub entries: Option<PdfEntries>,
@@ -171,7 +172,14 @@ pub(super) enum ActionStep {
 pub(super) struct ParsedAction {
     pub target: LinkTarget,
     pub has_type: bool,
+    pub named_action_structure: Option<NamedActionStructure>,
     pub next: Vec<ActionStep>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct NamedActionStructure {
+    pub target: ObjectName,
+    pub view: StartView,
 }
 
 pub(super) struct Annotation {
@@ -311,16 +319,19 @@ impl LinkTarget {
         numeric_objects: &BTreeMap<u32, u32>,
         structure_id: Option<u32>,
         action_structure: Option<&PdfActionStructureDestination>,
+        named_action_structure: Option<&NamedActionStructure>,
         action_has_type: bool,
         action_next: &[ActionStep],
         threads: &ThreadTable,
         objects: &crate::source_objects::NumberedObjects<'_>,
+        named_targets: &BTreeMap<ObjectName, u32>,
     ) -> Result<(), String> {
         match self {
             LinkTarget::NoAction => Err("PDF link annotation has no action target".into()),
             LinkTarget::Named(name) => {
                 if structure_id.is_some()
                     || action_structure.is_some()
+                    || named_action_structure.is_some()
                     || action_has_type
                     || !action_next.is_empty()
                 {
@@ -333,6 +344,7 @@ impl LinkTarget {
             LinkTarget::ActionObject(source) => {
                 if structure_id.is_some()
                     || action_structure.is_some()
+                    || named_action_structure.is_some()
                     || action_has_type
                     || !action_next.is_empty()
                 {
@@ -361,9 +373,11 @@ impl LinkTarget {
                     numeric_objects,
                     structure_id,
                     action_structure,
+                    named_action_structure,
                     action_next,
                     threads,
                     objects,
+                    named_targets,
                     &mut stack,
                     action_has_type,
                 )
@@ -381,12 +395,15 @@ fn write_action_fields(
     numeric_objects: &BTreeMap<u32, u32>,
     structure_id: Option<u32>,
     action_structure: Option<&PdfActionStructureDestination>,
+    named_action_structure: Option<&NamedActionStructure>,
+    named_targets: &BTreeMap<ObjectName, u32>,
     threads: &ThreadTable,
     objects: &crate::source_objects::NumberedObjects<'_>,
     has_type: bool,
 ) -> Result<(), String> {
     let require_no_structure = || {
-        if structure_id.is_some() || action_structure.is_some() {
+        if structure_id.is_some() || action_structure.is_some() || named_action_structure.is_some()
+        {
             Err("PDF structure destination requires a /GoTo link target".to_owned())
         } else {
             Ok(())
@@ -427,7 +444,14 @@ fn write_action_fields(
             }
             body.extend_from_slice(b" /S /GoTo /D ");
             string(body, name);
-            write_action_structure(body, structure_id, action_structure, objects)?;
+            write_action_structure(
+                body,
+                structure_id,
+                action_structure,
+                named_action_structure,
+                named_targets,
+                objects,
+            )?;
         }
         LinkTarget::GoToNumber(number) => {
             let id = numeric_objects
@@ -435,12 +459,26 @@ fn write_action_fields(
                 .ok_or_else(|| format!("undefined /GoTo numeric destination num{number}"))?;
             body.extend_from_slice(b" /S /GoTo /D ");
             put!(body, "{id} 0 R");
-            write_action_structure(body, structure_id, action_structure, objects)?;
+            write_action_structure(
+                body,
+                structure_id,
+                action_structure,
+                named_action_structure,
+                named_targets,
+                objects,
+            )?;
         }
         LinkTarget::GoToPage(destination) => {
             body.extend_from_slice(b" /S /GoTo /D ");
             write_pdf_page_destination(body, destination.index as usize, &destination.view, pages)?;
-            write_action_structure(body, structure_id, action_structure, objects)?;
+            write_action_structure(
+                body,
+                structure_id,
+                action_structure,
+                named_action_structure,
+                named_targets,
+                objects,
+            )?;
         }
         LinkTarget::GoToSourcePage { source, view } => {
             let index = objects.page_index(*source).ok_or_else(|| {
@@ -448,14 +486,28 @@ fn write_action_fields(
             })?;
             body.extend_from_slice(b" /S /GoTo /D ");
             write_pdf_page_destination(body, index, view, pages)?;
-            write_action_structure(body, structure_id, action_structure, objects)?;
+            write_action_structure(
+                body,
+                structure_id,
+                action_structure,
+                named_action_structure,
+                named_targets,
+                objects,
+            )?;
         }
         LinkTarget::GoToDestinationObject(source) => {
             validate_destination_object(*source, destinations, objects, "")?;
             let id = objects.resolve(*source)?;
             body.extend_from_slice(b" /S /GoTo /D ");
             put!(body, "{id} 0 R");
-            write_action_structure(body, structure_id, action_structure, objects)?;
+            write_action_structure(
+                body,
+                structure_id,
+                action_structure,
+                named_action_structure,
+                named_targets,
+                objects,
+            )?;
         }
         LinkTarget::GoToRemote(remote) => {
             require_no_structure()?;
@@ -630,6 +682,7 @@ fn write_action_dict(
     action_next: &[PdfActionStep],
     threads: &ThreadTable,
     objects: &crate::source_objects::NumberedObjects<'_>,
+    named_targets: &BTreeMap<ObjectName, u32>,
     stack: &mut BTreeSet<u32>,
     has_type: bool,
 ) -> Result<(), String> {
@@ -641,6 +694,8 @@ fn write_action_dict(
         numeric_objects,
         structure_id,
         action_structure,
+        None,
+        named_targets,
         threads,
         objects,
         has_type,
@@ -653,6 +708,7 @@ fn write_action_dict(
         numeric_objects,
         threads,
         objects,
+        named_targets,
         stack,
     )?;
     body.extend_from_slice(b" >>");
@@ -668,9 +724,11 @@ fn write_mark_action_dict(
     numeric_objects: &BTreeMap<u32, u32>,
     structure_id: Option<u32>,
     action_structure: Option<&PdfActionStructureDestination>,
+    named_action_structure: Option<&NamedActionStructure>,
     action_next: &[ActionStep],
     threads: &ThreadTable,
     objects: &crate::source_objects::NumberedObjects<'_>,
+    named_targets: &BTreeMap<ObjectName, u32>,
     stack: &mut BTreeSet<u32>,
     has_type: bool,
 ) -> Result<(), String> {
@@ -682,6 +740,8 @@ fn write_mark_action_dict(
         numeric_objects,
         structure_id,
         action_structure,
+        named_action_structure,
+        named_targets,
         threads,
         objects,
         has_type,
@@ -694,6 +754,7 @@ fn write_mark_action_dict(
         numeric_objects,
         threads,
         objects,
+        named_targets,
         stack,
     )?;
     body.extend_from_slice(b" >>");
@@ -804,6 +865,7 @@ fn write_action_next(
     numeric_objects: &BTreeMap<u32, u32>,
     threads: &ThreadTable,
     objects: &crate::source_objects::NumberedObjects<'_>,
+    named_targets: &BTreeMap<ObjectName, u32>,
     stack: &mut BTreeSet<u32>,
 ) -> Result<(), String> {
     if next.is_empty() {
@@ -819,6 +881,7 @@ fn write_action_next(
             numeric_objects,
             threads,
             objects,
+            named_targets,
             stack,
         );
     }
@@ -835,6 +898,7 @@ fn write_action_next(
             numeric_objects,
             threads,
             objects,
+            named_targets,
             stack,
         )?;
     }
@@ -851,6 +915,7 @@ fn write_action_step(
     numeric_objects: &BTreeMap<u32, u32>,
     threads: &ThreadTable,
     objects: &crate::source_objects::NumberedObjects<'_>,
+    named_targets: &BTreeMap<ObjectName, u32>,
     stack: &mut BTreeSet<u32>,
 ) -> Result<(), String> {
     match step {
@@ -870,6 +935,7 @@ fn write_action_step(
                 &action.next,
                 threads,
                 objects,
+                named_targets,
                 stack,
                 false,
             )
@@ -900,6 +966,7 @@ fn write_mark_action_next(
     numeric_objects: &BTreeMap<u32, u32>,
     threads: &ThreadTable,
     objects: &crate::source_objects::NumberedObjects<'_>,
+    named_targets: &BTreeMap<ObjectName, u32>,
     stack: &mut BTreeSet<u32>,
 ) -> Result<(), String> {
     if next.is_empty() {
@@ -915,6 +982,7 @@ fn write_mark_action_next(
             numeric_objects,
             threads,
             objects,
+            named_targets,
             stack,
         );
     }
@@ -931,6 +999,7 @@ fn write_mark_action_next(
             numeric_objects,
             threads,
             objects,
+            named_targets,
             stack,
         )?;
     }
@@ -947,6 +1016,7 @@ fn write_mark_action_step(
     numeric_objects: &BTreeMap<u32, u32>,
     threads: &ThreadTable,
     objects: &crate::source_objects::NumberedObjects<'_>,
+    named_targets: &BTreeMap<ObjectName, u32>,
     stack: &mut BTreeSet<u32>,
 ) -> Result<(), String> {
     match step {
@@ -958,6 +1028,7 @@ fn write_mark_action_step(
             numeric_objects,
             threads,
             objects,
+            named_targets,
             stack,
         ),
         ActionStep::PostScript(action) => write_mark_action_dict(
@@ -968,15 +1039,18 @@ fn write_mark_action_step(
             numeric_objects,
             None,
             None,
+            action.named_action_structure.as_ref(),
             &action.next,
             threads,
             objects,
+            named_targets,
             stack,
             action.has_type,
         ),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_annotation_action(
     out: &mut Vec<u8>,
     action: &PdfAnnotationAction,
@@ -985,6 +1059,7 @@ fn write_annotation_action(
     numeric_objects: &BTreeMap<u32, u32>,
     threads: &ThreadTable,
     objects: &crate::source_objects::NumberedObjects<'_>,
+    named_targets: &BTreeMap<ObjectName, u32>,
 ) -> Result<(), String> {
     match action {
         PdfAnnotationAction::Direct(action) => {
@@ -1004,6 +1079,7 @@ fn write_annotation_action(
                 &action.next,
                 threads,
                 objects,
+                named_targets,
                 &mut stack,
                 false,
             )
@@ -1024,6 +1100,7 @@ fn write_annotation_action(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_additional_actions(
     out: &mut Vec<u8>,
     actions: &[PdfAnnotationAdditionalAction],
@@ -1032,6 +1109,7 @@ fn write_additional_actions(
     numeric_objects: &BTreeMap<u32, u32>,
     threads: &ThreadTable,
     objects: &crate::source_objects::NumberedObjects<'_>,
+    named_targets: &BTreeMap<ObjectName, u32>,
 ) -> Result<(), String> {
     if actions.is_empty() {
         return Ok(());
@@ -1049,6 +1127,7 @@ fn write_additional_actions(
             numeric_objects,
             threads,
             objects,
+            named_targets,
         )?;
     }
     out.extend_from_slice(b" >>");
@@ -1355,13 +1434,30 @@ fn write_action_structure(
     body: &mut Vec<u8>,
     keyed: Option<u32>,
     direct: Option<&PdfActionStructureDestination>,
+    named: Option<&NamedActionStructure>,
+    named_targets: &BTreeMap<ObjectName, u32>,
     objects: &crate::source_objects::NumberedObjects<'_>,
 ) -> Result<(), String> {
-    if keyed.is_some() && direct.is_some() {
+    if usize::from(keyed.is_some()) + usize::from(direct.is_some()) + usize::from(named.is_some())
+        > 1
+    {
         return Err("PDF action combines conflicting structure destinations".into());
     }
     if let Some(id) = keyed {
         put!(body, " /SD {id} 0 R");
+        return Ok(());
+    }
+    if let Some(named) = named {
+        let id = named_targets.get(&named.target).copied().ok_or_else(|| {
+            format!(
+                "undefined pdfmark action /SD structure element {}",
+                named.target
+            )
+        })?;
+        body.extend_from_slice(b" /SD [");
+        put!(body, "{id} 0 R ");
+        body.extend_from_slice(named.view.encoded());
+        body.push(b']');
         return Ok(());
     }
     let Some(direct) = direct else {
@@ -1663,9 +1759,11 @@ pub(super) struct Outline {
     pub target: LinkTarget,
     pub structure: Option<PdfDestinationKey>,
     pub action_structure: Option<PdfActionStructureDestination>,
+    pub named_action_structure: Option<NamedActionStructure>,
     pub action_has_type: bool,
     pub action_next: Vec<ActionStep>,
     pub count: i32,
+    pub validate_count: bool,
     pub flags: Option<u32>,
     pub color: Option<[f64; 3]>,
     pub structure_element: Option<OutlineStructureElement>,
@@ -1707,6 +1805,23 @@ struct ArticleBeadMark {
     page_index: usize,
     rect: [f64; 4],
     bead: std::rc::Rc<PdfThreadBead>,
+}
+
+fn collect_action_step_targets(step: &ActionStep, targets: &mut BTreeSet<ObjectName>) {
+    if let ActionStep::PostScript(action) = step {
+        if let Some(structure) = &action.named_action_structure {
+            targets.insert(structure.target.clone());
+        }
+        for step in &action.next {
+            collect_action_step_targets(step, targets);
+        }
+    }
+}
+
+fn collect_action_targets(steps: &[ActionStep], targets: &mut BTreeSet<ObjectName>) {
+    for step in steps {
+        collect_action_step_targets(step, targets);
+    }
 }
 
 #[derive(Default)]
@@ -2124,6 +2239,46 @@ impl MarkWriter {
         for &number in self.numeric_destinations.keys() {
             numeric_objects.insert(number, allocate_id(next)?);
         }
+        let named_outline_structure_elements: BTreeSet<ObjectName> = self
+            .outlines
+            .iter()
+            .filter_map(|entry| match &entry.structure_element {
+                Some(OutlineStructureElement::Named(name)) => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut named_action_targets = BTreeSet::new();
+        for (_, entry) in &self.annotations {
+            if let AnnotationEntry::Link(link) = entry {
+                if let Some(structure) = &link.named_action_structure {
+                    named_action_targets.insert(structure.target.clone());
+                }
+                collect_action_targets(&link.action_next, &mut named_action_targets);
+            }
+        }
+        for outline in &self.outlines {
+            if let Some(structure) = &outline.named_action_structure {
+                named_action_targets.insert(structure.target.clone());
+            }
+            collect_action_targets(&outline.action_next, &mut named_action_targets);
+        }
+        let open_action_structure = self
+            .view
+            .open_action
+            .as_ref()
+            .and_then(OpenAction::structure_target)
+            .cloned();
+        let prepared_structure = self.structure.finish(
+            &mut pdf,
+            pages,
+            next,
+            &mut catalog,
+            open_action_structure.as_ref(),
+            &named_outline_structure_elements,
+            &named_action_targets,
+        )?;
+        let structure_id = prepared_structure.finish().structure_target;
+        let named_targets = prepared_structure.finish().named_targets.clone();
         let mut body = Vec::new();
         // Page /Annots arrays keep display order. Object bodies must be sequential.
         self.annotations.sort_unstable_by_key(|(id, _)| *id);
@@ -2192,6 +2347,7 @@ impl MarkWriter {
                     if matches!(link.target, LinkTarget::NoAction) {
                         if link.structure.is_some()
                             || link.action_structure.is_some()
+                            || link.named_action_structure.is_some()
                             || link.action_has_type
                             || !link.action_next.is_empty()
                         {
@@ -2219,10 +2375,12 @@ impl MarkWriter {
                             &numeric_objects,
                             structure_id,
                             link.action_structure.as_ref(),
+                            link.named_action_structure.as_ref(),
                             link.action_has_type,
                             &link.action_next,
                             &threads,
                             objects,
+                            &named_targets,
                         )?;
                     }
                     write_additional_actions(
@@ -2233,6 +2391,7 @@ impl MarkWriter {
                         &numeric_objects,
                         &threads,
                         objects,
+                        &named_targets,
                     )?;
                 }
                 AnnotationEntry::Generic(annotation) => {
@@ -2252,6 +2411,7 @@ impl MarkWriter {
                             &numeric_objects,
                             &threads,
                             objects,
+                            &named_targets,
                         )?;
                     }
                     for group in &annotation.annotation.additional_action_groups {
@@ -2263,6 +2423,7 @@ impl MarkWriter {
                             &numeric_objects,
                             &threads,
                             objects,
+                            &named_targets,
                         )?;
                     }
                     body.extend_from_slice(b" /Rect ");
@@ -2292,26 +2453,7 @@ impl MarkWriter {
             pdf.object(id, &body);
         }
 
-        let named_outline_structure_elements: BTreeSet<ObjectName> = self
-            .outlines
-            .iter()
-            .filter_map(|entry| match &entry.structure_element {
-                Some(OutlineStructureElement::Named(name)) => Some(name.clone()),
-                _ => None,
-            })
-            .collect();
-        let structure_finish = self.structure.finish(
-            &mut pdf,
-            pages,
-            next,
-            &mut catalog,
-            self.view
-                .open_action
-                .as_ref()
-                .and_then(OpenAction::structure_target),
-            &named_outline_structure_elements,
-        )?;
-        let structure_id = structure_finish.structure_target;
+        prepared_structure.write(&mut pdf, pages);
         if !explicit_metadata && let Some(uuid) = self.document_uuid {
             uuid.write_xmp(&mut pdf, &mut catalog, next)?;
         }
@@ -2339,7 +2481,7 @@ impl MarkWriter {
                 &self.destinations,
                 &numeric_objects,
                 &structure_destination_ids,
-                &structure_finish.outline_targets,
+                &named_targets,
                 &threads,
                 objects,
             )?;

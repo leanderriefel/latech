@@ -133,6 +133,7 @@ impl OpenAction {
                     &action.next,
                     threads,
                     objects,
+                    &BTreeMap::new(),
                     &mut stack,
                     *has_type,
                 )
@@ -221,6 +222,7 @@ impl GoToAction {
             numeric_objects,
             threads,
             objects,
+            &BTreeMap::new(),
             &mut stack,
         )?;
         out.extend_from_slice(b" >>");

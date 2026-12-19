@@ -3,9 +3,10 @@ use crate::{
     MAX_PAGE_POINTS,
     pdfmark::{
         ActionStep, ArticleAction, ArticleDestination, Destination, DocumentView, Link, LinkTarget,
-        NamedAnnotation, OpenAction, Outline, OutlineStructureElement, PageMode, ParsedAction,
-        PdfMark, RemoteDestination, RemoteFile, RemoteTarget, SourcePdfMarks, View, date::PdfDate,
-        structure::AttachmentInputs, text::PdfTextString,
+        NamedActionStructure, NamedAnnotation, OpenAction, Outline, OutlineStructureElement,
+        PageMode, ParsedAction, PdfMark, RemoteDestination, RemoteFile, RemoteStructureDestination,
+        RemoteTarget, SourcePdfMarks, View, date::PdfDate, structure::AttachmentInputs,
+        text::PdfTextString,
     },
 };
 use latech_core::pdf_objects::PdfEntries;
@@ -190,33 +191,45 @@ impl Vm {
         let action = fields.0.remove("Action");
         let dest = fields.0.remove("Dest");
         let file = fields.0.remove("File");
-        let (target, action_has_type, action_next, bytes) = match (dest, action) {
-            (Some(value), None) => {
-                if file.is_some() {
-                    return Err("/ANN pdfmark /File requires /Action /Article".into());
-                }
-                let name = self.destination_name(value)?;
-                let len = name.len();
-                (LinkTarget::Named(name), false, Vec::new(), len)
-            }
-            (dest, Some(value)) => {
-                if matches!(&value, Value::Name(name, false) if name.as_ref() == "Article") {
-                    let dest = dest.ok_or("/ANN pdfmark /Action /Article requires /Dest")?;
-                    let (action, bytes) =
-                        self.article_action_from_dest(dest, file, "/ANN pdfmark /Action /Article")?;
-                    (LinkTarget::Article(action), false, Vec::new(), bytes)
-                } else {
-                    if dest.is_some() || file.is_some() {
-                        return Err("/ANN pdfmark requires exactly one of /Dest and /Action".into());
+        let (target, action_has_type, action_next, named_action_structure, bytes) =
+            match (dest, action) {
+                (Some(value), None) => {
+                    if file.is_some() {
+                        return Err("/ANN pdfmark /File requires /Action /Article".into());
                     }
-                    let (action, bytes) = self.action_dictionary(value)?;
-                    (action.target, action.has_type, action.next, bytes)
+                    let name = self.destination_name(value)?;
+                    let len = name.len();
+                    (LinkTarget::Named(name), false, Vec::new(), None, len)
                 }
-            }
-            (None, None) => {
-                return Err("/ANN pdfmark requires exactly one of /Dest and /Action".into());
-            }
-        };
+                (dest, Some(value)) => {
+                    if matches!(&value, Value::Name(name, false) if name.as_ref() == "Article") {
+                        let dest = dest.ok_or("/ANN pdfmark /Action /Article requires /Dest")?;
+                        let (action, bytes) = self.article_action_from_dest(
+                            dest,
+                            file,
+                            "/ANN pdfmark /Action /Article",
+                        )?;
+                        (LinkTarget::Article(action), false, Vec::new(), None, bytes)
+                    } else {
+                        if dest.is_some() || file.is_some() {
+                            return Err(
+                                "/ANN pdfmark requires exactly one of /Dest and /Action".into()
+                            );
+                        }
+                        let (action, bytes) = self.action_dictionary(value)?;
+                        (
+                            action.target,
+                            action.has_type,
+                            action.next,
+                            action.named_action_structure,
+                            bytes,
+                        )
+                    }
+                }
+                (None, None) => {
+                    return Err("/ANN pdfmark requires exactly one of /Dest and /Action".into());
+                }
+            };
         fields.finish()?;
         Ok((
             PdfMark::Link(Box::new(Link {
@@ -232,6 +245,7 @@ impl Vm {
                 struct_parent: None,
                 structure: None,
                 action_structure: None,
+                named_action_structure,
                 action_has_type,
                 action_next,
                 entries: None,
@@ -278,7 +292,7 @@ impl Vm {
                 true
             }
         };
-        let (target, bytes) = match subtype {
+        let (target, bytes, named_action_structure) = match subtype {
             "Thread" => {
                 check_action_keys(
                     fields,
@@ -294,14 +308,27 @@ impl Vm {
                     action.bead = Some(bead_index(value, "pdfmark /Thread action /B")?);
                 }
                 let bead_bytes = usize::from(action.bead.is_some()) * 12;
-                (LinkTarget::Article(action), bytes + bead_bytes)
+                (LinkTarget::Article(action), bytes + bead_bytes, None)
             }
             "GoTo" => {
-                check_action_keys(fields, subtype, &["S", "Subtype", "Type", "D", "Next"])?;
+                check_action_keys(
+                    fields,
+                    subtype,
+                    &["S", "Subtype", "Type", "D", "SD", "Next"],
+                )?;
                 let dest = fields.get("D").ok_or("pdfmark /GoTo action requires /D")?;
                 let name = self.destination_name(dest)?;
-                let bytes = name.len();
-                (LinkTarget::GoTo(name), bytes)
+                let structure = fields
+                    .get("SD")
+                    .map(|value| {
+                        self.action_structure_destination(value, "pdfmark /GoTo action /SD")
+                    })
+                    .transpose()?;
+                let structure_bytes = structure.as_ref().map_or(0, |structure| {
+                    structure.target.len() + structure.view.encoded().len() + 32
+                });
+                let bytes = name.len() + structure_bytes;
+                (LinkTarget::GoTo(name), bytes, structure)
             }
             "URI" => {
                 check_action_keys(
@@ -334,6 +361,7 @@ impl Vm {
                         is_map,
                     }),
                     len + 32,
+                    None,
                 )
             }
             "Named" => {
@@ -348,27 +376,37 @@ impl Vm {
                         return Err(format!("unsupported pdfmark /Named action /{other}"));
                     }
                 };
-                (LinkTarget::Viewer(action), 32)
+                (LinkTarget::Viewer(action), 32, None)
             }
             "GoToR" => {
                 check_action_keys(
                     fields,
                     subtype,
-                    &["S", "Subtype", "Type", "F", "D", "NewWindow", "Next"],
+                    &["S", "Subtype", "Type", "F", "D", "SD", "NewWindow", "Next"],
                 )?;
                 let file = self.action_file(fields.get("F"), "/GoToR action")?;
                 let dest = fields.get("D").ok_or("pdfmark /GoToR action requires /D")?;
                 let (destination, dest_bytes) = self.remote_destination(dest)?;
+                let structure = fields
+                    .get("SD")
+                    .map(|value| {
+                        self.remote_structure_destination(value, "pdfmark /GoToR action /SD")
+                    })
+                    .transpose()?;
+                let structure_bytes = structure.as_ref().map_or(0, |structure| {
+                    structure.id.len() + structure.view.encoded().len() + 32
+                });
                 let new_window = optional_bool(fields, "NewWindow", "/GoToR action")?;
-                let bytes = file.len() + dest_bytes + 64;
+                let bytes = file.len() + dest_bytes + structure_bytes + 64;
                 (
                     LinkTarget::GoToRemote(RemoteTarget {
                         file: RemoteFile::Direct(file),
                         destination,
                         new_window,
-                        structure: None,
+                        structure,
                     }),
                     bytes,
+                    None,
                 )
             }
             "Launch" => {
@@ -394,6 +432,7 @@ impl Vm {
                         win,
                     }),
                     bytes,
+                    None,
                 )
             }
             "JavaScript" => {
@@ -408,6 +447,7 @@ impl Vm {
                         script: PdfJavaScriptSource::String(Rc::from(bytes)),
                     }),
                     len + 32,
+                    None,
                 )
             }
             other => {
@@ -422,6 +462,7 @@ impl Vm {
             ParsedAction {
                 target,
                 has_type,
+                named_action_structure,
                 next,
             },
             bytes.saturating_add(next_bytes),
@@ -472,18 +513,66 @@ impl Vm {
         }
     }
 
+    fn remote_structure_destination(
+        &self,
+        value: &Value,
+        context: &str,
+    ) -> Result<RemoteStructureDestination, String> {
+        let values = self
+            .pdfmark_array(value)
+            .map_err(|_| format!("{context} requires an [identifier view] array"))?;
+        let Some((identifier, operands)) = values.split_first() else {
+            return Err(format!("{context} requires an identifier string and view"));
+        };
+        let id = match identifier {
+            Value::String(..) => self.pdfmark_string(identifier)?.to_vec(),
+            _ => return Err(format!("{context} requires a string identifier")),
+        };
+        if id.is_empty() {
+            return Err(format!("{context} identifier must not be empty"));
+        }
+        let view = self.start_view_for(operands, context)?;
+        Ok(RemoteStructureDestination { id, view })
+    }
+
+    fn action_structure_destination(
+        &self,
+        value: &Value,
+        context: &str,
+    ) -> Result<NamedActionStructure, String> {
+        let values = self
+            .pdfmark_array(value)
+            .map_err(|_| format!("{context} requires a [{{StructElem}} view] array"))?;
+        let Some((target, operands)) = values.split_first() else {
+            return Err(format!("{context} requires a structure element and view"));
+        };
+        let target = self
+            .structure_object_name(target)
+            .map_err(|_| format!("{context} requires a {{name}} structure element reference"))?;
+        let view = self.start_view_for(operands, context)?;
+        Ok(NamedActionStructure { target, view })
+    }
+
     fn start_view(&self, values: &[Value]) -> Result<latech_core::pdf_catalog::StartView, String> {
+        self.start_view_for(values, "pdfmark page destination")
+    }
+
+    fn start_view_for(
+        &self,
+        values: &[Value],
+        context: &str,
+    ) -> Result<latech_core::pdf_catalog::StartView, String> {
         let Some((kind, operands)) = values.split_first() else {
-            return Err("pdfmark page destination requires a view".into());
+            return Err(format!("{context} requires a view"));
         };
         let Value::Name(kind, false) = kind else {
-            return Err("pdfmark page destination requires a literal view name".into());
+            return Err(format!("{context} requires a literal view name"));
         };
         if !matches!(
             kind.as_ref(),
             "Fit" | "FitB" | "FitH" | "FitV" | "FitBH" | "FitBV" | "XYZ" | "FitR"
         ) {
-            return Err(format!("unsupported pdfmark page destination view /{kind}"));
+            return Err(format!("unsupported {context} view /{kind}"));
         }
         let mut coords = Vec::with_capacity(operands.len());
         for operand in operands {
@@ -492,14 +581,12 @@ impl Vm {
                 Value::Int(number) => Some(*number as f64),
                 Value::Real(number) => Some(*number),
                 _ => {
-                    return Err(
-                        "pdfmark page destination view operands must be numbers or null".into(),
-                    );
+                    return Err(format!("{context} view operands must be numbers or null"));
                 }
             });
         }
         latech_core::pdf_catalog::StartView::from_pdf_view(kind, &coords)
-            .map_err(|detail| format!("pdfmark page destination: {detail}"))
+            .map_err(|detail| format!("{context}: {detail}"))
     }
 
     fn launch_win(&self, fields: &BTreeMap<Rc<str>, Value>) -> Result<PdfLaunchWin, String> {
@@ -768,13 +855,34 @@ impl Vm {
     }
 
     fn outline(&self, mut fields: Fields<'_>) -> Result<(PdfMark, usize), String> {
-        if fields
+        let count = match fields.0.remove("Count") {
+            None => 0,
+            Some(Value::Int(count)) => *count,
+            Some(_) => return Err("pdfmark /OUT /Count requires a 32-bit integer".into()),
+        };
+        let color = match (fields.0.remove("C"), fields.0.remove("Color")) {
+            (Some(_), Some(_)) => {
+                return Err("pdfmark /OUT cannot combine /C and /Color".into());
+            }
+            (Some(value), None) | (None, Some(value)) => {
+                let rgb = self.numeric_array(value)?;
+                if rgb.into_iter().any(|n| !(0.0..=1.0).contains(&n)) {
+                    return Err("pdfmark /Color components must be in 0..1".into());
+                }
+                Some(rgb)
+            }
+            (None, None) => None,
+        };
+        let flags: Option<u32> = fields
             .0
-            .remove("Count")
-            .is_some_and(|count| *count != Value::Int(0))
-        {
-            return Err("unsupported /OUT pdfmark subtree: expected /Count 0".into());
-        }
+            .remove("F")
+            .map(|value| match value {
+                Value::Int(flags) => u32::try_from(*flags).map_err(|_| {
+                    "pdfmark /OUT /F requires a nonnegative 32-bit integer".to_string()
+                }),
+                _ => Err("pdfmark /OUT /F requires a nonnegative 32-bit integer".to_string()),
+            })
+            .transpose()?;
         let action = fields.0.remove("Action");
         let dest = fields.0.remove("Dest");
         let file = fields.0.remove("File");
@@ -789,21 +897,23 @@ impl Vm {
             })
             .transpose()?;
         fields.finish()?;
-        let (target, action_has_type, action_next, target_bytes) = match (action, dest) {
+        let (target, action_has_type, action_next, named_action_structure, target_bytes) = match (
+            action, dest,
+        ) {
             (None, Some(value)) => {
                 if file.is_some() {
                     return Err("/OUT pdfmark /File requires /Action /Article".into());
                 }
                 let target = self.destination_name(value)?;
                 let len = target.len();
-                (LinkTarget::Named(target), false, Vec::new(), len)
+                (LinkTarget::Named(target), false, Vec::new(), None, len)
             }
             (Some(action), dest) => {
                 if matches!(&action, Value::Name(name, false) if name.as_ref() == "Article") {
                     let dest = dest.ok_or("/OUT pdfmark /Action /Article requires /Dest")?;
                     let (action, bytes) =
                         self.article_action_from_dest(dest, file, "/OUT pdfmark /Action /Article")?;
-                    (LinkTarget::Article(action), false, Vec::new(), bytes)
+                    (LinkTarget::Article(action), false, Vec::new(), None, bytes)
                 } else if matches!(&action, Value::Name(name, false) if name.as_ref() == "GoTo") {
                     if file.is_some() {
                         return Err("/OUT pdfmark /File requires /Action /Article".into());
@@ -811,7 +921,7 @@ impl Vm {
                     let dest = dest.ok_or("pdfmark requires /Dest")?;
                     let target = self.destination_name(dest)?;
                     let len = target.len();
-                    (LinkTarget::Named(target), false, Vec::new(), len)
+                    (LinkTarget::Named(target), false, Vec::new(), None, len)
                 } else if let Value::Dict(_) = &action {
                     if dest.is_some() || file.is_some() {
                         return Err(
@@ -820,12 +930,18 @@ impl Vm {
                         );
                     }
                     let (action, bytes) = self.action_dictionary(action)?;
-                    (action.target, action.has_type, action.next, bytes)
+                    (
+                        action.target,
+                        action.has_type,
+                        action.next,
+                        action.named_action_structure,
+                        bytes,
+                    )
                 } else {
                     return Err(
-                        "unsupported /OUT pdfmark action: expected /GoTo, /Article or an action dictionary"
-                            .into(),
-                    );
+                            "unsupported /OUT pdfmark action: expected /GoTo, /Article or an action dictionary"
+                                .into(),
+                        );
                 }
             }
             (None, None) => return Err("pdfmark requires /Dest".into()),
@@ -834,18 +950,21 @@ impl Vm {
             Some(OutlineStructureElement::Named(name)) => name.len(),
             _ => 0,
         };
-        let bytes = title.len() + target_bytes + structure_bytes;
+        let attribute_bytes = usize::from(color.is_some()) * 40 + usize::from(flags.is_some()) * 16;
+        let bytes = title.len() + target_bytes + structure_bytes + attribute_bytes;
         Ok((
             PdfMark::Outline(Outline {
                 title,
                 target,
                 structure: None,
                 action_structure: None,
+                named_action_structure,
                 action_has_type,
                 action_next,
-                count: 0,
-                flags: None,
-                color: None,
+                count,
+                validate_count: true,
+                flags,
+                color,
                 structure_element,
             }),
             bytes,

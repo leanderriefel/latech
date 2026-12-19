@@ -80,6 +80,7 @@ pub(super) fn append(
                     struct_parent: link.struct_parent,
                     structure: link.structure.clone(),
                     action_structure: link.action_structure.clone(),
+                    named_action_structure: None,
                     action_has_type: false,
                     action_next: link
                         .action_next
