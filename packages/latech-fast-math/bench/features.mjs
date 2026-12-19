@@ -3723,6 +3723,74 @@ expectError(String.raw`\Set^2`, "Expected a math argument", 4);
 expectError(String.raw`\set^2`, "Expected a math argument", 4);
 expectError(String.raw`\Set\sqrt{x}`, "Expected a math argument", 4);
 
+expectMath(String.raw`\frac\displaystyle{b}`,
+  '<mfrac><mstyle scriptlevel="0" displaystyle="true"></mstyle>' +
+  "<mrow><mi>b</mi></mrow></mfrac>");
+expectMath(String.raw`\frac\tiny{b}`,
+  '<mfrac><mstyle mathsize="0.5em"></mstyle><mrow><mi>b</mi></mrow></mfrac>');
+expectMath(String.raw`\hat\tiny`,
+  '<mover accent="true"><mstyle mathsize="0.5em"></mstyle>' +
+  '<mo stretchy="false">^</mo></mover>');
+expectMath(String.raw`\mathbf\displaystyle`,
+  '<mstyle scriptlevel="0" displaystyle="true"></mstyle>');
+expectMath(String.raw`\text\displaystyle`,
+  '<mstyle scriptlevel="0" displaystyle="true"></mstyle>');
+expectMath(String.raw`\text\rm`, "<mrow></mrow>");
+expectMath(String.raw`\text\tiny`, '<mstyle mathsize="0.5em"></mstyle>');
+expectMath(String.raw`\text\Huge`, '<mstyle mathsize="2.488em"></mstyle>');
+expectMath(String.raw`\text\enskip`, '<mspace width="0.5em"></mspace>');
+expectMath(String.raw`\text\negmedspace`, "<mtext>\u205f\u2063</mtext>");
+expectMath(String.raw`\text\negthickspace`, '<mspace width="-0.277em"></mspace>');
+expectMath(String.raw`\text\,`, "<mtext>\u2009</mtext>");
+expectMath(String.raw`\text\vdots`,
+  '<mrow><mtext>⋮</mtext><mpadded height="0em" voffset="0em">' +
+  '<mspace mathbackground="black" width="0em" height="1.5em"></mspace></mpadded></mrow>');
+expectMath(String.raw`\textbf\tiny`, '<mstyle mathsize="0.5em"></mstyle>');
+expectMath(String.raw`\fbox\tiny`,
+  '<menclose notation="box"><mstyle scriptlevel="0" displaystyle="false">' +
+  '<mstyle mathsize="0.5em"></mstyle></mstyle></menclose>');
+expectMath(String.raw`\text{a\boxed{x}b}`,
+  '<mrow><mtext>a</mtext><menclose notation="box">' +
+  '<mstyle scriptlevel="0" displaystyle="false"><mstyle scriptlevel="0" ' +
+  'displaystyle="true"><mi>x</mi></mstyle></mstyle></menclose><mtext>b</mtext></mrow>');
+expectMath(String.raw`\text{a\textbf\,b}`,
+  '<mrow><mtext>a</mtext><mtext>\u2009</mtext><mtext>b</mtext></mrow>');
+expectMath(String.raw`\tiny\:`,
+  '<mstyle mathsize="0.5em"><mspace width="0.3271em"></mspace></mstyle>');
+expectMath(String.raw`x^{\:}`,
+  '<msup><mi>x</mi><mrow><mtext>\u2005</mtext></mrow></msup>');
+expectMath(String.raw`\Set\substack`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" ' +
+  'lspace="0" rspace="0">{</mo><mtext>\u2005</mtext><mtable scriptlevel="1" ' +
+  'displaystyle="false" style="border-spacing:0 0.1em"><mtr><mtd style="padding:0;' +
+  'height:0.7em"><mspace width="0.2602em"></mspace></mtd></mtr></mtable>' +
+  '<mo fence="true" stretchy="true" symmetric="true" form="postfix" lspace="0" ' +
+  'rspace="0">}</mo></mrow>');
+expectMath(String.raw`\Set\tiny x`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" ' +
+  'lspace="0" rspace="0">{</mo><mtext>\u2005</mtext><mstyle mathsize="0.5em">' +
+  '<mspace width="0.3271em"></mspace></mstyle><mo fence="true" stretchy="true" ' +
+  'symmetric="true" form="postfix" lspace="0" rspace="0">}</mo></mrow><mi>x</mi>');
+expectMath(String.raw`\bra@set{\{}{\mid}{}{\}}\frac12`,
+  '<mo stretchy="false" lspace="0" rspace="0">{</mo><mfrac>' +
+  '<mo stretchy="false" lspace="0" rspace="0">}</mo><mn>1</mn></mfrac><mn>2</mn>');
+expectMath(String.raw`\substack\relax`,
+  '<mtable scriptlevel="1" displaystyle="false" style="border-spacing:0 0.1em"></mtable>');
+expectMath(String.raw`\frac\verb|a|{b}`,
+  '<mfrac><mtext mathvariant="monospace">a</mtext><mrow><mi>b</mi></mrow></mfrac>');
+expectMath(String.raw`\operatorname\verb|a|`,
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">a</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectError(String.raw`\@braketbar`, "Unsupported command \\@braketbar", 0);
+expectError(String.raw`\@braketmed`, "Unsupported command \\@braketmed", 0);
+expectError(String.raw`\Set\mathop x`, "Expected a math argument", 4);
+expectError(String.raw`\sqrt\displaystyle`,
+  "Expected a grouped argument for a declaration", 5);
+expectError(String.raw`x^\displaystyle`,
+  "Expected a grouped argument for a declaration", 2);
+expectError(String.raw`\text{\r\Huge}`, "Expected a text argument", 8);
+expectError(String.raw`\text\kern1pt`, "Unsupported text command \\kern", 5);
+
 const internalSymbolNames = [
   "@gvertneqq", "@lvertneqq", "@ngeqq", "@ngeqslant", "@nleqq", "@nleqslant",
   "@not", "@nshortmid", "@nshortparallel", "@nsubseteqq", "@nsupseteqq",
@@ -5588,6 +5656,165 @@ const operatorNameTextControlErrorParityCases = [
   ["\\operatorname{a\\i b}", false], ["\\operatorname{\\textdegree x}", true],
 ];
 
+const declarationArgumentParityCases = [];
+{
+  const declarations = [
+    "\\displaystyle", "\\textstyle", "\\scriptstyle", "\\scriptscriptstyle",
+    "\\rm", "\\sf", "\\tt", "\\bf", "\\it", "\\cal",
+    "\\tiny", "\\sixptsize", "\\scriptsize", "\\footnotesize", "\\small", "\\normalsize",
+    "\\large", "\\Large", "\\LARGE", "\\huge", "\\Huge",
+  ];
+  const contexts = [
+    (d) => "\\frac" + d + "{b}", (d) => "\\frac" + d + "12",
+    (d) => "\\dfrac" + d + "{b}", (d) => "\\tfrac" + d + "{b}",
+    (d) => "\\binom" + d + "{b}", (d) => "\\sqrt[3]" + d,
+    (d) => "\\hat" + d, (d) => "\\overline" + d,
+    (d) => "\\underline" + d, (d) => "\\mathbf" + d,
+    (d) => "\\mathrm" + d, (d) => "\\boldsymbol" + d,
+    (d) => "\\text" + d, (d) => "\\textbf" + d,
+    (d) => "\\textcolor{red}" + d, (d) => "\\boxed" + d,
+    (d) => "\\cancel" + d, (d) => "\\overset" + d + "{b}",
+    (d) => "\\overset{a}" + d, (d) => "\\underset" + d + "{b}",
+    (d) => "\\stackrel" + d + "{b}", (d) => "\\operatorname" + d,
+    (d) => "\\operatorname{" + d + "}", (d) => "\\phantom" + d,
+    (d) => "\\smash" + d, (d) => "\\colorbox{yellow}" + d,
+    (d) => "\\fcolorbox{red}{blue}" + d, (d) => "\\fbox" + d,
+    (d) => "\\angl" + d, (d) => "\\raisebox{2pt}" + d,
+    (d) => "\\reflectbox" + d, (d) => "\\mathllap" + d,
+    (d) => "\\xrightarrow" + d, (d) => "\\xleftarrow" + d,
+    (d) => "\\html@mathml" + d + "{b}",
+    (d) => "\\html@mathml{a}" + d,
+    (d) => "\\@binrel" + d + "{b}", (d) => "\\@binrel{a}" + d,
+    (d) => "\\substack" + d, (d) => "\\pmb" + d,
+    (d) => "\\vcenter" + d, (d) => "\\acute" + d,
+    (d) => "\\widecheck" + d, (d) => "\\overbracket" + d,
+  ];
+  for (const context of contexts) {
+    for (const declaration of declarations) declarationArgumentParityCases.push(context(declaration));
+  }
+}
+
+const textSingleTokenParityCases = [];
+{
+  const commands = [
+    "\\,", "\\:", "\\;", "\\!", "\\>", "\\enspace", "\\enskip", "\\negmedspace",
+    "\\negthickspace", "\\quad", "\\qquad", "\\displaystyle", "\\scriptstyle",
+    "\\rm", "\\bf", "\\tiny", "\\Huge", "\\vdots",
+  ];
+  const wrappers = [
+    (c) => "\\text" + c, (c) => "\\textrm" + c, (c) => "\\textbf" + c,
+    (c) => "\\textit" + c, (c) => "\\fbox" + c, (c) => "\\angl" + c,
+    (c) => "\\colorbox{yellow}" + c, (c) => "\\fcolorbox{red}{blue}" + c,
+    (c) => "\\raisebox{2pt}" + c, (c) => "\\reflectbox" + c,
+    (c) => "\\sout" + c, (c) => "\\textcolor{red}" + c, (c) => "\\hbox" + c,
+  ];
+  for (const wrapper of wrappers) {
+    for (const command of commands) textSingleTokenParityCases.push(wrapper(command));
+  }
+  textSingleTokenParityCases.push(
+    String.raw`\text{a\,b}`, String.raw`\text{a\:b}`, String.raw`\text{a\enskip b}`,
+    String.raw`\text{a\negmedspace b}`, String.raw`\text{a\negthickspace b}`,
+    String.raw`\text{a\displaystyle b}`, String.raw`\text{a\tiny b}`, String.raw`\text{a\rm b}`,
+    String.raw`\text{a\textbf\,b}`, String.raw`\text{\rm}`, String.raw`\text{\tiny}`,
+    String.raw`\text{\displaystyle}`, String.raw`\textbf{\,}`, String.raw`\textbf{\tiny}`,
+    String.raw`\textbf{\rm}`, String.raw`\fbox{\tiny}`, String.raw`\colorbox{yellow}{\tiny}`,
+  );
+}
+
+const braketSpacingParityCases = [
+  String.raw`\Set\substack`, String.raw`\Set\substack x`, String.raw`\Set\substack{x}`,
+  String.raw`\Set\substack\frac12`, String.raw`\Set\tiny`, String.raw`\Set\tiny x`,
+  String.raw`\Set\tiny{x}`, String.raw`\Set{\tiny x}`, String.raw`\Set{a\tiny b}`,
+  String.raw`\set\substack{x}`, String.raw`\set\tiny x`, String.raw`\set{\tiny x}`,
+  String.raw`\set\substack x`, String.raw`\Set\displaystyle x`, String.raw`\Set\rm x`,
+  String.raw`\Set\bf x`, String.raw`\Set\scriptstyle x`, String.raw`\Set\Huge x`,
+  String.raw`\Set{a|\tiny b}`, String.raw`\Set{a\|b}`, String.raw`\set{a|\tiny b}`,
+  String.raw`\Set{a b}`,
+];
+
+const braketInternalBodyParityCases = [
+  String.raw`\bra@set{\{}{\mid}{}{\}}\frac12`,
+  String.raw`\bra@set{\{}{\mid}{}{\}}\frac{x}{y}`,
+  String.raw`\bra@set{\{}{\mid}{}{\}}\sqrt{x}`,
+  String.raw`\bra@set{\{}{\mid}{}{\}}\hat{x}`,
+  String.raw`\bra@set{\{}{\mid}{}{\}}\mathop{x}`,
+  String.raw`\bra@set{\{}{\mid}{}{\}}\mathord{x}`,
+  String.raw`\bra@set{\{}{\mid}{}{\}}\mathbin{x}`,
+  String.raw`\bra@set{\{}{\mid}{}{\}}\mathrel{x}`,
+  String.raw`\bra@set{\{}{\mid}{}{\}}\mathopen{x}`,
+  String.raw`\bra@set{\{}{\mid}{}{\}}\mathclose{x}`,
+  String.raw`\bra@set{\{}{\mid}{}{\}}\mathpunct{x}`,
+  String.raw`\bra@set{\{}{\mid}{}{\}}\mathinner{x}`,
+  String.raw`\bra@set{\{}{\mid}{}{\}}\mathchoice{a}{b}{c}{d}`,
+  String.raw`\bra@set{\{}{\mid}{}{\}}\vphantom{(}`,
+  String.raw`\bra@set{\{}{\mid}{}{\}}\hat x`,
+  String.raw`\bra@set{\{}{\mid}{}{\}}\bf x`,
+  String.raw`\bra@set{\{}{\mid}{}{\}}\rm x`,
+  String.raw`\bra@set{\{}{\mid}{}{\}}\text{ab}`,
+  String.raw`\bra@set{\{}{\mid}{}{\}}\alpha`,
+];
+
+const sizedSpacingParityCases = [
+  String.raw`\tiny\:`, String.raw`\scriptsize\:`, String.raw`\footnotesize\:`,
+  String.raw`\small\:`, String.raw`\large\:`, String.raw`\tiny\;`, String.raw`\tiny\,`,
+  String.raw`\small\,`, String.raw`\tiny\negmedspace`, String.raw`\tiny\negthickspace`,
+  String.raw`\scriptstyle\:`, String.raw`\scriptstyle\,`, String.raw`\scriptscriptstyle\,`,
+  String.raw`\scriptstyle\negmedspace`, String.raw`x^{\:}`, String.raw`x^{\negmedspace}`,
+  String.raw`\frac{\:}{b}`, String.raw`\frac{\negmedspace}{b}`,
+  String.raw`\overset{\negmedspace}{a}`, String.raw`\sqrt[3]\:`,
+  String.raw`\substack\,`, String.raw`\substack\:`, String.raw`\substack\negmedspace`,
+  String.raw`\frac\enskip{b}`, String.raw`\frac\negmedspace{b}`,
+  String.raw`\frac\negthickspace{b}`, String.raw`\hat\negmedspace`,
+  String.raw`\overline\negmedspace`, String.raw`\mathbf\enskip`,
+  String.raw`\phantom\enskip`, String.raw`\xrightarrow\enskip`,
+];
+
+const verbAndTextParityCases = [
+  String.raw`\frac\verb|a|{b}`, String.raw`\dfrac\verb|a|{b}`,
+  String.raw`\binom\verb|a|12`, String.raw`\mathbf\verb|a|`,
+  String.raw`\phantom\verb|a|`, String.raw`\xrightarrow\verb|a|`,
+  String.raw`\operatorname\verb|a|`, String.raw`\hat\verb|a|`,
+  String.raw`\sqrt\verb|a|`, String.raw`\boxed\verb|a|`, String.raw`x^\verb|a|`,
+  String.raw`\sqrt[3]\verb|a|`, String.raw`\text\verb|a|`,
+  String.raw`\substack\relax`, String.raw`\text{a\boxed{x}b}`,
+  String.raw`\text{a\boxed{x+y}b}`, String.raw`\text{\boxed{x}}`,
+  String.raw`\text{a\boxed{\frac12}b}`, String.raw`\text{a\boxed{\sum}b}`,
+];
+
+const declarationArgumentErrorParityCases = [];
+{
+  const sources = [
+    String.raw`\sqrt\displaystyle`, String.raw`\sqrt\rm`, String.raw`\sqrt\tiny`,
+    String.raw`\mathchoice\displaystyle{a}{b}{c}{d}`, String.raw`\mathchoice\tiny{a}{b}{c}{d}`,
+    String.raw`\mathop\displaystyle`, String.raw`\mathord\displaystyle`, String.raw`\mathbin\tiny`,
+    String.raw`\mathrel\rm`, String.raw`\mathinner\displaystyle`, String.raw`\x^\displaystyle`,
+    String.raw`\x_\scriptstyle`, String.raw`\x^\rm`, String.raw`\x_\tiny`,
+    String.raw`\text{\r\tiny}`, String.raw`\text{\'\displaystyle}`, String.raw`\text{\u\Huge}`,
+    String.raw`\frac\color{red}{b}`, String.raw`\text\color{red}`, String.raw`\text\kern1pt`,
+    String.raw`\text\mskip1mu`, String.raw`\text{\r\Huge}`,
+  ];
+  for (const source of sources) {
+    declarationArgumentErrorParityCases.push([source, false], [source, true]);
+  }
+}
+
+const braketInternalErrorParityCases = [];
+{
+  const sources = [
+    String.raw`\@braketbar`, String.raw`\@braketvert`, String.raw`\@braketmed`,
+    String.raw`\@braketthick`, String.raw`\@iffarrow`, String.raw`\@impliesarrow`,
+    String.raw`\@impliedbyarrow`, String.raw`\Set\@braketbar`, String.raw`\Set\mathop x`,
+    String.raw`\Set\mathord x`, String.raw`\Set\mathbin x`, String.raw`\Set\mathrel x`,
+    String.raw`\Set\mathinner x`, String.raw`\Set\sqrt{x}`, String.raw`\Set\hat{x}`,
+    String.raw`\Set\frac12`, String.raw`\set\frac12`, String.raw`\Set\tiny x\unknown`,
+    String.raw`\substack\frac12`, String.raw`\substack\hat{x}`, String.raw`\@braketbar{x}`,
+    String.raw`\bra@set{<}{|}{|}{>}\@braketbar`,
+  ];
+  for (const source of sources) {
+    braketInternalErrorParityCases.push([source, false], [source, true]);
+  }
+}
+
 const spacingCommandErrorParityCases = [
   ["\\@hspace", false],
   ["\\@hspace{1pt", false],
@@ -5726,7 +5953,8 @@ errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParit
   ...tagInternalErrorParityCases, ...tableArgumentErrorParityCases,
   ...compatibilitySlice21ErrorParityCases,
   ...modularCommandMacroErrorParityCases, ...braketSetBodyErrorParityCases,
-  ...operatorNameTextControlErrorParityCases);
+  ...operatorNameTextControlErrorParityCases,
+  ...declarationArgumentErrorParityCases, ...braketInternalErrorParityCases);
 displayParityCases.push(...textLigatureDisplayParityCases, ...tagInternalDisplayParityCases);
 
 const parityCases = [
@@ -5779,6 +6007,12 @@ const parityCases = [
   ...modularCommandMacroParityCases,
   ...braketSetBodyParityCases,
   ...operatorNameValidTextControlParityCases,
+  ...declarationArgumentParityCases,
+  ...textSingleTokenParityCases,
+  ...braketSpacingParityCases,
+  ...braketInternalBodyParityCases,
+  ...sizedSpacingParityCases,
+  ...verbAndTextParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,

@@ -62,7 +62,12 @@ number. Adjacent digit runs also merge across groups, whitespace, comments,
 `\relax`, and macro-expanded argument boundaries, so `1{2}3`, `1 2`, and
 `\TextOrMath\frac12{3}` each produce one number. Empty groups, explicit
 spacing, and nonnumeric atoms stop the run. An unbraced number or symbol
-argument consumes one token, as in `\frac12` or `x^2`.
+argument consumes one token, as in `\frac12` or `x^2`. Unbraced declaration
+arguments such as `\frac\displaystyle{b}`, `\hat\tiny`, `\text\rm`, and
+`\boxed\tiny` produce KaTeX's empty style, size, or row wrapper, while
+primitive-argument forms such as `\sqrt\displaystyle`,
+`\mathop\displaystyle`, `\mathchoice\displaystyle{a}{b}{c}{d}`, and unbraced
+script bodies such as `x^\displaystyle` reject as in KaTeX.
 
 | Feature | Examples |
 | --- | --- |
@@ -228,7 +233,14 @@ such as `\,`, `\:`, `\;`, `\!`, `\>`, `\quad`, `\qquad`, `\enspace`,
 `\hskip`, `\mskip`, and `\hspace`. Unbraced `\kern` and similar lengths consume
 following spaces, and braced lengths retain them. Text groups also accept
 `\ldots`.
-Inside text groups, `\\` (and `\\\relax` from `\newline`) starts a new line
+An unbraced single-token text argument also accepts the spacing controls,
+declarations, and dots commands KaTeX allows, such as `\text\,`,
+`\text\enskip`, `\text\enspace`, `\text\negmedspace`,
+`\text\negthickspace`, `\text\quad`, `\text\qquad`, `\text\displaystyle`,
+`\text\scriptstyle`, `\text\rm`, `\text\bf`, `\text\tiny`, `\text\Huge`,
+and `\text\vdots`, including inside text-font and box commands such as
+`\textbf\,` and `\fbox\tiny`. `\boxed` and `\verb` work inside braced text
+groups. Inside text groups, `\\` (and `\\\relax` from `\newline`) starts a new line
 and emits `<mspace linebreak="newline"></mspace>`. An immediately following
 bracket size adds a `height` attribute, as in `\text{a\\[1em]b}`; it accepts
 the same signed decimal lengths and units as `\kern`, including negative
@@ -590,7 +602,12 @@ corresponding Unicode space in `<mtext>`, matching KaTeX. The spacing commands
 `\!`, `\:`, `\;`, `\>`, `\thinspace`, `\medspace`, `\thickspace`,
 `\negthinspace`, `\quad`, and `\qquad` follow KaTeX's macro expansion behavior,
 including scaled script-style widths and scripts attached to an empty base
-where KaTeX attaches them there. `\,` and the control space `\ ` keep their
+where KaTeX attaches them there. `\tiny`, `\sixptsize`, `\scriptsize`, and
+`\footnotesize` select the matching tighter `mu` spacing metric, while spacing
+inside fractions, scripts, accent labels, stacked labels, and arrows keeps the
+enclosing style as in KaTeX: `\tiny\:`, `\scriptsize\:`, `x^{\:}`,
+`\frac{\:}{b}`, `\overset{\negmedspace}{a}`, and `\substack\,` match KaTeX's
+normalized output. `\,` and the control space `\ ` keep their
 legacy raw markup for frozen differential compatibility. The internal commands
 `\@hspace{...}` and `\@hspacer{...}` mirror `\hspace` and `\hspace*` with a
 size argument and reject malformed sizes like KaTeX.
@@ -626,8 +643,10 @@ the rest of the current list, group, table cell, or text group in
 `\verb|text|` reads verbatim text until a matching delimiter and emits a
 monospace `mtext`. Spaces become no-break spaces; the starred form `\verb*|...|`
 replaces spaces with the open-box character `␣` (U+2423). TeX commands inside
-the body are not interpreted. An unterminated `\verb` or a line break before
-the closing delimiter raises a `ParseError`.
+the body are not interpreted. Unbraced `\verb` works as a single-token math
+argument such as `\frac\verb|a|{b}`, `\phantom\verb|a|`, or
+`\operatorname\verb|a|`, matching KaTeX. An unterminated `\verb` or a line
+break before the closing delimiter raises a `ParseError`.
 
 The built-in macro aliases cover common LaTeX packages: italic capital Greek
 (`\varGamma` through `\varOmega`), blackboard letters (`\Bbbk`, `\N`, `\R`,
@@ -774,7 +793,14 @@ group or one unbraced token; a missing argument raises a `ParseError`. Scripts
 attach to the whole padded bra-ket expression. Braced script bodies such as
 `\Set{^2}` and `\set{^2}` attach to an empty script base as in KaTeX, while
 script-only or unbraced argument-consuming bodies such as `\Set^2`, `\set^2`,
-`\Set\sqrt{x}`, and `\set\frac12` raise a `ParseError` as in KaTeX.
+`\Set\sqrt{x}`, `\set\frac12`, and `\Set\mathop x` raise a `ParseError` as in
+KaTeX. The set helpers use style- and size-aware spacing, so `\Set\substack`,
+`\Set\substack{x}`, `\Set\tiny`, `\Set\tiny x`, `\set\substack{x}`, and
+`\set\tiny x` match KaTeX's normalized MathML, and direct internal
+`\bra@set`/`\bra@ket` helper bodies accept their single-command bodies in the
+same way. The internal helper control names such as `\@braketbar` and
+`\@braketmed` are not exposed as standalone user commands, while `\bra@ket`
+and `\bra@set` keep their documented internal helper behavior.
 
 ## Macro tools, aliases, and color shortcuts
 
@@ -971,10 +997,19 @@ combining-mark handling and precomposed characters outside KaTeX's symbol table
 keep their documented fallback behavior. Raw large-operator characters such as
 `∑` keep their existing large-operator attributes for frozen differential
 outputs. Core built-in command overrides, trailing-token primitive definitions,
-raw HTML and `\includegraphics` raw arguments, unbraced single-token arguments,
-empty braced groups inside nonempty text, text-mode `\rule`, phantom, smash,
-lap, `\pmb`, sizing, and style declarations, and unbraced color arguments now
-follow KaTeX. `\DeclareMathOperator` and optional default arguments for
+raw HTML and `\includegraphics` raw arguments, declaration, spacing, verb, and
+braket single-token arguments, empty braced groups inside nonempty text,
+text-mode `\rule`, phantom, smash, lap, `\pmb`, sizing, and style declarations,
+and unbraced color arguments now follow KaTeX. Unbraced declaration arguments
+match across parser commands, while primitive argument positions and unbraced
+script bodies reject as in KaTeX. Unbraced text arguments accept spacing
+controls, declarations, `\vdots`, `\boxed` inside braced text groups, and
+`\verb` in braced text and unbraced math argument positions. `\Set`, `\set`,
+and internal `\bra@set`/`\bra@ket` bodies now use style- and size-aware spacing,
+including `\Set\substack`, `\Set\tiny x`, and `\set\tiny x`; their internal
+helper names are not exposed directly, and math-class bodies such as
+`\Set\mathop x` reject like KaTeX. `\substack\relax` emits an empty table as in
+KaTeX. `\DeclareMathOperator` and optional default arguments for
 `\newcommand` remain package extensions that KaTeX 0.19.1 rejects. General TeX
 execution, `\csname`, category code changes, and arbitrary expansion quirks
 beyond the documented `\noexpand`, `\expandafter`, and trailing-token
@@ -997,7 +1032,13 @@ unbraced primitive arguments such as `\pod\frac12` and `\pod\text{ab}` and
 script-only forms such as `\mod^2`, `\pod^2`, and `\pmod^2`; `\Set` and `\set`
 reject script-only and unbraced argument-consuming bodies as in KaTeX, and
 text-only control sequences inside `\operatorname` labels reject unless wrapped
-in `\text`. The optional centered `[c]` position
+in `\text`. Some other unbraced argument positions still differ from KaTeX,
+including spacing or two-argument helper commands used directly after
+`\sqrt`, math class commands, scripts, accents, `\textcolor`, and `\boxed`
+(for example `\sqrt\enskip`, `\mathord\enskip`, `x^\enskip`,
+`\hat\@binrel{x}{y}`, and `\boxed\@char{65}`), and dot macros such as `x^\dots`
+bind scripts differently. `\arraystretch` remains a documented extension for
+table row stretching rather than a standalone KaTeX command. The optional centered `[c]` position
 on `aligned` and `gathered` remains a Latech extension. Frozen script grouping
 for horizontal braces and box commands can also differ for unbraced `\relax`,
 as in `\underbrace\relax^2` and `\phantom\relax^2`, and for nonempty frozen
