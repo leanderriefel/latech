@@ -190,6 +190,10 @@ and group marks can remain shorter than the expression.
 markup. KaTeX 0.19.1's MathML builder has no glyph mapping for those two
 SVG-only accents and writes the literal text `undefined` inside the accent
 `mo`, which the renderer preserves for normalized parity.
+`\dddot` and `\ddddot` expand as KaTeX's `\overset`/`\raisebox` macros, placing
+three or four raised dots above the argument as an upright `mi` operator
+instead of a combining accent mark. Their normalized MathML matches KaTeX for
+single tokens, groups, fractions, empty arguments, and scripts.
 
 Horizontal braces and brackets render their bodies in display style. For a
 brace, annotations stack by default. Use `\nolimits` for side placement or
@@ -211,8 +215,11 @@ optional bracket parsing is followed for other bracket contents as well:
 repeated `t` or `b` letters set the corresponding flag, while empty brackets
 or any other content produce a plain `<mpadded>` with neither flag. Group a
 box command and its argument to attach a script to the box itself, as in
-`{\phantom{x}}^2`. Phantoms and `\smash` are also accepted inside text
-groups, where their bodies stay in text mode.
+`{\phantom{x}}^2`. A multi-token phantom body emits its hidden children
+directly under `mphantom`, matching KaTeX for `\phantom{a b}` and related
+forms, while single and nested groups keep the inline-flex wrapper. Phantoms
+and `\smash` are also accepted inside text groups, where their bodies stay in
+text mode.
 
 `\mathrm` sets Latin letters upright. `\text` accepts plain text groups
 with escaped TeX punctuation, such as `\text{A \& B}`, and spacing controls
@@ -364,7 +371,8 @@ commands, `\textless`, `\textgreater`, `\textbar`, `\textbardbl`, `\copyright`,
 `\degree`, `\circledR`, `\yen`, `\maltese`, `\i`, `\j`, `\ss`, `\ae`, `\oe`,
 `\o`, `\AE`, `\OE`, `\O`, and `\textellipsis`. As in KaTeX,
 `\textellipsis` emits a math `mo` ellipsis, while the other text symbols stay
-inside `mtext`.
+inside `mtext`. `\ordinarycolon` expands to `:` in math and text, including
+operator labels, and `\nonumber` and `\notag` are ignored inside text groups.
 
 Inside text groups, `~` inserts a no-break space, `'` and `` ` `` render as
 right and left curly quotes, and `\lq`, `\rq`, `\space`, and `\nobreakspace`
@@ -433,9 +441,14 @@ variants of `\big`, `\Big`, `\bigg`, and `\Bigg` size one delimiter at
 1.2em, 1.8em, 2.4em, or 3em; `.` denotes an empty delimiter.
 
 `\bmod`, `\mod`, `\pmod`, and `\pod` use style-dependent modular spacing, with
-`\pmod` and `\pod` adding parentheses. `\not` overlays a slash on the next
-symbol where possible and otherwise places a combining slash before it;
-repeated `\not` commands accumulate slashes.
+`\pmod` and `\pod` adding parentheses. Braced multi-token arguments keep their
+outer group flattened inside the parentheses or trailing argument, so
+`\pmod{a b}`, `\pod{a b}`, and `\mod{a b}` match KaTeX; empty and `\relax`
+arguments omit the empty row. `\not` overlays a slash on the next symbol where
+possible, including a single grouped atom such as `\not{x}`, `\not{=}`, or
+`\not{\mathbf{x}}`, and otherwise places a combining slash before it; repeated
+`\not` commands accumulate slashes, and bare scripts attach to the slash as in
+`\not^2`.
 
 The symbol tables include the common AMS relations, negated relations, arrows,
 harpoons, geometric and set symbols, and large operators such as `\bigsqcup`
@@ -452,7 +465,12 @@ relations include `\dblcolon`, `\coloneqq`, `\Coloneqq`, `\eqqcolon`,
 `\ulcorner`, `\urcorner`, `\llcorner`, `\lrcorner`, `\llbracket`,
 `\rrbracket`, `\lBrace`, `\rBrace`, `\minuso`, and `\mapsfrom` cover the
 remaining bracket, corner, and map symbols. `\iff`, `\implies`, and
-`\impliedby` add medium relation spacing around `⟺`, `⟹`, and `⟸`.
+`\impliedby` add medium relation spacing around `⟺`, `⟹`, and `⟸`, and expand
+with trailing spacing so scripts such as `\iff^2` attach to an empty base like
+KaTeX. `\oiint`, `\oiiint`, and the raw characters `∫`, `∯`, and `∰` use side
+scripts in display style. Math escaped control symbols `\#`, `\$`, `\&`,
+`\Vert`, `\vert`, and `\backslash` emit KaTeX's upright `mi` atoms; `\_`,
+`\%`, `\|`, and raw `|` keep their frozen legacy markup.
 
 ## Named operators
 
@@ -666,8 +684,10 @@ a positive decimal literal at most 1,000.
 
 `cases` allows left-aligned columns in text style with a left brace. `dcases`
 uses display style, while `rcases` and `drcases` put the brace on the
-right. `gathered` centers one column in display style. `aligned` and
-`alignedat` use right-left column pairs in display style.
+right. `gathered` centers one or more columns in display style, and empty
+`gathered` and `alignedat` environments emit one empty row like KaTeX.
+`aligned`, `alignedat`, `alignat`, and `alignat*` use right-left column pairs
+in display style.
 
 `subarray` takes a single-column preamble, either braced or one unbraced token:
 `c` centers the column, `l` left-aligns it, and an empty braced preamble keeps
@@ -699,7 +719,8 @@ a tagged row has no effect. The internal commands `\tag@literal{...}` and
 `\tag@paren{...}` are accepted directly and produce literal and parenthesized
 labels like `\tag*` and `\tag`. Empty labels produce an empty node, or an empty
 group between parentheses, and missing arguments or malformed labels reject as
-in KaTeX.
+in KaTeX. Scripts after `\notag`, `\nonumber`, or an empty `\html@mathml`
+branch attach to an empty row (`\notag^2`, `\html@mathml{a}{}^2`).
 
 `aligned`, `alignedat`, `gathered`, `array`, and `darray` accept their default
 centered position and the explicit `[c]` option. The `[t]` and `[b]` positions
@@ -958,11 +979,22 @@ lookahead behavior. Internal `\tag@literal`/`\tag@paren` commands, empty tag
 labels, and missing tag arguments now follow KaTeX; `cases` environments accept
 more than two columns and `subarray` accepts an unbraced single-column
 preamble. Definitions inside `\left...\right` now remain visible after the
-closing delimiter like KaTeX. Frozen script grouping for horizontal braces and
-box commands can also differ for unbraced `\relax`, as in `\underbrace\relax^2`
-and `\phantom\relax^2`, and for nonempty frozen arguments. Raw `|` remains
-delimiter markup rather than KaTeX's upright bar, and frozen raw `\,` and `\ `
-spacing markup remains for differential compatibility. Pre-existing
+closing delimiter like KaTeX. `\dddot`/`\ddddot`, grouped `\not`, multi-token
+phantom bodies, braced multi-token modular arguments, relation and integral
+script placement, empty-row scripts after `\notag`/`\nonumber`/`\html@mathml`,
+escaped control-symbol classes, text `\ordinarycolon` and ignored tag controls,
+multi-column `gathered` rows, and empty `gathered`/`alignedat` rows now follow
+KaTeX. `\mod`, `\pmod`, and `\pod` still use Latech's argument grouping for
+unbraced primitive control-word arguments such as `\pod\frac12` and
+`\pod\text{ab}`, and still reject script-only forms such as `\mod^2`, `\pod^2`,
+and `\pmod^2` that KaTeX parses with spacing quirks; `\Set^2` and `\set^2` are
+still accepted while KaTeX rejects them. The optional centered `[c]` position
+on `aligned` and `gathered` remains a Latech extension. Frozen script grouping
+for horizontal braces and box commands can also differ for unbraced `\relax`,
+as in `\underbrace\relax^2` and `\phantom\relax^2`, and for nonempty frozen
+arguments. Raw `|`, `\|`, `\%`, and `\_` keep their legacy frozen markup
+instead of KaTeX's upright bar or ord classification, and frozen raw `\,` and
+`\ ` spacing markup remains for differential compatibility. Pre-existing
 exploratory parity differences remain for a standalone literal `.` outside
 dot-command expressions, decimal or comma punctuation grouping across groups
 such as `1.2.3` and `1{.}2`, and the legacy `\operatorname{\textdegree}`

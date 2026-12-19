@@ -3622,6 +3622,74 @@ expectMath(String.raw`\begin{subarray}c\end{subarray}`,
 expectError(String.raw`\begin{subarray} x\end{subarray}`,
   "Unknown column alignment: x", 17);
 
+expectMath(String.raw`\dddot{x}`,
+  '<mrow><mi><mover><mo><mi>x</mi></mo><mrow><mpadded voffset="-0.1ex">' +
+  '<mstyle scriptlevel="0" displaystyle="false"><mstyle mathsize="1em">' +
+  "<mtext>...</mtext></mstyle></mstyle></mpadded></mrow></mover></mi></mrow>");
+expectMath(String.raw`\ddddot{x}`,
+  '<mrow><mi><mover><mo><mi>x</mi></mo><mrow><mpadded voffset="-0.1ex">' +
+  '<mstyle scriptlevel="0" displaystyle="false"><mstyle mathsize="1em">' +
+  "<mtext>....</mtext></mstyle></mstyle></mpadded></mrow></mover></mi></mrow>");
+expectMath(String.raw`\not{x}`, "<mi>x\u0338</mi>");
+expectMath(String.raw`\not{=}`, "<mo>=\u0338</mo>");
+expectMath(String.raw`\not{12}`, "<mn>1\u03382</mn>");
+expectMath(String.raw`\not^2`,
+  '<msup><mi mathvariant="normal">\u0338</mi><mn>2</mn></msup>');
+expectMath(String.raw`\not\not^2`,
+  '<mi mathvariant="normal">\u0338</mi><msup><mi mathvariant="normal">\u0338</mi>' +
+  "<mn>2</mn></msup>");
+expectMath(String.raw`\not{\mathbf{x}}`, '<mi mathvariant="bold">x\u0338</mi>');
+expectMath(String.raw`\phantom{a b}`,
+  '<mphantom aria-hidden="true"><mi>a</mi><mi>b</mi></mphantom>');
+expectMath(String.raw`\vphantom{a b}`,
+  '<mpadded width="0"><mphantom aria-hidden="true"><mi>a</mi><mi>b</mi></mphantom></mpadded>');
+expectMath(String.raw`\hphantom{ab}`,
+  '<mpadded height="0" depth="0"><mphantom aria-hidden="true"><mi>a</mi>' +
+  "<mi>b</mi></mphantom></mpadded>");
+expectMath(String.raw`\pmod{a b}`,
+  '<mspace></mspace><mspace width="0.4444em"></mspace><mo stretchy="false">(</mo>' +
+  '<mrow><mi mathvariant="normal">m</mi><mi mathvariant="normal">o</mi>' +
+  '<mi mathvariant="normal">d</mi></mrow><mspace width="0.3333em"></mspace>' +
+  '<mi>a</mi><mi>b</mi><mo stretchy="false">)</mo>');
+expectMath(String.raw`\pod{a b}`,
+  '<mspace></mspace><mspace width="0.4444em"></mspace><mo stretchy="false">(</mo>' +
+  '<mi>a</mi><mi>b</mi><mo stretchy="false">)</mo>');
+expectMath(String.raw`\pod{}`,
+  '<mspace></mspace><mspace width="0.4444em"></mspace><mo stretchy="false">(</mo>' +
+  '<mo stretchy="false">)</mo>');
+expectMath(String.raw`\mod{a b}`,
+  '<mspace></mspace><mspace width="0.6667em"></mspace><mrow>' +
+  '<mi mathvariant="normal">m</mi><mi mathvariant="normal">o</mi>' +
+  '<mi mathvariant="normal">d</mi></mrow><mtext>\u2009</mtext><mtext>\u2009</mtext>' +
+  '<mi>a</mi><mi>b</mi>');
+expectMath(String.raw`\iff^2`,
+  '<mtext>\u2005\u200a</mtext><mo>⟺</mo><mtext>\u2005\u200a</mtext>' +
+  "<msup><mrow></mrow><mn>2</mn></msup>");
+expectMath(String.raw`\implies_1^2`,
+  '<mtext>\u2005\u200a</mtext><mo>⟹</mo><mtext>\u2005\u200a</mtext>' +
+  "<msubsup><mrow></mrow><mn>1</mn><mn>2</mn></msubsup>");
+expectMath(String.raw`\oiint^2`,
+  '<msup><mo form="prefix" largeop="true" movablelimits="false">∯</mo>' +
+  "<mn>2</mn></msup>", { displayMode: true });
+expectMath("∫^2",
+  '<msup><mo form="prefix" largeop="true" movablelimits="false">∫</mo>' +
+  "<mn>2</mn></msup>", { displayMode: true });
+expectMath(String.raw`\notag^2`, "<msup><mrow></mrow><mn>2</mn></msup>");
+expectMath(String.raw`\html@mathml{a}{}^2`, "<msup><mrow></mrow><mn>2</mn></msup>");
+expectMath(String.raw`\#`, '<mi mathvariant="normal">#</mi>');
+expectMath(String.raw`\Vert^2`,
+  '<msup><mi mathvariant="normal">∥</mi><mn>2</mn></msup>');
+expectMath(String.raw`\vert`, '<mi mathvariant="normal">∣</mi>');
+expectMath(String.raw`\backslash`, '<mi mathvariant="normal">\\</mi>');
+expectMath(String.raw`\text{\ordinarycolon}`, "<mtext>:</mtext>");
+expectMath(String.raw`\text{a\nonumber b}`, "<mtext>ab</mtext>");
+expectMath(String.raw`\begin{gathered}a&b\\c&d\end{gathered}`,
+  '<mtable scriptlevel="0" displaystyle="true"><mtr><mtd><mi>a</mi></mtd>' +
+  "<mtd><mi>b</mi></mtd></mtr><mtr><mtd><mi>c</mi></mtd><mtd><mi>d</mi></mtd>" +
+  "</mtr></mtable>");
+expectMath(String.raw`\begin{gathered}\end{gathered}`,
+  '<mtable scriptlevel="0" displaystyle="true"><mtr><mtd></mtd></mtr></mtable>');
+
 const internalSymbolNames = [
   "@gvertneqq", "@lvertneqq", "@ngeqq", "@ngeqslant", "@nleqq", "@nleqslant",
   "@not", "@nshortmid", "@nshortparallel", "@nsubseteqq", "@nsupseteqq",
@@ -5350,6 +5418,60 @@ const tableArgumentParityCases = [
   "\\begin{subarray}c\\begin{subarray}l a\\end{subarray}\\end{subarray}",
 ];
 
+const accentOverlayPhantomParityCases = [
+  "\\dddot{x}", "\\dddot{a b}", "\\dddot x", "\\dddot{x}^2", "\\dddot{x}_1^2",
+  "\\ddddot{x}", "\\ddddot{a b}",
+  "\\not{x}", "\\not{xy}", "\\not{=}", "\\not{\\le}", "\\not{\\alpha}",
+  "\\not{\\mathord{x}}", "\\not{\\mathbf{x}}", "\\not{1}", "\\not{12}", "\\not{+}",
+  "\\not{\\frac12}", "\\not{\\text{x}}", "\\not{{x}}", "\\not{\\not{x}}",
+  "\\not\\not{x}", "\\not^2", "\\not_1^2", "\\not\\not^2", "\\not{x}^2",
+  "\\not\\relax", "\\not\\relax^2", "\\not{}",
+  "\\phantom{a b}", "\\phantom{ab}", "\\phantom{a b c}", "\\phantom{a+b}",
+  "\\phantom{\\frac12}", "\\phantom{{a b}}", "\\phantom{\\mathbf{a b}}",
+  "\\vphantom{a b}", "\\vphantom{ab}", "\\hphantom{a b}", "\\hphantom{ab}",
+  "\\phantom{x}", "\\vphantom{x}", "\\hphantom{x}",
+];
+
+const modularRelationOperatorParityCases = [
+  "\\pod{a b}", "\\pmod{a b}", "\\mod{a b}", "\\pod{ab}", "\\pmod{a+b}", "\\mod{a+b}",
+  "\\pod{}", "\\pmod{}", "\\mod{}", "\\pod\\relax", "\\pmod\\relax", "\\mod\\relax",
+  "\\pod{{a b}}", "\\pmod{{a b}}", "\\mod{{a b}}", "\\pod{a}", "\\pmod{b^2}",
+  "\\mod\\frac12", "\\iff", "\\implies", "\\impliedby", "\\iff^2", "\\iff_1^2",
+  "\\implies^2", "\\implies_1^2", "\\impliedby^2", "\\impliedby_1^2", "\\iff^2 x",
+  "\\iff\\relax^2", "\\oiint", "\\oiiint", "\\oiint^2", "\\oiint_1^2",
+  "\\oiint\\nolimits^2", "\\oiint\\limits^2", "\\oiiint^2", "\\oiiint_1^2",
+  "\\int^2", "\\int_1^2", "\\intop^2", "∫^2", "∫_1^2", "∯^2", "∯_1^2",
+  "∰^2", "∰_1^2", "\\smallint^2", "\\notag^2", "\\notag_1^2", "\\nonumber^2",
+  "\\nonumber_1^2", "\\html@mathml{a}{}^2", "{\\notag}^2", "{\\nonumber}^2",
+];
+
+const controlSymbolParityCases = [
+  "\\#", "\\$", "\\&", "\\Vert", "\\vert", "\\backslash",
+  "\\#^2", "\\$^2", "\\&^2", "\\Vert^2", "\\vert^2", "\\backslash^2",
+  "\\#_1^2", "\\Vert_1^2", "\\mathbf{\\#}", "\\mathbf{\\Vert}",
+  "\\mathbf{\\backslash}", "\\left(\\Vert\\right)^2", "\\left(\\vert\\right)^2",
+  "\\left(\\backslash\\right)^2", "\\left\\Vert x\\right\\Vert",
+  "\\left\\vert x\\right\\vert", "\\#+\\$+\\&+\\Vert+\\vert+\\backslash",
+];
+
+const textControlParityCases = [
+  "\\text{\\ordinarycolon}", "\\text{a\\ordinarycolon b}",
+  "\\operatorname{\\ordinarycolon}", "\\text{a\\nonumber b}", "\\text{a\\notag b}",
+  "\\text{\\nonumber x}", "\\text{\\notag x}", "\\text{a{\\notag}b}",
+  "\\text{a\\ordinarycolon\\notag b}",
+];
+
+const gatheredAlignedatParityCases = [
+  "\\begin{gathered}a&b\\end{gathered}",
+  "\\begin{gathered}a&b\\\\c&d\\end{gathered}",
+  "\\begin{gathered}a&b\\\\c\\end{gathered}",
+  "\\begin{gathered}\\end{gathered}",
+  "\\begin{gathered}a\\\\b\\end{gathered}",
+  "\\begin{gathered}a&b\\\\c&d\\end{gathered}^2",
+  "\\begin{alignedat}{2}\\end{alignedat}",
+  "\\begin{alignedat}{2}a&=b\\end{alignedat}",
+];
+
 const spacingCommandErrorParityCases = [
   ["\\@hspace", false],
   ["\\@hspace{1pt", false],
@@ -5408,6 +5530,21 @@ const tableArgumentErrorParityCases = [
   ["\\begin{subarray}\\end{subarray}", false],
   ["\\begin{subarray} r a\\end{subarray}", false],
   ["\\begin{cases}a&b&c", false],
+];
+
+const compatibilitySlice21ErrorParityCases = [
+  ["\\dddot", false], ["\\dddot{", false], ["\\dddot{x", false], ["\\dddot", true],
+  ["\\phantom", false], ["\\phantom{", false], ["\\phantom{x", false],
+  ["\\vphantom", false], ["\\hphantom", false], ["\\pmod", false], ["\\pod", false],
+  ["\\mod", false], ["\\pmod{", false], ["\\pod{a b", false], ["\\mod{a", false],
+  ["\\pmod", true], ["\\pod", true], ["\\mod", true], ["\\oiint_", false],
+  ["\\oiiint^", false], ["∫^", true], ["\\text{\\ordinarycolon", false],
+  ["\\text{\\ordinarycolon}}", false], ["\\text{\\Vert}", false],
+  ["\\text{\\vert}", false], ["\\begin{gathered}a&", false],
+  ["\\begin{gathered}a&b", false], ["\\begin{gathered}a\\\\", false],
+  ["\\begin{alignedat}{2}a&", false], ["\\begin{alignedat}", false],
+  ["\\not{\\unknown}", false], ["\\dddot{\\unknown}", false],
+  ["\\phantom{\\unknown}", false],
 ];
 
 const textModeErrorParityCases = [
@@ -5470,7 +5607,8 @@ errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParit
   ...textModeErrorParityCases, ...macroArgumentBoundaryErrorParityCases,
   ...genfracArgumentErrorParityCases, ...letSpillErrorParityCases,
   ...genfracSizeErrorParityCases, ...spacingCommandErrorParityCases,
-  ...tagInternalErrorParityCases, ...tableArgumentErrorParityCases);
+  ...tagInternalErrorParityCases, ...tableArgumentErrorParityCases,
+  ...compatibilitySlice21ErrorParityCases);
 displayParityCases.push(...textLigatureDisplayParityCases, ...tagInternalDisplayParityCases);
 
 const parityCases = [
@@ -5515,6 +5653,11 @@ const parityCases = [
   ...spacingCommandParityCases,
   ...macroScopeParityCases,
   ...tableArgumentParityCases,
+  ...accentOverlayPhantomParityCases,
+  ...modularRelationOperatorParityCases,
+  ...controlSymbolParityCases,
+  ...textControlParityCases,
+  ...gatheredAlignedatParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,

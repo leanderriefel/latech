@@ -369,7 +369,7 @@ function ensureTableEnvironments(): void {
     })],
     ["alignedat", tableEnvironment("alignedat", {
       layout: TableLayout.AlignedAt, cellStyle: MathStyle.Display,
-      optionalPosition: true, preamble: "pairs",
+      optionalPosition: true, preamble: "pairs", emptySingleRow: true,
     })],
     ["alignat", tableEnvironment("alignat", {
       layout: TableLayout.AlignedAt, cellStyle: MathStyle.Display,
@@ -381,7 +381,7 @@ function ensureTableEnvironments(): void {
     })],
     ["gathered", tableEnvironment("gathered", {
       layout: TableLayout.Gathered, cellStyle: MathStyle.Display,
-      optionalPosition: true, maxColumns: 1,
+      optionalPosition: true, emptySingleRow: true,
     })],
     ["gather", tableEnvironment("gather", {
       layout: TableLayout.Gathered, cellStyle: MathStyle.Display,
@@ -819,8 +819,8 @@ const extraMspaceCommands = ["nobreak","allowbreak"];
 const extraLargeOperators: readonly (readonly [string, string, "side" | "movable"])[] = [
   ["biguplus", "⨄", "movable"],
   ["intop", "∫", "movable"],
-  ["oiint", "∯", "movable"],
-  ["oiiint", "∰", "movable"],
+  ["oiint", "∯", "side"],
+  ["oiiint", "∰", "side"],
   ["bigsqcup", "⨆", "movable"],
   ["smallint", "∫", "movable"],
 ];
@@ -1326,13 +1326,16 @@ registerSymbols("mo", {
   ll: "≪", gg: "≫", asymp: "≍", doteq: "≐", models: "⊨", vdash: "⊢", dashv: "⊣",
   sqcup: "⊔", sqcap: "⊓", uplus: "⊎", odot: "⊙", circledast: "⊛", diamond: "⋄",
   ldots: "…", ddots: "⋱",
-  "%": "%", "#": "#", "&": "&", "$": "$", _: "_", backslash: "\\",
+  "%": "%", _: "_",
 }, ' stretchy="false"');
 commands["@cdots"] = '<mo stretchy="false">⋯</mo>';
 unicode["⋯"] = '<mo stretchy="false">⋯</mo>';
 registerSymbols("mi", { vdots: "⋮" }, ' mathvariant="normal"');
 registerSymbols("mi", {
   forall: "∀", exists: "∃", nexists: "∄", neg: "¬", lnot: "¬", top: "⊤", bot: "⊥",
+}, ' mathvariant="normal"');
+registerSymbols("mi", {
+  "#": "#", "&": "&", "$": "$", backslash: "\\",
 }, ' mathvariant="normal"');
 registerSymbols("mi", extraMiSymbols);
 registerSymbols("mo", extraMoSymbols, ' stretchy="false"');
@@ -1349,6 +1352,9 @@ commands["@braketvert"] = '<mi mathvariant="normal">∥</mi>';
 commands["@braketmed"] = "<mtext>\u2005</mtext>";
 commands["@braketthick"] = "<mtext>\u2005\u200a</mtext>";
 commands["ordinarycolon"] = ascii[58];
+commands["@iffarrow"] = "<mo>⟺</mo>";
+commands["@impliesarrow"] = "<mo>⟹</mo>";
+commands["@impliedbyarrow"] = "<mo>⟸</mo>";
 for (const [name, parts] of Object.entries({
   dblcolon: ["∷"], coloncolon: ["∷"],
   coloneqq: ["≔"], colonequals: ["≔"],
@@ -1382,10 +1388,6 @@ commands["lBrace"] = '<mo lspace="0em" rspace="0em">⦃</mo>';
 commands["rBrace"] = '<mo lspace="0em" rspace="0em">⦄</mo>';
 commands["minuso"] = '<mo lspace="0.22em" rspace="0.22em"><mi mathvariant="normal">⦵</mi></mo>';
 commands["mapsfrom"] = '<mo mathvariant="normal">↤</mo>';
-const thickRelationSpace = '<mtext>\u2005\u200a</mtext>';
-commands["iff"] = thickRelationSpace + '<mo>⟺</mo>' + thickRelationSpace;
-commands["implies"] = thickRelationSpace + '<mo>⟹</mo>' + thickRelationSpace;
-commands["impliedby"] = thickRelationSpace + '<mo>⟸</mo>' + thickRelationSpace;
 unicode["−"] = ascii[45];
 
 const rawUnicodeAliases: Record<string, string | undefined> = Object.assign(Object.create(null), {
@@ -1534,6 +1536,8 @@ for (const [command, character] of Object.entries(delimiters)) {
     unicode[character!] ??= markup;
   }
 }
+commands["Vert"] = staticToken("mi", "∥", ' mathvariant="normal"');
+commands["vert"] = staticToken("mi", "∣", ' mathvariant="normal"');
 
 const horizontalMarks = { overbrace: "⏞", underbrace: "⏟", overbracket: "⎴", underbracket: "⎵" };
 
@@ -1637,7 +1641,7 @@ for (const [command, character] of Object.entries({ int: "∫", iint: "∬", iii
 for (const [command, character, limits] of extraLargeOperators) {
   const atom = largeOperator(character, limits);
   commands[command] = atom;
-  unicode[character] = atom;
+  if (command !== "intop" && command !== "smallint") unicode[character] = atom;
 }
 
 for (const name of [
@@ -1789,7 +1793,6 @@ const accents: Record<string, string | undefined> = Object.assign(Object.create(
 
 type FieldAccent = readonly [glyph: string, placement: "fixed" | "over" | "under"];
 const fieldAccents: Record<string, FieldAccent | undefined> = Object.assign(Object.create(null), {
-  dddot: ["\u20db", "fixed"], ddddot: ["\u20dc", "fixed"],
   breve: ["˘", "fixed"], check: ["ˇ", "fixed"], acute: ["ˊ", "fixed"],
   grave: ["ˋ", "fixed"], mathring: ["˚", "fixed"],
   widecheck: ["ˇ", "over"], utilde: ["~", "under"],
@@ -1812,7 +1815,8 @@ const textControls: Record<string, string | undefined> = Object.assign(Object.cr
   copyright: "©", circledR: "®", i: "ı", j: "ȷ", ss: "ß", ae: "æ", oe: "œ",
   o: "ø", AE: "Æ", OE: "Œ", O: "Ø", S: "§", P: "¶", dag: "†", ddag: "‡",
   pounds: "£", checkmark: "✓", degree: "°", yen: "¥", maltese: "✠",
-  space: "&#160;", nobreakspace: "&#160;",
+  space: "&#160;", nobreakspace: "&#160;", ordinarycolon: ":",
+  nonumber: "", notag: "",
 });
 const operatorControls: typeof textControls = Object.assign(Object.create(null), textControls, {
   ",": "\u2009", thinspace: "\u2009", ":": "\u205f", ">": "\u205f", medspace: "\u205f",
@@ -1897,7 +1901,14 @@ function notSlashes(count: number): string {
 }
 
 function overlayNot(markup: string): string | undefined {
-  const match = /^<(mi|mo|mn)([^>]*)>([^<]*)<\/\1>$/.exec(markup);
+  let target = markup;
+  for (;;) {
+    if (!target.startsWith("<mrow>") || !target.endsWith("</mrow>")) break;
+    const spans = topLevelElementSpans(target);
+    if (spans.length !== 1 || spans[0]!.text !== target) break;
+    target = target.slice(6, -7);
+  }
+  const match = /^<(mi|mo|mn)([^>]*)>([^<]*)<\/\1>$/.exec(target);
   if (!match) return undefined;
   const text = match[3]!;
   if (!text) return undefined;
@@ -2102,6 +2113,11 @@ const builtinMacroSources: Record<string, string> = Object.assign(Object.create(
   sdot: "\\cdot", sect: "\\S", sub: "\\subset", sube: "\\subseteq",
   supe: "\\supseteq", thetasym: "\\vartheta", weierp: "\\wp",
   TeX: "\\textrm{TeX}", LaTeX: "\\textrm{LaTeX}", KaTeX: "\\textrm{KaTeX}",
+  dddot: "{\\overset{\\raisebox{-0.1ex}{\\normalsize ...}}{#1}}",
+  ddddot: "{\\overset{\\raisebox{-0.1ex}{\\normalsize ....}}{#1}}",
+  iff: "\\DOTSB\\;\\@iffarrow\\;",
+  implies: "\\DOTSB\\;\\@impliesarrow\\;",
+  impliedby: "\\DOTSB\\;\\@impliedbyarrow\\;",
   "@ifstar": "\\@ifnextchar *{\\@firstoftwo{#1}}",
   Braket: "\\bra@ket{\\left\\langle}{\\,\\middle\\vert\\,}{\\,\\middle\\vert\\,}{\\right\\rangle}",
   Set: "\\bra@set{\\left\\{\\@braketmed}{\\@braketthick\\middle\\vert\\@braketthick}{\\@braketthick\\middle\\Vert\\@braketthick}{\\@braketmed\\right\\}}",
@@ -4382,7 +4398,13 @@ class Parser {
         atom = this.readNumber(code, font);
         singleCharacterAtom = true;
       } else if (isScript(code)) {
-        atom = EMPTY_ROW;
+        if (pendingNot) {
+          if (pendingNot > 1) prefix = notSlashes(pendingNot - 1);
+          atom = NOT_SLASH;
+          pendingNot = 0;
+        } else {
+          atom = EMPTY_ROW;
+        }
       } else if (code === Code.Backslash) {
         const atomStart = this.position;
         this.position++;
@@ -4698,6 +4720,7 @@ class Parser {
   private readScripts(
     atom: Atom, code: number, depth: number, font: MathFont, style: MathStyle,
   ): string {
+    if (atom === "") atom = EMPTY_ROW;
     if (typeof atom === "string" && !font && depth < MAX_DEPTH &&
       (code === Code.Superscript || code === Code.Subscript)) {
       const { source } = this;
@@ -4981,8 +5004,16 @@ class Parser {
           box = token("mrow", argument, ' style="display:inline-flex;math-shift:normal"');
           box = token("mpadded", box, dimensions);
         } else {
-          const inner = argument === EMPTY_ROW || argument === ""
-            ? "" : token("mrow", argument, ' style="display:inline-flex;math-shift:normal"');
+          let inner: string;
+          if (argument === EMPTY_ROW || argument === "") {
+            inner = "";
+          } else {
+            const unwrapped = unwrapOuterRow(argument);
+            const elements = unwrapped === "" ? [] : topLevelElements(unwrapped);
+            inner = elements.length > 1
+              ? unwrapped
+              : token("mrow", argument, ' style="display:inline-flex;math-shift:normal"');
+          }
           box = token("mphantom", inner, ' aria-hidden="true"');
           if (dimensions) box = token("mpadded", box, dimensions);
         }
@@ -5120,7 +5151,10 @@ class Parser {
             atom: space,
           };
         }
-        const body = this.readArgument(depth + 1, font, style);
+        const argument = this.readArgument(depth + 1, font, style);
+        const unwrapped = unwrapOuterRow(argument);
+        const elements = unwrapped === "" ? [] : topLevelElements(unwrapped);
+        const body = elements.length === 0 ? "" : elements.length > 1 ? unwrapped : argument;
         if (name === "pod") {
           return {
             prefix: "<mspace></mspace>" + muSpace(style === MathStyle.Display ? 18 : 8, style) +
@@ -8597,6 +8631,13 @@ function unwrapSingleRow(markup: string): string {
     current = inner;
   }
   return current;
+}
+
+function unwrapOuterRow(markup: string): string {
+  if (!markup.startsWith("<mrow>") || !markup.endsWith("</mrow>")) return markup;
+  const spans = topLevelElementSpans(markup);
+  if (spans.length !== 1 || spans[0]!.text !== markup) return markup;
+  return markup.slice(6, -7);
 }
 
 function setMarkupAttribute(attributes: string, name: string, value: string): string {
