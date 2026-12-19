@@ -690,6 +690,9 @@ fn outline_target(target: PdfLinkTarget) -> PdfOutlineTarget {
         PdfLinkTarget::GoToSourcePage { source, view } => {
             PdfOutlineTarget::GoToSourcePage { source, view }
         }
+        PdfLinkTarget::GoToDestinationObject(source) => {
+            PdfOutlineTarget::GoToDestinationObject(source)
+        }
         PdfLinkTarget::GoToRemote(remote) => PdfOutlineTarget::Remote(remote),
         PdfLinkTarget::Uri(uri) => PdfOutlineTarget::Uri(uri),
         PdfLinkTarget::Launch(launch) => PdfOutlineTarget::Launch(launch),

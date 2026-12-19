@@ -310,6 +310,11 @@ impl State {
                 )?;
                 None
             }
+            PdfOutlineTarget::GoToDestinationObject(source) => {
+                self.budget
+                    .charge(outline.title.len() + format!("{source} 0 R").len())?;
+                None
+            }
             PdfOutlineTarget::Remote(remote) => {
                 self.budget
                     .charge(outline.title.len() + remote.payload_len())?;
@@ -459,6 +464,7 @@ impl State {
                 self.reference_page(destination.index, origin)?
             }
             PdfLinkTarget::GoToSourcePage { .. }
+            | PdfLinkTarget::GoToDestinationObject(_)
             | PdfLinkTarget::GoToRemote(_)
             | PdfLinkTarget::ActionObject(_)
             | PdfLinkTarget::Uri(_)

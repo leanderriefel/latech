@@ -49,6 +49,28 @@ struct Encoding {
     size_bound: usize,
 }
 
+/// A local destination object body: a named destination string or a
+/// `[<page-ref> <view>]` array.
+#[derive(Clone, Debug)]
+pub enum DestinationObject {
+    Named(Rc<[u8]>),
+    Page {
+        source: u32,
+        view: crate::pdf_catalog::StartView,
+    },
+}
+
+/// A remote destination object body: a named destination string or a
+/// `[<page-index> <view>]` array.
+#[derive(Clone, Debug)]
+pub enum RemoteDestinationObject {
+    Named(Rc<[u8]>),
+    Page {
+        index: u32,
+        view: crate::pdf_catalog::StartView,
+    },
+}
+
 impl PdfObject {
     /// Parse one value or a stream with a direct, byte-exact /Length.
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
@@ -193,6 +215,86 @@ impl PdfObject {
 
     pub fn references(&self) -> impl Iterator<Item = u32> + '_ {
         self.encoding.references.iter().copied()
+    }
+
+    /// Parse a bounded local GoTo `/D` destination object.
+    pub fn destination(&self) -> Result<DestinationObject, String> {
+        let Body::Plain(value) = &self.body else {
+            return Err(
+                "PDF destination object requires a non-empty string or page destination array"
+                    .into(),
+            );
+        };
+        match value {
+            Value::String(name) if !name.is_empty() => {
+                Ok(DestinationObject::Named(Rc::clone(name)))
+            }
+            Value::Array(values) => {
+                let Some((page, operands)) = values.split_first() else {
+                    return Err("PDF destination object requires a page reference and view".into());
+                };
+                let Value::Ref(reference) = page else {
+                    return Err("PDF destination object requires a page reference".into());
+                };
+                if reference.generation != 0 {
+                    return Err(
+                        "PDF destination object page reference requires generation zero".into(),
+                    );
+                }
+                if reference.number == 0 {
+                    return Err("PDF destination object page reference must be positive".into());
+                }
+                let view =
+                    crate::pdf_catalog::StartView::from_values(operands, "PDF destination object")?;
+                Ok(DestinationObject::Page {
+                    source: reference.number,
+                    view,
+                })
+            }
+            _ => Err(
+                "PDF destination object requires a non-empty string or page destination array"
+                    .into(),
+            ),
+        }
+    }
+
+    /// Parse a bounded remote GoToR `/D` destination object.
+    pub fn remote_destination(&self) -> Result<RemoteDestinationObject, String> {
+        let Body::Plain(value) = &self.body else {
+            return Err(
+                "PDF remote destination object requires a non-empty string or page destination array"
+                    .into(),
+            );
+        };
+        match value {
+            Value::String(name) if !name.is_empty() => {
+                Ok(RemoteDestinationObject::Named(Rc::clone(name)))
+            }
+            Value::Array(values) => {
+                let Some((page, operands)) = values.split_first() else {
+                    return Err(
+                        "PDF remote destination object requires a page index and view".into(),
+                    );
+                };
+                let Value::Integer(index) = page else {
+                    return Err(
+                        "PDF remote destination object requires an integer page index".into(),
+                    );
+                };
+                let index = u32::try_from(*index).map_err(|_| {
+                    "PDF remote destination object page index must be nonnegative"
+                })?;
+                let view = crate::pdf_catalog::StartView::from_values(
+                    operands,
+                    "PDF remote destination object",
+                )?;
+                Ok(RemoteDestinationObject::Page { index, view })
+            }
+            _ => Err(
+                "PDF remote destination object requires a non-empty string or page destination array"
+                    .into(),
+            ),
+        }
     }
 
     /// Parse a bounded action dictionary referenced indirectly by a link.

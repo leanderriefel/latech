@@ -18,7 +18,9 @@ pub(super) use catalog::{
 };
 use latech_core::{
     PdfAction, PdfActionStep, PdfActionStructureDestination, PdfDestinationKey, PdfLaunchTarget,
-    PdfLinkTarget, PdfPageDestination, PdfRemoteFile, PdfUriTarget, pdf_catalog::StartView,
+    PdfLinkTarget, PdfPageDestination, PdfRemoteFile, PdfUriTarget,
+    pdf_catalog::StartView,
+    pdf_objects::{DestinationObject, RemoteDestinationObject},
 };
 use structure::{CatalogLinks, ObjectName, StructureMark, StructureTree};
 
@@ -153,6 +155,7 @@ pub(super) enum LinkTarget {
     GoToNumber(u32),
     GoToPage(PdfPageDestination),
     GoToSourcePage { source: u32, view: StartView },
+    GoToDestinationObject(u32),
     GoToRemote(RemoteTarget),
     Launch(PdfLaunchTarget),
     ActionObject(u32),
@@ -169,6 +172,7 @@ impl LinkTarget {
                 source: *source,
                 view: view.clone(),
             },
+            PdfLinkTarget::GoToDestinationObject(source) => Self::GoToDestinationObject(*source),
             PdfLinkTarget::GoToRemote(remote) => Self::GoToRemote(RemoteTarget::from_core(remote)),
             PdfLinkTarget::ActionObject(source) => Self::ActionObject(*source),
             PdfLinkTarget::Uri(uri) => Self::Uri(uri.clone()),
@@ -207,6 +211,9 @@ impl RemoteTarget {
                         view: view.clone(),
                     }
                 }
+                latech_core::PdfRemoteDestination::Object(source) => {
+                    RemoteDestination::Object(*source)
+                }
             },
             new_window: target.new_window,
             structure: target
@@ -223,6 +230,7 @@ impl RemoteTarget {
 pub(super) enum RemoteDestination {
     Named(Vec<u8>),
     Page { index: u32, view: StartView },
+    Object(u32),
 }
 
 pub(super) struct RemoteStructureDestination {
@@ -353,6 +361,13 @@ fn write_action_dict(
             write_pdf_page_destination(body, index, view, pages)?;
             write_action_structure(body, structure_id, action_structure, objects)?;
         }
+        LinkTarget::GoToDestinationObject(source) => {
+            validate_destination_object(*source, destinations, objects, "")?;
+            let id = objects.resolve(*source)?;
+            body.extend_from_slice(b" /S /GoTo /D ");
+            put!(body, "{id} 0 R");
+            write_action_structure(body, structure_id, action_structure, objects)?;
+        }
         LinkTarget::GoToRemote(remote) => {
             require_no_structure()?;
             body.extend_from_slice(b" /F ");
@@ -379,6 +394,11 @@ fn write_action_dict(
                     put!(body, "{index} ");
                     body.extend_from_slice(view.encoded());
                     body.push(b']');
+                }
+                RemoteDestination::Object(source) => {
+                    validate_remote_destination_object(*source, objects, "")?;
+                    let id = objects.resolve(*source)?;
+                    put!(body, "{id} 0 R");
                 }
             }
             if let Some(structure) = &remote.structure {
@@ -533,6 +553,48 @@ fn source_pdf_object<'a>(
     objects
         .source_object(source)
         .ok_or_else(|| format!("PDF reference {source} 0 R has no emitted source PDF object"))
+}
+
+pub(super) fn validate_destination_object(
+    source: u32,
+    destinations: &BTreeMap<Vec<u8>, Destination>,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<DestinationObject, String> {
+    let destination = source_pdf_object(source, objects)
+        .and_then(|object| object.destination())
+        .map_err(|error| format!("{prefix}PDF destination reference {source} 0 R: {error}"))?;
+    match &destination {
+        DestinationObject::Named(name) => {
+            if !destinations.contains_key(name.as_ref()) {
+                return Err(format!(
+                    "{prefix}PDF destination reference {source} 0 R: undefined /GoTo destination {:?}",
+                    String::from_utf8_lossy(name)
+                ));
+            }
+        }
+        DestinationObject::Page {
+            source: page_source,
+            ..
+        } => {
+            if objects.page_index(*page_source).is_none() {
+                return Err(format!(
+                    "{prefix}PDF destination reference {source} 0 R: PDF GoTo action page reference {page_source} 0 R has no shipped page"
+                ));
+            }
+        }
+    }
+    Ok(destination)
+}
+
+pub(super) fn validate_remote_destination_object(
+    source: u32,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+    prefix: &str,
+) -> Result<RemoteDestinationObject, String> {
+    source_pdf_object(source, objects)
+        .and_then(|object| object.remote_destination())
+        .map_err(|error| format!("{prefix}PDF remote destination reference {source} 0 R: {error}"))
 }
 
 fn validate_file_spec(
@@ -694,9 +756,15 @@ fn validate_parsed_action(
                 ));
             }
         }
+        PdfLinkTarget::GoToDestinationObject(source) => {
+            validate_destination_object(*source, destinations, objects, &prefix)?;
+        }
         PdfLinkTarget::GoToRemote(remote) => {
             if let PdfRemoteFile::Object(file) = &remote.file {
                 validate_file_spec(*file, objects)?;
+            }
+            if let latech_core::PdfRemoteDestination::Object(source) = &remote.destination {
+                validate_remote_destination_object(*source, objects, &prefix)?;
             }
         }
         PdfLinkTarget::Launch(launch) => {
@@ -1117,7 +1185,7 @@ impl MarkWriter {
             catalog.extend_from_slice(b" /Lang ");
             string(&mut catalog, language.as_bytes());
         }
-        if let Some(action) = self.view.open_action {
+        if let Some(action) = self.view.open_action.take() {
             catalog.extend_from_slice(b" /OpenAction ");
             action.write(
                 &mut catalog,
@@ -1125,6 +1193,9 @@ impl MarkWriter {
                 &self.destinations,
                 &numeric_objects,
                 structure_id,
+                objects,
+                next,
+                &mut pdf,
             )?;
         }
 

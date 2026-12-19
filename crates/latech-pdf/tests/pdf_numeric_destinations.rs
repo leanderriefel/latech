@@ -299,6 +299,24 @@ fn parse_numeric_destinations(
         .collect()
 }
 
+fn open_action_body(objects: &BTreeMap<u32, String>, catalog: &str) -> String {
+    let rest = catalog
+        .split_once("/OpenAction")
+        .expect("catalog open action")
+        .1
+        .trim_start();
+    if rest.starts_with(|ch: char| ch.is_ascii_digit()) {
+        let digits = rest
+            .find(|ch: char| !ch.is_ascii_digit())
+            .expect("open action reference digits");
+        let id = rest[..digits].parse().expect("open action reference");
+        assert!(rest[digits..].trim_start().starts_with("0 R"));
+        objects[&id].clone()
+    } else {
+        rest.to_owned()
+    }
+}
+
 fn parse_title(body: &str) -> String {
     let rest = body
         .split_once("/Title ")
@@ -419,11 +437,8 @@ fn numeric_destinations_and_references_match_reference_pdftex() {
         .values()
         .find(|body| body.contains("/Type /Catalog"))
         .expect("catalog");
-    let open_slice = catalog
-        .split_once("/OpenAction")
-        .expect("catalog open action")
-        .1;
-    let open_target = parse_target_after(open_slice, "/D ");
+    let open_slice = open_action_body(&objects, catalog);
+    let open_target = parse_target_after(&open_slice, "/D ");
     let expected_open_action = expected_open_action.expect("expected open action");
     match (&expected_open_action, open_target) {
         (DestinationKey::Named(name), Target::Named(actual)) => assert_eq!(&actual, name),
@@ -595,9 +610,9 @@ fn unresolved_numeric_destinations_share_one_fixed_fit_destination() {
         .values()
         .find(|body| body.contains("/Type /Catalog"))
         .unwrap();
-    let open_action = catalog.split_once("/OpenAction").unwrap().1;
+    let open_action = open_action_body(&objects, catalog);
     assert!(matches!(
-        parse_target_after(open_action, "/D "),
+        parse_target_after(&open_action, "/D "),
         Target::Reference(id) if id == *fixed_id
     ));
 }

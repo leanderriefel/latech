@@ -401,7 +401,8 @@ fn direct_goto_named_actions_and_open_action_are_supported() {
             has_type: true,
             destination: latech_core::pdf_catalog::GoToSourceDestination::Named(name),
             structure: None,
-        }) if name.as_ref() == b"start"
+            next,
+        }) if name.as_ref() == b"start" && next.is_empty()
     ));
     let pdf = render(source);
     let objects = parse_pdf_objects(&pdf);
@@ -876,5 +877,340 @@ fn chained_next_actions_preserve_local_goto_structure_and_outline_forms() {
     assert!(
         outline.contains("/A << /S /GoTo /D <6E657874> /Next << /S /Named /N /Find >> >>"),
         "{outline}"
+    );
+}
+
+#[test]
+fn catalog_keyword_open_actions_emit_indirect_goto_objects() {
+    for (action, expected_header) in [
+        (r"\pdfcatalog{} openaction goto page 2 {/FitH 100}", "Page"),
+        (r"\pdfcatalog{} openaction goto name{start}", "Named"),
+        (r"\pdfcatalog{} openaction goto num 7", "Numeric"),
+    ] {
+        let source = format!(
+            r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\pdfhorigin=72bp \pdfvorigin=72bp
+\shipout\hbox{{\pdfdest name{{start}} fit \pdfdest num 7 fit \vrule width 1pt height 1pt}}
+\shipout\hbox{{second \vrule width 1pt height 1pt}}
+{action}
+\end"#
+        );
+        let execution = execute(&source);
+        assert!(
+            execution.warnings.is_empty(),
+            "unexpected warnings: {:?}",
+            execution.warnings
+        );
+        match expected_header {
+            "Page" => assert!(matches!(
+                execution
+                    .catalog
+                    .as_deref()
+                    .and_then(|c| c.open_action.as_ref()),
+                Some(latech_core::pdf_catalog::OpenAction::Page { index: 1, .. })
+            )),
+            "Named" => assert!(matches!(
+                execution.catalog.as_deref().and_then(|c| c.open_action.as_ref()),
+                Some(latech_core::pdf_catalog::OpenAction::Named(name))
+                    if name.as_ref() == b"start"
+            )),
+            "Numeric" => assert!(matches!(
+                execution
+                    .catalog
+                    .as_deref()
+                    .and_then(|c| c.open_action.as_ref()),
+                Some(latech_core::pdf_catalog::OpenAction::Numeric(7))
+            )),
+            _ => unreachable!(),
+        }
+        let pdf = render(&source);
+        let objects = parse_pdf_objects(&pdf);
+        let pages = page_ids(&objects);
+        let catalog = objects
+            .values()
+            .find(|body| body.contains("/Type /Catalog"))
+            .expect("catalog");
+        assert!(catalog.contains("/OpenAction "), "{catalog}");
+        assert!(!catalog.contains("/OpenAction <<"), "{catalog}");
+        let action_id = parse_reference_after(catalog, "/OpenAction ");
+        let action = &objects[&action_id];
+        assert!(action.starts_with("<< /S /GoTo /D "), "{action}");
+        assert!(!action.contains("/Type /Action"), "{action}");
+        match expected_header {
+            "Page" => assert!(
+                action.contains(&format!("/D [{} 0 R /FitH 100] >>", pages[1])),
+                "{action}"
+            ),
+            "Named" => assert!(action.contains("/D <7374617274> >>"), "{action}"),
+            "Numeric" => {
+                assert!(action.contains(" 0 R >>"), "{action}");
+                assert!(!action.contains("/D ["), "{action}");
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn catalog_open_action_indirect_actions_and_destination_objects_are_relocated() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\pdfhorigin=72bp \pdfvorigin=72bp
+\def\space{ }
+\pdfobj reserveobjnum \edef\pageone{\pdfpageref 1}
+\pdfobj reserveobjnum \edef\dest{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\destname{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\nextobj{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\act{\the\pdflastobj}
+\immediate\pdfobj useobjnum \dest {[\pageone\space 0 R /FitH 50]}
+\immediate\pdfobj useobjnum \destname {(here)}
+\immediate\pdfobj useobjnum \nextobj {<< /S /URI /URI (https://example.org/next) >>}
+\immediate\pdfobj useobjnum \act {<< /Type /Action /S /GoTo /D \dest\space 0 R /Next [<< /S /Named /N /Find >> \nextobj\space 0 R] >>}
+\shipout\hbox{\pdfdest name{here} fit
+  \pdfstartlink user{/Subtype/Link /A << /S /GoTo /D \dest\space 0 R >>}\vrule width 10pt height 4pt\pdfendlink
+  \pdfstartlink user{/Subtype/Link /A << /S /GoTo /D \destname\space 0 R >>}\vrule width 10pt height 4pt\pdfendlink
+  \pdfstartlink user{/Subtype/Link /A \act\space 0 R}\vrule width 10pt height 4pt\pdfendlink
+  \vrule width 1pt height 1pt}
+\pdfcatalog{/OpenAction \act\space 0 R}
+\pdfoutline user{<< /S /GoTo /D \destname\space 0 R >>} count 0 {Dest object outline}
+\end"#;
+    let execution = execute(source);
+    assert!(
+        execution.warnings.is_empty(),
+        "unexpected warnings: {:?}",
+        execution.warnings
+    );
+    assert!(matches!(
+        execution
+            .catalog
+            .as_deref()
+            .and_then(|catalog| catalog.open_action.as_ref()),
+        Some(latech_core::pdf_catalog::OpenAction::ActionObject(_))
+    ));
+    let first = links(&execution.pages[0]);
+    assert_eq!(first.len(), 3);
+    assert!(matches!(
+        first[0].target,
+        PdfLinkTarget::GoToDestinationObject(_)
+    ));
+    assert!(matches!(
+        first[1].target,
+        PdfLinkTarget::GoToDestinationObject(_)
+    ));
+    assert!(matches!(first[2].target, PdfLinkTarget::ActionObject(_)));
+    assert_eq!(execution.outlines.len(), 1);
+    assert!(matches!(
+        execution.outlines[0].target,
+        PdfOutlineTarget::GoToDestinationObject(_)
+    ));
+
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let annotations = annotations(&objects, pages[0]);
+    assert_eq!(annotations.len(), 3);
+
+    let first_action = &objects[&annotations[0]];
+    let dest_id = parse_reference_after(first_action, "/D ");
+    assert!(objects[&dest_id].contains(&format!("[{} 0 R /FitH 50]", pages[0])));
+    assert!(
+        first_action.contains(&format!("/A << /S /GoTo /D {dest_id} 0 R >>")),
+        "{first_action}"
+    );
+
+    let second_action = &objects[&annotations[1]];
+    let destname_id = parse_reference_after(second_action, "/D ");
+    assert!(
+        objects[&destname_id].contains("<68657265>"),
+        "{}",
+        objects[&destname_id]
+    );
+    assert!(
+        second_action.contains(&format!("/A << /S /GoTo /D {destname_id} 0 R >>")),
+        "{second_action}"
+    );
+
+    let act_id = parse_reference_after(&objects[&annotations[2]], " /A ");
+    let act_body = &objects[&act_id];
+    assert!(
+        act_body.contains(&format!(
+            "/D {dest_id} 0 R /Next [<< /N /Find /S /Named >> "
+        )),
+        "{act_body}"
+    );
+    assert!(act_body.contains("/S /GoTo /Type /Action"), "{act_body}");
+    let next_id = parse_reference_after(act_body, "/Next [<< /N /Find /S /Named >> ");
+    assert!(
+        objects[&next_id]
+            .contains("/S /URI /URI <68747470733A2F2F6578616D706C652E6F72672F6E657874>"),
+        "{}",
+        objects[&next_id]
+    );
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog");
+    assert!(
+        catalog.contains(&format!("/OpenAction {act_id} 0 R")),
+        "{catalog}"
+    );
+    let outlines = outline_objects(&objects);
+    assert_eq!(outlines.len(), 1);
+    assert!(
+        objects[&outlines[0]].contains(&format!("/A << /S /GoTo /D {destname_id} 0 R >>")),
+        "{}",
+        objects[&outlines[0]]
+    );
+}
+
+#[test]
+fn catalog_direct_open_action_accepts_next_chains_and_destination_references() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\pdfhorigin=72bp \pdfvorigin=72bp
+\def\space{ }
+\pdfobj reserveobjnum \edef\pageone{\pdfpageref 1}
+\pdfobj reserveobjnum \edef\dest{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\nextobj{\the\pdflastobj}
+\immediate\pdfobj useobjnum \dest {[\pageone\space 0 R /Fit]}
+\immediate\pdfobj useobjnum \nextobj {<< /S /URI /URI (https://example.org/next) >>}
+\shipout\hbox{\pdfdest name{start} fit \vrule width 1pt height 1pt}
+\pdfcatalog{/OpenAction << /Type /Action /S /GoTo /D \dest\space 0 R /Next [<< /S /Named /N /Find >> \nextobj\space 0 R] >>}
+\end"#;
+    let execution = execute(source);
+    assert!(
+        execution.warnings.is_empty(),
+        "unexpected warnings: {:?}",
+        execution.warnings
+    );
+    let Some(latech_core::pdf_catalog::OpenAction::GoToSource {
+        has_type: true,
+        destination: latech_core::pdf_catalog::GoToSourceDestination::Object(_),
+        structure: None,
+        next,
+    }) = execution
+        .catalog
+        .as_deref()
+        .and_then(|catalog| catalog.open_action.as_ref())
+    else {
+        panic!("expected direct GoTo source action with a destination object and next chain");
+    };
+    assert_eq!(next.len(), 2);
+    let PdfActionStep::Inline(find) = &next[0] else {
+        panic!("expected inline next action");
+    };
+    assert!(matches!(find.target, PdfLinkTarget::Viewer(_)));
+    assert!(matches!(next[1], PdfActionStep::Object(_)));
+
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog");
+    let open = catalog.split_once("/OpenAction ").expect("open action").1;
+    assert!(open.starts_with("<<"), "{catalog}");
+    let dest_id = parse_reference_after(open, "/D ");
+    assert!(objects[&dest_id].contains(&format!("[{} 0 R /Fit]", pages[0])));
+    let next_id = parse_reference_after(open, "/Next [<< /S /Named /N /Find >> ");
+    assert!(
+        objects[&next_id]
+            .contains("/S /URI /URI <68747470733A2F2F6578616D706C652E6F72672F6E657874>"),
+        "{}",
+        objects[&next_id]
+    );
+    assert!(
+        open.contains(&format!(
+            "/S /GoTo /D {dest_id} 0 R /Next [<< /S /Named /N /Find >> {next_id} 0 R] >>"
+        )),
+        "{open}"
+    );
+}
+
+#[test]
+fn catalog_open_action_objects_validate_references_destinations_and_cycles() {
+    let base = "\\catcode123=1 \\catcode125=2 \\pdfoutput=1 \\def\\space{ }\n";
+    let execution_cases = [
+        (r"\pdfcatalog{/OpenAction 1 1 R}", "generation zero"),
+        (
+            r"\pdfcatalog{/OpenAction << /S /GoTo /D 1 1 R >>}",
+            "generation zero",
+        ),
+        (
+            r"\pdfcatalog{/OpenAction << /S /GoTo /D (start) /Next [] >>}",
+            "PDF action /Next array must contain",
+        ),
+        (
+            r"\pdfcatalog{/OpenAction << /S /GoTo /D (start) /SD [1 1 R /Fit] >>}",
+            "generation zero",
+        ),
+    ];
+    for (body, expected) in execution_cases {
+        let source = format!("{base}{body}\\end");
+        let error = execution_error(&source);
+        assert!(error.contains(expected), "{body}: {error}");
+    }
+
+    let rendered_cases = [
+        (
+            r"\shipout\hbox{\pdfdest name{start} fit \vrule width 1pt}
+\immediate\pdfobj{42}
+\pdfcatalog{/OpenAction \the\pdflastobj\space 0 R}",
+            "requires a dictionary",
+        ),
+        (
+            r"\shipout\hbox{\pdfdest name{start} fit \vrule width 1pt}
+\immediate\pdfobj{<< /S /JavaScript /JS (app.alert(1)) >>}
+\pdfcatalog{/OpenAction \the\pdflastobj\space 0 R}",
+            "unsupported PDF link action",
+        ),
+        (
+            r"\shipout\hbox{\pdfdest name{start} fit \vrule width 1pt}
+\immediate\pdfobj{<< /S /GoTo /D (missing) >>}
+\pdfcatalog{/OpenAction \the\pdflastobj\space 0 R}",
+            "undefined /GoTo destination",
+        ),
+        (
+            r"\shipout\hbox{\pdfdest name{start} fit \vrule width 1pt}
+\immediate\pdfobj{42}
+\pdfcatalog{/OpenAction << /S /GoTo /D \the\pdflastobj\space 0 R >>}",
+            "PDF destination reference",
+        ),
+        (
+            r"\shipout\hbox{\pdfdest name{start} fit \vrule width 1pt}
+\immediate\pdfobj{(missing)}
+\pdfcatalog{/OpenAction << /S /GoTo /D \the\pdflastobj\space 0 R >>}",
+            "undefined /GoTo destination",
+        ),
+        (
+            r"\shipout\hbox{\pdfdest name{start} fit \vrule width 1pt}
+\immediate\pdfobj{42}
+\edef\other{\the\pdflastobj}
+\immediate\pdfobj{[\other\space 0 R /Fit]}
+\pdfcatalog{/OpenAction << /S /GoTo /D \the\pdflastobj\space 0 R >>}",
+            "no shipped page",
+        ),
+        (
+            r"\shipout\hbox{\pdfdest name{start} fit \vrule width 1pt}
+\pdfobj reserveobjnum \edef\act{\the\pdflastobj}
+\immediate\pdfobj useobjnum \act {<< /S /GoTo /D (start) /Next \act\space 0 R >>}
+\pdfcatalog{/OpenAction \act\space 0 R}",
+            "action chain contains a cycle",
+        ),
+    ];
+    for (body, expected) in rendered_cases {
+        let source = format!("{base}{body}\\end");
+        let error = render_error(&source);
+        assert!(error.contains(expected), "{body}: {error}");
+    }
+
+    let missing_ref =
+        format!(r"{base}\shipout\hbox{{\vrule width 1pt}}\pdfcatalog{{/OpenAction 2 0 R}}\end");
+    let error = render_error(&missing_ref);
+    assert!(
+        error.contains("PDF reference 2 0 R") || error.contains("2 0 R"),
+        "{error}"
     );
 }

@@ -137,6 +137,7 @@ pub enum PdfLinkTarget {
         source: u32,
         view: StartView,
     },
+    GoToDestinationObject(u32),
     GoToRemote(PdfRemoteTarget),
     /// An indirect `/A <object> 0 R` reference validated by the PDF writer.
     ActionObject(u32),
@@ -156,6 +157,7 @@ impl PdfLinkTarget {
             Self::GoToSourcePage { source, view } => {
                 format!("{source} 0 R").len() + view.encoded().len()
             }
+            Self::GoToDestinationObject(source) => format!("{source} 0 R").len(),
             Self::GoToRemote(remote) => remote.payload_len(),
             Self::ActionObject(source) => format!("{source} 0 R").len(),
             Self::Uri(uri) => uri.payload_len(),
@@ -190,6 +192,7 @@ pub enum PdfRemoteFile {
 pub enum PdfRemoteDestination {
     Named(Rc<[u8]>),
     Page { index: u32, view: StartView },
+    Object(u32),
 }
 
 #[derive(Clone, Debug)]
@@ -207,6 +210,7 @@ impl PdfRemoteTarget {
         file + match &self.destination {
             PdfRemoteDestination::Named(name) => name.len(),
             PdfRemoteDestination::Page { view, .. } => view.encoded().len() + 8,
+            PdfRemoteDestination::Object(source) => format!("{source} 0 R").len(),
         } + self.structure.as_ref().map_or(0, |structure| {
             structure.id.len() + structure.view.encoded().len() + 4
         }) + usize::from(self.new_window.is_some())
@@ -275,6 +279,7 @@ pub enum PdfOutlineTarget {
     Numeric(u32),
     Page(PdfPageDestination),
     GoToSourcePage { source: u32, view: StartView },
+    GoToDestinationObject(u32),
     Remote(PdfRemoteTarget),
     Uri(PdfUriTarget),
     Launch(PdfLaunchTarget),
@@ -535,7 +540,7 @@ fn action_target_at(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<P
     Err("unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch or /Named)".into())
 }
 
-fn parse_next_actions(value: &Value, depth: usize) -> PdfResult<Vec<PdfActionStep>> {
+pub(super) fn parse_next_actions(value: &Value, depth: usize) -> PdfResult<Vec<PdfActionStep>> {
     match value {
         Value::Dict(action) => Ok(vec![PdfActionStep::Inline(Box::new(action_target_at(
             action,
@@ -681,6 +686,12 @@ fn goto_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<PdfAct
                 let source = source_object_ref(*reference, "PDF GoTo action /D page reference")?;
                 let view = StartView::from_values(operands, "PDF GoTo action /D")?;
                 destination = Some(PdfLinkTarget::GoToSourcePage { source, view });
+            }
+            (b"D", Value::Ref(reference)) => {
+                destination = Some(PdfLinkTarget::GoToDestinationObject(source_object_ref(
+                    *reference,
+                    "PDF GoTo action /D destination reference",
+                )?));
             }
             (b"SD", Value::Array(values)) => {
                 let destination = source_structure_destination(values, "PDF GoTo action /SD")?;
@@ -906,6 +917,12 @@ fn remote_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<PdfA
                     .map_err(|_| "PDF GoToR action /D page index must be nonnegative")?;
                 let view = StartView::from_values(operands, "PDF GoToR action /D")?;
                 destination = Some(PdfRemoteDestination::Page { index, view });
+            }
+            (b"D", Value::Ref(reference)) => {
+                destination = Some(PdfRemoteDestination::Object(source_object_ref(
+                    *reference,
+                    "PDF GoToR action /D destination reference",
+                )?));
             }
             (b"SD", Value::Array(values)) => {
                 structure = Some(remote_structure_from_values(values)?);

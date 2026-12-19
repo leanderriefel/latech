@@ -378,17 +378,21 @@ PDF-management hyperref annotation attributes may also contain `/Subtype
 /Link`, `/Contents` (a PDF string), `/StructParent` (a nonnegative integer),
 and a direct `/A` URI, named, local `/GoTo`, `/GoToR` or `/Launch` action
 dictionary. A local `/GoTo` action accepts `/D` as a nonempty PDF string
-naming a local destination or a `[<page-ref> <view>]` array whose first
-element is a generation-zero source page reference such as `\pdfpageref`;
-optional `/Type /Action` is accepted. It may also carry `/SD` as an inline
+naming a local destination, a `[<page-ref> <view>]` array whose first
+element is a generation-zero source page reference such as `\pdfpageref`, or
+a generation-zero indirect reference to an emitted destination object whose
+body is one of those two forms. The writer validates the referenced object and
+preserves its indirect `/D` form while relocating it; optional `/Type /Action`
+is accepted. It may also carry `/SD` as an inline
 `[<StructElem-ref> <view>]` structure destination array or as a generation-zero
 indirect reference to an emitted `[<StructElem-ref> <view>]` array object.
 The writer validates and relocates the structure element reference and
 preserves the inline or indirect form. A `/GoToR` action accepts `/F` (a
 nonempty PDF string or generation-zero indirect reference to a FileSpec
-object), `/D` (a nonempty PDF string or `[page-index view]` array), optional
-`/SD` and `/NewWindow`, and optional `/Type /Action`. A `/Launch` action
-accepts `/F` as a nonempty direct PDF string or generation-zero FileSpec
+object), `/D` (a nonempty PDF string, `[page-index view]` array, or
+generation-zero indirect reference to an emitted object containing either
+form), optional `/SD` and `/NewWindow`, and optional `/Type /Action`. A
+`/Launch` action accepts `/F` as a nonempty direct PDF string or generation-zero FileSpec
 reference, optional `/NewWindow` boolean, and an optional bounded `/Win`
 dictionary containing `/F` (nonempty file string), `/P` (parameter string),
 and `/O /Open` or `/O /Print`. `/URI` actions accept an optional `/IsMap`
@@ -414,9 +418,9 @@ all referenced actions recursively, including FileSpecs, destinations,
 structure destinations and cycles. Chained actions are limited to 16 nesting
 levels.
 Dangling references, missing named destinations, wrong generations, malformed
-actions or FileSpecs, cycles, other link attributes, `/Thread`, JavaScript,
-OCG actions, indirect `/D` destination references, arbitrary other actions,
-and conflicting actions are rejected.
+actions, destination objects or FileSpecs, cycles, other link attributes,
+`/Thread`, JavaScript, OCG actions, arbitrary other actions, and conflicting
+actions are rejected.
 
 `\pdfoutline` bookmarks and `\pdfcatalog openaction` accept `goto page number
 {view}`, `goto num number` and named targets. `\pdfoutline` also accepts a user
@@ -424,7 +428,8 @@ action dictionary as `\pdfoutline user{<< ... >>} count n {title}`, where the
 dictionary is a bounded `/GoTo`, `/URI`, `/Named`, `/GoToR` or `/Launch`
 action, with the same optional `/Next` chains and URI `/IsMap` flag as link
 actions. Local `/GoTo` user outlines support named destinations,
-page-reference arrays and inline or indirect `/SD` structure destinations.
+page-reference arrays, emitted destination objects and inline or indirect `/SD`
+structure destinations.
 `\pdfsetmatrix` transforms link
 rectangles and destinations for translation, scaling, rotation, reflection
 and nested
@@ -436,15 +441,23 @@ FitBV; Fit and FitB have no coordinates; and FitR transforms all four corners.
 Raw `\pdfliteral` `cm`, `q` and `Q` operators do not change annotation
 rectangles or destinations, also matching pdfTeX. Other arbitrary actions
 remain open. `\pdfcatalog` validates supported dictionary entries and opening actions
-before the writer emits them. Direct `/OpenAction` entries accept a page
-destination array `[<page-ref> /View]` or a bounded `/S /GoTo` dictionary with
-`/D` as a page reference array or a nonempty named destination string and
-optional `/SD` destination arrays. Page and `/SD` destination first elements
-must be generation-zero indirect references; `\pdfpageref` supplies page
-references and structure elements must be emitted `/StructElem` objects. `/SD`
-requires PDF 2.0, and the writer resolves both references through source
-object renumbering. Other opening action dictionaries, including `/Next`
-chains on catalog `/OpenAction` dictionaries, remain unsupported.
+before the writer emits them. The `\pdfcatalog{} openaction` command writes
+an indirect `/S /GoTo` action object referenced from the catalog, matching
+pdfTeX. Direct `/OpenAction` entries accept a page destination array
+`[<page-ref> /View]`, a bounded `/S /GoTo` dictionary, or a generation-zero
+indirect reference to an emitted action object. A direct dictionary accepts
+`/D` as a page reference array, a nonempty named destination string, or a
+generation-zero reference to an emitted destination object as above, optional
+inline `/SD` destination arrays, and optional `/Next` chains with the same
+bounded forms as other actions. Page and `/SD` destination first elements must
+be generation-zero indirect references; `\pdfpageref` supplies page references
+and structure elements must be emitted `/StructElem` objects. `/SD` requires
+PDF 2.0, and the writer resolves references through source object renumbering.
+A referenced catalog action object may contain any supported action dictionary
+above, including `/Next` chains, FileSpec references, destination objects and
+structure destinations; the writer validates it recursively and emits the
+relocated object reference. Other direct opening action dictionaries remain
+unsupported.
 `\pdfinfo` supplies document information, including Unicode strings, explicit
 dates and the trapped flag. Later calls replace earlier values for the same
 key. Repeating a key inside one dictionary is an error. No current date is
@@ -676,9 +689,12 @@ structure opening action; Latech preserves those links when writing the tagged
 PDF, including hyperref PDF-management external-file links whose annotation
 `/A` points to an action object and whose `/GoToR` `/F` points to a FileSpec
 object. Remote-file `/GoToR` actions can carry an identifier string and view
-in their remote `/SD` array. Local page bookmarks and direct local `/GoTo`
-actions preserve page references and validated opening views. A successful
-build alone cannot certify PDF/UA compliance.
+in their remote `/SD` array, or reference an emitted remote destination
+object. Catalog opening actions can reference action and destination objects
+or use the indirect object form emitted for hyperref's `pdfstartpage` and
+`pdfstartview` settings. Local page bookmarks and direct local `/GoTo` actions
+preserve page references and validated opening views. A successful build
+alone cannot certify PDF/UA compliance.
 
 Save this example as `tide.tex` and run `latech build tide.tex`.
 Use `pdfinfo -struct-text tide.pdf` to inspect the heading, paragraph,

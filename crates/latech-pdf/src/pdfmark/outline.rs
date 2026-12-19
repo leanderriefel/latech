@@ -20,6 +20,9 @@ impl MarkWriter {
                     source: *source,
                     view: view.clone(),
                 },
+                PdfOutlineTarget::GoToDestinationObject(source) => {
+                    LinkTarget::GoToDestinationObject(*source)
+                }
                 PdfOutlineTarget::Remote(remote) => {
                     LinkTarget::GoToRemote(RemoteTarget::from_core(remote))
                 }

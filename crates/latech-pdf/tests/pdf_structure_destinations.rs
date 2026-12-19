@@ -417,9 +417,12 @@ fn invalid_structure_destination_targets_and_catalog_actions_fail() {
     assert!(error.contains("PDF structure destination"), "{error}");
 
     let invalid_catalog =
-        format!(r#"{base}\pdfcatalog{{/OpenAction << /S /GoTo /D 1 0 R >>}}\end"#);
+        format!(r#"{base}\pdfcatalog{{/OpenAction << /S /GoTo /D 1 1 R >>}}\end"#);
     let error = execution_error(&invalid_catalog);
-    assert!(error.contains("/OpenAction"), "{error}");
+    assert!(
+        error.contains("/OpenAction") && error.contains("generation zero"),
+        "{error}"
+    );
 }
 
 #[test]

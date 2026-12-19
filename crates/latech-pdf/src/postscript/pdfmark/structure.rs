@@ -252,6 +252,7 @@ impl Vm {
                 has_type,
                 destination,
                 structure,
+                next: Vec::new(),
             })),
             bytes,
         ))

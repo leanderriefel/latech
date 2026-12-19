@@ -1,5 +1,6 @@
 //! Document-level pdfTeX catalog entries. Incoming PDF syntax never passes
 //! through to the writer without validation and re-encoding.
+use super::links::{self, PdfActionStep};
 use super::syntax::{Dictionary, SourceRef, Syntax, Value};
 use super::{Budget, PdfResult, form};
 use crate::{Origin, PdfVersion};
@@ -102,7 +103,9 @@ pub enum OpenAction {
         has_type: bool,
         destination: GoToSourceDestination,
         structure: Option<SourceStructureDestination>,
+        next: Vec<PdfActionStep>,
     },
+    ActionObject(u32),
 }
 
 #[derive(Clone)]
@@ -110,6 +113,7 @@ pub enum GoToSourceDestination {
     PageSource { source: u32, view: StartView },
     Named(Rc<[u8]>),
     Numeric(u32),
+    Object(u32),
 }
 
 #[derive(Clone)]
@@ -209,6 +213,16 @@ fn source_reference(value: &Value, field: &str) -> PdfResult<u32> {
     }
 }
 
+fn source_object_ref(reference: SourceRef, field: &str) -> PdfResult<u32> {
+    if reference.generation != 0 {
+        return Err(format!("{field} requires generation zero"));
+    }
+    if reference.number == 0 {
+        return Err(format!("{field} must be positive"));
+    }
+    Ok(reference.number)
+}
+
 fn source_page_destination(values: &[Value], field: &str) -> PdfResult<(u32, StartView)> {
     let Some((page, operands)) = values.split_first() else {
         return Err(format!("{field} requires a page reference and view"));
@@ -236,10 +250,18 @@ fn direct_open_action(value: &Value) -> PdfResult<(OpenAction, bool)> {
             let (source, view) = source_page_destination(values, "PDF catalog /OpenAction")?;
             Ok((OpenAction::PageSource { source, view }, false))
         }
+        Value::Ref(reference) => Ok((
+            OpenAction::ActionObject(source_object_ref(
+                *reference,
+                "PDF catalog /OpenAction action reference",
+            )?),
+            false,
+        )),
         Value::Dict(action) => {
             let mut has_type = false;
             let mut destination = None;
             let mut structure = None;
+            let mut next = Vec::new();
             for (key, value) in action.entries() {
                 match (key.as_ref(), value) {
                     (b"Type", Value::Name(name)) if name.as_ref() == b"Action" => {
@@ -254,12 +276,19 @@ fn direct_open_action(value: &Value) -> PdfResult<(OpenAction, bool)> {
                     (b"D", Value::String(name)) if !name.is_empty() => {
                         destination = Some(GoToSourceDestination::Named(Rc::clone(name)));
                     }
+                    (b"D", Value::Ref(reference)) => {
+                        destination = Some(GoToSourceDestination::Object(source_object_ref(
+                            *reference,
+                            "PDF catalog /OpenAction /D destination reference",
+                        )?));
+                    }
                     (b"SD", Value::Array(values)) => {
                         structure = Some(source_structure_destination(
                             values,
                             "PDF catalog /OpenAction /SD",
                         )?);
                     }
+                    (b"Next", value) => next = links::parse_next_actions(value, 0)?,
                     _ => {
                         return Err(
                             "unsupported or invalid PDF catalog /OpenAction dictionary".into()
@@ -270,19 +299,21 @@ fn direct_open_action(value: &Value) -> PdfResult<(OpenAction, bool)> {
             if !action.is_name(b"S", b"GoTo") {
                 return Err("PDF catalog /OpenAction requires /S /GoTo".into());
             }
-            let destination = destination
-                .ok_or("PDF catalog /OpenAction requires a page destination array or named /D")?;
+            let destination = destination.ok_or(
+                "PDF catalog /OpenAction requires a page destination array, named /D or destination object reference",
+            )?;
             Ok((
                 OpenAction::GoToSource {
                     has_type,
                     destination,
                     structure: structure.clone(),
+                    next,
                 },
                 structure.is_some(),
             ))
         }
         _ => Err(
-            "PDF catalog /OpenAction requires a page destination array or /GoTo dictionary".into(),
+            "PDF catalog /OpenAction requires a page destination array, /GoTo dictionary or action object reference".into(),
         ),
     }
 }

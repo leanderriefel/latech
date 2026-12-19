@@ -1129,3 +1129,165 @@ fn launch_ismap_and_chained_actions_validate_bounds_and_references() {
         "{error}"
     );
 }
+
+#[test]
+fn remote_actions_accept_indirect_destination_objects() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\pdfhorigin=72bp \pdfvorigin=72bp
+\def\space{ }
+\pdfobj reserveobjnum \edef\rdest{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\rname{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\ract{\the\pdflastobj}
+\immediate\pdfobj useobjnum \rdest {[1 /FitH 20]}
+\immediate\pdfobj useobjnum \rname {(remote dest)}
+\immediate\pdfobj useobjnum \ract {<< /Type /Action /S /GoToR /F (remote.pdf) /D \rdest\space 0 R /NewWindow true >>}
+\shipout\hbox{
+  \pdfstartlink attr{/Contents (array) /A << /S /GoToR /F (a.pdf) /D \rdest\space 0 R >>} user{}\vrule width 10pt height 4pt\pdfendlink
+  \pdfstartlink attr{/Contents (name) /A << /S /GoToR /F (b.pdf) /D \rname\space 0 R >>} user{}\vrule width 10pt height 4pt\pdfendlink
+  \pdfstartlink attr{/Contents (object) /A \ract\space 0 R} user{}\vrule width 10pt height 4pt\pdfendlink
+  \vrule width 1pt height 1pt}
+\pdfoutline user{<< /S /GoToR /F (o.pdf) /D \rdest\space 0 R >>} count 0 {Remote dest object outline}
+\end"#;
+    let execution = execute(source);
+    assert!(execution.warnings.is_empty(), "{:?}", execution.warnings);
+    let links: Vec<_> = execution.pages[0]
+        .pdf_marks()
+        .iter()
+        .filter_map(|mark| match mark {
+            ShippedPdfMark::Link { link, .. } => Some(link),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(links.len(), 3);
+    for link in &links[..2] {
+        let PdfLinkTarget::GoToRemote(remote) = &link.target else {
+            panic!("expected remote destination object link");
+        };
+        assert!(matches!(
+            remote.destination,
+            PdfRemoteDestination::Object(_)
+        ));
+    }
+    assert!(matches!(links[2].target, PdfLinkTarget::ActionObject(_)));
+    assert_eq!(execution.outlines.len(), 1);
+    let PdfOutlineTarget::Remote(remote) = &execution.outlines[0].target else {
+        panic!("expected remote destination object outline");
+    };
+    assert!(matches!(
+        remote.destination,
+        PdfRemoteDestination::Object(_)
+    ));
+
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let rdest_id = objects
+        .iter()
+        .find_map(|(&id, body)| body.contains("[1 /FitH 20]").then_some(id))
+        .expect("remote destination array object");
+    let rname_id = objects
+        .iter()
+        .find_map(|(&id, body)| (body.trim() == pdf_hex(b"remote dest")).then_some(id))
+        .expect("remote destination name object");
+    let ract_id = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            (body.contains("/Type /Action")
+                && body.contains("/S /GoToR")
+                && body.contains("/NewWindow true"))
+            .then_some(id)
+        })
+        .expect("remote action object");
+
+    let annotation = |contents: &[u8]| {
+        objects
+            .values()
+            .find(|body| {
+                body.contains("/Type /Annot")
+                    && body.contains(&format!("/Contents {}", pdf_hex(contents)))
+            })
+            .unwrap_or_else(|| panic!("missing annotation {contents:?}"))
+    };
+    assert!(
+        annotation(b"array").contains(&format!(
+            "/F {} /S /GoToR /D {rdest_id} 0 R",
+            pdf_hex(b"a.pdf")
+        )),
+        "{}",
+        annotation(b"array")
+    );
+    assert!(
+        annotation(b"name").contains(&format!(
+            "/F {} /S /GoToR /D {rname_id} 0 R",
+            pdf_hex(b"b.pdf")
+        )),
+        "{}",
+        annotation(b"name")
+    );
+    assert!(
+        annotation(b"object").contains(&format!("/A {ract_id} 0 R")),
+        "{}",
+        annotation(b"object")
+    );
+    assert!(
+        objects[&ract_id].contains(&format!("/D {rdest_id} 0 R")),
+        "{}",
+        objects[&ract_id]
+    );
+    let outline = objects
+        .values()
+        .find(|body| body.contains("/Title"))
+        .expect("remote outline");
+    assert!(outline.contains(&format!("/D {rdest_id} 0 R")), "{outline}");
+}
+
+#[test]
+fn remote_destination_objects_validate_references_and_bodies() {
+    let base = "\\catcode123=1 \\catcode125=2 \\pdfoutput=1 \\pdfcompresslevel=0 \\pdfobjcompresslevel=0\n\\def\\space{ }\n\\shipout\\hbox{\\vrule width 1pt}\n";
+    for (action, expected) in [
+        (
+            "<< /S /GoToR /F (a.pdf) /D 1 1 R >>",
+            "PDF GoToR action /D destination reference requires generation zero",
+        ),
+        (
+            "<< /S /GoToR /F (a.pdf) /D 0 0 R >>",
+            "PDF reference object number out of range",
+        ),
+    ] {
+        let source = format!(
+            "{base}\\shipout\\hbox{{\\pdfstartlink user{{/Subtype/Link /A {action}}}\\vrule width 1pt\\pdfendlink}}\\end"
+        );
+        let error = execution_error(&source);
+        assert!(error.contains(expected), "{action}: {error}");
+    }
+
+    for (object_body, expected) in [
+        (
+            "42",
+            "requires a non-empty string or page destination array",
+        ),
+        (
+            "()",
+            "requires a non-empty string or page destination array",
+        ),
+        ("[-1 /Fit]", "page index must be nonnegative"),
+        ("[/Name /Fit]", "requires an integer page index"),
+        ("[1 /Bogus]", "unsupported PDF opening view /Bogus"),
+    ] {
+        let source = format!(
+            "{base}\\immediate\\pdfobj{{{object_body}}}\n\\edef\\destobj{{\\the\\pdflastobj}}\n\\shipout\\hbox{{\\pdfstartlink user{{/Subtype/Link /A << /S /GoToR /F (a.pdf) /D \\destobj\\space 0 R >>}}\\vrule width 1pt\\pdfendlink}}\\end"
+        );
+        let error = render_error(&source);
+        assert!(error.contains(expected), "{object_body}: {error}");
+    }
+
+    let source = format!(
+        "{base}\\shipout\\hbox{{\\pdfstartlink user{{/Subtype/Link /A << /S /GoToR /F (a.pdf) /D 99 0 R >>}}\\vrule width 1pt\\pdfendlink}}\\end"
+    );
+    let error = render_error(&source);
+    assert!(
+        error.contains("PDF remote destination reference 99 0 R")
+            && error.contains("no emitted source PDF object"),
+        "{error}"
+    );
+}

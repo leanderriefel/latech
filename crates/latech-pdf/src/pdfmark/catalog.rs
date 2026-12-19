@@ -6,6 +6,7 @@ use super::{
     },
     text::{PdfTextString, decode_text_string},
 };
+use crate::source::allocate_id;
 use crate::source_objects::NumberedObjects;
 use latech_core::pdf_catalog::{
     GoToSourceDestination, OpenAction as NativeAction, PdfCatalog, SourceStructureDestination,
@@ -18,18 +19,22 @@ pub(crate) use latech_core::pdf_catalog::PageMode;
 pub(crate) enum OpenAction {
     Page(Destination),
     GoTo(Box<GoToAction>),
+    GoToObject(Box<GoToAction>),
+    ActionObject(u32),
 }
 
 pub(crate) struct GoToAction {
     pub has_type: bool,
     pub destination: GoToDestination,
     pub structure: Option<StructureDestination>,
+    pub next: Vec<latech_core::PdfActionStep>,
 }
 
 pub(crate) enum GoToDestination {
     Page(Destination),
     Named(Vec<u8>),
     Number(u32),
+    Object(u32),
 }
 
 pub(crate) enum StructureTarget {
@@ -45,7 +50,6 @@ pub(crate) struct StructureDestination {
 impl OpenAction {
     pub(super) fn structure_target(&self) -> Option<&ObjectName> {
         match self {
-            Self::Page(_) => None,
             Self::GoTo(action) => {
                 action
                     .structure
@@ -55,9 +59,11 @@ impl OpenAction {
                         StructureTarget::Resolved(_) => None,
                     })
             }
+            Self::Page(_) | Self::GoToObject(_) | Self::ActionObject(_) => None,
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn write(
         &self,
         out: &mut Vec<u8>,
@@ -65,17 +71,50 @@ impl OpenAction {
         names: &BTreeMap<Vec<u8>, Destination>,
         numeric_objects: &BTreeMap<u32, u32>,
         structure_id: Option<u32>,
+        objects: &NumberedObjects<'_>,
+        next: &mut u32,
+        pdf: &mut crate::Pdf,
     ) -> Result<(), String> {
-        let action = match self {
-            Self::Page(page) => return page.write(out, pages),
-            Self::GoTo(action) => action,
-        };
+        match self {
+            Self::Page(page) => page.write(out, pages),
+            Self::GoTo(action) => {
+                action.write_dict(out, pages, names, numeric_objects, structure_id, objects)
+            }
+            Self::GoToObject(action) => {
+                let id = allocate_id(next)?;
+                let mut body = Vec::new();
+                action.write_dict(&mut body, pages, names, numeric_objects, None, objects)?;
+                body.push(b'\n');
+                pdf.object(id, &body);
+                put!(out, "{id} 0 R");
+                Ok(())
+            }
+            Self::ActionObject(source) => {
+                super::validate_action_object(*source, pages, names, numeric_objects, objects)?;
+                let id = objects.resolve(*source)?;
+                put!(out, "{id} 0 R");
+                Ok(())
+            }
+        }
+    }
+}
+
+impl GoToAction {
+    fn write_dict(
+        &self,
+        out: &mut Vec<u8>,
+        pages: &[(u32, u32)],
+        names: &BTreeMap<Vec<u8>, Destination>,
+        numeric_objects: &BTreeMap<u32, u32>,
+        structure_id: Option<u32>,
+        objects: &NumberedObjects<'_>,
+    ) -> Result<(), String> {
         out.extend_from_slice(b"<<");
-        if action.has_type {
+        if self.has_type {
             out.extend_from_slice(b" /Type /Action");
         }
         out.extend_from_slice(b" /S /GoTo /D ");
-        match &action.destination {
+        match &self.destination {
             GoToDestination::Page(page) => page.write(out, pages)?,
             GoToDestination::Named(name) => {
                 if !names.contains_key(name) {
@@ -92,8 +131,13 @@ impl OpenAction {
                 })?;
                 put!(out, "{id} 0 R");
             }
+            GoToDestination::Object(source) => {
+                super::validate_destination_object(*source, names, objects, "")?;
+                let id = objects.resolve(*source)?;
+                put!(out, "{id} 0 R");
+            }
         }
-        if let Some(structure) = &action.structure {
+        if let Some(structure) = &self.structure {
             out.extend_from_slice(b" /SD ");
             let id = match &structure.target {
                 StructureTarget::Named(_) => {
@@ -103,6 +147,16 @@ impl OpenAction {
             };
             structure.view.write_on(out, id);
         }
+        let mut stack = std::collections::BTreeSet::new();
+        super::write_action_next(
+            out,
+            &self.next,
+            pages,
+            names,
+            numeric_objects,
+            objects,
+            &mut stack,
+        )?;
         out.extend_from_slice(b" >>");
         Ok(())
     }
@@ -253,23 +307,28 @@ impl MarkWriter {
                 return Err("duplicate catalog /OpenAction".into());
             }
             let action = match action {
-                NativeAction::Page { index, view } => OpenAction::GoTo(Box::new(GoToAction {
-                    has_type: false,
-                    destination: GoToDestination::Page(Destination {
-                        page_index: *index,
-                        view: View::Start(view.clone()),
-                    }),
-                    structure: None,
-                })),
-                NativeAction::Named(name) => OpenAction::GoTo(Box::new(GoToAction {
+                NativeAction::Page { index, view } => {
+                    OpenAction::GoToObject(Box::new(GoToAction {
+                        has_type: false,
+                        destination: GoToDestination::Page(Destination {
+                            page_index: *index,
+                            view: View::Start(view.clone()),
+                        }),
+                        structure: None,
+                        next: Vec::new(),
+                    }))
+                }
+                NativeAction::Named(name) => OpenAction::GoToObject(Box::new(GoToAction {
                     has_type: false,
                     destination: GoToDestination::Named(name.to_vec()),
                     structure: None,
+                    next: Vec::new(),
                 })),
-                NativeAction::Numeric(number) => OpenAction::GoTo(Box::new(GoToAction {
+                NativeAction::Numeric(number) => OpenAction::GoToObject(Box::new(GoToAction {
                     has_type: false,
                     destination: GoToDestination::Number(*number),
                     structure: None,
+                    next: Vec::new(),
                 })),
                 NativeAction::PageSource { source, view } => OpenAction::Page(Destination {
                     page_index: source_page_index(*source, objects)?,
@@ -279,6 +338,7 @@ impl MarkWriter {
                     has_type,
                     destination,
                     structure,
+                    next,
                 } => OpenAction::GoTo(Box::new(GoToAction {
                     has_type: *has_type,
                     destination: source_destination(destination, objects)?,
@@ -286,7 +346,9 @@ impl MarkWriter {
                         .as_ref()
                         .map(|structure| source_structure(structure, objects))
                         .transpose()?,
+                    next: next.clone(),
                 })),
+                NativeAction::ActionObject(source) => OpenAction::ActionObject(*source),
             };
             self.view.open_action = Some(action);
         }
@@ -348,6 +410,7 @@ fn source_destination(
         }),
         GoToSourceDestination::Named(name) => GoToDestination::Named(name.to_vec()),
         GoToSourceDestination::Numeric(number) => GoToDestination::Number(*number),
+        GoToSourceDestination::Object(source) => GoToDestination::Object(*source),
     })
 }
 
