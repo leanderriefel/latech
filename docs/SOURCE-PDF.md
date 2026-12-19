@@ -738,10 +738,18 @@ mode. Each shipped copy expands its own tokens. This also applies to
 leaders and to content shipped into a form.
 
 The native writer accepts `/Artifact BMC`, tagged runs such as
-`/P << /MCID 0 >> BDC` and their closing `EMC`. Each page or form must
-balance its own marks, with at most 256 nested levels. An MCID must be
-a nonnegative integer unique within that stream. These operators alone
-do not create a structure tree or establish accessible PDF conformance.
+`/P << /MCID 0 >> BDC` and their closing `EMC`. A `BDC` property
+dictionary preserves its direct operand bytes and accepts string entries
+`/ActualText`, `/Alt`, `/E` and `/Lang`, a name `/Type`, an unsigned
+`/MCID`, and nested direct dictionaries, arrays, names, strings, numbers,
+booleans and `null`. The writer validates the direct property-list
+grammar, bounded nesting and entry counts before emission; indirect
+references, resource-name property lists and malformed values fail with
+an `invalid marked content` diagnostic. Each page or form must balance
+its own marks, with at most 256 nested levels. An MCID must be a
+nonnegative integer no larger than 2147483647 and unique within that
+stream. These operators alone do not create a structure tree or establish
+accessible PDF conformance.
 
 `\pdfrunninglinkoff` suspends automatic continuation of an active link onto
 subsequent lines. `\pdfrunninglinkon` resumes it. A three-line paragraph
@@ -1211,7 +1219,9 @@ On an active page, `pdfmark` can open a marked-content sequence with
 `mark /EMC pdfmark` closes the innermost sequence. Glyphs, rules and
 PostScript painting retain their order inside each sequence. Each page must
 close its sequences and use each nonnegative integer MCID at most once.
-The BDC property dictionary currently accepts only `/MCID`.
+The `/BDC pdfmark` property dictionary currently accepts only `/MCID`;
+direct tagged property dictionaries are supported in `\pdfliteral`
+content streams.
 
 To link marked content into a document structure tree, declare named
 dictionaries with `mark /_objdef {name} /type /dict /OBJ pdfmark` and give

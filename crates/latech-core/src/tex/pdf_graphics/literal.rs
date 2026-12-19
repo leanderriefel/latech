@@ -249,34 +249,29 @@ impl PdfLiteral {
     }
 }
 
-// Accept inline MCIDs, never an arbitrary dictionary or indirect reference.
+const INVALID_MARKED_CONTENT: &str = "invalid marked content in \\pdfliteral";
+const MAX_MARKED_PROPERTY_DEPTH: usize = 8;
+const MAX_MARKED_PROPERTY_ENTRIES: usize = 64;
+const MAX_MARKED_ARRAY_ENTRIES: usize = 256;
+
+// Accept direct property dictionaries such as tagged LaTeX's
+// /Span <</ActualText<FEFF220E>>> BDC. Indirect references and property
+// resources from /Properties are outside this content-stream grammar.
 type MarkedStart<'a> = (Option<u32>, &'a str);
 fn marked_content(input: &str) -> Result<Option<MarkedStart<'_>>, &'static str> {
-    const INVALID: &str = "invalid marked content in \\pdfliteral";
-    let Some(end) = input.find(|ch: char| ch == '<' || ch.is_ascii_whitespace()) else {
+    let Some(end) =
+        input.find(|ch: char| ch == '<' || (ch.is_ascii() && is_pdf_whitespace(ch as u8)))
+    else {
         return Ok(None);
     };
-    let tail = input[end..].trim_ascii_start();
+    let tail = skip_pdf_whitespace(&input[end..]);
     let (id, rest) = if let Some(dict) = tail.strip_prefix("<<") {
-        let (body, after) = dict.split_once(">>").ok_or(INVALID)?;
-        let mut words = body.split_ascii_whitespace();
-        if words.next() != Some("/MCID") {
-            return Err(INVALID);
-        }
-        let number = words.next().ok_or(INVALID)?;
-        if number.len() > 10
-            || !number.bytes().all(|b| b.is_ascii_digit())
-            || words.next().is_some()
-        {
-            return Err(INVALID);
-        }
-        let id = number.parse::<i32>().map_err(|_| INVALID)?;
+        let (id, after) = parse_marked_dictionary(dict, 0, true)?;
         (
-            Some(id as u32),
-            after
-                .trim_ascii_start()
+            id,
+            skip_pdf_whitespace(after)
                 .strip_prefix("BDC")
-                .ok_or(INVALID)?,
+                .ok_or(INVALID_MARKED_CONTENT)?,
         )
     } else if let Some(after) = tail.strip_prefix("BMC") {
         (None, after)
@@ -284,11 +279,271 @@ fn marked_content(input: &str) -> Result<Option<MarkedStart<'_>>, &'static str> 
         return Ok(None);
     };
     if resource_name(&input[..end]).is_none()
-        || (!rest.is_empty() && !rest.starts_with(|ch: char| ch.is_ascii_whitespace()))
+        || (!rest.is_empty()
+            && !rest
+                .as_bytes()
+                .first()
+                .is_some_and(|byte| is_pdf_whitespace(*byte)))
     {
-        return Err(INVALID);
+        return Err(INVALID_MARKED_CONTENT);
     }
-    Ok(Some((id, rest.trim_ascii_start())))
+    Ok(Some((id, skip_pdf_whitespace(rest))))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MarkedValue<'a> {
+    Unsigned(&'a str),
+    String,
+    Name,
+    Other,
+}
+
+fn is_pdf_whitespace(byte: u8) -> bool {
+    matches!(byte, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
+}
+
+fn is_pdf_delimiter(byte: u8) -> bool {
+    matches!(
+        byte,
+        b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+    )
+}
+
+fn skip_pdf_whitespace(mut input: &str) -> &str {
+    while let Some(byte) = input.as_bytes().first()
+        && is_pdf_whitespace(*byte)
+    {
+        input = &input[1..];
+    }
+    input
+}
+
+fn parse_pdf_name(input: &str) -> Result<(Vec<u8>, &str), &'static str> {
+    let Some(rest) = input.strip_prefix('/') else {
+        return Err(INVALID_MARKED_CONTENT);
+    };
+    let bytes = rest.as_bytes();
+    let mut decoded = Vec::new();
+    let mut end = 0;
+    while end < bytes.len() {
+        let byte = bytes[end];
+        if is_pdf_whitespace(byte) || is_pdf_delimiter(byte) {
+            break;
+        }
+        if byte == b'#' {
+            let Some(&high) = bytes.get(end + 1) else {
+                return Err(INVALID_MARKED_CONTENT);
+            };
+            let Some(&low) = bytes.get(end + 2) else {
+                return Err(INVALID_MARKED_CONTENT);
+            };
+            let (Some(high), Some(low)) = (hex_value(high), hex_value(low)) else {
+                return Err(INVALID_MARKED_CONTENT);
+            };
+            decoded.push((high << 4) | low);
+            end += 3;
+        } else {
+            if !(0x21..=0x7e).contains(&byte) {
+                return Err(INVALID_MARKED_CONTENT);
+            }
+            decoded.push(byte);
+            end += 1;
+        }
+    }
+    if decoded.is_empty() {
+        return Err(INVALID_MARKED_CONTENT);
+    }
+    Ok((decoded, &rest[end..]))
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn parse_marked_dictionary(
+    mut input: &str,
+    depth: usize,
+    properties: bool,
+) -> Result<(Option<u32>, &str), &'static str> {
+    let mut keys: Vec<Vec<u8>> = Vec::new();
+    let mut mcid = None;
+    loop {
+        input = skip_pdf_whitespace(input);
+        if let Some(rest) = input.strip_prefix(">>") {
+            return Ok((mcid, rest));
+        }
+        if input.is_empty() || keys.len() >= MAX_MARKED_PROPERTY_ENTRIES {
+            return Err(INVALID_MARKED_CONTENT);
+        }
+        let (key, rest) = parse_pdf_name(input)?;
+        if keys.contains(&key) {
+            return Err(INVALID_MARKED_CONTENT);
+        }
+        let (value, rest) = parse_marked_value(skip_pdf_whitespace(rest), depth)?;
+        if properties {
+            match key.as_slice() {
+                b"MCID" => {
+                    let MarkedValue::Unsigned(number) = value else {
+                        return Err(INVALID_MARKED_CONTENT);
+                    };
+                    if number.len() > 10 {
+                        return Err(INVALID_MARKED_CONTENT);
+                    }
+                    let id = number.parse::<i32>().map_err(|_| INVALID_MARKED_CONTENT)?;
+                    mcid = Some(id as u32);
+                }
+                b"ActualText" | b"Alt" | b"E" | b"Lang" => {
+                    if value != MarkedValue::String {
+                        return Err(INVALID_MARKED_CONTENT);
+                    }
+                }
+                b"Type" => {
+                    if value != MarkedValue::Name {
+                        return Err(INVALID_MARKED_CONTENT);
+                    }
+                }
+                _ => {}
+            }
+        }
+        keys.push(key);
+        input = rest;
+    }
+}
+
+fn parse_marked_value(input: &str, depth: usize) -> Result<(MarkedValue<'_>, &str), &'static str> {
+    if let Some(rest) = input.strip_prefix("<<") {
+        if depth >= MAX_MARKED_PROPERTY_DEPTH {
+            return Err(INVALID_MARKED_CONTENT);
+        }
+        let (_, rest) = parse_marked_dictionary(rest, depth + 1, false)?;
+        return Ok((MarkedValue::Other, rest));
+    }
+    if let Some(rest) = input.strip_prefix('[') {
+        if depth >= MAX_MARKED_PROPERTY_DEPTH {
+            return Err(INVALID_MARKED_CONTENT);
+        }
+        let mut rest = skip_pdf_whitespace(rest);
+        let mut entries = 0;
+        loop {
+            if let Some(after) = rest.strip_prefix(']') {
+                return Ok((MarkedValue::Other, after));
+            }
+            if rest.is_empty() || entries >= MAX_MARKED_ARRAY_ENTRIES {
+                return Err(INVALID_MARKED_CONTENT);
+            }
+            let before = rest.len();
+            let (_, after) = parse_marked_value(rest, depth + 1)?;
+            if after.len() >= before {
+                return Err(INVALID_MARKED_CONTENT);
+            }
+            rest = skip_pdf_whitespace(after);
+            entries += 1;
+        }
+    }
+    if input.starts_with('<') {
+        return Ok((MarkedValue::String, skip_hex_string(input)?));
+    }
+    if input.starts_with('(') {
+        return Ok((MarkedValue::String, skip_literal_string(input)?));
+    }
+    if input.starts_with('/') {
+        let (_, rest) = parse_pdf_name(input)?;
+        return Ok((MarkedValue::Name, rest));
+    }
+    let end = input
+        .find(|ch: char| {
+            ch.is_ascii() && (is_pdf_whitespace(ch as u8) || is_pdf_delimiter(ch as u8))
+        })
+        .unwrap_or(input.len());
+    if end == 0 {
+        return Err(INVALID_MARKED_CONTENT);
+    }
+    let word = &input[..end];
+    let rest = &input[end..];
+    if matches!(word, "true" | "false" | "null") {
+        return Ok((MarkedValue::Other, rest));
+    }
+    if word.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Ok((MarkedValue::Unsigned(word), rest));
+    }
+    if is_pdf_number(word) {
+        number(word).map_err(|_| INVALID_MARKED_CONTENT)?;
+        return Ok((MarkedValue::Other, rest));
+    }
+    Err(INVALID_MARKED_CONTENT)
+}
+
+fn skip_hex_string(input: &str) -> Result<&str, &'static str> {
+    let bytes = input.as_bytes();
+    if bytes.first() != Some(&b'<') || bytes.get(1) == Some(&b'<') {
+        return Err(INVALID_MARKED_CONTENT);
+    }
+    let mut index = 1;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'>' {
+            return Ok(&input[index + 1..]);
+        }
+        if !byte.is_ascii_hexdigit() && !is_pdf_whitespace(byte) {
+            return Err(INVALID_MARKED_CONTENT);
+        }
+        index += 1;
+    }
+    Err(INVALID_MARKED_CONTENT)
+}
+
+fn skip_literal_string(input: &str) -> Result<&str, &'static str> {
+    let bytes = input.as_bytes();
+    if bytes.first() != Some(&b'(') {
+        return Err(INVALID_MARKED_CONTENT);
+    }
+    let mut depth = 1usize;
+    let mut index = 1;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => {
+                index += 1;
+                if index >= bytes.len() {
+                    return Err(INVALID_MARKED_CONTENT);
+                }
+                index += 1;
+            }
+            b'(' => {
+                depth += 1;
+                index += 1;
+            }
+            b')' => {
+                depth -= 1;
+                index += 1;
+                if depth == 0 {
+                    return Ok(&input[index..]);
+                }
+            }
+            _ => index += 1,
+        }
+    }
+    Err(INVALID_MARKED_CONTENT)
+}
+
+fn is_pdf_number(word: &str) -> bool {
+    let bytes = word.as_bytes();
+    let mut index = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
+    let mut digits = 0usize;
+    let mut point = false;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'0'..=b'9' => digits += 1,
+            b'.' if !point => point = true,
+            _ => return false,
+        }
+        index += 1;
+    }
+    digits > 0
 }
 
 pub(super) fn resource_name(word: &str) -> Option<&[u8]> {
@@ -386,4 +641,113 @@ fn number(word: &str) -> Result<f64, &'static str> {
         return Err(INVALID);
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn marked_starts(text: &str) -> Result<Vec<Option<u32>>, &'static str> {
+        let literal = PdfLiteral {
+            mode: PdfLiteralMode::Direct,
+            text: text.into(),
+        };
+        let mut starts = Vec::new();
+        let mut ends = 0;
+        literal.visit(|op| {
+            match op {
+                PdfLiteralOp::BeginMarkedContent(id) => starts.push(id),
+                PdfLiteralOp::EndMarkedContent => ends += 1,
+                _ => {}
+            }
+            Ok(())
+        })?;
+        assert_eq!(
+            starts.len(),
+            ends,
+            "unbalanced marked content: {}",
+            literal.text
+        );
+        Ok(starts)
+    }
+
+    #[test]
+    fn marked_content_accepts_tagged_property_dictionaries() {
+        assert_eq!(
+            marked_starts("/Span <</ActualText<FEFF220E>>> BDC EMC").unwrap(),
+            vec![None]
+        );
+        assert_eq!(
+            marked_starts("/Artifact <</Type /Pagination>> BDC EMC").unwrap(),
+            vec![None]
+        );
+        assert_eq!(marked_starts("/Span <<>> BDC EMC").unwrap(), vec![None]);
+        assert_eq!(marked_starts("/Artifact BMC EMC").unwrap(), vec![None]);
+        assert_eq!(
+            marked_starts(
+                "/P <</MCID 0>>BDC /Span <</Alt (tide) /ActualText <FEFF0054> \
+                 /Lang (en-US) /E (expansion) /Type /Layout \
+                 /Nested <</A [1 2.5 (x) /Name true false null]>> /MCID 4>> BDC EMC EMC"
+            )
+            .unwrap(),
+            vec![Some(0), Some(4)]
+        );
+        assert_eq!(
+            marked_starts("/Span <</MCID 7 /ActualText (a(b)c)>> BDC EMC").unwrap(),
+            vec![Some(7)]
+        );
+        assert_eq!(
+            marked_starts(
+                "/Span <</A#63tualText () /Alt <> /E <FEFF> /L#61ng (en-US) \
+                 /T#79pe /Layout /M#43ID 3>> BDC EMC"
+            )
+            .unwrap(),
+            vec![Some(3)]
+        );
+        assert_eq!(
+            marked_starts("/Span <</MCID 2147483647>> BDC EMC").unwrap(),
+            vec![Some(2147483647)]
+        );
+        assert_eq!(
+            marked_starts("/Span <</Nested <</Type (generic) /MCID -1>> /MCID 2>> BDC EMC")
+                .unwrap(),
+            vec![Some(2)]
+        );
+        assert_eq!(
+            marked_starts("/Span\0<</MCID\0 5>>\0BDC\0EMC").unwrap(),
+            vec![Some(5)]
+        );
+        assert_eq!(
+            marked_starts("/Span <</ActualText <FEFF>>> BDC EMC").unwrap(),
+            vec![None]
+        );
+    }
+
+    #[test]
+    fn malformed_marked_content_property_dictionaries_are_rejected() {
+        for text in [
+            "/Span <</MCID -1>> BDC",
+            "/Span <</MCID 1.5>> BDC",
+            "/Span <</MCID +1>> BDC",
+            "/Span <</MCID 2147483648>> BDC",
+            "/Span <</MCID 1 /MCID 2>> BDC",
+            "/Span <</ActualText (unterminated>> BDC",
+            "/Span <</ActualText <FEFFG>>> BDC",
+            "/Span <</ActualText <FEFF>> BDC",
+            "/Span <</ActualText 12>> BDC",
+            "/Span <</ActualText /Name>> BDC",
+            "/Span <</Alt (text) /Type (Pagination)>> BDC",
+            "/Span <</Type /Pagination /Type /Layout>> BDC",
+            "/Span <</Actual#54ext (a) /ActualText (b)>> BDC",
+            "/Span <</MCID>> BDC",
+            "/Span <</MCID 1>> X",
+            "/Span <</MCID 1>> BDCX",
+            "/Span <</MCID 1>>",
+            "/Span <</Custom 12 0 R>> BDC",
+            "/Span <</Custom [1 2>> BDC",
+            "/Span <</Custom 1.2.3>> BDC",
+        ] {
+            assert!(marked_starts(text).is_err(), "{text}");
+        }
+    }
 }
