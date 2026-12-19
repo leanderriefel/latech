@@ -72,7 +72,11 @@ Unicode data, and licenses. Cases reviewed as intentional diagnostics require
 matching nonzero exits and complete recovered-error transcripts; other cases
 require exit zero. Every transcript must match the full original normalized
 log. The newest five macro cases use evaluated native typesetting with
-reviewed diagnostic exits. See the
+reviewed diagnostic exits. A further 32 reviewed macro cases add
+diagnostic-exit transcripts across the remaining macro families; 31 use no
+typesetting, `m3skip005` uses evaluated native typesetting, and all 32 match
+complete recovered-error baselines under the reviewed `max_print_line=9999`
+environment without managed outputs. See the
 [local replay command](../docs/CONFORMANCE.md#pinned-upstream-inputs).
 
 The reviewed LaTeX2e base cases use their pinned kernel, firstaid, expl3,

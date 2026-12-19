@@ -575,7 +575,7 @@ class RunnerContracts(unittest.TestCase):
                         self.assertEqual(pdf_config_trees[0].get("patterns"), ["pdftexconfig.tex"])
                         self.assertEqual(pdf_config_trees[0].get("files"), 1)
                     reviewed += 1
-        self.assertGreaterEqual(reviewed, 597)
+        self.assertGreaterEqual(reviewed, 629)
         new_latexlab_cases = {
             "required/latex-lab/testfiles/tagging-gh34.lvt": (False, ["tagging-gh34.aux"]),
             "required/latex-lab/testfiles-footnote/footnote-float-above.lvt": (False, ["footnote-float-above.aux"]),
@@ -615,6 +615,40 @@ class RunnerContracts(unittest.TestCase):
             "required/latex-lab/testfiles-bib/bib-003.lvt": (False, ["bib-003.aux"]),
             "required/latex-lab/testfiles-minipage/minipage-005-footnote.lvt": (False, ["minipage-005-footnote.aux"]),
             "required/latex-lab/testfiles-toc/toc-math-leaders.lvt": (False, ["toc-math-leaders.aux", "toc-math-leaders.toc"]),
+        }
+        new_l3format_cases = {
+            "l3kernel/testfiles/m3basics002.lvt": (False, True, []),
+            "l3kernel/testfiles/m3cctab003.lvt": (False, True, []),
+            "l3kernel/testfiles/m3clist002.lvt": (False, True, []),
+            "l3kernel/testfiles/m3expan001.lvt": (False, True, []),
+            "l3kernel/testfiles/m3expan002.lvt": (False, True, []),
+            "l3kernel/testfiles/m3expan004.lvt": (False, True, []),
+            "l3kernel/testfiles/m3flag001.lvt": (False, True, []),
+            "l3kernel/testfiles/m3flag002.lvt": (False, True, []),
+            "l3kernel/testfiles/m3fp-assign001.lvt": (False, True, []),
+            "l3kernel/testfiles/m3fp-convert003.lvt": (False, True, []),
+            "l3kernel/testfiles/m3fp-traps001.lvt": (False, True, []),
+            "l3kernel/testfiles/m3fp001.lvt": (False, True, []),
+            "l3kernel/testfiles/m3fparray001.lvt": (False, True, []),
+            "l3kernel/testfiles/m3intarray001.lvt": (False, True, []),
+            "l3kernel/testfiles/m3ior001.lvt": (False, True, []),
+            "l3kernel/testfiles/m3ior002.lvt": (False, True, []),
+            "l3kernel/testfiles/m3keys001.lvt": (False, True, []),
+            "l3kernel/testfiles/m3keys003.lvt": (False, True, []),
+            "l3kernel/testfiles/m3keys007.lvt": (False, True, []),
+            "l3kernel/testfiles/m3msg003.lvt": (False, True, []),
+            "l3kernel/testfiles/m3prg002.lvt": (False, True, []),
+            "l3kernel/testfiles/m3prop007.lvt": (False, True, []),
+            "l3kernel/testfiles/m3prop008.lvt": (False, True, []),
+            "l3kernel/testfiles/m3quark001.lvt": (False, True, []),
+            "l3kernel/testfiles/m3quark002.lvt": (False, True, []),
+            "l3kernel/testfiles/m3regex006.lvt": (False, True, []),
+            "l3kernel/testfiles/m3regex007.lvt": (False, True, []),
+            "l3kernel/testfiles/m3regex009.lvt": (False, True, []),
+            "l3kernel/testfiles/m3regex012.lvt": (False, True, []),
+            "l3kernel/testfiles/m3seq005.lvt": (False, True, []),
+            "l3kernel/testfiles/m3skip005.lvt": (True, True, []),
+            "l3kernel/testfiles/m3str-convert002.lvt": (False, True, []),
         }
         final_pass_sources = {
             "required/amsmath/testfiles/tlb-amsmath-load.lvt",
@@ -848,6 +882,14 @@ class RunnerContracts(unittest.TestCase):
                                  (True, diagnostics, managed_outputs))
                 self.assertTrue(adapter["l3build"].get("compare_final_pass", False))
                 self.assertTrue(adapter["l3build"].get("pdf_output", False))
+        for source, expected in new_l3format_cases.items():
+            with self.subTest(source=source):
+                adapter = adapted[source]["adapter"]
+                self.assertEqual((adapter["l3build"].get("typeset", False),
+                                  adapter["l3build"].get("diagnostics", False),
+                                  adapter.get("managed_outputs", [])), expected)
+                self.assertFalse(adapter["l3build"].get("compare_final_pass", False))
+                self.assertFalse(adapter["l3build"].get("pdf_output", False))
 
     def test_document_tokens_cannot_be_semantic_pass(self):
         allowed = 'Space 1..2 expansion=None\nControl("par") 2..3 expansion=None\nCharacter(\'{\', BeginGroup) 3..4 expansion=None\n'

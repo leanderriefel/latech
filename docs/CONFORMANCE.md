@@ -218,7 +218,7 @@ The unchanged l3build `plain-pdftex.lvt` also has a reviewed, opt-in adapter for
 its complete 17-line `.tlg`, including its configuration-file check and both
 intentional diagnostic contexts. The LaTeX3 `m3plain002.lvt` adapter checks
 recovery from an explicit error and the five group-restoration records that
-follow it. One-pass source-format adapters cover 105 LaTeX3 macro cases,
+follow it. One-pass source-format adapters cover 137 LaTeX3 macro cases,
 and package-backed one-pass adapters cover four xparse, four xtemplate, one
 xfp, one l3keys2e and one xcoffins case, plus two LaTeX3 backend cases.
 Reviewed LaTeX2e adapters cover 258 base cases, 27 AMSMath cases, 69 cases in
@@ -227,8 +227,8 @@ case, one tools-legacy case, 18 graphics cases, one cyrillic case, one
 firstaid case and 53 latex-lab cases across ten configurations. Six
 l3build example cases and one l3build root test also replay
 from the pinned l3build repository. Together with the three source/protocol
-adapters above, 600 of the 1,961 upstream entries have reviewed execution
-adapters; the other 1,361 upstream entries still await adapters.
+adapters above, 632 of the 1,961 upstream entries have reviewed execution
+adapters; the other 1,329 upstream entries still await adapters.
 TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -399,7 +399,7 @@ error came from the extracted loader and that no document tokens remain.
 python scripts/conformance.py --suite upstream --filter upstream.latex3.m3plain002 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 60 --binary target/release/latech.exe
 ```
 
-The `l3build-latex3-format` adapter checks 105 reviewed macro tests in a
+The `l3build-latex3-format` adapter checks 137 reviewed macro tests in a
 one-pass DVI source-format replay. It extracts expl3 with the pinned `l3.ins`
 and uses the LaTeX base, Unicode data, and regression support bundled in the
 same LaTeX3 revision. The live pdfTeX oracle loads the pinned `latex.ini`.
@@ -433,7 +433,15 @@ and token-list analysis behavior; 16 are reviewed diagnostic-exit transcripts
 and one is a normal-exit replay. The newest five add the block, peek and
 program-flow cases `m3basics001`, `m3box002`, `m3peek002`, `m3prg001` and
 `m3prg005`; all five use evaluated native typesetting with reviewed
-diagnostic exits. The catalog records each exact reviewed path.
+diagnostic exits. A further 32 reviewed cases add diagnostic-exit transcripts
+across basics, category tables, comma lists, expansion, flags, floating point,
+integer arrays, I/O, keys, messages, program flow, property lists, quark
+tables, regular expressions, sequences, skips and string conversion. Thirty-one
+run without evaluated typesetting; `m3skip005` uses evaluated native
+typesetting, and all 32 require nonzero exits from both engines with no managed
+outputs. They match the complete normalized `.tlg` baselines under the reviewed
+`max_print_line=9999` transcript environment. The catalog records each exact
+reviewed path.
 
 ```powershell
 python scripts/conformance.py --suite upstream `

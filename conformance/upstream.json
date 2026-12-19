@@ -157897,9 +157897,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3basics003.7fcf2c7de6da",
@@ -159727,9 +159873,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3char001.4303f0033abd",
@@ -159837,9 +160129,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3clist003.a97edf4fd416",
@@ -162345,9 +162783,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3expan002.d0dc1422c25d",
@@ -162388,9 +162972,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3expan003.7fa95b5f2472",
@@ -162620,9 +163350,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3file001.52ef8a2f94b9",
@@ -163083,9 +163959,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3flag002.87cb106f8434",
@@ -163126,9 +164148,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3fp-assign001.f03a519aec06",
@@ -163169,9 +164337,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3fp-basics001.1adfd740bc98",
@@ -164406,9 +165720,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3fp-expo001.e9c3bf160b19",
@@ -165304,9 +166764,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3fp-trig001.41cf87d60492",
@@ -165966,9 +167572,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3fp002.1d0e2aef6e1e",
@@ -166201,9 +167953,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3graphics001.265d93f1f36f",
@@ -166573,9 +168471,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3ior001.b0290b99c328",
@@ -166640,9 +168684,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3ior002.d423161de4ac",
@@ -166683,9 +168873,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3ior003.52687afeb2e1",
@@ -166985,9 +169321,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3keys002.9a6eae595f92",
@@ -167071,9 +169553,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3keys004.c52776721579",
@@ -167687,9 +170315,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3keys008.d4977940a2c1",
@@ -169519,9 +172293,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3msg004.8ae40b7d199b",
@@ -170646,9 +173566,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3prg003.5c94c9c193ca",
@@ -172407,9 +175473,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3prop008.39eeb49d5ac9",
@@ -172450,9 +175662,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3quark001.3888a9c89aa5",
@@ -172493,9 +175851,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3quark002.f4e0a771bd6b",
@@ -172536,9 +176040,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3rand001.6b53f8c63f9f",
@@ -173144,9 +176794,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3regex007.39ffffb94b79",
@@ -173187,9 +176983,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3regex008.a733b5bd6a30",
@@ -173273,9 +177215,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3regex010.7a1bd8d778ff",
@@ -173694,9 +177782,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3regex013.b992e86d0e7b",
@@ -174502,9 +178736,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3seq006.2d16fe5a0b66",
@@ -175972,9 +180352,156 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "typeset": true,
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3skip006.689c17b68042",
@@ -176471,9 +180998,155 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass l3kernel/pdftex DVI source-log protocol; other configurations remain inventory-only"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-latex3-format",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/build.lua + build-config.lua (DVI source-format replay)",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "expl3",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "expl3",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "format-support",
+              "patterns": [
+                "texsys.cfg",
+                "hyphen.cfg",
+                "UShyphen.tex"
+              ],
+              "files": 3,
+              "sha256": "f84e465235127e6c833adcf07220e59dcf2d27467ac4dc21ff78c4c156e839de"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/base",
+              "stage": "base",
+              "patterns": [
+                "*"
+              ],
+              "files": 169,
+              "sha256": "1c71b7add796382b73ff9e99a1c2bb581189d8ba2e3ea6cbcfd1c55d02879117"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/pdftex",
+              "stage": "pdftex",
+              "patterns": [
+                "glyphtounicode.tex"
+              ],
+              "files": 1,
+              "sha256": "6c35bfc4eabcee81f219fe6dd05ea881a3661160423c7de962177e3c5ad990a3"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/tex-ini-files",
+              "stage": "pdftex-config",
+              "patterns": [
+                "pdftexconfig.tex"
+              ],
+              "files": 1,
+              "sha256": "155ea6bf8927362dcd002dfd60d70b83614c3d6554cbed80859dfc4254f27ce4"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/tex-ini-files",
+              "stage": "latex-config",
+              "patterns": [
+                "latex.ini"
+              ],
+              "files": 1,
+              "sha256": "c08a03faf2a4d022e5a98fb598995017ea654111ba5c1ee55c151628ed0f3935"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg",
+                "sRGB_v4_ICC_preference.icc"
+              ],
+              "files": 2,
+              "sha256": "eb46aa6f20d472e5c8a09c58e3bad3e727b8b4bd6fc18cb356418f81be765717"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel/testfiles/support",
+              "stage": "job-support",
+              "patterns": [
+                "**/*"
+              ],
+              "files": 12,
+              "sha256": "4bee91d232ebca4a8a68c8d71c2e2cd984f2ab03d81b548736779332e35cf3b8"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "README.md"
+              ],
+              "files": 2,
+              "sha256": "c61b40176ed39f4c78256d50950710659b5c329f9ae5def68f4a5dcd7e2d40b2"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "l3build-variables.lua",
+                "LICENSE"
+              ],
+              "files": 4,
+              "sha256": "f4db5bcbb50e3e059724c6103a79eea1eb9e4c1d5b8fc1929995518e7d510118"
+            }
+          ],
+          "diagnostics": true
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3str-convert003.7eb3c2a9dc16",
