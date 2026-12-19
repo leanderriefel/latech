@@ -292,7 +292,7 @@ fn link_attributes_accept_pdf_management_fields_and_legacy_user_actions() {
         .collect();
     assert_eq!(links.len(), 2);
     assert!(
-        matches!(links[0].target, PdfLinkTarget::Uri(ref uri) if uri.as_ref() == b"https://example.com/")
+        matches!(links[0].target, PdfLinkTarget::Uri(ref uri) if uri.uri.as_ref() == b"https://example.com/")
     );
     assert_eq!(
         links[0].contents.as_deref(),
@@ -301,7 +301,7 @@ fn link_attributes_accept_pdf_management_fields_and_legacy_user_actions() {
     assert_eq!(links[0].struct_parent, Some(7));
     assert_eq!(links[1].contents.as_deref(), Some(&b"legacy"[..]));
     assert!(
-        matches!(links[1].target, PdfLinkTarget::Uri(ref uri) if uri.as_ref() == b"mailto:a@example.com")
+        matches!(links[1].target, PdfLinkTarget::Uri(ref uri) if uri.uri.as_ref() == b"mailto:a@example.com")
     );
 
     let mut engine = engine(source);

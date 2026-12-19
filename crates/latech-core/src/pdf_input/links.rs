@@ -7,6 +7,84 @@ use super::{Budget, PdfResult, Syntax, Value};
 use crate::pdf_catalog::StartView;
 use std::rc::Rc;
 
+const MAX_ACTION_DEPTH: usize = 16;
+const MAX_ACTION_NEXT_STEPS: usize = 64;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PdfUriTarget {
+    pub uri: Rc<[u8]>,
+    pub is_map: bool,
+}
+
+impl PdfUriTarget {
+    pub(crate) fn payload_len(&self) -> usize {
+        self.uri.len() + usize::from(self.is_map) * 8
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PdfLaunchOperation {
+    Open,
+    Print,
+}
+
+impl PdfLaunchOperation {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Open => "Open",
+            Self::Print => "Print",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PdfLaunchWin {
+    pub file: Option<Rc<[u8]>>,
+    pub parameter: Option<Rc<[u8]>>,
+    pub operation: Option<PdfLaunchOperation>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PdfLaunchTarget {
+    pub file: PdfRemoteFile,
+    pub new_window: Option<bool>,
+    pub win: Option<PdfLaunchWin>,
+}
+
+impl PdfLaunchTarget {
+    pub(crate) fn payload_len(&self) -> usize {
+        let file = match &self.file {
+            PdfRemoteFile::Direct(file) => file.len(),
+            PdfRemoteFile::Object(source) => format!("{source} 0 R").len(),
+        };
+        file + usize::from(self.new_window.is_some()) * 8
+            + self.win.as_ref().map_or(0, |win| {
+                win.file.as_ref().map_or(0, |file| file.len())
+                    + win
+                        .parameter
+                        .as_ref()
+                        .map_or(0, |parameter| parameter.len())
+                    + usize::from(win.operation.is_some()) * 8
+                    + 12
+            })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum PdfActionStep {
+    Inline(Box<PdfAction>),
+    Object(u32),
+}
+
+impl PdfActionStep {
+    pub(crate) fn payload_len(&self) -> usize {
+        match self {
+            Self::Inline(action) => action.payload_len() + 2,
+            Self::Object(source) => format!("{source} 0 R").len(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum PdfDestinationKey {
     Named(Rc<[u8]>),
@@ -32,6 +110,22 @@ impl PdfActionStructureDestination {
 pub struct PdfAction {
     pub target: PdfLinkTarget,
     pub structure: Option<PdfActionStructureDestination>,
+    pub next: Vec<PdfActionStep>,
+}
+
+impl PdfAction {
+    pub(crate) fn payload_len(&self) -> usize {
+        self.target.payload_len()
+            + self
+                .structure
+                .as_ref()
+                .map_or(0, |structure| structure.payload_len())
+            + self
+                .next
+                .iter()
+                .map(PdfActionStep::payload_len)
+                .sum::<usize>()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -46,8 +140,29 @@ pub enum PdfLinkTarget {
     GoToRemote(PdfRemoteTarget),
     /// An indirect `/A <object> 0 R` reference validated by the PDF writer.
     ActionObject(u32),
-    Uri(Rc<[u8]>),
+    Uri(PdfUriTarget),
+    Launch(PdfLaunchTarget),
     Viewer(PdfViewerAction),
+}
+
+impl PdfLinkTarget {
+    pub(crate) fn payload_len(&self) -> usize {
+        match self {
+            Self::GoTo(name) => name.len(),
+            Self::GoToNumber(number) => format!("num{number}").len(),
+            Self::GoToPage(destination) => {
+                format!("page{}", destination.index).len() + destination.view.encoded().len()
+            }
+            Self::GoToSourcePage { source, view } => {
+                format!("{source} 0 R").len() + view.encoded().len()
+            }
+            Self::GoToRemote(remote) => remote.payload_len(),
+            Self::ActionObject(source) => format!("{source} 0 R").len(),
+            Self::Uri(uri) => uri.payload_len(),
+            Self::Launch(launch) => launch.payload_len(),
+            Self::Viewer(action) => action.name().len(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -137,6 +252,7 @@ pub struct PdfLink {
     pub struct_parent: Option<u32>,
     pub structure: Option<PdfDestinationKey>,
     pub action_structure: Option<PdfActionStructureDestination>,
+    pub action_next: Vec<PdfActionStep>,
 }
 
 #[derive(Clone, Debug)]
@@ -146,6 +262,7 @@ pub struct PdfOutline {
     /// Optional structure destination referenced in addition to the regular target.
     pub structure: Option<PdfDestinationKey>,
     pub action_structure: Option<PdfActionStructureDestination>,
+    pub action_next: Vec<PdfActionStep>,
     /// Signed number of immediate children in the following entries.
     pub count: i32,
     pub flags: Option<u32>,
@@ -159,7 +276,8 @@ pub enum PdfOutlineTarget {
     Page(PdfPageDestination),
     GoToSourcePage { source: u32, view: StartView },
     Remote(PdfRemoteTarget),
-    Uri(Rc<[u8]>),
+    Uri(PdfUriTarget),
+    Launch(PdfLaunchTarget),
     Viewer(PdfViewerAction),
 }
 
@@ -169,6 +287,7 @@ pub(crate) fn outline(
     target: PdfOutlineTarget,
     structure: Option<PdfDestinationKey>,
     action_structure: Option<PdfActionStructureDestination>,
+    action_next: Vec<PdfActionStep>,
     count: i32,
     title: &[u8],
     budget: &mut Budget,
@@ -190,6 +309,7 @@ pub(crate) fn outline(
         target,
         structure,
         action_structure,
+        action_next,
         count,
         flags: None,
         color: None,
@@ -240,6 +360,7 @@ pub(crate) struct LinkAttributes {
     pub contents: Option<Rc<[u8]>>,
     pub struct_parent: Option<u32>,
     pub action_structure: Option<PdfActionStructureDestination>,
+    pub action_next: Vec<PdfActionStep>,
 }
 
 pub(crate) fn link_attributes(bytes: &[u8], budget: &mut Budget) -> PdfResult<LinkAttributes> {
@@ -253,6 +374,7 @@ pub(crate) fn link_attributes(bytes: &[u8], budget: &mut Budget) -> PdfResult<Li
         contents: None,
         struct_parent: None,
         action_structure: None,
+        action_next: Vec::new(),
     };
     for (name, value) in attributes.entries() {
         match (name.as_ref(), value) {
@@ -291,6 +413,7 @@ pub(crate) fn link_attributes(bytes: &[u8], budget: &mut Budget) -> PdfResult<Li
                 let action = action_target(action)?;
                 link.target = Some(action.target);
                 link.action_structure = action.structure;
+                link.action_next = action.next;
             }
             (b"A", Value::Ref(reference)) => {
                 link.target = Some(PdfLinkTarget::ActionObject(source_object_ref(
@@ -326,12 +449,14 @@ pub(crate) fn link(
         struct_parent: attributes.struct_parent,
         structure,
         action_structure: attributes.action_structure,
+        action_next: attributes.action_next,
     }
 }
 
 pub(crate) struct UserAction {
     pub target: PdfLinkTarget,
     pub action_structure: Option<PdfActionStructureDestination>,
+    pub next: Vec<PdfActionStep>,
     pub flags: Option<u32>,
 }
 
@@ -346,10 +471,10 @@ pub(crate) fn user_action(bytes: &[u8], budget: &mut Budget) -> PdfResult<Option
     {
         return Err("expected /Subtype /Link and /A in PDF user action".into());
     }
-    let (target, action_structure) = match annotation.get(b"A") {
+    let (target, action_structure, next) = match annotation.get(b"A") {
         Some(Value::Dict(action)) => {
             let action = action_target(action)?;
-            (action.target, action.structure)
+            (action.target, action.structure, action.next)
         }
         Some(Value::Ref(reference)) => (
             PdfLinkTarget::ActionObject(source_object_ref(
@@ -357,12 +482,14 @@ pub(crate) fn user_action(bytes: &[u8], budget: &mut Budget) -> PdfResult<Option
                 "PDF user action reference",
             )?),
             None,
+            Vec::new(),
         ),
         _ => return Err("missing /A dictionary in PDF user action".into()),
     };
     Ok(Some(UserAction {
         target,
         action_structure,
+        next,
         flags,
     }))
 }
@@ -378,53 +505,146 @@ fn source_object_ref(reference: SourceRef, label: &str) -> PdfResult<u32> {
 }
 
 pub(super) fn action_target(action: &Dictionary<SourceRef>) -> PdfResult<PdfAction> {
-    let has_type = match action.get(b"Type") {
-        None => false,
-        Some(Value::Name(name)) if name.as_ref() == b"Action" => true,
+    action_target_at(action, 0)
+}
+
+fn action_target_at(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<PdfAction> {
+    if depth >= MAX_ACTION_DEPTH {
+        return Err("PDF action chain depth exceeds 16 actions".into());
+    }
+    match action.get(b"Type") {
+        None => {}
+        Some(Value::Name(name)) if name.as_ref() == b"Action" => {}
         Some(_) => return Err("PDF link action /Type requires /Action".into()),
-    };
+    }
     if action.is_name(b"S", b"GoToR") {
-        return remote_action(action).map(|target| PdfAction {
-            target,
-            structure: None,
-        });
+        return remote_action(action, depth);
     }
     if action.is_name(b"S", b"GoTo") {
-        return goto_action(action);
+        return goto_action(action, depth);
     }
-    if action.entries().len() != 2 + usize::from(has_type) {
-        return Err("unsupported PDF link action dictionary".into());
+    if action.is_name(b"S", b"Launch") {
+        return launch_action(action, depth);
     }
     if action.is_name(b"S", b"Named") {
-        let Some(Value::Name(name)) = action.get(b"N") else {
-            return Err("expected /N name in named PDF link action".into());
-        };
-        let viewer =
-            PdfViewerAction::from_name(name).ok_or("unsupported named PDF viewer action")?;
-        return Ok(PdfAction {
-            target: PdfLinkTarget::Viewer(viewer),
-            structure: None,
-        });
+        return named_action(action, depth);
     }
-    if !action.is_name(b"S", b"URI") {
-        return Err("unsupported PDF link action (expected /URI, /GoTo, /GoToR or /Named)".into());
+    if action.is_name(b"S", b"URI") {
+        return uri_action(action, depth);
     }
-    let Some(Value::String(uri)) = action.get(b"URI") else {
+    Err("unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch or /Named)".into())
+}
+
+fn parse_next_actions(value: &Value, depth: usize) -> PdfResult<Vec<PdfActionStep>> {
+    match value {
+        Value::Dict(action) => Ok(vec![PdfActionStep::Inline(Box::new(action_target_at(
+            action,
+            depth + 1,
+        )?))]),
+        Value::Ref(reference) => Ok(vec![PdfActionStep::Object(source_object_ref(
+            *reference,
+            "PDF action /Next reference",
+        )?)]),
+        Value::Array(values) => {
+            if values.is_empty() || values.len() > MAX_ACTION_NEXT_STEPS {
+                return Err(format!(
+                    "PDF action /Next array must contain 1..={MAX_ACTION_NEXT_STEPS} actions"
+                ));
+            }
+            let mut next = Vec::with_capacity(values.len());
+            for value in values.iter() {
+                match value {
+                    Value::Dict(action) => next.push(PdfActionStep::Inline(Box::new(
+                        action_target_at(action, depth + 1)?,
+                    ))),
+                    Value::Ref(reference) => next.push(PdfActionStep::Object(source_object_ref(
+                        *reference,
+                        "PDF action /Next reference",
+                    )?)),
+                    _ => {
+                        return Err(
+                            "PDF action /Next array entries require action dictionaries or indirect action references"
+                                .into(),
+                        );
+                    }
+                }
+            }
+            Ok(next)
+        }
+        _ => Err(
+            "PDF action /Next requires an action dictionary, action array or indirect action reference"
+                .into(),
+        ),
+    }
+}
+
+fn named_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<PdfAction> {
+    let mut name = None;
+    let mut next = Vec::new();
+    let mut has_s = false;
+    for (key, value) in action.entries() {
+        match (key.as_ref(), value) {
+            (b"Type", Value::Name(name)) if name.as_ref() == b"Action" => {}
+            (b"S", Value::Name(name)) if name.as_ref() == b"Named" => has_s = true,
+            (b"N", Value::Name(value)) => name = Some(Rc::clone(value)),
+            (b"N", _) => return Err("expected /N name in named PDF link action".into()),
+            (b"Next", value) => next = parse_next_actions(value, depth)?,
+            _ => return Err("unsupported PDF link action dictionary".into()),
+        }
+    }
+    if !has_s {
+        return Err("unsupported PDF link action dictionary".into());
+    }
+    let name = name.ok_or("expected /N name in named PDF link action")?;
+    let viewer = PdfViewerAction::from_name(&name).ok_or("unsupported named PDF viewer action")?;
+    Ok(PdfAction {
+        target: PdfLinkTarget::Viewer(viewer),
+        structure: None,
+        next,
+    })
+}
+
+fn uri_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<PdfAction> {
+    let mut uri = None;
+    let mut is_map = false;
+    let mut next = Vec::new();
+    let mut has_s = false;
+    for (key, value) in action.entries() {
+        match (key.as_ref(), value) {
+            (b"Type", Value::Name(name)) if name.as_ref() == b"Action" => {}
+            (b"S", Value::Name(name)) if name.as_ref() == b"URI" => has_s = true,
+            (b"URI", Value::String(value)) => uri = Some(Rc::clone(value)),
+            (b"URI", _) => return Err("missing /URI string in PDF link action".into()),
+            (b"IsMap", Value::Bool(flag)) => is_map = *flag,
+            (b"Next", value) => next = parse_next_actions(value, depth)?,
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid PDF URI action dictionary entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    if !has_s {
+        return Err("unsupported PDF link action dictionary".into());
+    }
+    let Some(uri) = uri else {
         return Err("missing /URI string in PDF link action".into());
     };
-    if uri.iter().all(u8::is_ascii_graphic)
+    if !(uri.iter().all(u8::is_ascii_graphic)
         && [b"https://".as_slice(), b"http://", b"mailto:"]
             .iter()
             .any(|prefix| {
                 uri.len() > prefix.len() && uri[..prefix.len()].eq_ignore_ascii_case(prefix)
-            })
+            }))
     {
-        return Ok(PdfAction {
-            target: PdfLinkTarget::Uri(Rc::clone(uri)),
-            structure: None,
-        });
+        return Err("PDF link URI must be an ASCII http, https, or mailto URI".into());
     }
-    Err("PDF link URI must be an ASCII http, https, or mailto URI".into())
+    Ok(PdfAction {
+        target: PdfLinkTarget::Uri(PdfUriTarget { uri, is_map }),
+        structure: None,
+        next,
+    })
 }
 
 pub(crate) fn action_dictionary(bytes: &[u8], budget: &mut Budget) -> PdfResult<PdfAction> {
@@ -439,9 +659,10 @@ pub(crate) fn action_dictionary(bytes: &[u8], budget: &mut Budget) -> PdfResult<
     action_target(&action)
 }
 
-fn goto_action(action: &Dictionary<SourceRef>) -> PdfResult<PdfAction> {
+fn goto_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<PdfAction> {
     let mut destination = None;
     let mut structure = None;
+    let mut next = Vec::new();
     let mut has_s = false;
     for (key, value) in action.entries() {
         match (key.as_ref(), value) {
@@ -474,6 +695,7 @@ fn goto_action(action: &Dictionary<SourceRef>) -> PdfResult<PdfAction> {
                     "PDF GoTo action /SD reference",
                 )?));
             }
+            (b"Next", value) => next = parse_next_actions(value, depth)?,
             _ => {
                 return Err(format!(
                     "unsupported or invalid PDF GoTo action dictionary entry /{}",
@@ -487,7 +709,101 @@ fn goto_action(action: &Dictionary<SourceRef>) -> PdfResult<PdfAction> {
     }
     let target =
         destination.ok_or_else(|| "PDF GoTo action requires a destination /D".to_string())?;
-    Ok(PdfAction { target, structure })
+    Ok(PdfAction {
+        target,
+        structure,
+        next,
+    })
+}
+
+fn launch_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<PdfAction> {
+    let mut file = None;
+    let mut new_window = None;
+    let mut win = None;
+    let mut next = Vec::new();
+    let mut has_s = false;
+    for (key, value) in action.entries() {
+        match (key.as_ref(), value) {
+            (b"Type", Value::Name(name)) if name.as_ref() == b"Action" => {}
+            (b"S", Value::Name(name)) if name.as_ref() == b"Launch" => has_s = true,
+            (b"F", Value::String(name)) if !name.is_empty() => {
+                file = Some(PdfRemoteFile::Direct(Rc::clone(name)));
+            }
+            (b"F", Value::Ref(reference)) => {
+                file = Some(PdfRemoteFile::Object(source_object_ref(
+                    *reference,
+                    "PDF Launch action /F reference",
+                )?));
+            }
+            (b"F", _) => {
+                return Err(
+                    "PDF Launch action requires a non-empty file string or FileSpec reference /F"
+                        .into(),
+                );
+            }
+            (b"NewWindow", Value::Bool(flag)) => new_window = Some(*flag),
+            (b"Win", Value::Dict(values)) => win = Some(launch_win(values)?),
+            (b"Next", value) => next = parse_next_actions(value, depth)?,
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid PDF Launch action dictionary entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    if !has_s {
+        return Err("unsupported or invalid PDF Launch action".into());
+    }
+    let file =
+        file.ok_or("PDF Launch action requires a non-empty file string or FileSpec reference /F")?;
+    Ok(PdfAction {
+        target: PdfLinkTarget::Launch(PdfLaunchTarget {
+            file,
+            new_window,
+            win,
+        }),
+        structure: None,
+        next,
+    })
+}
+
+fn launch_win(win: &Dictionary<SourceRef>) -> PdfResult<PdfLaunchWin> {
+    let mut file = None;
+    let mut parameter = None;
+    let mut operation = None;
+    for (key, value) in win.entries() {
+        match (key.as_ref(), value) {
+            (b"F", Value::String(name)) if !name.is_empty() => file = Some(Rc::clone(name)),
+            (b"P", Value::String(value)) => parameter = Some(Rc::clone(value)),
+            (b"O", Value::Name(name)) => {
+                operation = Some(match name.as_ref() {
+                    b"Open" => PdfLaunchOperation::Open,
+                    b"Print" => PdfLaunchOperation::Print,
+                    _ => {
+                        return Err(format!(
+                            "unsupported or invalid PDF Launch /Win entry /O /{}",
+                            String::from_utf8_lossy(name)
+                        ));
+                    }
+                });
+            }
+            _ => {
+                return Err(format!(
+                    "unsupported or invalid PDF Launch /Win dictionary entry /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    if file.is_none() && parameter.is_none() && operation.is_none() {
+        return Err("PDF Launch action /Win dictionary must not be empty".into());
+    }
+    Ok(PdfLaunchWin {
+        file,
+        parameter,
+        operation,
+    })
 }
 
 pub(crate) fn remote_file_string(bytes: &[u8], budget: &mut Budget) -> PdfResult<Rc<[u8]>> {
@@ -554,11 +870,12 @@ fn remote_structure_from_values(values: &[Value]) -> PdfResult<PdfRemoteStructur
     })
 }
 
-fn remote_action(action: &Dictionary<SourceRef>) -> PdfResult<PdfLinkTarget> {
+fn remote_action(action: &Dictionary<SourceRef>, depth: usize) -> PdfResult<PdfAction> {
     let mut file = None;
     let mut destination = None;
     let mut new_window = None;
     let mut structure = None;
+    let mut next = Vec::new();
     let mut has_s = false;
     for (key, value) in action.entries() {
         match (key.as_ref(), value) {
@@ -594,6 +911,7 @@ fn remote_action(action: &Dictionary<SourceRef>) -> PdfResult<PdfLinkTarget> {
                 structure = Some(remote_structure_from_values(values)?);
             }
             (b"NewWindow", Value::Bool(flag)) => new_window = Some(*flag),
+            (b"Next", value) => next = parse_next_actions(value, depth)?,
             _ => {
                 return Err(format!(
                     "unsupported or invalid PDF GoToR action dictionary entry /{}",
@@ -607,10 +925,14 @@ fn remote_action(action: &Dictionary<SourceRef>) -> PdfResult<PdfLinkTarget> {
     }
     let file = file.ok_or("PDF GoToR action requires a non-empty file string /F")?;
     let destination = destination.ok_or("PDF GoToR action requires a destination /D")?;
-    Ok(PdfLinkTarget::GoToRemote(PdfRemoteTarget {
-        file,
-        destination,
-        new_window,
-        structure,
-    }))
+    Ok(PdfAction {
+        target: PdfLinkTarget::GoToRemote(PdfRemoteTarget {
+            file,
+            destination,
+            new_window,
+            structure,
+        }),
+        structure: None,
+        next,
+    })
 }

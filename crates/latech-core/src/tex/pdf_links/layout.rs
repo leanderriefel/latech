@@ -191,24 +191,15 @@ impl JobBudget {
         if self.annotations >= 65_535 {
             return Err("PDF job exceeds the 65535-link annotation limit");
         }
-        self.charge(match &link.target {
-            PdfLinkTarget::GoTo(name) | PdfLinkTarget::Uri(name) => name.len(),
-            PdfLinkTarget::GoToNumber(number) => format!("num{number}").len(),
-            PdfLinkTarget::GoToPage(destination) => {
-                format!("page{}", destination.index).len() + destination.view.encoded().len()
-            }
-            PdfLinkTarget::GoToSourcePage { source, view } => {
-                format!("{source} 0 R").len() + view.encoded().len()
-            }
-            PdfLinkTarget::GoToRemote(remote) => remote.payload_len(),
-            PdfLinkTarget::ActionObject(source) => format!("{source} 0 R").len(),
-            PdfLinkTarget::Viewer(action) => action.name().len(),
-        })?;
+        self.charge(link.target.payload_len())?;
         if let Some(structure) = &link.structure {
             self.charge(structure.payload_len())?;
         }
         if let Some(structure) = &link.action_structure {
             self.charge(structure.payload_len())?;
+        }
+        for step in &link.action_next {
+            self.charge(step.payload_len())?;
         }
         self.annotations += 1;
         Ok(())
@@ -325,7 +316,13 @@ impl State {
                 None
             }
             PdfOutlineTarget::Uri(uri) => {
-                self.budget.charge(outline.title.len() + uri.len())?;
+                self.budget
+                    .charge(outline.title.len() + uri.payload_len())?;
+                None
+            }
+            PdfOutlineTarget::Launch(launch) => {
+                self.budget
+                    .charge(outline.title.len() + launch.payload_len())?;
                 None
             }
             PdfOutlineTarget::Viewer(action) => {
@@ -340,6 +337,9 @@ impl State {
         }
         if let Some(structure) = &outline.action_structure {
             self.budget.charge(structure.payload_len())?;
+        }
+        for step in &outline.action_next {
+            self.budget.charge(step.payload_len())?;
         }
         if let Some(target) = target {
             self.reference(target, origin)?;
@@ -462,6 +462,7 @@ impl State {
             | PdfLinkTarget::GoToRemote(_)
             | PdfLinkTarget::ActionObject(_)
             | PdfLinkTarget::Uri(_)
+            | PdfLinkTarget::Launch(_)
             | PdfLinkTarget::Viewer(_) => {}
         }
         let (parent, point, level) = line;

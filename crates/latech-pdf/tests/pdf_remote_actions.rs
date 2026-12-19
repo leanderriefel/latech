@@ -1,6 +1,6 @@
 use latech_core::{
-    PdfLinkTarget, PdfOutline, PdfOutlineTarget, PdfRemoteDestination, PdfRemoteFile, ShippedPage,
-    ShippedPdfMark, TexEngine, TexInputMode,
+    PdfActionStep, PdfLaunchOperation, PdfLinkTarget, PdfOutline, PdfOutlineTarget,
+    PdfRemoteDestination, PdfRemoteFile, ShippedPage, ShippedPdfMark, TexEngine, TexInputMode,
 };
 use latech_pdf::execute_source;
 
@@ -517,15 +517,16 @@ fn indirect_actions_validate_references_and_filespec_objects() {
 
     let wrong_action = format!(
         r"{base}\pdfobj reserveobjnum \edef\action{{\the\pdflastobj}}
-\immediate\pdfobj useobjnum \action {{<< /Type /Action /S /Launch /F (other.pdf) >>}}
+\immediate\pdfobj useobjnum \action {{<< /Type /Action /S /JavaScript /JS (app.alert(1)) >>}}
 \shipout\hbox{{\pdfstartlink attr{{/A \action\space 0 R}} user{{}}\vrule width 1pt\pdfendlink}}
 \end"
     );
     let error = render_error(&wrong_action);
     assert!(
         error.contains("PDF action reference")
-            && error
-                .contains("unsupported PDF link action (expected /URI, /GoTo, /GoToR or /Named)"),
+            && error.contains(
+                "unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch or /Named)"
+            ),
         "{error}"
     );
 
@@ -650,7 +651,7 @@ fn indirect_goto_uri_and_named_action_objects_and_user_outlines_are_supported() 
     assert!(matches!(
         &execution.outlines[0].target,
         PdfOutlineTarget::Uri(uri)
-            if uri.as_ref() == b"https://example.org/outline"
+            if uri.uri.as_ref() == b"https://example.org/outline"
     ));
     assert!(matches!(
         &execution.outlines[1].target,
@@ -776,8 +777,8 @@ fn indirect_local_actions_and_user_outlines_validate_references_and_actions() {
             "PDF GoTo action requires a destination /D",
         ),
         (
-            r"\pdfoutline user{<< /S /Launch /F (x) >>} count 0 {Bad}",
-            "unsupported PDF link action (expected /URI, /GoTo, /GoToR or /Named)",
+            r"\pdfoutline user{<< /S /JavaScript /JS (app.alert(1)) >>} count 0 {Bad}",
+            "unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch or /Named)",
         ),
         (
             r"\pdfoutline user{(not a dictionary)} count 0 {Bad}",
@@ -832,6 +833,299 @@ fn indirect_local_actions_and_user_outlines_validate_references_and_actions() {
     assert!(
         error.contains("PDF structure destination reference 99 0 R")
             && error.contains("no emitted source PDF object"),
+        "{error}"
+    );
+}
+
+#[test]
+fn launch_ismap_and_chained_next_actions_emit_direct_and_indirect_forms() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\pdfobj reserveobjnum \edef\fileobj{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\nextobj{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\actobj{\the\pdflastobj}
+\immediate\pdfobj useobjnum \fileobj {<< /Type /Filespec /F (payload.sh) >>}
+\immediate\pdfobj useobjnum \nextobj {<< /Type /Action /S /URI /URI (https://example.org/next) /IsMap true >>}
+\immediate\pdfobj useobjnum \actobj {<< /Type /Action /S /GoToR /F (remote.pdf) /D [0 /Fit] /NewWindow true /Next \nextobj\space 0 R >>}
+\shipout\hbox{%
+  \pdfstartlink attr{/Subtype /Link /A << /S /Launch /F (run.sh) /NewWindow true /Win << /F (run.sh) /P (--flag) /O /Print >> /Next << /S /URI /URI (https://example.org/next-direct) /IsMap true >> >>} user{}\vrule width 20pt height 8pt\pdfendlink
+  \pdfstartlink user{/Subtype /Link /A << /S /URI /URI (https://example.org/chain) /Next [<< /S /Named /N /Find >> << /S /GoToR /F (other.pdf) /D (target) >>] >>}\vrule width 20pt height 8pt\pdfendlink
+  \pdfstartlink attr{/A \actobj\space 0 R} user{}\vrule width 20pt height 8pt\pdfendlink
+  \pdfstartlink attr{/A << /S /Launch /F \fileobj\space 0 R /Next \nextobj\space 0 R >>} user{}\vrule width 20pt height 8pt\pdfendlink
+  \vrule width 1pt height 1pt}
+\pdfoutline attr{/F 2 /C [0.2 0.3 0.4]} user{<< /S /Launch /F (outline.sh) /NewWindow false /Win << /F (outline.exe) /P (--print) /O /Open >> /Next << /S /URI /URI (https://example.org/outline-next) /IsMap false >> >>} count 0 {Launch outline}
+\end"#;
+    let execution = execute(source);
+    assert!(execution.warnings.is_empty(), "{:?}", execution.warnings);
+    let links: Vec<_> = execution.pages[0]
+        .pdf_marks()
+        .iter()
+        .filter_map(|mark| match mark {
+            ShippedPdfMark::Link { link, .. } => Some(link),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(links.len(), 4);
+
+    let PdfLinkTarget::Launch(launch) = &links[0].target else {
+        panic!("expected direct launch action");
+    };
+    assert!(matches!(&launch.file, PdfRemoteFile::Direct(file) if file.as_ref() == b"run.sh"));
+    assert_eq!(launch.new_window, Some(true));
+    let win = launch.win.as_ref().expect("launch /Win");
+    assert!(matches!(&win.file, Some(file) if file.as_ref() == b"run.sh"));
+    assert!(matches!(&win.parameter, Some(parameter) if parameter.as_ref() == b"--flag"));
+    assert_eq!(win.operation, Some(PdfLaunchOperation::Print));
+    assert_eq!(links[0].action_next.len(), 1);
+    let PdfActionStep::Inline(next) = &links[0].action_next[0] else {
+        panic!("expected inline next action");
+    };
+    assert!(matches!(
+        &next.target,
+        PdfLinkTarget::Uri(uri)
+            if uri.uri.as_ref() == b"https://example.org/next-direct" && uri.is_map
+    ));
+
+    let PdfLinkTarget::Uri(uri) = &links[1].target else {
+        panic!("expected chained URI action");
+    };
+    assert_eq!(uri.uri.as_ref(), b"https://example.org/chain");
+    assert!(!uri.is_map);
+    assert_eq!(links[1].action_next.len(), 2);
+    let PdfActionStep::Inline(first) = &links[1].action_next[0] else {
+        panic!("expected inline named action");
+    };
+    assert!(matches!(first.target, PdfLinkTarget::Viewer(_)));
+    let PdfActionStep::Inline(second) = &links[1].action_next[1] else {
+        panic!("expected inline remote action");
+    };
+    let PdfLinkTarget::GoToRemote(remote) = &second.target else {
+        panic!("expected chained GoToR action");
+    };
+    assert!(matches!(&remote.file, PdfRemoteFile::Direct(file) if file.as_ref() == b"other.pdf"));
+    assert!(matches!(
+        &remote.destination,
+        PdfRemoteDestination::Named(name) if name.as_ref() == b"target"
+    ));
+    assert!(matches!(links[2].target, PdfLinkTarget::ActionObject(_)));
+    assert!(links[2].action_next.is_empty());
+
+    let PdfLinkTarget::Launch(launch) = &links[3].target else {
+        panic!("expected indirect FileSpec launch");
+    };
+    assert!(matches!(&launch.file, PdfRemoteFile::Object(_)));
+    assert_eq!(links[3].action_next.len(), 1);
+    assert!(matches!(links[3].action_next[0], PdfActionStep::Object(_)));
+
+    assert_eq!(execution.outlines.len(), 1);
+    let PdfOutlineTarget::Launch(launch) = &execution.outlines[0].target else {
+        panic!("expected launch outline");
+    };
+    assert!(matches!(&launch.file, PdfRemoteFile::Direct(file) if file.as_ref() == b"outline.sh"));
+    assert_eq!(launch.new_window, Some(false));
+    let win = launch.win.as_ref().expect("outline launch /Win");
+    assert!(matches!(&win.file, Some(file) if file.as_ref() == b"outline.exe"));
+    assert!(matches!(&win.parameter, Some(parameter) if parameter.as_ref() == b"--print"));
+    assert_eq!(win.operation, Some(PdfLaunchOperation::Open));
+    assert_eq!(execution.outlines[0].action_next.len(), 1);
+    let PdfActionStep::Inline(next) = &execution.outlines[0].action_next[0] else {
+        panic!("expected inline outline next action");
+    };
+    assert!(matches!(
+        &next.target,
+        PdfLinkTarget::Uri(uri)
+            if uri.uri.as_ref() == b"https://example.org/outline-next" && !uri.is_map
+    ));
+
+    let pdf = render(source);
+    let text = String::from_utf8_lossy(&pdf);
+    let run = pdf_hex(b"run.sh");
+    let flag = pdf_hex(b"--flag");
+    assert!(
+        text.contains(&format!(
+            "/A << /S /Launch /F {run} /NewWindow true /Win << /F {run} /P {flag} /O /Print >> /Next << /S /URI /URI {} /IsMap true >> >>",
+            pdf_hex(b"https://example.org/next-direct")
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "/A << /S /URI /URI {} /Next [<< /S /Named /N /Find >> << /F {} /S /GoToR /D {} >>] >>",
+            pdf_hex(b"https://example.org/chain"),
+            pdf_hex(b"other.pdf"),
+            pdf_hex(b"target")
+        )),
+        "{text}"
+    );
+    let objects = parse_pdf_objects(&pdf);
+    let launch_ref = objects
+        .values()
+        .find(|body| {
+            body.contains("/Type /Annot")
+                && body.contains("/S /Launch /F ")
+                && body.contains(" 0 R /Next ")
+        })
+        .expect("inline launch with indirect file and next");
+    let file_id = reference_at(launch_ref, " /F ");
+    assert!(
+        objects[&file_id].contains("/Type /Filespec"),
+        "{}",
+        objects[&file_id]
+    );
+    let next_id = reference_at(launch_ref, "/Next ");
+    assert!(
+        objects[&next_id].contains("/S /URI") && objects[&next_id].contains("/IsMap true"),
+        "{}",
+        objects[&next_id]
+    );
+    let indirect_goto_r = objects
+        .values()
+        .find(|body| body.contains("/S /GoToR") && body.contains("/Next "))
+        .expect("indirect action object with next reference");
+    let chained_next = reference_at(indirect_goto_r, "/Next ");
+    assert!(
+        objects[&chained_next].contains("/S /URI")
+            && objects[&chained_next].contains("/IsMap true"),
+        "{}",
+        objects[&chained_next]
+    );
+    let outline = objects
+        .values()
+        .find(|body| body.contains(&format!("/Title {}", pdf_hex(b"Launch outline"))))
+        .expect("launch outline");
+    assert!(
+        outline.contains(&format!(
+            "/A << /S /Launch /F {} /NewWindow false /Win << /F {} /P {} /O /Open >> /Next << /S /URI /URI {} >> >>",
+            pdf_hex(b"outline.sh"),
+            pdf_hex(b"outline.exe"),
+            pdf_hex(b"--print"),
+            pdf_hex(b"https://example.org/outline-next")
+        )),
+        "{outline}"
+    );
+}
+
+#[test]
+fn launch_ismap_and_chained_actions_validate_bounds_and_references() {
+    let base = "\\catcode123=1 \\catcode125=2 \\pdfoutput=1 \\pdfcompresslevel=0 \\pdfobjcompresslevel=0\n\\def\\space{ }\n";
+    let user = |action: &str| {
+        format!(
+            "{base}\\shipout\\hbox{{\\pdfstartlink user{{/Subtype /Link /A {action}}}\\vrule width 1pt\\pdfendlink}}\\end"
+        )
+    };
+    for (action, expected) in [
+        (
+            "<< /S /Launch >>",
+            "PDF Launch action requires a non-empty file string or FileSpec reference /F",
+        ),
+        (
+            "<< /S /Launch /F () >>",
+            "PDF Launch action requires a non-empty file string or FileSpec reference /F",
+        ),
+        (
+            "<< /S /Launch /F (x) /NewWindow 1 >>",
+            "unsupported or invalid PDF Launch action dictionary entry /NewWindow",
+        ),
+        (
+            "<< /S /Launch /F (x) /Win << >> >>",
+            "PDF Launch action /Win dictionary must not be empty",
+        ),
+        (
+            "<< /S /Launch /F (x) /Win << /X (y) >> >>",
+            "unsupported or invalid PDF Launch /Win dictionary entry /X",
+        ),
+        (
+            "<< /S /Launch /F (x) /Win << /O /Delete >> >>",
+            "unsupported or invalid PDF Launch /Win entry /O /Delete",
+        ),
+        (
+            "<< /S /Launch /F (x) /SD [1 0 R /Fit] >>",
+            "unsupported or invalid PDF Launch action dictionary entry /SD",
+        ),
+        (
+            "<< /S /URI /URI (https://example.com/) /IsMap (yes) >>",
+            "unsupported or invalid PDF URI action dictionary entry /IsMap",
+        ),
+        (
+            "<< /S /URI /URI (https://example.com/) /Next 1 >>",
+            "PDF action /Next requires an action dictionary, action array or indirect action reference",
+        ),
+        (
+            "<< /S /URI /URI (https://example.com/) /Next [] >>",
+            "PDF action /Next array must contain 1..=64 actions",
+        ),
+        (
+            "<< /S /URI /URI (https://example.com/) /Next [[<< /S /Named /N /Find >>]] >>",
+            "PDF action /Next array entries require action dictionaries or indirect action references",
+        ),
+        (
+            "<< /S /URI /URI (https://example.com/) /Next 1 1 R >>",
+            "PDF action /Next reference requires generation zero",
+        ),
+        (
+            "<< /S /URI /URI (https://example.com/) /Next << /S /JavaScript /JS (app.alert(1)) >> >>",
+            "unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch or /Named)",
+        ),
+    ] {
+        let error = execution_error(&user(action));
+        assert!(error.contains(expected), "{action}: {error}");
+    }
+
+    let mut deep = "<< /S /Named /N /Find >>".to_string();
+    for _ in 0..20 {
+        deep = format!("<< /S /URI /URI (https://example.com/depth) /Next {deep} >>");
+    }
+    let error = execution_error(&user(&deep));
+    assert!(
+        error.contains("PDF action chain depth exceeds 16 actions"),
+        "{error}"
+    );
+
+    let dangling = user("<< /S /URI /URI (https://example.com/) /Next 99 0 R >>");
+    let error = render_error(&dangling);
+    assert!(
+        error.contains("PDF action reference 99 0 R")
+            && error.contains("no emitted source PDF object"),
+        "{error}"
+    );
+
+    let not_action = format!(
+        "{base}\\pdfobj reserveobjnum \\edef\\next{{\\the\\pdflastobj}}\n\
+\\immediate\\pdfobj useobjnum \\next {{42}}\n\
+\\shipout\\hbox{{\\pdfstartlink user{{/Subtype/Link /A << /S /Named /N /Find /Next \\next\\space 0 R >>}}\\vrule width 1pt\\pdfendlink}}\\end"
+    );
+    let error = render_error(&not_action);
+    assert!(
+        error.contains("PDF action reference") && error.contains("requires a dictionary"),
+        "{error}"
+    );
+
+    let cycle = format!(
+        "{base}\\pdfobj reserveobjnum \\edef\\a{{\\the\\pdflastobj}}\n\
+\\pdfobj reserveobjnum \\edef\\b{{\\the\\pdflastobj}}\n\
+\\immediate\\pdfobj useobjnum \\a {{<< /S /URI /URI (https://example.com/a) /Next \\b\\space 0 R >>}}\n\
+\\immediate\\pdfobj useobjnum \\b {{<< /S /URI /URI (https://example.com/b) /Next \\a\\space 0 R >>}}\n\
+\\shipout\\hbox{{\\pdfstartlink attr{{/A \\a\\space 0 R}} user{{}}\\vrule width 1pt\\pdfendlink}}\\end"
+    );
+    let error = render_error(&cycle);
+    assert!(error.contains("action chain contains a cycle"), "{error}");
+
+    let bad_launch_file = format!(
+        "{base}\\pdfobj reserveobjnum \\edef\\fileobj{{\\the\\pdflastobj}}\n\
+\\immediate\\pdfobj useobjnum \\fileobj {{42}}\n\
+\\shipout\\hbox{{\\pdfstartlink attr{{/A << /S /Launch /F \\fileobj\\space 0 R >>}} user{{}}\\vrule width 1pt\\pdfendlink}}\\end"
+    );
+    let error = render_error(&bad_launch_file);
+    assert!(
+        error.contains("PDF FileSpec reference") && error.contains("requires a dictionary"),
+        "{error}"
+    );
+
+    let missing_next_destination =
+        user("<< /S /URI /URI (https://example.com/) /Next << /S /GoTo /D (missing) >> >>");
+    let error = render_error(&missing_next_destination);
+    assert!(
+        error.contains("undefined /GoTo destination \"missing\""),
         "{error}"
     );
 }

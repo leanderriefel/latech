@@ -347,8 +347,7 @@ array in `/D`, including forward references. A page beyond the shipped pages
 warns with pdfTeX's page warning and falls back to a `/Fit` destination on the
 first page. Beamer's navigation bar uses four named viewer commands. Latech
 writes `GoToPage`, `GoBack`, `Find` and `GoForward` as `/Named` actions. Their
-behavior depends on the viewer. Other viewer commands and chained actions are
-rejected.
+behavior depends on the viewer. Other viewer commands are rejected.
 Destination views include XYZ, Fit, FitB, FitH, FitV, FitBH and FitBV.
 `\pdfdest name{target} fitr` and `\pdfdest num number fitr` also accept
 optional `width`, `height` and `depth` dimensions, in any order. The `/FitR`
@@ -377,7 +376,7 @@ ambiguous. `\pdfoutline goto file ...` accepts the same action. Local
 same optional local `struct` form.
 PDF-management hyperref annotation attributes may also contain `/Subtype
 /Link`, `/Contents` (a PDF string), `/StructParent` (a nonnegative integer),
-and a direct `/A` URI, named, local `/GoTo`, or `/GoToR` remote-file action
+and a direct `/A` URI, named, local `/GoTo`, `/GoToR` or `/Launch` action
 dictionary. A local `/GoTo` action accepts `/D` as a nonempty PDF string
 naming a local destination or a `[<page-ref> <view>]` array whose first
 element is a generation-zero source page reference such as `\pdfpageref`;
@@ -388,30 +387,45 @@ The writer validates and relocates the structure element reference and
 preserves the inline or indirect form. A `/GoToR` action accepts `/F` (a
 nonempty PDF string or generation-zero indirect reference to a FileSpec
 object), `/D` (a nonempty PDF string or `[page-index view]` array), optional
-`/SD` and `/NewWindow`, and optional `/Type /Action`. `user{}` may be empty
+`/SD` and `/NewWindow`, and optional `/Type /Action`. A `/Launch` action
+accepts `/F` as a nonempty direct PDF string or generation-zero FileSpec
+reference, optional `/NewWindow` boolean, and an optional bounded `/Win`
+dictionary containing `/F` (nonempty file string), `/P` (parameter string),
+and `/O /Open` or `/O /Print`. `/URI` actions accept an optional `/IsMap`
+boolean; the writer emits `/IsMap true` when set. `user{}` may be empty
 when `/A` is supplied in the attributes; an explicit user dictionary
 containing `/Subtype /Link` and `/A` remains accepted, including the same
-local `/GoTo` and `/GoToR` actions.
+local `/GoTo`, `/GoToR` and `/Launch` actions.
 `/A` may also be a generation-zero indirect object reference emitted by
 hyperref's PDF-management links. The writer relocates both the annotation
 action reference and action `/F` references to their final PDF object numbers.
-The referenced action object must be a bounded `/GoTo`, `/URI`, `/Named` or
-`/GoToR` dictionary. Local `/GoTo` dictionaries support named destinations,
-page-reference arrays, and inline or indirect `/SD` structure destinations;
-`/URI` actions require an ASCII HTTP, HTTPS or mailto URI; `/Named` actions
-accept the four bounded viewer commands; `/GoToR` actions are validated as
-above. A referenced FileSpec object must be a dictionary with `/Type
-/Filespec` when present and a nonempty `/F` string. Dangling references,
-missing named destinations, wrong generations, malformed actions or
-FileSpecs, other link attributes, `/Launch`, `/Thread`, chained actions,
-nested action references and conflicting actions are rejected.
+The referenced action object must be a bounded `/GoTo`, `/URI`, `/Named`,
+`/GoToR` or `/Launch` dictionary. Local `/GoTo` dictionaries support named
+destinations, page-reference arrays, and inline or indirect `/SD` structure
+destinations; `/URI` actions require an ASCII HTTP, HTTPS or mailto URI;
+`/Named` actions accept the four bounded viewer commands; `/GoToR` and
+`/Launch` actions are validated as above. A referenced FileSpec object must be
+a dictionary with `/Type /Filespec` when present and a nonempty `/F` string.
+Any accepted action dictionary may also carry `/Next` holding either one
+action dictionary, an indirect action object reference, or an array of 1
+through 64 action dictionaries and indirect references. Inline chain entries
+are emitted inline and indirect references are relocated; the writer validates
+all referenced actions recursively, including FileSpecs, destinations,
+structure destinations and cycles. Chained actions are limited to 16 nesting
+levels.
+Dangling references, missing named destinations, wrong generations, malformed
+actions or FileSpecs, cycles, other link attributes, `/Thread`, JavaScript,
+OCG actions, indirect `/D` destination references, arbitrary other actions,
+and conflicting actions are rejected.
 
 `\pdfoutline` bookmarks and `\pdfcatalog openaction` accept `goto page number
 {view}`, `goto num number` and named targets. `\pdfoutline` also accepts a user
 action dictionary as `\pdfoutline user{<< ... >>} count n {title}`, where the
-dictionary is a bounded `/GoTo`, `/URI`, `/Named` or `/GoToR` action. Local
-`/GoTo` user outlines support named destinations, page-reference arrays and
-inline or indirect `/SD` structure destinations. `\pdfsetmatrix` transforms link
+dictionary is a bounded `/GoTo`, `/URI`, `/Named`, `/GoToR` or `/Launch`
+action, with the same optional `/Next` chains and URI `/IsMap` flag as link
+actions. Local `/GoTo` user outlines support named destinations,
+page-reference arrays and inline or indirect `/SD` structure destinations.
+`\pdfsetmatrix` transforms link
 rectangles and destinations for translation, scaling, rotation, reflection
 and nested
 `\pdfsave` and `\pdfrestore` stacks, including `\pdflinkmargin` and
@@ -429,7 +443,8 @@ optional `/SD` destination arrays. Page and `/SD` destination first elements
 must be generation-zero indirect references; `\pdfpageref` supplies page
 references and structure elements must be emitted `/StructElem` objects. `/SD`
 requires PDF 2.0, and the writer resolves both references through source
-object renumbering. Other opening action dictionaries remain unsupported.
+object renumbering. Other opening action dictionaries, including `/Next`
+chains on catalog `/OpenAction` dictionaries, remain unsupported.
 `\pdfinfo` supplies document information, including Unicode strings, explicit
 dates and the trapped flag. Later calls replace earlier values for the same
 key. Repeating a key inside one dictionary is an error. No current date is

@@ -1,6 +1,6 @@
 use latech_core::{
-    PdfDestinationKey, PdfLinkTarget, PdfOutline, PdfOutlineTarget, ShippedPage, ShippedPdfMark,
-    TexEngine, TexInputMode,
+    PdfActionStep, PdfDestinationKey, PdfLinkTarget, PdfOutline, PdfOutlineTarget, ShippedPage,
+    ShippedPdfMark, TexEngine, TexInputMode,
 };
 use latech_pdf::execute_source;
 use std::collections::BTreeMap;
@@ -798,5 +798,83 @@ fn direct_goto_structure_destinations_validate_referenced_objects() {
         error.contains("PDF structure destination reference")
             && error.contains("does not describe an emitted /StructElem"),
         "{error}"
+    );
+}
+
+#[test]
+fn chained_next_actions_preserve_local_goto_structure_and_outline_forms() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\pdfhorigin=72bp \pdfvorigin=72bp
+\def\space{ }
+\pdfobj reserveobjnum \edef\root{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\elem{\the\pdflastobj}
+\edef\pageone{\pdfpageref 1}
+\immediate\pdfobj useobjnum \root {<< /Type /StructTreeRoot >>}
+\immediate\pdfobj useobjnum \elem {<< /Type /StructElem /S /Document /P \root\space 0 R >>}
+\shipout\hbox{\pdfdest name{next} fit
+  \pdfdest struct \elem name{sd} fit
+  \pdfstartlink attr{/A << /S /URI /URI (https://example.com/) /Next [<< /S /GoTo /D (next) >> << /S /GoTo /D [\pageone\space 0 R /Fit] /SD [\elem\space 0 R /FitH 70] >>] >>} user{}
+    \vrule width 20pt height 8pt\pdfendlink
+  \vrule width 1pt height 1pt}
+\pdfoutline user{<< /S /GoTo /D (next) /Next << /S /Named /N /Find >> >>} count 0 {Chained outline}
+\end"#;
+    let execution = execute(source);
+    assert!(execution.warnings.is_empty(), "{:?}", execution.warnings);
+    let first = links(&execution.pages[0]);
+    assert_eq!(first.len(), 1);
+    assert!(matches!(
+        &first[0].target,
+        PdfLinkTarget::Uri(uri) if uri.uri.as_ref() == b"https://example.com/"
+    ));
+    assert_eq!(first[0].action_next.len(), 2);
+    let PdfActionStep::Inline(named_goto) = &first[0].action_next[0] else {
+        panic!("expected inline GoTo");
+    };
+    assert!(matches!(&named_goto.target, PdfLinkTarget::GoTo(name) if name.as_ref() == b"next"));
+    let PdfActionStep::Inline(page_goto) = &first[0].action_next[1] else {
+        panic!("expected inline page GoTo");
+    };
+    assert!(matches!(
+        &page_goto.target,
+        PdfLinkTarget::GoToSourcePage { view, .. } if view.encoded() == b"/Fit"
+    ));
+    assert!(matches!(
+        page_goto.structure,
+        Some(latech_core::PdfActionStructureDestination::Inline { .. })
+    ));
+    assert_eq!(execution.outlines.len(), 1);
+    assert!(matches!(
+        &execution.outlines[0].target,
+        PdfOutlineTarget::Named(name) if name.as_ref() == b"next"
+    ));
+    assert_eq!(execution.outlines[0].action_next.len(), 1);
+    let PdfActionStep::Inline(find) = &execution.outlines[0].action_next[0] else {
+        panic!("expected inline named outline action");
+    };
+    assert!(matches!(find.target, PdfLinkTarget::Viewer(_)));
+
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    let elem_id = objects
+        .iter()
+        .find_map(|(&id, body)| body.contains("/Type /StructElem").then_some(id))
+        .expect("structure element");
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(
+        text.contains(&format!(
+            "/A << /S /URI /URI <68747470733A2F2F6578616D706C652E636F6D2F> /Next [<< /S /GoTo /D <6E657874> >> << /S /GoTo /D [{} 0 R /Fit] /SD [{} 0 R /FitH 70] >>] >>",
+            pages[0], elem_id
+        )),
+        "{text}"
+    );
+    let outline = objects
+        .values()
+        .find(|body| body.contains("/Title <436861696E6564206F75746C696E65>"))
+        .expect("chained outline item");
+    assert!(
+        outline.contains("/A << /S /GoTo /D <6E657874> /Next << /S /Named /N /Find >> >>"),
+        "{outline}"
     );
 }

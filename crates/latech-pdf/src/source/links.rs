@@ -1,11 +1,8 @@
 use super::Geometry;
 use crate::pdfmark::{
-    Destination, Link, LinkTarget, PdfMark, RemoteTarget, SourcePdfMarks,
-    StructureDestinationTarget, View,
+    Destination, Link, LinkTarget, PdfMark, SourcePdfMarks, StructureDestinationTarget, View,
 };
-use latech_core::{
-    PdfDestinationView, PdfLinkTarget, PdfStructureDestinationTarget, ShippedPdfMark,
-};
+use latech_core::{PdfDestinationView, PdfStructureDestinationTarget, ShippedPdfMark};
 
 pub(super) fn append(
     output: &mut SourcePdfMarks,
@@ -69,23 +66,7 @@ pub(super) fn append(
             } => {
                 let (left, bottom) = point(*left, *bottom)?;
                 let (right, top) = point(*right, *top)?;
-                let target = match &link.target {
-                    PdfLinkTarget::GoTo(name) => LinkTarget::GoTo(name.to_vec()),
-                    PdfLinkTarget::GoToNumber(number) => LinkTarget::GoToNumber(*number),
-                    PdfLinkTarget::GoToPage(destination) => {
-                        LinkTarget::GoToPage(destination.clone())
-                    }
-                    PdfLinkTarget::GoToSourcePage { source, view } => LinkTarget::GoToSourcePage {
-                        source: *source,
-                        view: view.clone(),
-                    },
-                    PdfLinkTarget::GoToRemote(remote) => {
-                        LinkTarget::GoToRemote(RemoteTarget::from_core(remote))
-                    }
-                    PdfLinkTarget::ActionObject(source) => LinkTarget::ActionObject(*source),
-                    PdfLinkTarget::Uri(uri) => LinkTarget::Uri(uri.to_vec()),
-                    PdfLinkTarget::Viewer(action) => LinkTarget::Viewer(*action),
-                };
+                let target = LinkTarget::from_core(&link.target);
                 PdfMark::Link(Link {
                     rect: [left, bottom, right, top],
                     border: link.border,
@@ -97,6 +78,7 @@ pub(super) fn append(
                     struct_parent: link.struct_parent,
                     structure: link.structure.clone(),
                     action_structure: link.action_structure.clone(),
+                    action_next: link.action_next.clone(),
                     annotation: None,
                     // Only the first shipped segment owns the source number, even in copied boxes.
                     reserved_id: reserved_links.remove(&link.source_id),

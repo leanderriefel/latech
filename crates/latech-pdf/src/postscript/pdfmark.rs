@@ -201,6 +201,7 @@ impl Vm {
                 struct_parent: None,
                 structure: None,
                 action_structure: None,
+                action_next: Vec::new(),
                 annotation,
             }),
             bytes,
@@ -230,7 +231,14 @@ impl Vm {
                         .any(|s| scheme.eq_ignore_ascii_case(s))
                     && uri.iter().all(|b| b.is_ascii_graphic())
                 {
-                    return Ok((LinkTarget::Uri(uri.to_vec()), uri.len()));
+                    let len = uri.len();
+                    return Ok((
+                        LinkTarget::Uri(latech_core::PdfUriTarget {
+                            uri: uri.into(),
+                            is_map: false,
+                        }),
+                        len,
+                    ));
                 }
                 return Err("pdfmark URI must be an ASCII http, https, or mailto URI".into());
             }
@@ -294,6 +302,7 @@ impl Vm {
                 target: LinkTarget::Named(target),
                 structure: None,
                 action_structure: None,
+                action_next: Vec::new(),
                 count: 0,
                 flags: None,
                 color: None,
