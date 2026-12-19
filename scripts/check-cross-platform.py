@@ -47,6 +47,7 @@ REQUIRED_INPUTS = (
     "scripts/check-memory.py",
     "scripts/package-release.py",
     "scripts/check-document-matrix.py",
+    "scripts/verify_document_matrix.py",
 )
 
 
@@ -751,6 +752,14 @@ def build_check_plans(
             (python_command, str(root / "scripts/package-release.py"), "--help"),
             root,
             stdout_contains=("--binary", "--version", "--target", "--output"),
+        ),
+        CheckPlan(
+            "python.document-matrix-selftest",
+            "python",
+            "document matrix manifest and comparison self-tests pass under unittest",
+            (python_command, str(root / "scripts/verify_document_matrix.py"), "-v"),
+            root,
+            special="unittest",
         ),
         CheckPlan(
             "python.document-matrix-help",

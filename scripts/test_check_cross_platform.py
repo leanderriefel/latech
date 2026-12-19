@@ -319,6 +319,7 @@ class CrossPlatformSelfChecks(unittest.TestCase):
         ids = [plan.id for plan in plans]
         self.assertEqual(len(ids), len(set(ids)))
         self.assertTrue({"cli", "node", "python"} <= {plan.kind for plan in plans})
+        self.assertIn("python.document-matrix-selftest", ids)
         cli_plans = [plan for plan in plans if plan.kind == "cli"]
         self.assertTrue(all(plan.argv[0] == str(binary) for plan in cli_plans))
         node_plans = [plan for plan in plans if plan.kind == "node"]
