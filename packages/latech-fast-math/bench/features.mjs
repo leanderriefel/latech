@@ -221,6 +221,190 @@ expectMath(String.raw`\def\b{x}\textbf\b`, '<mtext mathvariant="bold">x</mtext>'
 expectMath(String.raw`\def\a{a}\def\b{b}\overset\a\b`,
   "<mi><mover><mo><mi>b</mi></mo><mrow><mi>a</mi></mrow></mover></mi>");
 
+expectMath(String.raw`\mathord{+}`, "<mi>+</mi>");
+expectMath(String.raw`\mathbin{+}`, '<mo lspace="0.22em" rspace="0.22em">+</mo>');
+expectMath(String.raw`\mathrel{=}`, "<mo>=</mo>");
+expectMath(String.raw`\mathopen{(}`, '<mo stretchy="false" lspace="0em" rspace="0em">(</mo>');
+expectMath(String.raw`\mathclose{)}`, '<mo stretchy="false" lspace="0em" rspace="0em">)</mo>');
+expectMath(String.raw`\mathpunct{,}`, '<mo lspace="0em" rspace="0.17em">,</mo>');
+expectMath(String.raw`\mathinner{x+y}`, "<mpadded><mi>x</mi><mo>+</mo><mi>y</mi></mpadded>");
+expectMath(String.raw`\mathbin{xy}`,
+  '<mo lspace="0.22em" rspace="0.22em"><mi>x</mi><mi>y</mi></mo>');
+expectMath(String.raw`\mathbin{\mathrm{x}}`,
+  '<mo mathvariant="normal" lspace="0.22em" rspace="0.22em">x</mo>');
+expectMath(String.raw`\mathord{ab}`, "<mi><mi>a</mi><mi>b</mi></mi>");
+expectMath(String.raw`\mathbin{+}_i`,
+  '<msub><mo lspace="0.22em" rspace="0.22em">+</mo><mi>i</mi></msub>');
+
+expectMath(String.raw`\mathop{x}`, "<mo><mi>x</mi></mo>");
+expectMath(String.raw`\mathop{x}_0`, "<msub><mo><mi>x</mi></mo><mn>0</mn></msub>");
+expectMath(String.raw`\mathop{x}_0^1`, "<msubsup><mo><mi>x</mi></mo><mn>0</mn><mn>1</mn></msubsup>");
+expectMath(String.raw`\mathop{x}\limits_0`, "<munder><mo><mi>x</mi></mo><mn>0</mn></munder>");
+expectMath(String.raw`\mathop{x}\limits_0^1`, "<msubsup><mo><mi>x</mi></mo><mn>0</mn><mn>1</mn></msubsup>");
+expectMath(String.raw`\mathop{x}\limits_0^1`,
+  "<munderover><mo><mi>x</mi></mo><mn>0</mn><mn>1</mn></munderover>", { displayMode: true });
+expectMath(String.raw`\mathop{x}\nolimits_0^1`,
+  "<msubsup><mo><mi>x</mi></mo><mn>0</mn><mn>1</mn></msubsup>");
+expectMath(String.raw`\mathop{\sin}`,
+  '<mo><mi mathvariant="normal" style="margin-inline-start:0.166667em">sin</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo></mo>');
+expectMath(String.raw`\plim_{x}`,
+  '<munder><mo><mi mathvariant="normal">plim</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo></mo><mrow><mi>x</mi></mrow></munder>');
+expectMath(String.raw`\plim_{x}^{y}`,
+  '<msubsup><mo><mi mathvariant="normal">plim</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo></mo>' +
+  '<mrow><mi>x</mi></mrow><mrow><mi>y</mi></mrow></msubsup>');
+expectMath(String.raw`\left(x\middle|y\right)`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" rspace="0">(</mo>' +
+  '<mi>x</mi><mo fence="true" lspace="0.05em" rspace="0.05em">|</mo><mi>y</mi>' +
+  '<mo fence="true" stretchy="true" symmetric="true" form="postfix" lspace="0" rspace="0">)</mo></mrow>');
+expectMath(String.raw`\left(\middle\Vert\right)`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" rspace="0">(</mo>' +
+  '<mo fence="true" lspace="0.05em" rspace="0.05em">∥</mo>' +
+  '<mo fence="true" stretchy="true" symmetric="true" form="postfix" lspace="0" rspace="0">)</mo></mrow>');
+
+expectMath(String.raw`\kern1em`, '<mspace width="1em"></mspace>');
+expectMath(String.raw`\kern-0.5em`, '<mspace width="-0.5em"></mspace>');
+expectMath(String.raw`\mkern18mu`, '<mspace width="1em"></mspace>');
+expectMath(String.raw`\mkern3mu`, "<mtext>\u2009</mtext>");
+expectMath(String.raw`\mkern-3mu`, "<mtext>\u2009\u2063</mtext>");
+expectMath(String.raw`\hskip1pt`, '<mspace width="0.1em"></mspace>');
+expectMath(String.raw`\mskip9mu`, '<mspace width="0.5em"></mspace>');
+expectMath(String.raw`\hspace{1em}`, '<mspace width="1em"></mspace>');
+expectMath(String.raw`\hspace*{1em}`,
+  '<mpadded height="0em" voffset="0em">' +
+  '<mspace mathbackground="black" width="0em" height="0em"></mspace></mpadded>' +
+  '<mspace width="1em"></mspace>');
+expectMath(String.raw`\rule{1em}{2pt}`,
+  '<mpadded height="0em" voffset="0em">' +
+  '<mspace mathbackground="black" width="1em" height="0.2em"></mspace></mpadded>');
+expectMath(String.raw`\rule[1pt]{1em}{2pt}`,
+  '<mpadded height="0.1em" voffset="0.1em">' +
+  '<mspace mathbackground="black" width="1em" height="0.2em"></mspace></mpadded>');
+expectMath(String.raw`\rule[-1pt]{1em}{2pt}`,
+  '<mpadded height="-0.1em" depth="0.1em" voffset="-0.1em">' +
+  '<mspace mathbackground="black" width="1em" height="0.2em"></mspace></mpadded>');
+expectMath(String.raw`\rule{1em}{2pt}^2`,
+  '<msup><mpadded height="0em" voffset="0em">' +
+  '<mspace mathbackground="black" width="1em" height="0.2em"></mspace></mpadded><mn>2</mn></msup>');
+expectMath(String.raw`\scriptstyle\kern1em`,
+  '<mstyle scriptlevel="1" displaystyle="false"><mspace width="1.4286em"></mspace></mstyle>');
+expectMath(String.raw`\scriptstyle\mkern18mu`,
+  '<mstyle scriptlevel="1" displaystyle="false"><mspace width="1.171em"></mspace></mstyle>');
+
+expectMath(String.raw`\mathllap{x}`, '<mpadded lspace="-1width" width="0px"><mi>x</mi></mpadded>');
+expectMath(String.raw`\mathrlap{xy}`,
+  '<mpadded width="0px"><mrow><mi>x</mi><mi>y</mi></mrow></mpadded>');
+expectMath(String.raw`\mathclap{x+y}`,
+  '<mpadded lspace="-0.5width" width="0px"><mrow><mi>x</mi><mo>+</mo><mi>y</mi></mrow></mpadded>');
+expectMath(String.raw`\llap{ab}`, '<mpadded lspace="-1width" width="0px"><mtext>ab</mtext></mpadded>');
+expectMath(String.raw`\rlap{ab}`, '<mpadded width="0px"><mtext>ab</mtext></mpadded>');
+expectMath(String.raw`\clap{ab}`, '<mpadded lspace="-0.5width" width="0px"><mtext>ab</mtext></mpadded>');
+expectMath(String.raw`\llap{x}^2`,
+  '<msup><mpadded lspace="-1width" width="0px"><mtext>x</mtext></mpadded><mn>2</mn></msup>');
+expectMath(String.raw`\pmb{x}`, '<mstyle style="text-shadow: 0.02em 0.01em 0.04px"><mi>x</mi></mstyle>');
+expectMath(String.raw`\pmb{x+y}`,
+  '<mstyle style="text-shadow: 0.02em 0.01em 0.04px"><mi>x</mi><mo>+</mo><mi>y</mi></mstyle>');
+expectMath(String.raw`\vcenter{\frac12}`,
+  '<mrow><mpadded class="vcenter"><mfrac><mn>1</mn><mn>2</mn></mfrac></mpadded></mrow>');
+expectMath(String.raw`\vcenter{x}^2`,
+  '<msup><mrow><mpadded class="vcenter"><mi>x</mi></mpadded></mrow><mn>2</mn></msup>');
+expectMath(String.raw`\raisebox{2pt}{x}`,
+  '<mpadded voffset="2pt"><mstyle scriptlevel="0" displaystyle="false">' +
+  "<mtext>x</mtext></mstyle></mpadded>");
+expectMath(String.raw`\raisebox{-0.5em}{x}`,
+  '<mpadded voffset="-0.5em"><mstyle scriptlevel="0" displaystyle="false">' +
+  "<mtext>x</mtext></mstyle></mpadded>");
+expectMath(String.raw`\raisebox{2pt}{x}^2`,
+  '<msup><mpadded voffset="2pt"><mstyle scriptlevel="0" displaystyle="false">' +
+  "<mtext>x</mtext></mstyle></mpadded><mn>2</mn></msup>");
+expectMath(String.raw`\reflectbox{x}`,
+  '<mstyle scriptlevel="0" displaystyle="false"><mtext>x</mtext></mstyle>');
+expectMath(String.raw`\mathreflectbox{x}`, "<mi>x</mi>");
+expectMath(String.raw`\mathreflectbox{\frac12}`, "<mfrac><mn>1</mn><mn>2</mn></mfrac>");
+
+expectMath(String.raw`\tiny x`, '<mstyle mathsize="0.5em"><mi>x</mi></mstyle>');
+expectMath(String.raw`{\small x}+y`,
+  '<mrow><mstyle mathsize="0.9em"><mi>x</mi></mstyle></mrow><mo>+</mo><mi>y</mi>');
+expectMath(String.raw`\large\frac12`, '<mstyle mathsize="1.2em"><mfrac><mn>1</mn><mn>2</mn></mfrac></mstyle>');
+expectMath(String.raw`\Huge x`, '<mstyle mathsize="2.488em"><mi>x</mi></mstyle>');
+expectMath(String.raw`a\sixptsize b`, '<mi>a</mi><mstyle mathsize="0.6em"><mi>b</mi></mstyle>');
+
+expectMath(String.raw`\verb|a+b|`, '<mtext mathvariant="monospace">a+b</mtext>');
+expectMath(String.raw`\verb*|a b|`, '<mtext mathvariant="monospace">a\u2423b</mtext>');
+expectMath(String.raw`\verb|a b|`, '<mtext mathvariant="monospace">a\u00a0b</mtext>');
+expectMath(String.raw`\verb|x|^2`, '<msup><mtext mathvariant="monospace">x</mtext><mn>2</mn></msup>');
+expectMath(String.raw`\verb|<>&|`, '<mtext mathvariant="monospace">&lt;&gt;&amp;</mtext>');
+
+expectMath(String.raw`\varGamma`, '<mrow><mi mathvariant="italic">Γ</mi></mrow>');
+expectMath(String.raw`\Bbbk`, '<mrow><mi mathvariant="double-struck">k</mi></mrow>');
+expectMath(String.raw`\mathstrut x`,
+  '<mpadded width="0"><mphantom aria-hidden="true">' +
+  '<mrow style="display:inline-flex;math-shift:normal"><mrow>' +
+  '<mo stretchy="false" lspace="0" rspace="0">(</mo></mrow></mrow></mphantom></mpadded><mi>x</mi>');
+expectMath(String.raw`\underbar{x}`,
+  '<munder accentunder="true"><mrow><mtext>x</mtext></mrow><mo stretchy="true">‾</mo></munder>');
+expectMath(String.raw`\newline x`, '<mspace linebreak="newline"></mspace><mi>x</mi>');
+expectMath(String.raw`\copyright`, "<mtext>©</mtext>");
+expectMath(String.raw`\darr`, '<mo stretchy="false">↓</mo>');
+expectMath(String.raw`\lang x \rang`,
+  '<mo stretchy="false" lspace="0" rspace="0">⟨</mo><mi>x</mi>' +
+  '<mo stretchy="false" lspace="0" rspace="0">⟩</mo>');
+expectMath(String.raw`\bull\clubs`, '<mo stretchy="false">∙</mo><mi>♣</mi>');
+expectMath(String.raw`\N`, '<mrow><mi mathvariant="double-struck">N</mi></mrow>');
+expectMath(String.raw`\Alpha`, '<mrow><mi mathvariant="normal">A</mi></mrow>');
+expectMath(String.raw`\empty`, "<mi>∅</mi>");
+expectMath(String.raw`\exist`, '<mi mathvariant="normal">∃</mi>');
+expectMath(String.raw`\plusmn`, '<mo stretchy="false">±</mo>');
+expectMath(String.raw`\sdot`, '<mo stretchy="false">⋅</mo>');
+expectMath(String.raw`\sub`, '<mo stretchy="false">⊂</mo>');
+expectMath(String.raw`\supe`, '<mo stretchy="false">⊇</mo>');
+expectMath(String.raw`\thetasym`, "<mi>ϑ</mi>");
+expectMath(String.raw`\weierp`, "<mi>℘</mi>");
+
+expectMath(String.raw`\notni`, '<mo stretchy="false">∌</mo>');
+expectMath(String.raw`\gvertneqq`, '<mo stretchy="false">≩</mo>');
+expectMath(String.raw`\varsupsetneqq`, '<mo stretchy="false">⫌</mo>');
+expectMath(String.raw`\vdots`,
+  '<mrow><mi mathvariant="normal">⋮</mi><mpadded height="0em" voffset="0em">' +
+  '<mspace mathbackground="black" width="0em" height="1.5em"></mspace></mpadded></mrow>');
+expectMath(String.raw`\textcopyright`, '<mi mathvariant="normal">©</mi>');
+expectMath(String.raw`\textregistered`, '<mi mathvariant="normal">®</mi>');
+expectMath(String.raw`\ordinarycolon`, "<mo>:</mo>");
+expectMath(String.raw`\dblcolon`, '<mo><mi mathvariant="normal">∷</mi></mo>');
+expectMath(String.raw`\Coloneqq`,
+  '<mo><mi mathvariant="normal">∷</mi><mi mathvariant="normal">=</mi></mo>');
+expectMath(String.raw`\coloneq`,
+  '<mo><mi mathvariant="normal">:</mi><mi mathvariant="normal">−</mi></mo>');
+expectMath(String.raw`\vcentcolon`, "<mo><mo><mo>:</mo></mo></mo>");
+expectMath(String.raw`\ulcorner`, '<mo><mi mathvariant="normal">⌜</mi></mo>');
+expectMath(String.raw`\llbracket`, '<mo lspace="0em" rspace="0em">⟦</mo>');
+expectMath(String.raw`\minuso`,
+  '<mo lspace="0.22em" rspace="0.22em"><mi mathvariant="normal">⦵</mi></mo>');
+expectMath(String.raw`\mapsfrom`, '<mo mathvariant="normal">↤</mo>');
+expectMath(String.raw`\iff`, "<mtext>\u2005\u200a</mtext><mo>⟺</mo><mtext>\u2005\u200a</mtext>");
+expectMath(String.raw`\implies`, "<mtext>\u2005\u200a</mtext><mo>⟹</mo><mtext>\u2005\u200a</mtext>");
+expectMath(String.raw`\impliedby`, "<mtext>\u2005\u200a</mtext><mo>⟸</mo><mtext>\u2005\u200a</mtext>");
+expectMath(String.raw`\arcctg`,
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">arcctg</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectMath(String.raw`\argmax_x`,
+  '<msub style="margin-inline:0.166667em"><mrow><mi mathvariant="normal">arg\u2009max</mi>' +
+  '<mo lspace="0" rspace="0">\u2061</mo></mrow><mi>x</mi></msub>');
+expectMath(String.raw`\varlimsup`,
+  '<mi mathvariant="normal"><mover accent="true"><mrow><mi mathvariant="normal">l</mi>' +
+  '<mi mathvariant="normal">i</mi><mi mathvariant="normal">m</mi></mrow>' +
+  '<mo stretchy="true">‾</mo></mover></mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectMath(String.raw`\textcircled{x}`,
+  '<mover accent="true"><mrow><mi>x</mi></mrow><mo>◯</mo></mover>');
+expectMath(String.raw`\text{\textellipsis}`, "<mo>…</mo>");
+expectMath(String.raw`\text{a\textellipsis b}`, "<mtext>a</mtext><mo>…</mo><mtext>b</mtext>");
+expectMath(String.raw`\text{\textcopyright}`, "<mtext>©</mtext>");
+expectMath(String.raw`\text{\textbardbl}`, "<mtext>∥</mtext>");
+expectMath(String.raw`\hbox{a b}`, "<mtext>a&#160;b</mtext>");
+
 expectError(String.raw`\textcolor{rgb(1,2,3)}{x}`, 'Invalid color "rgb(1,2,3)"', 11);
 expectError(String.raw`\textcolor{}{x}`, 'Invalid color ""', 11);
 expectError(String.raw`\textcolor{red}`, "Expected a math argument", 15);
@@ -252,6 +436,25 @@ expectError(String.raw`\def\t{x+y}\boxed\unknown`, "Unsupported command \\unknow
 expectError("\\displaystyle ".repeat(65) + "x", "Expression nesting exceeds 64", 909);
 expectError("\\mathbf{".repeat(65) + "x" + "}".repeat(65), "Expression nesting exceeds 64", 263);
 expectError("\\color{red} ".repeat(65) + "x", "Expression nesting exceeds 64", 779);
+expectError(String.raw`\kern1`, "Expected a length with a unit", 5);
+expectError(String.raw`\kern1zz`, 'Invalid length unit "zz"', 5);
+expectError(String.raw`\hspace1em`, "Expected a braced length", 7);
+expectError(String.raw`\hspace{1em`, "Expected } after a length", 11);
+expectError(String.raw`\rule{1em}`, "Expected a length with a unit", 10);
+expectError(String.raw`\rule{1em}{2pt`, "Expected } after a length", 14);
+expectError(String.raw`\middle|`, "\\middle without preceding \\left", 0);
+expectError(String.raw`x\middle|y`, "\\middle without preceding \\left", 1);
+expectError(String.raw`\left(\middle x\right)`, "Invalid delimiter x", 14);
+expectError(String.raw`\raisebox{2pt}`, "Expected a text group", 14);
+expectError(String.raw`\raisebox{}`, "Expected a length with a unit", 9);
+expectError(String.raw`\verb`, "\\verb ended by end of line instead of matching delimiter", 0);
+expectError(String.raw`\verb|abc`, "\\verb ended by end of line instead of matching delimiter", 0);
+expectError(String.raw`\mathbin`, "Expected a math argument", 8);
+expectError(String.raw`\mathord`, "Expected a math argument", 8);
+expectError(String.raw`\mathinner`, "Expected a math argument", 10);
+expectError(String.raw`\mathop`, "Expected a math argument", 7);
+expectError(String.raw`\newcommand{\N}{x}`, "Already defined \\N", 12);
+expectMath(String.raw`\renewcommand{\N}{x}\N`, "<mi>x</mi>");
 
 const target = { innerHTML: "previous" };
 checks++;
@@ -275,6 +478,332 @@ for (const name of addedSymbols) {
   ok(markup.startsWith(INLINE) && markup.endsWith("</math>"), name);
 }
 ok(addedSymbols.length >= 250, "Expected the expanded symbol set");
+
+const addedCommands = "notni gvertneqq lvertneqq ngeqq ngeqslant nleqq nleqslant nshortmid nshortparallel nsubseteqq nsupseteqq varsubsetneq varsubsetneqq varsupsetneq varsupsetneqq vdots textcopyright textregistered ordinarycolon dblcolon coloncolon coloneqq colonequals Coloneqq coloncolonequals eqqcolon equalscolon Eqqcolon equalscoloncolon coloneq colonminus Coloneq coloncolonminus eqcolon minuscolon Eqcolon minuscoloncolon colonapprox Colonapprox coloncolonapprox colonsim Colonsim coloncolonsim vcentcolon ratio ulcorner urcorner llcorner lrcorner llbracket rrbracket lBrace rBrace minuso mapsfrom iff implies impliedby arcctg arctg ch cosec cotg ctg cth sh th tg argmax argmin injlim projlim varlimsup varliminf varinjlim varprojlim plim varGamma varDelta varTheta varLambda varXi varPi varSigma varUpsilon varPhi varPsi varOmega Bbbk mathstrut copyright darr dArr Darr lang rang uarr uArr Uarr N R Z alef alefsym Alpha Beta Chi Epsilon Eta Iota Kappa Mu Nu Omicron Rho Tau Zeta bull clubs diamonds hearts spades cnums Complex Dagger empty exist harr hArr Harr larr lArr Larr rarr rArr Rarr lrarr lrArr Lrarr image infin isin natnums plusmn real reals Reals sdot sect sub sube supe thetasym weierp relax".split(" ");
+for (const name of addedCommands) {
+  checks++;
+  const markup = renderToString("\\" + name);
+  ok(markup.startsWith(INLINE) && markup.endsWith("</math>"), name);
+}
+ok(addedCommands.length >= 140, "Expected the expanded command set");
+
+const addedFeatureCases = [
+  ...addedCommands.map((name) => "\\" + name),
+  String.raw`\mathord{x}`,
+  String.raw`\mathbin{+}`,
+  String.raw`\mathrel{=}`,
+  String.raw`\mathopen{(}`,
+  String.raw`\mathclose{)}`,
+  String.raw`\mathpunct{,}`,
+  String.raw`\mathinner{x+y}`,
+  String.raw`\mathord{+}`,
+  String.raw`\mathord{ab}`,
+  String.raw`\mathord{2}`,
+  String.raw`\mathbin{x}`,
+  String.raw`\mathbin{2}`,
+  String.raw`\mathbin{xy}`,
+  String.raw`\mathbin{\alpha}`,
+  String.raw`\mathbin{\frac12}`,
+  String.raw`\mathbin{\sin}`,
+  String.raw`\mathbin{\text{x}}`,
+  String.raw`\mathbin{\mathrm{x}}`,
+  String.raw`\mathbin{\mathbf{x}}`,
+  String.raw`\mathbin{\boldsymbol{x}}`,
+  String.raw`\mathbin{\mathit{x}}`,
+  String.raw`\mathopen{x}`,
+  String.raw`\mathclose{x}`,
+  String.raw`\mathpunct{x}`,
+  String.raw`\mathinner{}`,
+  String.raw`\mathbin{}`,
+  String.raw`\mathord{}`,
+  String.raw`\mathbin{+}_i`,
+  String.raw`\mathopen{2}`,
+  String.raw`\mathop{x}`,
+  String.raw`\mathop{x}_0`,
+  String.raw`\mathop{x}^1`,
+  String.raw`\mathop{x}_0^1`,
+  String.raw`\mathop{x}\limits_0`,
+  String.raw`\mathop{x}\limits^1`,
+  String.raw`\mathop{x}\limits_0^1`,
+  String.raw`\mathop{x}\nolimits_0^1`,
+  String.raw`\mathop{ab}`,
+  String.raw`\mathop{\sin}`,
+  String.raw`\mathop\frac12`,
+  String.raw`\mathop{}`,
+  String.raw`\mathop{+}`,
+  String.raw`\mathop{x}\limits`,
+  String.raw`\left(x\middle|y\right)`,
+  String.raw`\left(\middle|\right)`,
+  String.raw`\left(\middle/\right)`,
+  String.raw`\left(\middle\|\right)`,
+  String.raw`\left(\middle\vert\right)`,
+  String.raw`\left(\middle.\right)`,
+  String.raw`\left(\middle\langle\right)`,
+  String.raw`\left(\middle\uparrow\right)`,
+  String.raw`\left(\left(\middle|\right)\middle|\right)`,
+  String.raw`{\left(\middle|\right)}`,
+  String.raw`\left( x+{\middle|} \right)`,
+  String.raw`a\kern 1em b`,
+  String.raw`a\kern1.5em b`,
+  String.raw`a\kern-0.5em b`,
+  String.raw`a\mkern18mu b`,
+  String.raw`a\mkern-9mu b`,
+  String.raw`a\hskip 1pt b`,
+  String.raw`a\mskip 9mu b`,
+  String.raw`a\hspace{1em}b`,
+  String.raw`a\hspace*{1em}b`,
+  String.raw`a\rule{1em}{2pt}b`,
+  String.raw`a\rule[1pt]{1em}{2pt}b`,
+  String.raw`\rule{0pt}{1em}`,
+  String.raw`\kern1em`,
+  String.raw`\kern1mm`,
+  String.raw`\kern1cm`,
+  String.raw`\kern1in`,
+  String.raw`\kern1ex`,
+  String.raw`\kern1pt`,
+  String.raw`\kern1bp`,
+  String.raw`\kern1pc`,
+  String.raw`\kern1px`,
+  String.raw`\kern1sp`,
+  String.raw`\kern1dd`,
+  String.raw`\kern1cc`,
+  String.raw`\kern1nd`,
+  String.raw`\kern1nc`,
+  String.raw`\kern+1em`,
+  String.raw`\kern.5em`,
+  String.raw`\kern1 mu`,
+  String.raw`\mkern1mu`,
+  String.raw`\mkern3mu`,
+  String.raw`\mkern4mu`,
+  String.raw`\mkern5mu`,
+  String.raw`\mkern6mu`,
+  String.raw`\mkern-3mu`,
+  String.raw`\mkern-1mu`,
+  String.raw`\kern-5mu`,
+  String.raw`\rule[-1pt]{1em}{2pt}`,
+  String.raw`\rule[2pt]{1em}{2pt}`,
+  String.raw`\rule{1em}{0pt}`,
+  String.raw`\rule{1pt}{2pt}`,
+  String.raw`\rule[0pt]{1em}{2pt}`,
+  String.raw`\rule{1em}{2pt}_2^3`,
+  String.raw`\kern1em^2`,
+  String.raw`\hspace{1em}^2`,
+  String.raw`\hspace*{0pt}`,
+  String.raw`\hspace{-1em}`,
+  String.raw`\rule{1em}{2pt}^2`,
+  String.raw`{\scriptstyle\kern1em}`,
+  String.raw`{\scriptstyle\mkern18mu}`,
+  String.raw`{\scriptstyle\hspace{1em}}`,
+  String.raw`{\scriptstyle\rule{1em}{2pt}}`,
+  String.raw`\scriptstyle\kern1em`,
+  String.raw`\scriptstyle\mkern18mu`,
+  String.raw`\scriptstyle\kern1ex`,
+  String.raw`\scriptscriptstyle\kern1ex`,
+  String.raw`\scriptscriptstyle\kern1pt`,
+  String.raw`\displaystyle\kern1em`,
+  String.raw`\textstyle\kern1em`,
+  String.raw`\scriptstyle\rule{1em}{1ex}`,
+  String.raw`\scriptstyle\rule[1ex]{1em}{1ex}`,
+  String.raw`\mathllap{x}`,
+  String.raw`\mathrlap{xy}`,
+  String.raw`\mathclap{x}`,
+  String.raw`\llap{x}`,
+  String.raw`\rlap{xy}`,
+  String.raw`\clap{x}`,
+  String.raw`\mathllap{xy}`,
+  String.raw`\mathclap{x+y}`,
+  String.raw`\llap x`,
+  String.raw`\llap{x}^2`,
+  String.raw`\pmb{x}`,
+  String.raw`\pmb{x+y}`,
+  String.raw`\pmb{}`,
+  String.raw`\pmb\alpha`,
+  String.raw`\pmb{x}^2`,
+  String.raw`\pmb{\alpha}`,
+  String.raw`\vcenter{\frac12}`,
+  String.raw`\vcenter{x}`,
+  String.raw`\vcenter x^2`,
+  String.raw`\vcenter{x}^2`,
+  String.raw`\vcenter{}`,
+  String.raw`\vcenter{ab}`,
+  String.raw`\raisebox{2pt}{x}`,
+  String.raw`\raisebox{-2pt}{x}`,
+  String.raw`\raisebox{0.5em}{x}`,
+  String.raw`\raisebox{2pt}{a b}`,
+  String.raw`\raisebox{+2pt}{x}`,
+  String.raw`\raisebox{-0.50em}{x}`,
+  String.raw`\raisebox{2pt}{x}^2`,
+  String.raw`\reflectbox{x}`,
+  String.raw`\mathreflectbox{x}`,
+  String.raw`\reflectbox{abc}`,
+  String.raw`\mathreflectbox{ab}`,
+  String.raw`\mathreflectbox{\frac12}`,
+  String.raw`\mathreflectbox{x}^2`,
+  String.raw`\reflectbox{x}^2`,
+  String.raw`\tiny x`,
+  String.raw`{\small x}+y`,
+  String.raw`\large\frac12`,
+  String.raw`\Huge x`,
+  String.raw`a\sixptsize b`,
+  String.raw`\scriptsize x`,
+  String.raw`\footnotesize x`,
+  String.raw`\normalsize x`,
+  String.raw`\Large x`,
+  String.raw`\LARGE x`,
+  String.raw`\huge x`,
+  String.raw`\Huge a \small b`,
+  String.raw`\verb|a+b|`,
+  String.raw`\verb*|a b|`,
+  String.raw`\verb!x^2!`,
+  String.raw`\verb|a b|`,
+  String.raw`\verb+x+`,
+  String.raw`\verb~x~`,
+  String.raw`\verb|x|^2`,
+  String.raw`\verb||`,
+  String.raw`\verb|\alpha|`,
+  String.raw`\verb|<>&|`,
+  String.raw`\verb|a  b|`,
+  String.raw`\verb*|a  b|`,
+  String.raw`\varGamma+\Alpha`,
+  String.raw`\Bbbk+\N+\R+\Z+\cnums+\Complex+\natnums+\reals+\Reals`,
+  String.raw`\mathstrut x`,
+  String.raw`\underbar{x}`,
+  String.raw`\newline x`,
+  String.raw`\copyright`,
+  String.raw`\darr \uarr \larr \rarr \harr \lArr \lrArr`,
+  String.raw`\lang x \rang`,
+  String.raw`\bull \clubs \diamonds \hearts \spades`,
+  String.raw`\empty \exist \infin \isin \plusmn \sdot \sub \sube \supe`,
+  String.raw`\sect \thetasym \weierp \image \real`,
+  String.raw`\alef \alefsym \sect`,
+  String.raw`\empty`,
+  String.raw`\notni`,
+  String.raw`\gvertneqq`,
+  String.raw`\lvertneqq`,
+  String.raw`\ngeqq`,
+  String.raw`\ngeqslant`,
+  String.raw`\nleqq`,
+  String.raw`\nleqslant`,
+  String.raw`\nshortmid`,
+  String.raw`\nshortparallel`,
+  String.raw`\nsubseteqq`,
+  String.raw`\nsupseteqq`,
+  String.raw`\varsubsetneq`,
+  String.raw`\varsubsetneqq`,
+  String.raw`\varsupsetneq`,
+  String.raw`\varsupsetneqq`,
+  String.raw`\vdots`,
+  String.raw`\textcopyright`,
+  String.raw`\textregistered`,
+  String.raw`\ordinarycolon`,
+  String.raw`\dblcolon`,
+  String.raw`\coloncolon`,
+  String.raw`\coloneqq`,
+  String.raw`\colonequals`,
+  String.raw`\Coloneqq`,
+  String.raw`\coloncolonequals`,
+  String.raw`\eqqcolon`,
+  String.raw`\equalscolon`,
+  String.raw`\Eqqcolon`,
+  String.raw`\equalscoloncolon`,
+  String.raw`\coloneq`,
+  String.raw`\colonminus`,
+  String.raw`\Coloneq`,
+  String.raw`\coloncolonminus`,
+  String.raw`\eqcolon`,
+  String.raw`\minuscolon`,
+  String.raw`\Eqcolon`,
+  String.raw`\minuscoloncolon`,
+  String.raw`\colonapprox`,
+  String.raw`\Colonapprox`,
+  String.raw`\coloncolonapprox`,
+  String.raw`\colonsim`,
+  String.raw`\Colonsim`,
+  String.raw`\coloncolonsim`,
+  String.raw`\vcentcolon`,
+  String.raw`\ratio`,
+  String.raw`\ulcorner`,
+  String.raw`\urcorner`,
+  String.raw`\llcorner`,
+  String.raw`\lrcorner`,
+  String.raw`\llbracket`,
+  String.raw`\rrbracket`,
+  String.raw`\lBrace`,
+  String.raw`\rBrace`,
+  String.raw`\minuso`,
+  String.raw`\mapsfrom`,
+  String.raw`\iff`,
+  String.raw`\implies`,
+  String.raw`\impliedby`,
+  String.raw`\arcctg+\arctg+\ch+\cosec+\cotg+\ctg+\cth+\sh+\th+\tg`,
+  String.raw`\argmax_x+\argmin_x+\injlim_i+\projlim_i`,
+  String.raw`\varlimsup_{x\to0}`,
+  String.raw`\varliminf_{x\to0}`,
+  String.raw`\varinjlim_{i}`,
+  String.raw`\varprojlim_{i}`,
+  String.raw`\plim_{x}`,
+  String.raw`\plim_{x}^{y}`,
+  String.raw`\plim\nolimits_{x}`,
+  String.raw`\varlimsup\limits_{x}`,
+  String.raw`\varlimsup\nolimits_{x}`,
+  String.raw`\textcircled{x}`,
+  String.raw`\textcircled{1}`,
+  String.raw`\textcircled{ab}`,
+  String.raw`\textcircled{x}^2`,
+  String.raw`\textcircled{\frac12}`,
+  String.raw`\text{\textcopyright}`,
+  String.raw`\text{\textregistered}`,
+  String.raw`\text{\textdegree}`,
+  String.raw`\text{\textsterling}`,
+  String.raw`\text{\textdollar}`,
+  String.raw`\text{\textendash}`,
+  String.raw`\text{\textemdash}`,
+  String.raw`\text{\textquoteleft}`,
+  String.raw`\text{\textquoteright}`,
+  String.raw`\text{\textquotedblleft}`,
+  String.raw`\text{\textquotedblright}`,
+  String.raw`\text{\textless}`,
+  String.raw`\text{\textgreater}`,
+  String.raw`\text{\textbar}`,
+  String.raw`\text{\textbardbl}`,
+  String.raw`\text{\textellipsis}`,
+  String.raw`\text{a\textellipsis b}`,
+  String.raw`\text{\textdagger}`,
+  String.raw`\text{\textdaggerdbl}`,
+  String.raw`\text{\copyright}`,
+  String.raw`\hbox{x}`,
+  String.raw`\hbox{a b}`,
+  String.raw`\\`,
+  String.raw`a\\b`,
+  String.raw`a\textcircled{2}`,
+  String.raw`\mathbin{\mathsf{x}}`,
+  String.raw`\mathbin{\mathbb{R}}`,
+  String.raw`\mathbin{\text{ab}}`,
+  String.raw`\mathbin{\operatorname{foo}}`,
+  String.raw`\mathbin{\sum}`,
+  String.raw`\mathbin{{x}}`,
+  String.raw`\mathbin{{xy}}`,
+  String.raw`\mathrel{\sum}`,
+  String.raw`\mathrel{\le}`,
+  String.raw`\mathord{\text{x}}`,
+  String.raw`\mathopen{\langle}`,
+  String.raw`\mathclose{\rangle}`,
+  String.raw`\mathinner{+}`,
+  String.raw`\exists`,
+  String.raw`\forall`,
+  String.raw`\nexists`,
+  String.raw`\neg`,
+  String.raw`\lnot`,
+  String.raw`\top`,
+  String.raw`\bot`,
+  String.raw`\hspace*{1em}^2`,
+  String.raw`\hspace*{1em}_2`,
+  String.raw`\hspace{1em}_2`,
+  String.raw`\argmax\nolimits_x`,
+  String.raw`\argmax\limits_x`,
+  String.raw`\injlim\limits_i`,
+  String.raw`\injlim\nolimits_i`,
+];
 
 const parityCases = [
   ...validSources,
@@ -371,6 +900,7 @@ const parityCases = [
   String.raw`\def\b{x}\textbf\b`,
   String.raw`\def\a{a}\def\b{b}\overset\a\b`,
   ...addedSymbols.map((name) => "\\" + name),
+  ...addedFeatureCases,
 ];
 
 const katexEntry = process.argv[2] ?? process.env.KATEX_MJS;
@@ -383,6 +913,7 @@ if (katexEntry) {
       .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
       .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
       .replace(/&nbsp;/g, "\u00a0")
+      .replace(/&quot;/g, '"')
       .replace(/&lt;/g, "<")
       .replace(/&gt;/g, ">")
       .replace(/&amp;/g, "&");

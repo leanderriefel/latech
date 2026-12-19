@@ -110,6 +110,21 @@ const enum CommandKind {
   Mod,
   Not,
   Expansion,
+  MathClass,
+  MathOp,
+  Middle,
+  Kern,
+  Hspace,
+  Rule,
+  Lap,
+  Pmb,
+  Vcenter,
+  RaiseBox,
+  ReflectBox,
+  MathReflectBox,
+  Verb,
+  Sizing,
+  Macro,
 }
 
 type MathFont =
@@ -157,8 +172,20 @@ const mathStyles: Record<string, MathStyle | undefined> = Object.assign(Object.c
 
 const textFonts: Record<string, string | undefined> = Object.assign(Object.create(null), {
   text: "", textrm: "", textnormal: "", textsf: "sans-serif", texttt: "monospace",
-  textbf: "bold", textmd: "", textit: "italic", textup: "", emph: "italic",
+  textbf: "bold", textmd: "", textit: "italic", textup: "", emph: "italic", hbox: "",
 });
+
+const mathSizes: Record<string, string | undefined> = Object.assign(Object.create(null), {
+  tiny: "0.5em", sixptsize: "0.6em", scriptsize: "0.7em", footnotesize: "0.8em",
+  small: "0.9em", normalsize: "1em", large: "1.2em", Large: "1.44em",
+  LARGE: "1.728em", huge: "2.074em", Huge: "2.488em",
+});
+
+const mathClassNames: Record<string, "ord" | "bin" | "rel" | "open" | "close" | "punct" | "inner" | undefined> =
+  Object.assign(Object.create(null), {
+    mathord: "ord", mathbin: "bin", mathrel: "rel", mathopen: "open",
+    mathclose: "close", mathpunct: "punct", mathinner: "inner",
+  });
 
 const encloseNotations: Record<string, string | undefined> = Object.assign(Object.create(null), {
   cancel: "updiagonalstrike",
@@ -300,11 +327,13 @@ const plainScripts = scriptTags("");
 const functionScripts = scriptTags(' style="margin-inline:0.166667em"');
 
 type LimitPlacement = "side" | "movable" | "fixed";
+type MathLength = { number: number; unit: string };
 
 type Operator = { markup: string } & (
   | { defaultLimits: "fixed"; kind: "mark"; mark: "brace" | "overbracket" | "underbracket" }
   | { defaultLimits: "side" | "movable"; kind: "symbol" }
-  | { defaultLimits: "side" | "movable"; kind: "function"; base: string }
+  | { defaultLimits: "side" | "movable"; kind: "function"; base: string; displayLimits?: boolean }
+  | { defaultLimits: "side" | "movable" | "fixed"; kind: "mathop" }
 );
 
 type Atom = string | Operator;
@@ -320,6 +349,7 @@ type Declaration =
   | { declaration: "style"; style: MathStyle }
   | { declaration: "font"; font: MathFont }
   | { declaration: "color"; color: string }
+  | { declaration: "size"; size: string }
   | { declaration: "not" };
 type ListItem =
   | Atom
@@ -593,6 +623,21 @@ const extraMoSymbols: Record<string, string> = {
   triangleleft: "◃",
   triangleright: "▹",
   mathellipsis: "…",
+  notni: "∌",
+  gvertneqq: "≩",
+  lvertneqq: "≨",
+  ngeqq: "≱",
+  ngeqslant: "≱",
+  nleqq: "≰",
+  nleqslant: "≰",
+  nshortmid: "∤",
+  nshortparallel: "∦",
+  nsubseteqq: "⊈",
+  nsupseteqq: "⊉",
+  varsubsetneq: "⊊",
+  varsubsetneqq: "⫋",
+  varsupsetneq: "⊋",
+  varsupsetneqq: "⫌",
 };
 
 const extraNbspCommands = ["space","nobreakspace"];
@@ -775,6 +820,30 @@ function escapeText(text: string): string {
     character === "&" ? "&amp;" : character === "<" ? "&lt;" : "&gt;");
 }
 
+function variantTextMarkup(body: string, variant: string): string {
+  if (!variant) return "<mtext>" + body + "</mtext>";
+  const parts = body.split("&#160;");
+  const segments: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!;
+    if (part) segments.push('<mtext mathvariant="' + variant + '">' + part + "</mtext>");
+    if (i + 1 < parts.length) segments.push("<mtext>\u00a0</mtext>");
+  }
+  return segments.length > 1 ? "<mrow>" + segments.join("") + "</mrow>" : segments.join("");
+}
+
+function textGroupMarkup(body: string, variant: string): string {
+  if (!body.includes("\u0000")) return variantTextMarkup(body, variant);
+  const pieces = body.split("\u0000");
+  let markup = "";
+  for (let i = 0; i < pieces.length; i++) {
+    if (i > 0) markup += "<mo>…</mo>";
+    const piece = pieces[i]!;
+    if (piece) markup += variantTextMarkup(piece, variant);
+  }
+  return markup;
+}
+
 for (let code = 48; code <= 122; code++) {
   const character = String.fromCharCode(code);
   if (isLetter(code)) {
@@ -844,7 +913,6 @@ registerSymbols("mo", {
   Rightarrow: "⇒", Leftarrow: "⇐", Leftrightarrow: "⇔", mapsto: "↦",
   uparrow: "↑", downarrow: "↓", updownarrow: "↕",
   Uparrow: "⇑", Downarrow: "⇓", Updownarrow: "⇕",
-  forall: "∀", exists: "∃", nexists: "∄", neg: "¬", lnot: "¬", top: "⊤", bot: "⊥",
   longrightarrow: "⟶", longleftarrow: "⟵", longleftrightarrow: "⟷", longmapsto: "⟼",
   Longrightarrow: "⟹", Longleftarrow: "⟸", Longleftrightarrow: "⟺",
   hookrightarrow: "↪", hookleftarrow: "↩", rightleftharpoons: "⇌", leftrightharpoons: "⇋",
@@ -854,11 +922,53 @@ registerSymbols("mo", {
   "%": "%", "#": "#", "&": "&", "$": "$", _: "_", backslash: "\\",
 }, ' stretchy="false"');
 registerSymbols("mi", { vdots: "⋮" }, ' mathvariant="normal"');
+registerSymbols("mi", {
+  forall: "∀", exists: "∃", nexists: "∄", neg: "¬", lnot: "¬", top: "⊤", bot: "⊥",
+}, ' mathvariant="normal"');
 registerSymbols("mi", extraMiSymbols);
 registerSymbols("mo", extraMoSymbols, ' stretchy="false"');
 for (const command of extraNbspCommands) commands[command] = "<mtext>\u00a0</mtext>";
 for (const command of extraMspaceCommands) commands[command] = "<mspace></mspace>";
 commands["prime"] = PRIME;
+commands["vdots"] = '<mrow><mi mathvariant="normal">⋮</mi>' +
+  '<mpadded height="0em" voffset="0em"><mspace mathbackground="black" width="0em" height="1.5em"></mspace></mpadded></mrow>';
+commands["\\"] = '<mspace linebreak="newline"></mspace>';
+commands["textcopyright"] = '<mi mathvariant="normal">©</mi>';
+commands["textregistered"] = '<mi mathvariant="normal">®</mi>';
+commands["ordinarycolon"] = ascii[58];
+for (const [name, parts] of Object.entries({
+  dblcolon: ["∷"], coloncolon: ["∷"],
+  coloneqq: ["≔"], colonequals: ["≔"],
+  Coloneqq: ["∷", "="], coloncolonequals: ["∷", "="],
+  eqqcolon: ["≕"], equalscolon: ["≕"],
+  Eqqcolon: ["=", "∷"], equalscoloncolon: ["=", "∷"],
+  coloneq: [":", "−"], colonminus: [":", "−"],
+  Coloneq: ["∷", "−"], coloncolonminus: ["∷", "−"],
+  eqcolon: ["∹"], minuscolon: ["∹"],
+  Eqcolon: ["−", "∷"], minuscoloncolon: ["−", "∷"],
+  colonapprox: [":", "≈"], Colonapprox: ["∷", "≈"], coloncolonapprox: ["∷", "≈"],
+  colonsim: [":", "∼"], Colonsim: ["∷", "∼"], coloncolonsim: ["∷", "∼"],
+} satisfies Record<string, string[]>)) {
+  commands[name] = "<mo>" + parts.map(part =>
+    '<mi mathvariant="normal">' + part + "</mi>").join("") + "</mo>";
+}
+const vcentcolonMarkup = "<mo><mo><mo>:</mo></mo></mo>";
+commands["vcentcolon"] = vcentcolonMarkup;
+commands["ratio"] = vcentcolonMarkup;
+commands["ulcorner"] = '<mo><mi mathvariant="normal">⌜</mi></mo>';
+commands["urcorner"] = '<mo><mi mathvariant="normal">⌝</mi></mo>';
+commands["llcorner"] = '<mo><mi mathvariant="normal">⌞</mi></mo>';
+commands["lrcorner"] = '<mo><mi mathvariant="normal">⌟</mi></mo>';
+commands["llbracket"] = '<mo lspace="0em" rspace="0em">⟦</mo>';
+commands["rrbracket"] = '<mo lspace="0em" rspace="0em">⟧</mo>';
+commands["lBrace"] = '<mo lspace="0em" rspace="0em">⦃</mo>';
+commands["rBrace"] = '<mo lspace="0em" rspace="0em">⦄</mo>';
+commands["minuso"] = '<mo lspace="0.22em" rspace="0.22em"><mi mathvariant="normal">⦵</mi></mo>';
+commands["mapsfrom"] = '<mo mathvariant="normal">↤</mo>';
+const thickRelationSpace = '<mtext>\u2005\u200a</mtext>';
+commands["iff"] = thickRelationSpace + '<mo>⟺</mo>' + thickRelationSpace;
+commands["implies"] = thickRelationSpace + '<mo>⟹</mo>' + thickRelationSpace;
+commands["impliedby"] = thickRelationSpace + '<mo>⟸</mo>' + thickRelationSpace;
 unicode["−"] = ascii[45];
 
 type Delimiters = Record<string, string | undefined>;
@@ -879,6 +989,9 @@ const delimiters: Delimiters = Object.assign(Object.create(null), openingDelimit
   "\\vert": "∣", "\\|": "∥", "\\Vert": "∥", "\\backslash": "\\",
   "\\uparrow": "↑", "\\downarrow": "↓", "\\updownarrow": "↕",
   "\\Uparrow": "⇑", "\\Downarrow": "⇓", "\\Updownarrow": "⇕",
+});
+const middleDelimiters: Delimiters = Object.assign(Object.create(null), delimiters, {
+  "|": "|", "\\vert": "|", ".": ".", "\\lt": "<", "\\gt": ">",
 });
 const leftFences: Delimiters = Object.create(null);
 const rightFences: Delimiters = Object.create(null);
@@ -905,11 +1018,13 @@ function horizontalMark(body: string, name: keyof typeof horizontalMarks): Opera
   return { kind: "mark", markup, defaultLimits: "fixed", mark };
 }
 
-function namedOperator(text: string, defaultLimits: "side" | "movable"): Operator {
+function namedOperator(text: string, defaultLimits: "side" | "movable", displayLimits = false): Operator {
   const markup = token("mi", text, ' mathvariant="normal" style="margin-inline-start:0.166667em"') +
     '<mo lspace="0" rspace="0.166667em">\u2061</mo>';
   const base = row(token("mi", text, ' mathvariant="normal"') + '<mo lspace="0" rspace="0">\u2061</mo>');
-  return { kind: "function", markup, base, defaultLimits };
+  return displayLimits
+    ? { kind: "function", markup, base, defaultLimits, displayLimits: true }
+    : { kind: "function", markup, base, defaultLimits };
 }
 
 function largeOperator(symbol: string, defaultLimits: "side" | "movable"): Operator {
@@ -941,6 +1056,7 @@ for (const name of [
   "sin", "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos", "arctan",
   "sinh", "cosh", "tanh", "coth", "exp", "log", "ln", "lg", "arg", "deg", "dim",
   "hom", "ker",
+  "arcctg", "arctg", "ch", "cosec", "cotg", "ctg", "cth", "sh", "th", "tg",
 ]) {
   commands[name] = namedOperator(name, "side");
 }
@@ -950,6 +1066,41 @@ for (const name of ["lim", "sup", "inf", "max", "min", "det", "gcd", "Pr"]) {
 }
 commands["liminf"] = namedOperator("lim\u2009inf", "movable");
 commands["limsup"] = namedOperator("lim\u2009sup", "movable");
+commands["argmax"] = namedOperator("arg\u2009max", "movable", true);
+commands["argmin"] = namedOperator("arg\u2009min", "movable", true);
+commands["injlim"] = namedOperator("inj\u2009lim", "movable", true);
+commands["projlim"] = namedOperator("proj\u2009lim", "movable", true);
+
+function customFunctionOperator(label: string, defaultLimits: "side" | "movable"): Operator {
+  const markup = '<mi mathvariant="normal">' + label + "</mi>" +
+    '<mo lspace="0" rspace="0.166667em">\u2061</mo>';
+  const base = row('<mi mathvariant="normal">' + label + "</mi>" +
+    '<mo lspace="0" rspace="0">\u2061</mo>');
+  return { kind: "function", markup, base, defaultLimits, displayLimits: true };
+}
+
+const overlineLim = '<mover accent="true"><mrow><mi mathvariant="normal">l</mi>' +
+  '<mi mathvariant="normal">i</mi><mi mathvariant="normal">m</mi></mrow>' +
+  '<mo stretchy="true">‾</mo></mover>';
+const underlineLim = '<munder accentunder="true"><mrow><mi mathvariant="normal">l</mi>' +
+  '<mi mathvariant="normal">i</mi><mi mathvariant="normal">m</mi></mrow>' +
+  '<mo stretchy="true">‾</mo></munder>';
+commands["varlimsup"] = customFunctionOperator(overlineLim, "movable");
+commands["varliminf"] = customFunctionOperator(underlineLim, "movable");
+commands["varinjlim"] = customFunctionOperator(
+  '<munder accentunder="true"><mrow><mi mathvariant="normal">l</mi>' +
+  '<mi mathvariant="normal">i</mi><mi mathvariant="normal">m</mi></mrow>' +
+  '<mo stretchy="true">→</mo></munder>', "movable");
+commands["varprojlim"] = customFunctionOperator(
+  '<munder accentunder="true"><mrow><mi mathvariant="normal">l</mi>' +
+  '<mi mathvariant="normal">i</mi><mi mathvariant="normal">m</mi></mrow>' +
+  '<mo stretchy="true">←</mo></munder>', "movable");
+commands["plim"] = {
+  kind: "mathop",
+  markup: '<mo><mi mathvariant="normal">plim</mi>' +
+    '<mo lspace="0" rspace="0.166667em">\u2061</mo></mo>',
+  defaultLimits: "fixed",
+};
 
 const thinSpace = '<mtext style="width:0.166667em">\u2009</mtext>';
 commands[","] = thinSpace;
@@ -991,6 +1142,7 @@ const accents: Record<string, string | undefined> = Object.assign(Object.create(
   vec: '<mo stretchy="false">⃗</mo>',
   dot: '<mo stretchy="false">˙</mo>',
   ddot: '<mo stretchy="false">¨</mo>',
+  textcircled: '<mo>◯</mo>',
 });
 
 type FieldAccent = readonly [glyph: string, placement: "fixed" | "over" | "under"];
@@ -1008,10 +1160,17 @@ const fieldAccents: Record<string, FieldAccent | undefined> = Object.assign(Obje
 const textControls: Record<string, string | undefined> = Object.assign(Object.create(null), {
   "{": "{", "}": "}", "%": "%", "#": "#", "&": "&amp;", "$": "$", _: "_",
   " ": "&#160;", textbackslash: "\\", textasciicircum: "^", textasciitilde: "~",
+  textcopyright: "©", textregistered: "®", textdegree: "°", textsterling: "£",
+  textdollar: "$", textendash: "–", textemdash: "—", textquoteleft: "‘",
+  textquoteright: "’", textquotedblleft: "“", textquotedblright: "”",
+  textless: "&lt;", textgreater: "&gt;", textbar: "|", textbardbl: "∥",
+  textellipsis: "\u0000", textdagger: "†", textdaggerdbl: "‡",
+  copyright: "©",
 });
 const operatorControls: typeof textControls = Object.assign(Object.create(null), textControls, {
   ",": "\u2009", thinspace: "\u2009", ":": "\u205f", ">": "\u205f", medspace: "\u205f",
   ";": "\u2005", thickspace: "\u2005", enspace: "\u2002", quad: "\u2003", qquad: "\u2003\u2003",
+  textellipsis: undefined,
 });
 
 const binRelMarkups = new Set<string>();
@@ -1025,6 +1184,16 @@ for (const name of binRelCommands) {
 }
 for (const name of Object.keys(extraMoSymbols)) {
   if (name === "ldotp" || name === "cdotp" || name === "prime" || name === "mathellipsis") continue;
+  const atom = commands[name];
+  if (typeof atom === "string") binRelMarkups.add(atom);
+}
+for (const name of [
+  "dblcolon", "coloncolon", "coloneqq", "colonequals", "Coloneqq", "coloncolonequals",
+  "eqqcolon", "equalscolon", "Eqqcolon", "equalscoloncolon", "coloneq", "colonminus",
+  "Coloneq", "coloncolonminus", "eqcolon", "minuscolon", "Eqcolon", "minuscoloncolon",
+  "colonapprox", "Colonapprox", "coloncolonapprox", "colonsim", "Colonsim", "coloncolonsim",
+  "vcentcolon", "ratio", "iff", "implies", "impliedby", "mapsfrom",
+]) {
   const atom = commands[name];
   if (typeof atom === "string") binRelMarkups.add(atom);
 }
@@ -1055,9 +1224,26 @@ function overlayNot(markup: string): string | undefined {
     "</" + match[1] + ">";
 }
 
+function muScale(style: MathStyle): number {
+  return style === MathStyle.Script ? 1.171 : style === MathStyle.ScriptScript ? 1.472 : 1;
+}
+
 function muWidth(mu: number, style: MathStyle): number {
-  const scale = style === MathStyle.Script ? 1.171 : style === MathStyle.ScriptScript ? 1.472 : 1;
-  return mu * scale / 18;
+  return mu * muScale(style) / 18;
+}
+
+function formatEm(value: number): string {
+  return Number(value.toFixed(4)) + "em";
+}
+
+const lengthUnits: Record<string, number | undefined> = Object.assign(Object.create(null), {
+  pt: 0.1, bp: 803 / 8000, pc: 1.2, mm: 7227 / 25400, cm: 7227 / 2540,
+  in: 7.227, em: 1, ex: 0.431, dd: 1238 / 11570, cc: 14856 / 11570,
+  nd: 685 / 6420, nc: 1370 / 1070, sp: 1 / 655360, px: 803 / 8000,
+});
+
+function lengthScale(style: MathStyle): number {
+  return style === MathStyle.Script ? 10 / 7 : style === MathStyle.ScriptScript ? 2 : 1;
 }
 
 function spaceMarkup(width: number): string {
@@ -1065,6 +1251,10 @@ function spaceMarkup(width: number): string {
   if (width >= 0.1666 && width <= 0.1667) return "<mtext>\u2009</mtext>";
   if (width >= 0.2222 && width <= 0.2223) return "<mtext>\u2005</mtext>";
   if (width >= 0.2777 && width <= 0.2778) return "<mtext>\u2005\u200a</mtext>";
+  if (width >= -0.05556 && width <= -0.05555) return "<mtext>\u200a\u2063</mtext>";
+  if (width >= -0.1667 && width <= -0.1666) return "<mtext>\u2009\u2063</mtext>";
+  if (width >= -0.2223 && width <= -0.2222) return "<mtext>\u205f\u2063</mtext>";
+  if (width >= -0.2778 && width <= -0.2777) return "<mtext>\u2005\u2063</mtext>";
   return '<mspace width="' + Number(width.toFixed(4)) + 'em"></mspace>';
 }
 
@@ -1118,6 +1308,7 @@ type Macro = {
   body: readonly (MacroToken | number)[];
   bodyWork: number;
   paramIndices: readonly number[];
+  builtin?: boolean;
 };
 const EMPTY_STRINGS: readonly string[] = [];
 const EMPTY_NUMBERS: readonly number[] = [];
@@ -1138,10 +1329,96 @@ function startsWithExpansion(source: string): boolean {
   }
 }
 
+const builtinMacroSources: Record<string, string> = Object.assign(Object.create(null), {
+  varGamma: "\\mathit{\\Gamma}", varDelta: "\\mathit{\\Delta}",
+  varTheta: "\\mathit{\\Theta}", varLambda: "\\mathit{\\Lambda}",
+  varXi: "\\mathit{\\Xi}", varPi: "\\mathit{\\Pi}",
+  varSigma: "\\mathit{\\Sigma}", varUpsilon: "\\mathit{\\Upsilon}",
+  varPhi: "\\mathit{\\Phi}", varPsi: "\\mathit{\\Psi}",
+  varOmega: "\\mathit{\\Omega}",
+  Bbbk: "\\mathbb{k}",
+  mathstrut: "\\vphantom{(}",
+  llap: "\\mathllap{\\textrm{#1}}",
+  rlap: "\\mathrlap{\\textrm{#1}}",
+  clap: "\\mathclap{\\textrm{#1}}",
+  underbar: "\\underline{\\text{#1}}",
+  newline: "\\\\" + "\\relax",
+  bgroup: "{",
+  egroup: "}",
+  relax: "",
+  copyright: "\\text{©}",
+  darr: "\\downarrow", dArr: "\\Downarrow", Darr: "\\Downarrow",
+  lang: "\\langle", rang: "\\rangle",
+  uarr: "\\uparrow", uArr: "\\Uparrow", Uarr: "\\Uparrow",
+  N: "\\mathbb{N}", R: "\\mathbb{R}", Z: "\\mathbb{Z}",
+  alef: "\\aleph", alefsym: "\\aleph",
+  Alpha: "\\mathrm{A}", Beta: "\\mathrm{B}", Chi: "\\mathrm{X}",
+  Epsilon: "\\mathrm{E}", Eta: "\\mathrm{H}", Iota: "\\mathrm{I}",
+  Kappa: "\\mathrm{K}", Mu: "\\mathrm{M}", Nu: "\\mathrm{N}",
+  Omicron: "\\mathrm{O}", Rho: "\\mathrm{P}", Tau: "\\mathrm{T}",
+  Zeta: "\\mathrm{Z}",
+  bull: "\\bullet", clubs: "\\clubsuit", diamonds: "\\diamondsuit",
+  hearts: "\\heartsuit", spades: "\\spadesuit",
+  cnums: "\\mathbb{C}", Complex: "\\mathbb{C}",
+  Dagger: "\\ddagger", empty: "\\emptyset", exist: "\\exists",
+  harr: "\\leftrightarrow", hArr: "\\Leftrightarrow", Harr: "\\Leftrightarrow",
+  larr: "\\leftarrow", lArr: "\\Leftarrow", Larr: "\\Leftarrow",
+  rarr: "\\rightarrow", rArr: "\\Rightarrow", Rarr: "\\Rightarrow",
+  lrarr: "\\leftrightarrow", lrArr: "\\Leftrightarrow", Lrarr: "\\Leftrightarrow",
+  image: "\\Im", infin: "\\infty", isin: "\\in",
+  natnums: "\\mathbb{N}", plusmn: "\\pm", real: "\\Re",
+  reals: "\\mathbb{R}", Reals: "\\mathbb{R}",
+  sdot: "\\cdot", sect: "\\S", sub: "\\subset", sube: "\\subseteq",
+  supe: "\\supseteq", thetasym: "\\vartheta", weierp: "\\wp",
+});
+
 let expansionControls: Map<string, 0 | 1 | 2 | 3 | 6> | undefined;
 let reservedControls: Set<string> | undefined;
 let builtinDefinedControls: Set<string> | undefined;
 let extensibleArrowControls: Set<string> | undefined;
+let builtinMacros: Map<string, Macro> | undefined;
+
+function compileBuiltinMacro(bodyText: string): Macro {
+  const tokens = macroTokens(bodyText).reverse();
+  const body: (MacroToken | number)[] = [];
+  const paramIndices: number[] = [];
+  let parameterCount = 0;
+  let bodyWork = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    if (token.text === "#") {
+      const next = tokens[++i];
+      if (next?.text === "#") {
+        body.push({ text: "#", position: 0 });
+        bodyWork++;
+      } else if (next !== undefined && next.text.length === 1 &&
+        next.text.charCodeAt(0) >= 49 && next.text.charCodeAt(0) <= 57) {
+        const digit = next.text.charCodeAt(0) - 48;
+        if (digit > 9) throw new Error("Invalid built-in macro parameter");
+        body.push(digit - 1);
+        paramIndices.push(digit - 1);
+        if (digit > parameterCount) parameterCount = digit;
+        bodyWork++;
+      } else {
+        throw new Error("Invalid built-in macro parameter");
+      }
+    } else {
+      body.push({ text: token.text, position: 0 });
+      bodyWork += token.text.length;
+    }
+  }
+  const delimiters = Array.from({ length: parameterCount }, () => EMPTY_STRINGS);
+  return {
+    prefix: EMPTY_STRINGS as string[],
+    delimiters,
+    firstDefault: undefined,
+    firstDefaultWork: 0,
+    body,
+    bodyWork,
+    paramIndices: paramIndices.length ? paramIndices : EMPTY_NUMBERS,
+    builtin: true,
+  };
+}
 
 function ensureMacroTables(): void {
   if (expansionControls !== undefined) return;
@@ -1164,14 +1441,17 @@ function ensureMacroTables(): void {
   for (const name of [
     "phantom", "hphantom", "vphantom", "smash", "sqrt", "substack", "mathrm", "text",
     "operatorname", "operatornamewithlimits", "underline",
-    ...Object.keys(mathFonts), ...Object.keys(textFonts),
+    ...Object.keys(mathFonts), ...Object.keys(textFonts), ...Object.keys(mathClassNames),
     ...Object.keys(encloseNotations), ...Object.keys(textBoxes),
     ...Object.keys(horizontalMarks), ...Object.keys(extensibleArrows), ...Object.keys(fieldAccents),
+    "mathop", "pmb", "vcenter", "raisebox", "reflectbox", "mathreflectbox",
+    "mathllap", "mathrlap", "mathclap",
   ]) {
     const key = "\\" + name;
     controls.set(key, 1);
     reserved.add(key);
   }
+  controls.set("\\raisebox", 2);
   for (const [name, count] of [["textcolor", 2], ["color", 1], ["colorbox", 2], ["fcolorbox", 3],
     ["boxed", 1], ["overset", 2], ["underset", 2], ["stackrel", 2],
     ["mod", 1], ["pmod", 1], ["pod", 1]] as const) {
@@ -1181,20 +1461,26 @@ function ensureMacroTables(): void {
   }
   for (const name of [
     ...infixFractions.keys(), ...Object.keys(fontDeclarations), ...Object.keys(mathStyles),
-    ...Object.keys(delimiterSizes),
+    ...Object.keys(mathSizes), ...Object.keys(delimiterSizes),
     "bmod", "not", "begingroup", "endgroup", "left", "right", "begin", "end", "cr", "crcr",
     "limits", "nolimits", "displaylimits", "mathchoice", "hline", "hdashline", "cline", "multicolumn",
+    "middle", "kern", "mkern", "hskip", "mskip", "hspace", "rule", "verb",
   ]) {
     reserved.add("\\" + name);
   }
   const defined = new Set<string>(reserved);
   for (const name of Object.keys(commands)) defined.add("\\" + name);
+  for (const name of Object.keys(builtinMacroSources)) defined.add("\\" + name);
   for (const name of Object.keys(accents)) {
     const key = "\\" + name;
     controls.set(key, 1);
     defined.add(key);
   }
   for (const name of Object.keys(extensibleArrows)) arrows.add("\\" + name);
+  builtinMacros = new Map<string, Macro>();
+  for (const [name, source] of Object.entries(builtinMacroSources)) {
+    builtinMacros.set("\\" + name, compileBuiltinMacro(source));
+  }
   expansionControls = controls;
   reservedControls = reserved;
   builtinDefinedControls = defined;
@@ -1239,6 +1525,21 @@ registerCommandKind(Object.keys(extensibleArrows), CommandKind.Arrow);
 registerCommandKind(Object.keys(accents), CommandKind.Accent);
 registerCommandKind(Object.keys(fieldAccents), CommandKind.Field);
 registerCommandKind([...definitionNames, "begingroup"], CommandKind.Expansion);
+registerCommandKind(Object.keys(mathClassNames), CommandKind.MathClass);
+registerCommandKind(["mathop"], CommandKind.MathOp);
+registerCommandKind(["middle"], CommandKind.Middle);
+registerCommandKind(["kern", "mkern", "hskip", "mskip"], CommandKind.Kern);
+registerCommandKind(["hspace"], CommandKind.Hspace);
+registerCommandKind(["rule"], CommandKind.Rule);
+registerCommandKind(["mathllap", "mathrlap", "mathclap"], CommandKind.Lap);
+registerCommandKind(["pmb"], CommandKind.Pmb);
+registerCommandKind(["vcenter"], CommandKind.Vcenter);
+registerCommandKind(["raisebox"], CommandKind.RaiseBox);
+registerCommandKind(["reflectbox"], CommandKind.ReflectBox);
+registerCommandKind(["mathreflectbox"], CommandKind.MathReflectBox);
+registerCommandKind(["verb"], CommandKind.Verb);
+registerCommandKind(Object.keys(mathSizes), CommandKind.Sizing);
+registerCommandKind(Object.keys(builtinMacroSources), CommandKind.Macro);
 
 type Command = { name: string; atom: Atom | undefined; kind: CommandKind | undefined };
 // Recognizes names already seen one letter at a time, so repeated commands are neither copied nor interned.
@@ -1304,6 +1605,34 @@ function macroTokens(source: string): MacroToken[] {
       continue;
     }
     if (control) {
+      if (source.startsWith("\\verb", position) && !isLetter(source.charCodeAt(position + 5))) {
+        let delimiterAt = position + 5;
+        let starred = false;
+        if (source.charCodeAt(delimiterAt) === Code.Star) {
+          starred = true;
+          delimiterAt++;
+        }
+        const delimiterCode = source.charCodeAt(delimiterAt);
+        if (delimiterCode === delimiterCode &&
+          (starred || (!isLetter(delimiterCode) && delimiterCode !== Code.Star))) {
+          const delimiter = String.fromCodePoint(source.codePointAt(delimiterAt)!);
+          let close = -1;
+          for (let i = delimiterAt + delimiter.length; i < length; i++) {
+            const c = source.charCodeAt(i);
+            if (c === Code.LineFeed || c === Code.CarriageReturn) break;
+            if (source.startsWith(delimiter, i)) {
+              close = i;
+              break;
+            }
+          }
+          if (close >= 0) {
+            end = close + delimiter.length;
+            tokens.push({ text: source.slice(position, end), position });
+            skipSpace = false;
+            continue;
+          }
+        }
+      }
       end++;
       if (end === length) throw new ParseError("Expected a control sequence", position);
     }
@@ -1702,7 +2031,7 @@ class MacroExpander {
           pending.push(arg[j]!);
         }
       } else {
-        pending.push(part);
+        pending.push(macro.builtin ? { text: part.text, position: call.position } : part);
       }
     }
   }
@@ -1747,7 +2076,8 @@ class MacroExpander {
         continue;
       }
       const start = this.take();
-      if (start.text.charCodeAt(0) === Code.Backslash && this.lookup(start.text) !== undefined) {
+      if (start.text.charCodeAt(0) === Code.Backslash &&
+        (this.lookup(start.text) !== undefined || builtinMacros?.has(start.text))) {
         tokens.push({ text: "{", position: start.position }, start, { text: "}", position: start.position });
       } else {
         tokens.push(start);
@@ -1797,6 +2127,11 @@ class MacroExpander {
           : this.lookup(value);
         if (macro !== undefined) {
           this.expand(macro, token);
+          continue;
+        }
+        const builtIn = builtinMacros?.get(value);
+        if (builtIn !== undefined) {
+          this.expand(builtIn, token);
           continue;
         }
         const action = expansionControls!.get(value);
@@ -1874,8 +2209,13 @@ class Parser {
   private remainingTableSlots = MAX_TABLE_SLOTS;
   private lastStyleChoice = -1;
   private fractionStarts?: Set<number>;
+  private fenceDepth = 0;
 
-  constructor(private readonly source: string, private readonly expansion?: ReturnType<MacroExpander["resolve"]>) {}
+  constructor(
+    private readonly source: string,
+    private readonly expansion?: ReturnType<MacroExpander["resolve"]>,
+    private readonly displayMode = false,
+  ) {}
 
   parse(style: MathStyle): string {
     if (startsWithExpansion(this.source)) {
@@ -1892,7 +2232,7 @@ class Parser {
   private parseExpanded(style: MathStyle): string {
     const expansion = new MacroExpander(this.source).resolve();
     try {
-      return new Parser(expansion.text, expansion).readExpression(style);
+      return new Parser(expansion.text, expansion, this.displayMode).readExpression(style);
     } catch (error) {
       if (error instanceof ParseError) {
         // Expansion is deterministic; record source positions only when an error needs them.
@@ -2061,6 +2401,10 @@ class Parser {
           }
           if (item.declaration === "font") {
             return body + this.readList(end, depth + 1, item.font, style, part);
+          }
+          if (item.declaration === "size") {
+            const rest = this.readList(end, depth + 1, font, style, part);
+            return body + '<mstyle mathsize="' + item.size + '">' + rest + "</mstyle>";
           }
           const rest = this.readList(end, depth + 1, font, style, part);
           return body + '<mstyle mathcolor="' + item.color + '">' + rest + "</mstyle>";
@@ -2334,7 +2678,8 @@ class Parser {
           placement = "fixed";
           this.position += 7;
         } else if (this.atControl("nolimits")) {
-          placement = "side";
+          placement = op.kind === "function" && op.displayLimits
+            ? (style === MathStyle.Display ? "movable" : "side") : "side";
           this.position += 9;
         } else if (this.atControl("displaylimits")) {
           placement = "movable";
@@ -2357,6 +2702,9 @@ class Parser {
     } else if (placement === "movable") {
       this.lastStyleChoice = this.position;
       placement = style === MathStyle.Display ? "fixed" : "side";
+    } else if (placement === "fixed" && op?.kind === "mathop" &&
+      style !== MathStyle.Display && sub !== undefined && sup !== undefined) {
+      placement = "side";
     }
     const base = argumentMarkup(atom);
     const tags = op?.kind === "function" ? functionScripts : plainScripts;
@@ -2379,6 +2727,7 @@ class Parser {
     command: Command | undefined, start: number, depth: number, font: MathFont, style: MathStyle, context: AtomContext,
   ): ListItem {
     if (command?.atom !== undefined) return applyAtomFont(command.atom, font);
+    if (command?.kind === CommandKind.Macro) throw NEEDS_EXPANSION;
 
     if (command === undefined || context === AtomContext.SimpleArgument) {
       const problem = context === AtomContext.SimpleArgument
@@ -2426,7 +2775,13 @@ class Parser {
       }
       case CommandKind.Left: {
         const opening = this.readDelimiter(leftFences);
-        const body = this.readList(End.Fence, depth + 1, font, style);
+        this.fenceDepth++;
+        let body: string;
+        try {
+          body = this.readList(End.Fence, depth + 1, font, style);
+        } finally {
+          this.fenceDepth--;
+        }
         return opening + body + this.readDelimiter(rightFences);
       }
       case CommandKind.Right:
@@ -2489,15 +2844,7 @@ class Parser {
         const variant = textFonts[name] ?? "";
         const body = this.readText(depth + 1, "text");
         if (name !== "text" && body === "") return "<mrow></mrow>";
-        if (!variant) return "<mtext>" + body + "</mtext>";
-        const parts = body.split("&#160;");
-        const segments: string[] = [];
-        for (let i = 0; i < parts.length; i++) {
-          const part = parts[i]!;
-          if (part) segments.push('<mtext mathvariant="' + variant + '">' + part + "</mtext>");
-          if (i + 1 < parts.length) segments.push("<mtext>\u00a0</mtext>");
-        }
-        return segments.length > 1 ? "<mrow>" + segments.join("") + "</mrow>" : segments.join("");
+        return textGroupMarkup(body, variant);
       }
       case CommandKind.Color:
         if (context !== AtomContext.List) {
@@ -2523,22 +2870,22 @@ class Parser {
         const box = textBoxes[name]!;
         if (box === "box" || box === "actuarial") {
           const body = this.readText(depth + 1, "text");
-          return '<menclose notation="' + box + '"><mstyle' + fractionAttributes[MathStyle.Text] +
-            "><mtext>" + body + "</mtext></mstyle></menclose>";
+          return '<menclose notation="' + box + '"><mstyle' + fractionAttributes[MathStyle.Text] + ">" +
+            textGroupMarkup(body, "") + "</mstyle></menclose>";
         }
         if (box === "colorbox") {
           const color = this.readColor();
           const body = this.readText(depth + 1, "text");
           return '<mpadded width="+6pt" height="+6pt" lspace="3pt" voffset="3pt" mathbackground="' +
-            color + '"><mstyle' + fractionAttributes[MathStyle.Text] + "><mtext>" + body +
-            "</mtext></mstyle></mpadded>";
+            color + '"><mstyle' + fractionAttributes[MathStyle.Text] + ">" +
+            textGroupMarkup(body, "") + "</mstyle></mpadded>";
         }
         const border = this.readColor();
         const background = this.readColor();
         const body = this.readText(depth + 1, "text");
         return '<mpadded width="+6pt" height="+6pt" lspace="3pt" voffset="3pt" style="border: 0.04em solid ' +
           border + '" mathbackground="' + background + '"><mstyle' + fractionAttributes[MathStyle.Text] +
-          "><mtext>" + body + "</mtext></mstyle></mpadded>";
+          ">" + textGroupMarkup(body, "") + "</mstyle></mpadded>";
       }
       case CommandKind.Stack: {
         const label = this.readArgument(depth + 1, font, scriptStyle(style));
@@ -2633,6 +2980,88 @@ class Parser {
         const accent = accents[name]!;
         return '<mover accent="true">' + this.readArgument(depth + 1, font, style) + accent + "</mover>";
       }
+      case CommandKind.MathClass:
+        return mathClassMarkup(name, this.readFlatArgument(depth + 1, font, style));
+      case CommandKind.MathOp: {
+        const body = this.readFlatArgument(depth + 1, font, style);
+        const atom: Operator = { kind: "mathop", markup: "<mo>" + body + "</mo>", defaultLimits: "side" };
+        return atom;
+      }
+      case CommandKind.Middle: {
+        if (this.fenceDepth <= 0) throw new ParseError("\\middle without preceding \\left", start);
+        const delimiter = this.readDelimiter(middleDelimiters);
+        return '<mo fence="true" lspace="0.05em" rspace="0.05em">' + delimiter + "</mo>";
+      }
+      case CommandKind.Kern:
+        return spaceMarkup(this.lengthEm(this.readLength(false), style));
+      case CommandKind.Hspace: {
+        this.skipSpace();
+        let star = false;
+        if (this.source.charCodeAt(this.position) === Code.Star) {
+          star = true;
+          this.position++;
+          this.skipSpace();
+        }
+        const space = spaceMarkup(this.lengthEm(this.readLength(true), style));
+        const markup = star
+          ? '<mpadded height="0em" voffset="0em">' +
+            '<mspace mathbackground="black" width="0em" height="0em"></mspace></mpadded>' + space
+          : space;
+        return this.appendScriptsOnEmptyBase(markup, depth, font, style);
+      }
+      case CommandKind.Rule: {
+        let shift: MathLength | undefined;
+        if (this.skipSpace() === Code.OpenBracket) {
+          this.position++;
+          const startPosition = this.position;
+          const end = this.source.indexOf("]", startPosition);
+          if (end < 0) throw new ParseError("Expected ] after a rule shift", this.source.length);
+          shift = this.lengthFromLiteral(this.source.slice(startPosition, end), startPosition);
+          this.position = end + 1;
+        }
+        const width = this.lengthEm(this.readLength(false), style);
+        const height = this.lengthEm(this.readLength(false), style);
+        const offset = shift ? this.lengthEm(shift, style) : 0;
+        const rule = '<mspace mathbackground="black" width="' + formatEm(width) +
+          '" height="' + formatEm(height) + '"></mspace>';
+        let wrapper = "<mpadded";
+        if (offset >= 0) {
+          wrapper += ' height="' + formatEm(offset) + '"';
+        } else {
+          wrapper += ' height="' + formatEm(offset) + '" depth="' + formatEm(-offset) + '"';
+        }
+        return wrapper + ' voffset="' + formatEm(offset) + '">' + rule + "</mpadded>";
+      }
+      case CommandKind.Lap: {
+        const body = unwrapSingleRow(this.readArgument(depth + 1, font, style));
+        const offset = name === "mathllap" ? ' lspace="-1width"' :
+          name === "mathclap" ? ' lspace="-0.5width"' : "";
+        return "<mpadded" + offset + ' width="0px">' + body + "</mpadded>";
+      }
+      case CommandKind.Pmb:
+        return '<mstyle style="text-shadow: 0.02em 0.01em 0.04px">' +
+          this.readFlatArgument(depth + 1, font, style) + "</mstyle>";
+      case CommandKind.Vcenter: {
+        const body = unwrapSingleRow(this.readArgument(depth + 1, font, style));
+        return '<mrow><mpadded class="vcenter">' + body + "</mpadded></mrow>";
+      }
+      case CommandKind.RaiseBox: {
+        const size = this.readLength(false);
+        const body = this.readText(depth + 1, "text");
+        return '<mpadded voffset="' + size.number + size.unit + '">' +
+          '<mstyle scriptlevel="0" displaystyle="false">' + textGroupMarkup(body, "") +
+          "</mstyle></mpadded>";
+      }
+      case CommandKind.ReflectBox: {
+        const body = this.readText(depth + 1, "text");
+        return '<mstyle scriptlevel="0" displaystyle="false">' + textGroupMarkup(body, "") + "</mstyle>";
+      }
+      case CommandKind.MathReflectBox:
+        return unwrapSingleRow(this.readArgument(depth + 1, font, style));
+      case CommandKind.Verb:
+        return this.readVerb(start);
+      case CommandKind.Sizing:
+        return { declaration: "size", size: mathSizes[name]! };
       case CommandKind.Field: {
         const field = fieldAccents[name]!;
         if (context !== AtomContext.List) {
@@ -2664,6 +3093,78 @@ class Parser {
       return this.readList(End.Group, depth + 1, font, style);
     }
     return this.readArgument(depth, font, style);
+  }
+
+  private readLength(requireBraces: boolean): MathLength {
+    const start = this.position;
+    let code = this.source.charCodeAt(this.position);
+    if (!(code > Code.Percent)) code = this.skipSpace();
+    if (code === Code.OpenBrace) {
+      this.position++;
+      const contentStart = this.position;
+      const end = this.source.indexOf("}", contentStart);
+      if (end < 0) throw new ParseError("Expected } after a length", this.source.length);
+      this.position = end + 1;
+      return this.lengthFromLiteral(this.source.slice(contentStart, end), start);
+    }
+    if (requireBraces) throw new ParseError("Expected a braced length", this.position);
+    const match = /^[ \t\r\n]*([-+]?)[ \t\r\n]*(\d+(?:\.\d*)?|\.\d+)[ \t\r\n]*([a-z]{2})/
+      .exec(this.source.slice(this.position));
+    if (!match) throw new ParseError("Expected a length with a unit", start);
+    const unit = match[3]!;
+    if (lengthUnits[unit] === undefined && unit !== "mu") {
+      throw new ParseError("Invalid length unit " + JSON.stringify(unit), start);
+    }
+    this.position += match[0].length;
+    return { number: Number((match[1] ?? "") + match[2]!), unit };
+  }
+
+  private lengthFromLiteral(raw: string, position: number): MathLength {
+    const match = /^[ \t\r\n]*([-+]?)[ \t\r\n]*(\d+(?:\.\d*)?|\.\d+)[ \t\r\n]*([a-z]{2})[ \t\r\n]*$/
+      .exec(raw);
+    if (!match) throw new ParseError("Expected a length with a unit", position);
+    const unit = match[3]!;
+    if (lengthUnits[unit] === undefined && unit !== "mu") {
+      throw new ParseError("Invalid length unit " + JSON.stringify(unit), position);
+    }
+    return { number: Number((match[1] ?? "") + match[2]!), unit };
+  }
+
+  private lengthEm(length: MathLength, style: MathStyle): number {
+    if (length.unit === "mu") return length.number * muScale(style) / 18;
+    return length.number * lengthUnits[length.unit]! * lengthScale(style);
+  }
+
+  private readVerb(start: number): string {
+    const { source } = this;
+    let star = false;
+    if (source.charCodeAt(this.position) === Code.Star) {
+      star = true;
+      this.position++;
+    }
+    if (this.position >= source.length ||
+      source.charCodeAt(this.position) === Code.LineFeed ||
+      source.charCodeAt(this.position) === Code.CarriageReturn) {
+      throw new ParseError("\\verb ended by end of line instead of matching delimiter", start);
+    }
+    const delimiter = String.fromCodePoint(source.codePointAt(this.position)!);
+    this.position += delimiter.length;
+    const contentStart = this.position;
+    let end = contentStart;
+    while (end < source.length) {
+      const code = source.charCodeAt(end);
+      if (code === Code.LineFeed || code === Code.CarriageReturn) break;
+      if (source.startsWith(delimiter, end)) break;
+      end++;
+    }
+    if (end >= source.length || source.charCodeAt(end) === Code.LineFeed ||
+      source.charCodeAt(end) === Code.CarriageReturn) {
+      throw new ParseError("\\verb ended by end of line instead of matching delimiter", start);
+    }
+    let body = source.slice(contentStart, end);
+    this.position = end + delimiter.length;
+    body = star ? body.replace(/ /g, "\u2423") : body.replace(/ /g, "\u00a0");
+    return '<mtext mathvariant="monospace">' + escapeText(body) + "</mtext>";
   }
 
   private readColor(): string {
@@ -3309,6 +3810,56 @@ function isBinRelMarkup(body: string): boolean {
     }
     return false;
   }
+}
+
+function unwrapSingleRow(markup: string): string {
+  let current = markup;
+  while (current.startsWith("<mrow>") && current.endsWith("</mrow>")) {
+    const inner = current.slice(6, -7);
+    if (topLevelElements(inner).length !== 1) break;
+    current = inner;
+  }
+  return current;
+}
+
+function setMarkupAttribute(attributes: string, name: string, value: string): string {
+  const attribute = " " + name + '="' + value + '"';
+  const match = new RegExp(" " + name + '="[^"]*"');
+  return match.test(attributes) ? attributes.replace(match, attribute) : attributes + attribute;
+}
+
+function mathClassMarkup(name: string, body: string): string {
+  const className = name.slice(4);
+  if (className === "inner") return "<mpadded>" + body + "</mpadded>";
+  const elements = topLevelElements(unwrapSingleRow(body));
+  let character: RegExpExecArray | undefined;
+  if (elements.length === 1) {
+    const match = /^<(mi|mn|mo)([^>]*)>([^<]*)<\/\1>$/.exec(elements[0]!);
+    if (match && !/largeop="true"/.test(match[2]!) && !match[2]!.includes("bold-italic")) {
+      character = match;
+    }
+  }
+  if (character) {
+    let tag = className === "ord" ? "mi" : "mo";
+    let attributes = character[2]!;
+    if (className === "bin") {
+      attributes = setMarkupAttribute(attributes, "lspace", "0.22em");
+      attributes = setMarkupAttribute(attributes, "rspace", "0.22em");
+    } else if (className === "punct") {
+      attributes = setMarkupAttribute(attributes, "lspace", "0em");
+      attributes = setMarkupAttribute(attributes, "rspace", "0.17em");
+    } else if (className === "open" || className === "close") {
+      attributes = setMarkupAttribute(attributes, "lspace", "0em");
+      attributes = setMarkupAttribute(attributes, "rspace", "0em");
+    }
+    return "<" + tag + attributes + ">" + character[3] + "</" + tag + ">";
+  }
+  if (className === "ord") return "<mi>" + body + "</mi>";
+  let attributes = "";
+  if (className === "bin") attributes = ' lspace="0.22em" rspace="0.22em"';
+  else if (className === "punct") attributes = ' lspace="0em" rspace="0.17em"';
+  else if (className === "open" || className === "close") attributes = ' lspace="0em" rspace="0em"';
+  return "<mo" + attributes + ">" + body + "</mo>";
 }
 
 function topLevelElements(markup: string): string[] {

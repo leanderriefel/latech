@@ -3,6 +3,8 @@
 Render a supported TeX math expression to native browser MathML. The synchronous
 ES module has no runtime dependencies, web fonts, CSS bundle, or initialization
 step. The browser handles layout and drawing using its available math fonts.
+The package implements the documented TeX math subset below, not the complete
+KaTeX language or general TeX execution.
 
 ## Installation and packaging
 
@@ -75,16 +77,25 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Labeled arrows | `A\xrightarrow[g]{f}B`, `\xleftarrow{n+1}`, `\xRightarrow{\text{by induction}}`, `\xmapsto{f}` |
 | Fixed and stretchy delimiters | `(x)`, `[x]`, `\langle x \rangle`, `\left\{x\right\}`, `\left. x \right\rvert` |
 | Named operators and plain text | `\sin x`, `\log x`, `\operatorname{rank} A`, `\operatorname*{argmax}_{x} f(x)`, `\mathrm{d}x`, `\text{for all }` |
-| Text fonts | `\textbf{text}`, `\textit{text}`, `\texttt{text}`, `\textsf{text}`, `\textrm{text}`, `\textnormal{text}`, `\textmd{text}`, `\textup{text}`, `\emph{text}` |
+| Math classes and operator bodies | `\mathord{x}`, `\mathbin{+}`, `\mathrel{=}`, `\mathopen{(}`, `\mathclose{)}`, `\mathpunct{,}`, `\mathinner{x+y}`, `\mathop{x}_0^1`, `\mathop{x}\limits_0^1` |
+| Middle delimiters | `\left(x\middle|y\right)`, `\left(\middle\Vert\right)` |
+| Text fonts and boxes | `\textbf{text}`, `\textit{text}`, `\texttt{text}`, `\textsf{text}`, `\textrm{text}`, `\textnormal{text}`, `\textmd{text}`, `\textup{text}`, `\emph{text}`, `\hbox{text}` |
 | Colors and boxes | `\textcolor{red}{x+y}`, `\color{blue}x`, `\colorbox{yellow}{a b}`, `\fcolorbox{red}{blue}{x}`, `\boxed{x+y}`, `\fbox{a b}`, `\angl{x}` |
 | Enclosures | `\cancel{x+y}`, `\bcancel{x}`, `\xcancel{x}`, `\sout{x}`, `\phase{x}` |
 | Stacked labels | `\overset{a}{b}`, `\underset{x}{\max}`, `\stackrel{a}{=}` |
+| Explicit spacing and rules | `\kern1em`, `\mkern-3mu`, `\hskip1pt`, `\mskip9mu`, `\hspace{1em}`, `\hspace*{1em}`, `\rule{1em}{2pt}`, `\rule[1pt]{1em}{2pt}` |
+| Overlapping boxes | `\mathllap{x}`, `\mathrlap{xy}`, `\mathclap{x+y}`, `\llap{ab}`, `\rlap{xy}`, `\clap{ab}` |
+| Boxes and shifting | `\pmb{x+y}`, `\vcenter{\frac12}`, `\raisebox{2pt}{text}`, `\reflectbox{text}`, `\mathreflectbox{\frac12}` |
+| Size declarations | `\tiny`, `\sixptsize`, `\scriptsize`, `\footnotesize`, `\small`, `\normalsize`, `\large`, `\Large`, `\LARGE`, `\huge`, `\Huge` |
+| Verbatim text | `\verb|a+b|`, `\verb*|a b|` |
+| Built-in aliases | `\varGamma`, `\Bbbk`, `\N`, `\Alpha`, `\empty`, `\darr`, `\lang`, `\rang`, `\clubs`, `\plusmn` |
+| Extended relations and operators | `\dblcolon`, `\coloneqq`, `\Coloneqq`, `\vcentcolon`, `\iff`, `\implies`, `\impliedby`, `\vdots`, `\llbracket`, `\lBrace`, `\minuso`, `\mapsfrom`, `\ulcorner`, `\argmax`, `\argmin`, `\injlim`, `\projlim`, `\plim`, `\varlimsup`, `\varliminf`, `\varinjlim`, `\varprojlim`, `\arcctg`, `\tg` |
 | Sized delimiters | `\bigl\langle x\bigr\rangle`, `\Big.`, `\bigm|`, `\Bigg(` |
 | Modular arithmetic | `a\bmod b`, `a\pmod{n^2}`, `a\mod b`, `a\pod x` |
 | Negation | `\not\in`, `\not=`, `\not b` |
 | Extended symbols and spacing | `\square`, `\blacksquare`, `\measuredangle`, `\therefore`, `\owns`, `\eqsim`, `\bigsqcup`, `\oiint`, `\space`, `\nobreakspace`, `\allowbreak` |
 | Local operator declarations | `\DeclareMathOperator{\rank}{rank}\rank A`, `\DeclareMathOperator*{\argmax}{arg\,max}\argmax_x f(x)` |
-| Accents and spacing | `\hat{x}`, `\vec{v}`, `\overline{AB}`, `\underline{x}`, `\,`, `\!`, `\quad` |
+| Accents and spacing | `\hat{x}`, `\vec{v}`, `\overline{AB}`, `\underline{x}`, `\textcircled{x}`, `\,`, `\!`, `\quad` |
 | Fixed accents | `\acute{x}`, `\grave{x}`, `\breve{x}`, `\check{x}`, `\mathring{x}`, `\dddot{x}`, `\ddddot{x}` |
 | Stretchy accents | `\widecheck{ABC}`, `\utilde{abc}`, `\overgroup{a+b}`, `\undergroup{a+b}` |
 | Arrow accents | `\overrightarrow{AB}`, `\overleftarrow{AB}`, `\overleftrightarrow{AB}`, `\Overrightarrow{AB}`, `\overleftharpoon{AB}`, `\overrightharpoon{AB}`, `\underrightarrow{AB}`, `\underleftarrow{AB}`, `\underleftrightarrow{AB}` |
@@ -173,8 +184,15 @@ declaration to scope it, as in `{\bf x}y`.
 
 Text font commands such as `\textbf{a b}`, `\textit{...}`, `\texttt{...}`,
 `\textsf{...}`, `\emph{...}`, and `\textnormal{...}` accept the same plain text
-groups as `\text`. Spaces in bold, italic, monospace, and sans-serif text
-become separate text runs so the browser applies the variant to each part.
+groups as `\text`; `\hbox{...}` is also available as a plain text group. Spaces
+in bold, italic, monospace, and sans-serif text become separate text runs so
+the browser applies the variant to each part. Text groups accept common text
+symbols including `\textcopyright`, `\textregistered`, `\textdegree`,
+`\textsterling`, `\textdollar`, `\textendash`, `\textemdash`, the curly quote
+commands, `\textless`, `\textgreater`, `\textbar`, `\textbardbl`, `\copyright`,
+`\textdagger`, `\textdaggerdbl`, and `\textellipsis`. As in KaTeX,
+`\textellipsis` emits a math `mo` ellipsis, while the other text symbols stay
+inside `mtext`.
 
 `\textcolor{red}{x+y}` colors one argument and `\color{blue}x+y` colors the rest
 of the current list or group. `\colorbox{yellow}{a b}` sets a background, and
@@ -197,8 +215,20 @@ repeated `\not` commands accumulate slashes.
 
 The symbol tables include the common AMS relations, negated relations, arrows,
 harpoons, geometric and set symbols, and large operators such as `\bigsqcup`
-and `\oiint`. `\space` and `\nobreakspace` insert a no-break space, while
-`\nobreak` and `\allowbreak` insert an empty math space.
+and `\oiint`. The extra negated relations include `\notni`, `\gvertneqq`,
+`\lvertneqq`, `\ngeqq`, `\ngeqslant`, `\nleqq`, `\nleqslant`, `\nshortmid`,
+`\nshortparallel`, `\nsubseteqq`, `\nsupseteqq`, `\varsubsetneq`,
+`\varsubsetneqq`, `\varsupsetneq`, and `\varsupsetneqq`. `\space` and
+`\nobreakspace` insert a no-break space, while `\nobreak` and `\allowbreak`
+insert an empty math space. A top-level `\\` emits a newline `mspace` and
+`\vdots` emits an upright ellipsis with a 15 pt vertical rule. The colon
+relations include `\dblcolon`, `\coloneqq`, `\Coloneqq`, `\eqqcolon`,
+`\Eqqcolon`, `\coloneq`, `\Coloneq`, `\eqcolon`, `\Eqcolon`, `\colonapprox`,
+`\Colonapprox`, `\colonsim`, `\Colonsim`, `\vcentcolon`, and their aliases.
+`\ulcorner`, `\urcorner`, `\llcorner`, `\lrcorner`, `\llbracket`,
+`\rrbracket`, `\lBrace`, `\rBrace`, `\minuso`, and `\mapsfrom` cover the
+remaining bracket, corner, and map symbols. `\iff`, `\implies`, and
+`\impliedby` add medium relation spacing around `⟺`, `⟹`, and `⟸`.
 
 ## Named operators
 
@@ -226,6 +256,85 @@ as [local macros](#local-macros). A star selects the starred operator form.
 \DeclareMathOperator*{\argmax}{arg\,max}
 \argmax_{x} f(x) + \argmax_{y} g(y)
 ```
+
+The operator names include `\arcctg`, `\arctg`, `\ch`, `\cosec`, `\cotg`,
+`\ctg`, `\cth`, `\sh`, `\th`, and `\tg`. `\argmax`, `\argmin`, `\injlim`,
+`\projlim`, `\varlimsup`, `\varliminf`, `\varinjlim`, `\varprojlim`, and
+`\plim` follow the AMS and KaTeX definitions, with display-style limits and
+inline side scripts unless `\limits` is used. `\plim` is a `\mathop` with
+explicit limits.
+
+`\mathop{x}` treats its argument as an operator. It puts scripts beside the
+base by default; `\limits` stacks a single script in any style and both scripts
+in display style, while inline two-script limits stay beside the base, matching
+KaTeX. `\nolimits` keeps scripts beside the base. `\mathop{\sin}` wraps an
+existing operator or expression in `mo`.
+
+## Math classes, spacing, and boxes
+
+`\mathord`, `\mathbin`, `\mathrel`, `\mathopen`, `\mathclose`, `\mathpunct`,
+and `\mathinner` wrap one math argument with the corresponding class. A single
+character atom becomes `<mi>` for `\mathord` or `<mo>` for the other classes;
+`bin`, `open`, `close`, and `punct` set the corresponding KaTeX-compatible
+`lspace` and `rspace` attributes. Multi-token arguments are wrapped in `<mi>`
+or `<mo>`, and `\mathinner` uses `<mpadded>`.
+
+`\left` and `\right` pairs may contain one or more `\middle` delimiters, as in
+`\left(x\middle|y\right)`. A `\middle` outside a `\left...\right` pair raises
+a `ParseError`. Use `\limits` or `\nolimits` with `\mathop`, large operators,
+and limit operators to control script placement.
+
+`\kern`, `\mkern`, `\hskip`, and `\mskip` insert an explicit horizontal space.
+They take a signed decimal length, optionally in braces, and accept the length
+units `pt`, `bp`, `pc`, `mm`, `cm`, `in`, `em`, `ex`, `mu`, `px`, `sp`, `dd`,
+`cc`, `nd`, and `nc`. `\hspace{...}` and `\hspace*{...}` require braces; the
+starred form first emits a zero-size rule. `mu` widths scale with script and
+scriptscript style, and the other units follow the current math style
+multiplier. Widths that match TeX space multiples render as the corresponding
+Unicode space in `<mtext>`, matching KaTeX.
+
+`\rule[shift]{width}{height}` draws a black rule with
+`mathbackground="black"`. A positive shift raises the rule; a negative shift
+also sets its `depth`. Rules and explicit spaces accept scripts and scale with
+script and scriptscript styles.
+
+`\mathllap`, `\mathrlap`, and `\mathclap` overlap their math argument at zero
+width using `<mpadded>` and `lspace` offsets. `\llap`, `\rlap`, and `\clap`
+apply the same overlap to a text argument. `\pmb` simulates bold with the KaTeX
+`text-shadow` style. `\vcenter` wraps its argument in
+`<mpadded class="vcenter">`; vertical centering needs a renderer that
+interprets that class. `\raisebox{length}{text}` shifts a text group with
+`voffset`; the optional LaTeX height and depth arguments are not implemented.
+`\reflectbox{text}` and `\mathreflectbox{...}` preserve their content in the
+corresponding text or math style. MathML has no horizontal reflection
+transform, so the reflected glyphs are not mirrored visually.
+
+## Sizing, verbatim text, and built-in aliases
+
+`\tiny`, `\sixptsize`, `\scriptsize`, `\footnotesize`, `\small`, `\normalsize`,
+`\large`, `\Large`, `\LARGE`, `\huge`, and `\Huge` are declarations that wrap
+the rest of the current list, group, or table cell in
+`<mstyle mathsize="...">`. The size multipliers range from 0.5em to 2.488em.
+
+`\verb|text|` reads verbatim text until a matching delimiter and emits a
+monospace `mtext`. Spaces become no-break spaces; the starred form `\verb*|...|`
+replaces spaces with the open-box character `␣` (U+2423). TeX commands inside
+the body are not interpreted. An unterminated `\verb` or a line break before
+the closing delimiter raises a `ParseError`.
+
+The built-in macro aliases cover common LaTeX packages: italic capital Greek
+(`\varGamma` through `\varOmega`), blackboard letters (`\Bbbk`, `\N`, `\R`,
+`\Z`, `\cnums`, `\Complex`, `\natnums`, `\reals`, `\Reals`), roman capital Greek
+aliases (`\Alpha`, `\Beta`, `\Chi`, `\Epsilon`, `\Eta`, `\Iota`, `\Kappa`,
+`\Mu`, `\Nu`, `\Omicron`, `\Rho`, `\Tau`, `\Zeta`), arrows (`\darr`, `\uarr`,
+`\larr`, `\rarr`, `\harr`, and their case variants), `\lang`, `\rang`,
+`\alef`, `\alefsym`, `\bull`, `\clubs`, `\diamonds`, `\hearts`, `\spades`,
+`\empty`, `\exist`, `\infin`, `\isin`, `\image`, `\real`, `\plusmn`, `\sdot`,
+`\sect`, `\sub`, `\sube`, `\supe`, `\thetasym`, `\weierp`, `\copyright`,
+`\newline`, `\mathstrut`, `\underbar`, `\bgroup`, `\egroup`, and `\relax`.
+These names are part of the initial definition set; `\newcommand` rejects them
+as already defined, while `\renewcommand` and `\def` can replace them.
+`\textcircled{x}` adds the KaTeX circle accent.
 
 ## Matrices and arrays
 
@@ -331,8 +440,11 @@ its row count, including horizontal rules. Row spacing is limited to
 `ex`. The browser uses its actual font metrics to draw relative lengths.
 
 Use the separate LaTech compiler for documents and broader TeX execution.
-Native MathML spacing and glyph metrics can vary by browser and installed math
-fonts.
+Unsupported commands and unlisted environments raise a `ParseError`. Full
+KaTeX coverage is not implemented: optional `\raisebox` height and depth
+arguments, nested text-mode commands inside a text group, and unlisted
+environments and package commands remain outside this subset. Native MathML
+spacing and glyph metrics can vary by browser and installed math fonts.
 
 ## Feature checks
 
@@ -352,7 +464,9 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 ```
 
 The comparison normalizes wrappers the two renderers express differently and
-reports mismatches with both normalized trees.
+reports mismatches with both normalized trees. The feature suite covers the
+documented subset rather than full KaTeX coverage; matching all listed parity
+inputs does not claim compatibility with unlisted KaTeX commands or packages.
 
 ## Compare two Fast Math builds
 
