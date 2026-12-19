@@ -117,6 +117,18 @@ class DocumentMatrixSelfChecks(unittest.TestCase):
         self.assertGreaterEqual(len(ids), 25)
         groups = {case["group"] for case in manifest["cases"]}
         self.assertTrue({"real-document", "base-class", "package", "native-document", "rejection"} <= groups)
+        base_classes = {
+            case["id"] for case in manifest["cases"] if case["group"] == "base-class"
+        }
+        self.assertTrue({
+            "class-article", "class-report", "class-book", "class-letter",
+            "class-proc", "class-minimal", "class-slides", "class-ltxdoc",
+            "class-ltxguide", "class-ltnews",
+        } <= base_classes)
+        for case in manifest["cases"]:
+            if case["group"] == "base-class":
+                self.assertEqual(case["profile"], "build")
+                self.assertEqual(case["reference"], {"engine": "pdflatex", "passes": 2})
         thermal = next(case for case in manifest["cases"] if case["id"] == "document-thermal-ring")
         self.assertIn("text", thermal["reference"]["ignore"])
         self.assertTrue(thermal["reference"]["ignore"]["text"].strip())

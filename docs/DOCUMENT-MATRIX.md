@@ -134,14 +134,14 @@ link, font and render observation stays identical.
 
 ## Current coverage and limits
 
-The tracked manifest contains 36 cases:
+The tracked manifest contains 40 cases:
 
 - 13 real documents from `examples/`: a multi-file research article, microtype
   note, REVTeX paper, Elsevier preprint, ACM paper, PGFPlots article, Beamer
   deck, standalone TikZ graph, source-latex main, footnotes, alignments, 13-page
   book and itemize examples.
-- 6 installed base classes: `article`, `report`, `book`, `letter`, `proc` and
-  `minimal`.
+- 10 installed base classes: `article`, `report`, `book`, `letter`, `proc`,
+  `minimal`, `slides`, `ltxdoc`, `ltxguide` and `ltnews`.
 - 9 package families: AMS math and symbols, `array`, Babel English, Booktabs
   with `siunitx` in `lr` and `S` columns, `geometry`, `graphicx` with a local
   PNG, `hyperref`, `longtable` and `xcolor`.
@@ -156,10 +156,13 @@ warm format cache. Missing catalog or input files fail before execution, and
 an unexpected PDF, text, geometry, link, outline, font, render or hash
 difference fails the run with recorded artifacts for inspection.
 
-This matrix does not establish complete LaTeX or package compatibility. Full
-upstream transcript adapters, TRIP/e-TRIP, complete package-family coverage
-including Cyrillic/encoding jobs that need locally generated metrics, arbitrary
-class options, complex multi-pass bibliographies and cross-platform runs remain
-separate work in the conformance suite and tracker. Do not update expected
+This matrix does not establish complete LaTeX or package compatibility.
+`source2edoc` is not in the matrix because the local TeX Live tree lacks the
+`lmodern.sty` package that its `l3doc` base requires, so neither engine can run
+a reference case here. Full upstream transcript adapters, TRIP/e-TRIP, complete
+package-family coverage including Cyrillic/encoding jobs that need locally
+generated metrics, arbitrary class options, complex multi-pass bibliographies
+and cross-platform runs remain separate work in the conformance suite and
+tracker. Do not update expected
 hashes or add ignore reasons to make a run green without reviewing the actual
 PDF difference.

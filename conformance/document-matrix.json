@@ -392,6 +392,88 @@
       "reference": {"engine": "pdflatex", "passes": 2}
     },
     {
+      "id": "class-slides",
+      "group": "base-class",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/class-slides.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Slides class with title slide, math and itemized list.",
+      "expect": {
+        "exit": 0,
+        "pages": 3,
+        "text": [
+          "Slide Parity Check",
+          "First slide",
+          "Second slide",
+          "One measurement"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "class-ltxdoc",
+      "group": "base-class",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/class-ltxdoc.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Documentation class with short verbatim, section and description list.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "A Documentation Class Check",
+          "The ltxdoc class provides documentation layout with short verbatim text.",
+          "A documented item."
+        ],
+        "geometry": {"page_size_pt": [595.276, 841.89]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "class-ltxguide",
+      "group": "base-class",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/class-ltxguide.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Guide class with title, section and itemized list.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "A Guide Class Check",
+          "The ltxguide class sets a guide",
+          "First guideline."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "class-ltnews",
+      "group": "base-class",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/class-ltnews.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Newsletter class with title, issue line, section and list.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Newsletter Parity Check",
+          "Issue 42, June 2026",
+          "Release notes",
+          "First note."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
       "id": "package-amsmath",
       "group": "package",
       "profile": "build",
