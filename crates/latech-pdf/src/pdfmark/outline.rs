@@ -40,6 +40,7 @@ impl MarkWriter {
             count: entry.count,
             color: entry.color,
             flags: entry.flags,
+            structure_element: entry.structure_element,
         }));
     }
 }
@@ -105,6 +106,12 @@ pub(super) fn write(
     structure_destinations: &BTreeMap<PdfDestinationKey, u32>,
     objects: &crate::source_objects::NumberedObjects<'_>,
 ) -> Result<u32, String> {
+    if entries
+        .iter()
+        .any(|entry| entry.structure_element.is_some())
+    {
+        pdf.require_version(crate::PdfVersion::V1_6, "PDF outline /SE")?;
+    }
     let nodes = hierarchy(entries);
     let ids = (0..nodes.len())
         .map(|_| allocate_id(next))
@@ -142,6 +149,12 @@ pub(super) fn write(
             )?;
             if let Some(flags) = entry.flags {
                 put!(body, " /F {flags}");
+            }
+            if let Some(source) = entry.structure_element {
+                let id = objects
+                    .resolve_structure_element(source)
+                    .map_err(|error| format!("PDF outline /SE reference {source} 0 R: {error}"))?;
+                put!(body, " /SE {id} 0 R");
             }
             if let Some(color) = entry.color {
                 body.extend_from_slice(b" /C ");

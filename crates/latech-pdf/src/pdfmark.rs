@@ -1078,6 +1078,7 @@ pub(super) struct Outline {
     pub count: i32,
     pub flags: Option<u32>,
     pub color: Option<[f64; 3]>,
+    pub structure_element: Option<u32>,
 }
 
 #[derive(Default)]

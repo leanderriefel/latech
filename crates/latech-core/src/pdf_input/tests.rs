@@ -598,6 +598,60 @@ fn annotation_dictionaries_parse_actions_and_reject_generated_entries() {
 }
 
 #[test]
+fn outline_se_attributes_parse_structure_element_references() {
+    use super::links::{PdfOutlineTarget, outline};
+    let target = || PdfOutlineTarget::Named(b"dest".to_vec().into());
+    let parsed = outline(
+        b"/F 2 /C [0.1 0.2 0.3] /SE 17 0 R",
+        target(),
+        None,
+        None,
+        Vec::new(),
+        0,
+        b"SE outline",
+        &mut Budget::default(),
+    )
+    .unwrap();
+    assert_eq!(parsed.structure_element, Some(17));
+    assert_eq!(parsed.flags, Some(2));
+    assert_eq!(parsed.color, Some([0.1, 0.2, 0.3]));
+
+    for (attributes, expected) in [
+        (
+            b"/SE (not a reference)".as_slice(),
+            "PDF outline /SE requires an indirect reference",
+        ),
+        (
+            b"/SE << /Type /StructElem >>",
+            "PDF outline /SE requires an indirect reference",
+        ),
+        (
+            b"/SE 17 1 R",
+            "PDF outline /SE reference requires generation zero",
+        ),
+        (b"/SE 17 0 R /SE 18 0 R", "duplicate PDF dictionary key"),
+        (b"/SE 0 0 R", "PDF reference object number out of range"),
+    ] {
+        let error = outline(
+            attributes,
+            target(),
+            None,
+            None,
+            Vec::new(),
+            0,
+            b"SE outline",
+            &mut Budget::default(),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(expected),
+            "{:?}: {error}",
+            String::from_utf8_lossy(attributes)
+        );
+    }
+}
+
+#[test]
 fn submit_form_actions_parse_url_filespecs_fields_flags_and_next() {
     use super::links::{PdfLinkTarget, PdfSubmitFormFile};
     let mut budget = Budget::default();

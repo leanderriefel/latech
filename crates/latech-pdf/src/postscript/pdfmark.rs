@@ -309,6 +309,7 @@ impl Vm {
                 count: 0,
                 flags: None,
                 color: None,
+                structure_element: None,
             }),
             bytes,
         ))

@@ -605,8 +605,12 @@ dates and the trapped flag. Later calls replace earlier values for the same
 key. Repeating a key inside one dictionary is an error. No current date is
 injected automatically.
 `\pdfoutline` writes hierarchical bookmarks with `goto` primitives or bounded
-`user{...}` action dictionaries, and accepts `/F` and `/C` outline attributes.
-Recapture older formats to enable the new primitives.
+`user{...}` action dictionaries, and accepts `/F`, `/C` and `/SE` outline
+attributes. `/SE` must be a generation-zero indirect reference to an emitted
+`/StructElem` dictionary with `/S` and `/P`. The writer validates the
+structure element, relocates its source object reference, and requires PDF
+1.6 for the outline item. Recapture older formats to enable the new
+primitives.
 
 The native font mapper also recognizes regular and bold Latin Modern math
 symbols, italic alphabets and extensible operators. T1 and TS1 text includes
@@ -835,8 +839,9 @@ in their remote `/SD` array, or reference an emitted remote destination
 object. Catalog opening actions can reference action and destination objects
 or use the indirect object form emitted for hyperref's `pdfstartpage` and
 `pdfstartview` settings. Local page bookmarks and direct local `/GoTo` actions
-preserve page references and validated opening views. A successful build
-alone cannot certify PDF/UA compliance.
+preserve page references and validated opening views. Bookmarks can also
+reference emitted structure elements through `/SE`. A successful build alone
+cannot certify PDF/UA compliance.
 
 Save this example as `tide.tex` and run `latech build tide.tex`.
 Use `pdfinfo -struct-text tide.pdf` to inspect the heading, paragraph,

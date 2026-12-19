@@ -489,6 +489,179 @@ fn catalog_direct_open_action_arrays_and_errors_are_bounded() {
     }
 }
 
+#[test]
+fn outline_se_attributes_emit_relocated_structure_elements() {
+    let source = format!(
+        r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagewidth=300bp \pdfpageheight=120bp \pdfhorigin=20bp \pdfvorigin=20bp
+\def\space{{ }}
+{STRUCTURE_OBJECTS}
+\pdfobj reserveobjnum \edef\child{{\the\pdflastobj}}
+\immediate\pdfobj useobjnum \child {{<< /Type /StructElem /S /Sect /P \elem\space 0 R >>}}
+\shipout\hbox{{\pdfdest name{{x}} fit \pdfdest struct \elem name{{sd}} fit
+  \vrule width 1pt height 1pt}}
+\shipout\hbox{{\vrule width 1pt height 1pt}}
+\pdfoutline attr{{/F 2 /C [0.1 0.2 0.3] /SE \elem\space 0 R}} goto name{{x}} count 0 {{SE outline}}
+\pdfoutline attr{{/SE \child\space 0 R}} user{{<< /S /URI /URI (https://example.org/se) >>}} count 0 {{SE URI outline}}
+\pdfoutline attr{{/F 1 /SE \elem\space 0 R}} goto page 2 {{/FitH 80}} count 1 {{SE parent}}
+\pdfoutline attr{{/SE \child\space 0 R}} goto struct name{{sd}} name{{x}} count 0 {{SE nested struct}}
+\end"#
+    );
+    let execution = execute(&source);
+    assert!(
+        execution.warnings.is_empty(),
+        "unexpected warnings: {:?}",
+        execution.warnings
+    );
+    assert_eq!(execution.pages.len(), 2);
+    assert_eq!(execution.outlines.len(), 4);
+    assert!(
+        execution
+            .outlines
+            .iter()
+            .all(|outline| outline.structure_element.is_some())
+    );
+    assert_eq!(execution.outlines[0].flags, Some(2));
+    assert_eq!(execution.outlines[0].color, Some([0.1, 0.2, 0.3]));
+    assert!(
+        matches!(&execution.outlines[1].target, PdfOutlineTarget::Uri(uri) if uri.uri.as_ref() == b"https://example.org/se")
+    );
+
+    let mut tex = engine(&source);
+    let mut job = execute_source(&mut tex).expect("source execution");
+    let pdf = job.pages.render(&[], Default::default()).expect("render");
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.starts_with("%PDF-1.7"), "{text}");
+    let objects = parse_pdf_objects(&pdf);
+    let document_id = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            (body.contains("/Type /StructElem") && body.contains("/S /Document")).then_some(id)
+        })
+        .expect("document structure element");
+    let section_id = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            (body.contains("/Type /StructElem") && body.contains("/S /Sect")).then_some(id)
+        })
+        .expect("section structure element");
+    let structure_ids = [document_id, section_id];
+    let mut targets = Vec::new();
+    for body in objects
+        .values()
+        .filter(|body| body.contains("/SE ") && body.contains("/Parent "))
+    {
+        let target = parse_reference_after(body, "/SE ");
+        assert!(structure_ids.contains(&target), "{body}");
+        targets.push(target);
+    }
+    assert_eq!(targets.len(), 4);
+    assert!(targets.contains(&document_id));
+    assert!(targets.contains(&section_id));
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog");
+    let outline_root = parse_reference_after(catalog, "/Outlines ");
+    let first = parse_reference_after(&objects[&outline_root], "/First ");
+    let first_body = &objects[&first];
+    assert!(first_body.contains("/F 2"), "{first_body}");
+    assert!(
+        first_body.contains("/C [ 0.1000000000 0.2000000000 0.3000000000 ]"),
+        "{first_body}"
+    );
+    assert_eq!(
+        parse_reference_after(first_body, "/SE "),
+        document_id,
+        "{first_body}"
+    );
+}
+
+#[test]
+fn outline_se_attributes_validate_references_and_version() {
+    let base = r#"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+"#;
+    let shipout = r#"\shipout\hbox{\pdfdest name{x} fit \vrule width 1pt height 1pt}"#;
+    for (attributes, expected) in [
+        (
+            r"/SE (not a reference)",
+            "PDF outline /SE requires an indirect reference",
+        ),
+        (
+            r"/SE << /Type /StructElem /S /Document /P 1 0 R >>",
+            "PDF outline /SE requires an indirect reference",
+        ),
+        (
+            r"/SE 2 1 R",
+            "PDF outline /SE reference requires generation zero",
+        ),
+        (r"/SE 2 0 R /SE 3 0 R", "duplicate PDF dictionary key"),
+    ] {
+        let source = format!(
+            "{base}{shipout}\n\\pdfoutline attr{{{attributes}}} goto name{{x}} count 0 {{Bad}}\n\\end"
+        );
+        let error = execution_error(&source);
+        assert!(error.contains(expected), "{attributes}: {error}");
+    }
+
+    let dangling = format!(
+        r"{base}{shipout}
+\pdfoutline attr{{/SE 99 0 R}} goto name{{x}} count 0 {{Dangling}}
+\end"
+    );
+    let error = render_error_contains(&dangling, "no emitted source object");
+    assert!(
+        error.contains("PDF outline /SE reference 99 0 R"),
+        "{error}"
+    );
+
+    let non_structure = format!(
+        r"{base}\pdfobj reserveobjnum \edef\other{{\the\pdflastobj}}
+\immediate\pdfobj useobjnum \other {{<< /Type /Page >>}}
+{shipout}
+\pdfoutline attr{{/SE \other\space 0 R}} goto name{{x}} count 0 {{Bad}}
+\end"
+    );
+    let error = render_error_contains(&non_structure, "does not describe an emitted /StructElem");
+    assert!(error.contains("PDF outline /SE reference"), "{error}");
+
+    let malformed = format!(
+        r"{base}\pdfobj reserveobjnum \edef\other{{\the\pdflastobj}}
+\immediate\pdfobj useobjnum \other {{<< /Type /StructElem /S /Document >>}}
+{shipout}
+\pdfoutline attr{{/SE \other\space 0 R}} goto name{{x}} count 0 {{Bad}}
+\end"
+    );
+    let error = render_error_contains(&malformed, "does not describe an emitted /StructElem");
+    assert!(error.contains("PDF outline /SE reference"), "{error}");
+
+    let version = |minor: u32| {
+        format!(
+            r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfminorversion={minor}
+\def\space{{ }}
+{STRUCTURE_OBJECTS}
+\shipout\hbox{{\pdfdest name{{x}} fit \vrule width 1pt height 1pt}}
+\pdfoutline attr{{/SE \elem\space 0 R}} goto name{{x}} count 0 {{SE}}
+\end"
+        )
+    };
+    let low = version(5);
+    let error = render_error_contains(&low, "PDF outline /SE requires PDF 1.6");
+    assert!(
+        error.contains("\\pdfminorversion selected PDF 1.5"),
+        "{error}"
+    );
+    let exact = version(6);
+    let mut tex = engine(&exact);
+    let mut job = execute_source(&mut tex).expect("source execution");
+    let pdf = job.pages.render(&[], Default::default()).expect("render");
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.starts_with("%PDF-1.6"), "{text}");
+    assert!(text.contains("/SE "), "{text}");
+}
+
 fn render_error_contains(source: &str, expected: &str) -> String {
     let mut engine = engine(source);
     match execute_source(&mut engine) {

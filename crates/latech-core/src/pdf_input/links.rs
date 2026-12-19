@@ -434,6 +434,8 @@ pub struct PdfOutline {
     pub count: i32,
     pub flags: Option<u32>,
     pub color: Option<[f64; 3]>,
+    /// Generation-zero reference to an emitted /StructElem object.
+    pub structure_element: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -485,12 +487,20 @@ pub(crate) fn outline(
         count,
         flags: None,
         color: None,
+        structure_element: None,
     };
     let fields = Syntax::new(attributes, 0).attribute_entries(budget)?;
     for (key, value) in fields.entries() {
         match key.as_ref() {
             b"F" => outline.flags = Some(flags(value)?),
             b"C" => outline.color = Some(rgb(value)?),
+            b"SE" => {
+                let Value::Ref(reference) = value else {
+                    return Err("PDF outline /SE requires an indirect reference".into());
+                };
+                outline.structure_element =
+                    Some(source_object_ref(*reference, "PDF outline /SE reference")?);
+            }
             _ => return Err("unsupported PDF outline attribute".into()),
         }
     }

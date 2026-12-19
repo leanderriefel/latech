@@ -380,6 +380,9 @@ impl State {
         if let Some(structure) = &outline.action_structure {
             self.budget.charge(structure.payload_len())?;
         }
+        if let Some(source) = outline.structure_element {
+            self.budget.charge(format!("{source} 0 R").len())?;
+        }
         for step in &outline.action_next {
             self.budget.charge(step.payload_len())?;
         }
