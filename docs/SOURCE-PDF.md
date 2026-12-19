@@ -1055,8 +1055,32 @@ The native PDF backend paints nothing for empty specials. It validates dvips
 no effect on native PDF dimensions. For example, `standalone` sets
 `\pdfpagewidth` and `\pdfpageheight` before emitting a matching special.
 Native PDF uses those registers even if the special gives a different size.
-Malformed declarations and other nonempty specials remain errors.
+Malformed declarations remain errors, and other nonempty specials are errors
+unless they use the bounded native color/background forms below.
 DVI retains the original special bytes.
+
+The native backend executes bounded dvips color and background specials directly,
+without `--backend dvips` or an external `color.pro`. `color push ...`,
+`color pop` and global `color ...` resets maintain a nested device-color stack
+that persists across pages. Pops reapply the preceding color without restoring
+other graphics state, and popping the baseline is a no-op. Supported color
+programs are numeric `gray`/`grey`, `rgb` and `cmyk` forms, the standard dvips
+named table including `Black`, `White`, `Red` and the other `color.pro` names,
+and quoted programs containing one `setgray`, `setrgbcolor` or `setcmykcolor`
+operation. Numeric components are finite and clamped to 0..1.
+
+`background ...` declarations are prescanned so the last declaration on a page
+paints that whole page behind content and persists to later pages. `background
+White` and `background "newpath clip` (emitted by `\nopagecolor`) clear the
+background for that page and later pages; an empty declaration leaves it intact.
+Each page replays its entry foreground color. Every color update sets both
+nonstroking and stroking Gray, RGB or CMYK PDF color, so glyphs, filled rules
+and thin stroked rules inherit the current color.
+
+HSB, arbitrary PostScript color programs, `ps:` programs, headers and other
+nonempty specials remain explicit errors. Bounds are a 128-entry color stack,
+64 KiB per color program, 120 bytes per background declaration and a 16 MiB
+cumulative color-plan allocation budget.
 
 Select `--backend dvips` to execute
 PostScript resources and transport supported graphics into the native PDF writer.
@@ -1338,11 +1362,14 @@ the final staged text at the page special, including writes made after
 shipout. A managed path with no staged output raises an error. An explicit
 EPS grant for the same special name takes precedence.
 
-Color specials execute through the supplied `color.pro`; authorize it with
+With `--backend dvips`, color specials execute through the supplied `color.pro`;
+authorize it with
 `--ps-header color.pro=D:/texlive/2026/texmf-dist/dvips/base/color.pro`. It follows
 explicit headers and `special.pro` in the prescan resource order. Numeric gray,
 RGB and CMYK commands and named colors execute that resource's actual
-procedures. `color push`, `color pop` and global color resets retain a separate
+procedures. The default native backend instead interprets the bounded numeric,
+named and quoted color forms directly, as described under
+[explicit dvips resources](#explicit-dvips-resources-and-native-procedure-transport). `color push`, `color pop` and global color resets retain a separate
 stack of command strings. Pops reexecute the preceding command without
 restoring the path, current point, matrix or other graphics state. The stack
 persists across pages independently of PostScript save/restore; popping its
@@ -1481,7 +1508,10 @@ need their own execution and rendering verification.
 
 The unchanged `color` and `xcolor` packages also have runnable three-page
 examples with nested text colors, colored rules, page backgrounds and background
-removal. Reuse `$texData`, `$inputArgs` and `$fontArgs` above:
+removal. They build through the default native backend with `latech build
+examples/source-latex/color.tex` and `latech build
+examples/source-latex/xcolor.tex`. Reuse `$texData`, `$inputArgs` and `$fontArgs`
+above to execute their actual PostScript driver resources with `--backend dvips`:
 
 ```powershell
 $colorRoots = @('tex/latex/graphics-def', 'tex/latex/graphics-cfg',
@@ -2304,7 +2334,8 @@ available to use them in a restored job.
 The dvips backend requires `\mag=1000` and uses A4 when neither the caller
 nor a shipped `papersize` special supplies dimensions.
 
-The default backend rejects nonempty source specials before publication. With
+The default native backend accepts bounded color and background specials and
+rejects other nonempty source specials before publication. With
 `--backend dvips`, granted or indexed headers execute their actual PostScript
 programs and supported paint procedures. This includes the real LaTeX backend's
 `header=l3backend-dvips.pro`; the request is never discarded to render an article.

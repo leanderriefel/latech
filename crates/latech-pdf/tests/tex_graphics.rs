@@ -233,6 +233,77 @@ fn special_expansion_and_native_rejection_preserve_the_payload() {
 }
 
 #[test]
+fn native_source_color_specials_paint_rules_backgrounds_and_restore_nesting() {
+    let pages = ship(
+        r#"
+        \shipout\hbox{\special{color push rgb 1 0 0}\vrule width10pt height10pt depth0pt
+            \special{color push cmyk 1 0 0 0}\vrule width10pt height10pt depth0pt
+            \special{color pop}\vrule width10pt height10pt depth0pt
+            \special{color pop}\vrule width10pt height10pt depth0pt}
+        \shipout\hbox{\special{background rgb .9 .95 1}\vrule width10pt height10pt depth0pt}
+        \shipout\hbox{\special{background "newpath clip}
+            \special{color push gray .5}\vrule width10pt height10pt depth0pt}
+        \shipout\hbox{\vrule width10pt height10pt depth0pt}
+        "#,
+    )
+    .unwrap();
+    let pdf = String::from_utf8_lossy(&render_source(&pages, &[], Default::default()).unwrap())
+        .into_owned();
+    let mut streams = Vec::new();
+    let mut rest = pdf.as_bytes();
+    while let Some(start) = rest.windows(7).position(|window| window == b"stream\n") {
+        rest = &rest[start + 7..];
+        let end = rest
+            .windows(10)
+            .position(|window| window == b"\nendstream")
+            .unwrap();
+        streams.push(String::from_utf8(rest[..end].to_vec()).unwrap());
+        rest = &rest[end + 10..];
+    }
+    assert_eq!(streams.len(), 4, "{pdf}");
+    fn significant(stream: &str) -> Vec<&str> {
+        stream
+            .lines()
+            .filter(|line| !line.is_empty() && !line.ends_with(" re f"))
+            .collect()
+    }
+    assert_eq!(
+        significant(&streams[0]),
+        [
+            "1 0 0 rg",
+            "1 0 0 RG",
+            "1 0 0 0 k",
+            "1 0 0 0 K",
+            "1 0 0 rg",
+            "1 0 0 RG",
+            "0 0 0 1 k",
+            "0 0 0 1 K",
+        ]
+    );
+    assert_eq!(streams[0].matches(" re f\n").count(), 4);
+    assert_eq!(significant(&streams[1]), ["q", "0.9 0.95 1 rg", "Q"]);
+    assert_eq!(streams[1].matches(" re f\n").count(), 2);
+    assert_eq!(significant(&streams[2]), ["0.5 g", "0.5 G"]);
+    assert_eq!(streams[2].matches(" re f\n").count(), 1);
+    assert_eq!(significant(&streams[3]), ["0.5 g", "0.5 G"]);
+    assert_eq!(streams[3].matches(" re f\n").count(), 1);
+}
+
+#[test]
+fn unsupported_color_models_and_postscript_specials_are_rejected() {
+    let pages = ship(r"\shipout\hbox{\special{color push hsb 0 0 0}}").unwrap();
+    let error = render_source(&pages, &[], Default::default()).unwrap_err();
+    assert!(
+        error.contains("unsupported source-page special on page 1: color push hsb 0 0 0"),
+        "{error}"
+    );
+    assert!(error.contains("HSB"), "{error}");
+    let pages = ship(r"\shipout\hbox{\special{ps: save}}").unwrap();
+    let error = render_source(&pages, &[], Default::default()).unwrap_err();
+    assert_eq!(error, "unsupported source-page special on page 1: ps: save");
+}
+
+#[test]
 fn special_byte_limit_counts_the_printed_control_name_and_escape() {
     let name = "a".repeat(254);
     let controls = format!(r"\noexpand\{name} ").repeat(4096);

@@ -111,9 +111,13 @@ destinations.
 An `ignore` entry is not silent: the runner still computes and records the
 difference, fails when any non-ignored check differs, lists the ignored check
 and reason in the case result, summary and reference counts, and treats the
-reference result as matched-with-ignored rather than a plain match. The current manifest uses that mechanism only for the documented REVTeX
-text-extraction difference in `document-thermal-ring`; its geometry, fonts,
-links, bookmarks and rendered pixels are still compared.
+reference result as matched-with-ignored rather than a plain match. The current
+manifest uses that mechanism for the documented REVTeX text-extraction
+difference in `document-thermal-ring`; its geometry, fonts, links, bookmarks
+and rendered pixels are still compared. It also ignores only the rendered
+pixels of `source-color` and `source-xcolor`, because pdfLaTeX ignores the
+dvips color and background specials in those examples while the native source
+backend paints them; their text, pages, geometry and fonts are still compared.
 
 Statuses are counted explicitly:
 
@@ -134,12 +138,12 @@ link, font and render observation stays identical.
 
 ## Current coverage and limits
 
-The tracked manifest contains 40 cases:
+The tracked manifest contains 42 cases:
 
-- 13 real documents from `examples/`: a multi-file research article, microtype
+- 15 real documents from `examples/`: a multi-file research article, microtype
   note, REVTeX paper, Elsevier preprint, ACM paper, PGFPlots article, Beamer
   deck, standalone TikZ graph, source-latex main, footnotes, alignments, 13-page
-  book and itemize examples.
+  book, itemize, dvips color and dvips xcolor examples.
 - 10 installed base classes: `article`, `report`, `book`, `letter`, `proc`,
   `minimal`, `slides`, `ltxdoc`, `ltxguide` and `ltnews`.
 - 9 package families: AMS math and symbols, `array`, Babel English, Booktabs

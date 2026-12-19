@@ -274,6 +274,59 @@
       "reference": {"engine": "pdflatex", "passes": 2}
     },
     {
+      "id": "source-color",
+      "group": "real-document",
+      "profile": "build",
+      "path": "examples/source-latex/color.tex",
+      "workspace": "examples/source-latex",
+      "description": "Article using dvips color specials, nested color restoration, page backgrounds and nopagecolor.",
+      "expect": {
+        "exit": 0,
+        "pages": 3,
+        "text": [
+          "Black red cyan red black.",
+          "Second page green black.",
+          "Third page black."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {
+        "engine": "pdflatex",
+        "passes": 2,
+        "ignore": {
+          "render": "pdflatex ignores dvips color and background specials; Latech paints them, so rendered RGB deliberately differs."
+        }
+      }
+    },
+    {
+      "id": "source-xcolor",
+      "group": "real-document",
+      "profile": "build",
+      "path": "examples/source-latex/xcolor.tex",
+      "workspace": "examples/source-latex",
+      "description": "Article using dvips xcolor specials, CMYK rules, page backgrounds and nopagecolor.",
+      "expect": {
+        "exit": 0,
+        "pages": 3,
+        "text": [
+          "Black purple and mixed.",
+          "CMYK",
+          "Second page blue.",
+          "Third page black."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {
+        "engine": "pdflatex",
+        "passes": 2,
+        "ignore": {
+          "render": "pdflatex ignores dvips color and background specials; Latech paints them, so rendered RGB deliberately differs."
+        }
+      }
+    },
+    {
       "id": "class-article",
       "group": "base-class",
       "profile": "build",

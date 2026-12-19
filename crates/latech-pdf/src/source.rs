@@ -24,7 +24,9 @@ use std::io::Write;
 use std::rc::Rc;
 
 mod bitmap;
+mod color;
 mod links;
+use color::NativeColors;
 
 const SP_TO_BP: f64 = 7200.0 / (7227.0 * 65_536.0);
 const MAX_ITEMS: usize = 2_000_000;
@@ -361,6 +363,16 @@ pub trait SourceSpecialHandler {
     fn begin_page(&mut self, _page: SourcePaintPage, _content: &mut Vec<u8>) -> Result<(), String> {
         Ok(())
     }
+    #[doc(hidden)]
+    fn begin_page_with_paper(
+        &mut self,
+        page: SourcePaintPage,
+        _paper_width_bp: f64,
+        _paper_height_bp: f64,
+        content: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        self.begin_page(page, content)
+    }
     fn paint_glyph(
         &mut self,
         glyph: SourcePaintGlyph<'_>,
@@ -411,15 +423,77 @@ pub fn render_source(
 #[derive(Default)]
 struct NativeSpecials {
     first_paper: Option<Origin>,
+    colors: NativeColors,
+}
+
+fn unsupported_special(special: &SourceSpecial<'_>, reason: Option<&str>) -> String {
+    let preview = special
+        .payload
+        .iter()
+        .take(80)
+        .flat_map(|byte| std::ascii::escape_default(*byte))
+        .map(char::from)
+        .collect::<String>();
+    match reason {
+        Some(reason) => format!(
+            "unsupported source-page special on page {}: {preview}: {reason}",
+            special.page_index + 1
+        ),
+        None => format!(
+            "unsupported source-page special on page {}: {preview}",
+            special.page_index + 1
+        ),
+    }
 }
 
 impl SourceSpecialHandler for NativeSpecials {
+    fn begin_document(&mut self) -> Result<(), String> {
+        self.first_paper = None;
+        self.colors = NativeColors::default();
+        Ok(())
+    }
+
+    fn preflight(&mut self, special: SourceSpecial<'_>) -> Result<(), String> {
+        self.colors
+            .visit(special.page_index)
+            .map_err(|reason| unsupported_special(&special, Some(&reason)))?;
+        self.colors
+            .preflight(special.payload)
+            .map_err(|reason| unsupported_special(&special, Some(&reason)))
+    }
+
+    fn end_preflight(&mut self) -> Result<(), String> {
+        self.colors.finish()
+    }
+
     fn preflight_pdf_graphics(&mut self, _origin: Origin) -> Result<(), String> {
         Ok(())
     }
 
-    fn render(&mut self, special: SourceSpecial<'_>, _: &mut Vec<u8>) -> Result<(), String> {
+    fn begin_page(&mut self, page: SourcePaintPage, content: &mut Vec<u8>) -> Result<(), String> {
+        self.begin_page_with_paper(page, page.width_bp, page.height_bp, content)
+    }
+
+    fn begin_page_with_paper(
+        &mut self,
+        page: SourcePaintPage,
+        paper_width_bp: f64,
+        paper_height_bp: f64,
+        content: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        self.colors
+            .paint_page(page.page_index, paper_width_bp, paper_height_bp, content)
+    }
+
+    fn render(&mut self, special: SourceSpecial<'_>, content: &mut Vec<u8>) -> Result<(), String> {
         if special.payload.is_empty() {
+            return Ok(());
+        }
+        if self
+            .colors
+            .render(special.payload, content)
+            .map_err(|reason| unsupported_special(&special, Some(&reason)))?
+        {
             return Ok(());
         }
         if let Some(size) = crate::dvips::paper_size(special.payload) {
@@ -427,17 +501,7 @@ impl SourceSpecialHandler for NativeSpecials {
             self.first_paper.get_or_insert(special.origin);
             return Ok(());
         }
-        let preview = special
-            .payload
-            .iter()
-            .take(80)
-            .flat_map(|byte| std::ascii::escape_default(*byte))
-            .map(char::from)
-            .collect::<String>();
-        Err(format!(
-            "unsupported source-page special on page {}: {preview}",
-            special.page_index + 1
-        ))
+        Err(unsupported_special(&special, None))
     }
 }
 
@@ -1098,7 +1162,12 @@ fn render_cached(
         let grouped = precision.is_some();
         let is_page = matches!(surface, Surface::Page(_));
         if is_page {
-            special_handler.begin_page(paint_page, &mut content)?;
+            special_handler.begin_page_with_paper(
+                paint_page,
+                geometry.paper(geometry.width).value(),
+                geometry.paper(geometry.height).value(),
+                &mut content,
+            )?;
         }
         let mag = pages[page_index].magnification();
         if is_page && geometry.digits.is_some() && mag != Magnification::NORMAL {
@@ -2904,6 +2973,38 @@ mod font_tests {
             "0 0 m 2 3 l S\n92.922 766.901 1.993 2.989 re f\n",
             "q\n0.9963 0 0 0.9963 94.914 766.901 cm\n/Im4 Do\nQ\n",
         )));
+    }
+
+    #[test]
+    fn native_color_specials_apply_to_glyphs_and_rules_with_nested_restoration() {
+        let bytes = paint_graphics(
+            r"\catcode123=1 \catcode125=2 \pdfcompresslevel=0
+            \font\f=test \f
+            \shipout\hbox{\special{color push rgb 1 0 0}A
+              \special{color push cmyk 0 1 0 0}\vrule width 2pt height 3pt depth 0pt
+              \special{color pop}A\special{color pop}}\end",
+        )
+        .unwrap();
+        let pdf = String::from_utf8_lossy(&bytes);
+        let advance = |content: &str, from: usize, needle: &str, between: Option<&str>| {
+            let offset = content[from..]
+                .find(needle)
+                .unwrap_or_else(|| panic!("missing {needle:?}"));
+            if let Some(between) = between {
+                assert!(
+                    content[from..from + offset].contains(between),
+                    "missing {between:?} before {needle:?} in {}",
+                    &content[from..from + offset]
+                );
+            }
+            from + offset + needle.len()
+        };
+        let mut cursor = advance(&pdf, 0, "1 0 0 rg\n1 0 0 RG\n", None);
+        cursor = advance(&pdf, cursor, "0 1 0 0 k\n0 1 0 0 K\n", Some("Tj"));
+        cursor = advance(&pdf, cursor, " re f\n", None);
+        cursor = advance(&pdf, cursor, "1 0 0 rg\n1 0 0 RG\n", None);
+        cursor = advance(&pdf, cursor, "0 0 0 1 k\n0 0 0 1 K\n", Some("Tj"));
+        let _ = cursor;
     }
 
     #[test]
