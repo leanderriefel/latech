@@ -452,7 +452,12 @@ and two apostrophes a right double quote. Runs combine from left to right, so
 `\texttt` and `\tt` keep the ASCII dash and doubled-quote pairs. Text groups
 also accept KaTeX's inline `\verb` command, so `\text{a\verb|b c|d}` emits a
 monospace text run whose spaces are no-break spaces, and `\verb*` replaces
-spaces with `␣`. Text-mode comments remove the comment through its line ending
+spaces with `␣`. Inside a monospace text font such as `\texttt`, inline
+`\verb` output merges with adjacent text runs into one `mtext` node like
+KaTeX, so `\texttt{a\verb|b c|d}` renders one `ab cd` monospace run,
+`\texttt{a\verb|<>&|b}` keeps escaped punctuation, and `\texttt{\verb||}`
+emits an empty monospace `mtext`; non-monospace text variants keep the
+separate monospace run. Text-mode comments remove the comment through its line ending
 but keep spaces that follow on the next line.
 
 Text-mode commands nest inside any text group. Nested font commands combine
@@ -504,8 +509,10 @@ Color arguments accept CSS color names or 3, 4, 6, or 8 digit hexadecimal
 values, with an optional leading `#`; a six digit value without `#` gains one.
 An unbraced color argument consumes one token, as in KaTeX, so
 `\textcolor r{x}`, `\color r x`, `\colorbox r{x}`, and `\fcolorbox r b{x}`
-work; multi-letter unbraced names consume only their first token. Other forms
-raise a `ParseError`.
+work; multi-letter unbraced names consume only their first token. Inside a
+braced color argument, TeX comments are ignored through the end of the line, so
+`\textcolor{re%c` followed by a newline and `d}{x}` selects `red` like KaTeX in
+math and text groups. Other forms raise a `ParseError`.
 
 `\cancel`, `\bcancel`, `\xcancel`, `\sout`, and `\phase` enclose math with the
 corresponding strike or phasor notation. `\overset` and `\stackrel` stack one
@@ -662,7 +669,15 @@ They take a signed decimal length, optionally in braces, and accept the length
 units `pt`, `bp`, `pc`, `mm`, `cm`, `in`, `em`, `ex`, `mu`, `px`, `sp`, `dd`,
 `cc`, `nd`, and `nc`. Empty braces as a mandatory size argument are a zero
 length, as in `\kern{}`, `\mkern{}`, `\hskip{}`, `\mskip{}`, `\rule{}{}`,
-and `\raisebox{}{x}`; whitespace inside the braces is invalid.
+and `\raisebox{}{x}`; whitespace-only braces are invalid. For `\kern`,
+`\mkern`, `\hskip`, `\mskip`, `\rule` (including its optional shift and braced
+width or height), and `\raisebox`, braced size arguments follow KaTeX's loose
+matching: comments are ignored, nested braces and other tokens may surround
+the first signed number with a two-letter unit, and trailing tokens do not
+change the matched size, so `\kern{1em x}x`, `\kern{1ptx}x`,
+`\rule{1%c` + newline + `em}{2pt}`, and `\rule[1ptx]{1em}{2pt}` match KaTeX.
+`\relax` control words inside those braced sizes are skipped like KaTeX's
+empty expansion, while `\char` sizes reject as they do in KaTeX.
 `\hspace{...}` and `\hspace*{...}` require braces and keep rejecting empty
 braces; the starred form first emits a zero-size rule. `mu` widths scale with
 script and scriptscript style, and the other units follow the current math
@@ -689,7 +704,10 @@ size argument and reject malformed sizes like KaTeX.
 `mathbackground="black"`. A positive shift raises the rule; a negative shift
 also sets its `depth`. Rules and explicit spaces accept scripts and scale with
 script and scriptscript styles, and work inside text groups as well as math
-mode.
+mode. The optional `[shift]` bracket follows KaTeX's loose size matching for
+comments, nested groups, surrounding tokens, and `\relax`, so `\rule[1ptx]`,
+`\rule[1em x]`, `\rule[{{1pt}}]`, and `\rule[1%c`+newline+`pt]` match
+KaTeX; an empty or whitespace-only shift rejects like KaTeX.
 
 `\mathllap`, `\mathrlap`, and `\mathclap` overlap their math argument at zero
 width using `<mpadded>` and `lspace` offsets, and also work inside text groups.
@@ -778,7 +796,10 @@ are omitted from the table, interior rules set `rowlines`, and top, bottom, or
 outer-edge rules wrap the table in `menclose` instead of drawing empty rule
 rows. In arrays and full-size matrices, `\cline{2-3}` is also available as a
 partial-rule extension, and `\multicolumn{count}{format}{body}` spans columns
-as a whole cell. Consecutive `\cline` commands draw on the same line. Column
+as a whole cell. When an aligned-family environment body contains only rules
+and no content row, the table still emits one empty row like KaTeX, covering
+`aligned`, `alignedat`, `gathered`, `split`, `align*`, `gather*`, `equation*`,
+and `alignat*` with `\hline`/`\hdashline` sequences and comments. Consecutive `\cline` commands draw on the same line. Column
 numbers start at one and include both endpoints. `\multicolumn` replaces the
 spanned columns with one alignment and optional rules for that row; tables
 using `\multicolumn` or `\cline` keep the cell-border rule styling for those
@@ -1261,7 +1282,11 @@ tokens like KaTeX. Pre-existing exploratory
 parity differences remain for a standalone literal `.` outside dot-command
 expressions and decimal or comma punctuation grouping across groups such as
 `1.2.3` and `1{.}2`. Unlisted internal-command boundary interactions remain
-outside the documented subset. Native MathML spacing and glyph metrics can vary
+outside the documented subset. Macro-expanded braced size arguments (for
+example `\,` or `\char` inside `\kern`, `\rule`, `\raisebox`, or `\genfrac`)
+and `\hspace`/`\hspace*` trailing content after a matched braced size still
+differ where KaTeX's macro expansion leaks or retokenizes the argument.
+Native MathML spacing and glyph metrics can vary
 by browser and installed math fonts.
 
 ## Feature checks

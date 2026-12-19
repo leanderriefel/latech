@@ -4192,6 +4192,47 @@ expectError(String.raw`\substack{a\crcr b}`,
 expectError(String.raw`\begin{CD}A\crcr B\end{CD}`,
   "Unsupported command \\crcr", 11, { displayMode: true });
 
+expectMath("\\textcolor{re%c\nd}{x}",
+  '<mstyle mathcolor="red"><mrow><mi>x</mi></mrow></mstyle>');
+expectMath("\\textcolor{%c\n#abc}{x+y}",
+  '<mstyle mathcolor="#abc"><mrow><mi>x</mi><mo>+</mo><mi>y</mi></mrow></mstyle>');
+expectMath("\\text{a\\textcolor{re%c\nd}{b}c}",
+  '<mrow><mtext>a</mtext><mstyle mathcolor="red"><mtext>b</mtext></mstyle><mtext>c</mtext></mrow>');
+expectMath("\\kern{1%c\nem}x", '<mspace width="1em"></mspace><mi>x</mi>');
+expectMath(String.raw`\kern{1em x}x`, '<mspace width="1em"></mspace><mi>x</mi>');
+expectMath(String.raw`\rule{1em x}{2pt}`,
+  '<mpadded height="0em" voffset="0em">' +
+  '<mspace mathbackground="black" width="1em" height="0.2em"></mspace></mpadded>');
+expectMath(String.raw`\rule[1ptx]{1em}{2pt}`,
+  '<mpadded height="0.1em" voffset="0.1em">' +
+  '<mspace mathbackground="black" width="1em" height="0.2em"></mspace></mpadded>');
+expectMath("\\text{a\\rule{1%c\nem}{2pt%c\n}b}",
+  '<mrow><mtext>a</mtext><mpadded height="0em" voffset="0em">' +
+  '<mspace mathbackground="black" width="1em" height="0.2em"></mspace></mpadded><mtext>b</mtext></mrow>');
+expectMath("\\raisebox{1%c\nem x}{q}",
+  '<mpadded voffset="1em"><mstyle scriptlevel="0" displaystyle="false">' +
+  "<mtext>q</mtext></mstyle></mpadded>");
+expectMath(String.raw`\texttt{a\verb|b c|d}`,
+  '<mtext mathvariant="monospace">ab\u00a0cd</mtext>');
+expectMath(String.raw`\texttt{a\verb*|b c|d}`,
+  '<mtext mathvariant="monospace">ab\u2423cd</mtext>');
+expectMath(String.raw`\texttt{a\verb|<>&|b}`,
+  '<mtext mathvariant="monospace">a&lt;&gt;&amp;b</mtext>');
+expectMath(String.raw`\texttt{\verb||}`,
+  '<mtext mathvariant="monospace"></mtext>');
+expectMath(String.raw`\begin{aligned}\hline\end{aligned}`,
+  '<menclose notation="left"><mtable scriptlevel="0" displaystyle="true">' +
+  '<mtr><mtd style="text-align:right;text-align:-webkit-right;padding-inline:0.5em 0">' +
+  "</mtd></mtr></mtable></menclose>");
+expectMath(String.raw`\begin{gathered}\hline%c` + "\n" + String.raw`\end{gathered}`,
+  '<menclose notation="left"><mtable scriptlevel="0" displaystyle="true">' +
+  "<mtr><mtd></mtd></mtr></mtable></menclose>", { displayMode: true });
+expectError("\\textcolor{%c\n}{x}", 'Invalid color ""', 11);
+expectError(String.raw`\kern{\char49em}`, "Expected a length with a unit", 5);
+expectError(String.raw`\rule[1zz]{1em}{2pt}`, 'Invalid length unit "zz"', 6);
+expectError(String.raw`\texttt{\verb|b`,
+  "\\verb ended by end of line instead of matching delimiter", 8);
+
 const internalSymbolNames = [
   "@gvertneqq", "@lvertneqq", "@ngeqq", "@ngeqslant", "@nleqq", "@nleqslant",
   "@not", "@nshortmid", "@nshortparallel", "@nsubseteqq", "@nsupseteqq",
@@ -9334,6 +9375,163 @@ tableRowBreakErrorParityCases.push(
   ["\\text{a\\crcr b}", false],
 );
 
+const colorCommentRenderParityCases = [];
+{
+  const colors = [
+    "%c\nred", "re%c\nd", "red%c\n", "%c\n#abc", "#a%c\nbc", "#aabb%c\ncc",
+    "#aabbcc%c\ndd", "%c\nblue%c\n", "AABB%c\nCC", "red%c\r\n", "%c\n#abcd",
+  ];
+  const contexts = [
+    (c) => `\\textcolor{${c}}{x+y}`,
+    (c) => `\\color{${c}}x+y`,
+    (c) => `\\color{${c}}{x+y}a`,
+    (c) => `\\colorbox{${c}}{a b}`,
+    (c) => `\\fcolorbox{${c}}{blue}{x}`,
+    (c) => `\\fcolorbox{red}{${c}}{x}`,
+    (c) => `{\\color{${c}}a}b`,
+    (c) => `\\frac{\\textcolor{${c}}{x}}{2}`,
+    (c) => `x^{\\textcolor{${c}}{y}}`,
+    (c) => `\\operatorname{\\textcolor{${c}}{x}y}`,
+    (c) => `\\text{a\\textcolor{${c}}{b}c}`,
+    (c) => `\\textbf{a\\textcolor{${c}}{b}c}`,
+    (c) => `\\texttt{a\\color{${c}}b c}`,
+    (c) => `\\text{a\\color{${c}}b c}`,
+    (c) => `\\begin{matrix}\\textcolor{${c}}{x}&y\\end{matrix}`,
+  ];
+  for (const color of colors) for (const context of contexts) {
+    colorCommentRenderParityCases.push(context(color));
+  }
+}
+
+const colorCommentErrorParityCases = [
+  "\\textcolor{%c\n}{x}", "\\textcolor{re%c\n d}{x}", "\\textcolor{red%c\n",
+  "\\color{%c\n}x", "\\colorbox{%c\n}{x}", "\\fcolorbox{%c\n}{blue}{x}",
+  "\\fcolorbox{red}{%c\n}{x}", "\\text{a\\textcolor{%c\n}{b}c}",
+  "\\textcolor{rgb%c\n(1,2,3)}{x}", "\\textcolor{#a%c\nzz}{x}",
+  "\\textcolor{red!%c\n}{x}", "\\textcolor{{red}%c\n}{x}",
+  "\\color{%c\n}", "\\textcolor{gr%c\reen}{x}",
+  "\\text{a\\textcolor{gr%c\reen}{b}c}", "\\colorbox{gr%c\reen}{a b}",
+  "\\fcolorbox{red}{gr%c\reen}{x}", "\\text{a\\color{gr%c\reen}b c}",
+];
+
+const bracedLengthRenderParityCases = [];
+{
+  const sizes = [
+    "1%c\nem", "1em%c\n", "1em x", "{{1em}}", "1ptx", "\\relax1em", "1em\\relax",
+    "{\\relax1em}", "\\relax 1em", "1%c\nem%c\n", "%c\n1em", "1.2.3em", "..5em",
+    "1em%c\nx",
+  ];
+  for (const command of ["\\kern", "\\mkern", "\\hskip", "\\mskip"]) {
+    for (const size of sizes) {
+      bracedLengthRenderParityCases.push(
+        `${command}{${size}}x`, `a${command}{${size}}b`,
+        `\\frac{${command}{${size}}}{2}`, `x^{${command}{${size}}}`,
+        `\\text{a ${command}{${size}} b}`,
+      );
+    }
+  }
+  for (const [width, height] of [
+    ["", "1ptx"], ["1em x", "2pt"], ["{{1em}}", "1pt%c\n"], ["\\relax1em", "2pt"],
+    ["1%c\nem", "2pt"], ["1pt", "1em%c\n"], ["1.2.3pt", "2pt"], ["", "1pt%c\n"],
+    ["1em", ""], ["1%c\nem", "1%c\npt"], ["..5pt", "2pt"],
+  ]) {
+    bracedLengthRenderParityCases.push(
+      `\\rule{${width}}{${height}}x`, `a\\rule{${width}}{${height}}b`,
+      `\\text{a\\rule{${width}}{${height}}b}`,
+    );
+  }
+  for (const shift of [
+    "1ptx", "1em x", "{{1pt}}", "{\\relax1pt}", "\\relax1pt", "1%c\npt",
+    "1.2.3pt", "..5pt", "1pt%c\n",
+  ]) {
+    bracedLengthRenderParityCases.push(
+      `\\rule[${shift}]{1em}{2pt}`, `\\rule[${shift}]{1em}{2pt}x`,
+      `\\text{a\\rule[${shift}]{1em}{2pt}b}`,
+    );
+  }
+  for (const dy of [
+    "1em x", "{{1em}}", "1ptx", "1%c\nem", "1em%c\n", "\\relax1em",
+    "1em\\relax", "{\\relax1em}", "1.2.3em", "..5em", "%c\n1em",
+  ]) {
+    bracedLengthRenderParityCases.push(
+      `\\raisebox{${dy}}{x}`, `\\raisebox{${dy}}{x}^2`,
+      `\\text{a\\raisebox{${dy}}{b}c}`, `\\frac{\\raisebox{${dy}}{x}}{2}`,
+    );
+  }
+  bracedLengthRenderParityCases.push(
+    "\\kern{}", "\\kern{%c\n}", "\\mkern{%c\n}", "\\hskip{%c\n}", "\\mskip{%c\n}",
+  );
+}
+
+const bracedLengthErrorParityCases = [
+  "\\kern{ }", "\\kern{1zz}", "\\kern{1}", "\\kern", "\\kern{1em",
+  "\\mkern{ }", "\\mkern{1zz}", "\\hskip{ }", "\\hskip{1zz}",
+  "\\mskip{ }", "\\mskip{1zz}", "\\kern{\\char49em}", "\\kern{\\text{zz}}",
+  "\\rule{ }{1pt}", "\\rule{1pt}{ }", "\\rule[]{1pt}{2pt}", "\\rule[ ]{1pt}{2pt}",
+  "\\rule[1zz]{1em}{2pt}", "\\rule{\\char49em}{}", "\\rule{1pt}{1zz}",
+  "\\rule{1pt}{2pt", "\\rule[1pt{1em}{2pt}", "\\rule[1pt",
+  "\\raisebox{ }{x}", "\\raisebox{1zz}{x}", "\\raisebox{\\char49em}{x}",
+  "\\raisebox{1em}", "\\text{a\\kern{ }b}", "\\text{a\\rule{ }{1pt}b}",
+  "\\text{a\\raisebox{1zz}{b}c}",
+];
+
+const monospaceVerbRenderParityCases = [
+  "\\texttt{a\\verb|b c|d}", "\\texttt{a\\verb*|b c|d}", "\\texttt{x{}\\verb|a|y}",
+  "\\texttt{a\\verb|b c|d}^2", "\\frac{\\texttt{a\\verb|b|d}}{2}",
+  "\\text{a\\texttt{b\\verb|c|d}e}", "\\textbf{\\texttt{a\\verb|b|d}}",
+  "\\texttt{a\\verb|b|d\\verb*|e f|g}", "\\texttt{\\verb||}",
+  "\\texttt{a\\verb|<>&|b}", "\\texttt{a\\verb|--|b}", "\\texttt{a\\verb|a{b}|d}",
+  "\\text{\\texttt{a\\verb|b|c}d}", "\\textbf{a\\texttt{b\\verb|c|d}e}",
+  "\\texttt{\\text{a}\\verb|b|}", "\\texttt{a\\verb+|x+|y}",
+  "\\texttt{\\verb|a b|}", "\\texttt{a  b\\verb|c  d|e}",
+  "\\texttt{a--b\\verb|c--d|e}", "\\texttt{a\\verb|b\\relax c|d}",
+  "\\texttt{a\\verb|b%c|d}", "\\texttt{\\verb|a|\\verb|b|}",
+  "\\texttt{\\verb||\\verb||}", "\\texttt{a\\verb||b}", "\\texttt{\\verb||b}",
+  "\\texttt{\\verb||\\verb*||}", "\\texttt{a\\verb||}",
+  "\\text{\\verb||}", "\\textbf{\\verb||}", "\\frac{\\texttt{\\verb||}}{2}",
+  "\\texttt{\\verb||}^2",
+];
+
+const monospaceVerbErrorParityCases = [
+  "\\texttt{\\verb}", "\\texttt{a\\verb|b", "\\texttt{a\\verb|b\nc|d}",
+  "\\texttt{\\verb*|b}",
+];
+
+const alignedRuleOnlyRenderParityCases = [];
+{
+  const bodies = [
+    "\\hline", "\\hline ", "\\hdashline", "\\hline\\hline", "\\hline\\hdashline",
+    "\\hline%c\n", "\\hline %c\n", "\\hline\\hline\\hline",
+  ];
+  for (const [env, arg, name] of [
+    ["aligned", "", "aligned"], ["gathered", "", "gathered"],
+    ["alignedat", "{1}", "alignedat"], ["alignedat", "{2}", "alignedat"],
+  ]) {
+    for (const body of bodies) {
+      alignedRuleOnlyRenderParityCases.push(`\\begin{${env}}${arg}${body}\\end{${name}}`);
+    }
+  }
+}
+
+const alignedRuleOnlyDisplayParityCases = [];
+{
+  const bodies = [
+    "\\hline", "\\hline ", "\\hdashline", "\\hline\\hline", "\\hline\\hdashline",
+    "\\hline%c\n", "\\hline %c\n", "\\hline\\hline\\hline",
+  ];
+  for (const [env, arg, name] of [
+    ["align", "", "align"], ["align*", "", "align*"],
+    ["gather", "", "gather"], ["gather*", "", "gather*"],
+    ["split", "", "split"], ["equation", "", "equation"],
+    ["equation*", "", "equation*"], ["alignat", "{1}", "alignat"],
+    ["alignat*", "{1}", "alignat*"],
+  ]) {
+    for (const body of bodies) {
+      alignedRuleOnlyDisplayParityCases.push(`\\begin{${env}}${arg}${body}\\end{${name}}`);
+    }
+  }
+}
+
 trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParityCases,
   ...rawUrlExpansionParityCases, ...trustBoundaryRenderParityCases, ...punctuationParityCases);
 errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases,
@@ -9366,10 +9564,14 @@ errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParit
   ...textBoxedArgumentErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...infixOperandErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...notOperatorFragmentErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
-  ...tableRowBreakErrorParityCases);
+  ...tableRowBreakErrorParityCases,
+  ...colorCommentErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...bracedLengthErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...monospaceVerbErrorParityCases.flatMap((source) => [[source, false], [source, true]]));
 displayParityCases.push(...textLigatureDisplayParityCases, ...tagInternalDisplayParityCases,
   ...expansionControlDisplayParityCases, ...macroBoundaryDisplayParityCases,
-  ...alignedatArgumentDisplayParityCases, ...tableRowBreakDisplayParityCases);
+  ...alignedatArgumentDisplayParityCases, ...tableRowBreakDisplayParityCases,
+  ...alignedRuleOnlyDisplayParityCases);
 
 const parityCases = [
   ...validSources,
@@ -9456,6 +9658,10 @@ const parityCases = [
   ...infixOperandRenderParityCases,
   ...notOperatorFragmentRenderParityCases,
   ...tableRowBreakRenderParityCases,
+  ...colorCommentRenderParityCases,
+  ...bracedLengthRenderParityCases,
+  ...monospaceVerbRenderParityCases,
+  ...alignedRuleOnlyRenderParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,

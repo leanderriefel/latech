@@ -1252,7 +1252,6 @@ function mergeTextItems(items: readonly TextItem[]): TextItem[] {
   const merged: TextItem[] = [];
   for (const item of items) {
     if (item.kind === "text") {
-      if (!item.text) continue;
       const previous = merged[merged.length - 1];
       if (previous?.kind === "text" && previous.variant === item.variant) {
         previous.text += item.text;
@@ -6536,19 +6535,83 @@ class Parser {
     return '<mspace linebreak="newline"' + (size ?? "") + "></mspace>";
   }
 
+  private scanBracedLength(start: number): { raw: string; end: number } | undefined {
+    const { source } = this;
+    let p = start;
+    let depth = 1;
+    let raw = "";
+    while (p < source.length) {
+      const code = source.charCodeAt(p);
+      if (code === Code.Percent) {
+        p++;
+        while (p < source.length) {
+          const next = source.charCodeAt(p);
+          p++;
+          if (next === Code.LineFeed) break;
+        }
+        continue;
+      }
+      if (isSpace(code) || code === TEXT_SPACE_MARKER_CODE) {
+        do {
+          p++;
+        } while (p < source.length && (isSpace(source.charCodeAt(p)) ||
+          source.charCodeAt(p) === TEXT_SPACE_MARKER_CODE));
+        raw += " ";
+        continue;
+      }
+      if (code === Code.OpenBrace) {
+        depth++;
+        raw += "{";
+        p++;
+        continue;
+      }
+      if (code === Code.CloseBrace) {
+        p++;
+        depth--;
+        if (depth === 0) return { raw, end: p };
+        raw += "}";
+        continue;
+      }
+      const point = source.codePointAt(p)!;
+      const character = String.fromCodePoint(point);
+      raw += character;
+      p += character.length;
+    }
+    return undefined;
+  }
+
+  private lengthFromBracedText(raw: string, position: number): MathLength {
+    if (/\\char(?![a-zA-Z@])/.test(raw)) return this.lengthFromLiteral(raw, position);
+    const normalized = raw.replace(/\\relax(?![a-zA-Z@])/g, "");
+    const match = /([-+]?) *(\d+(?:\.\d*)?|\.\d+) *([a-z]{2})/.exec(normalized);
+    if (!match) throw new ParseError("Expected a length with a unit", position);
+    const unit = match[3]!;
+    if (lengthUnits[unit] === undefined && unit !== "mu") {
+      throw new ParseError("Invalid length unit " + JSON.stringify(unit), position);
+    }
+    return { number: Number((match[1] ?? "") + match[2]!), unit };
+  }
+
   private readLength(requireBraces: boolean, allowBlank = false): MathLength {
     const start = this.position;
     let code = this.source.charCodeAt(this.position);
     if (!(code > Code.Percent) || code === TEXT_SPACE_MARKER_CODE) code = this.skipSpace();
     if (code === Code.OpenBrace) {
       this.position++;
-      const contentStart = this.position;
-      const end = this.source.indexOf("}", contentStart);
-      if (end < 0) throw new ParseError("Expected } after a length", this.source.length);
-      this.position = end + 1;
-      const raw = this.source.slice(contentStart, end);
-      if (allowBlank && raw === "") return { number: 0, unit: "pt" };
-      return this.lengthFromLiteral(raw, start);
+      if (requireBraces) {
+        const contentStart = this.position;
+        const end = this.source.indexOf("}", contentStart);
+        if (end < 0) throw new ParseError("Expected } after a length", this.source.length);
+        this.position = end + 1;
+        const raw = this.source.slice(contentStart, end);
+        if (allowBlank && raw === "") return { number: 0, unit: "pt" };
+        return this.lengthFromLiteral(raw, start);
+      }
+      const scan = this.scanBracedLength(this.position);
+      if (scan === undefined) throw new ParseError("Expected } after a length", this.source.length);
+      this.position = scan.end;
+      if (allowBlank && scan.raw === "") return { number: 0, unit: "pt" };
+      return this.lengthFromBracedText(scan.raw, start);
     }
     if (requireBraces) throw new ParseError("Expected a braced length", this.position);
     const match = /^[ \t\r\n\uE008]*([-+]?)[ \t\r\n\uE008]*(\d+(?:\.\d*)?|\.\d+)[ \t\r\n\uE008]*([a-z]{2})[ \t\r\n\uE008]*/
@@ -6579,7 +6642,7 @@ class Parser {
     return length.number * lengthUnits[length.unit]! * lengthScale(this.spacingStyle ?? style);
   }
 
-  private readVerb(start: number): string {
+  private readVerbBody(start: number): string {
     const { source } = this;
     let star = false;
     if (source.charCodeAt(this.position) === Code.Star) {
@@ -6605,10 +6668,13 @@ class Parser {
       source.charCodeAt(end) === Code.CarriageReturn) {
       throw new ParseError("\\verb ended by end of line instead of matching delimiter", start);
     }
-    let body = source.slice(contentStart, end);
+    const body = source.slice(contentStart, end);
     this.position = end + delimiter.length;
-    body = star ? body.replace(/ /g, "\u2423") : body.replace(/ /g, "\u00a0");
-    return '<mtext mathvariant="monospace">' + escapeText(body) + "</mtext>";
+    return star ? body.replace(/ /g, "\u2423") : body.replace(/ /g, "\u00a0");
+  }
+
+  private readVerb(start: number): string {
+    return '<mtext mathvariant="monospace">' + escapeText(this.readVerbBody(start)) + "</mtext>";
   }
 
   private readColor(): string {
@@ -6618,22 +6684,33 @@ class Parser {
       const { source } = this;
       const start = this.position;
       let end = start;
+      let raw = "";
       while (end < source.length) {
         const current = source.charCodeAt(end);
-        if (current === Code.CloseBrace) break;
+        if (current === Code.Percent) {
+          end++;
+          while (end < source.length) {
+            const next = source.charCodeAt(end);
+            end++;
+            if (next === Code.LineFeed) break;
+          }
+          continue;
+        }
+        if (current === Code.CloseBrace) {
+          this.position = end + 1;
+          const match = /^(#[a-f0-9]{3,4}|#[a-f0-9]{6}|#[a-f0-9]{8}|[a-f0-9]{6}|[a-z]+)$/i.exec(raw);
+          if (!match) throw new ParseError("Invalid color " + JSON.stringify(raw), start);
+          let color = match[0];
+          if (/^[0-9a-f]{6}$/i.test(color)) color = "#" + color;
+          return color;
+        }
         if (current === Code.OpenBrace || current === Code.Backslash) {
           throw new ParseError("Invalid color", start);
         }
+        raw += source[end]!;
         end++;
       }
-      if (end >= source.length) throw new ParseError("Expected } after a color", end);
-      const raw = source.slice(start, end);
-      this.position = end + 1;
-      const match = /^(#[a-f0-9]{3,4}|#[a-f0-9]{6}|#[a-f0-9]{8}|[a-f0-9]{6}|[a-z]+)$/i.exec(raw);
-      if (!match) throw new ParseError("Invalid color " + JSON.stringify(raw), start);
-      let color = match[0];
-      if (/^[0-9a-f]{6}$/i.test(color)) color = "#" + color;
-      return color;
+      throw new ParseError("Expected } after a color", end);
     }
     if (code === End.Source || code === Code.CloseBrace) {
       throw new ParseError("Expected a braced color", this.position);
@@ -7247,6 +7324,52 @@ class Parser {
     return "";
   }
 
+  private scanBracketedLength(start: number): { raw: string; end: number } | undefined {
+    const { source } = this;
+    let p = start;
+    let depth = 0;
+    let raw = "";
+    while (p < source.length) {
+      const code = source.charCodeAt(p);
+      if (code === Code.Percent) {
+        p++;
+        while (p < source.length) {
+          const next = source.charCodeAt(p);
+          p++;
+          if (next === Code.LineFeed) break;
+        }
+        continue;
+      }
+      if (isSpace(code) || code === TEXT_SPACE_MARKER_CODE) {
+        do {
+          p++;
+        } while (p < source.length && (isSpace(source.charCodeAt(p)) ||
+          source.charCodeAt(p) === TEXT_SPACE_MARKER_CODE));
+        raw += " ";
+        continue;
+      }
+      if (code === Code.OpenBrace) {
+        depth++;
+        raw += "{";
+        p++;
+        continue;
+      }
+      if (code === Code.CloseBrace) {
+        if (depth === 0) return undefined;
+        depth--;
+        raw += "}";
+        p++;
+        continue;
+      }
+      if (code === Code.CloseBracket && depth === 0) return { raw, end: p + 1 };
+      const point = source.codePointAt(p)!;
+      const character = String.fromCodePoint(point);
+      raw += character;
+      p += character.length;
+    }
+    return undefined;
+  }
+
   private readRuleMarkup(style: MathStyle): string {
     let shift: MathLength | undefined;
     const first = this.skipSpace();
@@ -7262,10 +7385,10 @@ class Parser {
     if (first === Code.OpenBracket) {
       this.position++;
       const startPosition = this.position;
-      const end = this.source.indexOf("]", startPosition);
-      if (end < 0) throw new ParseError("Expected ] after a rule shift", this.source.length);
-      shift = this.lengthFromLiteral(this.source.slice(startPosition, end), startPosition);
-      this.position = end + 1;
+      const scan = this.scanBracketedLength(startPosition);
+      if (scan === undefined) throw new ParseError("Expected ] after a rule shift", this.source.length);
+      shift = this.lengthFromBracedText(scan.raw, startPosition);
+      this.position = scan.end;
     }
     const width = this.readLength(false, true);
     const height = this.readLength(false, true);
@@ -7677,7 +7800,8 @@ class Parser {
         tagContext.notag = false;
       }
       if (!closesTable || hasCell ||
-        (rowCount === 0 && environment.emptySingleRow) || (closesTable && tagged)) {
+        (rows.every((entry) => typeof entry !== "string") && environment.emptySingleRow) ||
+        (closesTable && tagged)) {
         const trOpen = alignedAt && rowCount > 0 ? '<mtr style="border-top:0.3em solid transparent">' : "<mtr>";
         const open = trOpen + (tagged ? TAG_GLUE : "");
         const close = (tagged ? TAG_GLUE + TAG_NUMBER : "") + "</mtr>";
@@ -8896,13 +9020,17 @@ class Parser {
           while (isSpace(source.charCodeAt(this.position))) this.position++;
           continue;
         }
-        if (name === "verb") {
-          flushDirect();
-          const markup = this.readVerb(start);
-          items.push({ kind: "markup", markup });
-          complex = true;
-          continue;
+      if (name === "verb") {
+        flushDirect();
+        if (variant === "monospace") {
+          const verb = this.readVerbBody(start);
+          items.push({ kind: "text", text: escapeText(verb), variant });
+        } else {
+          items.push({ kind: "markup", markup: this.readVerb(start) });
         }
+        complex = true;
+        continue;
+      }
         if (name === "@char") {
           const character = String.fromCodePoint(this.readAttCharCode());
           complex = true;
