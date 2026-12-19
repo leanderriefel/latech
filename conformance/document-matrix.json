@@ -686,7 +686,7 @@
           "embedded serif font."
         ],
         "geometry": {"page_size_pt": [612.0, 792.0]},
-        "sha256": "902ac04cff1a9c53ed621b8e9399439af59e65a3b6fd029f6395368582d5d467",
+        "sha256": "4f8553ace314f4e012c6ab32062db55231d3274b19e784be6d0a5391e30b31f9",
         "fonts_embedded": true
       }
     },
@@ -705,7 +705,7 @@
           "Western Latin text"
         ],
         "geometry": {"page_size_pt": [595.276, 841.89]},
-        "sha256": "892c190288851867a532236cdedd0ceb2fb3fcb1c5fde992a5630b68993a11fd",
+        "sha256": "54a2d8a10d57ed030ffa3b8689591deb384a5e58f4b2c1115181a0522be9cbc8",
         "fonts_embedded": true
       }
     },
@@ -724,7 +724,7 @@
           "Shared mathematical layout"
         ],
         "geometry": {"page_size_pt": [595.276, 841.89]},
-        "sha256": "2050c6600cb60d8de0e55f2a2b6918c5adba0e47bd43ed8b078f2a1c0f8267d2",
+        "sha256": "867dbc32ff8f97312571da2fb23202e9ff3e4b849e6518f4c61cafa21128e77e",
         "fonts_embedded": true
       }
     },
@@ -743,7 +743,7 @@
           "Research class loaded."
         ],
         "geometry": {"page_size_pt": [595.276, 841.89]},
-        "sha256": "720f1d0fc2d1de0e60bf2e3c84ad6899534f437ca8fc7c2730b548ccb5643069",
+        "sha256": "182f89269431e56e78d6a7b6764eb6c0a59dfd0f3faed72a85f5a718adff3b48",
         "fonts_embedded": true
       }
     },
@@ -763,7 +763,7 @@
           "Matrices and alignment"
         ],
         "geometry": {"page_size_pt": [612.0, 792.0]},
-        "sha256": "f0d8fac1e065d357f6a488900d706ffe6d9c4272193dc6129e86af01f0f0f49f",
+        "sha256": "3a6d449e93da4457da80a9cd63881c0aa182c42a23aa41b1a65554021d1c3d6c",
         "fonts_embedded": true
       }
     },
