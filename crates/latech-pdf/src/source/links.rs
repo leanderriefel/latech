@@ -75,6 +75,7 @@ pub(super) fn append(
                     PdfLinkTarget::GoToRemote(remote) => {
                         LinkTarget::GoToRemote(RemoteTarget::from_core(remote))
                     }
+                    PdfLinkTarget::ActionObject(source) => LinkTarget::ActionObject(*source),
                     PdfLinkTarget::Uri(uri) => LinkTarget::Uri(uri.to_vec()),
                     PdfLinkTarget::Viewer(action) => LinkTarget::Viewer(*action),
                 };

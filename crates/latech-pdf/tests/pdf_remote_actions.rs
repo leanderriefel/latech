@@ -1,6 +1,6 @@
 use latech_core::{
-    PdfLinkTarget, PdfOutline, PdfOutlineTarget, PdfRemoteDestination, ShippedPage, ShippedPdfMark,
-    TexEngine, TexInputMode,
+    PdfLinkTarget, PdfOutline, PdfOutlineTarget, PdfRemoteDestination, PdfRemoteFile, ShippedPage,
+    ShippedPdfMark, TexEngine, TexInputMode,
 };
 use latech_pdf::execute_source;
 
@@ -102,7 +102,7 @@ fn remote_file_goto_actions_emit_goto_r_links_and_outlines() {
     let PdfLinkTarget::GoToRemote(remote) = &links[0].target else {
         panic!("expected remote link");
     };
-    assert_eq!(remote.file.as_ref(), b"f.pdf");
+    assert!(matches!(&remote.file, PdfRemoteFile::Direct(file) if file.as_ref() == b"f.pdf"));
     assert!(matches!(
         &remote.destination,
         PdfRemoteDestination::Named(name) if name.as_ref() == b"remote dest"
@@ -113,7 +113,7 @@ fn remote_file_goto_actions_emit_goto_r_links_and_outlines() {
     let PdfLinkTarget::GoToRemote(remote) = &links[1].target else {
         panic!("expected remote link");
     };
-    assert_eq!(remote.file.as_ref(), b"g.pdf");
+    assert!(matches!(&remote.file, PdfRemoteFile::Direct(file) if file.as_ref() == b"g.pdf"));
     assert!(matches!(
         &remote.destination,
         PdfRemoteDestination::Named(name) if name.as_ref() == b"remote dest"
@@ -126,7 +126,7 @@ fn remote_file_goto_actions_emit_goto_r_links_and_outlines() {
     let PdfLinkTarget::GoToRemote(remote) = &links[2].target else {
         panic!("expected remote link");
     };
-    assert_eq!(remote.file.as_ref(), b"h.pdf");
+    assert!(matches!(&remote.file, PdfRemoteFile::Direct(file) if file.as_ref() == b"h.pdf"));
     assert!(matches!(
         &remote.destination,
         PdfRemoteDestination::Page { index: 1, view } if view.encoded() == b"/XYZ 10 20 null"
@@ -139,7 +139,7 @@ fn remote_file_goto_actions_emit_goto_r_links_and_outlines() {
     let PdfLinkTarget::GoToRemote(remote) = &links[3].target else {
         panic!("expected remote user action");
     };
-    assert_eq!(remote.file.as_ref(), b"legacy.pdf");
+    assert!(matches!(&remote.file, PdfRemoteFile::Direct(file) if file.as_ref() == b"legacy.pdf"));
     assert!(matches!(
         &remote.destination,
         PdfRemoteDestination::Named(name) if name.as_ref() == b"legacy dest"
@@ -154,7 +154,7 @@ fn remote_file_goto_actions_emit_goto_r_links_and_outlines() {
     let PdfLinkTarget::GoToRemote(remote) = &links[4].target else {
         panic!("expected remote attribute action");
     };
-    assert_eq!(remote.file.as_ref(), b"attr.pdf");
+    assert!(matches!(&remote.file, PdfRemoteFile::Direct(file) if file.as_ref() == b"attr.pdf"));
     assert!(matches!(
         &remote.destination,
         PdfRemoteDestination::Page { index: 0, view } if view.encoded() == b"/Fit"
@@ -166,7 +166,7 @@ fn remote_file_goto_actions_emit_goto_r_links_and_outlines() {
     let PdfOutlineTarget::Remote(remote) = &execution.outlines[0].target else {
         panic!("expected remote outline");
     };
-    assert_eq!(remote.file.as_ref(), b"f.pdf");
+    assert!(matches!(&remote.file, PdfRemoteFile::Direct(file) if file.as_ref() == b"f.pdf"));
     assert!(matches!(
         &remote.destination,
         PdfRemoteDestination::Named(name) if name.as_ref() == b"odest"
@@ -323,4 +323,273 @@ fn remote_actions_are_independent_of_local_destinations() {
     let text = String::from_utf8_lossy(&pdf);
     assert!(!text.contains("/Dests"), "{text}");
     assert!(text.contains("/Type /Outlines"), "{text}");
+}
+
+fn render_error(source: &str) -> String {
+    let mut engine = engine(source);
+    let mut job = execute_source(&mut engine)
+        .map_err(|error| error.error.message)
+        .unwrap_or_else(|message| panic!("expected render failure, executed: {message}"));
+    job.pages
+        .render(&[], Default::default())
+        .expect_err("expected render failure")
+}
+
+fn parse_pdf_objects(pdf: &[u8]) -> std::collections::BTreeMap<u32, String> {
+    let text = String::from_utf8_lossy(pdf);
+    let mut objects = std::collections::BTreeMap::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let Some(id) = line
+            .strip_suffix(" 0 obj")
+            .and_then(|id| id.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let mut body = String::new();
+        for line in lines.by_ref() {
+            if line == "endobj" {
+                break;
+            }
+            body.push_str(line);
+            body.push('\n');
+        }
+        objects.insert(id, body);
+    }
+    objects
+}
+
+fn reference_at(body: &str, marker: &str) -> u32 {
+    let rest = body
+        .split_once(marker)
+        .unwrap_or_else(|| panic!("missing {marker:?} in {body}"))
+        .1
+        .trim_start();
+    let digits = rest
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(rest.len());
+    let id = rest[..digits].parse().expect("PDF reference number");
+    assert!(rest[digits..].trim_start().starts_with("0 R"), "{body}");
+    id
+}
+
+#[test]
+fn indirect_actions_and_filespec_references_emit_relocated_remote_links() {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\def\space{ }
+\pdfobj reserveobjnum \edef\fileobj{\the\pdflastobj}
+\pdfobj reserveobjnum \edef\actionobj{\the\pdflastobj}
+\immediate\pdfobj useobjnum \fileobj {<< /Type /Filespec /AFRelationship /Unspecified /F (other.pdf) /UF <FEFF006F0074006800650072002E007000640066> >>}
+\immediate\pdfobj useobjnum \actionobj {<< /Type /Action /S /GoToR /F \fileobj\space 0 R /D [0 /Fit] >>}
+\shipout\hbox{%
+  \pdfstartlink attr{/Subtype /Link /Border [0 0 1] /H /I /C [.4 .4 .6]
+    /Contents (other file) /A \actionobj\space 0 R /StructParent 7} user{}
+    \vrule width 20pt height 8pt depth 0pt\pdfendlink
+  \pdfstartlink attr{/Border [0 0 1]}
+    user{/Subtype /Link /A \actionobj\space 0 R /F 4}
+    \vrule width 20pt height 8pt depth 0pt\pdfendlink
+  \pdfstartlink attr{/A << /Type /Action /S /GoToR /F \fileobj\space 0 R
+    /D [1 /Fit] /NewWindow true >>} user{}
+    \vrule width 20pt height 8pt depth 0pt\pdfendlink}
+\end";
+    let execution = execute(source);
+    assert!(
+        execution.warnings.is_empty(),
+        "unexpected warnings: {:?}",
+        execution.warnings
+    );
+    let links: Vec<_> = execution.pages[0]
+        .pdf_marks()
+        .iter()
+        .filter_map(|mark| match mark {
+            ShippedPdfMark::Link { link, .. } => Some(link),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(links.len(), 3);
+    let PdfLinkTarget::ActionObject(action_source) = links[0].target else {
+        panic!("expected indirect action attribute");
+    };
+    let PdfLinkTarget::ActionObject(user_action_source) = links[1].target else {
+        panic!("expected indirect user action");
+    };
+    assert_eq!(action_source, user_action_source);
+    assert_eq!(links[0].struct_parent, Some(7));
+    assert_eq!(links[1].flags, Some(4));
+    let PdfLinkTarget::GoToRemote(remote) = &links[2].target else {
+        panic!("expected direct remote action with FileSpec reference");
+    };
+    let PdfRemoteFile::Object(file_source) = &remote.file else {
+        panic!("expected indirect FileSpec reference");
+    };
+    assert!(matches!(
+        &remote.destination,
+        PdfRemoteDestination::Page { index: 1, view } if view.encoded() == b"/Fit"
+    ));
+    assert_eq!(remote.new_window, Some(true));
+
+    let pdf = render(source);
+    let objects = parse_pdf_objects(&pdf);
+    let annotations: Vec<&String> = objects
+        .values()
+        .filter(|body| body.contains("/Type /Annot /Subtype /Link"))
+        .collect();
+    assert_eq!(annotations.len(), 3, "{objects:?}");
+    let attribute_action = reference_at(annotations[0], " /A ");
+    assert_eq!(reference_at(annotations[1], " /A "), attribute_action);
+    let action = &objects[&attribute_action];
+    assert!(action.contains("/Type /Action"), "{action}");
+    assert!(action.contains("/S /GoToR"), "{action}");
+    assert!(action.contains("/D [0 /Fit]"), "{action}");
+    let file = reference_at(action, " /F ");
+    let filespec = &objects[&file];
+    assert!(filespec.contains("/Type /Filespec"), "{filespec}");
+    assert!(filespec.contains("/F <6F746865722E706466>"), "{filespec}");
+    assert!(
+        annotations[2].contains(&format!(" /F {file} 0 R ")),
+        "{}",
+        annotations[2]
+    );
+    assert!(annotations[2].contains("/D [1 /Fit]"), "{}", annotations[2]);
+    assert!(
+        annotations[2].contains("/NewWindow true"),
+        "{}",
+        annotations[2]
+    );
+    assert_eq!(
+        annotations[0].matches("/A ").count(),
+        1,
+        "{}",
+        annotations[0]
+    );
+    assert_eq!(
+        annotations[1].matches("/A ").count(),
+        1,
+        "{}",
+        annotations[1]
+    );
+    assert!(*file_source > 0);
+}
+
+#[test]
+fn indirect_actions_validate_references_and_filespec_objects() {
+    let base = "\\catcode123=1 \\catcode125=2 \\pdfoutput=1 \\pdfcompresslevel=0 \\pdfobjcompresslevel=0\n\\def\\space{ }\n";
+    for (body, expected) in [
+        (
+            r"\shipout\hbox{\pdfstartlink attr{/A 1 1 R} user{}\vrule width 1pt\pdfendlink}",
+            "PDF link action reference requires generation zero",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink user{/Subtype /Link /A 1 1 R}\vrule width 1pt\pdfendlink}",
+            "PDF user action reference requires generation zero",
+        ),
+        (
+            r"\shipout\hbox{\pdfstartlink attr{/A << /S /GoToR /F 1 1 R /D [0 /Fit] >>} user{}\vrule width 1pt\pdfendlink}",
+            "PDF GoToR action /F reference requires generation zero",
+        ),
+    ] {
+        let source = format!("{base}{body}\\end");
+        let error = execution_error(&source);
+        assert!(error.contains(expected), "{body}: {error}");
+    }
+
+    let dangling = format!(
+        "{base}\\shipout\\hbox{{\\pdfstartlink attr{{/A 99 0 R}} user{{}}\\vrule width 1pt\\pdfendlink}}\\end"
+    );
+    let error = render_error(&dangling);
+    assert!(
+        error.contains("PDF action reference 99 0 R")
+            && error.contains("no emitted source PDF object"),
+        "{error}"
+    );
+
+    let not_dictionary = format!(
+        r"{base}\pdfobj reserveobjnum \edef\action{{\the\pdflastobj}}
+\immediate\pdfobj useobjnum \action {{42}}
+\shipout\hbox{{\pdfstartlink attr{{/A \action\space 0 R}} user{{}}\vrule width 1pt\pdfendlink}}
+\end"
+    );
+    let error = render_error(&not_dictionary);
+    assert!(
+        error.contains("PDF action reference") && error.contains("requires a dictionary"),
+        "{error}"
+    );
+
+    let wrong_action = format!(
+        r"{base}\pdfobj reserveobjnum \edef\action{{\the\pdflastobj}}
+\immediate\pdfobj useobjnum \action {{<< /Type /Action /S /URI /URI (https://example.com/) >>}}
+\shipout\hbox{{\pdfstartlink attr{{/A \action\space 0 R}} user{{}}\vrule width 1pt\pdfendlink}}
+\end"
+    );
+    let error = render_error(&wrong_action);
+    assert!(
+        error.contains("PDF action reference") && error.contains("requires a /GoToR action"),
+        "{error}"
+    );
+
+    let missing_destination = format!(
+        r"{base}\pdfobj reserveobjnum \edef\action{{\the\pdflastobj}}
+\immediate\pdfobj useobjnum \action {{<< /Type /Action /S /GoToR /F (other.pdf) >>}}
+\shipout\hbox{{\pdfstartlink attr{{/A \action\space 0 R}} user{{}}\vrule width 1pt\pdfendlink}}
+\end"
+    );
+    let error = render_error(&missing_destination);
+    assert!(
+        error.contains("PDF action reference") && error.contains("requires a destination /D"),
+        "{error}"
+    );
+
+    for (file_body, expected) in [
+        (
+            r"<< /Type /Action /F (other.pdf) >>",
+            "PDF FileSpec object /Type requires /Filespec",
+        ),
+        (
+            r"<< /Type /Filespec /F () >>",
+            "PDF FileSpec object requires a non-empty file string /F",
+        ),
+        (
+            r"<< /Type /Filespec >>",
+            "PDF FileSpec object requires a non-empty file string /F",
+        ),
+    ] {
+        let indirect_file = format!(
+            r"{base}\pdfobj reserveobjnum \edef\fileobj{{\the\pdflastobj}}
+\pdfobj reserveobjnum \edef\actionobj{{\the\pdflastobj}}
+\immediate\pdfobj useobjnum \fileobj {{{file_body}}}
+\immediate\pdfobj useobjnum \actionobj {{<< /Type /Action /S /GoToR /F \fileobj\space 0 R /D [0 /Fit] >>}}
+\shipout\hbox{{\pdfstartlink attr{{/A \actionobj\space 0 R}} user{{}}\vrule width 1pt\pdfendlink}}
+\end"
+        );
+        let error = render_error(&indirect_file);
+        assert!(
+            error.contains("PDF FileSpec reference") && error.contains(expected),
+            "{error}"
+        );
+        let direct_file = format!(
+            r"{base}\pdfobj reserveobjnum \edef\fileobj{{\the\pdflastobj}}
+\immediate\pdfobj useobjnum \fileobj {{{file_body}}}
+\shipout\hbox{{\pdfstartlink attr{{/A << /Type /Action /S /GoToR /F \fileobj\space 0 R /D (dest) >>}} user{{}}\vrule width 1pt\pdfendlink}}
+\end"
+        );
+        let error = render_error(&direct_file);
+        assert!(
+            error.contains("PDF FileSpec reference") && error.contains(expected),
+            "{error}"
+        );
+    }
+
+    let missing_filespec = format!(
+        r"{base}\pdfobj reserveobjnum \edef\actionobj{{\the\pdflastobj}}
+\pdfobj reserveobjnum \edef\pageobj{{\the\pdflastobj}}
+\immediate\pdfobj useobjnum \actionobj {{<< /Type /Action /S /GoToR /F \pageobj\space 0 R /D [0 /Fit] >>}}
+\immediate\pdfobj useobjnum \pageobj {{42}}
+\shipout\hbox{{\pdfstartlink attr{{/A \actionobj\space 0 R}} user{{}}\vrule width 1pt\pdfendlink}}
+\end"
+    );
+    let error = render_error(&missing_filespec);
+    assert!(
+        error.contains("PDF FileSpec reference") && error.contains("requires a dictionary"),
+        "{error}"
+    );
 }

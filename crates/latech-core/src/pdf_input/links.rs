@@ -17,16 +17,24 @@ pub enum PdfLinkTarget {
     GoTo(Rc<[u8]>),
     GoToNumber(u32),
     GoToRemote(PdfRemoteTarget),
+    /// An indirect `/A <object> 0 R` reference validated by the PDF writer.
+    ActionObject(u32),
     Uri(Rc<[u8]>),
     Viewer(PdfViewerAction),
 }
 
 #[derive(Clone, Debug)]
 pub struct PdfRemoteTarget {
-    pub file: Rc<[u8]>,
+    pub file: PdfRemoteFile,
     pub destination: PdfRemoteDestination,
     pub new_window: Option<bool>,
     pub structure: Option<PdfRemoteStructureDestination>,
+}
+
+#[derive(Clone, Debug)]
+pub enum PdfRemoteFile {
+    Direct(Rc<[u8]>),
+    Object(u32),
 }
 
 #[derive(Clone, Debug)]
@@ -43,15 +51,16 @@ pub struct PdfRemoteStructureDestination {
 
 impl PdfRemoteTarget {
     pub(crate) fn payload_len(&self) -> usize {
-        self.file.len()
-            + match &self.destination {
-                PdfRemoteDestination::Named(name) => name.len(),
-                PdfRemoteDestination::Page { view, .. } => view.encoded().len() + 8,
-            }
-            + self.structure.as_ref().map_or(0, |structure| {
-                structure.id.len() + structure.view.encoded().len() + 4
-            })
-            + usize::from(self.new_window.is_some())
+        let file = match &self.file {
+            PdfRemoteFile::Direct(file) => file.len(),
+            PdfRemoteFile::Object(source) => format!("{source} 0 R").len(),
+        };
+        file + match &self.destination {
+            PdfRemoteDestination::Named(name) => name.len(),
+            PdfRemoteDestination::Page { view, .. } => view.encoded().len() + 8,
+        } + self.structure.as_ref().map_or(0, |structure| {
+            structure.id.len() + structure.view.encoded().len() + 4
+        }) + usize::from(self.new_window.is_some())
     }
 }
 
@@ -234,7 +243,13 @@ pub(crate) fn link_attributes(bytes: &[u8], budget: &mut Budget) -> PdfResult<Li
                 );
             }
             (b"A", Value::Dict(action)) => {
-                link.target = Some(action_target(action, budget)?);
+                link.target = Some(action_target(action)?);
+            }
+            (b"A", Value::Ref(reference)) => {
+                link.target = Some(PdfLinkTarget::ActionObject(source_object_ref(
+                    *reference,
+                    "PDF link action reference",
+                )?));
             }
             _ => {
                 return Err(format!(
@@ -280,14 +295,27 @@ pub(crate) fn user_action(
     {
         return Err("expected /Subtype /Link and /A in PDF user action".into());
     }
-    let action = annotation
-        .get(b"A")
-        .and_then(Value::dictionary)
-        .ok_or("missing /A dictionary in PDF user action")?;
-    Ok(Some((action_target(action, budget)?, flags)))
+    let target = match annotation.get(b"A") {
+        Some(Value::Dict(action)) => action_target(action)?,
+        Some(Value::Ref(reference)) => {
+            PdfLinkTarget::ActionObject(source_object_ref(*reference, "PDF user action reference")?)
+        }
+        _ => return Err("missing /A dictionary in PDF user action".into()),
+    };
+    Ok(Some((target, flags)))
 }
 
-fn action_target(action: &Dictionary<SourceRef>, _budget: &mut Budget) -> PdfResult<PdfLinkTarget> {
+fn source_object_ref(reference: SourceRef, label: &str) -> PdfResult<u32> {
+    if reference.generation != 0 {
+        return Err(format!("{label} requires generation zero"));
+    }
+    if reference.number == 0 {
+        return Err(format!("{label} must be positive"));
+    }
+    Ok(reference.number)
+}
+
+pub(super) fn action_target(action: &Dictionary<SourceRef>) -> PdfResult<PdfLinkTarget> {
     let has_type = match action.get(b"Type") {
         None => false,
         Some(Value::Name(name)) if name.as_ref() == b"Action" => true,
@@ -394,12 +422,19 @@ fn remote_action(action: &Dictionary<SourceRef>) -> PdfResult<PdfLinkTarget> {
     let mut destination = None;
     let mut new_window = None;
     let mut structure = None;
+    let mut has_s = false;
     for (key, value) in action.entries() {
         match (key.as_ref(), value) {
             (b"Type", Value::Name(name)) if name.as_ref() == b"Action" => {}
-            (b"S", Value::Name(name)) if name.as_ref() == b"GoToR" => {}
+            (b"S", Value::Name(name)) if name.as_ref() == b"GoToR" => has_s = true,
             (b"F", Value::String(name)) if !name.is_empty() => {
-                file = Some(Rc::clone(name));
+                file = Some(PdfRemoteFile::Direct(Rc::clone(name)));
+            }
+            (b"F", Value::Ref(reference)) => {
+                file = Some(PdfRemoteFile::Object(source_object_ref(
+                    *reference,
+                    "PDF GoToR action /F reference",
+                )?));
             }
             (b"D", Value::String(name)) if !name.is_empty() => {
                 destination = Some(PdfRemoteDestination::Named(Rc::clone(name)));
@@ -429,6 +464,9 @@ fn remote_action(action: &Dictionary<SourceRef>) -> PdfResult<PdfLinkTarget> {
                 ));
             }
         }
+    }
+    if !has_s {
+        return Err("unsupported or invalid PDF GoToR action".into());
     }
     let file = file.ok_or("PDF GoToR action requires a non-empty file string /F")?;
     let destination = destination.ok_or("PDF GoToR action requires a destination /D")?;

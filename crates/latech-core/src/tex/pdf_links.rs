@@ -4,7 +4,7 @@ use super::boxes::{BoxNode, SemanticMode};
 use super::{Key, Meaning, Primitive, TexEngine};
 use crate::pdf_input::links::{
     self, PdfDestinationKey, PdfLink, PdfLinkTarget, PdfOutlineTarget, PdfRemoteDestination,
-    PdfRemoteTarget,
+    PdfRemoteFile, PdfRemoteTarget,
 };
 use crate::{CompileError, Origin};
 use std::rc::Rc;
@@ -323,8 +323,8 @@ impl TexEngine<'_> {
             PdfLinkTarget::GoTo(name) => PdfOutlineTarget::Named(name),
             PdfLinkTarget::GoToNumber(number) => PdfOutlineTarget::Numeric(number),
             PdfLinkTarget::GoToRemote(remote) => PdfOutlineTarget::Remote(remote),
-            PdfLinkTarget::Uri(_) | PdfLinkTarget::Viewer(_) => {
-                unreachable!("goto actions never decode as URI or viewer actions")
+            PdfLinkTarget::ActionObject(_) | PdfLinkTarget::Uri(_) | PdfLinkTarget::Viewer(_) => {
+                unreachable!("goto actions never decode as indirect, URI or viewer actions")
             }
         };
         let count = if self.measurement_keyword("count", origin)? {
@@ -560,7 +560,7 @@ impl TexEngine<'_> {
         };
         Ok(ScannedGoto {
             target: PdfLinkTarget::GoToRemote(PdfRemoteTarget {
-                file,
+                file: PdfRemoteFile::Direct(file),
                 destination,
                 new_window,
                 structure: remote_structure,

@@ -1,6 +1,6 @@
 //! PDF values supplied by TeX, with references in the job's object namespace.
 use super::syntax::{Dictionary, Entry, SourceRef, Value};
-use super::{Budget, PdfResult, form, xref};
+use super::{Budget, PdfResult, form, links, xref};
 use crate::{Origin, PdfStreamCompression};
 use std::rc::Rc;
 
@@ -193,6 +193,36 @@ impl PdfObject {
 
     pub fn references(&self) -> impl Iterator<Item = u32> + '_ {
         self.encoding.references.iter().copied()
+    }
+
+    /// Parse a bounded `/GoToR` action object referenced indirectly by a link.
+    pub fn goto_r_action(&self) -> Result<crate::PdfRemoteTarget, String> {
+        let Body::Plain(Value::Dict(action)) = &self.body else {
+            return Err("PDF indirect action object requires a dictionary".into());
+        };
+        match links::action_target(action)? {
+            links::PdfLinkTarget::GoToRemote(remote) => Ok(remote),
+            _ => Err("PDF indirect action object requires a /GoToR action".into()),
+        }
+    }
+
+    /// Validate a FileSpec object and return its non-empty `/F` file name.
+    pub fn filespec_name(&self) -> Result<Rc<[u8]>, String> {
+        let Body::Plain(Value::Dict(entries)) = &self.body else {
+            return Err("PDF FileSpec object requires a dictionary".into());
+        };
+        match entries.get(b"Type") {
+            None => {}
+            Some(Value::Name(kind)) if kind.as_ref() == b"Filespec" => {}
+            Some(_) => return Err("PDF FileSpec object /Type requires /Filespec".into()),
+        }
+        let Some(Value::String(name)) = entries.get(b"F") else {
+            return Err("PDF FileSpec object requires a non-empty file string /F".into());
+        };
+        if name.is_empty() {
+            return Err("PDF FileSpec object requires a non-empty file string /F".into());
+        }
+        Ok(Rc::clone(name))
     }
 
     /// Relocate logical references, leaving string contents and stream data opaque.

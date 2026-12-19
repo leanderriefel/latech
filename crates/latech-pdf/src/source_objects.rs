@@ -288,6 +288,13 @@ impl NumberedObjects<'_> {
         self.page_sources.get(&source).copied()
     }
 
+    pub(super) fn source_object(
+        &self,
+        source: u32,
+    ) -> Option<&latech_core::pdf_objects::PdfObject> {
+        self.by_id.get(&source).copied()
+    }
+
     pub(super) fn resolve_structure_element(&self, source: u32) -> Result<u32, String> {
         let Some(object) = self.by_id.get(&source) else {
             return Err(unknown_reference(source));

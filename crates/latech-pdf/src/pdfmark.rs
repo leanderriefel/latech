@@ -13,7 +13,7 @@ pub(super) use catalog::{
     DocumentLanguage, GoToAction, GoToDestination, OpenAction, PageMode, StructureDestination,
     StructureTarget,
 };
-use latech_core::{PdfDestinationKey, pdf_catalog::StartView};
+use latech_core::{PdfDestinationKey, PdfRemoteFile, pdf_catalog::StartView};
 use structure::{CatalogLinks, ObjectName, StructureMark, StructureTree};
 
 #[derive(Default)]
@@ -144,20 +144,29 @@ pub(super) enum LinkTarget {
     GoTo(Vec<u8>),
     GoToNumber(u32),
     GoToRemote(RemoteTarget),
+    ActionObject(u32),
     Viewer(latech_core::PdfViewerAction),
 }
 
 pub(super) struct RemoteTarget {
-    pub file: Vec<u8>,
+    pub file: RemoteFile,
     pub destination: RemoteDestination,
     pub new_window: Option<bool>,
     pub structure: Option<RemoteStructureDestination>,
 }
 
+pub(super) enum RemoteFile {
+    Direct(Vec<u8>),
+    Object(u32),
+}
+
 impl RemoteTarget {
     pub(super) fn from_core(target: &latech_core::PdfRemoteTarget) -> Self {
         Self {
-            file: target.file.to_vec(),
+            file: match &target.file {
+                PdfRemoteFile::Direct(file) => RemoteFile::Direct(file.to_vec()),
+                PdfRemoteFile::Object(source) => RemoteFile::Object(*source),
+            },
             destination: match &target.destination {
                 latech_core::PdfRemoteDestination::Named(name) => {
                     RemoteDestination::Named(name.to_vec())
@@ -198,6 +207,7 @@ impl LinkTarget {
         destinations: &BTreeMap<Vec<u8>, Destination>,
         numeric_objects: &BTreeMap<u32, u32>,
         structure_id: Option<u32>,
+        objects: &crate::source_objects::NumberedObjects<'_>,
     ) -> Result<(), String> {
         let require_no_structure = || {
             if structure_id.is_some() {
@@ -248,10 +258,23 @@ impl LinkTarget {
                 write_structure(body);
                 body.extend_from_slice(b" >>");
             }
+            LinkTarget::ActionObject(source) => {
+                require_no_structure()?;
+                validate_action_object(*source, objects)?;
+                let id = objects.resolve(*source)?;
+                put!(body, " /A {id} 0 R");
+            }
             LinkTarget::GoToRemote(remote) => {
                 require_no_structure()?;
                 body.extend_from_slice(b" /A << /F ");
-                string(body, &remote.file);
+                match &remote.file {
+                    RemoteFile::Direct(file) => string(body, file),
+                    RemoteFile::Object(source) => {
+                        validate_file_spec(*source, objects)?;
+                        let id = objects.resolve(*source)?;
+                        put!(body, "{id} 0 R");
+                    }
+                }
                 if let Some(new_window) = remote.new_window {
                     body.extend_from_slice(if new_window {
                         b" /NewWindow true".as_slice()
@@ -281,6 +304,37 @@ impl LinkTarget {
         }
         Ok(())
     }
+}
+
+fn source_pdf_object<'a>(
+    source: u32,
+    objects: &'a crate::source_objects::NumberedObjects<'_>,
+) -> Result<&'a latech_core::pdf_objects::PdfObject, String> {
+    objects
+        .source_object(source)
+        .ok_or_else(|| format!("PDF reference {source} 0 R has no emitted source PDF object"))
+}
+
+fn validate_file_spec(
+    source: u32,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+) -> Result<(), String> {
+    source_pdf_object(source, objects)
+        .and_then(|object| object.filespec_name().map(|_| ()))
+        .map_err(|error| format!("PDF FileSpec reference {source} 0 R: {error}"))
+}
+
+fn validate_action_object(
+    source: u32,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+) -> Result<(), String> {
+    let remote = source_pdf_object(source, objects)
+        .and_then(|object| object.goto_r_action())
+        .map_err(|error| format!("PDF action reference {source} 0 R: {error}"))?;
+    if let PdfRemoteFile::Object(file) = remote.file {
+        validate_file_spec(file, objects)?;
+    }
+    Ok(())
 }
 
 pub(super) struct Destination {
@@ -567,6 +621,7 @@ impl MarkWriter {
                 &self.destinations,
                 &numeric_objects,
                 structure_id,
+                objects,
             )?;
             body.extend_from_slice(b" >>\n");
             pdf.object(id, &body);
@@ -624,6 +679,7 @@ impl MarkWriter {
                 &self.destinations,
                 &numeric_objects,
                 &structure_destination_ids,
+                objects,
             )?;
             put!(catalog, " /Outlines {root} 0 R");
         }

@@ -84,6 +84,7 @@ pub(super) fn write(
     destinations: &BTreeMap<Vec<u8>, Destination>,
     numeric_objects: &BTreeMap<u32, u32>,
     structure_destinations: &BTreeMap<PdfDestinationKey, u32>,
+    objects: &crate::source_objects::NumberedObjects<'_>,
 ) -> Result<u32, String> {
     let nodes = hierarchy(entries);
     let ids = (0..nodes.len())
@@ -110,9 +111,13 @@ pub(super) fn write(
                     })
                 })
                 .transpose()?;
-            entry
-                .target
-                .write(&mut body, destinations, numeric_objects, structure_id)?;
+            entry.target.write(
+                &mut body,
+                destinations,
+                numeric_objects,
+                structure_id,
+                objects,
+            )?;
             if let Some(flags) = entry.flags {
                 put!(body, " /F {flags}");
             }

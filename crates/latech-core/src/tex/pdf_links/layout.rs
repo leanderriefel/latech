@@ -193,6 +193,7 @@ impl JobBudget {
             PdfLinkTarget::GoTo(name) | PdfLinkTarget::Uri(name) => name.len(),
             PdfLinkTarget::GoToNumber(number) => format!("num{number}").len(),
             PdfLinkTarget::GoToRemote(remote) => remote.payload_len(),
+            PdfLinkTarget::ActionObject(source) => format!("{source} 0 R").len(),
             PdfLinkTarget::Viewer(action) => action.name().len(),
         })?;
         if let Some(structure) = &link.structure {
@@ -396,7 +397,10 @@ impl State {
             PdfLinkTarget::GoToNumber(number) => {
                 self.reference(DestinationId::Numeric(*number), origin)?
             }
-            PdfLinkTarget::GoToRemote(_) | PdfLinkTarget::Uri(_) | PdfLinkTarget::Viewer(_) => {}
+            PdfLinkTarget::GoToRemote(_)
+            | PdfLinkTarget::ActionObject(_)
+            | PdfLinkTarget::Uri(_)
+            | PdfLinkTarget::Viewer(_) => {}
         }
         let (parent, point, level) = line;
         let mut active = Active {
