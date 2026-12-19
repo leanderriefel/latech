@@ -3928,6 +3928,60 @@ expectError(String.raw`\frac\show x2`, "Incomplete macro or argument", 13);
 expectError(String.raw`\sqrt\show x`, "Expected a math argument", 12);
 expectError(String.raw`\mathchoice\show x{a}{b}{c}`, "Expected a group for \\mathchoice", 27);
 
+expectMath(String.raw`\def\a{\show}\hat\a x`,
+  '<mover accent="true"><mrow><mi>x</mi></mrow><mo stretchy="false">^</mo></mover>');
+expectMath(String.raw`\def\a{\show}\hat\a x y`,
+  '<mover accent="true"><mrow><mi>x</mi><mi>y</mi></mrow><mo stretchy="false">^</mo></mover>');
+expectMath(String.raw`\def\a{\show}\widehat\a x`,
+  '<mover accent="true"><mrow><mi>x</mi></mrow><mo stretchy="true">^</mo></mover>');
+expectMath(String.raw`\def\a{\show}\frac2\a`,
+  "<mfrac><mn>2</mn><mrow></mrow></mfrac>");
+expectMath(String.raw`\def\a{\show}\frac2\a x`,
+  "<mfrac><mn>2</mn><mrow><mi>x</mi></mrow></mfrac>");
+expectMath(String.raw`\def\a{\show}\text\a`, "<mrow></mrow>");
+expectMath(String.raw`\def\a{\show}\text\a x`, "<mtext>x</mtext>");
+expectMath(String.raw`\def\a{\show}\text{a\a} b`, "<mtext>a&#160;b</mtext>");
+expectMath(String.raw`\def\a{\show}\textbf\a x`, '<mtext mathvariant="bold">x</mtext>');
+expectMath(String.raw`\def\a{\show}\hphantom\a x`,
+  '<mpadded height="0" depth="0"><mrow style="display:inline-flex;math-shift:normal">' +
+  "<mrow><mphantom aria-hidden=\"true\"></mphantom><mi>x</mi></mrow></mrow></mpadded>");
+expectMath(String.raw`\def\a{\show}\hphantom{\a} x`,
+  '<mpadded height="0" depth="0"><mrow style="display:inline-flex;math-shift:normal">' +
+  "<mrow><mphantom aria-hidden=\"true\"></mphantom><mi>x</mi></mrow></mrow></mpadded>");
+expectMath(String.raw`\def\a{\show}\boldsymbol{\a} x`,
+  '<mi mathvariant="bold-italic">x</mi>');
+expectMath(String.raw`\def\a{\show}\href{x}{\a} y`,
+  '<mstyle mathcolor="#cc0000"><mtext>\\href</mtext></mstyle>');
+expectMath(String.raw`\def\a{\nonumber}\text\a`, "<mrow></mrow>");
+expectMath(String.raw`\def\a{\nonumber}\text\a x`, "<mrow></mrow><mi>x</mi>");
+expectMath(String.raw`\def\a{\notag}\text\a`, "<mrow></mrow>");
+expectMath(String.raw`\def\a{\expandafter}\text\a`, "<mrow></mrow>");
+expectMath(String.raw`\def\a{\expandafter}\hat\a x`,
+  '<mover accent="true"><mrow></mrow><mo stretchy="false">^</mo></mover><mi>x</mi>');
+expectMath(String.raw`\def\a{\noexpand}\hat\a x`,
+  '<mover accent="true"><mrow></mrow><mo stretchy="false">^</mo></mover><mi>x</mi>');
+expectMath(String.raw`\def\a{\noexpand}\begin{matrix}a&b\a\\c&d\end{matrix}`,
+  '<mtable scriptlevel="0" displaystyle="false"><mtr><mtd><mi>a</mi></mtd>' +
+  "<mtd><mi>b</mi><mi>c</mi></mtd><mtd><mi>d</mi></mtd></mtr></mtable>");
+expectMath(String.raw`\begin{align}a&=b\noexpand\\c&=d\end{align}`,
+  '<mtable scriptlevel="0" displaystyle="true"><mtr><mtd class="mtr-glue"></mtd>' +
+  '<mtd style="text-align:right;text-align:-webkit-right;padding-inline:0.5em 0"><mi>a</mi></mtd>' +
+  '<mtd style="text-align:left;padding-inline:0 0.5em"><mrow></mrow><mo>=</mo><mi>b</mi><mi>c</mi></mtd>' +
+  '<mtd style="text-align:right;text-align:-webkit-right;padding-inline:0.5em 0"><mo>=</mo><mi>d</mi></mtd>' +
+  '<mtd class="mtr-glue"></mtd><mtd class="mml-eqn-num"></mtd></mtr></mtable>', { displayMode: true });
+expectMath(String.raw`\substack{\nonumber}`,
+  '<mtable scriptlevel="1" displaystyle="false" style="border-spacing:0 0.1em"></mtable>');
+expectMath(String.raw`\boldsymbol{{2}}`, '<mi mathvariant="bold">2</mi>');
+expectMath(String.raw`\boldsymbol{\mathbf{2}}`, '<mi mathvariant="bold">2</mi>');
+expectMath(String.raw`\boldsymbol{23}`, '<mi><mn mathvariant="bold">23</mn></mi>');
+expectMath(String.raw`\html@mathml{}{}x`, "<mrow></mrow><mi>x</mi>");
+expectMath(String.raw`\html@mathml{a}{\relax}x`, "<mrow></mrow><mi>x</mi>");
+expectMath(String.raw`\text{{}{}}`, "<mrow><mrow></mrow><mrow></mrow></mrow>");
+expectMath(String.raw`\text{{}{}}x`, "<mrow><mrow></mrow><mrow></mrow></mrow><mi>x</mi>");
+expectMath(String.raw`\textbf{{}{}}`, "<mrow><mrow></mrow><mrow></mrow></mrow>");
+expectMath(String.raw`\text{{\relax}{}}`, "<mrow><mrow></mrow><mrow></mrow></mrow>");
+expectMath(String.raw`\text{\expandafter}`, "<mrow></mrow>");
+
 const internalSymbolNames = [
   "@gvertneqq", "@lvertneqq", "@ngeqq", "@ngeqslant", "@nleqq", "@nleqslant",
   "@not", "@nshortmid", "@nshortparallel", "@nsubseteqq", "@nsupseteqq",
@@ -6362,6 +6416,184 @@ const expansionControlDisplayParityCases = [
   "\\begin{gather}\\frac\\nonumber2\\\\b\\end{gather}",
 ];
 
+const macroBoundaryRenderParityCases = [];
+{
+  const args = ["\\expandafter", "\\noexpand", "\\show", "\\nonumber", "\\notag"];
+  const oneArg = [
+    "\\hat", "\\widehat", "\\overline", "\\underline", "\\vec", "\\tilde", "\\acute", "\\grave",
+    "\\breve", "\\check", "\\mathring", "\\overbrace", "\\underbrace", "\\overbracket",
+    "\\underbracket", "\\textcolor{red}", "\\cancel", "\\bcancel", "\\xcancel", "\\sout",
+    "\\phase", "\\phantom", "\\hphantom", "\\vphantom", "\\smash", "\\mathbf", "\\mathrm",
+    "\\mathit", "\\mathsf", "\\mathtt", "\\mathcal", "\\mathbb", "\\mathfrak", "\\mathnormal",
+    "\\mathsfit", "\\boldsymbol", "\\bm", "\\pmb", "\\vcenter", "\\mathllap", "\\mathrlap",
+    "\\mathclap", "\\operatorname", "\\sqrt[3]", "\\@binrel{=}", "\\fbox", "\\angl",
+    "\\colorbox{yellow}", "\\fcolorbox{red}{blue}", "\\raisebox{2pt}", "\\reflectbox",
+  ];
+  const fractions = ["\\frac", "\\dfrac", "\\tfrac", "\\cfrac", "\\binom", "\\dbinom", "\\tbinom"];
+  const stacks = ["\\overset", "\\underset", "\\stackrel"];
+  const primitives = [
+    "\\sqrt", "x^", "x_", "\\mathord", "\\mathbin", "\\mathrel", "\\mathopen",
+    "\\mathclose", "\\mathpunct", "\\mathinner", "\\mathop",
+  ];
+  for (const def of args) {
+    for (const outer of oneArg) {
+      macroBoundaryRenderParityCases.push(
+        `\\def\\a{${def}}${outer}\\a`, `\\def\\a{${def}}${outer}\\a x`,
+        `\\def\\a{${def}}${outer}\\a{2}`, `\\def\\a{${def}}${outer}{\\a}`,
+        `\\def\\a{${def}}${outer}{\\a} x`,
+      );
+    }
+    for (const outer of fractions) {
+      macroBoundaryRenderParityCases.push(
+        `\\def\\a{${def}}${outer}2\\a`, `\\def\\a{${def}}${outer}2\\a x`,
+        `\\def\\a{${def}}${outer}{2}{\\a} x`,
+      );
+      if (def !== "\\show") {
+        macroBoundaryRenderParityCases.push(`\\def\\a{${def}}${outer}{\\a}{2} x`);
+      }
+    }
+    for (const outer of stacks) {
+      macroBoundaryRenderParityCases.push(
+        `\\def\\a{${def}}${outer}{a}\\a`, `\\def\\a{${def}}${outer}{a}\\a x`,
+        `\\def\\a{${def}}${outer}{a}{\\a} x`,
+      );
+      if (def !== "\\show") {
+        macroBoundaryRenderParityCases.push(`\\def\\a{${def}}${outer}{\\a}{a} x`);
+      }
+    }
+    if (def !== "\\show" && def !== "\\nonumber" && def !== "\\notag") {
+      for (const outer of primitives) {
+        macroBoundaryRenderParityCases.push(
+          `\\def\\a{${def}}${outer}\\a x`, `\\def\\a{${def}}${outer}{\\a} x`,
+        );
+      }
+    }
+    for (const outer of ["\\text", "\\textbf", "\\textit", "\\hbox"]) {
+      macroBoundaryRenderParityCases.push(
+        `\\def\\a{${def}}${outer}\\a x`, `\\def\\a{${def}}${outer}{\\a} x`,
+        `\\def\\a{${def}}${outer} a\\a b`,
+      );
+      if (def !== "\\show") {
+        macroBoundaryRenderParityCases.push(`\\def\\a{${def}}${outer} a{\\a} b`);
+      }
+    }
+    macroBoundaryRenderParityCases.push(
+      `\\def\\a{${def}}\\operatorname{\\a} x`, `\\def\\a{${def}}\\sqrt[3]{\\a} x`,
+      `\\def\\a{${def}}\\genfrac{}{}{}{0}{2}{\\a} x`,
+      `\\def\\a{${def}}\\html@mathml{a}{\\a} x`,
+      `\\def\\a{${def}}\\href{x}{\\a} y`,
+      `\\def\\a{${def}}\\begin{matrix}\\a&x\\end{matrix}`,
+    );
+    if (def !== "\\show") {
+      macroBoundaryRenderParityCases.push(
+        `\\def\\a{${def}}\\mathchoice{\\a}{b}{c}{d} x`,
+        `\\def\\a{${def}}\\genfrac{}{}{}{0}{\\a}{2} x`,
+        `\\def\\a{${def}}\\boxed{\\a}`,
+      );
+    }
+    if (def !== "\\show" && def !== "\\noexpand") {
+      macroBoundaryRenderParityCases.push(
+        `\\def\\a{${def}}\\substack{\\a}`, `\\def\\a{${def}}\\substack\\a`,
+      );
+    }
+  }
+  macroBoundaryRenderParityCases.push(
+    "\\def\\a{x\\show}\\hat\\a y", "\\def\\a{\\show x}\\hat\\a y",
+    "\\def\\b{\\show}\\def\\a{\\b}\\hat\\a x y",
+    "\\def\\a{\\show}\\hat{\\frac{2}{\\a}} x",
+    "\\def\\a{\\show}\\frac{2}{\\frac{3}{\\a} x} y",
+    "\\def\\a{\\show}\\frac{2}{\\hat\\a x} y",
+    "\\hphantom\\show x y", "\\def\\a{\\show}\\hphantom\\a x y",
+    "\\def\\a{\\show}\\hphantom{a\\a} x",
+  );
+}
+
+const macroBoundaryErrorParityCases = [
+  "\\def\\a{\\show}\\frac\\a2", "\\def\\a{\\show}\\frac{\\a}{2} x",
+  "\\def\\a{\\show}\\sqrt{\\a}", "\\def\\a{\\show}\\sqrt{\\a} x",
+  "\\def\\a{\\show}\\sqrt\\a x", "\\def\\a{\\show}\\boxed{\\a}",
+  "\\def\\a{\\show}\\substack{\\a}", "\\def\\a{\\show}\\substack\\a",
+  "\\def\\a{\\show}\\mathord{\\a}", "\\def\\a{\\show}\\mathop{\\a}",
+  "\\def\\a{\\show}\\genfrac{}{}{}{0}{\\a}{2}",
+  "\\def\\a{\\show}\\overset{\\a}{b}",
+  "\\def\\a{\\show}\\mathchoice{\\a}{b}{c}{d} x",
+  "\\def\\a{\\show}\\html@mathml{\\a}{b}",
+  "\\def\\a{\\show}\\href{\\a}{y}",
+  "{\\def\\a{\\show}\\hat\\a x}", "\\def\\a{\\show}{\\hat\\a x}",
+  "\\def\\a{\\show}\\left(\\hat\\a x\\right)",
+  "\\def\\a{\\show}\\left(\\frac{2}{\\a} x\\right)",
+  "\\def\\a{\\show}\\begin{matrix}\\hat\\a x&y\\end{matrix}",
+  "\\def\\a{\\show}\\hat\\a x&y",
+  "\\def\\a{\\show}\\hat\\a x}",
+  "\\def\\a{\\show}\\text\\show\\alpha",
+  "\\def\\a{\\show}\\boxed{\\a} x",
+  "\\def\\a{\\noexpand}\\substack\\a", "\\def\\a{\\noexpand}\\substack{\\a}",
+  "\\substack{\\noexpand}", "\\substack\\noexpand",
+];
+
+const macroBoundaryDisplayParityCases = [
+  "\\def\\a{\\nonumber}\\begin{align}a&=b\\a\\\\c&=d\\end{align}",
+  "\\def\\a{\\notag}\\begin{align}a&=b\\a\\\\c&=d\\end{align}",
+  "\\def\\a{\\nonumber}\\begin{align}\\frac\\a2&x\\end{align}",
+  "\\def\\a{\\show}\\begin{matrix}a&b\\end{matrix}",
+  "\\def\\a{\\nonumber}\\begin{gather}a\\a\\\\b\\end{gather}",
+  "\\begin{align}a&=b\\noexpand\\\\c&=d\\end{align}",
+  "\\def\\a{\\noexpand}\\begin{align}a&=b\\a\\\\c&=d\\end{align}",
+];
+
+const macroBoundaryTrustedParityCases = [
+  "\\href{x}{\\show} y", "\\def\\a{\\show}\\href{x}{\\a} y",
+  "\\def\\a{\\show}\\href{x}{a\\a} y", "\\def\\a{\\show}\\url{a\\a} y",
+  "\\def\\a{\\show}\\href{x}{\\a}",
+];
+
+const htmlMathmlEmptyParityCases = [
+  "\\html@mathml{}{}x", "\\html@mathml{}{}{}x", "\\html@mathml{a}{}x",
+  "\\html@mathml{a}{\\relax}x", "\\html@mathml{a}{\\relax}x y",
+  "\\frac{\\html@mathml{a}{}}{2}", "\\frac{\\html@mathml{a}{\\relax}}{2}",
+  "\\sqrt{\\html@mathml{a}{}}", "\\hat{\\html@mathml{a}{}}",
+  "\\overset{\\html@mathml{a}{}}{x}", "\\left(\\html@mathml{a}{}\\right)",
+  "\\html@mathml{}{\\html@mathml{a}{}}x", "\\html@mathml{a}{}^2",
+  "\\begin{matrix}\\html@mathml{a}{}x&y\\end{matrix}",
+];
+
+const boldsymbolGroupParityCases = [
+  "\\boldsymbol{2}", "\\boldsymbol{{2}}", "\\boldsymbol{{{2}}}",
+  "\\boldsymbol{{x}}", "\\boldsymbol{{x+y}}", "\\boldsymbol{{x}_i}",
+  "\\boldsymbol{({2})}", "\\boldsymbol{{\\alpha}}", "\\boldsymbol{{2}}^2",
+  "\\boldsymbol{{2}+3}", "\\boldsymbol{{\\frac12}}", "\\boldsymbol{{\\sin x}}",
+  "\\boldsymbol{{}}", "\\boldsymbol{{\\relax}}", "\\boldsymbol{{\\text{x}}}",
+  "\\bm{{2}}", "\\mathbf{{2}}", "\\mathrm{{2}}", "\\mathit{{2}}",
+  "\\mathsf{{2}}", "\\mathtt{{2}}", "\\mathbb{{2}}", "\\mathcal{{2}}",
+  "\\mathfrak{{2}}", "\\mathnormal{{2}}", "\\mathsfit{{2}}",
+  "\\boldsymbol{23}", "\\boldsymbol{{23}}", "\\boldsymbol{2{3}}",
+  "\\boldsymbol{{2}3}", "\\boldsymbol{{2}{3}}", "\\boldsymbol{\\mathbf{2}}",
+  "\\boldsymbol{{\\mathbf{2}}}", "\\boldsymbol{\\boldsymbol{2}}",
+  "\\boldsymbol{\\bm{2}}", "\\boldsymbol{\\infty}", "\\boldsymbol{\\sum}",
+  "\\boldsymbol{\\operatorname{x}}", "\\boldsymbol{\\hat x}",
+];
+
+const multipleEmptyTextParityCases = [
+  "\\text{{}{}}", "\\text{{}{}{}}", "\\text{{}{}}x", "\\textbf{{}{}}",
+  "\\emph{{}{}}", "\\text{{\\relax}{}}", "\\text{{}{}x}", "\\text{x{}{}}",
+  "\\text{{}x{}}", "\\text{a{}{}b}", "\\text{{}{}} + x",
+];
+
+const expansionTextBoundaryParityCases = [
+  "\\text{\\expandafter}", "\\text{\\expandafter x}",
+  "\\def\\a{\\expandafter}\\text\\a", "\\def\\a{\\expandafter}\\text{\\a}",
+  "\\def\\a{\\nonumber}\\text\\a", "\\def\\a{\\nonumber}\\text{\\a}",
+  "\\def\\a{\\notag}\\text\\a", "\\def\\a{\\notag}\\text{\\a}",
+  "\\def\\a{\\show}\\text\\a", "\\def\\a{\\show}\\text{\\a}",
+];
+
+const noexpandRowBreakParityCases = [
+  "a\\noexpand\\\\ b", "a\\noexpand\\, b", "a\\noexpand\\end b",
+  "\\begin{matrix}a\\noexpand\\\\b&c\\end{matrix}",
+  "\\begin{matrix}a\\noexpand\\,b&c\\end{matrix}",
+  "\\def\\a{\\noexpand}\\begin{matrix}a&b\\a\\\\c&d\\end{matrix}",
+];
+
 const spacingCommandErrorParityCases = [
   ["\\@hspace", false],
   ["\\@hspace{1pt", false],
@@ -6491,7 +6723,7 @@ const textModeErrorParityCases = [
   [String.raw`\text \~`, false],
 ];
 
-trustedParityCases.push(...rawArgumentParityCases);
+trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParityCases);
 errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases,
   ...unicodeScriptErrorParityCases, ...textVerbErrorParityCases,
   ...textModeErrorParityCases, ...macroArgumentBoundaryErrorParityCases,
@@ -6507,9 +6739,10 @@ errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParit
   ...unbracedInfixErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...unbracedBmodErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...unbracedAtcharErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
-  ...unbracedExpansionErrorParityCases.flatMap((source) => [[source, false], [source, true]]));
+  ...unbracedExpansionErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...macroBoundaryErrorParityCases.flatMap((source) => [[source, false], [source, true]]));
 displayParityCases.push(...textLigatureDisplayParityCases, ...tagInternalDisplayParityCases,
-  ...expansionControlDisplayParityCases);
+  ...expansionControlDisplayParityCases, ...macroBoundaryDisplayParityCases);
 
 const parityCases = [
   ...validSources,
@@ -6573,6 +6806,12 @@ const parityCases = [
   ...unbracedBmodRenderParityCases,
   ...unbracedAtcharRenderParityCases,
   ...unbracedExpansionRenderParityCases,
+  ...macroBoundaryRenderParityCases,
+  ...htmlMathmlEmptyParityCases,
+  ...boldsymbolGroupParityCases,
+  ...multipleEmptyTextParityCases,
+  ...expansionTextBoundaryParityCases,
+  ...noexpandRowBreakParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,

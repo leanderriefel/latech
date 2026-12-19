@@ -274,7 +274,12 @@ An empty text group that is the only top-level expression (`\text{}`,
 output for frozen compatibility. Adjacent empty top-level text groups and empty
 groups inside math arguments or nested lists emit an empty `mrow` instead, so
 `\text{a}\text{}`, `\sqrt{\text{}}`, `\frac{\text{}}{2}`, `\boxed{\text{}}`,
-`\left(\text{}\right)`, and `\overset{\text{}}{x}` match KaTeX. A text or last
+`\left(\text{}\right)`, and `\overset{\text{}}{x}` match KaTeX. Multiple
+adjacent empty groups inside one text group, such as `\text{{}{}}`,
+`\text{{}{}}x`, `\textbf{{}{}}`, and `\text{{\relax}{}}`, emit separate
+empty `mrow` nodes, and macro expansions that reach an empty text argument
+through a boundary control render an empty `mrow` rather than the legacy
+`mtext` form. A text or last
 argument group whose content is only an assignment or definition emits the
 same empty `mrow`; for example, `\text{\let x}`, `\text{\futurelet x}`,
 `\text{\def\x{a}}`, `\textbf{\let x}`, `\fbox{\let x}`,
@@ -452,6 +457,13 @@ as `\u` do (and consume the following token). The declarations `\rm`, `\sf`,
 current text group; text family, weight, and shape take precedence when both
 are active.
 
+Bold math commands follow KaTeX's character-box grouping for nested groups.
+`\boldsymbol{{2}}`, `\boldsymbol{\mathbf{2}}`, and `\boldsymbol{{x}}`
+collapse single-character groups to one character atom, `\boldsymbol{23}` and
+`\boldsymbol{2{3}}` wrap the merged number, and `\boldsymbol{\operatorname{x}}`
+keeps the operator fragment inside its outer identifier. `\boldsymbol{\sum}`
+wraps the leading operator, while `\boldsymbol{x+y}` keeps its inner row.
+
 `\textcolor{red}{x+y}` colors one argument and `\color{blue}x+y` colors the rest
 of the current list or group. `\colorbox{yellow}{a b}` sets a background, and
 `\fcolorbox{red}{blue}{x}` sets a border and background, while `\fbox` and
@@ -559,7 +571,9 @@ arguments, and still rejects an invalid command in either branch. When the
 visible MathML branch contains multiple top-level atoms it is emitted as one
 `mrow` node, so scripts, fences, and enclosing arguments group it as in KaTeX:
 `\html@mathml{a}{x+y}^2` and `\left(\html@mathml{a}{x+y}\right)` attach to the
-whole branch.
+whole branch. An empty visible MathML branch stays as an empty `mrow` node when
+followed by content, so `\html@mathml{}{}x`, `\html@mathml{}{\relax}x`, and
+`\html@mathml{a}{\relax}x` render `<mrow></mrow><mi>x</mi>`.
 `\@binrel{style}{body}` renders `body` as `\mathord`, `\mathbin`, or
 `\mathrel` according to whether the first atom of `style` is a binary operator
 or relation; a nested group or function such as `{=}` or `\mathrel{x}` gives
@@ -1060,11 +1074,13 @@ including `\Set\substack`, `\Set\tiny x`, and `\set\tiny x`; their internal
 helper names are not exposed directly, and math-class bodies such as
 `\Set\mathop x` reject like KaTeX. `\substack\relax` emits an empty table as in
 KaTeX. `\DeclareMathOperator` and optional default arguments for
-`\newcommand` remain package extensions that KaTeX 0.19.1 rejects. General TeX
-execution, `\csname`, category code changes, macro expansions that produce
-boundary controls such as `\def\a{\show}\hat\a x`, and arbitrary expansion
-quirks beyond the documented `\noexpand`, `\expandafter`, and trailing-token
-definition behavior remain unsupported. Adjacent text commands now merge into
+`\newcommand` remain package extensions that KaTeX 0.19.1 rejects. Macro expansions that produce boundary controls now match KaTeX across scanned
+and primitive argument positions, text groups, operators, tagged rows,
+`\hphantom`, and trusted `\href`/`\url` bodies, including widening and shared
+rejection forms. General TeX execution, `\csname`, category code changes, and
+arbitrary expansion quirks beyond the documented `\noexpand`, `\expandafter`,
+trailing-token definitions, and boundary controls remain unsupported; raw
+`\url` arguments outside expanded forms keep their existing literal reading. Adjacent text commands now merge into
 one `mtext` node where KaTeX does, except that adjacent text groups duplicated
 by a macro expansion keep separate `mtext` nodes for frozen differential
 compatibility. Generalized fraction math delimiters, style arguments, and size
@@ -1093,7 +1109,23 @@ across scanned commands, primitive positions, text arguments, operator labels,
 `\mathchoice`, `\genfrac`, `\hphantom`, and tagged rows, including
 `\frac\expandafter x2`, `\def\a{y}\frac\expandafter\a2`, `\hat\show x`,
 `\frac2\show x`, `\text\show`, `\text{\show x}`, `\overset{a}\nonumber`, and
-`\begin{align}\text{a\nonumber b}\end{align}`. Older unbraced argument combinations that
+`\begin{align}\text{a\nonumber b}\end{align}`. Macro expansions that produce
+boundary controls now follow KaTeX across scanned and primitive arguments,
+text groups, operator labels, tagged rows, `\hphantom`, and the body
+arguments of `\href` and `\url`: `\def\a{\show}\hat\a x` and
+`\def\a{\show}\hat\a x y` widen to the remaining stream,
+`\def\a{\show}\frac2\a` and `\def\a{\show}\text\a x` match their
+direct forms, `\def\a{\show}\hphantom\a x` keeps the empty phantom beside
+the widened tail, `\def\a{\nonumber}\text\a` and
+`\def\a{\notag}\text\a` render an empty row, and `\text{\expandafter}`
+renders an empty row as well. Missing-argument and enclosing-delimiter forms
+reject like KaTeX, including `\def\a{\show}\frac\a2` and
+`\def\a{\show}{\hat\a x}`. `\def\a{\noexpand}\substack\a` and
+`\substack{\noexpand}` reject, while `\substack{\nonumber}` and
+`\substack{\relax}` emit an empty table. `\noexpand` also makes `\\`,
+`\,`, `\begin`, `\end`, and `\hline` behave like `\relax`, so
+`\def\a{\noexpand}\begin{matrix}a&b\a\\c&d\end{matrix}` keeps its
+columns in one row. Older unbraced argument combinations that
 previously rendered in the frozen baseline keep that output for differential
 compatibility, such as `\hat\frac12`, `\sqrt\mathord{x}`, and `x^\sum`.
 `\arraystretch`
@@ -1106,9 +1138,10 @@ arguments. Raw `|`, `\|`, `\%`, and `\_` keep their legacy frozen markup
 instead of KaTeX's upright bar or ord classification, and frozen raw `\,` and
 `\ ` spacing markup remains for differential compatibility. Pre-existing
 exploratory parity differences remain for a standalone literal `.` outside
-dot-command expressions, and decimal or comma punctuation grouping across
-groups such as `1.2.3` and `1{.}2`. Native MathML spacing and glyph metrics
-can vary by browser and installed math fonts.
+dot-command expressions, decimal or comma punctuation grouping across groups
+such as `1.2.3` and `1{.}2`, and arrays with rules retaining their existing
+cell-border styling instead of KaTeX's `menclose` wrapper. Native MathML spacing
+and glyph metrics can vary by browser and installed math fonts.
 
 ## Feature checks
 
