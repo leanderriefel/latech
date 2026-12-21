@@ -92,6 +92,12 @@ pub(crate) enum StructureObject {
     MarkInfo {
         marked: bool,
     },
+    Ocg {
+        name: Vec<u8>,
+    },
+    UrlFileSpec {
+        file: Vec<u8>,
+    },
 }
 
 pub(crate) enum StructureKid {
@@ -253,6 +259,14 @@ impl PreparedStructure {
                 StructureObject::NumberTree(node) => node.write(&mut body, id),
                 StructureObject::PageLabel(label) => label.write(&mut body),
                 StructureObject::MarkInfo { marked } => put!(body, "<< /Marked {marked}"),
+                StructureObject::Ocg { name } => {
+                    body.extend_from_slice(b"<< /Type /OCG /Name ");
+                    string(&mut body, &name);
+                }
+                StructureObject::UrlFileSpec { file } => {
+                    body.extend_from_slice(b"<< /FS /URL /F ");
+                    string(&mut body, &file);
+                }
             }
             body.extend_from_slice(b" >>\n");
             pdf.object(ids[slot], &body);
@@ -560,6 +574,7 @@ impl StructureTree {
         Ok(parents)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn validate<'a>(
         &'a self,
         root: &'a ObjectName,
@@ -568,6 +583,8 @@ impl StructureTree {
         structure_target: Option<&ObjectName>,
         outline_targets: &BTreeSet<ObjectName>,
         action_targets: &BTreeSet<ObjectName>,
+        named_ocgs: &BTreeSet<ObjectName>,
+        named_url_files: &BTreeSet<ObjectName>,
     ) -> Result<PdfVersion, String> {
         let StructureObject::Root {
             kids,
@@ -730,6 +747,13 @@ impl StructureTree {
             self.validate_structure_target(target, &hierarchy, "pdfmark action /SD target")?;
         }
         seen.extend(hierarchy);
+        for target in named_ocgs.iter().chain(named_url_files.iter()) {
+            let (name, _) = self
+                .indices
+                .get_key_value(target)
+                .ok_or_else(|| format!("undefined pdfmark action object {target}"))?;
+            seen.insert(name);
+        }
         if let Some(id_tree) = id_tree {
             self.validate_id_tree(id_tree, &mut seen, identifiers)?;
         }
@@ -759,6 +783,44 @@ impl StructureTree {
         }
     }
 
+    fn validate_named_action_objects(
+        &self,
+        named_ocgs: &BTreeSet<ObjectName>,
+        named_url_files: &BTreeSet<ObjectName>,
+    ) -> Result<(), String> {
+        for name in named_ocgs {
+            match self.object(name) {
+                Ok(StructureObject::Ocg { .. }) => {}
+                Ok(_) => {
+                    return Err(format!(
+                        "pdfmark /SetOCGState OCG reference {name} must be a /Type /OCG dictionary"
+                    ));
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "pdfmark /SetOCGState OCG reference {name}: {error}"
+                    ));
+                }
+            }
+        }
+        for name in named_url_files {
+            match self.object(name) {
+                Ok(StructureObject::UrlFileSpec { .. }) => {}
+                Ok(_) => {
+                    return Err(format!(
+                        "pdfmark /SubmitForm URL file specification reference {name} must be a URL file specification dictionary"
+                    ));
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "pdfmark /SubmitForm URL file specification reference {name}: {error}"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn finish(
         self,
@@ -769,6 +831,8 @@ impl StructureTree {
         structure_target: Option<&ObjectName>,
         outline_targets: &BTreeSet<ObjectName>,
         action_targets: &BTreeSet<ObjectName>,
+        named_ocgs: &BTreeSet<ObjectName>,
+        named_url_files: &BTreeSet<ObjectName>,
     ) -> Result<PreparedStructure, String> {
         if let Some(name) = &self.metadata {
             let NamedObject::Stream(stream) = self.named_object(name)? else {
@@ -792,6 +856,7 @@ impl StructureTree {
         };
         let mut associated = self.associated_objects()?;
         self.validate_page_labels(pages.len(), &mut associated)?;
+        self.validate_named_action_objects(named_ocgs, named_url_files)?;
         if let Some(root) = &self.root {
             pdf.require_version(
                 self.validate(
@@ -801,6 +866,8 @@ impl StructureTree {
                     structure_target,
                     outline_targets,
                     action_targets,
+                    named_ocgs,
+                    named_url_files,
                 )?,
                 "pdfmark structure",
             )?;
@@ -829,6 +896,8 @@ impl StructureTree {
                 if Some(name) != self.metadata.as_ref()
                     && Some(name) != self.mark_info.as_ref()
                     && !associated.contains(name)
+                    && !named_ocgs.contains(name)
+                    && !named_url_files.contains(name)
                 {
                     return Err(match self.bodies[*index] {
                         NamedObject::Stream(StreamObject::Embedded { .. })
@@ -882,6 +951,8 @@ impl StructureTree {
             structure_target_id = structure_target.map(&id);
             let mut target_names = outline_targets.clone();
             target_names.extend(action_targets.iter().cloned());
+            target_names.extend(named_ocgs.iter().cloned());
+            target_names.extend(named_url_files.iter().cloned());
             named_target_ids = target_names
                 .iter()
                 .map(|name| (name.clone(), id(name)))

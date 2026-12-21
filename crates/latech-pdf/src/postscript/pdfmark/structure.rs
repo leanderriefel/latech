@@ -283,6 +283,10 @@ impl Vm {
         target: ObjectName,
         fields: &Dictionary,
     ) -> Result<(StructureMark, usize), String> {
+        if fields.contains_key("FS") {
+            let (spec, bytes) = self.submit_form_url_file_spec(fields)?;
+            return Ok((StructureMark::Put(target, spec), bytes));
+        }
         if let Some((classes, bytes)) = self.structure_class_map(fields)? {
             return Ok((
                 StructureMark::Put(target, StructureObject::ClassMap(classes)),
@@ -307,6 +311,7 @@ impl Vm {
         let (object, bytes) = match kind {
             Some("EmbeddedFile") => return self.embedded_file_attributes(target, fields),
             Some("Filespec") => self.file_spec(fields)?,
+            Some("OCG") => self.ocg_dictionary(fields)?,
             Some("PageLabel") => {
                 let (label, bytes) = self.page_label(fields, 0)?;
                 (StructureObject::PageLabel(label), bytes)
@@ -432,6 +437,59 @@ impl Vm {
             None => return Err("unsupported /PUT pdfmark named dictionary".into()),
         };
         Ok((StructureMark::Put(target, object), bytes))
+    }
+
+    fn submit_form_url_file_spec(
+        &self,
+        fields: &Dictionary,
+    ) -> Result<(StructureObject, usize), String> {
+        check_keys(fields, &["Type", "FS", "F"])?;
+        if let Some(kind) = fields.get("Type")
+            && name(kind)? != "Filespec"
+        {
+            return Err(
+                "pdfmark /SubmitForm /F URL file specification /Type requires /Filespec".into(),
+            );
+        }
+        let Value::Name(fs, false) = required(fields, "FS")? else {
+            return Err("pdfmark /SubmitForm /F file specification requires /FS /URL".into());
+        };
+        if fs.as_ref() != "URL" {
+            return Err("pdfmark /SubmitForm /F file specification requires /FS /URL".into());
+        }
+        let file = self
+            .pdfmark_string(required(fields, "F")?)
+            .map_err(|_| "pdfmark /SubmitForm /F URL file specification requires a string /F")?;
+        if file.is_empty() {
+            return Err(
+                "pdfmark /SubmitForm /F URL file specification requires a non-empty string /F"
+                    .into(),
+            );
+        }
+        self.check_allocation(file.len())?;
+        Ok((
+            StructureObject::UrlFileSpec {
+                file: file.to_vec(),
+            },
+            file.len(),
+        ))
+    }
+
+    fn ocg_dictionary(&self, fields: &Dictionary) -> Result<(StructureObject, usize), String> {
+        check_keys(fields, &["Type", "Name"])?;
+        let name = self
+            .pdfmark_string(required(fields, "Name")?)
+            .map_err(|_| "pdfmark /OCG /Name requires a byte string")?;
+        if name.is_empty() {
+            return Err("pdfmark /OCG /Name requires a non-empty string".into());
+        }
+        self.check_allocation(name.len())?;
+        Ok((
+            StructureObject::Ocg {
+                name: name.to_vec(),
+            },
+            name.len(),
+        ))
     }
 
     fn namespace_dictionary(

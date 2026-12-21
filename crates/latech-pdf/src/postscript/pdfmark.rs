@@ -4,7 +4,8 @@ use crate::{
     pdfmark::{
         ActionStep, ArticleAction, ArticleDestination, Destination, DocumentView, Link, LinkTarget,
         NamedActionStructure, NamedAnnotation, OpenAction, Outline, OutlineStructureElement,
-        PageMode, ParsedAction, PdfMark, RemoteDestination, RemoteFile, RemoteStructureDestination,
+        PageMode, ParsedAction, PdfMark, PostScriptSetOcgState, PostScriptSubmitForm,
+        PostScriptSubmitFormFile, RemoteDestination, RemoteFile, RemoteStructureDestination,
         RemoteTarget, SourcePdfMarks, View, date::PdfDate, structure::AttachmentInputs,
         text::PdfTextString,
     },
@@ -12,7 +13,8 @@ use crate::{
 use latech_core::pdf_objects::PdfEntries;
 use latech_core::{
     PdfJavaScriptAction, PdfJavaScriptSource, PdfLaunchOperation, PdfLaunchTarget, PdfLaunchWin,
-    PdfRemoteFile, PdfThreadBead, PdfThreadKey, PdfUriTarget, PdfViewerAction,
+    PdfOcgStateOperation, PdfRemoteFile, PdfResetFormAction, PdfThreadBead, PdfThreadKey,
+    PdfUriTarget, PdfViewerAction,
 };
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -450,6 +452,103 @@ impl Vm {
                     None,
                 )
             }
+            "SetOCGState" => {
+                check_action_keys(
+                    fields,
+                    subtype,
+                    &["S", "Subtype", "Type", "State", "PreserveRB", "Next"],
+                )?;
+                let state = fields
+                    .get("State")
+                    .ok_or("pdfmark /SetOCGState action requires /State")?;
+                let values = self
+                    .pdfmark_array(state)
+                    .map_err(|_| "pdfmark /SetOCGState action /State requires an array")?;
+                let changes = self.ocg_state_changes(values)?;
+                let preserve_rb = optional_bool(fields, "PreserveRB", "/SetOCGState action")?;
+                let bytes = values.len() * 16 + usize::from(preserve_rb.is_some()) * 8;
+                (
+                    LinkTarget::PostScriptSetOcgState(PostScriptSetOcgState {
+                        changes,
+                        preserve_rb,
+                    }),
+                    bytes,
+                    None,
+                )
+            }
+            "ResetForm" => {
+                check_action_keys(
+                    fields,
+                    subtype,
+                    &["S", "Subtype", "Type", "Fields", "Flags", "Next"],
+                )?;
+                if fields.contains_key("Fields") {
+                    return Err("pdfmark /ResetForm action /Fields is unsupported".into());
+                }
+                let flags = match fields.get("Flags") {
+                    None => None,
+                    Some(Value::Int(0)) => Some(0),
+                    Some(Value::Int(1)) => Some(1),
+                    Some(_) => {
+                        return Err("pdfmark /ResetForm action /Flags requires 0 or 1".into());
+                    }
+                };
+                (
+                    LinkTarget::ResetForm(PdfResetFormAction {
+                        fields: Vec::new(),
+                        flags,
+                    }),
+                    16,
+                    None,
+                )
+            }
+            "SubmitForm" => {
+                check_action_keys(
+                    fields,
+                    subtype,
+                    &["S", "Subtype", "Type", "F", "Fields", "Flags", "Next"],
+                )?;
+                if fields.contains_key("Fields") {
+                    return Err("pdfmark /SubmitForm action /Fields is unsupported".into());
+                }
+                let file = fields
+                    .get("F")
+                    .ok_or("pdfmark /SubmitForm action requires /F")?;
+                let file = match file {
+                    Value::Dict(id) => {
+                        self.postscript_submit_form_file(&self.dictionaries[*id].value)?
+                    }
+                    _ => PostScriptSubmitFormFile::Named(self.structure_object_name(file).map_err(
+                        |_| {
+                            "pdfmark /SubmitForm action /F requires a URL file specification dictionary or {name} reference"
+                                .to_string()
+                        },
+                    )?),
+                };
+                let flags = match fields.get("Flags") {
+                    None => None,
+                    Some(Value::Int(flags)) => Some(u32::try_from(*flags).map_err(|_| {
+                        "pdfmark /SubmitForm action /Flags requires a nonnegative 32-bit integer"
+                            .to_string()
+                    })?),
+                    Some(_) => {
+                        return Err(
+                            "pdfmark /SubmitForm action /Flags requires a nonnegative 32-bit integer"
+                                .into(),
+                        );
+                    }
+                };
+                let file_bytes = match &file {
+                    PostScriptSubmitFormFile::Direct(file) => file.len() + 32,
+                    PostScriptSubmitFormFile::Named(name) => name.len() + 16,
+                };
+                let bytes = file_bytes + usize::from(flags.is_some()) * 8;
+                (
+                    LinkTarget::PostScriptSubmitForm(PostScriptSubmitForm { file, flags }),
+                    bytes,
+                    None,
+                )
+            }
             other => {
                 return Err(format!("unsupported pdfmark /Action subtype /{other}"));
             }
@@ -467,6 +566,104 @@ impl Vm {
             },
             bytes.saturating_add(next_bytes),
         ))
+    }
+
+    fn ocg_state_changes(
+        &self,
+        values: &[Value],
+    ) -> Result<
+        Vec<(
+            PdfOcgStateOperation,
+            Vec<crate::pdfmark::structure::ObjectName>,
+        )>,
+        String,
+    > {
+        if values.is_empty() {
+            return Err(
+                "pdfmark /SetOCGState action /State requires at least one state sequence".into(),
+            );
+        }
+        let mut changes = Vec::new();
+        let mut index = 0;
+        while index < values.len() {
+            let Value::Name(name, false) = &values[index] else {
+                return Err(
+                    "pdfmark /SetOCGState action /State sequences require /ON, /OFF or /Toggle names"
+                        .into(),
+                );
+            };
+            let operation = match name.as_ref() {
+                "ON" => PdfOcgStateOperation::On,
+                "OFF" => PdfOcgStateOperation::Off,
+                "Toggle" => PdfOcgStateOperation::Toggle,
+                other => {
+                    return Err(format!(
+                        "unsupported pdfmark /SetOCGState action /State operation /{other}"
+                    ));
+                }
+            };
+            index += 1;
+            let mut groups = Vec::new();
+            while let Some(value) = values.get(index) {
+                if matches!(value, Value::Name(_, false)) {
+                    break;
+                }
+                groups.push(self.structure_object_name(value)?);
+                index += 1;
+            }
+            if groups.is_empty() {
+                return Err(
+                    "pdfmark /SetOCGState action /State sequence requires at least one OCG reference"
+                        .into(),
+                );
+            }
+            changes.push((operation, groups));
+        }
+        Ok(changes)
+    }
+
+    fn postscript_submit_form_file(
+        &self,
+        fields: &BTreeMap<Rc<str>, Value>,
+    ) -> Result<PostScriptSubmitFormFile, String> {
+        for key in fields.keys() {
+            if !matches!(key.as_ref(), "Type" | "FS" | "F") {
+                return Err(format!(
+                    "unsupported pdfmark /SubmitForm /F URL file specification key /{key}"
+                ));
+            }
+        }
+        if let Some(kind) = fields.get("Type") {
+            let kind = name(kind).map_err(
+                |_| "pdfmark /SubmitForm /F URL file specification /Type requires /Filespec",
+            )?;
+            if kind != "Filespec" {
+                return Err(
+                    "pdfmark /SubmitForm /F URL file specification /Type requires /Filespec".into(),
+                );
+            }
+        }
+        let fs = fields
+            .get("FS")
+            .ok_or("pdfmark /SubmitForm /F file specification requires /FS /URL")?;
+        if name(fs).map_err(|_| "pdfmark /SubmitForm /F file specification requires /FS /URL")?
+            != "URL"
+        {
+            return Err("pdfmark /SubmitForm /F file specification requires /FS /URL".into());
+        }
+        let value = fields.get("F").ok_or(
+            "pdfmark /SubmitForm /F URL file specification requires a non-empty string /F",
+        )?;
+        let file = self
+            .pdfmark_string(value)
+            .map_err(|_| "pdfmark /SubmitForm /F URL file specification requires a string /F")?;
+        if file.is_empty() {
+            return Err(
+                "pdfmark /SubmitForm /F URL file specification requires a non-empty string /F"
+                    .into(),
+            );
+        }
+        Ok(PostScriptSubmitFormFile::Direct(file.to_vec()))
     }
 
     fn action_file(&self, value: Option<&Value>, context: &str) -> Result<Vec<u8>, String> {

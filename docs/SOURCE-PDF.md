@@ -1567,30 +1567,44 @@ with `/First`, `/Last`, `/Next`, `/Prev`, `/Parent` and signed visible-descendan
 is rejected. The backend accepts `/Fit` and `/XYZ` legacy view forms and
 three-number annotation borders. Link annotations and bookmarks accept bounded
 inline action dictionaries for local `/GoTo`, `/URI`, `/Named`, `/GoToR`,
-`/Launch`, `/JavaScript` and article `/Thread` actions. Action dictionaries
-accept `/S` or `/Subtype` (not both), an optional `/Type /Action` preserved in
-the output, and `/Next` holding one action dictionary or an array of 1 through
-64 action dictionaries with chains at most 16 action dictionaries deep;
-chained actions are written inline. `/GoTo` requires `/D` naming a destination
-declared by `/DEST` and accepts optional inline `/SD [{StructElem} view]`
-referencing a named `/StructElem` linked through `/StructTreeRoot` `/K`; the
-writer relocates it to the emitted structure element's indirect reference.
-`/URI` requires an ASCII HTTP, HTTPS or mailto `/URI` and accepts an optional
-boolean `/IsMap`. `/Named` accepts `GoToPage`, `GoBack`, `Find` and `GoForward`
-in `/N`. `/GoToR` requires a nonempty file string `/F` and `/D` as a
-destination name or a zero-based `[page-index view]` array, with optional
-`/NewWindow` boolean and optional remote structure destination `/SD
-[(identifier) view]` whose identifier is a nonempty byte string. Remote
-structure destinations and local `/SD` views use the standard opening-view
-grammar. `/Launch` requires `/F` and accepts optional `/NewWindow` and a
-bounded `/Win` dictionary with optional nonempty `/F`, `/P` and
-`/O /Open|/Print`. `/JavaScript` requires a byte-string `/JS`. Named `/SD`
+`/Launch`, `/JavaScript`, `/SetOCGState`, `/ResetForm`, `/SubmitForm` and
+article `/Thread` actions. Action dictionaries accept `/S` or `/Subtype` (not
+both), an optional `/Type /Action` preserved in the output, and `/Next` holding
+one action dictionary or an array of 1 through 64 action dictionaries with
+chains at most 16 action dictionaries deep; chained actions are written inline.
+`/GoTo` requires `/D` naming a destination declared by `/DEST` and accepts
+optional inline `/SD [{StructElem} view]` referencing a named `/StructElem`
+linked through `/StructTreeRoot` `/K`; the writer relocates it to the emitted
+structure element's indirect reference. `/URI` requires an ASCII HTTP, HTTPS or
+mailto `/URI` and accepts an optional boolean `/IsMap`. `/Named` accepts
+`GoToPage`, `GoBack`, `Find` and `GoForward` in `/N`. `/GoToR` requires a
+nonempty file string `/F` and `/D` as a destination name or a zero-based
+`[page-index view]` array, with optional `/NewWindow` boolean and optional
+remote structure destination `/SD [(identifier) view]` whose identifier is a
+nonempty byte string. Remote structure destinations and local `/SD` views use
+the standard opening-view grammar. `/Launch` requires `/F` and accepts optional
+`/NewWindow` and a bounded `/Win` dictionary with optional nonempty `/F`, `/P`
+and `/O /Open|/Print`. `/JavaScript` requires a byte-string `/JS`.
+`/SetOCGState` requires `/State` as one or more `/ON`, `/OFF` or `/Toggle` name
+sequences, each followed by one or more named `{name}` references to named
+`/Type /OCG` dictionaries defined with `/OBJ` and
+`/PUT << /Type /OCG /Name (...) >>`, plus optional boolean `/PreserveRB`. The
+writer emits each referenced OCG as an indirect PDF object with `/Type /OCG`
+and `/Name`, validates the named references and preserves group order and
+`/PreserveRB`. `/ResetForm` accepts optional `/Flags` 0 or 1. `/SubmitForm`
+requires `/F` as a direct URL file specification dictionary with `/FS /URL`
+and a nonempty `/F` string, or a named `{name}` reference to a named URL file
+specification dictionary `<< /FS /URL /F (...) >>`, and accepts optional
+nonnegative 32-bit `/Flags`. Named OCG and URL file specification objects are
+relocated through the writer's object numbering. `/Fields` arrays on
+PostScript `/ResetForm` and `/SubmitForm` actions remain unsupported. Named `/SD`
 targets participate in the `/Next` chain grammar, require a catalog structure
 tree, and must be linked `/StructElem` objects. Unsupported action subtypes,
 other action keys, empty or malformed views, empty `/Next` arrays, malformed
-structure destinations and other non-link annotation actions remain rejected.
-PostScript forms, appearance streams and arbitrary actions remain unsupported
-through PostScript pdfmark.
+structure destinations, `/Fields` arrays on form actions and other non-link
+annotation actions remain rejected. PostScript forms, appearance streams,
+catalog `/OCProperties`, `/OC` marked-content properties and arbitrary actions
+remain unsupported through PostScript pdfmark.
 
 Article threads use `/ARTICLE` pdfmark beads with a required `/Title` byte
 string (1 through 255 bytes), a required four-number `/Rect`, and an optional

@@ -208,6 +208,8 @@ pub(super) enum LinkTarget {
     SetOcgState(PdfSetOcgStateAction),
     ResetForm(PdfResetFormAction),
     SubmitForm(PdfSubmitFormAction),
+    PostScriptSetOcgState(PostScriptSetOcgState),
+    PostScriptSubmitForm(PostScriptSubmitForm),
     Thread(PdfThreadAction),
     Article(ArticleAction),
     ActionObject(u32),
@@ -225,6 +227,21 @@ pub(super) struct ArticleAction {
     pub destination: ArticleDestination,
     pub file: Option<Vec<u8>>,
     pub bead: Option<u32>,
+}
+
+pub(super) struct PostScriptSetOcgState {
+    pub changes: Vec<(latech_core::PdfOcgStateOperation, Vec<ObjectName>)>,
+    pub preserve_rb: Option<bool>,
+}
+
+pub(super) enum PostScriptSubmitFormFile {
+    Direct(Vec<u8>),
+    Named(ObjectName),
+}
+
+pub(super) struct PostScriptSubmitForm {
+    pub file: PostScriptSubmitFormFile,
+    pub flags: Option<u32>,
 }
 
 impl LinkTarget {
@@ -664,6 +681,49 @@ fn write_action_fields(
                 } else {
                     b" /PreserveRB false".as_slice()
                 });
+            }
+        }
+        LinkTarget::PostScriptSetOcgState(action) => {
+            require_no_structure()?;
+            body.extend_from_slice(b" /S /SetOCGState /State [");
+            for (operation, groups) in &action.changes {
+                put!(body, " /{}", operation.name());
+                for name in groups {
+                    let id = named_targets.get(name).copied().ok_or_else(|| {
+                        format!("undefined pdfmark /SetOCGState OCG reference {name}")
+                    })?;
+                    put!(body, " {id} 0 R");
+                }
+            }
+            body.push(b']');
+            if let Some(preserve) = action.preserve_rb {
+                body.extend_from_slice(if preserve {
+                    b" /PreserveRB true".as_slice()
+                } else {
+                    b" /PreserveRB false".as_slice()
+                });
+            }
+        }
+        LinkTarget::PostScriptSubmitForm(action) => {
+            require_no_structure()?;
+            body.extend_from_slice(b" /S /SubmitForm /F ");
+            match &action.file {
+                PostScriptSubmitFormFile::Direct(file) => {
+                    body.extend_from_slice(b"<< /FS /URL /F ");
+                    string(body, file);
+                    body.extend_from_slice(b" >>");
+                }
+                PostScriptSubmitFormFile::Named(name) => {
+                    let id = named_targets.get(name).copied().ok_or_else(|| {
+                        format!(
+                            "undefined pdfmark /SubmitForm URL file specification reference {name}"
+                        )
+                    })?;
+                    put!(body, "{id} 0 R");
+                }
+            }
+            if let Some(flags) = action.flags {
+                put!(body, " /Flags {flags}");
             }
         }
     }
@@ -1824,6 +1884,49 @@ fn collect_action_targets(steps: &[ActionStep], targets: &mut BTreeSet<ObjectNam
     }
 }
 
+fn collect_postscript_named_targets(
+    target: &LinkTarget,
+    ocgs: &mut BTreeSet<ObjectName>,
+    url_files: &mut BTreeSet<ObjectName>,
+) {
+    match target {
+        LinkTarget::PostScriptSetOcgState(action) => {
+            for (_, groups) in &action.changes {
+                ocgs.extend(groups.iter().cloned());
+            }
+        }
+        LinkTarget::PostScriptSubmitForm(action) => {
+            if let PostScriptSubmitFormFile::Named(name) = &action.file {
+                url_files.insert(name.clone());
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_action_step_named_targets(
+    step: &ActionStep,
+    ocgs: &mut BTreeSet<ObjectName>,
+    url_files: &mut BTreeSet<ObjectName>,
+) {
+    if let ActionStep::PostScript(action) = step {
+        collect_postscript_named_targets(&action.target, ocgs, url_files);
+        for step in &action.next {
+            collect_action_step_named_targets(step, ocgs, url_files);
+        }
+    }
+}
+
+fn collect_action_named_targets(
+    steps: &[ActionStep],
+    ocgs: &mut BTreeSet<ObjectName>,
+    url_files: &mut BTreeSet<ObjectName>,
+) {
+    for step in steps {
+        collect_action_step_named_targets(step, ocgs, url_files);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct MarkWriter {
     annotations: Vec<(u32, AnnotationEntry)>,
@@ -2248,12 +2351,24 @@ impl MarkWriter {
             })
             .collect();
         let mut named_action_targets = BTreeSet::new();
+        let mut named_ocgs = BTreeSet::new();
+        let mut named_url_files = BTreeSet::new();
         for (_, entry) in &self.annotations {
             if let AnnotationEntry::Link(link) = entry {
                 if let Some(structure) = &link.named_action_structure {
                     named_action_targets.insert(structure.target.clone());
                 }
                 collect_action_targets(&link.action_next, &mut named_action_targets);
+                collect_postscript_named_targets(
+                    &link.target,
+                    &mut named_ocgs,
+                    &mut named_url_files,
+                );
+                collect_action_named_targets(
+                    &link.action_next,
+                    &mut named_ocgs,
+                    &mut named_url_files,
+                );
             }
         }
         for outline in &self.outlines {
@@ -2261,6 +2376,16 @@ impl MarkWriter {
                 named_action_targets.insert(structure.target.clone());
             }
             collect_action_targets(&outline.action_next, &mut named_action_targets);
+            collect_postscript_named_targets(
+                &outline.target,
+                &mut named_ocgs,
+                &mut named_url_files,
+            );
+            collect_action_named_targets(
+                &outline.action_next,
+                &mut named_ocgs,
+                &mut named_url_files,
+            );
         }
         let open_action_structure = self
             .view
@@ -2276,6 +2401,8 @@ impl MarkWriter {
             open_action_structure.as_ref(),
             &named_outline_structure_elements,
             &named_action_targets,
+            &named_ocgs,
+            &named_url_files,
         )?;
         let structure_id = prepared_structure.finish().structure_target;
         let named_targets = prepared_structure.finish().named_targets.clone();

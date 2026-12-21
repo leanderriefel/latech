@@ -611,3 +611,242 @@ fn postscript_action_dictionaries_reject_malformed_and_out_of_bounds_inputs() {
         "pdfmark /Next action chain depth exceeds 16 actions",
     );
 }
+
+const OCG_ACTION_DEFS: &str = r#"\special{ps: mark /_objdef {layerA} /type /dict /OBJ pdfmark}%
+\special{ps: mark {layerA} << /Type /OCG /Name (Layer A) >> /PUT pdfmark}%
+\special{ps: mark /_objdef {layerB} /type /dict /OBJ pdfmark}%
+\special{ps: mark {layerB} << /Type /OCG /Name (Layer B) >> /PUT pdfmark}%
+\special{ps: mark /_objdef {submitUrl} /type /dict /OBJ pdfmark}%
+\special{ps: mark {submitUrl} << /FS /URL /F (https://example.test/submit) >> /PUT pdfmark}%"#;
+
+#[test]
+fn postscript_ocg_reset_and_submit_actions_emit_named_references_and_chains() {
+    let source = format!(
+        r#"\catcode123=1 \catcode125=2 \pdfoutput=0
+\shipout\hbox{{\special{{papersize=200bp,100bp}}%
+{OCG_ACTION_DEFS}
+\special{{ps: mark /Rect [5 5 55 25] /Subtype /Link /Action << /Type /Action /S /SetOCGState /State [/Toggle {{layerA}} /ON {{layerA}} /OFF {{layerB}}] /PreserveRB false /Next << /S /ResetForm /Flags 1 >> >> /ANN pdfmark}}%
+\special{{ps: mark /Rect [60 5 120 25] /Subtype /Link /Action << /S /ResetForm >> /ANN pdfmark}}%
+\special{{ps: mark /Rect [5 30 55 45] /Subtype /Link /Action << /S /SubmitForm /F << /FS /URL /F (https://example.test/direct) >> /Flags 28 >> /ANN pdfmark}}%
+\special{{ps: mark /Rect [60 30 120 45] /Subtype /Link /Action << /S /SubmitForm /F {{submitUrl}} /Flags 514 >> /ANN pdfmark}}%
+\special{{ps: mark /Title (Layer bookmark) /Action << /S /SetOCGState /State [/ON {{layerB}}] >> /OUT pdfmark}}%
+\special{{ps: mark /Title (Reset bookmark) /Action << /S /ResetForm /Flags 0 >> /OUT pdfmark}}%
+\special{{ps: mark /Title (Submit bookmark) /Action << /S /SubmitForm /F << /Type /Filespec /FS /URL /F (https://example.test/outline) >> >> /OUT pdfmark}}%
+}}\end
+"#
+    );
+    let pdf = render(&source).expect("PostScript OCG/reset/submit actions render");
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    assert_eq!(pages.len(), 1);
+
+    let layer_a = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            (compact(body) == format!("<< /Type /OCG /Name {} >>", pdf_hex(b"Layer A")))
+                .then_some(id)
+        })
+        .expect("Layer A OCG object");
+    let layer_b = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            (compact(body) == format!("<< /Type /OCG /Name {} >>", pdf_hex(b"Layer B")))
+                .then_some(id)
+        })
+        .expect("Layer B OCG object");
+    let submit_url = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            (compact(body)
+                == format!(
+                    "<< /FS /URL /F {} >>",
+                    pdf_hex(b"https://example.test/submit")
+                ))
+            .then_some(id)
+        })
+        .expect("named SubmitForm URL file specification object");
+
+    let annotations = page_annotations(&objects, pages[0]);
+    assert_eq!(annotations.len(), 4, "{annotations:?}");
+    let first = compact(&objects[&annotations[0]]);
+    let expected = compact(&format!(
+        "/A << /Type /Action /S /SetOCGState /State [ /Toggle {layer_a} 0 R /ON {layer_a} 0 R /OFF {layer_b} 0 R] /PreserveRB false /Next << /S /ResetForm /Flags 1 >> >>"
+    ));
+    assert!(first.contains(&expected), "{first}");
+
+    let second = compact(&objects[&annotations[1]]);
+    assert!(second.contains("/A << /S /ResetForm >>"), "{second}");
+
+    let third = compact(&objects[&annotations[2]]);
+    let expected = compact(&format!(
+        "/A << /S /SubmitForm /F << /FS /URL /F {} >> /Flags 28 >>",
+        pdf_hex(b"https://example.test/direct")
+    ));
+    assert!(third.contains(&expected), "{third}");
+
+    let fourth = compact(&objects[&annotations[3]]);
+    let expected = compact(&format!(
+        "/A << /S /SubmitForm /F {submit_url} 0 R /Flags 514 >>"
+    ));
+    assert!(fourth.contains(&expected), "{fourth}");
+
+    let outline_root = parse_reference_after(catalog_object(&objects), "/Outlines ");
+    let layer_outline = parse_reference_after(&objects[&outline_root], "/First ");
+    let layer_outline_body = compact(&objects[&layer_outline]);
+    assert!(
+        layer_outline_body.contains(&format!(
+            "/A << /S /SetOCGState /State [ /ON {layer_b} 0 R] >>"
+        )),
+        "{layer_outline_body}"
+    );
+    let reset_outline = parse_reference_after_last(&objects[&layer_outline], "/Next ");
+    let reset_outline_body = compact(&objects[&reset_outline]);
+    assert!(
+        reset_outline_body.contains("/A << /S /ResetForm /Flags 0 >>"),
+        "{reset_outline_body}"
+    );
+    let submit_outline = parse_reference_after_last(&objects[&reset_outline], "/Next ");
+    let submit_outline_body = compact(&objects[&submit_outline]);
+    let expected = compact(&format!(
+        "/A << /S /SubmitForm /F << /FS /URL /F {} >> >>",
+        pdf_hex(b"https://example.test/outline")
+    ));
+    assert!(
+        submit_outline_body.contains(&expected),
+        "{submit_outline_body}"
+    );
+}
+
+#[test]
+fn postscript_ocg_reset_and_submit_actions_reject_malformed_inputs() {
+    let cases = [
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SetOCGState >> /ANN pdfmark}%",
+            "pdfmark /SetOCGState action requires /State",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SetOCGState /State (x) >> /ANN pdfmark}%",
+            "pdfmark /SetOCGState action /State requires an array",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SetOCGState /State [] >> /ANN pdfmark}%",
+            "pdfmark /SetOCGState action /State requires at least one state sequence",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SetOCGState /State [/ON] >> /ANN pdfmark}%",
+            "pdfmark /SetOCGState action /State sequence requires at least one OCG reference",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SetOCGState /State [{layerA}] >> /ANN pdfmark}%",
+            "pdfmark /SetOCGState action /State sequences require /ON, /OFF or /Toggle names",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SetOCGState /State [/Bogus {layerA}] >> /ANN pdfmark}%",
+            "unsupported pdfmark /SetOCGState action /State operation /Bogus",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SetOCGState /State [/ON (x)] >> /ANN pdfmark}%",
+            "pdfmark requires a {name} object reference",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SetOCGState /State [/ON {layerA}] /PreserveRB 1 >> /ANN pdfmark}%",
+            "pdfmark /SetOCGState action /PreserveRB requires a boolean",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SetOCGState /State [/ON {layerA}] /Bogus 1 >> /ANN pdfmark}%",
+            "unsupported pdfmark /SetOCGState action key /Bogus",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SetOCGState /State [/ON {missing}] >> /ANN pdfmark}%",
+            "pdfmark /SetOCGState OCG reference missing: undefined pdfmark structure object missing",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SetOCGState /State [/ON {submitUrl}] >> /ANN pdfmark}%",
+            "pdfmark /SetOCGState OCG reference submitUrl must be a /Type /OCG dictionary",
+        ),
+        (
+            "\\special{ps: mark /_objdef {badOcg} /type /dict /OBJ pdfmark}%\n\\special{ps: mark {badOcg} << /Type /OCG /Name () >> /PUT pdfmark}%",
+            "pdfmark /OCG /Name requires a non-empty string",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /ResetForm /Flags 2 >> /ANN pdfmark}%",
+            "pdfmark /ResetForm action /Flags requires 0 or 1",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /ResetForm /Fields [] >> /ANN pdfmark}%",
+            "pdfmark /ResetForm action /Fields is unsupported",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /ResetForm /Bogus 1 >> /ANN pdfmark}%",
+            "unsupported pdfmark /ResetForm action key /Bogus",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SubmitForm >> /ANN pdfmark}%",
+            "pdfmark /SubmitForm action requires /F",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SubmitForm /F (x) >> /ANN pdfmark}%",
+            "pdfmark /SubmitForm action /F requires a URL file specification dictionary or {name} reference",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SubmitForm /F << /F (x) >> >> /ANN pdfmark}%",
+            "pdfmark /SubmitForm /F file specification requires /FS /URL",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SubmitForm /F << /FS /File /F (x) >> >> /ANN pdfmark}%",
+            "pdfmark /SubmitForm /F file specification requires /FS /URL",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SubmitForm /F << /FS /URL /F () >> >> /ANN pdfmark}%",
+            "pdfmark /SubmitForm /F URL file specification requires a non-empty string /F",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SubmitForm /F << /FS /URL /F 1 >> >> /ANN pdfmark}%",
+            "pdfmark /SubmitForm /F URL file specification requires a string /F",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SubmitForm /F << /Type /Bad /FS /URL /F (x) >> >> /ANN pdfmark}%",
+            "pdfmark /SubmitForm /F URL file specification /Type requires /Filespec",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SubmitForm /F << /FS /URL /F (x) /Bogus 1 >> >> /ANN pdfmark}%",
+            "unsupported pdfmark /SubmitForm /F URL file specification key /Bogus",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SubmitForm /F {missing} >> /ANN pdfmark}%",
+            "pdfmark /SubmitForm URL file specification reference missing: undefined pdfmark structure object missing",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SubmitForm /F {layerA} >> /ANN pdfmark}%",
+            "pdfmark /SubmitForm URL file specification reference layerA must be a URL file specification dictionary",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SubmitForm /F << /FS /URL /F (x) >> /Flags -1 >> /ANN pdfmark}%",
+            "pdfmark /SubmitForm action /Flags requires a nonnegative 32-bit integer",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SubmitForm /F << /FS /URL /F (x) >> /Flags (x) >> /ANN pdfmark}%",
+            "pdfmark /SubmitForm action /Flags requires a nonnegative 32-bit integer",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SubmitForm /F << /FS /URL /F (x) >> /Fields [] >> /ANN pdfmark}%",
+            "pdfmark /SubmitForm action /Fields is unsupported",
+        ),
+        (
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SubmitForm /F << /FS /URL /F (x) >> /Bogus 1 >> /ANN pdfmark}%",
+            "unsupported pdfmark /SubmitForm action key /Bogus",
+        ),
+        (
+            "\\special{ps: mark /_objdef {badUrl} /type /dict /OBJ pdfmark}%\n\\special{ps: mark {badUrl} << /FS /URL /F () >> /PUT pdfmark}%",
+            "pdfmark /SubmitForm /F URL file specification requires a non-empty string /F",
+        ),
+    ];
+    for (body, expected) in cases {
+        let source = page(&format!("{OCG_ACTION_DEFS}\n{body}"));
+        let error = render(&source).expect_err("expected malformed OCG/form action to fail");
+        assert!(
+            error.contains(expected),
+            "expected {expected:?} in {error:?} for source:\n{source}"
+        );
+    }
+}
