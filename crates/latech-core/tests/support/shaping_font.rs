@@ -1139,6 +1139,242 @@ fn reverse_gpos_table() -> Vec<u8> {
     layout_table(&[*b"mark"], &[&[0]], &[*b"DFLT", *b"latn"], &lookups)
 }
 
+struct CursiveRecordSpec {
+    glyph: u16,
+    entry: Option<(i16, i16)>,
+    exit: Option<(i16, i16)>,
+}
+
+fn cursive_record(
+    glyph: u16,
+    entry: Option<(i16, i16)>,
+    exit: Option<(i16, i16)>,
+) -> CursiveRecordSpec {
+    CursiveRecordSpec { glyph, entry, exit }
+}
+
+fn cursive_format1(records: &[CursiveRecordSpec]) -> Vec<u8> {
+    let coverage = coverage_list(
+        &records
+            .iter()
+            .map(|record| record.glyph)
+            .collect::<Vec<_>>(),
+    );
+    let coverage_offset = 6 + 4 * records.len();
+    let anchor_base = coverage_offset + coverage.len();
+    let mut anchors = Vec::new();
+    let mut offsets = Vec::with_capacity(records.len());
+    for record in records {
+        let mut entry_offset = 0_u16;
+        if let Some((x, y)) = record.entry {
+            entry_offset = (anchor_base + anchors.len()) as u16;
+            anchors.extend_from_slice(&anchor_format1(x, y));
+        }
+        let mut exit_offset = 0_u16;
+        if let Some((x, y)) = record.exit {
+            exit_offset = (anchor_base + anchors.len()) as u16;
+            anchors.extend_from_slice(&anchor_format1(x, y));
+        }
+        offsets.push((entry_offset, exit_offset));
+    }
+    let mut data = Vec::new();
+    push_u16(&mut data, 1);
+    push_u16(&mut data, coverage_offset as u16);
+    push_u16(&mut data, records.len() as u16);
+    for (entry_offset, exit_offset) in offsets {
+        push_u16(&mut data, entry_offset);
+        push_u16(&mut data, exit_offset);
+    }
+    data.extend_from_slice(&coverage);
+    data.extend_from_slice(&anchors);
+    data
+}
+
+fn cursive_extension(subtable: &[u8]) -> Vec<u8> {
+    let mut data = Vec::new();
+    push_u16(&mut data, 1);
+    push_u16(&mut data, 3);
+    push_u32(&mut data, 8);
+    data.extend_from_slice(subtable);
+    data
+}
+
+fn cursive_gdef_table() -> Vec<u8> {
+    let glyph_classes = class_def_format2(&[(2, 10, 1), (11, 11, 3)]);
+    let mut data = Vec::new();
+    push_u16(&mut data, 1);
+    push_u16(&mut data, 2);
+    push_u16(&mut data, 14);
+    push_u16(&mut data, 0);
+    push_u16(&mut data, 0);
+    push_u16(&mut data, 0);
+    push_u16(&mut data, 0);
+    data.extend_from_slice(&glyph_classes);
+    data
+}
+
+fn cursive_gpos_table() -> Vec<u8> {
+    let first = cursive_format1(&[
+        cursive_record(2, Some((100, 50)), Some((430, 180))),
+        cursive_record(3, Some((90, 110)), Some((410, 60))),
+        cursive_record(4, Some((70, 20)), Some((390, 130))),
+        cursive_record(5, Some((60, 90)), None),
+        cursive_record(6, None, Some((350, 40))),
+    ]);
+    let right_to_left = cursive_format1(&[
+        cursive_record(7, Some((120, 200)), Some((420, 60))),
+        cursive_record(8, Some((80, 40)), Some((390, 160))),
+    ]);
+    let ignores_marks = cursive_format1(&[
+        cursive_record(9, Some((110, 30)), Some((430, 150))),
+        cursive_record(10, Some((60, 150)), None),
+    ]);
+    let marks = [(11, 0, 0)];
+    let bases = (2..=10).map(|glyph| (glyph, 250, 500)).collect::<Vec<_>>();
+    let lookups = [
+        lookup_with_flags(3, 0, None, &[first]),
+        lookup_with_flags(3, 0x0001, None, &[right_to_left]),
+        lookup_with_flags(9, 0x0008, None, &[cursive_extension(&ignores_marks)]),
+        lookup_with_flags(4, 0, None, &[mark_attachment_format1(&marks, &bases)]),
+    ];
+    layout_table(
+        &[*b"curs", *b"mark"],
+        &[&[0, 1, 2], &[3]],
+        &[*b"DFLT", *b"latn"],
+        &lookups,
+    )
+}
+
+pub fn build_cursive_font() -> Vec<u8> {
+    const GLYPH_COUNT: u16 = 12;
+    let advances: [u16; 12] = [500, 250, 500, 510, 520, 530, 540, 580, 590, 600, 610, 0];
+    let mut tables: BTreeMap<[u8; 4], Vec<u8>> = BTreeMap::new();
+    let mut head = vec![0_u8; 54];
+    put_u32(&mut head, 0, 0x0001_0000);
+    put_u32(&mut head, 12, 0x5F0F_3CF5);
+    put_u16(&mut head, 16, 0x000B);
+    put_u16(&mut head, 18, 1000);
+    for (offset, value) in [(36, 100_i16), (38, 0), (40, 500), (42, 700)] {
+        put_i16(&mut head, offset, value);
+    }
+    put_u16(&mut head, 46, 8);
+    put_i16(&mut head, 48, 2);
+    put_i16(&mut head, 50, 1);
+    tables.insert(*b"head", head);
+    let mut hhea = vec![0_u8; 36];
+    put_u32(&mut hhea, 0, 0x0001_0000);
+    put_i16(&mut hhea, 4, 800);
+    put_i16(&mut hhea, 6, -200);
+    put_i16(&mut hhea, 8, 25);
+    put_u16(&mut hhea, 10, 600);
+    put_i16(&mut hhea, 12, 100);
+    put_i16(&mut hhea, 14, 50);
+    put_i16(&mut hhea, 16, 550);
+    put_i16(&mut hhea, 18, 1);
+    put_i16(&mut hhea, 20, 0);
+    put_i16(&mut hhea, 22, 0);
+    put_i16(&mut hhea, 34, GLYPH_COUNT as i16);
+    tables.insert(*b"hhea", hhea);
+    let mut maxp = vec![0_u8; 32];
+    put_u32(&mut maxp, 0, 0x0001_0000);
+    put_u16(&mut maxp, 4, GLYPH_COUNT);
+    put_u16(&mut maxp, 6, 4);
+    put_u16(&mut maxp, 8, 1);
+    put_u16(&mut maxp, 10, 0);
+    put_u16(&mut maxp, 12, 0);
+    put_u16(&mut maxp, 14, 2);
+    tables.insert(*b"maxp", maxp);
+    let mut hmtx = Vec::new();
+    for advance in advances {
+        push_u16(&mut hmtx, advance);
+        push_i16(&mut hmtx, 100);
+    }
+    tables.insert(*b"hmtx", hmtx);
+    let mut post = vec![0_u8; 32];
+    put_u32(&mut post, 0, 0x0003_0000);
+    put_i16(&mut post, 8, -100);
+    put_i16(&mut post, 10, 50);
+    tables.insert(*b"post", post);
+    let mut os2 = vec![0_u8; 96];
+    put_u16(&mut os2, 0, 4);
+    put_u16(&mut os2, 8, 0);
+    for (offset, value) in [
+        (10, 650_i16),
+        (12, 600),
+        (14, 0),
+        (16, 75),
+        (18, 650),
+        (20, 600),
+        (22, 0),
+        (24, 350),
+        (26, 50),
+        (28, 300),
+        (68, 800),
+        (70, -200),
+        (72, 25),
+        (86, 500),
+        (88, 700),
+    ] {
+        put_i16(&mut os2, offset, value);
+    }
+    put_u16(&mut os2, 74, 900);
+    put_u16(&mut os2, 76, 250);
+    tables.insert(*b"OS/2", os2);
+    tables.insert(*b"name", name_table());
+    tables.insert(
+        *b"cmap",
+        cmap_table_entries(&[
+            (0x0020, 1),
+            (0x0041, 2),
+            (0x0042, 3),
+            (0x0043, 4),
+            (0x0044, 5),
+            (0x0045, 6),
+            (0x0055, 7),
+            (0x0056, 8),
+            (0x0057, 9),
+            (0x0058, 10),
+            (0x0301, 11),
+        ]),
+    );
+    let glyph = simple_glyph();
+    let mut glyf = Vec::new();
+    let mut loca = Vec::new();
+    push_u32(&mut loca, 0);
+    for _ in 0..GLYPH_COUNT {
+        glyf.extend_from_slice(&glyph);
+        push_u32(&mut loca, glyf.len() as u32);
+    }
+    tables.insert(*b"glyf", glyf);
+    tables.insert(*b"loca", loca);
+    tables.insert(*b"GDEF", cursive_gdef_table());
+    tables.insert(*b"GPOS", cursive_gpos_table());
+
+    let count = tables.len() as u16;
+    let entry_selector = count.ilog2() as u16;
+    let search_range = 16 << entry_selector;
+    let mut output = Vec::new();
+    push_u32(&mut output, 0x0001_0000);
+    push_u16(&mut output, count);
+    push_u16(&mut output, search_range);
+    push_u16(&mut output, entry_selector);
+    push_u16(&mut output, 16 * count - search_range);
+    let directory_size = 12 + 16 * tables.len();
+    output.resize(directory_size, 0);
+    for (index, (tag, data)) in tables.iter().enumerate() {
+        let offset = output.len() as u32;
+        let record = 12 + 16 * index;
+        output[record..record + 4].copy_from_slice(tag);
+        output[record + 8..record + 12].copy_from_slice(&be32(offset));
+        output[record + 12..record + 16].copy_from_slice(&be32(data.len() as u32));
+        output.extend_from_slice(data);
+        while output.len() % 4 != 0 {
+            output.push(0);
+        }
+    }
+    output
+}
+
 pub fn build_reverse_font() -> Vec<u8> {
     const GLYPH_COUNT: u16 = 26;
     let advances: [u16; 26] = [

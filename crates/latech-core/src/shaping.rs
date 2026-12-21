@@ -1,16 +1,19 @@
 //! Bounded OpenType shaping for native article text layout.
 //!
 //! Canonical combining-class ordering runs before horizontal GPOS PairPos
-//! `xPlacement`/`xAdvance` values and GPOS MarkBasePos/MarkMarkPos anchor
-//! attachments. GSUB default-feature lookups run before GPOS: single, multiple,
-//! alternate, ligature, contextual, chaining-contextual and reverse-chaining
-//! contextual single substitutions (including extension lookup type 7) use the
-//! first strong script's default language system. The `kern` feature uses
-//! PairPos formats 1 and 2, and the `mark`/`mkmk` features use MarkBasePos and
-//! MarkMarkPos format 1. GDEF glyph classes, mark attachment classes and mark
-//! glyph sets filter lookups with nonzero lookup flags. Other GPOS features and
-//! lookups, cursive attachment, vertical positioning, language-specific
-//! LangSys records and bidi reordering remain separate work.
+//! `xPlacement`/`xAdvance` values, GPOS MarkBasePos/MarkMarkPos anchor
+//! attachments and GPOS CursivePos format 1 attachment chains. GSUB
+//! default-feature lookups run before GPOS: single, multiple, alternate,
+//! ligature, contextual, chaining-contextual and reverse-chaining contextual
+//! single substitutions (including extension lookup type 7) use the first
+//! strong script's default language system. The `kern` feature uses PairPos
+//! formats 1 and 2, the `mark`/`mkmk` features use MarkBasePos and MarkMarkPos
+//! format 1, and the `curs` feature uses CursivePos format 1 entry/exit anchor
+//! records with LTR horizontal adjustments and attachment-offset propagation.
+//! GDEF glyph classes, mark attachment classes and mark glyph sets filter
+//! lookups with nonzero lookup flags. Other GPOS features and lookups, vertical
+//! positioning, language-specific LangSys records and bidi reordering remain
+//! separate work.
 
 use crate::{Font, Glyph};
 
@@ -30,6 +33,7 @@ const MAX_ALTERNATE_GLYPHS: usize = 64;
 const MAX_CONTEXT_GLYPHS: usize = 32;
 const MAX_CONTEXT_RECORDS: usize = 64;
 const MAX_CONTEXT_DEPTH: u8 = 8;
+const LOOKUP_FLAG_RIGHT_TO_LEFT: u16 = 0x0001;
 const LOOKUP_FLAG_IGNORE_BASE_GLYPHS: u16 = 0x0002;
 const LOOKUP_FLAG_IGNORE_LIGATURES: u16 = 0x0004;
 const LOOKUP_FLAG_IGNORE_MARKS: u16 = 0x0008;
@@ -66,9 +70,11 @@ pub(crate) struct KernData {
     kern_scripts: Vec<ScriptLookups>,
     mark_scripts: Vec<ScriptLookups>,
     mark_mark_scripts: Vec<ScriptLookups>,
+    cursive_scripts: Vec<ScriptLookups>,
     kern_lookups: Vec<Option<PairLookup>>,
     mark_lookups: Vec<Option<MarkAttachmentLookup>>,
     mark_mark_lookups: Vec<Option<MarkAttachmentLookup>>,
+    cursive_lookups: Vec<Option<CursiveLookup>>,
 }
 
 #[derive(Debug, Default)]
@@ -164,6 +170,14 @@ struct ScriptLookups {
     lookups: Vec<u16>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GposLookupKind {
+    Pair,
+    MarkBase,
+    MarkMark,
+    Cursive,
+}
+
 impl KernData {
     fn kern_lookups_for(&self, tag: [u8; 4]) -> Option<&[u16]> {
         lookups_for(&self.kern_scripts, tag)
@@ -177,6 +191,27 @@ impl KernData {
         lookups_for(&self.mark_mark_scripts, tag)
     }
 
+    fn cursive_lookups_for(&self, tag: [u8; 4]) -> Option<&[u16]> {
+        lookups_for(&self.cursive_scripts, tag)
+    }
+
+    fn ordered_lookups_for(&self, tag: [u8; 4]) -> Vec<(u16, GposLookupKind)> {
+        let mut lookups = Vec::new();
+        for &(indices, kind) in &[
+            (self.kern_lookups_for(tag), GposLookupKind::Pair),
+            (self.mark_lookups_for(tag), GposLookupKind::MarkBase),
+            (self.mark_mark_lookups_for(tag), GposLookupKind::MarkMark),
+            (self.cursive_lookups_for(tag), GposLookupKind::Cursive),
+        ] {
+            if let Some(indices) = indices {
+                lookups.extend(indices.iter().map(|&index| (index, kind)));
+            }
+        }
+        lookups.sort_unstable_by_key(|&(index, _)| index);
+        lookups.dedup_by_key(|entry| entry.0);
+        lookups
+    }
+
     fn pair_lookup(&self, index: u16) -> Option<&PairLookup> {
         self.kern_lookups.get(usize::from(index))?.as_ref()
     }
@@ -187,6 +222,10 @@ impl KernData {
 
     fn mark_mark_lookup(&self, index: u16) -> Option<&MarkAttachmentLookup> {
         self.mark_mark_lookups.get(usize::from(index))?.as_ref()
+    }
+
+    fn cursive_lookup(&self, index: u16) -> Option<&CursiveLookup> {
+        self.cursive_lookups.get(usize::from(index))?.as_ref()
     }
 }
 
@@ -360,6 +399,24 @@ struct PairLookup {
 struct MarkAttachmentLookup {
     flags: LookupFlags,
     subtables: Vec<MarkAttachmentSubtable>,
+}
+
+#[derive(Debug)]
+struct CursiveLookup {
+    flags: LookupFlags,
+    subtables: Vec<CursiveSubtable>,
+}
+
+#[derive(Debug)]
+struct CursiveSubtable {
+    coverage: Coverage,
+    records: Vec<CursiveRecord>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CursiveRecord {
+    entry: Option<Anchor>,
+    exit: Option<Anchor>,
 }
 
 #[derive(Debug)]
@@ -972,6 +1029,65 @@ fn parse_mark_base_lookup(data: &[u8], offset: usize) -> Option<MarkAttachmentLo
 
 fn parse_mark_mark_lookup(data: &[u8], offset: usize) -> Option<MarkAttachmentLookup> {
     parse_mark_lookup(data, offset, 6, 6)
+}
+
+fn parse_cursive_subtable(data: &[u8], offset: usize) -> Option<CursiveSubtable> {
+    if u16_at(data, offset)? != 1 {
+        return None;
+    }
+    let coverage = parse_coverage(
+        data,
+        add(offset, usize::from(u16_at(data, add(offset, 2)?)?))?,
+    )?;
+    let record_count = usize::from(u16_at(data, add(offset, 4)?)?);
+    if Some(record_count) != coverage.glyph_count() {
+        return None;
+    }
+    let records_start = add(offset, 6)?;
+    data.get(records_start..add(records_start, record_count.checked_mul(4)?)?)?;
+    let mut records = Vec::with_capacity(record_count);
+    for index in 0..record_count {
+        let record = add(records_start, index.checked_mul(4)?)?;
+        let entry_offset = usize::from(u16_at(data, record)?);
+        let exit_offset = usize::from(u16_at(data, add(record, 2)?)?);
+        let entry = if entry_offset == 0 {
+            None
+        } else {
+            Some(parse_anchor(data, add(offset, entry_offset)?)?)
+        };
+        let exit = if exit_offset == 0 {
+            None
+        } else {
+            Some(parse_anchor(data, add(offset, exit_offset)?)?)
+        };
+        records.push(CursiveRecord { entry, exit });
+    }
+    Some(CursiveSubtable { coverage, records })
+}
+
+fn parse_cursive_lookup(data: &[u8], offset: usize) -> Option<CursiveLookup> {
+    let (lookup_type, flags, subtable_offsets) = parse_lookup_header(data, offset)?;
+    if lookup_type != 3 && lookup_type != 9 {
+        return None;
+    }
+    let mut subtables = Vec::with_capacity(subtable_offsets.len());
+    for subtable_offset in subtable_offsets {
+        let subtable = match lookup_type {
+            3 => parse_cursive_subtable(data, subtable_offset)?,
+            9 => {
+                if u16_at(data, subtable_offset)? != 1
+                    || u16_at(data, add(subtable_offset, 2)?)? != 3
+                {
+                    return None;
+                }
+                let extension_offset = u32_at(data, add(subtable_offset, 4)?)? as usize;
+                parse_cursive_subtable(data, add(subtable_offset, extension_offset)?)?
+            }
+            _ => return None,
+        };
+        subtables.push(subtable);
+    }
+    Some(CursiveLookup { flags, subtables })
 }
 
 fn parse_ligature_subtable(
@@ -1932,6 +2048,7 @@ pub(crate) fn parse_kern(font: &Font<'_>) -> Option<KernData> {
     let mut kern_scripts = parse_scripts(data, script_list, &features, &[*b"kern"])?;
     let mut mark_scripts = parse_scripts(data, script_list, &features, &[*b"mark"])?;
     let mut mark_mark_scripts = parse_scripts(data, script_list, &features, &[*b"mkmk"])?;
+    let mut cursive_scripts = parse_scripts(data, script_list, &features, &[*b"curs"])?;
     let (kern_lookups, has_kern) =
         parse_lookup_list(data, lookup_list, &mut kern_scripts, parse_pair_lookup)?;
     let (mark_lookups, has_mark) =
@@ -1942,7 +2059,13 @@ pub(crate) fn parse_kern(font: &Font<'_>) -> Option<KernData> {
         &mut mark_mark_scripts,
         parse_mark_mark_lookup,
     )?;
-    if !has_kern && !has_mark && !has_mark_mark {
+    let (cursive_lookups, has_cursive) = parse_lookup_list(
+        data,
+        lookup_list,
+        &mut cursive_scripts,
+        parse_cursive_lookup,
+    )?;
+    if !has_kern && !has_mark && !has_mark_mark && !has_cursive {
         return None;
     }
     Some(KernData {
@@ -1950,9 +2073,11 @@ pub(crate) fn parse_kern(font: &Font<'_>) -> Option<KernData> {
         kern_scripts,
         mark_scripts,
         mark_mark_scripts,
+        cursive_scripts,
         kern_lookups,
         mark_lookups,
         mark_mark_lookups,
+        cursive_lookups,
     })
 }
 
@@ -2814,7 +2939,8 @@ fn apply_mark_base(
             placements[mark_position] = placements[base_position] + i64::from(base_anchor.x)
                 - i64::from(record.anchor.x)
                 - pen_delta;
-            y_placements[mark_position] = i64::from(base_anchor.y) - i64::from(record.anchor.y);
+            y_placements[mark_position] =
+                y_placements[base_position] + i64::from(base_anchor.y) - i64::from(record.anchor.y);
             *adjusted = true;
             break;
         }
@@ -2861,6 +2987,124 @@ fn apply_mark_mark(
     }
 }
 
+fn reverse_cursive_minor_offset(
+    y_placements: &mut [i64],
+    chains: &mut [Option<usize>],
+    index: usize,
+    new_parent: usize,
+    nesting: u8,
+) {
+    if nesting > 64 {
+        return;
+    }
+    let Some(old_parent) = chains.get(index).copied().flatten() else {
+        return;
+    };
+    chains[index] = None;
+    if old_parent >= y_placements.len() || old_parent == new_parent {
+        return;
+    }
+    reverse_cursive_minor_offset(y_placements, chains, old_parent, new_parent, nesting + 1);
+    y_placements[old_parent] = -y_placements[index];
+    chains[old_parent] = Some(index);
+}
+
+fn propagate_cursive_offset_at(
+    y_placements: &mut [i64],
+    chains: &mut [Option<usize>],
+    index: usize,
+    nesting: u8,
+) {
+    let Some(parent) = chains.get_mut(index).and_then(Option::take) else {
+        return;
+    };
+    if parent >= y_placements.len() || nesting == 0 {
+        return;
+    }
+    if chains[parent].is_some() {
+        propagate_cursive_offset_at(y_placements, chains, parent, nesting - 1);
+    }
+    y_placements[index] += y_placements[parent];
+}
+
+fn propagate_cursive_offsets(y_placements: &mut [i64], chains: &mut [Option<usize>]) {
+    for index in 0..chains.len() {
+        if chains[index].is_some() {
+            propagate_cursive_offset_at(y_placements, chains, index, 64);
+        }
+    }
+}
+
+fn apply_cursive(
+    lookup: &CursiveLookup,
+    gdef: Option<&GdefData>,
+    glyphs: &[SegmentGlyph],
+    placements: &mut [i64],
+    y_placements: &mut [i64],
+    advances: &mut [i64],
+    chains: &mut [Option<usize>],
+) -> bool {
+    let filter = LookupFilter::new(gdef, lookup.flags);
+    let right_to_left = lookup.flags.raw & LOOKUP_FLAG_RIGHT_TO_LEFT != 0;
+    let mut applied = false;
+    for position in 0..glyphs.len() {
+        let glyph = glyphs[position].id;
+        if filter.ignores(glyph) {
+            continue;
+        }
+        let Some(previous) = prev_visible(glyphs, filter, position) else {
+            continue;
+        };
+        let previous_glyph = glyphs[previous].id;
+        for subtable in &lookup.subtables {
+            let Some(record_index) = subtable.coverage.index(glyph) else {
+                continue;
+            };
+            let Some(entry) = subtable
+                .records
+                .get(record_index)
+                .and_then(|record| record.entry)
+            else {
+                continue;
+            };
+            let Some(previous_index) = subtable.coverage.index(previous_glyph) else {
+                continue;
+            };
+            let Some(exit) = subtable
+                .records
+                .get(previous_index)
+                .and_then(|record| record.exit)
+            else {
+                continue;
+            };
+            let exit_x = i64::from(exit.x);
+            let exit_y = i64::from(exit.y);
+            let entry_x = i64::from(entry.x);
+            let entry_y = i64::from(entry.y);
+            advances[previous] = exit_x + placements[previous] - glyphs[previous].advance;
+            let delta = entry_x + placements[position];
+            advances[position] -= delta;
+            placements[position] -= delta;
+            let y_delta = entry_y - exit_y;
+            let (child, parent, y_offset) = if right_to_left {
+                (previous, position, y_delta)
+            } else {
+                (position, previous, -y_delta)
+            };
+            reverse_cursive_minor_offset(y_placements, chains, child, parent, 0);
+            chains[child] = Some(parent);
+            y_placements[child] = y_offset;
+            if chains[parent] == Some(child) {
+                chains[parent] = None;
+                y_placements[parent] = 0;
+            }
+            applied = true;
+            break;
+        }
+    }
+    applied
+}
+
 fn shape_segment(
     font: &Font<'_>,
     gpos: Option<&KernData>,
@@ -2897,44 +3141,63 @@ fn shape_segment(
     let mut placements = vec![0_i64; count];
     let mut y_placements = vec![0_i64; count];
     let mut advances = vec![0_i64; count];
+    let mut cursive_chains = vec![None; count];
     if count >= 2
         && let Some(gpos) = gpos
-        && let Some(lookups) = gpos.kern_lookups_for(script)
     {
-        for &lookup_index in lookups {
-            let Some(lookup) = gpos.pair_lookup(lookup_index) else {
-                continue;
-            };
-            let filter = LookupFilter::new(gpos.gdef.as_ref(), lookup.flags);
-            for position in 0..count {
-                if filter.ignores(glyphs[position].id) {
-                    continue;
-                }
-                let Some(next) = next_visible(&glyphs, filter, position + 1) else {
-                    continue;
-                };
-                let first = glyphs[position].id;
-                let second = glyphs[next].id;
-                for subtable in &lookup.subtables {
-                    let Some(adjust) = subtable.adjust(first, second) else {
+        let ordered = gpos.ordered_lookups_for(script);
+        for &(lookup_index, kind) in &ordered {
+            match kind {
+                GposLookupKind::Pair => {
+                    let Some(lookup) = gpos.pair_lookup(lookup_index) else {
                         continue;
                     };
-                    if !adjust.is_zero() {
-                        placements[position] += i64::from(adjust.first_x_placement);
-                        advances[position] += i64::from(adjust.first_x_advance);
-                        placements[next] += i64::from(adjust.second_x_placement);
-                        advances[next] += i64::from(adjust.second_x_advance);
+                    let filter = LookupFilter::new(gpos.gdef.as_ref(), lookup.flags);
+                    for position in 0..count {
+                        if filter.ignores(glyphs[position].id) {
+                            continue;
+                        }
+                        let Some(next) = next_visible(&glyphs, filter, position + 1) else {
+                            continue;
+                        };
+                        let first = glyphs[position].id;
+                        let second = glyphs[next].id;
+                        for subtable in &lookup.subtables {
+                            let Some(adjust) = subtable.adjust(first, second) else {
+                                continue;
+                            };
+                            if !adjust.is_zero() {
+                                placements[position] += i64::from(adjust.first_x_placement);
+                                advances[position] += i64::from(adjust.first_x_advance);
+                                placements[next] += i64::from(adjust.second_x_placement);
+                                advances[next] += i64::from(adjust.second_x_advance);
+                            }
+                            break;
+                        }
                     }
-                    break;
                 }
+                GposLookupKind::Cursive => {
+                    let Some(lookup) = gpos.cursive_lookup(lookup_index) else {
+                        continue;
+                    };
+                    adjusted |= apply_cursive(
+                        lookup,
+                        gpos.gdef.as_ref(),
+                        &glyphs,
+                        &mut placements,
+                        &mut y_placements,
+                        &mut advances,
+                        &mut cursive_chains,
+                    );
+                }
+                GposLookupKind::MarkBase | GposLookupKind::MarkMark => {}
             }
         }
-    }
-    if count >= 2
-        && let Some(gpos) = gpos
-        && let Some(lookups) = gpos.mark_lookups_for(script)
-    {
-        for &lookup_index in lookups {
+        propagate_cursive_offsets(&mut y_placements, &mut cursive_chains);
+        for &(lookup_index, kind) in &ordered {
+            if kind != GposLookupKind::MarkBase {
+                continue;
+            }
             let Some(lookup) = gpos.mark_lookup(lookup_index) else {
                 continue;
             };
@@ -2948,12 +3211,10 @@ fn shape_segment(
                 &mut adjusted,
             );
         }
-    }
-    if count >= 2
-        && let Some(gpos) = gpos
-        && let Some(lookups) = gpos.mark_mark_lookups_for(script)
-    {
-        for &lookup_index in lookups {
+        for &(lookup_index, kind) in &ordered {
+            if kind != GposLookupKind::MarkMark {
+                continue;
+            }
             let Some(lookup) = gpos.mark_mark_lookup(lookup_index) else {
                 continue;
             };
@@ -5001,5 +5262,401 @@ mod tests {
         let single = single_format2_subtable();
         let mixed = extension_lookup(0, &[(1, &single), (8, &valid)]);
         assert!(parse_gsub_lookup(&mixed, 0, 10).is_none());
+    }
+
+    fn cursive_format1_bytes(glyphs: &[u16], records: &[CursiveRecord]) -> Vec<u8> {
+        assert_eq!(glyphs.len(), records.len());
+        let mut coverage = Vec::new();
+        push_coverage(&mut coverage, glyphs);
+        let coverage_offset = 6 + 4 * records.len();
+        let anchor_base = coverage_offset + coverage.len();
+        let mut anchors = Vec::new();
+        let mut offsets = Vec::with_capacity(records.len());
+        for record in records {
+            let mut entry_offset = 0_u16;
+            if let Some(anchor) = record.entry {
+                entry_offset = (anchor_base + anchors.len()) as u16;
+                push_u16(&mut anchors, 1);
+                push_i16(&mut anchors, anchor.x);
+                push_i16(&mut anchors, anchor.y);
+            }
+            let mut exit_offset = 0_u16;
+            if let Some(anchor) = record.exit {
+                exit_offset = (anchor_base + anchors.len()) as u16;
+                push_u16(&mut anchors, 1);
+                push_i16(&mut anchors, anchor.x);
+                push_i16(&mut anchors, anchor.y);
+            }
+            offsets.push((entry_offset, exit_offset));
+        }
+        let mut data = Vec::new();
+        push_u16(&mut data, 1);
+        push_u16(&mut data, coverage_offset as u16);
+        push_u16(&mut data, records.len() as u16);
+        for (entry_offset, exit_offset) in offsets {
+            push_u16(&mut data, entry_offset);
+            push_u16(&mut data, exit_offset);
+        }
+        data.extend_from_slice(&coverage);
+        data.extend_from_slice(&anchors);
+        data
+    }
+
+    fn cursive_lookup_bytes(lookup_type: u16, flags: u16, subtable: &[u8]) -> Vec<u8> {
+        let mut data = Vec::new();
+        push_u16(&mut data, lookup_type);
+        push_u16(&mut data, flags);
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 8);
+        data.extend_from_slice(subtable);
+        data
+    }
+
+    #[test]
+    fn cursive_positioning_parses_direct_and_extension_subtables() {
+        let records = [
+            CursiveRecord {
+                entry: Some(Anchor { x: 100, y: -20 }),
+                exit: None,
+            },
+            CursiveRecord {
+                entry: None,
+                exit: Some(Anchor { x: 300, y: 400 }),
+            },
+            CursiveRecord {
+                entry: Some(Anchor { x: 50, y: 60 }),
+                exit: Some(Anchor { x: 0, y: 0 }),
+            },
+        ];
+        let subtable = cursive_format1_bytes(&[10, 12, 14], &records);
+        let parsed = parse_cursive_subtable(&subtable, 0).unwrap();
+        assert_eq!(parsed.coverage.index(10), Some(0));
+        assert_eq!(parsed.coverage.index(12), Some(1));
+        assert_eq!(parsed.coverage.index(14), Some(2));
+        assert_eq!(parsed.records, records);
+
+        let direct = cursive_lookup_bytes(3, 0x0008, &subtable);
+        let parsed = parse_cursive_lookup(&direct, 0).unwrap();
+        assert_eq!(parsed.flags.raw, 0x0008);
+        assert_eq!(parsed.subtables.len(), 1);
+        assert_eq!(parsed.subtables[0].records, records);
+
+        let mut extension = Vec::new();
+        push_u16(&mut extension, 9);
+        push_u16(&mut extension, 0x0101);
+        push_u16(&mut extension, 1);
+        push_u16(&mut extension, 8);
+        push_u16(&mut extension, 1);
+        push_u16(&mut extension, 3);
+        extension.extend_from_slice(&8_u32.to_be_bytes());
+        extension.extend_from_slice(&subtable);
+        let parsed = parse_cursive_lookup(&extension, 0).unwrap();
+        assert_eq!(parsed.flags.raw, 0x0101);
+        assert_eq!(parsed.subtables[0].records, records);
+    }
+
+    #[test]
+    fn malformed_cursive_tables_are_rejected() {
+        let records = [CursiveRecord {
+            entry: Some(Anchor { x: 100, y: -20 }),
+            exit: Some(Anchor { x: 300, y: 400 }),
+        }];
+        let valid = cursive_format1_bytes(&[10], &records);
+        assert!(parse_cursive_subtable(&[0, 2], 0).is_none());
+
+        let mut wrong_format = valid.clone();
+        wrong_format[..2].copy_from_slice(&2_u16.to_be_bytes());
+        assert!(parse_cursive_subtable(&wrong_format, 0).is_none());
+
+        let mut count_mismatch = valid.clone();
+        count_mismatch[4..6].copy_from_slice(&2_u16.to_be_bytes());
+        assert!(parse_cursive_subtable(&count_mismatch, 0).is_none());
+
+        let mut bad_coverage = valid.clone();
+        bad_coverage[2..4].copy_from_slice(&0xFFFF_u16.to_be_bytes());
+        assert!(parse_cursive_subtable(&bad_coverage, 0).is_none());
+
+        let mut bad_entry = valid.clone();
+        bad_entry[6..8].copy_from_slice(&0xFFFF_u16.to_be_bytes());
+        assert!(parse_cursive_subtable(&bad_entry, 0).is_none());
+
+        let mut bad_exit = valid.clone();
+        bad_exit[8..10].copy_from_slice(&0xFFFF_u16.to_be_bytes());
+        assert!(parse_cursive_subtable(&bad_exit, 0).is_none());
+
+        let entry_offset = usize::from(u16::from_be_bytes([valid[6], valid[7]]));
+        let mut bad_anchor = valid.clone();
+        bad_anchor[entry_offset..entry_offset + 2].copy_from_slice(&4_u16.to_be_bytes());
+        assert!(parse_cursive_subtable(&bad_anchor, 0).is_none());
+        assert!(parse_cursive_subtable(&[0, 1, 0, 2, 0, 1], 0).is_none());
+
+        let direct = cursive_lookup_bytes(3, 0, &valid);
+        assert!(parse_cursive_lookup(&direct, 0).is_some());
+        let wrong_lookup = cursive_lookup_bytes(2, 0, &valid);
+        assert!(parse_cursive_lookup(&wrong_lookup, 0).is_none());
+        let mut wrong_extension = Vec::new();
+        push_u16(&mut wrong_extension, 9);
+        push_u16(&mut wrong_extension, 0);
+        push_u16(&mut wrong_extension, 1);
+        push_u16(&mut wrong_extension, 8);
+        push_u16(&mut wrong_extension, 1);
+        push_u16(&mut wrong_extension, 4);
+        wrong_extension.extend_from_slice(&8_u32.to_be_bytes());
+        wrong_extension.extend_from_slice(&valid);
+        assert!(parse_cursive_lookup(&wrong_extension, 0).is_none());
+    }
+
+    fn cursive_segment(id: u16, advance: i64) -> SegmentGlyph {
+        SegmentGlyph {
+            id,
+            advance,
+            byte_start: 0,
+            byte_len: 1,
+            substituted: false,
+            combining_class: 0,
+        }
+    }
+
+    #[test]
+    fn cursive_application_updates_advances_offsets_and_chains() {
+        let lookup = |flags: u16, glyph_ids: Vec<u16>, records: Vec<CursiveRecord>| CursiveLookup {
+            flags: LookupFlags {
+                raw: flags,
+                mark_filtering_set: None,
+            },
+            subtables: vec![CursiveSubtable {
+                coverage: Coverage::Glyphs(glyph_ids),
+                records,
+            }],
+        };
+        let first_records = vec![
+            CursiveRecord {
+                entry: Some(Anchor { x: 100, y: 50 }),
+                exit: Some(Anchor { x: 430, y: 180 }),
+            },
+            CursiveRecord {
+                entry: Some(Anchor { x: 90, y: 110 }),
+                exit: Some(Anchor { x: 410, y: 60 }),
+            },
+            CursiveRecord {
+                entry: Some(Anchor { x: 70, y: 20 }),
+                exit: Some(Anchor { x: 390, y: 130 }),
+            },
+            CursiveRecord {
+                entry: Some(Anchor { x: 60, y: 90 }),
+                exit: None,
+            },
+            CursiveRecord {
+                entry: None,
+                exit: Some(Anchor { x: 350, y: 40 }),
+            },
+        ];
+        let first = lookup(0, vec![2, 3, 4, 5, 6], first_records);
+        let glyphs = vec![
+            cursive_segment(2, 500),
+            cursive_segment(3, 510),
+            cursive_segment(4, 520),
+        ];
+        let mut placements = vec![0; 3];
+        let mut y_placements = vec![0; 3];
+        let mut advances = vec![0; 3];
+        let mut chains = vec![None; 3];
+        let applied = apply_cursive(
+            &first,
+            None,
+            &glyphs,
+            &mut placements,
+            &mut y_placements,
+            &mut advances,
+            &mut chains,
+        );
+        propagate_cursive_offsets(&mut y_placements, &mut chains);
+        assert!(applied);
+        assert_eq!(
+            glyphs
+                .iter()
+                .zip(&advances)
+                .map(|(glyph, advance)| glyph.advance + advance)
+                .collect::<Vec<_>>(),
+            vec![430, 320, 450]
+        );
+        assert_eq!(placements, vec![0, -90, -70]);
+        assert_eq!(y_placements, vec![0, 70, 110]);
+        assert_eq!(chains, vec![None, None, None]);
+
+        let glyphs = vec![
+            cursive_segment(2, 500),
+            cursive_segment(3, 510),
+            cursive_segment(5, 530),
+            cursive_segment(6, 540),
+        ];
+        let mut placements = vec![0; 4];
+        let mut y_placements = vec![0; 4];
+        let mut advances = vec![0; 4];
+        let mut chains = vec![None; 4];
+        assert!(apply_cursive(
+            &first,
+            None,
+            &glyphs,
+            &mut placements,
+            &mut y_placements,
+            &mut advances,
+            &mut chains,
+        ));
+        propagate_cursive_offsets(&mut y_placements, &mut chains);
+        assert_eq!(
+            glyphs
+                .iter()
+                .zip(&advances)
+                .map(|(glyph, advance)| glyph.advance + advance)
+                .collect::<Vec<_>>(),
+            vec![430, 320, 470, 540]
+        );
+        assert_eq!(placements, vec![0, -90, -60, 0]);
+        assert_eq!(y_placements, vec![0, 70, 40, 0]);
+
+        let glyphs = vec![cursive_segment(6, 540), cursive_segment(2, 500)];
+        let mut placements = vec![0; 2];
+        let mut y_placements = vec![0; 2];
+        let mut advances = vec![0; 2];
+        let mut chains = vec![None; 2];
+        assert!(apply_cursive(
+            &first,
+            None,
+            &glyphs,
+            &mut placements,
+            &mut y_placements,
+            &mut advances,
+            &mut chains,
+        ));
+        propagate_cursive_offsets(&mut y_placements, &mut chains);
+        assert_eq!(
+            glyphs
+                .iter()
+                .zip(&advances)
+                .map(|(glyph, advance)| glyph.advance + advance)
+                .collect::<Vec<_>>(),
+            vec![350, 400]
+        );
+        assert_eq!(placements, vec![0, -100]);
+        assert_eq!(y_placements, vec![0, -10]);
+
+        let right_to_left = lookup(
+            0x0001,
+            vec![7, 8],
+            vec![
+                CursiveRecord {
+                    entry: Some(Anchor { x: 120, y: 200 }),
+                    exit: Some(Anchor { x: 420, y: 60 }),
+                },
+                CursiveRecord {
+                    entry: Some(Anchor { x: 80, y: 40 }),
+                    exit: Some(Anchor { x: 390, y: 160 }),
+                },
+            ],
+        );
+        let glyphs = vec![cursive_segment(7, 580), cursive_segment(8, 590)];
+        let mut placements = vec![0; 2];
+        let mut y_placements = vec![0; 2];
+        let mut advances = vec![0; 2];
+        let mut chains = vec![None; 2];
+        assert!(apply_cursive(
+            &right_to_left,
+            None,
+            &glyphs,
+            &mut placements,
+            &mut y_placements,
+            &mut advances,
+            &mut chains,
+        ));
+        propagate_cursive_offsets(&mut y_placements, &mut chains);
+        assert_eq!(
+            glyphs
+                .iter()
+                .zip(&advances)
+                .map(|(glyph, advance)| glyph.advance + advance)
+                .collect::<Vec<_>>(),
+            vec![420, 510]
+        );
+        assert_eq!(placements, vec![0, -80]);
+        assert_eq!(y_placements, vec![-20, 0]);
+
+        let ignore_marks = lookup(
+            0x0008,
+            vec![9, 10],
+            vec![
+                CursiveRecord {
+                    entry: Some(Anchor { x: 110, y: 30 }),
+                    exit: Some(Anchor { x: 430, y: 150 }),
+                },
+                CursiveRecord {
+                    entry: Some(Anchor { x: 60, y: 150 }),
+                    exit: None,
+                },
+            ],
+        );
+        let gdef = GdefData {
+            glyph_classes: class_def(&[(9, 1), (10, 1), (11, 3)]),
+            mark_attach_classes: ClassDef::Empty,
+            mark_glyph_sets: Vec::new(),
+        };
+        let glyphs = vec![
+            cursive_segment(9, 600),
+            cursive_segment(11, 0),
+            cursive_segment(10, 610),
+        ];
+        let mut placements = vec![0; 3];
+        let mut y_placements = vec![0; 3];
+        let mut advances = vec![0; 3];
+        let mut chains = vec![None; 3];
+        assert!(apply_cursive(
+            &ignore_marks,
+            Some(&gdef),
+            &glyphs,
+            &mut placements,
+            &mut y_placements,
+            &mut advances,
+            &mut chains,
+        ));
+        propagate_cursive_offsets(&mut y_placements, &mut chains);
+        assert_eq!(
+            glyphs
+                .iter()
+                .zip(&advances)
+                .map(|(glyph, advance)| glyph.advance + advance)
+                .collect::<Vec<_>>(),
+            vec![430, 0, 550]
+        );
+        assert_eq!(placements, vec![0, 0, -60]);
+        assert_eq!(y_placements, vec![0, 0, 0]);
+
+        let glyphs = vec![
+            cursive_segment(9, 600),
+            cursive_segment(11, 0),
+            cursive_segment(10, 610),
+        ];
+        let mut placements = vec![0; 3];
+        let mut y_placements = vec![0; 3];
+        let mut advances = vec![0; 3];
+        let mut chains = vec![None; 3];
+        assert!(!apply_cursive(
+            &ignore_marks,
+            None,
+            &glyphs,
+            &mut placements,
+            &mut y_placements,
+            &mut advances,
+            &mut chains,
+        ));
+        assert_eq!(placements, vec![0, 0, 0]);
+        assert_eq!(
+            glyphs
+                .iter()
+                .zip(&advances)
+                .map(|(glyph, advance)| glyph.advance + advance)
+                .collect::<Vec<_>>(),
+            vec![600, 0, 610]
+        );
+        assert_eq!(y_placements, vec![0, 0, 0]);
     }
 }

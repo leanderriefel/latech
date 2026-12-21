@@ -86,15 +86,23 @@ glyphs and are rejected when painting is requested.
   observes substitutions already made to its right while its backtrack sees
   unsubstituted glyphs to the left. GPOS `kern`
   PairPos format 1 and format 2 subtables (including lookup type 9 wrapping
-  type 2) then adjust horizontal `xPlacement` and `xAdvance` in font design
-  units on the substituted glyph sequence. GPOS `mark` MarkBasePos format 1
-  subtables (including lookup type 9 wrapping type 4) then attach combining
-  marks to the nearest preceding non-mark glyph in the word using anchor x and
-  y offsets in design units. GPOS `mkmk` MarkMarkPos format 1 subtables
-  (including lookup type 9 wrapping type 6) then attach a covered mark glyph to
-  the preceding visible glyph when that glyph is covered by the subtable's
-  second-mark coverage, aligning anchors against the previous mark's positioned
-  offset. Lookup flags are honored on both GSUB and GPOS lookups:
+  type 2) and GPOS `curs` CursivePos format 1 subtables (including lookup type
+  9 wrapping type 3) are applied in lookup-index order on the substituted
+  glyph sequence. PairPos adjusts horizontal `xPlacement` and `xAdvance` in
+  font design units; CursivePos connects a covered glyph's entry anchor to the
+  nearest preceding visible covered glyph's exit anchor, setting the preceding
+  advance to the exit x anchor and applying the entry anchor as an x offset and
+  advance reduction on the current glyph. Cursive cross-direction anchors
+  assign y offsets and propagate accumulated attachment offsets across chains;
+  the lookup `RightToLeft` flag selects the chain orientation as in HarfBuzz.
+  GPOS `mark` MarkBasePos format 1 subtables (including lookup type 9 wrapping
+  type 4) then attach combining marks to the nearest preceding non-mark glyph
+  in the word using anchor x and y offsets in design units, including any
+  positioned offset of the attached base glyph. GPOS `mkmk` MarkMarkPos format
+  1 subtables (including lookup type 9 wrapping type 6) then attach a covered
+  mark glyph to the preceding visible glyph when that glyph is covered by the
+  subtable's second-mark coverage, aligning anchors against the previous mark's
+  positioned offset. Lookup flags are honored on both GSUB and GPOS lookups:
   `IgnoreBaseGlyphs`, `IgnoreLigatures`, `IgnoreMarks`, `UseMarkFilteringSet`
   with the lookup's `markFilteringSet` index, and `MarkAttachmentType` with the
   GDEF mark attachment class. GDEF class zero is not skipped, and component
@@ -108,7 +116,9 @@ glyphs and are rejected when painting is requested.
   substituting ligature glyph, and mark lookups can anchor them to a covered
   ligature glyph. GDEF mark classes also skip uncovered mark glyphs while
   searching for a mark base. The `RightToLeft` lookup flag is accepted and
-  ignored outside cursive attachment. These changes affect
+  used by cursive attachment; other lookups ignore it. Cursive entries or exits
+  with a zero anchor offset do not attach, and missing coverage or anchor
+  records leave the glyph sequence unchanged. These changes affect
   line-breaking widths, table column widths, baselines and PDF glyph positions.
   The bundled Libertinus Serif face has no GSUB table, but its `mark` feature
   positions combining marks on Latin bases and its `mkmk` feature stacks covered
@@ -116,24 +126,27 @@ glyphs and are rejected when painting is requested.
   supplied CFF1 fixture ligates
   `ff`, `fi`, `fl`, `ffi` and `ffl` and also kerns ligature glyphs such as `ff`
   before punctuation.
-- Shaping uses existing glyph IDs, GSUB substitution outputs and GPOS mark-to-base
-  and mark-to-mark attachments, and runs only within one style and between
-  spaces. Single and alternate substitutions keep their source range and take
-  the substitute's advance; multiple substitutions expand one source scalar
-  into several glyphs sharing its range; reverse-chaining substitutions keep the
-  covered glyph's range and take the substitute's advance; contextual records
-  can combine substitutions. Ligature runs retain their multi-character source
-  range and map to the substituted glyph's
+- Shaping uses existing glyph IDs, GSUB substitution outputs and GPOS kern,
+  cursive, mark-to-base and mark-to-mark positioning, and runs only within one
+  style and between spaces. Single and alternate substitutions keep their
+  source range and take the substitute's advance; multiple substitutions expand
+  one source scalar into several glyphs sharing its range; reverse-chaining
+  substitutions keep the covered glyph's range and take the substitute's
+  advance; contextual records can combine substitutions. Ligature runs retain
+  their multi-character source range and map to the substituted glyph's
   original outline and advance; combining marks keep their own source range and
   advance while canonical ordering can reorder their positioned runs and anchor
-  offsets move them relative to the base or preceding mark. PDF output
-  maps each ligature glyph code to a multi-scalar ToUnicode destination;
-  multiple-substitution clusters and alias-bearing CFF1 documents also emit
-  bounded `/ActualText` spans. Other GSUB feature tags, GPOS cursive attachment,
-  device-table adjustments, language-specific LangSys records, vertical values,
-  the remaining GPOS lookup types and features (including MarkLigPos), bidi
-  reordering, Arabic joining forms and Unicode normalization/composition are not
-  applied.
+  offsets move them relative to the base or preceding mark. Cursive attachment
+  keeps each glyph's source range and original outline while changing its
+  advance, x offset and propagated y offset. PDF output maps each ligature
+  glyph code to a multi-scalar ToUnicode destination; multiple-substitution
+  clusters and alias-bearing CFF1 documents also emit bounded `/ActualText`
+  spans. Other GSUB feature tags, device-table adjustments, language-specific
+  LangSys records, vertical values, the remaining GPOS lookup types and
+  features (including MarkLigPos), bidi reordering, Arabic joining forms and
+  Unicode normalization/composition are not applied. Cursive positioning is
+  limited to horizontal LTR layout, the selected default LangSys, first-strong
+  script selection and fonts without bidi reordering.
   Canonical reordering covers only the accepted U+0300–036F marks before
   shaping and attachment. Unsupported lookup types and malformed GSUB, GPOS or
   GDEF data are ignored; malformed GDEF leaves glyph classes, mark classes and
@@ -147,12 +160,13 @@ glyphs and are rejected when painting is requested.
   sequences up to 32 glyphs with matching input coverage and substitute
   counts, and nested contextual lookup application to 8 levels.
   Mark attachment parsing caps mark classes at 256 and anchor matrices at
-  1,000,000 entries; GDEF parsing caps mark glyph sets at 4,096 and total glyph
-  entries across sets at 1,000,000. Text in scripts without a supported
-  default-feature substitution or `kern` feature, including the bundled face's
-  Hebrew coverage, keeps plain glyphs and advances; combining marks whose font
-  exposes no matching `mark` anchor, including those in the CFF1 fixture, are
-  rejected explicitly.
+  1,000,000 entries; cursive positioning requires matching coverage and
+  entry/exit record counts; GDEF parsing caps mark glyph sets at 4,096 and
+  total glyph entries across sets at 1,000,000. Text in scripts without a
+  supported default-feature substitution or `kern`/`curs` feature, including
+  the bundled face's Hebrew coverage, keeps plain glyphs and advances;
+  combining marks whose font exposes no matching `mark` anchor, including those
+  in the CFF1 fixture, are rejected explicitly.
 - `\textbf`, `\textit`, `\emph`, `\textrm`, `\textnormal` take braced inline
   arguments. Nested emphasis toggles italic. Declarations `\bfseries`, `\itshape`,
   `\normalfont`, `\normalsize`, `\tiny`, `\small`, `\large`, `\Large`, `\huge` are scoped.
@@ -338,7 +352,7 @@ and mid-word splitting are absent; shaping is limited to the documented
 canonical combining-class ordering, default-language-system GSUB substitution
 (single, multiple, alternate, ligature, contextual/chaining and
 reverse-chaining), GDEF glyph and mark classes with lookup flags, and GPOS
-`kern` and `mark`/`mkmk` subsets.
+`kern`, `curs` and `mark`/`mkmk` subsets.
 
 PDF 1.7 uses classic cross-reference offsets, uncompressed streams, explicit
 advances and ToUnicode maps. The default TrueType path uses Type 0 / Identity-H,
