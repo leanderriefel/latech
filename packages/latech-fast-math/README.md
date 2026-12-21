@@ -73,8 +73,12 @@ characters, fonts, math classes, scripts, tables, and trusted command bodies,
 so `\def\a{}\a 1.2.3`, `\def\a{1}\a{.}2`, `\def\a{}\a 1{,}2`,
 `\def\a{}\a 1\mathopen{,}2`, and `\def\a{}\a 1\not{2}3` match KaTeX, while
 other direct-only grouping such as `1.2.3`, `1{.}2`, and `1{,}2` keeps its
-frozen markup. Empty groups, explicit spacing, and nonnumeric atoms stop the
-run. An
+frozen markup. In expressions that require macro expansion, raw `\ `, `|`,
+`\|`, `\%`, and `\_` follow KaTeX's markup as a no-break space or upright `mi`
+atom (`∣`, `∥`, `%`, `_`) across groups, arguments, scripts, fonts, operator
+labels, tables, and trusted command bodies, while their direct forms keep the
+frozen legacy markup for differential compatibility. Empty groups, explicit
+spacing, and nonnumeric atoms stop the run. An
 unbraced number or symbol argument consumes one token, as in `\frac12` or
 `x^2`. Unbraced declaration
 arguments such as `\frac\displaystyle{b}`, `\hat\tiny`, `\text\rm`, and
@@ -659,8 +663,9 @@ remaining bracket, corner, and map symbols. `\iff`, `\implies`, and
 with trailing spacing so scripts such as `\iff^2` attach to an empty base like
 KaTeX. `\oiint`, `\oiiint`, and the raw characters `∫`, `∯`, and `∰` use side
 scripts in display style. Math escaped control symbols `\#`, `\$`, `\&`,
-`\Vert`, `\vert`, and `\backslash` emit KaTeX's upright `mi` atoms; `\_`,
-`\%`, `\|`, and raw `|` keep their frozen legacy markup.
+`\Vert`, `\vert`, and `\backslash` emit KaTeX's upright `mi` atoms; direct
+`\_`, `\%`, `\|`, and raw `|` keep their frozen legacy markup, while
+macro-expanded forms emit KaTeX's upright `mi` markup.
 
 ## Named operators
 
@@ -871,9 +876,10 @@ consume their boundary spaces like KaTeX, as in
 inside fractions, scripts, accent labels, stacked labels, and arrows keeps the
 enclosing style as in KaTeX: `\tiny\:`, `\scriptsize\:`, `x^{\:}`,
 `\frac{\:}{b}`, `\overset{\negmedspace}{a}`, and `\substack\,` match KaTeX's
-normalized output. `\,` keeps its legacy raw markup and bare `\ ` keeps its
-legacy markup outside macro expansion and size lookahead for frozen
-differential compatibility. The internal commands
+normalized output. `\,` keeps its legacy raw markup, and bare direct `\ `
+keeps its legacy markup outside macro expansion and size lookahead for frozen
+differential compatibility; in expressions that require macro expansion, raw
+`\ ` renders KaTeX's no-break space `<mtext>`. The internal commands
 `\@hspace{...}` and `\@hspacer{...}` are the internal size macros behind
 `\hspace` and `\hspace*`, remain callable directly, and reject malformed
 sizes like KaTeX.
@@ -1312,8 +1318,11 @@ literal, for example `\char65`, `\char'101`, `\char"41`, and `` \char`x ``. An
 out-of-range code point or malformed digit raises a `ParseError`. The internal
 `\@char{code}` command accepts a braced decimal code point or one unbraced
 token and works in math and text groups; `\@char{65}` renders `A`, while
-`\@char65` consumes `6` as code point 6 and leaves `5` in the list. Raw
-Unicode text tokens also work inside operator labels.
+`\@char65` consumes `6` as code point 6 and leaves `5` in the list. In math
+mode, code points `42` (`*`), `45` (`-`), `96` (`` ` ``), and `124` (`|`)
+render as `∗`, `−`, `‘`, and `∣` like KaTeX across decimal, octal,
+hexadecimal, backtick, and `\@char{...}` forms; text groups keep the literal
+characters. Raw Unicode text tokens also work inside operator labels.
 
 The renderer starts with built-in commands available but allows local
 definitions to shadow them, including `\frac`, `\left`, and `\begin`. It does
@@ -1458,16 +1467,21 @@ for horizontal braces and box commands can also differ for unbraced `\relax`,
 as in `\underbrace\relax^2` and `\phantom\relax^2`, and for nonempty frozen
 arguments. Frozen fraction style placement for movable large operators in
 infix fractions keeps the existing differential output. Raw `|`, `\|`, `\%`,
-and `\_` keep their legacy frozen markup instead of KaTeX's upright bar or ord
-classification, unbraced `,` keeps its legacy `<mo>` markup without KaTeX's
-separator attribute, and frozen raw `\,` and `\ ` spacing markup remains for
-differential compatibility. Raw `/`, `"`, and `@` now render as upright `mi`
-tokens like KaTeX. Direct standalone literal `.` tokens outside dot-command
-expressions keep the exploratory frozen `<mo>` markup for differential
-compatibility, while macro-expanded standalone dots render as KaTeX's
-`<mi mathvariant="normal">.</mi>` across ordinary lists, groups, arguments,
-scripts, accents, fractions, roots, fonts, operators, boxes, delimiters, and
-trusted image or URL paths. Direct trailing-dot groups now merge the trailing
+and `\_` keep their legacy frozen markup in direct expressions instead of
+KaTeX's upright bar or ord classification, while expressions that require
+macro expansion now render them as KaTeX's upright `mi` atoms across groups,
+arguments, scripts, fonts, operator labels, tables, and trusted command bodies.
+Unbraced `,` keeps its legacy `<mo>` markup without KaTeX's separator
+attribute, and direct raw `\,` and `\ ` spacing markup remains for differential
+compatibility; macro-expanded `\ ` matches KaTeX's no-break space. Math-mode
+`\char` and `\@char` outputs map `*`, `-`, `` ` ``, and `|` to `∗`, `−`, `‘`,
+and `∣` like KaTeX, while text groups keep the literal characters. Raw `/`,
+`"`, and `@` now render as upright `mi` tokens like KaTeX. Direct standalone
+literal `.` tokens outside dot-command expressions keep the exploratory frozen
+`<mo>` markup for differential compatibility, while macro-expanded standalone
+dots render as KaTeX's `<mi mathvariant="normal">.</mi>` across ordinary
+lists, groups, arguments, scripts, accents, fractions, roots, fonts, operators,
+boxes, delimiters, and trusted image or URL paths. Direct trailing-dot groups now merge the trailing
 dot and following numbers or punctuation with KaTeX across groups, whitespace,
 comments, `\relax`, scripts, fonts, and containers, as in `1.{2}3`, `1.{.}2`,
 `1.{,}2`, `1.{2}.3`, `1.{2.3}4`, `1.2.{3}4`, `1. {2}3`, `1.%c` + newline +
@@ -1512,10 +1526,10 @@ lookahead in `\raisebox`, `\rule`, `\kern`, `\hspace`, and `\above`, including
 macro bodies such as `\def\a{1pt\,}\raisebox\a\a{x}`. Leading comment
 whitespace at the start of macro parameters, the frozen direct standalone
 literal `.` markup, frozen direct decimal or comma grouping such as `1.2.3`,
-`1{.}2`, and `1{,}2`, raw unbraced comma and frozen spacing markup, and other
-arbitrary expansion interactions beyond the documented controls remain outside
-the documented subset. Native MathML spacing and glyph metrics can vary by
-browser and installed math fonts.
+`1{.}2`, and `1{,}2`, raw unbraced comma and direct frozen raw
+spacing/control-symbol markup, and other arbitrary expansion interactions
+beyond the documented controls remain outside the documented subset. Native
+MathML spacing and glyph metrics can vary by browser and installed math fonts.
 
 ## Feature checks
 

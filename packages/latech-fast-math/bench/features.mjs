@@ -2257,6 +2257,38 @@ expectMath("\\char`x", '<mi mathvariant="normal">x</mi>');
 expectMath(String.raw`\char48`, "<mn>0</mn>");
 expectMath(String.raw`\char"1F600`, '<mi mathvariant="normal">😀</mi>');
 expectMath(String.raw`\text{\char65}`, "<mtext>A</mtext>");
+expectMath(String.raw`\char42`, '<mi mathvariant="normal">∗</mi>');
+expectMath(String.raw`\char45`, '<mi mathvariant="normal">−</mi>');
+expectMath(String.raw`\char96`, '<mi mathvariant="normal">‘</mi>');
+expectMath(String.raw`\char124`, '<mi mathvariant="normal">∣</mi>');
+expectMath(String.raw`\char"7C`, '<mi mathvariant="normal">∣</mi>');
+expectMath(String.raw`\char'174`, '<mi mathvariant="normal">∣</mi>');
+expectMath("\\char`|", '<mi mathvariant="normal">∣</mi>');
+expectMath(String.raw`\@char{124}`, '<mi mathvariant="normal">∣</mi>');
+expectMath(String.raw`\def\a{\char124}\a`, '<mi mathvariant="normal">∣</mi>');
+expectMath(String.raw`\text{\char124}`, "<mtext>|</mtext>");
+expectMath(String.raw`\ `, '<mspace width="0.333333em"></mspace>');
+expectMath(String.raw`|`, '<mo stretchy="false" lspace="0" rspace="0">|</mo>');
+expectMath(String.raw`\|`, '<mo stretchy="false" lspace="0" rspace="0">∥</mo>');
+expectMath(String.raw`\%`, '<mo stretchy="false">%</mo>');
+expectMath(String.raw`\_`, '<mo stretchy="false">_</mo>');
+expectMath(String.raw`\def\a{x}\a \ `, "<mi>x</mi><mtext>\u00a0</mtext>");
+expectMath(String.raw`\def\a{x}\a |`, '<mi>x</mi><mi mathvariant="normal">∣</mi>');
+expectMath(String.raw`\def\a{x}\a \|`, '<mi>x</mi><mi mathvariant="normal">∥</mi>');
+expectMath(String.raw`\def\a{x}\a \%`, '<mi>x</mi><mi mathvariant="normal">%</mi>');
+expectMath(String.raw`\def\a{x}\a \_`, '<mi>x</mi><mi mathvariant="normal">_</mi>');
+expectMath(String.raw`\def\a{x}\a {|}`, '<mi>x</mi><mrow><mi mathvariant="normal">∣</mi></mrow>');
+expectMath(String.raw`\def\a{x}\a \frac{|}{\ }`,
+  '<mi>x</mi><mfrac><mrow><mi mathvariant="normal">∣</mi></mrow>' +
+  "<mrow><mtext>\u00a0</mtext></mrow></mfrac>");
+expectMath(String.raw`\def\a{x}\a \operatorname{a\%b}`,
+  '<mi>x</mi><mi mathvariant="normal" style="margin-inline-start:0.166667em">a%b</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectMath(String.raw`\def\a{x}\a \mathbf{\%}`,
+  '<mi>x</mi><mrow><mi mathvariant="bold">%</mi></mrow>');
+expectMath(String.raw`\def\a{x}\a \begin{matrix}|&\ \end{matrix}`,
+  '<mi>x</mi><mtable scriptlevel="0" displaystyle="false"><mtr><mtd>' +
+  '<mi mathvariant="normal">∣</mi></mtd><mtd><mtext>\u00a0</mtext></mtd></mtr></mtable>');
 expectMath(String.raw`\@ifstar{a}{b}*`, "<mi>a</mi>");
 expectMath(String.raw`\@ifstar{a}{b}x`, "<mi>b</mi><mi>x</mi>");
 expectMath(String.raw`\@ifnextchar x{a}{b}x`, "<mi>a</mi><mi>x</mi>");
@@ -11541,6 +11573,86 @@ const macroExpandedTrustedGroupingRenderParityCases = [];
   ]) macroExpandedTrustedGroupingRenderParityCases.push(source);
 }
 
+const macroExpandedRawControlRenderParityCases = [];
+{
+  const definitions = [
+    "\\def\\a{}", "\\def\\a{x}", "\\gdef\\a{x}", "\\edef\\a{x}",
+    "\\newcommand{\\a}{x}", "\\let\\z=\\relax",
+  ];
+  const tokens = ["\\ ", "|", "\\|", "\\%", "\\_"];
+  const wrappers = [
+    "%", "a%b", "{%}", "a{%}b",
+    "\\frac{%}{2}", "\\frac{2}{%}", "\\frac%2", "\\sqrt{%}", "\\sqrt%",
+    "x^{%}", "x_{%}", "x_%", "x_{%}^2",
+    "\\hat{%}", "\\overline{%}", "\\mathbf{%}", "\\mathrm{%}", "\\mathit{%}",
+    "\\operatorname{%}", "\\operatorname{a%b}",
+    "\\textcolor{red}{%}", "\\colorbox{yellow}{%}", "\\boxed{%}", "\\cancel{%}",
+    "\\overset{%}{x}", "\\underset{%}{x}", "\\stackrel{%}{=}", "\\overset{x}{%}",
+    "\\left(%\\right)", "\\left. % \\right.",
+    "\\begin{matrix}%&a\\\\b&c\\end{matrix}",
+    "\\begin{pmatrix}%&a\\\\b&c\\end{pmatrix}",
+    "\\begin{aligned}a&=%\\\\b&=c\\end{aligned}",
+    "\\begin{cases}%&a\\\\b&c\\end{cases}", "\\substack{%\\\\x}",
+    "\\phantom{%}", "\\smash{%}", "\\vphantom{%}",
+    "\\xrightarrow{%}A",
+    "\\mathord{%}", "\\mathbin{%}", "\\mathrel{%}", "\\mathinner{%}",
+    "\\not %", "\\not{%}",
+    "\\@binrel{=}{%}", "\\displaystyle %",
+  ];
+  const textWrappers = ["\\text{a%b}", "\\text{a $%$ b}"];
+  for (const definition of definitions) {
+    for (const token of tokens) {
+      for (const wrapper of wrappers) {
+        if (token === "\\|" && wrapper.includes("\\colorbox")) continue;
+        macroExpandedRawControlRenderParityCases.push(
+          definition + " " + wrapper.replaceAll("%", token),
+        );
+      }
+      if (token !== "\\|") {
+        for (const wrapper of textWrappers) {
+          macroExpandedRawControlRenderParityCases.push(
+            definition + " " + wrapper.replaceAll("%", token),
+          );
+        }
+      }
+    }
+  }
+}
+
+const literalCharReplacementRenderParityCases = [
+  "\\char42", "\\char45", "\\char96", "\\char124",
+  "\\char\"2A", "\\char'52", "\\char`*", "\\char\"2D", "\\char'55", "\\char`-",
+  "\\char\"60", "\\char'140", "\\char`\\`", "\\char\"7C", "\\char'174", "\\char`|",
+  "\\@char{42}", "\\@char{45}", "\\@char{96}", "\\@char{124}",
+  "\\def\\a{\\char124}\\a", "\\def\\a{\\char42}\\a",
+  "\\def\\a{\\char45}\\a", "\\def\\a{\\char96}\\a",
+  "\\def\\a{\\@char{124}}\\a", "\\let\\z=\\relax \\char124", "\\let\\z=\\relax \\char42",
+  "\\char124^2", "x_{\\char124}", "\\mathbf{\\char124}", "\\operatorname{\\char42}",
+  "\\text{\\char124}", "\\text{\\char42}", "\\text{\\char45}", "\\text{\\char96}",
+];
+
+const macroExpandedRawControlTrustedParityCases = [];
+{
+  const definitions = [
+    "\\def\\a{}", "\\def\\a{x}", "\\gdef\\a{x}", "\\edef\\a{x}",
+  ];
+  const tokens = ["\\ ", "|", "\\|", "\\%", "\\_"];
+  const wrappers = [
+    "\\html@mathml{x}{%}", "\\html@mathml{%}{y}", "\\href{https://x}{%}",
+    "\\href{https://x}{a%b}", "\\url{%}", "\\url{a%b}", "\\htmlClass{c}{%}",
+    "\\htmlId{i}{%}", "\\includegraphics{a%b.png}", "\\text{a $%$ b}",
+  ];
+  for (const definition of definitions) {
+    for (const token of tokens) {
+      for (const wrapper of wrappers) {
+        macroExpandedRawControlTrustedParityCases.push(
+          definition + " " + wrapper.replaceAll("%", token),
+        );
+      }
+    }
+  }
+}
+
 trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParityCases,
   ...rawUrlExpansionParityCases, ...rawUrlSpacingMacroParityCases,
   ...carriageReturnCommentRenderParityCases,
@@ -11551,6 +11663,7 @@ trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParity
   ...unbracedIncludeGraphicsAliasRenderParityCases,
   ...macroExpandedTrustedDotRenderParityCases,
   ...macroExpandedTrustedGroupingRenderParityCases,
+  ...macroExpandedRawControlTrustedParityCases,
   ...trustBoundaryRenderParityCases, ...punctuationParityCases);
 errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases,
   ...unicodeScriptErrorParityCases, ...textVerbErrorParityCases,
@@ -11698,6 +11811,8 @@ const parityCases = [
   ...unbracedSizeSpacingRenderParityCases,
   ...macroExpandedDotRenderParityCases,
   ...macroExpandedGroupingRenderParityCases,
+  ...macroExpandedRawControlRenderParityCases,
+  ...literalCharReplacementRenderParityCases,
   ...htmlMathmlOperatorFragmentRenderParityCases,
   ...directTrailingDotRenderParityCases,
   String.raw`\text{a \textbf{b} c}`,

@@ -61,6 +61,7 @@ const enum Code {
   Superscript = 94,
   Subscript = 95,
   OpenBrace = 123,
+  Pipe = 124,
   CloseBrace = 125,
 }
 
@@ -1356,7 +1357,16 @@ ascii[42] = "<mo>∗</mo>";
 ascii[45] = "<mo>−</mo>";
 ascii[46] = '<mo lspace="0" rspace="0">.</mo>';
 const ordinaryDot = '<mi mathvariant="normal">.</mi>';
+const ordinaryPipe = '<mi mathvariant="normal">∣</mi>';
 const commaNumberPunctuation = '<mo separator="true" lspace="0em" rspace="0em">,</mo>';
+const preExpandedControlAtoms: Record<string, string | undefined> = Object.assign(Object.create(null), {
+  "%": '<mi mathvariant="normal">%</mi>',
+  _: '<mi mathvariant="normal">_</mi>',
+  "|": '<mi mathvariant="normal">∥</mi>',
+});
+const literalCharReplacements: Record<number, string | undefined> = Object.assign(Object.create(null), {
+  42: "∗", 45: "−", 96: "‘", 124: "∣",
+});
 ascii[96] = '<mi mathvariant="normal">‘</mi>';
 ascii[34] = '<mi mathvariant="normal">&quot;</mi>';
 ascii[47] = '<mi mathvariant="normal">/</mi>';
@@ -5894,8 +5904,9 @@ class Parser {
       if (simple !== undefined) {
         this.position++;
         singleCharacterAtom = true;
+        const base = code === Code.Pipe && this.preExpanded ? ordinaryPipe : simple;
         atom = font === "normal" && isLetter(code) ? upright[code]! :
-          font ? applyFont(simple, font) : simple;
+          font ? applyFont(base, font) : base;
       } else if (isDigit(code) || code === Code.Dot) {
         atom = this.readNumber(code, font);
         singleCharacterAtom = true;
@@ -5982,7 +5993,8 @@ class Parser {
           const inner = source.charCodeAt(this.position);
           const group = inner === Code.Dot && this.usesOrdinaryDot() ? row(ordinaryDot) :
             inner === Code.Comma && this.preExpanded ? row(commaNumberPunctuation) :
-              groupedAscii[inner];
+              inner === Code.Pipe && this.preExpanded ? row(ordinaryPipe) :
+                groupedAscii[inner];
           if (group !== undefined) {
             this.checkDepth(depth + 1);
             this.position += 2;
@@ -6167,7 +6179,7 @@ class Parser {
     }
     const code = key.charCodeAt(0);
     if (code < 128) {
-      const simple = ascii[code];
+      const simple = code === Code.Pipe && this.preExpanded ? ordinaryPipe : ascii[code];
       if (simple === undefined) return undefined;
       return font === "normal" && isLetter(code) ? upright[code]! :
         font ? applyFont(simple, font) : simple;
@@ -6280,7 +6292,8 @@ class Parser {
     if (code === End.Source || code === Code.CloseBrace || isScript(code)) {
       throw new ParseError("Expected a math argument", this.position);
     }
-    const asciiMarkup = code === Code.Dot && this.usesOrdinaryDot() ? ordinaryDot : ascii[code];
+    const asciiMarkup = code === Code.Dot && this.usesOrdinaryDot() ? ordinaryDot :
+      code === Code.Pipe && this.preExpanded ? ordinaryPipe : ascii[code];
     if (asciiMarkup !== undefined) {
       this.position++;
       let markup = font === "normal" && isLetter(code) ? upright[code]! :
@@ -6359,7 +6372,8 @@ class Parser {
         const first = source.charCodeAt(start);
         const second = source.charCodeAt(start + 1);
         if (second === Code.CloseBrace) {
-          const group = first === Code.Dot && this.usesOrdinaryDot() ? row(ordinaryDot) : groupedAscii[first];
+          const group = first === Code.Dot && this.usesOrdinaryDot() ? row(ordinaryDot) :
+            first === Code.Pipe && this.preExpanded ? row(ordinaryPipe) : groupedAscii[first];
           if (group !== undefined) {
             this.position = start + 2;
             return group;
@@ -6396,7 +6410,8 @@ class Parser {
       let p = this.position + 1;
       const c1 = source.charCodeAt(p);
       let arg1: string | undefined;
-      const a1 = c1 === Code.Dot && this.usesOrdinaryDot() ? ordinaryDot : ascii[c1];
+      const a1 = c1 === Code.Dot && this.usesOrdinaryDot() ? ordinaryDot :
+        c1 === Code.Pipe && this.preExpanded ? ordinaryPipe : ascii[c1];
       if (a1 !== undefined) {
         arg1 = a1;
         p++;
@@ -6404,7 +6419,8 @@ class Parser {
         const inner = source.charCodeAt(p + 1);
         const after = source.charCodeAt(p + 2);
         if (after === Code.CloseBrace) {
-          arg1 = inner === Code.Dot && this.usesOrdinaryDot() ? row(ordinaryDot) : groupedAscii[inner];
+          arg1 = inner === Code.Dot && this.usesOrdinaryDot() ? row(ordinaryDot) :
+            inner === Code.Pipe && this.preExpanded ? row(ordinaryPipe) : groupedAscii[inner];
           if (arg1 !== undefined) p += 3;
         } else if (isDigit(inner) && isDigit(after)) {
           let end = p + 3;
@@ -6430,14 +6446,16 @@ class Parser {
         if (next === other) {
           let p2 = p + 1;
           const c2 = source.charCodeAt(p2);
-          let arg2: string | undefined = c2 === Code.Dot && this.usesOrdinaryDot() ? ordinaryDot : ascii[c2];
+          let arg2: string | undefined = c2 === Code.Dot && this.usesOrdinaryDot() ? ordinaryDot :
+            c2 === Code.Pipe && this.preExpanded ? ordinaryPipe : ascii[c2];
           if (arg2 !== undefined) {
             p2++;
           } else if (c2 === Code.OpenBrace && depth < MAX_DEPTH - 1) {
             const inner = source.charCodeAt(p2 + 1);
             const after = source.charCodeAt(p2 + 2);
             if (after === Code.CloseBrace) {
-              arg2 = inner === Code.Dot && this.usesOrdinaryDot() ? row(ordinaryDot) : groupedAscii[inner];
+              arg2 = inner === Code.Dot && this.usesOrdinaryDot() ? row(ordinaryDot) :
+                inner === Code.Pipe && this.preExpanded ? row(ordinaryPipe) : groupedAscii[inner];
               if (arg2 !== undefined) p2 += 3;
             } else if (isDigit(inner) && isDigit(after)) {
               let end = p2 + 3;
@@ -6599,8 +6617,12 @@ class Parser {
   private readCommand(
     command: Command | undefined, start: number, depth: number, font: MathFont, style: MathStyle, context: AtomContext,
   ): ListItem {
-    if (command?.name === " " && this.sizeSpaceStarts?.delete(start)) {
-      return "<mtext>\u00a0</mtext>";
+    if (command?.name === " ") {
+      if (this.preExpanded) {
+        this.sizeSpaceStarts?.delete(start);
+        return "<mtext>\u00a0</mtext>";
+      }
+      if (this.sizeSpaceStarts?.delete(start)) return "<mtext>\u00a0</mtext>";
     }
     if (command?.atom !== undefined) {
       if (command.name === "\\") return this.readLineBreak(style);
@@ -6609,6 +6631,10 @@ class Parser {
           (this.spacingStyle === undefined &&
             (style === MathStyle.Script || style === MathStyle.ScriptScript)))) {
         return this.muSpaceMarkup(3, style);
+      }
+      if (this.preExpanded) {
+        const raw = preExpandedControlAtoms[command.name];
+        if (raw !== undefined) return applyAtomFont(raw, font);
       }
       return applyAtomFont(command.atom, font);
     }
@@ -7110,10 +7136,12 @@ class Parser {
         if (!this.preExpanded) throw new ParseError("Unsupported command \\@dotsispacing", start);
         return this.muSpaceMarkup(-3, style);
       case CommandKind.Char: {
-        const character = String.fromCodePoint(this.readAttCharCode());
+        const code = this.readAttCharCode();
+        const character = String.fromCodePoint(code);
         const markup = /^[0-9]$/.test(character)
           ? "<mn>" + character + "</mn>"
-          : '<mi mathvariant="normal">' + escapeText(character) + "</mi>";
+          : '<mi mathvariant="normal">' +
+            escapeText(literalCharReplacements[code] ?? character) + "</mi>";
         return font ? applyFont(markup, font) : markup;
       }
       case CommandKind.Href: {
