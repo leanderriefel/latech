@@ -804,7 +804,25 @@ the lookahead token is shared with the next argument, so examples such as
 `\def\a{1pt}\raisebox\a[2pt]{x}`, `\def\a{1pt}\rule\a1pt x`,
 `\def\a{1ptx}\raisebox\a{x}`, and
 `\def\a{1pt\relax}\genfrac{(}{)}\a{0}{a}{b}` match KaTeX's normalized
-output, including token-split text and remainder nodes. `mu` widths scale with
+output, including token-split text and remainder nodes. Unbraced size
+scanners also expand spacing macros before matching tokens, as in KaTeX. `\,`,
+`\:`, `\;`, `\!`, `\thinspace`, `\medspace`, `\thickspace`, `\negthinspace`,
+`\negmedspace`, `\negthickspace`, `\enspace`, `\enskip`, `\quad`, `\qquad`,
+and `\>` expand with their math-mode or text-mode tokens before `\raisebox`
+and `\rule` consume an unbraced size or following argument. The spacing
+macro's leftover tokens share KaTeX's lookahead behavior:
+`\raisebox1pt\,{x}`, `\def\a{1pt\,}\raisebox\a{x}`, and
+`\def\a{1pt\enspace}\raisebox\a\a{x}` reject like KaTeX, while
+`\raisebox1pt\>{x}` keeps the following `x` outside the raised box and
+`\rule1pt\>1pt x` parses a `4mu` height and leaves `1pt x` in the list.
+`\kern`, `\mkern`, `\hskip`, `\mskip`, `\hspace`, `\rule`, and `\above` keep
+spacing macro content after an unbraced size, so `\def\a{1pt\,}\kern\a x`,
+`\def\a{1pt\ }\rule{1pt}\a x`, and `\def\a{1pt\,}\above\a x` match KaTeX
+across direct, macro, nested alias, `\let`, `\edef`, text, fraction, script,
+and wrapper forms. A `\ ` token produced by macro expansion in math mode, or
+immediately after a size argument, renders as a no-break space `<mtext>` like
+KaTeX, including `\def\a{1pt\ }\kern\a x`, `\kern1pt\ x`, and
+`\kern{1pt}\ x`. `mu` widths scale with
 script and scriptscript style, and the other units follow the current math
 style multiplier. Widths that match TeX space multiples render as the
 corresponding Unicode space in `<mtext>`, matching KaTeX. The spacing commands
@@ -820,8 +838,9 @@ consume their boundary spaces like KaTeX, as in
 inside fractions, scripts, accent labels, stacked labels, and arrows keeps the
 enclosing style as in KaTeX: `\tiny\:`, `\scriptsize\:`, `x^{\:}`,
 `\frac{\:}{b}`, `\overset{\negmedspace}{a}`, and `\substack\,` match KaTeX's
-normalized output. `\,` and the control space `\ ` keep their
-legacy raw markup for frozen differential compatibility. The internal commands
+normalized output. `\,` keeps its legacy raw markup and bare `\ ` keeps its
+legacy markup outside macro expansion and size lookahead for frozen
+differential compatibility. The internal commands
 `\@hspace{...}` and `\@hspacer{...}` are the internal size macros behind
 `\hspace` and `\hspace*`, remain callable directly, and reject malformed
 sizes like KaTeX.
@@ -1435,12 +1454,13 @@ a control word in pre-scanned command arguments are removed, so
 at a line feed, so carriage returns inside comments follow KaTeX across math,
 text, definitions, arguments, sizes, tables, colors, and URL scans. Adjacent
 URL `mtext` nodes now merge across math, text, and macro-expanded forms.
-Leading comment whitespace at the start of macro
-parameters, some unbraced `\includegraphics` URL forms, spacing-macro
-expansions inside unbraced size macro bodies such as
-`\def\a{1pt\,}\raisebox\a\a{x}`, and other arbitrary expansion interactions
-beyond the documented controls remain outside the documented subset. Native
-MathML spacing and glyph metrics can vary by browser and installed math fonts.
+Unbraced size arguments now follow spacing-macro expansion and shared
+lookahead in `\raisebox`, `\rule`, `\kern`, `\hspace`, and `\above`, including
+macro bodies such as `\def\a{1pt\,}\raisebox\a\a{x}`. Leading comment
+whitespace at the start of macro parameters, some unbraced `\includegraphics`
+URL forms, and other arbitrary expansion interactions beyond the documented
+controls remain outside the documented subset. Native MathML spacing and
+glyph metrics can vary by browser and installed math fonts.
 
 ## Feature checks
 

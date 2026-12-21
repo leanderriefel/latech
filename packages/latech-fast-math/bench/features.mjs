@@ -4537,6 +4537,43 @@ expectMath(String.raw`\def\b{2em}\def\a{1ptx}\genfrac{(}{)}\a\b{0}{a}{b}`,
 expectError(String.raw`\def\a{1ptx}\raisebox\a\b{x}`, "Unsupported text command \\b", 23);
 expectError(String.raw`\def\a{1ptx}\genfrac{(}{)}\a\b{0}{a}{b}`,
   "Unsupported text command \\b", 28);
+expectMath(String.raw`\raisebox1pt\>{x}`,
+  '<mpadded voffset="1pt"><mstyle scriptlevel="0" displaystyle="false">' +
+  "<mtext>\u2005</mtext></mstyle></mpadded><mrow><mi>x</mi></mrow>");
+expectMath(String.raw`\text{\raisebox1pt\>{x}}`,
+  '<mrow><mpadded voffset="1pt"><mstyle scriptlevel="0" displaystyle="false">' +
+  "<mtext>\u2005</mtext></mstyle></mpadded><mtext>x</mtext></mrow>");
+expectMath(String.raw`\rule1pt\>1pt x`,
+  '<mpadded height="0em" voffset="0em"><mspace mathbackground="black" width="0.1em" ' +
+  'height="0.2222em"></mspace></mpadded><mn>1</mn><mi>p</mi><mi>t</mi><mi>x</mi>');
+expectMath(String.raw`\rule1pt\>{1pt}x`,
+  '<mpadded height="0em" voffset="0em"><mspace mathbackground="black" width="0.1em" ' +
+  'height="0.2222em"></mspace></mpadded><mrow><mn>1</mn><mi>p</mi><mi>t</mi></mrow><mi>x</mi>');
+expectMath(String.raw`\def\a{1pt\>}\rule\a{1pt}x`,
+  '<mpadded height="0em" voffset="0em"><mspace mathbackground="black" width="0.1em" ' +
+  'height="0.2222em"></mspace></mpadded><mrow><mn>1</mn><mi>p</mi><mi>t</mi></mrow><mi>x</mi>');
+expectMath(String.raw`\def\a{1pt\ }\kern\a x`,
+  '<mspace width="0.1em"></mspace><mtext>\u00a0</mtext><mi>x</mi>');
+expectMath(String.raw`\kern1pt\ x`,
+  '<mspace width="0.1em"></mspace><mtext>\u00a0</mtext><mi>x</mi>');
+expectMath(String.raw`\kern{1pt}\ x`,
+  '<mspace width="0.1em"></mspace><mtext>\u00a0</mtext><mi>x</mi>');
+expectMath(String.raw`\def\a{1pt\ }\above\a x`,
+  '<mfrac linethickness="0.1em"><mrow></mrow><mrow><mtext>\u00a0</mtext><mi>x</mi></mrow></mfrac>');
+expectMath(String.raw`\def\a{1pt\ }\rule{1pt}\a x`,
+  '<mpadded height="0em" voffset="0em"><mspace mathbackground="black" width="0.1em" ' +
+  'height="0.1em"></mspace></mpadded><mtext>\u00a0</mtext><mi>x</mi>');
+expectMath(String.raw`\def\a{1pt\ 2pt}\raisebox\a\a{x}`,
+  '<mpadded voffset="1pt"><mstyle scriptlevel="0" displaystyle="false">' +
+  "<mtext>&#160;2</mtext></mstyle></mpadded><mi>p</mi><mi>t</mi><mn>1</mn><mi>p</mi><mi>t</mi>" +
+  '<mtext>\u00a0</mtext><mn>2</mn><mi>p</mi><mi>t</mi><mrow><mi>x</mi></mrow>');
+expectError(String.raw`\def\a{1pt\,}\raisebox\a\a{x}`, "Expected a length with a unit", 10);
+expectError(String.raw`\def\a{1pt\enspace}\raisebox\a\a{x}`,
+  "Expected a length with a unit", 10);
+expectError(String.raw`\raisebox1pt\,{x}`, "Expected a length with a unit", 12);
+expectError(String.raw`\rule1pt\,1pt x`, "Invalid size: '\\mskip'", 8);
+expectError(String.raw`\def\a{1pt\,}\rule\a{1pt}x`, "Invalid size: '\\mskip'", 10);
+expectError(String.raw`\def\a{1pt\enspace}\rule\a{1pt}x`, "Invalid size: '\\kern'", 10);
 expectMath("x%c\ry", "<mi>x</mi>");
 expectMath("x%c\r\ry", "<mi>x</mi>");
 expectMath("x%c\ry\nz", "<mi>x</mi><mi>z</mi>");
@@ -10302,6 +10339,90 @@ const macroSizeStackErrorParityCases = [];
   );
 }
 
+const unbracedSizeSpacingRenderParityCases = [];
+{
+  const spacing = [
+    "\\,", "\\:", "\\;", "\\!", "\\>", "\\enspace", "\\enskip",
+    "\\thinspace", "\\medspace", "\\thickspace", "\\negthinspace",
+    "\\negmedspace", "\\negthickspace", "\\quad", "\\qquad", "\\ ",
+  ];
+  const renderAll = [
+    (sp) => `\\kern1pt${sp} x`,
+    (sp) => `\\kern{1pt}${sp} x`,
+    (sp) => `\\mkern1mu${sp} x`,
+    (sp) => `\\hskip1pt${sp} x`,
+    (sp) => `\\mskip1mu${sp} x`,
+    (sp) => `\\def\\a{1pt${sp}}\\kern\\a x`,
+    (sp) => `\\def\\a{1pt${sp}}\\hspace\\a x`,
+    (sp) => `\\def\\a{1pt${sp}}\\above\\a x`,
+    (sp) => `\\def\\a{1pt${sp}}\\rule{1pt}\\a x`,
+    (sp) => `\\def\\s{${sp}}\\def\\a{1pt\\s}\\kern\\a x`,
+  ];
+  for (const sp of spacing) for (const build of renderAll) {
+    unbracedSizeSpacingRenderParityCases.push(build(sp));
+  }
+  const loose = ["\\>", "\\ "];
+  for (const sp of loose) {
+    for (const build of [
+      (s) => `\\raisebox1pt${s}{x}`,
+      (s) => `\\raisebox1pt${s} x`,
+      (s) => `\\text{\\raisebox1pt${s}{x}}`,
+      (s) => `\\def\\a{1pt${s}}\\raisebox\\a{x}`,
+      (s) => `\\def\\a{1pt${s}}\\raisebox\\a\\a{x}`,
+      (s) => `\\def\\a{1pt${s}}\\rule\\a{1pt}x`,
+      (s) => `\\def\\s{${s}}\\def\\a{1pt\\s}\\raisebox\\a{x}`,
+      (s) => `\\def\\s{${s}}\\def\\a{1pt\\s}\\rule\\a{1pt}x`,
+    ]) unbracedSizeSpacingRenderParityCases.push(build(sp));
+  }
+  for (const sp of ["\\,", "\\:", "\\;", "\\!", "\\>", "\\ "]) {
+    unbracedSizeSpacingRenderParityCases.push(
+      `{a\\above1pt${sp}b}`, `{a\\above{1pt}${sp}b}`,
+    );
+  }
+  unbracedSizeSpacingRenderParityCases.push(
+    "\\rule1pt\\>1pt x", "\\rule1pt\\>{1pt}x",
+    "\\def\\a{1pt\\>}\\rule\\a{1pt}x",
+    "\\def\\a{1pt\\ 2pt}\\raisebox\\a\\a{x}",
+    "\\def\\a{1pt\\>}\\raisebox\\a\\a{x}",
+  );
+}
+
+const unbracedSizeSpacingErrorParityCases = [];
+{
+  const spacing = [
+    "\\,", "\\:", "\\;", "\\!", "\\>", "\\enspace", "\\enskip",
+    "\\thinspace", "\\medspace", "\\thickspace", "\\negthinspace",
+    "\\negmedspace", "\\negthickspace", "\\quad", "\\qquad", "\\ ",
+  ];
+  const rejecting = spacing.filter((sp) => sp !== "\\>" && sp !== "\\ ");
+  for (const sp of spacing) {
+    unbracedSizeSpacingErrorParityCases.push(
+      `\\rule{1pt}${sp}1pt x`,
+      `\\genfrac{(}{)}1pt${sp}{0}{a}{b}`,
+    );
+  }
+  for (const sp of rejecting) {
+    for (const build of [
+      (s) => `\\raisebox1pt${s}{x}`,
+      (s) => `\\raisebox1pt${s} x`,
+      (s) => `\\text{\\raisebox1pt${s}{x}}`,
+      (s) => `\\def\\a{1pt${s}}\\raisebox\\a{x}`,
+      (s) => `\\def\\a{1pt${s}}\\raisebox\\a\\a{x}`,
+      (s) => `\\def\\a{1pt${s}}\\rule\\a{1pt}x`,
+      (s) => `\\def\\s{${s}}\\def\\a{1pt\\s}\\raisebox\\a{x}`,
+      (s) => `\\rule1pt${s}1pt x`,
+    ]) unbracedSizeSpacingErrorParityCases.push(build(sp));
+  }
+  for (const sp of [
+    "\\enspace", "\\enskip", "\\thinspace", "\\medspace", "\\thickspace",
+    "\\negthinspace", "\\negmedspace", "\\negthickspace", "\\quad", "\\qquad",
+  ]) {
+    unbracedSizeSpacingErrorParityCases.push(
+      `{a\\above1pt${sp}b}`, `{a\\above{1pt}${sp}b}`,
+    );
+  }
+}
+
 const carriageReturnCommentRenderParityCases = [];
 {
   const CR = "\r";
@@ -10835,6 +10956,7 @@ errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParit
   ...macroBracedSizeErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...unbracedSizeErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...macroSizeStackErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...unbracedSizeSpacingErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...carriageReturnCommentErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...urlCommentErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...urlAliasErrorParityCases.flatMap((source) => [[source, false], [source, true]]));
@@ -10937,6 +11059,7 @@ const parityCases = [
   ...macroBracedSizeRenderParityCases,
   ...unbracedSizeRenderParityCases,
   ...macroSizeStackRenderParityCases,
+  ...unbracedSizeSpacingRenderParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,

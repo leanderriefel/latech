@@ -5165,6 +5165,9 @@ class MacroExpander {
         emitted = token.rawWhitespace ?? TEXT_SPACE_MARKER;
       } else if (value === " " && this.currentMode() === "text") {
         emitted = TEXT_SPACE_MARKER;
+      } else if (value === "\\ " && token.fromExpansion && !this.inUrlContent() &&
+        this.currentMode() === "math") {
+        emitted = "\\nobreakspace";
       } else if (this.inUrlContent() && rawTail === null &&
         (value === "{" || (value === "}" && token !== this.scopeCloseToken[this.scopeDepth]))) {
         emitted = "\\" + value;
@@ -5282,7 +5285,8 @@ class MacroExpander {
       if (positions) {
         for (let i = 0; i < emitted.length; i++) positions.push(token.position + i);
       }
-      afterWord = rawTail === null && backslash && isControlWordLetter(value.charCodeAt(1)) &&
+      afterWord = rawTail === null && backslash &&
+        (isControlWordLetter(value.charCodeAt(1)) || emitted === "\\nobreakspace") &&
         !(value.startsWith("\\verb") && !isControlWordLetter(value.charCodeAt(5)));
       if (value !== " ") previousToken = value;
     }
@@ -5368,12 +5372,50 @@ function katexTokenAt(source: string, position: number): KaTeXToken | undefined 
   }
 }
 
+// KaTeX expands spacing macros before an unbraced size regex checks tokens.
+const sizeSpacingMathExpansion: Record<string, readonly string[] | undefined> = Object.assign(
+  Object.create(null), {
+    "\\,": ["\\mskip", "+", "3", "m", "u", "\\relax"],
+    "\\thinspace": ["\\mskip", "+", "3", "m", "u", "\\relax"],
+    "\\:": ["\\mskip", "+", "4", "m", "u", "\\relax"],
+    "\\medspace": ["\\mskip", "+", "4", "m", "u", "\\relax"],
+    "\\;": ["\\mskip", "+", "5", "m", "u", "\\relax"],
+    "\\thickspace": ["\\mskip", "+", "5", "m", "u", "\\relax"],
+    "\\!": ["\\mskip", "-", "3", "m", "u", "\\relax"],
+    "\\negthinspace": ["\\mskip", "-", "3", "m", "u", "\\relax"],
+    "\\negmedspace": ["\\mskip", "-", "4", "m", "u", "\\relax"],
+    "\\negthickspace": ["\\mskip", "-", "5", "m", "u", "\\relax"],
+    "\\>": ["\\mskip", "{", "4", "m", "u", "}"],
+    "\\enspace": ["\\kern", ".", "5", "e", "m", " "],
+    "\\enskip": ["\\hskip", ".", "5", "e", "m", "\\relax"],
+    "\\quad": ["\\hskip", "1", "e", "m", "\\relax"],
+    "\\qquad": ["\\hskip", "2", "e", "m", "\\relax"],
+  });
+const sizeSpacingTextExpansion: Record<string, readonly string[] | undefined> = Object.assign(
+  Object.create(null), {
+    "\\,": ["\\kern", "+", ".", "1", "6", "6", "7", "e", "m", "\\relax"],
+    "\\thinspace": ["\\kern", "+", ".", "1", "6", "6", "7", "e", "m", "\\relax"],
+    "\\:": ["\\kern", "+", ".", "2", "2", "2", "2", "e", "m", "\\relax"],
+    "\\medspace": ["\\kern", "+", ".", "2", "2", "2", "2", "e", "m", "\\relax"],
+    "\\;": ["\\kern", "+", ".", "2", "7", "7", "7", "e", "m", "\\relax"],
+    "\\thickspace": ["\\kern", "+", ".", "2", "7", "7", "7", "e", "m", "\\relax"],
+    "\\!": ["\\kern", "-", ".", "1", "6", "6", "7", "e", "m", "\\relax"],
+    "\\negthinspace": ["\\kern", "-", ".", "1", "6", "6", "7", "e", "m", "\\relax"],
+    "\\negmedspace": ["\\kern", "-", ".", "2", "2", "2", "2", "e", "m", "\\relax"],
+    "\\negthickspace": ["\\kern", "-", ".", "2", "7", "7", "e", "m", "\\relax"],
+    "\\>": ["\\mskip", "{", "4", "m", "u", "}"],
+    "\\enspace": ["\\kern", ".", "5", "e", "m", " "],
+    "\\enskip": ["\\hskip", ".", "5", "e", "m", "\\relax"],
+    "\\quad": ["\\hskip", "1", "e", "m", "\\relax"],
+    "\\qquad": ["\\hskip", "2", "e", "m", "\\relax"],
+  });
+
 class KaTeXArgumentStream {
   private readonly stack: KaTeXToken[] = [];
   private cached: KaTeXToken | null = null;
   position: number;
 
-  constructor(private readonly source: string, position: number) {
+  constructor(private readonly source: string, position: number, private readonly textMode = false) {
     this.position = position;
   }
 
@@ -5409,9 +5451,25 @@ class KaTeXArgumentStream {
     }
   }
 
+  private nextExpanded(): KaTeXToken {
+    for (;;) {
+      const token = this.stack.length ? this.stack.pop()! : this.lex();
+      if (token.text.charCodeAt(0) === Code.Backslash) {
+        const expansion = (this.textMode ? sizeSpacingTextExpansion : sizeSpacingMathExpansion)[token.text];
+        if (expansion !== undefined) {
+          for (let i = expansion.length - 1; i >= 0; i--) {
+            this.stack.push({ text: expansion[i]!, start: token.start, end: token.end });
+          }
+          continue;
+        }
+      }
+      return token;
+    }
+  }
+
   private fetch(): KaTeXToken {
     if (this.cached !== null) return this.cached;
-    this.cached = this.stack.length ? this.stack.pop()! : this.lex();
+    this.cached = this.nextExpanded();
     return this.cached;
   }
 
@@ -5596,6 +5654,7 @@ class Parser {
   private genfracStyleParsing = false;
   private sizeCategory: number | undefined = undefined;
   private spacingStyle: MathStyle | undefined = undefined;
+  private sizeSpaceStarts: Set<number> | undefined = undefined;
   private scannedArgumentDepth = 0;
   private localMacroBraceStarts: Map<number, number> | undefined = undefined;
   private readonly tagContexts: RowTagState[] = [];
@@ -6490,6 +6549,9 @@ class Parser {
   private readCommand(
     command: Command | undefined, start: number, depth: number, font: MathFont, style: MathStyle, context: AtomContext,
   ): ListItem {
+    if (command?.name === " " && this.sizeSpaceStarts?.delete(start)) {
+      return "<mtext>\u00a0</mtext>";
+    }
     if (command?.atom !== undefined) {
       if (command.name === "\\") return this.readLineBreak(style);
       if (command.name === "," &&
@@ -6891,8 +6953,11 @@ class Parser {
           this.muSpaceMarkup(name === "negmedspace" ? -4 : -5, style);
         return this.appendScriptsOnEmptyBase(markup, depth, font, style);
       }
-      case CommandKind.Kern:
-        return spaceMarkup(this.lengthEm(this.readLength(true), style));
+      case CommandKind.Kern: {
+        const length = this.readLength(true);
+        this.rememberSizeSpace();
+        return spaceMarkup(this.lengthEm(length, style));
+      }
       case CommandKind.Rule:
         return this.readRuleMarkup(style);
       case CommandKind.Lap: {
@@ -7417,6 +7482,34 @@ class Parser {
     return this.expansion?.macroBraceStarts?.get(position);
   }
 
+  private rememberSizeSpace(): void {
+    const { source } = this;
+    let p = this.position;
+    let code = source.charCodeAt(p);
+    for (;;) {
+      if (code === Code.Space || code === Code.Tab || code === Code.LineFeed ||
+        code === Code.CarriageReturn || code === TEXT_SPACE_MARKER_CODE) {
+        p++;
+        code = source.charCodeAt(p);
+        continue;
+      }
+      if (code === Code.Percent) {
+        p++;
+        while (p < source.length && source.charCodeAt(p) !== Code.LineFeed) p++;
+        if (p < source.length) p++;
+        code = source.charCodeAt(p);
+        continue;
+      }
+      break;
+    }
+    if (code !== Code.Backslash) return;
+    const next = source.charCodeAt(p + 1);
+    if (next === Code.Space || next === Code.Tab || next === Code.LineFeed ||
+      next === Code.CarriageReturn) {
+      (this.sizeSpaceStarts ??= new Set()).add(p);
+    }
+  }
+
   private readLength(allowBlank = false, textMode = false): MathLength {
     const start = this.position;
     let code = this.source.charCodeAt(this.position);
@@ -7911,6 +8004,7 @@ class Parser {
 
   private readRuleThickness(command: "above" | "genfrac"): FractionRule {
     const { text, blank } = this.readSizeText(command === "genfrac");
+    this.rememberSizeSpace();
     return this.ruleFromSize(text, blank, command);
   }
 
@@ -7944,6 +8038,7 @@ class Parser {
     }
     const collected = this.collectUnbracedSize();
     const rule = this.ruleFromSize(collected.text, false, "genfrac");
+    this.rememberSizeSpace();
     const cached = collected.cached;
     if (cached === undefined) throw new ParseError("Expected a text group", this.position);
     if (cached.text === "}" || cached.text === "\\endgroup" ||
@@ -8215,7 +8310,7 @@ class Parser {
   private readRaiseBoxArguments(depth: number, textMode = false): { size: MathLength; arg: TextParseResult } {
     const lookahead = this.skipSpace();
     if (lookahead !== Code.OpenBrace && this.position < this.source.length) {
-      const stream = new KaTeXArgumentStream(this.source, this.position);
+      const stream = new KaTeXArgumentStream(this.source, this.position, textMode);
       const size = stream.parseSizeGroup(false);
       if (size === null) throw new ParseError("Expected a length with a unit", this.position);
       const tokens = stream.takeArgumentTokens();
@@ -8229,7 +8324,7 @@ class Parser {
     return { size, arg };
   }
 
-  private readRuleMarkup(style: MathStyle): string {
+  private readRuleMarkup(style: MathStyle, textMode = false): string {
     let shift: MathLength | undefined;
     const first = this.skipSpace();
     if (first === Code.Backslash) {
@@ -8251,18 +8346,20 @@ class Parser {
     }
     const code = this.skipSpace();
     if (code !== Code.OpenBrace && this.position < this.source.length) {
-      const stream = new KaTeXArgumentStream(this.source, this.position);
+      const stream = new KaTeXArgumentStream(this.source, this.position, textMode);
       const width = stream.parseSizeGroup(false);
       if (width === null) throw new ParseError("Expected a length with a unit", this.position);
       const height = stream.parseSizeGroup(false);
       if (height === null) throw new ParseError("Expected a length with a unit", stream.position);
       this.position = stream.remainingPosition();
+      if (!textMode) this.rememberSizeSpace();
       return this.ruleMarkup(style, shift,
         { number: width.number, unit: width.unit },
         { number: height.number, unit: height.unit });
     }
     const width = this.readLength(true);
     const height = this.readLength(true);
+    if (!textMode) this.rememberSizeSpace();
     return this.ruleMarkup(style, shift, width, height);
   }
 
@@ -10158,7 +10255,7 @@ class Parser {
         return { stop: false };
       }
       case "rule":
-        items.push({ kind: "markup", markup: this.readRuleMarkup(MathStyle.Text) });
+        items.push({ kind: "markup", markup: this.readRuleMarkup(MathStyle.Text, true) });
         return { stop: false };
       case "boxed": {
         let body: string;
