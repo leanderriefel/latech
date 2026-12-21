@@ -2,7 +2,7 @@ use super::{
     ActionStep, LinkTarget, McidKind, NamedAnnotation, PageContentCoverage, ParsedAction,
     oc::{
         OcOrderEntry, OcOrderList, OcProperties, OcPropertiesSource, OcRadioGroup, OcRadioGroups,
-        OcReferenceList, OcmDictionary, OcmGroups, OcmVisibility,
+        OcReferenceList, OcUsage, OcmDictionary, OcmGroups, OcmVisibility,
     },
     string,
     text::PdfTextString,
@@ -102,6 +102,7 @@ pub(crate) enum StructureObject {
     },
     Ocg {
         name: Vec<u8>,
+        usage: Option<OcUsage>,
     },
     UrlFileSpec {
         file: Vec<u8>,
@@ -331,9 +332,13 @@ impl PreparedStructure {
                 StructureObject::NumberTree(node) => node.write(&mut body, id),
                 StructureObject::PageLabel(label) => label.write(&mut body),
                 StructureObject::MarkInfo { marked } => put!(body, "<< /Marked {marked}"),
-                StructureObject::Ocg { name } => {
+                StructureObject::Ocg { name, usage } => {
                     body.extend_from_slice(b"<< /Type /OCG /Name ");
                     string(&mut body, &name);
+                    if let Some(usage) = usage {
+                        body.extend_from_slice(b" /Usage ");
+                        usage.write(&mut body);
+                    }
                 }
                 StructureObject::UrlFileSpec { file } => {
                     body.extend_from_slice(b"<< /FS /URL /F ");
@@ -1500,6 +1505,14 @@ impl StructureTree {
         }
         if oc_requires_v16 {
             pdf.require_version(PdfVersion::V1_6, "pdfmark /OCMD /VE")?;
+        }
+        if self.bodies.iter().any(|body| {
+            matches!(
+                body,
+                NamedObject::Dictionary(Some(StructureObject::Ocg { usage: Some(_), .. }))
+            )
+        }) {
+            pdf.require_version(PdfVersion::V1_5, "pdfmark /OCG /Usage")?;
         }
         if let Some(source) = &self.oc_properties {
             match source {

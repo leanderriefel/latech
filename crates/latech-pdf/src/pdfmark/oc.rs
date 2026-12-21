@@ -1,4 +1,5 @@
 use super::{string, structure::ObjectName};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::rc::Rc;
 
@@ -89,6 +90,240 @@ pub(crate) struct OcUsageApplication {
     pub(crate) event: OcUsageEvent,
     pub(crate) groups: OcReferenceList,
     pub(crate) categories: Option<Vec<Rc<str>>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum OcUsageState {
+    On,
+    Off,
+}
+
+impl OcUsageState {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::On => "ON",
+            Self::Off => "OFF",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum OcUsageUserKind {
+    Individual,
+    Title,
+    Organization,
+}
+
+impl OcUsageUserKind {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Individual => "Ind",
+            Self::Title => "Ttl",
+            Self::Organization => "Org",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum OcUsagePageElement {
+    Hf,
+    Fg,
+    Bg,
+    L,
+}
+
+impl OcUsagePageElement {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Hf => "HF",
+            Self::Fg => "FG",
+            Self::Bg => "BG",
+            Self::L => "L",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OcUsagePrint {
+    pub(crate) state: Option<OcUsageState>,
+    pub(crate) subtype: Option<Rc<str>>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OcUsageZoom {
+    pub(crate) min: Option<f64>,
+    pub(crate) max: Option<f64>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct OcUsageLanguage {
+    pub(crate) language: Vec<u8>,
+    pub(crate) preferred: Option<OcUsageState>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum OcUsageNames {
+    Single(Vec<u8>),
+    Array(Vec<Vec<u8>>),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct OcUsageUser {
+    pub(crate) kind: OcUsageUserKind,
+    pub(crate) names: OcUsageNames,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum OcUsageValue {
+    Null,
+    Bool(bool),
+    Int(i32),
+    Real(f64),
+    Name(Rc<str>),
+    String(Vec<u8>),
+    Array(Vec<OcUsageValue>),
+    Dict(BTreeMap<Rc<str>, OcUsageValue>),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct OcUsageCreatorInfo {
+    pub(crate) creator: Vec<u8>,
+    pub(crate) subtype: Rc<str>,
+    pub(crate) extra: BTreeMap<Rc<str>, OcUsageValue>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OcUsage {
+    pub(crate) view: Option<OcUsageState>,
+    pub(crate) print: Option<OcUsagePrint>,
+    pub(crate) export: Option<OcUsageState>,
+    pub(crate) zoom: Option<OcUsageZoom>,
+    pub(crate) language: Option<OcUsageLanguage>,
+    pub(crate) user: Option<OcUsageUser>,
+    pub(crate) page_element: Option<OcUsagePageElement>,
+    pub(crate) creator_info: Option<OcUsageCreatorInfo>,
+}
+
+impl OcUsage {
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(b"<<");
+        if let Some(state) = self.view {
+            out.extend_from_slice(b" /View << /ViewState /");
+            out.extend_from_slice(state.name().as_bytes());
+            out.extend_from_slice(b" >>");
+        }
+        if let Some(print) = &self.print {
+            out.extend_from_slice(b" /Print <<");
+            if let Some(state) = print.state {
+                out.extend_from_slice(b" /PrintState /");
+                out.extend_from_slice(state.name().as_bytes());
+            }
+            if let Some(subtype) = &print.subtype {
+                out.extend_from_slice(b" /Subtype ");
+                write_oc_usage_name(out, subtype);
+            }
+            out.extend_from_slice(b" >>");
+        }
+        if let Some(state) = self.export {
+            out.extend_from_slice(b" /Export << /ExportState /");
+            out.extend_from_slice(state.name().as_bytes());
+            out.extend_from_slice(b" >>");
+        }
+        if let Some(zoom) = &self.zoom {
+            out.extend_from_slice(b" /Zoom <<");
+            if let Some(min) = zoom.min {
+                put!(out, " /min {min}");
+            }
+            if let Some(max) = zoom.max {
+                put!(out, " /max {max}");
+            }
+            out.extend_from_slice(b" >>");
+        }
+        if let Some(language) = &self.language {
+            out.extend_from_slice(b" /Language << /Lang ");
+            string(out, &language.language);
+            if let Some(preferred) = language.preferred {
+                out.extend_from_slice(b" /Preferred /");
+                out.extend_from_slice(preferred.name().as_bytes());
+            }
+            out.extend_from_slice(b" >>");
+        }
+        if let Some(user) = &self.user {
+            out.extend_from_slice(b" /User << /Type /");
+            out.extend_from_slice(user.kind.name().as_bytes());
+            match &user.names {
+                OcUsageNames::Single(name) => {
+                    out.extend_from_slice(b" /Name ");
+                    string(out, name);
+                }
+                OcUsageNames::Array(names) => {
+                    out.extend_from_slice(b" /Name [");
+                    for name in names {
+                        out.push(b' ');
+                        string(out, name);
+                    }
+                    out.extend_from_slice(b" ]");
+                }
+            }
+            out.extend_from_slice(b" >>");
+        }
+        if let Some(page_element) = self.page_element {
+            out.extend_from_slice(b" /PageElement << /Subtype /");
+            out.extend_from_slice(page_element.name().as_bytes());
+            out.extend_from_slice(b" >>");
+        }
+        if let Some(creator_info) = &self.creator_info {
+            out.extend_from_slice(b" /CreatorInfo << /Creator ");
+            string(out, &creator_info.creator);
+            out.extend_from_slice(b" /Subtype ");
+            write_oc_usage_name(out, &creator_info.subtype);
+            for (key, value) in &creator_info.extra {
+                out.push(b' ');
+                write_oc_usage_name(out, key);
+                out.push(b' ');
+                write_oc_usage_value(out, value);
+            }
+            out.extend_from_slice(b" >>");
+        }
+        out.extend_from_slice(b" >>");
+    }
+}
+
+fn write_oc_usage_name(out: &mut Vec<u8>, name: &str) {
+    out.push(b'/');
+    if !name.is_empty() {
+        out.extend_from_slice(crate::pdf_name_bytes(name.as_bytes()).as_bytes());
+    }
+}
+
+fn write_oc_usage_value(out: &mut Vec<u8>, value: &OcUsageValue) {
+    match value {
+        OcUsageValue::Null => out.extend_from_slice(b"null"),
+        OcUsageValue::Bool(true) => out.extend_from_slice(b"true"),
+        OcUsageValue::Bool(false) => out.extend_from_slice(b"false"),
+        OcUsageValue::Int(value) => put!(out, "{value}"),
+        OcUsageValue::Real(value) => put!(out, "{value}"),
+        OcUsageValue::Name(name) => write_oc_usage_name(out, name),
+        OcUsageValue::String(bytes) => string(out, bytes),
+        OcUsageValue::Array(values) => {
+            out.push(b'[');
+            for value in values {
+                out.push(b' ');
+                write_oc_usage_value(out, value);
+            }
+            out.extend_from_slice(b" ]");
+        }
+        OcUsageValue::Dict(entries) => {
+            out.extend_from_slice(b"<<");
+            for (key, value) in entries {
+                out.push(b' ');
+                write_oc_usage_name(out, key);
+                out.push(b' ');
+                write_oc_usage_value(out, value);
+            }
+            out.extend_from_slice(b" >>");
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]

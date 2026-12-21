@@ -555,3 +555,258 @@ fn postscript_ocproperties_and_marked_content_reject_malformed_inputs() {
         "pdfmark /OCProperties /OCGs array gap has an empty slot",
     );
 }
+
+#[test]
+fn postscript_ocg_usage_dictionaries_emit_standard_categories() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=0
+\shipout\hbox{\special{papersize=200bp,100bp}%
+\special{ps: mark /_objdef {layerA} /type /dict /OBJ pdfmark}%
+\special{ps: mark {layerA} << /Type /OCG /Name (Layer A) /Usage << /View << /ViewState /ON >> /Print << /PrintState /OFF /Subtype /Watermark >> /Export << /ExportState /ON >> /Zoom << /min 0.5 /max 2.5 >> /Language << /Lang (en-US) /Preferred /ON >> /User << /Type /Ind /Name [(Alice) (Bob)] >> /PageElement << /Subtype /BG >> /CreatorInfo << /Creator (Latech) /Subtype /Artwork /Vendor (Example) >> >> >> /PUT pdfmark}%
+\special{ps: mark /_objdef {layerB} /type /dict /OBJ pdfmark}%
+\special{ps: mark {layerB} << /Type /OCG /Name (Layer B) /Usage << /View << /ViewState /OFF >> /User << /Type /Org /Name (Acme) >> /CreatorInfo << /Creator (Latech) /Subtype /Logo /Approved true /Label /Final /Meta << /Empty << >> /Owner (Team) >> /Note -2 /Notes (ok) /Rank 3 /Ratio 1.5 /Tags [null (x) 3] >> >> >> /PUT pdfmark}%
+\special{ps: mark /_objdef {layerC} /type /dict /OBJ pdfmark}%
+\special{ps: mark {layerC} << /Type /OCG /Name (Layer C) /Usage << >> >> /PUT pdfmark}%
+\special{ps: mark /_objdef {layers} /type /array /OBJ pdfmark}%
+\special{ps: mark {layers} 0 [ {layerA} {layerB} {layerC} ] /PUTINTERVAL pdfmark}%
+\special{ps: mark {Catalog} << /OCProperties << /OCGs {layers} /D << /Name (Default) /BaseState /ON /Order [{layerA} {layerB} {layerC}] >> >> >> /PUT pdfmark}%
+\special{ps: mark /OC {layerA} /BDC pdfmark}%
+\special{ps: mark /EMC pdfmark}%
+}
+\end
+"#;
+    let pdf = render(source).expect("PostScript OCG usage renders");
+    assert!(pdf.starts_with(b"%PDF-1.7"));
+    let objects = parse_pdf_objects(&pdf);
+    let expected_a = format!(
+        "<< /Type /OCG /Name {} /Usage << /View << /ViewState /ON >> /Print << /PrintState /OFF /Subtype /Watermark >> /Export << /ExportState /ON >> /Zoom << /min 0.5 /max 2.5 >> /Language << /Lang {} /Preferred /ON >> /User << /Type /Ind /Name [ {} {} ] >> /PageElement << /Subtype /BG >> /CreatorInfo << /Creator {} /Subtype /Artwork /Vendor {} >> >> >>",
+        pdf_hex(b"Layer A"),
+        pdf_hex(b"en-US"),
+        pdf_hex(b"Alice"),
+        pdf_hex(b"Bob"),
+        pdf_hex(b"Latech"),
+        pdf_hex(b"Example"),
+    );
+    let expected_b = format!(
+        "<< /Type /OCG /Name {} /Usage << /View << /ViewState /OFF >> /User << /Type /Org /Name {} >> /CreatorInfo << /Creator {} /Subtype /Logo /Approved true /Label /Final /Meta << /Empty << >> /Owner {} >> /Note -2 /Notes {} /Rank 3 /Ratio 1.5 /Tags [ null {} 3 ] >> >> >>",
+        pdf_hex(b"Layer B"),
+        pdf_hex(b"Acme"),
+        pdf_hex(b"Latech"),
+        pdf_hex(b"Team"),
+        pdf_hex(b"ok"),
+        pdf_hex(b"x"),
+    );
+    let expected_c = format!(
+        "<< /Type /OCG /Name {} /Usage << >> >>",
+        pdf_hex(b"Layer C")
+    );
+    let find_object = |expected: &str| {
+        objects
+            .iter()
+            .find_map(|(&id, body)| (compact(body) == expected).then_some(id))
+            .unwrap_or_else(|| panic!("missing PDF object body {expected}"))
+    };
+    let layer_a = find_object(&expected_a);
+    let layer_b = find_object(&expected_b);
+    let layer_c = find_object(&expected_c);
+    assert_eq!(
+        objects
+            .values()
+            .filter(|body| body.contains("/Type /OCG"))
+            .count(),
+        3
+    );
+    let layers = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            (compact(body) == format!("[ {layer_a} 0 R {layer_b} 0 R {layer_c} 0 R ]"))
+                .then_some(id)
+        })
+        .expect("layers array");
+    let catalog = compact(catalog_object(&objects));
+    assert!(
+        catalog.contains(&format!("/OCProperties << /OCGs {layers} 0 R /D <<")),
+        "{catalog}"
+    );
+    let page_id = page_ids(&objects)[0];
+    let props_id = parse_reference_after(&compact(&objects[&page_id]), "/Properties ");
+    assert_eq!(
+        compact(&objects[&props_id]),
+        format!("<< /oc1 {layer_a} 0 R >>")
+    );
+    let content = parse_reference_after(&compact(&objects[&page_id]), "/Contents ");
+    assert!(
+        objects[&content].contains("/OC /oc1 BDC\nEMC\n"),
+        "{}",
+        objects[&content]
+    );
+}
+
+#[test]
+fn postscript_ocg_usage_rejects_malformed_entries() {
+    let reject_usage = |usage: &str, expected: &str| {
+        let body = [
+            "\\special{ps: mark /_objdef {layer} /type /dict /OBJ pdfmark}%\n",
+            "\\special{ps: mark {layer} << /Type /OCG /Name (Layer) ",
+            usage,
+            " >> /PUT pdfmark}%",
+        ]
+        .concat();
+        reject(&body, expected);
+    };
+    for (usage, expected) in [
+        ("/Usage 1", "pdfmark /OCG /Usage requires a dictionary"),
+        (
+            "/Usage {other}",
+            "pdfmark /OCG /Usage requires a dictionary",
+        ),
+        (
+            "/Usage << /Bogus << >> >>",
+            "unsupported or invalid pdfmark /OCG /Usage entry /Bogus",
+        ),
+        (
+            "/Usage << /View [] >>",
+            "pdfmark /OCG /Usage /View requires a dictionary",
+        ),
+        (
+            "/Usage << /View << /ViewState /Maybe >> >>",
+            "pdfmark /OCG /Usage /View /ViewState requires /ON or /OFF",
+        ),
+        (
+            "/Usage << /View << /ViewState /ON /Extra 1 >> >>",
+            "unsupported or invalid pdfmark /OCG /Usage /View entry /Extra",
+        ),
+        (
+            "/Usage << /View << >> >>",
+            "pdfmark /OCG /Usage /View requires /ViewState",
+        ),
+        (
+            "/Usage << /Print << /PrintState 1 >> >>",
+            "pdfmark /OCG /Usage /Print /PrintState requires /ON or /OFF",
+        ),
+        (
+            "/Usage << /Print << /Subtype () >> >>",
+            "pdfmark /OCG /Usage /Print /Subtype requires a nonempty name",
+        ),
+        (
+            "/Usage << /Export << >> >>",
+            "pdfmark /OCG /Usage /Export requires /ExportState",
+        ),
+        (
+            "/Usage << /Export << /ExportState /Nope >> >>",
+            "pdfmark /OCG /Usage /Export /ExportState requires /ON or /OFF",
+        ),
+        (
+            "/Usage << /Zoom << >> >>",
+            "pdfmark /OCG /Usage /Zoom requires /min or /max",
+        ),
+        (
+            "/Usage << /Zoom << /min -1 >> >>",
+            "pdfmark /OCG /Usage /Zoom /min requires a finite nonnegative number",
+        ),
+        (
+            "/Usage << /Zoom << /min 2 /max 1 >> >>",
+            "pdfmark /OCG /Usage /Zoom requires /min less than or equal to /max",
+        ),
+        (
+            "/Usage << /Zoom << /min (x) >> >>",
+            "pdfmark /OCG /Usage /Zoom /min requires a finite nonnegative number",
+        ),
+        (
+            "/Usage << /Language << /Lang () >> >>",
+            "pdfmark /OCG /Usage /Language /Lang requires a nonempty string",
+        ),
+        (
+            "/Usage << /Language << /Lang (en-US) /Preferred /Maybe >> >>",
+            "pdfmark /OCG /Usage /Language /Preferred requires /ON or /OFF",
+        ),
+        (
+            "/Usage << /Language << /Preferred /ON >> >>",
+            "pdfmark /OCG /Usage /Language requires /Lang",
+        ),
+        (
+            "/Usage << /User << /Type /Ind >> >>",
+            "pdfmark /OCG /Usage /User requires /Name",
+        ),
+        (
+            "/Usage << /User << /Type /Ind /Name [] >> >>",
+            "pdfmark /OCG /Usage /User /Name requires a nonempty string or array of strings",
+        ),
+        (
+            "/Usage << /User << /Type /Ind /Name () >> >>",
+            "pdfmark /OCG /Usage /User /Name requires a nonempty string or array of strings",
+        ),
+        (
+            "/Usage << /User << /Type /Ind /Name [(A) 1] >> >>",
+            "pdfmark /OCG /Usage /User /Name entries require nonempty strings",
+        ),
+        (
+            "/Usage << /User << /Type /Other /Name (A) >> >>",
+            "pdfmark /OCG /Usage /User /Type requires /Ind, /Ttl or /Org",
+        ),
+        (
+            "/Usage << /User << /Name (A) >> >>",
+            "pdfmark /OCG /Usage /User requires /Type",
+        ),
+        (
+            "/Usage << /PageElement << /Subtype /Bad >> >>",
+            "pdfmark /OCG /Usage /PageElement /Subtype requires /HF, /FG, /BG or /L",
+        ),
+        (
+            "/Usage << /PageElement << >> >>",
+            "pdfmark /OCG /Usage /PageElement requires /Subtype",
+        ),
+        (
+            "/Usage << /CreatorInfo << /Subtype /Artwork >> >>",
+            "pdfmark /OCG /Usage /CreatorInfo requires /Creator",
+        ),
+        (
+            "/Usage << /CreatorInfo << /Creator (App) >> >>",
+            "pdfmark /OCG /Usage /CreatorInfo requires /Subtype",
+        ),
+        (
+            "/Usage << /CreatorInfo << /Creator () /Subtype /Artwork >> >>",
+            "pdfmark /OCG /Usage /CreatorInfo /Creator requires a nonempty string",
+        ),
+        (
+            "/Usage << /CreatorInfo << /Creator (App) /Subtype () >> >>",
+            "pdfmark /OCG /Usage /CreatorInfo /Subtype requires a nonempty name",
+        ),
+        (
+            "/Usage << /CreatorInfo << /Creator (App) /Subtype /Artwork /Vendor {other} >> >>",
+            "pdfmark /OCG /Usage /CreatorInfo cannot contain indirect references",
+        ),
+        (
+            "/Usage << /CreatorInfo << /Creator (App) /Subtype /Artwork /Meta << /Vendor {other} >> >> >>",
+            "pdfmark /OCG /Usage /CreatorInfo cannot contain indirect references",
+        ),
+    ] {
+        reject_usage(usage, expected);
+    }
+}
+
+#[test]
+fn postscript_ocg_usage_requires_pdf_1_5() {
+    let source = |minor: u32| {
+        format!(
+            r#"\catcode123=1 \catcode125=2 \pdfminorversion={minor}
+\shipout\hbox{{\special{{papersize=200bp,100bp}}%
+\special{{ps: mark /_objdef {{layer}} /type /dict /OBJ pdfmark}}%
+\special{{ps: mark {{layer}} << /Type /OCG /Name (Layer) /Usage << /View << /ViewState /ON >> >> >> /PUT pdfmark}}%
+\special{{ps: mark {{Catalog}} << /OCProperties << /OCGs [{{layer}}] /D << >> >> >> /PUT pdfmark}}%
+}}
+\end
+"#
+        )
+    };
+    let error = render(&source(4)).expect_err("PDF 1.4 must reject OCG /Usage");
+    assert!(
+        error.contains("pdfmark /OCG /Usage requires PDF 1.5"),
+        "{error}"
+    );
+    assert!(
+        error.contains("\\pdfminorversion selected PDF 1.4"),
+        "{error}"
+    );
+    let pdf = render(&source(5)).expect("PDF 1.5 accepts OCG /Usage");
+    assert!(pdf.starts_with(b"%PDF-1.5"));
+}

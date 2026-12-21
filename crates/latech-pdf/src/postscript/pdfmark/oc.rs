@@ -1,8 +1,10 @@
 use super::{Value, Vm, name};
 use crate::pdfmark::oc::{
     OcBaseState, OcConfiguration, OcIntent, OcListMode, OcOrderEntry, OcOrderList, OcPolicy,
-    OcProperties, OcPropertiesSource, OcRadioGroup, OcRadioGroups, OcReferenceList,
-    OcUsageApplication, OcUsageEvent, OcmDictionary, OcmGroups, OcmVisibility,
+    OcProperties, OcPropertiesSource, OcRadioGroup, OcRadioGroups, OcReferenceList, OcUsage,
+    OcUsageApplication, OcUsageCreatorInfo, OcUsageEvent, OcUsageLanguage, OcUsageNames,
+    OcUsagePageElement, OcUsagePrint, OcUsageState, OcUsageUser, OcUsageUserKind, OcUsageValue,
+    OcUsageZoom, OcmDictionary, OcmGroups, OcmVisibility,
 };
 use crate::pdfmark::structure::ObjectName;
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,6 +17,9 @@ const MAX_OC_ORDER_DEPTH: usize = 8;
 const MAX_OC_ORDER_ENTRIES: usize = 4096;
 const MAX_OC_CONFIGURATIONS: usize = 64;
 const MAX_OC_USAGE_APPLICATIONS: usize = 64;
+const MAX_OC_USAGE_NAMES: usize = 64;
+const MAX_OC_USAGE_VALUE_DEPTH: usize = 16;
+const MAX_OC_USAGE_VALUES: usize = 4096;
 const MAX_OC_VISIBILITY_DEPTH: usize = 16;
 const MAX_OC_VISIBILITY_OPERANDS: usize = 4096;
 const OC_USAGE_CATEGORIES: &[&str] = &[
@@ -29,6 +34,478 @@ const OC_USAGE_CATEGORIES: &[&str] = &[
 ];
 
 impl Vm {
+    pub(super) fn parse_ocg_usage(
+        &self,
+        value: &Value,
+        context: &str,
+    ) -> Result<(OcUsage, usize), String> {
+        let field = format!("{context} /Usage");
+        let fields = self.oc_usage_dictionary(value, &field)?;
+        let mut usage = OcUsage::default();
+        let mut bytes = std::mem::size_of::<OcUsage>();
+        for (key, value) in fields {
+            let field = format!("{context} /Usage /{key}");
+            let category_bytes = match key.as_ref() {
+                "View" => {
+                    let (state, category_bytes) = self.parse_oc_usage_view(value, &field)?;
+                    usage.view = Some(state);
+                    category_bytes
+                }
+                "Print" => {
+                    let (print, category_bytes) = self.parse_oc_usage_print(value, &field)?;
+                    usage.print = Some(print);
+                    category_bytes
+                }
+                "Export" => {
+                    let (state, category_bytes) = self.parse_oc_usage_export(value, &field)?;
+                    usage.export = Some(state);
+                    category_bytes
+                }
+                "Zoom" => {
+                    let (zoom, category_bytes) = self.parse_oc_usage_zoom(value, &field)?;
+                    usage.zoom = Some(zoom);
+                    category_bytes
+                }
+                "Language" => {
+                    let (language, category_bytes) = self.parse_oc_usage_language(value, &field)?;
+                    usage.language = Some(language);
+                    category_bytes
+                }
+                "User" => {
+                    let (user, category_bytes) = self.parse_oc_usage_user(value, &field)?;
+                    usage.user = Some(user);
+                    category_bytes
+                }
+                "PageElement" => {
+                    let (page_element, category_bytes) =
+                        self.parse_oc_usage_page_element(value, &field)?;
+                    usage.page_element = Some(page_element);
+                    category_bytes
+                }
+                "CreatorInfo" => {
+                    let (creator_info, category_bytes) =
+                        self.parse_oc_usage_creator_info(value, &field)?;
+                    usage.creator_info = Some(creator_info);
+                    category_bytes
+                }
+                _ => {
+                    return Err(format!(
+                        "unsupported or invalid {context} /Usage entry /{key}"
+                    ));
+                }
+            };
+            bytes = bytes.saturating_add(category_bytes);
+            self.check_allocation(bytes)?;
+        }
+        Ok((usage, bytes))
+    }
+
+    fn oc_usage_dictionary<'a>(
+        &'a self,
+        value: &Value,
+        field: &str,
+    ) -> Result<&'a Dictionary, String> {
+        match value {
+            Value::Dict(id) => Ok(&self.dictionaries[*id].value),
+            _ => Err(format!("{field} requires a dictionary")),
+        }
+    }
+
+    fn parse_oc_usage_view(
+        &self,
+        value: &Value,
+        field: &str,
+    ) -> Result<(OcUsageState, usize), String> {
+        let fields = self.oc_usage_dictionary(value, field)?;
+        let mut state = None;
+        let mut bytes = std::mem::size_of::<OcUsageState>();
+        for (key, value) in fields {
+            match key.as_ref() {
+                "ViewState" => {
+                    state = Some(oc_usage_state(value, &format!("{field} /ViewState"))?);
+                    bytes = bytes.saturating_add(std::mem::size_of::<OcUsageState>());
+                }
+                _ => return Err(format!("unsupported or invalid {field} entry /{key}")),
+            }
+        }
+        let state = state.ok_or_else(|| format!("{field} requires /ViewState"))?;
+        self.check_allocation(bytes)?;
+        Ok((state, bytes))
+    }
+
+    fn parse_oc_usage_print(
+        &self,
+        value: &Value,
+        field: &str,
+    ) -> Result<(OcUsagePrint, usize), String> {
+        let fields = self.oc_usage_dictionary(value, field)?;
+        let mut print = OcUsagePrint::default();
+        let mut bytes = std::mem::size_of::<OcUsagePrint>();
+        for (key, value) in fields {
+            match key.as_ref() {
+                "PrintState" => {
+                    print.state = Some(oc_usage_state(value, &format!("{field} /PrintState"))?);
+                    bytes = bytes.saturating_add(std::mem::size_of::<OcUsageState>());
+                }
+                "Subtype" => {
+                    let subtype = oc_usage_name(value, &format!("{field} /Subtype"))?;
+                    self.check_allocation(bytes.saturating_add(subtype.len()))?;
+                    bytes = bytes.saturating_add(subtype.len());
+                    print.subtype = Some(subtype);
+                }
+                _ => return Err(format!("unsupported or invalid {field} entry /{key}")),
+            }
+        }
+        self.check_allocation(bytes)?;
+        Ok((print, bytes))
+    }
+
+    fn parse_oc_usage_export(
+        &self,
+        value: &Value,
+        field: &str,
+    ) -> Result<(OcUsageState, usize), String> {
+        let fields = self.oc_usage_dictionary(value, field)?;
+        let mut state = None;
+        let mut bytes = std::mem::size_of::<OcUsageState>();
+        for (key, value) in fields {
+            match key.as_ref() {
+                "ExportState" => {
+                    state = Some(oc_usage_state(value, &format!("{field} /ExportState"))?);
+                    bytes = bytes.saturating_add(std::mem::size_of::<OcUsageState>());
+                }
+                _ => return Err(format!("unsupported or invalid {field} entry /{key}")),
+            }
+        }
+        let state = state.ok_or_else(|| format!("{field} requires /ExportState"))?;
+        self.check_allocation(bytes)?;
+        Ok((state, bytes))
+    }
+
+    fn parse_oc_usage_zoom(
+        &self,
+        value: &Value,
+        field: &str,
+    ) -> Result<(OcUsageZoom, usize), String> {
+        let fields = self.oc_usage_dictionary(value, field)?;
+        let mut zoom = OcUsageZoom::default();
+        let mut bytes = std::mem::size_of::<OcUsageZoom>();
+        for (key, value) in fields {
+            match key.as_ref() {
+                "min" => {
+                    zoom.min = Some(oc_usage_number(value, &format!("{field} /min"))?);
+                    bytes = bytes.saturating_add(std::mem::size_of::<f64>());
+                }
+                "max" => {
+                    zoom.max = Some(oc_usage_number(value, &format!("{field} /max"))?);
+                    bytes = bytes.saturating_add(std::mem::size_of::<f64>());
+                }
+                _ => return Err(format!("unsupported or invalid {field} entry /{key}")),
+            }
+        }
+        if zoom.min.is_none() && zoom.max.is_none() {
+            return Err(format!("{field} requires /min or /max"));
+        }
+        if let (Some(min), Some(max)) = (zoom.min, zoom.max)
+            && min > max
+        {
+            return Err(format!("{field} requires /min less than or equal to /max"));
+        }
+        self.check_allocation(bytes)?;
+        Ok((zoom, bytes))
+    }
+
+    fn parse_oc_usage_language(
+        &self,
+        value: &Value,
+        field: &str,
+    ) -> Result<(OcUsageLanguage, usize), String> {
+        let fields = self.oc_usage_dictionary(value, field)?;
+        let mut language = None;
+        let mut preferred = None;
+        let mut bytes = std::mem::size_of::<OcUsageLanguage>();
+        for (key, value) in fields {
+            match key.as_ref() {
+                "Lang" => {
+                    let raw = self
+                        .pdfmark_string(value)
+                        .map_err(|_| format!("{field} /Lang requires a nonempty string"))?;
+                    if raw.is_empty() {
+                        return Err(format!("{field} /Lang requires a nonempty string"));
+                    }
+                    self.check_allocation(bytes.saturating_add(raw.len()))?;
+                    bytes = bytes.saturating_add(raw.len());
+                    language = Some(raw.to_vec());
+                }
+                "Preferred" => {
+                    preferred = Some(oc_usage_state(value, &format!("{field} /Preferred"))?);
+                    bytes = bytes.saturating_add(std::mem::size_of::<OcUsageState>());
+                }
+                _ => return Err(format!("unsupported or invalid {field} entry /{key}")),
+            }
+        }
+        let language = language.ok_or_else(|| format!("{field} requires /Lang"))?;
+        self.check_allocation(bytes)?;
+        Ok((
+            OcUsageLanguage {
+                language,
+                preferred,
+            },
+            bytes,
+        ))
+    }
+
+    fn parse_oc_usage_user(
+        &self,
+        value: &Value,
+        field: &str,
+    ) -> Result<(OcUsageUser, usize), String> {
+        let fields = self.oc_usage_dictionary(value, field)?;
+        let mut kind = None;
+        let mut names = None;
+        let mut bytes = std::mem::size_of::<OcUsageUser>();
+        for (key, value) in fields {
+            match key.as_ref() {
+                "Type" => {
+                    kind = Some(match value {
+                        Value::Name(name, false) => match name.as_ref() {
+                            "Ind" => OcUsageUserKind::Individual,
+                            "Ttl" => OcUsageUserKind::Title,
+                            "Org" => OcUsageUserKind::Organization,
+                            _ => {
+                                return Err(format!("{field} /Type requires /Ind, /Ttl or /Org"));
+                            }
+                        },
+                        _ => return Err(format!("{field} /Type requires /Ind, /Ttl or /Org")),
+                    });
+                }
+                "Name" => {
+                    names = Some(match value {
+                        Value::String(..) => {
+                            let raw = self.pdfmark_string(value)?;
+                            if raw.is_empty() {
+                                return Err(format!(
+                                    "{field} /Name requires a nonempty string or array of strings"
+                                ));
+                            }
+                            self.check_allocation(bytes.saturating_add(raw.len()))?;
+                            bytes = bytes.saturating_add(raw.len());
+                            OcUsageNames::Single(raw.to_vec())
+                        }
+                        Value::Array(id, false) => {
+                            let values = &self.arrays[*id].value;
+                            if values.is_empty() || values.len() > MAX_OC_USAGE_NAMES {
+                                return Err(format!(
+                                    "{field} /Name requires a nonempty string or array of strings"
+                                ));
+                            }
+                            let list_bytes = values.len() * std::mem::size_of::<Vec<u8>>();
+                            self.check_allocation(bytes.saturating_add(list_bytes))?;
+                            bytes = bytes.saturating_add(list_bytes);
+                            let mut list = Vec::with_capacity(values.len());
+                            for item in values {
+                                let Value::String(..) = item else {
+                                    return Err(format!(
+                                        "{field} /Name entries require nonempty strings"
+                                    ));
+                                };
+                                let raw = self.pdfmark_string(item)?;
+                                if raw.is_empty() {
+                                    return Err(format!(
+                                        "{field} /Name entries require nonempty strings"
+                                    ));
+                                }
+                                self.check_allocation(bytes.saturating_add(raw.len()))?;
+                                bytes = bytes.saturating_add(raw.len());
+                                list.push(raw.to_vec());
+                            }
+                            OcUsageNames::Array(list)
+                        }
+                        _ => {
+                            return Err(format!(
+                                "{field} /Name requires a nonempty string or array of strings"
+                            ));
+                        }
+                    });
+                }
+                _ => return Err(format!("unsupported or invalid {field} entry /{key}")),
+            }
+        }
+        let kind = kind.ok_or_else(|| format!("{field} requires /Type"))?;
+        let names = names.ok_or_else(|| format!("{field} requires /Name"))?;
+        self.check_allocation(bytes)?;
+        Ok((OcUsageUser { kind, names }, bytes))
+    }
+
+    fn parse_oc_usage_page_element(
+        &self,
+        value: &Value,
+        field: &str,
+    ) -> Result<(OcUsagePageElement, usize), String> {
+        let fields = self.oc_usage_dictionary(value, field)?;
+        let mut subtype = None;
+        let mut bytes = std::mem::size_of::<OcUsagePageElement>();
+        for (key, value) in fields {
+            match key.as_ref() {
+                "Subtype" => {
+                    subtype = Some(match value {
+                        Value::Name(name, false) => match name.as_ref() {
+                            "HF" => OcUsagePageElement::Hf,
+                            "FG" => OcUsagePageElement::Fg,
+                            "BG" => OcUsagePageElement::Bg,
+                            "L" => OcUsagePageElement::L,
+                            _ => {
+                                return Err(format!(
+                                    "{field} /Subtype requires /HF, /FG, /BG or /L"
+                                ));
+                            }
+                        },
+                        _ => {
+                            return Err(format!("{field} /Subtype requires /HF, /FG, /BG or /L"));
+                        }
+                    });
+                    bytes = bytes.saturating_add(std::mem::size_of::<OcUsagePageElement>());
+                }
+                _ => return Err(format!("unsupported or invalid {field} entry /{key}")),
+            }
+        }
+        let subtype = subtype.ok_or_else(|| format!("{field} requires /Subtype"))?;
+        self.check_allocation(bytes)?;
+        Ok((subtype, bytes))
+    }
+
+    fn parse_oc_usage_creator_info(
+        &self,
+        value: &Value,
+        field: &str,
+    ) -> Result<(OcUsageCreatorInfo, usize), String> {
+        let fields = self.oc_usage_dictionary(value, field)?;
+        let mut creator = None;
+        let mut subtype = None;
+        let mut extra = BTreeMap::new();
+        let mut bytes = std::mem::size_of::<OcUsageCreatorInfo>();
+        let mut values = 0usize;
+        for (key, value) in fields {
+            match key.as_ref() {
+                "Creator" => {
+                    let raw = self
+                        .pdfmark_string(value)
+                        .map_err(|_| format!("{field} /Creator requires a nonempty string"))?;
+                    if raw.is_empty() {
+                        return Err(format!("{field} /Creator requires a nonempty string"));
+                    }
+                    self.check_allocation(bytes.saturating_add(raw.len()))?;
+                    bytes = bytes.saturating_add(raw.len());
+                    creator = Some(raw.to_vec());
+                }
+                "Subtype" => {
+                    let parsed = oc_usage_name(value, &format!("{field} /Subtype"))?;
+                    self.check_allocation(bytes.saturating_add(parsed.len()))?;
+                    bytes = bytes.saturating_add(parsed.len());
+                    subtype = Some(parsed);
+                }
+                _ => {
+                    let (parsed, value_bytes) =
+                        self.parse_oc_usage_value(value, field, 0, &mut values)?;
+                    let entry_bytes = value_bytes.saturating_add(key.len());
+                    self.check_allocation(bytes.saturating_add(entry_bytes))?;
+                    bytes = bytes.saturating_add(entry_bytes);
+                    extra.insert(Rc::clone(key), parsed);
+                }
+            }
+        }
+        let creator = creator.ok_or_else(|| format!("{field} requires /Creator"))?;
+        let subtype = subtype.ok_or_else(|| format!("{field} requires /Subtype"))?;
+        self.check_allocation(bytes)?;
+        Ok((
+            OcUsageCreatorInfo {
+                creator,
+                subtype,
+                extra,
+            },
+            bytes,
+        ))
+    }
+
+    fn parse_oc_usage_value(
+        &self,
+        value: &Value,
+        field: &str,
+        depth: usize,
+        values: &mut usize,
+    ) -> Result<(OcUsageValue, usize), String> {
+        if depth > MAX_OC_USAGE_VALUE_DEPTH {
+            return Err(format!(
+                "{field} value nesting exceeds {MAX_OC_USAGE_VALUE_DEPTH} levels"
+            ));
+        }
+        *values += 1;
+        if *values > MAX_OC_USAGE_VALUES {
+            return Err(format!(
+                "{field} values exceed {MAX_OC_USAGE_VALUES} entries"
+            ));
+        }
+        let bytes = std::mem::size_of::<OcUsageValue>();
+        match value {
+            Value::Null => Ok((OcUsageValue::Null, bytes)),
+            Value::Bool(flag) => Ok((OcUsageValue::Bool(*flag), bytes)),
+            Value::Int(number) => Ok((OcUsageValue::Int(*number), bytes)),
+            Value::Real(number) => {
+                if !number.is_finite() {
+                    return Err(format!("{field} value requires a finite number"));
+                }
+                Ok((OcUsageValue::Real(*number), bytes))
+            }
+            Value::Name(name, false) => {
+                self.check_allocation(bytes.saturating_add(name.len()))?;
+                Ok((
+                    OcUsageValue::Name(Rc::clone(name)),
+                    bytes.saturating_add(name.len()),
+                ))
+            }
+            Value::String(..) => {
+                let raw = self.pdfmark_string(value)?;
+                self.check_allocation(bytes.saturating_add(raw.len()))?;
+                Ok((
+                    OcUsageValue::String(raw.to_vec()),
+                    bytes.saturating_add(raw.len()),
+                ))
+            }
+            Value::Array(id, false) => {
+                let values_slice = &self.arrays[*id].value;
+                let mut total =
+                    bytes.saturating_add(values_slice.len() * std::mem::size_of::<OcUsageValue>());
+                self.check_allocation(total)?;
+                let mut parsed = Vec::with_capacity(values_slice.len());
+                for value in values_slice {
+                    let (item, item_bytes) =
+                        self.parse_oc_usage_value(value, field, depth + 1, values)?;
+                    total = total.saturating_add(item_bytes);
+                    self.check_allocation(total)?;
+                    parsed.push(item);
+                }
+                Ok((OcUsageValue::Array(parsed), total))
+            }
+            Value::Dict(id) => {
+                let fields = &self.dictionaries[*id].value;
+                let mut total =
+                    bytes.saturating_add(fields.len() * std::mem::size_of::<OcUsageValue>());
+                self.check_allocation(total)?;
+                let mut parsed = BTreeMap::new();
+                for (key, value) in fields {
+                    let (item, item_bytes) =
+                        self.parse_oc_usage_value(value, field, depth + 1, values)?;
+                    total = total.saturating_add(item_bytes).saturating_add(key.len());
+                    self.check_allocation(total)?;
+                    parsed.insert(Rc::clone(key), item);
+                }
+                Ok((OcUsageValue::Dict(parsed), total))
+            }
+            Value::Array(_, true) => Err(format!("{field} cannot contain indirect references")),
+            _ => Err(format!("unsupported {field} value")),
+        }
+    }
+
     pub(super) fn parse_oc_properties_source(
         &self,
         value: &Value,
@@ -813,4 +1290,31 @@ impl Vm {
             _ => None,
         }
     }
+}
+
+fn oc_usage_state(value: &Value, field: &str) -> Result<OcUsageState, String> {
+    match value {
+        Value::Name(name, false) if name.as_ref() == "ON" => Ok(OcUsageState::On),
+        Value::Name(name, false) if name.as_ref() == "OFF" => Ok(OcUsageState::Off),
+        _ => Err(format!("{field} requires /ON or /OFF")),
+    }
+}
+
+fn oc_usage_name(value: &Value, field: &str) -> Result<Rc<str>, String> {
+    match value {
+        Value::Name(name, false) if !name.is_empty() => Ok(Rc::clone(name)),
+        _ => Err(format!("{field} requires a nonempty name")),
+    }
+}
+
+fn oc_usage_number(value: &Value, field: &str) -> Result<f64, String> {
+    let number = match value {
+        Value::Int(number) => f64::from(*number),
+        Value::Real(number) => *number,
+        _ => return Err(format!("{field} requires a finite nonnegative number")),
+    };
+    if !number.is_finite() || number < 0.0 {
+        return Err(format!("{field} requires a finite nonnegative number"));
+    }
+    Ok(number)
 }

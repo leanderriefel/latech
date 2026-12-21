@@ -1639,11 +1639,11 @@ targets participate in the `/Next` chain grammar, require a catalog structure
 tree, and must be linked `/StructElem` objects. Unsupported action subtypes,
 other action keys, empty or malformed views, empty `/Next` arrays, malformed
 structure destinations and other non-link annotation actions remain rejected.
-PostScript forms, widgets, appearance streams, named OCG `/Usage` dictionaries,
-named configuration dictionaries for `/D` or `/Configs`, direct inline
-OCG/OCMD property dictionaries in `/BDC`, and arbitrary actions remain
-unsupported through PostScript pdfmark; named OCG and OCMD properties,
-`/OC` marked-content sequences and catalog `/OCProperties` are supported as
+PostScript forms, widgets, appearance streams, named configuration dictionaries
+for `/D` or `/Configs`, direct inline OCG/OCMD property dictionaries in
+`/BDC`, and arbitrary actions remain unsupported through PostScript pdfmark;
+named OCG and OCMD properties, named OCG `/Usage` dictionaries, `/OC`
+marked-content sequences and catalog `/OCProperties` are supported as
 described below. Form action `/Fields` arrays and named action object
 references participate in `/ANN` link annotations, `/OUT` bookmarks, catalog
 `/OpenAction` and recursive `/Next` chains.
@@ -1776,6 +1776,24 @@ content streams. Source PDF optional-content marked content uses
 `/OC /name BDC` or `/OC/name BDC` with an OCG or OCMD `/Properties` entry, or
 a direct OCG or OCMD dictionary in `/OC << ... >> BDC`, and is described in
 [PDF links and color](#pdf-links-and-color).
+
+Named `/Type /OCG` dictionaries require a nonempty `/Name` byte string and
+accept an optional direct `/Usage` dictionary. Supported usage categories are:
+
+- `/View << /ViewState /ON|/OFF >>`.
+- `/Print << [/PrintState /ON|/OFF] [/Subtype /name] >>`.
+- `/Export << /ExportState /ON|/OFF >>`.
+- `/Zoom << [/min n] [/max n] >>` with finite nonnegative bounds, at least one
+  bound and `/min` no greater than `/max`.
+- `/Language << /Lang (...) [/Preferred /ON|/OFF] >>`.
+- `/User << /Type /Ind|/Ttl|/Org /Name string-or-string-array >>` with 1
+  through 64 nonempty strings.
+- `/PageElement << /Subtype /HF|/FG|/BG|/L >>`.
+- `/CreatorInfo << /Creator (...) /Subtype /name ... >>` whose additional
+  entries contain direct PDF values without object references.
+
+Unknown categories and entries are rejected. An OCG `/Usage` dictionary
+requires PDF 1.5 and is emitted with its `/Type /OCG` object.
 
 Named OCMD dictionaries require `/Type /OCMD` and accept optional `/OCGs` as
 a `{name}` reference to an OCG or named OCG array, or an array of `{name}` OCG
