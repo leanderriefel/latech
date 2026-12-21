@@ -65,8 +65,11 @@ glyphs and are rejected when painting is requested.
   explicitly. Precomposed accents remain accepted. Unicode normalization and
   composition are not applied: a decomposed base and mark are positioned
   directly rather than replaced by a precomposed glyph.
-- Horizontal article layout applies bounded OpenType shaping for the default
-  language system of the first strong script in each space-delimited word.
+- Horizontal article layout first stably sorts each accepted U+0300–036F
+  combining-mark sequence by Unicode Canonical Combining Class, preserving
+  source order for equal classes and starting a new sequence at class zero,
+  then applies bounded OpenType shaping for the default language system of the
+  first strong script in each space-delimited word.
   GSUB `liga` LigatureSubst format 1 lookups (including lookup type 7 wrapping
   type 4) replace matching component sequences with one glyph; GPOS `kern`
   PairPos format 1 and format 2 subtables (including lookup type 9 wrapping
@@ -91,16 +94,16 @@ glyphs and are rejected when painting is requested.
   spaces. Ligature runs
   retain their multi-character source range and map to the substituted glyph's
   original outline and advance; combining marks keep their own source range and
-  advance while their anchor offsets move them relative to the base or
-  preceding mark. PDF output
+  advance while canonical ordering can reorder their positioned runs and anchor
+  offsets move them relative to the base or preceding mark. PDF output
   maps each ligature glyph code to a multi-scalar ToUnicode destination;
   alias-bearing CFF1 documents also emit bounded `/ActualText` spans. Other GSUB
   features, single/multiple/alternate/contextual substitutions, cursive
   attachment, language-specific LangSys records, device-table
   adjustments, vertical values, bidi reordering, Arabic joining forms and
-  Unicode normalization/composition are not applied. Mark-to-mark attachment
-  follows the shaped glyph sequence without canonical combining-class
-  reordering. Lookups with nonzero
+  Unicode normalization/composition are not applied. Canonical reordering
+  covers only the accepted U+0300–036F marks before shaping and attachment.
+  Lookups with nonzero
   flags, unsupported lookup types and malformed GSUB or GPOS data are ignored.
   Ligature rules are capped at 32 components and 65,536 rules; a match spanning
   more than 64 source bytes is ignored. Mark attachment parsing caps mark classes
@@ -290,8 +293,9 @@ is at least 1.35 em and reserves incoming math height and previous descenders.
 Headings try to stay with following text. Pagination and word wrapping are greedy,
 not TeX's paragraph/page optimizers. Nonfinal lines stretch ordinary glue by at
 most two extra natural space widths; final lines remain natural. Hyphenation
-and mid-word splitting are absent; shaping is limited to the documented default
-language-system GSUB `liga`, GPOS `kern` and `mark`/`mkmk` subset.
+and mid-word splitting are absent; shaping is limited to the documented
+canonical combining-class ordering, default language-system GSUB `liga`, GPOS
+`kern` and `mark`/`mkmk` subset.
 
 PDF 1.7 uses classic cross-reference offsets, uncompressed streams, explicit
 advances and ToUnicode maps. The default TrueType path uses Type 0 / Identity-H,

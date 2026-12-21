@@ -122,3 +122,67 @@ fn bundled_pdf_places_multiple_marks_on_one_baseline() {
     find(&pdf, b"<0002> <0301>");
     find(&pdf, b"<0003> <0323>");
 }
+
+fn show_codes(content: &str) -> Vec<&str> {
+    content
+        .lines()
+        .filter_map(|line| line.split_once("Tm [<"))
+        .map(|(_, rest)| rest.split('>').next().unwrap())
+        .collect()
+}
+
+#[test]
+fn bundled_pdf_reorders_marks_before_canonical_attachment() {
+    let font = Font::parse(BUNDLED_FONT).unwrap();
+    let (document, pdf) = compile_pdf(&font, "q\u{0301}\u{0323}\u{0300}");
+    let positions = tm_positions(&pdf);
+    assert_eq!(positions.len(), 4);
+    let line = &document.pages[0].lines[0];
+    let scale = f64::from(document.font_size) / 1000.0;
+    let expected = [0.0, 564.0, 429.0, 380.0];
+    let expected_y = [0.0, -206.0, -37.0, 168.0];
+    for (index, position) in positions.iter().enumerate() {
+        assert!(
+            (position.0 - (f64::from(line.x) + expected[index] * scale)).abs() < 0.0001,
+            "{position:?}"
+        );
+        assert!(
+            (position.1 - (f64::from(line.y) + expected_y[index] * scale)).abs() < 0.0001,
+            "{position:?}"
+        );
+    }
+    let content = std::str::from_utf8(first_page_content(&pdf)).unwrap();
+    assert_eq!(content.matches(" Tm ").count(), 4);
+    assert!(!content.contains("ActualText"));
+    assert_eq!(show_codes(content), ["0001", "0004", "0003", "0002"]);
+    find(&pdf, b"<0001> <0071>");
+    find(&pdf, b"<0002> <0300>");
+    find(&pdf, b"<0003> <0301>");
+    find(&pdf, b"<0004> <0323>");
+}
+
+#[test]
+fn bundled_pdf_keeps_stable_order_for_equal_combining_classes() {
+    let font = Font::parse(BUNDLED_FONT).unwrap();
+    let (document, pdf) = compile_pdf(&font, "q\u{0300}\u{0301}\u{0323}");
+    let positions = tm_positions(&pdf);
+    assert_eq!(positions.len(), 4);
+    let line = &document.pages[0].lines[0];
+    let scale = f64::from(document.font_size) / 1000.0;
+    let expected = [0.0, 564.0, 380.0, 429.0];
+    let expected_y = [0.0, -206.0, -38.0, -37.0];
+    for (index, position) in positions.iter().enumerate() {
+        assert!(
+            (position.0 - (f64::from(line.x) + expected[index] * scale)).abs() < 0.0001,
+            "{position:?}"
+        );
+        assert!(
+            (position.1 - (f64::from(line.y) + expected_y[index] * scale)).abs() < 0.0001,
+            "{position:?}"
+        );
+    }
+    let content = std::str::from_utf8(first_page_content(&pdf)).unwrap();
+    assert_eq!(content.matches(" Tm ").count(), 4);
+    assert!(!content.contains("ActualText"));
+    assert_eq!(show_codes(content), ["0001", "0004", "0002", "0003"]);
+}

@@ -111,6 +111,68 @@ fn bundled_article_keeps_mark_attachment_in_styled_text() {
 }
 
 #[test]
+fn bundled_article_reorders_marks_by_canonical_combining_class() {
+    let font = Font::parse(BUNDLED_FONT).unwrap();
+    let document = compile(&article("q\u{0301}\u{0323}\u{0300}"), &font).unwrap();
+    let line = &document.pages[0].lines[0];
+    assert_eq!(line.text, "q\u{0301}\u{0323}\u{0300}");
+    assert!(line.positioned);
+    let scale = document.font_size / 1000.0;
+    let expected = [
+        (0, 1, 0.0_f32, 0.0_f32),
+        (3, 5, 564.0, -206.0),
+        (1, 3, 429.0, -37.0),
+        (5, 7, 380.0, 168.0),
+    ];
+    assert_eq!(line.runs.len(), expected.len());
+    for (run, (start, end, x, y)) in line.runs.iter().zip(expected) {
+        assert_eq!(run.glyph_id, None);
+        assert_eq!((run.range.start, run.range.end), (start, end));
+        assert!((run.x - x * scale).abs() < 0.0001, "{run:?}");
+        assert!((run.y - y * scale).abs() < 0.0001, "{run:?}");
+    }
+
+    let centered = compile(
+        &article("\\begin{center}q\u{0301}\u{0323}\\end{center}"),
+        &font,
+    )
+    .unwrap();
+    let center_line = &centered.pages[0].lines[0];
+    let width = 503.0 * centered.font_size / 1000.0;
+    let expected_x = 72.0 + (centered.page_width - 144.0 - width) / 2.0;
+    assert!((center_line.x - expected_x).abs() < 0.0001);
+    let expected = [
+        (0, 1, 0.0_f32, 0.0_f32),
+        (3, 5, 564.0, -206.0),
+        (1, 3, 429.0, -37.0),
+    ];
+    assert_eq!(center_line.runs.len(), expected.len());
+    let scale = centered.font_size / 1000.0;
+    for (run, (start, end, x, y)) in center_line.runs.iter().zip(expected) {
+        assert_eq!((run.range.start, run.range.end), (start, end));
+        assert!((run.x - x * scale).abs() < 0.0001, "{run:?}");
+        assert!((run.y - y * scale).abs() < 0.0001, "{run:?}");
+    }
+
+    let styled = compile(&article("\\textbf{q\u{0301}\u{0323}\u{0300}}"), &font).unwrap();
+    let styled_line = &styled.pages[0].lines[0];
+    assert_eq!(styled_line.runs.len(), 4);
+    assert!(styled_line.runs.iter().all(|run| run.bold));
+    let expected = [
+        (0, 1, 0.0_f32, 0.0_f32),
+        (3, 5, 564.0, -206.0),
+        (1, 3, 429.0, -37.0),
+        (5, 7, 380.0, 168.0),
+    ];
+    let scale = styled.font_size / 1000.0;
+    for (run, (start, end, x, y)) in styled_line.runs.iter().zip(expected) {
+        assert_eq!((run.range.start, run.range.end), (start, end));
+        assert!((run.x - x * scale).abs() < 0.0001, "{run:?}");
+        assert!((run.y - y * scale).abs() < 0.0001, "{run:?}");
+    }
+}
+
+#[test]
 fn unsupported_or_unattached_combining_marks_are_rejected() {
     let font = Font::parse(BUNDLED_FONT).unwrap();
     let error = compile(&article("\u{0301}"), &font).unwrap_err();

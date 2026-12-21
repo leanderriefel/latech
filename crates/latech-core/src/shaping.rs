@@ -1,12 +1,12 @@
 //! Bounded OpenType shaping for native article text layout.
 //!
-//! Horizontal `xPlacement` and `xAdvance` values from GPOS PairPos format 1
-//! and format 2 subtables in the `kern` feature are applied after bounded GSUB
-//! `liga` ligature substitution (LigatureSubst format 1), followed by GPOS
-//! MarkBasePos format 1 mark-to-base attachment in the `mark` feature and
-//! MarkMarkPos format 1 mark-to-mark attachment in the `mkmk` feature. Script
-//! selection uses the default language system for the first strong script in a
-//! word. Other GSUB features and lookups, single/multiple/contextual
+//! Canonical combining-class ordering runs before horizontal GPOS PairPos
+//! `xPlacement`/`xAdvance` values and GPOS MarkBasePos/MarkMarkPos anchor
+//! attachments. GSUB `liga` ligature substitution (LigatureSubst format 1)
+//! runs before GPOS; the `kern` feature uses PairPos formats 1 and 2, and the
+//! `mark`/`mkmk` features use MarkBasePos and MarkMarkPos format 1. Script
+//! selection uses the default language system for the first strong script in
+//! a word. Other GSUB features and lookups, single/multiple/contextual
 //! substitutions, cursive attachment, vertical positioning, language-specific
 //! LangSys records and bidi reordering remain separate work.
 
@@ -1004,6 +1004,37 @@ pub(crate) fn is_combining_mark(character: char) -> bool {
     matches!(u32::from(character), 0x0300..=0x036F)
 }
 
+/// Canonical Combining Class for the accepted U+0300-U+036F mark repertoire.
+fn canonical_combining_class(character: char) -> u8 {
+    match u32::from(character) {
+        0x0334..=0x0338 => 1,
+        0x0321..=0x0322 | 0x0327..=0x0328 => 202,
+        0x031B => 216,
+        0x0316..=0x0319
+        | 0x031C..=0x0320
+        | 0x0323..=0x0326
+        | 0x0329..=0x0333
+        | 0x0339..=0x033C
+        | 0x0347..=0x0349
+        | 0x034D..=0x034E
+        | 0x0353..=0x0356
+        | 0x0359..=0x035A => 220,
+        0x0300..=0x0314
+        | 0x033D..=0x0344
+        | 0x0346
+        | 0x034A..=0x034C
+        | 0x0350..=0x0352
+        | 0x0357
+        | 0x035B
+        | 0x0363..=0x036F => 230,
+        0x0315 | 0x031A | 0x0358 => 232,
+        0x035C | 0x035F | 0x0362 => 233,
+        0x035D..=0x035E | 0x0360..=0x0361 => 234,
+        0x0345 => 240,
+        _ => 0,
+    }
+}
+
 fn character_script(character: char) -> Option<[u8; 4]> {
     if !character.is_alphabetic() {
         return None;
@@ -1041,6 +1072,22 @@ struct SegmentGlyph {
     byte_start: usize,
     byte_len: usize,
     substituted: bool,
+    combining_class: u8,
+}
+
+fn canonical_order(glyphs: &mut [SegmentGlyph]) {
+    let mut index = 0;
+    while index < glyphs.len() {
+        if glyphs[index].combining_class == 0 {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < glyphs.len() && glyphs[index].combining_class != 0 {
+            index += 1;
+        }
+        glyphs[start..index].sort_by_key(|glyph| glyph.combining_class);
+    }
 }
 
 fn apply_ligatures(
@@ -1104,6 +1151,7 @@ fn apply_ligatures(
             byte_start: start_byte,
             byte_len: end_byte - start_byte,
             substituted: true,
+            combining_class: 0,
         };
         glyphs.splice(position..position + consumed, [replacement]);
         *adjusted = true;
@@ -1214,9 +1262,11 @@ fn shape_segment(
                 byte_start,
                 byte_len: character.len_utf8(),
                 substituted: false,
+                combining_class: canonical_combining_class(character),
             }
         })
         .collect::<Vec<_>>();
+    canonical_order(&mut glyphs);
     let script = script_tag(text);
     let mut adjusted = false;
     if let Some(gsub) = gsub
@@ -1752,6 +1802,195 @@ mod tests {
                 "{text:?}"
             );
         }
+    }
+
+    #[test]
+    fn canonical_combining_class_reordering_matches_harfbuzz_reference() {
+        let font = Font::parse(BUNDLED_FONT).unwrap();
+        type ReorderedGlyph = (usize, usize, i64, i64, i64);
+        let cases: &[(&str, &[ReorderedGlyph])] = &[
+            (
+                "q\u{0301}\u{0323}\u{0300}",
+                &[
+                    (0, 1, 503, 0, 0),
+                    (3, 2, 0, 61, -206),
+                    (1, 2, 0, -74, -37),
+                    (5, 2, 0, -123, 168),
+                ],
+            ),
+            (
+                "q\u{0301}\u{0334}\u{0323}",
+                &[
+                    (0, 1, 503, 0, 0),
+                    (3, 2, 0, -67, 0),
+                    (5, 2, 0, 61, -206),
+                    (1, 2, 0, -74, -37),
+                ],
+            ),
+            (
+                "q\u{0308}\u{0323}\u{0300}",
+                &[
+                    (0, 1, 503, 0, 0),
+                    (3, 2, 0, 61, -206),
+                    (1, 2, 0, -55, 0),
+                    (5, 2, 0, -123, 116),
+                ],
+            ),
+            (
+                "q\u{0300}\u{0301}\u{0323}",
+                &[
+                    (0, 1, 503, 0, 0),
+                    (5, 2, 0, 61, -206),
+                    (1, 2, 0, -123, -38),
+                    (3, 2, 0, -74, -37),
+                ],
+            ),
+            (
+                "x\u{0301}\u{0323}",
+                &[(0, 1, 490, 0, 0), (3, 2, 0, -50, 3), (1, 2, 0, -43, -36)],
+            ),
+            (
+                "x\u{0301}\u{0323}\u{0300}",
+                &[
+                    (0, 1, 490, 0, 0),
+                    (3, 2, 0, -50, 3),
+                    (1, 2, 0, -43, -36),
+                    (5, 2, 0, -92, 169),
+                ],
+            ),
+            (
+                "x\u{0301}\u{0334}\u{0323}",
+                &[
+                    (0, 1, 490, 0, 0),
+                    (3, 2, 0, -53, 0),
+                    (5, 2, 0, -50, 3),
+                    (1, 2, 0, -43, -36),
+                ],
+            ),
+            (
+                "g\u{0308}\u{0323}\u{0300}",
+                &[
+                    (0, 1, 500, 0, 0),
+                    (3, 2, 0, -55, -206),
+                    (1, 2, 0, -59, 0),
+                    (5, 2, 0, -127, 116),
+                ],
+            ),
+            (
+                "g\u{0300}\u{0301}\u{0323}",
+                &[
+                    (0, 1, 500, 0, 0),
+                    (5, 2, 0, -55, -206),
+                    (1, 2, 0, -127, -38),
+                    (3, 2, 0, -78, -37),
+                ],
+            ),
+            (
+                "q\u{0301}\u{0308}\u{0300}\u{0323}",
+                &[
+                    (0, 1, 503, 0, 0),
+                    (7, 2, 0, 61, -206),
+                    (1, 2, 0, -74, -37),
+                    (3, 2, 0, -55, 0),
+                    (5, 2, 0, -123, 116),
+                ],
+            ),
+            (
+                "q\u{0301}\u{0323} q\u{0308}\u{0300}",
+                &[
+                    (0, 1, 503, 0, 0),
+                    (3, 2, 0, 61, -206),
+                    (1, 2, 0, -74, -37),
+                    (5, 1, 250, 0, 0),
+                    (6, 1, 503, 0, 0),
+                    (7, 2, 0, -55, 0),
+                    (9, 2, 0, -123, 116),
+                ],
+            ),
+        ];
+        for &(text, expected) in cases {
+            let shaped = font.shape_text(text);
+            let actual = shaped
+                .glyphs
+                .iter()
+                .map(|glyph| {
+                    (
+                        glyph.byte_start,
+                        glyph.byte_len,
+                        glyph.advance,
+                        glyph.x_offset,
+                        glyph.y_offset,
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expected, "text {text:?}");
+            assert_eq!(
+                shaped.width,
+                expected
+                    .iter()
+                    .map(|&(_, _, advance, _, _)| advance)
+                    .sum::<i64>(),
+                "width for {text:?}"
+            );
+            assert!(
+                shaped.adjusted,
+                "canonical ordering marks {text:?} adjusted"
+            );
+            assert!(
+                shaped.glyphs.iter().all(|glyph| glyph.glyph_id.is_none()),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn canonical_combining_class_table_matches_unicode_data() {
+        let expected: [u8; 112] = [
+            230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230,
+            230, 230, 230, 230, 232, 220, 220, 220, 220, 232, 216, 220, 220, 220, 220, 220, 202,
+            202, 220, 220, 220, 220, 202, 202, 220, 220, 220, 220, 220, 220, 220, 220, 220, 220,
+            220, 1, 1, 1, 1, 1, 220, 220, 220, 220, 230, 230, 230, 230, 230, 230, 230, 230, 240,
+            230, 220, 220, 220, 230, 230, 230, 220, 220, 0, 230, 230, 230, 220, 220, 220, 220, 230,
+            232, 220, 220, 230, 233, 234, 234, 233, 234, 234, 233, 230, 230, 230, 230, 230, 230,
+            230, 230, 230, 230, 230, 230, 230,
+        ];
+        for (offset, &class) in expected.iter().enumerate() {
+            let character = char::from_u32(0x0300 + offset as u32).unwrap();
+            assert_eq!(
+                canonical_combining_class(character),
+                class,
+                "U+{:04X}",
+                u32::from(character)
+            );
+        }
+        assert_eq!(canonical_combining_class('q'), 0);
+        assert_eq!(canonical_combining_class('\u{0370}'), 0);
+    }
+
+    #[test]
+    fn canonical_order_is_stable_and_starts_new_sequences_at_class_zero() {
+        let glyph = |id: u16, byte_start: usize, combining_class: u8| SegmentGlyph {
+            id,
+            advance: 0,
+            byte_start,
+            byte_len: 1,
+            substituted: false,
+            combining_class,
+        };
+        let mut glyphs = vec![
+            glyph(0, 0, 0),
+            glyph(1, 1, 230),
+            glyph(2, 2, 220),
+            glyph(3, 3, 220),
+            glyph(4, 4, 230),
+            glyph(5, 5, 0),
+            glyph(6, 6, 230),
+        ];
+        canonical_order(&mut glyphs);
+        assert_eq!(
+            glyphs.iter().map(|glyph| glyph.id).collect::<Vec<_>>(),
+            vec![0, 2, 3, 1, 4, 5, 6]
+        );
     }
 
     #[test]

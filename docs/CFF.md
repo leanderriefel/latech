@@ -65,7 +65,8 @@ not establish that every unused charstring will execute successfully.
 CFF2 and variable CFF fonts, per-FD FontMatrix, synthetic/multiple-master
 programs, PaintType stroking and the Type 2 random operator remain explicit
 rejections. Variable TrueType instancing is separate from this CFF reader. Hints
-are consumed without grid fitting. The article layout applies bounded
+are consumed without grid fitting. The article layout first applies bounded
+canonical combining-class ordering to accepted U+0300–036F marks, then applies
 default-script GSUB `liga` LigatureSubst format 1 substitution (including
 extension lookup type 7 wrapping lookup type 4), horizontal GPOS `kern` PairPos
 format 1 and format 2 adjustments (including extension lookup type 9 wrapping
@@ -136,10 +137,11 @@ each reader's hinting and antialiasing and need not equal unhinted path pixels.
 The WASM glyph/math adapter can reuse explicitly loaded static-font handles;
 see [the browser package](../packages/latech-math/README.md). PDF font embedding
 does not add general GSUB shaping, cursive attachment, bidi or
-OpenType MATH typography; article layout supplies the bounded `liga` ligature
-substitution, GPOS pair kerning, GPOS mark-to-base and GPOS mark-to-mark
-positioning described above, mapping substituted glyph IDs to their original
-outlines and advances.
+OpenType MATH typography; article layout supplies canonical combining-class
+ordering for accepted U+0300–036F marks, bounded `liga` ligature substitution,
+GPOS pair kerning, GPOS mark-to-base and GPOS mark-to-mark positioning
+described above, mapping substituted glyph IDs to their original outlines and
+advances.
 
 The unchanged, licensed Latin Modern fixture and original interpreter controls
 run locally through ignored manual harnesses; the existing workspace tests are

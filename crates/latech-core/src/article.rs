@@ -132,10 +132,14 @@ fn layout_text(text: &str, style: Style, size: f32, font: &Font<'_>) -> TextLayo
     let scale = size * style.scale / f32::from(font.units_per_em());
     let mut glyphs = Vec::with_capacity(shaped.glyphs.len());
     let mut pen = 0_i64;
-    let mut cursor = 0_usize;
+    let mut covered = 0_usize;
     for shaped_glyph in &shaped.glyphs {
-        debug_assert_eq!(shaped_glyph.byte_start, cursor);
         debug_assert!(shaped_glyph.byte_len > 0);
+        let end = shaped_glyph.byte_start + shaped_glyph.byte_len;
+        debug_assert!(end <= text.len());
+        debug_assert!(text.is_char_boundary(shaped_glyph.byte_start));
+        debug_assert!(text.is_char_boundary(end));
+        covered += shaped_glyph.byte_len;
         glyphs.push(PlacedGlyph {
             byte_start: shaped_glyph.byte_start,
             byte_len: shaped_glyph.byte_len,
@@ -144,9 +148,8 @@ fn layout_text(text: &str, style: Style, size: f32, font: &Font<'_>) -> TextLayo
             glyph_id: shaped_glyph.glyph_id,
         });
         pen += shaped_glyph.advance;
-        cursor += shaped_glyph.byte_len;
     }
-    debug_assert_eq!(cursor, text.len());
+    debug_assert_eq!(covered, text.len());
     debug_assert_eq!(pen, shaped.width);
     TextLayout {
         glyphs,
