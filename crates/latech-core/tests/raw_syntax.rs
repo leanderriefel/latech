@@ -546,6 +546,82 @@ fn endinput_conditionals_keep_real_duplicate_commands() {
 }
 
 #[test]
+fn sequential_value_conditionals_suppress_distinct_true_branches() {
+    for source in [
+        "\\ifnum\\UL@ptsize=10\\relax\n\\newcommand*{\\UL@fonttitle}{a}\n\\fi\n\\ifnum\\UL@ptsize=11\\relax\n\\newcommand*{\\UL@fonttitle}{b}\n\\fi\n\\ifnum\\UL@ptsize=12\\relax\n\\newcommand*{\\UL@fonttitle}{c}\n\\fi\n",
+        "\\newcommand{\\ahl}{ahl}\n\\newcommand{\\algad}{algad}\n\\AtBeginDocument{\n\\ifx\\lsSeries\\ahl\n\\newcommand{\\lsSeriesTitle}{A}\n\\fi\n\\ifx\\lsSeries\\algad\n\\newcommand{\\lsSeriesTitle}{B}\n\\fi\n}\n",
+        "\\AtBeginDocument{\n\\def\\@test{french}%\n\\ifx\\languagename\\@test\n\\newcommand{\\slidename}{transparent}%\n\\fi\n\\def\\@test{english}%\n\\ifx\\languagename\\@test\n\\newcommand{\\slidename}{slide}%\n\\fi\n}\n",
+        "\\ifnum\\count@=-1\\relax\\newcommand\\dup{a}\\fi\n\\ifnum\\count@=0\\relax\\newcommand\\dup{b}\\fi\n\\ifnum\\count@=010\\relax\\newcommand\\dup{c}\\fi\n",
+    ] {
+        let tree = parse(source);
+        assert!(
+            tree.diagnostics.iter().all(|d| d.code != "L0012"),
+            "{source:?}: {:?}",
+            tree.diagnostics
+        );
+        assert_lossless(source);
+    }
+}
+
+#[test]
+fn sequential_value_conditionals_keep_uncertain_or_repeated_definitions() {
+    for (source, expected) in [
+        (
+            "\\ifnum\\count@=10\\relax\\newcommand\\dup{a}\\fi\n\\ifnum\\count@=010\\relax\\newcommand\\dup{b}\\fi\n",
+            1,
+        ),
+        (
+            "\\ifnum\\count@=10\\relax\\newcommand\\dup{a}\\else\\newcommand\\dup{b}\\fi\n\\ifnum\\count@=11\\relax\\newcommand\\dup{c}\\fi\n",
+            1,
+        ),
+        (
+            "\\newcommand{\\one}{same}\n\\newcommand{\\two}{same}\n\\ifx\\subject\\one\\newcommand\\dup{a}\\fi\n\\ifx\\subject\\two\\newcommand\\dup{b}\\fi\n",
+            1,
+        ),
+        (
+            "\\ifx\\subject\\one\\newcommand\\dup{a}\\fi\n\\ifx\\subject\\two\\newcommand\\dup{b}\\fi\n",
+            1,
+        ),
+        (
+            "\\def\\one{a}\n\\def\\two{\\relax}\n\\ifx\\subject\\one\\newcommand\\dup{a}\\fi\n\\ifx\\subject\\two\\newcommand\\dup{b}\\fi\n",
+            1,
+        ),
+        (
+            "\\newcommand{\\one}{a}\n\\newcommand{\\two}{b}\n\\ifx\\subject\\one\\newcommand\\dup{a}\\fi\n\\relax\n\\ifx\\subject\\two\\newcommand\\dup{b}\\fi\n",
+            1,
+        ),
+        (
+            "\\ifnum\\count@=10\\relax\\newcommand\\dup{a}\\fi\n\\def\\count@{20}\n\\ifnum\\count@=20\\relax\\newcommand\\dup{b}\\fi\n",
+            1,
+        ),
+        (
+            "\\ifnum\\count@=10\\relax\\def\\count@{11}\\newcommand\\dup{a}\\fi\n\\ifnum\\count@=11\\relax\\newcommand\\dup{b}\\fi\n",
+            1,
+        ),
+        (
+            "\\def\\probe{a}\\ifx\\subject\\probe\\newcommand\\dup{a}\\fi\n\\def\\probe{x\\relax}\n\\ifx\\subject\\probe\\newcommand\\dup{b}\\fi\n",
+            1,
+        ),
+        (
+            "\\ifnum\\count@<10\\relax\\newcommand\\dup{a}\\fi\n\\ifnum\\count@<11\\relax\\newcommand\\dup{b}\\fi\n",
+            1,
+        ),
+        (
+            "\\newcommand{\\one}{a}\n\\newcommand{\\two}{b}\n\\ifx\\subject\\one\\newcommand\\dup{a}\\fi\n\\ifx\\other\\two\\newcommand\\dup{b}\\fi\n",
+            1,
+        ),
+    ] {
+        assert_eq!(
+            duplicate_command_names(source).len(),
+            expected,
+            "{source:?}: {:?}",
+            parse(source).diagnostics
+        );
+        assert_lossless(source);
+    }
+}
+
+#[test]
 fn filecontents_environments_stay_opaque_verbatim_regions() {
     for source in [
         "\\begin{filecontents}[overwrite]{values.tex}\n{ $ \\end{other}\n\\end{filecontents}\n",

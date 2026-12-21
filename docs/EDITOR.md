@@ -482,7 +482,15 @@ First test or name arguments of non-conditional `\ifthenelse` and `\ifundef`
 forms, and conditional names declared through `\@ifdefinable`, are not live
 branches. A literal `\WithSuffix` prefix distinguishes its literal suffix
 variant from the base command and other suffix tokens; repeated identical
-suffix variants still warn. In a top-level `\if...\fi` conditional, a branch
+suffix variants still warn. Adjacent sibling `\ifnum` equality tests of the
+same control sequence against different literal integers, and sibling `\ifx`
+tests of the same control sequence against probes with different literal
+definitions at that point (including probes updated by literal definitions
+between tests), treat their true branches as mutually exclusive. The subject
+must stay lexically unchanged between tests and in an earlier true branch;
+else branches, repeated or canonicalized-equal keys, complex probe bodies,
+non-adjacent tests, and non-equality comparisons keep the conservative
+warning. In a top-level `\if...\fi` conditional, a branch
 that reaches a literal `\endinput` (including `\expandafter`-prefixed forms)
 ends input, so source after `\fi` belongs to the alternate path and does not
 collide with definitions in the ended branch. Nested or brace-wrapped

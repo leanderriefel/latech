@@ -3461,12 +3461,55 @@ enum ConditionalKind {
     IfCase,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExclusiveDomain {
+    IfNum,
+    IfX,
+}
+
+struct PendingExclusiveTest {
+    domain: ExclusiveDomain,
+    subject: String,
+    key: String,
+    brace_depth: usize,
+    depth: usize,
+    body_start: usize,
+}
+
+#[derive(Clone)]
+struct ExclusiveTest {
+    domain: ExclusiveDomain,
+    subject: String,
+    key: String,
+    chain: usize,
+    start: usize,
+    end: usize,
+    brace_depth: usize,
+    depth: usize,
+}
+
+struct ConditionalAnalysis {
+    paths: Vec<Vec<ConditionalBranch>>,
+    tests: HashMap<usize, ExclusiveTest>,
+}
+
+impl ConditionalAnalysis {
+    fn empty(count: usize) -> Self {
+        Self {
+            paths: vec![Vec::new(); count],
+            tests: HashMap::new(),
+        }
+    }
+}
+
 struct ConditionalFrame {
     opener: usize,
     kind: ConditionalKind,
     branch: u32,
     else_seen: bool,
     endinput_branches: u32,
+    else_token: Option<usize>,
+    test: Option<PendingExclusiveTest>,
 }
 
 fn is_known_conditional(command: &str) -> bool {
@@ -3534,7 +3577,11 @@ fn in_verbatim_region(regions: &[VerbatimRegion], offset: usize) -> bool {
     index > 0 && offset < regions[index - 1].span().end
 }
 
-fn branches_exclusive(a: &[ConditionalBranch], b: &[ConditionalBranch]) -> bool {
+fn branches_exclusive(
+    a: &[ConditionalBranch],
+    b: &[ConditionalBranch],
+    tests: &HashMap<usize, ExclusiveTest>,
+) -> bool {
     let (mut i, mut j) = (0, 0);
     while i < a.len() && j < b.len() {
         if a[i].opener == b[j].opener {
@@ -3547,6 +3594,29 @@ fn branches_exclusive(a: &[ConditionalBranch], b: &[ConditionalBranch]) -> bool 
             i += 1;
         } else {
             j += 1;
+        }
+    }
+    for left in a {
+        if left.branch != 0 {
+            continue;
+        }
+        let Some(left_test) = tests.get(&left.opener) else {
+            continue;
+        };
+        for right in b {
+            if right.branch != 0 {
+                continue;
+            }
+            let Some(right_test) = tests.get(&right.opener) else {
+                continue;
+            };
+            if left_test.domain == right_test.domain
+                && left_test.subject == right_test.subject
+                && left_test.chain == right_test.chain
+                && left_test.key != right_test.key
+            {
+                return true;
+            }
         }
     }
     false
@@ -3562,6 +3632,317 @@ fn raw_conditional_token(suffix: &str) -> String {
         }
     }
     name
+}
+
+fn skip_source_trivia(source: &str, mut at: usize) -> usize {
+    let bytes = source.as_bytes();
+    loop {
+        while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+            at += 1;
+        }
+        if bytes.get(at) != Some(&b'%') {
+            return at;
+        }
+        while at < source.len() && !matches!(bytes[at], b'\r' | b'\n') {
+            at += 1;
+        }
+    }
+}
+
+struct LiteralDefinition {
+    name: String,
+    value: Option<String>,
+    end: usize,
+}
+
+fn is_simple_literal_body(raw: &str) -> bool {
+    !raw.bytes().any(|byte| {
+        matches!(
+            byte,
+            b'\\' | b'%' | b'{' | b'}' | b'#' | b'$' | b'&' | b'^' | b'_' | b'~'
+        )
+    })
+}
+
+fn literal_definition(
+    tokens: &[Token],
+    source: &str,
+    mates: &DelimiterMates,
+    command_index: usize,
+) -> Option<LiteralDefinition> {
+    let command = token_text(source, tokens[command_index]);
+    let newcommand = match command {
+        "\\def" | "\\edef" | "\\gdef" | "\\xdef" => false,
+        "\\newcommand" | "\\renewcommand" => true,
+        _ => return None,
+    };
+    let mut next = skip_trivia(tokens, command_index + 1);
+    if newcommand
+        && tokens
+            .get(next)
+            .is_some_and(|token| token.kind == TokenKind::Text && token_text(source, *token) == "*")
+    {
+        next = skip_trivia(tokens, next + 1);
+    }
+    let (name, after_target) = if tokens
+        .get(next)
+        .is_some_and(|token| token.kind == TokenKind::OpenBrace)
+    {
+        let close = mates.group(next)?;
+        let inner = skip_trivia(tokens, next + 1);
+        let token = *tokens.get(inner)?;
+        if inner >= close || token.kind != TokenKind::Command {
+            return None;
+        }
+        let span = extended_command_span(source, token);
+        let after = tokens.partition_point(|candidate| candidate.span.start < span.end);
+        if after > close
+            || !source[span.end..tokens[close].span.start].trim().is_empty()
+            || tokens[after..close]
+                .iter()
+                .any(|token| !matches!(token.kind, TokenKind::Whitespace | TokenKind::Comment))
+        {
+            return None;
+        }
+        (source[span.start..span.end].to_owned(), close + 1)
+    } else {
+        let token = *tokens.get(next)?;
+        if token.kind != TokenKind::Command {
+            return None;
+        }
+        let span = extended_command_span(source, token);
+        let after = tokens.partition_point(|candidate| candidate.span.start < span.end);
+        (source[span.start..span.end].to_owned(), after)
+    };
+    let body_open = skip_trivia(tokens, after_target);
+    let (value, end) = if tokens
+        .get(body_open)
+        .is_some_and(|token| token.kind == TokenKind::OpenBrace)
+    {
+        let Some(close) = mates.group(body_open) else {
+            return Some(LiteralDefinition {
+                name,
+                value: None,
+                end: body_open + 1,
+            });
+        };
+        let raw = &source[tokens[body_open].span.end..tokens[close].span.start];
+        let value = is_simple_literal_body(raw).then(|| raw.to_owned());
+        (value, close + 1)
+    } else {
+        (None, after_target)
+    };
+    Some(LiteralDefinition { name, value, end })
+}
+
+type LiteralScopes = Vec<HashMap<String, Option<String>>>;
+
+fn literal_value(scopes: &LiteralScopes, name: &str) -> Option<String> {
+    for scope in scopes.iter().rev() {
+        if let Some(value) = scope.get(name) {
+            return value.clone();
+        }
+    }
+    None
+}
+
+fn set_literal_value(scopes: &mut LiteralScopes, name: &str, value: Option<String>, global: bool) {
+    if scopes.is_empty() {
+        scopes.push(HashMap::new());
+    }
+    let index = if global { 0 } else { scopes.len() - 1 };
+    scopes[index].insert(name.to_owned(), value);
+}
+
+fn let_target_name(tokens: &[Token], source: &str, command_index: usize) -> Option<String> {
+    let next = skip_trivia(tokens, command_index + 1);
+    let token = tokens
+        .get(next)
+        .filter(|token| token.kind == TokenKind::Command)?;
+    let span = extended_command_span(source, *token);
+    Some(source[span.start..span.end].to_owned())
+}
+
+fn ifnum_exclusive_test(
+    tokens: &[Token],
+    source: &str,
+    command_index: usize,
+    brace_depth: usize,
+    depth: usize,
+) -> Option<PendingExclusiveTest> {
+    let subject_index = skip_trivia(tokens, command_index + 1);
+    let subject_token = *tokens.get(subject_index)?;
+    if subject_token.kind != TokenKind::Command {
+        return None;
+    }
+    let subject_span = extended_command_span(source, subject_token);
+    let subject = source[subject_span.start..subject_span.end].to_owned();
+    let bytes = source.as_bytes();
+    let mut at = skip_source_trivia(source, subject_span.end);
+    if bytes.get(at) != Some(&b'=') {
+        return None;
+    }
+    at = skip_source_trivia(source, at + 1);
+    let negative = match bytes.get(at) {
+        Some(b'+') => {
+            at += 1;
+            false
+        }
+        Some(b'-') => {
+            at += 1;
+            true
+        }
+        _ => false,
+    };
+    let digits_start = at;
+    while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+        at += 1;
+    }
+    if at == digits_start
+        || bytes
+            .get(at)
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'.')
+    {
+        return None;
+    }
+    let digits = source[digits_start..at].trim_start_matches('0');
+    let digits = if digits.is_empty() { "0" } else { digits };
+    let key = if negative && digits != "0" {
+        format!("-{digits}")
+    } else {
+        digits.to_owned()
+    };
+    let body_start = tokens.partition_point(|token| token.span.start < at);
+    Some(PendingExclusiveTest {
+        domain: ExclusiveDomain::IfNum,
+        subject,
+        key,
+        brace_depth,
+        depth,
+        body_start,
+    })
+}
+
+fn ifx_exclusive_test(
+    tokens: &[Token],
+    source: &str,
+    command_index: usize,
+    scopes: &LiteralScopes,
+    brace_depth: usize,
+    depth: usize,
+) -> Option<PendingExclusiveTest> {
+    let first_index = skip_trivia(tokens, command_index + 1);
+    let first = *tokens.get(first_index)?;
+    if first.kind != TokenKind::Command {
+        return None;
+    }
+    let first_span = extended_command_span(source, first);
+    let after_first = tokens.partition_point(|token| token.span.start < first_span.end);
+    let second_index = skip_trivia(tokens, after_first);
+    let second = *tokens.get(second_index)?;
+    if second.kind != TokenKind::Command {
+        return None;
+    }
+    let second_span = extended_command_span(source, second);
+    let probe = &source[second_span.start..second_span.end];
+    let key = literal_value(scopes, probe)?;
+    let body_start = tokens.partition_point(|token| token.span.start < second_span.end);
+    Some(PendingExclusiveTest {
+        domain: ExclusiveDomain::IfX,
+        subject: source[first_span.start..first_span.end].to_owned(),
+        key,
+        brace_depth,
+        depth,
+        body_start,
+    })
+}
+
+fn only_probe_definitions_between(
+    tokens: &[Token],
+    source: &str,
+    mates: &DelimiterMates,
+    from: usize,
+    to: usize,
+    subject: &str,
+) -> bool {
+    let mut i = from;
+    while i < to {
+        let token = tokens[i];
+        if matches!(token.kind, TokenKind::Whitespace | TokenKind::Comment) {
+            i += 1;
+            continue;
+        }
+        if token.kind != TokenKind::Command {
+            return false;
+        }
+        let Some(definition) = literal_definition(tokens, source, mates, i) else {
+            return false;
+        };
+        if definition.name == subject || definition.value.is_none() {
+            return false;
+        }
+        if definition.end <= i || definition.end > to {
+            return false;
+        }
+        i = definition.end;
+    }
+    true
+}
+
+fn range_modifies_subject(
+    tokens: &[Token],
+    source: &str,
+    mates: &DelimiterMates,
+    from: usize,
+    to: usize,
+    subject: &str,
+) -> bool {
+    let mut i = from;
+    while i < to {
+        let token = tokens[i];
+        if token.kind == TokenKind::Command {
+            if let Some(definition) = literal_definition(tokens, source, mates, i)
+                && definition.name == subject
+            {
+                return true;
+            }
+            if token_text(source, token) == "\\let"
+                && let_target_name(tokens, source, i).as_deref() == Some(subject)
+            {
+                return true;
+            }
+            let span = extended_command_span(source, token);
+            if &source[span.start..span.end] == subject
+                && source.as_bytes().get(skip_source_trivia(source, span.end)) == Some(&b'=')
+            {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn sequential_tests_compatible(
+    previous: &ExclusiveTest,
+    current: &ExclusiveTest,
+    tokens: &[Token],
+    source: &str,
+    mates: &DelimiterMates,
+) -> bool {
+    previous.end < current.start
+        && previous.domain == current.domain
+        && previous.subject == current.subject
+        && previous.brace_depth == current.brace_depth
+        && previous.depth == current.depth
+        && only_probe_definitions_between(
+            tokens,
+            source,
+            mates,
+            previous.end + 1,
+            current.start,
+            &current.subject,
+        )
 }
 
 fn skip_one_argument(tokens: &[Token], mates: &DelimiterMates, next: usize) -> Option<usize> {
@@ -3916,7 +4297,7 @@ impl ConditionalContext<'_> {
         declared: &HashSet<String>,
         strict_commands: &[(usize, &str, usize, Option<String>)],
         allow_unknown: bool,
-    ) -> Option<Vec<Vec<ConditionalBranch>>> {
+    ) -> Option<ConditionalAnalysis> {
         let ConditionalContext {
             tokens,
             source,
@@ -3938,10 +4319,22 @@ impl ConditionalContext<'_> {
         let mut valid = true;
         let mut strict_cursor = 0usize;
         let mut brace_depth = 0usize;
+        let mut literal_scopes: LiteralScopes = vec![HashMap::new()];
+        let mut tests: HashMap<usize, ExclusiveTest> = HashMap::new();
+        let mut last_completed: Option<ExclusiveTest> = None;
+        let mut next_chain = 0usize;
         for (i, token) in tokens.iter().copied().enumerate() {
             match token.kind {
-                TokenKind::OpenBrace => brace_depth += 1,
-                TokenKind::CloseBrace => brace_depth = brace_depth.saturating_sub(1),
+                TokenKind::OpenBrace => {
+                    brace_depth += 1;
+                    literal_scopes.push(HashMap::new());
+                }
+                TokenKind::CloseBrace => {
+                    brace_depth = brace_depth.saturating_sub(1);
+                    if literal_scopes.len() > 1 {
+                        literal_scopes.pop();
+                    }
+                }
                 _ => {}
             }
             let trivia = matches!(token.kind, TokenKind::Whitespace | TokenKind::Comment);
@@ -3993,6 +4386,21 @@ impl ConditionalContext<'_> {
             }
             let command = token_text(source, token);
             let extended = extended_command_name(source, token);
+            let previous_is_global = significant(&tokens[..i]).next().is_some_and(|previous| {
+                previous.kind == TokenKind::Command
+                    && !is_operand(operands, previous.span.start)
+                    && token_text(source, *previous) == "\\global"
+            });
+            if let Some(definition) = literal_definition(tokens, source, mates, i) {
+                let global = previous_is_global || matches!(command, "\\gdef" | "\\xdef");
+                let value = if stack.is_empty() {
+                    definition.value
+                } else {
+                    None
+                };
+                set_literal_value(&mut literal_scopes, &definition.name, value, global);
+                continue;
+            }
             if command == "\\expandafter" {
                 expand_next = true;
                 continue;
@@ -4066,6 +4474,9 @@ impl ConditionalContext<'_> {
                 continue;
             }
             if command == "\\let" {
+                if let Some(name) = let_target_name(tokens, source, i) {
+                    set_literal_value(&mut literal_scopes, &name, None, previous_is_global);
+                }
                 continue;
             }
             if command == "\\csname" {
@@ -4081,6 +4492,8 @@ impl ConditionalContext<'_> {
                             branch: 0,
                             else_seen: false,
                             endinput_branches: 0,
+                            else_token: None,
+                            test: None,
                         });
                         in_csname_operand = true;
                     }
@@ -4093,6 +4506,7 @@ impl ConditionalContext<'_> {
                         valid = false;
                     } else {
                         frame.else_seen = true;
+                        frame.else_token = Some(i);
                         frame.branch = match frame.kind {
                             ConditionalKind::If => 1,
                             ConditionalKind::IfCase => frame.branch + 1,
@@ -4132,6 +4546,44 @@ impl ConditionalContext<'_> {
                             });
                         }
                     }
+                    if let Some(pending) = frame.test {
+                        let branch_end = frame.else_token.unwrap_or(i);
+                        let body_start = pending.body_start.min(branch_end);
+                        let modifies = range_modifies_subject(
+                            tokens,
+                            source,
+                            mates,
+                            body_start,
+                            branch_end,
+                            &pending.subject,
+                        );
+                        if modifies {
+                            last_completed = None;
+                        } else {
+                            let mut test = ExclusiveTest {
+                                domain: pending.domain,
+                                subject: pending.subject,
+                                key: pending.key,
+                                chain: 0,
+                                start: frame.opener,
+                                end: i,
+                                brace_depth: pending.brace_depth,
+                                depth: pending.depth,
+                            };
+                            if let Some(previous) = last_completed.as_ref()
+                                && sequential_tests_compatible(
+                                    previous, &test, tokens, source, mates,
+                                )
+                            {
+                                test.chain = previous.chain;
+                            } else {
+                                test.chain = next_chain;
+                                next_chain += 1;
+                            }
+                            tests.insert(frame.opener, test.clone());
+                            last_completed = Some(test);
+                        }
+                    }
                 } else {
                     valid = false;
                 }
@@ -4143,12 +4595,26 @@ impl ConditionalContext<'_> {
                 } else {
                     ConditionalKind::If
                 };
+                let test = match command {
+                    "\\ifnum" => ifnum_exclusive_test(tokens, source, i, brace_depth, stack.len()),
+                    "\\ifx" => ifx_exclusive_test(
+                        tokens,
+                        source,
+                        i,
+                        &literal_scopes,
+                        brace_depth,
+                        stack.len(),
+                    ),
+                    _ => None,
+                };
                 stack.push(ConditionalFrame {
                     opener: i,
                     kind,
                     branch: 0,
                     else_seen: false,
                     endinput_branches: 0,
+                    else_token: None,
+                    test,
                 });
                 match command {
                     "\\ifcsname" => in_csname_operand = true,
@@ -4181,6 +4647,8 @@ impl ConditionalContext<'_> {
                         branch: 0,
                         else_seen: false,
                         endinput_branches: 0,
+                        else_token: None,
+                        test: None,
                     });
                 }
             }
@@ -4188,15 +4656,15 @@ impl ConditionalContext<'_> {
         if !valid || !stack.is_empty() || in_csname_operand || !loops.is_empty() {
             return None;
         }
-        Some(paths)
+        Some(ConditionalAnalysis { paths, tests })
     }
 
     fn branches(
         &self,
         strict_commands: &[(usize, &str, usize, Option<String>)],
-    ) -> Vec<Vec<ConditionalBranch>> {
+    ) -> ConditionalAnalysis {
         if strict_commands.is_empty() {
-            return Vec::new();
+            return ConditionalAnalysis::empty(0);
         }
         let declared = collect_declared_conditionals(
             self.tokens,
@@ -4207,11 +4675,11 @@ impl ConditionalContext<'_> {
             self.operands,
             self.mates,
         );
-        if let Some(paths) = self.scan(&declared, strict_commands, false) {
-            return paths;
+        if let Some(analysis) = self.scan(&declared, strict_commands, false) {
+            return analysis;
         }
         self.scan(&declared, strict_commands, true)
-            .unwrap_or_else(|| vec![Vec::new(); strict_commands.len()])
+            .unwrap_or_else(|| ConditionalAnalysis::empty(strict_commands.len()))
     }
 }
 
@@ -4589,7 +5057,7 @@ fn symbols_and_semantics(
             format!("Duplicate label {:?}", symbol.name),
         ));
     }
-    let conditional_paths = ConditionalContext {
+    let conditional_analysis = ConditionalContext {
         tokens: &tree.tokens,
         source,
         opaque,
@@ -4606,8 +5074,9 @@ fn symbols_and_semantics(
         let previous = seen_macros.entry(key).or_default();
         let duplicate = previous.iter().any(|&earlier| {
             !branches_exclusive(
-                &conditional_paths[strict_index],
-                &conditional_paths[earlier],
+                &conditional_analysis.paths[strict_index],
+                &conditional_analysis.paths[earlier],
+                &conditional_analysis.tests,
             )
         });
         previous.push(strict_index);

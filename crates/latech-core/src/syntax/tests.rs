@@ -285,6 +285,48 @@ fn edits_inside_conditional_branches_refresh_duplicate_commands() {
 }
 
 #[test]
+fn edits_inside_sequential_value_conditionals_refresh_duplicate_commands() {
+    for source in [
+        "\\ifnum\\UL@ptsize=10\\relax\n\\newcommand*{\\UL@fonttitle}{a}\n\\fi\n\\ifnum\\UL@ptsize=11\\relax\n\\newcommand*{\\UL@fonttitle}{b}\n\\fi\n\\ifnum\\UL@ptsize=12\\relax\n\\newcommand*{\\UL@fonttitle}{c}\n\\fi\n",
+        "\\newcommand{\\one}{alpha}\n\\newcommand{\\two}{beta}\n\\ifx\\subject\\one\n\\newcommand\\dup{a}\n\\fi\n\\ifx\\subject\\two\n\\newcommand\\dup{b}\n\\fi\n",
+        "\\def\\@test{french}%\n\\ifx\\languagename\\@test\n\\newcommand{\\slidename}{transparent}%\n\\fi\n\\def\\@test{english}%\n\\ifx\\languagename\\@test\n\\newcommand{\\slidename}{slide}%\n\\fi\n",
+    ] {
+        let mut snapshot = super::SyntaxSnapshot::new(source.into());
+        let mut edits = vec![
+            source.to_owned(),
+            source.replace("\\ifnum", "\\ifx"),
+            source.replace("\\ifx", "\\ifnum"),
+            source.replace("\\relax", ""),
+            source.replace("\\fi", ""),
+            source.replace("\\fi", "\\else\\relax\\fi"),
+            source.replace("\\fi", "{\\fi}"),
+            source.replace("alpha", "beta"),
+            source.replace("beta", "gamma"),
+            source.replace("french", "english"),
+            source.replace("english", "french"),
+            source.replace("=11", "=10"),
+            source.replace("=12", "=13"),
+            source.replace("=10", "= 10"),
+            source.replacen("\\UL@ptsize", "\\count@", 1),
+            source.replacen("\\subject", "\\other", 1),
+            source.replacen("\\@test", "\\probe", 1),
+            source.replace("{a}", "{long}"),
+            format!("{source}\\newcommand\\dup{{extra}}\n"),
+        ];
+        if source.contains("\\ifx\\subject\\two") {
+            edits.push(source.replacen("\\ifx\\subject\\two", "\\relax\n\\ifx\\subject\\two", 1));
+        }
+        if source.contains("\\ifnum\\UL@ptsize") {
+            edits.push(source.replacen("\\fi\n", "\\fi\n\\def\\UL@ptsize{11}\n", 1));
+        }
+        for text in edits {
+            check_snapshot(&mut snapshot, &text);
+            check_snapshot(&mut snapshot, source);
+        }
+    }
+}
+
+#[test]
 fn edits_inside_literal_suffix_command_names_refresh_symbols() {
     let source = "\\newcommand\\foo_bar{x}\n\\newcommand\\@bar{x}\n\\foo_bar\\@bar\n";
     let mut snapshot = super::SyntaxSnapshot::new(source.into());
