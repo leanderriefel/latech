@@ -28,6 +28,7 @@ pub(super) const MAX_FORMAT_INPUT: usize = 96 * 1024 * 1024;
 const MAX_FORMAT_DECODE_ALLOCATION: usize = 128 * 1024 * 1024;
 const MAX_SOURCE_TOKENS: usize = 160_000_000;
 const MAX_SEARCH_ROOTS: usize = 64;
+const MAX_DVIPS_MAPS: usize = 16;
 
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
@@ -68,6 +69,12 @@ pub extern "C" fn latech_source_biber_abi_version() -> u32 {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_interaction_abi_version() -> u32 {
+    1
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_source_dvips_maps_abi_version() -> u32 {
     1
 }
 
@@ -448,6 +455,29 @@ fn resource_map(options: &Object, name: &str) -> Result<BTreeMap<String, String>
         .collect()
 }
 
+fn virtual_path_list(
+    options: &Object,
+    name: &str,
+    limit: usize,
+) -> Result<Vec<String>, BridgeError> {
+    let Some(values) = options.get(name) else {
+        return Ok(Vec::new());
+    };
+    let values = values
+        .as_array()
+        .filter(|values| values.len() <= limit)
+        .ok_or_else(|| {
+            failure(
+                "options",
+                format!("{name} must be an array of at most {limit} paths"),
+            )
+        })?;
+    values
+        .iter()
+        .map(|value| virtual_path(path_field(value, name)?))
+        .collect()
+}
+
 fn source_error(error: CompileError, map: &mut SourceMap) -> BridgeError {
     map.generated_files.clear();
     project_error_with_expansions(error, map, false)
@@ -571,6 +601,7 @@ pub(super) fn compile(
             "backend",
             "psHeaders",
             "eps",
+            "dvipsMaps",
             "paper",
         ]);
     }
@@ -758,6 +789,7 @@ fn paint_options(options: &Object) -> Result<SourcePaintOptions, BridgeError> {
         font_map: resource_map(options, "fontMap")?,
         encodings: resource_map(options, "encodings")?,
         unicode_map: resource_map(options, "unicodeMap")?,
+        dvips_maps: virtual_path_list(options, "dvipsMaps", MAX_DVIPS_MAPS)?,
         ..SourcePaintOptions::default()
     };
     let headers = resource_map(options, "psHeaders")?;

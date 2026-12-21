@@ -7,7 +7,7 @@ const manifestName = "latech-source.json";
 const maxManifestBytes = 1024 * 1024;
 const maxResources = 1024;
 const options = [
-  "searchRoots", "fontMap", "encodings", "unicodeMap", "backend", "psHeaders", "eps", "managedOutputs",
+  "searchRoots", "fontMap", "encodings", "unicodeMap", "backend", "psHeaders", "eps", "dvipsMaps", "managedOutputs",
   "rerun", "maxPasses", "bibtex", "maxTokens", "clock", "paper",
 ];
 const manifestFields = new Set(["version", "name", "format", "initialization", "files", "binaryFiles", ...options]);
@@ -184,6 +184,18 @@ async function parseBundle(files, makeFormat) {
   if (manifest.managedOutputs !== undefined) settings.managedOutputs = Array.from(managedOutputs);
   for (const key of ["fontMap", "encodings", "unicodeMap", "psHeaders", "eps"]) {
     if (settings[key] !== undefined) settings[key] = bindings(manifest, key, claimed);
+  }
+  if (manifest.dvipsMaps !== undefined) {
+    if (!Array.isArray(manifest.dvipsMaps) || manifest.dvipsMaps.length > 16) {
+      throw new Error("dvipsMaps must be an array of up to 16 virtual map paths.");
+    }
+    settings.dvipsMaps = manifest.dvipsMaps.map((path) => {
+      const target = checkedPath(path, "dvipsMaps entry");
+      if (!claimed.has(target)) {
+        throw new Error("dvipsMaps entry refers to missing resource " + target + ".");
+      }
+      return target;
+    });
   }
 
   let formatFile = files.get(formatPath);

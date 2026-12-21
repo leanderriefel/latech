@@ -864,6 +864,125 @@ await check("source-format-capture-interaction", async () => {
   }
 });
 
+await check("source-dvips-map-resources", async () => {
+  const engine = await createLatechMath(wasmPath);
+  try {
+    const snapshot = engine.makeSourceFormat({ source: MINIMAL_INIT });
+    const MAP = "test CMR10 <fonts/type1/cmr10.pfb\n";
+    const MAP_PATH = "fonts/test.map";
+    const PFB_PATH = "fonts/type1/cmr10.pfb";
+    const JOB = String.raw`\font\f=test \f\shipout\hbox{A}\end`;
+    const tfm = new Uint8Array(56);
+    const view = new DataView(tfm.buffer);
+    for (const [index, value] of [14, 2, 65, 65, 2, 1, 1, 1, 0, 0, 0, 0].entries()) {
+      view.setUint16(index * 2, value, false);
+    }
+    for (const [index, value] of [0, 10 << 20, 1 << 24, 0, 1 << 19, 0, 0, 0].entries()) {
+      view.setUint32(24 + index * 4, value, false);
+    }
+    const pfb = new Uint8Array(await readFile(resolve(packageRoot, "../../conformance/fixtures/type1/cmr10.pfb")));
+    const files = { [MAP_PATH]: MAP };
+    const binaryFiles = { "test.tfm": tfm, [PFB_PATH]: pfb };
+    assert.equal(engine.supportsSourceDvipsMaps, true);
+    const noMap = await expectParseError(() => engine.compileSourcePdf({
+      format: snapshot, source: JOB, files, binaryFiles,
+    }), "font");
+    assert.match(noMap.message, /no explicit visual program binding/);
+    const mapped = engine.compileSourcePdf({
+      format: snapshot, source: JOB, files, binaryFiles, dvipsMaps: [MAP_PATH],
+    });
+    assert.equal(mapped.pageCount, 1);
+    assert.equal(Buffer.from(mapped.pdf.subarray(0, 5)).toString(), "%PDF-");
+    const explicit = engine.compileSourcePdf({
+      format: snapshot, source: JOB, binaryFiles, fontMap: { test: PFB_PATH },
+    });
+    assert.equal(Buffer.from(mapped.pdf).equals(Buffer.from(explicit.pdf)), true);
+    const canonical = engine.compileSourcePdf({
+      format: snapshot, source: JOB, files, binaryFiles,
+      dvipsMaps: [".\\fonts\\..\\fonts\\test.map"],
+    });
+    assert.equal(Buffer.from(canonical.pdf).equals(Buffer.from(mapped.pdf)), true);
+    const binaryMap = engine.compileSourcePdf({
+      format: snapshot, source: JOB,
+      binaryFiles: { ...binaryFiles, [MAP_PATH]: new TextEncoder().encode(MAP) },
+      dvipsMaps: [MAP_PATH],
+    });
+    assert.equal(Buffer.from(binaryMap.pdf).equals(Buffer.from(mapped.pdf)), true);
+    const sixteen = engine.compileSourcePdf({
+      format: snapshot, source: JOB, files, binaryFiles,
+      dvipsMaps: Array(16).fill(MAP_PATH),
+    });
+    assert.equal(Buffer.from(sixteen.pdf).equals(Buffer.from(mapped.pdf)), true);
+    await expectParseError(() => engine.compileSourcePdf({
+      format: snapshot, source: JOB, files, binaryFiles,
+      dvipsMaps: Array(17).fill(MAP_PATH),
+    }), "inputLimit", "dvipsMaps exceeds the 16 item limit");
+    for (const [value, message] of [
+      ["fonts/test.map", /dvipsMaps must be an array of strings/],
+      [[1], /dvipsMaps\[0\] must be a string/],
+      [{} , /dvipsMaps must be an array of strings/],
+    ]) {
+      const error = await failure(() => engine.compileSourcePdf({
+        format: snapshot, source: JOB, dvipsMaps: value,
+      }));
+      assert.equal(error instanceof TypeError, true);
+      assert.match(error.message, message);
+    }
+    for (const [path, message] of [
+      ["", "input path must be nonempty and contain no NUL"],
+      ["../test.map", "input path escapes the virtual project root"],
+      ["a/..", "input path has no filename"],
+      ["a\0b.map", "input path must be nonempty and contain no NUL"],
+    ]) {
+      await expectParseError(() => engine.compileSourcePdf({
+        format: snapshot, source: JOB, files, binaryFiles, dvipsMaps: [path],
+      }), "files", message);
+    }
+    const missing = await expectParseError(() => engine.compileSourcePdf({
+      format: snapshot, source: JOB, binaryFiles, dvipsMaps: [MAP_PATH],
+    }), "font");
+    assert.match(missing.message, /fonts\/test\.map/);
+    const malformed = await expectParseError(() => engine.compileSourcePdf({
+      format: snapshot, source: JOB, binaryFiles,
+      files: { [MAP_PATH]: "test CMR10 <other.ttf\n" }, dvipsMaps: [MAP_PATH],
+    }), "font");
+    assert.match(malformed.message, /only PFB fonts and literal encoding vectors are supported/);
+    const dviError = await failure(() => engine.compileSourceDvi({
+      format: snapshot, source: JOB, dvipsMaps: [MAP_PATH],
+    }));
+    assert.equal(dviError instanceof TypeError, true);
+    assert.match(dviError.message, /Unsupported option "dvipsMaps"/);
+    const captureError = await failure(() => engine.makeSourceFormat({
+      source: MINIMAL_INIT, dvipsMaps: [MAP_PATH],
+    }));
+    assert.equal(captureError instanceof TypeError, true);
+    assert.match(captureError.message, /Unsupported option "dvipsMaps"/);
+    const module = await WebAssembly.compile(await readFile(wasmPath));
+    const legacyExports = { ...new WebAssembly.Instance(module, {}).exports };
+    delete legacyExports.latech_source_dvips_maps_abi_version;
+    const legacy = new LatechMath({ exports: legacyExports });
+    try {
+      assert.equal(legacy.supportsSourceDvipsMaps, false);
+      await expectParseError(() => legacy.compileSourcePdf({
+        format: snapshot, source: JOB, files, binaryFiles, dvipsMaps: [MAP_PATH],
+      }), "sourceDvipsMapsUnavailable",
+      "This Latech WASM module cannot load explicit dvips map files");
+      assert.equal(legacy.compileSourcePdf({ format: snapshot, source: SHIPOUT }).pageCount, 1);
+    } finally {
+      legacy.dispose();
+    }
+    return {
+      supported: true,
+      pdfBytes: mapped.pdf.byteLength,
+      tfmBytes: tfm.byteLength,
+      pfbBytes: pfb.byteLength,
+      legacyFallback: true,
+    };
+  } finally {
+    engine.dispose();
+  }
+});
+
 await check("clock-and-error-validation", async () => {
   const engine = await createLatechMath(wasmPath);
   try {

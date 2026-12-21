@@ -2846,6 +2846,271 @@ mod tests {
         );
     }
 
+    #[test]
+    fn source_dvips_maps_select_virtual_resources() {
+        const CMR10: &[u8] = include_bytes!("../../../conformance/fixtures/type1/cmr10.pfb");
+        const MAP: &str = "test CMR10 <fonts/type1/cmr10.pfb\n";
+        const JOB: &str = r"\font\f=test \f\shipout\hbox{A}\end";
+        const PFB_PATH: &str = "fonts/type1/cmr10.pfb";
+
+        let (ok, _, format_bytes) = abi_call(
+            Value::Object(
+                fields([
+                    ("operation", string("makeSourceFormat").unwrap()),
+                    ("source", string(MINIMAL_INIT).unwrap()),
+                    ("path", string("init.tex").unwrap()),
+                    ("outputPath", string("kernel.ltf").unwrap()),
+                ])
+                .unwrap(),
+            ),
+            Vec::new(),
+        );
+        assert!(ok);
+        let (ok, loaded, _) = abi_call(
+            Value::Object(
+                fields([
+                    ("operation", string("loadSourceFormat").unwrap()),
+                    (
+                        "format",
+                        record([
+                            ("path", string("kernel.ltf").unwrap()),
+                            ("offset", 0u32.into()),
+                            ("byteLength", (format_bytes.len() as u32).into()),
+                        ])
+                        .unwrap(),
+                    ),
+                ])
+                .unwrap(),
+            ),
+            format_bytes,
+        );
+        assert!(ok);
+        let format_id = at(&loaded, &["result", "id"]).as_u64().unwrap();
+
+        let mut tfm = Vec::new();
+        for word in [14u16, 2, 65, 65, 2, 1, 1, 1, 0, 0, 0, 0] {
+            tfm.extend_from_slice(&word.to_be_bytes());
+        }
+        for word in [0u32, 10 << 20, 1 << 24, 0, 1 << 19, 0, 0, 0] {
+            tfm.extend_from_slice(&word.to_be_bytes());
+        }
+        let mut upload = tfm.clone();
+        let pfb_offset = upload.len();
+        upload.extend_from_slice(CMR10);
+        let range = |offset: usize, byte_len: usize| {
+            record([
+                ("offset", (offset as u32).into()),
+                ("byteLength", (byte_len as u32).into()),
+            ])
+            .unwrap()
+        };
+        let binary_files = record([
+            ("test.tfm", range(0, tfm.len())),
+            (PFB_PATH, range(pfb_offset, CMR10.len())),
+        ])
+        .unwrap();
+        let map_bytes_offset = upload.len();
+        upload.extend_from_slice(MAP.as_bytes());
+        let binary_map_files = record([
+            ("test.tfm", range(0, tfm.len())),
+            (PFB_PATH, range(pfb_offset, CMR10.len())),
+            ("fonts/test.map", range(map_bytes_offset, MAP.len())),
+        ])
+        .unwrap();
+        let map_files = record([("fonts/test.map", string(MAP).unwrap())]).unwrap();
+        let request = |maps: Option<Value>,
+                       files: &Value,
+                       binary_files: &Value,
+                       extra: Vec<(&str, Value)>| {
+            let mut request = fields([
+                ("operation", string("compileSourcePdf").unwrap()),
+                ("format", format_id.into()),
+                ("source", string(JOB).unwrap()),
+                ("path", string("main.tex").unwrap()),
+                ("files", files.clone()),
+                ("binaryFiles", binary_files.clone()),
+            ])
+            .unwrap();
+            if let Some(maps) = maps {
+                request.insert("dvipsMaps".into(), maps).unwrap();
+            }
+            for (key, value) in extra {
+                request.insert(key.into(), value).unwrap();
+            }
+            Value::Object(request)
+        };
+        let map_path = || Value::Array(vec![string("fonts/test.map").unwrap()]);
+
+        assert_eq!(source_pdf::latech_source_dvips_maps_abi_version(), 1);
+        let (ok, response, _) = abi_call(
+            request(None, &map_files, &binary_files, Vec::new()),
+            upload[..map_bytes_offset].to_vec(),
+        );
+        assert!(!ok);
+        assert_eq!(at(&response, &["error", "code"]).as_str(), Some("font"));
+        assert!(
+            at(&response, &["error", "message"])
+                .as_str()
+                .unwrap()
+                .contains("no explicit visual program binding")
+        );
+
+        let (ok, _, selected) = abi_call(
+            request(Some(map_path()), &map_files, &binary_files, Vec::new()),
+            upload[..map_bytes_offset].to_vec(),
+        );
+        assert!(ok);
+        assert_eq!(selected.get(..5), Some(&b"%PDF-"[..]));
+        let (ok, _, explicit) = abi_call(
+            request(
+                None,
+                &record([("unused.txt", string("x").unwrap())]).unwrap(),
+                &binary_files,
+                vec![(
+                    "fontMap",
+                    record([("test", string(PFB_PATH).unwrap())]).unwrap(),
+                )],
+            ),
+            upload[..map_bytes_offset].to_vec(),
+        );
+        assert!(ok);
+        assert_eq!(selected, explicit);
+
+        let (ok, _, canonical) = abi_call(
+            request(
+                Some(Value::Array(vec![
+                    string("./fonts/../fonts/test.map").unwrap(),
+                ])),
+                &map_files,
+                &binary_files,
+                Vec::new(),
+            ),
+            upload[..map_bytes_offset].to_vec(),
+        );
+        assert!(ok);
+        assert_eq!(selected, canonical);
+
+        let (ok, _, binary_map) = abi_call(
+            request(
+                Some(map_path()),
+                &Value::Object(Object::new()),
+                &binary_map_files,
+                Vec::new(),
+            ),
+            upload.clone(),
+        );
+        assert!(ok);
+        assert_eq!(selected, binary_map);
+
+        let (ok, response, _) = abi_call(
+            request(
+                Some(Value::Array(vec![string("../test.map").unwrap()])),
+                &map_files,
+                &binary_files,
+                Vec::new(),
+            ),
+            upload[..map_bytes_offset].to_vec(),
+        );
+        assert!(!ok);
+        assert_eq!(at(&response, &["error", "code"]).as_str(), Some("files"));
+        assert_eq!(
+            at(&response, &["error", "message"]).as_str(),
+            Some("input path escapes the virtual project root")
+        );
+
+        let too_many = Value::Array(vec![string("fonts/test.map").unwrap(); 17]);
+        let (ok, response, _) = abi_call(
+            request(Some(too_many), &map_files, &binary_files, Vec::new()),
+            upload[..map_bytes_offset].to_vec(),
+        );
+        assert!(!ok);
+        assert_eq!(at(&response, &["error", "code"]).as_str(), Some("options"));
+        assert_eq!(
+            at(&response, &["error", "message"]).as_str(),
+            Some("dvipsMaps must be an array of at most 16 paths")
+        );
+        let too_many_ok = Value::Array(vec![string("fonts/test.map").unwrap(); 16]);
+        let (ok, _, sixteen) = abi_call(
+            request(Some(too_many_ok), &map_files, &binary_files, Vec::new()),
+            upload[..map_bytes_offset].to_vec(),
+        );
+        assert!(ok);
+        assert_eq!(selected, sixteen);
+
+        let wrong_type = request(
+            Some(string("fonts/test.map").unwrap()),
+            &map_files,
+            &binary_files,
+            Vec::new(),
+        );
+        let (ok, response, _) = abi_call(wrong_type, upload[..map_bytes_offset].to_vec());
+        assert!(!ok);
+        assert_eq!(at(&response, &["error", "code"]).as_str(), Some("options"));
+        assert_eq!(
+            at(&response, &["error", "message"]).as_str(),
+            Some("dvipsMaps must be an array of at most 16 paths")
+        );
+        let non_string = request(
+            Some(Value::Array(vec![1u32.into()])),
+            &map_files,
+            &binary_files,
+            Vec::new(),
+        );
+        let (ok, response, _) = abi_call(non_string, upload[..map_bytes_offset].to_vec());
+        assert!(!ok);
+        assert_eq!(at(&response, &["error", "code"]).as_str(), Some("options"));
+        assert_eq!(
+            at(&response, &["error", "message"]).as_str(),
+            Some("dvipsMaps must be a virtual path string")
+        );
+
+        let missing = record([("fonts/other.map", string(MAP).unwrap())]).unwrap();
+        let missing_request = request(Some(map_path()), &missing, &binary_files, Vec::new());
+        let (ok, response, _) = abi_call(missing_request, upload[..map_bytes_offset].to_vec());
+        assert!(!ok);
+        assert_eq!(at(&response, &["error", "code"]).as_str(), Some("font"));
+        assert!(
+            at(&response, &["error", "message"])
+                .as_str()
+                .unwrap()
+                .contains("fonts/test.map")
+        );
+
+        let malformed =
+            record([("fonts/test.map", string("test CMR10 <other.ttf\n").unwrap())]).unwrap();
+        let malformed_request = request(Some(map_path()), &malformed, &binary_files, Vec::new());
+        let (ok, response, _) = abi_call(malformed_request, upload[..map_bytes_offset].to_vec());
+        assert!(!ok);
+        assert_eq!(at(&response, &["error", "code"]).as_str(), Some("font"));
+        assert!(
+            at(&response, &["error", "message"])
+                .as_str()
+                .unwrap()
+                .contains("only PFB fonts and literal encoding vectors are supported")
+        );
+
+        let dvi_with_option = fields([
+            ("operation", string("compileSourceDvi").unwrap()),
+            ("format", format_id.into()),
+            ("source", string(JOB).unwrap()),
+            ("path", string("main.tex").unwrap()),
+            ("files", map_files),
+            ("binaryFiles", binary_files),
+            ("dvipsMaps", map_path()),
+        ])
+        .unwrap();
+        let (ok, response, _) = abi_call(
+            Value::Object(dvi_with_option),
+            upload[..map_bytes_offset].to_vec(),
+        );
+        assert!(!ok);
+        assert_eq!(at(&response, &["error", "code"]).as_str(), Some("options"));
+        assert_eq!(
+            at(&response, &["error", "message"]).as_str(),
+            Some("Unsupported field \"dvipsMaps\"")
+        );
+    }
+
     fn assert_same_charge(full: &Value, compact: &Value, response: &CompactResponse) {
         fn nodes(value: &Value) -> usize {
             1 + match value {

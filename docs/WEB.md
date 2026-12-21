@@ -322,9 +322,11 @@ For installed LaTeX projects, the bundle manifest can map virtual path names to
 relative bundle files in `files` and `binaryFiles`. Supply TeX resources in
 `files`, and font metrics, Type1 programs, encodings, Unicode maps, and dvips
 headers in `binaryFiles`. Set `searchRoots`, `fontMap`, `encodings`, `unicodeMap`,
-`backend`, and `psHeaders` as required by the job. The source job inherits the input mode of
-the format. Read the [source-format API](../packages/latech-math/README.md)
-for the available options and resource limits. The TypeScript API also accepts
+`backend`, `psHeaders`, and `eps` as required by the job. List up to 16 explicit
+dvips maps in order with `dvipsMaps`, each naming a bundle resource in `files`
+or `binaryFiles`. The source job inherits the input mode of the format. Read
+the [source-format API](../packages/latech-math/README.md) for the available
+options and resource limits. The TypeScript API also accepts
 `interaction: "nonstopmode"` or `"scrollmode"` on source-format PDF and DVI jobs
 and on format capture for native TeX error recovery. The Workbench manifest and
 controls do not expose that option yet.

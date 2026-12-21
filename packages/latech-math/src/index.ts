@@ -177,6 +177,8 @@ export interface SourcePdfRequest {
   psHeaders?: Readonly<Record<string, string>>;
   /** Maps dvips PSfile names to exact virtual EPS resources. Supply graphicx EPS files in files so TeX can read the BoundingBox. */
   eps?: Readonly<Record<string, string>>;
+  /** Ordered explicit dvips map files as exact virtual project paths, up to 16. */
+  dvipsMaps?: readonly string[];
   /** Virtual text output paths explicitly allowed to replace a prior job artifact. */
   managedOutputs?: readonly string[];
   /** Repeat TeX passes until the generated files stabilize. Defaults to one pass. */
@@ -494,6 +496,7 @@ interface SourcePdfExports extends NativeExports {
   latech_source_biber_abi_version?(): number;
   latech_source_interaction_abi_version?(): number;
   latech_source_capture_interaction_abi_version?(): number;
+  latech_source_dvips_maps_abi_version?(): number;
 }
 interface SourceFormatExports extends SourcePdfExports {
   latech_source_format_abi_version(): number;
@@ -524,6 +527,7 @@ const MAX_OUTPUT = 33_554_432;
 const MAX_FORMAT_OUTPUT = 96 * 1024 * 1024;
 const MAX_SOURCE_FILES = 1024;
 const MAX_SOURCE_ROOTS = 64;
+const MAX_SOURCE_DVIPS_MAPS = 16;
 const MAX_SOURCE_TOKENS = 160_000_000;
 const MAX_FORMAT_TOKENS = 512_000_000;
 const DEFAULT_WASM = new URL("../latech_wasm.wasm", import.meta.url);
@@ -545,7 +549,7 @@ const sourceProjectFields = [
 ] as const;
 const sourceFormatRequestFields = [...sourceProjectFields, "inputMode", "pdftexCompat", "outputPath", "interaction"] as const;
 const sourceJobFields = [...sourceProjectFields, "rerun", "maxPasses", "bibtex", "biber", "interaction"] as const;
-const sourcePdfJobFields = [...sourceJobFields, "fontMap", "encodings", "unicodeMap", "backend", "psHeaders", "eps", "paper"] as const;
+const sourcePdfJobFields = [...sourceJobFields, "fontMap", "encodings", "unicodeMap", "backend", "psHeaders", "eps", "dvipsMaps", "paper"] as const;
 const sourcePaperFields = ["widthSp", "heightSp", "offsetXSp", "offsetYSp"] as const;
 
 function objectOptions(value: unknown, fields: readonly string[]): Record<string, unknown> {
@@ -740,6 +744,11 @@ function supportsSourceInteraction(native: SourcePdfExports): boolean {
 function supportsSourceCaptureInteraction(native: SourcePdfExports): boolean {
   return typeof native.latech_source_capture_interaction_abi_version === "function"
     && native.latech_source_capture_interaction_abi_version() === 1;
+}
+
+function supportsSourceDvipsMaps(native: SourcePdfExports): boolean {
+  return typeof native.latech_source_dvips_maps_abi_version === "function"
+    && native.latech_source_dvips_maps_abi_version() === 1;
 }
 
 function sourceUpload(plan: SourceUploadPlan) {
@@ -996,6 +1005,12 @@ function resourceTargets(value: unknown, label: string): Record<string, string> 
   for (const key of Object.keys(bindings).sort(virtualKeyOrder)) virtualPath(bindings[key]!);
   return bindings;
 }
+function checkedDvipsMaps(value: unknown): string[] | undefined {
+  const maps = sourceStringList(value, "dvipsMaps", MAX_SOURCE_DVIPS_MAPS);
+  if (maps === undefined) return undefined;
+  for (const map of maps) virtualPath(map);
+  return maps;
+}
 function sourcePaintOptions(checked: Record<string, unknown>) {
   const paper = sourcePaper(checked.paper);
   const fontMap = resourceTargets(checked.fontMap, "fontMap");
@@ -1003,6 +1018,7 @@ function sourcePaintOptions(checked: Record<string, unknown>) {
   const unicodeMap = resourceTargets(checked.unicodeMap, "unicodeMap");
   const psHeaders = resourceTargets(checked.psHeaders, "psHeaders");
   const eps = resourceTargets(checked.eps, "eps");
+  const dvipsMaps = checkedDvipsMaps(checked.dvipsMaps);
   const backend = checked.backend;
   if (backend !== undefined && backend !== "native" && backend !== "dvips") throw new TypeError('backend must be "native" or "dvips"');
   if (backend !== "dvips") {
@@ -1012,7 +1028,7 @@ function sourcePaintOptions(checked: Record<string, unknown>) {
       }
     }
   }
-  return { fontMap, encodings, unicodeMap, backend, psHeaders, eps, paper };
+  return { fontMap, encodings, unicodeMap, backend, psHeaders, eps, dvipsMaps, paper };
 }
 type SourceOperation = "compileSourcePdf" | "compileSourceDvi";
 interface RetainedFormat { id: number; jobBytes: number; path: string }
@@ -1032,6 +1048,9 @@ function sourceJobPlan(operation: SourceOperation, request: unknown, native: Sou
     throw new ParseError({ code: "sourceCodeLimitsUnavailable", message: "This Latech WASM module cannot select source code limits", notes: [] });
   }
   const paint = operation === "compileSourcePdf" ? sourcePaintOptions(checked) : undefined;
+  if (paint?.dvipsMaps !== undefined && !supportsSourceDvipsMaps(native)) {
+    throw new ParseError({ code: "sourceDvipsMapsUnavailable", message: "This Latech WASM module cannot load explicit dvips map files", notes: [] });
+  }
   const project = sourceProjectMetadata(checked, formatPath, mainPath, maxTokens);
   const rerun = optionalBoolean(checked, "rerun");
   const bibtex = optionalBoolean(checked, "bibtex");
@@ -1131,6 +1150,7 @@ export class LatechMath {
   get supportsSourceBiber(): boolean { return this.sourceNative !== undefined && supportsSourceBiber(this.sourceNative); }
   get supportsSourceInteraction(): boolean { return this.sourceNative !== undefined && supportsSourceInteraction(this.sourceNative); }
   get supportsSourceCaptureInteraction(): boolean { return this.sourceCaptureNative !== undefined && supportsSourceCaptureInteraction(this.sourceCaptureNative); }
+  get supportsSourceDvipsMaps(): boolean { return this.sourceNative !== undefined && supportsSourceDvipsMaps(this.sourceNative); }
   get supportsCompilePdfSourceUpload(): boolean { return compilePdfUploadNative(this.native) !== undefined; }
 
   private bytes(pointer: number, length: number, limit: number): Uint8Array {

@@ -342,6 +342,19 @@ root-escaping targets, file keys, search roots, and managed outputs fail with
 driver's normalization messages and duplicate/protected-input checks. For
 Type 1 fonts, supply a PFB binding and an encoding file where the slots require one.
 
+Set `dvipsMaps` to an ordered array of up to 16 explicit dvips map paths to
+match the native repeatable `--dvips-map` option. Each entry names an exact
+virtual map file relative to the project root, supplied in `files` (UTF-8) or
+`binaryFiles` (raw bytes). Entries normalize and validate before upload; more
+than 16 entries fail with `ParseError` code `inputLimit`. Explicit `fontMap`
+bindings take precedence, then matching records from `dvipsMaps`, then the
+indexed aggregate map. Selected records use the same bounded PFB and literal
+encoding grammar as the native driver; missing or malformed selected map files
+or downloads fail with `ParseError` code `font`. `dvipsMaps` applies only to
+`compileSourcePdf` (both backends), and is rejected on DVI jobs and format
+capture. Older modules report `supportsSourceDvipsMaps === false` and throw
+`ParseError` code `sourceDvipsMapsUnavailable` when it is supplied.
+
 The native PDF backend also accepts [PK bitmap fonts](https://github.com/leanderriefel/latech/blob/main/docs/SOURCE-PDF.md#pk-bitmap-fonts).
 For example, include `lhr10.tfm` and `lhr10.600pk` in `binaryFiles`.
 If there is no program binding, the driver looks for `lhr10.600pk` at 600 dpi
@@ -505,6 +518,12 @@ When `latech_source_code_limits_abi_version() === 1`, `makeSourceFormat`,
 (`native`, `tex82`, or `etex`). Capture selects the saved limits. Source jobs
 compare the value with the format's saved limits and reject a mismatch with
 error code `options`. Older modules reject the field.
+
+When `latech_source_dvips_maps_abi_version() === 1`, `compileSourcePdf` accepts
+a JSON `dvipsMaps` array of up to 16 normalized virtual map paths. The map
+files and their PFB or encoding downloads are resolved from the virtual
+`files` and `binaryFiles` inputs only. Older modules reject the field with
+`sourceDvipsMapsUnavailable` through the TypeScript bridge.
 
 For `compilePdf` binary inputs, check
 `latech_compile_pdf_source_abi_version() === 1` in addition to the source ABI.
