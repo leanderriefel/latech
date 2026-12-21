@@ -1354,6 +1354,7 @@ for (const character of "+=<>!,;:?") {
 ascii[42] = "<mo>∗</mo>";
 ascii[45] = "<mo>−</mo>";
 ascii[46] = '<mo lspace="0" rspace="0">.</mo>';
+const ordinaryDot = '<mi mathvariant="normal">.</mi>';
 ascii[96] = '<mi mathvariant="normal">‘</mi>';
 ascii[34] = '<mi mathvariant="normal">&quot;</mi>';
 ascii[47] = '<mi mathvariant="normal">/</mi>';
@@ -1370,8 +1371,6 @@ const groupedAscii = ascii.map(value => value === undefined ? undefined : ["<mro
 
 // In a list, digits and dots may start numbers. A bare argument consumes one token.
 const listAscii = ascii.map((value, code) => isDigit(code) || code === Code.Dot ? undefined : value);
-const superscripts = ascii.map(value => value === undefined ? undefined : [value, "</msup>"].join(""));
-const subscripts = ascii.map(value => value === undefined ? undefined : [value, "</msub>"].join(""));
 
 function registerSymbols(
   tag: string,
@@ -5713,6 +5712,10 @@ class Parser {
       '</mtd><mtd width="50%"></mtd><mtd>' + this.topTag + "</mtd></mtr></mtable>";
   }
 
+  private usesOrdinaryDot(): boolean {
+    return this.preExpanded || this.mathPeriodOrd;
+  }
+
   private skipComment(): void {
     const { source } = this;
     while (this.position < source.length) {
@@ -5964,7 +5967,8 @@ class Parser {
       } else if (code === Code.OpenBrace) {
         this.position++;
         if (!font && source.charCodeAt(this.position + 1) === Code.CloseBrace) {
-          const group = groupedAscii[source.charCodeAt(this.position)];
+          const inner = source.charCodeAt(this.position);
+          const group = inner === Code.Dot && this.usesOrdinaryDot() ? row(ordinaryDot) : groupedAscii[inner];
           if (group !== undefined) {
             this.checkDepth(depth + 1);
             this.position += 2;
@@ -6086,8 +6090,8 @@ class Parser {
     }
     this.position = end;
     const markup = end === start + 1
-      ? (code === Code.Dot && this.mathPeriodOrd
-        ? '<mi mathvariant="normal">.</mi>' : ascii[code]!)
+      ? (code === Code.Dot && this.usesOrdinaryDot()
+        ? ordinaryDot : ascii[code]!)
       : "<mn>" + source.slice(start, end) + "</mn>";
     return font && font !== "normal" ? applyFont(markup, font) : markup;
   }
@@ -6229,7 +6233,7 @@ class Parser {
     if (code === End.Source || code === Code.CloseBrace || isScript(code)) {
       throw new ParseError("Expected a math argument", this.position);
     }
-    const asciiMarkup = ascii[code];
+    const asciiMarkup = code === Code.Dot && this.usesOrdinaryDot() ? ordinaryDot : ascii[code];
     if (asciiMarkup !== undefined) {
       this.position++;
       let markup = font === "normal" && isLetter(code) ? upright[code]! :
@@ -6308,7 +6312,7 @@ class Parser {
         const first = source.charCodeAt(start);
         const second = source.charCodeAt(start + 1);
         if (second === Code.CloseBrace) {
-          const group = groupedAscii[first];
+          const group = first === Code.Dot && this.usesOrdinaryDot() ? row(ordinaryDot) : groupedAscii[first];
           if (group !== undefined) {
             this.position = start + 2;
             return group;
@@ -6345,17 +6349,15 @@ class Parser {
       let p = this.position + 1;
       const c1 = source.charCodeAt(p);
       let arg1: string | undefined;
-      let bare1 = false;
-      const a1 = ascii[c1];
+      const a1 = c1 === Code.Dot && this.usesOrdinaryDot() ? ordinaryDot : ascii[c1];
       if (a1 !== undefined) {
         arg1 = a1;
-        bare1 = true;
         p++;
       } else if (c1 === Code.OpenBrace && depth < MAX_DEPTH - 1) {
         const inner = source.charCodeAt(p + 1);
         const after = source.charCodeAt(p + 2);
         if (after === Code.CloseBrace) {
-          arg1 = groupedAscii[inner];
+          arg1 = inner === Code.Dot && this.usesOrdinaryDot() ? row(ordinaryDot) : groupedAscii[inner];
           if (arg1 !== undefined) p += 3;
         } else if (isDigit(inner) && isDigit(after)) {
           let end = p + 3;
@@ -6373,22 +6375,22 @@ class Parser {
         if ((next > Code.Percent && !isScript(next) && !isUnicodeScript(next)) || p === len) {
           this.position = p;
           if (code === Code.Superscript) {
-            return bare1 ? plainScripts.sup + atom + superscripts[c1]! : plainScripts.sup + atom + arg1 + "</msup>";
+            return plainScripts.sup + atom + arg1 + "</msup>";
           }
-          return bare1 ? plainScripts.sub + atom + subscripts[c1]! : plainScripts.sub + atom + arg1 + "</msub>";
+          return plainScripts.sub + atom + arg1 + "</msub>";
         }
         const other = code === Code.Superscript ? Code.Subscript : Code.Superscript;
         if (next === other) {
           let p2 = p + 1;
           const c2 = source.charCodeAt(p2);
-          let arg2: string | undefined = ascii[c2];
+          let arg2: string | undefined = c2 === Code.Dot && this.usesOrdinaryDot() ? ordinaryDot : ascii[c2];
           if (arg2 !== undefined) {
             p2++;
           } else if (c2 === Code.OpenBrace && depth < MAX_DEPTH - 1) {
             const inner = source.charCodeAt(p2 + 1);
             const after = source.charCodeAt(p2 + 2);
             if (after === Code.CloseBrace) {
-              arg2 = groupedAscii[inner];
+              arg2 = inner === Code.Dot && this.usesOrdinaryDot() ? row(ordinaryDot) : groupedAscii[inner];
               if (arg2 !== undefined) p2 += 3;
             } else if (isDigit(inner) && isDigit(after)) {
               let end = p2 + 3;

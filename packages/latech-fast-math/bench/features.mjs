@@ -4469,13 +4469,51 @@ expectMath(String.raw`\def\i{\includegraphics}\i x + y`,
   '<mglyph alt="" height="0.9em" src="x"></mglyph><mo>+</mo><mi>y</mi>', TRUST_OPTIONS);
 expectMath(String.raw`\def\i{\includegraphics}\i x`,
   '<mstyle mathcolor="#cc0000"><mtext>\\includegraphics</mtext></mstyle>');
-// The frozen standalone literal-dot markup remains <mo> for differential compatibility.
+// Direct literal dots keep the frozen <mo> markup; macro-expanded expressions use KaTeX's ordinary <mi>.
+expectMath(String.raw`.`, '<mo lspace="0" rspace="0">.</mo>');
+expectMath(String.raw`\frac .12`,
+  '<mfrac><mo lspace="0" rspace="0">.</mo><mn>1</mn></mfrac><mn>2</mn>');
+expectMath(String.raw`\def\a{}\a .`, '<mi mathvariant="normal">.</mi>');
+expectMath(String.raw`\def\a{}\a {.}`,
+  '<mrow><mi mathvariant="normal">.</mi></mrow>');
+expectMath(String.raw`\def\a{}\a \frac{.}{2}`,
+  '<mfrac><mrow><mi mathvariant="normal">.</mi></mrow><mrow><mn>2</mn></mrow></mfrac>');
+expectMath(String.raw`\def\a{}\a \frac{1}{.}`,
+  '<mfrac><mrow><mn>1</mn></mrow><mrow><mi mathvariant="normal">.</mi></mrow></mfrac>');
+expectMath(String.raw`\def\a{}\a \sqrt.`,
+  '<msqrt><mi mathvariant="normal">.</mi></msqrt>');
+expectMath(String.raw`\def\a{}\a \sqrt[.]{x}`,
+  '<mroot><mrow><mi>x</mi></mrow><mrow><mi mathvariant="normal">.</mi></mrow></mroot>');
+expectMath(String.raw`\def\a{}\a \hat .`,
+  '<mover accent="true"><mi mathvariant="normal">.</mi><mo stretchy="false">^</mo></mover>');
+expectMath(String.raw`\def\a{}\a x^{.}`,
+  '<msup><mi>x</mi><mrow><mi mathvariant="normal">.</mi></mrow></msup>');
+expectMath(String.raw`\def\a{}\a x_.`, '<msub><mi>x</mi><mi mathvariant="normal">.</mi></msub>');
+expectMath(String.raw`\def\a{}\a x_{.}^{.}`,
+  '<msubsup><mi>x</mi><mrow><mi mathvariant="normal">.</mi></mrow>' +
+  '<mrow><mi mathvariant="normal">.</mi></mrow></msubsup>');
+expectMath(String.raw`\def\a{}\a \mathrm{.}`,
+  '<mrow><mi mathvariant="normal">.</mi></mrow>');
+expectMath(String.raw`\def\a{}\a \mathbf{.}`, '<mrow><mi mathvariant="bold">.</mi></mrow>');
+expectMath(String.raw`\def\a{}\a \textcolor{red}{.}`,
+  '<mstyle mathcolor="red"><mrow><mi mathvariant="normal">.</mi></mrow></mstyle>');
+expectMath(String.raw`\def\a{}\a \operatorname{.}`,
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">.</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectMath(String.raw`\def\a{}\a \boxed{.}`,
+  '<menclose notation="box"><mstyle scriptlevel="0" displaystyle="true">' +
+  '<mrow><mi mathvariant="normal">.</mi></mrow></mstyle></menclose>');
+expectMath(String.raw`\def\a{}\a \left(.\right)`,
+  '<mrow><mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" ' +
+  'rspace="0">(</mo><mi mathvariant="normal">.</mi>' +
+  '<mo fence="true" stretchy="true" symmetric="true" form="postfix" lspace="0" ' +
+  'rspace="0">)</mo></mrow>');
 expectMath(String.raw`\def\i{\includegraphics}\i a.png`,
   '<mglyph alt="" height="0.9em" src="a"></mglyph>' +
-  '<mo lspace="0" rspace="0">.</mo><mi>p</mi><mi>n</mi><mi>g</mi>', TRUST_OPTIONS);
+  '<mi mathvariant="normal">.</mi><mi>p</mi><mi>n</mi><mi>g</mi>', TRUST_OPTIONS);
 expectMath(String.raw`\def\i{\includegraphics}\i{x}.png`,
   '<mglyph alt="" height="0.9em" src="x"></mglyph>' +
-  '<mo lspace="0" rspace="0">.</mo><mi>p</mi><mi>n</mi><mi>g</mi>', TRUST_OPTIONS);
+  '<mi mathvariant="normal">.</mi><mi>p</mi><mi>n</mi><mi>g</mi>', TRUST_OPTIONS);
 expectError(String.raw`\def\i{\includegraphics}\i`,
   "Incomplete macro or argument", 26, TRUST_OPTIONS);
 expectError(String.raw`\text{\def\i{\includegraphics}\i x}`,
@@ -11091,6 +11129,86 @@ const unbracedIncludeGraphicsAliasErrorParityCases = [
   "\\text{\\includegraphics{x}}",
 ];
 
+const macroExpandedDotRenderParityCases = [];
+{
+  const definitions = [
+    "\\def\\a{}", "\\def\\a{x}", "\\gdef\\a{}", "\\edef\\a{x}",
+    "\\newcommand{\\a}{}", "\\def\\a{\\relax}", "\\def\\a{\\cdot}",
+  ];
+  const contexts = [
+    ".", "{.}", " .", "{ .}", "\\frac{.}{2}", "\\frac {.} {2}", "\\frac .2",
+    "\\sqrt{.}", "\\sqrt .", "\\sqrt[.]{x}", "\\sqrt[{.}]{x}",
+    "\\hat{.}", "\\hat .", "\\overline{.}", "\\underline{.}", "\\overset{.}{x}",
+    "\\underset{.}{x}", "\\overbrace{.}", "\\underbrace{.}",
+    "\\mathbf{.}", "\\mathrm{.}", "\\mathit{.}", "\\mathsf{.}", "\\mathtt{.}",
+    "\\mathcal{.}", "\\mathbb{.}", "\\mathfrak{.}", "\\mathscr{.}", "\\mathsfit{.}",
+    "\\mathnormal{.}", "\\boldsymbol{.}", "\\bm{.}", "\\pmb{.}",
+    "\\mathord{.}", "\\mathbin{.}", "\\mathrel{.}", "\\mathopen{.}",
+    "\\mathclose{.}", "\\mathpunct{.}", "\\mathinner{.}", "\\mathop{.}",
+    "\\operatorname{.}", "\\operatorname*{.}", "\\boxed{.}", "\\cancel{.}",
+    "\\textcolor{red}{.}", "\\color{red}.", "\\colorbox{yellow}{.}",
+    "\\fcolorbox{red}{blue}{.}", "\\fbox{.}", "\\phase{.}", "\\angl{.}",
+    "x^{.}", "x^._{2}", "x_{.}", "x_.", "x_{.}^2", "x_{.}^{.}",
+    "x^{2}_{.}", "\\sum_{.}^{.}", "\\int_{.}^{.}",
+    "\\left(.\\right)", "\\left\\{.\\right\\}", "\\big.",
+    "\\begin{matrix}.\\end{matrix}", "\\begin{pmatrix}.&.\\\\.&.\\end{pmatrix}",
+    "\\begin{cases}.&.\\\\.&.\\end{cases}", "\\begin{aligned}.&=.\\end{aligned}",
+    "\\begin{array}{c}.\\end{array}", "\\substack{.\\\\.}",
+    "\\genfrac{(}{)}{}{}{.}{.}", "\\mathchoice{.}{.}{.}{.}",
+    "\\text{.}", "\\textbf{.}", "\\textit{.}", "\\text{a.b}", "\\text{a . b}",
+    "{.}+{.}", "1+.+.1", "a+.+b", ". .", ".+.", ".^2", "._2",
+    "\\mathstrut .", "\\phantom{.}", "\\hphantom{.}", "\\vphantom{.}", "\\smash{.}",
+    "\\vcenter{.}", "\\raisebox{1pt}{.}", "\\reflectbox{.}",
+    "\\overset{a}{.}", "\\underset{a}{.}", "\\stackrel{.}{=}",
+    "\\dots", ".\\dots", "\\@cdots .", "\\char46", "\\@char46",
+  ];
+  for (const definition of definitions) {
+    for (const context of contexts) {
+      macroExpandedDotRenderParityCases.push(definition + " \\a " + context);
+    }
+  }
+  macroExpandedDotRenderParityCases.push(
+    "\\def\\v{\\frac}\\v{.}{2}", "\\def\\v{\\sqrt}\\v .", "\\def\\v{\\hat}\\v .",
+    "\\def\\v{\\mathbf}\\v .", "\\def\\v{\\operatorname}\\v .",
+    "\\def\\v{\\textcolor{red}}\\v{.}", "\\def\\v{\\boxed}\\v .",
+    "\\def\\v#1{#1}\\v .", "\\def\\v#1{#1}\\v{.}", "\\def\\v#1{#1^2}\\v{.}",
+    "\\def\\v#1{#1}\\v .png", "\\def\\v{.}\\v", "\\def\\v{{.}}\\v",
+    "\\def\\v{.}\\v x", "\\def\\v{x}\\v .", "\\def\\v{.}\\v ^2", "\\def\\v{.}\\v _1",
+  );
+}
+
+const macroExpandedTrustedDotRenderParityCases = [];
+{
+  const definitions = [
+    "\\def\\a{}", "\\def\\a{x}", "\\gdef\\a{}", "\\edef\\a{x}",
+    "\\let\\a=\\relax", "\\newcommand{\\a}{}",
+    "\\def\\a{\\includegraphics}", "\\def\\a{\\url}", "\\def\\a{\\href}",
+    "\\def\\v{\\includegraphics}\\def\\a{\\v}",
+  ];
+  const contexts = [
+    "\\includegraphics{a.png}", "\\includegraphics{x}.png",
+    "\\includegraphics{.png}", "\\includegraphics{a}.png",
+    "\\href{x}{.}", "\\href{x}{a.b}", "\\href{x}{.}.png",
+    "\\url{.}", "\\url{a.b}", "\\url{a}.png",
+    "\\text{\\url{a.b}}", "\\textbf{\\url{.}}",
+    "\\href{x}{.}^2", "\\boxed{\\includegraphics{x}.png}",
+    "\\frac{\\includegraphics{x}.png}{2}", "\\text{a\\url{.}b}",
+  ];
+  for (const definition of definitions) {
+    for (const context of contexts) {
+      macroExpandedTrustedDotRenderParityCases.push(definition + " " + context);
+    }
+  }
+  for (const source of [
+    "\\def\\i{\\includegraphics}\\i a.png",
+    "\\def\\i{\\includegraphics}\\i{x}.png",
+    "\\def\\v{\\includegraphics}\\def\\i{\\v}\\i a.png",
+    "\\def\\i#1{\\includegraphics#1}\\i a.png",
+    "\\def\\u{\\url}\\u a.b",
+    "\\def\\h{\\href}\\h{x}{.}",
+  ]) macroExpandedTrustedDotRenderParityCases.push(source);
+}
+
 trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParityCases,
   ...rawUrlExpansionParityCases, ...rawUrlSpacingMacroParityCases,
   ...carriageReturnCommentRenderParityCases,
@@ -11099,6 +11217,7 @@ trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParity
   ...urlMacroParameterCommentParityCases, ...urlPreScannedCommentRenderParityCases,
   ...urlAdjacentMtextRenderParityCases, ...unbracedUrlArgumentRenderParityCases,
   ...unbracedIncludeGraphicsAliasRenderParityCases,
+  ...macroExpandedTrustedDotRenderParityCases,
   ...trustBoundaryRenderParityCases, ...punctuationParityCases);
 errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases,
   ...unicodeScriptErrorParityCases, ...textVerbErrorParityCases,
@@ -11244,6 +11363,7 @@ const parityCases = [
   ...unbracedSizeRenderParityCases,
   ...macroSizeStackRenderParityCases,
   ...unbracedSizeSpacingRenderParityCases,
+  ...macroExpandedDotRenderParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,

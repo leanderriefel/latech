@@ -75,8 +75,12 @@ trusted commands: unusable command tokens reject directly after `\sqrt`, math
 class commands, scripts, accents, `\textcolor`, and `\boxed`, including
 `\sqrt\enskip`, `\mathord\enskip`, `x^\enskip`, `\hat\@binrel{x}{y}`, and
 `\boxed\@char{65}`. Primitive argument positions accept supported dot macros,
-so `x^\dots`, `\sqrt\dots`, and `\mathord\dots` bind like KaTeX, while `.`
-keeps its existing frozen literal markup. Unbraced scanned arguments also
+so `x^\dots`, `\sqrt\dots`, and `\mathord\dots` bind like KaTeX, while a
+direct literal `.` keeps its existing frozen markup. Macro-expanded standalone
+dots use KaTeX's ordinary upright `mi` markup in lists, groups, arguments,
+scripts, accents, fractions, roots, fonts, operators, boxes, delimiters, and
+trusted image or URL paths, including `\def\i{\includegraphics}\i a.png`.
+Unbraced scanned arguments also
 follow KaTeX for infix fractions (`\over`, `\atop`, `\choose`, `\brace`,
 `\brack`), `\not`, and `\bmod`: they produce an empty fraction, a standalone
 combining slash, or style-aware `mod` spacing, while primitive positions such
@@ -1433,10 +1437,14 @@ infix fractions keeps the existing differential output. Raw `|`, `\|`, `\%`,
 and `\_` keep their legacy frozen markup instead of KaTeX's upright bar or ord
 classification, and frozen raw `\,` and `\ ` spacing markup remains for
 differential compatibility. Raw `/`, `"`, and `@` now render as upright `mi`
-tokens like KaTeX. Pre-existing exploratory
-parity differences remain for a standalone literal `.` outside dot-command
-expressions and decimal or comma punctuation grouping across groups such as
-`1.2.3` and `1{.}2`. Unlisted internal-command boundary interactions remain
+tokens like KaTeX. Direct standalone literal `.` tokens outside dot-command
+expressions keep the exploratory frozen `<mo>` markup for differential
+compatibility, while macro-expanded standalone dots render as KaTeX's
+`<mi mathvariant="normal">.</mi>` across ordinary lists, groups, arguments,
+scripts, accents, fractions, roots, fonts, operators, boxes, delimiters, and
+trusted image or URL paths. Decimal or comma punctuation grouping across groups
+such as `1.2.3` and `1{.}2` remains an exploratory parity difference. Unlisted
+internal-command boundary interactions remain
 outside the documented subset. Macro-expanded braced groups in unbraced size
 arguments now reject like KaTeX across the documented spacing, rule, raisebox,
 genfrac, above, and hspace macros, while literal braced size arguments keep
@@ -1462,11 +1470,10 @@ URL `mtext` nodes now merge across math, text, and macro-expanded forms.
 Unbraced size arguments now follow spacing-macro expansion and shared
 lookahead in `\raisebox`, `\rule`, `\kern`, `\hspace`, and `\above`, including
 macro bodies such as `\def\a{1pt\,}\raisebox\a\a{x}`. Leading comment
-whitespace at the start of macro parameters, the frozen standalone literal `.`
-markup difference after unbraced `\includegraphics` aliases such as
-`\def\i{\includegraphics}\i a.png`, and other arbitrary expansion interactions
-beyond the documented controls remain outside the documented subset. Native
-MathML spacing and glyph metrics can vary by browser and installed math fonts.
+whitespace at the start of macro parameters, the frozen direct standalone
+literal `.` markup, and other arbitrary expansion interactions beyond the
+documented controls remain outside the documented subset. Native MathML
+spacing and glyph metrics can vary by browser and installed math fonts.
 
 ## Feature checks
 
