@@ -1,0 +1,14 @@
+\documentclass{article}
+\usepackage{etoolbox}
+\newtoggle{ready}
+\toggletrue{ready}
+\newcommand{\greeting}{}
+\appto{\greeting}{Hello }
+\appto{\greeting}{world.}
+\begin{document}
+\section*{Etex tools}
+\iftoggle{ready}{The toggle is ready.}{The toggle is off.}
+\ifdef{\section}{A section command exists.}{No section command.}
+\greeting
+\ifnumequal{2+1}{3}{The arithmetic test passes.}{The arithmetic test fails.}
+\end{document}

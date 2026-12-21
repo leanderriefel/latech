@@ -124,7 +124,7 @@ class DocumentMatrixSelfChecks(unittest.TestCase):
             "class-article", "class-report", "class-book", "class-letter",
             "class-proc", "class-minimal", "class-slides", "class-ltxdoc",
             "class-ltxguide", "class-ltnews", "class-article-options",
-            "class-amsart",
+            "class-amsart", "class-amsbook", "class-amsproc",
         } <= base_classes)
         for case in manifest["cases"]:
             if case["group"] == "base-class":
@@ -147,6 +147,13 @@ class DocumentMatrixSelfChecks(unittest.TestCase):
             "package-dcolumn", "package-enumerate", "package-float",
             "package-indentfirst", "package-lscape", "package-makecell",
             "package-multirow", "package-shortvrb", "package-trig",
+            "package-theorem", "package-xspace", "package-fix-cm",
+            "package-ifthen", "package-upref", "package-etoolbox",
+            "package-parskip", "package-setspace", "package-fancyvrb",
+            "package-listings", "package-titlesec", "package-tocloft",
+            "package-subcaption", "package-cleveref",
+            "package-threeparttable", "package-xurl", "package-braket",
+            "package-appendix",
         } <= packages)
         for package_id in (
             "package-multicol", "package-tabularx", "package-verbatim",
@@ -158,6 +165,13 @@ class DocumentMatrixSelfChecks(unittest.TestCase):
             "package-dcolumn", "package-enumerate", "package-float",
             "package-indentfirst", "package-lscape", "package-makecell",
             "package-multirow", "package-shortvrb", "package-trig",
+            "package-theorem", "package-xspace", "package-fix-cm",
+            "package-ifthen", "package-upref", "package-etoolbox",
+            "package-parskip", "package-setspace", "package-fancyvrb",
+            "package-listings", "package-titlesec", "package-tocloft",
+            "package-subcaption", "package-cleveref",
+            "package-threeparttable", "package-xurl", "package-braket",
+            "package-appendix",
         ):
             case = next(case for case in manifest["cases"] if case["id"] == package_id)
             self.assertEqual(case["profile"], "build")

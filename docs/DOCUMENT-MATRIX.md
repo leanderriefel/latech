@@ -138,23 +138,27 @@ link, font and render observation stays identical.
 
 ## Current coverage and limits
 
-The tracked manifest contains 72 cases:
+The tracked manifest contains 92 cases:
 
 - 15 real documents from `examples/`: a multi-file research article, microtype
   note, REVTeX paper, Elsevier preprint, ACM paper, PGFPlots article, Beamer
   deck, standalone TikZ graph, source-latex main, footnotes, alignments, 13-page
   book, itemize, dvips color and dvips xcolor examples.
-- 12 class cases: the ten installed base classes `article`, `report`, `book`,
+- 14 class cases: the ten installed base classes `article`, `report`, `book`,
   `letter`, `proc`, `minimal`, `slides`, `ltxdoc`, `ltxguide` and `ltnews`,
-  an `amsart` AMS article class case with title, abstract, section and theorem,
-  plus an `article` option case using 11-point two-column letter layout.
-- 37 package families: AMS math and symbols, `afterpage`, `alltt`, `amsthm`,
-  `array`, Babel English, `bm`, Booktabs with `siunitx` in `lr` and `S`
-  columns, `calc`, `caption`, `color`, `colortbl`, `dcolumn`, `enumerate`,
-  `enumitem`, `fancyhdr`, `float`, `geometry`, `graphicx` with a local PNG,
-  `hhline`, `hyperref`, `indentfirst`, LaTeX lab metadata and table modules,
-  `longtable`, `lscape`, `makecell`, `multicol`, `multirow`, `rotating`,
-  `shortvrb`, `tabularx`, `trig`, `url`, `varioref`, `verbatim` and `xcolor`.
+  `amsart`, `amsbook` and `amsproc` AMS class cases covering article, book and
+  proceedings layouts with titles, abstracts, sections and theorems, plus an
+  `article` option case using 11-point two-column letter layout.
+- 55 package families (56 cases): AMS math and symbols, `afterpage`, `alltt`,
+  `amsthm`, `appendix`, `array`, Babel English, `bm`, Booktabs with `siunitx`
+  in `lr` and `S` columns, `braket`, `calc`, `caption`, `cleveref`, `color`,
+  `colortbl`, `dcolumn`, `enumerate`, `enumitem`, `etoolbox`, `fancyhdr`,
+  `fancyvrb`, `fix-cm`, `float`, `geometry`, `graphicx` with a local PNG,
+  `hhline`, `hyperref`, `ifthen`, `indentfirst`, LaTeX lab metadata and table
+  modules, `listings`, `longtable`, `lscape`, `makecell`, `multicol`,
+  `multirow`, `parskip`, `rotating`, `setspace`, `shortvrb`, `subcaption`,
+  `tabularx`, `theorem`, `threeparttable`, `titlesec`, `tocloft`, `trig`,
+  `upref`, `url`, `varioref`, `verbatim`, `xcolor`, `xspace` and `xurl`.
 - 5 native compiler documents covering a hello document, the two-page article
   profile, a multi-file project, a custom class with local packages and
   mathematics.

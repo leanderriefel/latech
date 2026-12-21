@@ -572,6 +572,48 @@
       "reference": {"engine": "pdflatex", "passes": 2}
     },
     {
+      "id": "class-amsbook",
+      "group": "base-class",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/class-amsbook.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "AMS book class with title page, abstract, chapter, section and theorem.",
+      "expect": {
+        "exit": 0,
+        "pages": 3,
+        "text": [
+          "A short AMS book",
+          "Abstract.",
+          "This paragraph introduces the AMS book layout.",
+          "Every bounded sequence has a convergent subsequence."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "class-amsproc",
+      "group": "base-class",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/class-amsproc.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "AMS proceedings class with title, abstract, section and theorem.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "A short AMS proceedings paper",
+          "Abstract.",
+          "This paragraph introduces the AMS proceedings layout.",
+          "Every bounded sequence has a convergent subsequence."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
       "id": "package-amsmath",
       "group": "package",
       "profile": "build",
@@ -1337,6 +1379,375 @@
           "sine of thirty degrees is 0.49998",
           "cosine is 0.86601",
           "tangent of forty five degrees is 1.0."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-theorem",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-theorem.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Theorem package break-style theorem with custom header and body fonts.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Theorem package",
+          "Claim 1 (Bounded claim)",
+          "Every finite set has a maximal element.",
+          "The claim uses the break style from the theorem package."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-xspace",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-xspace.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Xspace package context-dependent spacing after a macro.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Xspace spacing",
+          "The Matrix is useful here.",
+          "The Matrix, in a list, and Matrix."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-fix-cm",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-fix-cm.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Fix-cm package scalable Computer Modern at an arbitrary font size.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Fixed Computer Modern",
+          "A scalable serif line at seventeen points.",
+          "Normal text resumes at twelve points."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-ifthen",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-ifthen.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Ifthen package conditional tests and whiledo counter loop.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Conditional tests",
+          "The count is greater than one.",
+          "Count 3. Count 4. Count 5.",
+          "The loop has finished."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-upref",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-upref.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Upref package upright cross references in text and math.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Upright references",
+          "The reference to this section is 1.",
+          "In math the reference is upright: x = 1."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-etoolbox",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-etoolbox.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Etoolbox package toggles, command existence tests and macro appends.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Etex tools",
+          "The toggle is ready.",
+          "A section command exists.",
+          "Hello world.",
+          "The arithmetic test passes."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-parskip",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-parskip.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Parskip package paragraph spacing with three paragraphs.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Paragraph spacing",
+          "The parskip package sets paragraph spacing instead of indentation.",
+          "A third paragraph closes the sample."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-setspace",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-setspace.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Setspace package double and single line-spacing environments.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Line spacing",
+          "A double-spaced paragraph for line spacing.",
+          "Return to single spacing here."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-fancyvrb",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-fancyvrb.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Fancyvrb framed Verbatim block with line numbers.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Fancy verbatim",
+          "alpha = 1",
+          "beta = alpha + 2",
+          "After the block."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-listings",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-listings.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Listings package framed monospaced code block.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Code listing",
+          "int sum = 0;",
+          "for (int i = 0; i < 4; ++i) sum += i;",
+          "After the listing."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-titlesec",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-titlesec.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Titlesec package custom section format and spacing.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Styled heading",
+          "Body text after the styled heading.",
+          "Subheading",
+          "More text follows the subheading."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-tocloft",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-tocloft.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Tocloft package styled table of contents with dotted leaders over two pages.",
+      "expect": {
+        "exit": 0,
+        "pages": 2,
+        "text": [
+          "Contents",
+          "First section",
+          "Text in the first section.",
+          "More text in the subsection."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-subcaption",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-subcaption.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Subcaption package two subfigures with captions inside a figure.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Subfigures",
+          "(a) Left panel",
+          "(b) Right panel",
+          "Figure 1: Two panels"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-cleveref",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-cleveref.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Cleveref package lowercase and capitalised cross references.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Introduction",
+          "We discuss section 1 and Section 1.",
+          "The details appear in section 1.1."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-threeparttable",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-threeparttable.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Threeparttable package table caption, body and table notes.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Table notes",
+          "Table 1: Measured values",
+          "Alpha 1",
+          "Values are in arbitrary units."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-xurl",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-xurl.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Xurl package extended URL breaking for a long web address.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Breakable URLs",
+          "https://example.org/a/long/path/segment?query=value"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-braket",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-braket.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Braket package expanding bra-ket and set notation.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Bra-ket notation",
+          "The angle brackets expand around the expression."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-appendix",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-appendix.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Appendix package appendices environment with lettered appendix section.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Main section",
+          "Main text before the appendices.",
+          "First appendix",
+          "Appendix text follows."
         ],
         "geometry": {"page_size_pt": [612.0, 792.0]},
         "fonts_embedded": true

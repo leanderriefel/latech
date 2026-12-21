@@ -1,0 +1,10 @@
+\documentclass{article}
+\usepackage{ifthen}
+\newcounter{count}
+\setcounter{count}{2}
+\begin{document}
+\section*{Conditional tests}
+\ifthenelse{\value{count} > 1}{The count is greater than one.}{The count is small.}
+\whiledo{\value{count} < 5}{\stepcounter{count}Count \thecount. }
+The loop has finished.
+\end{document}
