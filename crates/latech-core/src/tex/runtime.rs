@@ -542,8 +542,10 @@ impl TexEngine<'_> {
     /// of a formula and uses the digit `0` for an improper
     /// alphabetic constant. Before an outer display alignment, it can
     /// close explicit groups and discard a preceding formula. It can recover
-    /// a missing box number in `\setbox`, an improper `\setbox` or missing
-    /// `$$` after a display alignment, and `\eqno` or `\leqno` outside math.
+    /// a missing box number in `\setbox`, an improper `\setbox`, a missing or
+    /// invalid box specification for `\setbox`, `\shipout`, shifts and
+    /// leaders, or missing `$$` after a display alignment, and `\eqno` or
+    /// `\leqno` outside math.
     /// It substitutes a null delimiter for a missing one and ignores an
     /// unmatched `\right` or `\middle` in the outer math list.
     /// It inserts missing math group terminators, repairs malformed alignment

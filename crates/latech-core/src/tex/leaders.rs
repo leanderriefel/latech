@@ -1,5 +1,5 @@
 //! TeX leader glue and its shared integer shipout placement.
-use super::boxes::{BoxContext, BoxKind, BoxNode, Command, GlueKind, TexBox};
+use super::boxes::{BoxContext, BoxKind, BoxNode, BoxSpec, Command, GlueKind, TexBox};
 use super::dimensions::RegisterKind;
 use super::{Primitive, TexEngine, TexToken};
 use crate::{CompileError, Origin};
@@ -164,30 +164,16 @@ impl TexEngine<'_> {
                     origin,
                 }
             }
-            Some(Primitive::Box(
-                Command::Hbox
-                | Command::Vbox
-                | Command::Vtop
-                | Command::Vsplit
-                | Command::Box
-                | Command::Copy
-                | Command::Lastbox,
-            )) => {
-                let Some((value, shift)) =
-                    self.read_box_specification(token, BoxContext::Leaders(kind))?
-                else {
-                    // A void box never reaches box_end's glue scan. Its following
-                    // token remains available to the ordinary command loop.
-                    return Ok(());
-                };
-                debug_assert_eq!(shift, 0);
-                LeaderBody::Box(value)
-            }
-            _ => {
-                return Err(self
-                    .source_map
-                    .error(token.origin, "leaders require a box or rule"));
-            }
+            _ => match self.read_box_specification(token, BoxContext::Leaders(kind))? {
+                BoxSpec::Value(value, shift) => {
+                    debug_assert_eq!(shift, 0);
+                    LeaderBody::Box(value)
+                }
+                // A void box never reaches box_end's glue scan. An invalid
+                // specification is replayed after the diagnostic. In both cases
+                // the following token remains available to the ordinary loop.
+                BoxSpec::Void | BoxSpec::Missing => return Ok(()),
+            },
         };
         let token = self.next_leader_operand(origin)?;
         let horizontal = self.in_source_math()

@@ -66,7 +66,7 @@ match; font metrics, line breaking, margins, and other renderer details differ.
 | String/file utilities | `\strcmp` and `\pdfstrcmp` compare expanded strings. `\filesize` and `\pdffilesize` query file byte lengths. `\mdfivesum` and `\pdfmdfivesum` hash expanded strings or raw file bytes. With pdfTeX compatibility, `\pdfescapestring`, `\pdfescapename`, `\pdfescapehex` and `\pdfunescapehex` convert expanded token lists to escaped bytes. |
 | Fonts | `\font` with design size / `at` / `scaled`, stable font tokens, scoped selectors, `\fontname`, `\fontdimen`, `\hyphenchar`, `\skewchar`, and scoped defaults; native TFM loading and exact TeX fixed-point scaling; `\iffontchar` and `\fontcharwd` / `\fontcharht` / `\fontchardp` / `\fontcharic` inspect source TFM characters |
 | Source math | Scoped family fonts, inline/display groups and hooks, paragraph/display continuation, equation numbers, encoded atoms, styles, mu spacing, scripts, TFM math ligatures/kerns, operators/limits, all six infix fractions, radicals, math accents, scoped left/right/middle fences, variable delimiter chains/recipes, shifted boxed fields, all four executed math-choice bodies and axis-centered internal vertical lists; remaining constructs reject explicitly |
-| Boxes | Scoped `\setbox`, `\newbox`, destructive `\box`, independent-header `\copy`, `\wd`/`\ht`/`\dp` and box conditions; restricted `\hbox`/`\vbox`/`\vtop`, natural / `to` / `spread` packing |
+| Boxes | Scoped `\setbox`, `\newbox`, destructive `\box`, independent-header `\copy`, `\wd`/`\ht`/`\dp` and box conditions; restricted `\hbox`/`\vbox`/`\vtop`, natural / `to` / `spread` packing; canonical strict/recovered box-specification diagnostics |
 | Lists | Rules with running dimensions, kerns, finite/infinite glue, shifts, unpacking, `\lastbox`, vertical baseline glue / `\prevdepth`; horizontal spacefactor / sfcode, italic correction, TFM ligatures/kerns and `\noboundary`, with `\special` and `\noboundary` math-list behavior |
 | Box hooks | Scoped `\everyhbox` / `\everyvbox` token registers execute inside the new box's group and retain source/catcode identity |
 | Vertical splitting | `\vsplit` selects glue/kern/penalty breaks, packs to the requested height, prunes the remainder and inserts `\splittopskip`; `\splitmaxdepth` limits the returned depth. `\savingvdiscards` retains discarded material for `\pagediscards` and `\splitdiscards` |
@@ -545,6 +545,14 @@ horizontal boxes insert the missing closing brace during recovery and report
 Improper leader glue, `\vsplit` of a horizontal box, incompatible unboxing in
 math, and outer-page `\lastbox`, `\unskip`, `\unkern`, or `\unpenalty` removals
 use their canonical TeX messages in strict jobs as well as recovered ones.
+A required box specification after `\setbox<index>=` or `\shipout`, after a box
+adjustment dimension (`\raise`, `\lower`, `\moveleft`, `\moveright`), or as
+the first operand of `\leaders`, `\cleaders`, or `\xleaders` reports TeX's
+`A <box> was supposed to be here`. These scanners skip `\relax` and temporary
+relaxation tokens; nested box adjustments are not box specifications. Strict
+jobs stop with that diagnostic. Recovery replays the offending token, aborts
+only that assignment, shipout, leader or shift, and preserves the previous box
+register value; a pending `\afterassignment` still runs.
 
 The page builder reports a horizontal box in an insertion class and
 discards it. It reports infinite shrink on an insertion class's `\skip` and

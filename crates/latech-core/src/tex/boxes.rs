@@ -33,6 +33,12 @@ pub(super) enum BoxContext {
     Shift { horizontal: bool, amount: i64 },
 }
 
+pub(super) enum BoxSpec {
+    Value(Rc<TexBox>, i64),
+    Void,
+    Missing,
+}
+
 const UNITY: i64 = 65_536;
 const MAX_REGISTER: u16 = 32_767;
 // Recursive restricted-list execution must also remain safe on Windows' default
@@ -757,6 +763,19 @@ impl Command {
 
     pub(super) fn executable(self) -> bool {
         !self.conditional()
+    }
+
+    pub(super) fn box_specification(self) -> bool {
+        matches!(
+            self,
+            Self::Hbox
+                | Self::Vbox
+                | Self::Vtop
+                | Self::Vsplit
+                | Self::Box
+                | Self::Copy
+                | Self::Lastbox
+        )
     }
 
     pub(super) fn conditional(self) -> bool {
@@ -1651,25 +1670,8 @@ impl TexEngine<'_> {
                     return self.complete_assignment();
                 }
                 let token = self
-                    .next_nonspace_expanded()?
+                    .next_nonspace_nonrelax()?
                     .ok_or_else(|| self.source_map.error(origin, "missing box after setbox"))?;
-                if !matches!(
-                    self.primitive_meaning(token.kind),
-                    Some(Primitive::Box(
-                        Command::Hbox
-                            | Command::Vbox
-                            | Command::Vtop
-                            | Command::Vsplit
-                            | Command::Box
-                            | Command::Copy
-                            | Command::Lastbox
-                    ))
-                ) {
-                    return Err(self.source_map.error(
-                        token.origin,
-                        "setbox requires hbox, vbox, vtop, vsplit, box, copy, or lastbox",
-                    ));
-                }
                 // prefixed_command completes a constructed box at its opening,
                 // before everybox/body execution. Copy/extraction completes here.
                 let previous_context = self.callbacks.box_assignment;
@@ -1683,13 +1685,14 @@ impl TexEngine<'_> {
                 );
                 let unopened = self.callbacks.box_assignment;
                 self.callbacks.box_assignment = previous_context;
-                let value = value?;
-                if value.as_ref().is_some_and(|(_, shift)| *shift != 0) {
-                    return Err(self
-                        .source_map
-                        .error(origin, "setbox does not accept a shifted box"));
+                match value? {
+                    BoxSpec::Value(value, shift) => {
+                        debug_assert_eq!(shift, 0, "box specification cannot be shifted");
+                        self.assign_box(index, Some(value), global, origin)?;
+                    }
+                    BoxSpec::Void => self.assign_box(index, None, global, origin)?,
+                    BoxSpec::Missing => {}
                 }
-                self.assign_box(index, value.map(|(value, _)| value), global, origin)?;
                 if unopened {
                     self.complete_assignment()?;
                 }
@@ -1901,17 +1904,18 @@ impl TexEngine<'_> {
         &mut self,
         token: TexToken,
         context: BoxContext,
-    ) -> Result<Option<(Rc<TexBox>, i64)>, CompileError> {
+    ) -> Result<BoxSpec, CompileError> {
         let command = match self.primitive_meaning(token.kind) {
-            Some(Primitive::Box(command)) => command,
+            Some(Primitive::Box(command)) if command.box_specification() => command,
             _ => {
-                return Err(self.source_map.error(
-                    token.origin,
-                    "expected hbox, vbox, vtop, vsplit, box, copy, or shifted box",
-                ));
+                self.recover_box_specification(token)?;
+                return Ok(BoxSpec::Missing);
             }
         };
-        self.read_box_command(command, token.origin, context)
+        match self.read_box_command(command, token.origin, context)? {
+            Some((value, shift)) => Ok(BoxSpec::Value(value, shift)),
+            None => Ok(BoxSpec::Void),
+        }
     }
 
     fn read_box_command(
@@ -2014,42 +2018,26 @@ impl TexEngine<'_> {
                 }
                 let amount = self.read_dimension(origin)?;
                 let next = self
-                    .next_nonspace_expanded()?
+                    .next_nonspace_nonrelax()?
                     .ok_or_else(|| self.source_map.error(origin, "missing shifted box"))?;
-                if !matches!(
-                    self.primitive_meaning(next.kind),
-                    Some(Primitive::Box(
-                        Command::Hbox
-                            | Command::Vbox
-                            | Command::Vtop
-                            | Command::Vsplit
-                            | Command::Box
-                            | Command::Copy
-                            | Command::Lastbox
-                    ))
-                ) {
-                    return Err(self
-                        .source_map
-                        .error(next.origin, "shift requires a box specification"));
-                }
                 let shift = if matches!(command, Command::Raise | Command::Moveleft) {
                     -amount
                 } else {
                     amount
                 };
-                let value = self.read_box_specification(
+                match self.read_box_specification(
                     next,
                     BoxContext::Shift {
                         horizontal,
                         amount: shift,
                     },
-                )?;
-                value
-                    .map(|(value, previous)| {
-                        self.box_sum(previous, shift, origin)
-                            .map(|shift| (value, shift))
-                    })
-                    .transpose()
+                )? {
+                    BoxSpec::Value(value, previous) => {
+                        let shift = self.box_sum(previous, shift, origin)?;
+                        Ok(Some((value, shift)))
+                    }
+                    BoxSpec::Void | BoxSpec::Missing => Ok(None),
+                }
             }
             _ => Err(self
                 .source_map

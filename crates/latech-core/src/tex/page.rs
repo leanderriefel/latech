@@ -644,16 +644,12 @@ impl TexEngine<'_> {
             }
             Command::Shipout => {
                 let next = self
-                    .next_nonspace_expanded()?
+                    .next_nonspace_nonrelax()?
                     .ok_or_else(|| self.source_map.error(origin, "missing box after shipout"))?;
-                if let Some((value, shift)) =
+                if let boxes::BoxSpec::Value(value, shift) =
                     self.read_box_specification(next, boxes::BoxContext::Shipout)?
                 {
-                    if shift != 0 {
-                        return Err(self
-                            .source_map
-                            .error(origin, "shipout requires an unshifted box"));
-                    }
+                    debug_assert_eq!(shift, 0, "box specification cannot be shifted");
                     self.ship_source_box(value, origin)?;
                 }
                 Ok(())

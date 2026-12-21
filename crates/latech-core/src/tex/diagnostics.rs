@@ -1961,6 +1961,31 @@ impl TexEngine<'_> {
         )
     }
 
+    pub(super) fn recover_box_specification(
+        &mut self,
+        token: TexToken,
+    ) -> Result<(), CompileError> {
+        let Some(recovery) = self.runtime.active_error_recovery() else {
+            return Err(self
+                .source_map
+                .error(token.origin, "A <box> was supposed to be here"));
+        };
+        self.unread(token);
+        self.diagnostic_frame = None;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: "A <box> was supposed to be here".into(),
+                help: concat!(
+                    "I was expecting to see \\hbox or \\vbox or \\copy or \\box or\n",
+                    "something like that. So you might find something missing in\n",
+                    "your output. But keep trying; you can fix this later.",
+                ),
+            },
+            recovery,
+            token.origin,
+        )
+    }
+
     pub(super) fn recover_improper_leaders(&mut self, token: TexToken) -> Result<(), CompileError> {
         let message = "Leaders not followed by proper glue";
         let Some(recovery) = self.runtime.active_error_recovery() else {
