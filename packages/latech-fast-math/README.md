@@ -396,7 +396,15 @@ rejected before the predicate runs.
   the end of the input. This also applies after outer macro expansion, so
   `\def\a{\,}\text{\url{\a %c` + newline + `x}}` renders
   `\kern+.1667em\relaxx`. A percent comment without a terminating line feed in
-  such a scanned position rejects like KaTeX. A macro that expands directly to
+  such a scanned position rejects like KaTeX. Comments inside a macro
+  parameter argument are removed while the argument is scanned, and whitespace
+  after the comment newline becomes one space token in the argument, collapsing
+  with adjacent whitespace. For example,
+  `\def\u#1{\url{#1}}\u{a%c` + newline + ` b}` renders URL `a b`; CRLF,
+  repeated spaces and tabs, trailing spaces, text arguments, `\href` targets,
+  and `\includegraphics` sources preserve the same space token. Leading
+  whitespace after a comment newline at the very start of a macro parameter
+  remains dropped for frozen compatibility. A macro that expands directly to
   `\url`, `\href`, or `\includegraphics` scans its braced URL argument with
   `%` active just as the literal command does. For example,
   `\def\u{\url}\u{a%c` + newline + `b}` renders the URL `a%c b`, including
@@ -404,14 +412,21 @@ rejected before the predicate runs.
   nested macro aliases; `\href` first arguments and `\includegraphics` sources
   follow the same rule. When the alias appears inside an argument KaTeX scans
   as raw tokens, the enclosing scan still removes comments before the alias
-  expands, matching KaTeX. An unbraced URL argument can start with `%` after
+  expands, matching KaTeX. Comments are also removed before a following
+  control word in pre-scanned command arguments, so
+  `\frac{\url%c` + newline + `\alpha}{2}`, `\text{\url%c` + newline + `\alpha}`,
+  and `\boxed{\url%c` + newline + `\alpha}` render the URL `\alpha` across
+  fractions, indexed radicals, fonts, operators, colors, stacks, and styled
+  text. An unbraced URL argument can start with `%` after
   optional whitespace; that single `%` token becomes the URL and the rest of
   the line continues normally. For example, `\url%c` + newline + `a` emits a
   `%` URL followed by `c` and `a`, `\href%c` + newline + `a{b}` keeps `c` as
   the link body, `\url%` emits a `%` URL, and macro aliases such as
   `\def\u{\url}\u%c` + newline + `a` follow the same rule. In an argument
   KaTeX scans as raw tokens, comments are still removed before the URL
-  argument is read, so `\text{\url%c` + newline + `a}` renders the URL `a`.
+  argument is read, so `\text{\url%c` + newline + `a}` renders the URL `a`;
+  primitive unscanned groups such as `\sqrt{\url%c` + newline + `\alpha}` keep
+  the literal `%` URL and the following tokens as in KaTeX.
 - Literal `\url`, `\href`, and `\includegraphics` commands written inside a
   macro definition body are lexed with normal category codes while the
   definition is read. A `%` inside the stored body starts a comment even when
@@ -1389,17 +1404,21 @@ KaTeX for unbraced `\raisebox` sizes and `\genfrac` thicknesses, including
 nested and trailing-token definitions such as
 `\def\a{1ptx}\raisebox\a\a{x}`, `\def\b{2em}\def\a{1ptx}\raisebox\a\b{x}`,
 `\def\a{1ptx}\genfrac{(}{)}\a\a{0}{a}{b}`, and
-`\def\a{1pt\relax}\raisebox\a\a{x}`. Comments end only at a line feed, so
-carriage returns inside comments follow KaTeX across math, text, definitions,
-arguments, sizes, tables, colors, and URL scans. Adjacent macro-expanded URL
-commands that keep separate `mtext` nodes for frozen differential
-compatibility, URL `%` comments inside macro parameter arguments or before a
-control word in a pre-scanned command argument, some unbraced
-`\includegraphics` URL forms, spacing-macro expansions inside unbraced size
-macro bodies such as `\def\a{1pt\,}\raisebox\a\a{x}`, and other arbitrary
-expansion interactions beyond the documented controls remain outside the
-documented subset. Native MathML spacing and glyph metrics can vary by browser
-and installed math fonts.
+`\def\a{1pt\relax}\raisebox\a\a{x}`. Percent comments inside macro parameter
+arguments preserve the whitespace after the comment newline, so
+`\def\u#1{\url{#1}}\u{a%c` + newline + ` b}` renders `a b`, and comments before
+a control word in pre-scanned command arguments are removed, so
+`\frac{\url%c` + newline + `\alpha}{2}` renders URL `\alpha`. Comments end only
+at a line feed, so carriage returns inside comments follow KaTeX across math,
+text, definitions, arguments, sizes, tables, colors, and URL scans. Adjacent
+macro-expanded URL commands that keep separate `mtext` nodes for frozen
+differential compatibility, leading comment whitespace at the start of macro
+parameters, trailing text after an unbraced control-word URL argument in text
+mode, some unbraced `\includegraphics` URL forms, spacing-macro expansions
+inside unbraced size macro bodies such as
+`\def\a{1pt\,}\raisebox\a\a{x}`, and other arbitrary expansion interactions
+beyond the documented controls remain outside the documented subset. Native
+MathML spacing and glyph metrics can vary by browser and installed math fonts.
 
 ## Feature checks
 

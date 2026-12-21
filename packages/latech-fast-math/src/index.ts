@@ -2064,6 +2064,8 @@ type MacroToken = {
   rawWhitespace?: string;
   commentWhitespace?: string;
   commentWhitespacePosition?: number;
+  urlCommentEnd?: number;
+  urlCommentNewline?: boolean;
   fromExpansion?: boolean;
   rawEnd?: boolean;
   comment?: string;
@@ -2674,6 +2676,32 @@ function macroTokens(source: string, trackUrls = true): MacroToken[] {
       tokens.push(commentToken);
       continue;
     }
+    if (code === Code.Percent) {
+      // Keep the literal URL token while recording the comment line range for pre-scanned arguments.
+      const token: MacroToken = { text: "%", position };
+      let lineEnd = position + 1;
+      while (lineEnd < length && source.charCodeAt(lineEnd) !== Code.LineFeed) lineEnd++;
+      if (lineEnd < length) {
+        lineEnd++;
+        token.urlCommentNewline = true;
+        let tailEnd = lineEnd;
+        while (tailEnd < length && (source.charCodeAt(tailEnd) === Code.Space || source.charCodeAt(tailEnd) === Code.Tab)) {
+          tailEnd++;
+        }
+        token.urlCommentEnd = tailEnd;
+        if (tailEnd > lineEnd) {
+          token.commentWhitespace = source.slice(lineEnd, tailEnd);
+          token.commentWhitespacePosition = lineEnd;
+        }
+      } else {
+        token.urlCommentEnd = length;
+      }
+      skipSpace = false;
+      tokens.push(token);
+      trackToken("%");
+      end++;
+      continue;
+    }
     if (code === Code.Space || code === Code.Tab || code === Code.LineFeed || code === Code.CarriageReturn) {
       do {
         end++;
@@ -2682,7 +2710,7 @@ function macroTokens(source: string, trackUrls = true): MacroToken[] {
         source.charCodeAt(end) === Code.LineFeed || source.charCodeAt(end) === Code.CarriageReturn
       );
       if (!skipSpace) {
-        const token: MacroToken = { text: " ", position };
+        const token: MacroToken = { text: " ", position, end };
         if (trackUrls && urlDepth > 0) token.rawWhitespace = source.slice(position, end);
         tokens.push(token);
       }
@@ -2904,6 +2932,72 @@ class MacroExpander {
   private dropComments(): void {
     const pending = this.pending;
     while (pending.length && pending[pending.length - 1]!.comment !== undefined) pending.pop();
+  }
+
+  // KaTeX consumes URL percent lines as comments when an outer argument group was scanned first.
+  private stripUrlPercentComment(): boolean {
+    const pending = this.pending;
+    const top = pending[pending.length - 1];
+    if (top === undefined || top.comment !== undefined || top.urlCommentEnd === undefined ||
+      top.urlCommentNewline !== true) return false;
+    pending.pop();
+    const end = top.urlCommentEnd;
+    let remainder: MacroToken | undefined;
+    while (pending.length) {
+      const next = pending[pending.length - 1]!;
+      if (next.position >= end) break;
+      if (next.comment === undefined && next.text === " " && next.end !== undefined && next.end > end) {
+        pending.pop();
+        remainder = { text: " ", position: end, end: next.end, rawWhitespace: this.source.slice(end, next.end) };
+        break;
+      }
+      pending.pop();
+    }
+    const tailStart = top.commentWhitespacePosition;
+    if (top.commentWhitespace !== undefined && tailStart !== undefined) {
+      if (remainder !== undefined) {
+        const remainderEnd = remainder.end ?? end;
+        pending.push({
+          text: " ",
+          position: tailStart,
+          end: remainderEnd,
+          rawWhitespace: this.source.slice(tailStart, remainderEnd),
+        });
+      } else {
+        pending.push({
+          text: " ",
+          position: tailStart,
+          end: tailStart + top.commentWhitespace.length,
+          rawWhitespace: top.commentWhitespace,
+        });
+      }
+    } else if (remainder !== undefined) {
+      pending.push(remainder);
+    }
+    return true;
+  }
+
+  // KaTeX scans macro arguments with normal comment rules, keeping newline-following whitespace.
+  private preserveDelimitedComments(argument: MacroToken[]): void {
+    const pending = this.pending;
+    const spaces: MacroToken[] = [];
+    while (pending.length) {
+      const top = pending[pending.length - 1]!;
+      if (top.comment === undefined) break;
+      pending.pop();
+      if (top.commentWhitespace !== undefined && top.commentWhitespacePosition !== undefined) {
+        if (argument.length > 0) {
+          const space = this.commentTailSpace(top);
+          if (space !== undefined) spaces.push(space);
+        }
+      } else if (argument.length === 0) {
+        const next = pending[pending.length - 1];
+        if (next !== undefined && next.comment === undefined && next.text === " " && next.end !== undefined) {
+          pending.pop();
+        }
+      }
+    }
+    for (let i = spaces.length - 1; i >= 0; i--) pending.push(spaces[i]!);
   }
 
   private take(): MacroToken {
@@ -3136,6 +3230,8 @@ class MacroExpander {
     let units = 0;
     const single = delimiter.length === 1 ? delimiter[0] : undefined;
     for (;;) {
+      this.preserveDelimitedComments(argument);
+      if (!this.inUrlContent()) this.stripUrlPercentComment();
       if (!depth && single === undefined && this.matches(delimiter)) break;
       const token = this.take();
       if (depth === 0) {
@@ -4325,26 +4421,40 @@ class MacroExpander {
     }
   }
 
+  private commentTailSpace(top: MacroToken): MacroToken | undefined {
+    if (top.commentWhitespace === undefined || top.commentWhitespacePosition === undefined) return undefined;
+    const tailStart = top.commentWhitespacePosition;
+    let tailEnd = tailStart + top.commentWhitespace.length;
+    const next = this.pending[this.pending.length - 1];
+    if (next !== undefined && next.comment === undefined && next.text === " " && next.end !== undefined) {
+      this.pending.pop();
+      tailEnd = next.end;
+    }
+    return {
+      text: " ",
+      position: tailStart,
+      end: tailEnd,
+      rawWhitespace: this.source.slice(tailStart, tailEnd),
+    };
+  }
+
   // KaTeX preserves whitespace after a comment newline while scanning argument groups.
   private expandCommentTails(): void {
     const pending = this.pending;
+    const spaces: MacroToken[] = [];
     while (pending.length) {
       const top = pending[pending.length - 1]!;
       if (top.comment === undefined) break;
       pending.pop();
-      if (top.commentWhitespace !== undefined) {
-        pending.push({
-          text: " ",
-          position: top.commentWhitespacePosition ?? top.position,
-          rawWhitespace: top.commentWhitespace,
-        });
-      }
+      const space = this.commentTailSpace(top);
+      if (space !== undefined) spaces.push(space);
     }
+    for (let i = spaces.length - 1; i >= 0; i--) pending.push(spaces[i]!);
   }
 
   private copyGroup(
     tokens: MacroToken[], end: "]" | "}", scoped = false, boundary = false, sentinel = false,
-    rejectNoexpandBoundary = false, urlArgument = false,
+    rejectNoexpandBoundary = false, urlArgument = false, stripUrlPercents = false,
   ): void {
     const opening = this.take();
     const openToken: MacroToken = { ...opening };
@@ -4357,7 +4467,10 @@ class MacroExpander {
     let depth = 0;
     for (;;) {
       if (urlArgument) this.restoreUrlComments();
-      else this.expandCommentTails();
+      else {
+        if (stripUrlPercents) this.stripUrlPercentComment();
+        this.expandCommentTails();
+      }
       const token = this.take();
       this.charge(token.text.length, token.position);
       if (!depth && token.text === end) {
@@ -4491,7 +4604,8 @@ class MacroExpander {
         (control === "\\href" && i === 0);
       const openIndex = tokens.length;
       this.copyGroup(tokens, "}", false, i + 1 === count && preservesBoundary, scannedArgument,
-        rejectNoexpandBoundary, urlArgument);
+        rejectNoexpandBoundary, urlArgument,
+        !urlArgument && (scannedArgument || control === "\\boxed" || control === "\\substack"));
       if (control === "\\boxed" || control === "\\substack") {
         tokens[openIndex]!.urlCommentScan = true;
       }
@@ -4686,6 +4800,27 @@ class MacroExpander {
     }
     if (index < 0) return;
     const top = pending[index]!;
+    const stripContext = !this.inUrlContent() && this.scopeDepth > 0 &&
+      this.scopeUrlStrip[this.scopeDepth] === true;
+    if (stripContext) {
+      if (top.comment !== undefined && top.comment.charCodeAt(0) === Code.Percent) {
+        pending.length = index;
+        if (top.commentWhitespace !== undefined) {
+          pending.push({
+            text: " ",
+            position: top.commentWhitespacePosition ?? top.position,
+            rawWhitespace: top.commentWhitespace,
+          });
+        }
+        return;
+      }
+      if (top.comment === undefined && top.urlCommentEnd !== undefined) {
+        if (top.urlCommentNewline !== true) return;
+        pending.length = index + 1;
+        while (this.stripUrlPercentComment()) { /* stripped */ }
+        return;
+      }
+    }
     if (top.comment === undefined || top.fromExpansion === true ||
       top.comment.charCodeAt(0) !== Code.Percent) return;
     const comment = top.comment;
@@ -4738,7 +4873,7 @@ class MacroExpander {
     if (control === "\\operatorname" && this.peek() === "*") {
       tokens.push(this.take());
     } else if ((control === "\\sqrt" || control === "\\smash" || arrow) && this.peek() === "[") {
-      this.copyGroup(tokens, "]", arrow);
+      this.copyGroup(tokens, "]", arrow, false, false, false, false, true);
     } else if (control === "\\sqrt") {
       return;
     }

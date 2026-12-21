@@ -4398,6 +4398,56 @@ expectMath("\\def\\u{\\url}\\u %c\n{a%c\nb}",
   "<mrow><mi>a</mi><mi>b</mi></mrow>", TRUST_OPTIONS);
 expectMath("\\let\\u=\\url\\u%c\na",
   '<mtext mathvariant="monospace" href="%">%</mtext><mi>c</mi><mi>a</mi>', TRUST_OPTIONS);
+expectMath("\\def\\u#1{\\url{#1}}\\u{a%c\n b}",
+  '<mtext mathvariant="monospace" href="a b">a\u00a0b</mtext>', TRUST_OPTIONS);
+expectMath("\\def\\u#1{\\url{#1}}\\u{a%c\n  b}",
+  '<mtext mathvariant="monospace" href="a b">a\u00a0b</mtext>', TRUST_OPTIONS);
+expectMath("\\def\\u#1{\\url{#1}}\\u{a%c\r\n b}",
+  '<mtext mathvariant="monospace" href="a b">a\u00a0b</mtext>', TRUST_OPTIONS);
+expectMath("\\def\\u#1{\\url{#1}}\\u{a%c\n b c}",
+  '<mtext mathvariant="monospace" href="a b c">a\u00a0b\u00a0c</mtext>', TRUST_OPTIONS);
+expectMath("\\def\\u#1{\\url{#1}}\\u{a%c\n }",
+  '<mtext mathvariant="monospace" href="a ">a\u00a0</mtext>', TRUST_OPTIONS);
+expectMath("\\def\\u#1{\\url{#1}}\\u{a%c\n {b}}",
+  '<mtext mathvariant="monospace" href="a {b}">a\u00a0{b}</mtext>', TRUST_OPTIONS);
+expectMath("\\def\\u#1{\\href{#1}{x}}\\u{a%c\n b}", '<mi href="a b">x</mi>', TRUST_OPTIONS);
+expectMath("\\def\\u#1{\\includegraphics{#1}}\\u{a%c\n b.png}",
+  '<mglyph alt="a b" height="0.9em" src="a b.png"></mglyph>', TRUST_OPTIONS);
+expectMath("\\def\\f#1{\\text{#1}}\\f{a%c\n b}", "<mtext>a&#160;b</mtext>");
+expectMath("\\frac{\\url%c\n\\alpha}{2}",
+  '<mfrac><mrow><mtext mathvariant="monospace" href="\\alpha">\\alpha</mtext></mrow>' +
+  "<mrow><mn>2</mn></mrow></mfrac>", TRUST_OPTIONS);
+expectMath("\\frac{\\url%c\n \\alpha}{2}",
+  '<mfrac><mrow><mtext mathvariant="monospace" href="\\alpha">\\alpha</mtext></mrow>' +
+  "<mrow><mn>2</mn></mrow></mfrac>", TRUST_OPTIONS);
+expectMath("\\text{\\url%c\n\\alpha}",
+  '<mtext mathvariant="monospace" href="\\alpha">\\alpha</mtext>', TRUST_OPTIONS);
+expectMath("\\boxed{\\url%c\n\\alpha}",
+  '<menclose notation="box"><mstyle scriptlevel="0" displaystyle="true"><mrow>' +
+  '<mtext mathvariant="monospace" href="\\alpha">\\alpha</mtext></mrow></mstyle></menclose>',
+  TRUST_OPTIONS);
+expectMath("\\sqrt[3]{\\url%c\n\\alpha}",
+  '<mroot><mrow><mtext mathvariant="monospace" href="\\alpha">\\alpha</mtext></mrow>' +
+  "<mrow><mn>3</mn></mrow></mroot>", TRUST_OPTIONS);
+expectMath("\\mathrm{\\url%c\n\\alpha}",
+  '<mrow><mtext mathvariant="monospace" href="\\alpha">\\alpha</mtext></mrow>', TRUST_OPTIONS);
+expectMath("\\textcolor{red}{\\url%c\n\\alpha}",
+  '<mstyle mathcolor="red"><mrow><mtext mathvariant="monospace" href="\\alpha">\\alpha</mtext>' +
+  "</mrow></mstyle>", TRUST_OPTIONS);
+expectMath("\\overset{\\url%c\n\\alpha}{x}",
+  '<mi><mover><mo><mi>x</mi></mo><mrow><mtext mathvariant="monospace" href="\\alpha">' +
+  "\\alpha</mtext></mrow></mover></mi>", TRUST_OPTIONS);
+expectMath("\\frac{\\href%c\n\\alpha{x}}{2}",
+  '<mfrac><mrow><mi href="\\alpha">x</mi></mrow><mrow><mn>2</mn></mrow></mfrac>', TRUST_OPTIONS);
+expectMath("\\frac{\\url%c\n\\alpha a}{2}",
+  '<mfrac><mrow><mtext mathvariant="monospace" href="\\alpha">\\alpha</mtext>' +
+  "<mi>a</mi></mrow><mrow><mn>2</mn></mrow></mfrac>", TRUST_OPTIONS);
+expectMath("\\sqrt{\\url%c\n\\alpha}",
+  '<msqrt><mrow><mtext mathvariant="monospace" href="%">%</mtext><mi>c</mi><mi>α</mi>' +
+  "</mrow></msqrt>", TRUST_OPTIONS);
+expectMath("{\\url%c\n\\alpha}",
+  '<mrow><mtext mathvariant="monospace" href="%">%</mtext><mi>c</mi><mi>α</mi></mrow>',
+  TRUST_OPTIONS);
 expectMath(String.raw`\def\a{1ptx}\raisebox\a\a{x}`,
   '<mpadded voffset="1pt"><mstyle scriptlevel="0" displaystyle="false">' +
   "<mtext>x1ptx</mtext></mstyle></mpadded><mrow><mi>x</mi></mrow>");
@@ -10479,11 +10529,80 @@ const urlPercentArgumentParityCases = [];
   }
 }
 
+const urlMacroParameterCommentParityCases = [];
+{
+  const args = [
+    "a%c\n b", "a%c\n  b", "a%c\n\tb", "a%c\r\n b", "a%c\n\n b",
+    "a%c\n \n b", "a%c\n {b}", "a%c\n ", "a%c\n", "a%c\nb", "a%c\n b c",
+  ];
+  const definitions = [
+    { prefix: "\\def\\u#1{\\url{#1}}", call: "\\u" },
+    { prefix: "\\gdef\\u#1{\\url{#1}}", call: "\\u" },
+    { prefix: "\\edef\\u#1{\\url{#1}}", call: "\\u" },
+    { prefix: "\\newcommand{\\myurl}[1]{\\url{#1}}", call: "\\myurl" },
+    { prefix: "\\def\\v#1{\\u{#1}}\\def\\u#1{\\url{#1}}", call: "\\v" },
+    { prefix: "\\def\\u#1{\\href{#1}{x}}", call: "\\u" },
+  ];
+  const contexts = [
+    (t) => t, (t) => `\\text{${t}}`, (t) => `\\frac{${t}}{2}`,
+    (t) => `\\sqrt{${t}}`, (t) => `x^{${t}}`, (t) => `\\begin{matrix}${t}&y\\end{matrix}`,
+  ];
+  for (const arg of args) {
+    for (const definition of definitions) {
+      for (const context of contexts) {
+        urlMacroParameterCommentParityCases.push(
+          context(definition.prefix + `${definition.call}{${arg}}`),
+        );
+      }
+    }
+    for (const context of contexts.filter((_, index) => index !== 1)) {
+      urlMacroParameterCommentParityCases.push(
+        context(`\\def\\u#1{\\includegraphics{#1}}\\u{${arg}}`),
+      );
+    }
+  }
+  urlMacroParameterCommentParityCases.push(
+    "\\def\\f#1{\\text{#1}}\\f{a%c\n b}",
+    "\\def\\u#1{\\url{#1}}\\u{a%c\n b}^{2}",
+    "\\def\\u#1{\\url{#1}}\\text{\\u{a%c\n b}}",
+    "\\def\\u#1{\\url{#1}}\\frac{\\u{a%c\n b}}{2}",
+    "\\def\\u#1{\\url{#1}}\\def\\v#1{\\u{#1}}\\v{a%c\n b}",
+  );
+}
+
+const urlPreScannedCommentRenderParityCases = [];
+{
+  const tails = [
+    "%c\n\\alpha", "%c\n \\alpha", "%c\n{a}", "%c\n a", "%c\r\n\\alpha",
+    "%c\n\\alpha a", "%c\n\\alpha\\beta", "%c\n \n\\alpha",
+  ];
+  const contexts = [
+    (t) => `\\frac{\\url${t}}{2}`, (t) => `\\dfrac{\\url${t}}{2}`,
+    (t) => `\\tfrac{\\url${t}}{2}`, (t) => `\\sqrt[3]{\\url${t}}`,
+    (t) => `\\text{\\url${t}}`, (t) => `\\textbf{\\url${t}}`,
+    (t) => `\\boxed{\\url${t}}`, (t) => `\\mathrm{\\url${t}}`,
+    (t) => `\\operatorname{\\url${t}}`, (t) => `\\textcolor{red}{\\url${t}}`,
+    (t) => `\\overset{\\url${t}}{x}`, (t) => `\\underset{x}{\\url${t}}`,
+    (t) => `\\frac{\\href${t}{x}}{2}`, (t) => `\\frac{\\includegraphics${t}}{2}`,
+  ];
+  for (const tail of tails) {
+    for (let index = 0; index < contexts.length; index++) {
+      if ((index === 4 || index === 5) && /\\alpha(?: a|\\beta)/.test(tail)) continue;
+      urlPreScannedCommentRenderParityCases.push(contexts[index](tail));
+    }
+  }
+  urlPreScannedCommentRenderParityCases.push(
+    "\\sqrt{\\url%c\n\\alpha}", "{\\url%c\n\\alpha}",
+    "\\mathop{\\url%c\n\\alpha}", "\\mathord{\\url%c\n\\alpha}",
+  );
+}
+
 trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParityCases,
   ...rawUrlExpansionParityCases, ...rawUrlSpacingMacroParityCases,
   ...carriageReturnCommentRenderParityCases,
   ...urlCommentRenderParityCases, ...urlAliasRenderParityCases,
   ...urlPercentDefinitionParityCases, ...urlPercentArgumentParityCases,
+  ...urlMacroParameterCommentParityCases, ...urlPreScannedCommentRenderParityCases,
   ...trustBoundaryRenderParityCases, ...punctuationParityCases);
 errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases,
   ...unicodeScriptErrorParityCases, ...textVerbErrorParityCases,
