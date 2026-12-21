@@ -78,9 +78,13 @@ glyphs and are rejected when painting is requested.
   lookups are SingleSubst formats 1 and 2, MultipleSubst format 1,
   AlternateSubst format 1 (selecting the first alternate), LigatureSubst
   format 1, ContextualSubst formats 1–3, ChainingContextualSubst formats 1–3,
-  and extension lookup type 7 wrapping any of these; contextual lookup records
-  apply nested lookups to the matched input sequence. Ligature lookups replace
-  matching component sequences with one glyph. GPOS `kern`
+  ReverseChainSingleSubst format 1 and extension lookup type 7 wrapping any of
+  these; contextual lookup records apply nested lookups to the matched input
+  sequence. Ligature lookups replace matching component sequences with one
+  glyph. Reverse-chaining lookups substitute one covered glyph per position and
+  process a lookup from the last glyph to the first, so a glyph's lookahead
+  observes substitutions already made to its right while its backtrack sees
+  unsubstituted glyphs to the left. GPOS `kern`
   PairPos format 1 and format 2 subtables (including lookup type 9 wrapping
   type 2) then adjust horizontal `xPlacement` and `xAdvance` in font design
   units on the substituted glyph sequence. GPOS `mark` MarkBasePos format 1
@@ -97,10 +101,10 @@ glyphs and are rejected when painting is requested.
   class 4 is not skipped by the three ignore flags. `IgnoreMarks` supersedes
   mark filtering sets and mark attachment types, and a mark filtering set
   supersedes a mark attachment type. Ignored glyphs are skipped when matching
-  ligature components, contextual/chaining input, backtrack and lookahead
-  sequences, pair-positioning neighbors, mark-to-base base searches and
-  mark-to-mark previous-mark searches. A ligature lookup that skips combining
-  marks retains those marks, with their own source ranges, after the
+  ligature components, contextual/chaining input, reverse-chaining input and
+  backtrack/lookahead sequences, pair-positioning neighbors, mark-to-base base
+  searches and mark-to-mark previous-mark searches. A ligature lookup that skips
+  combining marks retains those marks, with their own source ranges, after the
   substituting ligature glyph, and mark lookups can anchor them to a covered
   ligature glyph. GDEF mark classes also skip uncovered mark glyphs while
   searching for a mark base. The `RightToLeft` lookup flag is accepted and
@@ -116,19 +120,20 @@ glyphs and are rejected when painting is requested.
   and mark-to-mark attachments, and runs only within one style and between
   spaces. Single and alternate substitutions keep their source range and take
   the substitute's advance; multiple substitutions expand one source scalar
-  into several glyphs sharing its range; contextual records can combine
-  substitutions. Ligature runs
-  retain their multi-character source range and map to the substituted glyph's
+  into several glyphs sharing its range; reverse-chaining substitutions keep the
+  covered glyph's range and take the substitute's advance; contextual records
+  can combine substitutions. Ligature runs retain their multi-character source
+  range and map to the substituted glyph's
   original outline and advance; combining marks keep their own source range and
   advance while canonical ordering can reorder their positioned runs and anchor
   offsets move them relative to the base or preceding mark. PDF output
   maps each ligature glyph code to a multi-scalar ToUnicode destination;
   multiple-substitution clusters and alias-bearing CFF1 documents also emit
-  bounded `/ActualText` spans. Other GSUB features and lookup types (including
-  reverse chaining type 8), GPOS cursive attachment, device-table adjustments,
-  language-specific LangSys records, vertical values, the remaining GPOS
-  lookup types and features (including MarkLigPos), bidi reordering, Arabic
-  joining forms and Unicode normalization/composition are not applied.
+  bounded `/ActualText` spans. Other GSUB feature tags, GPOS cursive attachment,
+  device-table adjustments, language-specific LangSys records, vertical values,
+  the remaining GPOS lookup types and features (including MarkLigPos), bidi
+  reordering, Arabic joining forms and Unicode normalization/composition are not
+  applied.
   Canonical reordering covers only the accepted U+0300–036F marks before
   shaping and attachment. Unsupported lookup types and malformed GSUB, GPOS or
   GDEF data are ignored; malformed GDEF leaves glyph classes, mark classes and
@@ -138,7 +143,9 @@ glyphs and are rejected when painting is requested.
   more than 64 source bytes is ignored. Multiple substitution allows up to 32
   outputs per source glyph, alternate sets up to 64 glyphs, substitution rules
   and total outputs up to 65,536, contextual/chaining sequences up to 32 glyphs
-  and 64 lookup records, and nested contextual lookup application to 8 levels.
+  with 64 lookup records per rule, reverse-chaining backtrack/lookahead
+  sequences up to 32 glyphs with matching input coverage and substitute
+  counts, and nested contextual lookup application to 8 levels.
   Mark attachment parsing caps mark classes at 256 and anchor matrices at
   1,000,000 entries; GDEF parsing caps mark glyph sets at 4,096 and total glyph
   entries across sets at 1,000,000. Text in scripts without a supported
@@ -329,8 +336,9 @@ not TeX's paragraph/page optimizers. Nonfinal lines stretch ordinary glue by at
 most two extra natural space widths; final lines remain natural. Hyphenation
 and mid-word splitting are absent; shaping is limited to the documented
 canonical combining-class ordering, default-language-system GSUB substitution
-(single, multiple, alternate, ligature and contextual/chaining), GDEF glyph and
-mark classes with lookup flags, and GPOS `kern` and `mark`/`mkmk` subsets.
+(single, multiple, alternate, ligature, contextual/chaining and
+reverse-chaining), GDEF glyph and mark classes with lookup flags, and GPOS
+`kern` and `mark`/`mkmk` subsets.
 
 PDF 1.7 uses classic cross-reference offsets, uncompressed streams, explicit
 advances and ToUnicode maps. The default TrueType path uses Type 0 / Identity-H,

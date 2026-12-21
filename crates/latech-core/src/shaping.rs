@@ -3,14 +3,14 @@
 //! Canonical combining-class ordering runs before horizontal GPOS PairPos
 //! `xPlacement`/`xAdvance` values and GPOS MarkBasePos/MarkMarkPos anchor
 //! attachments. GSUB default-feature lookups run before GPOS: single, multiple,
-//! alternate, ligature, contextual and chaining-contextual substitutions
-//! (including extension lookup type 7) use the first strong script's default
-//! language system. The `kern` feature uses PairPos formats 1 and 2, and the
-//! `mark`/`mkmk` features use MarkBasePos and MarkMarkPos format 1. GDEF glyph
-//! classes, mark attachment classes and mark glyph sets filter lookups with
-//! nonzero lookup flags. Other GPOS features and lookups, cursive attachment,
-//! vertical positioning, language-specific LangSys records and bidi reordering
-//! remain separate work.
+//! alternate, ligature, contextual, chaining-contextual and reverse-chaining
+//! contextual single substitutions (including extension lookup type 7) use the
+//! first strong script's default language system. The `kern` feature uses
+//! PairPos formats 1 and 2, and the `mark`/`mkmk` features use MarkBasePos and
+//! MarkMarkPos format 1. GDEF glyph classes, mark attachment classes and mark
+//! glyph sets filter lookups with nonzero lookup flags. Other GPOS features and
+//! lookups, cursive attachment, vertical positioning, language-specific
+//! LangSys records and bidi reordering remain separate work.
 
 use crate::{Font, Glyph};
 
@@ -214,6 +214,16 @@ struct GsubLookup {
     subtables: Vec<GsubSubtable>,
 }
 
+impl GsubLookup {
+    fn is_reverse(&self) -> bool {
+        !self.subtables.is_empty()
+            && self
+                .subtables
+                .iter()
+                .all(|subtable| matches!(subtable, GsubSubtable::ReverseChaining(_)))
+    }
+}
+
 #[derive(Debug)]
 enum GsubSubtable {
     Single(SingleSubtable),
@@ -222,6 +232,7 @@ enum GsubSubtable {
     Ligature(LigatureSubtable),
     Contextual(ContextualSubtable),
     Chaining(ChainingSubtable),
+    ReverseChaining(ReverseChainingSubtable),
 }
 
 #[derive(Debug)]
@@ -310,6 +321,17 @@ struct ContextRule {
     /// Glyph IDs (format 1) or class IDs (format 2) after the first input glyph.
     input: Vec<u16>,
     records: Vec<LookupRecord>,
+}
+
+#[derive(Debug)]
+struct ReverseChainingSubtable {
+    coverage: Coverage,
+    /// Coverages in nearest-preceding-first order.
+    backtrack: Vec<Coverage>,
+    /// Coverages in nearest-following-first order.
+    lookahead: Vec<Coverage>,
+    /// Substitutes indexed by input coverage index.
+    substitutes: Vec<u16>,
 }
 
 #[derive(Debug)]
@@ -1532,6 +1554,64 @@ fn parse_chaining_subtable(
     Some(ChainingSubtable { kind })
 }
 
+fn parse_reverse_chaining_subtable(
+    data: &[u8],
+    offset: usize,
+    glyph_count: u16,
+) -> Option<ReverseChainingSubtable> {
+    if u16_at(data, offset)? != 1 {
+        return None;
+    }
+    let coverage = parse_coverage(
+        data,
+        add(offset, usize::from(u16_at(data, add(offset, 2)?)?))?,
+    )?;
+    let mut cursor = add(offset, 4)?;
+    let backtrack_count = u16_at(data, cursor)?;
+    if usize::from(backtrack_count) > MAX_CONTEXT_GLYPHS {
+        return None;
+    }
+    cursor = add(cursor, 2)?;
+    let mut backtrack = Vec::with_capacity(usize::from(backtrack_count));
+    for _ in 0..backtrack_count {
+        let relative = usize::from(u16_at(data, cursor)?);
+        cursor = add(cursor, 2)?;
+        backtrack.push(parse_coverage(data, add(offset, relative)?)?);
+    }
+    let lookahead_count = u16_at(data, cursor)?;
+    if usize::from(lookahead_count) > MAX_CONTEXT_GLYPHS {
+        return None;
+    }
+    cursor = add(cursor, 2)?;
+    let mut lookahead = Vec::with_capacity(usize::from(lookahead_count));
+    for _ in 0..lookahead_count {
+        let relative = usize::from(u16_at(data, cursor)?);
+        cursor = add(cursor, 2)?;
+        lookahead.push(parse_coverage(data, add(offset, relative)?)?);
+    }
+    let substitute_count = usize::from(u16_at(data, cursor)?);
+    cursor = add(cursor, 2)?;
+    let expected = coverage.glyph_count()?;
+    if substitute_count != expected || substitute_count > MAX_SUBSTITUTION_RULES {
+        return None;
+    }
+    let bytes = data.get(cursor..add(cursor, substitute_count.checked_mul(2)?)?)?;
+    let mut substitutes = Vec::with_capacity(substitute_count);
+    for chunk in bytes.chunks_exact(2) {
+        let output = u16::from_be_bytes([chunk[0], chunk[1]]);
+        if output == 0 || output >= glyph_count {
+            return None;
+        }
+        substitutes.push(output);
+    }
+    Some(ReverseChainingSubtable {
+        coverage,
+        backtrack,
+        lookahead,
+        substitutes,
+    })
+}
+
 fn parse_gsub_subtable(
     data: &[u8],
     offset: usize,
@@ -1569,6 +1649,9 @@ fn parse_gsub_subtable(
             offset,
             glyph_count,
         )?)),
+        8 => Some(GsubSubtable::ReverseChaining(
+            parse_reverse_chaining_subtable(data, offset, glyph_count)?,
+        )),
         _ => None,
     }
 }
@@ -1576,8 +1659,9 @@ fn parse_gsub_subtable(
 fn parse_gsub_lookup(data: &[u8], offset: usize, glyph_count: u16) -> Option<GsubLookup> {
     let (lookup_type, flags, subtable_offsets) = parse_lookup_header(data, offset)?;
     let mut subtables = Vec::with_capacity(subtable_offsets.len());
+    let mut effective_type = None;
     for subtable_offset in subtable_offsets {
-        let (effective_type, effective_offset) = if lookup_type == 7 {
+        let (subtable_type, effective_offset) = if lookup_type == 7 {
             if u16_at(data, subtable_offset)? != 1 {
                 return None;
             }
@@ -1587,7 +1671,11 @@ fn parse_gsub_lookup(data: &[u8], offset: usize, glyph_count: u16) -> Option<Gsu
         } else {
             (lookup_type, subtable_offset)
         };
-        let subtable = parse_gsub_subtable(data, effective_offset, effective_type, glyph_count)?;
+        if effective_type.is_some_and(|expected| expected != subtable_type) {
+            return None;
+        }
+        effective_type = Some(subtable_type);
+        let subtable = parse_gsub_subtable(data, effective_offset, subtable_type, glyph_count)?;
         subtables.push(subtable);
     }
     Some(GsubLookup { flags, subtables })
@@ -1627,7 +1715,8 @@ fn gsub_lookup_references_valid(lookup: &GsubLookup, lookup_count: usize) -> boo
         GsubSubtable::Single(_)
         | GsubSubtable::Multiple(_)
         | GsubSubtable::Alternate(_)
-        | GsubSubtable::Ligature(_) => true,
+        | GsubSubtable::Ligature(_)
+        | GsubSubtable::ReverseChaining(_) => true,
     })
 }
 
@@ -2521,6 +2610,43 @@ fn apply_context_records(
     end.saturating_sub(start).max(1)
 }
 
+fn apply_reverse_chaining_at(
+    font: &Font<'_>,
+    subtable: &ReverseChainingSubtable,
+    glyphs: &mut [SegmentGlyph],
+    position: usize,
+    filter: LookupFilter<'_>,
+    adjusted: &mut bool,
+) -> Option<LookupResult> {
+    if filter.ignores(glyphs.get(position)?.id) {
+        return None;
+    }
+    let index = subtable.coverage.index(glyphs[position].id)?;
+    let mut cursor = position;
+    for coverage in &subtable.backtrack {
+        let previous = prev_visible(glyphs, filter, cursor)?;
+        if !coverage_matches(glyphs, previous, coverage) {
+            return None;
+        }
+        cursor = previous;
+    }
+    let mut cursor = position;
+    for coverage in &subtable.lookahead {
+        let next = next_visible(glyphs, filter, cursor + 1)?;
+        if !coverage_matches(glyphs, next, coverage) {
+            return None;
+        }
+        cursor = next;
+    }
+    let output = *subtable.substitutes.get(index)?;
+    replace_glyph(font, glyphs, position, output)?;
+    *adjusted = true;
+    Some(LookupResult {
+        consumed: 1,
+        new_len: 1,
+    })
+}
+
 fn apply_lookup_at(
     font: &Font<'_>,
     gsub: &GsubData,
@@ -2593,6 +2719,9 @@ fn apply_lookup_at(
                 );
                 Some(LookupResult { consumed, new_len })
             }
+            GsubSubtable::ReverseChaining(reverse) => {
+                apply_reverse_chaining_at(font, reverse, glyphs, position, filter, adjusted)
+            }
         };
         if let Some(result) = result {
             return Some(result);
@@ -2608,6 +2737,17 @@ fn apply_lookup(
     glyphs: &mut Vec<SegmentGlyph>,
     adjusted: &mut bool,
 ) {
+    if gsub
+        .lookup(lookup_index)
+        .is_some_and(GsubLookup::is_reverse)
+    {
+        let mut position = glyphs.len();
+        while position > 0 {
+            position -= 1;
+            apply_lookup_at(font, gsub, lookup_index, glyphs, position, 0, adjusted);
+        }
+        return;
+    }
     let mut position = 0;
     while position < glyphs.len() {
         if let Some(result) =
@@ -4544,5 +4684,322 @@ mod tests {
         assert!(adjusted);
         assert_eq!(placements, vec![0, -50, 0, 150]);
         assert_eq!(y_placements, vec![0, 700, 0, 1340]);
+    }
+
+    fn reverse_chaining_subtable(
+        coverage_glyphs: &[u16],
+        backtrack: &[&[u16]],
+        lookahead: &[&[u16]],
+        substitutes: &[u16],
+    ) -> Vec<u8> {
+        assert_eq!(coverage_glyphs.len(), substitutes.len());
+        let input_coverage = {
+            let mut data = Vec::new();
+            push_coverage(&mut data, coverage_glyphs);
+            data
+        };
+        let backtrack_coverages = backtrack
+            .iter()
+            .map(|glyphs| {
+                let mut data = Vec::new();
+                push_coverage(&mut data, glyphs);
+                data
+            })
+            .collect::<Vec<_>>();
+        let lookahead_coverages = lookahead
+            .iter()
+            .map(|glyphs| {
+                let mut data = Vec::new();
+                push_coverage(&mut data, glyphs);
+                data
+            })
+            .collect::<Vec<_>>();
+        let header_size = 10
+            + 2 * backtrack_coverages.len()
+            + 2 * lookahead_coverages.len()
+            + 2 * substitutes.len();
+        let mut cursor = header_size + input_coverage.len();
+        let mut backtrack_offsets = Vec::with_capacity(backtrack_coverages.len());
+        for coverage in &backtrack_coverages {
+            backtrack_offsets.push(cursor);
+            cursor += coverage.len();
+        }
+        let mut lookahead_offsets = Vec::with_capacity(lookahead_coverages.len());
+        for coverage in &lookahead_coverages {
+            lookahead_offsets.push(cursor);
+            cursor += coverage.len();
+        }
+        let mut data = Vec::new();
+        push_u16(&mut data, 1);
+        push_u16(&mut data, header_size as u16);
+        push_u16(&mut data, backtrack_coverages.len() as u16);
+        for offset in backtrack_offsets {
+            push_u16(&mut data, offset as u16);
+        }
+        push_u16(&mut data, lookahead_coverages.len() as u16);
+        for offset in lookahead_offsets {
+            push_u16(&mut data, offset as u16);
+        }
+        push_u16(&mut data, substitutes.len() as u16);
+        for &substitute in substitutes {
+            push_u16(&mut data, substitute);
+        }
+        data.extend_from_slice(&input_coverage);
+        for coverage in backtrack_coverages {
+            data.extend_from_slice(&coverage);
+        }
+        for coverage in lookahead_coverages {
+            data.extend_from_slice(&coverage);
+        }
+        data
+    }
+
+    fn extension_lookup(flags: u16, subtables: &[(u16, &[u8])]) -> Vec<u8> {
+        let wrappers = subtables
+            .iter()
+            .map(|&(extension_type, subtable)| {
+                let mut wrapper = Vec::new();
+                push_u16(&mut wrapper, 1);
+                push_u16(&mut wrapper, extension_type);
+                wrapper.extend_from_slice(&8_u32.to_be_bytes());
+                wrapper.extend_from_slice(subtable);
+                wrapper
+            })
+            .collect::<Vec<_>>();
+        let header_size = 6 + 2 * wrappers.len();
+        let mut offsets = Vec::with_capacity(wrappers.len());
+        let mut cursor = header_size;
+        for wrapper in &wrappers {
+            offsets.push(cursor);
+            cursor += wrapper.len();
+        }
+        let mut data = Vec::new();
+        push_u16(&mut data, 7);
+        push_u16(&mut data, flags);
+        push_u16(&mut data, wrappers.len() as u16);
+        for offset in offsets {
+            push_u16(&mut data, offset as u16);
+        }
+        for wrapper in wrappers {
+            data.extend_from_slice(&wrapper);
+        }
+        data
+    }
+
+    #[test]
+    fn gsub_reverse_chaining_parses_and_rewrites_backwards() {
+        let font = Font::parse(BUNDLED_FONT).unwrap();
+        let id_a = font.glyph('A').unwrap().id;
+        let id_b = font.glyph('B').unwrap().id;
+        let id_c = font.glyph('C').unwrap().id;
+        let id_d = font.glyph('D').unwrap().id;
+        let id_e = font.glyph('E').unwrap().id;
+        let id_f = font.glyph('F').unwrap().id;
+        let id_h = font.glyph('H').unwrap().id;
+        let id_i = font.glyph('I').unwrap().id;
+        let id_j = font.glyph('J').unwrap().id;
+
+        let mapped =
+            reverse_chaining_subtable(&[id_b, id_c], &[&[id_a]], &[&[id_d]], &[id_e, id_f]);
+        let parsed = parse_reverse_chaining_subtable(&mapped, 0, 100).unwrap();
+        assert_eq!(parsed.substitutes, vec![id_e, id_f]);
+        let reverse_order = reverse_chaining_subtable(&[id_j], &[], &[], &[id_i]);
+        let lookahead = reverse_chaining_subtable(&[id_h], &[], &[&[id_i]], &[id_f]);
+        let lookup = extension_lookup(0, &[(8, &mapped), (8, &reverse_order), (8, &lookahead)]);
+        let lookup = parse_gsub_lookup(&lookup, 0, 100).unwrap();
+        assert!(lookup.is_reverse());
+        let gsub = GsubData {
+            gdef: None,
+            scripts: vec![ScriptLookups {
+                tag: *b"latn",
+                lookups: vec![0],
+            }],
+            lookups: vec![Some(lookup)],
+        };
+        let run = |characters: &[char]| {
+            let mut glyphs = characters
+                .iter()
+                .enumerate()
+                .map(|(index, &character)| test_segment(&font, character, index))
+                .collect::<Vec<_>>();
+            let mut adjusted = false;
+            apply_lookup(&font, &gsub, 0, &mut glyphs, &mut adjusted);
+            (
+                glyphs.iter().map(|glyph| glyph.id).collect::<Vec<_>>(),
+                adjusted,
+            )
+        };
+        assert_eq!(run(&['A', 'B', 'D']).0, vec![id_a, id_e, id_d]);
+        assert_eq!(run(&['A', 'C', 'D']).0, vec![id_a, id_f, id_d]);
+        assert_eq!(run(&['A', 'B']).0, vec![id_a, id_b]);
+        assert_eq!(run(&['B', 'D']).0, vec![id_b, id_d]);
+        assert_eq!(run(&['H', 'J']), (vec![id_f, id_i], true));
+        assert_eq!(run(&['J']).0, vec![id_i]);
+    }
+
+    #[test]
+    fn gsub_reverse_chaining_matches_multiple_contexts_and_honors_filters() {
+        let font = Font::parse(BUNDLED_FONT).unwrap();
+        let id_a = font.glyph('A').unwrap().id;
+        let id_b = font.glyph('B').unwrap().id;
+        let id_c = font.glyph('C').unwrap().id;
+        let id_d = font.glyph('D').unwrap().id;
+        let id_e = font.glyph('E').unwrap().id;
+        let id_f = font.glyph('F').unwrap().id;
+        let mark = '\u{0301}';
+        let id_mark = font.glyph(mark).unwrap().id;
+        let subtable =
+            reverse_chaining_subtable(&[id_d], &[&[id_c], &[id_b]], &[&[id_e], &[id_f]], &[id_a]);
+        let lookup = parse_gsub_lookup(&lookup_type8(&subtable, 0), 0, 100).unwrap();
+        let gsub = GsubData {
+            gdef: None,
+            scripts: vec![ScriptLookups {
+                tag: *b"latn",
+                lookups: vec![0],
+            }],
+            lookups: vec![Some(lookup)],
+        };
+        let mut glyphs = vec![
+            test_segment(&font, 'B', 0),
+            test_segment(&font, 'C', 1),
+            test_segment(&font, 'D', 2),
+            test_segment(&font, 'E', 3),
+            test_segment(&font, 'F', 4),
+        ];
+        let mut adjusted = false;
+        apply_lookup(&font, &gsub, 0, &mut glyphs, &mut adjusted);
+        assert!(adjusted);
+        assert_eq!(
+            glyphs.iter().map(|glyph| glyph.id).collect::<Vec<_>>(),
+            vec![id_b, id_c, id_a, id_e, id_f]
+        );
+
+        let filtered_subtable = reverse_chaining_subtable(&[id_d], &[&[id_c]], &[&[id_e]], &[id_a]);
+        let gdef = GdefData {
+            glyph_classes: class_def(&[(id_a, 1), (id_c, 1), (id_d, 1), (id_e, 1), (id_mark, 3)]),
+            mark_attach_classes: ClassDef::Empty,
+            mark_glyph_sets: Vec::new(),
+        };
+        let filtered = GsubData {
+            gdef: Some(gdef),
+            scripts: vec![ScriptLookups {
+                tag: *b"latn",
+                lookups: vec![0],
+            }],
+            lookups: vec![Some(
+                parse_gsub_lookup(
+                    &lookup_type8(&filtered_subtable, LOOKUP_FLAG_IGNORE_MARKS),
+                    0,
+                    100,
+                )
+                .unwrap(),
+            )],
+        };
+        let mut glyphs = vec![
+            test_segment(&font, 'C', 0),
+            test_segment(&font, mark, 1),
+            test_segment(&font, 'D', 3),
+            test_segment(&font, mark, 4),
+            test_segment(&font, 'E', 6),
+        ];
+        let mut adjusted = false;
+        apply_lookup(&font, &filtered, 0, &mut glyphs, &mut adjusted);
+        assert!(adjusted);
+        assert_eq!(
+            glyphs.iter().map(|glyph| glyph.id).collect::<Vec<_>>(),
+            vec![id_c, id_mark, id_a, id_mark, id_e]
+        );
+        assert_eq!(
+            glyphs
+                .iter()
+                .map(|glyph| (glyph.byte_start, glyph.byte_len))
+                .collect::<Vec<_>>(),
+            vec![(0, 1), (1, 2), (3, 1), (4, 2), (6, 1)]
+        );
+
+        let unfiltered = GsubData {
+            gdef: None,
+            scripts: vec![ScriptLookups {
+                tag: *b"latn",
+                lookups: vec![0],
+            }],
+            lookups: vec![Some(
+                parse_gsub_lookup(&lookup_type8(&filtered_subtable, 0), 0, 100).unwrap(),
+            )],
+        };
+        let mut glyphs = vec![
+            test_segment(&font, 'C', 0),
+            test_segment(&font, mark, 1),
+            test_segment(&font, 'D', 3),
+            test_segment(&font, mark, 4),
+            test_segment(&font, 'E', 6),
+        ];
+        let mut adjusted = false;
+        apply_lookup(&font, &unfiltered, 0, &mut glyphs, &mut adjusted);
+        assert!(!adjusted);
+        assert_eq!(
+            glyphs.iter().map(|glyph| glyph.id).collect::<Vec<_>>(),
+            vec![id_c, id_mark, id_d, id_mark, id_e]
+        );
+    }
+
+    fn lookup_type8(subtable: &[u8], flags: u16) -> Vec<u8> {
+        let mut data = Vec::new();
+        push_u16(&mut data, 8);
+        push_u16(&mut data, flags);
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 8);
+        data.extend_from_slice(subtable);
+        data
+    }
+
+    #[test]
+    fn malformed_reverse_chaining_tables_are_rejected() {
+        assert!(parse_reverse_chaining_subtable(&[0, 2], 0, 100).is_none());
+        let valid = reverse_chaining_subtable(&[3], &[&[2]], &[&[4]], &[5]);
+        let parsed = parse_reverse_chaining_subtable(&valid, 0, 100).unwrap();
+        assert_eq!(parsed.backtrack.len(), 1);
+        assert_eq!(parsed.lookahead.len(), 1);
+        assert_eq!(parsed.substitutes, vec![5]);
+
+        let mut bad_backtrack_count = valid.clone();
+        let backtrack_count_index = 4;
+        bad_backtrack_count[backtrack_count_index..backtrack_count_index + 2]
+            .copy_from_slice(&33_u16.to_be_bytes());
+        assert!(parse_reverse_chaining_subtable(&bad_backtrack_count, 0, 100).is_none());
+
+        let no_context = reverse_chaining_subtable(&[3], &[], &[], &[5]);
+        let lookahead_count_index = 6;
+        let mut bad_lookahead_count = no_context.clone();
+        bad_lookahead_count[lookahead_count_index..lookahead_count_index + 2]
+            .copy_from_slice(&33_u16.to_be_bytes());
+        assert!(parse_reverse_chaining_subtable(&bad_lookahead_count, 0, 100).is_none());
+
+        let mut bad_count = valid.clone();
+        let glyph_count_index = 12;
+        bad_count[glyph_count_index..glyph_count_index + 2].copy_from_slice(&2_u16.to_be_bytes());
+        assert!(parse_reverse_chaining_subtable(&bad_count, 0, 100).is_none());
+
+        let mut zero_substitute = valid.clone();
+        let substitute_index = 14;
+        zero_substitute[substitute_index..substitute_index + 2].copy_from_slice(&[0, 0]);
+        assert!(parse_reverse_chaining_subtable(&zero_substitute, 0, 100).is_none());
+
+        let mut outside_font = valid.clone();
+        outside_font[substitute_index..substitute_index + 2]
+            .copy_from_slice(&100_u16.to_be_bytes());
+        assert!(parse_reverse_chaining_subtable(&outside_font, 0, 100).is_none());
+
+        let mut bad_coverage = valid.clone();
+        bad_coverage[2..4].copy_from_slice(&1000_u16.to_be_bytes());
+        assert!(parse_reverse_chaining_subtable(&bad_coverage, 0, 100).is_none());
+
+        let mut bad_offset = valid.clone();
+        bad_offset[10..12].copy_from_slice(&1000_u16.to_be_bytes());
+        assert!(parse_reverse_chaining_subtable(&bad_offset, 0, 100).is_none());
+
+        let single = single_format2_subtable();
+        let mixed = extension_lookup(0, &[(1, &single), (8, &valid)]);
+        assert!(parse_gsub_lookup(&mixed, 0, 10).is_none());
     }
 }

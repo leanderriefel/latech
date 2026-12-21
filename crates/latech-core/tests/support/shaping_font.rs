@@ -987,3 +987,279 @@ pub fn build_gsub_font() -> Vec<u8> {
     }
     output
 }
+
+fn reverse_chaining_format1(
+    coverage_glyphs: &[u16],
+    backtrack: &[&[u16]],
+    lookahead: &[&[u16]],
+    substitutes: &[u16],
+) -> Vec<u8> {
+    assert_eq!(coverage_glyphs.len(), substitutes.len());
+    let input_coverage = coverage_list(coverage_glyphs);
+    let backtrack_coverages = backtrack
+        .iter()
+        .map(|glyphs| coverage_list(glyphs))
+        .collect::<Vec<_>>();
+    let lookahead_coverages = lookahead
+        .iter()
+        .map(|glyphs| coverage_list(glyphs))
+        .collect::<Vec<_>>();
+    let header_size =
+        10 + 2 * backtrack_coverages.len() + 2 * lookahead_coverages.len() + 2 * substitutes.len();
+    let mut cursor = header_size + input_coverage.len();
+    let mut backtrack_offsets = Vec::with_capacity(backtrack_coverages.len());
+    for coverage in &backtrack_coverages {
+        backtrack_offsets.push(cursor);
+        cursor += coverage.len();
+    }
+    let mut lookahead_offsets = Vec::with_capacity(lookahead_coverages.len());
+    for coverage in &lookahead_coverages {
+        lookahead_offsets.push(cursor);
+        cursor += coverage.len();
+    }
+    let mut data = Vec::new();
+    push_u16(&mut data, 1);
+    push_u16(&mut data, header_size as u16);
+    push_u16(&mut data, backtrack_coverages.len() as u16);
+    for offset in backtrack_offsets {
+        push_u16(&mut data, offset as u16);
+    }
+    push_u16(&mut data, lookahead_coverages.len() as u16);
+    for offset in lookahead_offsets {
+        push_u16(&mut data, offset as u16);
+    }
+    push_u16(&mut data, substitutes.len() as u16);
+    for &substitute in substitutes {
+        push_u16(&mut data, substitute);
+    }
+    data.extend_from_slice(&input_coverage);
+    for coverage in backtrack_coverages {
+        data.extend_from_slice(&coverage);
+    }
+    for coverage in lookahead_coverages {
+        data.extend_from_slice(&coverage);
+    }
+    data
+}
+
+fn reverse_extension_lookup(flags: u16, subtable: &[u8]) -> Vec<u8> {
+    let mut data = Vec::new();
+    push_u16(&mut data, 7);
+    push_u16(&mut data, flags);
+    push_u16(&mut data, 1);
+    push_u16(&mut data, 8);
+    push_u16(&mut data, 1);
+    push_u16(&mut data, 8);
+    push_u32(&mut data, 8);
+    data.extend_from_slice(subtable);
+    data
+}
+
+fn reverse_gdef_table() -> Vec<u8> {
+    let glyph_classes = class_def_format2(&[(2, 23, 1), (24, 25, 3)]);
+    let mark_attach_classes = class_def_format2(&[(24, 24, 1), (25, 25, 2)]);
+    let glyph_class_offset = 14_usize;
+    let mark_attach_offset = glyph_class_offset + glyph_classes.len();
+    let mut data = Vec::new();
+    push_u16(&mut data, 1);
+    push_u16(&mut data, 2);
+    push_u16(&mut data, glyph_class_offset as u16);
+    push_u16(&mut data, 0);
+    push_u16(&mut data, 0);
+    push_u16(&mut data, mark_attach_offset as u16);
+    push_u16(&mut data, 0);
+    data.extend_from_slice(&glyph_classes);
+    data.extend_from_slice(&mark_attach_classes);
+    data
+}
+
+fn reverse_gsub_table() -> Vec<u8> {
+    let lookups = [
+        lookup_with_flags(
+            8,
+            0,
+            None,
+            &[
+                reverse_chaining_format1(&[3], &[&[2]], &[&[4]], &[5]),
+                reverse_chaining_format1(&[8], &[], &[], &[10]),
+            ],
+        ),
+        lookup_with_flags(
+            8,
+            0,
+            None,
+            &[
+                reverse_chaining_format1(&[11], &[], &[], &[10]),
+                reverse_chaining_format1(&[9], &[], &[&[10]], &[7]),
+            ],
+        ),
+        lookup_with_flags(
+            8,
+            0x0008,
+            None,
+            &[reverse_chaining_format1(&[5], &[&[4]], &[&[6]], &[2])],
+        ),
+        lookup_with_flags(
+            8,
+            0,
+            None,
+            &[reverse_chaining_format1(&[13], &[&[12]], &[&[14]], &[15])],
+        ),
+        lookup_with_flags(
+            8,
+            0x0100,
+            None,
+            &[reverse_chaining_format1(&[17], &[&[16]], &[&[18]], &[19])],
+        ),
+        reverse_extension_lookup(0, &reverse_chaining_format1(&[20], &[], &[&[21]], &[6])),
+        lookup_with_flags(
+            8,
+            0,
+            None,
+            &[reverse_chaining_format1(&[22, 23], &[], &[], &[6, 7])],
+        ),
+    ];
+    layout_table(
+        &[*b"rclt"],
+        &[&[0, 1, 2, 3, 4, 5, 6]],
+        &[*b"DFLT", *b"latn"],
+        &lookups,
+    )
+}
+
+fn reverse_gpos_table() -> Vec<u8> {
+    let marks = [(24, 10, 50), (25, 10, 50)];
+    let bases = (2..=23).map(|glyph| (glyph, 250, 500)).collect::<Vec<_>>();
+    let lookups = [lookup_with_flags(
+        4,
+        0,
+        None,
+        &[mark_attachment_format1(&marks, &bases)],
+    )];
+    layout_table(&[*b"mark"], &[&[0]], &[*b"DFLT", *b"latn"], &lookups)
+}
+
+pub fn build_reverse_font() -> Vec<u8> {
+    const GLYPH_COUNT: u16 = 26;
+    let advances: [u16; 26] = [
+        500, 250, 500, 510, 520, 530, 540, 550, 560, 570, 580, 590, 600, 610, 620, 630, 640, 650,
+        660, 670, 680, 690, 700, 710, 0, 0,
+    ];
+    let mut tables: BTreeMap<[u8; 4], Vec<u8>> = BTreeMap::new();
+    let mut head = vec![0_u8; 54];
+    put_u32(&mut head, 0, 0x0001_0000);
+    put_u32(&mut head, 12, 0x5F0F_3CF5);
+    put_u16(&mut head, 16, 0x000B);
+    put_u16(&mut head, 18, 1000);
+    for (offset, value) in [(36, 100_i16), (38, 0), (40, 500), (42, 700)] {
+        put_i16(&mut head, offset, value);
+    }
+    put_u16(&mut head, 46, 8);
+    put_i16(&mut head, 48, 2);
+    put_i16(&mut head, 50, 1);
+    tables.insert(*b"head", head);
+    let mut hhea = vec![0_u8; 36];
+    put_u32(&mut hhea, 0, 0x0001_0000);
+    put_i16(&mut hhea, 4, 800);
+    put_i16(&mut hhea, 6, -200);
+    put_i16(&mut hhea, 8, 25);
+    put_u16(&mut hhea, 10, 600);
+    put_i16(&mut hhea, 12, 100);
+    put_i16(&mut hhea, 14, 50);
+    put_i16(&mut hhea, 16, 550);
+    put_i16(&mut hhea, 18, 1);
+    put_i16(&mut hhea, 20, 0);
+    put_i16(&mut hhea, 22, 0);
+    put_i16(&mut hhea, 34, GLYPH_COUNT as i16);
+    tables.insert(*b"hhea", hhea);
+    let mut maxp = vec![0_u8; 32];
+    put_u32(&mut maxp, 0, 0x0001_0000);
+    put_u16(&mut maxp, 4, GLYPH_COUNT);
+    put_u16(&mut maxp, 6, 4);
+    put_u16(&mut maxp, 8, 1);
+    put_u16(&mut maxp, 10, 0);
+    put_u16(&mut maxp, 12, 0);
+    put_u16(&mut maxp, 14, 2);
+    tables.insert(*b"maxp", maxp);
+    let mut hmtx = Vec::new();
+    for advance in advances {
+        push_u16(&mut hmtx, advance);
+        push_i16(&mut hmtx, 100);
+    }
+    tables.insert(*b"hmtx", hmtx);
+    let mut post = vec![0_u8; 32];
+    put_u32(&mut post, 0, 0x0003_0000);
+    put_i16(&mut post, 8, -100);
+    put_i16(&mut post, 10, 50);
+    tables.insert(*b"post", post);
+    let mut os2 = vec![0_u8; 96];
+    put_u16(&mut os2, 0, 4);
+    put_u16(&mut os2, 8, 0);
+    for (offset, value) in [
+        (10, 650_i16),
+        (12, 600),
+        (14, 0),
+        (16, 75),
+        (18, 650),
+        (20, 600),
+        (22, 0),
+        (24, 350),
+        (26, 50),
+        (28, 300),
+        (68, 800),
+        (70, -200),
+        (72, 25),
+        (86, 500),
+        (88, 700),
+    ] {
+        put_i16(&mut os2, offset, value);
+    }
+    put_u16(&mut os2, 74, 900);
+    put_u16(&mut os2, 76, 250);
+    tables.insert(*b"OS/2", os2);
+    tables.insert(*b"name", name_table());
+    let mut cmap_entries = vec![(0x0020_u32, 1_u16)];
+    for offset in 0..22_u32 {
+        cmap_entries.push((0x0041 + offset, 2 + offset as u16));
+    }
+    cmap_entries.push((0x0301, 24));
+    cmap_entries.push((0x0308, 25));
+    tables.insert(*b"cmap", cmap_table_entries(&cmap_entries));
+    let glyph = simple_glyph();
+    let mut glyf = Vec::new();
+    let mut loca = Vec::new();
+    push_u32(&mut loca, 0);
+    for _ in 0..GLYPH_COUNT {
+        glyf.extend_from_slice(&glyph);
+        push_u32(&mut loca, glyf.len() as u32);
+    }
+    tables.insert(*b"glyf", glyf);
+    tables.insert(*b"loca", loca);
+    tables.insert(*b"GDEF", reverse_gdef_table());
+    tables.insert(*b"GSUB", reverse_gsub_table());
+    tables.insert(*b"GPOS", reverse_gpos_table());
+
+    let count = tables.len() as u16;
+    let entry_selector = count.ilog2() as u16;
+    let search_range = 16 << entry_selector;
+    let mut output = Vec::new();
+    push_u32(&mut output, 0x0001_0000);
+    push_u16(&mut output, count);
+    push_u16(&mut output, search_range);
+    push_u16(&mut output, entry_selector);
+    push_u16(&mut output, 16 * count - search_range);
+    let directory_size = 12 + 16 * tables.len();
+    output.resize(directory_size, 0);
+    for (index, (tag, data)) in tables.iter().enumerate() {
+        let offset = output.len() as u32;
+        let record = 12 + 16 * index;
+        output[record..record + 4].copy_from_slice(tag);
+        output[record + 8..record + 12].copy_from_slice(&be32(offset));
+        output[record + 12..record + 16].copy_from_slice(&be32(data.len() as u32));
+        output.extend_from_slice(data);
+        while output.len() % 4 != 0 {
+            output.push(0);
+        }
+    }
+    output
+}
