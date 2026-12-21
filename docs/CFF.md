@@ -69,19 +69,22 @@ are consumed without grid fitting. The article layout applies bounded
 default-script GSUB `liga` LigatureSubst format 1 substitution (including
 extension lookup type 7 wrapping lookup type 4), horizontal GPOS `kern` PairPos
 format 1 and format 2 adjustments (including extension lookup type 9 wrapping
-lookup type 2), and GPOS `mark` MarkBasePos format 1 mark-to-base attachment
-(including extension lookup type 9 wrapping lookup type 4) when the font
-provides those tables. Ligature outputs use their original CFF outlines and
+lookup type 2), GPOS `mark` MarkBasePos format 1 mark-to-base attachment
+(including extension lookup type 9 wrapping lookup type 4) and GPOS `mkmk`
+MarkMarkPos format 1 mark-to-mark attachment (including extension lookup type 9
+wrapping lookup type 6) when the font provides those tables. Ligature outputs
+use their original CFF outlines and
 `hmtx` advances; their PDF glyph codes map to multi-scalar ToUnicode
 destinations, and alias-bearing CFF1 documents also emit bounded `/ActualText`
-spans. The CFF1 fixture has no GPOS `mark` feature, so combining marks still
-fail there. Other GSUB features and lookup types, single/multiple/alternate/
-contextual substitutions, mark-to-mark/cursive attachment, language-specific
+spans. The CFF1 fixture has no GPOS `mark` or `mkmk` feature, so combining marks
+still fail there. Other GSUB features and lookup types, single/multiple/alternate/
+contextual substitutions, cursive attachment, language-specific
 LangSys records, device tables, vertical positioning, bidi, variation
 selectors, the remaining GPOS features and OpenType MATH typography are
 separate work. Ligature rules are capped at 32
 components and 65,536 rules; matches spanning more than 64 source bytes are
-ignored. See [article text](ARTICLE.md#documents-and-text).
+ignored. Mark attachment parsing caps mark classes at 256 and anchor matrices
+at 1,000,000 entries. See [article text](ARTICLE.md#documents-and-text).
 
 ## PDF embedding
 
@@ -132,10 +135,11 @@ each reader's hinting and antialiasing and need not equal unhinted path pixels.
 
 The WASM glyph/math adapter can reuse explicitly loaded static-font handles;
 see [the browser package](../packages/latech-math/README.md). PDF font embedding
-does not add general GSUB shaping, content-script mark attachment, bidi or
+does not add general GSUB shaping, cursive attachment, bidi or
 OpenType MATH typography; article layout supplies the bounded `liga` ligature
-substitution, GPOS pair kerning and GPOS mark-to-base positioning described
-above, mapping substituted glyph IDs to their original outlines and advances.
+substitution, GPOS pair kerning, GPOS mark-to-base and GPOS mark-to-mark
+positioning described above, mapping substituted glyph IDs to their original
+outlines and advances.
 
 The unchanged, licensed Latin Modern fixture and original interpreter controls
 run locally through ignored manual harnesses; the existing workspace tests are

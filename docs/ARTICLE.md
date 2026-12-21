@@ -74,27 +74,37 @@ glyphs and are rejected when painting is requested.
   units on the substituted glyph sequence. GPOS `mark` MarkBasePos format 1
   subtables (including lookup type 9 wrapping type 4) then attach combining
   marks to the nearest preceding non-mark glyph in the word using anchor x and
-  y offsets in design units. These changes affect
+  y offsets in design units. GPOS `mkmk` MarkMarkPos format 1 subtables
+  (including lookup type 9 wrapping type 6) then attach a covered mark glyph to
+  the immediately preceding glyph when that glyph is covered by the subtable's
+  second-mark coverage, aligning anchors against the previous mark's positioned
+  offset. These changes affect
   line-breaking widths, table column widths, baselines and PDF glyph positions.
   The bundled Libertinus Serif face has no GSUB table, but its `mark` feature
-  positions combining marks on Latin bases; the supplied CFF1 fixture ligates
+  positions combining marks on Latin bases and its `mkmk` feature stacks covered
+  mark pairs such as U+0301 followed by U+0300 on the preceding acute mark; the
+  supplied CFF1 fixture ligates
   `ff`, `fi`, `fl`, `ffi` and `ffl` and also kerns ligature glyphs such as `ff`
   before punctuation.
-- Shaping uses existing glyph IDs, GSUB ligature outputs and GPOS mark
-  attachments, and runs only within one style and between spaces. Ligature runs
+- Shaping uses existing glyph IDs, GSUB ligature outputs and GPOS mark-to-base
+  and mark-to-mark attachments, and runs only within one style and between
+  spaces. Ligature runs
   retain their multi-character source range and map to the substituted glyph's
   original outline and advance; combining marks keep their own source range and
-  advance while their anchor offsets move them relative to the base. PDF output
+  advance while their anchor offsets move them relative to the base or
+  preceding mark. PDF output
   maps each ligature glyph code to a multi-scalar ToUnicode destination;
   alias-bearing CFF1 documents also emit bounded `/ActualText` spans. Other GSUB
-  features, single/multiple/alternate/contextual substitutions, mark-to-mark
-  `mkmk`, cursive attachment, language-specific LangSys records, device-table
+  features, single/multiple/alternate/contextual substitutions, cursive
+  attachment, language-specific LangSys records, device-table
   adjustments, vertical values, bidi reordering, Arabic joining forms and
-  Unicode normalization/composition are not applied. Lookups with nonzero
+  Unicode normalization/composition are not applied. Mark-to-mark attachment
+  follows the shaped glyph sequence without canonical combining-class
+  reordering. Lookups with nonzero
   flags, unsupported lookup types and malformed GSUB or GPOS data are ignored.
   Ligature rules are capped at 32 components and 65,536 rules; a match spanning
-  more than 64 source bytes is ignored. Mark-to-base parsing caps mark classes
-  at 256 and base anchors at 1,000,000 entries. Text in scripts without a
+  more than 64 source bytes is ignored. Mark attachment parsing caps mark classes
+  at 256 and anchor matrices at 1,000,000 entries. Text in scripts without a
   supported `liga` substitution or `kern` feature, including the bundled face's
   Hebrew coverage, keeps plain glyphs and advances; combining marks whose font
   exposes no matching `mark` anchor, including those in the CFF1 fixture, are
@@ -281,7 +291,7 @@ Headings try to stay with following text. Pagination and word wrapping are greed
 not TeX's paragraph/page optimizers. Nonfinal lines stretch ordinary glue by at
 most two extra natural space widths; final lines remain natural. Hyphenation
 and mid-word splitting are absent; shaping is limited to the documented default
-language-system GSUB `liga` ligature and GPOS `kern` pair subset.
+language-system GSUB `liga`, GPOS `kern` and `mark`/`mkmk` subset.
 
 PDF 1.7 uses classic cross-reference offsets, uncompressed streams, explicit
 advances and ToUnicode maps. The default TrueType path uses Type 0 / Identity-H,

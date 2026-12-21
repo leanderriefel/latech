@@ -57,6 +57,47 @@ fn bundled_article_positions_multiple_marks_on_one_base() {
 }
 
 #[test]
+fn bundled_article_positions_mark_to_mark_attachment() {
+    let font = Font::parse(BUNDLED_FONT).unwrap();
+    let document = compile(&article("q\u{0301}\u{0300}"), &font).unwrap();
+    let line = &document.pages[0].lines[0];
+    assert_eq!(line.text, "q\u{0301}\u{0300}");
+    assert!(line.positioned);
+    let scale = document.font_size / 1000.0;
+    let expected = [
+        (0, 1, 0.0_f32, 0.0_f32),
+        (1, 3, 429.0, -37.0),
+        (3, 5, 380.0, 168.0),
+    ];
+    assert_eq!(line.runs.len(), expected.len());
+    for (run, (start, end, x, y)) in line.runs.iter().zip(expected) {
+        assert_eq!(run.glyph_id, None);
+        assert_eq!((run.range.start, run.range.end), (start, end));
+        assert!((run.x - x * scale).abs() < 0.0001, "{run:?}");
+        assert!((run.y - y * scale).abs() < 0.0001, "{run:?}");
+    }
+
+    let centered = compile(
+        &article("\\begin{center}q\u{0301}\u{0300}\\end{center}"),
+        &font,
+    )
+    .unwrap();
+    let center_line = &centered.pages[0].lines[0];
+    let width = 503.0 * centered.font_size / 1000.0;
+    let expected_x = 72.0 + (centered.page_width - 144.0 - width) / 2.0;
+    assert!((center_line.x - expected_x).abs() < 0.0001);
+
+    let styled = compile(&article("\\textbf{q\u{0301}\u{0300}}"), &font).unwrap();
+    let styled_line = &styled.pages[0].lines[0];
+    assert!(styled_line.positioned);
+    assert_eq!(styled_line.runs.len(), 3);
+    assert!(styled_line.runs.iter().all(|run| run.bold));
+    let scale = styled.font_size / 1000.0;
+    assert!((styled_line.runs[2].x - 380.0 * scale).abs() < 0.0001);
+    assert!((styled_line.runs[2].y - 168.0 * scale).abs() < 0.0001);
+}
+
+#[test]
 fn bundled_article_keeps_mark_attachment_in_styled_text() {
     let font = Font::parse(BUNDLED_FONT).unwrap();
     let document = compile(&article("\\textbf{q\u{0301}}"), &font).unwrap();

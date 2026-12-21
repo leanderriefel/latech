@@ -69,6 +69,34 @@ fn bundled_pdf_places_mark_with_base_anchor_offsets() {
 }
 
 #[test]
+fn bundled_pdf_places_mark_to_mark_with_previous_mark_anchor() {
+    let font = Font::parse(BUNDLED_FONT).unwrap();
+    let (document, pdf) = compile_pdf(&font, "q\u{0301}\u{0300}");
+    let positions = tm_positions(&pdf);
+    assert_eq!(positions.len(), 3);
+    let line = &document.pages[0].lines[0];
+    let scale = f64::from(document.font_size) / 1000.0;
+    let expected_x = [0.0, 429.0, 380.0];
+    let expected_y = [0.0, -37.0, 168.0];
+    for (index, position) in positions.iter().enumerate() {
+        assert!(
+            (position.0 - (f64::from(line.x) + expected_x[index] * scale)).abs() < 0.0001,
+            "{position:?}"
+        );
+        assert!(
+            (position.1 - (f64::from(line.y) + expected_y[index] * scale)).abs() < 0.0001,
+            "{position:?}"
+        );
+    }
+    let content = std::str::from_utf8(first_page_content(&pdf)).unwrap();
+    assert_eq!(content.matches(" Tm ").count(), 3);
+    assert!(!content.contains("ActualText"));
+    find(&pdf, b"<0001> <0071>");
+    find(&pdf, b"<0002> <0300>");
+    find(&pdf, b"<0003> <0301>");
+}
+
+#[test]
 fn bundled_pdf_places_multiple_marks_on_one_baseline() {
     let font = Font::parse(BUNDLED_FONT).unwrap();
     let (document, pdf) = compile_pdf(&font, "x\u{0323}\u{0301}");

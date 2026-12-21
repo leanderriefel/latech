@@ -966,7 +966,7 @@ executing deferred writes. This requires explicit direction controls.
 Automatic Unicode bidi resolution and contextual shaping remain open in the
 source TeX engine. The separate native article profile applies bounded
 default-script GSUB `liga` ligature substitution, horizontal GPOS `kern` pair
-positioning and GPOS `mark` mark-to-base attachment; see
+positioning and GPOS `mark`/`mkmk` mark-to-base and mark-to-mark attachment; see
 [article text](ARTICLE.md#documents-and-text).
 
 The native clock defaults to UTC. A provider can supply a validated `JobClock`;
