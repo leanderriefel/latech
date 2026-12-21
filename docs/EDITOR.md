@@ -206,7 +206,7 @@ citation diagnostics, and compiler messages unchanged.
 | `L0003` | A category change makes later source structure approximate. |
 | `L0010` | A label has multiple definitions. |
 | `L0011` | A reference has no known label. |
-| `L0012` | A scope repeats a command name with `\newcommand`, `\NewDocumentCommand`, `\NewExpandableDocumentCommand`, or either `\DeclareMathOperator` form. Definitions in mutually exclusive raw conditional branches are not duplicates. A `\WithSuffix` definition names a distinct literal suffix variant. |
+| `L0012` | A scope repeats a command name with `\newcommand`, `\NewDocumentCommand`, `\NewExpandableDocumentCommand`, or either `\DeclareMathOperator` form. Definitions in mutually exclusive raw conditional branches or in different `\IncludeInRelease` blocks of the same module are not duplicates. A `\WithSuffix` definition names a distinct literal suffix variant. |
 | `L0015` | A package command appears outside the preamble. |
 | `L0016` | A later load requests a new option for a package that rejects it. |
 | `L0017` | The document explicitly loads `biblatex` and an incompatible package. |
@@ -499,7 +499,12 @@ A balanced fallback recognizes other unknown
 `\if...` conditionals conservatively; unbalanced conditional structure keeps
 the warnings, and conditionals inside delayed macro bodies or protected
 templates (including `\@boole@def` bodies) are not treated as live branches.
-No condition is evaluated.
+Balanced `\IncludeInRelease` blocks with the same literal module name are
+version-gated alternatives for one module, so definitions in different blocks
+of that module are not duplicates; blocks with different or unparseable module
+names stay independent, and repeated definitions within one block still warn.
+Module arguments are read from source, so edits to a module refresh duplicate
+analysis. No condition is evaluated.
 Definitions, references, completion, symbols, folds, and quick
 fixes are therefore best-effort source analysis. Delayed macro bodies,
 parameter text, read/unexpanded operands, token-string arguments, and common

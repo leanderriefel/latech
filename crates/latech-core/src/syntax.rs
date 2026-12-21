@@ -4005,6 +4005,35 @@ fn literal_braced_argument(
     Some((trimmed.to_owned(), close + 1))
 }
 
+fn release_module_name(
+    tokens: &[Token],
+    source: &str,
+    mates: &DelimiterMates,
+    command_index: usize,
+) -> Option<String> {
+    let date_open = skip_trivia(tokens, command_index + 1);
+    if tokens.get(date_open)?.kind != TokenKind::OpenBrace {
+        return None;
+    }
+    let date_close = mates.group(date_open)?;
+    let module_open = skip_trivia(tokens, date_close + 1);
+    if tokens.get(module_open)?.kind != TokenKind::OpenBrace {
+        return None;
+    }
+    let module_close = mates.group(module_open)?;
+    let raw = source.get(tokens[module_open].span.end..tokens[module_close].span.start)?;
+    let module = raw.trim();
+    if module.is_empty()
+        || !module.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(byte, b'@' | b'_' | b':' | b'.' | b'-' | b'+' | b'\\')
+        })
+    {
+        return None;
+    }
+    Some(module.to_owned())
+}
+
 fn setup_keyval_prefix(
     tokens: &[Token],
     source: &str,
@@ -4323,6 +4352,8 @@ impl ConditionalContext<'_> {
         let mut tests: HashMap<usize, ExclusiveTest> = HashMap::new();
         let mut last_completed: Option<ExclusiveTest> = None;
         let mut next_chain = 0usize;
+        let mut release_modules: HashMap<String, (usize, u32)> = HashMap::new();
+        let mut releases: Vec<Option<ConditionalBranch>> = Vec::new();
         for (i, token) in tokens.iter().copied().enumerate() {
             match token.kind {
                 TokenKind::OpenBrace => {
@@ -4350,6 +4381,8 @@ impl ConditionalContext<'_> {
                         opener: frame.opener,
                         branch: frame.branch,
                     }));
+                    paths[strict_cursor].extend(releases.iter().flatten().copied());
+                    paths[strict_cursor].sort_unstable_by_key(|branch| branch.opener);
                 }
                 strict_cursor += 1;
             }
@@ -4403,6 +4436,23 @@ impl ConditionalContext<'_> {
             }
             if command == "\\expandafter" {
                 expand_next = true;
+                continue;
+            }
+            if command == "\\IncludeInRelease" {
+                let frame = release_module_name(tokens, source, mates, i).map(|module| {
+                    let next = release_modules.entry(module).or_insert((i, 0));
+                    let branch = ConditionalBranch {
+                        opener: next.0,
+                        branch: next.1,
+                    };
+                    next.1 = next.1.saturating_add(1);
+                    branch
+                });
+                releases.push(frame);
+                continue;
+            }
+            if command == "\\EndIncludeInRelease" {
+                releases.pop();
                 continue;
             }
             if command == "\\endinput" {

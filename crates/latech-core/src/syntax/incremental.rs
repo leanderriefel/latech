@@ -115,7 +115,10 @@ impl Structure {
             if command == r"\let" || is_inline_verbatim(command) {
                 return None;
             }
-            self.reads_raw_operands |= matches!(command, r"\csname" | r"\font" | r"\endinput");
+            self.reads_raw_operands |= matches!(
+                command,
+                r"\csname" | r"\font" | r"\endinput" | r"\IncludeInRelease"
+            );
         }
         Some(self)
     }

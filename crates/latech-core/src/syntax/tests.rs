@@ -285,6 +285,38 @@ fn edits_inside_conditional_branches_refresh_duplicate_commands() {
 }
 
 #[test]
+fn edits_inside_include_in_release_blocks_refresh_duplicate_commands() {
+    for source in [
+        "\\IncludeInRelease{2025/06/01}{\\dup}{new}%\n\\newcommand{\\dup}{a}\n\\EndIncludeInRelease\n\\IncludeInRelease{0000/00/00}{\\dup}{old}%\n\\newcommand{\\dup}{b}\n\\EndIncludeInRelease\n",
+        "\\IncludeInRelease{2024/11/01}{\\MakeLinkTarget}{Record}%\n\\NewDocumentCommand\\dup{}{a}\n\\EndIncludeInRelease\n\\IncludeInRelease{2022/06/01}{\\MakeLinkTarget}{Record}%\n\\NewDocumentCommand\\dup{}{b}\n\\EndIncludeInRelease\n",
+        "\\IncludeInRelease{2021/11/15}{ltmeta}{new}\n\\newcommand\\alpha{a}\n\\EndIncludeInRelease\n\\IncludeInRelease{0000/00/00}{ltmeta}{old}\n\\newcommand\\alpha{b}\n\\EndIncludeInRelease\n",
+    ] {
+        let mut snapshot = super::SyntaxSnapshot::new(source.into());
+        for text in [
+            source.to_owned(),
+            source.replacen("\\IncludeInRelease", "\\relax", 1),
+            source.replace("\\EndIncludeInRelease", "\\relax"),
+            source.replace("\\EndIncludeInRelease", "\\EndIncludeInRelease\n"),
+            source.replace("\\newcommand", "\\renewcommand"),
+            source.replace("\\NewDocumentCommand", "\\NewExpandableDocumentCommand"),
+            source.replace("{a}", "{long}"),
+            source.replace("\\alpha", "\\beta"),
+            source.replace("\\MakeLinkTarget", "\\OtherTarget"),
+            source.replace("ltmeta", "othermeta"),
+            source.replacen("\\dup", "\\other", 1),
+            source.replacen("\\MakeLinkTarget", "\\OtherTarget", 1),
+            source.replacen("ltmeta", "othermeta", 1),
+            source.replace("2025/06/01", "2024/06/01"),
+            source.replace("{new}", "{longer}"),
+            format!("{source}\\newcommand\\extra{{x}}\n"),
+        ] {
+            check_snapshot(&mut snapshot, &text);
+            check_snapshot(&mut snapshot, source);
+        }
+    }
+}
+
+#[test]
 fn edits_inside_sequential_value_conditionals_refresh_duplicate_commands() {
     for source in [
         "\\ifnum\\UL@ptsize=10\\relax\n\\newcommand*{\\UL@fonttitle}{a}\n\\fi\n\\ifnum\\UL@ptsize=11\\relax\n\\newcommand*{\\UL@fonttitle}{b}\n\\fi\n\\ifnum\\UL@ptsize=12\\relax\n\\newcommand*{\\UL@fonttitle}{c}\n\\fi\n",

@@ -546,6 +546,53 @@ fn endinput_conditionals_keep_real_duplicate_commands() {
 }
 
 #[test]
+fn include_in_release_blocks_suppress_same_module_duplicate_commands() {
+    for source in [
+        "\\IncludeInRelease{2025/06/01}{\\dup}{new}%\n\\newcommand{\\dup}{a}\n\\EndIncludeInRelease\n\\IncludeInRelease{0000/00/00}{\\dup}{old}%\n\\newcommand{\\dup}{b}\n\\EndIncludeInRelease\n",
+        "\\IncludeInRelease{2024/11/01}%\n                 {\\MakeLinkTarget}{Record}%\n\\NewDocumentCommand\\dup{}{a}\n\\EndIncludeInRelease\n\\IncludeInRelease{2022/06/01}%\n                 {\\MakeLinkTarget}{Record}%\n\\NewDocumentCommand\\dup{}{b}\n\\EndIncludeInRelease\n",
+        "\\IncludeInRelease{2021/11/15}{ltmeta}{new}\n\\newcommand\\alpha{a}\n\\EndIncludeInRelease\n\\IncludeInRelease{0000/00/00}{ltmeta}{old}\n\\newcommand\\alpha{b}\n\\EndIncludeInRelease\n",
+    ] {
+        let tree = parse(source);
+        assert!(
+            tree.diagnostics.iter().all(|d| d.code != "L0012"),
+            "{source:?}: {:?}",
+            tree.diagnostics
+        );
+        assert_lossless(source);
+    }
+}
+
+#[test]
+fn include_in_release_blocks_keep_unrelated_and_repeated_duplicates() {
+    for (source, expected) in [
+        (
+            "\\IncludeInRelease{2025/06/01}{alpha}{new}\n\\newcommand\\dup{a}\n\\EndIncludeInRelease\n\\IncludeInRelease{2024/01/01}{beta}{old}\n\\newcommand\\dup{b}\n\\EndIncludeInRelease\n",
+            1,
+        ),
+        (
+            "\\IncludeInRelease{2025/06/01}{alpha}{new}\n\\newcommand\\dup{a}\n\\newcommand\\dup{b}\n\\EndIncludeInRelease\n",
+            1,
+        ),
+        (
+            "\\IncludeInRelease{2025/06/01}{\\foo#1}{new}\n\\newcommand\\dup{a}\n\\EndIncludeInRelease\n\\IncludeInRelease{2024/01/01}{\\foo#1}{old}\n\\newcommand\\dup{b}\n\\EndIncludeInRelease\n",
+            1,
+        ),
+        (
+            "\\newcommand\\dup{pre}\n\\IncludeInRelease{2025/06/01}{\\dup}{new}\n\\newcommand\\dup{a}\n\\EndIncludeInRelease\n",
+            1,
+        ),
+    ] {
+        assert_eq!(
+            duplicate_command_names(source).len(),
+            expected,
+            "{source:?}: {:?}",
+            parse(source).diagnostics
+        );
+        assert_lossless(source);
+    }
+}
+
+#[test]
 fn sequential_value_conditionals_suppress_distinct_true_branches() {
     for source in [
         "\\ifnum\\UL@ptsize=10\\relax\n\\newcommand*{\\UL@fonttitle}{a}\n\\fi\n\\ifnum\\UL@ptsize=11\\relax\n\\newcommand*{\\UL@fonttitle}{b}\n\\fi\n\\ifnum\\UL@ptsize=12\\relax\n\\newcommand*{\\UL@fonttitle}{c}\n\\fi\n",
