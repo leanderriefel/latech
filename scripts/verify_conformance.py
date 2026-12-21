@@ -597,7 +597,7 @@ class RunnerContracts(unittest.TestCase):
                         self.assertEqual(pdf_config_trees[0].get("patterns"), ["pdftexconfig.tex"])
                         self.assertEqual(pdf_config_trees[0].get("files"), 1)
                     reviewed += 1
-        self.assertGreaterEqual(reviewed, 794)
+        self.assertGreaterEqual(reviewed, 804)
         new_latexlab_cases = {
             "required/latex-lab/testfiles/tagging-gh34.lvt": (False, ["tagging-gh34.aux"]),
             "required/latex-lab/testfiles-footnote/footnote-float-above.lvt": (False, ["footnote-float-above.aux"]),
@@ -1277,6 +1277,42 @@ class RunnerContracts(unittest.TestCase):
                 True, False, ["test-amsthm-835.aux"], True, True),
         }
         for source, expected in new_latex2e20_cases.items():
+            with self.subTest(source=source):
+                adapter = adapted[source]["adapter"]
+                self.assertEqual((adapter["l3build"].get("typeset", False),
+                                  adapter["l3build"].get("diagnostics", False),
+                                  adapter.get("managed_outputs", []),
+                                  adapter["l3build"].get("compare_final_pass", False),
+                                  adapter["l3build"].get("pdf_output", False)), expected)
+        new_latex2e21_cases = {
+            "base/testfiles/github-0022.lvt": (
+                False, True, ["github-0022.sty", "github-0022.aux"], True, False),
+            "base/testfiles/github-0022b.lvt": (
+                False, False, ["github-0022b-1.sty", "github-0022b-2.sty", "github-0022b.aux"], True, False),
+            "base/testfiles/github-0052.lvt": (
+                True, False, ["github-0052.aux", "github-0052-test.sty"], False, True),
+            "base/testfiles/github-0238.lvt": (
+                False, True, ["github-0238-0.vrb"], True, False),
+            "base/testfiles/github-0256.lvt": (
+                True, True, ["github-0256.aux", "github-0256.xxx"], True, False),
+            "base/testfiles/github-0864.lvt": (
+                False, False, ["github-0864.sty", "github-0864.aux"], True, False),
+            "base/testfiles/github-0864a.lvt": (
+                False, False, ["github-0864a.sty", "github-0864a.aux"], True, False),
+            "base/testfiles/tlb2140.lvt": (
+                True, False,
+                ["pr2140a.tex", "pr2140b.tex", "pr2140a.aux", "pr2140b.aux", "tlb2140.aux"],
+                True, False),
+            "base/testfiles/vlatex05.lvt": (
+                True, False,
+                ["addcontents.aux", "vlatex05.aux", "vlatex05.toc", "vlatex05.lof"],
+                True, False),
+            "base/testfiles/vtl2e05.lvt": (
+                True, False,
+                ["addcontents.aux", "vtl2e05.aux", "vtl2e05.toc", "vtl2e05.lof"],
+                True, False),
+        }
+        for source, expected in new_latex2e21_cases.items():
             with self.subTest(source=source):
                 adapter = adapted[source]["adapter"]
                 self.assertEqual((adapter["l3build"].get("typeset", False),

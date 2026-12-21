@@ -595,6 +595,32 @@ LATEX2E_SUITES = {
         "vtl2e06.lvt": Latex2eCase(
             ("vtl2e06.aux", "vtl2e06.toc"), typeset=True,
             diagnostics=True, compare_final_pass=True),
+        "github-0022.lvt": Latex2eCase(
+            ("github-0022.sty", "github-0022.aux"),
+            diagnostics=True, compare_final_pass=True),
+        "github-0022b.lvt": Latex2eCase(
+            ("github-0022b-1.sty", "github-0022b-2.sty", "github-0022b.aux"),
+            compare_final_pass=True),
+        "github-0052.lvt": Latex2eCase(
+            ("github-0052.aux", "github-0052-test.sty"), typeset=True, pdf_output=True),
+        "github-0238.lvt": Latex2eCase(
+            ("github-0238-0.vrb",), diagnostics=True, compare_final_pass=True),
+        "github-0256.lvt": Latex2eCase(
+            ("github-0256.aux", "github-0256.xxx"), typeset=True,
+            diagnostics=True, compare_final_pass=True),
+        "github-0864.lvt": Latex2eCase(
+            ("github-0864.sty", "github-0864.aux"), compare_final_pass=True),
+        "github-0864a.lvt": Latex2eCase(
+            ("github-0864a.sty", "github-0864a.aux"), compare_final_pass=True),
+        "tlb2140.lvt": Latex2eCase(
+            ("pr2140a.tex", "pr2140b.tex", "pr2140a.aux", "pr2140b.aux", "tlb2140.aux"),
+            typeset=True, compare_final_pass=True),
+        "vlatex05.lvt": Latex2eCase(
+            ("addcontents.aux", "vlatex05.aux", "vlatex05.toc", "vlatex05.lof"),
+            typeset=True, compare_final_pass=True),
+        "vtl2e05.lvt": Latex2eCase(
+            ("addcontents.aux", "vtl2e05.aux", "vtl2e05.toc", "vtl2e05.lof"),
+            typeset=True, compare_final_pass=True),
     }, support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
                        ("base/testfiles/helpers", ("*",)))),
     "l3build-latex2e-1run": Latex2eSuite("base", {

@@ -116,7 +116,13 @@ cases (`aliasctr-test-base`, `aliasctr-test-resets`, `github-0408`,
 `sx172785`, `tlb1378`): 24 use evaluated typesetting, eight recover
 intentional diagnostic exits, 23 compare the final pass, and all 26 grant
 case-local managed outputs, including five `package-test*.sty` files from
-`github-0408`.
+`github-0408`. The newest 10 base cases add generated-file and include
+fixtures (`github-0022`, `github-0022b`, `github-0052`, `github-0238`,
+`github-0256`, `github-0864`, `github-0864a`, `tlb2140`, `vlatex05`, and
+`vtl2e05`): five use evaluated typesetting, three recover intentional
+diagnostic exits, one initializes in PDF output mode, nine compare the final
+pass, and all ten grant case-local managed outputs for their generated
+`.sty`, `.tex`, `.vrb`, `.xxx`, `.toc`, `.lof`, and `.aux` files.
 See the exact cases and local opt-in commands in
 [CONFORMANCE.md](../docs/CONFORMANCE.md#pinned-upstream-inputs).
 

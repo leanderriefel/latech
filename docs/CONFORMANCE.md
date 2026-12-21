@@ -221,14 +221,14 @@ recovery from an explicit error and the five group-restoration records that
 follow it. One-pass source-format adapters cover 139 LaTeX3 macro cases,
 and package-backed one-pass adapters cover ten xparse, seven xtemplate, one
 xfp, one l3keys2e and one xcoffins case, plus three LaTeX3 backend cases.
-Reviewed LaTeX2e adapters cover 319 base cases, 31 AMSMath cases, 111 cases in
+Reviewed LaTeX2e adapters cover 329 base cases, 31 AMSMath cases, 111 cases in
 eight additional base configurations, 51 default tools cases, eight tools-search
 cases, one tools-legacy case, 19 graphics cases, one cyrillic case, one
 firstaid case and 83 latex-lab cases across twelve configurations. Six
 l3build example cases and one l3build root test also replay
 from the pinned l3build repository. Together with the three source/protocol
-adapters above, 797 of the 1,961 upstream entries have reviewed execution
-adapters; the other 1,164 upstream entries still await adapters.
+adapters above, 807 of the 1,961 upstream entries have reviewed execution
+adapters; the other 1,154 upstream entries still await adapters.
 TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -508,7 +508,7 @@ also checks the following original logs.
   cases run with `run-format --typeset` and have the same case-local auxiliary
   grant. The contract still compares their log output.
 
-The reviewed base suite now records 319 cases. The 43 earlier additions
+The reviewed base suite now records 329 cases. The 43 earlier additions
 covered diagnostic recovery, class and package loading, rollback, option
 handling, counters, callbacks and two typeset log replays. The next 115
 cover further typeset paragraph, box and shipout logs through
@@ -559,7 +559,17 @@ cases (`aliasctr-test-base`, `aliasctr-test-resets`, `github-0408`,
 `sx172785`, `tlb1378`). Twenty-four use evaluated typesetting, eight review
 intentional diagnostic exits, 23 use `compare_final_pass`, and all 26 grant
 case-local managed outputs, including the five `package-test*.sty` files from
-`github-0408`.
+`github-0408`. The newest 10 base cases add generated-file and include
+fixtures: `github-0022` and `github-0022b` load generated packages via
+`filecontents`, `github-0052` replays a generated package in PDF mode,
+`github-0238` and `github-0256` exercise write-channel and `.vrb`/`.xxx`
+outputs, `github-0864` and `github-0864a` generate and load package-option
+styles, `tlb2140` includes generated chapter files, and `vlatex05` and
+`vtl2e05` generate contents and list files. Five use evaluated typesetting,
+three recover intentional diagnostic exits, one initializes in PDF output
+mode, nine use `compare_final_pass`, and all ten grant case-local managed
+outputs, including generated `.sty`, `.tex`, `.vrb`, `.xxx`, `.toc`, `.lof`,
+and `.aux` files.
 
 Eight additional LaTeX2e base configurations record 111 more reviewed cases:
 82 one-pass cases in four configurations, nine two-pass cases in
@@ -920,8 +930,14 @@ shared `test-aux*.aux` files. The newest four reviewed cases extend the
 latex-lab OR (+3) and firstaid (+1) profiles. Live pdfTeX and the native
 release binary execute every declared pass and match all four complete
 normalized baselines; all four use evaluated typesetting, PDF output mode,
-final-pass comparison, and case-local `.aux` grants. No upstream expected
-output was modified.
+final-pass comparison, and case-local `.aux` grants. The newest 10 reviewed
+base cases add generated package and input files plus `.vrb`, `.xxx`,
+contents, list and auxiliary outputs. Live pdfTeX and the native release binary execute
+every declared pass and match all 10 complete normalized baselines: five use
+evaluated typesetting, three review intentional diagnostic exits, one
+initializes both formats in PDF output mode, nine compare the final pass, and
+all 10 grant case-local managed outputs. No upstream expected output was
+modified.
 Remaining upstream gaps include unreviewed
 pass-1/pass-2 auxiliary message differences, rerun warnings, missing Latin
 Modern metrics, wrapping differences, unsupported TeX or document features,
