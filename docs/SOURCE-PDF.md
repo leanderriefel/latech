@@ -1234,6 +1234,18 @@ numbers, nonzero generations, duplicate keys, and conflicts with generated
 entries fail. For example, a custom `/XObject` dictionary cannot replace
 one the writer needs for an image on the same page.
 
+`\pdfpagesattr` supplies dictionary entries for the root page tree `/Pages`
+object without the outer `<< >>`. It is a scoped token-list parameter like
+`\pdfpageattr`, but the PDF writer reads its final value when the job
+finishes, so every page inherits the resulting page-tree attributes. The
+stored tokens are printed without expansion. Entries are parsed as one PDF
+dictionary and `n 0 R` references use the same source object resolution as
+`\pdfpageattr`. Unknown numbers, nonzero generations, duplicate keys, and
+conflicts with the reserved `/Type`, `/Count`, `/Kids` or `/Parent`
+page-tree entries fail. Explicit DVI output ignores the parameter, while
+classic DVI rendering rejects nonempty page-tree attributes. Recapture older
+formats to add the binding.
+
 ## Place a PNG or JPEG image
 
 Save this source as `figure.tex` beside `figure.png`. To place a JPEG, use its

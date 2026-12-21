@@ -5,7 +5,7 @@ use super::{
     diagnostics::ErrorRecovery,
     parameters::{
         Command as ParameterCommand, PDF_ADJUST_SPACING, PDF_GEN_TO_UNICODE, PDF_PAGE_ATTR,
-        PDF_PAGE_RESOURCES, PDF_PROTRUDE_CHARS,
+        PDF_PAGE_RESOURCES, PDF_PAGES_ATTR, PDF_PROTRUDE_CHARS,
     },
 };
 use crate::{CompileError, Origin};
@@ -202,6 +202,11 @@ const PDFTEX_PARAGRAPH_COMMANDS: [(&str, Primitive); 2] = [
     ("partokenname", Primitive::Runtime(Command::ParTokenName)),
 ];
 
+const PDFTEX_PAGES_ATTR: [(&str, Primitive); 1] = [(
+    "pdfpagesattr",
+    Primitive::Parameter(ParameterCommand::Tokens(PDF_PAGES_ATTR)),
+)];
+
 const PDFTEX_STRING_CONVERSIONS: [(&str, Primitive); 4] = [
     (
         "pdfescapestring",
@@ -221,7 +226,7 @@ const PDFTEX_STRING_CONVERSIONS: [(&str, Primitive); 4] = [
     ),
 ];
 
-pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 14] = [
+pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 15] = [
     &PDFTEX_COMPARISONS,
     &PDFTEX_FORMS,
     &PDFTEX_OBJECTS,
@@ -255,6 +260,7 @@ pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 14] = [
         Primitive::Utility(super::utilities::Command::PageRef),
     )],
     &PDFTEX_STRING_CONVERSIONS,
+    &PDFTEX_PAGES_ATTR,
 ];
 
 pub(super) fn pdftex_primitives() -> impl Iterator<Item = (&'static str, Primitive)> {

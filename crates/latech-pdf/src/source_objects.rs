@@ -46,6 +46,7 @@ impl SourceObjects {
     pub fn take(
         engine: &mut TexEngine<'_>,
         catalog: Option<&PdfCatalog>,
+        pages_attr: Option<&PdfEntries>,
     ) -> Result<Self, CompileError> {
         let bodies = engine.take_pdf_objects();
         let font_attributes = engine.take_pdf_font_attributes();
@@ -163,6 +164,17 @@ impl SourceObjects {
         for (_, graphic) in engine.shipped_pdf_graphics() {
             if let SourceImage::Form(form) = graphic {
                 collect(Dictionaries::form(&form))?;
+            }
+        }
+        if let Some(entries) = pages_attr {
+            let origin = entries.origin().unwrap_or_else(|| map.main_origin());
+            for key in entries.keys() {
+                if matches!(key, b"Type" | b"Count" | b"Kids" | b"Parent") {
+                    return Err(map.error(origin, conflict(key)));
+                }
+            }
+            for id in entries.references() {
+                reference(id, origin)?;
             }
         }
         let mut register_annotation_reference = |id: u32| {

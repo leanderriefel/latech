@@ -131,6 +131,12 @@ impl SourceExecution {
                 .map
                 .error(origin, "classic DVI cannot encode PDF objects"));
         }
+        if let Some(entries) = self.pages.settings.pages_attr.as_ref() {
+            return Err(self.map.error(
+                entries.origin().unwrap_or_else(|| self.map.main_origin()),
+                "classic DVI cannot encode PDF page attributes or resources",
+            ));
+        }
         for page in pages {
             if let Some(entries) = page.pdf_attributes.as_ref().or(page.pdf_resources.as_ref()) {
                 return Err(self.map.error(
@@ -245,15 +251,17 @@ pub fn execute_source(engine: &mut TexEngine<'_>) -> Result<SourceExecution, Pro
                 ));
             }
         }
+        let pages_attr = engine.parse_pdf_pages_attr()?;
         let catalog = engine.take_pdf_catalog();
-        let objects = SourceObjects::take(engine, catalog.as_deref())?;
-        Ok((objects, catalog))
+        let objects = SourceObjects::take(engine, catalog.as_deref(), pages_attr.as_ref())?;
+        Ok((objects, catalog, pages_attr))
     })();
     match result {
-        Ok((objects, catalog)) => {
+        Ok((objects, catalog, pages_attr)) => {
             let mut pages = SourcePdfPages::new(engine.take_shipped_pages());
             pages.settings = crate::PdfSettings {
                 catalog,
+                pages_attr,
                 info: engine.take_pdf_info(),
                 trailer_id: engine.pdf_trailer_id(),
                 suppress_ptex_info: engine.pdf_suppress_ptex_info(),

@@ -730,6 +730,9 @@ fn render_cached(
     }
     let options = special_handler.resolve_document_paper(pages, options)?;
     let use_pdf_page_dimensions = special_handler.use_pdf_page_dimensions();
+    if !use_pdf_page_dimensions && settings.pages_attr.is_some() {
+        return Err("pdfTeX page attributes require the native PDF backend".into());
+    }
     if !use_pdf_page_dimensions && !settings.objects.is_empty() {
         return Err("pdfTeX objects require the native PDF backend".into());
     }
@@ -1100,7 +1103,15 @@ fn render_cached(
     for (page, _) in &page_objects {
         put!(tree, " {page} 0 R");
     }
-    tree.extend_from_slice(b" ] >>\n");
+    tree.extend_from_slice(b" ]");
+    objects
+        .append(&mut tree, settings.pages_attr.as_ref())
+        .inspect_err(|_| {
+            if let Some(origin) = settings.pages_attr.as_ref().and_then(PdfEntries::origin) {
+                *failure_origin = Some(origin);
+            }
+        })?;
+    tree.extend_from_slice(b" >>\n");
     pdf.object(2, &tree);
     rasters.write(&mut pdf)?;
     forms.write(&mut pdf)?;

@@ -839,6 +839,7 @@ const OBJECTS_PER_STREAM: usize = 100;
 #[derive(Default)]
 struct PdfSettings {
     catalog: Option<Box<latech_core::pdf_catalog::PdfCatalog>>,
+    pages_attr: Option<latech_core::pdf_objects::PdfEntries>,
     info: Option<Box<latech_core::PdfInfo>>,
     trailer_id: latech_core::PdfTrailerId,
     suppress_ptex_info: i64,

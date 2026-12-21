@@ -292,6 +292,10 @@ captures without an assignment leave them at 0. Opcodes 539 and 540 encode
 `\pdfsuppressptexinfo`. Trailer identifier state is job-local and retained in
 preamble checkpoints; the other two values follow ordinary format and job
 state.
+Optional profile 3 opcode 548 encodes the scoped token-list parameter
+`\pdfpagesattr`. Its value survives a dump and is read when the PDF finishes.
+Captures without an assignment leave the page tree unchanged; recapture older
+formats to add this binding.
 
 When an older snapshot lacks both a primitive label and a saved binding,
 the reader adds the raw space commands, `\pdfmajorversion`,

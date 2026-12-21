@@ -22,6 +22,7 @@ const MUGLUE_BASE: u16 = 44000;
 pub(super) const OUTPUT_ROUTINE: u16 = 45007;
 pub(super) const PDF_PAGE_RESOURCES: u16 = 45008;
 pub(super) const PDF_PAGE_ATTR: u16 = 45009;
+pub(super) const PDF_PAGES_ATTR: u16 = 45010;
 pub(super) const SPLIT_MAX_DEPTH: u16 = DIMENSION_BASE + 5;
 pub(super) const SPLIT_TOP_SKIP: u16 = GlueParameter::SplitTop.index();
 pub(super) const MAG: u16 = INTEGER_BASE + 17;

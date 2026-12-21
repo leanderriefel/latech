@@ -1,7 +1,9 @@
 use super::TexEngine;
 use super::parameters::{
     PDF_COMPRESS_LEVEL, PDF_MAJOR_VERSION, PDF_MINOR_VERSION, PDF_OBJ_COMPRESS_LEVEL, PDF_OUTPUT,
+    PDF_PAGES_ATTR,
 };
+use crate::pdf_objects::PdfEntries;
 use crate::{CompileError, Origin, PdfVersion};
 
 /// Output explicitly selected by the source or its format.
@@ -120,6 +122,32 @@ impl TexEngine<'_> {
     /// Bitmask of pdfTeX automatic information fields suppressed from the PDF.
     pub fn pdf_suppress_ptex_info(&self) -> i64 {
         self.count_value(super::parameters::PDF_SUPPRESS_PTEX_INFO)
+    }
+
+    /// Parse the final scoped page-tree attributes for the job.
+    pub fn parse_pdf_pages_attr(&mut self) -> Result<Option<PdfEntries>, CompileError> {
+        let explicit_dvi = matches!(self.fixed_output_mode(), Some((TexOutputMode::Dvi, _)))
+            || (self.output_lock.is_none()
+                && self
+                    .counts
+                    .get(&PDF_OUTPUT)
+                    .is_some_and(|value| *value <= 0));
+        if explicit_dvi {
+            return Ok(None);
+        }
+        let Some(tokens) = self.toks.get(&PDF_PAGES_ATTR).cloned() else {
+            return Ok(None);
+        };
+        let Some(first) = tokens.first() else {
+            return Ok(None);
+        };
+        let bytes = self.whatsit_bytes(&tokens, first.origin)?;
+        PdfEntries::parse_with_budget(&bytes, &mut self.pdf_input_budget, Some(first.origin))
+            .map(Some)
+            .map_err(|detail| {
+                self.source_map
+                    .error(first.origin, format!(r"\pdfpagesattr: {detail}"))
+            })
     }
 
     pub(super) fn check_pdf_output(
