@@ -553,6 +553,57 @@ await check("compile-pdf-paths-and-binary-upload", async () => {
   }
 });
 
+await check("source-managed-output-limit", async () => {
+  const engine = await createLatechMath(wasmPath);
+  try {
+    const snapshot = engine.makeSourceFormat({ source: MINIMAL_INIT });
+    const grants = count => Array.from(
+      { length: count }, (_, index) => index === 0 ? "main.aux" : `extra${index}.aux`,
+    );
+    const source = String.raw`\immediate\openout1=main.aux\immediate\write1{managed}\immediate\closeout1\shipout\vbox{\hrule width 20pt height 2pt}\end`;
+    const files = { "main.aux": "old" };
+    const rejectedGrant = await expectParseError(() => engine.compileSourcePdf({
+      format: snapshot, source, files,
+    }), "compile");
+    assert.match(rejectedGrant.message, /Generated output "main\.aux" refers to an input dependency/);
+    const single = engine.compileSourcePdf({
+      format: snapshot, source, files, managedOutputs: ["main.aux"],
+    });
+    assert.equal(single.pageCount, 1);
+    assert.equal(single.sourceMap.generatedFiles.find(file => file.path === "main.aux")?.text, "managed\n");
+    const full = engine.compileSourcePdf({
+      format: snapshot, source, files, managedOutputs: grants(256),
+    });
+    assert.equal(full.pageCount, 1);
+    assert.equal(Buffer.from(full.pdf).equals(Buffer.from(single.pdf)), true);
+    assert.deepEqual(full.sourceMap.generatedFiles, single.sourceMap.generatedFiles);
+    const limits = [
+      ["compileSourcePdf", request => engine.compileSourcePdf(request), SHIPOUT],
+      ["compileSourceDvi", request => engine.compileSourceDvi(request), SHIPOUT],
+    ];
+    for (const [label, compile, jobSource] of limits) {
+      const request = managedOutputs => ({ format: snapshot, source: jobSource, managedOutputs });
+      const accepted = compile(request(grants(256)));
+      assert.equal(accepted.pageCount, 1, label + " should accept 256 managed outputs");
+      await expectParseError(() => compile(request(grants(257))), "inputLimit",
+        "managedOutputs exceeds the 256 item limit");
+    }
+    const captured = engine.makeSourceFormat({ source: MINIMAL_INIT, managedOutputs: grants(256) });
+    assert.equal(captured.bytes.byteLength > 0, true);
+    await expectParseError(() => engine.makeSourceFormat({
+      source: MINIMAL_INIT, managedOutputs: grants(257),
+    }), "inputLimit", "managedOutputs exceeds the 256 item limit");
+    return {
+      singlePdfBytes: single.pdf.byteLength,
+      fullPdfBytes: full.pdf.byteLength,
+      accepted: 256,
+      rejected: 257,
+    };
+  } finally {
+    engine.dispose();
+  }
+});
+
 await check("source-project-resource-limits", async () => {
   const engine = await createLatechMath(wasmPath);
   try {
@@ -563,12 +614,12 @@ await check("source-project-resource-limits", async () => {
     for (const request of [
       { format: snapshot, source: SHIPOUT, searchRoots: roots(64) },
       { format: snapshot, source: SHIPOUT, files: files(1024) },
-      { format: snapshot, source: SHIPOUT, managedOutputs: outputs(1024) },
+      { format: snapshot, source: SHIPOUT, managedOutputs: outputs(256) },
     ]) assert.equal(engine.compileSourcePdf(request).pageCount, 1);
     const cases = [
       [{ format: snapshot, source: SHIPOUT, searchRoots: roots(65) }, "searchRoots exceeds the 64 item limit"],
       [{ format: snapshot, source: SHIPOUT, files: files(1025) }, "Source projects are limited to 1024 virtual input files"],
-      [{ format: snapshot, source: SHIPOUT, managedOutputs: outputs(1025) }, "managedOutputs exceeds the 1024 item limit"],
+      [{ format: snapshot, source: SHIPOUT, managedOutputs: outputs(257) }, "managedOutputs exceeds the 256 item limit"],
       [{ format: snapshot, source: SHIPOUT, maxTokens: 0 }, "maxTokens"],
       [{ format: snapshot, source: SHIPOUT, maxTokens: 160_000_001 }, "maxTokens"],
     ];

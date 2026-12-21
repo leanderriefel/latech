@@ -3250,6 +3250,140 @@ end\n";
         }
     }
 
+    #[test]
+    fn source_managed_outputs_validate_limit() {
+        const SHIPOUT: &str = r"\shipout\vbox{\hrule width 20pt height 2pt}\end";
+        const WRITE_AUX: &str = r"\immediate\openout1=main.aux\immediate\write1{managed}\immediate\closeout1\shipout\vbox{\hrule width 20pt height 2pt}\end";
+        let outputs = |count: usize| {
+            Value::Array(
+                (0..count)
+                    .map(|index| string(&format!("out{index}.aux")).unwrap())
+                    .collect(),
+            )
+        };
+        let capture_request = |outputs: Option<Value>| {
+            let mut request = fields([
+                ("operation", string("makeSourceFormat").unwrap()),
+                ("source", string(MINIMAL_INIT).unwrap()),
+                ("path", string("init.tex").unwrap()),
+                ("outputPath", string("kernel-check.ltf").unwrap()),
+            ])
+            .unwrap();
+            if let Some(outputs) = outputs {
+                request.insert("managedOutputs".into(), outputs).unwrap();
+            }
+            Value::Object(request)
+        };
+        let (ok, _response, bytes) = abi_call(capture_request(Some(outputs(256))), Vec::new());
+        assert!(ok, "makeSourceFormat should accept 256 managed outputs");
+        assert!(!bytes.is_empty());
+        let (ok, response, _) = abi_call(capture_request(Some(outputs(257))), Vec::new());
+        assert!(!ok);
+        assert_eq!(at(&response, &["error", "code"]).as_str(), Some("options"));
+        assert_eq!(
+            at(&response, &["error", "message"]).as_str(),
+            Some("managedOutputs must be an array of at most 256 paths")
+        );
+        let (ok, _, format_bytes) = abi_call(capture_request(None), Vec::new());
+        assert!(ok);
+        let (ok, loaded, _) = abi_call(
+            Value::Object(
+                fields([
+                    ("operation", string("loadSourceFormat").unwrap()),
+                    (
+                        "format",
+                        record([
+                            ("path", string("kernel.ltf").unwrap()),
+                            ("offset", 0u32.into()),
+                            ("byteLength", (format_bytes.len() as u32).into()),
+                        ])
+                        .unwrap(),
+                    ),
+                ])
+                .unwrap(),
+            ),
+            format_bytes,
+        );
+        assert!(ok);
+        let format_id = at(&loaded, &["result", "id"]).as_u64().unwrap();
+        let request =
+            |operation: &str, source: &str, outputs: Option<Value>, files: Option<Value>| {
+                let mut request = fields([
+                    ("operation", string(operation).unwrap()),
+                    ("source", string(source).unwrap()),
+                    ("path", string("main.tex").unwrap()),
+                    ("format", format_id.into()),
+                ])
+                .unwrap();
+                if let Some(outputs) = outputs {
+                    request.insert("managedOutputs".into(), outputs).unwrap();
+                }
+                if let Some(files) = files {
+                    request.insert("files".into(), files).unwrap();
+                }
+                Value::Object(request)
+            };
+        for (operation, prefix) in [
+            ("compileSourcePdf", b"%PDF-".as_slice()),
+            ("compileSourceDvi", &[0xf7, 0x02]),
+        ] {
+            let (ok, _response, bytes) = abi_call(
+                request(operation, SHIPOUT, Some(outputs(256)), None),
+                Vec::new(),
+            );
+            assert!(ok, "{operation} should accept 256 managed outputs");
+            assert_eq!(bytes.get(..prefix.len()), Some(prefix));
+            let (ok, response, _) = abi_call(
+                request(operation, SHIPOUT, Some(outputs(257)), None),
+                Vec::new(),
+            );
+            assert!(!ok);
+            assert_eq!(at(&response, &["error", "code"]).as_str(), Some("options"));
+            assert_eq!(
+                at(&response, &["error", "message"]).as_str(),
+                Some("managedOutputs must be an array of at most 256 paths")
+            );
+        }
+        let old = record([("main.aux", string("old").unwrap())]).unwrap();
+        let (ok, rejected, _) = abi_call(
+            request("compileSourcePdf", WRITE_AUX, None, Some(old.clone())),
+            Vec::new(),
+        );
+        assert!(!ok);
+        assert!(
+            at(&rejected, &["error", "message"])
+                .as_str()
+                .unwrap()
+                .contains("Generated output \"main.aux\" refers to an input dependency")
+        );
+        let single = Value::Array(vec![string("main.aux").unwrap()]);
+        let mut all = vec![string("main.aux").unwrap()];
+        for index in 0..255 {
+            all.push(string(&format!("extra{index}.aux")).unwrap());
+        }
+        let (ok, _, single_pdf) = abi_call(
+            request(
+                "compileSourcePdf",
+                WRITE_AUX,
+                Some(single),
+                Some(old.clone()),
+            ),
+            Vec::new(),
+        );
+        assert!(ok);
+        let (ok, _, all_pdf) = abi_call(
+            request(
+                "compileSourcePdf",
+                WRITE_AUX,
+                Some(Value::Array(all)),
+                Some(old),
+            ),
+            Vec::new(),
+        );
+        assert!(ok);
+        assert_eq!(all_pdf, single_pdf);
+    }
+
     fn assert_same_charge(full: &Value, compact: &Value, response: &CompactResponse) {
         fn nodes(value: &Value) -> usize {
             1 + match value {

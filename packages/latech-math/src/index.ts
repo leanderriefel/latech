@@ -529,6 +529,7 @@ const MAX_SOURCE_FILES = 1024;
 const MAX_SOURCE_ROOTS = 64;
 const MAX_SOURCE_DVIPS_MAPS = 16;
 const MAX_RESOURCE_BINDINGS = 256;
+const MAX_MANAGED_OUTPUTS = 256;
 const MAX_SOURCE_TOKENS = 160_000_000;
 const MAX_FORMAT_TOKENS = 512_000_000;
 const DEFAULT_WASM = new URL("../latech_wasm.wasm", import.meta.url);
@@ -894,7 +895,7 @@ function checkedSearchRoots(value: unknown): string[] | undefined {
   return roots;
 }
 function checkedManagedOutputs(value: unknown, supplied: Map<string, boolean>): string[] | undefined {
-  const outputs = sourceStringList(value, "managedOutputs", MAX_SOURCE_FILES);
+  const outputs = sourceStringList(value, "managedOutputs", MAX_MANAGED_OUTPUTS);
   if (outputs === undefined) return undefined;
   for (const output of outputs) {
     const path = virtualPath(output);

@@ -6,6 +6,7 @@ import {browserStore, canonicalPath, fileName} from "./project.js";
 const manifestName = "latech-source.json";
 const maxManifestBytes = 1024 * 1024;
 const maxResources = 1024;
+const maxManagedOutputs = 256;
 const options = [
   "searchRoots", "fontMap", "encodings", "unicodeMap", "backend", "psHeaders", "eps", "dvipsMaps", "managedOutputs",
   "rerun", "maxPasses", "bibtex", "maxTokens", "clock", "paper",
@@ -27,8 +28,8 @@ function checkedPath(value, name) {
 
 function managedOutputPaths(value) {
   if (value === undefined) return new Set();
-  if (!Array.isArray(value) || value.length > maxResources) {
-    throw new Error("managedOutputs must be an array of up to 1024 virtual paths.");
+  if (!Array.isArray(value) || value.length > maxManagedOutputs) {
+    throw new Error("managedOutputs must be an array of up to 256 virtual paths.");
   }
   const paths = new Set();
   for (const path of value) {
@@ -164,6 +165,9 @@ async function buildFormat(init, files, outputPath, makeFormat) {
   for (const key of ["searchRoots", "managedOutputs"]) {
     if (init[key] === undefined) continue;
     if (!Array.isArray(init[key])) throw new Error("initialization." + key + " must be an array of paths.");
+    if (key === "managedOutputs" && init[key].length > maxManagedOutputs) {
+      throw new Error("initialization.managedOutputs must be an array of up to 256 virtual paths.");
+    }
     request[key] = init[key].map(value => checkedPath(value, "initialization." + key));
   }
   const [buffer, inputs] = await Promise.all([source.arrayBuffer(), dependencies.read()]);

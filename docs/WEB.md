@@ -110,7 +110,8 @@ request starts.
 List initialization dependencies under `initialization.files` and
 `initialization.binaryFiles`. Each maps virtual paths to bundle files, preserving
 the original bytes. The top-level mappings supply PDF jobs separately.
-Each job accepts up to 1,024 dependencies. Initialization also accepts
+Each job accepts up to 1,024 dependencies and at most 256 `managedOutputs`
+paths, matching the native `--managed-output` limit. Initialization also accepts
 `inputMode`, `pdftexCompat`, `searchRoots`, `managedOutputs`, `clock`, `maxTokens`,
 and `codeLimits`.
 Initialization and saved-format jobs accept `codeLimits` (`native`, `tex82`,
@@ -275,8 +276,10 @@ Declare exact virtual paths in `managedOutputs` to carry TeX outputs and a
 generated `.bbl` into the next compile. For a root named `job.tex` using
 Hyperref and BibTeX, list `job.aux`, `job.out`, and `job.bbl`. Replacing a
 supplied text artifact, including `job.bbl` or `job.blg`, requires an explicit
-grant. Only single-pass builds show **Compile again** when retained files
-change. Choose **Compile PDF** to apply them.
+grant. A manifest accepts at most 256 managed output paths, matching the native
+`--managed-output` limit; larger lists or lists containing an escaping path fail
+before compilation. Only single-pass builds show **Compile again** when retained
+files change. Choose **Compile PDF** to apply them.
 
 Check **Problems** for TeX and BibTeX warnings. **Build details** shows the
 automatic pass count, the number of retained files and the **BibTeX log**.

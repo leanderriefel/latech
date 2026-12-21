@@ -8,7 +8,9 @@ use latech_core::{
     InputSource, JobClock, MemoryFiles, SourceMap, TexInputMode,
 };
 
-use super::{MAX_SEARCH_ROOTS, Upload, object_field, path_field, virtual_path};
+use super::{
+    MAX_MANAGED_OUTPUTS, MAX_SEARCH_ROOTS, Upload, object_field, path_field, virtual_path,
+};
 use crate::{BridgeError, MAX_FILES, Object, failure, job_clock};
 
 #[derive(Clone)]
@@ -105,11 +107,13 @@ impl ProjectFiles {
         if let Some(values) = options.get("managedOutputs") {
             let outputs = values
                 .as_array()
-                .filter(|outputs| outputs.len() <= MAX_FILES)
+                .filter(|outputs| outputs.len() <= MAX_MANAGED_OUTPUTS)
                 .ok_or_else(|| {
                     failure(
                         "options",
-                        "managedOutputs must be an array of at most 1024 paths",
+                        format!(
+                            "managedOutputs must be an array of at most {MAX_MANAGED_OUTPUTS} paths"
+                        ),
                     )
                 })?;
             for value in outputs {

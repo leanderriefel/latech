@@ -58,7 +58,8 @@ reject the new options. Modules without it return `supportsSourcePdf: false`
 and reject source-format requests with `sourcePdfUnavailable`.
 
 The source-format job has a 64 MiB uploaded-data limit, a 1 MiB metadata
-limit, and a combined limit of 1,024 virtual text and binary files. The
+limit, a combined limit of 1,024 virtual text and binary files, and at most 256
+`managedOutputs` paths matching the native `--managed-output` limit. The
 worker client snapshots inputs through structured cloning, preserving the
 caller's buffers. Byte views use unshared backing buffers. The client also
 applies the 64 MiB limit to the sum of unique backing buffer sizes and source

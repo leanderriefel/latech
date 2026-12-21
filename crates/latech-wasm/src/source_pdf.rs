@@ -30,6 +30,7 @@ const MAX_SOURCE_TOKENS: usize = 160_000_000;
 const MAX_SEARCH_ROOTS: usize = 64;
 const MAX_DVIPS_MAPS: usize = 16;
 const MAX_RESOURCE_BINDINGS: usize = 256;
+const MAX_MANAGED_OUTPUTS: usize = 256;
 
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]

@@ -231,11 +231,12 @@ extension. Both paths and every virtual input key normalize and validate before
 upload. Supply dependencies through `files`, `binaryFiles`, and `searchRoots`.
 Initialization shares the source PDF job's `clock` and `managedOutputs` options.
 The upload allows 64 MiB total, up to 1,024 virtual files in addition to
-the main input, and up to 64 search roots. Set `maxTokens` to an integer
-between 1 and 512,000,000. Set `codeLimits` to `"native"`, `"tex82"`, or
-`"etex"` to select numeric character and register bounds like the native
-driver's `--code-limits` option. The default is `"native"`, and the saved
-format retains the choice. Set `interaction` to `"nonstopmode"` or
+the main input, up to 256 `managedOutputs`, and up to 64 search roots. Set
+`maxTokens` to an integer between 1 and 512,000,000. Set `codeLimits` to
+`"native"`, `"tex82"`, or `"etex"` to select numeric character and register
+bounds like the native driver's `--code-limits` option. The default is
+`"native"`, and the saved format retains the choice. Set `interaction` to
+`"nonstopmode"` or
 `"scrollmode"` to enable the same initialization error recovery as the native
 `--interaction=nonstopmode|scrollmode` option on `make-format`. The default
 remains strict. A recovered initialization returns the snapshot with a nonzero
@@ -343,7 +344,12 @@ driver's normalization messages and duplicate/protected-input checks. Each
 binding map accepts at most 256 entries and rejects an empty binding name before
 upload: the bridge uses `ParseError` code `inputLimit` above 256 entries and code
 `options` for an empty name, while direct ABI requests use code `options` for
-both. For Type 1 fonts, supply a PFB binding and an encoding file where the slots require one.
+both. `managedOutputs` accepts at most 256 virtual paths, matching the native
+CLI's `--managed-output` cap: the bridge rejects larger arrays with `ParseError`
+code `inputLimit` and message `managedOutputs exceeds the 256 item limit`, while
+direct ABI requests use code `options` and message `managedOutputs must be an
+array of at most 256 paths`. For Type 1 fonts, supply a PFB binding and an
+encoding file where the slots require one.
 
 Set `dvipsMaps` to an ordered array of up to 16 explicit dvips map paths to
 match the native repeatable `--dvips-map` option. Each entry names an exact
@@ -528,7 +534,8 @@ files and their PFB or encoding downloads are resolved from the virtual
 `files` and `binaryFiles` inputs only. Older modules reject the field with
 `sourceDvipsMapsUnavailable` through the TypeScript bridge. Direct ABI requests
 also enforce the 256-entry limit and nonempty binding names for `fontMap`,
-`encodings`, `unicodeMap`, `psHeaders`, and `eps` with error code `options`.
+`encodings`, `unicodeMap`, `psHeaders`, and `eps` with error code `options`, and
+cap `managedOutputs` at 256 paths with error code `options`.
 
 For `compilePdf` binary inputs, check
 `latech_compile_pdf_source_abi_version() === 1` in addition to the source ABI.
