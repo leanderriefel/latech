@@ -3466,6 +3466,7 @@ struct ConditionalFrame {
     kind: ConditionalKind,
     branch: u32,
     else_seen: bool,
+    endinput_branches: u32,
 }
 
 fn is_known_conditional(command: &str) -> bool {
@@ -3928,6 +3929,7 @@ impl ConditionalContext<'_> {
         } = *self;
         let mut paths = vec![Vec::new(); strict_commands.len()];
         let mut stack: Vec<ConditionalFrame> = Vec::new();
+        let mut ended_branches: Vec<ConditionalBranch> = Vec::new();
         let mut loops: Vec<usize> = Vec::new();
         let mut pending_operands = 0usize;
         let mut in_csname_operand = false;
@@ -3935,7 +3937,13 @@ impl ConditionalContext<'_> {
         let mut expand_next = false;
         let mut valid = true;
         let mut strict_cursor = 0usize;
+        let mut brace_depth = 0usize;
         for (i, token) in tokens.iter().copied().enumerate() {
+            match token.kind {
+                TokenKind::OpenBrace => brace_depth += 1,
+                TokenKind::CloseBrace => brace_depth = brace_depth.saturating_sub(1),
+                _ => {}
+            }
             let trivia = matches!(token.kind, TokenKind::Whitespace | TokenKind::Comment);
             let offset = token.span.start;
             let skipped_region = inside_span(bodies, offset)
@@ -3944,6 +3952,7 @@ impl ConditionalContext<'_> {
             let protected = skipped_region || inside_span(opaque, offset);
             if strict_cursor < strict_commands.len() && strict_commands[strict_cursor].2 == i {
                 if !trivia && !protected && pending_operands == 0 && !in_csname_operand {
+                    paths[strict_cursor].extend(ended_branches.iter().copied());
                     paths[strict_cursor].extend(stack.iter().map(|frame| ConditionalBranch {
                         opener: frame.opener,
                         branch: frame.branch,
@@ -3986,6 +3995,20 @@ impl ConditionalContext<'_> {
             let extended = extended_command_name(source, token);
             if command == "\\expandafter" {
                 expand_next = true;
+                continue;
+            }
+            if command == "\\endinput" {
+                // An early \endinput in a top-level branch leaves later source
+                // on the alternate path after \fi.
+                if brace_depth == 0
+                    && !skipped_region
+                    && stack.len() == 1
+                    && let Some(frame) = stack.last_mut()
+                    && frame.kind == ConditionalKind::If
+                    && frame.branch < 2
+                {
+                    frame.endinput_branches |= 1 << frame.branch;
+                }
                 continue;
             }
             if command == "\\newif" {
@@ -4057,6 +4080,7 @@ impl ConditionalContext<'_> {
                             kind: ConditionalKind::If,
                             branch: 0,
                             else_seen: false,
+                            endinput_branches: 0,
                         });
                         in_csname_operand = true;
                     }
@@ -4092,7 +4116,23 @@ impl ConditionalContext<'_> {
                 continue;
             }
             if command == "\\fi" {
-                if stack.pop().is_none() {
+                if let Some(frame) = stack.pop() {
+                    if stack.is_empty() && frame.kind == ConditionalKind::If {
+                        // Code after \fi runs only when the branch that ended
+                        // input was not taken, so it belongs to the other branch.
+                        let branch = match frame.endinput_branches {
+                            1 => Some(1),
+                            2 => Some(0),
+                            _ => None,
+                        };
+                        if let Some(branch) = branch {
+                            ended_branches.push(ConditionalBranch {
+                                opener: frame.opener,
+                                branch,
+                            });
+                        }
+                    }
+                } else {
                     valid = false;
                 }
                 continue;
@@ -4108,6 +4148,7 @@ impl ConditionalContext<'_> {
                     kind,
                     branch: 0,
                     else_seen: false,
+                    endinput_branches: 0,
                 });
                 match command {
                     "\\ifcsname" => in_csname_operand = true,
@@ -4139,6 +4180,7 @@ impl ConditionalContext<'_> {
                         kind: ConditionalKind::If,
                         branch: 0,
                         else_seen: false,
+                        endinput_branches: 0,
                     });
                 }
             }

@@ -478,6 +478,74 @@ fn recovered_raw_conditional_constructs_suppress_exclusive_branches() {
 }
 
 #[test]
+fn endinput_terminated_conditional_branches_are_exclusive() {
+    for source in [
+        "\\ifdefined\\flag\n\\newcommand\\alpha@one{a}\n\\expandafter\\endinput\\fi\n\\newcommand\\alpha@one{b}\n",
+        "\\ifdefined\\flag\n\\newcommand\\alpha@two{a}\n\\expandafter\\expandafter\\expandafter\\endinput\\fi\n\\newcommand\\alpha@two{b}\n",
+        "\\ifdefined\\flag\n\\else\n\\newcommand\\alpha@three{a}\n\\relax\\expandafter\\endinput\\fi\n\\newcommand\\alpha@three{b}\n",
+        "\\ifdefined\\a\n\\newcommand\\alpha@four{a}\n\\expandafter\\endinput\\fi\n\\ifdefined\\b\n\\newcommand\\alpha@four{b}\n\\expandafter\\endinput\\fi\n\\newcommand\\alpha@four{c}\n",
+    ] {
+        let tree = parse(source);
+        assert!(
+            tree.diagnostics.iter().all(|d| d.code != "L0012"),
+            "{source:?}: {:?}",
+            tree.diagnostics
+        );
+        assert_lossless(source);
+    }
+}
+
+#[test]
+fn endinput_conditionals_keep_real_duplicate_commands() {
+    for (source, expected) in [
+        (
+            "\\ifdefined\\flag\n\\newcommand\\alpha@one{a}\n\\expandafter\\endinput\\fi\n\\newcommand\\alpha@one{b}\n\\newcommand\\alpha@one{c}\n",
+            1,
+        ),
+        (
+            "\\newcommand\\alpha@two{a}\n\\ifdefined\\flag\n\\newcommand\\alpha@two{b}\n\\expandafter\\endinput\\fi\n",
+            1,
+        ),
+        (
+            "\\ifdefined\\flag\n\\newcommand\\alpha@three{a}\n\\else\n\\newcommand\\alpha@three{b}\n\\expandafter\\endinput\\fi\n\\newcommand\\alpha@three{c}\n",
+            1,
+        ),
+        (
+            "\\ifdefined\\flag\n\\newcommand\\alpha@four{a}\n\\endinput\n\\newcommand\\alpha@four{b}\n\\fi\n",
+            1,
+        ),
+        (
+            "\\ifdefined\\flag\n\\ifdefined\\inner\n\\newcommand\\alpha@five{a}\n\\endinput\n\\fi\n\\newcommand\\alpha@five{b}\n\\fi\n",
+            1,
+        ),
+        (
+            "\\ifdefined\\flag\n\\newcommand\\alpha@six{a}\n\\let\\saved\\endinput\n\\fi\n\\newcommand\\alpha@six{b}\n",
+            1,
+        ),
+        (
+            "\\ifdefined\\flag\n\\newcommand\\alpha@seven{a}\n\\string\\endinput\n\\fi\n\\newcommand\\alpha@seven{b}\n",
+            1,
+        ),
+        (
+            "\\ifdefined\\flag\n\\newcommand\\alpha@eight{a}\n{\\endinput}\n\\fi\n\\newcommand\\alpha@eight{b}\n",
+            1,
+        ),
+        (
+            "\\ifdefined\\flag\n\\newcommand\\alpha@nine{a}\n\\endinput\n\\else\n\\newcommand\\alpha@nine{b}\n\\endinput\n\\fi\n\\newcommand\\alpha@nine{c}\n",
+            1,
+        ),
+    ] {
+        assert_eq!(
+            duplicate_command_names(source).len(),
+            expected,
+            "{source:?}: {:?}",
+            parse(source).diagnostics
+        );
+        assert_lossless(source);
+    }
+}
+
+#[test]
 fn filecontents_environments_stay_opaque_verbatim_regions() {
     for source in [
         "\\begin{filecontents}[overwrite]{values.tex}\n{ $ \\end{other}\n\\end{filecontents}\n",

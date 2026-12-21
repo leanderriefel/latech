@@ -482,7 +482,12 @@ First test or name arguments of non-conditional `\ifthenelse` and `\ifundef`
 forms, and conditional names declared through `\@ifdefinable`, are not live
 branches. A literal `\WithSuffix` prefix distinguishes its literal suffix
 variant from the base command and other suffix tokens; repeated identical
-suffix variants still warn. A balanced fallback recognizes other unknown
+suffix variants still warn. In a top-level `\if...\fi` conditional, a branch
+that reaches a literal `\endinput` (including `\expandafter`-prefixed forms)
+ends input, so source after `\fi` belongs to the alternate path and does not
+collide with definitions in the ended branch. Nested or brace-wrapped
+`\endinput`, or `\endinput` in both branches, keeps the conservative warning.
+A balanced fallback recognizes other unknown
 `\if...` conditionals conservatively; unbalanced conditional structure keeps
 the warnings, and conditionals inside delayed macro bodies or protected
 templates (including `\@boole@def` bodies) are not treated as live branches.

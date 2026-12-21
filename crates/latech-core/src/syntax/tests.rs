@@ -235,6 +235,32 @@ fn semantic_edits_recheck_arguments_and_raw_operands() {
 }
 
 #[test]
+fn edits_around_endinput_conditionals_refresh_duplicate_commands() {
+    for source in [
+        "\\ifdefined\\foo\n\\newcommand\\alpha{a}\n\\expandafter\\endinput\\fi\n\\newcommand\\alpha{b}\n",
+        "\\ifdefined\\foo\n\\newcommand\\alpha{a}\n\\else\n\\newcommand\\alpha{b}\n\\relax\\expandafter\\endinput\\fi\n\\newcommand\\alpha{c}\n",
+    ] {
+        let mut snapshot = super::SyntaxSnapshot::new(source.into());
+        for text in [
+            source.to_owned(),
+            source.replace("\\endinput", "\\relax"),
+            source.replace("\\expandafter\\endinput", "\\endinput"),
+            source.replace("\\expandafter\\endinput", "\\relax"),
+            source.replace("\\fi", "\\relax"),
+            source.replace("\\ifdefined", "\\ifx"),
+            source.replace("\\alpha", "\\beta"),
+            source.replace("{a}", "{long}"),
+            source.replace("\\fi", "\\else\\relax\\fi"),
+            source.replace("\\fi", "{\\fi}"),
+            format!("{source}\\newcommand\\alpha{{extra}}\n"),
+        ] {
+            check_snapshot(&mut snapshot, &text);
+            check_snapshot(&mut snapshot, source);
+        }
+    }
+}
+
+#[test]
 fn edits_inside_conditional_branches_refresh_duplicate_commands() {
     for source in [
         "\\ifx\\a\\b\n\\newcommand\\foo{x}\n\\else\n\\newcommand\\foo{y}\n\\fi\n",
