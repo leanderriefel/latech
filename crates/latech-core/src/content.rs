@@ -56,10 +56,7 @@ impl Content {
         font: &Font<'_>,
         map: &SourceMap,
     ) -> Result<(), CompileError> {
-        if font.glyph(c).is_none()
-            || c.is_control()
-            || matches!(c as u32, 0x300..=0x36f | 0x590..=0x8ff)
-        {
+        if font.glyph(c).is_none() || c.is_control() || matches!(c as u32, 0x590..=0x8ff) {
             return Err(map.error(
                 origin,
                 format!(
@@ -67,6 +64,55 @@ impl Content {
                     c as u32
                 ),
             ));
+        }
+        if crate::shaping::is_combining_mark(c) {
+            if !font.has_mark_positioning() {
+                return Err(map.error(
+                    origin,
+                    format!(
+                        "unsupported text glyph U+{:04X}; normalization/shaping is not implemented",
+                        c as u32
+                    ),
+                ));
+            }
+            if self
+                .math
+                .last()
+                .is_some_and(|math| math.range.end == self.text.len())
+                || self.styles.last().map(|run| run.style) != Some(style)
+            {
+                return Err(map.error(
+                    origin,
+                    format!(
+                        "combining mark U+{:04X} requires a preceding base",
+                        c as u32
+                    ),
+                ));
+            }
+            let base = self
+                .text
+                .chars()
+                .rev()
+                .find(|&character| !crate::shaping::is_combining_mark(character))
+                .filter(|character| !character.is_whitespace());
+            let Some(base) = base else {
+                return Err(map.error(
+                    origin,
+                    format!(
+                        "combining mark U+{:04X} requires a preceding base",
+                        c as u32
+                    ),
+                ));
+            };
+            if !font.can_attach_mark(base, c) {
+                return Err(map.error(
+                    origin,
+                    format!(
+                        "combining mark U+{:04X} has no GPOS mark attachment for base U+{:04X}",
+                        c as u32, base as u32
+                    ),
+                ));
+            }
         }
         let replacement = if c == '-' && self.dash {
             Some(('—', 3))

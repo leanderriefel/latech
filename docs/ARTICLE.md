@@ -58,34 +58,47 @@ glyphs and are rejected when painting is requested.
 - `~` and category-11/12 literal spaces become nonbreaking spaces. Source `--`,
   `---`, two backticks, and two apostrophes become en/em dashes and double quotes.
 - Text is accepted when the embedded font contains its glyph, except control
-  characters, U+0300–036F combining marks, and U+0590–08FF text requiring missing
-  shaping support. Use precomposed accents. Unsupported glyphs and combining
-  sequences fail explicitly.
+  characters and U+0590–08FF text requiring missing shaping support. U+0300–036F
+  combining marks are accepted when the selected script's GPOS `mark`
+  mark-to-base lookups cover the mark and the preceding base glyph in the same
+  style; otherwise unattached or unsupported combining sequences fail
+  explicitly. Precomposed accents remain accepted. Unicode normalization and
+  composition are not applied: a decomposed base and mark are positioned
+  directly rather than replaced by a precomposed glyph.
 - Horizontal article layout applies bounded OpenType shaping for the default
   language system of the first strong script in each space-delimited word.
   GSUB `liga` LigatureSubst format 1 lookups (including lookup type 7 wrapping
   type 4) replace matching component sequences with one glyph; GPOS `kern`
   PairPos format 1 and format 2 subtables (including lookup type 9 wrapping
   type 2) then adjust horizontal `xPlacement` and `xAdvance` in font design
-  units on the substituted glyph sequence. These changes affect line-breaking
-  widths, table column widths and PDF glyph positions. The bundled Libertinus Serif
-  face has no GSUB table, while the supplied CFF1 fixture ligates `ff`, `fi`,
-  `fl`, `ffi` and `ffl` and also kerns ligature glyphs such as `ff` before
-  punctuation.
-- Shaping uses existing glyph IDs or GSUB ligature outputs and runs only within
-  one style and between spaces. Ligature runs retain their multi-character
-  source range and map to the substituted glyph's original outline and advance.
-  PDF output maps each ligature glyph code to a multi-scalar ToUnicode
-  destination; alias-bearing CFF1 documents also emit bounded `/ActualText`
-  spans. Other GSUB features, single/multiple/alternate/contextual substitutions,
-  mark attachment or `mkmk`, language-specific LangSys records, device-table
+  units on the substituted glyph sequence. GPOS `mark` MarkBasePos format 1
+  subtables (including lookup type 9 wrapping type 4) then attach combining
+  marks to the nearest preceding non-mark glyph in the word using anchor x and
+  y offsets in design units. These changes affect
+  line-breaking widths, table column widths, baselines and PDF glyph positions.
+  The bundled Libertinus Serif face has no GSUB table, but its `mark` feature
+  positions combining marks on Latin bases; the supplied CFF1 fixture ligates
+  `ff`, `fi`, `fl`, `ffi` and `ffl` and also kerns ligature glyphs such as `ff`
+  before punctuation.
+- Shaping uses existing glyph IDs, GSUB ligature outputs and GPOS mark
+  attachments, and runs only within one style and between spaces. Ligature runs
+  retain their multi-character source range and map to the substituted glyph's
+  original outline and advance; combining marks keep their own source range and
+  advance while their anchor offsets move them relative to the base. PDF output
+  maps each ligature glyph code to a multi-scalar ToUnicode destination;
+  alias-bearing CFF1 documents also emit bounded `/ActualText` spans. Other GSUB
+  features, single/multiple/alternate/contextual substitutions, mark-to-mark
+  `mkmk`, cursive attachment, language-specific LangSys records, device-table
   adjustments, vertical values, bidi reordering, Arabic joining forms and
-  combining marks are not applied. Lookups with nonzero flags, unsupported
-  lookup types and malformed GSUB or GPOS data are ignored. Ligature rules are
-  capped at 32 components and 65,536 rules; a match spanning more than 64 source
-  bytes is ignored. Text in scripts without a supported `liga` substitution or
-  `kern` feature, including the bundled face's Hebrew coverage, keeps plain
-  glyphs and advances.
+  Unicode normalization/composition are not applied. Lookups with nonzero
+  flags, unsupported lookup types and malformed GSUB or GPOS data are ignored.
+  Ligature rules are capped at 32 components and 65,536 rules; a match spanning
+  more than 64 source bytes is ignored. Mark-to-base parsing caps mark classes
+  at 256 and base anchors at 1,000,000 entries. Text in scripts without a
+  supported `liga` substitution or `kern` feature, including the bundled face's
+  Hebrew coverage, keeps plain glyphs and advances; combining marks whose font
+  exposes no matching `mark` anchor, including those in the CFF1 fixture, are
+  rejected explicitly.
 - `\textbf`, `\textit`, `\emph`, `\textrm`, `\textnormal` take braced inline
   arguments. Nested emphasis toggles italic. Declarations `\bfseries`, `\itshape`,
   `\normalfont`, `\normalsize`, `\tiny`, `\small`, `\large`, `\Large`, `\huge` are scoped.

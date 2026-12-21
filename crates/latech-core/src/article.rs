@@ -100,6 +100,7 @@ struct PlacedGlyph {
     byte_start: usize,
     byte_len: usize,
     x: f32,
+    y: f32,
     glyph_id: Option<u16>,
 }
 
@@ -139,6 +140,7 @@ fn layout_text(text: &str, style: Style, size: f32, font: &Font<'_>) -> TextLayo
             byte_start: shaped_glyph.byte_start,
             byte_len: shaped_glyph.byte_len,
             x: (pen + shaped_glyph.x_offset) as f32 * scale,
+            y: shaped_glyph.y_offset as f32 * scale,
             glyph_id: shaped_glyph.glyph_id,
         });
         pen += shaped_glyph.advance;
@@ -158,6 +160,7 @@ fn width(content: &Content, range: Span, size: f32, font: &Font<'_>) -> f32 {
         && content.styles.len() <= 1
         && !font.has_pair_kerning()
         && !font.has_gsub_ligatures()
+        && !font.has_mark_positioning()
     {
         let scale = content.styles.first().map_or(1.0, |run| run.style.scale);
         let units: u64 = content.text[range.start..range.end]
@@ -274,7 +277,7 @@ fn display_line(
                         end: run_start + placed.byte_len - range.start,
                     },
                     x: pen + placed.x + spaces_before as f32 * extra,
-                    y: 0.0,
+                    y: placed.y,
                     size: run_size,
                     bold: style.bold,
                     italic: style.italic,
