@@ -1891,6 +1891,23 @@ fn analyze_protection(
             return;
         }
         let command = token_text(source, token);
+        let extended = extended_command_name(source, token);
+        if extended == Some("\\@boole@def") {
+            if is_operand(operands, token.span.start) {
+                return;
+            }
+            let command_end = token.span.start + "\\@boole@def".len();
+            let from = tokens.partition_point(|t| t.span.start < command_end);
+            if let Some((body, _)) = tokens
+                .iter()
+                .enumerate()
+                .skip(from)
+                .find(|(_, t)| t.kind == TokenKind::OpenBrace)
+            {
+                protection.body_opens.push(tokens[body].span.start);
+            }
+            return;
+        }
         if !command_may_affect_protection(command) || is_operand(operands, token.span.start) {
             return;
         }
@@ -3312,6 +3329,34 @@ fn macro_definition_target(
     Some(target_span)
 }
 
+/// A suffixed definition from `suffix.sty` names one literal suffix token after
+/// the target command. The base dispatcher and each suffix variant are distinct
+/// raw definitions even though the command spelling is shared.
+fn definition_suffix(
+    tokens: &[Token],
+    source: &str,
+    command_index: usize,
+    target: Span,
+) -> Option<Span> {
+    let previous = significant(&tokens[..command_index]).next()?;
+    if previous.kind != TokenKind::Command || token_text(source, *previous) != "\\WithSuffix" {
+        return None;
+    }
+    let after_target = if source.as_bytes().get(target.end) == Some(&b'}') {
+        target.end + 1
+    } else {
+        target.end
+    };
+    let suffix = source.get(after_target..)?.chars().next()?;
+    if suffix.is_whitespace() || matches!(suffix, '\\' | '%' | '{' | '}' | '#') {
+        return None;
+    }
+    Some(Span {
+        start: after_target,
+        end: after_target + suffix.len_utf8(),
+    })
+}
+
 fn is_register_definition(command: &str) -> bool {
     matches!(
         command,
@@ -3518,6 +3563,23 @@ fn raw_conditional_token(suffix: &str) -> String {
     name
 }
 
+fn skip_one_argument(tokens: &[Token], mates: &DelimiterMates, next: usize) -> Option<usize> {
+    let token = tokens.get(next)?;
+    if token.kind == TokenKind::OpenBrace {
+        mates.group(next).map(|close| close + 1)
+    } else {
+        Some(next + 1)
+    }
+}
+
+fn after_extended_command(tokens: &[Token], token: Token, extended: &str) -> usize {
+    skip_trivia(
+        tokens,
+        tokens
+            .partition_point(|candidate| candidate.span.start < token.span.start + extended.len()),
+    )
+}
+
 fn literal_optional_argument(
     tokens: &[Token],
     source: &str,
@@ -3630,10 +3692,27 @@ fn collect_declared_conditionals(
         let extended = extended_command_name(source, token);
         if matches!(command, "\\newif" | "\\let") {
             let next = skip_trivia(tokens, i + 1);
-            if let Some(next) = tokens.get(next)
-                && next.kind == TokenKind::Command
+            let candidate = if tokens
+                .get(next)
+                .is_some_and(|token| token.kind == TokenKind::Command)
             {
-                let name = token_text(source, *next);
+                tokens.get(next).copied()
+            } else if command == "\\newif"
+                && tokens
+                    .get(next)
+                    .is_some_and(|token| token.kind == TokenKind::OpenBrace)
+            {
+                mates.group(next).and_then(|close| {
+                    tokens[next + 1..close]
+                        .iter()
+                        .find(|token| token.kind == TokenKind::Command)
+                        .copied()
+                })
+            } else {
+                None
+            };
+            if let Some(next) = candidate {
+                let name = token_text(source, next);
                 if name.starts_with("\\if") {
                     declared.insert(name.to_owned());
                 } else if command == "\\newif" && name == "\\csname" {
@@ -3834,7 +3913,7 @@ impl ConditionalContext<'_> {
     fn scan(
         &self,
         declared: &HashSet<String>,
-        strict_commands: &[(usize, &str, usize)],
+        strict_commands: &[(usize, &str, usize, Option<String>)],
         allow_unknown: bool,
     ) -> Option<Vec<Vec<ConditionalBranch>>> {
         let ConditionalContext {
@@ -3844,12 +3923,15 @@ impl ConditionalContext<'_> {
             bodies,
             regions,
             operands,
+            mates,
             ..
         } = *self;
         let mut paths = vec![Vec::new(); strict_commands.len()];
         let mut stack: Vec<ConditionalFrame> = Vec::new();
+        let mut loops: Vec<usize> = Vec::new();
         let mut pending_operands = 0usize;
         let mut in_csname_operand = false;
+        let mut skip_until: Option<usize> = None;
         let mut expand_next = false;
         let mut valid = true;
         let mut strict_cursor = 0usize;
@@ -3869,6 +3951,12 @@ impl ConditionalContext<'_> {
                 }
                 strict_cursor += 1;
             }
+            if let Some(end) = skip_until {
+                if i < end {
+                    continue;
+                }
+                skip_until = None;
+            }
             if trivia {
                 continue;
             }
@@ -3880,6 +3968,9 @@ impl ConditionalContext<'_> {
             }
             if pending_operands > 0 {
                 pending_operands -= 1;
+                if token.kind == TokenKind::Command && token_text(source, token) == "\\csname" {
+                    in_csname_operand = true;
+                }
                 continue;
             }
             let expanded = expand_next;
@@ -3892,6 +3983,7 @@ impl ConditionalContext<'_> {
                 continue;
             }
             let command = token_text(source, token);
+            let extended = extended_command_name(source, token);
             if command == "\\expandafter" {
                 expand_next = true;
                 continue;
@@ -3902,8 +3994,51 @@ impl ConditionalContext<'_> {
                     next.kind == TokenKind::Command && token_text(source, *next) == "\\csname"
                 }) {
                     in_csname_operand = true;
-                } else {
-                    pending_operands = 1;
+                } else if let Some(end) = skip_one_argument(tokens, mates, next) {
+                    skip_until = Some(end);
+                }
+                continue;
+            }
+            if command != "\\newif"
+                && let Some(extended) = extended
+                && !extended.starts_with("\\if")
+                && extended.ends_with("newif")
+            {
+                let next = after_extended_command(tokens, token, extended);
+                if tokens.get(next).is_some_and(|next| {
+                    next.kind == TokenKind::Command && token_text(source, *next) == "\\csname"
+                }) {
+                    in_csname_operand = true;
+                } else if let Some(end) = skip_one_argument(tokens, mates, next) {
+                    skip_until = Some(end);
+                }
+                continue;
+            }
+            if extended == Some("\\@ifdefinable") {
+                let next = after_extended_command(tokens, token, "\\@ifdefinable");
+                if let Some(end) = skip_one_argument(tokens, mates, next) {
+                    skip_until = Some(end);
+                }
+                continue;
+            }
+            if matches!(command, "\\ifthenelse" | "\\ifundef") {
+                let next = skip_trivia(tokens, i + 1);
+                if let Some(end) = skip_one_argument(tokens, mates, next) {
+                    skip_until = Some(end);
+                }
+                continue;
+            }
+            if command == "\\loop" {
+                loops.push(stack.len());
+                continue;
+            }
+            if command == "\\repeat" {
+                if let Some(depth) = loops.pop() {
+                    if stack.len() < depth {
+                        valid = false;
+                    } else {
+                        stack.truncate(depth);
+                    }
                 }
                 continue;
             }
@@ -4008,16 +4143,16 @@ impl ConditionalContext<'_> {
                 }
             }
         }
-        if !stack.is_empty() || in_csname_operand {
-            valid = false;
-        }
-        if !valid {
+        if !valid || !stack.is_empty() || in_csname_operand || !loops.is_empty() {
             return None;
         }
         Some(paths)
     }
 
-    fn branches(&self, strict_commands: &[(usize, &str, usize)]) -> Vec<Vec<ConditionalBranch>> {
+    fn branches(
+        &self,
+        strict_commands: &[(usize, &str, usize, Option<String>)],
+    ) -> Vec<Vec<ConditionalBranch>> {
         if strict_commands.is_empty() {
             return Vec::new();
         }
@@ -4134,7 +4269,9 @@ fn symbols_and_semantics(
                     | "\\NewExpandableDocumentCommand"
                     | "\\DeclareMathOperator"
             ) {
-                strict_new_macros.push((id, command, i));
+                let suffix = definition_suffix(&tree.tokens, source, i, span)
+                    .map(|span| source[span.start..span.end].to_owned());
+                strict_new_macros.push((id, command, i, suffix));
             } else if matches!(
                 command,
                 "\\providecommand"
@@ -4420,10 +4557,10 @@ fn symbols_and_semantics(
         mates,
     }
     .branches(&strict_new_macros);
-    let mut seen_macros: HashMap<(NodeId, String), Vec<usize>> = HashMap::new();
-    for (strict_index, &(id, command, _)) in strict_new_macros.iter().enumerate() {
+    let mut seen_macros: HashMap<(NodeId, String, Option<String>), Vec<usize>> = HashMap::new();
+    for (strict_index, &(id, command, _, ref suffix)) in strict_new_macros.iter().enumerate() {
         let symbol = &tree.symbols[id];
-        let key = (symbol.scope, symbol.name.clone());
+        let key = (symbol.scope, symbol.name.clone(), suffix.clone());
         let previous = seen_macros.entry(key).or_default();
         let duplicate = previous.iter().any(|&earlier| {
             !branches_exclusive(
@@ -4433,14 +4570,15 @@ fn symbols_and_semantics(
         });
         previous.push(strict_index);
         if duplicate {
+            let name = match suffix {
+                Some(suffix) => format!("{}{}", symbol.name, suffix),
+                None => symbol.name.clone(),
+            };
             tree.diagnostics.push(diagnostic(
                 symbol.span,
                 Severity::Warning,
                 LintPolicy::DUPLICATE_COMMAND,
-                format!(
-                    "Duplicate {command} definition for {} in this scope",
-                    symbol.name
-                ),
+                format!("Duplicate {command} definition for {name} in this scope"),
             ));
         }
     }

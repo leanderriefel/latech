@@ -274,6 +274,45 @@ fn edits_inside_literal_suffix_command_names_refresh_symbols() {
 }
 
 #[test]
+fn edits_inside_with_suffix_variants_and_loops_refresh_diagnostics() {
+    for source in [
+        "\\newcommand\\foo{a}\n\\WithSuffix\\newcommand\\foo*{b}\n",
+        "\\WithSuffix\\newcommand\\foo*{a}\n\\WithSuffix\\newcommand\\foo*{b}\n",
+    ] {
+        let mut snapshot = super::SyntaxSnapshot::new(source.into());
+        for text in [
+            source.to_owned(),
+            source.replacen("*", "+", 1),
+            source.replace('*', "+"),
+            source.replacen("*", "", 1),
+            source.replace("\\WithSuffix", ""),
+            source.replace("WithSuffix", "WithSuffix\n"),
+            source.replace("foo", "foo@long"),
+            source.replace("{b}", "{c}"),
+            format!("{source}\\WithSuffix\\newcommand\\foo*{{d}}\n"),
+        ] {
+            check_snapshot(&mut snapshot, &text);
+            check_snapshot(&mut snapshot, source);
+        }
+    }
+
+    let source = "\\loop\n\\ifnum\\count@<2\n\\newcommand\\loop@body{a}\n\\repeat\n\\newif{\\ifalphaflag}\n\\ifalphaflag\n\\newcommand\\alpha@newif{a}\n\\else\n\\newcommand\\alpha@newif{b}\n\\fi\n";
+    let mut snapshot = super::SyntaxSnapshot::new(source.into());
+    for text in [
+        source.to_owned(),
+        source.replace("\\loop", "\\relax"),
+        source.replace("\\repeat", "\\fi"),
+        source.replace("\\newif{\\ifalphaflag}", "\\newif\\ifalphaflag"),
+        source.replace("alphaflag", "otherflag"),
+        source.replace("{a}", "{longer}"),
+        format!("{source}\\ifdefined\\x\n\\newcommand\\alpha@x{{z}}\n\\fi\n"),
+    ] {
+        check_snapshot(&mut snapshot, &text);
+        check_snapshot(&mut snapshot, source);
+    }
+}
+
+#[test]
 fn randomized_edits_match_fresh_syntax() {
     let mut state = 0xb46a_4c1d_u32;
     let mut pick = |limit: usize| {

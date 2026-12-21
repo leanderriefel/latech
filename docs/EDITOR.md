@@ -206,7 +206,7 @@ citation diagnostics, and compiler messages unchanged.
 | `L0003` | A category change makes later source structure approximate. |
 | `L0010` | A label has multiple definitions. |
 | `L0011` | A reference has no known label. |
-| `L0012` | A scope repeats a command name with `\newcommand`, `\NewDocumentCommand`, `\NewExpandableDocumentCommand`, or either `\DeclareMathOperator` form. Definitions in mutually exclusive raw conditional branches are not duplicates. |
+| `L0012` | A scope repeats a command name with `\newcommand`, `\NewDocumentCommand`, `\NewExpandableDocumentCommand`, or either `\DeclareMathOperator` form. Definitions in mutually exclusive raw conditional branches are not duplicates. A `\WithSuffix` definition names a distinct literal suffix variant. |
 | `L0015` | A package command appears outside the preamble. |
 | `L0016` | A later load requests a new option for a package that rejects it. |
 | `L0017` | The document explicitly loads `biblatex` and an incompatible package. |
@@ -474,12 +474,19 @@ such as `\newcommand\csname...` remain templates rather than literal
 definitions. Duplicate-command warnings distinguish definitions in different
 branches of a raw conditional when its structure is balanced, including
 literal `\if...\else...\fi` and `\ifcase...\or...\fi` forms, `\newif` and
-`\let` declarations, `\define@boolkey`, `\DeclareBoolOption` with a literal
-`\SetupKeyvalOptions` prefix, `\csname if...\endcsname`, and
-`\expandafter`-prefixed conditionals. A balanced fallback recognizes other
-unknown `\if...` conditionals conservatively; unbalanced conditional structure
-keeps the warnings, and conditionals inside delayed macro bodies or protected
-templates are not treated as live branches. No condition is evaluated.
+`\let` declarations (including braced and wrapper `\newif` forms),
+`\define@boolkey`, `\DeclareBoolOption` with a literal `\SetupKeyvalOptions`
+prefix, `\csname if...\endcsname`, `\expandafter`-prefixed conditionals,
+`\csname...\endcsname` conditional operands, and `\loop...\repeat` loops.
+First test or name arguments of non-conditional `\ifthenelse` and `\ifundef`
+forms, and conditional names declared through `\@ifdefinable`, are not live
+branches. A literal `\WithSuffix` prefix distinguishes its literal suffix
+variant from the base command and other suffix tokens; repeated identical
+suffix variants still warn. A balanced fallback recognizes other unknown
+`\if...` conditionals conservatively; unbalanced conditional structure keeps
+the warnings, and conditionals inside delayed macro bodies or protected
+templates (including `\@boole@def` bodies) are not treated as live branches.
+No condition is evaluated.
 Definitions, references, completion, symbols, folds, and quick
 fixes are therefore best-effort source analysis. Delayed macro bodies,
 parameter text, read/unexpanded operands, token-string arguments, and common

@@ -403,6 +403,81 @@ fn duplicate_commands_in_same_or_unrelated_branches_still_warn() {
 }
 
 #[test]
+fn with_suffix_variants_are_distinct_new_commands() {
+    for source in [
+        "\\newcommand\\alpha{a}\n\\WithSuffix\\newcommand\\alpha*{b}\n\\WithSuffix\\newcommand\\alpha+{c}\n\\WithSuffix\\newcommand\\alpha!{d}\n",
+        "\\WithSuffix\\newcommand{\\alpha}*{a}\n\\WithSuffix\\newcommand{\\alpha}+{b}\n",
+        "\\WithSuffix\n\\newcommand\\alpha*{a}\n",
+    ] {
+        let tree = parse(source);
+        assert!(
+            tree.diagnostics.iter().all(|d| d.code != "L0012"),
+            "{source:?}: {:?}",
+            tree.diagnostics
+        );
+        assert_lossless(source);
+    }
+}
+
+#[test]
+fn duplicate_with_suffix_variants_and_plain_definitions_still_warn() {
+    let source = "\\newcommand\\alpha{a}\n\\WithSuffix\\newcommand\\alpha*{b}\n\\WithSuffix\\newcommand\\alpha*{c}\n";
+    let tree = parse(source);
+    let warnings: Vec<_> = tree
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "L0012")
+        .collect();
+    assert_eq!(warnings.len(), 1, "{:?}", tree.diagnostics);
+    assert_eq!(
+        &source[warnings[0].span.start..warnings[0].span.end],
+        "\\alpha"
+    );
+    assert!(
+        warnings[0].message.contains("\\alpha*"),
+        "{:?}",
+        warnings[0]
+    );
+    assert_lossless(source);
+
+    for source in [
+        "\\newcommand\\beta{a}\n\\newcommand\\beta{b}\n",
+        "\\newcommand\\beta{a}\n\\WithSuffix\\newcommand\\beta{b}\n",
+    ] {
+        let tree = parse(source);
+        let count = tree
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "L0012")
+            .count();
+        assert_eq!(count, 1, "{source:?}: {:?}", tree.diagnostics);
+        assert_lossless(source);
+    }
+}
+
+#[test]
+fn recovered_raw_conditional_constructs_suppress_exclusive_branches() {
+    for source in [
+        "\\loop\n\\ifnum\\count@<2\n\\newcommand\\alpha@loop{a}\n\\repeat\n\\ifdefined\\flag\n\\newcommand\\alpha@after{a}\n\\else\n\\newcommand\\alpha@after{b}\n\\fi\n",
+        "\\expandafter\\ifx\\csname foo bar\\endcsname\\iftrue\n\\newcommand\\alpha@cs{a}\n\\else\n\\newcommand\\alpha@cs{b}\n\\fi\n",
+        "\\newif{\\ifalphaflag}\n\\ifalphaflag\n\\newcommand\\alpha@newif{a}\n\\else\n\\newcommand\\alpha@newif{b}\n\\fi\n",
+        "\\tud@newif\\if@alpha@flag\n\\if@alpha@flag\n\\newcommand\\alpha@wrapper{a}\n\\else\n\\newcommand\\alpha@wrapper{b}\n\\fi\n",
+        "\\@ifdefinable\\ifalphaflag{\\newif\\ifalphaflag}\n\\ifalphaflag\n\\newcommand\\alpha@definable{a}\n\\else\n\\newcommand\\alpha@definable{b}\n\\fi\n",
+        "\\@boole@def\\@ifvoid#1{\\ifvoid#1}\n\\ifdefined\\flag\n\\newcommand\\alpha@template{a}\n\\else\n\\newcommand\\alpha@template{b}\n\\fi\n",
+        "\\ifundef{\\if@chapter}{\\newif\\if@chapter}{}\n\\if@chapter\n\\newcommand\\alpha@undef{a}\n\\else\n\\newcommand\\alpha@undef{b}\n\\fi\n",
+        "\\ifthenelse{\\equal{a}{b}\\or\\equal{c}{d}}{}{}\n\\ifdefined\\flag\n\\newcommand\\alpha@then{a}\n\\else\n\\newcommand\\alpha@then{b}\n\\fi\n",
+    ] {
+        let tree = parse(source);
+        assert!(
+            tree.diagnostics.iter().all(|d| d.code != "L0012"),
+            "{source:?}: {:?}",
+            tree.diagnostics
+        );
+        assert_lossless(source);
+    }
+}
+
+#[test]
 fn filecontents_environments_stay_opaque_verbatim_regions() {
     for source in [
         "\\begin{filecontents}[overwrite]{values.tex}\n{ $ \\end{other}\n\\end{filecontents}\n",
