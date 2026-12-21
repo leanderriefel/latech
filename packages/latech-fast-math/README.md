@@ -364,7 +364,12 @@ rejected before the predicate runs.
 - `\href{url}{body}` adds `href="url"` to the root MathML element of the math
   body, wrapping multi-token bodies in `mrow`. `\url{url}` emits a monospace
   `mtext` with the URL, turning spaces into no-break spaces, and `\url{}` emits
-  an empty `mrow` carrying `href=""`.
+  an empty `mrow` carrying `href=""`. Adjacent `\url` commands merge into one
+  monospace `mtext` with the first link's `href` attribute, including
+  macro-expanded aliases, repeated expansions, and text groups such as
+  `\text{\url{ab}\url{cd}}`. Adjacent same-variant text or `\verb` runs also
+  merge into that URL node, while a leading plain monospace run keeps its
+  attributes.
 - URLs accept escaped TeX punctuation `\#`, `\$`, `\%`, `\&`, `\~`, `\_`,
   `\^`, `\{`, and `\}`; other backslashes stay literal. Braced URL groups may
   contain nested braces, while `\href` and `\url` also accept one unbraced
@@ -1316,10 +1321,15 @@ arguments, including text styling and empty-body `mrow` grouping. General TeX
 execution, `\csname`, category code
 changes, and arbitrary expansion quirks beyond the documented `\noexpand`,
 `\expandafter`, trailing-token definitions, and boundary controls remain
-unsupported. Adjacent text commands now merge into
-one `mtext` node where KaTeX does, except that adjacent text groups duplicated
-by a macro expansion keep separate `mtext` nodes for frozen differential
-compatibility. Generalized fraction math delimiters, style arguments, and size
+unsupported. Adjacent text commands merge into one `mtext` node where KaTeX
+does. Adjacent URL `mtext` nodes also merge with each other and with adjacent
+same-variant monospace text or `\verb` runs, even when a macro expansion
+duplicates the URL command, so `\def\u{\url{ab}}\u\u`,
+`\def\u{\url{a%c` + newline + `b}}\u\u`, and
+`\text{\url{ab}\url{cd}}` render one `mtext` node with the first URL's
+attributes. Other adjacent text groups duplicated by a macro expansion keep
+separate `mtext` nodes for frozen differential compatibility. Generalized
+fraction math delimiters, style arguments, and size
 parsing now follow KaTeX, including looser braced sizes and unbraced thickness
 lookahead behavior. Internal `\tag@literal`/`\tag@paren` commands, empty tag
 labels, and missing tag arguments now follow KaTeX; `cases` environments accept
@@ -1411,8 +1421,8 @@ a control word in pre-scanned command arguments are removed, so
 `\frac{\url%c` + newline + `\alpha}{2}` renders URL `\alpha`. Comments end only
 at a line feed, so carriage returns inside comments follow KaTeX across math,
 text, definitions, arguments, sizes, tables, colors, and URL scans. Adjacent
-macro-expanded URL commands that keep separate `mtext` nodes for frozen
-differential compatibility, leading comment whitespace at the start of macro
+URL `mtext` nodes now merge across math, text, and macro-expanded forms.
+Leading comment whitespace at the start of macro
 parameters, trailing text after an unbraced control-word URL argument in text
 mode, some unbraced `\includegraphics` URL forms, spacing-macro expansions
 inside unbraced size macro bodies such as

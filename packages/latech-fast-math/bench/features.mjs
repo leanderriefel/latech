@@ -4517,6 +4517,48 @@ expectMath("\\frac{\\url{a%c\r\nb}}{2}",
   '<mfrac><mrow><mtext mathvariant="monospace" href="ab">ab</mtext></mrow>' +
   "<mrow><mn>2</mn></mrow></mfrac>", TRUST_OPTIONS);
 
+expectMath(String.raw`\def\u{\url{ab}}\u\u`,
+  '<mtext mathvariant="monospace" href="ab">abab</mtext>', TRUST_OPTIONS);
+expectMath("\\def\\u{\\url{a%c\nb}}\\u\\u",
+  '<mtext mathvariant="monospace" href="ab">abab</mtext>', TRUST_OPTIONS);
+expectMath("\\def\\u{\\url{a%c\n b}}\\u\\u",
+  '<mtext mathvariant="monospace" href="a b">a\u00a0ba\u00a0b</mtext>', TRUST_OPTIONS);
+expectMath("\\gdef\\u{\\url{a%c\n b}}\\u\\u",
+  '<mtext mathvariant="monospace" href="a b">a\u00a0ba\u00a0b</mtext>', TRUST_OPTIONS);
+expectMath("\\edef\\u{\\url{a%c\nb}}\\u\\u",
+  '<mtext mathvariant="monospace" href="ab">abab</mtext>', TRUST_OPTIONS);
+expectMath("\\def\\u{x}\\renewcommand{\\u}{\\url{a%c\n b}}\\u\\u",
+  '<mtext mathvariant="monospace" href="a b">a\u00a0ba\u00a0b</mtext>', TRUST_OPTIONS);
+expectMath("\\def\\u{\\url{a%c\nb}}\\u\\u\\u",
+  '<mtext mathvariant="monospace" href="ab">ababab</mtext>', TRUST_OPTIONS);
+expectMath(String.raw`\def\v{\u}\def\u{\url{ab}}\v\v`,
+  '<mtext mathvariant="monospace" href="ab">abab</mtext>', TRUST_OPTIONS);
+expectMath(String.raw`\def\u{\url{ab}}\text{\u\u}`,
+  '<mtext mathvariant="monospace" href="ab">abab</mtext>', TRUST_OPTIONS);
+expectMath(String.raw`\def\u{\url{ab}}\textbf{\u\u}`,
+  '<mtext mathvariant="monospace" href="ab">abab</mtext>', TRUST_OPTIONS);
+expectMath(String.raw`\text{\url{ab}\url{cd}}`,
+  '<mtext mathvariant="monospace" href="ab">abcd</mtext>', TRUST_OPTIONS);
+expectMath(String.raw`\text{\url{ab}\texttt{cd}}`,
+  '<mtext mathvariant="monospace" href="ab">abcd</mtext>', TRUST_OPTIONS);
+expectMath(String.raw`\texttt{\url{ab}cd}`,
+  '<mtext mathvariant="monospace" href="ab">abcd</mtext>', TRUST_OPTIONS);
+expectMath(String.raw`\text{\texttt{ab}\url{cd}}`,
+  '<mtext mathvariant="monospace">abcd</mtext>', TRUST_OPTIONS);
+expectMath(String.raw`\text{\url{ab}\verb|cd|}`,
+  '<mtext mathvariant="monospace" href="ab">abcd</mtext>', TRUST_OPTIONS);
+expectMath(String.raw`\text{a\url{ab}\url{cd}b}`,
+  '<mrow><mtext>a</mtext><mtext mathvariant="monospace" href="ab">abcd</mtext>' +
+  "<mtext>b</mtext></mrow>", TRUST_OPTIONS);
+expectMath(String.raw`\url{ab}\url{cd}`,
+  '<mtext mathvariant="monospace" href="ab">abcd</mtext>', TRUST_OPTIONS);
+expectMath(String.raw`\def\u{\text{ab}}\u\u`, "<mtext>ab</mtext><mtext>ab</mtext>");
+expectMath(String.raw`\def\f#1{#1#1}\def\g#1#2{\f{#1}+#2}\g{\text{β😀}}{\f x}`,
+  "<mtext>β😀</mtext><mtext>β😀</mtext><mo>+</mo><mi>x</mi><mi>x</mi>");
+expectMath("\\def\\u{\\url{a%c\n %d\n b}}\\u\\u",
+  '<mtext mathvariant="monospace" href="a  b">a\u00a0\u00a0ba\u00a0\u00a0b</mtext>',
+  TRUST_OPTIONS);
+
 const internalSymbolNames = [
   "@gvertneqq", "@lvertneqq", "@ngeqq", "@ngeqslant", "@nleqq", "@nleqslant",
   "@not", "@nshortmid", "@nshortparallel", "@nsubseteqq", "@nsupseteqq",
@@ -10597,12 +10639,84 @@ const urlPreScannedCommentRenderParityCases = [];
   );
 }
 
+const urlAdjacentMtextRenderParityCases = [];
+{
+  const bodies = [
+    "a%c\nb", "a%c\n b", "a%c\n\tb", "a%c\r\n b", "a%c\n%d\n b",
+    "%c\n a", "a\\%b%c\n d", "a b",
+  ];
+  for (const body of bodies) {
+    for (const definition of [
+      `\\def\\u{\\url{${body}}}`,
+      `\\gdef\\u{\\url{${body}}}`,
+      `\\edef\\u{\\url{${body}}}`,
+      `\\def\\u{x}\\renewcommand{\\u}{\\url{${body}}}`,
+      `\\def\\v{\\u}\\def\\u{\\url{${body}}}`,
+    ]) {
+      for (const context of [
+        (call) => `${call}${call}`,
+        (call) => `${call}${call}${call}`,
+        (call) => `${call} ${call}`,
+        (call) => `\\text{${call}${call}}`,
+        (call) => `\\textbf{${call}${call}}`,
+        (call) => `\\texttt{${call}${call}}`,
+        (call) => `\\operatorname{${call}${call}}`,
+        (call) => `\\frac{${call}${call}}{2}`,
+        (call) => `\\sqrt[3]{${call}${call}}`,
+        (call) => `x^{${call}${call}}`,
+        (call) => `\\boxed{${call}${call}}`,
+        (call) => `\\begin{matrix}${call}${call}&y\\end{matrix}`,
+      ]) {
+        urlAdjacentMtextRenderParityCases.push(definition + context("\\u"));
+      }
+    }
+  }
+  const parameterizedBodies = ["a%c\nb", "a%c\n b", "a%c\r\n b", "a%c\n%d\n b", "a b"];
+  for (const body of parameterizedBodies) {
+    for (const definition of [
+      `\\def\\u#1{\\url{#1}}`,
+      `\\gdef\\u#1{\\url{#1}}`,
+      `\\edef\\u#1{\\url{#1}}`,
+      `\\newcommand{\\myurl}[1]{\\url{#1}}`,
+    ]) {
+      const name = definition.includes("myurl") ? "\\myurl" : "\\u";
+      for (const context of [
+        (call) => call,
+        (call) => `\\text{${call}}`,
+        (call) => `\\frac{${call}}{2}`,
+      ]) {
+        urlAdjacentMtextRenderParityCases.push(
+          definition + context(`${name}{${body}}${name}{${body}}`),
+        );
+      }
+    }
+  }
+  for (const source of [
+    "\\url{ab}\\url{cd}", "\\url{ab}\\url{cd}\\url{ef}",
+    "\\text{\\url{ab}\\url{cd}}", "\\text{\\url{ab}\\url{cd}\\url{ef}}",
+    "\\text{\\url{ab}\\texttt{cd}}", "\\text{\\texttt{ab}\\url{cd}}",
+    "\\text{\\url{ab}\\verb|cd|}", "\\text{\\verb|ab|\\url{cd}}",
+    "\\text{a\\url{ab}\\url{cd}b}", "\\text{a\\url{ab}\\texttt{cd}b}",
+    "\\textbf{\\url{ab}\\url{cd}}", "\\textbf{\\url{ab}\\texttt{cd}}",
+    "\\textit{\\url{ab}\\url{cd}}", "\\operatorname{\\url{ab}\\url{cd}}",
+    "\\frac{\\url{ab}\\url{cd}}{2}", "\\sqrt{\\url{ab}\\url{cd}}",
+    "\\boxed{\\url{ab}\\url{cd}}", "x^{\\url{ab}\\url{cd}}",
+    "\\begin{matrix}\\url{ab}\\url{cd}&y\\end{matrix}",
+    "\\texttt{ab\\url{cd}}", "\\texttt{\\url{ab}cd}",
+    "\\text{\\url{a%c\nb}\\url{c%c\nd}}",
+    "\\text{\\url{a%c\n b}\\url{c%c\n d}}",
+    "\\text{\\url{ab}\\url{}}", "\\text{\\url{}\\url{ab}}",
+    "\\text{\\url{ab}\\texttt{\\verb|cd|}}",
+  ]) urlAdjacentMtextRenderParityCases.push(source);
+}
+
 trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParityCases,
   ...rawUrlExpansionParityCases, ...rawUrlSpacingMacroParityCases,
   ...carriageReturnCommentRenderParityCases,
   ...urlCommentRenderParityCases, ...urlAliasRenderParityCases,
   ...urlPercentDefinitionParityCases, ...urlPercentArgumentParityCases,
   ...urlMacroParameterCommentParityCases, ...urlPreScannedCommentRenderParityCases,
+  ...urlAdjacentMtextRenderParityCases,
   ...trustBoundaryRenderParityCases, ...punctuationParityCases);
 errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases,
   ...unicodeScriptErrorParityCases, ...textVerbErrorParityCases,

@@ -1247,19 +1247,66 @@ function applyTextFontState(state: TextState, name: string): TextState {
   }
 }
 
+type TextItemMText = { attributes: string; variant: string; content: string; url: boolean };
+
+function textItemMText(item: TextItem): TextItemMText | undefined {
+  if (item.kind === "text") {
+    return {
+      attributes: item.variant ? ' mathvariant="' + item.variant + '"' : "",
+      variant: item.variant,
+      content: item.text,
+      url: false,
+    };
+  }
+  const element = textElement(item.markup);
+  if (!element) return undefined;
+  return {
+    attributes: element.attributes,
+    variant: element.variant ?? "",
+    content: element.content,
+    url: /\bhref="/.test(element.attributes),
+  };
+}
+
 function mergeTextItems(items: readonly TextItem[]): TextItem[] {
   const merged: TextItem[] = [];
+  const descriptors: (TextItemMText | undefined)[] = [];
+  const urlRuns: boolean[] = [];
   for (const item of items) {
+    const descriptor = textItemMText(item);
+    const previous = merged[merged.length - 1];
+    const previousDescriptor = descriptors[descriptors.length - 1];
+    const previousUrlRun = urlRuns[urlRuns.length - 1] === true;
+    if (item.kind === "text" && previous?.kind === "text" &&
+      previous.variant === item.variant) {
+      previous.text += item.text;
+      descriptors[descriptors.length - 1] = textItemMText(previous);
+      continue;
+    }
+    if (descriptor !== undefined && previousDescriptor !== undefined &&
+      previousDescriptor.variant === descriptor.variant &&
+      (previousUrlRun || previousDescriptor.url || descriptor.url)) {
+      const content = previousDescriptor.content + descriptor.content;
+      merged[merged.length - 1] = {
+        kind: "markup",
+        markup: "<mtext" + previousDescriptor.attributes + ">" + content + "</mtext>",
+      };
+      descriptors[descriptors.length - 1] = {
+        attributes: previousDescriptor.attributes,
+        variant: previousDescriptor.variant,
+        content,
+        url: previousDescriptor.url || descriptor.url,
+      };
+      urlRuns[urlRuns.length - 1] = true;
+      continue;
+    }
     if (item.kind === "text") {
-      const previous = merged[merged.length - 1];
-      if (previous?.kind === "text" && previous.variant === item.variant) {
-        previous.text += item.text;
-      } else {
-        merged.push({ kind: "text", text: item.text, variant: item.variant });
-      }
+      merged.push({ kind: "text", text: item.text, variant: item.variant });
     } else {
       merged.push(item);
     }
+    descriptors.push(descriptor);
+    urlRuns.push(descriptor?.url === true);
   }
   return merged;
 }
@@ -5728,6 +5775,7 @@ class Parser {
     let previousTextOrigin: number | undefined;
     let previousTextPresent = false;
     let previousTextMergeable = false;
+    let previousTextUrl = false;
     const merge = (markup: string): string => mergeAdjacentNodes(markup, blockedStarts);
     const finish = (): string => {
       const merged = merge(body);
@@ -5918,16 +5966,20 @@ class Parser {
       if (text) {
         const origin = this.expansion?.positions?.[elementStart] ?? elementStart;
         const currentMergeable = !textMergeWrapper;
+        const currentUrl = /\bhref="/.test(text.attributes);
         if (previousTextPresent &&
-          (!currentMergeable || !previousTextMergeable || previousTextOrigin === origin)) {
+          (!currentMergeable || !previousTextMergeable ||
+            (previousTextOrigin === origin && !currentUrl && !previousTextUrl))) {
           blockedStarts.add(body.length + prefix.length);
         }
         previousTextPresent = true;
         previousTextMergeable = currentMergeable;
+        previousTextUrl = currentUrl;
         previousTextOrigin = origin;
       } else {
         previousTextPresent = false;
         previousTextMergeable = false;
+        previousTextUrl = false;
         previousTextOrigin = undefined;
       }
       body += chunk;
