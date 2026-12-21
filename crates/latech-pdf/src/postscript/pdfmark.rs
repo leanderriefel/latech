@@ -4,17 +4,17 @@ use crate::{
     pdfmark::{
         ActionStep, ArticleAction, ArticleDestination, Destination, DocumentView, Link, LinkTarget,
         NamedActionStructure, NamedAnnotation, OpenAction, Outline, OutlineStructureElement,
-        PageMode, ParsedAction, PdfMark, PostScriptSetOcgState, PostScriptSubmitForm,
-        PostScriptSubmitFormFile, RemoteDestination, RemoteFile, RemoteStructureDestination,
-        RemoteTarget, SourcePdfMarks, View, date::PdfDate, structure::AttachmentInputs,
-        text::PdfTextString,
+        PageMode, ParsedAction, PdfMark, PostScriptResetForm, PostScriptSetOcgState,
+        PostScriptSubmitForm, PostScriptSubmitFormFile, RemoteDestination, RemoteFile,
+        RemoteStructureDestination, RemoteTarget, SourcePdfMarks, View, date::PdfDate,
+        structure::AttachmentInputs, text::PdfTextString,
     },
 };
 use latech_core::pdf_objects::PdfEntries;
 use latech_core::{
     PdfJavaScriptAction, PdfJavaScriptSource, PdfLaunchOperation, PdfLaunchTarget, PdfLaunchWin,
-    PdfOcgStateOperation, PdfRemoteFile, PdfResetFormAction, PdfThreadBead, PdfThreadKey,
-    PdfUriTarget, PdfViewerAction,
+    PdfOcgStateOperation, PdfRemoteFile, PdfThreadBead, PdfThreadKey, PdfUriTarget,
+    PdfViewerAction,
 };
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -482,9 +482,7 @@ impl Vm {
                     subtype,
                     &["S", "Subtype", "Type", "Fields", "Flags", "Next"],
                 )?;
-                if fields.contains_key("Fields") {
-                    return Err("pdfmark /ResetForm action /Fields is unsupported".into());
-                }
+                let (form_fields, fields_bytes) = self.postscript_form_fields(fields, subtype)?;
                 let flags = match fields.get("Flags") {
                     None => None,
                     Some(Value::Int(0)) => Some(0),
@@ -494,11 +492,11 @@ impl Vm {
                     }
                 };
                 (
-                    LinkTarget::ResetForm(PdfResetFormAction {
-                        fields: Vec::new(),
+                    LinkTarget::PostScriptResetForm(PostScriptResetForm {
+                        fields: form_fields,
                         flags,
                     }),
-                    16,
+                    fields_bytes + 16,
                     None,
                 )
             }
@@ -508,9 +506,7 @@ impl Vm {
                     subtype,
                     &["S", "Subtype", "Type", "F", "Fields", "Flags", "Next"],
                 )?;
-                if fields.contains_key("Fields") {
-                    return Err("pdfmark /SubmitForm action /Fields is unsupported".into());
-                }
+                let (form_fields, fields_bytes) = self.postscript_form_fields(fields, subtype)?;
                 let file = fields
                     .get("F")
                     .ok_or("pdfmark /SubmitForm action requires /F")?;
@@ -542,9 +538,13 @@ impl Vm {
                     PostScriptSubmitFormFile::Direct(file) => file.len() + 32,
                     PostScriptSubmitFormFile::Named(name) => name.len() + 16,
                 };
-                let bytes = file_bytes + usize::from(flags.is_some()) * 8;
+                let bytes = file_bytes + fields_bytes + usize::from(flags.is_some()) * 8;
                 (
-                    LinkTarget::PostScriptSubmitForm(PostScriptSubmitForm { file, flags }),
+                    LinkTarget::PostScriptSubmitForm(PostScriptSubmitForm {
+                        file,
+                        fields: form_fields,
+                        flags,
+                    }),
                     bytes,
                     None,
                 )
@@ -620,6 +620,37 @@ impl Vm {
             changes.push((operation, groups));
         }
         Ok(changes)
+    }
+
+    fn postscript_form_fields(
+        &self,
+        fields: &BTreeMap<Rc<str>, Value>,
+        subtype: &str,
+    ) -> Result<(Vec<crate::pdfmark::structure::ObjectName>, usize), String> {
+        const MAX_FORM_FIELDS: usize = 1024;
+        let Some(value) = fields.get("Fields") else {
+            return Ok((Vec::new(), 0));
+        };
+        let values = self.pdfmark_array(value).map_err(|_| {
+            format!("pdfmark /{subtype} action /Fields requires an array of field references")
+        })?;
+        if values.is_empty() || values.len() > MAX_FORM_FIELDS {
+            return Err(format!(
+                "pdfmark /{subtype} action /Fields requires 1..={MAX_FORM_FIELDS} field references"
+            ));
+        }
+        let bytes = values.len() * std::mem::size_of::<crate::pdfmark::structure::ObjectName>();
+        self.check_allocation(bytes)?;
+        let mut references = Vec::with_capacity(values.len());
+        for value in values {
+            let name = self.structure_object_name(value).map_err(|_| {
+                format!(
+                    "pdfmark /{subtype} action /Fields entries require {{name}} field references"
+                )
+            })?;
+            references.push(name);
+        }
+        Ok((references, bytes + 16))
     }
 
     fn postscript_submit_form_file(

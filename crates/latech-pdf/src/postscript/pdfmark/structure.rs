@@ -1,8 +1,8 @@
 use super::{Fields, PdfMark, Value, Vm, name, page_mode, page_number, view_operands};
 use crate::pdfmark::structure::{
-    CatalogLinks, DirectOrNamed, ElementRole, IdTreeContents, IdTreeNode, MAX_NAMESPACE_ENTRIES,
-    NamedObjectKind, NamespaceDictionary, ObjectName, RoleMap, RoleTarget, StructureId,
-    StructureKid, StructureMark, StructureObject, StructureRole,
+    CatalogLinks, DirectOrNamed, ElementRole, FormField, FormFieldValue, IdTreeContents,
+    IdTreeNode, MAX_NAMESPACE_ENTRIES, NamedObjectKind, NamespaceDictionary, ObjectName, RoleMap,
+    RoleTarget, StructureId, StructureKid, StructureMark, StructureObject, StructureRole,
 };
 use crate::pdfmark::text::PdfTextString;
 use crate::pdfmark::{
@@ -293,6 +293,13 @@ impl Vm {
                 bytes,
             ));
         }
+        if self.is_form_field_dictionary(fields) {
+            let (field, bytes) = self.form_field_dictionary(fields)?;
+            return Ok((
+                StructureMark::Put(target, StructureObject::FormField(field)),
+                bytes,
+            ));
+        }
         // A map key can have the same spelling as a dictionary field.
         if fields.values().all(|value| match value {
             Value::Name(_, false) => true,
@@ -473,6 +480,167 @@ impl Vm {
             },
             file.len(),
         ))
+    }
+
+    fn is_form_field_dictionary(&self, fields: &Dictionary) -> bool {
+        if fields.is_empty() || fields.contains_key("Type") {
+            return false;
+        }
+        if !["T", "FT", "Ff", "V", "DV", "DA", "Q", "MaxLen"]
+            .iter()
+            .any(|key| fields.contains_key(*key))
+        {
+            return false;
+        }
+        if matches!(
+            fields.get("FT"),
+            Some(Value::Name(name, false)) if matches!(name.as_ref(), "Btn" | "Tx" | "Ch" | "Sig")
+        ) {
+            return true;
+        }
+        !fields.values().all(|value| match value {
+            Value::Name(_, false) => true,
+            Value::Array(id, false) => {
+                matches!(self.arrays[*id].value.first(), Some(Value::Name(_, false)))
+            }
+            _ => false,
+        })
+    }
+
+    fn form_field_dictionary(&self, fields: &Dictionary) -> Result<(FormField, usize), String> {
+        for key in fields.keys() {
+            if !matches!(
+                key.as_ref(),
+                "T" | "FT" | "Ff" | "V" | "DV" | "DA" | "Q" | "MaxLen"
+            ) {
+                return Err(format!("unsupported pdfmark form field key /{key}"));
+            }
+        }
+        let mut bytes = std::mem::size_of::<FormField>();
+        let partial_name = match fields.get("T") {
+            None => None,
+            Some(value) => {
+                let raw = self
+                    .pdfmark_string(value)
+                    .map_err(|_| "pdfmark form field /T requires a byte string")?;
+                if raw.is_empty() {
+                    return Err("pdfmark form field /T requires a nonempty string".into());
+                }
+                bytes += raw.len();
+                Some(PdfTextString::new(raw, "pdfmark form field /T")?)
+            }
+        };
+        let field_type = match fields.get("FT") {
+            None => None,
+            Some(value) => match value {
+                Value::Name(name, false) => Some(match name.as_ref() {
+                    "Btn" => "Btn",
+                    "Tx" => "Tx",
+                    "Ch" => "Ch",
+                    "Sig" => "Sig",
+                    _ => {
+                        return Err("pdfmark form field /FT requires /Btn, /Tx, /Ch or /Sig".into());
+                    }
+                }),
+                _ => return Err("pdfmark form field /FT requires a literal name".into()),
+            },
+        };
+        let field_flags = match fields.get("Ff") {
+            None => None,
+            Some(Value::Int(flags)) => Some(u32::try_from(*flags).map_err(|_| {
+                "pdfmark form field /Ff requires a nonnegative 32-bit integer".to_string()
+            })?),
+            Some(_) => {
+                return Err("pdfmark form field /Ff requires a nonnegative 32-bit integer".into());
+            }
+        };
+        let value = fields
+            .get("V")
+            .map(|value| self.form_field_value(value, "V"))
+            .transpose()?;
+        let default_value = fields
+            .get("DV")
+            .map(|value| self.form_field_value(value, "DV"))
+            .transpose()?;
+        let default_appearance = match fields.get("DA") {
+            None => None,
+            Some(value) => {
+                let raw = self
+                    .pdfmark_string(value)
+                    .map_err(|_| "pdfmark form field /DA requires a byte string")?;
+                bytes += raw.len();
+                Some(raw.to_vec())
+            }
+        };
+        let quadding = match fields.get("Q") {
+            None => None,
+            Some(Value::Int(0)) => Some(0),
+            Some(Value::Int(1)) => Some(1),
+            Some(Value::Int(2)) => Some(2),
+            Some(_) => return Err("pdfmark form field /Q requires 0, 1 or 2".into()),
+        };
+        let max_len = match fields.get("MaxLen") {
+            None => None,
+            Some(Value::Int(len)) => Some(u32::try_from(*len).map_err(|_| {
+                "pdfmark form field /MaxLen requires a nonnegative 32-bit integer".to_string()
+            })?),
+            Some(_) => {
+                return Err(
+                    "pdfmark form field /MaxLen requires a nonnegative 32-bit integer".into(),
+                );
+            }
+        };
+        if partial_name.is_none() && field_type.is_none() {
+            return Err("pdfmark form field dictionary requires /T or /FT".into());
+        }
+        for (_, extra) in [value.as_ref(), default_value.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            bytes += *extra;
+        }
+        self.check_allocation(bytes)?;
+        Ok((
+            FormField {
+                partial_name,
+                field_type,
+                field_flags,
+                value: value.map(|(value, _)| value),
+                default_value: default_value.map(|(value, _)| value),
+                default_appearance,
+                quadding,
+                max_len,
+            },
+            bytes,
+        ))
+    }
+
+    fn form_field_value(
+        &self,
+        value: &Value,
+        key: &str,
+    ) -> Result<(FormFieldValue, usize), String> {
+        match value {
+            Value::Name(name, false) => {
+                if name.is_empty() || name.len() > 127 || name.as_bytes().contains(&0) {
+                    return Err(format!(
+                        "pdfmark form field /{key} name requires 1..=127 bytes without NUL"
+                    ));
+                }
+                self.check_allocation(name.len())?;
+                Ok((FormFieldValue::Name(name.to_string()), name.len() + 1))
+            }
+            Value::String(..) => {
+                let raw = self.pdfmark_string(value)?;
+                let text = PdfTextString::new(raw, &format!("pdfmark form field /{key}"))?;
+                let len = raw.len();
+                self.check_allocation(len)?;
+                Ok((FormFieldValue::Text(text), len))
+            }
+            _ => Err(format!(
+                "pdfmark form field /{key} requires a PDF text string or literal name"
+            )),
+        }
     }
 
     fn ocg_dictionary(&self, fields: &Dictionary) -> Result<(StructureObject, usize), String> {

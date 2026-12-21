@@ -1591,20 +1591,29 @@ sequences, each followed by one or more named `{name}` references to named
 `/PUT << /Type /OCG /Name (...) >>`, plus optional boolean `/PreserveRB`. The
 writer emits each referenced OCG as an indirect PDF object with `/Type /OCG`
 and `/Name`, validates the named references and preserves group order and
-`/PreserveRB`. `/ResetForm` accepts optional `/Flags` 0 or 1. `/SubmitForm`
-requires `/F` as a direct URL file specification dictionary with `/FS /URL`
-and a nonempty `/F` string, or a named `{name}` reference to a named URL file
-specification dictionary `<< /FS /URL /F (...) >>`, and accepts optional
-nonnegative 32-bit `/Flags`. Named OCG and URL file specification objects are
-relocated through the writer's object numbering. `/Fields` arrays on
-PostScript `/ResetForm` and `/SubmitForm` actions remain unsupported. Named `/SD`
+`/PreserveRB`. `/ResetForm` accepts optional `/Flags` 0 or 1 and optional `/Fields`
+as an array of 1 through 1024 named `{name}` references to form field
+dictionaries. `/SubmitForm` requires `/F` as a direct URL file specification
+dictionary with `/FS /URL` and a nonempty `/F` string, or a named `{name}`
+reference to a named URL file specification dictionary
+`<< /FS /URL /F (...) >>`, accepts optional `/Fields` with the same bounds and
+named references, and accepts optional nonnegative 32-bit `/Flags`.
+Named OCG, URL file specification and form field objects are declared through
+`/OBJ` and `/PUT`; form field dictionaries support optional `/T` (nonempty PDF
+text string), `/FT` (`/Btn`, `/Tx`, `/Ch` or `/Sig`), `/Ff` (nonnegative 32-bit
+integer), `/V` and `/DV` (PDF text string or nonempty name), `/DA` (byte string),
+`/Q` (0, 1 or 2) and `/MaxLen` (nonnegative 32-bit integer), require `/T` or
+`/FT`, reject unknown keys and may not contain `/Type`. Named OCG, URL file
+specification and field objects are relocated through the writer's object
+numbering and validated for type and reachability. Named `/SD`
 targets participate in the `/Next` chain grammar, require a catalog structure
 tree, and must be linked `/StructElem` objects. Unsupported action subtypes,
 other action keys, empty or malformed views, empty `/Next` arrays, malformed
-structure destinations, `/Fields` arrays on form actions and other non-link
-annotation actions remain rejected. PostScript forms, appearance streams,
-catalog `/OCProperties`, `/OC` marked-content properties and arbitrary actions
-remain unsupported through PostScript pdfmark.
+structure destinations and other non-link annotation actions remain rejected.
+PostScript forms, widgets, appearance streams, `/OC` marked-content properties,
+catalog `/OCProperties` and arbitrary actions remain unsupported through
+PostScript pdfmark; form action `/Fields` arrays participate in `/ANN` link
+annotations, `/OUT` bookmarks and recursive `/Next` chains.
 
 Article threads use `/ARTICLE` pdfmark beads with a required `/Title` byte
 string (1 through 255 bytes), a required four-number `/Rect`, and an optional

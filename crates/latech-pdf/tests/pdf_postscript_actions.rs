@@ -774,7 +774,7 @@ fn postscript_ocg_reset_and_submit_actions_reject_malformed_inputs() {
         ),
         (
             r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /ResetForm /Fields [] >> /ANN pdfmark}%",
-            "pdfmark /ResetForm action /Fields is unsupported",
+            "pdfmark /ResetForm action /Fields requires 1..=1024 field references",
         ),
         (
             r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /ResetForm /Bogus 1 >> /ANN pdfmark}%",
@@ -830,7 +830,7 @@ fn postscript_ocg_reset_and_submit_actions_reject_malformed_inputs() {
         ),
         (
             r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SubmitForm /F << /FS /URL /F (x) >> /Fields [] >> /ANN pdfmark}%",
-            "pdfmark /SubmitForm action /Fields is unsupported",
+            "pdfmark /SubmitForm action /Fields requires 1..=1024 field references",
         ),
         (
             r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /SubmitForm /F << /FS /URL /F (x) >> /Bogus 1 >> /ANN pdfmark}%",

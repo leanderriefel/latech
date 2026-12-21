@@ -209,6 +209,7 @@ pub(super) enum LinkTarget {
     ResetForm(PdfResetFormAction),
     SubmitForm(PdfSubmitFormAction),
     PostScriptSetOcgState(PostScriptSetOcgState),
+    PostScriptResetForm(PostScriptResetForm),
     PostScriptSubmitForm(PostScriptSubmitForm),
     Thread(PdfThreadAction),
     Article(ArticleAction),
@@ -234,6 +235,11 @@ pub(super) struct PostScriptSetOcgState {
     pub preserve_rb: Option<bool>,
 }
 
+pub(super) struct PostScriptResetForm {
+    pub fields: Vec<ObjectName>,
+    pub flags: Option<u32>,
+}
+
 pub(super) enum PostScriptSubmitFormFile {
     Direct(Vec<u8>),
     Named(ObjectName),
@@ -241,6 +247,7 @@ pub(super) enum PostScriptSubmitFormFile {
 
 pub(super) struct PostScriptSubmitForm {
     pub file: PostScriptSubmitFormFile,
+    pub fields: Vec<ObjectName>,
     pub flags: Option<u32>,
 }
 
@@ -704,6 +711,14 @@ fn write_action_fields(
                 });
             }
         }
+        LinkTarget::PostScriptResetForm(action) => {
+            require_no_structure()?;
+            body.extend_from_slice(b" /S /ResetForm");
+            write_postscript_form_fields(body, &action.fields, named_targets)?;
+            if let Some(flags) = action.flags {
+                put!(body, " /Flags {flags}");
+            }
+        }
         LinkTarget::PostScriptSubmitForm(action) => {
             require_no_structure()?;
             body.extend_from_slice(b" /S /SubmitForm /F ");
@@ -722,6 +737,7 @@ fn write_action_fields(
                     put!(body, "{id} 0 R");
                 }
             }
+            write_postscript_form_fields(body, &action.fields, named_targets)?;
             if let Some(flags) = action.flags {
                 put!(body, " /Flags {flags}");
             }
@@ -818,6 +834,26 @@ fn write_mark_action_dict(
         stack,
     )?;
     body.extend_from_slice(b" >>");
+    Ok(())
+}
+
+fn write_postscript_form_fields(
+    body: &mut Vec<u8>,
+    fields: &[ObjectName],
+    named_targets: &BTreeMap<ObjectName, u32>,
+) -> Result<(), String> {
+    if fields.is_empty() {
+        return Ok(());
+    }
+    body.extend_from_slice(b" /Fields [");
+    for name in fields {
+        let id = named_targets
+            .get(name)
+            .copied()
+            .ok_or_else(|| format!("undefined pdfmark form field reference {name}"))?;
+        put!(body, " {id} 0 R");
+    }
+    body.push(b']');
     Ok(())
 }
 
@@ -1888,6 +1924,7 @@ fn collect_postscript_named_targets(
     target: &LinkTarget,
     ocgs: &mut BTreeSet<ObjectName>,
     url_files: &mut BTreeSet<ObjectName>,
+    form_fields: &mut BTreeSet<ObjectName>,
 ) {
     match target {
         LinkTarget::PostScriptSetOcgState(action) => {
@@ -1895,10 +1932,14 @@ fn collect_postscript_named_targets(
                 ocgs.extend(groups.iter().cloned());
             }
         }
+        LinkTarget::PostScriptResetForm(action) => {
+            form_fields.extend(action.fields.iter().cloned());
+        }
         LinkTarget::PostScriptSubmitForm(action) => {
             if let PostScriptSubmitFormFile::Named(name) = &action.file {
                 url_files.insert(name.clone());
             }
+            form_fields.extend(action.fields.iter().cloned());
         }
         _ => {}
     }
@@ -1908,11 +1949,12 @@ fn collect_action_step_named_targets(
     step: &ActionStep,
     ocgs: &mut BTreeSet<ObjectName>,
     url_files: &mut BTreeSet<ObjectName>,
+    form_fields: &mut BTreeSet<ObjectName>,
 ) {
     if let ActionStep::PostScript(action) = step {
-        collect_postscript_named_targets(&action.target, ocgs, url_files);
+        collect_postscript_named_targets(&action.target, ocgs, url_files, form_fields);
         for step in &action.next {
-            collect_action_step_named_targets(step, ocgs, url_files);
+            collect_action_step_named_targets(step, ocgs, url_files, form_fields);
         }
     }
 }
@@ -1921,9 +1963,10 @@ fn collect_action_named_targets(
     steps: &[ActionStep],
     ocgs: &mut BTreeSet<ObjectName>,
     url_files: &mut BTreeSet<ObjectName>,
+    form_fields: &mut BTreeSet<ObjectName>,
 ) {
     for step in steps {
-        collect_action_step_named_targets(step, ocgs, url_files);
+        collect_action_step_named_targets(step, ocgs, url_files, form_fields);
     }
 }
 
@@ -2353,6 +2396,7 @@ impl MarkWriter {
         let mut named_action_targets = BTreeSet::new();
         let mut named_ocgs = BTreeSet::new();
         let mut named_url_files = BTreeSet::new();
+        let mut named_form_fields = BTreeSet::new();
         for (_, entry) in &self.annotations {
             if let AnnotationEntry::Link(link) = entry {
                 if let Some(structure) = &link.named_action_structure {
@@ -2363,11 +2407,13 @@ impl MarkWriter {
                     &link.target,
                     &mut named_ocgs,
                     &mut named_url_files,
+                    &mut named_form_fields,
                 );
                 collect_action_named_targets(
                     &link.action_next,
                     &mut named_ocgs,
                     &mut named_url_files,
+                    &mut named_form_fields,
                 );
             }
         }
@@ -2380,11 +2426,13 @@ impl MarkWriter {
                 &outline.target,
                 &mut named_ocgs,
                 &mut named_url_files,
+                &mut named_form_fields,
             );
             collect_action_named_targets(
                 &outline.action_next,
                 &mut named_ocgs,
                 &mut named_url_files,
+                &mut named_form_fields,
             );
         }
         let open_action_structure = self
@@ -2403,6 +2451,7 @@ impl MarkWriter {
             &named_action_targets,
             &named_ocgs,
             &named_url_files,
+            &named_form_fields,
         )?;
         let structure_id = prepared_structure.finish().structure_target;
         let named_targets = prepared_structure.finish().named_targets.clone();

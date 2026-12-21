@@ -1,4 +1,4 @@
-use super::{McidKind, NamedAnnotation, PageContentCoverage, string};
+use super::{McidKind, NamedAnnotation, PageContentCoverage, string, text::PdfTextString};
 use crate::{Pdf, PdfVersion, pdf_name, source::allocate_id};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry},
@@ -98,6 +98,35 @@ pub(crate) enum StructureObject {
     UrlFileSpec {
         file: Vec<u8>,
     },
+    FormField(FormField),
+}
+
+pub(crate) struct FormField {
+    pub partial_name: Option<PdfTextString>,
+    pub field_type: Option<&'static str>,
+    pub field_flags: Option<u32>,
+    pub value: Option<FormFieldValue>,
+    pub default_value: Option<FormFieldValue>,
+    pub default_appearance: Option<Vec<u8>>,
+    pub quadding: Option<u8>,
+    pub max_len: Option<u32>,
+}
+
+pub(crate) enum FormFieldValue {
+    Text(PdfTextString),
+    Name(String),
+}
+
+impl FormFieldValue {
+    fn write(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Text(text) => text.write(out),
+            Self::Name(name) => {
+                out.push(b'/');
+                out.extend_from_slice(crate::pdf_name_bytes(name.as_bytes()).as_bytes());
+            }
+        }
+    }
 }
 
 pub(crate) enum StructureKid {
@@ -266,6 +295,37 @@ impl PreparedStructure {
                 StructureObject::UrlFileSpec { file } => {
                     body.extend_from_slice(b"<< /FS /URL /F ");
                     string(&mut body, &file);
+                }
+                StructureObject::FormField(field) => {
+                    body.extend_from_slice(b"<<");
+                    if let Some(name) = &field.partial_name {
+                        body.extend_from_slice(b" /T ");
+                        name.write(&mut body);
+                    }
+                    if let Some(field_type) = field.field_type {
+                        put!(body, " /FT /{field_type}");
+                    }
+                    if let Some(flags) = field.field_flags {
+                        put!(body, " /Ff {flags}");
+                    }
+                    if let Some(value) = &field.value {
+                        body.extend_from_slice(b" /V ");
+                        value.write(&mut body);
+                    }
+                    if let Some(value) = &field.default_value {
+                        body.extend_from_slice(b" /DV ");
+                        value.write(&mut body);
+                    }
+                    if let Some(appearance) = &field.default_appearance {
+                        body.extend_from_slice(b" /DA ");
+                        string(&mut body, appearance);
+                    }
+                    if let Some(quadding) = field.quadding {
+                        put!(body, " /Q {quadding}");
+                    }
+                    if let Some(max_len) = field.max_len {
+                        put!(body, " /MaxLen {max_len}");
+                    }
                 }
             }
             body.extend_from_slice(b" >>\n");
@@ -585,6 +645,7 @@ impl StructureTree {
         action_targets: &BTreeSet<ObjectName>,
         named_ocgs: &BTreeSet<ObjectName>,
         named_url_files: &BTreeSet<ObjectName>,
+        named_form_fields: &BTreeSet<ObjectName>,
     ) -> Result<PdfVersion, String> {
         let StructureObject::Root {
             kids,
@@ -747,7 +808,11 @@ impl StructureTree {
             self.validate_structure_target(target, &hierarchy, "pdfmark action /SD target")?;
         }
         seen.extend(hierarchy);
-        for target in named_ocgs.iter().chain(named_url_files.iter()) {
+        for target in named_ocgs
+            .iter()
+            .chain(named_url_files.iter())
+            .chain(named_form_fields.iter())
+        {
             let (name, _) = self
                 .indices
                 .get_key_value(target)
@@ -787,6 +852,7 @@ impl StructureTree {
         &self,
         named_ocgs: &BTreeSet<ObjectName>,
         named_url_files: &BTreeSet<ObjectName>,
+        named_form_fields: &BTreeSet<ObjectName>,
     ) -> Result<(), String> {
         for name in named_ocgs {
             match self.object(name) {
@@ -818,6 +884,19 @@ impl StructureTree {
                 }
             }
         }
+        for name in named_form_fields {
+            match self.object(name) {
+                Ok(StructureObject::FormField(_)) => {}
+                Ok(_) => {
+                    return Err(format!(
+                        "pdfmark form field reference {name} must be a field dictionary"
+                    ));
+                }
+                Err(error) => {
+                    return Err(format!("pdfmark form field reference {name}: {error}"));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -833,6 +912,7 @@ impl StructureTree {
         action_targets: &BTreeSet<ObjectName>,
         named_ocgs: &BTreeSet<ObjectName>,
         named_url_files: &BTreeSet<ObjectName>,
+        named_form_fields: &BTreeSet<ObjectName>,
     ) -> Result<PreparedStructure, String> {
         if let Some(name) = &self.metadata {
             let NamedObject::Stream(stream) = self.named_object(name)? else {
@@ -856,7 +936,7 @@ impl StructureTree {
         };
         let mut associated = self.associated_objects()?;
         self.validate_page_labels(pages.len(), &mut associated)?;
-        self.validate_named_action_objects(named_ocgs, named_url_files)?;
+        self.validate_named_action_objects(named_ocgs, named_url_files, named_form_fields)?;
         if let Some(root) = &self.root {
             pdf.require_version(
                 self.validate(
@@ -868,6 +948,7 @@ impl StructureTree {
                     action_targets,
                     named_ocgs,
                     named_url_files,
+                    named_form_fields,
                 )?,
                 "pdfmark structure",
             )?;
@@ -898,6 +979,7 @@ impl StructureTree {
                     && !associated.contains(name)
                     && !named_ocgs.contains(name)
                     && !named_url_files.contains(name)
+                    && !named_form_fields.contains(name)
                 {
                     return Err(match self.bodies[*index] {
                         NamedObject::Stream(StreamObject::Embedded { .. })
@@ -906,6 +988,9 @@ impl StructureTree {
                         }
                         NamedObject::Stream(_) => {
                             format!("pdfmark stream {name} is unreachable from catalog /Metadata")
+                        }
+                        NamedObject::Dictionary(Some(StructureObject::FormField(_))) => {
+                            format!("pdfmark form field {name} is unreachable from form actions")
                         }
                         NamedObject::Dictionary(_) | NamedObject::Array(_) => {
                             "linked pdfmark structure requires a catalog /StructTreeRoot".into()
@@ -953,6 +1038,7 @@ impl StructureTree {
             target_names.extend(action_targets.iter().cloned());
             target_names.extend(named_ocgs.iter().cloned());
             target_names.extend(named_url_files.iter().cloned());
+            target_names.extend(named_form_fields.iter().cloned());
             named_target_ids = target_names
                 .iter()
                 .map(|name| (name.clone(), id(name)))
