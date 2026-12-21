@@ -5,8 +5,8 @@ use latech_core::{BUNDLED_FONT, Font, GaspRange, VerticalMetrics};
 mod support;
 use support::{
     build_font, build_font_with_avar2, build_font_with_mvar, build_font_with_phantom_advances,
-    build_font_with_stat, build_font_with_vertical_mvar, disable_table, put_u16, put_u32,
-    table_range,
+    build_font_with_stat, build_font_with_vertical_mvar, build_font_with_vertical_phantoms,
+    build_font_with_vvar, disable_table, put_u16, put_u32, table_range,
 };
 
 fn gasp_pairs(font: &Font<'_>) -> Vec<(u16, u16)> {
@@ -511,6 +511,262 @@ fn malformed_and_unsupported_vertical_and_gasp_data_fail_explicitly() {
                 behavior: 15,
             },
         ]
+    );
+}
+
+#[test]
+fn variable_font_vvar_applies_vertical_advances_and_side_bearings() {
+    let bytes = build_font_with_vvar(true, true);
+    let font = Font::parse(&bytes).unwrap();
+    let vertical = |font: &Font<'_>| -> Vec<(u16, (i16, i16))> {
+        (0..font.glyph_count())
+            .map(|id| {
+                (
+                    font.vertical_advance(id).unwrap(),
+                    font.vertical_side_bearings(id).unwrap(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        vertical(&font),
+        vec![
+            (1000, (0, 1000)),
+            (1000, (100, 200)),
+            (1000, (100, 200)),
+            (500, (0, 500)),
+        ]
+    );
+    assert_eq!(font.vertical_advance(4), None);
+    assert_eq!(font.vertical_side_bearings(4), None);
+
+    let bold = font.with_named_instance("Bold").unwrap();
+    assert_eq!(
+        vertical(&bold),
+        vec![
+            (1000, (0, 1006)),
+            (1075, (125, 213)),
+            (925, (81, 209)),
+            (80, (3, 470)),
+        ]
+    );
+
+    let midpoint = font.with_variation(&[("wght", 650.0)]).unwrap();
+    assert_eq!(
+        vertical(&midpoint),
+        vec![
+            (1000, (0, 1005)),
+            (1063, (121, 211)),
+            (938, (85, 208)),
+            (150, (3, 475)),
+        ]
+    );
+
+    let minimum = font.with_variation(&[("wght", 100.0)]).unwrap();
+    assert_eq!(
+        vertical(&minimum),
+        vec![
+            (1000, (0, 1000)),
+            (940, (79, 189)),
+            (1040, (111, 195)),
+            (500, (-5, 510)),
+        ]
+    );
+
+    let maximum = font.with_variation(&[("wght", 900.0)]).unwrap();
+    assert_eq!(
+        vertical(&maximum),
+        vec![
+            (1000, (0, 1010)),
+            (1125, (141, 221)),
+            (875, (69, 215)),
+            (0, (5, 450)),
+        ]
+    );
+
+    let implicit_bytes = build_font_with_vvar(false, true);
+    let implicit = Font::parse(&implicit_bytes).unwrap();
+    assert_eq!(
+        vertical(&implicit.with_named_instance("Bold").unwrap()),
+        vertical(&bold)
+    );
+
+    let no_side_bearing_bytes = build_font_with_vvar(true, false);
+    let no_side_bearing = Font::parse(&no_side_bearing_bytes).unwrap();
+    let bold = no_side_bearing.with_named_instance("Bold").unwrap();
+    assert_eq!(bold.vertical_advance(1), Some(1075));
+    assert_eq!(bold.vertical_side_bearings(1), Some((100, 200)));
+    assert_eq!(bold.vertical_side_bearings(3), Some((0, 500)));
+}
+
+#[test]
+fn variable_font_without_vvar_derives_vertical_advances_from_gvar_phantoms() {
+    let bytes = build_font_with_vertical_phantoms(false);
+    let font = Font::parse(&bytes).unwrap();
+    assert_eq!(font.vertical_advance(0), Some(1000));
+    assert_eq!(font.vertical_advance(1), Some(1000));
+    assert_eq!(font.vertical_advance(2), Some(1000));
+    assert_eq!(font.vertical_advance(3), Some(500));
+    assert_eq!(font.vertical_side_bearings(1), Some((100, 200)));
+    assert_eq!(font.vertical_side_bearings(2), Some((100, 200)));
+
+    let bold = font.with_named_instance("Bold").unwrap();
+    assert_eq!(bold.vertical_advance(1), Some(1031));
+    assert_eq!(bold.vertical_advance(2), Some(1024));
+
+    let midpoint = font.with_variation(&[("wght", 650.0)]).unwrap();
+    assert_eq!(midpoint.vertical_advance(1), Some(1026));
+    assert_eq!(midpoint.vertical_advance(2), Some(1020));
+
+    let maximum = font.with_variation(&[("wght", 900.0)]).unwrap();
+    assert_eq!(maximum.vertical_advance(1), Some(1051));
+    assert_eq!(maximum.vertical_advance(2), Some(1040));
+
+    let minimum = font.with_variation(&[("wght", 100.0)]).unwrap();
+    assert_eq!(minimum.vertical_advance(1), Some(1000));
+    assert_eq!(minimum.vertical_advance(2), Some(1000));
+
+    let inherited_bytes = build_font_with_vertical_phantoms(true);
+    let inherited = Font::parse(&inherited_bytes).unwrap();
+    let bold = inherited.with_named_instance("Bold").unwrap();
+    assert_eq!(bold.vertical_advance(1), Some(1031));
+    assert_eq!(bold.vertical_advance(2), Some(1031));
+}
+
+#[test]
+fn malformed_vvar_tables_fail_explicitly() {
+    let mut bad_version = build_font_with_vvar(true, true);
+    let (offset, _) = table_range(&bad_version, b"VVAR");
+    put_u16(&mut bad_version, offset, 2);
+    assert!(
+        Font::parse(&bad_version)
+            .err()
+            .unwrap()
+            .contains("unsupported VVAR table version")
+    );
+
+    let mut bad_minor = build_font_with_vvar(true, true);
+    let (offset, _) = table_range(&bad_minor, b"VVAR");
+    put_u16(&mut bad_minor, offset + 2, 1);
+    assert!(
+        Font::parse(&bad_minor)
+            .err()
+            .unwrap()
+            .contains("only 1.0 is supported")
+    );
+
+    let mut bad_store = build_font_with_vvar(true, true);
+    let (offset, _) = table_range(&bad_store, b"VVAR");
+    put_u32(&mut bad_store, offset + 4, 10000);
+    assert!(
+        Font::parse(&bad_store)
+            .err()
+            .unwrap()
+            .contains("VVAR item variation store outside table")
+    );
+
+    for (field, expected) in [
+        (8, "VVAR advance height map outside table"),
+        (12, "VVAR top side-bearing map outside table"),
+        (16, "VVAR bottom side-bearing map outside table"),
+    ] {
+        let mut bad_map = build_font_with_vvar(true, true);
+        let (offset, _) = table_range(&bad_map, b"VVAR");
+        put_u32(&mut bad_map, offset + field, 10000);
+        assert!(Font::parse(&bad_map).err().unwrap().contains(expected));
+    }
+
+    let mut bad_vorg = build_font_with_vvar(true, false);
+    let (offset, _) = table_range(&bad_vorg, b"VVAR");
+    put_u32(&mut bad_vorg, offset + 20, 24);
+    assert!(
+        Font::parse(&bad_vorg)
+            .err()
+            .unwrap()
+            .contains("VVAR vertical-origin variation mappings are unsupported")
+    );
+
+    let mut bad_map_format = build_font_with_vvar(true, false);
+    let (offset, _) = table_range(&bad_map_format, b"VVAR");
+    let map_offset =
+        u32::from_be_bytes(bad_map_format[offset + 8..offset + 12].try_into().unwrap()) as usize;
+    bad_map_format[offset + map_offset] = 1;
+    assert!(
+        Font::parse(&bad_map_format)
+            .err()
+            .unwrap()
+            .contains("unsupported VVAR delta-set index map format")
+    );
+
+    let mut bad_entry_format = build_font_with_vvar(true, false);
+    let (offset, _) = table_range(&bad_entry_format, b"VVAR");
+    let map_offset = u32::from_be_bytes(
+        bad_entry_format[offset + 8..offset + 12]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    bad_entry_format[offset + map_offset + 1] = 0x40;
+    assert!(
+        Font::parse(&bad_entry_format)
+            .err()
+            .unwrap()
+            .contains("reserved VVAR delta-set index map entry format bits")
+    );
+
+    let mut bad_store_format = build_font_with_vvar(true, true);
+    let (offset, _) = table_range(&bad_store_format, b"VVAR");
+    let store_offset =
+        u32::from_be_bytes(bad_store_format[offset + 4..offset + 8].try_into().unwrap()) as usize;
+    put_u16(&mut bad_store_format, offset + store_offset, 2);
+    assert!(
+        Font::parse(&bad_store_format)
+            .err()
+            .unwrap()
+            .contains("unsupported item variation store format")
+    );
+
+    let mut bad_outer = build_font_with_vvar(true, true);
+    let (offset, _) = table_range(&bad_outer, b"VVAR");
+    let map_offset =
+        u32::from_be_bytes(bad_outer[offset + 8..offset + 12].try_into().unwrap()) as usize;
+    bad_outer[offset + map_offset + 4 + 1] = (3 << 2) | 1;
+    let font = Font::parse(&bad_outer).unwrap();
+    assert!(
+        font.with_variation(&[("wght", 700.0)])
+            .err()
+            .unwrap()
+            .contains("VVAR delta-set outer index outside item variation store")
+    );
+
+    let mut missing_vertical = build_font_with_vvar(true, true);
+    disable_table(&mut missing_vertical, b"vhea");
+    assert!(
+        Font::parse(&missing_vertical)
+            .err()
+            .unwrap()
+            .contains("VVAR requires vhea and vmtx tables")
+    );
+
+    let mut advance_overflow = build_font_with_vvar(true, false);
+    let (offset, _) = table_range(&advance_overflow, b"vmtx");
+    put_u16(&mut advance_overflow, offset + 4, 65500);
+    let font = Font::parse(&advance_overflow).unwrap();
+    assert!(
+        font.with_variation(&[("wght", 700.0)])
+            .err()
+            .unwrap()
+            .contains("variable vertical advance outside OpenType range")
+    );
+
+    let mut bearing_overflow = build_font_with_vvar(true, true);
+    let (offset, _) = table_range(&bearing_overflow, b"vmtx");
+    put_u16(&mut bearing_overflow, offset + 6, 0x7fff);
+    let font = Font::parse(&bearing_overflow).unwrap();
+    assert!(
+        font.with_variation(&[("wght", 700.0)])
+            .err()
+            .unwrap()
+            .contains("variable vertical top side bearing outside OpenType range")
     );
 }
 

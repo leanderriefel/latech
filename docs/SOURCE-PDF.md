@@ -3012,7 +3012,8 @@ The supported variation profile is bounded:
 
 - `fvar` version 1.0 (up to 64 axes and 1,024 named instances), optional `avar`
   version 1.0 or version 2.0, `gvar` version 1.0, optional `HVAR` version 1.0,
-  optional `MVAR` version 1.0 and optional `STAT` version 1.0 through 1.2.
+  optional `VVAR` version 1.0, optional `MVAR` version 1.0 and optional `STAT`
+  version 1.0 through 1.2.
 - `STAT` is bounded to 256 design axes and 4,096 axis-value tables. Formats 1,
   2, 3 and 4 are parsed with reserved flags and malformed ranges rejected.
   Named selection matches the requested label against non-older-sibling axis
@@ -3051,6 +3052,25 @@ The supported variation profile is bounded:
   without `HVAR` therefore select non-default instances using their varied
   outlines and phantom-point advances. HVAR left/right side-bearing mapping
   subtables are rejected rather than ignored.
+- `VVAR` uses a bounded ItemVariationStore format 1 with optional format 0
+  DeltaSetIndexMap subtables for advance heights, top side bearings and bottom
+  side bearings. A missing advance-height map uses implicit glyph IDs; a
+  missing side-bearing map keeps that base side bearing. Scaled advance-height
+  deltas are added to base `vmtx` advances, rounded to the nearest integer with
+  half values toward positive infinity, clamped to zero when negative and
+  rejected above the unsigned 16-bit range. Top side-bearing deltas adjust the
+  `vmtx` top bearing; bottom side-bearing deltas adjust the base bottom bearing
+  derived from the advance height, top bearing and glyph bounding-box height.
+  Both are rounded half toward positive infinity and rejected outside the
+  signed 16-bit range. `VVAR` requires `vhea` and `vmtx`; malformed versions,
+  headers, offsets, stores, maps and delta-set indexes fail explicitly.
+  Vertical-origin mapping subtables are rejected explicitly because they apply
+  only to CFF2/VORG vertical origins. When `VVAR` is absent, non-default
+  vertical advances are derived from `gvar` top and bottom phantom-point Y
+  deltas, with composite `USE_MY_METRICS` inheritance and cycle checks like the
+  horizontal fallback; vertical side bearings remain at their base `vmtx`
+  values in that fallback. `Font::vertical_advance` and
+  `Font::vertical_side_bearings` expose the resulting per-glyph values.
 - `MVAR` uses a bounded ItemVariationStore format 1 with up to 4,096 strictly
   ordered `valueTag` records and `valueRecordSize >= 8`. Scaled deltas are
   rounded to the nearest integer with half values toward positive infinity and
@@ -3082,14 +3102,18 @@ design units, writes varied `hmtx` advances and `lsb == xMin`, recomputes
 metrics in the subset's `hhea`, OS/2 and `post` tables, and names the subset
 with the selected coordinates. PDF descriptor ascent, descent and cap height
 use the varied values. The emitted program omits `fvar`, `gvar`, `HVAR`,
-`MVAR`, `avar`, `STAT`, composite glyph records and hinting instructions. PDF
+`VVAR`, `MVAR`, `avar`, `STAT`, composite glyph records and hinting
+instructions. PDF
 widths use the varied advances. An OS/2 `fsType` no-subsetting flag (`0x0100`)
 rejects this materialized static embedding rather than emitting a modified
 font program.
 
 `glyph` and `math` render the varied design outlines directly with the native
-unhinted rasterizer. Remaining variation support is explicitly unclaimed:
-CFF2/variable CFF fonts, `VVAR`, `cvar`, `GSUB`/`GPOS` feature variations,
+unhinted rasterizer. `font-metrics` continues to print font-wide `vhea`/`MVAR`
+vertical metrics, while per-glyph vertical advances and side bearings are
+available through `Font::vertical_advance` and `Font::vertical_side_bearings`.
+Remaining variation support is explicitly unclaimed: CFF2/variable CFF fonts,
+`VVAR` vertical-origin mappings, `cvar`, `GSUB`/`GPOS` feature variations,
 HVAR side-bearing maps and composite point-attached `gvar` deltas. Font-wide
 metrics without a supported MVAR tag remain at their default values; `gasp`
 behavior flags are exposed but the native rasterizer remains unhinted.

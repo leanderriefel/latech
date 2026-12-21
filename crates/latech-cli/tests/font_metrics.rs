@@ -44,6 +44,49 @@ fn font_metrics_prints_varied_vertical_metrics_and_gasp_ranges() {
 }
 
 #[test]
+fn font_metrics_accepts_vvar_and_rejects_malformed_vvar() {
+    let bytes = support::build_font_with_vvar(true, true);
+    let path = std::env::temp_dir().join(format!(
+        "latech-font-metrics-vvar-{}.ttf",
+        std::process::id()
+    ));
+    fs::write(&path, bytes).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_latech"))
+        .args([
+            "font-metrics",
+            "--font",
+            path.to_str().unwrap(),
+            "--instance",
+            "Bold",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("Variation: wght=700\n"), "{stdout}");
+    assert!(stdout.contains("VerticalAscender: 900\n"), "{stdout}");
+    assert!(stdout.contains("VerticalDescender: -300\n"), "{stdout}");
+    assert!(stdout.contains("VerticalLineGap: 50\n"), "{stdout}");
+    assert!(stdout.contains("GaspRange2MaxPPEM: 65535\n"), "{stdout}");
+
+    let mut bad = support::build_font_with_vvar(true, true);
+    let (offset, _) = support::table_range(&bad, b"VVAR");
+    support::put_u16(&mut bad, offset, 2);
+    fs::write(&path, bad).unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_latech"))
+        .args(["font-metrics", "--font", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(&path);
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("unsupported VVAR table version"),
+        "{}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+}
+
+#[test]
 fn font_metrics_selects_stat_axis_value_instance_after_fvar() {
     let bytes = support::build_font_with_stat(true);
     let path = std::env::temp_dir().join(format!(

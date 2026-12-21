@@ -96,6 +96,12 @@ struct FontMetricValues {
     underline_position: i16,
 }
 
+struct GlyphShape {
+    inherited: Option<u16>,
+    points: usize,
+    composite: bool,
+}
+
 pub struct Font<'a> {
     data: &'a [u8],
     cmap: Cmap<'a>,
@@ -110,6 +116,9 @@ pub struct Font<'a> {
     vertical_metric_values: Option<VerticalMetrics>,
     gasp_ranges: Vec<GaspRange>,
     advances: Vec<u16>,
+    vertical_advances: Vec<u16>,
+    vertical_top_bearings: Vec<i16>,
+    vertical_bottom_bearings: Vec<i32>,
     units: u16,
     bbox: [i16; 4],
     metric_values: FontMetricValues,
@@ -166,6 +175,62 @@ fn apply_unsigned_delta(base: u16, delta: f32, name: &str) -> Result<u16, String
         return Err(format!("variable {name} outside OpenType range"));
     }
     Ok(rounded as u16)
+}
+
+fn apply_vertical_side_bearing_deltas(
+    values: &mut [i16],
+    deltas: &[f32],
+    name: &str,
+) -> Result<(), String> {
+    if values.len() != deltas.len() {
+        return Err(format!(
+            "variable vertical {name} side bearing count mismatch"
+        ));
+    }
+    for (value, delta) in values.iter_mut().zip(deltas) {
+        let varied = f64::from(*value) + f64::from(*delta);
+        let rounded = round_metric(varied);
+        if !varied.is_finite() || !(f64::from(i16::MIN)..=f64::from(i16::MAX)).contains(&rounded) {
+            return Err(format!(
+                "variable vertical {name} side bearing outside OpenType range"
+            ));
+        }
+        *value = rounded as i16;
+    }
+    Ok(())
+}
+
+fn apply_vertical_bottom_side_bearing_deltas(
+    values: &mut [i32],
+    deltas: &[f32],
+) -> Result<(), String> {
+    if values.len() != deltas.len() {
+        return Err("variable vertical bottom side bearing count mismatch".into());
+    }
+    for (value, delta) in values.iter_mut().zip(deltas) {
+        let varied = f64::from(*value) + f64::from(*delta);
+        let rounded = round_metric(varied);
+        if !varied.is_finite() || !(f64::from(i16::MIN)..=f64::from(i16::MAX)).contains(&rounded) {
+            return Err("variable vertical bottom side bearing outside OpenType range".into());
+        }
+        *value = rounded as i32;
+    }
+    Ok(())
+}
+
+fn glyph_bbox_height(data: &[u8]) -> Result<i32, String> {
+    if data.is_empty() {
+        return Ok(0);
+    }
+    if data.len() < 10 {
+        return Err("truncated TrueType glyph header".into());
+    }
+    let y_min = u16_at(data, 4).ok_or("truncated TrueType glyph header")? as i16;
+    let y_max = u16_at(data, 8).ok_or("truncated TrueType glyph header")? as i16;
+    if y_min > y_max {
+        return Err("invalid TrueType glyph bounds".into());
+    }
+    Ok(i32::from(y_max) - i32::from(y_min))
 }
 
 fn parse_gasp(data: &[u8]) -> Result<Vec<GaspRange>, String> {
@@ -664,6 +729,9 @@ impl<'a> Font<'a> {
             None => Vec::new(),
         };
         let variation = VariationData::parse(data, glyph_count)?;
+        if variation.as_ref().is_some_and(VariationData::has_vvar) && vertical_metrics.is_none() {
+            return Err("VVAR requires vhea and vmtx tables".into());
+        }
         let (variation_coordinates, variation_normalized) = match &variation {
             Some(variation) => {
                 let coordinates = match request {
@@ -920,6 +988,9 @@ impl<'a> Font<'a> {
             vertical_metric_values,
             gasp_ranges,
             advances: Vec::new(),
+            vertical_advances: Vec::new(),
+            vertical_top_bearings: Vec::new(),
+            vertical_bottom_bearings: Vec::new(),
             units,
             bbox,
             metric_values,
@@ -934,6 +1005,7 @@ impl<'a> Font<'a> {
             gsub: OnceLock::new(),
         };
         font.cache_advances()?;
+        font.cache_vertical_metrics()?;
         for code in 0..128 {
             font.ascii[code] = font.lookup(char::from(code as u8)).unwrap_or_default();
         }
@@ -1059,6 +1131,142 @@ impl<'a> Font<'a> {
         Ok(())
     }
 
+    fn glyph_shape_metadata(&self) -> Result<Vec<GlyphShape>, String> {
+        let count = usize::from(self.glyph_count);
+        let mut shapes = Vec::with_capacity(count);
+        for id in 0..self.glyph_count {
+            let data = self.glyph_data(id)?;
+            if data.is_empty() {
+                shapes.push(GlyphShape {
+                    inherited: None,
+                    points: 0,
+                    composite: false,
+                });
+            } else if u16_at(data, 0).ok_or("truncated TrueType glyph header")? as i16 >= 0 {
+                shapes.push(GlyphShape {
+                    inherited: None,
+                    points: simple_point_count(data)?,
+                    composite: false,
+                });
+            } else {
+                let (component, components) = metric_component(data, self.glyph_count)?;
+                shapes.push(GlyphShape {
+                    inherited: component,
+                    points: components,
+                    composite: true,
+                });
+            }
+        }
+        Ok(shapes)
+    }
+
+    fn cache_vertical_metrics(&mut self) -> Result<(), String> {
+        let Some((metrics, metric_count)) = self.vertical_metrics else {
+            return Ok(());
+        };
+        let count = usize::from(self.glyph_count);
+        let metric_count = usize::from(metric_count);
+        let mut advances = Vec::with_capacity(count);
+        let mut top_bearings = Vec::with_capacity(count);
+        for index in 0..count {
+            let advance_index = index.min(metric_count - 1);
+            let advance = u16_at(metrics, advance_index * 4).ok_or("truncated vertical advance")?;
+            let bearing_offset = if index < metric_count {
+                index * 4 + 2
+            } else {
+                metric_count * 4 + (index - metric_count) * 2
+            };
+            let bearing =
+                u16_at(metrics, bearing_offset).ok_or("truncated vertical bearing")? as i16;
+            advances.push(advance);
+            top_bearings.push(bearing);
+        }
+        let cff = self.cff.is_some();
+        let mut bottom_bearings = Vec::with_capacity(count);
+        if !cff {
+            for (index, (&advance, &top_bearing)) in advances.iter().zip(&top_bearings).enumerate()
+            {
+                let glyph_id = u16::try_from(index).expect("glyph index fits u16");
+                let height = glyph_bbox_height(self.glyph_data(glyph_id)?)?;
+                bottom_bearings.push(i32::from(advance) - i32::from(top_bearing) - height);
+            }
+        }
+        let variation_non_default = self.variation.is_some()
+            && !VariationData::is_default_normalized(&self.variation_normalized);
+        if variation_non_default {
+            let variation = self.variation.as_ref().expect("variable font");
+            if variation.has_vvar() {
+                let deltas = variation
+                    .vertical_advance_deltas(&self.variation_normalized, self.glyph_count)?;
+                for (index, delta) in deltas.into_iter().enumerate() {
+                    let varied = round_metric(f64::from(advances[index]) + f64::from(delta));
+                    if !varied.is_finite() || varied > f64::from(u16::MAX) {
+                        return Err("variable vertical advance outside OpenType range".into());
+                    }
+                    advances[index] = varied.max(0.0) as u16;
+                }
+                if let Some(deltas) = variation.vertical_top_side_bearing_deltas(
+                    &self.variation_normalized,
+                    self.glyph_count,
+                )? {
+                    apply_vertical_side_bearing_deltas(&mut top_bearings, &deltas, "top")?;
+                }
+                if let Some(deltas) = variation.vertical_bottom_side_bearing_deltas(
+                    &self.variation_normalized,
+                    self.glyph_count,
+                )? {
+                    if bottom_bearings.is_empty() {
+                        return Err(
+                            "VVAR bottom side-bearing variation requires TrueType outlines".into(),
+                        );
+                    }
+                    apply_vertical_bottom_side_bearing_deltas(&mut bottom_bearings, &deltas)?;
+                }
+            } else if !cff {
+                let shapes = self.glyph_shape_metadata()?;
+                let inherited: Vec<Option<u16>> =
+                    shapes.iter().map(|shape| shape.inherited).collect();
+                for (index, shape) in shapes.iter().enumerate() {
+                    if shape.inherited.is_some() {
+                        continue;
+                    }
+                    let glyph_id = u16::try_from(index).expect("glyph index fits u16");
+                    let (top_delta, bottom_delta) = variation.vertical_phantom_deltas(
+                        &self.variation_normalized,
+                        glyph_id,
+                        shape.points,
+                        shape.composite,
+                    )?;
+                    let varied = round_metric(
+                        f64::from(advances[index]) + f64::from(top_delta - bottom_delta),
+                    );
+                    if !varied.is_finite() || varied > f64::from(u16::MAX) {
+                        return Err("variable vertical advance outside OpenType range".into());
+                    }
+                    advances[index] = varied.max(0.0) as u16;
+                }
+                let mut state = vec![0_u8; count];
+                let mut depths = vec![0_u8; count];
+                for (index, shape) in shapes.iter().enumerate() {
+                    if shape.inherited.is_some() {
+                        resolve_advance(
+                            index,
+                            &inherited,
+                            &mut advances,
+                            &mut state,
+                            &mut depths,
+                            0,
+                        )?;
+                    }
+                }
+            }
+        }
+        self.vertical_advances = advances;
+        self.vertical_top_bearings = top_bearings;
+        self.vertical_bottom_bearings = bottom_bearings;
+        Ok(())
+    }
+
     fn lookup(&self, character: char) -> Option<Glyph> {
         let code = u32::from(character);
         let id = match &self.cmap {
@@ -1178,6 +1386,40 @@ impl<'a> Font<'a> {
             id,
             advance: *self.advances.get(usize::from(id))?,
         })
+    }
+
+    /// Varied vertical advance height for a glyph, when `vhea`/`vmtx` exist.
+    pub fn vertical_advance(&self, glyph_id: u16) -> Option<u16> {
+        self.vertical_advances.get(usize::from(glyph_id)).copied()
+    }
+
+    /// Varied vertical top and bottom side bearings for a glyph, when
+    /// `vhea`/`vmtx` exist. The top bearing is stored by `vmtx`; the bottom
+    /// bearing is derived from the advance height, top bearing and glyph
+    /// bounding-box height. `VVAR` side-bearing maps adjust these base values.
+    pub fn vertical_side_bearings(&self, glyph_id: u16) -> Option<(i16, i16)> {
+        let index = usize::from(glyph_id);
+        let top = *self.vertical_top_bearings.get(index)?;
+        let bottom = if let Some(&bottom) = self.vertical_bottom_bearings.get(index) {
+            i16::try_from(bottom).ok()?
+        } else {
+            self.cff.as_ref()?;
+            let advance = *self.vertical_advances.get(index)?;
+            let outline = self.outline(glyph_id).ok()?;
+            let height = if outline.is_empty() {
+                0.0
+            } else {
+                f64::from(outline.bounds[3] - outline.bounds[1])
+            };
+            let rounded = round_metric(f64::from(advance) - f64::from(top) - height);
+            if !rounded.is_finite()
+                || !(f64::from(i16::MIN)..=f64::from(i16::MAX)).contains(&rounded)
+            {
+                return None;
+            }
+            rounded as i16
+        };
+        Some((top, bottom))
     }
 
     #[inline]

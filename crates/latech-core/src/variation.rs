@@ -1,13 +1,13 @@
 //! Bounded OpenType TrueType variation data (`fvar`, `avar`, `gvar`, `HVAR`,
-//! `MVAR`, `STAT`).
+//! `VVAR`, `MVAR`, `STAT`).
 //!
 //! The supported subset applies design-space coordinates to TrueType `glyf`
-//! outlines, horizontal advances (from `HVAR` or `gvar` phantom points),
-//! font-wide horizontal and vertical metrics, gasp ranges and STAT-driven
-//! named style selection. `avar` version 1.0 segment maps and bounded version
-//! 2.0 variation-store mapping are supported. CFF2, `VVAR`, `cvar`,
-//! GSUB/GPOS variation data and TrueType hinting programs remain outside this
-//! module.
+//! outlines, horizontal and vertical advances (from `HVAR`/`VVAR` or `gvar`
+//! phantom points), vertical side bearings, font-wide horizontal and vertical
+//! metrics, gasp ranges and STAT-driven named style selection. `avar` version
+//! 1.0 segment maps and bounded version 2.0 variation-store mapping are
+//! supported. CFF2, `cvar`, GSUB/GPOS variation data and TrueType hinting
+//! programs remain outside this module.
 
 use std::ops::Range;
 
@@ -60,6 +60,7 @@ pub(crate) struct VariationData<'a> {
     avar: Option<Avar<'a>>,
     gvar: Option<Gvar<'a>>,
     hvar: Option<Hvar<'a>>,
+    vvar: Option<Vvar<'a>>,
     mvar: Option<Mvar<'a>>,
     stat: Option<Stat>,
 }
@@ -108,6 +109,14 @@ struct Gvar<'a> {
 struct Hvar<'a> {
     store: ItemVariationStore<'a>,
     advance_map: Option<DeltaSetIndexMap<'a>>,
+}
+
+#[derive(Debug)]
+struct Vvar<'a> {
+    store: ItemVariationStore<'a>,
+    advance_map: Option<DeltaSetIndexMap<'a>>,
+    tsb_map: Option<DeltaSetIndexMap<'a>>,
+    bsb_map: Option<DeltaSetIndexMap<'a>>,
 }
 
 #[derive(Debug)]
@@ -565,6 +574,10 @@ impl<'a> VariationData<'a> {
             Some(range) => Some(Hvar::parse(&data[range], axes.len())?),
             None => None,
         };
+        let vvar = match crate::font::optional_table_range(data, b"VVAR")? {
+            Some(range) => Some(Vvar::parse(&data[range], axes.len())?),
+            None => None,
+        };
         let mvar = match crate::font::optional_table_range(data, b"MVAR")? {
             Some(range) => Some(Mvar::parse(&data[range], axes.len())?),
             None => None,
@@ -579,6 +592,7 @@ impl<'a> VariationData<'a> {
             avar,
             gvar,
             hvar,
+            vvar,
             mvar,
             stat,
         }))
@@ -718,20 +732,55 @@ impl<'a> VariationData<'a> {
         self.hvar.is_some()
     }
 
-    /// Horizontal phantom-point deltas in design units. Phantom points follow
-    /// the glyph's outline or component points; only X deltas affect metrics.
-    pub(crate) fn phantom_deltas(
+    pub(crate) fn has_vvar(&self) -> bool {
+        self.vvar.is_some()
+    }
+
+    pub(crate) fn vertical_advance_deltas(
+        &self,
+        normalized: &[f32],
+        glyph_count: u16,
+    ) -> Result<Vec<f32>, String> {
+        match &self.vvar {
+            Some(vvar) => vvar.metric_deltas(vvar.advance_map.as_ref(), normalized, glyph_count),
+            None => Ok(vec![0.0; usize::from(glyph_count)]),
+        }
+    }
+
+    pub(crate) fn vertical_top_side_bearing_deltas(
+        &self,
+        normalized: &[f32],
+        glyph_count: u16,
+    ) -> Result<Option<Vec<f32>>, String> {
+        match &self.vvar {
+            Some(vvar) => vvar.side_bearing_deltas(vvar.tsb_map.as_ref(), normalized, glyph_count),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn vertical_bottom_side_bearing_deltas(
+        &self,
+        normalized: &[f32],
+        glyph_count: u16,
+    ) -> Result<Option<Vec<f32>>, String> {
+        match &self.vvar {
+            Some(vvar) => vvar.side_bearing_deltas(vvar.bsb_map.as_ref(), normalized, glyph_count),
+            None => Ok(None),
+        }
+    }
+
+    fn phantom_point_deltas(
         &self,
         normalized: &[f32],
         glyph_id: u16,
         points: usize,
         composite: bool,
-    ) -> Result<(f32, f32), String> {
+    ) -> Result<Option<GlyphDeltas>, String> {
         let Some(gvar) = &self.gvar else {
-            return Ok((0.0, 0.0));
+            return Ok(None);
         };
         if Self::is_default_normalized(normalized) {
-            return Ok((0.0, 0.0));
+            return Ok(None);
         }
         // Phantom points are never interpolated by contour IUP, and their
         // deltas do not depend on outline coordinates. Reuse the full tuple
@@ -755,10 +804,39 @@ impl<'a> VariationData<'a> {
             base_y: &base_y,
             contours: &[],
         };
-        let Some(deltas) = gvar.glyph_deltas(normalized, &glyph)? else {
+        gvar.glyph_deltas(normalized, &glyph)
+    }
+
+    /// Horizontal phantom-point deltas in design units. Phantom points follow
+    /// the glyph's outline or component points; only X deltas affect metrics.
+    pub(crate) fn phantom_deltas(
+        &self,
+        normalized: &[f32],
+        glyph_id: u16,
+        points: usize,
+        composite: bool,
+    ) -> Result<(f32, f32), String> {
+        let Some(deltas) = self.phantom_point_deltas(normalized, glyph_id, points, composite)?
+        else {
             return Ok((0.0, 0.0));
         };
         Ok((deltas.x[points], deltas.x[points + 1]))
+    }
+
+    /// Vertical phantom-point deltas in design units. Only Y deltas on the
+    /// top and bottom phantom points affect vertical metrics.
+    pub(crate) fn vertical_phantom_deltas(
+        &self,
+        normalized: &[f32],
+        glyph_id: u16,
+        points: usize,
+        composite: bool,
+    ) -> Result<(f32, f32), String> {
+        let Some(deltas) = self.phantom_point_deltas(normalized, glyph_id, points, composite)?
+        else {
+            return Ok((0.0, 0.0));
+        };
+        Ok((deltas.y[points + 2], deltas.y[points + 3]))
     }
 
     pub(crate) fn metric_deltas(&self, normalized: &[f32]) -> Result<Vec<([u8; 4], f32)>, String> {
@@ -1597,6 +1675,103 @@ impl<'a> Hvar<'a> {
             deltas.push(delta);
         }
         Ok(deltas)
+    }
+}
+
+impl<'a> Vvar<'a> {
+    fn parse(data: &'a [u8], axis_count: usize) -> Result<Self, String> {
+        if data.len() < 24 {
+            return Err("truncated VVAR header".into());
+        }
+        let mut cursor = Cursor::new(data);
+        let major = cursor.u16()?;
+        let minor = cursor.u16()?;
+        if major != 1 || minor != 0 {
+            return Err(format!(
+                "unsupported VVAR table version {major}.{minor}; only 1.0 is supported"
+            ));
+        }
+        let store_offset = cursor.u32()? as usize;
+        let advance_map_offset = cursor.u32()? as usize;
+        let tsb_map_offset = cursor.u32()? as usize;
+        let bsb_map_offset = cursor.u32()? as usize;
+        let vorg_map_offset = cursor.u32()? as usize;
+        if store_offset == 0 || store_offset >= data.len() {
+            return Err("VVAR item variation store outside table".into());
+        }
+        if vorg_map_offset != 0 {
+            return Err("VVAR vertical-origin variation mappings are unsupported".into());
+        }
+        let store = ItemVariationStore::parse(&data[store_offset..], axis_count)?;
+        let parse_map =
+            |offset: usize, name: &str| -> Result<Option<DeltaSetIndexMap<'a>>, String> {
+                if offset == 0 {
+                    Ok(None)
+                } else if offset >= data.len() {
+                    Err(format!("VVAR {name} map outside table"))
+                } else {
+                    Ok(Some(DeltaSetIndexMap::parse(&data[offset..], "VVAR")?))
+                }
+            };
+        let advance_map = parse_map(advance_map_offset, "advance height")?;
+        let tsb_map = parse_map(tsb_map_offset, "top side-bearing")?;
+        let bsb_map = parse_map(bsb_map_offset, "bottom side-bearing")?;
+        Ok(Self {
+            store,
+            advance_map,
+            tsb_map,
+            bsb_map,
+        })
+    }
+
+    fn metric_deltas(
+        &self,
+        map: Option<&DeltaSetIndexMap<'a>>,
+        normalized: &[f32],
+        glyph_count: u16,
+    ) -> Result<Vec<f32>, String> {
+        let scalars = self.store.region_scalars(normalized);
+        let mut deltas = Vec::with_capacity(usize::from(glyph_count));
+        for glyph_id in 0..usize::from(glyph_count) {
+            let (outer, inner) = match map {
+                Some(map) => map.lookup(glyph_id)?,
+                None => (0, glyph_id),
+            };
+            let delta = if outer == 0xffff && inner == 0xffff {
+                0.0
+            } else if outer >= self.store.data.len() {
+                return Err("VVAR delta-set outer index outside item variation store".into());
+            } else {
+                self.store.delta(outer, inner, &scalars)?
+            };
+            deltas.push(delta);
+        }
+        Ok(deltas)
+    }
+
+    fn side_bearing_deltas(
+        &self,
+        map: Option<&DeltaSetIndexMap<'a>>,
+        normalized: &[f32],
+        glyph_count: u16,
+    ) -> Result<Option<Vec<f32>>, String> {
+        let Some(map) = map else {
+            return Ok(None);
+        };
+        let scalars = self.store.region_scalars(normalized);
+        let mut deltas = Vec::with_capacity(usize::from(glyph_count));
+        for glyph_id in 0..usize::from(glyph_count) {
+            let (outer, inner) = map.lookup(glyph_id)?;
+            let delta = if outer == 0xffff && inner == 0xffff {
+                0.0
+            } else if outer >= self.store.data.len() {
+                return Err("VVAR delta-set outer index outside item variation store".into());
+            } else {
+                self.store.delta(outer, inner, &scalars)?
+            };
+            deltas.push(delta);
+        }
+        Ok(Some(deltas))
     }
 }
 

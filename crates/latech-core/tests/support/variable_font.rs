@@ -238,6 +238,122 @@ fn gvar_table_with_phantom_advances() -> Vec<u8> {
     table
 }
 
+fn gvar_table_with_vertical_phantoms() -> Vec<u8> {
+    let mut table = Vec::new();
+    table.extend_from_slice(&u16_bytes(1));
+    table.extend_from_slice(&u16_bytes(0));
+    table.extend_from_slice(&u16_bytes(1));
+    table.extend_from_slice(&u16_bytes(1));
+    table.extend_from_slice(&u32_bytes(40));
+    table.extend_from_slice(&u16_bytes(4));
+    table.extend_from_slice(&u16_bytes(1));
+    table.extend_from_slice(&u32_bytes(42));
+    for offset in [0_u32, 0, 18, 36, 36] {
+        table.extend_from_slice(&u32_bytes(offset));
+    }
+    table.extend_from_slice(&i16_bytes(0x4000));
+    // Glyph 1 (A): top/bottom phantom Y deltas 41 and -10, zero X deltas.
+    table.extend_from_slice(&u16_bytes(0x8001));
+    table.extend_from_slice(&u16_bytes(8));
+    table.extend_from_slice(&u16_bytes(6));
+    table.extend_from_slice(&u16_bytes(0));
+    table.extend_from_slice(&[2, 1, 6, 1]);
+    table.extend_from_slice(&[0x81]);
+    table.extend_from_slice(&[0x41]);
+    table.extend_from_slice(&i16_bytes(41));
+    table.extend_from_slice(&i16_bytes(-10));
+    // Glyph 2 (B): component pseudo-points 0..1, top/bottom phantom Y deltas
+    // 30 and -10 on phantom point numbers 4 and 5.
+    table.extend_from_slice(&u16_bytes(0x8001));
+    table.extend_from_slice(&u16_bytes(8));
+    table.extend_from_slice(&u16_bytes(6));
+    table.extend_from_slice(&u16_bytes(0));
+    table.extend_from_slice(&[2, 1, 4, 1]);
+    table.extend_from_slice(&[0x81]);
+    table.extend_from_slice(&[0x41]);
+    table.extend_from_slice(&i16_bytes(30));
+    table.extend_from_slice(&i16_bytes(-10));
+    table
+}
+
+fn vvar_data(rows: [[i16; 2]; 4]) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&u16_bytes(rows.len() as u16));
+    data.extend_from_slice(&u16_bytes(2));
+    data.extend_from_slice(&u16_bytes(2));
+    data.extend_from_slice(&u16_bytes(0));
+    data.extend_from_slice(&u16_bytes(1));
+    for row in rows {
+        for value in row {
+            data.extend_from_slice(&i16_bytes(value));
+        }
+    }
+    data
+}
+
+fn vvar_table(explicit_advance_map: bool, include_side_bearing_maps: bool) -> Vec<u8> {
+    let mut dataset = Vec::new();
+    dataset.extend_from_slice(&u16_bytes(1));
+    dataset.extend_from_slice(&u32_bytes(0));
+    dataset.extend_from_slice(&u16_bytes(3));
+    for _ in 0..3 {
+        dataset.extend_from_slice(&u32_bytes(0));
+    }
+    let region_list_offset = dataset.len() as u32;
+    dataset.extend_from_slice(&u16_bytes(1));
+    dataset.extend_from_slice(&u16_bytes(2));
+    for (start, peak, end) in [(0.0_f32, 1.0_f32, 1.0_f32), (-1.0, -1.0, 0.0)] {
+        dataset.extend_from_slice(&i16_bytes((start * 16384.0) as i16));
+        dataset.extend_from_slice(&i16_bytes((peak * 16384.0) as i16));
+        dataset.extend_from_slice(&i16_bytes((end * 16384.0) as i16));
+    }
+    let data0_offset = dataset.len() as u32;
+    dataset.extend_from_slice(&vvar_data([[0, 0], [125, -60], [-125, 40], [-700, 0]]));
+    let data1_offset = dataset.len() as u32;
+    dataset.extend_from_slice(&vvar_data([[0, 0], [41, -21], [-31, 11], [5, -5]]));
+    let data2_offset = dataset.len() as u32;
+    dataset.extend_from_slice(&vvar_data([[10, 0], [21, -11], [15, -5], [-50, 10]]));
+    put_u32(&mut dataset, 2, region_list_offset);
+    put_u32(&mut dataset, 8, data0_offset);
+    put_u32(&mut dataset, 12, data1_offset);
+    put_u32(&mut dataset, 16, data2_offset);
+
+    let mut table = vec![0_u8; 24];
+    put_u16(&mut table, 0, 1);
+    put_u16(&mut table, 2, 0);
+    let advance_map_offset = if explicit_advance_map {
+        let offset = table.len() as u32;
+        table.extend_from_slice(&[0, 0x01, 0, 4, 0, 1, 2, 3]);
+        offset
+    } else {
+        0
+    };
+    let (tsb_map_offset, bsb_map_offset) = if include_side_bearing_maps {
+        let tsb = table.len() as u32;
+        table.extend_from_slice(&[0, 0x01, 0, 4, 4, 5, 6, 7]);
+        let bsb = table.len() as u32;
+        table.extend_from_slice(&[0, 0x01, 0, 4, 8, 9, 10, 11]);
+        (tsb, bsb)
+    } else {
+        (0, 0)
+    };
+    let store_offset = table.len() as u32;
+    table.extend_from_slice(&dataset);
+    put_u32(&mut table, 4, store_offset);
+    put_u32(&mut table, 8, advance_map_offset);
+    put_u32(&mut table, 12, tsb_map_offset);
+    put_u32(&mut table, 16, bsb_map_offset);
+    put_u32(&mut table, 20, 0);
+    table
+}
+
+#[derive(Clone, Copy)]
+enum GvarKind {
+    Default,
+    PhantomAdvances,
+    VerticalPhantoms,
+}
+
 fn hvar_table(include_side_bearing_map: bool) -> Vec<u8> {
     let mut table = Vec::new();
     table.extend_from_slice(&u16_bytes(1));
@@ -392,15 +508,57 @@ pub fn build_font_with_phantom_advances(include_hvar: bool, use_my_metrics: bool
         false,
         false,
         false,
-        true,
+        GvarKind::PhantomAdvances,
         use_my_metrics,
         false,
+        None,
+        None,
+    )
+}
+
+pub fn build_font_with_vvar(
+    explicit_advance_map: bool,
+    include_side_bearing_maps: bool,
+) -> Vec<u8> {
+    build_font_with_options(
+        false,
+        false,
+        false,
+        true,
+        GvarKind::Default,
+        false,
+        false,
+        None,
+        Some((explicit_advance_map, include_side_bearing_maps)),
+    )
+}
+
+pub fn build_font_with_vertical_phantoms(use_my_metrics: bool) -> Vec<u8> {
+    build_font_with_options(
+        false,
+        false,
+        false,
+        true,
+        GvarKind::VerticalPhantoms,
+        use_my_metrics,
+        false,
+        None,
         None,
     )
 }
 
 pub fn build_font_with_stat(include_hvar: bool) -> Vec<u8> {
-    build_font_with_options(include_hvar, false, false, false, false, false, true, None)
+    build_font_with_options(
+        include_hvar,
+        false,
+        false,
+        false,
+        GvarKind::Default,
+        false,
+        true,
+        None,
+        None,
+    )
 }
 
 pub fn build_font_with_avar2(include_hvar: bool, explicit_map: bool) -> Vec<u8> {
@@ -409,10 +567,11 @@ pub fn build_font_with_avar2(include_hvar: bool, explicit_map: bool) -> Vec<u8> 
         false,
         false,
         false,
-        false,
+        GvarKind::Default,
         false,
         false,
         Some(explicit_map),
+        None,
     )
 }
 
@@ -590,9 +749,10 @@ fn build_font_internal(
         side_bearing_map,
         include_mvar,
         include_vertical,
+        GvarKind::Default,
         false,
         false,
-        false,
+        None,
         None,
     )
 }
@@ -603,10 +763,11 @@ fn build_font_with_options(
     side_bearing_map: bool,
     include_mvar: bool,
     include_vertical: bool,
-    phantom_advances: bool,
+    gvar: GvarKind,
     use_my_metrics: bool,
     include_stat: bool,
     include_avar2: Option<bool>,
+    include_vvar: Option<(bool, bool)>,
 ) -> Vec<u8> {
     let mut tables: BTreeMap<[u8; 4], Vec<u8>> = BTreeMap::new();
     let mut head = vec![0_u8; 54];
@@ -698,14 +859,20 @@ fn build_font_with_options(
     tables.insert(*b"fvar", fvar_table());
     tables.insert(
         *b"gvar",
-        if phantom_advances {
-            gvar_table_with_phantom_advances()
-        } else {
-            gvar_table()
+        match gvar {
+            GvarKind::Default => gvar_table(),
+            GvarKind::PhantomAdvances => gvar_table_with_phantom_advances(),
+            GvarKind::VerticalPhantoms => gvar_table_with_vertical_phantoms(),
         },
     );
     if include_hvar {
         tables.insert(*b"HVAR", hvar_table(side_bearing_map));
+    }
+    if let Some((explicit_advance_map, include_side_bearing_maps)) = include_vvar {
+        tables.insert(
+            *b"VVAR",
+            vvar_table(explicit_advance_map, include_side_bearing_maps),
+        );
     }
     if include_vertical {
         tables.insert(*b"vhea", vhea_table());
