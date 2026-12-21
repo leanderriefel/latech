@@ -1391,6 +1391,22 @@ pagebox spec (N)`; raster images ignore the default and still reject explicit
 page-box keywords. `\pdfpagebox` is separate from `\pdfpagesattr`, which sets
 the output document's page-tree dictionaries.
 
+The obsolete pdfTeX integer parameters `\pdfforcepagebox` and
+`\pdfoptionalwaysusepdfpagebox` are available under the same compatibility
+mode and also start at zero. At each `\pdfximage`, a nonzero
+`\pdfoptionalwaysusepdfpagebox` emits `PDF inclusion: Primitive
+\pdfoptionalwaysusepdfpagebox is obsolete; use \pdfpagebox instead.`, copies
+its value into `\pdfforcepagebox`, and resets itself to zero. A positive
+`\pdfforcepagebox` then overrides both an explicit page-box keyword and
+`\pdfpagebox`, emitting `PDF inclusion: Primitive \pdfforcepagebox is obsolete;
+use \pdfpagebox instead.` once per job unless the optionalways warning already
+silenced it. Nonpositive values are ignored; an unknown positive value still
+fails with `unknown value of pagebox spec (N)`. Both are scoped TeX integer
+parameters whose values survive dumps. Their transfer updates the current
+values directly as pdfTeX does, while the warning state resets in every job.
+Raster images ignore the selected box but still process the aliases, transfers
+and warnings when `\pdfximage` runs.
+
 With the same compatibility mode, the scoped dimension parameter
 `\pdfpxdimen` sets the `px` unit for dimension and glue scanning. It starts at
 65,782 scaled points (displayed as `1.00375pt`), pdfTeX's one-bp default, and is

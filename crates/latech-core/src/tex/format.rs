@@ -280,6 +280,16 @@ impl TexEngine<'_> {
                     parameters::PDF_PX_DIMEN,
                 )),
             );
+            self.restore_primitive(
+                "pdfforcepagebox",
+                Primitive::Parameter(parameters::Command::Integer(parameters::PDF_FORCE_PAGEBOX)),
+            );
+            self.restore_primitive(
+                "pdfoptionalwaysusepdfpagebox",
+                Primitive::Parameter(parameters::Command::Integer(
+                    parameters::PDF_OPTION_ALWAYS_USE_PDFPAGEBOX,
+                )),
+            );
         }
     }
 

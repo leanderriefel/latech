@@ -1,7 +1,8 @@
 use super::boxes::BoxNode;
 use super::dimensions::MAX_DIMENSION;
-use super::parameters::PDF_IMAGE_RESOLUTION;
-use super::parameters::PDF_PAGEBOX;
+use super::parameters::{
+    PDF_FORCE_PAGEBOX, PDF_IMAGE_RESOLUTION, PDF_OPTION_ALWAYS_USE_PDFPAGEBOX, PDF_PAGEBOX,
+};
 use super::pdf_objects::{Object, ShippedPdfObject};
 use super::shipout::{PendingForm, ShippedForms};
 use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexTokenKind};
@@ -84,6 +85,7 @@ pub(super) struct State {
     last_pages: u32,
     last_image: u32,
     last_form: u32,
+    warned_pdf_pagebox: bool,
 }
 
 impl State {
@@ -356,6 +358,8 @@ impl TexEngine<'_> {
                 .source_map
                 .error(origin, "image filename must be nonempty and contain no NUL"));
         }
+        self.scan_pdf_pagebox_aliases(origin)?;
+        let force_page_box = self.count_value(PDF_FORCE_PAGEBOX);
         let requested = self.host_filename(requested, origin)?;
         let path = self.load_image(&requested, origin)?;
         let error = |message| self.source_map.error(origin, message);
@@ -377,13 +381,19 @@ impl TexEngine<'_> {
                             ))
                         })?;
                     let budget = &mut self.pdf_input_budget;
-                    let selection = match page_box {
-                        Some((selection, _)) => selection,
-                        None => pdf_page_box(default_page_box).ok_or_else(|| {
-                            error(format!(
-                                "unknown value of pagebox spec ({default_page_box})"
-                            ))
-                        })?,
+                    let selection = if force_page_box > 0 {
+                        pdf_page_box(force_page_box).ok_or_else(|| {
+                            error(format!("unknown value of pagebox spec ({force_page_box})"))
+                        })?
+                    } else {
+                        match page_box {
+                            Some((selection, _)) => selection,
+                            None => pdf_page_box(default_page_box).ok_or_else(|| {
+                                error(format!(
+                                    "unknown value of pagebox spec ({default_page_box})"
+                                ))
+                            })?,
+                        }
                     };
                     let request = PageRequest {
                         number,
@@ -467,6 +477,29 @@ impl TexEngine<'_> {
         ));
         self.images.last_image = id;
         self.images.last_pages = pages;
+        Ok(())
+    }
+
+    fn scan_pdf_pagebox_aliases(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let option = self.count_value(PDF_OPTION_ALWAYS_USE_PDFPAGEBOX);
+        if option != 0 {
+            self.queue_execution_warning(
+                origin,
+                r"PDF inclusion: Primitive \pdfoptionalwaysusepdfpagebox is obsolete; use \pdfpagebox instead."
+                    .into(),
+            )?;
+            self.counts.insert(PDF_FORCE_PAGEBOX, option);
+            self.counts.insert(PDF_OPTION_ALWAYS_USE_PDFPAGEBOX, 0);
+            self.images.warned_pdf_pagebox = true;
+        }
+        if self.count_value(PDF_FORCE_PAGEBOX) > 0 && !self.images.warned_pdf_pagebox {
+            self.queue_execution_warning(
+                origin,
+                r"PDF inclusion: Primitive \pdfforcepagebox is obsolete; use \pdfpagebox instead."
+                    .into(),
+            )?;
+            self.images.warned_pdf_pagebox = true;
+        }
         Ok(())
     }
 

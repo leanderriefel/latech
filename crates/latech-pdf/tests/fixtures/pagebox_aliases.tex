@@ -1,0 +1,30 @@
+% Obsolete pdfforcepagebox compatibility parameter compared with pdfTeX 1.40.28.
+\catcode123=1 \catcode125=2
+\pdfoutput=1
+\pdfpagewidth=300bp \pdfpageheight=200bp
+\pdfhorigin=20bp \pdfvorigin=20bp
+\pdfcompresslevel=0 \pdfobjcompresslevel=0 \pdfdecimaldigits=3
+\immediate\openout0=pagebox_aliases.aux
+\immediate\write0{INIT=\the\pdfforcepagebox,\the\pdfoptionalwaysusepdfpagebox}
+\pdfforcepagebox=4
+\pdfpagebox=1
+\pdfximage {pageboxes.pdf}\immediate\write0{F1=\the\pdfforcepagebox,\the\pdfoptionalwaysusepdfpagebox}
+\shipout\hbox{\pdfrefximage\pdflastximage}
+\pdfximage mediabox {pageboxes.pdf}
+\shipout\hbox{\pdfrefximage\pdflastximage}
+\pdfforcepagebox=0
+\pdfximage {pageboxes.pdf}
+\shipout\hbox{\pdfrefximage\pdflastximage}
+{\pdfforcepagebox=3 \pdfximage {pageboxes.pdf}
+\shipout\hbox{\pdfrefximage\pdflastximage}}
+\immediate\write0{OUT=\the\pdfforcepagebox,\the\pdfoptionalwaysusepdfpagebox}
+\pdfforcepagebox=-2
+\pdfximage {pageboxes.pdf}
+\shipout\hbox{\pdfrefximage\pdflastximage}
+\immediate\write0{NEG=\the\pdfforcepagebox}
+\pdfpagebox=6 \pdfforcepagebox=5
+\pdfximage {pageboxes.pdf}
+\immediate\write0{OVR=\the\pdfforcepagebox,\the\pdfpagebox}
+\shipout\hbox{\pdfrefximage\pdflastximage}
+\immediate\closeout0
+\end
