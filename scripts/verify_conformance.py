@@ -340,6 +340,7 @@ class RunnerContracts(unittest.TestCase):
             "l3build-latex2e-doc": ("config-doc.lua", "base/build.lua + build-config.lua + base/config-doc.lua", 2, "testfiles-doc", (("support", support_patterns), ("base/testfiles/helpers", ("*",)))),
             "l3build-latex2e-legacy": ("config-legacy.lua", "base/build.lua + build-config.lua + base/config-legacy.lua", 2, "testfiles-legacy", (("support", support_patterns), ("base/testfiles/helpers", ("*",)))),
             "l3build-latex2e-search": ("config-search.lua", "base/build.lua + build-config.lua + base/config-search.lua", 2, "testfiles-search", (("support", support_patterns),)),
+            "l3build-latex2e-base-TU": ("config-TU.lua", "base/build.lua + build-config.lua + base/config-TU.lua", 2, "testfiles-TU", (("support", support_patterns), ("base/testfiles/helpers", ("*",)))),
         }
         for profile, (config, configuration, checkruns, testfiles, support) in expected.items():
             suite = runner.LATEX2E_SUITES[profile]
@@ -401,6 +402,11 @@ class RunnerContracts(unittest.TestCase):
             "l3build-latex2e-search": (
                 "base", "latex2e", "testfiles-search", "config-search.lua", 2,
                 "base/build.lua + build-config.lua + base/config-search.lua",
+                (("support", runner.LATEX2E_ALTERNATE_SUPPORT_PATTERNS),),
+            ),
+            "l3build-latex2e-amsmath-TU": (
+                "required/amsmath", "latex2e", "testfiles-TU", "config-TU.lua", 2,
+                "required/amsmath/build.lua + build-config.lua + required/amsmath/config-TU.lua",
                 (("support", runner.LATEX2E_ALTERNATE_SUPPORT_PATTERNS),),
             ),
             "l3build-latex2e-firstaid": (
@@ -528,6 +534,7 @@ class RunnerContracts(unittest.TestCase):
         self.assertEqual((firstaid.module, firstaid.extra_sources),
                          ("required/amsmath", (("required/tools", runner.TOOLS_PACKAGE.source_patterns),)))
         self.assertEqual(firstaid.drivers, (*runner.AMSMATH_PACKAGE.drivers, *runner.TOOLS_PACKAGE.drivers))
+        self.assertIs(runner.LATEX2E_SUITES["l3build-latex2e-amsmath-TU"].package, runner.AMSMATH_PACKAGE)
         latexlab = runner.LATEX2E_SUITES["l3build-latex2e-latex-lab"].package
         self.assertIs(latexlab, runner.LATEXLAB_DEPENDENCY_PACKAGE)
         self.assertEqual((latexlab.module, latexlab.source_patterns, latexlab.generated_patterns),
@@ -597,7 +604,7 @@ class RunnerContracts(unittest.TestCase):
                         self.assertEqual(pdf_config_trees[0].get("patterns"), ["pdftexconfig.tex"])
                         self.assertEqual(pdf_config_trees[0].get("files"), 1)
                     reviewed += 1
-        self.assertGreaterEqual(reviewed, 804)
+        self.assertGreaterEqual(reviewed, 807)
         new_latexlab_cases = {
             "required/latex-lab/testfiles/tagging-gh34.lvt": (False, ["tagging-gh34.aux"]),
             "required/latex-lab/testfiles-footnote/footnote-float-above.lvt": (False, ["footnote-float-above.aux"]),
@@ -1313,6 +1320,22 @@ class RunnerContracts(unittest.TestCase):
                 True, False),
         }
         for source, expected in new_latex2e21_cases.items():
+            with self.subTest(source=source):
+                adapter = adapted[source]["adapter"]
+                self.assertEqual((adapter["l3build"].get("typeset", False),
+                                  adapter["l3build"].get("diagnostics", False),
+                                  adapter.get("managed_outputs", []),
+                                  adapter["l3build"].get("compare_final_pass", False),
+                                  adapter["l3build"].get("pdf_output", False)), expected)
+        new_latex2e22_cases = {
+            "base/testfiles/github-0528.lvt": (
+                True, False, ["my{file}$with~sp&cials.tex#", "github-0528.aux"], False, False),
+            "base/testfiles-TU/tu-texligs01.lvt": (
+                False, False, ["tu-texligs01.aux"], False, False),
+            "required/amsmath/testfiles-TU/tlb-lualatex-math-move.lvt": (
+                False, False, [], False, False),
+        }
+        for source, expected in new_latex2e22_cases.items():
             with self.subTest(source=source):
                 adapter = adapted[source]["adapter"]
                 self.assertEqual((adapter["l3build"].get("typeset", False),

@@ -221,14 +221,15 @@ recovery from an explicit error and the five group-restoration records that
 follow it. One-pass source-format adapters cover 139 LaTeX3 macro cases,
 and package-backed one-pass adapters cover ten xparse, seven xtemplate, one
 xfp, one l3keys2e and one xcoffins case, plus three LaTeX3 backend cases.
-Reviewed LaTeX2e adapters cover 329 base cases, 31 AMSMath cases, 111 cases in
-eight additional base configurations, 51 default tools cases, eight tools-search
+Reviewed LaTeX2e adapters cover 330 base cases, 31 AMSMath cases, one
+AMSMath-TU case, 111 cases in eight additional base configurations, one
+base-TU case, 51 default tools cases, eight tools-search
 cases, one tools-legacy case, 19 graphics cases, one cyrillic case, one
 firstaid case and 83 latex-lab cases across twelve configurations. Six
 l3build example cases and one l3build root test also replay
 from the pinned l3build repository. Together with the three source/protocol
-adapters above, 807 of the 1,961 upstream entries have reviewed execution
-adapters; the other 1,154 upstream entries still await adapters.
+adapters above, 810 of the 1,961 upstream entries have reviewed execution
+adapters; the other 1,151 upstream entries still await adapters.
 TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -508,7 +509,7 @@ also checks the following original logs.
   cases run with `run-format --typeset` and have the same case-local auxiliary
   grant. The contract still compares their log output.
 
-The reviewed base suite now records 329 cases. The 43 earlier additions
+The reviewed base suite now records 330 cases. The 43 earlier additions
 covered diagnostic recovery, class and package loading, rollback, option
 handling, counters, callbacks and two typeset log replays. The next 115
 cover further typeset paragraph, box and shipout logs through
@@ -569,12 +570,16 @@ styles, `tlb2140` includes generated chapter files, and `vlatex05` and
 three recover intentional diagnostic exits, one initializes in PDF output
 mode, nine use `compare_final_pass`, and all ten grant case-local managed
 outputs, including generated `.sty`, `.tex`, `.vrb`, `.xxx`, `.toc`, `.lof`,
-and `.aux` files.
+and `.aux` files. The newest base case `github-0528` generates and inputs a
+file containing braces, dollar, tilde, ampersand and hash characters, uses
+evaluated typesetting, and grants only its generated input and `.aux` file
+while both passes match the original `.tlg`.
 
-Eight additional LaTeX2e base configurations record 111 more reviewed cases:
+Nine additional LaTeX2e base configurations record 112 more reviewed cases:
 82 one-pass cases in four configurations, nine two-pass cases in
-`l3build-latex2e-lthooks2`, and 20 two-pass cases in the doc, legacy, and
-search configurations. Each profile names and stages its pinned configuration
+`l3build-latex2e-lthooks2`, 20 two-pass cases in the doc, legacy, and
+search configurations, and one two-pass case in the reviewed TU configuration.
+Each profile names and stages its pinned configuration
 file, `testsuppdir` support set, and declared `checksuppfiles` support. The
 base, lthooks, and lthooks2 profiles stage `test2e.tex` and
 `regression-test.tex` without `regression-test.cfg`, so cases that start with
@@ -656,6 +661,11 @@ pdfTeX must complete every declared pass with the complete original normalized
   `compare_final_pass` and its first pass creates its auxiliary file before
   the final normalized transcript matches. All three grant only their own
   `.aux` file.
+- `l3build-latex2e-base-TU` uses `base/config-TU.lua`, `base/testfiles-TU`,
+  two runs, and the base helpers for `tu-texligs01`. The test uses evaluated
+  typesetting, grants its own `.aux` file, and matches the complete original
+  `.tlg` under live pdfTeX and native replay. This reviews the
+  pdfTeX-compatible subset; engine-specific TU cases remain inventory-only.
 
 The `l3build-latex2e-firstaid` adapter replays `firstaid-000` from
 `required/firstaid/testfiles` in two passes under the default pdfTeX
@@ -987,7 +997,11 @@ comparison after the first pass creates the auxiliary file. Four further
 reviewed cases use evaluated typesetting and grant their own `.aux` files:
 `github-1289` initializes PDF output mode, `github-amsmath-0049` and
 `github-amsmath-0049b` run in DVI mode, and `github-amsmath-1815` reviews
-final-pass comparison after its first pass adds the label rerun warning.
+final-pass comparison after its first pass adds the label rerun warning. One
+two-pass `l3build-latex2e-amsmath-TU` case reviews `config-TU.lua`'s
+conditional `tlb-lualatex-math-move` check under pdfTeX: both engines report
+its engine-conditional skip log and match the complete original `.tlg` with
+no managed outputs. The remaining TU cases remain inventory-only.
 
 - `github-0793` measures the height of a two-line `multline*` display.
 - `github-2025` measures the width of a `fleqn` `multline` display.

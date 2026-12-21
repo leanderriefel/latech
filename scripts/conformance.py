@@ -621,7 +621,14 @@ LATEX2E_SUITES = {
         "vtl2e05.lvt": Latex2eCase(
             ("addcontents.aux", "vtl2e05.aux", "vtl2e05.toc", "vtl2e05.lof"),
             typeset=True, compare_final_pass=True),
+        "github-0528.lvt": Latex2eCase(
+            ("my{file}$with~sp&cials.tex#", "github-0528.aux"), typeset=True),
     }, support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
+                       ("base/testfiles/helpers", ("*",)))),
+    "l3build-latex2e-base-TU": Latex2eSuite("base", {
+        "tu-texligs01.lvt": Latex2eCase(("tu-texligs01.aux",)),
+    }, checkruns=2, testfiles="testfiles-TU", config="config-TU.lua",
+        support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
                        ("base/testfiles/helpers", ("*",)))),
     "l3build-latex2e-1run": Latex2eSuite("base", {
         "github-1238.lvt": Latex2eCase(),
@@ -772,6 +779,11 @@ LATEX2E_SUITES = {
         "github-amsmath-1815.lvt": Latex2eCase(
             ("github-amsmath-1815.aux",), typeset=True, compare_final_pass=True),
     }, AMSMATH_PACKAGE),
+    "l3build-latex2e-amsmath-TU": Latex2eSuite("required/amsmath", {
+        "tlb-lualatex-math-move.lvt": Latex2eCase(),
+    }, AMSMATH_PACKAGE, checkruns=2, testfiles="testfiles-TU",
+        config="config-TU.lua",
+        support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),)),
     "l3build-latex3-format": Latex2eSuite("l3kernel", {
         "m3clist006.lvt": Latex2eCase(("m3clist006.aux",)),
         "m3fp-logic003.lvt": Latex2eCase(("m3fp-logic003.aux",)),
