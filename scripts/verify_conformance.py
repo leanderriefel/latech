@@ -581,7 +581,7 @@ class RunnerContracts(unittest.TestCase):
                         self.assertEqual(pdf_config_trees[0].get("patterns"), ["pdftexconfig.tex"])
                         self.assertEqual(pdf_config_trees[0].get("files"), 1)
                     reviewed += 1
-        self.assertGreaterEqual(reviewed, 739)
+        self.assertGreaterEqual(reviewed, 790)
         new_latexlab_cases = {
             "required/latex-lab/testfiles/tagging-gh34.lvt": (False, ["tagging-gh34.aux"]),
             "required/latex-lab/testfiles-footnote/footnote-float-above.lvt": (False, ["footnote-float-above.aux"]),
@@ -1126,6 +1126,123 @@ class RunnerContracts(unittest.TestCase):
             "l3packages/xparse/testfiles/xparse009.lvt": (False, True, [], False, False),
         }
         for source, expected in new_latex2e17_cases.items():
+            with self.subTest(source=source):
+                adapter = adapted[source]["adapter"]
+                self.assertEqual((adapter["l3build"].get("typeset", False),
+                                  adapter["l3build"].get("diagnostics", False),
+                                  adapter.get("managed_outputs", []),
+                                  adapter["l3build"].get("compare_final_pass", False),
+                                  adapter["l3build"].get("pdf_output", False)), expected)
+        new_latex2e18_cases = {
+            "base/testfiles-lthooks/filehook-003.lvt": (
+                False, False, ["filehook-003.aux"], False, True),
+            "base/testfiles-lthooks/github-0387.lvt": (
+                True, False, ["github-0387.aux"], False, True),
+            "base/testfiles-lthooks/ltcmdhooks-005.lvt": (
+                False, True, ["ltcmdhooks-005.aux"], False, True),
+            "base/testfiles-lthooks/ltcmdhooks-005a.lvt": (
+                False, True, ["ltcmdhooks-005a.aux"], False, True),
+            "base/testfiles-lthooks/lthooks-008.lvt": (
+                False, False, ["lthooks-008.aux"], False, True),
+            "base/testfiles-lthooks/lthooks-010.lvt": (
+                True, True, ["lthooks-010.aux"], False, True),
+            "base/testfiles-lthooks/lthooks-013.lvt": (
+                True, False, ["lthooks-013.aux"], False, True),
+            "base/testfiles-lthooks/lthooks-020.lvt": (
+                False, False, ["lthooks-020.aux"], False, True),
+            "base/testfiles-lthooks/lthooks-021.lvt": (
+                False, False, ["lthooks-021.aux"], False, True),
+            "base/testfiles-lthooks/shipout-002.lvt": (
+                True, False, ["shipout-002.aux"], False, True),
+            "base/testfiles-lthooks/shipout-005.lvt": (
+                True, False, ["shipout-005.aux"], False, True),
+            "base/testfiles-lthooks2/ltpara-003.lvt": (
+                True, False, ["ltpara-003.aux"], False, True),
+            "base/testfiles-lthooks2/shipout2-006.lvt": (
+                True, False, ["shipout2-006.aux"], True, True),
+            "base/testfiles-lthooks2/shipout2-010.lvt": (
+                True, False, ["shipout2-010.aux"], True, True),
+            "base/testfiles-lthooks2/shipout2-014.lvt": (
+                True, False, ["shipout2-014.aux"], True, True),
+            "base/testfiles-lthooks2/shipout2-016.lvt": (
+                True, True, ["shipout2-016.aux"], False, True),
+            "base/testfiles/aliasctr-test-base.lvt": (
+                True, False, ["aliasctr-test-base.aux"], True, True),
+            "base/testfiles/aliasctr-test-resets.lvt": (
+                True, False, ["aliasctr-test-resets.aux"], True, True),
+            "base/testfiles/github-0408.lvt": (
+                False, False,
+                ["package-test-first.sty", "package-test-before.sty", "package-test-after.sty",
+                 "package-test-nest.sty", "package-test.sty", "github-0408.aux"], False, True),
+            "base/testfiles/github-0825.lvt": (
+                True, False, ["github-0825.aux"], False, True),
+            "base/testfiles/github-1638.lvt": (
+                True, False, ["github-1638.aux", "github-1638.toc"], True, True),
+            "base/testfiles/properties-001.lvt": (
+                True, True, ["properties-001.aux"], True, True),
+            "base/testfiles/properties-002-multiply.lvt": (
+                True, False, ["properties-002-multiply.aux"], True, True),
+            "base/testfiles/sx172785.lvt": (
+                True, False, ["sx172785.toc"], False, True),
+            "base/testfiles/tlb-latexrelease-rollback-003-often.lvt": (
+                False, True, ["tlb-latexrelease-rollback-003-often.aux"], True, False),
+            "base/testfiles/tlb0027a.lvt": (
+                True, False, ["tlb0027a.aux", "tlb0027a.toc"], True, False),
+            "base/testfiles/tlb0027b.lvt": (
+                True, False, ["tlb0027b.aux", "tlb0027b.toc"], True, False),
+            "base/testfiles/tlb0057-2015.lvt": (
+                True, True, ["tlb0057-2015.aux", "tlb0057-2015.toc"], True, False),
+            "base/testfiles/tlb0057.lvt": (
+                True, True, ["tlb0057.aux", "tlb0057.toc"], True, False),
+            "base/testfiles/tlb0152.lvt": (
+                True, False, ["tlb0152.aux", "tlb0152.toc"], True, False),
+            "base/testfiles/tlb0427.lvt": (
+                True, False, ["tlb0427.aux", "tlb0427.toc"], True, False),
+            "base/testfiles/tlb0574.lvt": (
+                True, False, ["tlb0574.aux", "tlb0574.toc"], True, False),
+            "base/testfiles/tlb1352.lvt": (
+                True, False, ["tlb1352.aux"], True, False),
+            "base/testfiles/tlb1378.lvt": (
+                True, False, ["tlb1378.aux", "tlb1378.toc"], True, True),
+            "base/testfiles/tlb1503.lvt": (
+                True, False, ["tlb1503.aux", "tlb1503.toc"], True, False),
+            "base/testfiles/tlb1903.lvt": (
+                True, False, ["tlb1903.aux", "tlb1903.toc"], True, False),
+            "base/testfiles/vlatex02.lvt": (
+                True, False, ["vlatex02.aux", "vlatex02.toc", "vlatex02.lof"], True, False),
+            "base/testfiles/vlatex03-2015.lvt": (
+                True, True, ["vlatex03-2015.aux", "vlatex03-2015.idx"], True, False),
+            "base/testfiles/vlatex06-2015.lvt": (
+                True, True, ["vlatex06-2015.aux", "vlatex06-2015.toc"], True, False),
+            "base/testfiles/vtl2e02.lvt": (
+                True, False, ["vtl2e02.aux", "vtl2e02.toc", "vtl2e02.lof"], True, False),
+            "base/testfiles/vtl2e03-2015.lvt": (
+                True, True, ["vtl2e03-2015.aux", "vtl2e03-2015.idx"], True, False),
+            "base/testfiles/vtl2e06.lvt": (
+                True, True, ["vtl2e06.aux", "vtl2e06.toc"], True, False),
+            "required/tools/testfiles-search/tlb-varioref-001.lvt": (
+                True, False, ["tlb-varioref-001.aux"], True, False),
+            "required/tools/testfiles-search/tlb-varioref-002.lvt": (
+                True, False, ["tlb-varioref-002.aux"], True, False),
+            "required/tools/testfiles-search/tlb2968.lvt": (
+                True, False, ["tlb2968.aux", "tlb2968.idx"], False, True),
+            "required/tools/testfiles-search/xr-newlabel-1-v5.lvt": (
+                True, True, ["test-aux1.aux", "test-aux2.aux", "test-aux3.aux",
+                             "xr-newlabel-1-v5.aux"], False, True),
+            "required/tools/testfiles-search/xr-newlabel-1.lvt": (
+                True, True, ["test-aux1.aux", "test-aux2.aux", "test-aux3.aux",
+                             "xr-newlabel-1.aux"], False, True),
+            "required/tools/testfiles-search/xr-newlabel-5.lvt": (
+                True, True, ["test-aux3.aux", "test-aux4.aux", "test-aux5.aux",
+                             "xr-newlabel-5.aux"], False, True),
+            "required/tools/testfiles/github-1128.lvt": (
+                True, False, ["github-1128.aux"], False, True),
+            "required/tools/testfiles/github-1245.lvt": (
+                True, False, ["github-1245.aux"], False, True),
+            "required/tools/testfiles/tlb4159.lvt": (
+                True, False, ["tlb4159.aux"], True, False),
+        }
+        for source, expected in new_latex2e18_cases.items():
             with self.subTest(source=source):
                 adapter = adapted[source]["adapter"]
                 self.assertEqual((adapter["l3build"].get("typeset", False),

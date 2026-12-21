@@ -106,15 +106,25 @@ A further 17 base cases add `github-0049`, `github-0049b`, `github-0060`,
 seven recover intentional diagnostic exits, two initialize in PDF output mode,
 and 15 grant case-local managed outputs, including generated `mypkg.sty`,
 `testpackage.sty`, and five `testpkg-rb003` styles; `sockets-001` and
-`sockets-002` grant no managed output.
+`sockets-002` grant no managed output. A further 26 base cases add 17
+DVI-mode cases (`tlb-latexrelease-rollback-003-often`, `tlb0027a`,
+`tlb0027b`, `tlb0057`, `tlb0057-2015`, `tlb0152`, `tlb0427`, `tlb0574`,
+`tlb1352`, `tlb1503`, `tlb1903`, `vlatex02`, `vlatex03-2015`,
+`vlatex06-2015`, `vtl2e02`, `vtl2e03-2015`, `vtl2e06`) and nine PDF-mode
+cases (`aliasctr-test-base`, `aliasctr-test-resets`, `github-0408`,
+`github-0825`, `github-1638`, `properties-001`, `properties-002-multiply`,
+`sx172785`, `tlb1378`): 24 use evaluated typesetting, eight recover
+intentional diagnostic exits, 23 compare the final pass, and all 26 grant
+case-local managed outputs, including five `package-test*.sty` files from
+`github-0408`.
 See the exact cases and local opt-in commands in
 [CONFORMANCE.md](../docs/CONFORMANCE.md#pinned-upstream-inputs).
 
 The `l3build-latex2e-1run`, `l3build-latex2e-lthooks`,
-`l3build-latex2e-ltcmd`, and `l3build-latex2e-lttemplates` adapters replay 71
+`l3build-latex2e-ltcmd`, and `l3build-latex2e-lttemplates` adapters replay 82
 reviewed one-pass cases from the pinned `config-1run.lua`,
 `config-lthooks.lua`, `config-ltcmd.lua`, and `config-lttemplates.lua` base
-configurations. The `l3build-latex2e-lthooks2` adapter adds four reviewed
+configurations. The `l3build-latex2e-lthooks2` adapter adds nine reviewed
 two-pass cases from `config-lthooks2.lua` and its helper tree. Each catalog
 entry records its exact `base/build.lua + build-config.lua + config`
 combination, run count, and nested or support-directory file set. The base,
@@ -122,14 +132,24 @@ lthooks, and lthooks2 profiles stage the declared `checksuppfiles` support,
 including `test2e.tex` without `regression-test.cfg`, so cases using
 `regression-test.tex` retain the upstream l3build header. Both engines must
 complete every declared pass and match the complete original normalized
-`.tlg`; reviewed diagnostic cases require nonzero exits, and 23 cases use
-native `--typeset` (eight in lthooks, eight in ltcmd and seven in
-lttemplates). The newest 19 add evaluated-typesetting diagnostic-exit
+`.tlg`; reviewed diagnostic cases require nonzero exits, and 33 cases use
+native `--typeset` (13 in lthooks, eight in ltcmd, seven in lttemplates and
+five in lthooks2). The newest 19 add evaluated-typesetting diagnostic-exit
 transcripts with complete recovered-error baselines under the reviewed
 `max_print_line=9999` environment: six in lthooks, seven in ltcmd and six in
 lttemplates; all grant only their own `.aux` files except `github-2139`,
 `ltcmd008`, `ltcmdhooks-003`, `ltcmdhooks-011` and `lthooks-023`, which grant
-no managed output.
+no managed output. Eleven further PDF-mode lthooks cases add `filehook-003`,
+`github-0387`, `ltcmdhooks-005`, `ltcmdhooks-005a`, `lthooks-008`,
+`lthooks-010`, `lthooks-013`, `lthooks-020`, `lthooks-021`, `shipout-002`,
+and `shipout-005`: five use evaluated typesetting, `ltcmdhooks-005`,
+`ltcmdhooks-005a`, and `lthooks-010` recover intentional diagnostics, and each
+grants only its own `.aux` file. Five further PDF-mode lthooks2 cases add
+`ltpara-003`, `shipout2-006`, `shipout2-010`, `shipout2-014`, and
+`shipout2-016`: all five use evaluated typesetting with case-local `.aux`
+grants, `shipout2-016` recovers an intentional diagnostic exit, and
+`shipout2-006`, `shipout2-010`, and `shipout2-014` compare the final pass
+after creating their auxiliary files.
 Three more base configurations add four `config-doc.lua` cases with the pinned
 tools package, 13 `config-legacy.lua` cases with the pinned cyrillic package,
 and three `config-search.lua` cases with the declared base support set. The
@@ -187,7 +207,7 @@ final-pass comparison after its first pass adds a label rerun warning.
 
 The `l3build-latex2e-tools` adapter extracts the pinned tools DocStrip drivers
 and installs their declared generated package and support files, then replays
-48 reviewed cases in three passes each with the repository support set and
+51 reviewed cases in three passes each with the repository support set and
 `required/tools/testfiles/support`. The `l3build-latex2e-graphics` adapter
 extracts both pinned graphics DocStrip drivers, including `mathcolor.ltx` and
 the driver definitions, stages `required/graphics/testfiles/support`, and
@@ -202,15 +222,25 @@ diagnostic-exit logs and a generated `graph-test.1` managed output. The newest
 diagnostics, and grants only its own `.aux` file. Four further tools cases add
 `github-0131` and `tlb-multicol-eisuke` (evaluated typesetting, own `.aux`
 grants), `github-2112` (intentional diagnostic exit, own `.aux` grant), and
-`tlb-multicol-006` (intentional diagnostic exit, no managed output). Another
+`tlb-multicol-006` (intentional diagnostic exit, no managed output). Three
+further tools cases add `github-1128` and `github-1245` with evaluated
+typesetting, PDF output mode and their own `.aux` grants, plus `tlb4159` with
+evaluated typesetting, its own `.aux` grant, and `compare_final_pass` after its
+first pass creates the auxiliary file. Another
 four tools cases (`tlb-multicol-002`, `tlb-multicol-004`, `tlb2131`,
 `tlb4173`) declare `compare_final_pass` for auxiliary-dependent reruns: both
 engines execute all three passes and check frames, exits and case-local `.aux`
 grants, then compare the final normalized transcript with the complete
 original `.tlg`. Two further three-pass tools configurations replay reviewed
 cases: `l3build-latex2e-tools-search` stages the pinned tools, amsmath and
-graphics DocStrip packages for `xr-properties-6` and `tlb2563`; the latter uses
-PDF output mode and grants its own `.aux` and `.idx` outputs. The
+graphics DocStrip packages for eight reviewed cases; `tlb2563` uses PDF output
+mode and grants its own `.aux` and `.idx` outputs, and six further cases add
+`tlb-varioref-001` and `tlb-varioref-002` (evaluated typesetting, own `.aux`
+grants, final-pass comparison), `tlb2968` (evaluated typesetting, PDF output
+mode, own `.aux` and `.idx` grants), and `xr-newlabel-1`,
+`xr-newlabel-1-v5`, and `xr-newlabel-5` (evaluated typesetting, intentional
+diagnostic exits, PDF output mode, generated `test-aux*.aux` plus case `.aux`
+grants). The
 `l3build-latex2e-tools-legacy` adapter stages the pinned tools and cyrillic
 packages for `github-0212`. Both use the base checksuppfiles set and review
 evaluated typesetting and case-local managed outputs; `xr-properties-6` and

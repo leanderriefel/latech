@@ -533,6 +533,68 @@ LATEX2E_SUITES = {
         "tlb1647.lvt": Latex2eCase(("tlb1647.aux",), typeset=True),
         "tlb4023.lvt": Latex2eCase(("tlb4023.aux",), typeset=True),
         "tnfss7.lvt": Latex2eCase(("tnfss7.aux",), typeset=True),
+        "aliasctr-test-base.lvt": Latex2eCase(
+            ("aliasctr-test-base.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "aliasctr-test-resets.lvt": Latex2eCase(
+            ("aliasctr-test-resets.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "github-0408.lvt": Latex2eCase(
+            ("package-test-first.sty", "package-test-before.sty", "package-test-after.sty",
+             "package-test-nest.sty", "package-test.sty", "github-0408.aux"), pdf_output=True),
+        "github-0825.lvt": Latex2eCase(("github-0825.aux",), typeset=True, pdf_output=True),
+        "github-1638.lvt": Latex2eCase(
+            ("github-1638.aux", "github-1638.toc"), typeset=True,
+            compare_final_pass=True, pdf_output=True),
+        "properties-001.lvt": Latex2eCase(
+            ("properties-001.aux",), typeset=True, diagnostics=True,
+            compare_final_pass=True, pdf_output=True),
+        "properties-002-multiply.lvt": Latex2eCase(
+            ("properties-002-multiply.aux",), typeset=True,
+            compare_final_pass=True, pdf_output=True),
+        "sx172785.lvt": Latex2eCase(("sx172785.toc",), typeset=True, pdf_output=True),
+        "tlb-latexrelease-rollback-003-often.lvt": Latex2eCase(
+            ("tlb-latexrelease-rollback-003-often.aux",), diagnostics=True, compare_final_pass=True),
+        "tlb0027a.lvt": Latex2eCase(
+            ("tlb0027a.aux", "tlb0027a.toc"), typeset=True, compare_final_pass=True),
+        "tlb0027b.lvt": Latex2eCase(
+            ("tlb0027b.aux", "tlb0027b.toc"), typeset=True, compare_final_pass=True),
+        "tlb0057-2015.lvt": Latex2eCase(
+            ("tlb0057-2015.aux", "tlb0057-2015.toc"), typeset=True,
+            diagnostics=True, compare_final_pass=True),
+        "tlb0057.lvt": Latex2eCase(
+            ("tlb0057.aux", "tlb0057.toc"), typeset=True, diagnostics=True,
+            compare_final_pass=True),
+        "tlb0152.lvt": Latex2eCase(
+            ("tlb0152.aux", "tlb0152.toc"), typeset=True, compare_final_pass=True),
+        "tlb0427.lvt": Latex2eCase(
+            ("tlb0427.aux", "tlb0427.toc"), typeset=True, compare_final_pass=True),
+        "tlb0574.lvt": Latex2eCase(
+            ("tlb0574.aux", "tlb0574.toc"), typeset=True, compare_final_pass=True),
+        "tlb1352.lvt": Latex2eCase(("tlb1352.aux",), typeset=True, compare_final_pass=True),
+        "tlb1378.lvt": Latex2eCase(
+            ("tlb1378.aux", "tlb1378.toc"), typeset=True,
+            compare_final_pass=True, pdf_output=True),
+        "tlb1503.lvt": Latex2eCase(
+            ("tlb1503.aux", "tlb1503.toc"), typeset=True, compare_final_pass=True),
+        "tlb1903.lvt": Latex2eCase(
+            ("tlb1903.aux", "tlb1903.toc"), typeset=True, compare_final_pass=True),
+        "vlatex02.lvt": Latex2eCase(
+            ("vlatex02.aux", "vlatex02.toc", "vlatex02.lof"), typeset=True,
+            compare_final_pass=True),
+        "vlatex03-2015.lvt": Latex2eCase(
+            ("vlatex03-2015.aux", "vlatex03-2015.idx"), typeset=True,
+            diagnostics=True, compare_final_pass=True),
+        "vlatex06-2015.lvt": Latex2eCase(
+            ("vlatex06-2015.aux", "vlatex06-2015.toc"), typeset=True,
+            diagnostics=True, compare_final_pass=True),
+        "vtl2e02.lvt": Latex2eCase(
+            ("vtl2e02.aux", "vtl2e02.toc", "vtl2e02.lof"), typeset=True,
+            compare_final_pass=True),
+        "vtl2e03-2015.lvt": Latex2eCase(
+            ("vtl2e03-2015.aux", "vtl2e03-2015.idx"), typeset=True,
+            diagnostics=True, compare_final_pass=True),
+        "vtl2e06.lvt": Latex2eCase(
+            ("vtl2e06.aux", "vtl2e06.toc"), typeset=True,
+            diagnostics=True, compare_final_pass=True),
     }, support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
                        ("base/testfiles/helpers", ("*",)))),
     "l3build-latex2e-1run": Latex2eSuite("base", {
@@ -587,6 +649,21 @@ LATEX2E_SUITES = {
         "ltcmdhooks-009.lvt": Latex2eCase(("ltcmdhooks-009.aux",), typeset=True, diagnostics=True),
         "ltcmdhooks-011.lvt": Latex2eCase(typeset=True, diagnostics=True),
         "lthooks-023.lvt": Latex2eCase(typeset=True, diagnostics=True),
+        "filehook-003.lvt": Latex2eCase(("filehook-003.aux",), pdf_output=True),
+        "github-0387.lvt": Latex2eCase(("github-0387.aux",), typeset=True, pdf_output=True),
+        "ltcmdhooks-005.lvt": Latex2eCase(
+            ("ltcmdhooks-005.aux",), diagnostics=True, pdf_output=True),
+        "ltcmdhooks-005a.lvt": Latex2eCase(
+            ("ltcmdhooks-005a.aux",), diagnostics=True, pdf_output=True),
+        "lthooks-008.lvt": Latex2eCase(("lthooks-008.aux",), pdf_output=True),
+        "lthooks-010.lvt": Latex2eCase(
+            ("lthooks-010.aux",), typeset=True, diagnostics=True, pdf_output=True),
+        "lthooks-013.lvt": Latex2eCase(
+            ("lthooks-013.aux",), typeset=True, pdf_output=True),
+        "lthooks-020.lvt": Latex2eCase(("lthooks-020.aux",), pdf_output=True),
+        "lthooks-021.lvt": Latex2eCase(("lthooks-021.aux",), pdf_output=True),
+        "shipout-002.lvt": Latex2eCase(("shipout-002.aux",), typeset=True, pdf_output=True),
+        "shipout-005.lvt": Latex2eCase(("shipout-005.aux",), typeset=True, pdf_output=True),
     }, checkruns=1, testfiles="testfiles-lthooks", config="config-lthooks.lua",
         support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
                        ("base/testfiles-lthooks/helpers", ("**/*",)))),
@@ -595,6 +672,15 @@ LATEX2E_SUITES = {
         "lthooks2-005.lvt": Latex2eCase(),
         "lthooks2-006.lvt": Latex2eCase(),
         "ltpara-004.lvt": Latex2eCase(("ltpara-004.aux",), diagnostics=True),
+        "ltpara-003.lvt": Latex2eCase(("ltpara-003.aux",), typeset=True, pdf_output=True),
+        "shipout2-006.lvt": Latex2eCase(
+            ("shipout2-006.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "shipout2-010.lvt": Latex2eCase(
+            ("shipout2-010.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "shipout2-014.lvt": Latex2eCase(
+            ("shipout2-014.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "shipout2-016.lvt": Latex2eCase(
+            ("shipout2-016.aux",), typeset=True, diagnostics=True, pdf_output=True),
     }, checkruns=2, testfiles="testfiles-lthooks2", config="config-lthooks2.lua",
         support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
                        ("base/testfiles-lthooks2/helpers", ("**/*",)))),
@@ -850,6 +936,9 @@ LATEX2E_SUITES = {
         "github-2112.lvt": Latex2eCase(("github-2112.aux",), diagnostics=True),
         "tlb-multicol-006.lvt": Latex2eCase(diagnostics=True),
         "tlb-multicol-eisuke.lvt": Latex2eCase(("tlb-multicol-eisuke.aux",), typeset=True),
+        "github-1128.lvt": Latex2eCase(("github-1128.aux",), typeset=True, pdf_output=True),
+        "github-1245.lvt": Latex2eCase(("github-1245.aux",), typeset=True, pdf_output=True),
+        "tlb4159.lvt": Latex2eCase(("tlb4159.aux",), typeset=True, compare_final_pass=True),
     }, TOOLS_PACKAGE, checkruns=3, testfiles="testfiles", support_trees=(
         ("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
         ("required/tools/testfiles/support", ("**/*",)))),
@@ -857,6 +946,20 @@ LATEX2E_SUITES = {
         "xr-properties-6.lvt": Latex2eCase(("test-aux6.aux", "xr-properties-6.aux"),
                                           typeset=True, diagnostics=True),
         "tlb2563.lvt": Latex2eCase(("tlb2563.aux", "tlb2563.idx"), typeset=True, pdf_output=True),
+        "tlb-varioref-001.lvt": Latex2eCase(
+            ("tlb-varioref-001.aux",), typeset=True, compare_final_pass=True),
+        "tlb-varioref-002.lvt": Latex2eCase(
+            ("tlb-varioref-002.aux",), typeset=True, compare_final_pass=True),
+        "tlb2968.lvt": Latex2eCase(("tlb2968.aux", "tlb2968.idx"), typeset=True, pdf_output=True),
+        "xr-newlabel-1-v5.lvt": Latex2eCase(
+            ("test-aux1.aux", "test-aux2.aux", "test-aux3.aux", "xr-newlabel-1-v5.aux"),
+            typeset=True, diagnostics=True, pdf_output=True),
+        "xr-newlabel-1.lvt": Latex2eCase(
+            ("test-aux1.aux", "test-aux2.aux", "test-aux3.aux", "xr-newlabel-1.aux"),
+            typeset=True, diagnostics=True, pdf_output=True),
+        "xr-newlabel-5.lvt": Latex2eCase(
+            ("test-aux3.aux", "test-aux4.aux", "test-aux5.aux", "xr-newlabel-5.aux"),
+            typeset=True, diagnostics=True, pdf_output=True),
     }, TOOLS_SEARCH_PACKAGE, checkruns=3, testfiles="testfiles-search",
         config="config-search.lua",
         support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),)),
