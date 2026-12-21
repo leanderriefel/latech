@@ -6,10 +6,11 @@
 //! alternate, ligature, contextual and chaining-contextual substitutions
 //! (including extension lookup type 7) use the first strong script's default
 //! language system. The `kern` feature uses PairPos formats 1 and 2, and the
-//! `mark`/`mkmk` features use MarkBasePos and MarkMarkPos format 1. Other GPOS
-//! features and lookups, nonzero lookup flags, cursive attachment, vertical
-//! positioning, language-specific LangSys records and bidi reordering remain
-//! separate work.
+//! `mark`/`mkmk` features use MarkBasePos and MarkMarkPos format 1. GDEF glyph
+//! classes, mark attachment classes and mark glyph sets filter lookups with
+//! nonzero lookup flags. Other GPOS features and lookups, cursive attachment,
+//! vertical positioning, language-specific LangSys records and bidi reordering
+//! remain separate work.
 
 use crate::{Font, Glyph};
 
@@ -18,6 +19,8 @@ const GSUB_HEADER_SIZE: usize = 10;
 const MAX_PAIR_CLASS_ENTRIES: usize = 1_000_000;
 const MAX_MARK_CLASSES: usize = 256;
 const MAX_MARK_ANCHORS: usize = 1_000_000;
+const MAX_MARK_GLYPH_SETS: usize = 4096;
+const MAX_MARK_GLYPH_SET_GLYPHS: usize = 1_000_000;
 const MAX_LIGATURE_RULES: usize = 65_536;
 const MAX_LIGATURE_COMPONENTS: usize = 32;
 const MAX_LIGATURE_SOURCE_BYTES: usize = 64;
@@ -27,6 +30,10 @@ const MAX_ALTERNATE_GLYPHS: usize = 64;
 const MAX_CONTEXT_GLYPHS: usize = 32;
 const MAX_CONTEXT_RECORDS: usize = 64;
 const MAX_CONTEXT_DEPTH: u8 = 8;
+const LOOKUP_FLAG_IGNORE_BASE_GLYPHS: u16 = 0x0002;
+const LOOKUP_FLAG_IGNORE_LIGATURES: u16 = 0x0004;
+const LOOKUP_FLAG_IGNORE_MARKS: u16 = 0x0008;
+const LOOKUP_FLAG_USE_MARK_FILTERING_SET: u16 = 0x0010;
 const GSUB_DEFAULT_FEATURES: [[u8; 4]; 7] = [
     *b"ccmp", *b"locl", *b"rlig", *b"liga", *b"clig", *b"calt", *b"rclt",
 ];
@@ -55,6 +62,7 @@ pub(crate) struct ShapedText {
 
 #[derive(Debug, Default)]
 pub(crate) struct KernData {
+    gdef: Option<GdefData>,
     kern_scripts: Vec<ScriptLookups>,
     mark_scripts: Vec<ScriptLookups>,
     mark_mark_scripts: Vec<ScriptLookups>,
@@ -65,8 +73,89 @@ pub(crate) struct KernData {
 
 #[derive(Debug, Default)]
 pub(crate) struct GsubData {
+    gdef: Option<GdefData>,
     scripts: Vec<ScriptLookups>,
     lookups: Vec<Option<GsubLookup>>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct LookupFlags {
+    raw: u16,
+    mark_filtering_set: Option<u16>,
+}
+
+#[derive(Debug, Default)]
+struct GdefData {
+    glyph_classes: ClassDef,
+    mark_attach_classes: ClassDef,
+    mark_glyph_sets: Vec<Coverage>,
+}
+
+impl GdefData {
+    fn has_glyph_classes(&self) -> bool {
+        !matches!(self.glyph_classes, ClassDef::Empty)
+    }
+
+    fn glyph_class(&self, glyph: u16) -> u8 {
+        u8::try_from(self.glyph_classes.class(glyph)).unwrap_or(0)
+    }
+
+    fn is_mark(&self, glyph: u16) -> bool {
+        self.glyph_class(glyph) == 3
+    }
+
+    fn mark_attach_class(&self, glyph: u16) -> u16 {
+        self.mark_attach_classes.class(glyph)
+    }
+
+    fn mark_in_set(&self, set: u16, glyph: u16) -> bool {
+        self.mark_glyph_sets
+            .get(usize::from(set))
+            .is_some_and(|coverage| coverage.index(glyph).is_some())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LookupFilter<'a> {
+    gdef: Option<&'a GdefData>,
+    flags: LookupFlags,
+}
+
+impl<'a> LookupFilter<'a> {
+    fn new(gdef: Option<&'a GdefData>, flags: LookupFlags) -> Self {
+        Self { gdef, flags }
+    }
+
+    fn ignores(&self, glyph: u16) -> bool {
+        let Some(gdef) = self.gdef else {
+            return false;
+        };
+        match gdef.glyph_class(glyph) {
+            1 => self.flags.raw & LOOKUP_FLAG_IGNORE_BASE_GLYPHS != 0,
+            2 => self.flags.raw & LOOKUP_FLAG_IGNORE_LIGATURES != 0,
+            3 => {
+                if self.flags.raw & LOOKUP_FLAG_IGNORE_MARKS != 0 {
+                    return true;
+                }
+                if self.flags.raw & LOOKUP_FLAG_USE_MARK_FILTERING_SET != 0 {
+                    return !self
+                        .flags
+                        .mark_filtering_set
+                        .is_some_and(|set| gdef.mark_in_set(set, glyph));
+                }
+                let attachment_type = self.flags.raw >> 8;
+                attachment_type != 0 && gdef.mark_attach_class(glyph) != attachment_type
+            }
+            _ => false,
+        }
+    }
+}
+
+fn glyph_is_mark(gdef: Option<&GdefData>, lookup: &MarkAttachmentLookup, glyph: u16) -> bool {
+    match gdef {
+        Some(gdef) if gdef.has_glyph_classes() => gdef.is_mark(glyph),
+        _ => lookup.is_mark(glyph),
+    }
 }
 
 #[derive(Debug)]
@@ -121,6 +210,7 @@ fn lookups_for(scripts: &[ScriptLookups], tag: [u8; 4]) -> Option<&[u16]> {
 
 #[derive(Debug)]
 struct GsubLookup {
+    flags: LookupFlags,
     subtables: Vec<GsubSubtable>,
 }
 
@@ -240,11 +330,13 @@ struct LookupRecord {
 
 #[derive(Debug)]
 struct PairLookup {
+    flags: LookupFlags,
     subtables: Vec<PairSubtable>,
 }
 
 #[derive(Debug)]
 struct MarkAttachmentLookup {
+    flags: LookupFlags,
     subtables: Vec<MarkAttachmentSubtable>,
 }
 
@@ -353,8 +445,9 @@ impl Coverage {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 enum ClassDef {
+    #[default]
     Empty,
     Ranges(Vec<(u16, u16, u16)>),
 }
@@ -681,25 +774,46 @@ fn parse_pair_subtable(data: &[u8], offset: usize) -> Option<PairSubtable> {
     }
 }
 
-fn parse_pair_lookup(data: &[u8], offset: usize) -> Option<PairLookup> {
+fn parse_lookup_header(data: &[u8], offset: usize) -> Option<(u16, LookupFlags, Vec<usize>)> {
     let lookup_type = u16_at(data, offset)?;
-    let flags = u16_at(data, add(offset, 2)?)?;
-    if flags != 0 {
-        return None;
-    }
+    let raw = u16_at(data, add(offset, 2)?)?;
     let subtable_count = usize::from(u16_at(data, add(offset, 4)?)?);
     if subtable_count == 0 {
         return None;
     }
-    let offsets_len = subtable_count.checked_mul(2)?;
     let offsets_start = add(offset, 6)?;
-    let offsets = data.get(offsets_start..add(offsets_start, offsets_len)?)?;
+    let offsets_len = subtable_count.checked_mul(2)?;
+    let offsets_end = add(offsets_start, offsets_len)?;
+    let offsets = data.get(offsets_start..offsets_end)?;
     let mut subtables = Vec::with_capacity(subtable_count);
     for chunk in offsets.chunks_exact(2) {
-        let subtable_offset = add(
+        subtables.push(add(
             offset,
             usize::from(u16::from_be_bytes([chunk[0], chunk[1]])),
-        )?;
+        )?);
+    }
+    let mark_filtering_set = if raw & LOOKUP_FLAG_USE_MARK_FILTERING_SET != 0 {
+        Some(u16_at(data, offsets_end)?)
+    } else {
+        None
+    };
+    Some((
+        lookup_type,
+        LookupFlags {
+            raw,
+            mark_filtering_set,
+        },
+        subtables,
+    ))
+}
+
+fn parse_pair_lookup(data: &[u8], offset: usize) -> Option<PairLookup> {
+    let (lookup_type, flags, subtable_offsets) = parse_lookup_header(data, offset)?;
+    if lookup_type != 2 && lookup_type != 9 {
+        return None;
+    }
+    let mut subtables = Vec::with_capacity(subtable_offsets.len());
+    for subtable_offset in subtable_offsets {
         let subtable = match lookup_type {
             2 => parse_pair_subtable(data, subtable_offset)?,
             9 => {
@@ -715,7 +829,7 @@ fn parse_pair_lookup(data: &[u8], offset: usize) -> Option<PairLookup> {
         };
         subtables.push(subtable);
     }
-    Some(PairLookup { subtables })
+    Some(PairLookup { flags, subtables })
 }
 
 fn parse_anchor(data: &[u8], offset: usize) -> Option<Anchor> {
@@ -804,24 +918,12 @@ fn parse_mark_lookup(
     direct_type: u16,
     extension_type: u16,
 ) -> Option<MarkAttachmentLookup> {
-    let lookup_type = u16_at(data, offset)?;
-    let flags = u16_at(data, add(offset, 2)?)?;
-    if flags != 0 {
+    let (lookup_type, flags, subtable_offsets) = parse_lookup_header(data, offset)?;
+    if lookup_type != direct_type && lookup_type != 9 {
         return None;
     }
-    let subtable_count = usize::from(u16_at(data, add(offset, 4)?)?);
-    if subtable_count == 0 {
-        return None;
-    }
-    let offsets_len = subtable_count.checked_mul(2)?;
-    let offsets_start = add(offset, 6)?;
-    let offsets = data.get(offsets_start..add(offsets_start, offsets_len)?)?;
-    let mut subtables = Vec::with_capacity(subtable_count);
-    for chunk in offsets.chunks_exact(2) {
-        let subtable_offset = add(
-            offset,
-            usize::from(u16::from_be_bytes([chunk[0], chunk[1]])),
-        )?;
+    let mut subtables = Vec::with_capacity(subtable_offsets.len());
+    for subtable_offset in subtable_offsets {
         let subtable = match lookup_type {
             lookup_type if lookup_type == direct_type => {
                 parse_mark_attachment_subtable(data, subtable_offset)?
@@ -839,7 +941,7 @@ fn parse_mark_lookup(
         };
         subtables.push(subtable);
     }
-    Some(MarkAttachmentLookup { subtables })
+    Some(MarkAttachmentLookup { flags, subtables })
 }
 
 fn parse_mark_base_lookup(data: &[u8], offset: usize) -> Option<MarkAttachmentLookup> {
@@ -1472,24 +1574,9 @@ fn parse_gsub_subtable(
 }
 
 fn parse_gsub_lookup(data: &[u8], offset: usize, glyph_count: u16) -> Option<GsubLookup> {
-    let lookup_type = u16_at(data, offset)?;
-    let flags = u16_at(data, add(offset, 2)?)?;
-    if flags != 0 {
-        return None;
-    }
-    let subtable_count = usize::from(u16_at(data, add(offset, 4)?)?);
-    if subtable_count == 0 {
-        return None;
-    }
-    let offsets_start = add(offset, 6)?;
-    let offsets_len = subtable_count.checked_mul(2)?;
-    let offsets = data.get(offsets_start..add(offsets_start, offsets_len)?)?;
-    let mut subtables = Vec::with_capacity(subtable_count);
-    for chunk in offsets.chunks_exact(2) {
-        let subtable_offset = add(
-            offset,
-            usize::from(u16::from_be_bytes([chunk[0], chunk[1]])),
-        )?;
+    let (lookup_type, flags, subtable_offsets) = parse_lookup_header(data, offset)?;
+    let mut subtables = Vec::with_capacity(subtable_offsets.len());
+    for subtable_offset in subtable_offsets {
         let (effective_type, effective_offset) = if lookup_type == 7 {
             if u16_at(data, subtable_offset)? != 1 {
                 return None;
@@ -1503,7 +1590,7 @@ fn parse_gsub_lookup(data: &[u8], offset: usize, glyph_count: u16) -> Option<Gsu
         let subtable = parse_gsub_subtable(data, effective_offset, effective_type, glyph_count)?;
         subtables.push(subtable);
     }
-    Some(GsubLookup { subtables })
+    Some(GsubLookup { flags, subtables })
 }
 
 fn gsub_lookup_references_valid(lookup: &GsubLookup, lookup_count: usize) -> bool {
@@ -1661,11 +1748,94 @@ fn parse_lookup_list<T>(
     Some((lookups, any))
 }
 
+fn parse_mark_glyph_sets(data: &[u8], offset: usize) -> Option<Vec<Coverage>> {
+    if u16_at(data, offset)? != 1 {
+        return None;
+    }
+    let set_count = usize::from(u16_at(data, add(offset, 2)?)?);
+    if set_count > MAX_MARK_GLYPH_SETS {
+        return None;
+    }
+    let offsets_start = add(offset, 4)?;
+    let offsets_len = set_count.checked_mul(4)?;
+    let offsets = data.get(offsets_start..add(offsets_start, offsets_len)?)?;
+    let mut sets = Vec::with_capacity(set_count);
+    let mut total_glyphs = 0_usize;
+    for chunk in offsets.chunks_exact(4) {
+        let relative =
+            usize::try_from(u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])).ok()?;
+        let coverage = parse_coverage(data, add(offset, relative)?)?;
+        total_glyphs = total_glyphs.checked_add(coverage.glyph_count()?)?;
+        if total_glyphs > MAX_MARK_GLYPH_SET_GLYPHS {
+            return None;
+        }
+        sets.push(coverage);
+    }
+    Some(sets)
+}
+
+fn parse_gdef_table(data: &[u8]) -> Option<GdefData> {
+    if data.len() < 12 {
+        return None;
+    }
+    let major = u16_at(data, 0)?;
+    let minor = u16_at(data, 2)?;
+    if major != 1 || minor > 3 {
+        return None;
+    }
+    if minor >= 2 && data.len() < 14 {
+        return None;
+    }
+    if minor >= 3 && data.len() < 18 {
+        return None;
+    }
+    let glyph_class_offset = usize::from(u16_at(data, 4)?);
+    let mark_attach_offset = usize::from(u16_at(data, 10)?);
+    let glyph_classes = if glyph_class_offset == 0 {
+        ClassDef::Empty
+    } else {
+        let classes = parse_class_def(data, glyph_class_offset)?;
+        if !classes.fits(5) {
+            return None;
+        }
+        classes
+    };
+    let mark_attach_classes = if mark_attach_offset == 0 {
+        ClassDef::Empty
+    } else {
+        let classes = parse_class_def(data, mark_attach_offset)?;
+        if !classes.fits(256) {
+            return None;
+        }
+        classes
+    };
+    let mark_glyph_sets = if minor >= 2 {
+        let sets_offset = usize::from(u16_at(data, 12)?);
+        if sets_offset == 0 {
+            Vec::new()
+        } else {
+            parse_mark_glyph_sets(data, sets_offset)?
+        }
+    } else {
+        Vec::new()
+    };
+    Some(GdefData {
+        glyph_classes,
+        mark_attach_classes,
+        mark_glyph_sets,
+    })
+}
+
+fn parse_gdef(font: &Font<'_>) -> Option<GdefData> {
+    parse_gdef_table(font.table_bytes(b"GDEF")?)
+}
+
 pub(crate) fn parse_kern(font: &Font<'_>) -> Option<KernData> {
     let data = font.table_bytes(b"GPOS")?;
     if data.len() < GPOS_HEADER_SIZE || u16_at(data, 0)? != 1 || u16_at(data, 2)? > 1 {
         return None;
     }
+    let gdef = parse_gdef(font);
     let script_list = usize::from(u16_at(data, 4)?);
     let feature_list = usize::from(u16_at(data, 6)?);
     let lookup_list = usize::from(u16_at(data, 8)?);
@@ -1687,6 +1857,7 @@ pub(crate) fn parse_kern(font: &Font<'_>) -> Option<KernData> {
         return None;
     }
     Some(KernData {
+        gdef,
         kern_scripts,
         mark_scripts,
         mark_mark_scripts,
@@ -1697,7 +1868,10 @@ pub(crate) fn parse_kern(font: &Font<'_>) -> Option<KernData> {
 }
 
 pub(crate) fn parse_gsub(font: &Font<'_>) -> Option<GsubData> {
-    parse_gsub_table(font.table_bytes(b"GSUB")?, font.glyph_count())
+    let gdef = parse_gdef(font);
+    let mut data = parse_gsub_table(font.table_bytes(b"GSUB")?, font.glyph_count())?;
+    data.gdef = gdef;
+    Some(data)
 }
 
 fn parse_gsub_table(data: &[u8], glyph_count: u16) -> Option<GsubData> {
@@ -1731,7 +1905,11 @@ fn parse_gsub_table(data: &[u8], glyph_count: u16) -> Option<GsubData> {
     if !has_substitutions {
         return None;
     }
-    Some(GsubData { scripts, lookups })
+    Some(GsubData {
+        gdef: None,
+        scripts,
+        lookups,
+    })
 }
 
 pub(crate) fn is_combining_mark(character: char) -> bool {
@@ -1916,25 +2094,62 @@ fn apply_multiple_at(
     })
 }
 
+fn next_visible(
+    glyphs: &[SegmentGlyph],
+    filter: LookupFilter<'_>,
+    mut position: usize,
+) -> Option<usize> {
+    while position < glyphs.len() {
+        if !filter.ignores(glyphs[position].id) {
+            return Some(position);
+        }
+        position += 1;
+    }
+    None
+}
+
+fn prev_visible(
+    glyphs: &[SegmentGlyph],
+    filter: LookupFilter<'_>,
+    position: usize,
+) -> Option<usize> {
+    let mut position = position;
+    while position > 0 {
+        position -= 1;
+        if !filter.ignores(glyphs[position].id) {
+            return Some(position);
+        }
+    }
+    None
+}
+
 fn match_ligature<'a>(
     subtable: &'a LigatureSubtable,
     glyphs: &[SegmentGlyph],
     position: usize,
-) -> Option<&'a LigatureRule> {
+    filter: LookupFilter<'_>,
+) -> Option<(&'a LigatureRule, Vec<usize>)> {
     let index = subtable.coverage.index(glyphs.get(position)?.id)?;
     let rules = subtable.sets.get(index)?;
     for rule in rules {
-        let needed = 1 + rule.components.len();
-        let Some(candidate) = glyphs.get(position..position + needed) else {
-            continue;
-        };
-        if candidate
-            .iter()
-            .skip(1)
-            .zip(&rule.components)
-            .all(|(glyph, &component)| glyph.id == component)
-        {
-            return Some(rule);
+        let mut positions = Vec::with_capacity(1 + rule.components.len());
+        positions.push(position);
+        let mut cursor = position;
+        let mut matched = true;
+        for &component in &rule.components {
+            let Some(next) = next_visible(glyphs, filter, cursor + 1) else {
+                matched = false;
+                break;
+            };
+            if glyphs[next].id != component {
+                matched = false;
+                break;
+            }
+            cursor = next;
+            positions.push(next);
+        }
+        if matched {
+            return Some((rule, positions));
         }
     }
     None
@@ -1945,17 +2160,20 @@ fn apply_ligature_at(
     subtable: &LigatureSubtable,
     glyphs: &mut Vec<SegmentGlyph>,
     position: usize,
+    filter: LookupFilter<'_>,
     adjusted: &mut bool,
 ) -> Option<LookupResult> {
-    let rule = match_ligature(subtable, glyphs, position)?;
+    let (rule, positions) = match_ligature(subtable, glyphs, position, filter)?;
     let glyph = font.glyph_by_id(rule.output)?;
-    let consumed = 1 + rule.components.len();
-    let start_byte = glyphs.get(position)?.byte_start;
-    let last = glyphs.get(position + consumed - 1)?;
+    let first_position = *positions.first()?;
+    let last_position = *positions.last()?;
+    let start_byte = glyphs.get(first_position)?.byte_start;
+    let last = glyphs.get(last_position)?;
     let end_byte = last.byte_start.checked_add(last.byte_len)?;
     if end_byte <= start_byte || end_byte - start_byte > MAX_LIGATURE_SOURCE_BYTES {
         return None;
     }
+    let consumed = last_position.checked_sub(first_position)?.checked_add(1)?;
     let replacement = SegmentGlyph {
         id: rule.output,
         advance: i64::from(glyph.advance),
@@ -1964,24 +2182,13 @@ fn apply_ligature_at(
         substituted: true,
         combining_class: 0,
     };
-    glyphs.splice(position..position + consumed, [replacement]);
+    glyphs[first_position] = replacement;
+    for &component_position in positions[1..].iter().rev() {
+        glyphs.remove(component_position);
+    }
+    let new_len = consumed - (positions.len() - 1);
     *adjusted = true;
-    Some(LookupResult {
-        consumed,
-        new_len: 1,
-    })
-}
-
-fn glyph_matches(glyphs: &[SegmentGlyph], position: usize, glyph: u16) -> bool {
-    glyphs
-        .get(position)
-        .is_some_and(|candidate| candidate.id == glyph)
-}
-
-fn class_matches(glyphs: &[SegmentGlyph], position: usize, classes: &ClassDef, class: u16) -> bool {
-    glyphs
-        .get(position)
-        .is_some_and(|candidate| classes.class(candidate.id) == class)
+    Some(LookupResult { consumed, new_len })
 }
 
 fn coverage_matches(glyphs: &[SegmentGlyph], position: usize, coverage: &Coverage) -> bool {
@@ -1994,23 +2201,33 @@ fn match_contextual<'a>(
     subtable: &'a ContextualSubtable,
     glyphs: &[SegmentGlyph],
     position: usize,
-) -> Option<(&'a [LookupRecord], usize)> {
+    filter: LookupFilter<'_>,
+) -> Option<(&'a [LookupRecord], Vec<usize>)> {
+    if filter.ignores(glyphs.get(position)?.id) {
+        return None;
+    }
     match &subtable.kind {
         ContextualKind::Format1 { coverage, sets } => {
             let index = coverage.index(glyphs.get(position)?.id)?;
             for rule in sets.get(index)? {
-                let input_len = 1 + rule.input.len();
-                if glyphs
-                    .get(position..position + input_len)
-                    .is_some_and(|candidate| {
-                        candidate
-                            .iter()
-                            .skip(1)
-                            .zip(&rule.input)
-                            .all(|(glyph, &expected)| glyph.id == expected)
-                    })
-                {
-                    return Some((&rule.records, input_len));
+                let mut positions = Vec::with_capacity(1 + rule.input.len());
+                positions.push(position);
+                let mut cursor = position;
+                let mut matched = true;
+                for &expected in &rule.input {
+                    let Some(next) = next_visible(glyphs, filter, cursor + 1) else {
+                        matched = false;
+                        break;
+                    };
+                    if glyphs[next].id != expected {
+                        matched = false;
+                        break;
+                    }
+                    cursor = next;
+                    positions.push(next);
+                }
+                if matched {
+                    return Some((&rule.records, positions));
                 }
             }
             None
@@ -2028,32 +2245,45 @@ fn match_contextual<'a>(
                 return None;
             }
             for rule in sets.get(usize::from(class))?.as_ref()? {
-                let input_len = 1 + rule.input.len();
-                if glyphs
-                    .get(position..position + input_len)
-                    .is_some_and(|candidate| {
-                        candidate
-                            .iter()
-                            .skip(1)
-                            .zip(&rule.input)
-                            .all(|(glyph, &expected)| classes.class(glyph.id) == expected)
-                    })
-                {
-                    return Some((&rule.records, input_len));
+                let mut positions = Vec::with_capacity(1 + rule.input.len());
+                positions.push(position);
+                let mut cursor = position;
+                let mut matched = true;
+                for &expected in &rule.input {
+                    let Some(next) = next_visible(glyphs, filter, cursor + 1) else {
+                        matched = false;
+                        break;
+                    };
+                    if classes.class(glyphs[next].id) != expected {
+                        matched = false;
+                        break;
+                    }
+                    cursor = next;
+                    positions.push(next);
+                }
+                if matched {
+                    return Some((&rule.records, positions));
                 }
             }
             None
         }
         ContextualKind::Format3 { input, records } => {
-            if input
-                .iter()
-                .enumerate()
-                .all(|(offset, coverage)| coverage_matches(glyphs, position + offset, coverage))
-            {
-                Some((records, input.len()))
-            } else {
-                None
+            let (first_coverage, rest) = input.split_first()?;
+            if !coverage_matches(glyphs, position, first_coverage) {
+                return None;
             }
+            let mut positions = Vec::with_capacity(input.len());
+            positions.push(position);
+            let mut cursor = position;
+            for coverage in rest {
+                let next = next_visible(glyphs, filter, cursor + 1)?;
+                if !coverage_matches(glyphs, next, coverage) {
+                    return None;
+                }
+                cursor = next;
+                positions.push(next);
+            }
+            Some((records, positions))
         }
     }
 }
@@ -2062,39 +2292,68 @@ fn match_chaining<'a>(
     subtable: &'a ChainingSubtable,
     glyphs: &[SegmentGlyph],
     position: usize,
-) -> Option<(&'a [LookupRecord], usize)> {
+    filter: LookupFilter<'_>,
+) -> Option<(&'a [LookupRecord], Vec<usize>)> {
+    if filter.ignores(glyphs.get(position)?.id) {
+        return None;
+    }
     match &subtable.kind {
         ChainingKind::Format1 { coverage, sets } => {
             let index = coverage.index(glyphs.get(position)?.id)?;
             for rule in sets.get(index)? {
-                let input_len = 1 + rule.input.len();
-                let end = position + input_len;
-                let input_ok = glyphs.get(position..end).is_some_and(|candidate| {
-                    candidate
-                        .iter()
-                        .skip(1)
-                        .zip(&rule.input)
-                        .all(|(glyph, &expected)| glyph.id == expected)
-                });
-                if !input_ok {
+                let mut positions = Vec::with_capacity(1 + rule.input.len());
+                positions.push(position);
+                let mut cursor = position;
+                let mut matched = true;
+                for &expected in &rule.input {
+                    let Some(next) = next_visible(glyphs, filter, cursor + 1) else {
+                        matched = false;
+                        break;
+                    };
+                    if glyphs[next].id != expected {
+                        matched = false;
+                        break;
+                    }
+                    cursor = next;
+                    positions.push(next);
+                }
+                if !matched {
                     continue;
                 }
-                let backtrack_ok = rule
-                    .backtrack
-                    .iter()
-                    .enumerate()
-                    .all(|(offset, &expected)| {
-                        position
-                            .checked_sub(offset + 1)
-                            .is_some_and(|index| glyph_matches(glyphs, index, expected))
-                    });
-                let lookahead_ok = rule
-                    .lookahead
-                    .iter()
-                    .enumerate()
-                    .all(|(offset, &expected)| glyph_matches(glyphs, end + offset, expected));
-                if backtrack_ok && lookahead_ok {
-                    return Some((&rule.records, input_len));
+                let mut backtrack_ok = true;
+                let mut cursor = position;
+                for &expected in &rule.backtrack {
+                    let Some(previous) = prev_visible(glyphs, filter, cursor) else {
+                        backtrack_ok = false;
+                        break;
+                    };
+                    if glyphs[previous].id != expected {
+                        backtrack_ok = false;
+                        break;
+                    }
+                    cursor = previous;
+                }
+                if !backtrack_ok {
+                    continue;
+                }
+                let lookahead_ok = {
+                    let mut cursor = *positions.last()?;
+                    let mut ok = true;
+                    for &expected in &rule.lookahead {
+                        let Some(next) = next_visible(glyphs, filter, cursor + 1) else {
+                            ok = false;
+                            break;
+                        };
+                        if glyphs[next].id != expected {
+                            ok = false;
+                            break;
+                        }
+                        cursor = next;
+                    }
+                    ok
+                };
+                if lookahead_ok {
+                    return Some((&rule.records, positions));
                 }
             }
             None
@@ -2114,36 +2373,59 @@ fn match_chaining<'a>(
                 return None;
             }
             for rule in sets.get(usize::from(class))?.as_ref()? {
-                let input_len = 1 + rule.input.len();
-                let end = position + input_len;
-                let input_ok = glyphs.get(position..end).is_some_and(|candidate| {
-                    candidate
-                        .iter()
-                        .skip(1)
-                        .zip(&rule.input)
-                        .all(|(glyph, &expected)| input_classes.class(glyph.id) == expected)
-                });
-                if !input_ok {
+                let mut positions = Vec::with_capacity(1 + rule.input.len());
+                positions.push(position);
+                let mut cursor = position;
+                let mut matched = true;
+                for &expected in &rule.input {
+                    let Some(next) = next_visible(glyphs, filter, cursor + 1) else {
+                        matched = false;
+                        break;
+                    };
+                    if input_classes.class(glyphs[next].id) != expected {
+                        matched = false;
+                        break;
+                    }
+                    cursor = next;
+                    positions.push(next);
+                }
+                if !matched {
                     continue;
                 }
-                let backtrack_ok = rule
-                    .backtrack
-                    .iter()
-                    .enumerate()
-                    .all(|(offset, &expected)| {
-                        position.checked_sub(offset + 1).is_some_and(|index| {
-                            class_matches(glyphs, index, backtrack_classes, expected)
-                        })
-                    });
-                let lookahead_ok = rule
-                    .lookahead
-                    .iter()
-                    .enumerate()
-                    .all(|(offset, &expected)| {
-                        class_matches(glyphs, end + offset, lookahead_classes, expected)
-                    });
-                if backtrack_ok && lookahead_ok {
-                    return Some((&rule.records, input_len));
+                let mut backtrack_ok = true;
+                let mut cursor = position;
+                for &expected in &rule.backtrack {
+                    let Some(previous) = prev_visible(glyphs, filter, cursor) else {
+                        backtrack_ok = false;
+                        break;
+                    };
+                    if backtrack_classes.class(glyphs[previous].id) != expected {
+                        backtrack_ok = false;
+                        break;
+                    }
+                    cursor = previous;
+                }
+                if !backtrack_ok {
+                    continue;
+                }
+                let lookahead_ok = {
+                    let mut cursor = *positions.last()?;
+                    let mut ok = true;
+                    for &expected in &rule.lookahead {
+                        let Some(next) = next_visible(glyphs, filter, cursor + 1) else {
+                            ok = false;
+                            break;
+                        };
+                        if lookahead_classes.class(glyphs[next].id) != expected {
+                            ok = false;
+                            break;
+                        }
+                        cursor = next;
+                    }
+                    ok
+                };
+                if lookahead_ok {
+                    return Some((&rule.records, positions));
                 }
             }
             None
@@ -2154,24 +2436,38 @@ fn match_chaining<'a>(
             lookahead,
             records,
         } => {
-            if !input
-                .iter()
-                .enumerate()
-                .all(|(offset, coverage)| coverage_matches(glyphs, position + offset, coverage))
-            {
+            let (first_coverage, rest) = input.split_first()?;
+            if !coverage_matches(glyphs, position, first_coverage) {
                 return None;
             }
-            let end = position + input.len();
-            let backtrack_ok = backtrack.iter().enumerate().all(|(offset, coverage)| {
-                position
-                    .checked_sub(offset + 1)
-                    .is_some_and(|index| coverage_matches(glyphs, index, coverage))
-            });
-            let lookahead_ok = lookahead
-                .iter()
-                .enumerate()
-                .all(|(offset, coverage)| coverage_matches(glyphs, end + offset, coverage));
-            (backtrack_ok && lookahead_ok).then_some((records, input.len()))
+            let mut positions = Vec::with_capacity(input.len());
+            positions.push(position);
+            let mut cursor = position;
+            for coverage in rest {
+                let next = next_visible(glyphs, filter, cursor + 1)?;
+                if !coverage_matches(glyphs, next, coverage) {
+                    return None;
+                }
+                cursor = next;
+                positions.push(next);
+            }
+            let mut cursor = position;
+            for coverage in backtrack {
+                let previous = prev_visible(glyphs, filter, cursor)?;
+                if !coverage_matches(glyphs, previous, coverage) {
+                    return None;
+                }
+                cursor = previous;
+            }
+            let mut cursor = *positions.last()?;
+            for coverage in lookahead {
+                let next = next_visible(glyphs, filter, cursor + 1)?;
+                if !coverage_matches(glyphs, next, coverage) {
+                    return None;
+                }
+                cursor = next;
+            }
+            Some((records, positions))
         }
     }
 }
@@ -2180,15 +2476,16 @@ fn apply_context_records(
     font: &Font<'_>,
     gsub: &GsubData,
     glyphs: &mut Vec<SegmentGlyph>,
-    span: std::ops::Range<usize>,
+    positions: Vec<usize>,
     records: &[LookupRecord],
     depth: u8,
     adjusted: &mut bool,
 ) -> usize {
-    let start = span.start;
-    let input_len = span.len();
-    let mut positions = (start..start + input_len).collect::<Vec<_>>();
-    let mut end = start + input_len;
+    let Some(&start) = positions.first() else {
+        return 1;
+    };
+    let mut positions = positions;
+    let mut end = positions.last().copied().unwrap_or(start) + 1;
     for record in records {
         let Some(&current) = positions.get(usize::from(record.sequence_index)) else {
             continue;
@@ -2237,6 +2534,10 @@ fn apply_lookup_at(
         return None;
     }
     let lookup = gsub.lookup(lookup_index)?;
+    let filter = LookupFilter::new(gsub.gdef.as_ref(), lookup.flags);
+    if filter.ignores(glyphs.get(position)?.id) {
+        return None;
+    }
     for subtable in &lookup.subtables {
         let result = match subtable {
             GsubSubtable::Single(single) => {
@@ -2249,44 +2550,48 @@ fn apply_lookup_at(
                 apply_alternate_at(font, alternate, glyphs, position, adjusted)
             }
             GsubSubtable::Ligature(ligature) => {
-                apply_ligature_at(font, ligature, glyphs, position, adjusted)
+                apply_ligature_at(font, ligature, glyphs, position, filter, adjusted)
             }
             GsubSubtable::Contextual(contextual) => {
-                let Some((records, input_len)) = match_contextual(contextual, glyphs, position)
+                let Some((records, positions)) =
+                    match_contextual(contextual, glyphs, position, filter)
                 else {
                     continue;
                 };
+                let consumed = positions
+                    .last()
+                    .and_then(|&end| end.checked_sub(position))
+                    .and_then(|offset| offset.checked_add(1))?;
                 let new_len = apply_context_records(
                     font,
                     gsub,
                     glyphs,
-                    position..position + input_len,
+                    positions,
                     records,
                     depth + 1,
                     adjusted,
                 );
-                Some(LookupResult {
-                    consumed: input_len,
-                    new_len,
-                })
+                Some(LookupResult { consumed, new_len })
             }
             GsubSubtable::Chaining(chaining) => {
-                let Some((records, input_len)) = match_chaining(chaining, glyphs, position) else {
+                let Some((records, positions)) = match_chaining(chaining, glyphs, position, filter)
+                else {
                     continue;
                 };
+                let consumed = positions
+                    .last()
+                    .and_then(|&end| end.checked_sub(position))
+                    .and_then(|offset| offset.checked_add(1))?;
                 let new_len = apply_context_records(
                     font,
                     gsub,
                     glyphs,
-                    position..position + input_len,
+                    positions,
                     records,
                     depth + 1,
                     adjusted,
                 );
-                Some(LookupResult {
-                    consumed: input_len,
-                    new_len,
-                })
+                Some(LookupResult { consumed, new_len })
             }
         };
         if let Some(result) = result {
@@ -2317,14 +2622,19 @@ fn apply_lookup(
 
 fn apply_mark_base(
     lookup: &MarkAttachmentLookup,
+    gdef: Option<&GdefData>,
     glyphs: &[SegmentGlyph],
     placements: &mut [i64],
     y_placements: &mut [i64],
     advances: &[i64],
     adjusted: &mut bool,
 ) {
+    let filter = LookupFilter::new(gdef, lookup.flags);
     for mark_position in 0..glyphs.len() {
         let mark = glyphs[mark_position].id;
+        if filter.ignores(mark) {
+            continue;
+        }
         for subtable in &lookup.subtables {
             let Some(mark_index) = subtable.mark_coverage.index(mark) else {
                 continue;
@@ -2337,7 +2647,7 @@ fn apply_mark_base(
             while base_position > 0 {
                 base_position -= 1;
                 let candidate = glyphs[base_position].id;
-                if lookup.is_mark(candidate) {
+                if glyph_is_mark(gdef, lookup, candidate) {
                     continue;
                 }
                 if let Some(index) = subtable.base_coverage.index(candidate)
@@ -2373,25 +2683,36 @@ fn apply_mark_base(
 
 fn apply_mark_mark(
     lookup: &MarkAttachmentLookup,
+    gdef: Option<&GdefData>,
     glyphs: &[SegmentGlyph],
     placements: &mut [i64],
     y_placements: &mut [i64],
     advances: &[i64],
     adjusted: &mut bool,
 ) {
+    let filter = LookupFilter::new(gdef, lookup.flags);
     for mark_position in 1..glyphs.len() {
         let mark = glyphs[mark_position].id;
-        let previous = glyphs[mark_position - 1].id;
+        if filter.ignores(mark) {
+            continue;
+        }
+        let Some(previous_position) = prev_visible(glyphs, filter, mark_position) else {
+            continue;
+        };
+        let previous = glyphs[previous_position].id;
         for subtable in &lookup.subtables {
             let Some((previous_anchor, mark_anchor)) = subtable.attachment(previous, mark) else {
                 continue;
             };
-            let pen_delta = glyphs[mark_position - 1].advance + advances[mark_position - 1];
-            placements[mark_position] = placements[mark_position - 1]
+            let mut pen_delta = 0_i64;
+            for index in previous_position..mark_position {
+                pen_delta += glyphs[index].advance + advances[index];
+            }
+            placements[mark_position] = placements[previous_position]
                 + i64::from(previous_anchor.x)
                 - i64::from(mark_anchor.x)
                 - pen_delta;
-            y_placements[mark_position] = y_placements[mark_position - 1]
+            y_placements[mark_position] = y_placements[previous_position]
                 + i64::from(previous_anchor.y)
                 - i64::from(mark_anchor.y);
             *adjusted = true;
@@ -2444,9 +2765,16 @@ fn shape_segment(
             let Some(lookup) = gpos.pair_lookup(lookup_index) else {
                 continue;
             };
-            for position in 0..count - 1 {
+            let filter = LookupFilter::new(gpos.gdef.as_ref(), lookup.flags);
+            for position in 0..count {
+                if filter.ignores(glyphs[position].id) {
+                    continue;
+                }
+                let Some(next) = next_visible(&glyphs, filter, position + 1) else {
+                    continue;
+                };
                 let first = glyphs[position].id;
-                let second = glyphs[position + 1].id;
+                let second = glyphs[next].id;
                 for subtable in &lookup.subtables {
                     let Some(adjust) = subtable.adjust(first, second) else {
                         continue;
@@ -2454,8 +2782,8 @@ fn shape_segment(
                     if !adjust.is_zero() {
                         placements[position] += i64::from(adjust.first_x_placement);
                         advances[position] += i64::from(adjust.first_x_advance);
-                        placements[position + 1] += i64::from(adjust.second_x_placement);
-                        advances[position + 1] += i64::from(adjust.second_x_advance);
+                        placements[next] += i64::from(adjust.second_x_placement);
+                        advances[next] += i64::from(adjust.second_x_advance);
                     }
                     break;
                 }
@@ -2472,6 +2800,7 @@ fn shape_segment(
             };
             apply_mark_base(
                 lookup,
+                gpos.gdef.as_ref(),
                 &glyphs,
                 &mut placements,
                 &mut y_placements,
@@ -2490,6 +2819,7 @@ fn shape_segment(
             };
             apply_mark_mark(
                 lookup,
+                gpos.gdef.as_ref(),
                 &glyphs,
                 &mut placements,
                 &mut y_placements,
@@ -2557,10 +2887,12 @@ impl Font<'_> {
         };
         lookups.iter().any(|&index| {
             gpos.mark_lookup(index).is_some_and(|lookup| {
-                lookup
-                    .subtables
-                    .iter()
-                    .any(|subtable| subtable.attachment(base_glyph.id, mark_glyph.id).is_some())
+                let filter = LookupFilter::new(gpos.gdef.as_ref(), lookup.flags);
+                !filter.ignores(mark_glyph.id)
+                    && lookup
+                        .subtables
+                        .iter()
+                        .any(|subtable| subtable.attachment(base_glyph.id, mark_glyph.id).is_some())
             })
         })
     }
@@ -3500,13 +3832,14 @@ mod tests {
                 combining_class: 0,
             },
         ];
-        let (records, input_len) = match_contextual(&contextual2, &glyphs, 0).unwrap();
-        assert_eq!(input_len, 2);
+        let filter = LookupFilter::new(None, LookupFlags::default());
+        let (records, positions) = match_contextual(&contextual2, &glyphs, 0, filter).unwrap();
+        assert_eq!(positions, vec![0, 1]);
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].lookup_index, 1);
         let contextual3 = parse_contextual_subtable(&contextual_format3_subtable(), 0, 10).unwrap();
-        let (records, input_len) = match_contextual(&contextual3, &glyphs, 0).unwrap();
-        assert_eq!(input_len, 2);
+        let (records, positions) = match_contextual(&contextual3, &glyphs, 0, filter).unwrap();
+        assert_eq!(positions, vec![0, 1]);
         assert_eq!(records[0].sequence_index, 1);
         assert_eq!(records[0].lookup_index, 2);
 
@@ -3531,12 +3864,12 @@ mod tests {
             },
         ];
         let chaining1 = parse_chaining_subtable(&chaining_format1_subtable(), 0, 10).unwrap();
-        let (records, input_len) = match_chaining(&chaining1, &chaining_glyphs, 1).unwrap();
-        assert_eq!(input_len, 2);
+        let (records, positions) = match_chaining(&chaining1, &chaining_glyphs, 1, filter).unwrap();
+        assert_eq!(positions, vec![1, 2]);
         assert_eq!(records[0].lookup_index, 3);
         let chaining2 = parse_chaining_subtable(&chaining_format2_subtable(), 0, 10).unwrap();
-        let (records, input_len) = match_chaining(&chaining2, &chaining_glyphs, 1).unwrap();
-        assert_eq!(input_len, 2);
+        let (records, positions) = match_chaining(&chaining2, &chaining_glyphs, 1, filter).unwrap();
+        assert_eq!(positions, vec![1, 2]);
         assert_eq!(records[0].lookup_index, 4);
     }
 
@@ -3678,21 +4011,26 @@ mod tests {
             },
         };
         let gsub = GsubData {
+            gdef: None,
             scripts: vec![ScriptLookups {
                 tag: *b"latn",
                 lookups: vec![0, 1, 2, 3],
             }],
             lookups: vec![
                 Some(GsubLookup {
+                    flags: LookupFlags::default(),
                     subtables: vec![GsubSubtable::Single(single)],
                 }),
                 Some(GsubLookup {
+                    flags: LookupFlags::default(),
                     subtables: vec![GsubSubtable::Multiple(multiple)],
                 }),
                 Some(GsubLookup {
+                    flags: LookupFlags::default(),
                     subtables: vec![GsubSubtable::Contextual(contextual2)],
                 }),
                 Some(GsubLookup {
+                    flags: LookupFlags::default(),
                     subtables: vec![GsubSubtable::Contextual(contextual3)],
                 }),
             ],
@@ -3771,18 +4109,22 @@ mod tests {
             },
         };
         let gsub = GsubData {
+            gdef: None,
             scripts: vec![ScriptLookups {
                 tag: *b"latn",
                 lookups: vec![0, 1, 2],
             }],
             lookups: vec![
                 Some(GsubLookup {
+                    flags: LookupFlags::default(),
                     subtables: vec![GsubSubtable::Single(single)],
                 }),
                 Some(GsubLookup {
+                    flags: LookupFlags::default(),
                     subtables: vec![GsubSubtable::Chaining(chaining1)],
                 }),
                 Some(GsubLookup {
+                    flags: LookupFlags::default(),
                     subtables: vec![GsubSubtable::Chaining(chaining2)],
                 }),
             ],
@@ -3802,5 +4144,405 @@ mod tests {
                 vec![id_a, id_c, id_d, id_e]
             );
         }
+    }
+
+    #[test]
+    fn gdef_table_parsing_reads_classes_sets_and_rejects_malformed_data() {
+        let mut glyph_classes = Vec::new();
+        push_u16(&mut glyph_classes, 2);
+        push_u16(&mut glyph_classes, 2);
+        for (start, end, class) in [(2_u16, 4_u16, 1_u16), (5, 6, 3)] {
+            push_u16(&mut glyph_classes, start);
+            push_u16(&mut glyph_classes, end);
+            push_u16(&mut glyph_classes, class);
+        }
+        let mut mark_attach = Vec::new();
+        push_u16(&mut mark_attach, 2);
+        push_u16(&mut mark_attach, 1);
+        push_u16(&mut mark_attach, 5);
+        push_u16(&mut mark_attach, 5);
+        push_u16(&mut mark_attach, 2);
+        let set0 = [1_u16, 1, 5];
+        let set1 = [1_u16, 2, 6, 7];
+        let mut mark_sets = Vec::new();
+        push_u16(&mut mark_sets, 1);
+        push_u16(&mut mark_sets, 2);
+        mark_sets.extend_from_slice(&12_u32.to_be_bytes());
+        mark_sets.extend_from_slice(&18_u32.to_be_bytes());
+        for &value in set0.iter().chain(set1.iter()) {
+            push_u16(&mut mark_sets, value);
+        }
+        let glyph_offset = 14_usize;
+        let attach_offset = glyph_offset + glyph_classes.len();
+        let sets_offset = attach_offset + mark_attach.len();
+        let mut table = Vec::new();
+        push_u16(&mut table, 1);
+        push_u16(&mut table, 2);
+        push_u16(&mut table, glyph_offset as u16);
+        push_u16(&mut table, 0);
+        push_u16(&mut table, 0);
+        push_u16(&mut table, attach_offset as u16);
+        push_u16(&mut table, sets_offset as u16);
+        table.extend_from_slice(&glyph_classes);
+        table.extend_from_slice(&mark_attach);
+        table.extend_from_slice(&mark_sets);
+        let gdef = parse_gdef_table(&table).unwrap();
+        assert_eq!(gdef.glyph_class(2), 1);
+        assert_eq!(gdef.glyph_class(4), 1);
+        assert_eq!(gdef.glyph_class(5), 3);
+        assert_eq!(gdef.glyph_class(7), 0);
+        assert!(gdef.is_mark(6));
+        assert!(!gdef.is_mark(2));
+        assert_eq!(gdef.mark_attach_class(5), 2);
+        assert_eq!(gdef.mark_attach_class(6), 0);
+        assert!(gdef.mark_in_set(0, 5));
+        assert!(!gdef.mark_in_set(0, 6));
+        assert!(gdef.mark_in_set(1, 6));
+        assert!(gdef.mark_in_set(1, 7));
+        assert!(!gdef.mark_in_set(2, 5));
+
+        assert!(parse_gdef_table(&[]).is_none());
+        let mut wrong_major = table.clone();
+        wrong_major[0..2].copy_from_slice(&2_u16.to_be_bytes());
+        assert!(parse_gdef_table(&wrong_major).is_none());
+        let mut wrong_minor = table.clone();
+        wrong_minor[2..4].copy_from_slice(&4_u16.to_be_bytes());
+        assert!(parse_gdef_table(&wrong_minor).is_none());
+        let mut truncated = table[..12].to_vec();
+        truncated[2..4].copy_from_slice(&2_u16.to_be_bytes());
+        assert!(parse_gdef_table(&truncated).is_none());
+
+        let mut bad_glyph_class = table.clone();
+        let class_field = glyph_offset + 2 + 2 + 4;
+        bad_glyph_class[class_field..class_field + 2].copy_from_slice(&5_u16.to_be_bytes());
+        assert!(parse_gdef_table(&bad_glyph_class).is_none());
+        let mut bad_attach_class = table.clone();
+        let attach_class_field = attach_offset + 2 + 2 + 4;
+        bad_attach_class[attach_class_field..attach_class_field + 2]
+            .copy_from_slice(&256_u16.to_be_bytes());
+        assert!(parse_gdef_table(&bad_attach_class).is_none());
+        let mut bad_set_format = table.clone();
+        bad_set_format[sets_offset..sets_offset + 2].copy_from_slice(&2_u16.to_be_bytes());
+        assert!(parse_gdef_table(&bad_set_format).is_none());
+        let mut bad_set_offset = table.clone();
+        bad_set_offset[sets_offset + 4..sets_offset + 8].copy_from_slice(&1000_u32.to_be_bytes());
+        assert!(parse_gdef_table(&bad_set_offset).is_none());
+    }
+
+    #[test]
+    fn lookup_header_parsing_reads_mark_filtering_set() {
+        let mut header = Vec::new();
+        push_u16(&mut header, 1);
+        push_u16(&mut header, 0x00B2);
+        push_u16(&mut header, 1);
+        push_u16(&mut header, 10);
+        push_u16(&mut header, 7);
+        let (lookup_type, flags, offsets) = parse_lookup_header(&header, 0).unwrap();
+        assert_eq!(lookup_type, 1);
+        assert_eq!(flags.raw, 0x00B2);
+        assert_eq!(flags.mark_filtering_set, Some(7));
+        assert_eq!(offsets, vec![10]);
+        assert!(parse_lookup_header(&header[..8], 0).is_none());
+
+        let mut plain = Vec::new();
+        push_u16(&mut plain, 4);
+        push_u16(&mut plain, 0);
+        push_u16(&mut plain, 1);
+        push_u16(&mut plain, 10);
+        let (_, flags, offsets) = parse_lookup_header(&plain, 0).unwrap();
+        assert_eq!(flags.raw, 0);
+        assert_eq!(flags.mark_filtering_set, None);
+        assert_eq!(offsets, vec![10]);
+    }
+
+    #[test]
+    fn lookup_filters_respect_gdef_classes_sets_and_attachment_types() {
+        let gdef = GdefData {
+            glyph_classes: class_def(&[(2, 1), (3, 2), (4, 3), (5, 4), (6, 3), (7, 3)]),
+            mark_attach_classes: class_def(&[(4, 1), (6, 2), (7, 0)]),
+            mark_glyph_sets: vec![Coverage::Glyphs(vec![4]), Coverage::Glyphs(vec![6])],
+        };
+        let filter = |raw: u16, set: Option<u16>| {
+            LookupFilter::new(
+                Some(&gdef),
+                LookupFlags {
+                    raw,
+                    mark_filtering_set: set,
+                },
+            )
+        };
+        let ignore_base = filter(LOOKUP_FLAG_IGNORE_BASE_GLYPHS, None);
+        assert!(ignore_base.ignores(2));
+        assert!(!ignore_base.ignores(3));
+        assert!(!ignore_base.ignores(4));
+        assert!(!ignore_base.ignores(5));
+        assert!(!ignore_base.ignores(9));
+
+        let ignore_ligatures = filter(LOOKUP_FLAG_IGNORE_LIGATURES, None);
+        assert!(ignore_ligatures.ignores(3));
+        assert!(!ignore_ligatures.ignores(2));
+
+        let ignore_marks = filter(LOOKUP_FLAG_IGNORE_MARKS, None);
+        for glyph in [4, 6, 7] {
+            assert!(ignore_marks.ignores(glyph));
+        }
+        for glyph in [2, 3, 5, 9] {
+            assert!(!ignore_marks.ignores(glyph));
+        }
+
+        let all_ignores = filter(
+            LOOKUP_FLAG_IGNORE_BASE_GLYPHS
+                | LOOKUP_FLAG_IGNORE_LIGATURES
+                | LOOKUP_FLAG_IGNORE_MARKS,
+            None,
+        );
+        assert!(all_ignores.ignores(2));
+        assert!(all_ignores.ignores(3));
+        assert!(all_ignores.ignores(4));
+        assert!(!all_ignores.ignores(5), "component class is not skipped");
+
+        let attach_type = filter(2 << 8, None);
+        assert!(attach_type.ignores(4));
+        assert!(attach_type.ignores(7));
+        assert!(!attach_type.ignores(6));
+        assert!(!attach_type.ignores(2));
+
+        let filtering_set0 = filter(LOOKUP_FLAG_USE_MARK_FILTERING_SET, Some(0));
+        assert!(!filtering_set0.ignores(4));
+        assert!(filtering_set0.ignores(6));
+        assert!(filtering_set0.ignores(7));
+
+        let ignore_marks_supersedes = filter(
+            LOOKUP_FLAG_IGNORE_MARKS | LOOKUP_FLAG_USE_MARK_FILTERING_SET,
+            Some(0),
+        );
+        assert!(ignore_marks_supersedes.ignores(4));
+
+        let filtering_set_supersedes_type =
+            filter(LOOKUP_FLAG_USE_MARK_FILTERING_SET | (2 << 8), Some(0));
+        assert!(!filtering_set_supersedes_type.ignores(4));
+        assert!(filtering_set_supersedes_type.ignores(6));
+
+        let invalid_set = filter(LOOKUP_FLAG_USE_MARK_FILTERING_SET, Some(9));
+        for glyph in [4, 6, 7] {
+            assert!(invalid_set.ignores(glyph));
+        }
+        let missing_set = filter(LOOKUP_FLAG_USE_MARK_FILTERING_SET, None);
+        assert!(missing_set.ignores(4));
+        let no_gdef = LookupFilter::new(
+            None,
+            LookupFlags {
+                raw: 0xFFFE,
+                mark_filtering_set: Some(0),
+            },
+        );
+        assert!(!no_gdef.ignores(2));
+        assert!(!no_gdef.ignores(4));
+    }
+
+    #[test]
+    fn ligature_ignore_marks_preserves_and_groups_skipped_marks() {
+        let font = Font::parse(BUNDLED_FONT).unwrap();
+        let id_a = font.glyph('A').unwrap().id;
+        let id_b = font.glyph('B').unwrap().id;
+        let id_c = font.glyph('C').unwrap().id;
+        let mark = '\u{0301}';
+        let id_mark = font.glyph(mark).unwrap().id;
+        let gdef = GdefData {
+            glyph_classes: class_def(&[(id_a, 1), (id_b, 1), (id_c, 2), (id_mark, 3)]),
+            mark_attach_classes: ClassDef::Empty,
+            mark_glyph_sets: Vec::new(),
+        };
+        let ligature = || {
+            GsubSubtable::Ligature(LigatureSubtable {
+                coverage: Coverage::Glyphs(vec![id_a]),
+                sets: vec![vec![LigatureRule {
+                    output: id_c,
+                    components: vec![id_b],
+                }]],
+            })
+        };
+        let mut glyphs = vec![
+            test_segment(&font, 'A', 0),
+            test_segment(&font, mark, 1),
+            test_segment(&font, 'B', 3),
+        ];
+        let flagged = GsubData {
+            gdef: Some(gdef),
+            scripts: Vec::new(),
+            lookups: vec![Some(GsubLookup {
+                flags: LookupFlags {
+                    raw: LOOKUP_FLAG_IGNORE_MARKS,
+                    mark_filtering_set: None,
+                },
+                subtables: vec![ligature()],
+            })],
+        };
+        let mut adjusted = false;
+        apply_lookup(&font, &flagged, 0, &mut glyphs, &mut adjusted);
+        assert!(adjusted);
+        assert_eq!(
+            glyphs.iter().map(|glyph| glyph.id).collect::<Vec<_>>(),
+            vec![id_c, id_mark],
+            "ligature replaces the first component and keeps skipped marks grouped after it"
+        );
+        assert_eq!(
+            glyphs
+                .iter()
+                .map(|glyph| (glyph.byte_start, glyph.byte_len))
+                .collect::<Vec<_>>(),
+            vec![(0, 4), (1, 2)]
+        );
+
+        let mut glyphs = vec![
+            test_segment(&font, 'A', 0),
+            test_segment(&font, mark, 1),
+            test_segment(&font, 'B', 3),
+        ];
+        let unflagged = GsubData {
+            gdef: None,
+            scripts: Vec::new(),
+            lookups: vec![Some(GsubLookup {
+                flags: LookupFlags::default(),
+                subtables: vec![ligature()],
+            })],
+        };
+        let mut adjusted = false;
+        apply_lookup(&font, &unflagged, 0, &mut glyphs, &mut adjusted);
+        assert!(!adjusted);
+        assert_eq!(
+            glyphs.iter().map(|glyph| glyph.id).collect::<Vec<_>>(),
+            vec![id_a, id_mark, id_b]
+        );
+    }
+
+    #[test]
+    fn gdef_mark_classes_skip_uncovered_marks_and_filter_attachment() {
+        let font = Font::parse(BUNDLED_FONT).unwrap();
+        let id_q = font.glyph('q').unwrap().id;
+        let acute = '\u{0301}';
+        let cedilla = '\u{0327}';
+        let id_acute = font.glyph(acute).unwrap().id;
+        let id_cedilla = font.glyph(cedilla).unwrap().id;
+        let gdef = GdefData {
+            glyph_classes: class_def(&[(id_q, 1), (id_acute, 3), (id_cedilla, 3)]),
+            mark_attach_classes: ClassDef::Empty,
+            mark_glyph_sets: Vec::new(),
+        };
+        let lookup = |flags: LookupFlags| MarkAttachmentLookup {
+            flags,
+            subtables: vec![MarkAttachmentSubtable {
+                mark_coverage: Coverage::Glyphs(vec![id_acute]),
+                base_coverage: Coverage::Glyphs(vec![id_q]),
+                marks: vec![MarkRecord {
+                    class: 0,
+                    anchor: Anchor { x: 0, y: 0 },
+                }],
+                bases: vec![vec![Some(Anchor { x: 100, y: 200 })]],
+            }],
+        };
+        let glyphs = vec![
+            test_segment(&font, 'q', 0),
+            test_segment(&font, cedilla, 1),
+            test_segment(&font, acute, 3),
+        ];
+        let mut placements = vec![0_i64; glyphs.len()];
+        let mut y_placements = vec![0_i64; glyphs.len()];
+        let advances = vec![0_i64; glyphs.len()];
+        let mut adjusted = false;
+        apply_mark_base(
+            &lookup(LookupFlags::default()),
+            Some(&gdef),
+            &glyphs,
+            &mut placements,
+            &mut y_placements,
+            &advances,
+            &mut adjusted,
+        );
+        assert!(adjusted);
+        let pen_delta = i64::from(font.glyph('q').unwrap().advance)
+            + i64::from(font.glyph(cedilla).unwrap().advance);
+        assert_eq!(placements[2], 100 - pen_delta);
+        assert_eq!(y_placements[2], 200);
+        assert_eq!(placements[1], 0);
+
+        let filtered_gdef = GdefData {
+            glyph_classes: class_def(&[(id_q, 1), (id_acute, 3), (id_cedilla, 3)]),
+            mark_attach_classes: ClassDef::Empty,
+            mark_glyph_sets: vec![Coverage::Glyphs(vec![id_cedilla])],
+        };
+        let mut placements = vec![0_i64; glyphs.len()];
+        let mut y_placements = vec![0_i64; glyphs.len()];
+        let mut adjusted = false;
+        apply_mark_base(
+            &lookup(LookupFlags {
+                raw: LOOKUP_FLAG_USE_MARK_FILTERING_SET,
+                mark_filtering_set: Some(0),
+            }),
+            Some(&filtered_gdef),
+            &glyphs,
+            &mut placements,
+            &mut y_placements,
+            &advances,
+            &mut adjusted,
+        );
+        assert!(!adjusted);
+        assert_eq!(placements, vec![0, 0, 0]);
+        assert_eq!(y_placements, vec![0, 0, 0]);
+    }
+
+    #[test]
+    fn mark_mark_filtering_skips_ignored_marks_when_finding_previous_mark() {
+        let font = Font::parse(BUNDLED_FONT).unwrap();
+        let grave = '\u{0300}';
+        let acute = '\u{0301}';
+        let id_grave = font.glyph(grave).unwrap().id;
+        let id_acute = font.glyph(acute).unwrap().id;
+        let gdef = GdefData {
+            glyph_classes: class_def(&[
+                (font.glyph('q').unwrap().id, 1),
+                (id_grave, 3),
+                (id_acute, 3),
+            ]),
+            mark_attach_classes: ClassDef::Empty,
+            mark_glyph_sets: vec![Coverage::Glyphs(vec![id_grave])],
+        };
+        let lookup = MarkAttachmentLookup {
+            flags: LookupFlags {
+                raw: LOOKUP_FLAG_USE_MARK_FILTERING_SET,
+                mark_filtering_set: Some(0),
+            },
+            subtables: vec![MarkAttachmentSubtable {
+                mark_coverage: Coverage::Glyphs(vec![id_grave]),
+                base_coverage: Coverage::Glyphs(vec![id_grave]),
+                marks: vec![MarkRecord {
+                    class: 0,
+                    anchor: Anchor { x: 10, y: 0 },
+                }],
+                bases: vec![vec![Some(Anchor { x: 210, y: 640 })]],
+            }],
+        };
+        let glyphs = vec![
+            test_segment(&font, 'q', 0),
+            test_segment(&font, grave, 1),
+            test_segment(&font, acute, 3),
+            test_segment(&font, grave, 5),
+        ];
+        let mut placements = vec![0_i64, -50, 0, 0];
+        let mut y_placements = vec![0_i64, 700, 0, 0];
+        let advances = vec![0_i64; glyphs.len()];
+        let mut adjusted = false;
+        apply_mark_mark(
+            &lookup,
+            Some(&gdef),
+            &glyphs,
+            &mut placements,
+            &mut y_placements,
+            &advances,
+            &mut adjusted,
+        );
+        assert!(adjusted);
+        assert_eq!(placements, vec![0, -50, 0, 150]);
+        assert_eq!(y_placements, vec![0, 700, 0, 1340]);
     }
 }

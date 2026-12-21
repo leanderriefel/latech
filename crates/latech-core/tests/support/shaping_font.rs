@@ -311,6 +311,566 @@ fn simple_glyph() -> Vec<u8> {
     glyph
 }
 
+fn cmap_table_entries(entries: &[(u32, u16)]) -> Vec<u8> {
+    let mut entries = entries.to_vec();
+    entries.sort_unstable_by_key(|&(code, _)| code);
+    assert!(entries.iter().all(|&(code, _)| code < 0xFFFF));
+    let seg_count = entries.len() + 1;
+    let search_range = 2 * (1 << seg_count.ilog2());
+    let entry_selector = seg_count.ilog2();
+    let range_shift = seg_count * 2 - search_range;
+    let mut subtable = Vec::new();
+    push_u16(&mut subtable, 4);
+    push_u16(&mut subtable, 0);
+    push_u16(&mut subtable, 0);
+    push_u16(&mut subtable, seg_count as u16 * 2);
+    push_u16(&mut subtable, search_range as u16);
+    push_u16(&mut subtable, entry_selector as u16);
+    push_u16(&mut subtable, range_shift as u16);
+    for &(code, _) in &entries {
+        push_u16(&mut subtable, code as u16);
+    }
+    push_u16(&mut subtable, 0xFFFF);
+    push_u16(&mut subtable, 0);
+    for &(code, _) in &entries {
+        push_u16(&mut subtable, code as u16);
+    }
+    push_u16(&mut subtable, 0xFFFF);
+    for &(code, glyph) in &entries {
+        let delta = (i32::from(glyph) - code as i32) & 0xFFFF;
+        push_u16(&mut subtable, delta as u16);
+    }
+    push_u16(&mut subtable, 1);
+    for _ in 0..seg_count {
+        push_u16(&mut subtable, 0);
+    }
+    let length = subtable.len() as u16;
+    subtable[2..4].copy_from_slice(&be16(length));
+    let mut table = Vec::new();
+    push_u16(&mut table, 0);
+    push_u16(&mut table, 1);
+    push_u16(&mut table, 3);
+    push_u16(&mut table, 1);
+    push_u32(&mut table, 12);
+    table.extend_from_slice(&subtable);
+    table
+}
+
+fn coverage_list(glyphs: &[u16]) -> Vec<u8> {
+    let mut data = Vec::new();
+    push_u16(&mut data, 1);
+    push_u16(&mut data, glyphs.len() as u16);
+    for &glyph in glyphs {
+        push_u16(&mut data, glyph);
+    }
+    data
+}
+
+fn class_def_format2(entries: &[(u16, u16, u16)]) -> Vec<u8> {
+    let mut data = Vec::new();
+    push_u16(&mut data, 2);
+    push_u16(&mut data, entries.len() as u16);
+    for &(start, end, class) in entries {
+        push_u16(&mut data, start);
+        push_u16(&mut data, end);
+        push_u16(&mut data, class);
+    }
+    data
+}
+
+fn lookup_with_flags(
+    lookup_type: u16,
+    flags: u16,
+    mark_filtering_set: Option<u16>,
+    subtables: &[Vec<u8>],
+) -> Vec<u8> {
+    let mut data = Vec::new();
+    push_u16(&mut data, lookup_type);
+    push_u16(&mut data, flags);
+    push_u16(&mut data, subtables.len() as u16);
+    let header_size = 6 + 2 * subtables.len() + if mark_filtering_set.is_some() { 2 } else { 0 };
+    let mut offset = header_size;
+    for subtable in subtables {
+        push_u16(&mut data, offset as u16);
+        offset += subtable.len();
+    }
+    if let Some(set) = mark_filtering_set {
+        push_u16(&mut data, set);
+    }
+    for subtable in subtables {
+        data.extend_from_slice(subtable);
+    }
+    data
+}
+
+fn anchor_format1(x: i16, y: i16) -> Vec<u8> {
+    let mut data = Vec::new();
+    push_u16(&mut data, 1);
+    push_i16(&mut data, x);
+    push_i16(&mut data, y);
+    data
+}
+
+fn mark_attachment_format1(marks: &[(u16, i16, i16)], bases: &[(u16, i16, i16)]) -> Vec<u8> {
+    let mut mark_array = Vec::new();
+    push_u16(&mut mark_array, marks.len() as u16);
+    let mark_header = 2 + 4 * marks.len();
+    for (index, _) in marks.iter().enumerate() {
+        push_u16(&mut mark_array, 0);
+        push_u16(&mut mark_array, (mark_header + index * 6) as u16);
+    }
+    for &(_, x, y) in marks {
+        mark_array.extend_from_slice(&anchor_format1(x, y));
+    }
+    let mut base_array = Vec::new();
+    push_u16(&mut base_array, bases.len() as u16);
+    let base_header = 2 + 2 * bases.len();
+    for index in 0..bases.len() {
+        push_u16(&mut base_array, (base_header + index * 6) as u16);
+    }
+    for &(_, x, y) in bases {
+        base_array.extend_from_slice(&anchor_format1(x, y));
+    }
+    let mark_glyphs = marks.iter().map(|&(glyph, _, _)| glyph).collect::<Vec<_>>();
+    let base_glyphs = bases.iter().map(|&(glyph, _, _)| glyph).collect::<Vec<_>>();
+    let mark_coverage = coverage_list(&mark_glyphs);
+    let base_coverage = coverage_list(&base_glyphs);
+    let mark_coverage_offset = 12_usize;
+    let base_coverage_offset = mark_coverage_offset + mark_coverage.len();
+    let mark_array_offset = base_coverage_offset + base_coverage.len();
+    let base_array_offset = mark_array_offset + mark_array.len();
+    let mut data = Vec::new();
+    push_u16(&mut data, 1);
+    push_u16(&mut data, mark_coverage_offset as u16);
+    push_u16(&mut data, base_coverage_offset as u16);
+    push_u16(&mut data, 1);
+    push_u16(&mut data, mark_array_offset as u16);
+    push_u16(&mut data, base_array_offset as u16);
+    data.extend_from_slice(&mark_coverage);
+    data.extend_from_slice(&base_coverage);
+    data.extend_from_slice(&mark_array);
+    data.extend_from_slice(&base_array);
+    data
+}
+
+fn pair_pos_format1(first: u16, second: u16, x_advance: i16) -> Vec<u8> {
+    let mut data = Vec::new();
+    push_u16(&mut data, 1);
+    push_u16(&mut data, 12);
+    push_u16(&mut data, 0x0004);
+    push_u16(&mut data, 0);
+    push_u16(&mut data, 1);
+    push_u16(&mut data, 18);
+    data.extend_from_slice(&coverage(first));
+    push_u16(&mut data, 1);
+    push_u16(&mut data, second);
+    push_i16(&mut data, x_advance);
+    data
+}
+
+fn chaining_format3_rule(
+    backtrack: &[u16],
+    input: &[u16],
+    lookahead: &[u16],
+    records: &[(u16, u16)],
+) -> Vec<u8> {
+    let header_size =
+        10 + 2 * (backtrack.len() + input.len() + lookahead.len()) + 4 * records.len();
+    let mut data = Vec::new();
+    push_u16(&mut data, 3);
+    let mut coverage_offset = header_size;
+    push_u16(&mut data, backtrack.len() as u16);
+    for _ in backtrack {
+        push_u16(&mut data, coverage_offset as u16);
+        coverage_offset += 6;
+    }
+    push_u16(&mut data, input.len() as u16);
+    for _ in input {
+        push_u16(&mut data, coverage_offset as u16);
+        coverage_offset += 6;
+    }
+    push_u16(&mut data, lookahead.len() as u16);
+    for _ in lookahead {
+        push_u16(&mut data, coverage_offset as u16);
+        coverage_offset += 6;
+    }
+    push_u16(&mut data, records.len() as u16);
+    for &(sequence_index, lookup_index) in records {
+        push_u16(&mut data, sequence_index);
+        push_u16(&mut data, lookup_index);
+    }
+    for &glyph in backtrack.iter().chain(input).chain(lookahead) {
+        data.extend_from_slice(&coverage(glyph));
+    }
+    data
+}
+
+fn layout_table(
+    feature_tags: &[[u8; 4]],
+    feature_lookups: &[&[u16]],
+    scripts: &[[u8; 4]],
+    lookups: &[Vec<u8>],
+) -> Vec<u8> {
+    assert_eq!(feature_tags.len(), feature_lookups.len());
+    let mut features = Vec::new();
+    let feature_count = feature_tags.len();
+    push_u16(&mut features, feature_count as u16);
+    let feature_header = 2 + 6 * feature_count;
+    let mut feature_offsets = Vec::with_capacity(feature_count);
+    let mut cursor = feature_header;
+    for lookup_indices in feature_lookups {
+        feature_offsets.push(cursor);
+        cursor += 4 + 2 * lookup_indices.len();
+    }
+    for (tag, offset) in feature_tags.iter().zip(&feature_offsets) {
+        features.extend_from_slice(tag);
+        push_u16(&mut features, *offset as u16);
+    }
+    for lookup_indices in feature_lookups {
+        push_u16(&mut features, 0);
+        push_u16(&mut features, lookup_indices.len() as u16);
+        for &index in *lookup_indices {
+            push_u16(&mut features, index);
+        }
+    }
+
+    let mut script_list = Vec::new();
+    let script_count = scripts.len();
+    push_u16(&mut script_list, script_count as u16);
+    let script_header = 2 + 6 * script_count;
+    let langsys_size = 6 + 2 * feature_count;
+    let script_size = 4 + langsys_size;
+    for (index, tag) in scripts.iter().enumerate() {
+        script_list.extend_from_slice(tag);
+        push_u16(
+            &mut script_list,
+            (script_header + index * script_size) as u16,
+        );
+    }
+    for _ in scripts {
+        push_u16(&mut script_list, 4);
+        push_u16(&mut script_list, 0);
+        push_u16(&mut script_list, 0);
+        push_u16(&mut script_list, 0xFFFF);
+        push_u16(&mut script_list, feature_count as u16);
+        for feature in 0..feature_count {
+            push_u16(&mut script_list, feature as u16);
+        }
+    }
+
+    let mut lookup_list = Vec::new();
+    push_u16(&mut lookup_list, lookups.len() as u16);
+    let lookup_header = 2 + 2 * lookups.len();
+    let mut lookup_offset = lookup_header;
+    for lookup in lookups {
+        push_u16(&mut lookup_list, lookup_offset as u16);
+        lookup_offset += lookup.len();
+    }
+    for lookup in lookups {
+        lookup_list.extend_from_slice(lookup);
+    }
+
+    let mut table = Vec::new();
+    push_u32(&mut table, 0x0001_0000);
+    let script_offset = 10_usize;
+    let feature_offset = script_offset + script_list.len();
+    let lookup_offset = feature_offset + features.len();
+    push_u16(&mut table, script_offset as u16);
+    push_u16(&mut table, feature_offset as u16);
+    push_u16(&mut table, lookup_offset as u16);
+    table.extend_from_slice(&script_list);
+    table.extend_from_slice(&features);
+    table.extend_from_slice(&lookup_list);
+    table
+}
+
+fn gdef_table() -> Vec<u8> {
+    let glyph_classes = class_def_format2(&[
+        (2, 7, 1),
+        (8, 8, 4),
+        (9, 9, 2),
+        (10, 11, 1),
+        (12, 12, 2),
+        (13, 18, 3),
+    ]);
+    let mark_attach_classes = class_def_format2(&[
+        (13, 13, 1),
+        (14, 14, 2),
+        (15, 15, 3),
+        (16, 16, 1),
+        (17, 17, 2),
+        (18, 18, 3),
+    ]);
+    let set0 = coverage_list(&[13, 16]);
+    let set1 = coverage_list(&[14, 15]);
+    let mut mark_glyph_sets = Vec::new();
+    push_u16(&mut mark_glyph_sets, 1);
+    push_u16(&mut mark_glyph_sets, 2);
+    mark_glyph_sets.extend_from_slice(&12_u32.to_be_bytes());
+    mark_glyph_sets.extend_from_slice(&((12 + set0.len()) as u32).to_be_bytes());
+    mark_glyph_sets.extend_from_slice(&set0);
+    mark_glyph_sets.extend_from_slice(&set1);
+
+    let header_size = 14_usize;
+    let glyph_class_offset = header_size;
+    let mark_attach_offset = glyph_class_offset + glyph_classes.len();
+    let mark_glyph_sets_offset = mark_attach_offset + mark_attach_classes.len();
+    let mut data = Vec::new();
+    push_u16(&mut data, 1);
+    push_u16(&mut data, 2);
+    push_u16(&mut data, glyph_class_offset as u16);
+    push_u16(&mut data, 0);
+    push_u16(&mut data, 0);
+    push_u16(&mut data, mark_attach_offset as u16);
+    push_u16(&mut data, mark_glyph_sets_offset as u16);
+    data.extend_from_slice(&glyph_classes);
+    data.extend_from_slice(&mark_attach_classes);
+    data.extend_from_slice(&mark_glyph_sets);
+    data
+}
+
+fn gdef_gsub_table() -> Vec<u8> {
+    let lookups = [
+        lookup_with_flags(
+            4,
+            0x0008,
+            None,
+            &[ligature_format1(2, 3, 9), ligature_format1(4, 5, 12)],
+        ),
+        lookup_with_flags(4, 0, None, &[ligature_format1(6, 7, 12)]),
+        lookup_with_flags(1, 0x0008, None, &[single_format1(18, -5)]),
+        lookup_with_flags(
+            1,
+            0x0100,
+            None,
+            &[single_format1(13, 2), single_format1(14, 3)],
+        ),
+        lookup_with_flags(
+            1,
+            0x0010,
+            Some(0),
+            &[single_format1(16, 1), single_format1(18, -4)],
+        ),
+        lookup_with_flags(
+            6,
+            0x0008,
+            None,
+            &[chaining_format3_rule(&[], &[2], &[4], &[(0, 8)])],
+        ),
+        lookup_with_flags(
+            6,
+            0x0004,
+            None,
+            &[chaining_format3_rule(&[], &[3], &[5], &[(0, 9)])],
+        ),
+        lookup_with_flags(
+            6,
+            0x0002,
+            None,
+            &[chaining_format3_rule(&[], &[8], &[8], &[(0, 10)])],
+        ),
+        lookup_with_flags(1, 0, None, &[single_format1(2, 8)]),
+        lookup_with_flags(1, 0, None, &[single_format1(3, 8)]),
+        lookup_with_flags(1, 0, None, &[single_format1(8, 2)]),
+    ];
+    layout_table(
+        &[*b"calt", *b"ccmp", *b"liga"],
+        &[&[5, 6, 7], &[2, 3, 4], &[0, 1]],
+        &[*b"DFLT", *b"latn"],
+        &lookups,
+    )
+}
+
+fn gdef_gpos_table() -> Vec<u8> {
+    let marks = [
+        (13, 0, 0),
+        (14, 10, 0),
+        (15, 20, 0),
+        (16, 30, 0),
+        (17, 40, 0),
+        (18, 50, 0),
+    ];
+    let bases = [
+        (2, 300, 700),
+        (3, 280, 650),
+        (4, 300, 660),
+        (5, 300, 680),
+        (9, 450, 720),
+        (10, 260, 690),
+        (11, 270, 695),
+        (12, 400, 710),
+    ];
+    let lookups = [
+        lookup_with_flags(2, 0x0008, None, &[pair_pos_format1(5, 4, -100)]),
+        lookup_with_flags(2, 0, None, &[pair_pos_format1(6, 5, -60)]),
+        lookup_with_flags(4, 0, None, &[mark_attachment_format1(&marks, &bases)]),
+        lookup_with_flags(
+            4,
+            0x0010,
+            Some(1),
+            &[mark_attachment_format1(&marks, &[(6, 250, 620)])],
+        ),
+        lookup_with_flags(
+            4,
+            0x0300,
+            None,
+            &[mark_attachment_format1(&marks, &[(7, 200, 600)])],
+        ),
+        lookup_with_flags(
+            6,
+            0x0010,
+            Some(1),
+            &[mark_attachment_format1(
+                &[(14, 10, 0), (15, 20, 0)],
+                &[(14, 210, 640), (15, 220, 650)],
+            )],
+        ),
+    ];
+    layout_table(
+        &[*b"kern", *b"mark", *b"mkmk"],
+        &[&[0, 1], &[2, 3, 4], &[5]],
+        &[*b"DFLT", *b"latn"],
+        &lookups,
+    )
+}
+
+pub fn build_gdef_font() -> Vec<u8> {
+    const GLYPH_COUNT: u16 = 19;
+    let advances: [u16; 19] = [
+        500, 250, 600, 550, 620, 580, 640, 560, 500, 900, 400, 450, 700, 0, 0, 0, 0, 0, 0,
+    ];
+    let mut tables: BTreeMap<[u8; 4], Vec<u8>> = BTreeMap::new();
+    let mut head = vec![0_u8; 54];
+    put_u32(&mut head, 0, 0x0001_0000);
+    put_u32(&mut head, 12, 0x5F0F_3CF5);
+    put_u16(&mut head, 16, 0x000B);
+    put_u16(&mut head, 18, 1000);
+    for (offset, value) in [(36, 100_i16), (38, 0), (40, 500), (42, 700)] {
+        put_i16(&mut head, offset, value);
+    }
+    put_u16(&mut head, 46, 8);
+    put_i16(&mut head, 48, 2);
+    put_i16(&mut head, 50, 1);
+    tables.insert(*b"head", head);
+    let mut hhea = vec![0_u8; 36];
+    put_u32(&mut hhea, 0, 0x0001_0000);
+    put_i16(&mut hhea, 4, 800);
+    put_i16(&mut hhea, 6, -200);
+    put_i16(&mut hhea, 8, 25);
+    put_u16(&mut hhea, 10, 600);
+    put_i16(&mut hhea, 12, 100);
+    put_i16(&mut hhea, 14, 50);
+    put_i16(&mut hhea, 16, 550);
+    put_i16(&mut hhea, 18, 1);
+    put_i16(&mut hhea, 20, 0);
+    put_i16(&mut hhea, 22, 0);
+    put_i16(&mut hhea, 34, GLYPH_COUNT as i16);
+    tables.insert(*b"hhea", hhea);
+    let mut maxp = vec![0_u8; 32];
+    put_u32(&mut maxp, 0, 0x0001_0000);
+    put_u16(&mut maxp, 4, GLYPH_COUNT);
+    put_u16(&mut maxp, 6, 4);
+    put_u16(&mut maxp, 8, 1);
+    put_u16(&mut maxp, 10, 0);
+    put_u16(&mut maxp, 12, 0);
+    put_u16(&mut maxp, 14, 2);
+    tables.insert(*b"maxp", maxp);
+    let mut hmtx = Vec::new();
+    for advance in advances {
+        push_u16(&mut hmtx, advance);
+        push_i16(&mut hmtx, 100);
+    }
+    tables.insert(*b"hmtx", hmtx);
+    let mut post = vec![0_u8; 32];
+    put_u32(&mut post, 0, 0x0003_0000);
+    put_i16(&mut post, 8, -100);
+    put_i16(&mut post, 10, 50);
+    tables.insert(*b"post", post);
+    let mut os2 = vec![0_u8; 96];
+    put_u16(&mut os2, 0, 4);
+    put_u16(&mut os2, 8, 0);
+    for (offset, value) in [
+        (10, 650_i16),
+        (12, 600),
+        (14, 0),
+        (16, 75),
+        (18, 650),
+        (20, 600),
+        (22, 0),
+        (24, 350),
+        (26, 50),
+        (28, 300),
+        (68, 800),
+        (70, -200),
+        (72, 25),
+        (86, 500),
+        (88, 700),
+    ] {
+        put_i16(&mut os2, offset, value);
+    }
+    put_u16(&mut os2, 74, 900);
+    put_u16(&mut os2, 76, 250);
+    tables.insert(*b"OS/2", os2);
+    tables.insert(*b"name", name_table());
+    tables.insert(
+        *b"cmap",
+        cmap_table_entries(&[
+            (0x0020, 1),
+            (0x0042, 6),
+            (0x0043, 8),
+            (0x0044, 7),
+            (0x004C, 9),
+            (0x0056, 4),
+            (0x0057, 5),
+            (0x0058, 2),
+            (0x0059, 3),
+            (0x0300, 14),
+            (0x0301, 13),
+            (0x0302, 17),
+            (0x0303, 18),
+            (0x0308, 16),
+            (0x0327, 15),
+        ]),
+    );
+    let glyph = simple_glyph();
+    let mut glyf = Vec::new();
+    let mut loca = Vec::new();
+    push_u32(&mut loca, 0);
+    for _ in 0..GLYPH_COUNT {
+        glyf.extend_from_slice(&glyph);
+        push_u32(&mut loca, glyf.len() as u32);
+    }
+    tables.insert(*b"glyf", glyf);
+    tables.insert(*b"loca", loca);
+    tables.insert(*b"GDEF", gdef_table());
+    tables.insert(*b"GSUB", gdef_gsub_table());
+    tables.insert(*b"GPOS", gdef_gpos_table());
+
+    let count = tables.len() as u16;
+    let entry_selector = count.ilog2() as u16;
+    let search_range = 16 << entry_selector;
+    let mut output = Vec::new();
+    push_u32(&mut output, 0x0001_0000);
+    push_u16(&mut output, count);
+    push_u16(&mut output, search_range);
+    push_u16(&mut output, entry_selector);
+    push_u16(&mut output, 16 * count - search_range);
+    let directory_size = 12 + 16 * tables.len();
+    output.resize(directory_size, 0);
+    for (index, (tag, data)) in tables.iter().enumerate() {
+        let offset = output.len() as u32;
+        let record = 12 + 16 * index;
+        output[record..record + 4].copy_from_slice(tag);
+        output[record + 8..record + 12].copy_from_slice(&be32(offset));
+        output[record + 12..record + 16].copy_from_slice(&be32(data.len() as u32));
+        output.extend_from_slice(data);
+        while output.len() % 4 != 0 {
+            output.push(0);
+        }
+    }
+    output
+}
+
 pub fn build_gsub_font() -> Vec<u8> {
     const GLYPH_COUNT: u16 = 28;
     let advances: [u16; 28] = [

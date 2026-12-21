@@ -77,22 +77,38 @@ tables. Horizontal GPOS `kern` PairPos format 1 and format 2 adjustments
 MarkBasePos format 1 mark-to-base attachment (including extension lookup type
 9 wrapping lookup type 4) and GPOS `mkmk` MarkMarkPos format 1 mark-to-mark
 attachment (including extension lookup type 9 wrapping lookup type 6) follow
-when the font provides those tables. Substituted glyphs use their original CFF
-outlines and `hmtx` advances; ligature and multiple-substitution PDF glyph codes
-map to their source text, with multi-scalar ToUnicode destinations for ligatures
-and bounded `/ActualText` spans for multiple-substitution clusters and
-alias-bearing CFF1 documents. The CFF1 fixture has no GPOS `mark` or `mkmk`
-feature, so combining marks still fail there. Other GSUB features and lookup
-types, nonzero lookup flags, GDEF mark classes and ligature-component mark
-grouping, cursive attachment, language-specific LangSys records, device tables,
-vertical positioning, bidi, variation selectors, the remaining GPOS features
-and OpenType MATH typography are separate work. Ligature rules are capped at 32
-components and 65,536 rules; matches spanning more than 64 source bytes are
-ignored. Multiple substitution allows 32 outputs per glyph, alternate sets 64
-glyphs, 65,536 substitution rules and total outputs, 32-glyph
-contextual/chaining sequences, 64 lookup records and 8 nested contextual
-lookup levels. Mark attachment parsing caps mark classes at 256 and anchor
-matrices at 1,000,000 entries. See [article text](ARTICLE.md#documents-and-text).
+when the font provides those tables. GDEF version 1.0–1.3 GlyphClassDef
+(base, ligature, mark and component classes), MarkAttachClassDef and
+MarkGlyphSetsDef supply glyph properties, and GSUB/GPOS lookup flags honor
+`IgnoreBaseGlyphs`, `IgnoreLigatures`, `IgnoreMarks`, `UseMarkFilteringSet` and
+`MarkAttachmentType`; `IgnoreMarks` supersedes mark filtering sets, which
+supersede mark attachment types. Ignored glyphs are skipped while matching
+ligature components, contextual/chaining context, pair neighbors and mark
+attachment searches. Marks skipped by a ligature lookup retain their source
+ranges after the ligature glyph and can be anchored by mark positioning; GDEF
+mark-class glyphs are skipped while searching for mark bases. Component class
+4 is not skipped by the ignore flags, and the `RightToLeft` flag is accepted
+and ignored outside cursive attachment. Substituted glyphs use their original
+CFF outlines and `hmtx` advances; ligature and multiple-substitution PDF glyph
+codes map to their source text, with multi-scalar ToUnicode destinations for
+ligatures and bounded `/ActualText` spans for multiple-substitution clusters and
+alias-bearing CFF1 documents. The CFF1 fixture has no GDEF table and no GPOS
+`mark` or `mkmk` feature, so combining marks still fail there. Other GSUB
+features and lookup types (including reverse chaining type 8), cursive
+attachment, language-specific LangSys records, device tables, vertical
+positioning, bidi, variation selectors, the remaining GPOS lookup types and
+features (including MarkLigPos) and OpenType MATH typography are separate work.
+Ligature rules are capped at 32 components and 65,536 rules; matches spanning
+more than 64 source bytes are ignored. Multiple substitution allows 32 outputs
+per glyph, alternate sets 64 glyphs, 65,536 substitution rules and total
+outputs, 32-glyph contextual/chaining sequences, 64 lookup records and 8
+nested contextual lookup levels. Mark attachment parsing caps mark classes at
+256 and anchor matrices at 1,000,000 entries; GDEF parsing caps mark glyph sets
+at 4,096 and total glyph entries across sets at 1,000,000. Malformed GSUB, GPOS
+or GDEF data is ignored (malformed GDEF leaves classes and mark sets
+unavailable); reserved lookup-flag bits are ignored, and a missing or
+out-of-range mark filtering set ignores marks for that lookup. See [article
+text](ARTICLE.md#documents-and-text).
 
 ## PDF embedding
 
@@ -147,9 +163,9 @@ does not add general GSUB shaping, cursive attachment, bidi or
 OpenType MATH typography; article layout supplies canonical combining-class
 ordering for accepted U+0300–036F marks, bounded default-feature GSUB
 substitutions (single, multiple, alternate, ligature and contextual/chaining),
-GPOS pair kerning, GPOS mark-to-base and GPOS mark-to-mark positioning
-described above, mapping substituted glyph IDs to their original outlines and
-advances.
+GDEF glyph/mark classes and lookup flags, GPOS pair kerning, GPOS mark-to-base
+and GPOS mark-to-mark positioning described above, mapping substituted glyph IDs
+to their original outlines and advances.
 
 The unchanged, licensed Latin Modern fixture and original interpreter controls
 run locally through ignored manual harnesses; the existing workspace tests are
