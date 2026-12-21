@@ -28,6 +28,11 @@ EXPL3_PLAIN_ERROR = "! expl3 Error: Loading attempted inside a group!."
 LATEX2E_ENVIRONMENT = {"max_print_line": "9999", "error_line": "79", "half_error_line": "50",
                        "SOURCE_DATE_EPOCH": "1463734800", "FORCE_SOURCE_DATE": "1",
                        "openout_any": "p"}
+LATEX2E_METRICS = (
+    "public/cm", "public/latex-fonts", "public/knuth-lib",
+    "public/amsfonts/cmextra", "public/amsfonts/dummy",
+    "public/amsfonts/euler", "jknappen/ec",
+)
 
 
 class Latex2eCase(NamedTuple):
@@ -623,6 +628,22 @@ LATEX2E_SUITES = {
             typeset=True, compare_final_pass=True),
         "github-0528.lvt": Latex2eCase(
             ("my{file}$with~sp&cials.tex#", "github-0528.aux"), typeset=True),
+        "github-0577.lvt": Latex2eCase(("github-0577.sty",), diagnostics=True),
+        "tlb0084.lvt": Latex2eCase(
+            ("tlb0084.aux",), typeset=True, compare_final_pass=True),
+        "tl2e2.lvt": Latex2eCase(
+            ("tl2e2.aux",), typeset=True, diagnostics=True, compare_final_pass=True),
+        "tnfss2.lvt": Latex2eCase(
+            ("tnfss2.aux",), typeset=True, diagnostics=True),
+        "tlb-syntonly-001.lvt": Latex2eCase(
+            ("tlb-syntonly-001.aux",), typeset=True, compare_final_pass=True),
+        "vlatex03.lvt": Latex2eCase(
+            ("vlatex03.aux", "vlatex03.idx"), typeset=True, compare_final_pass=True),
+        "vlatex06.lvt": Latex2eCase(
+            ("vlatex06.aux", "vlatex06.toc"), typeset=True,
+            diagnostics=True, compare_final_pass=True),
+        "vtl2e03.lvt": Latex2eCase(
+            ("vtl2e03.aux", "vtl2e03.idx"), typeset=True, compare_final_pass=True),
     }, support_trees=(("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
                        ("base/testfiles/helpers", ("*",)))),
     "l3build-latex2e-base-TU": Latex2eSuite("base", {
@@ -924,6 +945,7 @@ LATEX2E_SUITES = {
         "m3str-convert002.lvt": Latex2eCase(diagnostics=True),
         "m3keys008.lvt": Latex2eCase(diagnostics=True),
         "m3show002.lvt": Latex2eCase(diagnostics=True),
+        "m3compare001.lvt": Latex2eCase(diagnostics=True),
     }, upstream="latex3", checkruns=1),
     "l3build-latex2e-tools": Latex2eSuite("required/tools", {
         "github-0042.lvt": Latex2eCase(("github-0042.aux",), typeset=True),
@@ -977,6 +999,8 @@ LATEX2E_SUITES = {
         "github-1128.lvt": Latex2eCase(("github-1128.aux",), typeset=True, pdf_output=True),
         "github-1245.lvt": Latex2eCase(("github-1245.aux",), typeset=True, pdf_output=True),
         "tlb4159.lvt": Latex2eCase(("tlb4159.aux",), typeset=True, compare_final_pass=True),
+        "github-1002.lvt": Latex2eCase(
+            ("github-1002.aux",), typeset=True, pdf_output=True),
     }, TOOLS_PACKAGE, checkruns=3, testfiles="testfiles", support_trees=(
         ("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
         ("required/tools/testfiles/support", ("**/*",)))),
@@ -2311,8 +2335,7 @@ def execute_l3build_latex2e(case, args, directory, result, latex_runtimes):
     if not all(path and Path(path).is_file() for path in programs.values()):
         return dict(result, status="SKIP", reason="requested TeX programs are unavailable: " + ", ".join(programs))
     programs = {name: str(Path(path).absolute()) for name, path in programs.items()}
-    metric_dirs = ("public/cm", "public/latex-fonts", "public/knuth-lib",
-                   "public/amsfonts/cmextra", "jknappen/ec")
+    metric_dirs = LATEX2E_METRICS
     if review.pdf_output:
         metric_dirs += ("public/pdftex",)
     if suite.package:

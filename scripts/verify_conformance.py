@@ -604,7 +604,7 @@ class RunnerContracts(unittest.TestCase):
                         self.assertEqual(pdf_config_trees[0].get("patterns"), ["pdftexconfig.tex"])
                         self.assertEqual(pdf_config_trees[0].get("files"), 1)
                     reviewed += 1
-        self.assertGreaterEqual(reviewed, 807)
+        self.assertGreaterEqual(reviewed, 817)
         new_latexlab_cases = {
             "required/latex-lab/testfiles/tagging-gh34.lvt": (False, ["tagging-gh34.aux"]),
             "required/latex-lab/testfiles-footnote/footnote-float-above.lvt": (False, ["footnote-float-above.aux"]),
@@ -1343,6 +1343,41 @@ class RunnerContracts(unittest.TestCase):
                                   adapter.get("managed_outputs", []),
                                   adapter["l3build"].get("compare_final_pass", False),
                                   adapter["l3build"].get("pdf_output", False)), expected)
+        new_latex2e23_cases = {
+            "base/testfiles/github-0577.lvt": (
+                False, True, ["github-0577.sty"], False, False),
+            "base/testfiles/tl2e2.lvt": (
+                True, True, ["tl2e2.aux"], True, False),
+            "base/testfiles/tlb-syntonly-001.lvt": (
+                True, False, ["tlb-syntonly-001.aux"], True, False),
+            "base/testfiles/tlb0084.lvt": (
+                True, False, ["tlb0084.aux"], True, False),
+            "base/testfiles/tnfss2.lvt": (
+                True, True, ["tnfss2.aux"], False, False),
+            "base/testfiles/vlatex03.lvt": (
+                True, False, ["vlatex03.aux", "vlatex03.idx"], True, False),
+            "base/testfiles/vlatex06.lvt": (
+                True, True, ["vlatex06.aux", "vlatex06.toc"], True, False),
+            "base/testfiles/vtl2e03.lvt": (
+                True, False, ["vtl2e03.aux", "vtl2e03.idx"], True, False),
+            "required/tools/testfiles/github-1002.lvt": (
+                True, False, ["github-1002.aux"], False, True),
+            "l3kernel/testfiles/m3compare001.lvt": (
+                False, True, [], False, False),
+        }
+        for source, expected in new_latex2e23_cases.items():
+            with self.subTest(source=source):
+                adapter = adapted[source]["adapter"]
+                self.assertEqual((adapter["l3build"].get("typeset", False),
+                                  adapter["l3build"].get("diagnostics", False),
+                                  adapter.get("managed_outputs", []),
+                                  adapter["l3build"].get("compare_final_pass", False),
+                                  adapter["l3build"].get("pdf_output", False)), expected)
+
+    def test_latex2e_metrics_include_amsfonts_dummy_and_euler(self):
+        for directory in ("public/amsfonts/cmextra", "public/amsfonts/dummy",
+                          "public/amsfonts/euler"):
+            self.assertIn(directory, runner.LATEX2E_METRICS)
 
     def test_document_tokens_cannot_be_semantic_pass(self):
         allowed = 'Space 1..2 expansion=None\nControl("par") 2..3 expansion=None\nCharacter(\'{\', BeginGroup) 3..4 expansion=None\n'
