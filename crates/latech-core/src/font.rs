@@ -364,15 +364,16 @@ fn postscript_name(data: &[u8]) -> Result<String, String> {
     Err("font has no supported PostScript name".into())
 }
 
-/// Read only composite records needed for USE_MY_METRICS. Simple contour data
-/// remains lazy; this metadata pass never allocates or decodes outline points.
-fn metric_component(data: &[u8], glyph_count: u16) -> Result<Option<u16>, String> {
+/// Read only composite records needed for USE_MY_METRICS and glyph shape.
+/// Simple contour data remains lazy; this metadata pass never decodes outline
+/// points.
+fn metric_component(data: &[u8], glyph_count: u16) -> Result<(Option<u16>, usize), String> {
     if data.is_empty() {
-        return Ok(None);
+        return Ok((None, 0));
     }
     let count = u16_at(data, 0).ok_or("truncated TrueType glyph header")? as i16;
     if count >= 0 {
-        return Ok(None);
+        return Ok((None, 0));
     }
     data.get(..10).ok_or("truncated TrueType glyph header")?;
     let mut cursor = 10;
@@ -440,7 +441,33 @@ fn metric_component(data: &[u8], glyph_count: u16) -> Result<Option<u16>, String
         data.get(cursor + 2..end)
             .ok_or("truncated composite instructions")?;
     }
-    Ok(selected)
+    Ok((selected, components))
+}
+
+fn simple_point_count(data: &[u8]) -> Result<usize, String> {
+    let contours = u16_at(data, 0).ok_or("truncated TrueType glyph header")? as i16;
+    if contours < 0 {
+        return Err("TrueType glyph is not simple".into());
+    }
+    if contours == 0 {
+        return Ok(0);
+    }
+    let count = usize::from(contours as u16);
+    let end = 10_usize
+        .checked_add(
+            count
+                .checked_mul(2)
+                .ok_or("TrueType contour range overflow")?,
+        )
+        .ok_or("TrueType contour range overflow")?;
+    let endpoints = data
+        .get(10..end)
+        .ok_or("truncated TrueType contour endpoints")?;
+    let last = u16::from_be_bytes([
+        endpoints[endpoints.len() - 2],
+        endpoints[endpoints.len() - 1],
+    ]);
+    Ok(usize::from(last) + 1)
 }
 
 fn resolve_advance(
@@ -645,12 +672,6 @@ impl<'a> Font<'a> {
                     Some(VariationRequest::Axes(axes)) => variation.resolve_axes(axes)?,
                 };
                 let normalized = variation.normalize(&coordinates);
-                if !VariationData::is_default_normalized(&normalized) && !variation.has_hvar() {
-                    return Err(
-                        "variable TrueType font without HVAR cannot select a non-default instance"
-                            .into(),
-                    );
-                }
                 (coordinates, normalized)
             }
             None => {
@@ -949,8 +970,12 @@ impl<'a> Font<'a> {
             self.advances = advances;
             return Ok(());
         }
-        if let Some(variation) = &self.variation
-            && !VariationData::is_default_normalized(&self.variation_normalized)
+        let has_hvar = self.variation.as_ref().is_some_and(VariationData::has_hvar);
+        let variation_non_default = self.variation.is_some()
+            && !VariationData::is_default_normalized(&self.variation_normalized);
+        if variation_non_default
+            && has_hvar
+            && let Some(variation) = &self.variation
         {
             let deltas = variation.advance_deltas(&self.variation_normalized, self.glyph_count)?;
             for (advance, delta) in advances.iter_mut().zip(deltas) {
@@ -961,15 +986,52 @@ impl<'a> Font<'a> {
                 *advance = varied as u16;
             }
         }
+        let derive_phantom_advances = variation_non_default && !has_hvar;
         let mut inherited = Vec::with_capacity(count);
+        let mut shapes = derive_phantom_advances.then(|| Vec::with_capacity(count));
         for id in 0..self.glyph_count {
             let data = self.glyph_data(id)?;
-            let inherited_metric = if data.is_empty() || (data.len() >= 2 && data[0] < 0x80) {
-                None
+            if let Some(shapes) = &mut shapes {
+                if data.is_empty() {
+                    inherited.push(None);
+                    shapes.push((0_usize, false));
+                } else if u16_at(data, 0).ok_or("truncated TrueType glyph header")? as i16 >= 0 {
+                    inherited.push(None);
+                    shapes.push((simple_point_count(data)?, false));
+                } else {
+                    let (metric_component, components) = metric_component(data, self.glyph_count)?;
+                    inherited.push(metric_component);
+                    shapes.push((components, true));
+                }
             } else {
-                metric_component(data, self.glyph_count)?
-            };
-            inherited.push(inherited_metric);
+                let inherited_metric = if data.is_empty() || (data.len() >= 2 && data[0] < 0x80) {
+                    None
+                } else {
+                    metric_component(data, self.glyph_count)?.0
+                };
+                inherited.push(inherited_metric);
+            }
+        }
+        if derive_phantom_advances {
+            let variation = self.variation.as_ref().expect("variable font");
+            let shapes = shapes.as_ref().expect("glyph shapes");
+            for (index, &(points, composite)) in shapes.iter().enumerate() {
+                if inherited[index].is_some() {
+                    continue;
+                }
+                let (left_delta, right_delta) = variation.phantom_deltas(
+                    &self.variation_normalized,
+                    u16::try_from(index).expect("glyph index fits u16"),
+                    points,
+                    composite,
+                )?;
+                let varied =
+                    round_metric(f64::from(advances[index]) + f64::from(right_delta - left_delta));
+                if !varied.is_finite() || !(0.0..=65535.0).contains(&varied) {
+                    return Err("variable advance width outside OpenType range".into());
+                }
+                advances[index] = varied as u16;
+            }
         }
         let mut state = vec![0_u8; count];
         let mut depths = vec![0_u8; count];

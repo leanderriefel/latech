@@ -44,6 +44,35 @@ fn font_metrics_prints_varied_vertical_metrics_and_gasp_ranges() {
 }
 
 #[test]
+fn glyph_derives_varied_advance_from_gvar_phantoms_without_hvar() {
+    let bytes = support::build_font_with_phantom_advances(false, false);
+    let stem = format!("latech-glyph-no-hvar-{}", std::process::id());
+    let font_path = std::env::temp_dir().join(format!("{stem}.ttf"));
+    let svg_path = std::env::temp_dir().join(format!("{stem}.svg"));
+    fs::write(&font_path, bytes).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_latech"))
+        .args([
+            "glyph",
+            "A",
+            "--font",
+            font_path.to_str().unwrap(),
+            "--variation",
+            "wght=700",
+            "--size",
+            "1000",
+            "-o",
+            svg_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(&font_path);
+    let _ = fs::remove_file(&svg_path);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("advance 630.000px"), "{stdout}");
+}
+
+#[test]
 fn font_metrics_prints_bundled_static_metrics_and_rejects_variations() {
     let output = Command::new(env!("CARGO_BIN_EXE_latech"))
         .arg("font-metrics")

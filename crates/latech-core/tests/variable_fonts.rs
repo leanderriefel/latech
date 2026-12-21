@@ -4,8 +4,8 @@ use latech_core::{BUNDLED_FONT, Font, GaspRange, VerticalMetrics};
 #[path = "support/variable_font.rs"]
 mod support;
 use support::{
-    build_font, build_font_with_mvar, build_font_with_vertical_mvar, disable_table, put_u16,
-    put_u32, table_range,
+    build_font, build_font_with_mvar, build_font_with_phantom_advances,
+    build_font_with_vertical_mvar, disable_table, put_u16, put_u32, table_range,
 };
 
 fn gasp_pairs(font: &Font<'_>) -> Vec<(u16, u16)> {
@@ -148,18 +148,77 @@ fn variable_font_axes_instances_outlines_and_metrics_apply_by_axis() {
 }
 
 #[test]
-fn variable_font_without_hvar_allows_only_the_default_instance() {
+fn variable_font_without_hvar_selects_instances_and_keeps_gvar_outlines() {
     let bytes = build_font(false, false);
     let font = Font::parse(&bytes).unwrap();
     assert!(font.is_variable());
     assert_eq!(font.glyph('A').unwrap().advance, 600);
+    let bold = font.with_named_instance("Bold").unwrap();
+    assert_eq!(bold.glyph('A').unwrap().advance, 600);
+    let bold_outline = bold.outline(bold.glyph('A').unwrap().id).unwrap();
+    assert_point(&bold_outline.contours[0].points[0], 106.0, -12.0);
+    assert_point(&bold_outline.contours[0].points[2], 530.0, 724.0);
+    let custom = font.with_variation(&[("wght", 700.0)]).unwrap();
+    assert_eq!(custom.glyph('A').unwrap().advance, 600);
+    assert!(font.with_variation(&[("wght", 400.0)]).is_ok());
+}
+
+#[test]
+fn variable_font_without_hvar_derives_advances_from_gvar_phantom_points() {
+    let bytes = build_font_with_phantom_advances(false, false);
+    let font = Font::parse(&bytes).unwrap();
+    assert_eq!(font.glyph('A').unwrap().advance, 600);
+    assert_eq!(font.glyph('B').unwrap().advance, 600);
+    assert_eq!(font.glyph(' ').unwrap().advance, 300);
+
+    let bold = font.with_named_instance("Bold").unwrap();
+    assert_eq!(bold.glyph('A').unwrap().advance, 630);
+    assert_eq!(bold.glyph('B').unwrap().advance, 618);
+    let outline = bold.outline(bold.glyph('A').unwrap().id).unwrap();
+    assert_point(&outline.contours[0].points[0], 106.0, -12.0);
+    assert_point(&outline.contours[0].points[2], 530.0, 724.0);
+
+    let midpoint = font.with_variation(&[("wght", 650.0)]).unwrap();
+    assert_eq!(midpoint.glyph('A').unwrap().advance, 625);
+    assert_eq!(midpoint.glyph('B').unwrap().advance, 615);
+
+    let maximum = font.with_variation(&[("wght", 900.0)]).unwrap();
+    assert_eq!(maximum.glyph('A').unwrap().advance, 650);
+    assert_eq!(maximum.glyph('B').unwrap().advance, 630);
+
+    let minimum = font.with_variation(&[("wght", 100.0)]).unwrap();
+    assert_eq!(minimum.glyph('A').unwrap().advance, 600);
+    assert_eq!(minimum.glyph('B').unwrap().advance, 600);
+
+    let mut out_of_range = build_font_with_phantom_advances(false, false);
+    let (hmtx, _) = table_range(&out_of_range, b"hmtx");
+    put_u16(&mut out_of_range, hmtx + 4, u16::MAX);
+    let font = Font::parse(&out_of_range).unwrap();
     assert!(
-        font.with_variation(&[("wght", 700.0)])
+        font.with_variation(&[("wght", 900.0)])
             .err()
             .unwrap()
-            .contains("without HVAR")
+            .contains("variable advance width outside OpenType range")
     );
-    assert!(font.with_variation(&[("wght", 400.0)]).is_ok());
+}
+
+#[test]
+fn variable_font_with_hvar_prefers_hvar_and_inherits_use_my_metrics_advances() {
+    let bytes = build_font_with_phantom_advances(true, false);
+    let font = Font::parse(&bytes).unwrap();
+    let bold = font.with_named_instance("Bold").unwrap();
+    assert_eq!(bold.glyph('A').unwrap().advance, 540);
+    assert_eq!(bold.glyph('B').unwrap().advance, 570);
+
+    let inherited = build_font_with_phantom_advances(false, true);
+    let font = Font::parse(&inherited).unwrap();
+    let bold = font.with_named_instance("Bold").unwrap();
+    assert_eq!(bold.glyph('A').unwrap().advance, 630);
+    assert_eq!(bold.glyph('B').unwrap().advance, 630);
+    let outline = bold.outline(bold.glyph('B').unwrap().id).unwrap();
+    assert_eq!(outline.contours.len(), 2);
+    assert_point(&outline.contours[0].points[0], 112.0, 0.0);
+    assert_point(&outline.contours[1].points[0], 138.0, 12.0);
 }
 
 #[test]

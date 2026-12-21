@@ -2824,9 +2824,16 @@ The supported variation profile is bounded:
 - `HVAR` uses an ItemVariationStore format 1 and optional format 0
   DeltaSetIndexMap for advance widths. Scaled advance deltas are applied to
   `hmtx`, rounded to the nearest font unit and must remain in the unsigned
-  16-bit range. Non-default instances require `HVAR`; fonts without it remain
-  usable only at their default instance. HVAR left/right side-bearing mapping
-  subtables are rejected rather than ignored.
+  16-bit range. When `HVAR` is present its advance deltas take precedence. When
+  `HVAR` is absent, non-default advances are derived from the `gvar` left and
+  right phantom-point X deltas, added to the base `hmtx` advance, rounded to
+  the nearest integer with half values toward positive infinity and validated
+  against the unsigned 16-bit range. Composite glyphs with `USE_MY_METRICS`
+  inherit the referenced component's varied advance, including recursive
+  metric inheritance and cycle checks. Variable TrueType fonts without `HVAR`
+  therefore select non-default instances using their varied outlines and
+  phantom-point advances. HVAR left/right side-bearing mapping subtables are
+  rejected rather than ignored.
 - `MVAR` uses a bounded ItemVariationStore format 1 with up to 4,096 strictly
   ordered `valueTag` records and `valueRecordSize >= 8`. Scaled deltas are
   rounded to the nearest integer with half values toward positive infinity and
@@ -2866,14 +2873,13 @@ font program.
 `glyph` and `math` render the varied design outlines directly with the native
 unhinted rasterizer. Remaining variation support is explicitly unclaimed:
 CFF2/variable CFF fonts, `VVAR`, `cvar`, `STAT`-driven selection,
-`GSUB`/`GPOS` feature variations, `avar` version 2, HVAR side-bearing maps,
-composite point-attached `gvar` deltas and fonts requiring variation without
-`HVAR`. Font-wide metrics without a supported MVAR tag remain at their default
-values; `gasp` behavior flags are exposed but the native rasterizer remains
-unhinted. TrueType hint instructions are still not executed or grid-fitted,
-and the static PDF instance also drops hinting programs and composite
-structure. General shaping, bidi, variation selectors and MATH table variation
-remain separate work.
+`GSUB`/`GPOS` feature variations, `avar` version 2, HVAR side-bearing maps and
+composite point-attached `gvar` deltas. Font-wide metrics without a supported
+MVAR tag remain at their default values; `gasp` behavior flags are exposed but
+the native rasterizer remains unhinted. TrueType hint instructions are still
+not executed or grid-fitted, and the static PDF instance also drops hinting
+programs and composite structure. General shaping, bidi, variation selectors
+and MATH table variation remain separate work.
 
 ## Geometry, publication and limits
 

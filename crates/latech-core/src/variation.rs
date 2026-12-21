@@ -2,9 +2,10 @@
 //! `MVAR`).
 //!
 //! The supported subset applies design-space coordinates to TrueType `glyf`
-//! outlines, horizontal advances, font-wide horizontal and vertical metrics and
-//! gasp ranges. CFF2, `VVAR`, `cvar`, GSUB/GPOS variation data and TrueType
-//! hinting programs remain outside this module.
+//! outlines, horizontal advances (from `HVAR` or `gvar` phantom points),
+//! font-wide horizontal and vertical metrics and gasp ranges. CFF2, `VVAR`,
+//! `cvar`, GSUB/GPOS variation data and TrueType hinting programs remain
+//! outside this module.
 
 use std::ops::Range;
 
@@ -400,6 +401,49 @@ impl<'a> VariationData<'a> {
 
     pub(crate) fn has_hvar(&self) -> bool {
         self.hvar.is_some()
+    }
+
+    /// Horizontal phantom-point deltas in design units. Phantom points follow
+    /// the glyph's outline or component points; only X deltas affect metrics.
+    pub(crate) fn phantom_deltas(
+        &self,
+        normalized: &[f32],
+        glyph_id: u16,
+        points: usize,
+        composite: bool,
+    ) -> Result<(f32, f32), String> {
+        let Some(gvar) = &self.gvar else {
+            return Ok((0.0, 0.0));
+        };
+        if Self::is_default_normalized(normalized) {
+            return Ok((0.0, 0.0));
+        }
+        // Phantom points are never interpolated by contour IUP, and their
+        // deltas do not depend on outline coordinates. Reuse the full tuple
+        // decoder with zeroed coordinates and no contours so table validation,
+        // packed-point decoding and work limits stay identical.
+        let base_x = if composite {
+            Vec::new()
+        } else {
+            vec![0.0; points]
+        };
+        let base_y = if composite {
+            Vec::new()
+        } else {
+            vec![0.0; points]
+        };
+        let glyph = GlyphVariation {
+            glyph_id,
+            points,
+            composite,
+            base_x: &base_x,
+            base_y: &base_y,
+            contours: &[],
+        };
+        let Some(deltas) = gvar.glyph_deltas(normalized, &glyph)? else {
+            return Ok((0.0, 0.0));
+        };
+        Ok((deltas.x[points], deltas.x[points + 1]))
     }
 
     pub(crate) fn metric_deltas(&self, normalized: &[f32]) -> Result<Vec<([u8; 4], f32)>, String> {

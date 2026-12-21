@@ -200,7 +200,7 @@ impl Decoder<'_, '_> {
             .glyph_by_id(id)
             .ok_or("glyph identifier outside font")?
             .advance;
-        let (_, bearing) = self.font.glyph_metrics(id)?;
+        let (base_advance, bearing) = self.font.glyph_metrics(id)?;
         let mut reader = Reader::new(data);
         let count = if data.is_empty() { 0 } else { reader.signed()? };
         let mut header = [0_i16; 4];
@@ -227,7 +227,7 @@ impl Decoder<'_, '_> {
             advance_width: f32::from(advance),
             phantom: [
                 GlyphPoint::new(left, 0.0, true),
-                GlyphPoint::new(left + f32::from(advance), 0.0, true),
+                GlyphPoint::new(left + f32::from(base_advance), 0.0, true),
                 GlyphPoint::new(0.0, top, true),
                 GlyphPoint::new(0.0, bottom, true),
             ],

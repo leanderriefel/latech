@@ -127,14 +127,15 @@ fn simple_glyph() -> Vec<u8> {
     glyph
 }
 
-fn composite_glyph() -> Vec<u8> {
+fn composite_glyph(use_my_metrics: bool) -> Vec<u8> {
     let mut glyph = Vec::new();
     glyph.extend_from_slice(&i16_bytes(-1));
     glyph.extend_from_slice(&i16_bytes(100));
     glyph.extend_from_slice(&i16_bytes(0));
     glyph.extend_from_slice(&i16_bytes(550));
     glyph.extend_from_slice(&i16_bytes(700));
-    glyph.extend_from_slice(&u16_bytes(0x0022));
+    let first_flags = 0x0022 | if use_my_metrics { 0x0200 } else { 0 };
+    glyph.extend_from_slice(&u16_bytes(first_flags));
     glyph.extend_from_slice(&u16_bytes(1));
     glyph.extend_from_slice(&[0, 0]);
     glyph.extend_from_slice(&u16_bytes(0x0002));
@@ -194,6 +195,39 @@ fn gvar_table() -> Vec<u8> {
     table.extend_from_slice(&u16_bytes(0));
     table.extend_from_slice(&[2, 1, 0, 1]);
     table.extend_from_slice(&[1, 10, 0xe2, 1, 20, 40]);
+    table
+}
+
+fn gvar_table_with_phantom_advances() -> Vec<u8> {
+    let mut table = Vec::new();
+    table.extend_from_slice(&u16_bytes(1));
+    table.extend_from_slice(&u16_bytes(0));
+    table.extend_from_slice(&u16_bytes(1));
+    table.extend_from_slice(&u16_bytes(1));
+    table.extend_from_slice(&u32_bytes(40));
+    table.extend_from_slice(&u16_bytes(4));
+    table.extend_from_slice(&u16_bytes(1));
+    table.extend_from_slice(&u32_bytes(42));
+    for offset in [0_u32, 0, 24, 48, 48] {
+        table.extend_from_slice(&u32_bytes(offset));
+    }
+    table.extend_from_slice(&i16_bytes(0x4000));
+    // Glyph 1 (A): outline points 0 and 2, plus left/right phantom X deltas.
+    table.extend_from_slice(&u16_bytes(0x8001));
+    table.extend_from_slice(&u16_bytes(8));
+    table.extend_from_slice(&u16_bytes(10));
+    table.extend_from_slice(&u16_bytes(0));
+    table.extend_from_slice(&[4, 3, 0, 2, 2, 1]);
+    table.extend_from_slice(&[3, 10, 50, 0, 50]);
+    table.extend_from_slice(&[3, 0xec, 40, 0, 0]);
+    // Glyph 2 (B): two components plus left/right phantom X deltas.
+    table.extend_from_slice(&u16_bytes(0x8001));
+    table.extend_from_slice(&u16_bytes(8));
+    table.extend_from_slice(&u16_bytes(10));
+    table.extend_from_slice(&u16_bytes(0));
+    table.extend_from_slice(&[4, 3, 0, 1, 1, 1]);
+    table.extend_from_slice(&[3, 10, 0xe2, 0, 30]);
+    table.extend_from_slice(&[3, 20, 40, 0, 0]);
     table
 }
 
@@ -345,11 +379,33 @@ pub fn build_font_with_vertical_mvar(include_hvar: bool, include_mvar: bool) -> 
     build_font_internal(include_hvar, false, include_mvar, true)
 }
 
+pub fn build_font_with_phantom_advances(include_hvar: bool, use_my_metrics: bool) -> Vec<u8> {
+    build_font_with_options(include_hvar, false, false, false, true, use_my_metrics)
+}
+
 fn build_font_internal(
     include_hvar: bool,
     side_bearing_map: bool,
     include_mvar: bool,
     include_vertical: bool,
+) -> Vec<u8> {
+    build_font_with_options(
+        include_hvar,
+        side_bearing_map,
+        include_mvar,
+        include_vertical,
+        false,
+        false,
+    )
+}
+
+fn build_font_with_options(
+    include_hvar: bool,
+    side_bearing_map: bool,
+    include_mvar: bool,
+    include_vertical: bool,
+    phantom_advances: bool,
+    use_my_metrics: bool,
 ) -> Vec<u8> {
     let mut tables: BTreeMap<[u8; 4], Vec<u8>> = BTreeMap::new();
     let mut head = vec![0_u8; 54];
@@ -426,7 +482,7 @@ fn build_font_internal(
     tables.insert(*b"name", name_table());
     tables.insert(*b"cmap", cmap_table());
     let simple = simple_glyph();
-    let composite = composite_glyph();
+    let composite = composite_glyph(use_my_metrics);
     let mut glyf = Vec::new();
     let mut loca = Vec::new();
     loca.extend_from_slice(&u32_bytes(0));
@@ -439,7 +495,14 @@ fn build_font_internal(
     tables.insert(*b"glyf", glyf);
     tables.insert(*b"loca", loca);
     tables.insert(*b"fvar", fvar_table());
-    tables.insert(*b"gvar", gvar_table());
+    tables.insert(
+        *b"gvar",
+        if phantom_advances {
+            gvar_table_with_phantom_advances()
+        } else {
+            gvar_table()
+        },
+    );
     if include_hvar {
         tables.insert(*b"HVAR", hvar_table(side_bearing_map));
     }
