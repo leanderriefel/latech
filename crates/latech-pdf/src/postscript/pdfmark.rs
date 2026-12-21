@@ -92,6 +92,7 @@ impl Vm {
             "OBJ" => Some(self.structure_define(args)?),
             "PUT" => self.structure_put(args, output.page_index)?,
             "PUTINTERVAL" => Some(self.structure_put_interval(args)?),
+            "APPEND" => Some(self.structure_append(args)?),
             _ => return Err(format!("unsupported pdfmark type /{kind}")),
         };
         if let Some((mark, bytes)) = mark {

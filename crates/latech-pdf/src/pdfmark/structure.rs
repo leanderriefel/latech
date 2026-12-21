@@ -55,6 +55,7 @@ pub(crate) enum StructureMark {
         index: usize,
         references: Vec<ObjectName>,
     },
+    Append(ObjectName, ObjectName),
     StreamData(ObjectName, Vec<u8>),
     EmbeddedFileAttributes(ObjectName, EmbeddedFileAttributes),
     EmbeddedFileData(ObjectName, AttachmentInput),
@@ -491,6 +492,15 @@ impl StructureTree {
                         *slot = Some(reference);
                     }
                 }
+            }
+            StructureMark::Append(name, reference) => {
+                let NamedObject::Array(slots) = self.target(&name, "APPEND")? else {
+                    return Err(format!("/APPEND for {name} requires an /array object"));
+                };
+                if slots.len() >= MAX_NAMESPACE_ENTRIES {
+                    return Err("pdfmark /APPEND exceeds 65536 named array entries".into());
+                }
+                slots.push(Some(reference));
             }
             StructureMark::StreamData(name, bytes) => {
                 let NamedObject::Stream(stream) = self.target(&name, "PUT")? else {

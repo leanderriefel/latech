@@ -69,6 +69,24 @@ impl Vm {
         ))
     }
 
+    pub(super) fn structure_append(&self, args: &[Value]) -> Result<(PdfMark, usize), String> {
+        let [target, value] = args else {
+            return Err("/APPEND pdfmark requires a named array reference and a value".into());
+        };
+        let name = self
+            .structure_object_name(target)
+            .map_err(|error| format!("/APPEND pdfmark array target: {error}"))?;
+        let reference = self
+            .structure_object_name(value)
+            .map_err(|error| format!("/APPEND pdfmark appended value: {error}"))?;
+        let bytes = name.len() + reference.len() + 2 * size_of::<ObjectName>() + 16;
+        self.check_allocation(bytes)?;
+        Ok((
+            PdfMark::Structure(StructureMark::Append(name, reference)),
+            bytes,
+        ))
+    }
+
     pub(super) fn structure_put(
         &self,
         args: &[Value],

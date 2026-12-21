@@ -1796,7 +1796,7 @@ Object references or executable arrays inside direct values are rejected.
 Named `_objdef`/`StructParent` annotations also work for non-Link subtypes and
 emit `/StructParent`. Non-Link annotations share the generic page `/Annots`
 group before Link annotations, preserving creation order within each group.
-`/BP`/`/EP` appearance-capture procedures, `/APPEND`, and arbitrary actions
+`/BP`/`/EP` appearance-capture procedures and arbitrary actions
 remain unsupported through PostScript pdfmark; direct inline OCG/OCMD property
 dictionaries in `/BDC`, named OCG and OCMD properties, named OCG `/Usage`
 dictionaries, named `/OCProperties` and configuration dictionaries, `/OC`
@@ -1843,10 +1843,18 @@ fields listed in `/Fields`. Optional `/DR` is a resource dictionary with the
 same categories and font references as form appearance resources. Optional
 `/DA` is a string, `/NeedAppearances` a boolean, `/SigFlags` an integer from 0
 through 3 and `/Q` 0, 1 or 2. Named field arrays are populated with
-`/PUTINTERVAL`; Widget annotations, names, appearance streams and fonts are
-relocated through writer object numbering. The writer preserves `/Fields`,
-`/CO`, `/DR`, `/DA`, `/NeedAppearances`, `/SigFlags` and `/Q`, and rejects
-missing, duplicate, dangling, wrong-type and unreachable entries. PostScript
+`/PUTINTERVAL` or `/APPEND`; Widget annotations, names, appearance streams and
+fonts are relocated through writer object numbering. The writer preserves
+`/Fields`, `/CO`, `/DR`, `/DA`, `/NeedAppearances`, `/SigFlags` and `/Q`, and
+rejects missing, duplicate, dangling, wrong-type and unreachable entries.
+Named `/array` objects are declared with `/OBJ` and
+`/type /array`; `mark {array} index [ {name} ... ] /PUTINTERVAL pdfmark`
+writes one or more references at the given zero-based index and
+`mark {array} {name} /APPEND pdfmark` appends one reference at the current
+length. Both require named object references, preserve sparse
+`/PUTINTERVAL` slots for the consuming validator, and share the 65,536-entry
+named array bound. Repeating the same field with `/APPEND` is still rejected
+by AcroForm uniqueness checks. PostScript
 pdfmark does not generate field appearances or process signatures/XFA;
 appearance streams are supplied explicitly.
 
@@ -1967,7 +1975,7 @@ and the final apostrophe used by stock pdfTeX. Each payload is limited to
 A named `/Filespec` dictionary supplies `/F`, `/UF`, and `/AFRelationship
 /Supplement`. `/UF` is a PDF text string containing a bare filename. Its
 `/EF` dictionary points both names to the same embedded stream. Fill a named
-array of FileSpec references with `/PUTINTERVAL` and
+array of FileSpec references with `/PUTINTERVAL` or `/APPEND` and
 attach it with `mark {Catalog} << /AF {files} >> /PUT pdfmark`. The catalog
 keeps that order. Each attached FileSpec and stream must be complete, and
 `/AF` must resolve to a named array without empty slots or duplicate references.
@@ -2037,7 +2045,7 @@ name array, `/BaseState /ON|/OFF`, `/ON`, `/OFF` and `/Locked` reference lists,
 or named OCG arrays, `/ListMode /AllPages|/VisiblePages`, and `/AS` usage
 applications with `/Event /View|/Print|/Export`, `/OCGs` and an optional
 `/Category` array of standard usage categories. Named arrays are populated with
-`/PUTINTERVAL`. An empty named configuration dictionary is accepted. Every
+`/PUTINTERVAL` or `/APPEND`. An empty named configuration dictionary is accepted. Every
 referenced OCG must be a named `/Type /OCG` dictionary with a nonempty `/Name`,
 lists in configurations and usage applications must contain only OCGs listed
 in `/OCGs`, named configuration objects must be reachable from `/OCProperties`
