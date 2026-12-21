@@ -5,7 +5,7 @@ use super::{
     diagnostics::ErrorRecovery,
     parameters::{
         Command as ParameterCommand, PDF_ADJUST_SPACING, PDF_GEN_TO_UNICODE, PDF_PAGE_ATTR,
-        PDF_PAGE_RESOURCES, PDF_PAGES_ATTR, PDF_PROTRUDE_CHARS,
+        PDF_PAGE_RESOURCES, PDF_PAGEBOX, PDF_PAGES_ATTR, PDF_PROTRUDE_CHARS, PDF_PX_DIMEN,
     },
 };
 use crate::{CompileError, Origin};
@@ -209,6 +209,20 @@ const PDFTEX_PAGES_ATTR: [(&str, Primitive); 1] = [(
     Primitive::Parameter(ParameterCommand::Tokens(PDF_PAGES_ATTR)),
 )];
 
+const PDFTEX_IMAGE_GEOMETRY: [(&str, Primitive); 2] = [
+    (
+        "pdfpagebox",
+        Primitive::Parameter(ParameterCommand::Integer(PDF_PAGEBOX)),
+    ),
+    (
+        "pdfpxdimen",
+        Primitive::Parameter(ParameterCommand::Measurement(
+            super::dimensions::RegisterKind::Dimen,
+            PDF_PX_DIMEN,
+        )),
+    ),
+];
+
 const PDFTEX_POSITION: [(&str, Primitive); 3] = [
     (
         super::pdf_savepos::Command::SavePos.name(),
@@ -237,7 +251,7 @@ const PDFTEX_STRING_CONVERSIONS: [(&str, Primitive); 4] = [
     ),
 ];
 
-pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 16] = [
+pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 17] = [
     &PDFTEX_COMPARISONS,
     &PDFTEX_FORMS,
     &PDFTEX_OBJECTS,
@@ -273,6 +287,7 @@ pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 16] = [
     &PDFTEX_STRING_CONVERSIONS,
     &PDFTEX_PAGES_ATTR,
     &PDFTEX_POSITION,
+    &PDFTEX_IMAGE_GEOMETRY,
 ];
 
 pub(super) fn pdftex_primitives() -> impl Iterator<Item = (&'static str, Primitive)> {

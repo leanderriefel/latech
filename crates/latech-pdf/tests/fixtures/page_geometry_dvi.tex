@@ -1,0 +1,17 @@
+% DVI dimension arithmetic for pdfTeX px units compared with reference pdfTeX.
+\catcode123=1 \catcode125=2
+\pdfoutput=0
+\pdfpagewidth=300bp \pdfpageheight=200bp
+\hoffset=5bp \voffset=7bp
+\immediate\openout0=page_geometry_dvi.aux
+\immediate\write0{INIT=\the\pdfpxdimen}
+\pdfpxdimen=1in \divide\pdfpxdimen by 96
+\immediate\write0{PX=\the\pdfpxdimen,\number\pdfpxdimen}
+\dimen0=1200px
+\immediate\write0{D1200=\the\dimen0}
+\immediate\write0{PB=\the\pdfpagebox}
+{\pdfpagebox=4 \immediate\write0{PB4=\the\pdfpagebox}}
+\immediate\write0{RESTORED=\the\pdfpagebox}
+\shipout\hbox{\kern 5bp\vrule width 96px height 48px depth 0pt}
+\immediate\closeout0
+\end

@@ -56,6 +56,7 @@ pub(super) const PAR_TOKEN_CONTEXT: u16 = INTEGER_BASE + 66;
 pub(super) const PDF_MAJOR_VERSION: u16 = INTEGER_BASE + 67;
 pub(super) const PDF_SUPPRESS_WARNING_DUP_DEST: u16 = INTEGER_BASE + 68;
 pub(super) const PDF_SUPPRESS_PTEX_INFO: u16 = INTEGER_BASE + 69;
+pub(super) const PDF_PAGEBOX: u16 = INTEGER_BASE + 70;
 pub(super) const DEFAULT_PK_DPI: i64 = 72;
 pub(super) const DEFAULT_PDF_DECIMAL_DIGITS: i64 = 3;
 pub(super) const DEFAULT_PDF_COMPRESS_LEVEL: i64 = 9;
@@ -70,6 +71,8 @@ pub(super) const PDF_V_ORIGIN: u16 = DIMENSION_BASE + 19;
 pub(super) const PDF_LINK_MARGIN: u16 = DIMENSION_BASE + 20;
 pub(super) const PDF_DEST_MARGIN: u16 = DIMENSION_BASE + 21;
 pub(super) const PDF_THREAD_MARGIN: u16 = DIMENSION_BASE + 22;
+pub(super) const PDF_PX_DIMEN: u16 = DIMENSION_BASE + 23;
+pub(super) const DEFAULT_PDF_PX_DIMEN: i64 = 65_782;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Command {

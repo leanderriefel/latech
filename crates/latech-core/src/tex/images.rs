@@ -1,6 +1,7 @@
 use super::boxes::BoxNode;
 use super::dimensions::MAX_DIMENSION;
 use super::parameters::PDF_IMAGE_RESOLUTION;
+use super::parameters::PDF_PAGEBOX;
 use super::pdf_objects::{Object, ShippedPdfObject};
 use super::shipout::{PendingForm, ShippedForms};
 use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexTokenKind};
@@ -347,6 +348,7 @@ impl TexEngine<'_> {
                 break;
             }
         }
+        let default_page_box = self.count_value(PDF_PAGEBOX);
         let mut requested = self.scan_image_text("image filename", origin)?;
         requested.retain(|character| character != '"');
         if requested.is_empty() || requested.contains('\0') {
@@ -375,9 +377,17 @@ impl TexEngine<'_> {
                             ))
                         })?;
                     let budget = &mut self.pdf_input_budget;
+                    let selection = match page_box {
+                        Some((selection, _)) => selection,
+                        None => pdf_page_box(default_page_box).ok_or_else(|| {
+                            error(format!(
+                                "unknown value of pagebox spec ({default_page_box})"
+                            ))
+                        })?,
+                    };
                     let request = PageRequest {
                         number,
-                        page_box: page_box.map(|(selection, _)| selection).unwrap_or_default(),
+                        page_box: selection,
                         attributes,
                     };
                     let image = document
@@ -644,6 +654,17 @@ struct ImageSizes {
     width: Option<i64>,
     height: Option<i64>,
     depth: Option<i64>,
+}
+
+fn pdf_page_box(value: i64) -> Option<PageBox> {
+    match value {
+        0 | 2 => Some(PageBox::Crop),
+        1 => Some(PageBox::Media),
+        3 => Some(PageBox::Bleed),
+        4 => Some(PageBox::Trim),
+        5 => Some(PageBox::Art),
+        _ => None,
+    }
 }
 
 impl ImageSizes {

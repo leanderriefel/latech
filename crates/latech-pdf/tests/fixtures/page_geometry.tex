@@ -1,0 +1,31 @@
+% PDF inclusion page boxes and px units compared with reference pdfTeX 1.40.28.
+\catcode123=1 \catcode125=2
+\pdfoutput=1
+\pdfpagewidth=300bp \pdfpageheight=200bp
+\pdfhorigin=20bp \pdfvorigin=30bp
+\pdfcompresslevel=0 \pdfobjcompresslevel=0 \pdfdecimaldigits=3
+\immediate\openout0=page_geometry.aux
+\immediate\write0{PX=\the\pdfpxdimen,\number\pdfpxdimen}
+\pdfpxdimen=1in \divide\pdfpxdimen by 96
+\immediate\write0{PX96=\the\pdfpxdimen}
+\immediate\write0{D1200=\number\dimexpr 1200px\relax}
+\pdfpxdimen=2pt
+\immediate\write0{D7=\number\dimexpr 0.7px\relax}
+\immediate\write0{PB0=\the\pdfpagebox}
+\pdfximage {pageboxes.pdf}
+\shipout\hbox{\pdfrefximage\pdflastximage}
+\pdfpagebox=1 \pdfximage {pageboxes.pdf}
+\shipout\hbox{\pdfrefximage\pdflastximage}
+\pdfpagebox=2 \pdfximage {pageboxes.pdf}
+\shipout\hbox{\pdfrefximage\pdflastximage}
+\pdfpagebox=3 \pdfximage {pageboxes.pdf}
+\shipout\hbox{\pdfrefximage\pdflastximage}
+\pdfpagebox=4 \pdfximage {pageboxes.pdf}
+\shipout\hbox{\pdfrefximage\pdflastximage}
+\pdfpagebox=5 \pdfximage {pageboxes.pdf}
+\shipout\hbox{\pdfrefximage\pdflastximage}
+{\pdfpagebox=1 \pdfximage width 100bp height 80bp trimbox {pageboxes.pdf}
+\shipout\hbox{\pdfrefximage\pdflastximage}}
+\immediate\write0{END=\the\pdfpagebox}
+\immediate\closeout0
+\end

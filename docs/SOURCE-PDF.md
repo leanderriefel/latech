@@ -1373,6 +1373,26 @@ degrees. To size the image box, put `width`, `height`, or `depth` before the pag
 selection. `\pdflastximagepages` reads as zero before any image registration, then
 reports the source PDF's page count or 1 for a PNG or JPEG.
 
+With `--pdftex-compat` or a format captured with it, the scoped integer
+parameter `\pdfpagebox` changes the default page box used by `\pdfximage` when
+the image has no explicit box keyword. Its values match pdfTeX: 0 keeps the
+CropBox default, 1 selects MediaBox, 2 CropBox, 3 BleedBox, 4 TrimBox and 5
+ArtBox. An explicit page-box keyword overrides `\pdfpagebox`, and the image
+keeps the box selected when `\pdfximage` runs even if the parameter changes
+before shipout. Other values fail a PDF inclusion with `unknown value of
+pagebox spec (N)`; raster images ignore the default and still reject explicit
+page-box keywords. `\pdfpagebox` is separate from `\pdfpagesattr`, which sets
+the output document's page-tree dictionaries.
+
+With the same compatibility mode, the scoped dimension parameter
+`\pdfpxdimen` sets the `px` unit for dimension and glue scanning. It starts at
+65,782 scaled points (displayed as `1.00375pt`), pdfTeX's one-bp default, and is
+independent of `\pdfimageresolution` and `\pdfpkresolution`. For example,
+`\pdfpxdimen=1in \divide\pdfpxdimen by 96` makes `1200px` equal
+`59203200` scaled points (`903.36914pt`). The parameter also works in explicit
+DVI mode because it participates in ordinary TeX dimension arithmetic. Without
+pdfTeX compatibility, `px` remains an illegal unit.
+
 Native PDF mode imports the drawing commands, fonts, and transparency as a
 Form XObject. It reads unencrypted PDF 1.0 through 1.7 and PDF 2.0 with classic
 cross-reference tables or streams, including incremental updates and

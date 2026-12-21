@@ -269,6 +269,17 @@ impl TexEngine<'_> {
                 "pdflastypos",
                 Primitive::Runtime(runtime::Command::PdfLastYPos),
             );
+            self.restore_primitive(
+                "pdfpagebox",
+                Primitive::Parameter(parameters::Command::Integer(parameters::PDF_PAGEBOX)),
+            );
+            self.restore_primitive(
+                "pdfpxdimen",
+                Primitive::Parameter(parameters::Command::Measurement(
+                    dimensions::RegisterKind::Dimen,
+                    parameters::PDF_PX_DIMEN,
+                )),
+            );
         }
     }
 

@@ -5,8 +5,8 @@
 
 use super::expressions::Expression;
 use super::parameters::{
-    DEFAULT_MAG, MAG, PDF_DEST_MARGIN, PDF_H_ORIGIN, PDF_LINK_MARGIN, PDF_PAGE_HEIGHT,
-    PDF_PAGE_WIDTH, PDF_THREAD_MARGIN, PDF_V_ORIGIN,
+    DEFAULT_MAG, DEFAULT_PDF_PX_DIMEN, MAG, PDF_DEST_MARGIN, PDF_H_ORIGIN, PDF_LINK_MARGIN,
+    PDF_PAGE_HEIGHT, PDF_PAGE_WIDTH, PDF_PX_DIMEN, PDF_THREAD_MARGIN, PDF_V_ORIGIN,
 };
 use super::register_map::RegisterMap;
 use super::{
@@ -349,6 +349,7 @@ impl State {
         match self.assigned_dimension(index) {
             Some(value) => value,
             None if matches!(index, PDF_H_ORIGIN | PDF_V_ORIGIN) => DEFAULT_PDF_ORIGIN_SP,
+            None if index == PDF_PX_DIMEN => DEFAULT_PDF_PX_DIMEN,
             None => 0,
         }
     }
@@ -545,6 +546,7 @@ fn valid_format_register(kind: RegisterKind, index: u16, max_register: u16) -> b
                     | PDF_LINK_MARGIN
                     | PDF_DEST_MARGIN
                     | PDF_THREAD_MARGIN
+                    | PDF_PX_DIMEN
             ),
             RegisterKind::Skip => matches!(index, 40010 | 40011 | 40014 | 40015 | 43000..=43010),
             RegisterKind::Muskip => matches!(index, 44000..=44002),
@@ -1525,6 +1527,9 @@ impl TexEngine<'_> {
         let (numerator, denominator) = match unit {
             (Some('m'), Some('u')) if mu => return Ok(Some(coefficient.scaled())),
             (Some('p'), Some('t')) => (1, 1),
+            (Some('p'), Some('x')) if !mu && self.pdftex_compatibility_enabled() => {
+                (self.measurements.dimension(PDF_PX_DIMEN), UNITY)
+            }
             (Some('p'), Some('c')) => (12, 1),
             (Some('i'), Some('n')) => (7227, 100),
             (Some('b'), Some('p')) => (7227, 7200),

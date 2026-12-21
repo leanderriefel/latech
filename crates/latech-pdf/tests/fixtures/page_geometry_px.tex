@@ -1,0 +1,13 @@
+% PDF page and image geometry driven by pdfTeX px units.
+\catcode123=1 \catcode125=2 \pdfoutput=1
+\pdfpxdimen=1in \divide\pdfpxdimen by 96
+\pdfpagewidth=1200px \pdfpageheight=600px
+\pdfhorigin=5bp \pdfvorigin=5bp
+\pdfcompresslevel=0 \pdfobjcompresslevel=0 \pdfdecimaldigits=3
+\immediate\openout0=page_geometry_px.aux
+\immediate\write0{PX=\the\pdfpxdimen}
+\immediate\write0{D=\number\dimexpr 1200px\relax}
+\pdfximage width 300px height 200px {pageboxes.pdf}
+\shipout\hbox{\pdfrefximage\pdflastximage}
+\immediate\closeout0
+\end

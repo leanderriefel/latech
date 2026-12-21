@@ -302,15 +302,20 @@ box tag 20, and preamble page checkpoints retain it as contribution tag 4.
 The last position resets to zero for each new job. Aliases and redefinitions
 survive a dump; pdfTeX-compatible snapshots from before these opcodes add the
 bindings on load, while other older snapshots require recapture.
+Optional profile 3 opcodes 552 and 553 encode `\pdfpagebox` and `\pdfpxdimen`
+in that order. Their scoped values survive a dump, and a page-box selection
+used by `\pdfximage` is retained in saved image registrations. pdfTeX-compatible
+snapshots from before these opcodes add the bindings on load, while other older
+snapshots require recapture.
 
 When an older snapshot lacks both a primitive label and a saved binding,
 the reader adds the raw space commands, `\pdfmajorversion`,
 `\pdfsuppresswarningdupdest`, `\pdfsuppressptexinfo`, `\pdfmapfile`,
 `\pdftrailerid` and `\pdfdestmargin`. It also adds `\pdfpageref`,
-`\pdfsavepos`, `\pdflastxpos` and `\pdflastypos` under the same conditions in
-pdfTeX compatibility mode. Existing definitions and deliberate removals
-survive replay. Recapture the format to rebuild aliases made during kernel
-initialization.
+`\pdfsavepos`, `\pdflastxpos`, `\pdflastypos`, `\pdfpagebox` and
+`\pdfpxdimen` under the same conditions in pdfTeX compatibility mode. Existing
+definitions and deliberate removals survive replay. Recapture the format to
+rebuild aliases made during kernel initialization.
 
 `\pdfmatch` matches byte patterns with grouping, character classes,
 alternatives, anchors, repetitions, `icase` and `subcount`. Slot 0

@@ -23,9 +23,9 @@ use super::super::{
         Command as ParameterCommand, LAST_LINE_FIT, PDF_ADJUST_SPACING, PDF_COMPRESS_LEVEL,
         PDF_DECIMAL_DIGITS, PDF_DEST_MARGIN, PDF_GEN_TO_UNICODE, PDF_H_ORIGIN, PDF_LINK_MARGIN,
         PDF_MAJOR_VERSION, PDF_MINOR_VERSION, PDF_OBJ_COMPRESS_LEVEL, PDF_PAGE_ATTR,
-        PDF_PAGE_RESOURCES, PDF_PAGES_ATTR, PDF_PK_RESOLUTION, PDF_PROTRUDE_CHARS,
-        PDF_SUPPRESS_PTEX_INFO, PDF_SUPPRESS_WARNING_DUP_DEST, PDF_THREAD_MARGIN, PDF_V_ORIGIN,
-        PRE_DISPLAY_DIRECTION, SAVING_HYPH_CODES, SAVING_VDISCARDS, TEXXET_STATE,
+        PDF_PAGE_RESOURCES, PDF_PAGEBOX, PDF_PAGES_ATTR, PDF_PK_RESOLUTION, PDF_PROTRUDE_CHARS,
+        PDF_PX_DIMEN, PDF_SUPPRESS_PTEX_INFO, PDF_SUPPRESS_WARNING_DUP_DEST, PDF_THREAD_MARGIN,
+        PDF_V_ORIGIN, PRE_DISPLAY_DIRECTION, SAVING_HYPH_CODES, SAVING_VDISCARDS, TEXXET_STATE,
     },
     pdf_graphics::Command as PdfGraphicsCommand,
     pdf_links::Command as PdfLinkCommand,
@@ -917,4 +917,15 @@ pub(super) const CATALOGUE: &[(u32, Primitive)] = &[
     (549, Primitive::PdfSavePos(PdfSavePosCommand::SavePos)),
     (550, Primitive::Runtime(RuntimeCommand::PdfLastXPos)),
     (551, Primitive::Runtime(RuntimeCommand::PdfLastYPos)),
+    (
+        552,
+        Primitive::Parameter(ParameterCommand::Integer(PDF_PAGEBOX)),
+    ),
+    (
+        553,
+        Primitive::Parameter(ParameterCommand::Measurement(
+            RegisterKind::Dimen,
+            PDF_PX_DIMEN,
+        )),
+    ),
 ];

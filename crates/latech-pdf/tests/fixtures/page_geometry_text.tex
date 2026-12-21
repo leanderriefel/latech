@@ -1,0 +1,11 @@
+% Included PDF page selection with text for extraction parity.
+\catcode123=1 \catcode125=2
+\font\roman=cmr10 at 12pt \roman
+\pdfoutput=1
+\pdfpagewidth=300bp \pdfpageheight=200bp
+\pdfhorigin=20bp \pdfvorigin=30bp
+\pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfpagebox=3
+\pdfximage width 60bp height 40bp {pageboxes.pdf}
+\shipout\hbox{\pdfrefximage\pdflastximage\hskip 8bp Selected Box 3}
+\end
