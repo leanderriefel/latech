@@ -7,6 +7,7 @@
 mod control;
 mod expression;
 mod names;
+mod unicode;
 mod xml;
 
 use std::{
@@ -3671,7 +3672,7 @@ mod tests {
     fn unsupported_source_map_expression_is_reported_and_skipped() {
         let maps = r#"    <bcf:maps datatype="bibtex" level="user">
       <bcf:map>
-        <bcf:map_step map_field_source="title" map_match="(?=Alpha)" map_replace="X"/>
+        <bcf:map_step map_field_source="title" map_match="(?|Alpha)" map_replace="X"/>
         <bcf:map_step map_field_set="note" map_field_value="changed"/>
       </bcf:map>
     </bcf:maps>"#;

@@ -513,6 +513,133 @@ const BIB_XDATA: &str = r#"@xdata{base,
 }
 "#;
 
+const BCF_REGEX_PERL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<bcf:controlfile version="3.11" bltxversion="3.21">
+  <bcf:sourcemap>
+    <bcf:maps datatype="bibtex" level="user">
+      <bcf:map>
+        <bcf:map_step map_field_source="title" map_match="(?&lt;=The\s)(\w+)" map_replace="L($1)"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="note" map_match="The\s+(?=Quick\s+(\w+))(\w+)\s+(\w+)" map_replace="Look $3-$2-$1"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="title" map_match="(?i)inline" map_replace="Scoped"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="note" map_match="(?i:foo)\s+(\w+)\s+\1" map_replace="REPEAT($1)"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="note" map_match="\A(?'word'\w+)\s+\k'word'" map_replace="DUP($1)"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="note" map_match="(?&lt;!Bad\s)note" map_replace="NOTE"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="abstract" map_match="\A(?!Bad\b)(.+)$" map_replace="OK: $1"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="note" map_match="\Qfoo\E" map_replace="QUOTED"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="publisher" map_match="\p{Lu}\p{Ll}+" map_replace="Word"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="titleaddon" map_match="\P{L}+" map_replace="X"/>
+      </bcf:map>
+    </bcf:maps>
+  </bcf:sourcemap>
+  <bcf:datamodel>
+    <bcf:entrytypes>
+      <bcf:entrytype>article</bcf:entrytype>
+      <bcf:entrytype>book</bcf:entrytype>
+      <bcf:entrytype>misc</bcf:entrytype>
+    </bcf:entrytypes>
+    <bcf:fields>
+      <bcf:field fieldtype="list" datatype="name">author</bcf:field>
+      <bcf:field fieldtype="list" datatype="literal">publisher</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">title</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">note</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">abstract</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">titleaddon</bcf:field>
+      <bcf:field fieldtype="field" datatype="datepart">year</bcf:field>
+    </bcf:fields>
+  </bcf:datamodel>
+  <bcf:bibdata section="0">
+    <bcf:datasource type="file" datatype="bibtex" glob="false">refs.bib</bcf:datasource>
+  </bcf:bibdata>
+  <bcf:section number="0">
+    <bcf:citekey order="1" intorder="1">look</bcf:citekey>
+    <bcf:citekey order="2" intorder="2">inline</bcf:citekey>
+    <bcf:citekey order="3" intorder="3">named</bcf:citekey>
+    <bcf:citekey order="4" intorder="4">negative</bcf:citekey>
+    <bcf:citekey order="5" intorder="5">positive</bcf:citekey>
+    <bcf:citekey order="6" intorder="6">plain</bcf:citekey>
+    <bcf:citekey order="7" intorder="7">property</bcf:citekey>
+    <bcf:citekey order="8" intorder="8">literal</bcf:citekey>
+  </bcf:section>
+  <bcf:sortingtemplate name="nty">
+    <bcf:sort order="1"><bcf:sortitem order="1">author</bcf:sortitem></bcf:sort>
+  </bcf:sortingtemplate>
+  <bcf:datalist section="0" name="nty/global//global/global/global"
+    type="entry" sortingtemplatename="nty"></bcf:datalist>
+</bcf:controlfile>
+"#;
+
+const BIB_REGEX_PERL: &str = r#"@book{look,
+  author = {Alpha, Ann},
+  title = {The Quick Brown},
+  note = {The Quick Brown},
+  year = {2000}
+}
+@article{inline,
+  author = {Beta, Bob},
+  title = {Inline Case Study},
+  note = {FOO Baz Baz},
+  year = {2001}
+}
+@misc{named,
+  author = {Clark, Carol},
+  title = {Named Groups},
+  note = {echo echo rest},
+  year = {2002}
+}
+@misc{negative,
+  author = {Davis, Dan},
+  title = {Negative Lookahead},
+  note = {Bad note},
+  abstract = {Bad abstract},
+  year = {2003}
+}
+@misc{positive,
+  author = {Evans, Eve},
+  title = {Positive Lookahead},
+  note = {Good note},
+  abstract = {Good abstract},
+  year = {2004}
+}
+@misc{plain,
+  author = {Foster, Fran},
+  title = {Plain Note},
+  note = {plain note},
+  year = {2005}
+}
+@book{property,
+  author = {Green, Gina},
+  title = {Unicode Properties},
+  publisher = {Alpha Beta},
+  titleaddon = {12abc34},
+  note = {QfooE},
+  year = {2006}
+}
+@misc{literal,
+  author = {Hill, Hank},
+  title = {Literal Quote},
+  note = {foo},
+  year = {2007}
+}
+"#;
+
 struct Project(PathBuf);
 
 impl Drop for Project {
@@ -928,6 +1055,87 @@ fn biber_cli_applies_xdata_inheritance() {
     );
     assert!(gran.contains("\\field{title}{Gran Title}"), "{gran}");
     assert!(gran.contains("\\field{note}{Gran Note}"), "{gran}");
+    let blg = fs::read_to_string(project.0.join("main.blg")).unwrap();
+    assert!(!blg.contains("WARN -"), "{blg}");
+
+    let second = project.run(&["biber", "main.bcf"]);
+    assert!(second.status.success());
+    assert_eq!(
+        fs::read(project.0.join("main.bbl")).unwrap(),
+        bbl.as_bytes()
+    );
+    assert_eq!(
+        fs::read(project.0.join("main.blg")).unwrap(),
+        blg.as_bytes()
+    );
+}
+
+#[test]
+fn biber_cli_applies_perl_regex_source_map_features() {
+    let project = Project::new();
+    project.write("main.bcf", BCF_REGEX_PERL);
+    project.write("refs.bib", BIB_REGEX_PERL);
+    let first = project.run(&["biber", "main.bcf"]);
+    let stdout = String::from_utf8_lossy(&first.stdout);
+    let stderr = String::from_utf8_lossy(&first.stderr);
+    assert!(first.status.success(), "{stdout}\n{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+    let bbl = fs::read_to_string(project.0.join("main.bbl")).unwrap();
+    let block = |key: &str| {
+        let marker = format!("\\entry{{{key}}}");
+        let start = bbl
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing entry {key}: {bbl}"));
+        let rest = &bbl[start..];
+        let end = rest[marker.len()..]
+            .find("\n    \\entry{")
+            .map(|offset| marker.len() + offset + 1)
+            .unwrap_or(rest.len());
+        &rest[..end]
+    };
+    let look = block("look");
+    assert!(
+        look.contains("\\field{title}{The L(Quick) Brown}"),
+        "{look}"
+    );
+    assert!(
+        look.contains("\\field{note}{Look Brown-Quick-Brown}"),
+        "{look}"
+    );
+    let inline = block("inline");
+    assert!(
+        inline.contains("\\field{title}{Scoped Case Study}"),
+        "{inline}"
+    );
+    assert!(inline.contains("\\field{note}{REPEAT(Baz)}"), "{inline}");
+    let named = block("named");
+    assert!(named.contains("\\field{note}{DUP(echo) rest}"), "{named}");
+    let negative = block("negative");
+    assert!(
+        negative.contains("\\field{abstract}{Bad abstract}"),
+        "{negative}"
+    );
+    assert!(negative.contains("\\field{note}{Bad note}"), "{negative}");
+    let positive = block("positive");
+    assert!(
+        positive.contains("\\field{abstract}{OK: Good abstract}"),
+        "{positive}"
+    );
+    assert!(positive.contains("\\field{note}{Good NOTE}"), "{positive}");
+    let plain = block("plain");
+    assert!(plain.contains("\\field{note}{plain NOTE}"), "{plain}");
+    let property = block("property");
+    assert!(
+        property.contains("\\list{publisher}{1}{%\n        {Word Word}%"),
+        "{property}"
+    );
+    assert!(property.contains("\\field{note}{QUOTED}"), "{property}");
+    assert!(
+        property.contains("\\field{titleaddon}{XabcX}"),
+        "{property}"
+    );
+    let literal = block("literal");
+    assert!(literal.contains("\\field{note}{foo}"), "{literal}");
     let blg = fs::read_to_string(project.0.join("main.blg")).unwrap();
     assert!(!blg.contains("WARN -"), "{blg}");
 

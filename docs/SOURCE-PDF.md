@@ -867,9 +867,14 @@ standard entry-type and field source maps. BCF source-map expressions cover
 `map_match`/`map_replace`, `map_matchi`, `map_notmatch`/`map_notmatchi`,
 `map_matches`/`map_matchesi`, and capture references in `fieldvalue`. The
 bounded expression grammar supports literals, character classes, groups,
-alternation, line and string anchors, common Perl escapes, and greedy or lazy
-quantifiers; replacements support `$1`..`$9`, `$&`, `\x` escapes and case
-controls such as `\L`. Source-map actions cover `map_origfieldval`,
+alternation, anchors (including inline `m`/`s`/`x` flags), common Perl escapes
+including `\h`, `\v`, `\R` and `\N`, greedy, lazy and possessive quantifiers,
+atomic groups, positive and negative lookahead, bounded lookbehind up to 255
+characters, numeric and named backreferences, named captures, relative
+`\g{...}` references, and Unicode general-category or binary properties via
+`\p`/`\P`; `\Q` and `\E` match literal `Q`/`E` as in Biber's interpolated Perl
+patterns. Replacements support `$1`..`$9`, `$+{name}`, `$&`, `\x` escapes and
+case controls such as `\L`. Source-map actions cover `map_origfieldval`,
 `map_origfield`, `map_origentrytype`, `map_append`, `map_appendstrict`,
 `map_notfield`, and `map_entry_null`. Maps also create and clone entries with
 `map_entry_new`/`map_entry_newtype` and `map_entry_clone`, redirect field and
@@ -907,11 +912,12 @@ citekeys produce per-section warnings and `\missing{key}` nodes in the BBL, and
 sections with no resolved entries are omitted. Empty filtered datalists are
 omitted as in Biber 2.21. BCF versions other than 3.21, glob or non-BibTeX
 datasources, and unsupported source map expressions or actions are rejected or
-reported rather than silently accepted. Remaining gaps include full Perl
-regular-expression syntax, full Biber data-model features (sets, annotations,
-label/extra-date computation, Biber byte-identical hashes and Unicode
-collation), and verified coverage of styles beyond numeric/`sorting=none`.
-Arbitrary external commands remain unsupported.
+reported rather than silently accepted. Remaining gaps include Perl
+regular-expression extensions such as recursive or conditional patterns, code
+blocks, script-specific Unicode properties and `\G`, full Biber data-model
+features (sets, annotations, label/extra-date computation, Biber byte-identical
+hashes and Unicode collation), and verified coverage of styles beyond numeric/
+`sorting=none`. Arbitrary external commands remain unsupported.
 
 If TeX reports an error, bibliography processing fails, painting fails or the
 pass limit is reached, the build leaves the previous PDF and auxiliary files
