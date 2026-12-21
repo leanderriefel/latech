@@ -224,8 +224,43 @@ fn hvar_table(include_side_bearing_map: bool) -> Vec<u8> {
     table
 }
 
-fn mvar_table() -> Vec<u8> {
-    let mut records = [
+fn vhea_table() -> Vec<u8> {
+    let mut table = vec![0_u8; 36];
+    put_u32(&mut table, 0, 0x0001_0000);
+    put_i16(&mut table, 4, 900);
+    put_i16(&mut table, 6, -300);
+    put_i16(&mut table, 8, 50);
+    put_i16(&mut table, 10, 1000);
+    put_i16(&mut table, 16, 900);
+    put_i16(&mut table, 18, 1);
+    put_i16(&mut table, 20, 0);
+    put_i16(&mut table, 22, 5);
+    put_u16(&mut table, 34, 4);
+    table
+}
+
+fn vmtx_table() -> Vec<u8> {
+    let mut table = Vec::new();
+    for (advance, bearing) in [(1000_u16, 0_i16), (1000, 100), (1000, 100), (500, 0)] {
+        table.extend_from_slice(&u16_bytes(advance));
+        table.extend_from_slice(&i16_bytes(bearing));
+    }
+    table
+}
+
+fn gasp_table() -> Vec<u8> {
+    let mut table = Vec::new();
+    table.extend_from_slice(&u16_bytes(1));
+    table.extend_from_slice(&u16_bytes(3));
+    for (max_ppem, behavior) in [(10_u16, 1_u16), (20, 7), (0xffff, 15)] {
+        table.extend_from_slice(&u16_bytes(max_ppem));
+        table.extend_from_slice(&u16_bytes(behavior));
+    }
+    table
+}
+
+fn mvar_table(include_vertical: bool) -> Vec<u8> {
+    let mut records = vec![
         (*b"cpht", 40_i16),
         (*b"hcla", 30),
         (*b"hcld", 10),
@@ -249,6 +284,18 @@ fn mvar_table() -> Vec<u8> {
         (*b"unds", 5),
         (*b"xhgt", 31),
     ];
+    if include_vertical {
+        records.extend([
+            (*b"gsp0", 4),
+            (*b"gsp1", 7),
+            (*b"vasc", 60),
+            (*b"vdsc", -30),
+            (*b"vcof", -4),
+            (*b"vcrn", 1),
+            (*b"vcrs", 2),
+            (*b"vlgp", 20),
+        ]);
+    }
     records.sort_by_key(|(tag, _)| *tag);
     let store_offset = 12 + records.len() * 8;
     let mut table = Vec::new();
@@ -290,6 +337,19 @@ pub fn build_font_with_mvar(
     include_hvar: bool,
     side_bearing_map: bool,
     include_mvar: bool,
+) -> Vec<u8> {
+    build_font_internal(include_hvar, side_bearing_map, include_mvar, false)
+}
+
+pub fn build_font_with_vertical_mvar(include_hvar: bool, include_mvar: bool) -> Vec<u8> {
+    build_font_internal(include_hvar, false, include_mvar, true)
+}
+
+fn build_font_internal(
+    include_hvar: bool,
+    side_bearing_map: bool,
+    include_mvar: bool,
+    include_vertical: bool,
 ) -> Vec<u8> {
     let mut tables: BTreeMap<[u8; 4], Vec<u8>> = BTreeMap::new();
     let mut head = vec![0_u8; 54];
@@ -383,8 +443,13 @@ pub fn build_font_with_mvar(
     if include_hvar {
         tables.insert(*b"HVAR", hvar_table(side_bearing_map));
     }
+    if include_vertical {
+        tables.insert(*b"vhea", vhea_table());
+        tables.insert(*b"vmtx", vmtx_table());
+        tables.insert(*b"gasp", gasp_table());
+    }
     if include_mvar {
-        tables.insert(*b"MVAR", mvar_table());
+        tables.insert(*b"MVAR", mvar_table(include_vertical));
     }
     let count = tables.len() as u16;
     let entry_selector = count.ilog2() as u16;
@@ -418,6 +483,17 @@ pub fn table_range(data: &[u8], tag: &[u8; 4]) -> (usize, usize) {
             let offset = u32::from_be_bytes(record[8..12].try_into().unwrap()) as usize;
             let length = u32::from_be_bytes(record[12..16].try_into().unwrap()) as usize;
             return (offset, length);
+        }
+    }
+    panic!("missing table {}", String::from_utf8_lossy(tag));
+}
+
+pub fn disable_table(data: &mut [u8], tag: &[u8; 4]) {
+    let count = u16::from_be_bytes([data[4], data[5]]) as usize;
+    for record in data[12..12 + 16 * count].chunks_exact_mut(16) {
+        if &record[..4] == tag {
+            record[..4].copy_from_slice(b"zzzz");
+            return;
         }
     }
     panic!("missing table {}", String::from_utf8_lossy(tag));

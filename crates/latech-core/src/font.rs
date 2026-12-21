@@ -54,6 +54,22 @@ enum Cmap<'a> {
     Format12 { data: &'a [u8], groups: usize },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerticalMetrics {
+    pub ascender: i16,
+    pub descender: i16,
+    pub line_gap: i16,
+    pub caret_slope_rise: i16,
+    pub caret_slope_run: i16,
+    pub caret_offset: i16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GaspRange {
+    pub max_ppem: u16,
+    pub behavior: u16,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct FontMetricValues {
     ascender: i16,
@@ -91,6 +107,8 @@ pub struct Font<'a> {
     long_loca: bool,
     cff: Option<Cff<'a>>,
     vertical_metrics: Option<(&'a [u8], u16)>,
+    vertical_metric_values: Option<VerticalMetrics>,
+    gasp_ranges: Vec<GaspRange>,
     advances: Vec<u16>,
     units: u16,
     bbox: [i16; 4],
@@ -148,6 +166,47 @@ fn apply_unsigned_delta(base: u16, delta: f32, name: &str) -> Result<u16, String
         return Err(format!("variable {name} outside OpenType range"));
     }
     Ok(rounded as u16)
+}
+
+fn parse_gasp(data: &[u8]) -> Result<Vec<GaspRange>, String> {
+    if data.len() < 4 {
+        return Err("truncated gasp header".into());
+    }
+    let version = u16_at(data, 0).ok_or("truncated gasp version")?;
+    if version > 1 {
+        return Err(format!(
+            "unsupported gasp table version {version}; only 0 and 1 are supported"
+        ));
+    }
+    let count = usize::from(u16_at(data, 2).ok_or("truncated gasp range count")?);
+    if count == 0 || count > 4096 {
+        return Err("invalid gasp range count".into());
+    }
+    let end = 4_usize
+        .checked_add(count.checked_mul(4).ok_or("gasp range overflow")?)
+        .ok_or("gasp range overflow")?;
+    if end != data.len() {
+        return Err("gasp table length does not match range count".into());
+    }
+    let mut ranges = Vec::with_capacity(count);
+    let mut previous = None;
+    for index in 0..count {
+        let offset = 4 + index * 4;
+        let max_ppem = u16_at(data, offset).ok_or("truncated gasp range")?;
+        let behavior = u16_at(data, offset + 2).ok_or("truncated gasp range")?;
+        if behavior & 0xfff0 != 0 {
+            return Err("reserved gasp behavior flag".into());
+        }
+        if previous.is_some_and(|last| max_ppem <= last) {
+            return Err("gasp ranges are not strictly increasing".into());
+        }
+        previous = Some(max_ppem);
+        ranges.push(GaspRange { max_ppem, behavior });
+    }
+    if ranges.last().map(|range| range.max_ppem) != Some(u16::MAX) {
+        return Err("gasp table lacks final 0xFFFF range".into());
+    }
+    Ok(ranges)
 }
 
 pub(crate) fn optional_table_range(
@@ -549,7 +608,7 @@ impl<'a> Font<'a> {
         if metrics.len() < expected {
             return Err("truncated horizontal metrics".into());
         }
-        let vertical_metrics = match table(data, b"vhea") {
+        let (vertical_metrics, mut vertical_metric_values) = match table(data, b"vhea") {
             Ok(vhea) => {
                 let count = u16_at(vhea, 34).ok_or("truncated vertical metric count")?;
                 if count == 0 || count > glyph_count {
@@ -560,10 +619,22 @@ impl<'a> Font<'a> {
                 if metrics.len() < expected {
                     return Err("truncated vertical metrics".into());
                 }
-                Some((metrics, count))
+                let values = VerticalMetrics {
+                    ascender: i16_field(vhea, 4, "vertical ascender")?,
+                    descender: i16_field(vhea, 6, "vertical descender")?,
+                    line_gap: i16_field(vhea, 8, "vertical line gap")?,
+                    caret_slope_rise: i16_field(vhea, 18, "vertical caret slope rise")?,
+                    caret_slope_run: i16_field(vhea, 20, "vertical caret slope run")?,
+                    caret_offset: i16_field(vhea, 22, "vertical caret offset")?,
+                };
+                (Some((metrics, count)), Some(values))
             }
-            Err(message) if message == "missing TrueType vhea table" => None,
+            Err(message) if message == "missing TrueType vhea table" => (None, None),
             Err(message) => return Err(message),
+        };
+        let mut gasp_ranges = match optional_table_range(data, b"gasp")? {
+            Some(range) => parse_gasp(&data[range])?,
+            None => Vec::new(),
         };
         let variation = VariationData::parse(data, glyph_count)?;
         let (variation_coordinates, variation_normalized) = match &variation {
@@ -731,8 +802,79 @@ impl<'a> Font<'a> {
                             "underline position",
                         )?;
                     }
+                    b"vasc" => {
+                        let vertical = vertical_metric_values
+                            .as_mut()
+                            .ok_or("MVAR vertical metric variation requires a vhea table")?;
+                        vertical.ascender =
+                            apply_signed_delta(vertical.ascender, delta, "vertical ascender")?;
+                    }
+                    b"vdsc" => {
+                        let vertical = vertical_metric_values
+                            .as_mut()
+                            .ok_or("MVAR vertical metric variation requires a vhea table")?;
+                        vertical.descender =
+                            apply_signed_delta(vertical.descender, delta, "vertical descender")?;
+                    }
+                    b"vlgp" => {
+                        let vertical = vertical_metric_values
+                            .as_mut()
+                            .ok_or("MVAR vertical metric variation requires a vhea table")?;
+                        vertical.line_gap =
+                            apply_signed_delta(vertical.line_gap, delta, "vertical line gap")?;
+                    }
+                    b"vcrs" => {
+                        let vertical = vertical_metric_values
+                            .as_mut()
+                            .ok_or("MVAR vertical metric variation requires a vhea table")?;
+                        vertical.caret_slope_rise = apply_signed_delta(
+                            vertical.caret_slope_rise,
+                            delta,
+                            "vertical caret slope rise",
+                        )?;
+                    }
+                    b"vcrn" => {
+                        let vertical = vertical_metric_values
+                            .as_mut()
+                            .ok_or("MVAR vertical metric variation requires a vhea table")?;
+                        vertical.caret_slope_run = apply_signed_delta(
+                            vertical.caret_slope_run,
+                            delta,
+                            "vertical caret slope run",
+                        )?;
+                    }
+                    b"vcof" => {
+                        let vertical = vertical_metric_values
+                            .as_mut()
+                            .ok_or("MVAR vertical metric variation requires a vhea table")?;
+                        vertical.caret_offset = apply_signed_delta(
+                            vertical.caret_offset,
+                            delta,
+                            "vertical caret offset",
+                        )?;
+                    }
+                    tag if tag.len() == 4 && tag.starts_with(b"gsp") && tag[3].is_ascii_digit() => {
+                        if gasp_ranges.is_empty() {
+                            return Err("MVAR gasp variation requires a gasp table".into());
+                        }
+                        let index = usize::from(tag[3] - b'0');
+                        if index + 1 >= gasp_ranges.len() {
+                            return Err(
+                                "MVAR gasp range index must precede the final 0xFFFF range".into(),
+                            );
+                        }
+                        let range = &mut gasp_ranges[index];
+                        range.max_ppem =
+                            apply_unsigned_delta(range.max_ppem, delta, "gasp range max PPEM")?;
+                    }
                     _ => {}
                 }
+            }
+            if gasp_ranges
+                .windows(2)
+                .any(|pair| pair[0].max_ppem >= pair[1].max_ppem)
+            {
+                return Err("variable gasp ranges are not strictly increasing".into());
             }
         }
         metric_values.x_height = x_height_raw.filter(|&value| value > 0);
@@ -754,6 +896,8 @@ impl<'a> Font<'a> {
                 None
             },
             vertical_metrics,
+            vertical_metric_values,
+            gasp_ranges,
             advances: Vec::new(),
             units,
             bbox,
@@ -1109,6 +1253,14 @@ impl<'a> Font<'a> {
     }
     pub fn underline_position(&self) -> i16 {
         self.metric_values.underline_position
+    }
+    /// Varied vertical font-wide metrics from vhea, when that table is present.
+    pub fn vertical_metrics(&self) -> Option<VerticalMetrics> {
+        self.vertical_metric_values
+    }
+    /// Varied gasp ranges, including MVAR gsp0..gsp9 adjustments.
+    pub fn gasp_ranges(&self) -> &[GaspRange] {
+        &self.gasp_ranges
     }
     pub fn italic_angle(&self) -> f32 {
         self.angle

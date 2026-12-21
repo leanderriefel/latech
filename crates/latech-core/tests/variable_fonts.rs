@@ -1,9 +1,32 @@
-use latech_core::{BUNDLED_FONT, Font};
+use latech_core::{BUNDLED_FONT, Font, GaspRange, VerticalMetrics};
 
 #[allow(dead_code)]
 #[path = "support/variable_font.rs"]
 mod support;
-use support::{build_font, build_font_with_mvar, put_u16, put_u32, table_range};
+use support::{
+    build_font, build_font_with_mvar, build_font_with_vertical_mvar, disable_table, put_u16,
+    put_u32, table_range,
+};
+
+fn gasp_pairs(font: &Font<'_>) -> Vec<(u16, u16)> {
+    font.gasp_ranges()
+        .iter()
+        .map(|range| (range.max_ppem, range.behavior))
+        .collect()
+}
+
+fn mvar_record_offset(data: &[u8], tag: &[u8; 4]) -> usize {
+    let (offset, _) = table_range(data, b"MVAR");
+    let record_size = usize::from(u16::from_be_bytes([data[offset + 6], data[offset + 7]]));
+    let record_count = usize::from(u16::from_be_bytes([data[offset + 8], data[offset + 9]]));
+    for index in 0..record_count {
+        let record = offset + 12 + index * record_size;
+        if &data[record..record + 4] == tag {
+            return record;
+        }
+    }
+    panic!("missing MVAR record {}", String::from_utf8_lossy(tag));
+}
 
 fn assert_point(point: &latech_core::GlyphPoint, x: f32, y: f32) {
     assert!(
@@ -233,6 +256,191 @@ fn variable_font_mvar_adjusts_horizontal_metrics_with_fixed_point_rounding() {
     assert_eq!(clamped.strikeout_position(), 325);
     assert_eq!(clamped.underline_thickness(), 55);
     assert_eq!(clamped.underline_position(), -113);
+}
+
+#[test]
+fn variable_font_mvar_applies_vertical_metrics_and_gasp_ranges() {
+    let bytes = build_font_with_vertical_mvar(true, true);
+    let font = Font::parse(&bytes).unwrap();
+    assert_eq!(
+        font.vertical_metrics(),
+        Some(VerticalMetrics {
+            ascender: 900,
+            descender: -300,
+            line_gap: 50,
+            caret_slope_rise: 1,
+            caret_slope_run: 0,
+            caret_offset: 5,
+        })
+    );
+    assert_eq!(gasp_pairs(&font), vec![(10, 1), (20, 7), (65535, 15)]);
+
+    let bold = font.with_named_instance("Bold").unwrap();
+    assert_eq!(
+        bold.vertical_metrics(),
+        Some(VerticalMetrics {
+            ascender: 936,
+            descender: -318,
+            line_gap: 62,
+            caret_slope_rise: 2,
+            caret_slope_run: 1,
+            caret_offset: 3,
+        })
+    );
+    assert_eq!(gasp_pairs(&bold), vec![(12, 1), (24, 7), (65535, 15)]);
+
+    let midpoint = font.with_variation(&[("wght", 650.0)]).unwrap();
+    assert_eq!(
+        midpoint.vertical_metrics(),
+        Some(VerticalMetrics {
+            ascender: 930,
+            descender: -315,
+            line_gap: 60,
+            caret_slope_rise: 2,
+            caret_slope_run: 1,
+            caret_offset: 3,
+        })
+    );
+    assert_eq!(gasp_pairs(&midpoint), vec![(12, 1), (24, 7), (65535, 15)]);
+
+    let maximum = font.with_variation(&[("wght", 900.0)]).unwrap();
+    assert_eq!(
+        maximum.vertical_metrics(),
+        Some(VerticalMetrics {
+            ascender: 960,
+            descender: -330,
+            line_gap: 70,
+            caret_slope_rise: 3,
+            caret_slope_run: 1,
+            caret_offset: 1,
+        })
+    );
+    assert_eq!(gasp_pairs(&maximum), vec![(14, 1), (27, 7), (65535, 15)]);
+
+    let minimum = font.with_variation(&[("wght", 100.0)]).unwrap();
+    assert_eq!(minimum.vertical_metrics(), font.vertical_metrics());
+    assert_eq!(gasp_pairs(&minimum), gasp_pairs(&font));
+
+    let static_bytes = build_font_with_vertical_mvar(true, false);
+    let static_font = Font::parse(&static_bytes).unwrap();
+    assert_eq!(static_font.vertical_metrics(), font.vertical_metrics());
+    assert_eq!(gasp_pairs(&static_font), gasp_pairs(&font));
+}
+
+#[test]
+fn malformed_and_unsupported_vertical_and_gasp_data_fail_explicitly() {
+    let mut missing_gasp = build_font_with_vertical_mvar(true, true);
+    disable_table(&mut missing_gasp, b"gasp");
+    let font = Font::parse(&missing_gasp).unwrap();
+    assert!(
+        font.with_variation(&[("wght", 900.0)])
+            .err()
+            .unwrap()
+            .contains("requires a gasp table")
+    );
+
+    let mut missing_vhea = build_font_with_vertical_mvar(true, true);
+    disable_table(&mut missing_vhea, b"vhea");
+    let font = Font::parse(&missing_vhea).unwrap();
+    assert_eq!(font.vertical_metrics(), None);
+    assert!(
+        font.with_variation(&[("wght", 900.0)])
+            .err()
+            .unwrap()
+            .contains("requires a vhea table")
+    );
+
+    let mut final_gasp = build_font_with_vertical_mvar(true, true);
+    let record = mvar_record_offset(&final_gasp, b"gsp1");
+    final_gasp[record..record + 4].copy_from_slice(b"gsp2");
+    let font = Font::parse(&final_gasp).unwrap();
+    assert!(
+        font.with_variation(&[("wght", 900.0)])
+            .err()
+            .unwrap()
+            .contains("must precede the final 0xFFFF range")
+    );
+
+    let mut bad_gasp_version = build_font_with_vertical_mvar(true, false);
+    let (offset, _) = table_range(&bad_gasp_version, b"gasp");
+    put_u16(&mut bad_gasp_version, offset, 2);
+    assert!(
+        Font::parse(&bad_gasp_version)
+            .err()
+            .unwrap()
+            .contains("unsupported gasp table version")
+    );
+
+    let mut bad_gasp_count = build_font_with_vertical_mvar(true, false);
+    let (offset, _) = table_range(&bad_gasp_count, b"gasp");
+    put_u16(&mut bad_gasp_count, offset + 2, 2);
+    assert!(
+        Font::parse(&bad_gasp_count)
+            .err()
+            .unwrap()
+            .contains("gasp table length does not match range count")
+    );
+
+    let mut bad_gasp_order = build_font_with_vertical_mvar(true, false);
+    let (offset, _) = table_range(&bad_gasp_order, b"gasp");
+    put_u16(&mut bad_gasp_order, offset + 4, 30);
+    assert!(
+        Font::parse(&bad_gasp_order)
+            .err()
+            .unwrap()
+            .contains("gasp ranges are not strictly increasing")
+    );
+
+    let mut bad_gasp_sentinel = build_font_with_vertical_mvar(true, false);
+    let (offset, _) = table_range(&bad_gasp_sentinel, b"gasp");
+    put_u16(&mut bad_gasp_sentinel, offset + 12, 0xfffe);
+    assert!(
+        Font::parse(&bad_gasp_sentinel)
+            .err()
+            .unwrap()
+            .contains("gasp table lacks final 0xFFFF range")
+    );
+
+    let mut bad_gasp_behavior = build_font_with_vertical_mvar(true, false);
+    let (offset, _) = table_range(&bad_gasp_behavior, b"gasp");
+    put_u16(&mut bad_gasp_behavior, offset + 6, 0x0010);
+    assert!(
+        Font::parse(&bad_gasp_behavior)
+            .err()
+            .unwrap()
+            .contains("reserved gasp behavior flag")
+    );
+
+    let mut vertical_overflow = build_font_with_vertical_mvar(true, true);
+    let (offset, _) = table_range(&vertical_overflow, b"vhea");
+    put_u16(&mut vertical_overflow, offset + 4, 0x7fff);
+    let font = Font::parse(&vertical_overflow).unwrap();
+    assert!(
+        font.with_variation(&[("wght", 900.0)])
+            .err()
+            .unwrap()
+            .contains("variable vertical ascender outside OpenType range")
+    );
+
+    let static_bytes = build_font_with_vertical_mvar(true, false);
+    let static_font = Font::parse(&static_bytes).unwrap();
+    assert_eq!(
+        static_font.gasp_ranges(),
+        &[
+            GaspRange {
+                max_ppem: 10,
+                behavior: 1,
+            },
+            GaspRange {
+                max_ppem: 20,
+                behavior: 7,
+            },
+            GaspRange {
+                max_ppem: 65535,
+                behavior: 15,
+            },
+        ]
+    );
 }
 
 #[test]

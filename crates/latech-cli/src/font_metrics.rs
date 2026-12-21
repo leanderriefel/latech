@@ -81,6 +81,18 @@ fn run_inner(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Err
     println!("StrikeoutPosition: {}", font.strikeout_position());
     println!("UnderlineThickness: {}", font.underline_thickness());
     println!("UnderlinePosition: {}", font.underline_position());
+    if let Some(vertical) = font.vertical_metrics() {
+        println!("VerticalAscender: {}", vertical.ascender);
+        println!("VerticalDescender: {}", vertical.descender);
+        println!("VerticalLineGap: {}", vertical.line_gap);
+        println!("VerticalCaretSlopeRise: {}", vertical.caret_slope_rise);
+        println!("VerticalCaretSlopeRun: {}", vertical.caret_slope_run);
+        println!("VerticalCaretOffset: {}", vertical.caret_offset);
+    }
+    for (index, range) in font.gasp_ranges().iter().enumerate() {
+        println!("GaspRange{index}MaxPPEM: {}", range.max_ppem);
+        println!("GaspRange{index}Behavior: {}", range.behavior);
+    }
     Ok(())
 }
 

@@ -38,7 +38,9 @@ pub use article::{
     Document, Line, Page, Rule, TextRun, compile, compile_with_cancellation, compile_with_provider,
 };
 pub use dvi::serialize_dvi;
-pub use font::{Cff1Charset, Cff1FontInfo, Font, FontOutlineFormat, Glyph};
+pub use font::{
+    Cff1Charset, Cff1FontInfo, Font, FontOutlineFormat, GaspRange, Glyph, VerticalMetrics,
+};
 pub use font_math::{
     MathConstant, MathConstants, MathDirection, MathGlyphAssembly, MathGlyphConstruction,
     MathGlyphInfo, MathGlyphPart, MathGlyphVariant, MathKern, MathKernCorner, MathTable,

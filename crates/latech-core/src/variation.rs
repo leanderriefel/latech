@@ -2,8 +2,8 @@
 //! `MVAR`).
 //!
 //! The supported subset applies design-space coordinates to TrueType `glyf`
-//! outlines, horizontal advances and horizontal font-wide metrics. CFF2,
-//! vertical and gasp variation data, GSUB/GPOS variation data and TrueType
+//! outlines, horizontal advances, font-wide horizontal and vertical metrics and
+//! gasp ranges. CFF2, `VVAR`, `cvar`, GSUB/GPOS variation data and TrueType
 //! hinting programs remain outside this module.
 
 use std::ops::Range;

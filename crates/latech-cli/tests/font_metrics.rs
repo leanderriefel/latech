@@ -1,4 +1,47 @@
-use std::process::Command;
+use std::{fs, process::Command};
+
+#[allow(dead_code)]
+#[path = "../../latech-core/tests/support/variable_font.rs"]
+mod support;
+
+#[test]
+fn font_metrics_prints_varied_vertical_metrics_and_gasp_ranges() {
+    let bytes = support::build_font_with_vertical_mvar(true, true);
+    let path = std::env::temp_dir().join(format!(
+        "latech-font-metrics-vertical-{}.ttf",
+        std::process::id()
+    ));
+    fs::write(&path, bytes).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_latech"))
+        .args([
+            "font-metrics",
+            "--font",
+            path.to_str().unwrap(),
+            "--instance",
+            "Bold",
+        ])
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(&path);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("Font: TestVariable\n"), "{stdout}");
+    assert!(stdout.contains("Variation: wght=700\n"), "{stdout}");
+    assert!(stdout.contains("Ascender: 860\n"), "{stdout}");
+    assert!(stdout.contains("Descender: -230\n"), "{stdout}");
+    assert!(stdout.contains("VerticalAscender: 936\n"), "{stdout}");
+    assert!(stdout.contains("VerticalDescender: -318\n"), "{stdout}");
+    assert!(stdout.contains("VerticalLineGap: 62\n"), "{stdout}");
+    assert!(stdout.contains("VerticalCaretSlopeRise: 2\n"), "{stdout}");
+    assert!(stdout.contains("VerticalCaretSlopeRun: 1\n"), "{stdout}");
+    assert!(stdout.contains("VerticalCaretOffset: 3\n"), "{stdout}");
+    assert!(stdout.contains("GaspRange0MaxPPEM: 12\n"), "{stdout}");
+    assert!(stdout.contains("GaspRange0Behavior: 1\n"), "{stdout}");
+    assert!(stdout.contains("GaspRange1MaxPPEM: 24\n"), "{stdout}");
+    assert!(stdout.contains("GaspRange1Behavior: 7\n"), "{stdout}");
+    assert!(stdout.contains("GaspRange2MaxPPEM: 65535\n"), "{stdout}");
+    assert!(stdout.contains("GaspRange2Behavior: 15\n"), "{stdout}");
+}
 
 #[test]
 fn font_metrics_prints_bundled_static_metrics_and_rejects_variations() {

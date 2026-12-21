@@ -2753,7 +2753,11 @@ latech compile paper.tex --font Quicksand.ttf --instance Bold -o paper.pdf
 lines. Later lines contain ascender, descender, line gap, clipping ascent and
 descent, caret rise, run and offset, cap height, x-height, subscript and
 superscript sizes and offsets, strikeout size and position, underline
-thickness and position.
+thickness and position. When `vhea` is present it also prints
+`VerticalAscender`, `VerticalDescender`, `VerticalLineGap`,
+`VerticalCaretSlopeRise`, `VerticalCaretSlopeRun` and `VerticalCaretOffset`.
+When `gasp` is present it prints `GaspRangeNMaxPPEM` and `GaspRangeNBehavior`
+lines for each range.
 
 `--variation axis=value` is repeatable. `--instance` selects one named `fvar`
 instance and cannot be combined with `--variation`. Without a supplied font the
@@ -2786,8 +2790,15 @@ The supported variation profile is bounded:
   and descent), `hcrs`/`hcrn`/`hcof` (caret slope and offset), `xhgt`/`cpht`
   (x-height and cap height), `sbxs`, `sbys`, `sbxo`, `sbyo`, `spxs`, `spys`,
   `spxo`, `spyo` (subscript and superscript metrics), `strs`/`stro`
-  (strikeout) and `unds`/`undo` (underline). Other MVAR tags are parsed and
-  ignored. Vertical MVAR tags and `gsp0`–`gsp9` are not applied.
+  (strikeout) and `unds`/`undo` (underline). Vertical tags `vasc`, `vdsc`,
+  `vlgp`, `vcrs`, `vcrn` and `vcof` adjust the corresponding `vhea` values and
+  require a `vhea` table. `gsp0` through `gsp9` adjust `gasp` `rangeMaxPPEM`
+  values; they require a `gasp` table, may only address ranges before the
+  final `0xFFFF` sentinel, and must keep the ranges strictly increasing.
+  Malformed `gasp` headers, versions, lengths, reserved behavior flags, range
+  order and missing sentinels fail explicitly. `Font::vertical_metrics` and
+  `Font::gasp_ranges` expose the varied values. Other MVAR tags are parsed and
+  ignored.
 - `gvar` work is limited per glyph (4,095 tuple headers and 8,000,000
   point-tuple operations), alongside the existing glyph point, contour,
   composite and raster budgets.
@@ -2808,14 +2819,15 @@ font program.
 
 `glyph` and `math` render the varied design outlines directly with the native
 unhinted rasterizer. Remaining variation support is explicitly unclaimed:
-CFF2/variable CFF fonts, `VVAR`, `cvar`, vertical and gasp MVAR tag
-application, `STAT`-driven selection, `GSUB`/`GPOS` feature variations, `avar`
-version 2, HVAR side-bearing maps, composite point-attached `gvar` deltas and
-fonts requiring variation without `HVAR`. Font-wide metrics without a supported
-MVAR tag remain at their default values. TrueType hint instructions are still
-not executed or grid-fitted, and the static PDF instance also drops hinting
-programs and composite structure. General shaping, bidi, variation selectors
-and MATH table variation remain separate work.
+CFF2/variable CFF fonts, `VVAR`, `cvar`, `STAT`-driven selection,
+`GSUB`/`GPOS` feature variations, `avar` version 2, HVAR side-bearing maps,
+composite point-attached `gvar` deltas and fonts requiring variation without
+`HVAR`. Font-wide metrics without a supported MVAR tag remain at their default
+values; `gasp` behavior flags are exposed but the native rasterizer remains
+unhinted. TrueType hint instructions are still not executed or grid-fitted,
+and the static PDF instance also drops hinting programs and composite
+structure. General shaping, bidi, variation selectors and MATH table variation
+remain separate work.
 
 ## Geometry, publication and limits
 
