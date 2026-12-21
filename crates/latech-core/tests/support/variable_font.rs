@@ -354,30 +354,80 @@ enum GvarKind {
     VerticalPhantoms,
 }
 
-fn hvar_table(include_side_bearing_map: bool) -> Vec<u8> {
-    let mut table = Vec::new();
-    table.extend_from_slice(&u16_bytes(1));
-    table.extend_from_slice(&u16_bytes(0));
-    table.extend_from_slice(&u32_bytes(20));
-    table.extend_from_slice(&u32_bytes(0));
-    table.extend_from_slice(&u32_bytes(if include_side_bearing_map { 20 } else { 0 }));
-    table.extend_from_slice(&u32_bytes(0));
-    table.extend_from_slice(&u16_bytes(1));
-    table.extend_from_slice(&u32_bytes(12));
-    table.extend_from_slice(&u16_bytes(1));
-    table.extend_from_slice(&u32_bytes(22));
-    table.extend_from_slice(&u16_bytes(1));
-    table.extend_from_slice(&u16_bytes(1));
-    table.extend_from_slice(&i16_bytes(0));
-    table.extend_from_slice(&i16_bytes(0x4000));
-    table.extend_from_slice(&i16_bytes(0x4000));
-    table.extend_from_slice(&u16_bytes(4));
-    table.extend_from_slice(&u16_bytes(1));
-    table.extend_from_slice(&u16_bytes(1));
-    table.extend_from_slice(&u16_bytes(0));
-    for delta in [0_i16, -100, -50, 0] {
-        table.extend_from_slice(&i16_bytes(delta));
+fn hvar_table(include_lsb_map: bool, include_rsb_map: bool) -> Vec<u8> {
+    let mut dataset = Vec::new();
+    dataset.extend_from_slice(&u16_bytes(1));
+    dataset.extend_from_slice(&u32_bytes(0));
+    dataset.extend_from_slice(&u16_bytes(3));
+    for _ in 0..3 {
+        dataset.extend_from_slice(&u32_bytes(0));
     }
+    let region_list_offset = dataset.len() as u32;
+    dataset.extend_from_slice(&u16_bytes(1));
+    dataset.extend_from_slice(&u16_bytes(2));
+    for (start, peak, end) in [(0.0_f32, 1.0_f32, 1.0_f32), (-1.0, -1.0, 0.0)] {
+        dataset.extend_from_slice(&i16_bytes((start * 16384.0) as i16));
+        dataset.extend_from_slice(&i16_bytes((peak * 16384.0) as i16));
+        dataset.extend_from_slice(&i16_bytes((end * 16384.0) as i16));
+    }
+    let push_rows = |dataset: &mut Vec<u8>, rows: [[i16; 2]; 4]| {
+        dataset.extend_from_slice(&u16_bytes(rows.len() as u16));
+        dataset.extend_from_slice(&u16_bytes(2));
+        dataset.extend_from_slice(&u16_bytes(2));
+        dataset.extend_from_slice(&u16_bytes(0));
+        dataset.extend_from_slice(&u16_bytes(1));
+        for row in rows {
+            for value in row {
+                dataset.extend_from_slice(&i16_bytes(value));
+            }
+        }
+    };
+    let advance_offset = dataset.len() as u32;
+    dataset.extend_from_slice(&u16_bytes(4));
+    dataset.extend_from_slice(&u16_bytes(1));
+    dataset.extend_from_slice(&u16_bytes(1));
+    dataset.extend_from_slice(&u16_bytes(0));
+    for delta in [0_i16, -100, -50, 0] {
+        dataset.extend_from_slice(&i16_bytes(delta));
+    }
+    let lsb_offset = dataset.len() as u32;
+    push_rows(&mut dataset, [[0, 0], [125, -60], [-31, 11], [5, -5]]);
+    let rsb_offset = dataset.len() as u32;
+    push_rows(&mut dataset, [[0, 0], [41, -21], [-11, 15], [9, -4]]);
+    put_u32(&mut dataset, 2, region_list_offset);
+    put_u32(&mut dataset, 8, advance_offset);
+    put_u32(&mut dataset, 12, lsb_offset);
+    put_u32(&mut dataset, 16, rsb_offset);
+
+    let mut table = vec![0_u8; 20];
+    put_u16(&mut table, 0, 1);
+    put_u16(&mut table, 2, 0);
+    let lsb_map_offset = if include_lsb_map {
+        let offset = table.len() as u32;
+        table.extend_from_slice(&[0, 0x3f, 0, 4]);
+        for inner in 0..4_u32 {
+            table.extend_from_slice(&((1_u32 << 16) | inner).to_be_bytes());
+        }
+        offset
+    } else {
+        0
+    };
+    let rsb_map_offset = if include_rsb_map {
+        let offset = table.len() as u32;
+        table.extend_from_slice(&[0, 0x3f, 0, 4]);
+        for inner in 0..4_u32 {
+            table.extend_from_slice(&((2_u32 << 16) | inner).to_be_bytes());
+        }
+        offset
+    } else {
+        0
+    };
+    let store_offset = table.len() as u32;
+    table.extend_from_slice(&dataset);
+    put_u32(&mut table, 4, store_offset);
+    put_u32(&mut table, 8, 0);
+    put_u32(&mut table, 12, lsb_map_offset);
+    put_u32(&mut table, 16, rsb_map_offset);
     table
 }
 
@@ -502,10 +552,27 @@ pub fn build_font_with_vertical_mvar(include_hvar: bool, include_mvar: bool) -> 
     build_font_internal(include_hvar, false, include_mvar, true)
 }
 
+pub fn build_font_with_hvar_side_bearing_maps(
+    include_lsb_map: bool,
+    include_rsb_map: bool,
+) -> Vec<u8> {
+    build_font_with_options(
+        true,
+        (include_lsb_map, include_rsb_map),
+        false,
+        false,
+        GvarKind::Default,
+        false,
+        false,
+        None,
+        None,
+    )
+}
+
 pub fn build_font_with_phantom_advances(include_hvar: bool, use_my_metrics: bool) -> Vec<u8> {
     build_font_with_options(
         include_hvar,
-        false,
+        (false, false),
         false,
         false,
         GvarKind::PhantomAdvances,
@@ -522,7 +589,7 @@ pub fn build_font_with_vvar(
 ) -> Vec<u8> {
     build_font_with_options(
         false,
-        false,
+        (false, false),
         false,
         true,
         GvarKind::Default,
@@ -536,7 +603,7 @@ pub fn build_font_with_vvar(
 pub fn build_font_with_vertical_phantoms(use_my_metrics: bool) -> Vec<u8> {
     build_font_with_options(
         false,
-        false,
+        (false, false),
         false,
         true,
         GvarKind::VerticalPhantoms,
@@ -550,7 +617,7 @@ pub fn build_font_with_vertical_phantoms(use_my_metrics: bool) -> Vec<u8> {
 pub fn build_font_with_stat(include_hvar: bool) -> Vec<u8> {
     build_font_with_options(
         include_hvar,
-        false,
+        (false, false),
         false,
         false,
         GvarKind::Default,
@@ -564,7 +631,7 @@ pub fn build_font_with_stat(include_hvar: bool) -> Vec<u8> {
 pub fn build_font_with_avar2(include_hvar: bool, explicit_map: bool) -> Vec<u8> {
     build_font_with_options(
         include_hvar,
-        false,
+        (false, false),
         false,
         false,
         GvarKind::Default,
@@ -746,7 +813,7 @@ fn build_font_internal(
 ) -> Vec<u8> {
     build_font_with_options(
         include_hvar,
-        side_bearing_map,
+        (side_bearing_map, side_bearing_map),
         include_mvar,
         include_vertical,
         GvarKind::Default,
@@ -760,7 +827,7 @@ fn build_font_internal(
 #[allow(clippy::too_many_arguments)]
 fn build_font_with_options(
     include_hvar: bool,
-    side_bearing_map: bool,
+    hvar_side_bearing_maps: (bool, bool),
     include_mvar: bool,
     include_vertical: bool,
     gvar: GvarKind,
@@ -866,7 +933,10 @@ fn build_font_with_options(
         },
     );
     if include_hvar {
-        tables.insert(*b"HVAR", hvar_table(side_bearing_map));
+        tables.insert(
+            *b"HVAR",
+            hvar_table(hvar_side_bearing_maps.0, hvar_side_bearing_maps.1),
+        );
     }
     if let Some((explicit_advance_map, include_side_bearing_maps)) = include_vvar {
         tables.insert(

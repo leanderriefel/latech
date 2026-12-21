@@ -179,6 +179,47 @@ fn glyph_applies_avar_version2_coordinates() {
 }
 
 #[test]
+fn font_metrics_accepts_hvar_side_bearing_maps_and_rejects_malformed_maps() {
+    let base = support::build_font(true, false);
+    let with_maps = support::build_font(true, true);
+    let stem = format!("latech-hvar-side-bearings-{}", std::process::id());
+    let base_path = std::env::temp_dir().join(format!("{stem}-base.ttf"));
+    let map_path = std::env::temp_dir().join(format!("{stem}-maps.ttf"));
+    fs::write(&base_path, base).unwrap();
+    fs::write(&map_path, with_maps).unwrap();
+    let run = |font: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_latech"))
+            .args([
+                "font-metrics",
+                "--font",
+                font.to_str().unwrap(),
+                "--instance",
+                "Bold",
+            ])
+            .output()
+            .unwrap()
+    };
+    let base_output = run(&base_path);
+    let map_output = run(&map_path);
+    let _ = fs::remove_file(&base_path);
+    assert!(map_output.status.success());
+    assert_eq!(map_output.stdout, base_output.stdout);
+    let mut bad_lsb = support::build_font(true, true);
+    let (offset, _) = support::table_range(&bad_lsb, b"HVAR");
+    support::put_u32(&mut bad_lsb, offset + 12, 10000);
+    fs::write(&map_path, bad_lsb).unwrap();
+    let rejected_lsb = run(&map_path);
+    let _ = fs::remove_file(&map_path);
+    assert!(!rejected_lsb.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected_lsb.stderr)
+            .contains("HVAR left side-bearing map outside table"),
+        "{}",
+        String::from_utf8_lossy(&rejected_lsb.stderr)
+    );
+}
+
+#[test]
 fn font_metrics_prints_bundled_static_metrics_and_rejects_variations() {
     let output = Command::new(env!("CARGO_BIN_EXE_latech"))
         .arg("font-metrics")

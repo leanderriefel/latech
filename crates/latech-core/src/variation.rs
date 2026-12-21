@@ -2,8 +2,8 @@
 //! `VVAR`, `MVAR`, `STAT`).
 //!
 //! The supported subset applies design-space coordinates to TrueType `glyf`
-//! outlines, horizontal and vertical advances (from `HVAR`/`VVAR` or `gvar`
-//! phantom points), vertical side bearings, font-wide horizontal and vertical
+//! outlines, horizontal and vertical advances and side bearings (from
+//! `HVAR`/`VVAR` or `gvar` phantom points), font-wide horizontal and vertical
 //! metrics, gasp ranges and STAT-driven named style selection. `avar` version
 //! 1.0 segment maps and bounded version 2.0 variation-store mapping are
 //! supported. CFF2, `cvar`, GSUB/GPOS variation data and TrueType hinting
@@ -109,6 +109,8 @@ struct Gvar<'a> {
 struct Hvar<'a> {
     store: ItemVariationStore<'a>,
     advance_map: Option<DeltaSetIndexMap<'a>>,
+    lsb_map: Option<DeltaSetIndexMap<'a>>,
+    rsb_map: Option<DeltaSetIndexMap<'a>>,
 }
 
 #[derive(Debug)]
@@ -730,6 +732,28 @@ impl<'a> VariationData<'a> {
 
     pub(crate) fn has_hvar(&self) -> bool {
         self.hvar.is_some()
+    }
+
+    pub(crate) fn horizontal_left_side_bearing_deltas(
+        &self,
+        normalized: &[f32],
+        glyph_count: u16,
+    ) -> Result<Option<Vec<f32>>, String> {
+        match &self.hvar {
+            Some(hvar) => hvar.side_bearing_deltas(hvar.lsb_map.as_ref(), normalized, glyph_count),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn horizontal_right_side_bearing_deltas(
+        &self,
+        normalized: &[f32],
+        glyph_count: u16,
+    ) -> Result<Option<Vec<f32>>, String> {
+        match &self.hvar {
+            Some(hvar) => hvar.side_bearing_deltas(hvar.rsb_map.as_ref(), normalized, glyph_count),
+            None => Ok(None),
+        }
     }
 
     pub(crate) fn has_vvar(&self) -> bool {
@@ -1641,22 +1665,34 @@ impl<'a> Hvar<'a> {
         if store_offset == 0 || store_offset >= data.len() {
             return Err("HVAR item variation store outside table".into());
         }
-        if lsb_map_offset != 0 || rsb_map_offset != 0 {
-            return Err("HVAR side-bearing variation mappings are unsupported".into());
-        }
-        if advance_map_offset >= data.len() {
-            return Err("HVAR advance map outside table".into());
-        }
-        let store = ItemVariationStore::parse(&data[store_offset..], axis_count)?;
-        let advance_map = if advance_map_offset == 0 {
-            None
-        } else {
-            Some(DeltaSetIndexMap::parse(
-                &data[advance_map_offset..],
-                "HVAR",
-            )?)
+        let check_map = |offset: usize, name: &str| -> Result<(), String> {
+            if offset >= data.len() {
+                Err(format!("HVAR {name} map outside table"))
+            } else {
+                Ok(())
+            }
         };
-        Ok(Self { store, advance_map })
+        check_map(advance_map_offset, "advance")?;
+        check_map(lsb_map_offset, "left side-bearing")?;
+        check_map(rsb_map_offset, "right side-bearing")?;
+        let store = ItemVariationStore::parse(&data[store_offset..], axis_count)?;
+        let parse_map =
+            |offset: usize, context: &str| -> Result<Option<DeltaSetIndexMap<'a>>, String> {
+                if offset == 0 {
+                    Ok(None)
+                } else {
+                    Ok(Some(DeltaSetIndexMap::parse(&data[offset..], context)?))
+                }
+            };
+        let advance_map = parse_map(advance_map_offset, "HVAR")?;
+        let lsb_map = parse_map(lsb_map_offset, "HVAR")?;
+        let rsb_map = parse_map(rsb_map_offset, "HVAR")?;
+        Ok(Self {
+            store,
+            advance_map,
+            lsb_map,
+            rsb_map,
+        })
     }
 
     fn advance_deltas(&self, normalized: &[f32], glyph_count: u16) -> Result<Vec<f32>, String> {
@@ -1675,6 +1711,31 @@ impl<'a> Hvar<'a> {
             deltas.push(delta);
         }
         Ok(deltas)
+    }
+
+    fn side_bearing_deltas(
+        &self,
+        map: Option<&DeltaSetIndexMap<'a>>,
+        normalized: &[f32],
+        glyph_count: u16,
+    ) -> Result<Option<Vec<f32>>, String> {
+        let Some(map) = map else {
+            return Ok(None);
+        };
+        let scalars = self.store.region_scalars(normalized);
+        let mut deltas = Vec::with_capacity(usize::from(glyph_count));
+        for glyph_id in 0..usize::from(glyph_count) {
+            let (outer, inner) = map.lookup(glyph_id)?;
+            let delta = if outer == 0xffff && inner == 0xffff {
+                0.0
+            } else if outer >= self.store.data.len() {
+                return Err("HVAR delta-set outer index outside item variation store".into());
+            } else {
+                self.store.delta(outer, inner, &scalars)?
+            };
+            deltas.push(delta);
+        }
+        Ok(Some(deltas))
     }
 }
 

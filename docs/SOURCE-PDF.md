@@ -3087,10 +3087,17 @@ The supported variation profile is bounded:
   ignore point-attached component deltas. Phantom-point deltas update
   side-bearing origin geometry.
 - `HVAR` uses an ItemVariationStore format 1 and optional format 0
-  DeltaSetIndexMap for advance widths. Scaled advance deltas are applied to
-  `hmtx`, rounded to the nearest font unit and must remain in the unsigned
-  16-bit range. When `HVAR` is present its advance deltas take precedence for
-  all glyphs, including composites with `USE_MY_METRICS`. When `HVAR` is
+  DeltaSetIndexMap subtables for advance widths, left side bearings and right
+  side bearings. Scaled advance deltas are applied to `hmtx`, rounded to the
+  nearest font unit and must remain in the unsigned 16-bit range. When `HVAR`
+  is present its advance deltas take precedence for all glyphs, including
+  composites with `USE_MY_METRICS`. Side-bearing maps adjust the base left
+  bearing from `hmtx` and the base right bearing derived from the base advance,
+  left bearing and `glyf` bounding-box width; missing maps keep their base
+  values. Scaled side-bearing deltas are rounded to the nearest integer with
+  half values toward positive infinity and rejected outside the signed 16-bit
+  range. Malformed versions, headers, offsets, stores, maps, outer/inner
+  delta-set indexes and side-bearing overflows fail explicitly. When `HVAR` is
   absent, non-default advances are derived from the `gvar` left and right
   phantom-point X deltas, added to the base `hmtx` advance, rounded to the
   nearest integer with half values toward positive infinity and validated
@@ -3098,8 +3105,8 @@ The supported variation profile is bounded:
   inherit the referenced component's varied advance in that case, including
   recursive metric inheritance and cycle checks. Variable TrueType fonts
   without `HVAR` therefore select non-default instances using their varied
-  outlines and phantom-point advances. HVAR left/right side-bearing mapping
-  subtables are rejected rather than ignored.
+  outlines and phantom-point advances. `Font::horizontal_side_bearings` exposes
+  the resulting per-glyph left and right values.
 - `VVAR` uses a bounded ItemVariationStore format 1 with optional format 0
   DeltaSetIndexMap subtables for advance heights, top side bearings and bottom
   side bearings. A missing advance-height map uses implicit glyph IDs; a
@@ -3158,17 +3165,17 @@ font program.
 
 `glyph` and `math` render the varied design outlines directly with the native
 unhinted rasterizer. `font-metrics` continues to print font-wide `vhea`/`MVAR`
-vertical metrics, while per-glyph vertical advances and side bearings are
-available through `Font::vertical_advance` and `Font::vertical_side_bearings`.
-Remaining variation support is explicitly unclaimed: CFF2/variable CFF fonts,
-`VVAR` vertical-origin mappings, `cvar`, `GSUB`/`GPOS` feature variations,
-HVAR side-bearing maps and composite point-attached `gvar` deltas. Font-wide
-metrics without a supported MVAR tag remain at their default values; `gasp`
-behavior flags are exposed but the native rasterizer remains unhinted.
-TrueType hint instructions are still not executed or grid-fitted, and the
-static PDF instance also drops hinting programs and composite structure.
-General shaping, bidi, variation selectors and MATH table variation remain
-separate work.
+vertical metrics, while per-glyph horizontal and vertical advances and side
+bearings are available through `Font::horizontal_side_bearings`,
+`Font::vertical_advance` and `Font::vertical_side_bearings`. Remaining
+variation support is explicitly unclaimed: CFF2/variable CFF fonts, `VVAR`
+vertical-origin mappings, `cvar`, `GSUB`/`GPOS` feature variations and
+composite point-attached `gvar` deltas. Font-wide metrics without a supported
+MVAR tag remain at their default values; `gasp` behavior flags are exposed but
+the native rasterizer remains unhinted. TrueType hint instructions are still
+not executed or grid-fitted, and the static PDF instance also drops hinting
+programs and composite structure. General shaping, bidi, variation selectors
+and MATH table variation remain separate work.
 
 ## Geometry, publication and limits
 

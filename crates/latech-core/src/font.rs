@@ -116,6 +116,8 @@ pub struct Font<'a> {
     vertical_metric_values: Option<VerticalMetrics>,
     gasp_ranges: Vec<GaspRange>,
     advances: Vec<u16>,
+    horizontal_left_bearings: Vec<i16>,
+    horizontal_right_bearings: Vec<i32>,
     vertical_advances: Vec<u16>,
     vertical_top_bearings: Vec<i16>,
     vertical_bottom_bearings: Vec<i32>,
@@ -231,6 +233,62 @@ fn glyph_bbox_height(data: &[u8]) -> Result<i32, String> {
         return Err("invalid TrueType glyph bounds".into());
     }
     Ok(i32::from(y_max) - i32::from(y_min))
+}
+
+fn glyph_bbox_width(data: &[u8]) -> Result<i32, String> {
+    if data.is_empty() {
+        return Ok(0);
+    }
+    if data.len() < 10 {
+        return Err("truncated TrueType glyph header".into());
+    }
+    let x_min = u16_at(data, 2).ok_or("truncated TrueType glyph header")? as i16;
+    let x_max = u16_at(data, 6).ok_or("truncated TrueType glyph header")? as i16;
+    if x_min > x_max {
+        return Err("invalid TrueType glyph bounds".into());
+    }
+    Ok(i32::from(x_max) - i32::from(x_min))
+}
+
+fn apply_horizontal_side_bearing_deltas(
+    values: &mut [i16],
+    deltas: &[f32],
+    name: &str,
+) -> Result<(), String> {
+    if values.len() != deltas.len() {
+        return Err(format!(
+            "variable horizontal {name} side bearing count mismatch"
+        ));
+    }
+    for (value, delta) in values.iter_mut().zip(deltas) {
+        let varied = f64::from(*value) + f64::from(*delta);
+        let rounded = round_metric(varied);
+        if !varied.is_finite() || !(f64::from(i16::MIN)..=f64::from(i16::MAX)).contains(&rounded) {
+            return Err(format!(
+                "variable horizontal {name} side bearing outside OpenType range"
+            ));
+        }
+        *value = rounded as i16;
+    }
+    Ok(())
+}
+
+fn apply_horizontal_right_side_bearing_deltas(
+    values: &mut [i32],
+    deltas: &[f32],
+) -> Result<(), String> {
+    if values.len() != deltas.len() {
+        return Err("variable horizontal right side bearing count mismatch".into());
+    }
+    for (value, delta) in values.iter_mut().zip(deltas) {
+        let varied = f64::from(*value) + f64::from(*delta);
+        let rounded = round_metric(varied);
+        if !varied.is_finite() || !(f64::from(i16::MIN)..=f64::from(i16::MAX)).contains(&rounded) {
+            return Err("variable horizontal right side bearing outside OpenType range".into());
+        }
+        *value = rounded as i32;
+    }
+    Ok(())
 }
 
 fn parse_gasp(data: &[u8]) -> Result<Vec<GaspRange>, String> {
@@ -988,6 +1046,8 @@ impl<'a> Font<'a> {
             vertical_metric_values,
             gasp_ranges,
             advances: Vec::new(),
+            horizontal_left_bearings: Vec::new(),
+            horizontal_right_bearings: Vec::new(),
             vertical_advances: Vec::new(),
             vertical_top_bearings: Vec::new(),
             vertical_bottom_bearings: Vec::new(),
@@ -1042,6 +1102,21 @@ impl<'a> Font<'a> {
             self.advances = advances;
             return Ok(());
         }
+        let mut left_bearings = Vec::with_capacity(count);
+        let mut right_bearings = Vec::with_capacity(count);
+        for (index, &advance) in advances.iter().enumerate() {
+            let bearing_offset = if index < metric_count {
+                index * 4 + 2
+            } else {
+                metric_count * 4 + (index - metric_count) * 2
+            };
+            let left =
+                u16_at(self.metrics, bearing_offset).ok_or("truncated glyph bearing")? as i16;
+            let glyph_id = u16::try_from(index).expect("glyph index fits u16");
+            let width = glyph_bbox_width(self.glyph_data(glyph_id)?)?;
+            left_bearings.push(left);
+            right_bearings.push(i32::from(advance) - i32::from(left) - width);
+        }
         let has_hvar = self.variation.as_ref().is_some_and(VariationData::has_hvar);
         let variation_non_default = self.variation.is_some()
             && !VariationData::is_default_normalized(&self.variation_normalized);
@@ -1056,6 +1131,17 @@ impl<'a> Font<'a> {
                     return Err("variable advance width outside OpenType range".into());
                 }
                 *advance = varied as u16;
+            }
+            if let Some(deltas) = variation
+                .horizontal_left_side_bearing_deltas(&self.variation_normalized, self.glyph_count)?
+            {
+                apply_horizontal_side_bearing_deltas(&mut left_bearings, &deltas, "left")?;
+            }
+            if let Some(deltas) = variation.horizontal_right_side_bearing_deltas(
+                &self.variation_normalized,
+                self.glyph_count,
+            )? {
+                apply_horizontal_right_side_bearing_deltas(&mut right_bearings, &deltas)?;
             }
         }
         let derive_phantom_advances = variation_non_default && !has_hvar;
@@ -1128,6 +1214,8 @@ impl<'a> Font<'a> {
             }
         }
         self.advances = advances;
+        self.horizontal_left_bearings = left_bearings;
+        self.horizontal_right_bearings = right_bearings;
         Ok(())
     }
 
@@ -1391,6 +1479,31 @@ impl<'a> Font<'a> {
     /// Varied vertical advance height for a glyph, when `vhea`/`vmtx` exist.
     pub fn vertical_advance(&self, glyph_id: u16) -> Option<u16> {
         self.vertical_advances.get(usize::from(glyph_id)).copied()
+    }
+
+    /// Varied horizontal left and right side bearings for a glyph. For
+    /// TrueType outlines the left bearing comes from `hmtx` and the right
+    /// bearing is derived from the base advance, left bearing and glyph
+    /// bounding-box width. `HVAR` left/right side-bearing maps adjust those
+    /// base values. CFF1 fonts derive the right bearing from their outline.
+    pub fn horizontal_side_bearings(&self, glyph_id: u16) -> Option<(i16, i16)> {
+        let index = usize::from(glyph_id);
+        if let Some(&left) = self.horizontal_left_bearings.get(index) {
+            let right = i16::try_from(*self.horizontal_right_bearings.get(index)?).ok()?;
+            return Some((left, right));
+        }
+        let (advance, left) = self.glyph_metrics(glyph_id).ok()?;
+        let outline = self.outline(glyph_id).ok()?;
+        let width = if outline.is_empty() {
+            0.0
+        } else {
+            f64::from(outline.bounds[2] - outline.bounds[0])
+        };
+        let right = round_metric(f64::from(advance) - f64::from(left) - width);
+        if !right.is_finite() || !(f64::from(i16::MIN)..=f64::from(i16::MAX)).contains(&right) {
+            return None;
+        }
+        Some((left, right as i16))
     }
 
     /// Varied vertical top and bottom side bearings for a glyph, when

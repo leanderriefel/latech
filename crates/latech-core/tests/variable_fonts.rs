@@ -4,9 +4,10 @@ use latech_core::{BUNDLED_FONT, Font, GaspRange, VerticalMetrics};
 #[path = "support/variable_font.rs"]
 mod support;
 use support::{
-    build_font, build_font_with_avar2, build_font_with_mvar, build_font_with_phantom_advances,
-    build_font_with_stat, build_font_with_vertical_mvar, build_font_with_vertical_phantoms,
-    build_font_with_vvar, disable_table, put_u16, put_u32, table_range,
+    build_font, build_font_with_avar2, build_font_with_hvar_side_bearing_maps,
+    build_font_with_mvar, build_font_with_phantom_advances, build_font_with_stat,
+    build_font_with_vertical_mvar, build_font_with_vertical_phantoms, build_font_with_vvar,
+    disable_table, put_u16, put_u32, table_range,
 };
 
 fn gasp_pairs(font: &Font<'_>) -> Vec<(u16, u16)> {
@@ -231,6 +232,78 @@ fn variable_font_with_hvar_prefers_hvar_and_inherits_use_my_metrics_advances() {
     assert_eq!(outline.contours.len(), 2);
     assert_point(&outline.contours[0].points[0], 112.0, 0.0);
     assert_point(&outline.contours[1].points[0], 138.0, 12.0);
+}
+
+#[test]
+fn variable_font_hvar_applies_horizontal_side_bearings() {
+    let horizontal = |font: &Font<'_>| -> Vec<(i16, i16)> {
+        (0..font.glyph_count())
+            .map(|id| font.horizontal_side_bearings(id).unwrap())
+            .collect()
+    };
+    let bytes = build_font(true, true);
+    let font = Font::parse(&bytes).unwrap();
+    assert_eq!(
+        horizontal(&font),
+        vec![(0, 500), (100, 100), (100, 50), (0, 300)]
+    );
+    assert_eq!(font.horizontal_side_bearings(4), None);
+
+    let bold = font.with_named_instance("Bold").unwrap();
+    assert_eq!(
+        horizontal(&bold),
+        vec![(0, 500), (175, 125), (81, 43), (3, 305)]
+    );
+    let midpoint = font.with_variation(&[("wght", 650.0)]).unwrap();
+    assert_eq!(
+        horizontal(&midpoint),
+        vec![(0, 500), (163, 121), (85, 45), (3, 305)]
+    );
+    let minimum = font.with_variation(&[("wght", 100.0)]).unwrap();
+    assert_eq!(
+        horizontal(&minimum),
+        vec![(0, 500), (40, 79), (111, 65), (-5, 296)]
+    );
+    let maximum = font.with_variation(&[("wght", 900.0)]).unwrap();
+    assert_eq!(
+        horizontal(&maximum),
+        vec![(0, 500), (225, 141), (69, 39), (5, 309)]
+    );
+
+    let lsb_only = build_font_with_hvar_side_bearing_maps(true, false);
+    let lsb_only = Font::parse(&lsb_only).unwrap();
+    let bold = lsb_only.with_named_instance("Bold").unwrap();
+    assert_eq!(
+        horizontal(&bold),
+        vec![(0, 500), (175, 100), (81, 50), (3, 300)]
+    );
+    let rsb_only = build_font_with_hvar_side_bearing_maps(false, true);
+    let rsb_only = Font::parse(&rsb_only).unwrap();
+    let bold = rsb_only.with_named_instance("Bold").unwrap();
+    assert_eq!(
+        horizontal(&bold),
+        vec![(0, 500), (100, 125), (100, 43), (0, 305)]
+    );
+    let no_maps = build_font_with_hvar_side_bearing_maps(false, false);
+    let no_maps = Font::parse(&no_maps).unwrap();
+    let bold = no_maps.with_named_instance("Bold").unwrap();
+    assert_eq!(
+        horizontal(&bold),
+        vec![(0, 500), (100, 100), (100, 50), (0, 300)]
+    );
+
+    let mut sentinel = build_font_with_hvar_side_bearing_maps(true, false);
+    let (offset, _) = table_range(&sentinel, b"HVAR");
+    let map_offset =
+        u32::from_be_bytes(sentinel[offset + 12..offset + 16].try_into().unwrap()) as usize;
+    sentinel[offset + map_offset + 8..offset + map_offset + 12]
+        .copy_from_slice(&u32::MAX.to_be_bytes());
+    let font = Font::parse(&sentinel).unwrap();
+    let bold = font.with_named_instance("Bold").unwrap();
+    assert_eq!(
+        horizontal(&bold),
+        vec![(0, 500), (100, 100), (81, 50), (3, 300)]
+    );
 }
 
 #[test]
@@ -772,12 +845,77 @@ fn malformed_vvar_tables_fail_explicitly() {
 
 #[test]
 fn malformed_and_unsupported_variation_tables_fail_explicitly() {
-    let bytes = build_font(true, true);
+    let mut bad_lsb_map = build_font(true, true);
+    let (offset, _) = table_range(&bad_lsb_map, b"HVAR");
+    put_u32(&mut bad_lsb_map, offset + 12, 10000);
     assert!(
-        Font::parse(&bytes)
+        Font::parse(&bad_lsb_map)
             .err()
             .unwrap()
-            .contains("side-bearing variation mappings are unsupported")
+            .contains("HVAR left side-bearing map outside table")
+    );
+    let mut bad_rsb_map = build_font(true, true);
+    let (offset, _) = table_range(&bad_rsb_map, b"HVAR");
+    put_u32(&mut bad_rsb_map, offset + 16, 10000);
+    assert!(
+        Font::parse(&bad_rsb_map)
+            .err()
+            .unwrap()
+            .contains("HVAR right side-bearing map outside table")
+    );
+    let mut bad_lsb_format = build_font(true, true);
+    let (offset, _) = table_range(&bad_lsb_format, b"HVAR");
+    let map_offset =
+        u32::from_be_bytes(bad_lsb_format[offset + 12..offset + 16].try_into().unwrap()) as usize;
+    bad_lsb_format[offset + map_offset] = 1;
+    assert!(
+        Font::parse(&bad_lsb_format)
+            .err()
+            .unwrap()
+            .contains("unsupported HVAR delta-set index map format")
+    );
+    let mut bad_rsb_entry = build_font(true, true);
+    let (offset, _) = table_range(&bad_rsb_entry, b"HVAR");
+    let map_offset =
+        u32::from_be_bytes(bad_rsb_entry[offset + 16..offset + 20].try_into().unwrap()) as usize;
+    bad_rsb_entry[offset + map_offset + 1] = 0x40;
+    assert!(
+        Font::parse(&bad_rsb_entry)
+            .err()
+            .unwrap()
+            .contains("reserved HVAR delta-set index map entry format bits")
+    );
+    let mut bad_outer = build_font(true, true);
+    let (offset, _) = table_range(&bad_outer, b"HVAR");
+    let map_offset =
+        u32::from_be_bytes(bad_outer[offset + 12..offset + 16].try_into().unwrap()) as usize;
+    bad_outer[offset + map_offset + 4] = 12;
+    let font = Font::parse(&bad_outer).unwrap();
+    assert!(
+        font.with_variation(&[("wght", 700.0)])
+            .err()
+            .unwrap()
+            .contains("HVAR delta-set outer index outside item variation store")
+    );
+    let mut lsb_overflow = build_font(true, true);
+    let (offset, _) = table_range(&lsb_overflow, b"hmtx");
+    put_u16(&mut lsb_overflow, offset + 6, 0x7fff);
+    let font = Font::parse(&lsb_overflow).unwrap();
+    assert!(
+        font.with_variation(&[("wght", 700.0)])
+            .err()
+            .unwrap()
+            .contains("variable horizontal left side bearing outside OpenType range")
+    );
+    let mut rsb_overflow = build_font(true, true);
+    let (offset, _) = table_range(&rsb_overflow, b"hmtx");
+    put_u16(&mut rsb_overflow, offset + 4, 0xffff);
+    let font = Font::parse(&rsb_overflow).unwrap();
+    assert!(
+        font.with_variation(&[("wght", 700.0)])
+            .err()
+            .unwrap()
+            .contains("variable horizontal right side bearing outside OpenType range")
     );
     let mut bad_axis_count = build_font(true, false);
     let (offset, _) = table_range(&bad_axis_count, b"fvar");
