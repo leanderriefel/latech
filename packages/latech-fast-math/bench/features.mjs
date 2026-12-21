@@ -3418,6 +3418,64 @@ expectMath(String.raw`\text{a \html@mathml{x}{\textbf{b} c} d}`,
   '<mtext>&#160;c</mtext></mrow><mtext>&#160;d</mtext></mrow>');
 expectMath(String.raw`\html@mathml{x}{\text{a\\b}}`,
   '<mrow><mtext>a</mtext><mspace linebreak="newline"></mspace><mtext>b</mtext></mrow>');
+expectMath(String.raw`\html@mathml{a}{\operatorname{.}}`,
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">.</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectMath(String.raw`\html@mathml{a}{\operatorname@{x}}`,
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">x</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectMath(String.raw`\html@mathml{a}{\sin}`,
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">sin</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectMath(String.raw`\html@mathml{a}{\operatorname{.}2}`,
+  '<mrow><mi mathvariant="normal" style="margin-inline-start:0.166667em">.</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo><mn>2</mn></mrow>');
+expectMath(String.raw`\html@mathml{a}{a+b}`,
+  "<mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow>");
+expectMath(String.raw`\let\z=\relax 1\html@mathml{x}{\operatorname{.}}2`,
+  '<mn>1</mn><mi mathvariant="normal" style="margin-inline-start:0.166667em">.</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo><mn>2</mn>');
+expectMath(String.raw`\let\z=\relax 1\html@mathml{x}{\sin}2`,
+  '<mn>1</mn><mi mathvariant="normal" style="margin-inline-start:0.166667em">sin</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo><mn>2</mn>');
+expectMath(String.raw`\let\z=\relax 1\html@mathml{x}{a+b}2`,
+  '<mn>1</mn><mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow><mn>2</mn>');
+expectMath(String.raw`\let\z=\relax 1{\operatorname{.}}2`,
+  '<mn>1</mn><mi mathvariant="normal" style="margin-inline-start:0.166667em">.</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo><mn>2</mn>');
+expectMath(String.raw`\let\z=\relax 1{\sin}2`,
+  '<mn>1</mn><mi mathvariant="normal" style="margin-inline-start:0.166667em">sin</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo><mn>2</mn>');
+expectMath(String.raw`\let\z=\relax 1{\html@mathml{x}{\operatorname{.}}}2`,
+  '<mn>1</mn><mi mathvariant="normal" style="margin-inline-start:0.166667em">.</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo><mn>2</mn>');
+expectMath(String.raw`\hat{\html@mathml{x}{\operatorname{.}}}`,
+  '<mover accent="true"><mi mathvariant="normal" style="margin-inline-start:0.166667em">' +
+  '.</mi><mo lspace="0" rspace="0.166667em">\u2061</mo>' +
+  '<mo stretchy="false">^</mo></mover>');
+expectMath(String.raw`\sqrt{\html@mathml{x}{\operatorname{.}}}`,
+  '<msqrt><mi mathvariant="normal" style="margin-inline-start:0.166667em">.</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo></msqrt>');
+expectMath(String.raw`\frac{\html@mathml{x}{\operatorname{.}}}{2}`,
+  '<mfrac><mi mathvariant="normal" style="margin-inline-start:0.166667em">.</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo><mrow><mn>2</mn></mrow></mfrac>');
+expectMath(String.raw`\operatorname{\html@mathml{x}{\operatorname{.}}}`,
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">' +
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">.</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo></mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo>');
+expectMath(String.raw`\html@mathml{x}{\operatorname{.}}^2`,
+  '<msup><mi mathvariant="normal" style="margin-inline-start:0.166667em">.</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo><mn>2</mn></msup>');
+expectMath(String.raw`\let\z=\relax 1\html@mathml{x}{\operatorname{.}^2}2`,
+  '<mn>1</mn><msup style="margin-inline:0.166667em"><mrow>' +
+  '<mi mathvariant="normal">.</mi><mo lspace="0" rspace="0">\u2061</mo></mrow>' +
+  '<mn>2</mn></msup><mn>2</mn>');
+expectMath(String.raw`\text{a $\html@mathml{x}{\operatorname{.}}$ b}`,
+  '<mrow><mtext>a&#160;</mtext><mstyle scriptlevel="0" displaystyle="false">' +
+  '<mi mathvariant="normal" style="margin-inline-start:0.166667em">.</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo></mstyle>' +
+  '<mtext>&#160;b</mtext></mrow>');
 
 expectMath(String.raw`\@binrel{x}{y}`, "<mi>y</mi>");
 expectMath(String.raw`\@binrel{=}{y}`, "<mo>y</mo>");
@@ -5091,6 +5149,52 @@ operatorFragmentParityCases.push(
   String.raw`a{\operatorname@{x}}b`, String.raw`\operatorname{\operatorname@{x}}`,
   String.raw`\sqrt{{\operatorname@{x}}}`, String.raw`{a{\operatorname@{x}}b}`,
 );
+
+const htmlMathmlOperatorFragmentRenderParityCases = [];
+{
+  const fragments = [
+    "\\operatorname{.}", "\\operatorname@.2", "\\operatorname@{x}",
+    "\\operatornamewithlimits{argmax}", "\\operatorname*{arg\\,max}",
+    "\\sin", "\\lim", "\\sum", "\\argmax", "\\operatorname{1}2",
+    "\\operatorname{.}^2", "\\operatorname{\\text{rank}}",
+    "\\operatorname@{\\frac12}", "\\operatorname{😀}",
+  ];
+  const prefixes = [
+    "", "\\let\\z=\\relax ", "\\def\\op{\\operatorname}\\def\\a{}\\a ",
+  ];
+  const wrappers = [
+    "%", "\\hat{%}", "\\sqrt{%}", "\\sqrt[3]{%}", "\\frac{%}{2}", "\\frac{2}{%}",
+    "\\overline{%}", "\\underline{%}", "\\mathbf{%}", "\\mathrm{%}",
+    "\\operatorname{%}", "\\boxed{%}", "\\overset{%}{y}", "\\underset{y}{%}",
+    "\\stackrel{%}{=}", "\\textcolor{red}{%}", "\\left({%}\\right)", "\\mathord{%}",
+    "\\mathbin{%}", "\\mathrel{%}", "\\mathinner{%}", "{%}^2", "{%}_1", "\\not{%}",
+    "{%}2", "1{%}2", "\\text{a $%$ b}", "\\html@mathml{x}{%}", "\\@binrel{=}{%}",
+    "\\cancel{%}", "\\begin{matrix}%&x\\\\y&z\\end{matrix}",
+  ];
+  for (const prefix of prefixes) {
+    for (const fragment of fragments) {
+      const branch = "\\html@mathml{a}{" + fragment + "}";
+      for (const wrapper of wrappers) {
+        htmlMathmlOperatorFragmentRenderParityCases.push(prefix + wrapper.replace("%", branch));
+      }
+      for (const suffix of [
+        "1" + branch + "2", branch + "^2", branch + "_1^2",
+        "\\html@mathml{x}{" + branch + "}",
+        "\\def\\h{\\html@mathml{a}{" + fragment + "}}\\h+\\h",
+        "\\begin{matrix}" + branch + "&1\\\\2&3\\end{matrix}",
+      ]) htmlMathmlOperatorFragmentRenderParityCases.push(prefix + suffix);
+    }
+    for (const fragment of [
+      "\\operatorname{.}", "\\sin", "\\sum", "\\operatorname{1}2", "\\operatorname{.}^2",
+    ]) {
+      htmlMathmlOperatorFragmentRenderParityCases.push(
+        prefix + "1{" + fragment + "}2",
+        prefix + "\\hat{" + fragment + "}",
+        prefix + "1{\\html@mathml{a}{" + fragment + "}}2",
+      );
+    }
+  }
+}
 
 const macroDefinitionEdgeParityCases = [
   String.raw`\def[a]{x}`, String.raw`\def1{a}1`, String.raw`\def a{x}a`,
@@ -11524,6 +11628,7 @@ const parityCases = [
   ...unbracedSizeSpacingRenderParityCases,
   ...macroExpandedDotRenderParityCases,
   ...macroExpandedGroupingRenderParityCases,
+  ...htmlMathmlOperatorFragmentRenderParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,

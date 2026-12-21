@@ -707,9 +707,21 @@ arguments, and still rejects an invalid command in either branch. When the
 visible MathML branch contains multiple top-level atoms it is emitted as one
 `mrow` node, so scripts, fences, and enclosing arguments group it as in KaTeX:
 `\html@mathml{a}{x+y}^2` and `\left(\html@mathml{a}{x+y}\right)` attach to the
-whole branch. An empty visible MathML branch stays as an empty `mrow` node when
-followed by content, so `\html@mathml{}{}x`, `\html@mathml{}{\relax}x`, and
-`\html@mathml{a}{\relax}x` render `<mrow></mrow><mi>x</mi>`.
+whole branch. An operator fragment in the visible branch stays unwrapped like
+KaTeX's fragment nodes, so its identifier and function-application `mo` splice
+into enclosing lists and arguments:
+`\html@mathml{a}{\operatorname{.}}`,
+`\hat{\html@mathml{x}{\operatorname{.}}}`,
+`\sqrt{\html@mathml{x}{\operatorname{.}}}`,
+`\frac{\html@mathml{x}{\operatorname{.}}}{2}`, and
+`\let\z=\relax 1\html@mathml{x}{\operatorname{.}}2` avoid an extra `mrow`.
+Macro-expanded number merging also treats braced or `\html@mathml` operator
+fragments as boundaries, so `\let\z=\relax 1{\operatorname{.}}2` and
+`\let\z=\relax 1{\html@mathml{x}{\operatorname{.}}}2` keep the fragment dot
+separate from the preceding number. An empty visible MathML branch stays as an
+empty `mrow` node when followed by content, so `\html@mathml{}{}x`,
+`\html@mathml{}{\relax}x`, and `\html@mathml{a}{\relax}x` render
+`<mrow></mrow><mi>x</mi>`.
 `\@binrel{style}{body}` renders `body` as `\mathord`, `\mathbin`, or
 `\mathrel` according to whether the first atom of `style` is a binary operator
 or relation; a nested group or function such as `{=}` or `\mathrel{x}` gives
@@ -1455,7 +1467,12 @@ groups such as `1.2.3`, `1{.}2`, and `1{,}2` remains an exploratory frozen
 parity difference, while macro-expanded expressions merge those numbers and
 punctuation with KaTeX across groups, comments, `\relax`, `\char`,
 math-class and font wrappers, braced commas, scripts, `\not` overlays,
-tables, and trusted command bodies. Unlisted internal-command boundary
+tables, and trusted command bodies. Operator fragments returned by
+`\html@mathml` and operator fragments inside braced groups now splice into
+enclosing lists, scripts, and arguments without an extra `mrow`, matching
+KaTeX across lists, wrappers, tables, and macro-expanded contexts, and those
+fragment boundaries stop number-punctuation merging in macro-expanded
+expressions. Unlisted internal-command boundary
 interactions remain outside the documented subset. Macro-expanded braced
 groups in unbraced size
 arguments now reject like KaTeX across the documented spacing, rule, raisebox,

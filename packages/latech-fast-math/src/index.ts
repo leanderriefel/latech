@@ -5973,7 +5973,9 @@ class Parser {
         if (command?.atom !== undefined && typeof atom === "string" && atom.startsWith("<mn")) {
           commandNumberAtom = true;
         }
-        fragmentAtom = this.preExpanded && command?.kind === CommandKind.OperatorName;
+        fragmentAtom = this.preExpanded && (command?.kind === CommandKind.OperatorName ||
+          (command?.kind === CommandKind.HtmlMathml && typeof atom === "string" &&
+            isOperatorFragment(atom)));
       } else if (code === Code.OpenBrace) {
         this.position++;
         if (!font && source.charCodeAt(this.position + 1) === Code.CloseBrace) {
@@ -5997,6 +5999,8 @@ class Parser {
         atom = this.readSymbol(code, font);
         singleCharacterAtom = true;
       }
+      if (!fragmentAtom && this.preExpanded && typeof atom === "string" &&
+        isOperatorFragment(atom)) fragmentAtom = true;
 
       if (singleCharacterAtom) {
         const marks = this.readTrailingAccentMarks();
@@ -6949,7 +6953,8 @@ class Parser {
           this.readFlatArgument(depth + 1, font, style);
           const mathml = this.readFlatArgument(depth + 1, font, style);
           if (mathml === "") return EMPTY_ROW;
-          return topLevelElements(mathml).length > 1 ? row(mathml) : mathml;
+          return !isOperatorFragment(mathml) && topLevelElements(mathml).length > 1
+            ? row(mathml) : mathml;
         } finally {
           this.emptyTextMrowDepth--;
         }
