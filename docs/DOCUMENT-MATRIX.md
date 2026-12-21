@@ -138,21 +138,23 @@ link, font and render observation stays identical.
 
 ## Current coverage and limits
 
-The tracked manifest contains 58 cases:
+The tracked manifest contains 72 cases:
 
 - 15 real documents from `examples/`: a multi-file research article, microtype
   note, REVTeX paper, Elsevier preprint, ACM paper, PGFPlots article, Beamer
   deck, standalone TikZ graph, source-latex main, footnotes, alignments, 13-page
   book, itemize, dvips color and dvips xcolor examples.
-- 11 class cases: the ten installed base classes `article`, `report`, `book`,
+- 12 class cases: the ten installed base classes `article`, `report`, `book`,
   `letter`, `proc`, `minimal`, `slides`, `ltxdoc`, `ltxguide` and `ltnews`,
+  an `amsart` AMS article class case with title, abstract, section and theorem,
   plus an `article` option case using 11-point two-column letter layout.
-- 24 package families: AMS math and symbols, `afterpage`, `array`, Babel
-  English, Booktabs with `siunitx` in `lr` and `S` columns, `calc`, `caption`,
-  `color`, `enumitem`, `fancyhdr`, `geometry`, `graphicx` with a local PNG,
-  `hhline`, `hyperref`, LaTeX lab metadata and table modules, `longtable`,
-  `multicol`, `rotating`, `tabularx`, `url`, `varioref`, `verbatim` and
-  `xcolor`.
+- 37 package families: AMS math and symbols, `afterpage`, `alltt`, `amsthm`,
+  `array`, Babel English, `bm`, Booktabs with `siunitx` in `lr` and `S`
+  columns, `calc`, `caption`, `color`, `colortbl`, `dcolumn`, `enumerate`,
+  `enumitem`, `fancyhdr`, `float`, `geometry`, `graphicx` with a local PNG,
+  `hhline`, `hyperref`, `indentfirst`, LaTeX lab metadata and table modules,
+  `longtable`, `lscape`, `makecell`, `multicol`, `multirow`, `rotating`,
+  `shortvrb`, `tabularx`, `trig`, `url`, `varioref`, `verbatim` and `xcolor`.
 - 5 native compiler documents covering a hello document, the two-page article
   profile, a multi-file project, a custom class with local packages and
   mathematics.

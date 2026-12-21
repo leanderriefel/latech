@@ -549,6 +549,29 @@
       "reference": {"engine": "pdflatex", "passes": 2}
     },
     {
+      "id": "class-amsart",
+      "group": "base-class",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/class-amsart.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "AMS article class with title, abstract, section and theorem.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "A SHORT AMS ARTICLE",
+          "ADA RESEARCHER",
+          "Abstract.",
+          "1. Introduction",
+          "Theorem 1.",
+          "Every bounded sequence has a convergent subsequence."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
       "id": "package-amsmath",
       "group": "package",
       "profile": "build",
@@ -1040,6 +1063,280 @@
           "on the following page",
           "Target section",
           "The target text is on the second page."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-alltt",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-alltt.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Alltt environment preserving spaces with inline bold commands.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Alltt block",
+          "alpha beta",
+          "indented",
+          "bold",
+          "After the block."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-amsthm",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-amsthm.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Amsthm theorem, lemma, proof and definition styles.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Theorem environments",
+          "Theorem 1.",
+          "Every finite set has a maximal element",
+          "Proof.",
+          "Lemma 2.",
+          "Definition 1."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-bm",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-bm.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Bm package bold math vectors and Greek letters.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Bold math symbols",
+          "bold vector",
+          "bold Greek",
+          "Ax = b"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-colortbl",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-colortbl.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Colortbl row and cell shading in a tabular.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Colored table cells",
+          "Header Value",
+          "Alpha 1",
+          "Beta 2"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-dcolumn",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-dcolumn.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Dcolumn decimal alignment in a tabular column.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Decimal columns",
+          "Alpha 12.50",
+          "Beta 3.125",
+          "Gamma 100.0"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-enumerate",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-enumerate.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Enumerate package custom label formats in two lists.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Enumerate labels",
+          "a) First item with a parenthesized label.",
+          "b) Second item follows in sequence.",
+          "A. Uppercase label item."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-float",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-float.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Float package fixed H placement for a figure float.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Float placement",
+          "Figure 1: A placed rule.",
+          "Text after the fixed float."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-indentfirst",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-indentfirst.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Indentfirst package indented first paragraph after a heading.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Indented opening",
+          "indented after the heading",
+          "normal indentation"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-lscape",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-lscape.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Lscape package landscape environment between portrait pages.",
+      "expect": {
+        "exit": 0,
+        "pages": 3,
+        "text": [
+          "Landscape page",
+          "Portrait text before the rotated page.",
+          "Sideways content",
+          "This text lies on a landscape page.",
+          "Portrait text after the rotated page."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-makecell",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-makecell.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Makecell package multi-line and bold table cells.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Table cells",
+          "Line one Line two",
+          "Right Cell",
+          "Bold head"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-multirow",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-multirow.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Multirow package spanning table rows.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Spanning rows",
+          "Group Name Value",
+          "Alpha One 1",
+          "Two 2"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-shortvrb",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-shortvrb.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Shortvrb package inline short verbatim delimiter.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Short verbatim",
+          "\\section{literal}",
+          "a_b^c"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-trig",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-trig.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Trig package sine, cosine and tangent macro calculations.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Trigonometric values",
+          "sine of thirty degrees is 0.49998",
+          "cosine is 0.86601",
+          "tangent of forty five degrees is 1.0."
         ],
         "geometry": {"page_size_pt": [612.0, 792.0]},
         "fonts_embedded": true

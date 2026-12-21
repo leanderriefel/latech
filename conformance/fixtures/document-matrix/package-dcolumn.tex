@@ -1,0 +1,15 @@
+\documentclass{article}
+\usepackage{dcolumn}
+\newcolumntype{d}[1]{D{.}{.}{#1}}
+\begin{document}
+\section*{Decimal columns}
+\begin{tabular}{ld{2}}
+\hline
+Item & Value \\
+\hline
+Alpha & 12.50 \\
+Beta & 3.125 \\
+Gamma & 100.0 \\
+\hline
+\end{tabular}
+\end{document}

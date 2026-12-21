@@ -1,0 +1,21 @@
+\documentclass{article}
+\usepackage{amsthm}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}[theorem]{Lemma}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\begin{document}
+\section*{Theorem environments}
+\begin{theorem}\label{thm:one}
+Every finite set has a maximal element under inclusion.
+\end{theorem}
+\begin{proof}
+Choose a chain and apply the lemma below.
+\end{proof}
+\begin{lemma}
+The union of a chain of finite sets is finite.
+\end{lemma}
+\begin{definition}
+A set is finite when it has finitely many elements.
+\end{definition}
+\end{document}

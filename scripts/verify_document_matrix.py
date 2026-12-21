@@ -124,6 +124,7 @@ class DocumentMatrixSelfChecks(unittest.TestCase):
             "class-article", "class-report", "class-book", "class-letter",
             "class-proc", "class-minimal", "class-slides", "class-ltxdoc",
             "class-ltxguide", "class-ltnews", "class-article-options",
+            "class-amsart",
         } <= base_classes)
         for case in manifest["cases"]:
             if case["group"] == "base-class":
@@ -142,13 +143,21 @@ class DocumentMatrixSelfChecks(unittest.TestCase):
             "package-afterpage", "package-calc", "package-color",
             "package-hhline", "package-latex-lab-metadata",
             "package-latex-lab-table", "package-rotating", "package-varioref",
+            "package-alltt", "package-amsthm", "package-bm", "package-colortbl",
+            "package-dcolumn", "package-enumerate", "package-float",
+            "package-indentfirst", "package-lscape", "package-makecell",
+            "package-multirow", "package-shortvrb", "package-trig",
         } <= packages)
         for package_id in (
             "package-multicol", "package-tabularx", "package-verbatim",
             "package-caption", "package-enumitem", "package-fancyhdr", "package-url",
             "package-afterpage", "package-calc", "package-color", "package-hhline",
             "package-latex-lab-metadata", "package-latex-lab-table",
-            "package-rotating", "package-varioref",
+            "package-rotating", "package-varioref", "package-alltt",
+            "package-amsthm", "package-bm", "package-colortbl",
+            "package-dcolumn", "package-enumerate", "package-float",
+            "package-indentfirst", "package-lscape", "package-makecell",
+            "package-multirow", "package-shortvrb", "package-trig",
         ):
             case = next(case for case in manifest["cases"] if case["id"] == package_id)
             self.assertEqual(case["profile"], "build")
