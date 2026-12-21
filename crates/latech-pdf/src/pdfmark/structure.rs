@@ -1,5 +1,10 @@
 use super::{
-    ActionStep, LinkTarget, McidKind, NamedAnnotation, PageContentCoverage, ParsedAction, string,
+    ActionStep, LinkTarget, McidKind, NamedAnnotation, PageContentCoverage, ParsedAction,
+    oc::{
+        OcOrderEntry, OcOrderList, OcProperties, OcPropertiesSource, OcRadioGroup, OcRadioGroups,
+        OcReferenceList, OcmDictionary, OcmGroups, OcmVisibility,
+    },
+    string,
     text::PdfTextString,
 };
 use crate::{Pdf, PdfVersion, pdf_name, source::allocate_id};
@@ -103,6 +108,8 @@ pub(crate) enum StructureObject {
     },
     FormField(FormField),
     Action(Box<ParsedAction>),
+    OcProperties(Box<OcProperties>),
+    Ocmd(Box<OcmDictionary>),
 }
 
 pub(crate) struct FormField {
@@ -363,6 +370,18 @@ impl PreparedStructure {
                         put!(body, " /MaxLen {max_len}");
                     }
                 }
+                StructureObject::OcProperties(properties) => {
+                    properties.write(&mut body, &id)?;
+                    body.push(b'\n');
+                    pdf.object(ids[slot], &body);
+                    continue;
+                }
+                StructureObject::Ocmd(membership) => {
+                    membership.write(&mut body, &id)?;
+                    body.push(b'\n');
+                    pdf.object(ids[slot], &body);
+                    continue;
+                }
             }
             body.extend_from_slice(b" >>\n");
             pdf.object(ids[slot], &body);
@@ -380,6 +399,7 @@ pub(super) struct StructureTree {
     metadata: Option<ObjectName>,
     associated_files: Option<ObjectName>,
     page_labels: Option<Box<DirectOrNamed<NumberTreeNode>>>,
+    oc_properties: Option<OcPropertiesSource>,
     page_parents: HashMap<usize, u32>,
     coverage: HashMap<usize, PageContentCoverage>,
 }
@@ -544,6 +564,20 @@ impl StructureTree {
             CatalogKey::MarkInfo => self.mark_info.is_some(),
             CatalogKey::StructTreeRoot => self.root.is_some(),
         }
+    }
+
+    pub(super) fn link_oc_properties(
+        &mut self,
+        oc_properties: OcPropertiesSource,
+    ) -> Result<(), String> {
+        if self.oc_properties.replace(oc_properties).is_some() {
+            return Err("duplicate catalog /OCProperties".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn has_oc_properties(&self) -> bool {
+        self.oc_properties.is_some()
     }
 
     pub(super) fn has_explicit_metadata(&self) -> bool {
@@ -796,6 +830,7 @@ impl StructureTree {
         named_url_files: &BTreeSet<ObjectName>,
         named_form_fields: &BTreeSet<ObjectName>,
         named_actions: &BTreeSet<ObjectName>,
+        extra_targets: &BTreeSet<ObjectName>,
     ) -> Result<PdfVersion, String> {
         let StructureObject::Root {
             kids,
@@ -963,6 +998,7 @@ impl StructureTree {
             .chain(named_url_files.iter())
             .chain(named_form_fields.iter())
             .chain(named_actions.iter())
+            .chain(extra_targets.iter())
         {
             let (name, _) = self
                 .indices
@@ -1065,6 +1101,311 @@ impl StructureTree {
         Ok(())
     }
 
+    fn validate_ocg_reference(&self, name: &ObjectName, context: &str) -> Result<(), String> {
+        match self.object(name) {
+            Ok(StructureObject::Ocg { .. }) => Ok(()),
+            Ok(_) => Err(format!("{context} {name} must be a /Type /OCG dictionary")),
+            Err(error) => Err(format!("{context} {name}: {error}")),
+        }
+    }
+
+    fn validate_oc_array(
+        &self,
+        name: &ObjectName,
+        context: &str,
+        unique: bool,
+        nonempty: bool,
+    ) -> Result<Vec<ObjectName>, String> {
+        let NamedObject::Array(slots) = self
+            .named_object(name)
+            .map_err(|error| format!("{context} reference {name}: {error}"))?
+        else {
+            return Err(format!(
+                "{context} reference {name} must be an array object"
+            ));
+        };
+        if nonempty && slots.is_empty() {
+            return Err(format!(
+                "{context} array {name} requires at least one OCG reference"
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        let mut values = Vec::with_capacity(slots.len());
+        for slot in slots {
+            let reference = slot
+                .as_ref()
+                .ok_or_else(|| format!("{context} array {name} has an empty slot"))?;
+            self.validate_ocg_reference(reference, &format!("{context} OCG reference"))?;
+            if unique && !seen.insert(reference.clone()) {
+                return Err(format!(
+                    "{context} array {name} repeats OCG reference {reference}"
+                ));
+            }
+            values.push(reference.clone());
+        }
+        Ok(values)
+    }
+
+    fn validate_oc_reference_list(
+        &self,
+        list: &OcReferenceList,
+        context: &str,
+        unique: bool,
+        nonempty: bool,
+        targets: &mut BTreeSet<ObjectName>,
+    ) -> Result<Vec<ObjectName>, String> {
+        match list {
+            OcReferenceList::Direct(values) => {
+                if nonempty && values.is_empty() {
+                    return Err(format!("{context} requires at least one OCG reference"));
+                }
+                let mut seen = BTreeSet::new();
+                for name in values {
+                    self.validate_ocg_reference(name, &format!("{context} OCG reference"))?;
+                    if unique && !seen.insert(name.clone()) {
+                        return Err(format!("{context} repeats OCG reference {name}"));
+                    }
+                    targets.insert(name.clone());
+                }
+                Ok(values.clone())
+            }
+            OcReferenceList::Named(name) => {
+                let values = self.validate_oc_array(name, context, unique, nonempty)?;
+                targets.insert(name.clone());
+                for value in &values {
+                    targets.insert(value.clone());
+                }
+                Ok(values)
+            }
+        }
+    }
+
+    fn check_oc_members(
+        values: &[ObjectName],
+        members: &BTreeSet<ObjectName>,
+        context: &str,
+    ) -> Result<(), String> {
+        for name in values {
+            if !members.contains(name) {
+                return Err(format!(
+                    "{context} references OCG {name} not listed in /OCGs"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_oc_order(
+        &self,
+        entries: &[OcOrderEntry],
+        context: &str,
+        members: &BTreeSet<ObjectName>,
+        targets: &mut BTreeSet<ObjectName>,
+    ) -> Result<(), String> {
+        for entry in entries {
+            match entry {
+                OcOrderEntry::Group(name) => {
+                    self.validate_ocg_reference(name, &format!("{context} OCG reference"))?;
+                    if !members.contains(name) {
+                        return Err(format!(
+                            "{context} references OCG {name} not listed in /OCGs"
+                        ));
+                    }
+                    targets.insert(name.clone());
+                }
+                OcOrderEntry::Array(nested) => {
+                    self.validate_oc_order(nested, context, members, targets)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_oc_configuration(
+        &self,
+        configuration: &super::oc::OcConfiguration,
+        context: &str,
+        members: &BTreeSet<ObjectName>,
+        targets: &mut BTreeSet<ObjectName>,
+    ) -> Result<(), String> {
+        for (key, list) in [
+            ("/ON", configuration.on.as_ref()),
+            ("/OFF", configuration.off.as_ref()),
+            ("/Locked", configuration.locked.as_ref()),
+        ] {
+            if let Some(list) = list {
+                let field = format!("{context} {key}");
+                let values =
+                    self.validate_oc_reference_list(list, &field, false, false, targets)?;
+                Self::check_oc_members(&values, members, &field)?;
+            }
+        }
+        if let Some(order) = &configuration.order {
+            let context = format!("{context} /Order");
+            match order {
+                OcOrderList::Direct(entries) => {
+                    self.validate_oc_order(entries, &context, members, targets)?;
+                }
+                OcOrderList::Named(name) => {
+                    let values = self.validate_oc_array(name, &context, false, false)?;
+                    targets.insert(name.clone());
+                    for value in &values {
+                        self.validate_ocg_reference(value, &format!("{context} OCG reference"))?;
+                        targets.insert(value.clone());
+                    }
+                    Self::check_oc_members(&values, members, &context)?;
+                }
+            }
+        }
+        if let Some(groups) = &configuration.rb_groups {
+            let context = format!("{context} /RBGroups");
+            let OcRadioGroups::Direct(groups) = groups;
+            for group in groups {
+                match group {
+                    OcRadioGroup::Direct(values) => {
+                        let mut seen = BTreeSet::new();
+                        for name in values {
+                            self.validate_ocg_reference(name, &format!("{context} OCG reference"))?;
+                            if !seen.insert(name.clone()) {
+                                return Err(format!(
+                                    "{context} group repeats OCG reference {name}"
+                                ));
+                            }
+                            targets.insert(name.clone());
+                        }
+                        Self::check_oc_members(values, members, &context)?;
+                    }
+                    OcRadioGroup::Named(name) => {
+                        let values = self.validate_oc_array(name, &context, true, true)?;
+                        targets.insert(name.clone());
+                        for value in &values {
+                            targets.insert(value.clone());
+                        }
+                        Self::check_oc_members(&values, members, &context)?;
+                    }
+                }
+            }
+        }
+        if let Some(usage) = &configuration.usage {
+            let context = format!("{context} /AS");
+            for application in usage {
+                let field = format!("{context} /OCGs");
+                let values = self.validate_oc_reference_list(
+                    &application.groups,
+                    &field,
+                    true,
+                    false,
+                    targets,
+                )?;
+                Self::check_oc_members(&values, members, &field)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_oc_properties(
+        &self,
+        properties: &OcProperties,
+        context: &str,
+        targets: &mut BTreeSet<ObjectName>,
+    ) -> Result<(), String> {
+        let members = self
+            .validate_oc_reference_list(
+                &properties.groups,
+                &format!("{context} /OCGs"),
+                true,
+                false,
+                targets,
+            )?
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        self.validate_oc_configuration(
+            &properties.default_config,
+            &format!("{context} /D"),
+            &members,
+            targets,
+        )?;
+        if let Some(configs) = &properties.configs {
+            for (index, configuration) in configs.iter().enumerate() {
+                self.validate_oc_configuration(
+                    configuration,
+                    &format!("{context} /Configs[{index}]"),
+                    &members,
+                    targets,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_ocm_visibility(
+        &self,
+        expression: &OcmVisibility,
+        context: &str,
+        targets: &mut BTreeSet<ObjectName>,
+    ) -> Result<(), String> {
+        match expression {
+            OcmVisibility::Group(name) => {
+                self.validate_ocg_reference(name, &format!("{context} OCG reference"))?;
+                targets.insert(name.clone());
+            }
+            OcmVisibility::Not(inner) => {
+                self.validate_ocm_visibility(inner, context, targets)?;
+            }
+            OcmVisibility::And(entries) | OcmVisibility::Or(entries) => {
+                for entry in entries {
+                    self.validate_ocm_visibility(entry, context, targets)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_ocm_dictionary(
+        &self,
+        membership: &OcmDictionary,
+        context: &str,
+        targets: &mut BTreeSet<ObjectName>,
+        requires_v16: &mut bool,
+    ) -> Result<(), String> {
+        if let Some(groups) = &membership.groups {
+            let context = format!("{context} /OCGs");
+            match groups {
+                OcmGroups::Direct(values) => {
+                    for name in values {
+                        self.validate_ocg_reference(name, &format!("{context} OCG reference"))?;
+                        targets.insert(name.clone());
+                    }
+                }
+                OcmGroups::Named(name) => match self.named_object(name) {
+                    Ok(NamedObject::Dictionary(Some(StructureObject::Ocg { .. }))) => {
+                        targets.insert(name.clone());
+                    }
+                    Ok(NamedObject::Array(_)) => {
+                        let values = self.validate_oc_array(name, &context, false, false)?;
+                        targets.insert(name.clone());
+                        for value in values {
+                            targets.insert(value);
+                        }
+                    }
+                    Ok(_) => {
+                        return Err(format!(
+                            "{context} reference {name} must be an OCG dictionary or OCG array"
+                        ));
+                    }
+                    Err(error) => {
+                        return Err(format!("{context} reference {name}: {error}"));
+                    }
+                },
+            }
+        }
+        if let Some(visibility) = &membership.visibility {
+            *requires_v16 = true;
+            self.validate_ocm_visibility(visibility, &format!("{context} /VE"), targets)?;
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn finish(
         self,
@@ -1076,6 +1417,7 @@ impl StructureTree {
         outline_targets: &BTreeSet<ObjectName>,
         action_targets: &BTreeSet<ObjectName>,
         named_ocgs: &BTreeSet<ObjectName>,
+        named_content_properties: &BTreeSet<ObjectName>,
         named_url_files: &BTreeSet<ObjectName>,
         named_form_fields: &BTreeSet<ObjectName>,
         named_actions: &BTreeSet<ObjectName>,
@@ -1128,6 +1470,68 @@ impl StructureTree {
             &named_form_fields,
             &named_actions,
         )?;
+        let mut extra_targets = BTreeSet::new();
+        let mut oc_requires_v16 = false;
+        for name in named_content_properties {
+            match self.object(name) {
+                Ok(StructureObject::Ocg { .. }) => {
+                    extra_targets.insert(name.clone());
+                }
+                Ok(StructureObject::Ocmd(membership)) => {
+                    self.validate_ocm_dictionary(
+                        membership,
+                        &format!("pdfmark /OCMD {name}"),
+                        &mut extra_targets,
+                        &mut oc_requires_v16,
+                    )?;
+                    extra_targets.insert(name.clone());
+                }
+                Ok(_) => {
+                    return Err(format!(
+                        "pdfmark /OC marked-content property reference {name} must be a /Type /OCG or /Type /OCMD dictionary"
+                    ));
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "pdfmark /OC marked-content property reference {name}: {error}"
+                    ));
+                }
+            }
+        }
+        if oc_requires_v16 {
+            pdf.require_version(PdfVersion::V1_6, "pdfmark /OCMD /VE")?;
+        }
+        if let Some(source) = &self.oc_properties {
+            match source {
+                OcPropertiesSource::Direct(properties) => {
+                    self.validate_oc_properties(
+                        properties,
+                        "pdfmark /OCProperties",
+                        &mut extra_targets,
+                    )?;
+                }
+                OcPropertiesSource::Named(name) => {
+                    match self.object(name) {
+                        Ok(StructureObject::OcProperties(properties)) => {
+                            self.validate_oc_properties(
+                                properties,
+                                &format!("pdfmark /OCProperties {name}"),
+                                &mut extra_targets,
+                            )?;
+                        }
+                        Ok(_) => {
+                            return Err(format!(
+                                "pdfmark /OCProperties reference {name} must be an OCProperties dictionary"
+                            ));
+                        }
+                        Err(error) => {
+                            return Err(format!("pdfmark /OCProperties reference {name}: {error}"));
+                        }
+                    }
+                    extra_targets.insert(name.clone());
+                }
+            }
+        }
         if let Some(root) = &self.root {
             pdf.require_version(
                 self.validate(
@@ -1141,6 +1545,7 @@ impl StructureTree {
                     &named_url_files,
                     &named_form_fields,
                     &named_actions,
+                    &extra_targets,
                 )?,
                 "pdfmark structure",
             )?;
@@ -1173,6 +1578,7 @@ impl StructureTree {
                     && !named_url_files.contains(name)
                     && !named_form_fields.contains(name)
                     && !named_actions.contains(name)
+                    && !extra_targets.contains(name)
                 {
                     return Err(match self.bodies[*index] {
                         NamedObject::Stream(StreamObject::Embedded { .. })
@@ -1187,6 +1593,14 @@ impl StructureTree {
                         }
                         NamedObject::Dictionary(Some(StructureObject::Action(_))) => {
                             format!("pdfmark action object {name} is unreachable from actions")
+                        }
+                        NamedObject::Dictionary(Some(StructureObject::OcProperties(_))) => format!(
+                            "pdfmark OCProperties object {name} is unreachable from catalog /OCProperties"
+                        ),
+                        NamedObject::Dictionary(Some(StructureObject::Ocmd(_))) => {
+                            format!(
+                                "pdfmark OCMD object {name} is unreachable from /OC marked content"
+                            )
                         }
                         NamedObject::Dictionary(_) | NamedObject::Array(_) => {
                             "linked pdfmark structure requires a catalog /StructTreeRoot".into()
@@ -1236,6 +1650,7 @@ impl StructureTree {
             target_names.extend(named_url_files.iter().cloned());
             target_names.extend(named_form_fields.iter().cloned());
             target_names.extend(named_actions.iter().cloned());
+            target_names.extend(extra_targets.iter().cloned());
             named_target_ids = target_names
                 .iter()
                 .map(|name| (name.clone(), id(name)))
@@ -1261,6 +1676,18 @@ impl StructureTree {
                         catalog.extend_from_slice(b" >>");
                     }
                     DirectOrNamed::Named(name) => put!(catalog, "{} 0 R", id(name)),
+                }
+            }
+            if let Some(source) = &self.oc_properties {
+                pdf.require_version(PdfVersion::V1_5, "pdfmark /OCProperties")?;
+                catalog.extend_from_slice(b" /OCProperties ");
+                match source {
+                    OcPropertiesSource::Direct(properties) => {
+                        properties.write(catalog, &id)?;
+                    }
+                    OcPropertiesSource::Named(name) => {
+                        put!(catalog, "{} 0 R", id(name));
+                    }
                 }
             }
         }

@@ -1627,9 +1627,12 @@ targets participate in the `/Next` chain grammar, require a catalog structure
 tree, and must be linked `/StructElem` objects. Unsupported action subtypes,
 other action keys, empty or malformed views, empty `/Next` arrays, malformed
 structure destinations and other non-link annotation actions remain rejected.
-PostScript forms, widgets, appearance streams, `/OC` marked-content properties,
-catalog `/OCProperties` and arbitrary actions remain unsupported through
-PostScript pdfmark; form action `/Fields` arrays and named action object
+PostScript forms, widgets, appearance streams, named OCG `/Usage` dictionaries,
+named configuration dictionaries for `/D` or `/Configs`, direct inline
+OCG/OCMD property dictionaries in `/BDC`, and arbitrary actions remain
+unsupported through PostScript pdfmark; named OCG and OCMD properties,
+`/OC` marked-content sequences and catalog `/OCProperties` are supported as
+described below. Form action `/Fields` arrays and named action object
 references participate in `/ANN` link annotations, `/OUT` bookmarks, catalog
 `/OpenAction` and recursive `/Next` chains.
 
@@ -1751,12 +1754,39 @@ On an active page, `pdfmark` can open a marked-content sequence with
 `mark /EMC pdfmark` closes the innermost sequence. Glyphs, rules and
 PostScript painting retain their order inside each sequence. Each page must
 close its sequences and use each nonnegative integer MCID at most once.
+`mark /OC {name} /BDC pdfmark` opens an optional-content marked-content
+sequence for a named `/Type /OCG` or `/Type /OCMD` dictionary declared with
+`/OBJ` and `/PUT`; the writer emits the object once as a relocated indirect
+reference and maps it through the page `/Resources /Properties` dictionary.
 The `/BDC pdfmark` property dictionary currently accepts only `/MCID`;
 direct tagged property dictionaries are supported in `\pdfliteral`
 content streams. Source PDF optional-content marked content uses
 `/OC /name BDC` or `/OC/name BDC` with an OCG or OCMD `/Properties` entry, or
 a direct OCG or OCMD dictionary in `/OC << ... >> BDC`, and is described in
 [PDF links and color](#pdf-links-and-color).
+
+Named OCMD dictionaries require `/Type /OCMD` and accept optional `/OCGs` as
+a `{name}` reference to an OCG or named OCG array, or an array of `{name}` OCG
+references; optional `/P` as `/AllOn`, `/AnyOn`, `/AnyOff` or `/AllOff`; and
+optional `/VE` as a nested visibility expression using `/And`, `/Or` and
+`/Not` with `{name}` OCG operands, at most 16 levels deep and 4096 operands.
+`/OC` marked content requires PDF 1.5, and a `/VE` expression requires PDF
+1.6.
+
+A catalog `/PUT {Catalog} << /OCProperties ... >>` assignment accepts a direct
+dictionary or a `{name}` reference to a named `/OCProperties` dictionary
+declared with `/OBJ` and `/PUT`. It requires `/OCGs` as an array or named array
+of unique `{name}` OCG references and `/D` as a direct configuration
+dictionary; optional `/Configs` is an array of direct configuration
+dictionaries. Configurations accept `/Name`, `/Intent` as a name or nonempty
+name array, `/BaseState /ON|/OFF`, `/ON`, `/OFF` and `/Locked` reference lists,
+`/Order` as nested arrays or a named OCG array, `/RBGroups` as groups of direct
+or named OCG arrays, `/ListMode /AllPages|/VisiblePages`, and `/AS` usage
+applications with `/Event /View|/Print|/Export`, `/OCGs` and an optional
+`/Category` array of standard usage categories. Named arrays are populated with
+`/PUTINTERVAL`. Every referenced OCG must be a named `/Type /OCG` dictionary
+with a nonempty `/Name`, lists in configurations and usage applications must
+contain only OCGs listed in `/OCGs`, and `/OCProperties` requires PDF 1.5.
 
 To link marked content into a document structure tree, declare named
 dictionaries with `mark /_objdef {name} /type /dict /OBJ pdfmark` and give

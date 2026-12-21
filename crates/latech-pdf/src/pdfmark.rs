@@ -9,6 +9,7 @@ use std::{
 
 mod catalog;
 pub(crate) mod date;
+pub(crate) mod oc;
 mod outline;
 pub(crate) mod structure;
 pub(crate) mod text;
@@ -26,6 +27,7 @@ use latech_core::{
     pdf_catalog::StartView,
     pdf_objects::{DestinationObject, PdfEntries, RemoteDestinationObject},
 };
+use oc::OcPropertiesSource;
 use structure::{CatalogLinks, ObjectName, StructureMark, StructureTree};
 use threads::{ThreadSlot, ThreadTable};
 
@@ -35,6 +37,7 @@ pub struct SourcePdfMarks {
     pub(super) marks: Vec<PdfMark>,
     pub(super) coverage: PageContentCoverage,
     pub(super) document_uuid: Option<DeviceUuid>,
+    pub(super) properties: BTreeMap<String, ObjectName>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,7 +109,10 @@ impl PageContentCoverage {
 
 impl SourcePdfMarks {
     pub(super) fn is_empty(&self) -> bool {
-        self.marks.is_empty() && self.coverage.is_empty() && self.document_uuid.is_none()
+        self.marks.is_empty()
+            && self.coverage.is_empty()
+            && self.document_uuid.is_none()
+            && self.properties.is_empty()
     }
 }
 
@@ -135,6 +141,10 @@ pub(super) enum PdfMark {
     DocumentView(DocumentView),
     Catalog(CatalogMark),
     Structure(StructureMark),
+    PageProperties {
+        id: u32,
+        entries: BTreeMap<String, ObjectName>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1918,6 +1928,7 @@ pub(super) struct CatalogMark {
     pub links: CatalogLinks,
     pub language: Option<DocumentLanguage>,
     pub view: DocumentView,
+    pub oc_properties: Option<OcPropertiesSource>,
 }
 
 enum AnnotationEntry {
@@ -2027,6 +2038,7 @@ pub(super) struct MarkWriter {
     annotations: Vec<(u32, AnnotationEntry)>,
     threads: ThreadTable,
     article_beads: Vec<ArticleBeadMark>,
+    page_properties: Vec<(u32, BTreeMap<String, ObjectName>)>,
     destinations: BTreeMap<Vec<u8>, Destination>,
     numeric_destinations: BTreeMap<u32, Destination>,
     structure_destinations: BTreeMap<PdfDestinationKey, (StructureDestinationTarget, View)>,
@@ -2172,12 +2184,19 @@ impl MarkWriter {
                     links,
                     language,
                     view,
+                    oc_properties,
                 }) => {
                     self.structure.link_catalog(links)?;
                     if let Some(language) = language {
                         self.language = Some(language);
                     }
+                    if let Some(oc_properties) = oc_properties {
+                        self.structure.link_oc_properties(oc_properties)?;
+                    }
                     self.view.apply(view);
+                }
+                PdfMark::PageProperties { id, entries } => {
+                    self.page_properties.push((id, entries));
                 }
             }
         }
@@ -2396,6 +2415,9 @@ impl MarkWriter {
                 explicit_metadata = true;
             }
             if let Some(properties) = self.optional_content.take() {
+                if self.structure.has_oc_properties() {
+                    return Err("duplicate catalog /OCProperties".into());
+                }
                 catalog.extend_from_slice(b" /OCProperties ");
                 catalog.extend_from_slice(&properties);
             }
@@ -2524,6 +2546,14 @@ impl MarkWriter {
             .as_ref()
             .and_then(OpenAction::structure_target)
             .cloned();
+        let named_content_properties: BTreeSet<ObjectName> = self
+            .page_properties
+            .iter()
+            .flat_map(|(_, entries)| entries.values().cloned())
+            .collect();
+        if !named_content_properties.is_empty() {
+            pdf.require_version(latech_core::PdfVersion::V1_5, "pdfmark /OC marked content")?;
+        }
         let prepared_structure = self.structure.finish(
             &mut pdf,
             pages,
@@ -2533,6 +2563,7 @@ impl MarkWriter {
             &named_outline_structure_elements,
             &named_action_targets,
             &named_ocgs,
+            &named_content_properties,
             &named_url_files,
             &named_form_fields,
             &named_actions,
@@ -2546,6 +2577,7 @@ impl MarkWriter {
         enum FinishSlot {
             Annotation(usize),
             Thread(ThreadSlot),
+            PageProperties(usize),
         }
         let mut slots: Vec<(u32, FinishSlot)> = Vec::new();
         for (index, (id, _)) in annotations.iter().enumerate() {
@@ -2554,11 +2586,30 @@ impl MarkWriter {
         for (id, slot) in threads.slots() {
             slots.push((id, FinishSlot::Thread(slot)));
         }
+        for (index, (id, _)) in self.page_properties.iter().enumerate() {
+            slots.push((*id, FinishSlot::PageProperties(index)));
+        }
         slots.sort_unstable_by_key(|(id, _)| *id);
-        for (id, slot) in slots {
+        for (slot_id, slot) in slots {
             let index = match slot {
                 FinishSlot::Thread(thread_slot) => {
                     threads.write_slot(thread_slot, &mut pdf, pages, objects)?;
+                    continue;
+                }
+                FinishSlot::PageProperties(index) => {
+                    let (_, entries) = &self.page_properties[index];
+                    body.clear();
+                    body.extend_from_slice(b"<<");
+                    for (resource, name) in entries {
+                        let target = named_targets.get(name).copied().ok_or_else(|| {
+                            format!(
+                                "undefined pdfmark /OC marked-content property reference {name}"
+                            )
+                        })?;
+                        put!(body, " /{resource} {target} 0 R");
+                    }
+                    body.extend_from_slice(b" >>\n");
+                    pdf.object(slot_id, &body);
                     continue;
                 }
                 FinishSlot::Annotation(index) => index,
@@ -2691,7 +2742,7 @@ impl MarkWriter {
                 }
             }
             body.extend_from_slice(b" >>\n");
-            pdf.object(id, &body);
+            pdf.object(slot_id, &body);
         }
         if let Some(id) = threads_array_id {
             threads.write_array(id, &mut pdf);

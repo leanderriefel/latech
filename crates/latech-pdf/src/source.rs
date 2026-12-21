@@ -5,7 +5,7 @@ use super::{HEX, MAX_PAGE_POINTS, Pdf, PdfSettings, hex_u16, pdf_name, push_fixe
 use crate::paint::PaintFont;
 use crate::paint::bitmap::BitmapFont;
 use crate::paint::virtual_fonts::{FontWarnings, Packets};
-use crate::pdfmark::{MarkWriter, SourcePdfMarks, structure::AttachmentInputs};
+use crate::pdfmark::{MarkWriter, PdfMark, SourcePdfMarks, structure::AttachmentInputs};
 use crate::raster::RasterImages;
 use crate::source_graphics::{Decimal, PdfGraphicsState};
 use crate::source_images::{FormImports, PageImages};
@@ -1619,6 +1619,22 @@ fn render_cached(
         if content.len() > MAX_CONTENT {
             return Err("source PDF page content exceeds 256 MiB".into());
         }
+        let (mut page_marks, properties_id) = if is_page {
+            let mut page_marks = special_handler.take_pdf_marks();
+            let properties_id = if page_marks.properties.is_empty() {
+                None
+            } else {
+                let id = allocate_id(&mut next_id)?;
+                let entries = std::mem::take(&mut page_marks.properties);
+                page_marks
+                    .marks
+                    .push(PdfMark::PageProperties { id, entries });
+                Some(id)
+            };
+            (page_marks, properties_id)
+        } else {
+            (SourcePdfMarks::default(), None)
+        };
         let mut body = Vec::new();
         content_bytes = content_bytes
             .checked_add(content.len())
@@ -1668,6 +1684,9 @@ fn render_cached(
         objects
             .append(&mut body, entries.resources)
             .inspect_err(|_| at_source(entries.resources))?;
+        if let Some(properties_id) = properties_id {
+            put!(body, " /Properties {properties_id} 0 R");
+        }
         body.extend_from_slice(b" >>");
         if let Surface::Form { form, .. } = surface {
             let id = form_ids[&Rc::as_ptr(form)];
@@ -1677,7 +1696,6 @@ fn render_cached(
         let (page_id, content_id) = page_objects[page_index];
         put!(body, " /Contents {content_id} 0 R");
         page_images.write_group(&mut body);
-        let mut page_marks = special_handler.take_pdf_marks();
         let links = pages[page_index].pdf_marks();
         if !links.is_empty() {
             if !use_pdf_page_dimensions {

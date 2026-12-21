@@ -1,5 +1,6 @@
 //! Explicit native dvips procedure transport. Resources are capabilities supplied
 //! by the host; PostScript programs have no filesystem or process access.
+use crate::pdfmark::structure::ObjectName;
 use crate::{
     MAX_PAGE_POINTS, SourcePaintGlyph, SourcePaintImage, SourcePaintPage, SourcePaintRule,
     SourcePdfOptions, SourceSpecial, SourceSpecialHandler,
@@ -73,6 +74,9 @@ pub struct DvipsBackend<R> {
     options: SourcePdfOptions,
     page: Option<SourcePaintPage>,
     marked_content: MarkedContentPage,
+    property_names: BTreeMap<ObjectName, String>,
+    property_counter: u32,
+    page_properties: BTreeMap<String, ObjectName>,
     colors: Colors,
 }
 
@@ -162,6 +166,9 @@ impl<R: SourceBackendResources> DvipsBackend<R> {
             options: SourcePdfOptions::default(),
             page: None,
             marked_content: MarkedContentPage::default(),
+            property_names: BTreeMap::new(),
+            property_counter: 0,
+            page_properties: BTreeMap::new(),
             colors: Colors::new(),
         }
     }
@@ -250,10 +257,30 @@ impl<R: SourceBackendResources> DvipsBackend<R> {
                 return Err("PostScript paints outside the active native page after showpage; cross-page paint transport is not implemented".into());
             }
             match draw {
-                Draw::BeginMarkedContent { tag, mcid } => {
+                Draw::BeginMarkedContent {
+                    tag,
+                    mcid,
+                    property,
+                } => {
                     self.marked_content.begin(&tag, mcid, self.failure_origin)?;
                     let tag = crate::pdf_name(&tag);
-                    if let Some(mcid) = mcid {
+                    if let Some(property) = property {
+                        let resource = match self.property_names.get(&property) {
+                            Some(existing) => existing.clone(),
+                            None => {
+                                self.property_counter = self
+                                    .property_counter
+                                    .checked_add(1)
+                                    .ok_or("PostScript /OC property resource overflow")?;
+                                let resource = format!("oc{}", self.property_counter);
+                                self.property_names
+                                    .insert(property.clone(), resource.clone());
+                                resource
+                            }
+                        };
+                        self.page_properties.insert(resource.clone(), property);
+                        writeln!(content, "/{tag} /{resource} BDC").unwrap();
+                    } else if let Some(mcid) = mcid {
                         writeln!(content, "/{tag} << /MCID {mcid} >> BDC").unwrap();
                     } else {
                         writeln!(content, "/{tag} BMC").unwrap();
@@ -380,6 +407,9 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
         self.included_files.clear();
         self.prologs.clear();
         self.resource_bytes = 0;
+        self.property_names.clear();
+        self.property_counter = 0;
+        self.page_properties.clear();
         self.failure_origin = None;
         self.special_origin = None;
         self.ready = false;
@@ -493,6 +523,7 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
         }
         self.page = Some(page);
         self.marked_content = MarkedContentPage::default();
+        self.page_properties.clear();
         self.vm.set_pdf_mark_page(Some(page.page_index));
         self.vm.run(
             format!(
@@ -597,6 +628,7 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
         let mut marks = self.vm.take_pdf_marks();
         marks.coverage = std::mem::take(&mut self.marked_content.coverage);
         marks.document_uuid = self.vm.take_document_uuid();
+        marks.properties = std::mem::take(&mut self.page_properties);
         marks
     }
 

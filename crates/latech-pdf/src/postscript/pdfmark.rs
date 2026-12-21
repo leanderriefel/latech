@@ -19,6 +19,7 @@ use latech_core::{
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+mod oc;
 mod structure;
 
 #[derive(Default)]
@@ -102,9 +103,9 @@ impl Vm {
     }
 
     fn marked_content(&self, kind: &str, args: &[Value]) -> Result<Draw, String> {
-        let (tag, mcid) = match (kind, args) {
+        let (tag, mcid, property) = match (kind, args) {
             ("EMC", []) => return Ok(Draw::EndMarkedContent),
-            ("BMC", [tag]) => (tag, None),
+            ("BMC", [tag]) => (tag, None, None),
             ("BDC", [tag, Value::Dict(id)]) => {
                 let properties = &self.dictionaries[*id].value;
                 let Some(Value::Int(mcid)) = properties.get("MCID") else {
@@ -115,9 +116,25 @@ impl Vm {
                 }
                 let mcid = u32::try_from(*mcid)
                     .map_err(|_| "/BDC pdfmark requires a nonnegative /MCID")?;
-                (tag, Some(mcid))
+                (tag, Some(mcid), None)
             }
-            ("BDC", _) => return Err("/BDC pdfmark requires a tag and an /MCID dictionary".into()),
+            ("BDC", [tag, Value::Array(_, true)]) => {
+                if name(tag)? != "OC" {
+                    return Err(
+                        "unsupported /BDC pdfmark named property: expected the /OC tag".into(),
+                    );
+                }
+                let property = self.structure_object_name(&args[1]).map_err(|_| {
+                    "/BDC pdfmark /OC property requires a {name} object reference".to_string()
+                })?;
+                (tag, None, Some(property))
+            }
+            ("BDC", _) => {
+                return Err(
+                    "/BDC pdfmark requires a tag and an /MCID dictionary or /OC {name} reference"
+                        .into(),
+                );
+            }
             _ => return Err(format!("invalid /{kind} pdfmark operands")),
         };
         let Value::Name(tag, false) = tag else {
@@ -129,6 +146,7 @@ impl Vm {
         Ok(Draw::BeginMarkedContent {
             tag: tag.clone(),
             mcid,
+            property,
         })
     }
 

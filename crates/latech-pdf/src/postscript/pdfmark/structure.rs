@@ -146,6 +146,7 @@ impl Vm {
                 "PageMode",
                 "OpenAction",
                 "PageLabels",
+                "OCProperties",
             ],
         )?;
         let reference = |key: &str| {
@@ -184,11 +185,19 @@ impl Vm {
             None
         };
         let view = DocumentView { mode, open_action };
+        let (oc_properties, properties_bytes) = fields
+            .get("OCProperties")
+            .map(|value| self.parse_oc_properties_source(value))
+            .transpose()?
+            .map_or((None, 0), |(source, bytes)| (Some(source), bytes));
+        bytes = bytes.saturating_add(properties_bytes);
+        self.check_allocation(bytes)?;
         Ok((
             PdfMark::Catalog(CatalogMark {
                 links,
                 language,
                 view,
+                oc_properties,
             }),
             bytes,
         ))
@@ -291,6 +300,26 @@ impl Vm {
         if fields.contains_key("FS") {
             let (spec, bytes) = self.submit_form_url_file_spec(fields)?;
             return Ok((StructureMark::Put(target, spec), bytes));
+        }
+        if matches!(
+            fields.get("Type"),
+            Some(Value::Name(kind, false)) if kind.as_ref() == "OCMD"
+        ) {
+            let (membership, bytes) = self.parse_ocmd_dictionary(fields, "pdfmark /OCMD")?;
+            self.check_allocation(bytes)?;
+            return Ok((
+                StructureMark::Put(target, StructureObject::Ocmd(Box::new(membership))),
+                bytes,
+            ));
+        }
+        if self.is_oc_properties_dictionary(fields) {
+            let (properties, bytes) =
+                self.parse_oc_properties_dictionary(fields, "pdfmark /OCProperties")?;
+            self.check_allocation(bytes)?;
+            return Ok((
+                StructureMark::Put(target, StructureObject::OcProperties(Box::new(properties))),
+                bytes,
+            ));
         }
         if let Some((classes, bytes)) = self.structure_class_map(fields)? {
             return Ok((
@@ -518,6 +547,12 @@ impl Vm {
             }
             _ => false,
         })
+    }
+
+    fn is_oc_properties_dictionary(&self, fields: &Dictionary) -> bool {
+        fields.contains_key("OCGs")
+            || fields.contains_key("Configs")
+            || matches!(fields.get("D"), Some(Value::Dict(_)))
     }
 
     fn is_action_dictionary(&self, fields: &Dictionary) -> bool {
