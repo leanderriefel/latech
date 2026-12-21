@@ -300,11 +300,11 @@ impl TexEngine<'_> {
         target: TexToken,
     ) -> Result<(), CompileError> {
         let origin = target.origin;
-        if matches!(command, Command::Valign | Command::EndV)
-            && self.in_source_math()
-            && let Some(recovery) = self.runtime.active_error_recovery()
-        {
-            return self.insert_math_shift(target, recovery).map(|_| ());
+        if matches!(command, Command::Valign | Command::EndV) && self.in_source_math() {
+            if let Some(recovery) = self.runtime.active_error_recovery() {
+                return self.insert_math_shift(target, recovery).map(|_| ());
+            }
+            return Err(self.source_map.error(target.origin, "Missing $ inserted"));
         }
         match command {
             Command::Halign => self.start_source_alignment(Orientation::Halign, target),
@@ -366,6 +366,12 @@ impl TexEngine<'_> {
         target: TexToken,
     ) -> Result<(), CompileError> {
         let origin = target.origin;
+        if orientation == Orientation::Halign
+            && self.in_source_math()
+            && !self.in_outer_display_math()
+        {
+            return self.report_illegal_mode_or_error(target);
+        }
         if orientation == Orientation::Valign && self.in_source_math() {
             return Err(self
                 .source_map

@@ -4,7 +4,7 @@ use super::boxes::{BoxKind, BoxNode, Builder, Packing, TexBox};
 use super::diagnostics::{BoxError, VsplitError};
 use super::dimensions::{Glue, RegisterKind};
 use super::page_break::{InsertionSettings, PageContext, PageTrace};
-use super::{GroupEntry, Key, Meaning, MissingNumber, Primitive, TexEngine};
+use super::{GroupEntry, Key, Meaning, MissingNumber, Primitive, TexEngine, TexToken};
 use crate::{CompileError, Origin};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -239,8 +239,9 @@ impl TexEngine<'_> {
     pub(super) fn execute_insertion(
         &mut self,
         command: Command,
-        origin: Origin,
+        target: TexToken,
     ) -> Result<(), CompileError> {
+        let origin = target.origin;
         let class = if command == Command::Insert {
             let value = self.scan_integer(origin, MissingNumber::Recover)?;
             Some(match u8::try_from(value) {
@@ -261,9 +262,7 @@ impl TexEngine<'_> {
                 .last()
                 .is_none_or(|builder| builder.kind != BoxKind::Horizontal)
         {
-            return Err(self
-                .source_map
-                .error(origin, "vadjust requires horizontal or math mode"));
+            return self.report_illegal_mode_or_error(target);
         }
         if self.boxes.active.len() >= 32 {
             return Err(self

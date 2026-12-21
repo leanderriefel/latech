@@ -1971,7 +1971,7 @@ impl<'a> TexEngine<'a> {
             Primitive::PdfGraphics(command) => self.execute_pdf_graphics(command, origin),
             Primitive::PdfLink(command) => self.execute_pdf_link(command, origin),
             Primitive::Mark(command) => self.execute_mark(command, origin),
-            Primitive::Insertion(command) => self.execute_insertion(command, origin),
+            Primitive::Insertion(command) => self.execute_insertion(command, target),
             Primitive::Alignment(command) => self.execute_alignment_command(command, target),
             Primitive::Hyphenation(command) => self.execute_hyphenation(command, origin),
             Primitive::Expansion(command) => {

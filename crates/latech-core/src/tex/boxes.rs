@@ -1583,9 +1583,16 @@ impl TexEngine<'_> {
                 .error(origin, "global prefix must precede a box assignment"));
         }
         if matches!(command, Command::Prevdepth | Command::Spacefactor)
-            && let Some((_, recovery)) = self.improper_auxiliary(target)
+            && self.improper_auxiliary_name(target).is_some()
         {
-            return self.report_illegal_mode(target, recovery);
+            return self.report_illegal_mode_or_error(target);
+        }
+        if matches!(
+            command,
+            Command::Raise | Command::Lower | Command::Moveleft | Command::Moveright
+        ) && !self.box_adjustment_allowed(command)
+        {
+            return self.report_illegal_mode_or_error(target);
         }
         match command {
             Command::ParshapeQuery(_) => Err(self.source_map.error(
@@ -1958,11 +1965,18 @@ impl TexEngine<'_> {
                 .map(|value| value.map(|value| (value, 0))),
             Command::Lastbox => {
                 if self.in_source_math() {
-                    let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
-                        self.source_map
-                            .error(origin, "lastbox is unavailable in math mode")
-                    })?;
-                    self.report_math_error(MathError::LastBox, recovery, origin)?;
+                    if let Some(recovery) = self.runtime.active_error_recovery() {
+                        self.report_math_error(MathError::LastBox, recovery, origin)?;
+                    } else {
+                        return Err(self.source_map.error(
+                            origin,
+                            format!(
+                                "You can't use `{}lastbox' in {} mode",
+                                self.escape_prefix(),
+                                self.semantic_mode().name(),
+                            ),
+                        ));
+                    }
                     return Ok(None);
                 }
                 let nodes = if let Some(id) = self.current_alignment_tail() {
@@ -2634,6 +2648,29 @@ impl TexEngine<'_> {
             }
         }
         Ok(())
+    }
+
+    fn box_adjustment_allowed(&self, command: Command) -> bool {
+        match command {
+            Command::Raise | Command::Lower => {
+                self.in_source_math()
+                    || self
+                        .boxes
+                        .active
+                        .last()
+                        .is_some_and(|builder| builder.kind == BoxKind::Horizontal)
+            }
+            Command::Moveleft | Command::Moveright => {
+                !self.in_source_math()
+                    && (self
+                        .boxes
+                        .active
+                        .last()
+                        .is_some_and(|builder| builder.kind != BoxKind::Horizontal)
+                        || (self.boxes.active.is_empty() && !self.runtime.native_bootstrap))
+            }
+            _ => true,
+        }
     }
 
     fn require_builder_axis(&self, horizontal: bool, origin: Origin) -> Result<(), CompileError> {

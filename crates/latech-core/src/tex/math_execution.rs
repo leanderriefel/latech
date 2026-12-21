@@ -527,7 +527,7 @@ impl TexEngine<'_> {
                 Ok(true)
             }
             Some(Primitive::Insertion(command)) => {
-                self.execute_insertion(command, token.origin)?;
+                self.execute_insertion(command, token)?;
                 Ok(true)
             }
             Some(Primitive::Character(
@@ -567,13 +567,7 @@ impl TexEngine<'_> {
             }
             Some(Primitive::Box(BoxCommand::Noindent)) => Ok(true),
             Some(Primitive::Box(BoxCommand::Moveleft | BoxCommand::Moveright)) => {
-                let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
-                    self.source_map.error(
-                        token.origin,
-                        "horizontal box shifts are unavailable in math mode",
-                    )
-                })?;
-                self.report_illegal_mode(token, recovery)?;
+                self.report_illegal_mode_or_error(token)?;
                 Ok(true)
             }
             Some(Primitive::Box(BoxCommand::Setlanguage)) => {

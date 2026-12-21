@@ -501,6 +501,18 @@ already passed to the outer page builder, recovery reports the invalid
 operation and preserves the page. Pending contributions and inner lists
 still allow normal removals.
 
+Mode-sensitive box adjustments use TeX's illegal-mode path. `\raise` and
+`\lower` require horizontal mode or a source math field, `\moveleft` and
+`\moveright` require vertical mode, and `\vadjust` requires horizontal or math
+mode. Inner-math `\halign` reports math mode, while an otherwise empty outer
+display retains its alignment path. With recovery enabled, each reports the
+canonical `You can't use ... in ... mode` diagnostic and discards the primitive
+without scanning its operands or arguments, so the remaining input executes
+normally. Strict jobs stop with that diagnostic. `\prevdepth`, `\spacefactor`
+and inner-math `\lastbox` use the same canonical strict and recovered mode
+diagnostics; `\valign` in math keeps its missing-math-shift recovery and uses
+the canonical strict error.
+
 The page builder reports a horizontal box in an insertion class and
 discards it. It reports infinite shrink on an insertion class's `\skip` and
 counts its shrink amount as finite for the page. The register keeps its
@@ -710,8 +722,9 @@ node. `\shipout` inside a source math list scans and ships its box through the
 normal shipout path without adding a math node. Destructive operands consume the box
 register, copies preserve it, and a constructed box body temporarily suspends
 the math nest before the formula resumes. Other mode-sensitive math commands
-retain their existing TeX diagnostics or explicit gaps for remaining box/list
-operations and unrestricted page building.
+retain their TeX diagnostics; inner-math `\halign` reports its illegal-mode
+error and discards the primitive, while remaining box/list operations and
+unrestricted page building still have explicit gaps.
 
 `ShippedPage::display_list` returns bounded positioned `ShippedItem` values for
 glyphs, rules and specials, retaining font identities, ligature components and

@@ -1489,21 +1489,17 @@ impl TexEngine<'_> {
         )
     }
 
-    pub(super) fn improper_auxiliary(
-        &self,
-        token: TexToken,
-    ) -> Option<(&'static str, ErrorRecovery)> {
+    pub(super) fn improper_auxiliary_name(&self, token: TexToken) -> Option<&'static str> {
         use super::boxes::{Command as BoxCommand, SemanticMode};
 
-        let recovery = self.runtime.active_error_recovery()?;
-        let name = match self.primitive_meaning(token.kind) {
+        match self.primitive_meaning(token.kind) {
             Some(Primitive::Box(BoxCommand::Spacefactor))
                 if !matches!(
                     self.semantic_mode(),
                     SemanticMode::Horizontal | SemanticMode::RestrictedHorizontal
                 ) =>
             {
-                "spacefactor"
+                Some("spacefactor")
             }
             Some(Primitive::Box(BoxCommand::Prevdepth))
                 if !matches!(
@@ -1511,10 +1507,18 @@ impl TexEngine<'_> {
                     SemanticMode::Vertical | SemanticMode::InternalVertical
                 ) =>
             {
-                "prevdepth"
+                Some("prevdepth")
             }
-            _ => return None,
-        };
+            _ => None,
+        }
+    }
+
+    pub(super) fn improper_auxiliary(
+        &self,
+        token: TexToken,
+    ) -> Option<(&'static str, ErrorRecovery)> {
+        let name = self.improper_auxiliary_name(token)?;
+        let recovery = self.runtime.active_error_recovery()?;
         Some((name, recovery))
     }
 
@@ -2605,16 +2609,32 @@ impl TexEngine<'_> {
         token: TexToken,
         recovery: ErrorRecovery,
     ) -> Result<(), CompileError> {
-        let command = self.token_meaning(token.kind)?;
-        let mode = self.semantic_mode().name();
+        let message = self.illegal_mode_message(token)?;
         self.report_recovered_error(
             RecoverableError::BuiltIn {
-                message: format!("You can't use `{command}' in {mode} mode"),
+                message,
                 help: ILLEGAL_MODE_HELP,
             },
             recovery,
             token.origin,
         )
+    }
+
+    pub(super) fn report_illegal_mode_or_error(
+        &mut self,
+        token: TexToken,
+    ) -> Result<(), CompileError> {
+        if let Some(recovery) = self.runtime.active_error_recovery() {
+            return self.report_illegal_mode(token, recovery);
+        }
+        let message = self.illegal_mode_message(token)?;
+        Err(self.source_map.error(token.origin, message))
+    }
+
+    fn illegal_mode_message(&self, token: TexToken) -> Result<String, CompileError> {
+        let command = self.token_meaning(token.kind)?;
+        let mode = self.semantic_mode().name();
+        Ok(format!("You can't use `{command}' in {mode} mode"))
     }
 
     fn report_recovered_error(
