@@ -6087,6 +6087,26 @@ class Parser {
     return fraction(numerator + denominator, rule);
   }
 
+  private nextMathTokenIsOpenBrace(position: number): boolean {
+    const { source } = this;
+    while (position < source.length) {
+      const code = source.charCodeAt(position);
+      if (isSpace(code)) {
+        position++;
+      } else if (code === Code.Percent) {
+        const newline = source.indexOf("\n", position + 1);
+        if (newline < 0) return false;
+        position = newline + 1;
+      } else if (code === Code.Backslash && source.startsWith("\\relax", position) &&
+        !isControlWordLetter(source.charCodeAt(position + 6))) {
+        position += 6;
+      } else {
+        return code === Code.OpenBrace;
+      }
+    }
+    return false;
+  }
+
   private readNumber(code: number, font: MathFont): string {
     const { source, position: start } = this;
     let end = start + 1;
@@ -6102,6 +6122,13 @@ class Parser {
         while (next >= 48 && next <= 57) {
           next = source.charCodeAt(++end);
         }
+        if (next === Code.Dot && !this.preExpanded && this.nextMathTokenIsOpenBrace(end + 1)) {
+          end += 1;
+          next = source.charCodeAt(end);
+        }
+      } else if (!this.preExpanded && this.nextMathTokenIsOpenBrace(end + 1)) {
+        end += 1;
+        next = source.charCodeAt(end);
       }
     }
     if (end > start + 1 && isCombiningAccent(source.charCodeAt(end)) &&
@@ -11093,8 +11120,20 @@ function numberElement(element: string, allowDots = false): NumberElement | unde
   for (;;) {
     const number = allowDots
       ? /^<mn([^>]*)>([0-9.,\u0338]+)<\/mn>$/.exec(current)
-      : /^<mn([^>]*)>([0-9]+)<\/mn>$/.exec(current);
+      : /^<mn([^>]*)>([0-9]+\.?|[0-9]+\.[0-9]+\.)<\/mn>$/.exec(current);
     if (number) return { digits: number[2]!, opening: "<mn" + number[1] + ">" };
+    if (!current.startsWith("<mrow>") || !current.endsWith("</mrow>")) return undefined;
+    const children = topLevelElements(current.slice(6, -7));
+    if (children.length !== 1) return undefined;
+    current = children[0]!;
+  }
+}
+
+function directNumberPunctuationElement(element: string): NumberPunctuation | undefined {
+  let current = element;
+  for (;;) {
+    if (/^<mo(?:\s[^>]*)?>\.<\/mo>$/.test(current)) return { text: "." };
+    if (/^<mo(?:\s[^>]*)?>,<\/mo>$/.test(current)) return { text: "," };
     if (!current.startsWith("<mrow>") || !current.endsWith("</mrow>")) return undefined;
     const children = topLevelElements(current.slice(6, -7));
     if (children.length !== 1) return undefined;
@@ -11174,7 +11213,7 @@ function textElement(element: string): TextElement | undefined {
 }
 
 type NumberMergeState =
-  | { kind: "number"; number: NumberElement; index: number }
+  | { kind: "number"; number: NumberElement; index: number; trailingDot?: boolean }
   | { kind: "punctuation"; text: "." | ","; index: number };
 
 function mergeAdjacentNodes(
@@ -11224,7 +11263,9 @@ function mergeAdjacentNodes(
         }
       }
     }
-    const number = numberElement(element, mergePunctuation);
+    const trailingDotMerge = !mergePunctuation && previous?.kind === "number" &&
+      previous.trailingDot === true;
+    const number = numberElement(element, mergePunctuation || trailingDotMerge);
     if (number) {
       const spanBlocked = blocked?.has(span.start) ?? false;
       const spanIsolated = isolated?.has(span.start) ?? false;
@@ -11246,12 +11287,33 @@ function mergeAdjacentNodes(
           opening: previous.number.opening,
         };
         merged[previous.index] = numberMarkup(combined);
-        previous = { kind: "number", number: combined, index: previous.index };
+        const trailingDot = previous.trailingDot === true ||
+          (!mergePunctuation && number.digits.endsWith("."));
+        previous = {
+          kind: "number", number: combined, index: previous.index,
+          ...(trailingDot ? { trailingDot: true } : {}),
+        };
         continue;
       }
       merged.push(element);
-      previous = spanBlocked ? undefined : { kind: "number", number, index: merged.length - 1 };
+      previous = spanBlocked ? undefined : {
+        kind: "number", number, index: merged.length - 1,
+        ...(!mergePunctuation && number.digits.endsWith(".") ? { trailingDot: true } : {}),
+      };
       continue;
+    }
+    if (!mergePunctuation && previous?.kind === "number" && previous.trailingDot === true &&
+      !blocked?.has(span.start)) {
+      const punctuation = directNumberPunctuationElement(element);
+      if (punctuation) {
+        const combined: NumberElement = {
+          digits: previous.number.digits + punctuation.text,
+          opening: previous.number.opening,
+        };
+        merged[previous.index] = numberMarkup(combined);
+        previous = { kind: "number", number: combined, index: previous.index, trailingDot: true };
+        continue;
+      }
     }
     if (mergePunctuation) {
       const punctuation = numberPunctuationElement(element);
@@ -11275,7 +11337,7 @@ function mergeAdjacentNodes(
     }
     if (previous && !blocked?.has(span.start)) {
       const script = previous.kind === "number"
-        ? mergeNumberIntoScript(previous.number, element, mergePunctuation)
+        ? mergeNumberIntoScript(previous.number, element, mergePunctuation || previous.trailingDot === true)
         : (isolated?.has(span.start) || leadingDotNumbers?.has(span.start)
           ? undefined
           : mergeNumberIntoScript({ digits: previous.text, opening: "" }, element, true));

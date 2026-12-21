@@ -751,12 +751,43 @@ expectMath(String.raw`\frac{1{2}}{3}`,
   "<mfrac><mrow><mn>12</mn></mrow><mrow><mn>3</mn></mrow></mfrac>");
 expectMath(String.raw`\sqrt{1{2}}`, "<msqrt><mrow><mn>12</mn></mrow></msqrt>");
 expectMath(String.raw`\arraystretch1`, "<mn>1</mn><mn>1</mn>");
-// Direct grouping, punctuation, and spacing markup stays frozen; macro-expanded expressions match KaTeX.
+// Direct decimal, comma, and braced punctuation grouping stays frozen; direct trailing-dot groups and macro-expanded expressions match KaTeX.
 expectMath(String.raw`1.2.3`, "<mn>1.2</mn><mn>.3</mn>");
 expectMath(String.raw`1{.}2`,
   '<mn>1</mn><mrow><mo lspace="0" rspace="0">.</mo></mrow><mn>2</mn>');
 expectMath(String.raw`1{,}2`, "<mn>1</mn><mrow><mo>,</mo></mrow><mn>2</mn>");
 expectMath(String.raw`1,2`, "<mn>1</mn><mo>,</mo><mn>2</mn>");
+expectMath(String.raw`1.{2}3`, "<mn>1.23</mn>");
+expectMath(String.raw`12.{2}3`, "<mn>12.23</mn>");
+expectMath(String.raw`1.{x}2`, "<mn>1.</mn><mrow><mi>x</mi></mrow><mn>2</mn>");
+expectMath(String.raw`1.{.}2`, "<mn>1..2</mn>");
+expectMath(String.raw`1.{,}2`, "<mn>1.,2</mn>");
+expectMath(String.raw`1.{\operatorname{.}}2`,
+  '<mn>1.</mn><mi mathvariant="normal" style="margin-inline-start:0.166667em">.</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo><mn>2</mn>');
+expectMath(String.raw`1.{\sin}2`,
+  '<mn>1.</mn><mi mathvariant="normal" style="margin-inline-start:0.166667em">sin</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo><mn>2</mn>');
+expectMath(String.raw`1.{\sum}2`,
+  '<mn>1.</mn><mrow><mo form="prefix" largeop="true" movablelimits="false">∑</mo></mrow><mn>2</mn>');
+expectMath(String.raw`1.{2}^2`, "<msup><mn>1.2</mn><mn>2</mn></msup>");
+expectMath(String.raw`1.{2}_2`, "<msub><mn>1.2</mn><mn>2</mn></msub>");
+expectMath(String.raw`1.{2}.3`, "<mn>1.2.3</mn>");
+expectMath(String.raw`1.{2.3}4`, "<mn>1.2.34</mn>");
+expectMath(String.raw`1.{.2}3`, "<mn>1..23</mn>");
+expectMath(String.raw`1.{2}{,}3`, "<mn>1.2,3</mn>");
+expectMath(String.raw`1.{2}{.}3`, "<mn>1.2.3</mn>");
+expectMath(String.raw`1.2.{3}4`, "<mn>1.2.34</mn>");
+expectMath(String.raw`1. {2}3`, "<mn>1.23</mn>");
+expectMath("1.%c\n{2}3", "<mn>1.23</mn>");
+expectMath("1.%c\r\n{2}3", "<mn>1.23</mn>");
+expectMath(String.raw`1.\relax{2}3`, "<mn>1.23</mn>");
+expectMath(String.raw`1.\relax\relax{2}3`, "<mn>1.23</mn>");
+expectMath(String.raw`\mathbf{1.{2}3}`, '<mrow><mn mathvariant="bold">1.23</mn></mrow>');
+expectMath(String.raw`\frac{1.{2}3}{4}`,
+  "<mfrac><mrow><mn>1.23</mn></mrow><mrow><mn>4</mn></mrow></mfrac>");
+expectMath(String.raw`1.{}2`, "<mn>1.</mn><mrow></mrow><mn>2</mn>");
+expectMath(String.raw`1.{ }2`, "<mn>1.</mn><mrow></mrow><mn>2</mn>");
 expectMath(String.raw`\def\a{}\a 1.2.3`, "<mn>1.2.3</mn>");
 expectMath(String.raw`\def\a{1.2.3}\a`, "<mn>1.2.3</mn>");
 expectMath(String.raw`\def\a{1}\a{.}2`, "<mn>1.2</mn>");
@@ -5194,6 +5225,45 @@ const htmlMathmlOperatorFragmentRenderParityCases = [];
       );
     }
   }
+}
+
+const directTrailingDotRenderParityCases = [];
+{
+  const fragments = [
+    "\\operatorname{.}", "\\operatorname@.2", "\\operatorname@{x}",
+    "\\operatornamewithlimits{argmax}", "\\operatorname*{arg\\,max}",
+    "\\sin", "\\lim", "\\sum", "\\int", "\\argmax", "\\varlimsup",
+    "\\operatorname{1}", "\\operatorname{1}2", "\\operatorname{.}2",
+    "\\operatorname{.}^2", "\\operatorname{\\text{rank}}",
+    "\\operatorname@{\\frac12}", "\\operatorname{😀}",
+    "\\operatorname{\\mathbf{x}}", "\\operatorname{\\alpha}",
+    "\\operatorname{a\\,b}",
+  ];
+  for (const fragment of fragments) {
+    const base = "1.{" + fragment + "}2";
+    directTrailingDotRenderParityCases.push(
+      base,
+      "\\hat{" + base + "}",
+      "\\sqrt{" + base + "}",
+      "\\frac{" + base + "}{3}",
+      base + "^2",
+    );
+  }
+  for (const source of [
+    "1.{2}3", "12.{2}3", "1.{12}3", "1.{x}2", "1.{.}2", "1.{,}2",
+    "1.{{2}}3", "1.{.2}3", "1.{2.3}4", "1.{2}^2", "1.{2}_2",
+    "1.{2}.3", "1.{2}{,}3", "1.{2}{.}3", "1.2.{3}", "1.2.{3}4",
+    "1.2.{.5}3", "1. {2}3", "1.%c\n{2}3", "1.%c\r\n{2}3",
+    "1.\\relax{2}3", "1.\\relax\\relax{2}3", "1.\\relax%c\n{2}3",
+    "\\mathbf{1.{2}3}", "\\mathbf{1.2.{3}4}", "\\frac{1.{2}3}{4}",
+    "\\sqrt{1.{2}3}", "\\hat{1.{2}3}", "\\boxed{1.{2}3}",
+    "\\left(1.{2}3\\right)", "\\text{a $1.{2}3$ b}",
+    "\\begin{matrix}1.{2}3&x\\end{matrix}", "\\mathrm{1.{2}3}",
+    "1.{\\html@mathml{a}{\\operatorname{.}}}2",
+    "\\sqrt{1.{\\operatorname{.}}2}", "\\frac{1.{\\operatorname{.}}2}{3}",
+    "12.{.5}3", "1.{2}3 4", "\\operatorname{1.{2}3}", "\\text{$1.{2}3$}",
+    "1.{}2", "1.{ }2", "1. {x}2", "1.{2}%c\n3",
+  ]) directTrailingDotRenderParityCases.push(source);
 }
 
 const macroDefinitionEdgeParityCases = [
@@ -11629,6 +11699,7 @@ const parityCases = [
   ...macroExpandedDotRenderParityCases,
   ...macroExpandedGroupingRenderParityCases,
   ...htmlMathmlOperatorFragmentRenderParityCases,
+  ...directTrailingDotRenderParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,

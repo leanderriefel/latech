@@ -62,14 +62,19 @@ end of the input, so a lone carriage return does not end it, matching KaTeX's
 tokenizer. A decimal literal in a math list is grouped into one
 number. Adjacent digit runs also merge across groups, whitespace, comments,
 `\relax`, and macro-expanded argument boundaries, so `1{2}3`, `1 2`, and
-`\TextOrMath\frac12{3}` each produce one number. In expressions that require
-macro expansion, decimal dots, standalone dots, and braced comma punctuation
+`\TextOrMath\frac12{3}` each produce one number. Direct trailing-dot groups
+such as `1.{2}3`, `1.{.}2`, `1.{\operatorname{.}}2`, and `1.2.{3}4` attach
+the trailing dot to the preceding number and merge following numbers,
+punctuation, scripts, fonts, comments, whitespace, and `\relax` like KaTeX.
+In expressions that require macro expansion, decimal dots, standalone dots,
+and braced comma punctuation
 follow KaTeX's number grouping across groups, whitespace, comments, `\relax`,
 characters, fonts, math classes, scripts, tables, and trusted command bodies,
 so `\def\a{}\a 1.2.3`, `\def\a{1}\a{.}2`, `\def\a{}\a 1{,}2`,
 `\def\a{}\a 1\mathopen{,}2`, and `\def\a{}\a 1\not{2}3` match KaTeX, while
-direct-only grouping such as `1.2.3`, `1{.}2`, and `1{,}2` keeps its frozen
-markup. Empty groups, explicit spacing, and nonnumeric atoms stop the run. An
+other direct-only grouping such as `1.2.3`, `1{.}2`, and `1{,}2` keeps its
+frozen markup. Empty groups, explicit spacing, and nonnumeric atoms stop the
+run. An
 unbraced number or symbol argument consumes one token, as in `\frac12` or
 `x^2`. Unbraced declaration
 arguments such as `\frac\displaystyle{b}`, `\hat\tiny`, `\text\rm`, and
@@ -1462,12 +1467,18 @@ expressions keep the exploratory frozen `<mo>` markup for differential
 compatibility, while macro-expanded standalone dots render as KaTeX's
 `<mi mathvariant="normal">.</mi>` across ordinary lists, groups, arguments,
 scripts, accents, fractions, roots, fonts, operators, boxes, delimiters, and
-trusted image or URL paths. Direct decimal or comma punctuation grouping across
-groups such as `1.2.3`, `1{.}2`, and `1{,}2` remains an exploratory frozen
-parity difference, while macro-expanded expressions merge those numbers and
-punctuation with KaTeX across groups, comments, `\relax`, `\char`,
-math-class and font wrappers, braced commas, scripts, `\not` overlays,
-tables, and trusted command bodies. Operator fragments returned by
+trusted image or URL paths. Direct trailing-dot groups now merge the trailing
+dot and following numbers or punctuation with KaTeX across groups, whitespace,
+comments, `\relax`, scripts, fonts, and containers, as in `1.{2}3`, `1.{.}2`,
+`1.{,}2`, `1.{2}.3`, `1.{2.3}4`, `1.2.{3}4`, `1. {2}3`, `1.%c` + newline +
+`{2}3`, `\mathbf{1.{2}3}`, and `\frac{1.{2}3}{4}`, and operator fragments
+after a trailing dot keep KaTeX's separate number and fragment nodes, as in
+`1.{\operatorname{.}}2` and `1.{\sin}2`. Direct decimal or comma punctuation
+grouping across groups such as `1.2.3`, `1{.}2`, and `1{,}2` remains an
+exploratory frozen parity difference, while macro-expanded expressions merge
+those numbers and punctuation with KaTeX across groups, comments, `\relax`,
+`\char`, math-class and font wrappers, braced commas, scripts, `\not`
+overlays, tables, and trusted command bodies. Operator fragments returned by
 `\html@mathml` and operator fragments inside braced groups now splice into
 enclosing lists, scripts, and arguments without an extra `mrow`, matching
 KaTeX across lists, wrappers, tables, and macro-expanded contexts, and those
