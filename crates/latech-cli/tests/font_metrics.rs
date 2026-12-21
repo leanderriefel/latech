@@ -44,6 +44,40 @@ fn font_metrics_prints_varied_vertical_metrics_and_gasp_ranges() {
 }
 
 #[test]
+fn font_metrics_selects_stat_axis_value_instance_after_fvar() {
+    let bytes = support::build_font_with_stat(true);
+    let path = std::env::temp_dir().join(format!(
+        "latech-font-metrics-stat-{}.ttf",
+        std::process::id()
+    ));
+    fs::write(&path, bytes).unwrap();
+    let run = |instance: &str| {
+        Command::new(env!("CARGO_BIN_EXE_latech"))
+            .args([
+                "font-metrics",
+                "--font",
+                path.to_str().unwrap(),
+                "--instance",
+                instance,
+            ])
+            .output()
+            .unwrap()
+    };
+    let heavy = run("Heavy");
+    let bold = run("Bold");
+    let _ = fs::remove_file(&path);
+    let heavy_stdout = String::from_utf8_lossy(&heavy.stdout);
+    let bold_stdout = String::from_utf8_lossy(&bold.stdout);
+    assert!(heavy.status.success(), "{heavy_stdout}");
+    assert!(bold.status.success(), "{bold_stdout}");
+    assert!(
+        heavy_stdout.contains("Variation: wght=700\n"),
+        "{heavy_stdout}"
+    );
+    assert_eq!(heavy_stdout, bold_stdout);
+}
+
+#[test]
 fn glyph_derives_varied_advance_from_gvar_phantoms_without_hvar() {
     let bytes = support::build_font_with_phantom_advances(false, false);
     let stem = format!("latech-glyph-no-hvar-{}", std::process::id());

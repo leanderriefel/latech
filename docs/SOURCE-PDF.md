@@ -2870,10 +2870,13 @@ stop publication.
 `Font::parse` accepts TrueType `glyf` variable fonts and uses their default
 instance. `Font::with_variation` selects user-scale axis coordinates, and
 `Font::with_named_instance` selects an `fvar` named instance by subfamily or
-PostScript name. `VariationAxis` and `VariationInstance` expose the axis ranges,
-defaults and instances. Axis values are clamped to their declared ranges.
-Unspecified axes retain their defaults. Unknown axes, duplicate axes, missing
-named instances and unsupported tables fail explicitly.
+PostScript name. When no `fvar` instance matches, the same lookup resolves
+`STAT` axis-value labels (formats 1 through 4) into axis coordinates and uses
+the elided fallback name for default coordinates. `VariationAxis` and
+`VariationInstance` expose the axis ranges, defaults and `fvar` instances. Axis
+values are clamped to their declared ranges. Unspecified axes retain their
+defaults. Unknown axes, duplicate axes, missing named instances and unsupported
+tables fail explicitly.
 
 The `math`, `glyph`, `font-metrics` and `compile` commands expose the same
 selection:
@@ -2896,15 +2899,24 @@ thickness and position. When `vhea` is present it also prints
 When `gasp` is present it prints `GaspRangeNMaxPPEM` and `GaspRangeNBehavior`
 lines for each range.
 
-`--variation axis=value` is repeatable. `--instance` selects one named `fvar`
-instance and cannot be combined with `--variation`. Without a supplied font the
-bundled Libertinus face is used unchanged.
+`--variation axis=value` is repeatable. `--instance` selects one `fvar` named
+instance, or a `STAT` axis-value label when no `fvar` instance matches, and
+cannot be combined with `--variation`. Without a supplied font the bundled
+Libertinus face is used unchanged.
 
 The supported variation profile is bounded:
 
 - `fvar` version 1.0 (up to 64 axes and 1,024 named instances), optional `avar`
-  version 1.0, `gvar` version 1.0, optional `HVAR` version 1.0 and optional
-  `MVAR` version 1.0.
+  version 1.0, `gvar` version 1.0, optional `HVAR` version 1.0, optional
+  `MVAR` version 1.0 and optional `STAT` version 1.0 through 1.2.
+- `STAT` is bounded to 256 design axes and 4,096 axis-value tables. Formats 1,
+  2, 3 and 4 are parsed with reserved flags and malformed ranges rejected.
+  Named selection matches the requested label against non-older-sibling axis
+  values: format 1 and 3 use their value, format 2 uses its nominal value,
+  format 4 combines its axes and takes precedence over single-axis entries, and
+  axes absent from `fvar` are ignored. Duplicate labels with conflicting
+  coordinates fail as ambiguous. The elided fallback name resolves to the
+  default coordinates.
 - Coordinate normalization follows the OpenType 16.16 to 2.14 conversion,
   including `avar` segment maps. `gvar` applies scalar-weighted tuple deltas for
   shared and embedded peak tuples, intermediate regions, shared or private
@@ -2915,16 +2927,17 @@ The supported variation profile is bounded:
 - `HVAR` uses an ItemVariationStore format 1 and optional format 0
   DeltaSetIndexMap for advance widths. Scaled advance deltas are applied to
   `hmtx`, rounded to the nearest font unit and must remain in the unsigned
-  16-bit range. When `HVAR` is present its advance deltas take precedence. When
-  `HVAR` is absent, non-default advances are derived from the `gvar` left and
-  right phantom-point X deltas, added to the base `hmtx` advance, rounded to
-  the nearest integer with half values toward positive infinity and validated
+  16-bit range. When `HVAR` is present its advance deltas take precedence for
+  all glyphs, including composites with `USE_MY_METRICS`. When `HVAR` is
+  absent, non-default advances are derived from the `gvar` left and right
+  phantom-point X deltas, added to the base `hmtx` advance, rounded to the
+  nearest integer with half values toward positive infinity and validated
   against the unsigned 16-bit range. Composite glyphs with `USE_MY_METRICS`
-  inherit the referenced component's varied advance, including recursive
-  metric inheritance and cycle checks. Variable TrueType fonts without `HVAR`
-  therefore select non-default instances using their varied outlines and
-  phantom-point advances. HVAR left/right side-bearing mapping subtables are
-  rejected rather than ignored.
+  inherit the referenced component's varied advance in that case, including
+  recursive metric inheritance and cycle checks. Variable TrueType fonts
+  without `HVAR` therefore select non-default instances using their varied
+  outlines and phantom-point advances. HVAR left/right side-bearing mapping
+  subtables are rejected rather than ignored.
 - `MVAR` uses a bounded ItemVariationStore format 1 with up to 4,096 strictly
   ordered `valueTag` records and `valueRecordSize >= 8`. Scaled deltas are
   rounded to the nearest integer with half values toward positive infinity and
@@ -2963,14 +2976,14 @@ font program.
 
 `glyph` and `math` render the varied design outlines directly with the native
 unhinted rasterizer. Remaining variation support is explicitly unclaimed:
-CFF2/variable CFF fonts, `VVAR`, `cvar`, `STAT`-driven selection,
-`GSUB`/`GPOS` feature variations, `avar` version 2, HVAR side-bearing maps and
-composite point-attached `gvar` deltas. Font-wide metrics without a supported
-MVAR tag remain at their default values; `gasp` behavior flags are exposed but
-the native rasterizer remains unhinted. TrueType hint instructions are still
-not executed or grid-fitted, and the static PDF instance also drops hinting
-programs and composite structure. General shaping, bidi, variation selectors
-and MATH table variation remain separate work.
+CFF2/variable CFF fonts, `VVAR`, `cvar`, `GSUB`/`GPOS` feature variations,
+`avar` version 2, HVAR side-bearing maps and composite point-attached `gvar`
+deltas. Font-wide metrics without a supported MVAR tag remain at their default
+values; `gasp` behavior flags are exposed but the native rasterizer remains
+unhinted. TrueType hint instructions are still not executed or grid-fitted,
+and the static PDF instance also drops hinting programs and composite
+structure. General shaping, bidi, variation selectors and MATH table variation
+remain separate work.
 
 ## Geometry, publication and limits
 

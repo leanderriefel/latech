@@ -47,6 +47,13 @@ fn name_table() -> Vec<u8> {
         (258, "Bold"),
         (259, "TestVariable-Regular"),
         (260, "TestVariable-Bold"),
+        (261, "Heavy"),
+        (262, "MediumRange"),
+        (263, "LinkedBold"),
+        (264, "Display"),
+        (265, "Italic"),
+        (266, "Legacy"),
+        (267, "FallbackOnly"),
     ];
     let mut records = Vec::new();
     let mut storage = Vec::new();
@@ -380,7 +387,118 @@ pub fn build_font_with_vertical_mvar(include_hvar: bool, include_mvar: bool) -> 
 }
 
 pub fn build_font_with_phantom_advances(include_hvar: bool, use_my_metrics: bool) -> Vec<u8> {
-    build_font_with_options(include_hvar, false, false, false, true, use_my_metrics)
+    build_font_with_options(
+        include_hvar,
+        false,
+        false,
+        false,
+        true,
+        use_my_metrics,
+        false,
+    )
+}
+
+pub fn build_font_with_stat(include_hvar: bool) -> Vec<u8> {
+    build_font_with_options(include_hvar, false, false, false, false, false, true)
+}
+
+pub fn stat_table() -> Vec<u8> {
+    let axes = [(b"wght", 256_u16, 0_u16), (b"ital", 265, 1)];
+    let values: Vec<Vec<u8>> = vec![
+        stat_value_format1(0, 0, 261, 700.0),
+        stat_value_format2(0, 0, 262, 500.0, 400.0, 600.0),
+        stat_value_format3(0, 0, 263, 900.0, 700.0),
+        stat_value_format4(0, 264, &[(0, 650.0), (1, 1.0)]),
+        stat_value_format1(0, 1, 266, 100.0),
+        stat_value_format1(1, 0, 265, 1.0),
+        stat_value_format1(0, 2, 257, 400.0),
+        stat_value_format1(0, 0, 258, 700.0),
+    ];
+    let header_size = 20_usize;
+    let axes_offset = header_size;
+    let offsets_offset = axes_offset + axes.len() * 8;
+    let mut table = Vec::new();
+    table.extend_from_slice(&u32_bytes(0x0001_0002));
+    table.extend_from_slice(&u16_bytes(8));
+    table.extend_from_slice(&u16_bytes(axes.len() as u16));
+    table.extend_from_slice(&u32_bytes(axes_offset as u32));
+    table.extend_from_slice(&u16_bytes(values.len() as u16));
+    table.extend_from_slice(&u32_bytes(offsets_offset as u32));
+    table.extend_from_slice(&u16_bytes(267));
+    for (tag, name_id, ordering) in axes {
+        table.extend_from_slice(tag);
+        table.extend_from_slice(&u16_bytes(name_id));
+        table.extend_from_slice(&u16_bytes(ordering));
+    }
+    let mut offset = values.len() * 2;
+    for value in &values {
+        table.extend_from_slice(&u16_bytes(offset as u16));
+        offset += value.len();
+    }
+    for value in &values {
+        table.extend_from_slice(value);
+    }
+    debug_assert_eq!(table.len(), offsets_offset + offset);
+    table
+}
+
+fn stat_value_format1(axis_index: u16, flags: u16, name_id: u16, value: f32) -> Vec<u8> {
+    let mut value_table = Vec::new();
+    value_table.extend_from_slice(&u16_bytes(1));
+    value_table.extend_from_slice(&u16_bytes(axis_index));
+    value_table.extend_from_slice(&u16_bytes(flags));
+    value_table.extend_from_slice(&u16_bytes(name_id));
+    value_table.extend_from_slice(&i32_bytes(fixed(value)));
+    value_table
+}
+
+fn stat_value_format2(
+    axis_index: u16,
+    flags: u16,
+    name_id: u16,
+    nominal: f32,
+    minimum: f32,
+    maximum: f32,
+) -> Vec<u8> {
+    let mut value_table = Vec::new();
+    value_table.extend_from_slice(&u16_bytes(2));
+    value_table.extend_from_slice(&u16_bytes(axis_index));
+    value_table.extend_from_slice(&u16_bytes(flags));
+    value_table.extend_from_slice(&u16_bytes(name_id));
+    value_table.extend_from_slice(&i32_bytes(fixed(nominal)));
+    value_table.extend_from_slice(&i32_bytes(fixed(minimum)));
+    value_table.extend_from_slice(&i32_bytes(fixed(maximum)));
+    value_table
+}
+
+fn stat_value_format3(
+    axis_index: u16,
+    flags: u16,
+    name_id: u16,
+    value: f32,
+    linked: f32,
+) -> Vec<u8> {
+    let mut value_table = Vec::new();
+    value_table.extend_from_slice(&u16_bytes(3));
+    value_table.extend_from_slice(&u16_bytes(axis_index));
+    value_table.extend_from_slice(&u16_bytes(flags));
+    value_table.extend_from_slice(&u16_bytes(name_id));
+    value_table.extend_from_slice(&i32_bytes(fixed(value)));
+    value_table.extend_from_slice(&i32_bytes(fixed(linked)));
+    value_table
+}
+
+fn stat_value_format4(flags: u16, name_id: u16, axes: &[(u16, f32)]) -> Vec<u8> {
+    let mut value_table = Vec::new();
+    value_table.extend_from_slice(&u16_bytes(4));
+    value_table.extend_from_slice(&u16_bytes(axes.len() as u16));
+    value_table.extend_from_slice(&u16_bytes(flags));
+    value_table.extend_from_slice(&u16_bytes(name_id));
+    for &(axis_index, value) in axes {
+        value_table.extend_from_slice(&u16_bytes(axis_index));
+        value_table.extend_from_slice(&i32_bytes(fixed(value)));
+    }
+    value_table
 }
 
 fn build_font_internal(
@@ -396,6 +514,7 @@ fn build_font_internal(
         include_vertical,
         false,
         false,
+        false,
     )
 }
 
@@ -406,6 +525,7 @@ fn build_font_with_options(
     include_vertical: bool,
     phantom_advances: bool,
     use_my_metrics: bool,
+    include_stat: bool,
 ) -> Vec<u8> {
     let mut tables: BTreeMap<[u8; 4], Vec<u8>> = BTreeMap::new();
     let mut head = vec![0_u8; 54];
@@ -513,6 +633,9 @@ fn build_font_with_options(
     }
     if include_mvar {
         tables.insert(*b"MVAR", mvar_table(include_vertical));
+    }
+    if include_stat {
+        tables.insert(*b"STAT", stat_table());
     }
     let count = tables.len() as u16;
     let entry_selector = count.ilog2() as u16;

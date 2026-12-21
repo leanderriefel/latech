@@ -4,7 +4,7 @@ use latech_core::{BUNDLED_FONT, Font, GaspRange, VerticalMetrics};
 #[path = "support/variable_font.rs"]
 mod support;
 use support::{
-    build_font, build_font_with_mvar, build_font_with_phantom_advances,
+    build_font, build_font_with_mvar, build_font_with_phantom_advances, build_font_with_stat,
     build_font_with_vertical_mvar, disable_table, put_u16, put_u32, table_range,
 };
 
@@ -216,6 +216,17 @@ fn variable_font_with_hvar_prefers_hvar_and_inherits_use_my_metrics_advances() {
     assert_eq!(bold.glyph('A').unwrap().advance, 630);
     assert_eq!(bold.glyph('B').unwrap().advance, 630);
     let outline = bold.outline(bold.glyph('B').unwrap().id).unwrap();
+    assert_eq!(outline.contours.len(), 2);
+    assert_point(&outline.contours[0].points[0], 112.0, 0.0);
+    assert_point(&outline.contours[1].points[0], 138.0, 12.0);
+
+    let hvar_inherited = build_font_with_phantom_advances(true, true);
+    let font = Font::parse(&hvar_inherited).unwrap();
+    let bold = font.with_named_instance("Bold").unwrap();
+    assert_eq!(bold.glyph('A').unwrap().advance, 540);
+    assert_eq!(bold.glyph('B').unwrap().advance, 570);
+    let outline = bold.outline(bold.glyph('B').unwrap().id).unwrap();
+    assert_eq!(outline.advance_width, 570.0);
     assert_eq!(outline.contours.len(), 2);
     assert_point(&outline.contours[0].points[0], 112.0, 0.0);
     assert_point(&outline.contours[1].points[0], 138.0, 12.0);
@@ -607,5 +618,208 @@ fn malformed_and_unsupported_variation_tables_fail_explicitly() {
             .err()
             .unwrap()
             .contains("MVAR delta-set inner index outside item variation store")
+    );
+}
+
+#[test]
+fn variable_font_stat_axis_values_select_named_styles_after_fvar() {
+    let bytes = build_font_with_stat(true);
+    let font = Font::parse(&bytes).unwrap();
+    assert_eq!(font.named_instances().len(), 2);
+
+    let bold = font.with_named_instance("Bold").unwrap();
+    assert_eq!(bold.variation_coordinates(), &[700.0]);
+    let heavy = font.with_named_instance("Heavy").unwrap();
+    assert_eq!(heavy.variation_coordinates(), &[700.0]);
+    assert_eq!(heavy.glyph('A').unwrap().advance, 540);
+    let heavy_outline = heavy.outline(heavy.glyph('A').unwrap().id).unwrap();
+    assert_point(&heavy_outline.contours[0].points[0], 106.0, -12.0);
+
+    let medium_range = font.with_named_instance("MediumRange").unwrap();
+    assert_eq!(medium_range.variation_coordinates(), &[500.0]);
+    assert!((medium_range.normalized_variation()[0] - 0.2).abs() < 1e-4);
+    assert_eq!(medium_range.glyph('A').unwrap().advance, 580);
+
+    let linked = font.with_named_instance("LinkedBold").unwrap();
+    assert_eq!(linked.variation_coordinates(), &[900.0]);
+    assert_eq!(linked.glyph('A').unwrap().advance, 500);
+
+    let display = font.with_named_instance("Display").unwrap();
+    assert_eq!(display.variation_coordinates(), &[650.0]);
+    assert_eq!(display.glyph('A').unwrap().advance, 550);
+
+    let italic_only = font.with_named_instance("Italic").unwrap();
+    assert_eq!(italic_only.variation_coordinates(), &[400.0]);
+    let fallback = font.with_named_instance("FallbackOnly").unwrap();
+    assert_eq!(fallback.variation_coordinates(), &[400.0]);
+
+    assert!(
+        font.with_named_instance("Legacy")
+            .err()
+            .unwrap()
+            .contains("no named variation instance")
+    );
+    assert!(
+        font.with_named_instance("Bold Italic")
+            .err()
+            .unwrap()
+            .contains("no named variation instance")
+    );
+
+    let mut no_instances = bytes;
+    let (fvar, _) = table_range(&no_instances, b"fvar");
+    put_u16(&mut no_instances, fvar + 12, 0);
+    let font = Font::parse(&no_instances).unwrap();
+    assert!(font.named_instances().is_empty());
+    let regular = font.with_named_instance("Regular").unwrap();
+    assert_eq!(regular.variation_coordinates(), &[400.0]);
+    let bold = font.with_named_instance("Bold").unwrap();
+    assert_eq!(bold.variation_coordinates(), &[700.0]);
+    let heavy = font.with_named_instance("Heavy").unwrap();
+    assert_eq!(heavy.variation_coordinates(), &[700.0]);
+    assert!(
+        font.with_named_instance("TestVariable-Bold")
+            .err()
+            .unwrap()
+            .contains("no named variation instance")
+    );
+}
+
+#[test]
+fn malformed_stat_tables_fail_explicitly() {
+    let mut bad_version = build_font_with_stat(false);
+    let (offset, _) = table_range(&bad_version, b"STAT");
+    put_u16(&mut bad_version, offset, 2);
+    assert!(
+        Font::parse(&bad_version)
+            .err()
+            .unwrap()
+            .contains("unsupported STAT table version")
+    );
+
+    let mut bad_version_minor = build_font_with_stat(false);
+    let (offset, _) = table_range(&bad_version_minor, b"STAT");
+    bad_version_minor[offset + 2..offset + 4].copy_from_slice(&1_u16.to_be_bytes());
+    assert!(
+        Font::parse(&bad_version_minor)
+            .err()
+            .unwrap()
+            .contains("format 4 requires table version 1.2")
+    );
+
+    let mut bad_axis_size = build_font_with_stat(false);
+    let (offset, _) = table_range(&bad_axis_size, b"STAT");
+    put_u16(&mut bad_axis_size, offset + 4, 4);
+    assert!(
+        Font::parse(&bad_axis_size)
+            .err()
+            .unwrap()
+            .contains("invalid STAT design axis record size")
+    );
+
+    let mut bad_axes_offset = build_font_with_stat(false);
+    let (offset, _) = table_range(&bad_axes_offset, b"STAT");
+    put_u32(&mut bad_axes_offset, offset + 8, 10_000);
+    assert!(
+        Font::parse(&bad_axes_offset)
+            .err()
+            .unwrap()
+            .contains("STAT design axes outside table")
+    );
+
+    let mut duplicate_axis = build_font_with_stat(false);
+    let (offset, _) = table_range(&duplicate_axis, b"STAT");
+    duplicate_axis[offset + 28..offset + 32].copy_from_slice(b"wght");
+    assert!(
+        Font::parse(&duplicate_axis)
+            .err()
+            .unwrap()
+            .contains("duplicate STAT design axis tag")
+    );
+
+    let mut bad_format = build_font_with_stat(false);
+    let (offset, _) = table_range(&bad_format, b"STAT");
+    let value_offset = offset + 52;
+    put_u16(&mut bad_format, value_offset, 5);
+    assert!(
+        Font::parse(&bad_format)
+            .err()
+            .unwrap()
+            .contains("unsupported STAT axis value format")
+    );
+
+    let mut reserved_flags = build_font_with_stat(false);
+    let (offset, _) = table_range(&reserved_flags, b"STAT");
+    put_u16(&mut reserved_flags, offset + 52 + 4, 0x0010);
+    assert!(
+        Font::parse(&reserved_flags)
+            .err()
+            .unwrap()
+            .contains("reserved STAT axis value flag")
+    );
+
+    let mut bad_axis = build_font_with_stat(false);
+    let (offset, _) = table_range(&bad_axis, b"STAT");
+    put_u16(&mut bad_axis, offset + 52 + 2, 9);
+    assert!(
+        Font::parse(&bad_axis)
+            .err()
+            .unwrap()
+            .contains("STAT axis value references unknown design axis")
+    );
+
+    let mut bad_range = build_font_with_stat(false);
+    let (offset, _) = table_range(&bad_range, b"STAT");
+    // Second value table is format 2 after the 12-byte format 1 table.
+    let range_offset = offset + 52 + 12;
+    put_u32(&mut bad_range, range_offset + 12, 0x02bc_0000);
+    assert!(
+        Font::parse(&bad_range)
+            .err()
+            .unwrap()
+            .contains("invalid STAT axis value range")
+    );
+
+    let mut bad_combo = build_font_with_stat(false);
+    let (offset, _) = table_range(&bad_combo, b"STAT");
+    let combo_offset = offset + 52 + 12 + 20 + 16;
+    put_u16(&mut bad_combo, combo_offset + 2, 1);
+    assert!(
+        Font::parse(&bad_combo)
+            .err()
+            .unwrap()
+            .contains("invalid STAT format 4 axis count")
+    );
+
+    let mut missing_name = build_font_with_stat(false);
+    let (offset, _) = table_range(&missing_name, b"STAT");
+    put_u16(&mut missing_name, offset + 52 + 6, 9999);
+    assert!(
+        Font::parse(&missing_name)
+            .err()
+            .unwrap()
+            .contains("missing name ID 9999 for STAT axis value")
+    );
+
+    let mut out_of_range = build_font_with_stat(false);
+    let (offset, _) = table_range(&out_of_range, b"STAT");
+    put_u32(&mut out_of_range, offset + 52 + 8, 2000 * 65536);
+    let font = Font::parse(&out_of_range).unwrap();
+    assert!(
+        font.with_named_instance("Heavy")
+            .err()
+            .unwrap()
+            .contains("outside fvar axis")
+    );
+
+    let mut ambiguous = build_font_with_stat(false);
+    let (offset, _) = table_range(&ambiguous, b"STAT");
+    put_u16(&mut ambiguous, offset + 52 + 12 + 6, 261);
+    let font = Font::parse(&ambiguous).unwrap();
+    assert!(
+        font.with_named_instance("Heavy")
+            .err()
+            .unwrap()
+            .contains("ambiguous STAT axis value name")
     );
 }

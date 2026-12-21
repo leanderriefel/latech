@@ -1,11 +1,11 @@
 //! Bounded OpenType TrueType variation data (`fvar`, `avar`, `gvar`, `HVAR`,
-//! `MVAR`).
+//! `MVAR`, `STAT`).
 //!
 //! The supported subset applies design-space coordinates to TrueType `glyf`
 //! outlines, horizontal advances (from `HVAR` or `gvar` phantom points),
-//! font-wide horizontal and vertical metrics and gasp ranges. CFF2, `VVAR`,
-//! `cvar`, GSUB/GPOS variation data and TrueType hinting programs remain
-//! outside this module.
+//! font-wide horizontal and vertical metrics, gasp ranges and STAT-driven
+//! named style selection. CFF2, `VVAR`, `cvar`, GSUB/GPOS variation data and
+//! TrueType hinting programs remain outside this module.
 
 use std::ops::Range;
 
@@ -13,6 +13,9 @@ use crate::font::u16_at;
 
 const MAX_AXES: usize = 64;
 const MAX_NAMED_INSTANCES: usize = 1024;
+const MAX_STAT_AXES: usize = 256;
+const MAX_STAT_AXIS_VALUES: usize = 4096;
+const STAT_OLDER_SIBLING_FONT_ATTRIBUTE: u16 = 0x0001;
 const MAX_TUPLES_PER_GLYPH: usize = 4095;
 const MAX_GLYPH_VARIATION_WORK: usize = 8_000_000;
 
@@ -56,11 +59,31 @@ pub(crate) struct VariationData<'a> {
     gvar: Option<Gvar<'a>>,
     hvar: Option<Hvar<'a>>,
     mvar: Option<Mvar<'a>>,
+    stat: Option<Stat>,
 }
 
 #[derive(Debug)]
 struct Avar {
     maps: Vec<Vec<(f32, f32)>>,
+}
+
+#[derive(Debug)]
+struct Stat {
+    axes: Vec<StatAxis>,
+    values: Vec<StatAxisValue>,
+    fallback_name: Option<String>,
+}
+
+#[derive(Debug)]
+struct StatAxis {
+    tag: String,
+}
+
+#[derive(Debug)]
+struct StatAxisValue {
+    name: String,
+    older_sibling: bool,
+    entries: Vec<(usize, f32)>,
 }
 
 #[derive(Debug)]
@@ -263,6 +286,256 @@ impl<'a> NameTable<'a> {
     }
 }
 
+impl Stat {
+    fn parse(data: &[u8], names: &NameTable<'_>) -> Result<Self, String> {
+        if data.len() < 18 {
+            return Err("truncated STAT header".into());
+        }
+        let mut cursor = Cursor::new(data);
+        let major = cursor.u16()?;
+        let minor = cursor.u16()?;
+        if major != 1 || minor > 2 {
+            return Err(format!(
+                "unsupported STAT table version {major}.{minor}; only 1.0 through 1.2 are supported"
+            ));
+        }
+        let axis_size = usize::from(cursor.u16()?);
+        let axis_count = usize::from(cursor.u16()?);
+        let axes_offset = cursor.u32()? as usize;
+        let value_count = usize::from(cursor.u16()?);
+        let values_offset = cursor.u32()? as usize;
+        if minor >= 1 && data.len() < 20 {
+            return Err("truncated STAT header".into());
+        }
+        let fallback_name = if minor >= 1 {
+            let name_id = cursor.u16()?;
+            Some(names.required(name_id, "STAT elided fallback name")?)
+        } else {
+            None
+        };
+        if axis_size < 8 {
+            return Err("invalid STAT design axis record size".into());
+        }
+        if axis_count == 0 && value_count > 0 {
+            return Err("STAT axis values require a design axis".into());
+        }
+        if axis_count > MAX_STAT_AXES {
+            return Err("STAT design axis limit exceeded".into());
+        }
+        if value_count > MAX_STAT_AXIS_VALUES {
+            return Err("STAT axis value limit exceeded".into());
+        }
+        let mut axes = Vec::with_capacity(axis_count);
+        if axis_count == 0 {
+            if axes_offset != 0 {
+                return Err("STAT design axis offset must be zero without axes".into());
+            }
+        } else {
+            if axes_offset == 0 || axes_offset >= data.len() {
+                return Err("STAT design axes outside table".into());
+            }
+            let axes_bytes = axis_count
+                .checked_mul(axis_size)
+                .ok_or("STAT design axes range overflow")?;
+            let axes_end = axes_offset
+                .checked_add(axes_bytes)
+                .ok_or("STAT design axes range overflow")?;
+            if axes_end > data.len() {
+                return Err("STAT design axes outside table".into());
+            }
+            let mut axis_cursor = Cursor::at(data, axes_offset)?;
+            for _ in 0..axis_count {
+                let tag_bytes = axis_cursor.bytes(4)?;
+                if !tag_bytes.iter().all(|&byte| (0x20..=0x7e).contains(&byte)) {
+                    return Err("STAT axis tag is not printable ASCII".into());
+                }
+                let tag = std::str::from_utf8(tag_bytes)
+                    .map_err(|_| "STAT axis tag is not UTF-8")?
+                    .to_owned();
+                if axes.iter().any(|axis: &StatAxis| axis.tag == tag) {
+                    return Err("duplicate STAT design axis tag".into());
+                }
+                let name_id = axis_cursor.u16()?;
+                let _ordering = axis_cursor.u16()?;
+                names.required(name_id, "STAT design axis")?;
+                if axis_size > 8 {
+                    axis_cursor.bytes(axis_size - 8)?;
+                }
+                axes.push(StatAxis { tag });
+            }
+        }
+        let mut values = Vec::with_capacity(value_count);
+        if value_count == 0 {
+            if values_offset != 0 {
+                return Err("STAT axis value offset must be zero without values".into());
+            }
+        } else {
+            if values_offset == 0 || values_offset >= data.len() {
+                return Err("STAT axis value offsets outside table".into());
+            }
+            let offsets_bytes = value_count
+                .checked_mul(2)
+                .ok_or("STAT axis value offsets range overflow")?;
+            let offsets_end = values_offset
+                .checked_add(offsets_bytes)
+                .ok_or("STAT axis value offsets range overflow")?;
+            if offsets_end > data.len() {
+                return Err("STAT axis value offsets outside table".into());
+            }
+            let mut offsets_cursor = Cursor::at(data, values_offset)?;
+            let mut offsets = Vec::with_capacity(value_count);
+            for _ in 0..value_count {
+                offsets.push(usize::from(offsets_cursor.u16()?));
+            }
+            for relative in offsets {
+                let start = values_offset
+                    .checked_add(relative)
+                    .ok_or("STAT axis value table range overflow")?;
+                if start >= data.len() {
+                    return Err("STAT axis value table outside table".into());
+                }
+                let mut value_cursor = Cursor::at(data, start)?;
+                let format = value_cursor.u16()?;
+                let (flags, name, entries) = match format {
+                    1 => {
+                        let axis_index = usize::from(value_cursor.u16()?);
+                        validate_stat_axis(&axes, axis_index)?;
+                        let flags = value_cursor.u16()?;
+                        let name_id = value_cursor.u16()?;
+                        let name = names.required(name_id, "STAT axis value")?;
+                        let value = fixed_to_f32(value_cursor.i32()?);
+                        (flags, name, vec![(axis_index, value)])
+                    }
+                    2 => {
+                        let axis_index = usize::from(value_cursor.u16()?);
+                        validate_stat_axis(&axes, axis_index)?;
+                        let flags = value_cursor.u16()?;
+                        let name_id = value_cursor.u16()?;
+                        let name = names.required(name_id, "STAT axis value")?;
+                        let nominal = value_cursor.i32()?;
+                        let minimum = value_cursor.i32()?;
+                        let maximum = value_cursor.i32()?;
+                        if minimum > nominal || nominal > maximum {
+                            return Err("invalid STAT axis value range".into());
+                        }
+                        (flags, name, vec![(axis_index, fixed_to_f32(nominal))])
+                    }
+                    3 => {
+                        let axis_index = usize::from(value_cursor.u16()?);
+                        validate_stat_axis(&axes, axis_index)?;
+                        let flags = value_cursor.u16()?;
+                        let name_id = value_cursor.u16()?;
+                        let name = names.required(name_id, "STAT axis value")?;
+                        let value = fixed_to_f32(value_cursor.i32()?);
+                        let _linked = fixed_to_f32(value_cursor.i32()?);
+                        (flags, name, vec![(axis_index, value)])
+                    }
+                    4 => {
+                        if minor < 2 {
+                            return Err(
+                                "STAT axis value format 4 requires table version 1.2".into()
+                            );
+                        }
+                        let combo_count = usize::from(value_cursor.u16()?);
+                        if combo_count <= 1 {
+                            return Err("invalid STAT format 4 axis count".into());
+                        }
+                        if combo_count > MAX_STAT_AXES {
+                            return Err("STAT format 4 axis limit exceeded".into());
+                        }
+                        let flags = value_cursor.u16()?;
+                        let name_id = value_cursor.u16()?;
+                        let name = names.required(name_id, "STAT axis value")?;
+                        let mut combo = Vec::with_capacity(combo_count);
+                        for _ in 0..combo_count {
+                            let axis_index = usize::from(value_cursor.u16()?);
+                            validate_stat_axis(&axes, axis_index)?;
+                            if combo.iter().any(|(existing, _)| *existing == axis_index) {
+                                return Err("duplicate STAT format 4 axis".into());
+                            }
+                            let value = fixed_to_f32(value_cursor.i32()?);
+                            combo.push((axis_index, value));
+                        }
+                        combo.sort_unstable_by_key(|&(axis_index, _)| axis_index);
+                        (flags, name, combo)
+                    }
+                    _ => return Err(format!("unsupported STAT axis value format {format}")),
+                };
+                if flags & 0xfffc != 0 {
+                    return Err("reserved STAT axis value flag".into());
+                }
+                values.push(StatAxisValue {
+                    name,
+                    older_sibling: flags & STAT_OLDER_SIBLING_FONT_ATTRIBUTE != 0,
+                    entries,
+                });
+            }
+        }
+        Ok(Self {
+            axes,
+            values,
+            fallback_name,
+        })
+    }
+
+    fn resolve(&self, name: &str, axes: &[VariationAxis]) -> Result<Option<Vec<f32>>, String> {
+        let matches: Vec<&StatAxisValue> = self
+            .values
+            .iter()
+            .filter(|value| !value.older_sibling && value.name == name)
+            .collect();
+        if matches.is_empty() {
+            if self.fallback_name.as_deref() == Some(name) {
+                return Ok(Some(axes.iter().map(|axis| axis.default_value).collect()));
+            }
+            return Ok(None);
+        }
+        let combos: Vec<&StatAxisValue> = matches
+            .iter()
+            .copied()
+            .filter(|value| value.entries.len() > 1)
+            .collect();
+        let selected: Vec<&StatAxisValue> = if let Some(first) = combos.first() {
+            if combos.iter().any(|value| value.entries != first.entries) {
+                return Err(format!("ambiguous STAT axis value name {name:?}"));
+            }
+            vec![*first]
+        } else {
+            matches
+        };
+        let mut coordinates: Vec<f32> = axes.iter().map(|axis| axis.default_value).collect();
+        let mut applied = vec![false; axes.len()];
+        for value in selected {
+            for &(stat_axis, coordinate) in &value.entries {
+                let tag = &self.axes[stat_axis].tag;
+                let Some(index) = axes.iter().position(|axis| axis.tag == *tag) else {
+                    continue;
+                };
+                let axis = &axes[index];
+                if !(axis.min..=axis.max).contains(&coordinate) {
+                    return Err(format!(
+                        "STAT axis value {name:?} outside fvar axis {tag:?} range"
+                    ));
+                }
+                if applied[index] && coordinates[index] != coordinate {
+                    return Err(format!("ambiguous STAT axis value name {name:?}"));
+                }
+                applied[index] = true;
+                coordinates[index] = coordinate;
+            }
+        }
+        Ok(Some(coordinates))
+    }
+}
+
+fn validate_stat_axis(axes: &[StatAxis], index: usize) -> Result<(), String> {
+    if index < axes.len() {
+        Ok(())
+    } else {
+        Err("STAT axis value references unknown design axis".into())
+    }
+}
+
 impl<'a> VariationData<'a> {
     pub(crate) fn parse(data: &'a [u8], glyph_count: u16) -> Result<Option<Self>, String> {
         let Some(range) = crate::font::optional_table_range(data, b"fvar")? else {
@@ -287,6 +560,10 @@ impl<'a> VariationData<'a> {
             Some(range) => Some(Mvar::parse(&data[range], axes.len())?),
             None => None,
         };
+        let stat = match crate::font::optional_table_range(data, b"STAT")? {
+            Some(range) => Some(Stat::parse(&data[range], &name_table)?),
+            None => None,
+        };
         Ok(Some(Self {
             axes,
             instances,
@@ -294,6 +571,7 @@ impl<'a> VariationData<'a> {
             gvar,
             hvar,
             mvar,
+            stat,
         }))
     }
 
@@ -345,6 +623,11 @@ impl<'a> VariationData<'a> {
         }
         if name == "default" {
             return Ok(self.default_coordinates());
+        }
+        if let Some(stat) = &self.stat
+            && let Some(coordinates) = stat.resolve(name, &self.axes)?
+        {
+            return Ok(coordinates);
         }
         Err(format!("font has no named variation instance {name:?}"))
     }

@@ -1035,9 +1035,24 @@ impl<'a> Font<'a> {
         }
         let mut state = vec![0_u8; count];
         let mut depths = vec![0_u8; count];
+        // HVAR advances remain authoritative for composites, while the
+        // inheritance graph is still resolved to reject malformed cycles.
+        let mut validated_advances = advances.clone();
+        let resolve_target = if has_hvar {
+            &mut validated_advances
+        } else {
+            &mut advances
+        };
         for index in 0..count {
             if inherited[index].is_some() {
-                resolve_advance(index, &inherited, &mut advances, &mut state, &mut depths, 0)?;
+                resolve_advance(
+                    index,
+                    &inherited,
+                    resolve_target,
+                    &mut state,
+                    &mut depths,
+                    0,
+                )?;
             }
         }
         self.advances = advances;

@@ -1087,6 +1087,11 @@ impl Font<'_> {
         for point in &mut outline.phantom {
             point.x -= origin;
         }
+        outline.advance_width = f32::from(
+            self.glyph_by_id(glyph_id)
+                .ok_or("glyph identifier outside font")?
+                .advance,
+        );
         outline.update_bounds()?;
         Ok(outline)
     }
