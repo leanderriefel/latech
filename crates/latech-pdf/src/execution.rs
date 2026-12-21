@@ -208,6 +208,15 @@ impl SourceExecution {
                 collect(form.items(), &mut needed, &mut seen);
             }
         }
+        for (&id, (_, chars)) in &self.pages.settings.objects.included_chars {
+            if chars.is_empty() {
+                continue;
+            }
+            let entry = needed.entry(id).or_default();
+            for &character in chars {
+                entry.insert((character, 0));
+            }
+        }
         let mut fonts = BTreeMap::new();
         for &id in needed.keys() {
             let font = engine.font_snapshot(id).ok_or_else(|| {

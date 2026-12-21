@@ -54,6 +54,7 @@ mod outer;
 mod page;
 mod page_break;
 mod pdf_catalog;
+mod pdf_fonts;
 mod pdf_glyphs;
 mod pdf_graphics;
 mod pdf_links;

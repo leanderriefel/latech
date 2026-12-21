@@ -528,6 +528,29 @@ struct FontGroup<'a> {
     attributes: Option<&'a PdfEntries>,
 }
 
+fn register_font_group<'a>(
+    id: u16,
+    size_sp: i64,
+    group_key: u16,
+    settings: &'a PdfSettings,
+    groups: &mut BTreeMap<u16, FontGroup<'a>>,
+    conflicts: &mut Vec<(Origin, Rc<str>)>,
+) {
+    let group = groups.entry(group_key).or_insert(FontGroup {
+        first: id,
+        size_sp,
+        attributes: None,
+    });
+    if let Some(attrs) = settings.objects.font_attributes.get(&id)
+        && !group.attributes.get_or_insert(attrs).same_fields(attrs)
+        && let Some(origin) = attrs.origin()
+    {
+        let message =
+            format!(r"\pdffontattr: conflicting attributes for font {id}, keeping the first set");
+        conflicts.push((origin, Rc::<str>::from(message)));
+    }
+}
+
 struct PreparedFont<'a> {
     attributes: Option<&'a PdfEntries>,
     source_codes: bool,
@@ -887,20 +910,14 @@ fn render_cached(
                 if keys.is_empty() {
                     // Sizes of the same physical font share the first width table
                     // and the first nonempty set of font dictionary attributes.
-                    let group = groups.entry(group_id(*font)).or_insert(FontGroup {
-                        first: *font,
-                        size_sp: *size_sp,
-                        attributes: None,
-                    });
-                    if let Some(attrs) = settings.objects.font_attributes.get(font)
-                        && !group.attributes.get_or_insert(attrs).same_fields(attrs)
-                        && let Some(origin) = attrs.origin()
-                    {
-                        let message = format!(
-                            r"\pdffontattr: conflicting attributes for font {font}, keeping the first set"
-                        );
-                        conflicts.push((origin, Rc::<str>::from(message)));
-                    }
+                    register_font_group(
+                        *font,
+                        *size_sp,
+                        group_id(*font),
+                        settings,
+                        &mut groups,
+                        &mut conflicts,
+                    );
                 }
                 let key = glyph_key(
                     binding,
@@ -941,6 +958,45 @@ fn render_cached(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    let included_grouped =
+        native.is_some() && pages.iter().any(|page| page.pdf_decimal_digits().is_some());
+    for (&id, (size_sp, chars)) in &settings.objects.included_chars {
+        if chars.is_empty() {
+            continue;
+        }
+        if !bindings.contains_key(&id) {
+            return Err(format!(
+                "no explicit PDF font binding for included source font {id}"
+            ));
+        }
+        if used.get(&id).is_none_or(|keys| keys.is_empty()) {
+            register_font_group(
+                id,
+                *size_sp,
+                group_id(id),
+                settings,
+                &mut groups,
+                &mut conflicts,
+            );
+        }
+        let binding = bindings[&id];
+        let keys = used.entry(id).or_default();
+        for &character in chars {
+            let slot = tex_slot(id, character, included_grouped);
+            let key = glyph_key(binding, character, None, None, native, slot)?;
+            if !keys.contains(&key) {
+                mapping_bytes = mapping_bytes
+                    .checked_add(key.name.len())
+                    .and_then(|bytes| bytes.checked_add(key.unicode.len()))
+                    .ok_or("source PDF font mapping size overflow")?;
+                if mapping_bytes > MAX_MAPPING_BYTES {
+                    return Err("source PDF font mappings exceed 16 MiB".into());
+                }
+                keys.insert(key);
             }
         }
     }

@@ -5,7 +5,7 @@ use super::{
     diagnostics::ErrorRecovery,
     parameters::{
         Command as ParameterCommand, PDF_ADJUST_SPACING, PDF_FORCE_PAGEBOX, PDF_GEN_TO_UNICODE,
-        PDF_INCLUSION_ERRORLEVEL, PDF_OPTION_ALWAYS_USE_PDFPAGEBOX,
+        PDF_INCLUSION_ERRORLEVEL, PDF_MOVE_CHARS, PDF_OPTION_ALWAYS_USE_PDFPAGEBOX,
         PDF_OPTION_PDF_INCLUSION_ERRORLEVEL, PDF_PAGE_ATTR, PDF_PAGE_RESOURCES, PDF_PAGEBOX,
         PDF_PAGES_ATTR, PDF_PROTRUDE_CHARS, PDF_PX_DIMEN, PDF_SUPPRESS_WARNING_PAGE_GROUP,
     },
@@ -89,6 +89,8 @@ pub(super) enum Command {
     PdfGlyphToUnicode,
     PdfFontAttr,
     PdfNoBuiltinToUnicode,
+    PdfFontSize,
+    PdfIncludeChars,
     Currentgrouplevel,
     Currentgrouptype,
     Currentiflevel,
@@ -253,6 +255,18 @@ const PDFTEX_INCLUSION: [(&str, Primitive); 3] = [
     ),
 ];
 
+const PDFTEX_FONT_CONTROLS: [(&str, Primitive); 3] = [
+    ("pdffontsize", Primitive::Runtime(Command::PdfFontSize)),
+    (
+        "pdfmovechars",
+        Primitive::Parameter(ParameterCommand::Integer(PDF_MOVE_CHARS)),
+    ),
+    (
+        "pdfincludechars",
+        Primitive::Runtime(Command::PdfIncludeChars),
+    ),
+];
+
 const PDFTEX_POSITION: [(&str, Primitive); 3] = [
     (
         super::pdf_savepos::Command::SavePos.name(),
@@ -281,7 +295,7 @@ const PDFTEX_STRING_CONVERSIONS: [(&str, Primitive); 4] = [
     ),
 ];
 
-pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 19] = [
+pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 20] = [
     &PDFTEX_COMPARISONS,
     &PDFTEX_FORMS,
     &PDFTEX_OBJECTS,
@@ -320,6 +334,7 @@ pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 19] = [
     &PDFTEX_IMAGE_GEOMETRY,
     &PDFTEX_OBSOLETE_PAGEBOX,
     &PDFTEX_INCLUSION,
+    &PDFTEX_FONT_CONTROLS,
 ];
 
 pub(super) fn pdftex_primitives() -> impl Iterator<Item = (&'static str, Primitive)> {
@@ -347,6 +362,7 @@ impl Command {
                 | Self::Pdftexrevision
                 | Self::Pdftexbanner
                 | Self::Uniformdeviate
+                | Self::PdfFontSize
         )
     }
     pub(super) fn assignment(self) -> bool {
@@ -367,6 +383,7 @@ impl Command {
                     | Self::PdfGlyphToUnicode
                     | Self::PdfFontAttr
                     | Self::PdfNoBuiltinToUnicode
+                    | Self::PdfIncludeChars
             )
     }
     pub(super) fn last_item_query(self) -> bool {
@@ -960,6 +977,7 @@ impl TexEngine<'_> {
             Command::PdfGlyphToUnicode => self.execute_pdf_glyph_to_unicode(origin),
             Command::PdfFontAttr => self.execute_pdf_font_attr(origin),
             Command::PdfNoBuiltinToUnicode => self.execute_pdf_no_builtin_to_unicode(origin),
+            Command::PdfIncludeChars => self.execute_pdf_include_chars(origin),
             Command::End => {
                 if !self.end_source_pages(origin)? {
                     return Ok(());
@@ -1026,6 +1044,22 @@ impl TexEngine<'_> {
             Command::Etexrevision => ".6".to_owned(),
             Command::Pdftexrevision => "29".to_owned(),
             Command::Pdftexbanner => crate::PdfInfo::BANNER.to_owned(),
+            Command::PdfFontSize => {
+                let id = self.read_font_identity(origin)?;
+                if id == 0 {
+                    return Err(self
+                        .source_map
+                        .error(origin, r"\pdffontsize: invalid font identifier"));
+                }
+                let size = self
+                    .font_snapshot(id)
+                    .ok_or_else(|| {
+                        self.source_map
+                            .error(origin, r"\pdffontsize: invalid font identifier")
+                    })?
+                    .size_sp;
+                format!("{}pt", super::dimensions::print_scaled(size))
+            }
             Command::Jobname => {
                 let path = &self.source_map.sources[self.source_map.main_source].path;
                 let file = path.rsplit(['/', '\\']).next().unwrap_or("texput");

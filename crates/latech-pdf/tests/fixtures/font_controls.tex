@@ -1,0 +1,24 @@
+% pdfTeX font controls: \pdfmovechars, \pdffontsize and \pdfincludechars.
+\catcode123=1 \catcode125=2
+\font\f=cmr10 at 10pt
+\font\g=cmr7 at 7pt
+\font\h=cmr10 at 12.345pt
+\pdfoutput=1
+\pdfpagewidth=300bp \pdfpageheight=200bp
+\pdfhorigin=20bp \pdfvorigin=30bp
+\pdfcompresslevel=0 \pdfobjcompresslevel=0 \pdfdecimaldigits=3
+\immediate\openout0=font_controls.aux
+\immediate\write0{INIT=\the\pdfmovechars,\pdffontsize\f,\pdffontsize\g,\pdffontsize\h}
+\pdfmovechars=1
+\shipout\hbox{\f A}
+\immediate\write0{AFTERF=\the\pdfmovechars}
+\pdfincludechars\f{BC}
+\pdfmovechars=2
+{\pdfmovechars=7 \pdfincludechars\g{XY}}
+\immediate\write0{GROUP=\the\pdfmovechars}
+\pdfmovechars=3
+\shipout\hbox{\g Z}
+\immediate\write0{AFTERG=\the\pdfmovechars}
+\shipout\hbox{\vrule width10bp height5bp depth0pt}
+\immediate\closeout0
+\end

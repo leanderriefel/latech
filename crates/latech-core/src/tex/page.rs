@@ -1665,6 +1665,9 @@ impl TexEngine<'_> {
                             .source_map
                             .error(*origin, "PDF space command reached DVI shipout"));
                     }
+                    if matches!(&operation, PdfGraphicsOperation::FakeSpace) {
+                        self.mark_pdf_font_used(None, *origin)?;
+                    }
                     if let PdfGraphicsOperation::Literal(literal) = &operation {
                         if matches!(self.fixed_output_mode(), Some((TexOutputMode::Dvi, _))) {
                             return Err(self
@@ -1773,6 +1776,7 @@ impl TexEngine<'_> {
                             slot.insert(minimum);
                         }
                     }
+                    self.mark_pdf_font_used(Some(glyph.font), glyph.origin)?;
                     glyph.width
                 }
                 BoxNode::Image { image, origin } => {

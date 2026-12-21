@@ -23,6 +23,7 @@ pub(super) struct SourceObjects {
     page_refs: BTreeMap<u32, usize>,
     pub graphics: BTreeMap<u32, SourceImage>,
     pub font_attributes: BTreeMap<u16, PdfEntries>,
+    pub included_chars: BTreeMap<u16, (i64, BTreeSet<char>)>,
     pdftex_compatibility: bool,
 }
 
@@ -35,6 +36,7 @@ impl SourceObjects {
             && self.page_refs.is_empty()
             && self.graphics.is_empty()
             && self.font_attributes.is_empty()
+            && self.included_chars.is_empty()
     }
 
     pub fn first_object_origin(&self) -> Option<Origin> {
@@ -51,6 +53,7 @@ impl SourceObjects {
     ) -> Result<Self, CompileError> {
         let bodies = engine.take_pdf_objects();
         let font_attributes = engine.take_pdf_font_attributes();
+        let included_chars = engine.take_pdf_included_chars();
         let map = engine.source_map();
         let page_refs = engine
             .shipped_pdf_page_references()
@@ -321,6 +324,7 @@ impl SourceObjects {
             page_refs,
             graphics,
             font_attributes,
+            included_chars,
             pdftex_compatibility: engine.pdftex_compatibility_enabled(),
         })
     }

@@ -11,7 +11,7 @@ use crate::pdf_input::{ImageAttributes, PageBox, PageRequest, PdfInput};
 use crate::{
     BinaryInputSource, BinarySource, CompileError, Origin, PdfVersion, RasterImage, SourceImage,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
@@ -77,6 +77,9 @@ pub(super) struct State {
     last_annot: u32,
     pub(super) shipped_objects: Vec<ShippedPdfObject>,
     pub(super) font_attributes: BTreeMap<u16, crate::pdf_objects::PdfEntries>,
+    pub(super) pdf_font_inclusions: BTreeMap<u16, (i64, BTreeSet<char>)>,
+    pub(super) pdf_used_fonts: BTreeSet<u16>,
+    pub(super) pdf_used_space_font: bool,
     pub(super) object_tokens: usize,
     pub(super) last_object: u32,
     // Keep unshipped boxes outside reference nodes so a long chain of unused
@@ -106,6 +109,12 @@ impl State {
 
     pub(super) fn has_registrations(&self) -> bool {
         self.last_id != 0
+    }
+
+    pub(super) fn has_font_state(&self) -> bool {
+        !self.pdf_font_inclusions.is_empty()
+            || !self.pdf_used_fonts.is_empty()
+            || self.pdf_used_space_font
     }
 
     pub(super) fn next_id(&mut self) -> u32 {
@@ -789,6 +798,7 @@ impl State {
             || self.last_annot != 0
             || !self.shipped_objects.is_empty()
             || !self.font_attributes.is_empty()
+            || self.has_font_state()
             || self.object_tokens != 0
             || !self.pending_forms.is_empty()
             || !self.shipped_forms.is_empty()

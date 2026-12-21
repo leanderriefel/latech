@@ -318,6 +318,12 @@ order. Their scoped integer values survive a dump, while the one-per-job
 page-group warning state resets on each run. pdfTeX-compatible snapshots from
 before these opcodes add the bindings on load, while other older snapshots
 require recapture.
+Optional profile 3 opcodes 559–561 encode `\pdffontsize`, `\pdfmovechars` and
+`\pdfincludechars` in that order. `\pdfmovechars` is a scoped integer whose
+value survives a dump, while PDF font-use and character-inclusion state stays
+job-local and blocks format capture. pdfTeX-compatible snapshots from before
+these opcodes add the bindings on load, while other older snapshots require
+recapture.
 
 When an older snapshot lacks both a primitive label and a saved binding,
 the reader adds the raw space commands, `\pdfmajorversion`,
@@ -325,8 +331,9 @@ the reader adds the raw space commands, `\pdfmajorversion`,
 `\pdftrailerid` and `\pdfdestmargin`. It also adds `\pdfpageref`,
 `\pdfsavepos`, `\pdflastxpos`, `\pdflastypos`, `\pdfpagebox`, `\pdfpxdimen`,
 `\pdfforcepagebox`, `\pdfoptionalwaysusepdfpagebox`,
-`\pdfinclusionerrorlevel`, `\pdfoptionpdfinclusionerrorlevel` and
-`\pdfsuppresswarningpagegroup` under the same conditions
+`\pdfinclusionerrorlevel`, `\pdfoptionpdfinclusionerrorlevel`,
+`\pdfsuppresswarningpagegroup`, `\pdffontsize`, `\pdfmovechars` and
+`\pdfincludechars` under the same conditions
 in pdfTeX compatibility mode. Existing
 definitions and deliberate removals survive replay. Recapture the format to
 rebuild aliases made during kernel initialization.

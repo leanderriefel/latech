@@ -298,6 +298,34 @@ its own `/ToUnicode` stream through `\pdffontattr`, the writer preserves
 that font's source character codes and relocates its PDF references. This
 allows `cmap` to map text without a second, conflicting dictionary entry.
 
+## Query font sizes and include font characters
+
+With `--pdftex-compat` or a format captured with it, `\pdffontsize <font>`
+expands to the loaded font size in points using TeX's scaled-point
+printing, such as `10.0pt` or `12.345pt`. It works in PDF and DVI mode and
+rejects `\nullfont` with `\pdffontsize: invalid font identifier`.
+
+The scoped integer `\pdfmovechars` is obsolete and starts at zero. When it
+is positive and a PDF font is first used, Latech emits `Primitive
+\pdfmovechars is obsolete.` and resets the current value to zero without
+adding another group save entry. First use includes painting a glyph,
+printing a fake space and marking characters with `\pdfincludechars`.
+Subsequent uses of that font do not warn again, while a new font can warn
+after a later positive assignment. Explicit DVI output does not warn and
+keeps the assigned value. The integer survives formats, while the set of
+initialized fonts resets for each job.
+
+`\pdfincludechars <font> <general text>` marks bytes in the expanded text as
+used glyphs of the font without appending anything to the current list.
+It requires PDF output and rejects `\nullfont` with `\pdfincludechars:
+invalid font identifier`. Bytes whose slots are absent from the font's TFM
+are ignored. Marked glyphs appear in the PDF font widths and encoding even
+when that font is never painted, producing an unreferenced font dictionary.
+The markings merge across calls and persist across TeX groups for the job.
+The state is job-local and is not dumped; format capture fails after PDF
+font use or character inclusion, and recapture adds the bindings to older
+snapshots.
+
 ## PDF links and color
 
 The native PDF driver executes color stacks for device gray, RGB, CMYK

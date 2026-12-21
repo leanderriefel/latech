@@ -308,6 +308,18 @@ impl TexEngine<'_> {
                     parameters::PDF_SUPPRESS_WARNING_PAGE_GROUP,
                 )),
             );
+            self.restore_primitive(
+                "pdffontsize",
+                Primitive::Runtime(runtime::Command::PdfFontSize),
+            );
+            self.restore_primitive(
+                "pdfmovechars",
+                Primitive::Parameter(parameters::Command::Integer(parameters::PDF_MOVE_CHARS)),
+            );
+            self.restore_primitive(
+                "pdfincludechars",
+                Primitive::Runtime(runtime::Command::PdfIncludeChars),
+            );
         }
     }
 
@@ -432,6 +444,12 @@ impl TexEngine<'_> {
             return Err(self.source_map.error(
                 origin,
                 "cannot capture a format containing registered images, PDF forms or PDF objects",
+            ));
+        }
+        if self.images.has_font_state() {
+            return Err(self.source_map.error(
+                origin,
+                "cannot capture a format after PDF font use or character inclusion",
             ));
         }
         if !self.groups.is_empty() || !self.saves.is_empty() {
