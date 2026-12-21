@@ -1734,10 +1734,12 @@ carries `/T`, matching pdfTeX's thread object forms. The optional `/Page` and
 `/B` page arrays are resolved after page shipping, including forward and
 backward references. The catalog `/Threads` array lists pdfmark threads in
 creation order, so article index zero is the first distinct title encountered.
-The first bead may carry `Author`, `Subject`, `Keywords`, `Creator`, `Producer`,
+Any bead may carry `Author`, `Subject`, `Keywords`, `Creator`, `Producer`,
 `CreationDate`, `ModDate`, `Trapped /True|/False|/Unknown`, and extra ASCII
 text metadata names (up to 64 bytes, excluding dictionaries as values) in the
-thread `/I` information dictionary; metadata on later beads is rejected.
+thread `/I` information dictionary. Metadata keys from later beads merge into
+the thread dictionary, replacing earlier values for the same key while keeping
+unmentioned keys.
 `/Action /Article` accepts `/Dest` as the thread title byte string or a
 nonnegative zero-based article index, plus an optional `/File` remote PDF file
 string. `/ANN` link annotations and `/OUT` bookmarks accept that article

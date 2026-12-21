@@ -128,7 +128,8 @@ pub(super) enum PdfMark {
     ArticleBead {
         page_index: usize,
         rect: [f64; 4],
-        bead: std::rc::Rc<PdfThreadBead>,
+        key: PdfThreadKey,
+        metadata: Option<BTreeMap<String, ArticleInfoValue>>,
     },
     Destination(Vec<u8>, Destination),
     NumericDestination(u32, Destination),
@@ -254,6 +255,11 @@ pub(super) enum ArticleDestination {
 }
 
 #[derive(Clone, Debug)]
+pub(super) enum ArticleInfoValue {
+    Text(Vec<u8>),
+    Name(&'static str),
+}
+
 pub(super) struct ArticleAction {
     pub destination: ArticleDestination,
     pub file: Option<Vec<u8>>,
@@ -2023,7 +2029,8 @@ enum AnnotationEntry {
 struct ArticleBeadMark {
     page_index: usize,
     rect: [f64; 4],
-    bead: std::rc::Rc<PdfThreadBead>,
+    key: PdfThreadKey,
+    metadata: Option<BTreeMap<String, ArticleInfoValue>>,
 }
 
 fn collect_action_step_targets(step: &ActionStep, targets: &mut BTreeSet<ObjectName>) {
@@ -2254,12 +2261,14 @@ impl MarkWriter {
                 PdfMark::ArticleBead {
                     page_index,
                     rect,
-                    bead,
+                    key,
+                    metadata,
                 } => {
                     self.article_beads.push(ArticleBeadMark {
                         page_index,
                         rect,
-                        bead,
+                        key,
+                        metadata,
                     });
                 }
                 PdfMark::Destination(name, destination) => {
@@ -2575,8 +2584,8 @@ impl MarkWriter {
                 ));
             }
             let id = self.threads.add_article_bead(
-                article.bead.key.clone(),
-                article.bead.attributes.clone(),
+                article.key,
+                article.metadata,
                 article.page_index,
                 article.rect,
                 next,

@@ -2,19 +2,18 @@ use super::{Draw, Value, Vm, number};
 use crate::{
     MAX_PAGE_POINTS,
     pdfmark::{
-        ActionStep, ArticleAction, ArticleDestination, Destination, DocumentView, Link, LinkTarget,
-        NamedActionStructure, NamedAnnotation, OpenAction, Outline, OutlineStructureElement,
-        PageMode, ParsedAction, PdfMark, PostScriptAdditionalAction, PostScriptAnnotation,
-        PostScriptResetForm, PostScriptSetOcgState, PostScriptSubmitForm, PostScriptSubmitFormFile,
-        RemoteDestination, RemoteFile, RemoteStructureDestination, RemoteTarget, SourcePdfMarks,
-        View, date::PdfDate, structure::AttachmentInputs, text::PdfTextString,
+        ActionStep, ArticleAction, ArticleDestination, ArticleInfoValue, Destination, DocumentView,
+        Link, LinkTarget, NamedActionStructure, NamedAnnotation, OpenAction, Outline,
+        OutlineStructureElement, PageMode, ParsedAction, PdfMark, PostScriptAdditionalAction,
+        PostScriptAnnotation, PostScriptResetForm, PostScriptSetOcgState, PostScriptSubmitForm,
+        PostScriptSubmitFormFile, RemoteDestination, RemoteFile, RemoteStructureDestination,
+        RemoteTarget, SourcePdfMarks, View, date::PdfDate, structure::AttachmentInputs,
+        text::PdfTextString,
     },
 };
-use latech_core::pdf_objects::PdfEntries;
 use latech_core::{
     PdfJavaScriptAction, PdfJavaScriptSource, PdfLaunchOperation, PdfLaunchTarget, PdfLaunchWin,
-    PdfOcgStateOperation, PdfRemoteFile, PdfThreadBead, PdfThreadKey, PdfUriTarget,
-    PdfViewerAction,
+    PdfOcgStateOperation, PdfRemoteFile, PdfThreadKey, PdfUriTarget, PdfViewerAction,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -1237,13 +1236,13 @@ impl Vm {
             .transpose()?
             .or(current_page)
             .ok_or("/ARTICLE pdfmark without /Page must run on an active page")?;
-        let mut metadata = Vec::new();
+        let mut metadata = BTreeMap::new();
         let mut metadata_bytes = 0usize;
         for key in ["Author", "Subject", "Keywords", "Creator", "Producer"] {
             if let Some(value) = fields.0.remove(key) {
                 let bytes = self.article_text(value, &format!("pdfmark /ARTICLE /{key}"))?;
                 metadata_bytes += bytes.len() + key.len() + 16;
-                metadata.push((key, ArticleInfoValue::Text(bytes)));
+                metadata.insert(key.to_owned(), ArticleInfoValue::Text(bytes));
             }
         }
         for key in ["CreationDate", "ModDate"] {
@@ -1251,7 +1250,7 @@ impl Vm {
                 let bytes = self.pdfmark_string(value)?;
                 PdfDate::new(bytes, &format!("pdfmark /ARTICLE /{key}"))?;
                 metadata_bytes += bytes.len() + key.len() + 16;
-                metadata.push((key, ArticleInfoValue::Text(bytes.to_vec())));
+                metadata.insert(key.to_owned(), ArticleInfoValue::Text(bytes.to_vec()));
             }
         }
         if let Some(value) = fields.0.remove("Trapped") {
@@ -1266,7 +1265,7 @@ impl Vm {
                 }
             };
             metadata_bytes += 24;
-            metadata.push(("Trapped", ArticleInfoValue::Name(trapped)));
+            metadata.insert("Trapped".to_owned(), ArticleInfoValue::Name(trapped));
         }
         let remaining = std::mem::take(&mut fields.0);
         for (key, value) in remaining {
@@ -1285,19 +1284,17 @@ impl Vm {
             }
             let bytes = self.article_text(value, &format!("pdfmark /ARTICLE metadata /{key}"))?;
             metadata_bytes += bytes.len() + key.len() + 16;
-            metadata.push((key, ArticleInfoValue::Text(bytes)));
+            metadata.insert(key.to_string(), ArticleInfoValue::Text(bytes));
         }
         fields.finish()?;
-        let attributes = article_info_entries(&title, &metadata)?;
         let bytes = title.len() + metadata_bytes + 128;
+        let key = PdfThreadKey::Named(Rc::from(title));
         Ok((
             PdfMark::ArticleBead {
                 page_index,
                 rect,
-                bead: Rc::new(PdfThreadBead {
-                    key: PdfThreadKey::Named(Rc::from(title)),
-                    attributes,
-                }),
+                key,
+                metadata: (!metadata.is_empty()).then_some(metadata),
             },
             bytes,
         ))
@@ -1684,38 +1681,6 @@ fn view_operands(operands: &[Value]) -> Result<View, String> {
         }
         _ => Err("unsupported pdfmark /View: expected /Fit or /XYZ".into()),
     }
-}
-
-enum ArticleInfoValue {
-    Text(Vec<u8>),
-    Name(&'static str),
-}
-
-fn article_info_entries(
-    title: &[u8],
-    metadata: &[(&str, ArticleInfoValue)],
-) -> Result<Option<PdfEntries>, String> {
-    if metadata.is_empty() {
-        return Ok(None);
-    }
-    let mut entries = b"/I << /Title ".to_vec();
-    push_pdf_hex_string(&mut entries, title);
-    for (key, value) in metadata {
-        entries.extend_from_slice(b" /");
-        entries.extend_from_slice(key.as_bytes());
-        entries.push(b' ');
-        match value {
-            ArticleInfoValue::Text(bytes) => push_pdf_hex_string(&mut entries, bytes),
-            ArticleInfoValue::Name(name) => {
-                entries.push(b'/');
-                entries.extend_from_slice(name.as_bytes());
-            }
-        }
-    }
-    entries.extend_from_slice(b" >>");
-    PdfEntries::parse(&entries)
-        .map(Some)
-        .map_err(|error| format!("pdfmark /ARTICLE metadata: {error}"))
 }
 
 fn push_pdf_hex_string(out: &mut Vec<u8>, bytes: &[u8]) {

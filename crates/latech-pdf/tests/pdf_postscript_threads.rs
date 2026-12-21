@@ -419,6 +419,49 @@ fn postscript_article_threads_emit_beads_metadata_and_actions() {
 }
 
 #[test]
+fn postscript_article_thread_metadata_merges_across_beads() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=0
+\shipout\hbox{\special{papersize=200bp,100bp}%
+\special{ps: mark /Title (Main Story) /Author (First Author) /Subject (Initial subject) /Keywords (keep these) /Trapped /Unknown /Rect [10 10 120 80] /ARTICLE pdfmark}%
+\special{ps: mark /Title (Sidebar) /Rect [30 30 90 70] /ARTICLE pdfmark}%
+}
+\shipout\hbox{%
+\special{ps: mark /Title (Main Story) /Author (Second Author) /Subject (Updated subject) /Reviewer (Second Pass) /Trapped /False /Rect [20 20 110 90] /ARTICLE pdfmark}%
+\special{ps: mark /Title (Sidebar) /Author (Sidebar Author) /Trapped /True /Rect [40 15 80 60] /ARTICLE pdfmark}%
+}
+\end
+"#;
+    let pdf = render(source).expect("PostScript article metadata merges across beads");
+    let objects = parse_pdf_objects(&pdf);
+    let threads = thread_ids(&objects);
+    assert_eq!(threads.len(), 2, "{threads:?}");
+    assert!(
+        compact(&objects[&threads[0]]).contains(&format!(
+            "/I << /Author {} /Keywords {} /Reviewer {} /Subject {} /Title {} /Trapped /False >>",
+            pdf_hex(b"Second Author"),
+            pdf_hex(b"keep these"),
+            pdf_hex(b"Second Pass"),
+            pdf_hex(b"Updated subject"),
+            pdf_hex(b"Main Story"),
+        )),
+        "{}",
+        objects[&threads[0]]
+    );
+    assert!(
+        compact(&objects[&threads[1]]).contains(&format!(
+            "/I << /Author {} /Title {} /Trapped /True >>",
+            pdf_hex(b"Sidebar Author"),
+            pdf_hex(b"Sidebar"),
+        )),
+        "{}",
+        objects[&threads[1]]
+    );
+    let pages = page_ids(&objects);
+    assert_eq!(page_beads(&objects, pages[0]).len(), 2);
+    assert_eq!(page_beads(&objects, pages[1]).len(), 2);
+}
+
+#[test]
 fn postscript_article_actions_parse_goto_thread_and_article_variants() {
     let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=0
 \shipout\hbox{\special{papersize=200bp,100bp}%
@@ -499,9 +542,9 @@ fn postscript_article_threads_reject_malformed_inputs() {
         ),
         (
             format!(
-                "{page}\\special{{ps: mark /Title (x) /Rect [1 1 10 10] /Author (a) /ARTICLE pdfmark}}\\special{{ps: mark /Title (x) /Rect [1 1 10 10] /Author (b) /ARTICLE pdfmark}}}}\\end"
+                "{page}\\special{{ps: mark /Title (x) /Rect [1 1 10 10] /ARTICLE pdfmark}}%\n\\special{{ps: mark /Title (x) /Rect [2 2 9 9] /Trapped /Yes /ARTICLE pdfmark}}}}\\end"
             ),
-            "pdfmark /ARTICLE metadata is only allowed on the first bead",
+            "pdfmark /ARTICLE /Trapped requires /True, /False or /Unknown",
         ),
         (
             format!(

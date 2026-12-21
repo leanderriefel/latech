@@ -1,4 +1,4 @@
-use super::{numbers, string};
+use super::{ArticleInfoValue, numbers, string};
 use crate::Pdf;
 use crate::source::allocate_id;
 use crate::source_objects::NumberedObjects;
@@ -26,6 +26,7 @@ struct ThreadEntry {
     id: u32,
     key: PdfThreadKey,
     attributes: Option<PdfEntries>,
+    article_info: BTreeMap<String, ArticleInfoValue>,
     beads: Vec<ThreadBead>,
 }
 
@@ -42,6 +43,14 @@ pub(super) struct ThreadTable {
     entries: Vec<ThreadEntry>,
     indices: BTreeMap<PdfThreadKey, usize>,
     order: ThreadOrder,
+}
+
+fn write_article_title(body: &mut Vec<u8>, key: &PdfThreadKey) {
+    body.extend_from_slice(b" /Title ");
+    match key {
+        PdfThreadKey::Named(name) => string(body, name),
+        PdfThreadKey::Numeric(number) => string(body, number.to_string().as_bytes()),
+    }
 }
 
 impl ThreadTable {
@@ -73,6 +82,7 @@ impl ThreadTable {
             id,
             key,
             attributes: None,
+            article_info: BTreeMap::new(),
             beads: Vec::new(),
         });
         Ok(())
@@ -106,7 +116,7 @@ impl ThreadTable {
     pub fn add_article_bead(
         &mut self,
         key: PdfThreadKey,
-        attributes: Option<PdfEntries>,
+        metadata: Option<BTreeMap<String, ArticleInfoValue>>,
         page_index: usize,
         rect: [f64; 4],
         next: &mut u32,
@@ -114,8 +124,8 @@ impl ThreadTable {
         self.require_order(true)?;
         let existing = self.indices.get(&key).copied();
         if let Some(index) = existing {
-            if attributes.is_some() {
-                return Err("pdfmark /ARTICLE metadata is only allowed on the first bead".into());
+            if let Some(metadata) = metadata {
+                self.entries[index].article_info.extend(metadata);
             }
             let id = allocate_id(next)?;
             let rect_id = allocate_id(next)?;
@@ -135,7 +145,8 @@ impl ThreadTable {
         self.entries.push(ThreadEntry {
             id,
             key,
-            attributes,
+            attributes: None,
+            article_info: metadata.unwrap_or_default(),
             beads: vec![ThreadBead {
                 id: bead_id,
                 rect_id: Some(rect_id),
@@ -187,6 +198,7 @@ impl ThreadTable {
             id,
             key,
             attributes: None,
+            article_info: BTreeMap::new(),
             beads: vec![ThreadBead {
                 id: bead_id,
                 rect_id: None,
@@ -236,12 +248,27 @@ impl ThreadTable {
                         .map_err(|error| format!(r"\pdfthread attr: {error}"))?;
                     body.extend_from_slice(&encoded);
                 } else {
-                    body.extend_from_slice(b" /I << /Title ");
-                    match &entry.key {
-                        PdfThreadKey::Named(name) => string(&mut body, name),
-                        PdfThreadKey::Numeric(number) => {
-                            string(&mut body, number.to_string().as_bytes())
+                    body.extend_from_slice(b" /I <<");
+                    let mut title_written = false;
+                    for (key, value) in &entry.article_info {
+                        if !title_written && key.as_str() > "Title" {
+                            write_article_title(&mut body, &entry.key);
+                            title_written = true;
                         }
+                        body.push(b' ');
+                        body.push(b'/');
+                        body.extend_from_slice(key.as_bytes());
+                        body.push(b' ');
+                        match value {
+                            ArticleInfoValue::Text(bytes) => string(&mut body, bytes),
+                            ArticleInfoValue::Name(name) => {
+                                body.push(b'/');
+                                body.extend_from_slice(name.as_bytes());
+                            }
+                        }
+                    }
+                    if !title_written {
+                        write_article_title(&mut body, &entry.key);
                     }
                     body.extend_from_slice(b" >>");
                 }
