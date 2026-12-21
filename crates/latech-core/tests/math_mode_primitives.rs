@@ -291,3 +291,142 @@ fn invalid_setlanguage_still_stops_strict_jobs() {
     assert_eq!(error.message, "setlanguage is unavailable in math mode");
     assert_eq!(error.span.start, source.rfind("\\setlanguage").unwrap());
 }
+
+#[test]
+fn read_only_runtime_queries_follow_tex_last_item_recovery() {
+    let source = format!(
+        "{SETUP}\\face {}",
+        r"\eTeXversion \message{TOP}
+\year=2000 \month=1 \day=2 \time=3 \pdfsetrandomseed 42
+\message{LEGAL=\the\year-\the\month-\the\day-\the\time;\the\eTeXversion;\the\pdfrandomseed;\the\pdfshellescape}
+\setbox0=\hbox{$\message{IN=\the\year;\the\eTeXversion;\the\pdfrandomseed;\the\currentgrouplevel;\the\currentgrouptype;\the\currentiflevel;\the\currentiftype;\the\currentifbranch;\the\pdfshellescape}A$}
+\message{W0=\the\wd0}
+\setbox1=\hbox{$\eTeXversion A$}
+\message{W1=\the\wd1}
+\setbox2=\hbox{$\currentgrouplevel A$}
+\message{W2=\the\wd2}
+\setbox3=\hbox{$\currentgrouptype A$}
+\message{W3=\the\wd3}
+\setbox4=\hbox{$\currentiflevel A$}
+\message{W4=\the\wd4}
+\setbox5=\hbox{$\currentiftype A$}
+\message{W5=\the\wd5}
+\setbox6=\hbox{$\currentifbranch A$}
+\message{W6=\the\wd6}
+\setbox7=\hbox{$\pdfrandomseed A$}
+\message{W7=\the\wd7}
+\setbox8=\hbox{$\pdfshellescape A$}
+\message{W8=\the\wd8}
+\setbox9=\hbox{$\shellescape A$}
+\message{W9=\the\wd9}
+\setbox10=\hbox{$\ifnum\eTeXversion=2\message{IF=yes}\else\message{IF=no}\fi A$}
+\message{W10=\the\wd10}
+\setbox11=\hbox{\eTeXversion A}
+\message{W11=\the\wd11}
+\setbox12=\vbox{\pdfrandomseed}
+\setbox13=\hbox{$\pdflastximage A$}
+\message{W13=\the\wd13}
+\setbox14=\hbox{\pdflastximagepages A}
+\message{W14=\the\wd14}
+\setbox15=\hbox{$\showthe\eTeXversion A$}
+\message{W15=\the\wd15}
+\let\alias\pdfrandomseed
+\setbox16=\hbox{$\alias A$}
+\message{W16=\the\wd16}
+\end"
+    );
+    let mut files = fonts();
+    let mut engine = TexEngine::initialization_with_provider(&source, "last-item.tex", &mut files);
+    engine
+        .enable_error_recovery(TexInteractionMode::Nonstop)
+        .unwrap();
+    finish(&mut engine);
+    assert_eq!(engine.diagnostic_count(), 16);
+    let source_map = engine.take_source_map();
+    assert_eq!(
+        messages(&source_map.warnings),
+        [
+            "TOP",
+            "LEGAL=2000-1-2-3;2;42;0",
+            "IN=2000;2;42;2;15;0;0;0;0",
+            "W0=5.0pt",
+            "W1=5.0pt",
+            "W2=5.0pt",
+            "W3=5.0pt",
+            "W4=5.0pt",
+            "W5=5.0pt",
+            "W6=5.0pt",
+            "W7=5.0pt",
+            "W8=5.0pt",
+            "W9=5.0pt",
+            "IF=yes",
+            "W10=5.0pt",
+            "W11=5.0pt",
+            "W13=5.0pt",
+            "W14=5.0pt",
+            "W15=5.0pt",
+            "W16=5.0pt",
+        ]
+    );
+    assert!(
+        source_map
+            .warnings
+            .iter()
+            .any(|warning| warning.message.starts_with("TeX diagnostic: > 2.")),
+        "{:?}",
+        messages(&source_map.warnings)
+    );
+    let diagnostics: Vec<&str> = source_map
+        .recovered_errors
+        .iter()
+        .map(|error| {
+            error
+                .diagnostic
+                .message
+                .lines()
+                .next()
+                .expect("diagnostic headline")
+        })
+        .collect();
+    assert_eq!(
+        diagnostics,
+        [
+            "TeX diagnostic: ! You can't use `\\eTeXversion' in vertical mode.",
+            "TeX diagnostic: ! You can't use `\\eTeXversion' in math mode.",
+            "TeX diagnostic: ! You can't use `\\currentgrouplevel' in math mode.",
+            "TeX diagnostic: ! You can't use `\\currentgrouptype' in math mode.",
+            "TeX diagnostic: ! You can't use `\\currentiflevel' in math mode.",
+            "TeX diagnostic: ! You can't use `\\currentiftype' in math mode.",
+            "TeX diagnostic: ! You can't use `\\currentifbranch' in math mode.",
+            "TeX diagnostic: ! You can't use `\\pdfrandomseed' in math mode.",
+            "TeX diagnostic: ! You can't use `\\pdfshellescape' in math mode.",
+            "TeX diagnostic: ! You can't use `\\pdfshellescape' in math mode.",
+            "TeX diagnostic: ! You can't use `\\eTeXversion' in restricted horizontal mode.",
+            "TeX diagnostic: ! You can't use `\\pdfrandomseed' in internal vertical mode.",
+            "TeX diagnostic: ! You can't use `\\pdflastximage' in math mode.",
+            "TeX diagnostic: ! You can't use `\\pdflastximagepages' in restricted horizontal mode.",
+            "TeX diagnostic: ! You can't use `\\pdfrandomseed' in math mode.",
+        ]
+    );
+}
+
+#[test]
+fn read_only_runtime_query_in_math_still_stops_strict_jobs() {
+    let source = format!("{SETUP}{}", r"\setbox0=\hbox{$\eTeXversion A$}\end");
+    let mut files = fonts();
+    let mut engine = TexEngine::initialization_with_provider(&source, "strict.tex", &mut files);
+    let error = loop {
+        match engine.next() {
+            Ok(Some(token)) => {
+                assert!(engine.initialization_output_allowed(token.kind));
+            }
+            Ok(None) => panic!("strict math runtime query should fail"),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(
+        error.message,
+        "read-only runtime quantity is unavailable in math mode"
+    );
+    assert_eq!(error.span.start, source.rfind("\\eTeXversion").unwrap());
+}

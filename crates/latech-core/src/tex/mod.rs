@@ -376,6 +376,9 @@ impl Primitive {
         if let Self::Dimension(command) = self {
             return command.is_last_item_query();
         }
+        if let Self::Runtime(command) = self {
+            return command.last_item_query();
+        }
         matches!(
             self,
             Self::Box(boxes::Command::Badness | boxes::Command::ParshapeQuery(_))
@@ -386,6 +389,7 @@ impl Primitive {
                         | fonts::Command::Fontchardp
                         | fonts::Command::Fontcharic
                 )
+                | Self::Image(images::Command::Integer(_))
                 | Self::Stream(streams::Command::Inputlineno)
                 | Self::Page(
                     page::Command::Lastpenalty

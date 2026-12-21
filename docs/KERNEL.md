@@ -469,8 +469,13 @@ character code of `0` (48) and replays the offending token.
 `\the` and `\showthe`
 consume an invalid operand and use zero after reporting the error. For stretch
 or shrink above `filll`, the engine reports each excess `l` and uses `filll`. A
-standalone `\badness`, `\inputlineno`, `\lastpenalty`, `\lastkern`, `\lastskip`, or
-`\lastnodetype` reports the current mode and execution continues. In source
+standalone `\badness`, `\inputlineno`, `\lastpenalty`, `\lastkern`, `\lastskip`,
+`\lastnodetype`, `\eTeXversion`, `\currentgrouplevel`, `\currentgrouptype`,
+`\currentiflevel`, `\currentiftype`, `\currentifbranch`, `\pdfrandomseed`,
+`\pdfshellescape`, `\pdflastximage`, or another PDF-last query reports the
+current mode through TeX's illegal-mode diagnostic and execution continues. In
+source math lists the same diagnostic discards only the query and resumes the
+formula; `\the`, `\number`, and `\showthe` still read these values. In source
 jobs, an out-of-range stream index in
 `\openin`, `\closein`, `\openout`, or `\ifeof` reports an error and uses stream
 zero. For `\insert`, recovery uses class zero when the class is missing,
@@ -699,8 +704,10 @@ expands with the live meanings at output time. `\noboundary` is a no-op in math
 mode. `\setlanguage` reports TeX's illegal-mode diagnostic and leaves its
 following token unread when the current mode is math, display math, vertical or
 internal vertical; with recovery enabled it continues after the diagnostic.
-`\shipout` inside a source math list scans and ships its box through the normal
-shipout path without adding a math node. Destructive operands consume the box
+Read-only runtime and PDF-last queries use that same illegal-mode diagnostic in
+math and after discarding the query continue the formula without adding a math
+node. `\shipout` inside a source math list scans and ships its box through the
+normal shipout path without adding a math node. Destructive operands consume the box
 register, copies preserve it, and a constructed box body temporarily suspends
 the math nest before the formula resumes. Other mode-sensitive math commands
 retain their existing TeX diagnostics or explicit gaps for remaining box/list

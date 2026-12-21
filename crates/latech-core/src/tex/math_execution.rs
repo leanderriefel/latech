@@ -687,6 +687,16 @@ impl TexEngine<'_> {
                 token.origin,
                 "this page/list operation in a TeX math list is not yet implemented",
             )),
+            Some(Primitive::Runtime(command)) if command.last_item_query() => {
+                let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+                    self.source_map.error(
+                        token.origin,
+                        "read-only runtime quantity is unavailable in math mode",
+                    )
+                })?;
+                self.report_illegal_mode(token, recovery)?;
+                Ok(true)
+            }
             Some(Primitive::Runtime(command)) if command.executable_in_math() => Ok(false),
             Some(Primitive::Latex(_) | Primitive::Runtime(_)) => Err(self.source_map.error(
                 token.origin,

@@ -304,6 +304,20 @@ impl Command {
                     | Self::PdfNoBuiltinToUnicode
             )
     }
+    pub(super) fn last_item_query(self) -> bool {
+        matches!(
+            self,
+            Self::Shellescape
+                | Self::Randomseed
+                | Self::Etexversion
+                | Self::Pdftexversion
+                | Self::Currentgrouplevel
+                | Self::Currentgrouptype
+                | Self::Currentiflevel
+                | Self::Currentiftype
+                | Self::Currentifbranch
+        )
+    }
     fn selected_interaction(self) -> Option<TexInteractionMode> {
         match self {
             Self::Batchmode => Some(TexInteractionMode::Batch),
@@ -478,7 +492,7 @@ impl TexEngine<'_> {
     /// `\mathchar`, `\mathchardef`, or `\font ... scaled`, a missing register
     /// index in a shorthand definition, a glue order above `filll`,
     /// a missing operand for `\number` or `\romannumeral`, a standalone last-item
-    /// query, or an out-of-range file stream index. It uses insertion class
+    /// or read-only runtime query, or an out-of-range file stream index. It uses insertion class
     /// zero for a missing or invalid class and supplies a missing opening
     /// brace for an insertion or adjustment. It also recovers a horizontal box
     /// in an insertion class, infinite shrink on an insertion skip, or an occupied
@@ -625,16 +639,16 @@ impl TexEngine<'_> {
             ("day", Command::Day),
             ("time", Command::Time),
             ("jobname", Command::Jobname),
-            ("creationdate", Command::Creationdate),
             ("pdfcreationdate", Command::Creationdate),
-            ("shellescape", Command::Shellescape),
+            ("creationdate", Command::Creationdate),
             ("pdfshellescape", Command::Shellescape),
-            ("randomseed", Command::Randomseed),
+            ("shellescape", Command::Shellescape),
             ("pdfrandomseed", Command::Randomseed),
-            ("setrandomseed", Command::Setrandomseed),
+            ("randomseed", Command::Randomseed),
             ("pdfsetrandomseed", Command::Setrandomseed),
-            ("uniformdeviate", Command::Uniformdeviate),
+            ("setrandomseed", Command::Setrandomseed),
             ("pdfuniformdeviate", Command::Uniformdeviate),
+            ("uniformdeviate", Command::Uniformdeviate),
             ("eTeXversion", Command::Etexversion),
             ("eTeXrevision", Command::Etexrevision),
             ("currentgrouplevel", Command::Currentgrouplevel),
