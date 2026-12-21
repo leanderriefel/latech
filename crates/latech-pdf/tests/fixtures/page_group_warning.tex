@@ -1,0 +1,19 @@
+% Multiple PDF page-group warning compared with pdfTeX 1.40.28.
+\catcode123=1 \catcode125=2
+\pdfoutput=1
+\pdfmajorversion=1 \pdfminorversion=4
+\pdfpagewidth=300bp \pdfpageheight=200bp
+\pdfhorigin=20bp \pdfvorigin=20bp
+\pdfcompresslevel=0 \pdfobjcompresslevel=0 \pdfdecimaldigits=3
+\immediate\openout0=page_group_warning.aux
+\immediate\write0{INIT=\the\pdfsuppresswarningpagegroup}
+\pdfximage width 120bp height 80bp {grouped.pdf}
+\pdfximage width 120bp height 80bp {grouped.pdf}
+\shipout\hbox{\pdfrefximage 1\hskip 10bp\pdfrefximage 2}
+\pdfsuppresswarningpagegroup=1
+\immediate\write0{SET=\the\pdfsuppresswarningpagegroup}
+{\pdfsuppresswarningpagegroup=-2
+\immediate\write0{IN=\the\pdfsuppresswarningpagegroup}}
+\immediate\write0{OUT=\the\pdfsuppresswarningpagegroup}
+\immediate\closeout0
+\end

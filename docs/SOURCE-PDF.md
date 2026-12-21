@@ -1407,6 +1407,36 @@ values directly as pdfTeX does, while the warning state resets in every job.
 Raster images ignore the selected box but still process the aliases, transfers
 and warnings when `\pdfximage` runs.
 
+Under the same compatibility mode, the scoped integer
+`\pdfinclusionerrorlevel` controls how an included PDF whose effective version
+is newer than the selected output version is reported. A positive value fails
+`\pdfximage` with `PDF inclusion: found PDF version <1.7>, but at most version
+<1.4> allowed`; zero emits that message as a warning and continues; a negative
+value suppresses both. The selected output version comes from
+`\pdfmajorversion` and `\pdfminorversion` when either is assigned, with the
+other defaulting to 1 or 4, or PDF 1.7 when neither is assigned and the writer
+starts from its default version. Each `\pdfximage`
+checks the PDF version, including repeated inclusions of the same file. In
+compatibility mode the writer keeps the selected output version after a
+warning instead of failing on the imported Form version, matching pdfTeX. The
+obsolete integer `\pdfoptionpdfinclusionerrorlevel` starts at zero. At each
+`\pdfximage`, any nonzero value emits `PDF inclusion: Primitive
+\pdfoptionpdfinclusionerrorlevel is obsolete; use \pdfinclusionerrorlevel
+instead.`, copies itself into `\pdfinclusionerrorlevel`, and resets itself to
+zero. That transfer also happens for raster inclusions, and negative values
+warn and transfer as well. Both integers are scoped and survive dumps; their
+transfers update current values directly like pdfTeX's obsolete page-box
+aliases.
+
+The scoped integer `\pdfsuppresswarningpagegroup` also starts at zero. When a
+shipped page directly places more than one included PDF page that carries a
+page `/Group`, Latech emits `PDF inclusion: multiple pdfs with page group
+included in a single page` once per job unless the parameter is nonzero at that
+shipout. Included PDF pages nested inside `\pdfxform` forms do not trigger the
+page warning. The parameter survives dumps, while the one-per-job warning
+state resets for each job. Without pdfTeX compatibility, Latech does not emit
+this page-group warning and keeps its stricter imported PDF version check.
+
 With the same compatibility mode, the scoped dimension parameter
 `\pdfpxdimen` sets the `px` unit for dimension and glue scanning. It starts at
 65,782 scaled points (displayed as `1.00375pt`), pdfTeX's one-bp default, and is

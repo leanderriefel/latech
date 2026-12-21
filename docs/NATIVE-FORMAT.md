@@ -312,13 +312,21 @@ Optional profile 3 opcodes 554 and 555 encode `\pdfforcepagebox` and
 survive a dump, while the one-per-job page-box warning state resets on each
 run. pdfTeX-compatible snapshots from before these opcodes add the bindings on
 load, while other older snapshots require recapture.
+Optional profile 3 opcodes 556–558 encode `\pdfinclusionerrorlevel`,
+`\pdfoptionpdfinclusionerrorlevel` and `\pdfsuppresswarningpagegroup` in that
+order. Their scoped integer values survive a dump, while the one-per-job
+page-group warning state resets on each run. pdfTeX-compatible snapshots from
+before these opcodes add the bindings on load, while other older snapshots
+require recapture.
 
 When an older snapshot lacks both a primitive label and a saved binding,
 the reader adds the raw space commands, `\pdfmajorversion`,
 `\pdfsuppresswarningdupdest`, `\pdfsuppressptexinfo`, `\pdfmapfile`,
 `\pdftrailerid` and `\pdfdestmargin`. It also adds `\pdfpageref`,
 `\pdfsavepos`, `\pdflastxpos`, `\pdflastypos`, `\pdfpagebox`, `\pdfpxdimen`,
-`\pdfforcepagebox` and `\pdfoptionalwaysusepdfpagebox` under the same conditions
+`\pdfforcepagebox`, `\pdfoptionalwaysusepdfpagebox`,
+`\pdfinclusionerrorlevel`, `\pdfoptionpdfinclusionerrorlevel` and
+`\pdfsuppresswarningpagegroup` under the same conditions
 in pdfTeX compatibility mode. Existing
 definitions and deliberate removals survive replay. Recapture the format to
 rebuild aliases made during kernel initialization.

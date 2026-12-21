@@ -5,7 +5,8 @@ use super::dimensions::{Glue, MAX_DIMENSION, Magnification, RegisterKind};
 use super::math_list::MathNode;
 use super::parameters::{
     DEFAULT_PK_DPI, GlueParameter, H_OFFSET, PDF_DECIMAL_DIGITS, PDF_H_ORIGIN, PDF_PAGE_HEIGHT,
-    PDF_PAGE_WIDTH, PDF_PK_RESOLUTION, PDF_SUPPRESS_WARNING_DUP_DEST, PDF_V_ORIGIN, V_OFFSET,
+    PDF_PAGE_WIDTH, PDF_PK_RESOLUTION, PDF_SUPPRESS_WARNING_DUP_DEST,
+    PDF_SUPPRESS_WARNING_PAGE_GROUP, PDF_V_ORIGIN, V_OFFSET,
 };
 use super::pdf_graphics::{PdfGraphicsOperand, PdfGraphicsOperation};
 use super::shipout::{ListCoordinates, ShippedForms};
@@ -37,6 +38,8 @@ pub(super) struct ShipoutEffects {
     forms: Vec<usize>,
     is_form: bool,
     pdf_surface: Option<super::pdf_savepos::Surface>,
+    pdf_page_group_images: usize,
+    pdf_page_group_origin: Option<Origin>,
 }
 
 struct GraphicsSave {
@@ -1157,6 +1160,18 @@ impl TexEngine<'_> {
                 },
             ));
         }
+        if effects.pdf_page_group_images > 1
+            && self.pdftex_compatibility_enabled()
+            && self.count_value(PDF_SUPPRESS_WARNING_PAGE_GROUP) == 0
+            && !self.images.warned_pdf_page_group
+        {
+            let warning_origin = effects.pdf_page_group_origin.unwrap_or(origin);
+            self.queue_execution_warning(
+                warning_origin,
+                "PDF inclusion: multiple pdfs with page group included in a single page".into(),
+            )?;
+            self.images.warned_pdf_page_group = true;
+        }
         self.page.interword_enabled = effects.interword_enabled;
         // Pages outlive the engine. Retain only the forms this page references.
         let mut forms = ShippedForms::new();
@@ -1767,6 +1782,15 @@ impl TexEngine<'_> {
                         return Err(self
                             .source_map
                             .error(*origin, "PDF form reference reached DVI shipout"));
+                    }
+                    if !effects.is_form && image.has_pdf_page_group() {
+                        effects.pdf_page_group_images =
+                            effects.pdf_page_group_images.saturating_add(1);
+                        if effects.pdf_page_group_images == 2
+                            && effects.pdf_page_group_origin.is_none()
+                        {
+                            effects.pdf_page_group_origin = Some(*origin);
+                        }
                     }
                     if let Some(index) = image.form_index()
                         && effects.forms.last() != Some(&index)

@@ -1,0 +1,25 @@
+% PDF inclusion errorlevel compatibility compared with pdfTeX 1.40.28.
+\catcode123=1 \catcode125=2
+\pdfoutput=1
+\pdfmajorversion=1 \pdfminorversion=4
+\pdfpagewidth=300bp \pdfpageheight=200bp
+\pdfhorigin=20bp \pdfvorigin=20bp
+\pdfcompresslevel=0 \pdfobjcompresslevel=0 \pdfdecimaldigits=3
+\immediate\openout0=inclusion_errorlevel.aux
+\immediate\write0{INIT=\the\pdfinclusionerrorlevel,\the\pdfoptionpdfinclusionerrorlevel}
+\pdfximage width 120bp height 80bp {version17.pdf}
+\immediate\write0{W1=\the\pdfinclusionerrorlevel,\the\pdfoptionpdfinclusionerrorlevel}
+\shipout\hbox{\pdfrefximage\pdflastximage}
+\pdfinclusionerrorlevel=0
+\pdfximage width 60bp height 40bp {version17.pdf}
+\immediate\write0{W2=\the\pdfinclusionerrorlevel,\the\pdfoptionpdfinclusionerrorlevel}
+\shipout\hbox{\pdfrefximage\pdflastximage}
+\pdfinclusionerrorlevel=-1
+\pdfximage width 120bp height 80bp {version17.pdf}
+\immediate\write0{NEG=\the\pdfinclusionerrorlevel,\the\pdfoptionpdfinclusionerrorlevel}
+\shipout\hbox{\pdfrefximage\pdflastximage}
+{\pdfinclusionerrorlevel=5
+\immediate\write0{ING=\the\pdfinclusionerrorlevel,\the\pdfoptionpdfinclusionerrorlevel}}
+\immediate\write0{OUT=\the\pdfinclusionerrorlevel,\the\pdfoptionpdfinclusionerrorlevel}
+\immediate\closeout0
+\end

@@ -1114,7 +1114,7 @@ fn render_cached(
     tree.extend_from_slice(b" >>\n");
     pdf.object(2, &tree);
     rasters.write(&mut pdf)?;
-    forms.write(&mut pdf)?;
+    forms.write(&mut pdf, settings.objects.pdftex_compatibility())?;
     compress_programs(&mut prepared, pdf.final_compression);
     for (id, font) in &mut prepared {
         let metrics = if matches!(font.program, FontProgram::Type1(_))

@@ -5,8 +5,9 @@ use super::{
     diagnostics::ErrorRecovery,
     parameters::{
         Command as ParameterCommand, PDF_ADJUST_SPACING, PDF_FORCE_PAGEBOX, PDF_GEN_TO_UNICODE,
-        PDF_OPTION_ALWAYS_USE_PDFPAGEBOX, PDF_PAGE_ATTR, PDF_PAGE_RESOURCES, PDF_PAGEBOX,
-        PDF_PAGES_ATTR, PDF_PROTRUDE_CHARS, PDF_PX_DIMEN,
+        PDF_INCLUSION_ERRORLEVEL, PDF_OPTION_ALWAYS_USE_PDFPAGEBOX,
+        PDF_OPTION_PDF_INCLUSION_ERRORLEVEL, PDF_PAGE_ATTR, PDF_PAGE_RESOURCES, PDF_PAGEBOX,
+        PDF_PAGES_ATTR, PDF_PROTRUDE_CHARS, PDF_PX_DIMEN, PDF_SUPPRESS_WARNING_PAGE_GROUP,
     },
 };
 use crate::{CompileError, Origin};
@@ -235,6 +236,23 @@ const PDFTEX_OBSOLETE_PAGEBOX: [(&str, Primitive); 2] = [
     ),
 ];
 
+const PDFTEX_INCLUSION: [(&str, Primitive); 3] = [
+    (
+        "pdfinclusionerrorlevel",
+        Primitive::Parameter(ParameterCommand::Integer(PDF_INCLUSION_ERRORLEVEL)),
+    ),
+    (
+        "pdfoptionpdfinclusionerrorlevel",
+        Primitive::Parameter(ParameterCommand::Integer(
+            PDF_OPTION_PDF_INCLUSION_ERRORLEVEL,
+        )),
+    ),
+    (
+        "pdfsuppresswarningpagegroup",
+        Primitive::Parameter(ParameterCommand::Integer(PDF_SUPPRESS_WARNING_PAGE_GROUP)),
+    ),
+];
+
 const PDFTEX_POSITION: [(&str, Primitive); 3] = [
     (
         super::pdf_savepos::Command::SavePos.name(),
@@ -263,7 +281,7 @@ const PDFTEX_STRING_CONVERSIONS: [(&str, Primitive); 4] = [
     ),
 ];
 
-pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 18] = [
+pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 19] = [
     &PDFTEX_COMPARISONS,
     &PDFTEX_FORMS,
     &PDFTEX_OBJECTS,
@@ -301,6 +319,7 @@ pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 18] = [
     &PDFTEX_POSITION,
     &PDFTEX_IMAGE_GEOMETRY,
     &PDFTEX_OBSOLETE_PAGEBOX,
+    &PDFTEX_INCLUSION,
 ];
 
 pub(super) fn pdftex_primitives() -> impl Iterator<Item = (&'static str, Primitive)> {
@@ -837,7 +856,7 @@ impl TexEngine<'_> {
         Ok(())
     }
 
-    pub(super) fn pdftex_compatibility_enabled(&self) -> bool {
+    pub fn pdftex_compatibility_enabled(&self) -> bool {
         // The validated labels survive aliases, redefinitions and format replay.
         self.primitive_labels
             .iter()

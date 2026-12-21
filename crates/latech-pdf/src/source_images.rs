@@ -77,10 +77,16 @@ impl PdfForms {
         })
     }
 
-    pub(super) fn write(&self, pdf: &mut Pdf) -> Result<(), String> {
+    pub(super) fn write(&self, pdf: &mut Pdf, pdftex_compatibility: bool) -> Result<(), String> {
         let mut body = Vec::new();
         for form in &self.forms {
-            pdf.require_version(form.page.version(), "included PDF")?;
+            if pdftex_compatibility {
+                if !pdf.exact_version {
+                    pdf.version = pdf.version.max(form.page.version());
+                }
+            } else {
+                pdf.require_version(form.page.version(), "included PDF")?;
+            }
             for object in form.page.objects() {
                 let id = form.destinations[object.slot().index()];
                 // Earlier Forms already emitted shared source objects.

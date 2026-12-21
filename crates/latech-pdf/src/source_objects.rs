@@ -23,6 +23,7 @@ pub(super) struct SourceObjects {
     page_refs: BTreeMap<u32, usize>,
     pub graphics: BTreeMap<u32, SourceImage>,
     pub font_attributes: BTreeMap<u16, PdfEntries>,
+    pdftex_compatibility: bool,
 }
 
 impl SourceObjects {
@@ -320,7 +321,12 @@ impl SourceObjects {
             page_refs,
             graphics,
             font_attributes,
+            pdftex_compatibility: engine.pdftex_compatibility_enabled(),
         })
+    }
+
+    pub(super) fn pdftex_compatibility(&self) -> bool {
+        self.pdftex_compatibility
     }
 
     pub fn allocate(

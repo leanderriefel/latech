@@ -1,13 +1,16 @@
 use super::boxes::BoxNode;
 use super::dimensions::MAX_DIMENSION;
 use super::parameters::{
-    PDF_FORCE_PAGEBOX, PDF_IMAGE_RESOLUTION, PDF_OPTION_ALWAYS_USE_PDFPAGEBOX, PDF_PAGEBOX,
+    PDF_FORCE_PAGEBOX, PDF_IMAGE_RESOLUTION, PDF_INCLUSION_ERRORLEVEL,
+    PDF_OPTION_ALWAYS_USE_PDFPAGEBOX, PDF_OPTION_PDF_INCLUSION_ERRORLEVEL, PDF_PAGEBOX,
 };
 use super::pdf_objects::{Object, ShippedPdfObject};
 use super::shipout::{PendingForm, ShippedForms};
 use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexTokenKind};
 use crate::pdf_input::{ImageAttributes, PageBox, PageRequest, PdfInput};
-use crate::{BinaryInputSource, BinarySource, CompileError, Origin, RasterImage, SourceImage};
+use crate::{
+    BinaryInputSource, BinarySource, CompileError, Origin, PdfVersion, RasterImage, SourceImage,
+};
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -86,6 +89,7 @@ pub(super) struct State {
     last_image: u32,
     last_form: u32,
     warned_pdf_pagebox: bool,
+    pub(super) warned_pdf_page_group: bool,
 }
 
 impl State {
@@ -167,6 +171,13 @@ impl RegisteredImage {
 
     pub(crate) fn extent(&self) -> i64 {
         self.height + self.depth
+    }
+
+    pub(super) fn has_pdf_page_group(&self) -> bool {
+        matches!(
+            &self.graphic,
+            Graphic::Image(SourceImage::Pdf(page)) if page.source_group_slot().is_some()
+        )
     }
 }
 
@@ -358,7 +369,7 @@ impl TexEngine<'_> {
                 .source_map
                 .error(origin, "image filename must be nonempty and contain no NUL"));
         }
-        self.scan_pdf_pagebox_aliases(origin)?;
+        self.scan_pdf_inclusion_aliases(origin)?;
         let force_page_box = self.count_value(PDF_FORCE_PAGEBOX);
         let requested = self.host_filename(requested, origin)?;
         let path = self.load_image(&requested, origin)?;
@@ -369,6 +380,7 @@ impl TexEngine<'_> {
             .transpose()
             .map_err(|detail| error(format!("image {requested:?}: {detail}")))?
             .unwrap_or_default();
+        let mut included_pdf_version = None;
         let (graphic, format, pages, natural, aspect) =
             match self.images.loaded.get_mut(&path).expect("loaded image") {
                 LoadedImage::Pdf(document) => {
@@ -403,6 +415,7 @@ impl TexEngine<'_> {
                     let image = document
                         .page(request, budget)
                         .map_err(|detail| error(format!("PDF image {requested:?}: {detail}")))?;
+                    included_pdf_version = Some(image.version());
                     let natural = image.geometry().natural_sp();
                     (
                         SourceImage::Pdf(image),
@@ -444,6 +457,9 @@ impl TexEngine<'_> {
                     (image, format, 1, natural, [x, y])
                 }
             };
+        if let Some(version) = included_pdf_version {
+            self.check_included_pdf_version(version, origin)?;
+        }
         let [width, height, depth] = sizes.fit(natural, aspect);
         let extent = height + depth;
         if width < 0 || extent < 0 {
@@ -480,7 +496,7 @@ impl TexEngine<'_> {
         Ok(())
     }
 
-    fn scan_pdf_pagebox_aliases(&mut self, origin: Origin) -> Result<(), CompileError> {
+    fn scan_pdf_inclusion_aliases(&mut self, origin: Origin) -> Result<(), CompileError> {
         let option = self.count_value(PDF_OPTION_ALWAYS_USE_PDFPAGEBOX);
         if option != 0 {
             self.queue_execution_warning(
@@ -492,6 +508,17 @@ impl TexEngine<'_> {
             self.counts.insert(PDF_OPTION_ALWAYS_USE_PDFPAGEBOX, 0);
             self.images.warned_pdf_pagebox = true;
         }
+        let errorlevel_option = self.count_value(PDF_OPTION_PDF_INCLUSION_ERRORLEVEL);
+        if errorlevel_option != 0 {
+            self.queue_execution_warning(
+                origin,
+                r"PDF inclusion: Primitive \pdfoptionpdfinclusionerrorlevel is obsolete; use \pdfinclusionerrorlevel instead."
+                    .into(),
+            )?;
+            self.counts
+                .insert(PDF_INCLUSION_ERRORLEVEL, errorlevel_option);
+            self.counts.insert(PDF_OPTION_PDF_INCLUSION_ERRORLEVEL, 0);
+        }
         if self.count_value(PDF_FORCE_PAGEBOX) > 0 && !self.images.warned_pdf_pagebox {
             self.queue_execution_warning(
                 origin,
@@ -501,6 +528,31 @@ impl TexEngine<'_> {
             self.images.warned_pdf_pagebox = true;
         }
         Ok(())
+    }
+
+    fn check_included_pdf_version(
+        &mut self,
+        version: PdfVersion,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        if !self.pdftex_compatibility_enabled() {
+            return Ok(());
+        }
+        let limit = self.fixed_pdf_version().unwrap_or(PdfVersion::V1_7);
+        if version <= limit {
+            return Ok(());
+        }
+        let errorlevel = self.count_value(PDF_INCLUSION_ERRORLEVEL);
+        if errorlevel < 0 {
+            return Ok(());
+        }
+        let message = format!(
+            "PDF inclusion: found PDF version <{version}>, but at most version <{limit}> allowed"
+        );
+        if errorlevel > 0 {
+            return Err(self.source_map.error(origin, message));
+        }
+        self.queue_execution_warning(origin, message)
     }
 
     fn scan_image_sizes(&mut self, origin: Origin) -> Result<ImageSizes, CompileError> {

@@ -290,6 +290,24 @@ impl TexEngine<'_> {
                     parameters::PDF_OPTION_ALWAYS_USE_PDFPAGEBOX,
                 )),
             );
+            self.restore_primitive(
+                "pdfinclusionerrorlevel",
+                Primitive::Parameter(parameters::Command::Integer(
+                    parameters::PDF_INCLUSION_ERRORLEVEL,
+                )),
+            );
+            self.restore_primitive(
+                "pdfoptionpdfinclusionerrorlevel",
+                Primitive::Parameter(parameters::Command::Integer(
+                    parameters::PDF_OPTION_PDF_INCLUSION_ERRORLEVEL,
+                )),
+            );
+            self.restore_primitive(
+                "pdfsuppresswarningpagegroup",
+                Primitive::Parameter(parameters::Command::Integer(
+                    parameters::PDF_SUPPRESS_WARNING_PAGE_GROUP,
+                )),
+            );
         }
     }
 
