@@ -527,6 +527,28 @@
       "reference": {"engine": "pdflatex", "passes": 2}
     },
     {
+      "id": "class-article-options",
+      "group": "base-class",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/class-article-options.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Article class with eleven point, letter paper and two-column options.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Article options",
+          "eleven point type",
+          "two columns",
+          "column measure",
+          "class option check"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
       "id": "package-amsmath",
       "group": "package",
       "profile": "build",
@@ -856,6 +878,168 @@
           "URL formatting",
           "https://example.org/a/b?c=1",
           "alpha/beta_gamma"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-afterpage",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-afterpage.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Afterpage package deferred material across a page break.",
+      "expect": {
+        "exit": 0,
+        "pages": 2,
+        "text": [
+          "Afterpage content",
+          "Inserted after the page break.",
+          "second page follows"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-calc",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-calc.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Calc package length arithmetic in a paragraph width.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Calculated lengths",
+          "computes this paragraph width",
+          "remaining text sits below"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-color",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-color.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Color package with named colors, colorbox, fcolorbox and RGB text.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Color sample",
+          "Red text and blue text.",
+          "Custom RGB color."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-hhline",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-hhline.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Hhline package double and dashed rules in a tabular.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Hhline table",
+          "Alpha Beta Gamma",
+          "Four Five Six"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-latex-lab-metadata",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-latex-lab-metadata.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "LaTeX lab document metadata declaration with PDF version.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Metadata document",
+          "PDF management metadata declaration"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-latex-lab-table",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-latex-lab-table.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "LaTeX lab table testphase with a tagged table module.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Table module",
+          "short tagged paragraph with a table",
+          "Left Right",
+          "One 1 Two 2"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-rotating",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-rotating.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Rotating package sidewaystable float and caption.",
+      "expect": {
+        "exit": 0,
+        "pages": 2,
+        "text": [
+          "Rotated table",
+          "Left Right",
+          "Alpha Beta",
+          "A sideway table."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-varioref",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-varioref.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Varioref package page-aware cross reference across two pages.",
+      "expect": {
+        "exit": 0,
+        "pages": 2,
+        "text": [
+          "Varioref references",
+          "on the following page",
+          "Target section",
+          "The target text is on the second page."
         ],
         "geometry": {"page_size_pt": [612.0, 792.0]},
         "fonts_embedded": true

@@ -1,0 +1,11 @@
+\documentclass{article}
+\usepackage{calc}
+\newlength{\measurewidth}
+\begin{document}
+\section*{Calculated lengths}
+\setlength{\measurewidth}{\textwidth/3 + 1cm}
+\begin{minipage}{\measurewidth}
+The calc package computes this paragraph width with length arithmetic.
+\end{minipage}
+\par\noindent The remaining text sits below the measured block.
+\end{document}

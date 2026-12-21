@@ -123,7 +123,7 @@ class DocumentMatrixSelfChecks(unittest.TestCase):
         self.assertTrue({
             "class-article", "class-report", "class-book", "class-letter",
             "class-proc", "class-minimal", "class-slides", "class-ltxdoc",
-            "class-ltxguide", "class-ltnews",
+            "class-ltxguide", "class-ltnews", "class-article-options",
         } <= base_classes)
         for case in manifest["cases"]:
             if case["group"] == "base-class":
@@ -139,10 +139,16 @@ class DocumentMatrixSelfChecks(unittest.TestCase):
             "package-geometry", "package-graphicx", "package-hyperref",
             "package-longtable", "package-multicol", "package-tabularx",
             "package-url", "package-verbatim", "package-xcolor",
+            "package-afterpage", "package-calc", "package-color",
+            "package-hhline", "package-latex-lab-metadata",
+            "package-latex-lab-table", "package-rotating", "package-varioref",
         } <= packages)
         for package_id in (
             "package-multicol", "package-tabularx", "package-verbatim",
             "package-caption", "package-enumitem", "package-fancyhdr", "package-url",
+            "package-afterpage", "package-calc", "package-color", "package-hhline",
+            "package-latex-lab-metadata", "package-latex-lab-table",
+            "package-rotating", "package-varioref",
         ):
             case = next(case for case in manifest["cases"] if case["id"] == package_id)
             self.assertEqual(case["profile"], "build")
