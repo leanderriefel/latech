@@ -336,6 +336,72 @@ fn constructed_declaration_targets_do_not_create_truncated_symbols() {
     }
 }
 
+fn duplicate_command_names(source: &str) -> Vec<String> {
+    let tree = parse(source);
+    let mut names: Vec<_> = tree
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "L0012")
+        .map(|diagnostic| source[diagnostic.span.start..diagnostic.span.end].to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn conditional_branches_suppress_mutually_exclusive_duplicate_commands() {
+    for source in [
+        "\\ifdefined\\foo\n\\newcommand\\alpha@one{a}\n\\else\n\\newcommand\\alpha@one{b}\n\\fi\n",
+        "\\ifcase\\count@\n\\newcommand\\alpha@two{c}\n\\or\n\\newcommand\\alpha@two{d}\n\\else\n\\newcommand\\alpha@two{e}\n\\fi\n",
+        "\\newif\\ifmyflag\n\\ifmyflag\n\\newcommand\\alpha@three{f}\n\\else\n\\newcommand\\alpha@three{g}\n\\fi\n",
+        "\\iftrue\n\\ifdim\\count@>0pt\n\\newcommand\\alpha@four{h}\n\\else\n\\newcommand\\alpha@four{i}\n\\fi\n\\else\n\\newcommand\\alpha@four{j}\n\\fi\n",
+        "\\ifdefined\\a\n\\ifdefined\\b\n\\newcommand\\alpha@nested{x}\n\\else\n\\newcommand\\alpha@nested{y}\n\\fi\n\\fi\n",
+        "\\define@boolkey{example.sty}[gls]{acronym}[true]{}\n\\ifglsacronym\n\\newcommand\\alpha@bool{a}\n\\else\n\\newcommand\\alpha@bool{b}\n\\fi\n",
+        "\\SetupKeyvalOptions{family=demo, prefix=demo@}\n\\DeclareBoolOption[false]{enabled}\n\\ifdemo@enabled\n\\newcommand\\alpha@kv{a}\n\\else\n\\newcommand\\alpha@kv{b}\n\\fi\n",
+        "\\csname iftrue\\endcsname\n\\newcommand\\alpha@cs{a}\n\\else\n\\newcommand\\alpha@cs{b}\n\\fi\n",
+        "\\expandafter\\ifx\\csname foo\\endcsname\\relax\n\\newcommand\\alpha@ex{a}\n\\else\n\\newcommand\\alpha@ex{b}\n\\fi\n",
+        "\\ifcustomflag\n\\newcommand\\alpha@fallback{a}\n\\else\n\\newcommand\\alpha@fallback{b}\n\\fi\n",
+    ] {
+        let tree = parse(source);
+        assert!(
+            tree.diagnostics.iter().all(|d| d.code != "L0012"),
+            "{source:?}: {:?}",
+            tree.diagnostics
+        );
+        assert_lossless(source);
+    }
+}
+
+#[test]
+fn duplicate_commands_in_same_or_unrelated_branches_still_warn() {
+    for (source, expected) in [
+        (
+            "\\ifdefined\\foo\n\\newcommand\\dup{a}\n\\newcommand\\dup{b}\n\\fi\n",
+            1,
+        ),
+        (
+            "\\ifdefined\\foo\n\\newcommand\\seq{a}\n\\fi\n\\ifdefined\\bar\n\\newcommand\\seq{b}\n\\fi\n",
+            1,
+        ),
+        (
+            "\\newcommand\\mix{a}\n\\ifdefined\\foo\n\\newcommand\\mix{b}\n\\else\n\\newcommand\\mix{c}\n\\fi\n",
+            2,
+        ),
+        (
+            "\\ifdefined\\a\n\\newcommand\\bad{a}\n\\else\n\\newcommand\\bad{b}\n\\fi\n\\fi\n",
+            1,
+        ),
+    ] {
+        assert_eq!(
+            duplicate_command_names(source).len(),
+            expected,
+            "{source:?}: {:?}",
+            parse(source).diagnostics
+        );
+        assert_lossless(source);
+    }
+}
+
 #[test]
 fn filecontents_environments_stay_opaque_verbatim_regions() {
     for source in [

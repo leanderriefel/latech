@@ -206,7 +206,7 @@ citation diagnostics, and compiler messages unchanged.
 | `L0003` | A category change makes later source structure approximate. |
 | `L0010` | A label has multiple definitions. |
 | `L0011` | A reference has no known label. |
-| `L0012` | A scope repeats a command name with `\newcommand`, `\NewDocumentCommand`, `\NewExpandableDocumentCommand`, or either `\DeclareMathOperator` form. |
+| `L0012` | A scope repeats a command name with `\newcommand`, `\NewDocumentCommand`, `\NewExpandableDocumentCommand`, or either `\DeclareMathOperator` form. Definitions in mutually exclusive raw conditional branches are not duplicates. |
 | `L0015` | A package command appears outside the preamble. |
 | `L0016` | A later load requests a new option for a package that rejects it. |
 | `L0017` | The document explicitly loads `biblatex` and an incompatible package. |
@@ -471,7 +471,16 @@ or a `\@`, `\_`, or `\:` prefix, so distinct package or expl3 names do not
 collapse to one short prefix. This symbol extent does not change token
 categories or the approximation warning, and constructed declaration targets
 such as `\newcommand\csname...` remain templates rather than literal
-definitions. Definitions, references, completion, symbols, folds, and quick
+definitions. Duplicate-command warnings distinguish definitions in different
+branches of a raw conditional when its structure is balanced, including
+literal `\if...\else...\fi` and `\ifcase...\or...\fi` forms, `\newif` and
+`\let` declarations, `\define@boolkey`, `\DeclareBoolOption` with a literal
+`\SetupKeyvalOptions` prefix, `\csname if...\endcsname`, and
+`\expandafter`-prefixed conditionals. A balanced fallback recognizes other
+unknown `\if...` conditionals conservatively; unbalanced conditional structure
+keeps the warnings, and conditionals inside delayed macro bodies or protected
+templates are not treated as live branches. No condition is evaluated.
+Definitions, references, completion, symbols, folds, and quick
 fixes are therefore best-effort source analysis. Delayed macro bodies,
 parameter text, read/unexpanded operands, token-string arguments, and common
 declaration templates remain source text rather than live environment, math,

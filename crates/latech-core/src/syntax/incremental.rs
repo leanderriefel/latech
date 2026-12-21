@@ -469,6 +469,7 @@ impl Structure {
             scopes: &self.scopes,
             regions: &self.regions,
             body_opens: &self.protection.body_opens,
+            opaque: &self.protection.opaque,
             mates: &mates,
             operands: &operands,
             command_indices: commands,

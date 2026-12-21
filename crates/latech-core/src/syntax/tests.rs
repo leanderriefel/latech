@@ -235,6 +235,30 @@ fn semantic_edits_recheck_arguments_and_raw_operands() {
 }
 
 #[test]
+fn edits_inside_conditional_branches_refresh_duplicate_commands() {
+    for source in [
+        "\\ifx\\a\\b\n\\newcommand\\foo{x}\n\\else\n\\newcommand\\foo{y}\n\\fi\n",
+        "\\SetupKeyvalOptions{prefix=demo@}\n\\DeclareBoolOption{flag}\n\\ifdemo@flag\n\\newcommand\\x{a}\n\\else\n\\newcommand\\x{b}\n\\fi\n",
+    ] {
+        let mut snapshot = super::SyntaxSnapshot::new(source.into());
+        for text in [
+            source.to_owned(),
+            source.replace("\\ifx", "\\ifnum"),
+            source.replace("\\else", ""),
+            source.replace("\\fi", ""),
+            source.replace("x", "longer"),
+            source.replace("\\foo", "\\foo@bar"),
+            source.replace("demo@", "other@"),
+            source.replace("flag", "other"),
+            format!("{source}\\else\n\\newcommand\\foo{{z}}\n"),
+        ] {
+            check_snapshot(&mut snapshot, &text);
+            check_snapshot(&mut snapshot, source);
+        }
+    }
+}
+
+#[test]
 fn edits_inside_literal_suffix_command_names_refresh_symbols() {
     let source = "\\newcommand\\foo_bar{x}\n\\newcommand\\@bar{x}\n\\foo_bar\\@bar\n";
     let mut snapshot = super::SyntaxSnapshot::new(source.into());
