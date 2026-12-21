@@ -2062,6 +2062,8 @@ type MacroToken = {
   urlArgument?: boolean;
   urlCommentScan?: boolean;
   rawWhitespace?: string;
+  commentWhitespace?: string;
+  commentWhitespacePosition?: number;
   fromExpansion?: boolean;
   rawEnd?: boolean;
   comment?: string;
@@ -2650,18 +2652,26 @@ function macroTokens(source: string): MacroToken[] {
     const code = source.charCodeAt(position);
     if (code === Code.Percent && urlDepth === 0 && urlArgsPending === 0) {
       end++;
+      let newline = false;
       while (end < length) {
         const c = source.charCodeAt(end);
         if (c === Code.LineFeed || c === Code.CarriageReturn) {
           end += c === Code.CarriageReturn && source.charCodeAt(end + 1) === Code.LineFeed ? 2 : 1;
+          newline = true;
           break;
         }
         end++;
       }
+      const tailStart = end;
       while (end < length && (source.charCodeAt(end) === Code.Space || source.charCodeAt(end) === Code.Tab)) end++;
-      tokens.push({
+      const commentToken: MacroToken = {
         text: "", position, comment: source.slice(position, end), commentPosition: position,
-      });
+      };
+      if (newline && end > tailStart) {
+        commentToken.commentWhitespace = source.slice(tailStart, end);
+        commentToken.commentWhitespacePosition = tailStart;
+      }
+      tokens.push(commentToken);
       continue;
     }
     if (code === Code.Space || code === Code.Tab || code === Code.LineFeed || code === Code.CarriageReturn) {
@@ -4247,6 +4257,48 @@ class MacroExpander {
     }
   }
 
+  // URL aliases expand before their argument is scanned; restore `%` comments as literal URL tokens.
+  private restoreUrlComments(): void {
+    const pending = this.pending;
+    while (pending.length) {
+      const top = pending[pending.length - 1]!;
+      if (top.comment === undefined || top.fromExpansion) break;
+      pending.pop();
+      const comment = top.comment;
+      const base = top.commentPosition ?? top.position;
+      const raw = rawMacroTokens(comment, base);
+      for (let i = 0; i < raw.length; i++) {
+        const token = raw[i]!;
+        if (token.text === " ") {
+          token.rawWhitespace = comment.slice(token.position - base, token.end! - base);
+        }
+      }
+      const last = raw[raw.length - 1];
+      const next = pending[pending.length - 1];
+      if (last?.text === " " && next !== undefined && next.comment === undefined && next.text === " ") {
+        pending.pop();
+      }
+      for (let i = raw.length - 1; i >= 0; i--) pending.push(raw[i]!);
+    }
+  }
+
+  // KaTeX preserves whitespace after a comment newline while scanning argument groups.
+  private expandCommentTails(): void {
+    const pending = this.pending;
+    while (pending.length) {
+      const top = pending[pending.length - 1]!;
+      if (top.comment === undefined) break;
+      pending.pop();
+      if (top.commentWhitespace !== undefined) {
+        pending.push({
+          text: " ",
+          position: top.commentWhitespacePosition ?? top.position,
+          rawWhitespace: top.commentWhitespace,
+        });
+      }
+    }
+  }
+
   private copyGroup(
     tokens: MacroToken[], end: "]" | "}", scoped = false, boundary = false, sentinel = false,
     rejectNoexpandBoundary = false, urlArgument = false,
@@ -4261,6 +4313,8 @@ class MacroExpander {
     if (scoped) tokens.push({ text: "{", position: opening.position });
     let depth = 0;
     for (;;) {
+      if (urlArgument) this.restoreUrlComments();
+      else this.expandCommentTails();
       const token = this.take();
       this.charge(token.text.length, token.position);
       if (!depth && token.text === end) {

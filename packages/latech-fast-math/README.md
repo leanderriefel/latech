@@ -393,7 +393,15 @@ rejected before the predicate runs.
   applies after outer macro expansion, so
   `\def\a{\,}\text{\url{\a %c` + newline + `x}}` renders
   `\kern+.1667em\relaxx`. A percent comment without a terminating newline in
-  such a scanned position rejects like KaTeX.
+  such a scanned position rejects like KaTeX. A macro that expands directly to
+  `\url`, `\href`, or `\includegraphics` scans its braced URL argument with
+  `%` active just as the literal command does. For example,
+  `\def\u{\url}\u{a%c` + newline + `b}` renders the URL `a%c b`, including
+  multiple newlines, no trailing newline, nested braces, `\let` aliases, and
+  nested macro aliases; `\href` first arguments and `\includegraphics` sources
+  follow the same rule. When the alias appears inside an argument KaTeX scans
+  as raw tokens, the enclosing scan still removes comments before the alias
+  expands, matching KaTeX.
 - `\htmlClass`, `\htmlId`, `\htmlStyle`, and `\htmlData` parse their raw
   attribute group and body. `\htmlData` splits comma-separated `key=value`
   items, trims keys, and uses `{,}` to escape a literal comma. A missing equals
@@ -1357,9 +1365,12 @@ plain-number macros, literal unbraced forms, optional and spaced following
 arguments, scanned text and math contexts, and unterminated-comment
 rejections. Two-macro expansion stacks with trailing tokens, such as
 `\def\a{1ptx}\raisebox\a\a{x}` and
-`\def\a{1ptx}\genfrac{(}{)}\a\a{0}{a}{b}`, a macro alias that expands to
-`\url` before a percent-bearing argument, such as
-`\def\u{\url}\u{a%c` + newline + `b}`, and other arbitrary expansion
+`\def\a{1ptx}\genfrac{(}{)}\a\a{0}{a}{b}`, unbraced `%` URL arguments such as
+`\url%c` + newline + `a` or `\def\u{\url}\u%c` + newline + `a`, literal URL
+commands stored inside macro definition bodies whose `%` still uses
+pre-expansion URL tokenization instead of the definition's default comment
+category, adjacent macro-expanded URL commands that keep separate `mtext`
+nodes for frozen differential compatibility, and other arbitrary expansion
 interactions beyond the documented controls remain outside the documented
 subset. Native MathML
 spacing and glyph metrics can vary by browser and installed math fonts.

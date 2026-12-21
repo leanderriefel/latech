@@ -4337,6 +4337,24 @@ expectMath("\\def\\a{\\,}\\frac{\\url{a%c\nb}}{2}",
   "<mrow><mn>2</mn></mrow></mfrac>", TRUST_OPTIONS);
 expectError("\\def\\a{\\,}\\text{\\url{a%c}}",
   "Expected } after a URL", 26, TRUST_OPTIONS);
+expectMath("\\def\\u{\\url}\\u{a%c\nb}",
+  '<mtext mathvariant="monospace" href="a%c b">a%c\u00a0b</mtext>', TRUST_OPTIONS);
+expectMath("\\def\\u{\\url}\\u{a%c\n\nb}",
+  '<mtext mathvariant="monospace" href="a%c b">a%c\u00a0b</mtext>', TRUST_OPTIONS);
+expectMath("\\def\\u{\\url}\\u{a%c b}",
+  '<mtext mathvariant="monospace" href="a%c b">a%c\u00a0b</mtext>', TRUST_OPTIONS);
+expectMath("\\def\\u{\\url}\\u{a%c\n b}",
+  '<mtext mathvariant="monospace" href="a%c b">a%c\u00a0b</mtext>', TRUST_OPTIONS);
+expectMath("\\let\\u=\\url\\u{a%c\nb}",
+  '<mtext mathvariant="monospace" href="a%c b">a%c\u00a0b</mtext>', TRUST_OPTIONS);
+expectMath("\\def\\v{\\url}\\def\\u{\\v}\\u{a%c\nb}",
+  '<mtext mathvariant="monospace" href="a%c b">a%c\u00a0b</mtext>', TRUST_OPTIONS);
+expectMath("\\def\\u{\\url}\\u{a{b%c\nc}d}",
+  '<mtext mathvariant="monospace" href="a{b%c c}d">a{b%c\u00a0c}d</mtext>', TRUST_OPTIONS);
+expectMath("\\def\\h{\\href}\\h{a%c\nb}{x}",
+  '<mi href="a%c b">x</mi>', TRUST_OPTIONS);
+expectMath("\\def\\i{\\includegraphics}\\i{a%c\nb.png}",
+  '<mglyph alt="a%c b" height="0.9em" src="a%c b.png"></mglyph>', TRUST_OPTIONS);
 
 const internalSymbolNames = [
   "@gvertneqq", "@lvertneqq", "@ngeqq", "@ngeqslant", "@nleqq", "@nleqslant",
@@ -10031,9 +10049,72 @@ const urlCommentErrorParityCases = [];
   }
 }
 
+const urlAliasRenderParityCases = [];
+{
+  const definitions = [
+    "\\def\\u{\\url}", "\\def\\u{\\url }", "\\let\\u=\\url",
+    "\\edef\\u{\\url}", "\\gdef\\u{\\url}", "\\def\\v{\\url}\\def\\u{\\v}",
+  ];
+  const bodies = [
+    "a%c\nb", "a %c\nb", "a%c\n b", "a%c\n\nb", "a%c b", "a%c",
+    "%c\nb", "a{b%c\nc}d", "a\\%b%c\nd", "a\\alpha%c\nb", "a\\,%c\nb",
+    "a\\text{x%c\ny}b",
+  ];
+  const safeBodies = bodies.slice(0, 4).concat(bodies.slice(6));
+  const contexts = [
+    (u) => `\\text{${u}}`, (u) => `\\textbf{${u}}`, (u) => `\\frac{${u}}{2}`,
+    (u) => `\\sqrt[3]{${u}}`, (u) => `x^{${u}}`, (u) => `\\boxed{${u}}`,
+    (u) => `\\mathrm{${u}}`, (u) => `\\operatorname{${u}}`,
+  ];
+  const mathContexts = [
+    (u) => `\\frac{${u}}{2}`, (u) => `x^{${u}}`, (u) => `\\boxed{${u}}`,
+    (u) => `\\mathrm{${u}}`,
+  ];
+  for (const definition of definitions) {
+    for (const body of bodies) {
+      urlAliasRenderParityCases.push(
+        `${definition} \\u{${body}}`, `${definition} {\\u{${body}}}`,
+      );
+    }
+    for (const body of safeBodies) {
+      for (const context of contexts) {
+        urlAliasRenderParityCases.push(definition + " " + context(`\\u{${body}}`));
+      }
+    }
+  }
+  for (const body of bodies) {
+    urlAliasRenderParityCases.push(
+      `\\def\\h{\\href}\\h{${body}}{x}`,
+      `\\def\\u{\\href}\\u{${body}}{x}`,
+      `\\def\\i{\\includegraphics}\\i{${body}.png}`,
+      `\\def\\u{\\includegraphics}\\u{${body}.png}`,
+      `\\def\\u{\\includegraphics}{\\u{${body}.png}}`,
+    );
+  }
+  for (const body of safeBodies) {
+    urlAliasRenderParityCases.push(
+      `\\def\\h{\\href}\\text{\\h{${body}}{x}}`,
+      `\\def\\h{\\href}{\\h{${body}}{x}}`,
+    );
+    for (const context of contexts) {
+      urlAliasRenderParityCases.push(`\\def\\u{\\href}` + context(`\\u{${body}}{x}`));
+    }
+    for (const context of mathContexts) {
+      urlAliasRenderParityCases.push(`\\def\\u{\\includegraphics}` + context(`\\u{${body}.png}`));
+    }
+  }
+}
+
+const urlAliasErrorParityCases = [
+  "\\def\\u{\\url}\\u{a%c\nb",
+  "\\def\\u{\\url}\\u{a%c",
+  "\\def\\u{\\url}\\u{a%c\nb}}",
+  "\\def\\u{\\url}\\u{a%c\n",
+];
+
 trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParityCases,
   ...rawUrlExpansionParityCases, ...rawUrlSpacingMacroParityCases,
-  ...urlCommentRenderParityCases,
+  ...urlCommentRenderParityCases, ...urlAliasRenderParityCases,
   ...trustBoundaryRenderParityCases, ...punctuationParityCases);
 errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases,
   ...unicodeScriptErrorParityCases, ...textVerbErrorParityCases,
@@ -10073,7 +10154,8 @@ errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParit
   ...hspaceMacroErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...macroBracedSizeErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...unbracedSizeErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
-  ...urlCommentErrorParityCases.flatMap((source) => [[source, false], [source, true]]));
+  ...urlCommentErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...urlAliasErrorParityCases.flatMap((source) => [[source, false], [source, true]]));
 displayParityCases.push(...textLigatureDisplayParityCases, ...tagInternalDisplayParityCases,
   ...expansionControlDisplayParityCases, ...macroBoundaryDisplayParityCases,
   ...alignedatArgumentDisplayParityCases, ...tableRowBreakDisplayParityCases,
