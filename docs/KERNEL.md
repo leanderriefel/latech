@@ -313,14 +313,23 @@ Outside an alignment, TeX reports and discards misplaced tabs, row endings,
 glue, recovery reports the incompatible units and treats one mu as one
 point. Stretch and shrink orders survive the conversion.
 
-Recovery discards a top-level extra `}` or `\endgroup`. When a brace group
-is still open at `\endgroup`, TeX supplies the missing `}` first and
-retries the pending control.
-
-When `\begingroup` is the innermost open group, recovery reports and
-discards a stray closing brace. Local assignments stay in effect. The
-matching `\endgroup` restores the saved state and releases pending
-`\aftergroup` tokens in order. Strict execution stops at the stray brace.
+Group-closer mismatches use TeX's canonical diagnostics in strict and
+recovering jobs. A top-level extra `}` reports `Too many }'s` and an extra
+`\endgroup` reports `Extra \endgroup`. A closing brace against an open
+explicit group reports `Extra }, or forgotten \endgroup`. When `\endgroup`
+meets a brace-like group such as a brace, box, insert, alignment, output,
+math group, math choice or vcenter group, TeX reports `Missing } inserted`
+and inserts the missing brace before retrying `\endgroup`; recovery discards
+the resulting extra closers and continues. Closing a math shift with an open
+group reports `Missing } inserted`, `Missing \endgroup inserted` or
+`Missing \right. inserted` for brace-like, explicit or fence groups. An
+extra closing brace in a formula or fence reports `Extra }, or forgotten $`
+or `Extra }, or forgotten \right`. Strict jobs stop with the canonical
+first error; recovery inserts the closing token, replays the pending token,
+and continues. When `\begingroup` is the innermost open group, recovery
+reports and discards a stray closing brace, keeping local assignments in
+effect. The matching `\endgroup` restores the saved state and releases
+pending `\aftergroup` tokens in order.
 
 If a macro argument encounters an extra closing brace, TeX puts the brace
 back and inserts `\par`. A parameter delimited by `\par` can therefore

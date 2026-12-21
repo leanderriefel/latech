@@ -106,10 +106,7 @@ fn malformed_templates_and_cells_keep_the_first_error() {
             r"#\cr\kern1pt&\kern2pt\cr",
             "extra tab or span in TeX alignment row",
         ),
-        (
-            r"#\cr\begingroup\kern1pt\cr",
-            "unfinished group or math field in TeX alignment entry",
-        ),
+        (r"#\cr\begingroup\kern1pt\cr", "Missing \\endgroup inserted"),
     ] {
         let source = format!(r"{SETUP}\shipout\vbox{{\halign{{{body}}}}}\end");
         assert_eq!(execute(&source).err().unwrap().message, expected);

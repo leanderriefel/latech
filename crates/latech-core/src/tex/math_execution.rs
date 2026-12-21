@@ -1330,12 +1330,15 @@ impl TexEngine<'_> {
         if Some(group) == expected {
             return Ok(false);
         }
-        let Some(recovery) = self.runtime.active_error_recovery() else {
-            return Ok(false);
-        };
         let origin = token.origin;
         let (error, insert) = match group {
-            GroupKind::Brace | GroupKind::MathGroup | GroupKind::MathChoice => (
+            GroupKind::Brace
+            | GroupKind::Insert
+            | GroupKind::Alignment
+            | GroupKind::NoAlign
+            | GroupKind::Output
+            | GroupKind::MathGroup
+            | GroupKind::MathChoice => (
                 MathError::MissingRightBrace,
                 TexTokenKind::Character('}', CatCode::EndGroup),
             ),
@@ -1354,6 +1357,9 @@ impl TexEngine<'_> {
             // An unmatched right delimiter at the outer shift must still
             // scan its operand, then report an extra delimiter.
             _ => return Ok(false),
+        };
+        let Some(recovery) = self.runtime.active_error_recovery() else {
+            return Err(self.fail_math_error(error, origin));
         };
         self.insert_math_recovery(token, insert, error, recovery)?;
         // These control sequences are frozen in TeX. Execute the primitive
@@ -1397,8 +1403,11 @@ impl TexEngine<'_> {
             .last()
             .is_some_and(|g| g.kind == GroupKind::MathLeft);
         if fence || self.math.frames.len() == 1 {
-            let recovery = self.runtime.active_error_recovery().ok_or_else(mismatch)?;
-            self.report_math_error(MathError::ExtraRightBrace { fence }, recovery, origin)?;
+            let error = MathError::ExtraRightBrace { fence };
+            let Some(recovery) = self.runtime.active_error_recovery() else {
+                return Err(self.fail_math_error(error, origin));
+            };
+            self.report_math_error(error, recovery, origin)?;
             self.alignment_increment_brace_depth();
             return Ok(());
         }

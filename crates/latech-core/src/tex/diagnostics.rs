@@ -2291,10 +2291,27 @@ impl TexEngine<'_> {
         )
     }
 
+    fn report_builtin_or_error(
+        &mut self,
+        message: String,
+        help: &'static str,
+        recovery: Option<ErrorRecovery>,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let Some(recovery) = recovery else {
+            return Err(self.source_map.error(origin, message));
+        };
+        self.report_recovered_error(
+            RecoverableError::BuiltIn { message, help },
+            recovery,
+            origin,
+        )
+    }
+
     pub(super) fn report_extra_group_close(
         &mut self,
         kind: super::GroupKind,
-        recovery: ErrorRecovery,
+        recovery: Option<ErrorRecovery>,
         origin: Origin,
     ) -> Result<(), CompileError> {
         let (message, help) = match kind {
@@ -2308,26 +2325,25 @@ impl TexEngine<'_> {
             ),
             _ => unreachable!("only a brace or an explicit group can close at top level"),
         };
-        self.report_recovered_error(
-            RecoverableError::BuiltIn { message, help },
+        self.report_builtin_or_error(message, help, recovery, origin)
+    }
+
+    pub(super) fn report_extra_explicit_group_brace(
+        &mut self,
+        recovery: Option<ErrorRecovery>,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.report_builtin_or_error(
+            format!("Extra }}, or forgotten {}endgroup", self.escape_prefix()),
+            EXTRA_RIGHT_BRACE_HELP,
             recovery,
             origin,
         )
     }
 
-    pub(super) fn report_extra_explicit_group_brace(
-        &mut self,
-        recovery: ErrorRecovery,
-        origin: Origin,
-    ) -> Result<(), CompileError> {
-        self.report_recovered_error(
-            RecoverableError::BuiltIn {
-                message: format!("Extra }}, or forgotten {}endgroup", self.escape_prefix()),
-                help: EXTRA_RIGHT_BRACE_HELP,
-            },
-            recovery,
-            origin,
-        )
+    pub(super) fn fail_math_error(&self, error: MathError, origin: Origin) -> CompileError {
+        let (message, _) = self.math_error_details(error);
+        self.source_map.error(origin, message)
     }
 
     pub(super) fn report_math_error(
@@ -2336,7 +2352,16 @@ impl TexEngine<'_> {
         recovery: ErrorRecovery,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        let (message, help) = match error {
+        let (message, help) = self.math_error_details(error);
+        self.report_recovered_error(
+            RecoverableError::BuiltIn { message, help },
+            recovery,
+            origin,
+        )
+    }
+
+    fn math_error_details(&self, error: MathError) -> (String, &'static str) {
+        match error {
             MathError::TextAccent => (
                 format!(
                     "Please use {}mathaccent for accents in math mode",
@@ -2444,12 +2469,7 @@ impl TexEngine<'_> {
             MathError::MissingDisplayShift => {
                 ("Display math should end with $$".into(), DISPLAY_SHIFT_HELP)
             }
-        };
-        self.report_recovered_error(
-            RecoverableError::BuiltIn { message, help },
-            recovery,
-            origin,
-        )
+        }
     }
 
     pub(super) fn recover_invalid_unit(

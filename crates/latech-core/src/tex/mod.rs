@@ -1626,9 +1626,9 @@ impl<'a> TexEngine<'a> {
             }
             if matches!(token.kind, TexTokenKind::Character(_, CatCode::EndGroup))
                 && self.groups.last().map(|group| group.kind) == Some(GroupKind::Explicit)
-                && let Some(recovery) = self.runtime.active_error_recovery()
             {
                 self.box_execution_boundary(token.origin)?;
+                let recovery = self.runtime.active_error_recovery();
                 self.report_extra_explicit_group_brace(recovery, token.origin)?;
                 self.alignment_increment_brace_depth();
                 continue;
@@ -1923,9 +1923,8 @@ impl<'a> TexEngine<'a> {
                 } else {
                     GroupKind::Brace
                 };
-                if self.groups.is_empty()
-                    && let Some(recovery) = self.runtime.active_error_recovery()
-                {
+                if self.groups.is_empty() {
+                    let recovery = self.runtime.active_error_recovery();
                     self.report_extra_group_close(GroupKind::Brace, recovery, token.origin)?;
                     return Ok(None);
                 }
@@ -2020,9 +2019,8 @@ impl<'a> TexEngine<'a> {
             Primitive::Global => self.prefixed_assignment(true, false, origin),
             Primitive::Begingroup => self.begin_group(GroupEntry::Explicit, origin),
             Primitive::Endgroup => {
-                if self.groups.is_empty()
-                    && let Some(recovery) = self.runtime.active_error_recovery()
-                {
+                if self.groups.is_empty() {
+                    let recovery = self.runtime.active_error_recovery();
                     self.report_extra_group_close(GroupKind::Explicit, recovery, origin)
                 } else if self.recover_group_close(target, Some(GroupKind::Explicit))? {
                     Ok(())
