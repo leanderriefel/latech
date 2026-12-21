@@ -634,7 +634,10 @@ page flushing replays the original stop token, preserving its meaning and origin
 `\insertpenalties`, last-node queries and supported removal operations expose
 the executed state. Math lists also accept assignments to the page dimensions,
 `\deadcycles`, and `\insertpenalties`. These assignments update the page builder
-without adding a math atom.
+without adding a math atom. Mode-independent runtime assignments execute in
+source math lists too: `\year`, `\month`, `\day`, and `\time` retain the
+math group's restoration boundary, while `\pdfsetrandomseed`,
+`\interactionmode`, and the interaction selectors keep their global effect.
 
 A math list retains each `\penalty` at its source position. `\lastpenalty`
 reads the value at the tail. `\unpenalty`, `\unkern`, and `\unskip` each

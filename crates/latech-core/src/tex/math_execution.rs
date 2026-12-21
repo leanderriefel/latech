@@ -687,15 +687,7 @@ impl TexEngine<'_> {
                 token.origin,
                 "this page/list operation in a TeX math list is not yet implemented",
             )),
-            Some(Primitive::Runtime(
-                super::runtime::Command::Setrandomseed
-                | super::runtime::Command::ParTokenName
-                | super::runtime::Command::PdfCatalog
-                | super::runtime::Command::PdfInfo
-                | super::runtime::Command::PdfGlyphToUnicode
-                | super::runtime::Command::PdfFontAttr
-                | super::runtime::Command::PdfNoBuiltinToUnicode,
-            )) => Ok(false),
+            Some(Primitive::Runtime(command)) if command.executable_in_math() => Ok(false),
             Some(Primitive::Latex(_) | Primitive::Runtime(_)) => Err(self.source_map.error(
                 token.origin,
                 "this document operation is unavailable inside an unfinished TeX math list",

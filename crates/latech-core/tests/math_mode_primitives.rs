@@ -231,6 +231,50 @@ fn shipout_in_math_ignores_a_void_box() {
 }
 
 #[test]
+fn math_runtime_assignments_follow_tex_scoping_and_global_interaction_rules() {
+    let source = format!(
+        "{SETUP}{}",
+        r"\year=2000 \month=1 \day=2 \time=3
+\message{OUT=\the\year-\the\month-\the\day-\the\time}
+\setbox0=\hbox{$A\year=2010 \month=4 \day=5 \time=6 A\message{IN=\the\year-\the\month-\the\day-\the\time}$}
+\message{BACK=\the\year-\the\month-\the\day-\the\time;WIDTH=\the\wd0}
+\pdfsetrandomseed 42
+\setbox0=\hbox{$\pdfsetrandomseed 7 \message{SEED=\the\pdfrandomseed}$}
+\message{SEEDOUT=\the\pdfrandomseed}
+\interactionmode=2 \message{IMODE=\the\interactionmode}
+\setbox0=\hbox{$\errorstopmode \message{INMODE=\the\interactionmode}$}
+\message{IMODEOUT=\the\interactionmode}
+\setbox0=\hbox{$\scrollmode$}
+\message{IMODESCROLL=\the\interactionmode}
+\setbox0=\hbox{$\batchmode\nonstopmode$}
+\message{IMODENONSTOP=\the\interactionmode}
+\setbox0=\hbox{$\errorstopmode$}
+\end"
+    );
+    let mut files = fonts();
+    let mut engine =
+        TexEngine::initialization_with_provider(&source, "math-runtime.tex", &mut files);
+    finish(&mut engine);
+    assert_eq!(engine.diagnostic_count(), 0);
+    let source_map = engine.take_source_map();
+    assert_eq!(
+        messages(&source_map.warnings),
+        [
+            "OUT=2000-1-2-3",
+            "IN=2010-4-5-6",
+            "BACK=2000-1-2-3;WIDTH=10.0pt",
+            "SEED=7",
+            "SEEDOUT=7",
+            "IMODE=2",
+            "INMODE=3",
+            "IMODEOUT=3",
+            "IMODESCROLL=2",
+            "IMODENONSTOP=1",
+        ]
+    );
+}
+
+#[test]
 fn invalid_setlanguage_still_stops_strict_jobs() {
     let source = format!("{SETUP}{}", r"\setbox0=\hbox{$\setlanguage1$}\end");
     let mut files = fonts();

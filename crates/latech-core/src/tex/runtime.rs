@@ -289,6 +289,21 @@ impl Command {
             || self == Self::Interactionmode
             || self.selected_interaction().is_some()
     }
+    pub(super) fn executable_in_math(self) -> bool {
+        self.assignment()
+            || matches!(
+                self,
+                Self::Setrandomseed
+                    | Self::ParTokenName
+                    | Self::PdfCatalog
+                    | Self::PdfInfo
+                    | Self::PdfMapFile
+                    | Self::PdfTrailerId
+                    | Self::PdfGlyphToUnicode
+                    | Self::PdfFontAttr
+                    | Self::PdfNoBuiltinToUnicode
+            )
+    }
     fn selected_interaction(self) -> Option<TexInteractionMode> {
         match self {
             Self::Batchmode => Some(TexInteractionMode::Batch),
