@@ -2721,6 +2721,7 @@ function macroTokens(source: string, trackUrls = true): MacroToken[] {
         commentToken.commentWhitespacePosition = tailStart;
       }
       tokens.push(commentToken);
+      skipSpace = false;
       continue;
     }
     if (code === Code.Percent) {
@@ -10525,6 +10526,7 @@ class Parser {
   }
 
   private readUrlArgument(textContext = false): string {
+    const { source } = this;
     const comments = textContext || this.scannedArgumentDepth > 0;
     let code = comments ? this.skipSpace() : this.skipUrlSpace();
     if (!this.preExpanded && this.rawUrlContainsControl(code)) throw NEEDS_EXPANSION;
@@ -10534,16 +10536,27 @@ class Parser {
       }
       const start = this.position;
       if (code === Code.Backslash) {
+        const controlWord = isControlWordLetter(source.charCodeAt(start + 1));
         this.position++;
         this.readControlName();
-        return this.source.slice(start, this.position);
+        const control = source.slice(start, this.position);
+        // Control words consume their trailing whitespace; preserved spaces after
+        // a comment newline use TEXT_SPACE_MARKER and stay visible in text.
+        if (controlWord) {
+          while (source.charCodeAt(this.position) === Code.Space) this.position++;
+        }
+        if (sizeSpacingMacros === undefined) ensureMacroTables();
+        if (sizeSpacingMacros!.has(control)) {
+          const expanded = this.expandSizeText(control, start, textContext);
+          return textContext ? expanded.replaceAll(TEXT_SPACE_MARKER, " ") : expanded;
+        }
+        return control;
       }
       const point = this.source.codePointAt(start)!;
       this.position = start + (point > 0xffff ? 2 : 1);
       return this.source.slice(start, this.position);
     }
     this.position++;
-    const { source } = this;
     const length = source.length;
     let value = "";
     let depth = 0;

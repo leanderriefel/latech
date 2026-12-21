@@ -4317,6 +4317,56 @@ expectMath(String.raw`\def\a{\,}\url{a\a b}`,
   '<mtext mathvariant="monospace" href="a\\mskip+3mu\\relaxb">a\\mskip+3mu\\relaxb</mtext>',
   TRUST_OPTIONS);
 expectMath(String.raw`\href{a\,b}{x}`, '<mi href="a\\mskip+3mu\\relaxb">x</mi>', TRUST_OPTIONS);
+expectMath(String.raw`\url\,x`,
+  '<mtext mathvariant="monospace" href="\\mskip+3mu\\relax">\\mskip+3mu\\relax</mtext><mi>x</mi>',
+  TRUST_OPTIONS);
+expectMath(String.raw`\text{\url\,x}`,
+  '<mrow><mtext mathvariant="monospace" href="\\kern+.1667em\\relax">' +
+  "\\kern+.1667em\\relax</mtext><mtext>x</mtext></mrow>", TRUST_OPTIONS);
+expectMath(String.raw`\url\enspace x`,
+  '<mtext mathvariant="monospace" href="\\kern.5em ">\\kern.5em\u00a0</mtext><mi>x</mi>',
+  TRUST_OPTIONS);
+expectMath(String.raw`\text{\url\enskip x}`,
+  '<mrow><mtext mathvariant="monospace" href="\\hskip.5em\\relax">' +
+  "\\hskip.5em\\relax</mtext><mtext>x</mtext></mrow>", TRUST_OPTIONS);
+expectMath(String.raw`\url\negmedspace x`,
+  '<mtext mathvariant="monospace" href="\\mskip-4mu\\relax">\\mskip-4mu\\relax</mtext><mi>x</mi>',
+  TRUST_OPTIONS);
+expectMath(String.raw`\text{\url\negthickspace x}`,
+  '<mrow><mtext mathvariant="monospace" href="\\kern-.277em\\relax">' +
+  "\\kern-.277em\\relax</mtext><mtext>x</mtext></mrow>", TRUST_OPTIONS);
+expectMath(String.raw`\href\,x{y}`,
+  '<mi href="\\mskip+3mu\\relax">x</mi><mrow><mi>y</mi></mrow>', TRUST_OPTIONS);
+expectMath(String.raw`\includegraphics\,x`,
+  '<mglyph alt="" height="0.9em" src="\\mskip+3mu\\relax"></mglyph><mi>x</mi>',
+  TRUST_OPTIONS);
+expectMath(String.raw`\includegraphics\enspace x`,
+  '<mglyph alt="kern" height="0.9em" src="\\kern.5em "></mglyph><mi>x</mi>',
+  TRUST_OPTIONS);
+expectMath(String.raw`\text{\url\alpha a}`,
+  '<mrow><mtext mathvariant="monospace" href="\\alpha">\\alpha</mtext><mtext>a</mtext></mrow>',
+  TRUST_OPTIONS);
+expectMath(String.raw`\text{a\url\alpha  b}`,
+  '<mrow><mtext>a</mtext><mtext mathvariant="monospace" href="\\alpha">\\alpha</mtext>' +
+  "<mtext>b</mtext></mrow>", TRUST_OPTIONS);
+expectMath("\\text{\\url\\alpha%c\n a}",
+  '<mrow><mtext mathvariant="monospace" href="\\alpha">\\alpha</mtext>' +
+  "<mtext>&#160;a</mtext></mrow>", TRUST_OPTIONS);
+expectMath("\\text{\\url\\alpha%c\na}",
+  '<mrow><mtext mathvariant="monospace" href="\\alpha">\\alpha</mtext><mtext>a</mtext></mrow>',
+  TRUST_OPTIONS);
+expectMath("\\text{\\url\\alpha\n a}",
+  '<mrow><mtext mathvariant="monospace" href="\\alpha">\\alpha</mtext><mtext>a</mtext></mrow>',
+  TRUST_OPTIONS);
+expectMath(String.raw`\def\a{\,}\url\a x`,
+  '<mtext mathvariant="monospace" href="\\mskip+3mu\\relax">\\mskip+3mu\\relax</mtext><mi>x</mi>',
+  TRUST_OPTIONS);
+expectMath(String.raw`\def\a{\enspace}\text{\url\a x}`,
+  '<mrow><mtext mathvariant="monospace" href="\\kern.5em ">\\kern.5em\u00a0</mtext>' +
+  "<mtext>x</mtext></mrow>", TRUST_OPTIONS);
+expectMath("\\text{\\url\\alpha%c\r\n\na}",
+  '<mrow><mtext mathvariant="monospace" href="\\alpha">\\alpha</mtext>' +
+  "<mtext>&#160;a</mtext></mrow>", TRUST_OPTIONS);
 expectMath(String.raw`\def\a{1ptx}\raisebox\a{x}`,
   '<mpadded voffset="1pt"><mstyle scriptlevel="0" displaystyle="false">' +
   "<mtext>xx</mtext></mstyle></mpadded>");
@@ -10710,13 +10760,41 @@ const urlAdjacentMtextRenderParityCases = [];
   ]) urlAdjacentMtextRenderParityCases.push(source);
 }
 
+const unbracedUrlArgumentRenderParityCases = [];
+{
+  const spacing = ["\\,", "\\enspace", "\\enskip", "\\negmedspace", "\\negthickspace"];
+  for (const macro of spacing) {
+    for (const build of [
+      (m) => `\\url${m} x`,
+      (m) => `\\text{\\url${m} x}`,
+      (m) => `\\href${m} x{y}`,
+      (m) => `\\text{\\href${m} x{y}}`,
+      (m) => `\\includegraphics${m} x`,
+      (m) => `\\def\\a{${m}}\\url\\a x`,
+      (m) => `\\def\\a{${m}}\\text{\\url\\a x}`,
+    ]) unbracedUrlArgumentRenderParityCases.push(build(macro));
+  }
+  for (const source of ["\\url\\,x", "\\text{\\url\\,x}"]) {
+    unbracedUrlArgumentRenderParityCases.push(source);
+  }
+  for (const tail of [" a", "  a", "\t a", "\na", "\n a", "%c\na", "%c\n a", "%c\r\n a", "%c\r\n\na"]) {
+    for (const build of [
+      (t) => `\\text{\\url\\alpha${t}}`,
+      (t) => `\\text{a\\url\\alpha${t}b}`,
+      (t) => `\\text{\\href\\alpha${t}{x}}`,
+      (t) => `\\def\\u{\\url}\\text{\\u\\alpha${t}}`,
+      (t) => `\\def\\u{\\url\\alpha}\\text{\\u${t}}`,
+    ]) unbracedUrlArgumentRenderParityCases.push(build(tail));
+  }
+}
+
 trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParityCases,
   ...rawUrlExpansionParityCases, ...rawUrlSpacingMacroParityCases,
   ...carriageReturnCommentRenderParityCases,
   ...urlCommentRenderParityCases, ...urlAliasRenderParityCases,
   ...urlPercentDefinitionParityCases, ...urlPercentArgumentParityCases,
   ...urlMacroParameterCommentParityCases, ...urlPreScannedCommentRenderParityCases,
-  ...urlAdjacentMtextRenderParityCases,
+  ...urlAdjacentMtextRenderParityCases, ...unbracedUrlArgumentRenderParityCases,
   ...trustBoundaryRenderParityCases, ...punctuationParityCases);
 errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases,
   ...unicodeScriptErrorParityCases, ...textVerbErrorParityCases,

@@ -390,8 +390,21 @@ rejected before the predicate runs.
   `a\kern+.1667em\relaxb`, `\url{a\enspace b}` renders `a\kern.5em` followed
   by a no-break space and `b`, and local macros that expand to those spacing
   controls follow the same rules in `\url`, `\href`, and `\includegraphics`
-  arguments. A boundary control inside a nested URL can reject
-  or absorb its surrounding argument just as in KaTeX. `%` is literal in a
+  arguments. Unbraced URL arguments follow the same expansion rules: a
+  spacing macro used as the whole unbraced argument expands in the current
+  mode, so `\url\,x` and `\text{\url\,x}` render `\mskip+3mu\relax` and
+  `\kern+.1667em\relax`, `\url\enspace x` keeps its trailing space as a
+  no-break space, and `\url\enskip x`, `\url\negmedspace x`, and
+  `\url\negthickspace x` match KaTeX's `\hskip`/`\kern` token text; local
+  macro aliases follow the same rules. A control-word unbraced argument
+  consumes following whitespace as in TeX, so `\text{\url\alpha a}`,
+  `\text{\url\alpha  b}`, newline and tab forms, and
+  `\text{\url\alpha%c` + newline + `a}` render the following text without a
+  no-break space. Whitespace preserved after a comment newline stays visible,
+  as in `\text{\url\alpha%c` + newline + ` a}`, and comments interrupt
+  control-word whitespace skipping across line endings, as in
+  `\text{\url\alpha%c` + CRLF + newline + `a}`. A boundary control inside a
+  nested URL can reject or absorb its surrounding argument just as in KaTeX. `%` is literal in a
   top-level braced URL argument, a plain brace group, a script, or an
   unindexed radical. Inside an argument KaTeX scans as raw tokens, such as a
   text group, fraction numerator, indexed radical, font, operator, or
@@ -1423,9 +1436,8 @@ at a line feed, so carriage returns inside comments follow KaTeX across math,
 text, definitions, arguments, sizes, tables, colors, and URL scans. Adjacent
 URL `mtext` nodes now merge across math, text, and macro-expanded forms.
 Leading comment whitespace at the start of macro
-parameters, trailing text after an unbraced control-word URL argument in text
-mode, some unbraced `\includegraphics` URL forms, spacing-macro expansions
-inside unbraced size macro bodies such as
+parameters, some unbraced `\includegraphics` URL forms, spacing-macro
+expansions inside unbraced size macro bodies such as
 `\def\a{1pt\,}\raisebox\a\a{x}`, and other arbitrary expansion interactions
 beyond the documented controls remain outside the documented subset. Native
 MathML spacing and glyph metrics can vary by browser and installed math fonts.
