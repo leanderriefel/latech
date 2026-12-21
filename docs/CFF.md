@@ -82,9 +82,13 @@ type 9 wrapping lookup type 3) run in lookup-index order; cursive entries set
 preceding advances and current offsets and propagate cross-direction attachment
 chains using the lookup's `RightToLeft` orientation. GPOS `mark` MarkBasePos
 format 1 mark-to-base attachment (including extension lookup type 9 wrapping
-lookup type 4) and GPOS `mkmk` MarkMarkPos format 1 mark-to-mark attachment
-(including extension lookup type 9 wrapping lookup type 6) follow and include
-the attached base's positioned y offset. GDEF version 1.0–1.3 GlyphClassDef
+lookup type 4) and MarkLigPos format 1 mark-to-ligature attachment (including
+extension lookup type 9 wrapping lookup type 5) follow. MarkLigPos connects
+marks skipped between ligature components to those components and marks after a
+ligature to its last component; GPOS `mkmk` MarkMarkPos format 1 mark-to-mark
+attachment (including extension lookup type 9 wrapping lookup type 6) follows
+and includes the attached base's positioned y offset while respecting ligature
+component compatibility. GDEF version 1.0–1.3 GlyphClassDef
 (base, ligature, mark and component classes), MarkAttachClassDef and
 MarkGlyphSetsDef supply glyph properties, and GSUB/GPOS lookup flags honor
 `IgnoreBaseGlyphs`, `IgnoreLigatures`, `IgnoreMarks`, `UseMarkFilteringSet` and
@@ -103,8 +107,8 @@ multiple-substitution clusters and alias-bearing CFF1 documents. The CFF1
 fixture has no GDEF table and no GPOS `mark`, `mkmk` or `curs` feature, so
 combining marks still fail there. Other GSUB feature tags, language-specific
 LangSys records, device tables, vertical positioning, bidi, variation
-selectors, the remaining GPOS lookup types and features (including MarkLigPos)
-and OpenType MATH typography are separate work.
+selectors, the remaining GPOS lookup types and features and OpenType MATH
+typography are separate work.
 Ligature rules are capped at 32 components and 65,536 rules; matches spanning
 more than 64 source bytes are ignored. Multiple substitution allows 32 outputs
 per glyph, alternate sets 64 glyphs, 65,536 substitution rules and total
@@ -112,9 +116,11 @@ outputs, 32-glyph contextual/chaining/reverse backtrack and lookahead
 sequences, 64 lookup records per contextual/chaining rule and 8 nested
 contextual lookup levels; reverse input coverage and substitute counts must
 match. Mark attachment parsing caps mark classes at 256 and anchor matrices at
-1,000,000 entries; cursive positioning requires matching coverage and
-entry/exit record counts; GDEF parsing caps mark glyph sets at 4,096 and total
-glyph entries across sets at 1,000,000. Malformed GSUB, GPOS or GDEF data is
+1,000,000 entries; MarkLigPos requires matching mark/ligature coverages and
+array counts and caps component/class anchor entries at 1,000,000 per subtable;
+cursive positioning requires matching coverage and entry/exit record counts;
+GDEF parsing caps mark glyph sets at 4,096 and total glyph entries across sets
+at 1,000,000. Malformed GSUB, GPOS or GDEF data is
 ignored
 (malformed GDEF leaves classes and mark sets unavailable); reserved
 lookup-flag bits are ignored, and a missing or out-of-range mark filtering set
@@ -173,9 +179,9 @@ does not add general GSUB shaping, bidi or OpenType MATH typography; article
 layout supplies canonical combining-class ordering for accepted U+0300–036F
 marks, bounded default-feature GSUB substitutions (single, multiple, alternate,
 ligature, contextual/chaining and reverse-chaining), GDEF glyph/mark classes
-and lookup flags, GPOS pair kerning, GPOS cursive attachment, GPOS mark-to-base
-and GPOS mark-to-mark positioning described above, mapping substituted glyph
-IDs to their original outlines and advances.
+and lookup flags, GPOS pair kerning, GPOS cursive attachment, GPOS mark-to-base,
+mark-to-ligature and mark-to-mark positioning described above, mapping
+substituted glyph IDs to their original outlines and advances.
 
 The unchanged, licensed Latin Modern fixture and original interpreter controls
 run locally through ignored manual harnesses; the existing workspace tests are

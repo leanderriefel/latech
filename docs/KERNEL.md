@@ -1027,7 +1027,7 @@ default-feature GSUB substitutions (single, multiple, alternate, ligature,
 contextual/chaining and reverse-chaining), GDEF glyph and mark classes with
 nonzero lookup flags, horizontal GPOS `kern` pair positioning, GPOS `curs`
 cursive entry/exit attachment with chain propagation and GPOS `mark`/`mkmk`
-mark-to-base and mark-to-mark attachment; see
+mark-to-base, mark-to-ligature and mark-to-mark attachment; see
 [article text](ARTICLE.md#documents-and-text).
 
 The native clock defaults to UTC. A provider can supply a validated `JobClock`;
