@@ -33,7 +33,7 @@ export interface SourceMap {
   generatedFiles: GeneratedFile[];
   /** Nonfatal compiler diagnostics and terminal notices. */
   warnings: CompilerMessage[];
-  /** Recovered TeX errors from a single-pass job that selected an interaction mode. */
+  /** Recovered TeX errors from a single-pass job or format capture that selected an interaction mode. */
   recoveredErrors?: CompilerMessage[];
   /** TeX log-only writes with the same source locations and notes as warnings. */
   logMessages?: CompilerMessage[];
@@ -187,7 +187,7 @@ export interface SourcePdfRequest {
   bibtex?: boolean;
   /** Run native BibLaTeX/Biber on the generated BCF and enable reruns. */
   biber?: boolean;
-  /** Enable TeX error recovery for a source job, matching the native --interaction driver option. */
+  /** Enable TeX error recovery for a source job or format initialization, matching the native --interaction driver option. */
   interaction?: "nonstopmode" | "scrollmode";
   maxTokens?: number;
   /** Numeric character/register bounds. Capture selects them; a saved-format job asserts the saved value. */
@@ -198,7 +198,7 @@ export interface SourcePdfRequest {
 export type SourcePdfJob = Omit<SourcePdfRequest, "format">;
 export type SourceDviRequest = Pick<SourcePdfRequest, typeof sourceJobFields[number] | "format">;
 export type SourceDviJob = Omit<SourceDviRequest, "format">;
-export type SourceFormatRequest = Pick<SourcePdfRequest, typeof sourceProjectFields[number]> & {
+export type SourceFormatRequest = Pick<SourcePdfRequest, typeof sourceProjectFields[number] | "interaction"> & {
   /** Virtual snapshot path. Defaults to the input path with a .ltf extension. */
   outputPath?: string;
 } & (
@@ -209,6 +209,8 @@ export type CompiledSourceFormat = SourcePdfRequest["format"] & {
   inputMode: CompiledSourcePdf["inputMode"];
   codeLimits: SourceCodeLimits;
   tokenCount: number;
+  /** Recovered initialization errors reported during capture. Zero under strict capture. */
+  diagnostics: number;
   sourceMap: SourceMap;
 };
 export interface LoadedSourceFormat {
@@ -491,6 +493,7 @@ interface SourcePdfExports extends NativeExports {
   latech_source_code_limits_abi_version?(): number;
   latech_source_biber_abi_version?(): number;
   latech_source_interaction_abi_version?(): number;
+  latech_source_capture_interaction_abi_version?(): number;
 }
 interface SourceFormatExports extends SourcePdfExports {
   latech_source_format_abi_version(): number;
@@ -540,7 +543,7 @@ const sourcePdfExportedFunctions = [
 const sourceProjectFields = [
   "source", "path", "files", "binaryFiles", "searchRoots", "managedOutputs", "maxTokens", "codeLimits", "clock",
 ] as const;
-const sourceFormatRequestFields = [...sourceProjectFields, "inputMode", "pdftexCompat", "outputPath"] as const;
+const sourceFormatRequestFields = [...sourceProjectFields, "inputMode", "pdftexCompat", "outputPath", "interaction"] as const;
 const sourceJobFields = [...sourceProjectFields, "rerun", "maxPasses", "bibtex", "biber", "interaction"] as const;
 const sourcePdfJobFields = [...sourceJobFields, "fontMap", "encodings", "unicodeMap", "backend", "psHeaders", "eps", "paper"] as const;
 const sourcePaperFields = ["widthSp", "heightSp", "offsetXSp", "offsetYSp"] as const;
@@ -732,6 +735,11 @@ function supportsSourceBiber(native: SourcePdfExports): boolean {
 function supportsSourceInteraction(native: SourcePdfExports): boolean {
   return typeof native.latech_source_interaction_abi_version === "function"
     && native.latech_source_interaction_abi_version() === 1;
+}
+
+function supportsSourceCaptureInteraction(native: SourcePdfExports): boolean {
+  return typeof native.latech_source_capture_interaction_abi_version === "function"
+    && native.latech_source_capture_interaction_abi_version() === 1;
 }
 
 function sourceUpload(plan: SourceUploadPlan) {
@@ -947,7 +955,7 @@ function addSourceProject(project: SourceProjectMetadata, add: ReturnType<typeof
 function sourceFormatOptions(value: unknown) {
   const compiled = typeof value === "object" && value !== null
     && "inputMode" in value && "tokenCount" in value && "sourceMap" in value;
-  const format = objectOptions(value, compiled ? ["path", "bytes", "inputMode", "codeLimits", "tokenCount", "sourceMap"] : ["path", "bytes"]);
+  const format = objectOptions(value, compiled ? ["path", "bytes", "inputMode", "codeLimits", "tokenCount", "diagnostics", "sourceMap"] : ["path", "bytes"]);
   const path = format.path;
   if (typeof path !== "string") throw new TypeError("format.path must be a string");
   return { path: virtualPath(path), bytes: format.bytes };
@@ -970,11 +978,15 @@ function sourceFormatPlan(request: unknown, native: SourcePdfExports) {
   if (outputPath !== undefined && typeof outputPath !== "string") throw new TypeError("outputPath must be a string");
   const formatPath = virtualPath(outputPath === undefined ? withLtfExtension(mainPath) : outputPath);
   const project = sourceProjectMetadata(checked, formatPath, mainPath, maxTokens);
+  const interaction = checkedInteraction(checked.interaction);
+  if (interaction !== undefined && !supportsSourceCaptureInteraction(native)) {
+    throw new ParseError({ code: "sourceCaptureInteractionUnavailable", message: "This Latech WASM module cannot enable TeX error recovery during format capture", notes: [] });
+  }
   const { add, finish } = sourceUpload({ kind: "job", native });
   return finish({
     operation: "makeSourceFormat",
     ...addSourceProject(project, add),
-    inputMode, pdftexCompat, outputPath, codeLimits,
+    inputMode, pdftexCompat, outputPath, codeLimits, interaction,
   });
 }
 
@@ -1118,6 +1130,7 @@ export class LatechMath {
   get supportsSourceCodeLimits(): boolean { return this.sourceNative !== undefined && supportsSourceCodeLimits(this.sourceNative); }
   get supportsSourceBiber(): boolean { return this.sourceNative !== undefined && supportsSourceBiber(this.sourceNative); }
   get supportsSourceInteraction(): boolean { return this.sourceNative !== undefined && supportsSourceInteraction(this.sourceNative); }
+  get supportsSourceCaptureInteraction(): boolean { return this.sourceCaptureNative !== undefined && supportsSourceCaptureInteraction(this.sourceCaptureNative); }
   get supportsCompilePdfSourceUpload(): boolean { return compilePdfUploadNative(this.native) !== undefined; }
 
   private bytes(pointer: number, length: number, limit: number): Uint8Array {
@@ -1372,8 +1385,8 @@ export class LatechMath {
         throw new ParseError({ code: "sourceFormatCaptureUnavailable", message: "This Latech WASM module cannot capture source formats", notes: [] });
       }
       const { manifest, input } = sourceFormatPlan(request, native);
-      const { result, binary } = this.executeRequest<Omit<CompiledSourceFormat, "bytes" | "codeLimits"> & { codeLimits?: SourceCodeLimits }>(manifest, input);
-      return { ...result, codeLimits: result.codeLimits ?? "native", bytes: binary };
+      const { result, binary } = this.executeRequest<Omit<CompiledSourceFormat, "bytes" | "codeLimits" | "diagnostics"> & { codeLimits?: SourceCodeLimits; diagnostics?: number }>(manifest, input);
+      return { ...result, diagnostics: result.diagnostics ?? 0, codeLimits: result.codeLimits ?? "native", bytes: binary };
     });
   }
 

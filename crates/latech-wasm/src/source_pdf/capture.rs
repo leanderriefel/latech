@@ -3,7 +3,7 @@
 
 use super::{
     MAX_FORMAT_INPUT, MAX_SOURCE_INPUT, ProjectFiles, Upload, code_limits, code_limits_name,
-    path_field, source_error, token_budget, virtual_path,
+    interaction_mode, path_field, source_error, token_budget, virtual_path,
 };
 use crate::{
     BridgeError, Object, Value, bool_field, failure, known_fields, map_json_with_expansions,
@@ -16,6 +16,12 @@ const MAX_CAPTURE_TOKENS: usize = 512_000_000;
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_capture_abi_version() -> u32 {
+    1
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_source_capture_interaction_abi_version() -> u32 {
     1
 }
 
@@ -53,11 +59,13 @@ pub(crate) fn capture(options: &Object, bytes: &[u8]) -> Result<(Value, Vec<u8>)
             "pdftexCompat",
             "outputPath",
             "codeLimits",
+            "interaction",
         ],
     )?;
     let compat = bool_field(options, "pdftexCompat", false)?;
     let mode = parse_mode(options, compat)?;
     let limits = code_limits(options)?;
+    let interaction = interaction_mode(options)?;
     let budget = token_budget(options, MAX_CAPTURE_TOKENS)?;
     let path = virtual_path(match options.get("path") {
         Some(value) => path_field(value, "path")?,
@@ -87,6 +95,9 @@ pub(crate) fn capture(options: &Object, bytes: &[u8]) -> Result<(Value, Vec<u8>)
         engine.enable_pdftex_compatibility().map_err(invalid)?;
     }
     engine.enable_format_capture().map_err(invalid)?;
+    if let Some(mode) = interaction {
+        engine.enable_error_recovery(mode).map_err(invalid)?;
+    }
     if let Some(tokens) = budget {
         engine.set_execution_token_budget(tokens).map_err(invalid)?;
     }
@@ -94,6 +105,7 @@ pub(crate) fn capture(options: &Object, bytes: &[u8]) -> Result<(Value, Vec<u8>)
         .run_format_initialization()
         .and_then(|()| engine.capture_format())
         .map_err(|error| source_error(error, &mut engine.take_source_map()))?;
+    let diagnostics = engine.diagnostic_count();
     let mut map = engine.into_source_map();
     files
         .validate_outputs(&map)
@@ -114,6 +126,7 @@ pub(crate) fn capture(options: &Object, bytes: &[u8]) -> Result<(Value, Vec<u8>)
         ),
         ("codeLimits", string(code_limits_name(applied_limits))?),
         ("tokenCount", token_count.into()),
+        ("diagnostics", diagnostics.into()),
         (
             "sourceMap",
             Value::Object(map_json_with_expansions(&map, false)?),

@@ -746,11 +746,6 @@ await check("source-interaction-error-recovery", async () => {
       assert.equal(error instanceof TypeError, true);
       assert.match(error.message, /interaction must be "nonstopmode" or "scrollmode"/);
     }
-    const capture = await failure(() => engine.makeSourceFormat({
-      source: MINIMAL_INIT, interaction: "nonstopmode",
-    }));
-    assert.equal(capture instanceof TypeError, true);
-    assert.match(capture.message, /Unsupported option "interaction"/);
     const module = await WebAssembly.compile(await readFile(wasmPath));
     const legacyExports = { ...new WebAssembly.Instance(module, {}).exports };
     delete legacyExports.latech_source_interaction_abi_version;
@@ -769,6 +764,99 @@ await check("source-interaction-error-recovery", async () => {
       recoveredErrors: nonstop.sourceMap.recoveredErrors.length,
       pdfBytes: nonstop.pdf.byteLength,
       dviBytes: dvi.dvi.byteLength,
+      legacyFallback: true,
+    };
+  } finally {
+    engine.dispose();
+  }
+});
+
+await check("source-format-capture-interaction", async () => {
+  const engine = await createLatechMath(wasmPath);
+  try {
+    const recoveredInit = String.raw`\catcode123=1 \catcode125=2 \errmessage{recovered initialization error}\dump`;
+    const recoveredJob = String.raw`\errmessage{recovered job error}\shipout\vbox{\hrule width 20pt height 2pt}\end`;
+    const modeSource = String.raw`\immediate\openout1=mode.txt\immediate\write1{\the\interactionmode}\immediate\closeout1\shipout\vbox{\hrule width 20pt height 2pt}\end`;
+    const minimal = engine.makeSourceFormat({ source: MINIMAL_INIT });
+    assert.equal(minimal.diagnostics, 0);
+    if (!engine.supportsSourceCaptureInteraction) {
+      await expectParseError(() => engine.makeSourceFormat({
+        source: recoveredInit, interaction: "nonstopmode",
+      }), "sourceCaptureInteractionUnavailable",
+      "This Latech WASM module cannot enable TeX error recovery during format capture");
+      return { supported: false };
+    }
+    const strict = await expectParseError(
+      () => engine.makeSourceFormat({ source: recoveredInit }), "compile");
+    assert.match(strict.message, /TeX error: recovered initialization error/);
+    const nonstop = engine.makeSourceFormat({
+      source: recoveredInit, interaction: "nonstopmode",
+    });
+    assert.equal(nonstop.bytes instanceof Uint8Array, true);
+    assert.equal(nonstop.bytes.byteLength > 0, true);
+    assert.equal(nonstop.diagnostics >= 1, true);
+    assert.equal(nonstop.sourceMap.recoveredErrors?.length, nonstop.diagnostics);
+    assert.equal(nonstop.sourceMap.recoveredErrors?.[0]?.path, "init.tex");
+    assert.match(nonstop.sourceMap.recoveredErrors?.[0]?.message ?? "", /recovered initialization error/);
+    const nonstopAgain = engine.makeSourceFormat({
+      source: recoveredInit, interaction: "nonstopmode",
+    });
+    assert.equal(Buffer.from(nonstopAgain.bytes).equals(Buffer.from(nonstop.bytes)), true);
+    const scroll = engine.makeSourceFormat({
+      source: recoveredInit, interaction: "scrollmode",
+    });
+    assert.equal(scroll.diagnostics, nonstop.diagnostics);
+    assert.equal(scroll.sourceMap.recoveredErrors?.length, scroll.diagnostics);
+    const modeText = format => engine.compileSourcePdf({
+      format, source: modeSource,
+    }).sourceMap.generatedFiles.find(file => file.path === "mode.txt")?.text.trim();
+    assert.equal(modeText(nonstop), "1");
+    assert.equal(modeText(scroll), "2");
+    const nonstopPdf = engine.compileSourcePdf({ format: nonstop, source: SHIPOUT });
+    const scrollPdf = engine.compileSourcePdf({ format: scroll, source: SHIPOUT });
+    assert.equal(Buffer.from(nonstopPdf.pdf).equals(Buffer.from(scrollPdf.pdf)), true);
+    const strictJob = await expectParseError(
+      () => engine.compileSourcePdf({ format: nonstop, source: recoveredJob }), "compile");
+    assert.match(strictJob.message, /TeX error: recovered job error/);
+    const recoveredFromCaptured = engine.compileSourcePdf({
+      format: nonstop, source: recoveredJob, interaction: "nonstopmode",
+    });
+    assert.equal(recoveredFromCaptured.pageCount, 1);
+    assert.equal(recoveredFromCaptured.sourceMap.recoveredErrors?.length, recoveredFromCaptured.diagnostics);
+    const handle = engine.loadSourceFormat(nonstop);
+    try {
+      assert.equal(handle.compileSourcePdf({ source: SHIPOUT }).pageCount, 1);
+      assert.equal(handle.compileSourceDvi({ source: SHIPOUT }).pageCount, 1);
+    } finally {
+      handle.dispose();
+    }
+    for (const interaction of ["batchmode", "", 1, true]) {
+      const error = await failure(() => engine.makeSourceFormat({
+        source: MINIMAL_INIT, interaction,
+      }));
+      assert.equal(error instanceof TypeError, true);
+      assert.match(error.message, /interaction must be "nonstopmode" or "scrollmode"/);
+    }
+    const module = await WebAssembly.compile(await readFile(wasmPath));
+    const legacyExports = { ...new WebAssembly.Instance(module, {}).exports };
+    delete legacyExports.latech_source_capture_interaction_abi_version;
+    const legacy = new LatechMath({ exports: legacyExports });
+    try {
+      assert.equal(legacy.supportsSourceFormatCapture, true);
+      assert.equal(legacy.supportsSourceCaptureInteraction, false);
+      await expectParseError(() => legacy.makeSourceFormat({
+        source: MINIMAL_INIT, interaction: "scrollmode",
+      }), "sourceCaptureInteractionUnavailable",
+      "This Latech WASM module cannot enable TeX error recovery during format capture");
+      assert.equal(legacy.makeSourceFormat({ source: MINIMAL_INIT }).diagnostics, 0);
+    } finally {
+      legacy.dispose();
+    }
+    return {
+      supported: true,
+      diagnostics: nonstop.diagnostics,
+      recoveredErrors: nonstop.sourceMap.recoveredErrors.length,
+      formatBytes: nonstop.bytes.byteLength,
       legacyFallback: true,
     };
   } finally {

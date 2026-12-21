@@ -113,8 +113,8 @@ can still assign these scoped integer parameters during execution.
 `sourceMap.warnings` contains nonfatal compiler messages with physical paths,
 file-local UTF-16 ranges, and expansion/include notes, including on a `ParseError`
 from a later fatal operation. `sourceMap.recoveredErrors` lists recovered TeX
-errors from an opted-in interaction-mode source job with the same location
-shape. See [kernel coverage](https://github.com/leanderriefel/latech/blob/main/docs/KERNEL.md) for the
+errors from an opted-in interaction-mode source job or format capture with the
+same location shape. See [kernel coverage](https://github.com/leanderriefel/latech/blob/main/docs/KERNEL.md) for the
 explicit upstream-compatibility boundary.
 
 For direct ABI consumers, call `latech_input_begin(length)` (1 = allocated), copy exactly that many bytes into `memory` at `latech_input_ptr()`, call `latech_execute()`, then read UTF-8 JSON at `latech_output_ptr()/latech_output_len()`. Successful responses are `{ok:true,result:...}`; errors are `{ok:false,error:...}`. PDF/RGBA bytes occupy `latech_binary_ptr()/latech_binary_len()`. Copy results before the next request, font mutation, or `latech_reset`, which invalidate pointers. Do not retain a linear-memory view across a call that can grow memory. Rust reads its own initialized buffers and accepts no arbitrary caller pointer. Export-name attributes alone have narrow unsafe-code lint allowances; the implementation contains no unsafe blocks.
@@ -235,7 +235,17 @@ the main input, and up to 64 search roots. Set `maxTokens` to an integer
 between 1 and 512,000,000. Set `codeLimits` to `"native"`, `"tex82"`, or
 `"etex"` to select numeric character and register bounds like the native
 driver's `--code-limits` option. The default is `"native"`, and the saved
-format retains the choice.
+format retains the choice. Set `interaction` to `"nonstopmode"` or
+`"scrollmode"` to enable the same initialization error recovery as the native
+`--interaction=nonstopmode|scrollmode` option on `make-format`. The default
+remains strict. A recovered initialization returns the snapshot with a nonzero
+`diagnostics` count and the recovered errors in `sourceMap.recoveredErrors`;
+the recovered diagnostics are not stored in the snapshot itself, and later
+jobs need their own recovery opt-in. Invalid interaction values throw a
+`TypeError` before upload. Modules without
+`latech_source_capture_interaction_abi_version() === 1` report
+`supportsSourceCaptureInteraction === false` and throw a `ParseError` with code
+`sourceCaptureInteractionUnavailable` when capture selects an interaction mode.
 
 The default `inputMode` is `"unicode"`. For `"classic-bytes"`, supply the original
 `Uint8Array` values for `source` and text files to preserve non-UTF-8 bytes.
@@ -244,7 +254,8 @@ JavaScript strings always encode as UTF-8. Setting `pdftexCompat: true` selects
 
 `CompiledSourceFormat` contains the virtual output `path`, an independent
 `Uint8Array` of `bytes`, the effective `inputMode` and `codeLimits`, the
-initialization `tokenCount`, and the initialization `sourceMap`. Release any
+initialization `tokenCount`, the initialization `diagnostics` count, and the
+initialization `sourceMap`. Release any
 retained format with `format.dispose()` before capturing another one. The
 module-level `makeSourceFormat` uses the engine returned by `await init()`. On
 older WASM modules, `supportsSourceFormatCapture` is false and capture throws a
@@ -401,8 +412,8 @@ CLI writes the recovered output and exits nonzero. Automatic builds (`rerun`,
 interaction values throw a `TypeError` before upload. Modules without
 `latech_source_interaction_abi_version() === 1` report
 `supportsSourceInteraction === false` and throw a `ParseError` with code
-`sourceInteractionUnavailable`. `makeSourceFormat` accepts only the capture
-fields and rejects `interaction`.
+`sourceInteractionUnavailable`. The same option works for format capture; see
+[Create and save a TeX format](#create-and-save-a-tex-format).
 
 Source PDF and DVI jobs share the 1 MiB JSON control and 32 MiB result limits with
 the other APIs. Inline jobs and retained formats up to 64 MiB share a 64 MiB
@@ -483,8 +494,11 @@ these jobs when `latech_source_interaction_abi_version() === 1`.
 For capture, check `latech_source_capture_abi_version() === 1` in addition
 to the source ABI. Use the same job upload with operation `makeSourceFormat`
 and omit `format`. The JSON result contains `path`, `inputMode`, `codeLimits`,
-`tokenCount`, and `sourceMap`. Copy the snapshot from `latech_binary_ptr()`
-using `latech_binary_len()` before the next request.
+`tokenCount`, `diagnostics`, and `sourceMap`. When
+`latech_source_capture_interaction_abi_version() === 1`, capture also accepts
+the optional JSON `interaction` field (`nonstopmode` or `scrollmode`). Copy the
+snapshot from `latech_binary_ptr()` using `latech_binary_len()` before the next
+request.
 
 When `latech_source_code_limits_abi_version() === 1`, `makeSourceFormat`,
 `compileSourcePdf`, and `compileSourceDvi` accept a JSON `codeLimits` string

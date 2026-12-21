@@ -2765,6 +2765,87 @@ mod tests {
         );
     }
 
+    #[test]
+    fn source_capture_interaction_recovers_initialization_errors() {
+        const RECOVERED_INIT: &str =
+            r"\catcode123=1 \catcode125=2 \errmessage{recovered initialization error}\dump";
+        let request = |interaction: Option<&str>| {
+            let mut request = fields([
+                ("operation", string("makeSourceFormat").unwrap()),
+                ("source", string(RECOVERED_INIT).unwrap()),
+                ("path", string("init.tex").unwrap()),
+                ("outputPath", string("kernel.ltf").unwrap()),
+            ])
+            .unwrap();
+            if let Some(mode) = interaction {
+                request
+                    .insert("interaction".into(), string(mode).unwrap())
+                    .unwrap();
+            }
+            Value::Object(request)
+        };
+
+        assert_eq!(
+            source_pdf::latech_source_capture_interaction_abi_version(),
+            1
+        );
+        let (ok, response, _) = abi_call(request(None), Vec::new());
+        assert!(!ok);
+        assert_eq!(at(&response, &["error", "code"]).as_str(), Some("compile"));
+        assert!(
+            at(&response, &["error", "message"])
+                .as_str()
+                .unwrap()
+                .contains("TeX error: recovered initialization error")
+        );
+
+        let (ok, response, nonstop) = abi_call(request(Some("nonstopmode")), Vec::new());
+        assert!(ok);
+        assert!(!nonstop.is_empty());
+        assert_eq!(at(&response, &["result", "diagnostics"]).as_u64(), Some(1));
+        let recovered = at(&response, &["result", "sourceMap", "recoveredErrors"])
+            .as_array()
+            .unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(
+            recovered[0].get("path").and_then(Value::as_str),
+            Some("init.tex")
+        );
+        assert!(
+            recovered[0]
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap()
+                .contains("recovered initialization error")
+        );
+
+        let (ok, response, scroll) = abi_call(request(Some("scrollmode")), Vec::new());
+        assert!(ok);
+        assert!(!scroll.is_empty());
+        assert_eq!(at(&response, &["result", "diagnostics"]).as_u64(), Some(1));
+
+        let minimal = Value::Object(
+            fields([
+                ("operation", string("makeSourceFormat").unwrap()),
+                ("source", string(MINIMAL_INIT).unwrap()),
+                ("path", string("init.tex").unwrap()),
+                ("outputPath", string("kernel.ltf").unwrap()),
+            ])
+            .unwrap(),
+        );
+        let (ok, response, _) = abi_call(minimal, Vec::new());
+        assert!(ok);
+        assert_eq!(at(&response, &["result", "diagnostics"]).as_u64(), Some(0));
+
+        let (ok, response, _) = abi_call(request(Some("batchmode")), Vec::new());
+        assert!(!ok);
+        assert_eq!(at(&response, &["error", "code"]).as_str(), Some("options"));
+        assert_eq!(
+            at(&response, &["error", "message"]).as_str(),
+            Some("interaction must be nonstopmode or scrollmode")
+        );
+    }
+
     fn assert_same_charge(full: &Value, compact: &Value, response: &CompactResponse) {
         fn nodes(value: &Value) -> usize {
             1 + match value {

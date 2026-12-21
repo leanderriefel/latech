@@ -425,6 +425,8 @@ impl FormatReference<'_> {
 
 mod capture;
 pub(super) use capture::capture;
+#[cfg(test)]
+pub(super) use capture::latech_source_capture_interaction_abi_version;
 mod files;
 mod passes;
 use files::ProjectFiles;
