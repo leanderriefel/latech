@@ -4,10 +4,10 @@ use crate::{
     pdfmark::{
         ActionStep, ArticleAction, ArticleDestination, Destination, DocumentView, Link, LinkTarget,
         NamedActionStructure, NamedAnnotation, OpenAction, Outline, OutlineStructureElement,
-        PageMode, ParsedAction, PdfMark, PostScriptResetForm, PostScriptSetOcgState,
-        PostScriptSubmitForm, PostScriptSubmitFormFile, RemoteDestination, RemoteFile,
-        RemoteStructureDestination, RemoteTarget, SourcePdfMarks, View, date::PdfDate,
-        structure::AttachmentInputs, text::PdfTextString,
+        PageMode, ParsedAction, PdfMark, PostScriptAdditionalAction, PostScriptAnnotation,
+        PostScriptResetForm, PostScriptSetOcgState, PostScriptSubmitForm, PostScriptSubmitFormFile,
+        RemoteDestination, RemoteFile, RemoteStructureDestination, RemoteTarget, SourcePdfMarks,
+        View, date::PdfDate, structure::AttachmentInputs, text::PdfTextString,
     },
 };
 use latech_core::pdf_objects::PdfEntries;
@@ -16,7 +16,7 @@ use latech_core::{
     PdfOcgStateOperation, PdfRemoteFile, PdfThreadBead, PdfThreadKey, PdfUriTarget,
     PdfViewerAction,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 mod oc;
@@ -158,51 +158,28 @@ impl Vm {
         if page_index.is_none() {
             return Err("/ANN pdfmark must run on an active page".into());
         }
-        if name(fields.require("Subtype")?)? != "Link" {
-            return Err("unsupported /ANN pdfmark subtype: expected /Link".into());
+        let subtype = name(fields.require("Subtype")?)?;
+        if subtype == "Link" {
+            return self.link_annotation(fields);
         }
-        let annotation = match (fields.0.remove("_objdef"), fields.0.remove("StructParent")) {
-            (Some(object), Some(parent)) => Some(NamedAnnotation {
-                name: self.structure_object_name(object)?,
-                struct_parent: structure::nonnegative(parent, "StructParent")?,
-            }),
-            (None, None) => None,
-            _ => return Err("/ANN pdfmark requires /_objdef and /StructParent together".into()),
-        };
-        let rect = self.numeric_array(fields.require("Rect")?)?;
-        let rect = self.pdfmark_rect(rect)?;
-        if rect[0] >= rect[2] || rect[1] >= rect[3] {
-            return Err("/ANN pdfmark requires a nonempty /Rect".into());
+        if subtype == "Widget" {
+            return Err("PostScript /ANN pdfmark widgets and forms remain unsupported".into());
         }
-        let border = fields
-            .0
-            .remove("Border")
-            .map(|value| {
-                let border = self.numeric_array(value)?;
-                if border.into_iter().any(|n| n < 0.) {
-                    return Err("pdfmark /Border must have nonnegative components".into());
-                }
-                if annotation.is_none() {
-                    return self.pdfmark_border(border);
-                }
-                for component in border {
-                    checked_pdf_number(component)?;
-                }
-                Ok(border)
-            })
-            .transpose()?;
-        let color = fields
-            .0
-            .remove("C")
-            .or_else(|| fields.0.remove("Color"))
-            .map(|value| {
-                let rgb = self.numeric_array(value)?;
-                if rgb.into_iter().any(|n| !(0. ..=1.).contains(&n)) {
-                    return Err("pdfmark /Color components must be in 0..1".into());
-                }
-                Ok::<_, String>(rgb)
-            })
-            .transpose()?;
+        if subtype.is_empty() || subtype.len() > 127 || subtype.as_bytes().contains(&0) {
+            return Err(
+                "/ANN pdfmark /Subtype requires a nonempty name of at most 127 bytes without NUL"
+                    .into(),
+            );
+        }
+        let subtype: Rc<str> = Rc::from(subtype);
+        self.generic_annotation(fields, subtype)
+    }
+
+    fn link_annotation(&self, mut fields: Fields<'_>) -> Result<(PdfMark, usize), String> {
+        let annotation = self.annotation_identity(&mut fields)?;
+        let rect = self.annotation_rect(&mut fields)?;
+        let border = self.annotation_border(&mut fields, annotation.is_some())?;
+        let color = self.annotation_color(&mut fields)?;
         let highlight = fields
             .0
             .remove("H")
@@ -274,6 +251,295 @@ impl Vm {
             })),
             bytes,
         ))
+    }
+
+    fn generic_annotation(
+        &self,
+        mut fields: Fields<'_>,
+        subtype: Rc<str>,
+    ) -> Result<(PdfMark, usize), String> {
+        let annotation = self.annotation_identity(&mut fields)?;
+        let rect = self.annotation_rect(&mut fields)?;
+        let border = self.annotation_border(&mut fields, annotation.is_some())?;
+        let color = self.annotation_color(&mut fields)?;
+        let action_value = match (fields.0.remove("Action"), fields.0.remove("A")) {
+            (Some(_), Some(_)) => {
+                return Err("pdfmark /ANN cannot combine /Action and /A".into());
+            }
+            (Some(value), None) | (None, Some(value)) => Some(value),
+            (None, None) => None,
+        };
+        let dest = fields.0.remove("Dest");
+        let file = fields.0.remove("File");
+        let (action, mut bytes) = match (action_value, dest, file) {
+            (Some(value), dest, file) if matches!(&value, Value::Name(name, false) if name.as_ref() == "Article") =>
+            {
+                let dest = dest.ok_or("/ANN pdfmark /Action /Article requires /Dest")?;
+                let (action, bytes) =
+                    self.article_action_from_dest(dest, file, "/ANN pdfmark /Action /Article")?;
+                (
+                    Some(ParsedAction {
+                        target: LinkTarget::Article(action),
+                        has_type: false,
+                        named_action_structure: None,
+                        next: Vec::new(),
+                    }),
+                    bytes,
+                )
+            }
+            (Some(value), None, None) => {
+                let (action, bytes) = self.action_dictionary(value)?;
+                (Some(action), bytes)
+            }
+            (Some(_), Some(_), _) | (Some(_), _, Some(_)) => {
+                return Err(
+                    "pdfmark /ANN action dictionary cannot be combined with /Dest or /File".into(),
+                );
+            }
+            (None, _, Some(_)) => {
+                return Err("/ANN pdfmark /File requires /Action /Article".into());
+            }
+            (None, Some(_), None) => {
+                return Err(
+                    "pdfmark /ANN non-Link annotation /Dest requires /Action /Article".into(),
+                );
+            }
+            (None, None, None) => (None, 0),
+        };
+        let (additional_actions, additional_bytes) = match fields.0.remove("AA") {
+            Some(value) => self.annotation_additional_actions(value)?,
+            None => (Vec::new(), 0),
+        };
+        bytes = bytes.saturating_add(additional_bytes);
+        let mut entries = Vec::new();
+        let mut keys = BTreeSet::new();
+        let mut entry_bytes = 0usize;
+        let remaining = std::mem::take(&mut fields.0);
+        for (key, value) in remaining {
+            if key == "Type" {
+                return Err("unsupported pdfmark /ANN annotation key /Type".into());
+            }
+            if key.is_empty() || key.len() > 127 || key.as_bytes().contains(&0) {
+                return Err(
+                    "pdfmark /ANN annotation key requires 1..=127 bytes without NUL".into(),
+                );
+            }
+            let pdf_key = match key {
+                "Title" => "T",
+                "ModDate" => "M",
+                _ => key,
+            };
+            if !keys.insert(pdf_key) {
+                return Err(format!("duplicate pdfmark /ANN annotation key /{pdf_key}"));
+            }
+            let encoded = self.encode_annotation_value(value, 0, &mut entry_bytes)?;
+            bytes = bytes
+                .checked_add(encoded.len() + pdf_key.len() + 8)
+                .ok_or("pdfmark /ANN annotation allocation overflow")?;
+            self.check_allocation(bytes)?;
+            entries.push((Rc::from(pdf_key), encoded));
+        }
+        let bytes = bytes.saturating_add(subtype.len() + 128);
+        self.check_allocation(bytes)?;
+        Ok((
+            PdfMark::PostScriptAnnotation(PostScriptAnnotation {
+                reserved_id: None,
+                rect,
+                subtype,
+                border,
+                color,
+                entries,
+                action,
+                additional_actions,
+                annotation,
+            }),
+            bytes,
+        ))
+    }
+
+    fn annotation_identity(
+        &self,
+        fields: &mut Fields<'_>,
+    ) -> Result<Option<NamedAnnotation>, String> {
+        match (fields.0.remove("_objdef"), fields.0.remove("StructParent")) {
+            (Some(object), Some(parent)) => Ok(Some(NamedAnnotation {
+                name: self.structure_object_name(object)?,
+                struct_parent: structure::nonnegative(parent, "StructParent")?,
+            })),
+            (None, None) => Ok(None),
+            _ => Err("/ANN pdfmark requires /_objdef and /StructParent together".into()),
+        }
+    }
+
+    fn annotation_rect(&self, fields: &mut Fields<'_>) -> Result<[f64; 4], String> {
+        let rect = self.numeric_array::<4>(fields.require("Rect")?)?;
+        let rect = self.pdfmark_rect(rect)?;
+        if rect[0] >= rect[2] || rect[1] >= rect[3] {
+            return Err("/ANN pdfmark requires a nonempty /Rect".into());
+        }
+        Ok(rect)
+    }
+
+    fn annotation_border(
+        &self,
+        fields: &mut Fields<'_>,
+        named: bool,
+    ) -> Result<Option<[f64; 3]>, String> {
+        fields
+            .0
+            .remove("Border")
+            .map(|value| {
+                let border = self.numeric_array::<3>(value)?;
+                if border.into_iter().any(|n| n < 0.) {
+                    return Err("pdfmark /Border must have nonnegative components".into());
+                }
+                if !named {
+                    return self.pdfmark_border(border);
+                }
+                for component in border {
+                    checked_pdf_number(component)?;
+                }
+                Ok(border)
+            })
+            .transpose()
+    }
+
+    fn annotation_color(&self, fields: &mut Fields<'_>) -> Result<Option<[f64; 3]>, String> {
+        let color = match (fields.0.remove("C"), fields.0.remove("Color")) {
+            (Some(_), Some(_)) => {
+                return Err("pdfmark /ANN cannot combine /C and /Color".into());
+            }
+            (Some(value), None) | (None, Some(value)) => Some(value),
+            (None, None) => None,
+        };
+        color
+            .map(|value| {
+                let rgb = self.numeric_array::<3>(value)?;
+                if rgb.into_iter().any(|n| !(0. ..=1.).contains(&n)) {
+                    return Err("pdfmark /Color components must be in 0..1".into());
+                }
+                Ok(rgb)
+            })
+            .transpose()
+    }
+
+    fn annotation_additional_actions(
+        &self,
+        value: &Value,
+    ) -> Result<(Vec<PostScriptAdditionalAction>, usize), String> {
+        const MAX_ADDITIONAL_ACTIONS: usize = 32;
+        const EVENTS: &[&str] = &[
+            "D", "E", "U", "X", "PO", "PC", "PV", "PI", "K", "F", "V", "C", "Fo", "Bl",
+        ];
+        let Value::Dict(id) = value else {
+            return Err("pdfmark /ANN /AA requires a dictionary".into());
+        };
+        let dictionary = &self.dictionaries[*id].value;
+        if dictionary.is_empty() || dictionary.len() > MAX_ADDITIONAL_ACTIONS {
+            return Err("pdfmark /ANN /AA requires 1..=32 additional actions".into());
+        }
+        let mut actions = Vec::with_capacity(dictionary.len());
+        let mut bytes = 0usize;
+        for (event, value) in dictionary {
+            if !EVENTS.contains(&event.as_ref()) {
+                return Err(format!("unsupported pdfmark /ANN /AA event /{event}"));
+            }
+            let (action, action_bytes) = self.action_dictionary(value)?;
+            bytes = bytes
+                .checked_add(action_bytes + event.len() + 16)
+                .ok_or("pdfmark /ANN /AA allocation overflow")?;
+            self.check_allocation(bytes)?;
+            actions.push(PostScriptAdditionalAction {
+                event: Rc::clone(event),
+                action,
+            });
+        }
+        Ok((actions, bytes))
+    }
+
+    fn encode_annotation_value(
+        &self,
+        value: &Value,
+        depth: usize,
+        bytes: &mut usize,
+    ) -> Result<Vec<u8>, String> {
+        const MAX_DEPTH: usize = 16;
+        const MAX_VALUE_BYTES: usize = 64 * 1024;
+        if depth >= MAX_DEPTH {
+            return Err("pdfmark /ANN annotation value nesting exceeds 16 levels".into());
+        }
+        let base = *bytes;
+        let mut out = Vec::new();
+        match value {
+            Value::Null => out.extend_from_slice(b"null"),
+            Value::Bool(true) => out.extend_from_slice(b"true"),
+            Value::Bool(false) => out.extend_from_slice(b"false"),
+            Value::Int(number) => out.extend_from_slice(number.to_string().as_bytes()),
+            Value::Real(number) => {
+                if !number.is_finite() || number.abs() > f64::from(MAX_PAGE_POINTS) * 2. {
+                    return Err("pdfmark /ANN annotation number exceeds PDF bounds".into());
+                }
+                out.extend_from_slice(number.to_string().as_bytes());
+            }
+            Value::Name(name, false) => {
+                if name.is_empty() {
+                    return Err("pdfmark /ANN annotation name must not be empty".into());
+                }
+                out.push(b'/');
+                out.extend_from_slice(crate::pdf_name_bytes(name.as_bytes()).as_bytes());
+            }
+            Value::String(id, start, len) => {
+                push_pdf_hex_string(&mut out, &self.strings[*id].value[*start..*start + *len]);
+            }
+            Value::Array(id, false) => {
+                let values = &self.arrays[*id].value;
+                out.push(b'[');
+                for value in values {
+                    out.push(b' ');
+                    let child = self.encode_annotation_value(value, depth + 1, bytes)?;
+                    out.extend_from_slice(&child);
+                }
+                out.extend_from_slice(b" ]");
+            }
+            Value::Dict(id) => {
+                let entries = &self.dictionaries[*id].value;
+                out.extend_from_slice(b"<<");
+                for (key, value) in entries {
+                    if key.is_empty() || key.len() > 127 || key.as_bytes().contains(&0) {
+                        return Err(
+                            "pdfmark /ANN annotation dictionary key requires 1..=127 bytes without NUL"
+                                .into(),
+                        );
+                    }
+                    out.push(b' ');
+                    out.push(b'/');
+                    out.extend_from_slice(crate::pdf_name_bytes(key.as_bytes()).as_bytes());
+                    out.push(b' ');
+                    let child = self.encode_annotation_value(value, depth + 1, bytes)?;
+                    out.extend_from_slice(&child);
+                }
+                out.extend_from_slice(b" >>");
+            }
+            Value::Array(_, true) => {
+                return Err(
+                    "pdfmark /ANN annotation direct values cannot contain {name} object references"
+                        .into(),
+                );
+            }
+            Value::Name(_, true)
+            | Value::Operator(_)
+            | Value::PdfmarkFile(_)
+            | Value::PageDevice(_)
+            | Value::Save(_)
+            | Value::Mark => {
+                return Err("unsupported pdfmark /ANN annotation value".into());
+            }
+        }
+        *bytes = base
+            .checked_add(out.len())
+            .filter(|&total| total <= MAX_VALUE_BYTES)
+            .ok_or("pdfmark /ANN annotation entries exceed 64 KiB")?;
+        Ok(out)
     }
 
     fn action_dictionary(&self, value: &Value) -> Result<(ParsedAction, usize), String> {

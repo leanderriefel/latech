@@ -1644,15 +1644,33 @@ numbering and validated for type and reachability. Named `/SD`
 targets participate in the `/Next` chain grammar, require a catalog structure
 tree, and must be linked `/StructElem` objects. Unsupported action subtypes,
 other action keys, empty or malformed views, empty `/Next` arrays, malformed
-structure destinations and other non-link annotation actions remain rejected.
+structure destinations, `/Subtype /Widget`, and arbitrary actions remain
+rejected. `/ANN` also accepts non-Link annotation subtypes other than `/Widget`.
+Such an annotation requires `/Rect`, accepts optional transformed `/Border` and
+`/C` or `/Color`, and accepts optional `/Action` or `/A` as a bounded action
+dictionary, `{name}` action object reference or `/Article` action with `/Dest`
+and optional `/File`. Optional `/AA` supplies 1 through 32 standard annotation
+additional-action events (`D`, `E`, `U`, `X`, `PO`, `PC`, `PV`, `PI`, `K`, `F`,
+`V`, `C`, `Fo` and `Bl`) with action dictionaries or `{name}` action object
+references. Non-Link annotations may omit the action, and their `/A` and `/AA`
+actions participate in the same `/Next` chain grammar, named action objects and
+thread lookup as link annotations. Remaining annotation keys are written as
+bounded direct PDF values: `Color`, `Title` and `ModDate` map to `/C`, `/T` and
+`/M`, aliases cannot be combined or duplicated, `/Type` is reserved, and values
+may contain null, booleans, integers, finite reals, literal names, byte strings,
+literal arrays and dictionaries up to 16 levels deep and 64 KiB per annotation.
+Object references or executable arrays inside direct values are rejected.
+Named `_objdef`/`StructParent` annotations also work for non-Link subtypes and
+emit `/StructParent`. Non-Link annotations share the generic page `/Annots`
+group before Link annotations, preserving creation order within each group.
 PostScript forms, widgets, appearance streams, direct inline OCG/OCMD property
 dictionaries in `/BDC`, and arbitrary actions remain unsupported through
 PostScript pdfmark; named OCG and OCMD properties, named OCG `/Usage`
 dictionaries, named `/OCProperties` and configuration dictionaries, `/OC`
 marked-content sequences and catalog `/OCProperties` are supported as
 described below. Form action `/Fields` arrays and named action object
-references participate in `/ANN` link annotations, `/OUT` bookmarks, catalog
-`/OpenAction` and recursive `/Next` chains.
+references participate in `/ANN` link and non-Link annotations, `/OUT`
+bookmarks, catalog `/OpenAction` and recursive `/Next` chains.
 
 Article threads use `/ARTICLE` pdfmark beads with a required `/Title` byte
 string (1 through 255 bytes), a required four-number `/Rect`, and an optional

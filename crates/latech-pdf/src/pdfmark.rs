@@ -119,6 +119,7 @@ impl SourcePdfMarks {
 pub(super) enum PdfMark {
     Link(Box<Link>),
     Annotation(Annotation),
+    PostScriptAnnotation(PostScriptAnnotation),
     ThreadBead {
         page_index: usize,
         rect: [f64; 4],
@@ -202,6 +203,23 @@ pub(super) struct Annotation {
 pub(super) struct NamedAnnotation {
     pub name: ObjectName,
     pub struct_parent: u32,
+}
+
+pub(super) struct PostScriptAnnotation {
+    pub reserved_id: Option<u32>,
+    pub rect: [f64; 4],
+    pub subtype: ObjectName,
+    pub border: Option<[f64; 3]>,
+    pub color: Option<[f64; 3]>,
+    pub entries: Vec<(ObjectName, Vec<u8>)>,
+    pub action: Option<ParsedAction>,
+    pub additional_actions: Vec<PostScriptAdditionalAction>,
+    pub annotation: Option<NamedAnnotation>,
+}
+
+pub(super) struct PostScriptAdditionalAction {
+    pub event: ObjectName,
+    pub action: ParsedAction,
 }
 
 pub(super) enum LinkTarget {
@@ -1183,6 +1201,47 @@ fn write_mark_action_step(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn write_postscript_annotation_action(
+    body: &mut Vec<u8>,
+    action: &ParsedAction,
+    pages: &[(u32, u32)],
+    destinations: &BTreeMap<Vec<u8>, Destination>,
+    numeric_objects: &BTreeMap<u32, u32>,
+    threads: &ThreadTable,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+    named_targets: &BTreeMap<ObjectName, u32>,
+) -> Result<(), String> {
+    if let LinkTarget::PostScriptActionObject(name) = &action.target {
+        if action.has_type || action.named_action_structure.is_some() || !action.next.is_empty() {
+            return Err("pdfmark action object reference cannot carry inline action fields".into());
+        }
+        let id = named_targets
+            .get(name)
+            .copied()
+            .ok_or_else(|| format!("undefined pdfmark action object reference {name}"))?;
+        put!(body, "{id} 0 R");
+        return Ok(());
+    }
+    let mut stack = BTreeSet::new();
+    write_mark_action_dict(
+        body,
+        &action.target,
+        pages,
+        destinations,
+        numeric_objects,
+        None,
+        None,
+        action.named_action_structure.as_ref(),
+        &action.next,
+        threads,
+        objects,
+        named_targets,
+        &mut stack,
+        action.has_type,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn write_annotation_action(
     out: &mut Vec<u8>,
     action: &PdfAnnotationAction,
@@ -1363,6 +1422,30 @@ fn scan_mark_action_step_threads(
         }
         ActionStep::PostScriptObject(_) => Ok(()),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_parsed_mark_action_threads(
+    action: &ParsedAction,
+    threads: &mut ThreadTable,
+    objects: &crate::source_objects::NumberedObjects<'_>,
+    next: &mut u32,
+    first_page_rect: Option<[f64; 4]>,
+    stack: &mut BTreeSet<u32>,
+) -> Result<(), String> {
+    scan_link_target_threads(
+        &action.target,
+        threads,
+        objects,
+        next,
+        first_page_rect,
+        stack,
+        0,
+    )?;
+    for step in &action.next {
+        scan_mark_action_step_threads(step, threads, objects, next, first_page_rect, stack, 0)?;
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1933,6 +2016,7 @@ pub(super) struct CatalogMark {
 
 enum AnnotationEntry {
     Link(Box<Link>),
+    PostScript(Box<PostScriptAnnotation>),
     Generic(Annotation),
 }
 
@@ -2033,6 +2117,24 @@ fn collect_action_named_targets(
     }
 }
 
+fn collect_parsed_mark_action_targets(
+    action: &ParsedAction,
+    targets: &mut BTreeSet<ObjectName>,
+    ocgs: &mut BTreeSet<ObjectName>,
+    url_files: &mut BTreeSet<ObjectName>,
+    form_fields: &mut BTreeSet<ObjectName>,
+    named_actions: &mut BTreeSet<ObjectName>,
+) {
+    if let Some(structure) = &action.named_action_structure {
+        targets.insert(structure.target.clone());
+    }
+    collect_postscript_named_targets(&action.target, ocgs, url_files, form_fields, named_actions);
+    for step in &action.next {
+        collect_action_step_targets(step, targets);
+        collect_action_step_named_targets(step, ocgs, url_files, form_fields, named_actions);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct MarkWriter {
     annotations: Vec<(u32, AnnotationEntry)>,
@@ -2111,6 +2213,21 @@ impl MarkWriter {
                     };
                     self.annotations
                         .push((id, AnnotationEntry::Generic(annotation)));
+                    generic_ids.push(id);
+                }
+                PdfMark::PostScriptAnnotation(annotation) => {
+                    let id = match annotation.reserved_id {
+                        Some(id) => id,
+                        None => allocate_id(next)?,
+                    };
+                    if let Some(named) = &annotation.annotation {
+                        let (page_index, _) = page
+                            .as_ref()
+                            .ok_or("PDF annotation emitted outside a native page")?;
+                        self.structure.record_annotation(named, id, *page_index)?;
+                    }
+                    self.annotations
+                        .push((id, AnnotationEntry::PostScript(Box::new(annotation))));
                     generic_ids.push(id);
                 }
                 PdfMark::ThreadBead {
@@ -2269,6 +2386,29 @@ impl MarkWriter {
                             first_page_rect,
                             &mut stack,
                             0,
+                        )?;
+                    }
+                }
+                AnnotationEntry::PostScript(annotation) => {
+                    let mut stack = BTreeSet::new();
+                    if let Some(action) = &annotation.action {
+                        scan_parsed_mark_action_threads(
+                            action,
+                            threads,
+                            objects,
+                            next,
+                            first_page_rect,
+                            &mut stack,
+                        )?;
+                    }
+                    for item in &annotation.additional_actions {
+                        scan_parsed_mark_action_threads(
+                            &item.action,
+                            threads,
+                            objects,
+                            next,
+                            first_page_rect,
+                            &mut stack,
                         )?;
                     }
                 }
@@ -2496,25 +2636,50 @@ impl MarkWriter {
         let mut named_form_fields = BTreeSet::new();
         let mut named_actions = BTreeSet::new();
         for (_, entry) in &self.annotations {
-            if let AnnotationEntry::Link(link) = entry {
-                if let Some(structure) = &link.named_action_structure {
-                    named_action_targets.insert(structure.target.clone());
+            match entry {
+                AnnotationEntry::Link(link) => {
+                    if let Some(structure) = &link.named_action_structure {
+                        named_action_targets.insert(structure.target.clone());
+                    }
+                    collect_action_targets(&link.action_next, &mut named_action_targets);
+                    collect_postscript_named_targets(
+                        &link.target,
+                        &mut named_ocgs,
+                        &mut named_url_files,
+                        &mut named_form_fields,
+                        &mut named_actions,
+                    );
+                    collect_action_named_targets(
+                        &link.action_next,
+                        &mut named_ocgs,
+                        &mut named_url_files,
+                        &mut named_form_fields,
+                        &mut named_actions,
+                    );
                 }
-                collect_action_targets(&link.action_next, &mut named_action_targets);
-                collect_postscript_named_targets(
-                    &link.target,
-                    &mut named_ocgs,
-                    &mut named_url_files,
-                    &mut named_form_fields,
-                    &mut named_actions,
-                );
-                collect_action_named_targets(
-                    &link.action_next,
-                    &mut named_ocgs,
-                    &mut named_url_files,
-                    &mut named_form_fields,
-                    &mut named_actions,
-                );
+                AnnotationEntry::PostScript(annotation) => {
+                    if let Some(action) = &annotation.action {
+                        collect_parsed_mark_action_targets(
+                            action,
+                            &mut named_action_targets,
+                            &mut named_ocgs,
+                            &mut named_url_files,
+                            &mut named_form_fields,
+                            &mut named_actions,
+                        );
+                    }
+                    for item in &annotation.additional_actions {
+                        collect_parsed_mark_action_targets(
+                            &item.action,
+                            &mut named_action_targets,
+                            &mut named_ocgs,
+                            &mut named_url_files,
+                            &mut named_form_fields,
+                            &mut named_actions,
+                        );
+                    }
+                }
+                AnnotationEntry::Generic(_) => {}
             }
         }
         for outline in &self.outlines {
@@ -2704,6 +2869,65 @@ impl MarkWriter {
                         objects,
                         &named_targets,
                     )?;
+                }
+                AnnotationEntry::PostScript(annotation) => {
+                    body.extend_from_slice(b"<< /Type /Annot /Subtype /");
+                    body.extend_from_slice(
+                        crate::pdf_name_bytes(annotation.subtype.as_bytes()).as_bytes(),
+                    );
+                    body.extend_from_slice(b" /Rect ");
+                    numbers(&mut body, annotation.rect);
+                    if let Some(border) = annotation.border {
+                        body.extend_from_slice(b" /Border ");
+                        numbers(&mut body, border);
+                    }
+                    if let Some(color) = annotation.color {
+                        body.extend_from_slice(b" /C ");
+                        numbers(&mut body, color);
+                    }
+                    for (key, value) in &annotation.entries {
+                        body.extend_from_slice(b" /");
+                        body.extend_from_slice(crate::pdf_name_bytes(key.as_bytes()).as_bytes());
+                        body.push(b' ');
+                        body.extend_from_slice(value);
+                    }
+                    if let Some(named) = &annotation.annotation {
+                        put!(body, " /StructParent {}", named.struct_parent);
+                    }
+                    if let Some(action) = &annotation.action {
+                        body.extend_from_slice(b" /A ");
+                        write_postscript_annotation_action(
+                            &mut body,
+                            action,
+                            pages,
+                            &self.destinations,
+                            &numeric_objects,
+                            &threads,
+                            objects,
+                            &named_targets,
+                        )?;
+                    }
+                    if !annotation.additional_actions.is_empty() {
+                        body.extend_from_slice(b" /AA <<");
+                        for item in &annotation.additional_actions {
+                            body.extend_from_slice(b" /");
+                            body.extend_from_slice(
+                                crate::pdf_name_bytes(item.event.as_bytes()).as_bytes(),
+                            );
+                            body.push(b' ');
+                            write_postscript_annotation_action(
+                                &mut body,
+                                &item.action,
+                                pages,
+                                &self.destinations,
+                                &numeric_objects,
+                                &threads,
+                                objects,
+                                &named_targets,
+                            )?;
+                        }
+                        body.extend_from_slice(b" >>");
+                    }
                 }
                 AnnotationEntry::Generic(annotation) => {
                     body.extend_from_slice(b"<< /Type /Annot");
