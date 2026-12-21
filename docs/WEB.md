@@ -324,7 +324,10 @@ relative bundle files in `files` and `binaryFiles`. Supply TeX resources in
 headers in `binaryFiles`. Set `searchRoots`, `fontMap`, `encodings`, `unicodeMap`,
 `backend`, and `psHeaders` as required by the job. The source job inherits the input mode of
 the format. Read the [source-format API](../packages/latech-math/README.md)
-for the available options and resource limits.
+for the available options and resource limits. The TypeScript API also accepts
+`interaction: "nonstopmode"` or `"scrollmode"` on source-format PDF and DVI jobs
+for native TeX error recovery. The Workbench manifest and controls do not
+expose that option yet.
 
 For `graphicx` with the dvips driver, list each ASCII EPS under `files`, then
 grant its exact `PSfile` name with `"eps": {"figure.eps": "figure.eps"}` and

@@ -1136,6 +1136,14 @@ fn map_json_with_indexes<'a>(
             )?,
         ),
         (
+            "recoveredErrors",
+            array(
+                map.recovered_errors
+                    .iter()
+                    .map(|error| execution_message_json(map, &error.diagnostic, indexes)),
+            )?,
+        ),
+        (
             "logMessages",
             array(
                 map.log_messages
@@ -2625,6 +2633,135 @@ mod tests {
         assert_eq!(
             at(&response, &["error", "message"]).as_str(),
             Some("bibtex and biber are mutually exclusive")
+        );
+    }
+
+    #[test]
+    fn source_interaction_recovers_recoverable_errors() {
+        const RECOVERED: &str =
+            r"\errmessage{recovered source error}\shipout\vbox{\hrule width 20pt height 2pt}\end";
+        let (ok, _, format_bytes) = abi_call(
+            Value::Object(
+                fields([
+                    ("operation", string("makeSourceFormat").unwrap()),
+                    ("source", string(MINIMAL_INIT).unwrap()),
+                    ("path", string("init.tex").unwrap()),
+                    ("outputPath", string("kernel.ltf").unwrap()),
+                ])
+                .unwrap(),
+            ),
+            Vec::new(),
+        );
+        assert!(ok);
+        assert_eq!(source_pdf::latech_source_interaction_abi_version(), 1);
+        let request = |operation: &str, interaction: Option<&str>, rerun: bool| {
+            let mut fields = fields([
+                ("operation", string(operation).unwrap()),
+                (
+                    "format",
+                    record([
+                        ("path", string("kernel.ltf").unwrap()),
+                        ("offset", 0u32.into()),
+                        ("byteLength", (format_bytes.len() as u32).into()),
+                    ])
+                    .unwrap(),
+                ),
+                ("source", string(RECOVERED).unwrap()),
+                ("path", string("main.tex").unwrap()),
+            ])
+            .unwrap();
+            if let Some(mode) = interaction {
+                fields
+                    .insert("interaction".into(), string(mode).unwrap())
+                    .unwrap();
+            }
+            if rerun {
+                fields.insert("rerun".into(), Value::Bool(true)).unwrap();
+            }
+            Value::Object(fields)
+        };
+
+        let (ok, response, _) = abi_call(
+            request("compileSourcePdf", None, false),
+            format_bytes.clone(),
+        );
+        assert!(!ok);
+        assert_eq!(at(&response, &["error", "code"]).as_str(), Some("compile"));
+        assert!(
+            at(&response, &["error", "message"])
+                .as_str()
+                .unwrap()
+                .contains("TeX error: recovered source error")
+        );
+
+        let (ok, response, pdf) = abi_call(
+            request("compileSourcePdf", Some("nonstopmode"), false),
+            format_bytes.clone(),
+        );
+        assert!(ok);
+        assert_eq!(pdf.get(..5), Some(&b"%PDF-"[..]));
+        assert_eq!(at(&response, &["result", "pageCount"]).as_u64(), Some(1));
+        let diagnostics = at(&response, &["result", "diagnostics"]).as_u64().unwrap();
+        assert!(diagnostics >= 1);
+        let recovered = at(&response, &["result", "sourceMap", "recoveredErrors"])
+            .as_array()
+            .unwrap();
+        assert_eq!(recovered.len(), diagnostics as usize);
+        assert_eq!(
+            recovered[0].get("path").and_then(Value::as_str),
+            Some("main.tex")
+        );
+        assert!(
+            recovered[0]
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap()
+                .contains("recovered source error")
+        );
+
+        let (ok, response, scroll_pdf) = abi_call(
+            request("compileSourcePdf", Some("scrollmode"), false),
+            format_bytes.clone(),
+        );
+        assert!(ok);
+        assert_eq!(scroll_pdf, pdf);
+        assert_eq!(
+            at(&response, &["result", "diagnostics"]).as_u64(),
+            Some(diagnostics)
+        );
+
+        let (ok, response, dvi) = abi_call(
+            request("compileSourceDvi", Some("nonstopmode"), false),
+            format_bytes.clone(),
+        );
+        assert!(ok);
+        assert_eq!(dvi.get(..2), Some(&[247, 2][..]));
+        assert_eq!(at(&response, &["result", "pageCount"]).as_u64(), Some(1));
+        assert_eq!(
+            at(&response, &["result", "diagnostics"]).as_u64(),
+            Some(diagnostics)
+        );
+
+        let (ok, response, _) = abi_call(
+            request("compileSourcePdf", Some("nonstopmode"), true),
+            format_bytes.clone(),
+        );
+        assert!(!ok);
+        assert_eq!(at(&response, &["error", "code"]).as_str(), Some("compile"));
+        assert_eq!(
+            at(&response, &["error", "message"]).as_str(),
+            Some("Pass 1 reported TeX errors")
+        );
+
+        let (ok, response, _) = abi_call(
+            request("compileSourcePdf", Some("batchmode"), false),
+            format_bytes,
+        );
+        assert!(!ok);
+        assert_eq!(at(&response, &["error", "code"]).as_str(), Some("options"));
+        assert_eq!(
+            at(&response, &["error", "message"]).as_str(),
+            Some("interaction must be nonstopmode or scrollmode")
         );
     }
 

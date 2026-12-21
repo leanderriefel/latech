@@ -10,7 +10,7 @@ use std::{collections::BTreeMap, rc::Rc};
 
 use latech_core::{
     BinarySource, CompileError, MAX_TOKEN_BUDGET, MemoryFiles, Origin, SourceMap, TexCodeLimits,
-    TexFormat, TexInputMode,
+    TexFormat, TexInputMode, TexInteractionMode,
 };
 use latech_pdf::{
     IndexedPdfResource, PdfResource, SourceBackend, SourceExecution, SourcePaint, SourcePaintError,
@@ -62,6 +62,12 @@ pub extern "C" fn latech_source_code_limits_abi_version() -> u32 {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_biber_abi_version() -> u32 {
+    1
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_source_interaction_abi_version() -> u32 {
     1
 }
 
@@ -460,6 +466,20 @@ pub(super) fn code_limits(options: &Object) -> Result<Option<TexCodeLimits>, Bri
         .transpose()
 }
 
+fn interaction_mode(options: &Object) -> Result<Option<TexInteractionMode>, BridgeError> {
+    options
+        .get("interaction")
+        .map(|value| match value.as_str() {
+            Some("nonstopmode") => Ok(TexInteractionMode::Nonstop),
+            Some("scrollmode") => Ok(TexInteractionMode::Scroll),
+            _ => Err(failure(
+                "options",
+                "interaction must be nonstopmode or scrollmode",
+            )),
+        })
+        .transpose()
+}
+
 pub(super) fn code_limits_name(limits: TexCodeLimits) -> &'static str {
     match limits {
         TexCodeLimits::Native => "native",
@@ -539,6 +559,7 @@ pub(super) fn compile(
         "maxTokens",
         "clock",
         "codeLimits",
+        "interaction",
     ];
     if matches!(target, Target::Pdf) {
         fields.extend([
@@ -590,6 +611,7 @@ pub(super) fn compile(
     let (format_path, format_byte_len) = requested.identity();
     let max_tokens = token_budget(options, MAX_SOURCE_TOKENS)?.unwrap_or(MAX_TOKEN_BUDGET);
     let requested_code_limits = code_limits(options)?;
+    let interaction = interaction_mode(options)?;
     let paint = match target {
         Target::Pdf => Some(paint_options(options)?),
         Target::Dvi => None,
@@ -619,6 +641,11 @@ pub(super) fn compile(
         engine
             .set_execution_token_budget(max_tokens)
             .map_err(|message| failure("compile", message))?;
+        if let Some(mode) = interaction {
+            engine
+                .enable_error_recovery(mode)
+                .map_err(|message| failure("compile", message))?;
+        }
         engine
             .enable_source_typesetting()
             .map_err(|error| source_error(error, &mut engine.take_source_map()))?;

@@ -33,6 +33,8 @@ export interface SourceMap {
   generatedFiles: GeneratedFile[];
   /** Nonfatal compiler diagnostics and terminal notices. */
   warnings: CompilerMessage[];
+  /** Recovered TeX errors from a single-pass job that selected an interaction mode. */
+  recoveredErrors?: CompilerMessage[];
   /** TeX log-only writes with the same source locations and notes as warnings. */
   logMessages?: CompilerMessage[];
   /** Bytes added before the supplied expression by the macros option. */
@@ -185,6 +187,8 @@ export interface SourcePdfRequest {
   bibtex?: boolean;
   /** Run native BibLaTeX/Biber on the generated BCF and enable reruns. */
   biber?: boolean;
+  /** Enable TeX error recovery for a source job, matching the native --interaction driver option. */
+  interaction?: "nonstopmode" | "scrollmode";
   maxTokens?: number;
   /** Numeric character/register bounds. Capture selects them; a saved-format job asserts the saved value. */
   codeLimits?: SourceCodeLimits;
@@ -486,6 +490,7 @@ interface SourcePdfExports extends NativeExports {
   latech_source_input_ptr(): number;
   latech_source_code_limits_abi_version?(): number;
   latech_source_biber_abi_version?(): number;
+  latech_source_interaction_abi_version?(): number;
 }
 interface SourceFormatExports extends SourcePdfExports {
   latech_source_format_abi_version(): number;
@@ -536,7 +541,7 @@ const sourceProjectFields = [
   "source", "path", "files", "binaryFiles", "searchRoots", "managedOutputs", "maxTokens", "codeLimits", "clock",
 ] as const;
 const sourceFormatRequestFields = [...sourceProjectFields, "inputMode", "pdftexCompat", "outputPath"] as const;
-const sourceJobFields = [...sourceProjectFields, "rerun", "maxPasses", "bibtex", "biber"] as const;
+const sourceJobFields = [...sourceProjectFields, "rerun", "maxPasses", "bibtex", "biber", "interaction"] as const;
 const sourcePdfJobFields = [...sourceJobFields, "fontMap", "encodings", "unicodeMap", "backend", "psHeaders", "eps", "paper"] as const;
 const sourcePaperFields = ["widthSp", "heightSp", "offsetXSp", "offsetYSp"] as const;
 
@@ -724,6 +729,11 @@ function supportsSourceBiber(native: SourcePdfExports): boolean {
     && native.latech_source_biber_abi_version() === 1;
 }
 
+function supportsSourceInteraction(native: SourcePdfExports): boolean {
+  return typeof native.latech_source_interaction_abi_version === "function"
+    && native.latech_source_interaction_abi_version() === 1;
+}
+
 function sourceUpload(plan: SourceUploadPlan) {
   const native = plan.native;
   const maxBytes = plan.kind === "job" ? native.latech_max_source_input_len() : plan.native.latech_max_source_format_input_len();
@@ -830,6 +840,13 @@ function checkedCodeLimits(value: unknown): SourceCodeLimits | undefined {
   if (value === undefined) return undefined;
   if (value !== "native" && value !== "tex82" && value !== "etex") {
     throw new TypeError('codeLimits must be "native", "tex82", or "etex"');
+  }
+  return value;
+}
+function checkedInteraction(value: unknown): "nonstopmode" | "scrollmode" | undefined {
+  if (value === undefined) return undefined;
+  if (value !== "nonstopmode" && value !== "scrollmode") {
+    throw new TypeError('interaction must be "nonstopmode" or "scrollmode"');
   }
   return value;
 }
@@ -1013,6 +1030,10 @@ function sourceJobPlan(operation: SourceOperation, request: unknown, native: Sou
   if (biber && !supportsSourceBiber(native)) {
     throw new ParseError({ code: "sourceBiberUnavailable", message: "This Latech WASM module cannot run BibLaTeX/Biber source passes", notes: [] });
   }
+  const interaction = checkedInteraction(checked.interaction);
+  if (interaction !== undefined && !supportsSourceInteraction(native)) {
+    throw new ParseError({ code: "sourceInteractionUnavailable", message: "This Latech WASM module cannot enable TeX source error recovery", notes: [] });
+  }
   const { add, finish } = sourceUpload({kind: "job", native, retainedBytes: retained?.jobBytes ?? 0});
   return finish({
     operation,
@@ -1023,6 +1044,7 @@ function sourceJobPlan(operation: SourceOperation, request: unknown, native: Sou
     maxPasses,
     bibtex,
     biber,
+    interaction,
     codeLimits,
   });
 }
@@ -1095,6 +1117,7 @@ export class LatechMath {
   get supportsSourceFormatHandles(): boolean { return this.sourceFormatNative !== undefined; }
   get supportsSourceCodeLimits(): boolean { return this.sourceNative !== undefined && supportsSourceCodeLimits(this.sourceNative); }
   get supportsSourceBiber(): boolean { return this.sourceNative !== undefined && supportsSourceBiber(this.sourceNative); }
+  get supportsSourceInteraction(): boolean { return this.sourceNative !== undefined && supportsSourceInteraction(this.sourceNative); }
   get supportsCompilePdfSourceUpload(): boolean { return compilePdfUploadNative(this.native) !== undefined; }
 
   private bytes(pointer: number, length: number, limit: number): Uint8Array {

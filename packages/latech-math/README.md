@@ -112,7 +112,9 @@ use 1970-01-01 at minute zero because the module has no clock imports. TeX sourc
 can still assign these scoped integer parameters during execution.
 `sourceMap.warnings` contains nonfatal compiler messages with physical paths,
 file-local UTF-16 ranges, and expansion/include notes, including on a `ParseError`
-from a later fatal operation. See [kernel coverage](https://github.com/leanderriefel/latech/blob/main/docs/KERNEL.md) for the
+from a later fatal operation. `sourceMap.recoveredErrors` lists recovered TeX
+errors from an opted-in interaction-mode source job with the same location
+shape. See [kernel coverage](https://github.com/leanderriefel/latech/blob/main/docs/KERNEL.md) for the
 explicit upstream-compatibility boundary.
 
 For direct ABI consumers, call `latech_input_begin(length)` (1 = allocated), copy exactly that many bytes into `memory` at `latech_input_ptr()`, call `latech_execute()`, then read UTF-8 JSON at `latech_output_ptr()/latech_output_len()`. Successful responses are `{ok:true,result:...}`; errors are `{ok:false,error:...}`. PDF/RGBA bytes occupy `latech_binary_ptr()/latech_binary_len()`. Copy results before the next request, font mutation, or `latech_reset`, which invalidate pointers. Do not retain a linear-memory view across a call that can grow memory. Rust reads its own initialized buffers and accepts no arbitrary caller pointer. Export-name attributes alone have narrow unsafe-code lint allowances; the implementation contains no unsafe blocks.
@@ -277,6 +279,7 @@ The result includes an independent `dvi` byte array, `pageCount`, `pages`,
 `passCount` and, with BibTeX enabled, `bibliography`. Supply TeX font metrics
 in `binaryFiles` as needed. DVI preserves special bytes for the driver.
 The API rejects PDF options such as `paper`, `backend`, and `fontMap`.
+The `interaction` option works for DVI jobs like source-format PDFs.
 
 ## Source-format PDFs
 
@@ -386,6 +389,21 @@ In the dvips backend, `eps` grants exact `PSfile` names, such as
 paints the same original bytes. Supply `special.pro` in `psHeaders`. Direct
 `PSfile` specials can also use an EPS in `binaryFiles`.
 
+Set `interaction` to `"nonstopmode"` or `"scrollmode"` to enable the same
+headless TeX error recovery as the native `--interaction=nonstopmode|scrollmode`
+driver option for `compileSourcePdf` and `compileSourceDvi`. The default remains
+strict and throws a `ParseError` on the first fatal TeX error. A recovered
+single-pass job returns its pages and binary output plus a nonzero `diagnostics`
+count and the recovered diagnostics in `sourceMap.recoveredErrors`. The native
+CLI writes the recovered output and exits nonzero. Automatic builds (`rerun`,
+`bibtex`, or `biber`) still require an error-free stable pass and throw a
+`ParseError` with code `compile` when a pass reports TeX errors. Invalid
+interaction values throw a `TypeError` before upload. Modules without
+`latech_source_interaction_abi_version() === 1` report
+`supportsSourceInteraction === false` and throw a `ParseError` with code
+`sourceInteractionUnavailable`. `makeSourceFormat` accepts only the capture
+fields and rejects `interaction`.
+
 Source PDF and DVI jobs share the 1 MiB JSON control and 32 MiB result limits with
 the other APIs. Inline jobs and retained formats up to 64 MiB share a 64 MiB
 budget for the format, source and resources. `compilePdf` binary uploads use
@@ -459,6 +477,8 @@ After both allocations, write JSON at `latech_input_ptr()` and job bytes at
 `{offset, byteLength}` within the job bytes. The main and virtual text inputs
 take those ranges or JSON strings. Call `latech_execute()` once, then read the
 ordinary JSON envelope and binary result. The upload belongs to that request.
+Set the optional JSON `interaction` field to `nonstopmode` or `scrollmode` for
+these jobs when `latech_source_interaction_abi_version() === 1`.
 
 For capture, check `latech_source_capture_abi_version() === 1` in addition
 to the source ABI. Use the same job upload with operation `makeSourceFormat`
