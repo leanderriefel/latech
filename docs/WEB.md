@@ -263,6 +263,14 @@ passes or `"bibtex": true` for automatic passes with BibTeX. Setting
 passes. The limit defaults to six and accepts integers from 2 to 16. The
 toolbar overrides the manifest until you reload the bundle.
 
+The Workbench toolbar runs BibTeX passes. The TypeScript/Node source-format
+API also accepts `biber: true` in place of `bibtex: true`; it runs the native
+BibLaTeX/Biber backend on the generated BCF, stages the `.bbl` and `.blg`, and
+returns them in `bibliography`. Supply `.bib` databases in the virtual project;
+the two options cannot be combined. Check `supportsSourceBiber` before using
+the option with older WASM modules. See the
+[package API](../packages/latech-math/README.md#source-format-pdfs).
+
 Declare exact virtual paths in `managedOutputs` to carry TeX outputs and a
 generated `.bbl` into the next compile. For a root named `job.tex` using
 Hyperref and BibTeX, list `job.aux`, `job.out`, and `job.bbl`. Replacing a

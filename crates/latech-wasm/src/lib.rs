@@ -2442,6 +2442,192 @@ fn analyze_request(
 mod tests {
     use super::*;
 
+    const MINIMAL_INIT: &str = r"\catcode123=1 \catcode125=2 \dump";
+    const BIBER_BCF: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<bcf:controlfile version="3.11" bltxversion="3.21">
+  <bcf:datamodel>
+    <bcf:entrytypes>
+      <bcf:entrytype>book</bcf:entrytype>
+    </bcf:entrytypes>
+    <bcf:fields>
+      <bcf:field fieldtype="list" datatype="name">author</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">title</bcf:field>
+      <bcf:field fieldtype="field" datatype="datepart">year</bcf:field>
+    </bcf:fields>
+  </bcf:datamodel>
+  <bcf:bibdata section="0">
+    <bcf:datasource type="file" datatype="bibtex" glob="false">refs.bib</bcf:datasource>
+  </bcf:bibdata>
+  <bcf:section number="0">
+    <bcf:citekey order="1" intorder="1">tiny</bcf:citekey>
+  </bcf:section>
+  <bcf:sortingtemplate name="nty">
+    <bcf:sort order="1">
+      <bcf:sortitem order="1">title</bcf:sortitem>
+    </bcf:sort>
+  </bcf:sortingtemplate>
+  <bcf:datalist section="0" name="nty/global//global/global/global"
+    type="entry" sortingtemplatename="nty"></bcf:datalist>
+</bcf:controlfile>"#;
+    const BIBER_BIB: &str = r#"@book{tiny,
+  author = {Ada Lovelace},
+  title = {Notes on the Analytical Engine},
+  year = {1843}
+}
+"#;
+
+    fn biber_source(bcf: &str) -> String {
+        let mut lines = vec![r"\immediate\openout1=main.bcf".to_owned()];
+        for line in bcf.lines() {
+            lines.push(format!(r"\immediate\write1{{{line}}}"));
+        }
+        lines.extend(
+            [
+                r"\immediate\closeout1",
+                r"\openin3=main.aux",
+                r"\ifeof3",
+                r"\immediate\openout3=main.aux",
+                r"\immediate\write3{seen}",
+                r"\immediate\closeout3",
+                r"\else",
+                r"\closein3",
+                r"\openin2=main.bbl",
+                r"\ifeof2",
+                r"\errmessage{missing staged BBL}",
+                r"\else",
+                r"\closein2",
+                r"\fi",
+                r"\fi",
+                r"\shipout\vbox{\hrule width 20pt height 2pt}",
+                r"\end",
+            ]
+            .map(str::to_owned),
+        );
+        lines.join("\n")
+    }
+
+    fn abi_call(request: Value, upload: Vec<u8>) -> (bool, Value, Vec<u8>) {
+        let json =
+            String::from_utf8(latech_json::serialize(&request, OutputLimit::default()).unwrap())
+                .unwrap();
+        assert!(json.len() <= MAX_INPUT);
+        STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            state.input = json.into_bytes();
+            state.ready = true;
+            state.source_input = Some(source_pdf::SourceInput {
+                kind: source_pdf::UploadKind::Job,
+                bytes: upload,
+            });
+            state.output.clear();
+            state.binary.clear();
+        });
+        let ok = execute(None) == 1;
+        let (output, binary) = STATE.with(|state| {
+            let state = state.borrow();
+            (state.output.clone(), state.binary.clone())
+        });
+        let text = String::from_utf8(output).unwrap();
+        let value = match parse_request(&text) {
+            Ok(value) => value,
+            Err(_) => panic!("bridge response was not valid JSON"),
+        };
+        (ok, value, binary)
+    }
+
+    fn at<'a>(value: &'a Value, path: &[&str]) -> &'a Value {
+        path.iter()
+            .fold(value, |value, key| value.get(*key).unwrap())
+    }
+
+    #[test]
+    fn source_biber_passes_stage_virtual_bibliography() {
+        let (ok, _, format_bytes) = abi_call(
+            Value::Object(
+                fields([
+                    ("operation", string("makeSourceFormat").unwrap()),
+                    ("source", string(MINIMAL_INIT).unwrap()),
+                    ("path", string("init.tex").unwrap()),
+                    ("outputPath", string("kernel.ltf").unwrap()),
+                ])
+                .unwrap(),
+            ),
+            Vec::new(),
+        );
+        assert!(ok);
+        assert!(!format_bytes.is_empty());
+        let (ok, loaded, _) = abi_call(
+            Value::Object(
+                fields([
+                    ("operation", string("loadSourceFormat").unwrap()),
+                    (
+                        "format",
+                        record([
+                            ("path", string("kernel.ltf").unwrap()),
+                            ("offset", 0u32.into()),
+                            ("byteLength", (format_bytes.len() as u32).into()),
+                        ])
+                        .unwrap(),
+                    ),
+                ])
+                .unwrap(),
+            ),
+            format_bytes,
+        );
+        assert!(ok);
+        let id = at(&loaded, &["result", "id"]).as_u64().unwrap();
+        let source = biber_source(BIBER_BCF);
+        let request = fields([
+            ("operation", string("compileSourcePdf").unwrap()),
+            ("format", id.into()),
+            ("source", string(&source).unwrap()),
+            ("path", string("main.tex").unwrap()),
+            (
+                "files",
+                record([("refs.bib", string(BIBER_BIB).unwrap())]).unwrap(),
+            ),
+            ("biber", Value::Bool(true)),
+        ])
+        .unwrap();
+        let (ok, response, pdf) = abi_call(Value::Object(request), Vec::new());
+        assert!(ok);
+        assert_eq!(pdf.get(..5), Some(&b"%PDF-"[..]));
+        assert_eq!(at(&response, &["result", "pageCount"]).as_u64(), Some(1));
+        assert_eq!(at(&response, &["result", "passCount"]).as_u64(), Some(2));
+        let bbl = at(&response, &["result", "bibliography", "bbl", "text"])
+            .as_str()
+            .unwrap();
+        assert!(bbl.contains(r"\entry{tiny}{book}{}{}"));
+        assert!(bbl.contains(r"\field{title}{Notes on the Analytical Engine}"));
+        let blg = at(&response, &["result", "bibliography", "blg", "text"])
+            .as_str()
+            .unwrap();
+        assert!(blg.contains("Reading 'main.bcf'"));
+        assert!(blg.contains("Found BibTeX data source 'refs.bib'"));
+
+        let conflict = Value::Object(
+            fields([
+                ("operation", string("compileSourcePdf").unwrap()),
+                ("format", id.into()),
+                (
+                    "source",
+                    string(r"\shipout\vbox{\hrule width 20pt height 2pt}\end").unwrap(),
+                ),
+                ("path", string("main.tex").unwrap()),
+                ("bibtex", Value::Bool(true)),
+                ("biber", Value::Bool(true)),
+            ])
+            .unwrap(),
+        );
+        let (ok, response, _) = abi_call(conflict, Vec::new());
+        assert!(!ok);
+        assert_eq!(at(&response, &["error", "code"]).as_str(), Some("options"));
+        assert_eq!(
+            at(&response, &["error", "message"]).as_str(),
+            Some("bibtex and biber are mutually exclusive")
+        );
+    }
+
     fn assert_same_charge(full: &Value, compact: &Value, response: &CompactResponse) {
         fn nodes(value: &Value) -> usize {
             1 + match value {

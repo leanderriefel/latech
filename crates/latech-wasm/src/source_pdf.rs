@@ -61,6 +61,12 @@ pub extern "C" fn latech_source_code_limits_abi_version() -> u32 {
 
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
+pub extern "C" fn latech_source_biber_abi_version() -> u32 {
+    1
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
 pub extern "C" fn latech_source_format_upload_abi_version() -> u32 {
     1
 }
@@ -529,6 +535,7 @@ pub(super) fn compile(
         "rerun",
         "maxPasses",
         "bibtex",
+        "biber",
         "maxTokens",
         "clock",
         "codeLimits",

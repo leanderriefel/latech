@@ -14,6 +14,61 @@ const {
 
 const MINIMAL_INIT = String.raw`\catcode123=1 \catcode125=2 \dump`;
 const SHIPOUT = String.raw`\shipout\vbox{\hrule width 20pt height 2pt}\end`;
+const BIBER_BCF = `<?xml version="1.0" encoding="UTF-8"?>
+<bcf:controlfile version="3.11" bltxversion="3.21">
+  <bcf:datamodel>
+    <bcf:entrytypes>
+      <bcf:entrytype>book</bcf:entrytype>
+    </bcf:entrytypes>
+    <bcf:fields>
+      <bcf:field fieldtype="list" datatype="name">author</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">title</bcf:field>
+      <bcf:field fieldtype="field" datatype="datepart">year</bcf:field>
+    </bcf:fields>
+  </bcf:datamodel>
+  <bcf:bibdata section="0">
+    <bcf:datasource type="file" datatype="bibtex" glob="false">refs.bib</bcf:datasource>
+  </bcf:bibdata>
+  <bcf:section number="0">
+    <bcf:citekey order="1" intorder="1">tiny</bcf:citekey>
+  </bcf:section>
+  <bcf:sortingtemplate name="nty">
+    <bcf:sort order="1">
+      <bcf:sortitem order="1">title</bcf:sortitem>
+    </bcf:sort>
+  </bcf:sortingtemplate>
+  <bcf:datalist section="0" name="nty/global//global/global/global"
+    type="entry" sortingtemplatename="nty"></bcf:datalist>
+</bcf:controlfile>`;
+const BIBER_BIB = `@book{tiny,
+  author = {Ada Lovelace},
+  title = {Notes on the Analytical Engine},
+  year = {1843}
+}`;
+function biberSource(bcf) {
+  const lines = [
+    String.raw`\immediate\openout1=main.bcf`,
+    ...bcf.split("\n").map((line) => `\\immediate\\write1{${line}}`),
+    String.raw`\immediate\closeout1`,
+    String.raw`\openin3=main.aux`,
+    String.raw`\ifeof3`,
+    String.raw`\immediate\openout3=main.aux`,
+    String.raw`\immediate\write3{seen}`,
+    String.raw`\immediate\closeout3`,
+    String.raw`\else`,
+    String.raw`\closein3`,
+    String.raw`\openin2=main.bbl`,
+    String.raw`\ifeof2`,
+    String.raw`\errmessage{missing staged BBL}`,
+    String.raw`\else`,
+    String.raw`\closein2`,
+    String.raw`\fi`,
+    String.raw`\fi`,
+    String.raw`\shipout\vbox{\hrule width 20pt height 2pt}`,
+    String.raw`\end`,
+  ];
+  return lines.join("\n");
+}
 const results = [];
 
 async function check(name, action) {
@@ -557,6 +612,73 @@ await check("source-code-limits", async () => {
       assert.match(error.message, /codeLimits/);
     }
     return { supported: true, profiles: ["native", "tex82", "etex"], jobCases: 14 };
+  } finally {
+    engine.dispose();
+  }
+});
+
+await check("biber-source-passes", async () => {
+  const engine = await createLatechMath(wasmPath);
+  try {
+    const snapshot = engine.makeSourceFormat({ source: MINIMAL_INIT });
+    const source = biberSource(BIBER_BCF);
+    if (!engine.supportsSourceBiber) {
+      await expectParseError(() => engine.compileSourcePdf({
+        format: snapshot, source, path: "main.tex", biber: true,
+      }), "sourceBiberUnavailable", "This Latech WASM module cannot run BibLaTeX/Biber source passes");
+      return { supported: false };
+    }
+    const document = engine.compileSourcePdf({
+      format: snapshot, source, path: "main.tex",
+      files: { "refs.bib": BIBER_BIB }, biber: true,
+    });
+    assert.equal(document.pageCount, 1);
+    assert.equal(document.passCount, 2);
+    assert.equal(Buffer.from(document.pdf.subarray(0, 5)).toString(), "%PDF-");
+    assert.equal(document.bibliography?.bbl?.path, "main.bbl");
+    assert.equal(document.bibliography?.blg?.path, "main.blg");
+    assert.match(document.bibliography.bbl.text, /\\entry\{tiny\}\{book\}\{\}\{\}/);
+    assert.match(document.bibliography.bbl.text, /\\field\{title\}\{Notes on the Analytical Engine\}/);
+    assert.match(document.bibliography.blg.text, /Reading 'main\.bcf'/);
+    assert.match(document.bibliography.blg.text, /Found BibTeX data source 'refs\.bib'/);
+    const dvi = engine.compileSourceDvi({
+      format: snapshot, source, path: "main.tex",
+      files: { "refs.bib": BIBER_BIB }, biber: true,
+    });
+    assert.equal(dvi.pageCount, 1);
+    assert.equal(dvi.passCount, 2);
+    assert.match(dvi.bibliography.bbl.text, /\\entry\{tiny\}/);
+    await expectParseError(() => engine.compileSourcePdf({
+      format: snapshot, source, path: "main.tex",
+      files: { "refs.bib": BIBER_BIB, "main.bbl": "stale" }, biber: true,
+    }), "files", 'Bibliography output "main.bbl" refers to an unmanaged input');
+    const managed = engine.compileSourcePdf({
+      format: snapshot, source, path: "main.tex",
+      files: { "refs.bib": BIBER_BIB, "main.bbl": "stale" },
+      managedOutputs: ["main.bbl"], biber: true,
+    });
+    assert.match(managed.bibliography.bbl.text, /\\entry\{tiny\}/);
+    await expectParseError(() => engine.compileSourcePdf({
+      format: snapshot, source, path: "main.tex", biber: true,
+    }), "biber");
+    await expectParseError(() => engine.compileSourcePdf({
+      format: snapshot, source: SHIPOUT, path: "main.tex", biber: true,
+    }), "biber", "Biber needs the generated BCF file main.bcf");
+    await expectParseError(() => engine.compileSourcePdf({
+      format: snapshot, source: SHIPOUT, bibtex: true, biber: true,
+    }), "options", "bibtex and biber are mutually exclusive");
+    const badType = await failure(() => engine.compileSourcePdf({
+      format: snapshot, source: SHIPOUT, biber: "yes",
+    }));
+    assert.equal(badType instanceof TypeError, true);
+    assert.match(badType.message, /biber must be a boolean/);
+    return {
+      supported: true,
+      passes: document.passCount,
+      bblBytes: document.bibliography.bbl.text.length,
+      blgBytes: document.bibliography.blg.text.length,
+      dviPages: dvi.pageCount,
+    };
   } finally {
     engine.dispose();
   }

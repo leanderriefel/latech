@@ -366,6 +366,20 @@ prior text artifact supplied in `files`, list its exact virtual path in
 `managedOutputs`. This includes existing `.bbl` and `.blg` files. Binary inputs
 remain protected.
 
+Set `biber: true` instead of `bibtex: true` to run the native BibLaTeX/Biber
+backend on the generated `.bcf` and enable automatic passes. Supply `.bib`
+databases in `files` or `binaryFiles` relative to the `.bcf` directory, or
+include their directories in `searchRoots`. The result returns the same
+`bibliography` object with generated `bbl` and `blg` entries, warnings and
+messages. `bibtex` and `biber` are mutually exclusive and fail with a
+`ParseError` code `options` before upload if combined. Biber processing errors
+use code `biber`; unmanaged `.bbl` or `.blg` inputs remain protected unless
+listed in `managedOutputs`. Modules with
+`latech_source_biber_abi_version() === 1` report `supportsSourceBiber` as true;
+older modules reject the option with a `ParseError` code
+`sourceBiberUnavailable`. The bounded BibLaTeX/Biber feature set follows the
+[native source PDF guide](https://github.com/leanderriefel/latech/blob/main/docs/SOURCE-PDF.md#resolve-references-and-bibliographies).
+
 In the dvips backend, `eps` grants exact `PSfile` names, such as
 `{ "figure.eps": "figure.eps" }`. Put an EPS used by stock `graphicx` in
 `files` as a `Uint8Array`. TeX reads its bounding box as text, and the renderer

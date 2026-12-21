@@ -181,8 +181,10 @@ export interface SourcePdfRequest {
   rerun?: boolean;
   /** Enable reruns with a pass limit of 2 through 16. The default limit is 6. */
   maxPasses?: number;
-  /** Run BibTeX with virtual .bib and .bst inputs and enable reruns. */
+  /** Run native BibTeX with virtual .bib and .bst inputs and enable reruns. */
   bibtex?: boolean;
+  /** Run native BibLaTeX/Biber on the generated BCF and enable reruns. */
+  biber?: boolean;
   maxTokens?: number;
   /** Numeric character/register bounds. Capture selects them; a saved-format job asserts the saved value. */
   codeLimits?: SourceCodeLimits;
@@ -483,6 +485,7 @@ interface SourcePdfExports extends NativeExports {
   latech_source_input_begin(length: number): number;
   latech_source_input_ptr(): number;
   latech_source_code_limits_abi_version?(): number;
+  latech_source_biber_abi_version?(): number;
 }
 interface SourceFormatExports extends SourcePdfExports {
   latech_source_format_abi_version(): number;
@@ -533,7 +536,7 @@ const sourceProjectFields = [
   "source", "path", "files", "binaryFiles", "searchRoots", "managedOutputs", "maxTokens", "codeLimits", "clock",
 ] as const;
 const sourceFormatRequestFields = [...sourceProjectFields, "inputMode", "pdftexCompat", "outputPath"] as const;
-const sourceJobFields = [...sourceProjectFields, "rerun", "maxPasses", "bibtex"] as const;
+const sourceJobFields = [...sourceProjectFields, "rerun", "maxPasses", "bibtex", "biber"] as const;
 const sourcePdfJobFields = [...sourceJobFields, "fontMap", "encodings", "unicodeMap", "backend", "psHeaders", "eps", "paper"] as const;
 const sourcePaperFields = ["widthSp", "heightSp", "offsetXSp", "offsetYSp"] as const;
 
@@ -714,6 +717,11 @@ function supportsSourceFormatUpload(native: SourceFormatExports): native is Sour
 function supportsSourceCodeLimits(native: SourcePdfExports): boolean {
   return typeof native.latech_source_code_limits_abi_version === "function"
     && native.latech_source_code_limits_abi_version() === 1;
+}
+
+function supportsSourceBiber(native: SourcePdfExports): boolean {
+  return typeof native.latech_source_biber_abi_version === "function"
+    && native.latech_source_biber_abi_version() === 1;
 }
 
 function sourceUpload(plan: SourceUploadPlan) {
@@ -998,6 +1006,13 @@ function sourceJobPlan(operation: SourceOperation, request: unknown, native: Sou
   const project = sourceProjectMetadata(checked, formatPath, mainPath, maxTokens);
   const rerun = optionalBoolean(checked, "rerun");
   const bibtex = optionalBoolean(checked, "bibtex");
+  const biber = optionalBoolean(checked, "biber");
+  if (bibtex && biber) {
+    throw new ParseError({ code: "options", message: "bibtex and biber are mutually exclusive", notes: [] });
+  }
+  if (biber && !supportsSourceBiber(native)) {
+    throw new ParseError({ code: "sourceBiberUnavailable", message: "This Latech WASM module cannot run BibLaTeX/Biber source passes", notes: [] });
+  }
   const { add, finish } = sourceUpload({kind: "job", native, retainedBytes: retained?.jobBytes ?? 0});
   return finish({
     operation,
@@ -1007,6 +1022,7 @@ function sourceJobPlan(operation: SourceOperation, request: unknown, native: Sou
     rerun,
     maxPasses,
     bibtex,
+    biber,
     codeLimits,
   });
 }
@@ -1078,6 +1094,7 @@ export class LatechMath {
   get supportsSourceFormatCapture(): boolean { return this.sourceCaptureNative !== undefined; }
   get supportsSourceFormatHandles(): boolean { return this.sourceFormatNative !== undefined; }
   get supportsSourceCodeLimits(): boolean { return this.sourceNative !== undefined && supportsSourceCodeLimits(this.sourceNative); }
+  get supportsSourceBiber(): boolean { return this.sourceNative !== undefined && supportsSourceBiber(this.sourceNative); }
   get supportsCompilePdfSourceUpload(): boolean { return compilePdfUploadNative(this.native) !== undefined; }
 
   private bytes(pointer: number, length: number, limit: number): Uint8Array {
