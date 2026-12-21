@@ -230,12 +230,7 @@ impl TexEngine<'_> {
             super::boxes::SemanticMode::Horizontal
                 | super::boxes::SemanticMode::RestrictedHorizontal
         ) {
-            if let Some(recovery) = self.runtime.active_error_recovery() {
-                return self.report_illegal_mode(token, recovery);
-            }
-            return Err(self
-                .source_map
-                .error(origin, "setlanguage requires horizontal TeX mode"));
+            return self.report_illegal_mode_or_error(token);
         }
         // WEB appends the whatsit before scan_int; expandable tail queries in
         // that scanner must already see a whatsit, even for the same language.
@@ -596,14 +591,15 @@ impl TexEngine<'_> {
             self.insert_paragraph_token_before(token)?;
             return Ok(true);
         }
-        if mode == boxes::SemanticMode::RestrictedHorizontal
-            && let Some(recovery) = self.runtime.active_error_recovery()
-        {
+        if mode == boxes::SemanticMode::RestrictedHorizontal {
             if primitive == Primitive::Box(Command::Hrule) {
-                self.report_restricted_hrule(recovery, token.origin)?;
+                self.report_restricted_hrule(token.origin)?;
                 return Ok(true);
             }
-            return self.recover_group_close(token, None);
+            if self.runtime.active_error_recovery().is_some() {
+                return self.recover_group_close(token, None);
+            }
+            return Err(self.source_map.error(token.origin, "Missing } inserted"));
         }
         Ok(false)
     }

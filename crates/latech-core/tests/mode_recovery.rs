@@ -166,6 +166,368 @@ fn inner_math_alignment_and_valign_follow_tex_recovery() {
     );
 }
 
+fn strict_error(source: &str) -> latech_core::CompileError {
+    let mut files = fonts();
+    let mut engine = TexEngine::initialization_with_provider(source, "strict.tex", &mut files);
+    loop {
+        match engine.next() {
+            Ok(Some(token)) => assert!(engine.initialization_output_allowed(token.kind)),
+            Ok(None) => panic!("strict mode case should fail: {source}"),
+            Err(error) => return error,
+        }
+    }
+}
+
+#[test]
+fn standalone_last_item_queries_stop_strict_jobs_with_tex_diagnostics() {
+    let cases = [
+        (
+            r"\setbox0=\vbox{\badness}\end",
+            "\\badness",
+            "You can't use `\\badness' in internal vertical mode",
+        ),
+        (
+            r"\setbox0=\hbox{\parshapeindent0}\end",
+            "\\parshapeindent",
+            "You can't use `\\parshapeindent' in restricted horizontal mode",
+        ),
+        (
+            r"\setbox0=\hbox{\dimexpr1pt+2pt}\end",
+            "\\dimexpr",
+            "You can't use `\\dimexpr' in restricted horizontal mode",
+        ),
+        (
+            r"\setbox0=\hbox{\gluestretch\skip0}\end",
+            "\\gluestretch",
+            "You can't use `\\gluestretch' in restricted horizontal mode",
+        ),
+        (
+            r"\setbox0=\vbox{\lastskip}\end",
+            "\\lastskip",
+            "You can't use `\\lastskip' in internal vertical mode",
+        ),
+        (
+            r"\setbox0=\hbox{\lastnodetype}\end",
+            "\\lastnodetype",
+            "You can't use `\\lastnodetype' in restricted horizontal mode",
+        ),
+        (
+            r"\setbox0=\hbox{\inputlineno}\end",
+            "\\inputlineno",
+            "You can't use `\\inputlineno' in restricted horizontal mode",
+        ),
+        (
+            r"\setbox0=\hbox{$\eTeXversion A$}\end",
+            "\\eTeXversion",
+            "You can't use `\\eTeXversion' in math mode",
+        ),
+        (
+            r"\setbox0=\hbox{\currentgrouplevel}\end",
+            "\\currentgrouplevel",
+            "You can't use `\\currentgrouplevel' in restricted horizontal mode",
+        ),
+        (
+            r"\setbox0=\hbox{\pdfrandomseed}\end",
+            "\\pdfrandomseed",
+            "You can't use `\\pdfrandomseed' in restricted horizontal mode",
+        ),
+        (
+            r"\setbox0=\hbox{\pdflastximage}\end",
+            "\\pdflastximage",
+            "You can't use `\\pdflastximage' in restricted horizontal mode",
+        ),
+        (
+            r"\setbox0=\hbox{\fontcharwd\face A}\end",
+            "\\fontcharwd",
+            "You can't use `\\fontcharwd' in restricted horizontal mode",
+        ),
+    ];
+    for (body, token, expected) in cases {
+        let source = format!("{SETUP}{body}");
+        let error = strict_error(&source);
+        assert_eq!(error.message, expected, "{body}");
+        assert_eq!(error.span.start, source.rfind(token).unwrap(), "{body}");
+    }
+}
+
+#[test]
+fn recovered_last_item_queries_report_illegal_modes_and_continue() {
+    let source = format!(
+        "{SETUP}{}",
+        r"\count0=7
+\setbox0=\hbox{\badness\lastskip\inputlineno\message{Q=\the\count0}}\message{W0=\the\wd0}
+\setbox1=\hbox{\lastnodetype\message{Q2=\the\count0}}\message{W1=\the\wd1}
+\end"
+    );
+    let mut files = fonts();
+    let mut engine = TexEngine::initialization_with_provider(&source, "queries.tex", &mut files);
+    engine
+        .enable_error_recovery(TexInteractionMode::Nonstop)
+        .unwrap();
+    finish(&mut engine);
+    assert_eq!(engine.diagnostic_count(), 4);
+    let source_map = engine.take_source_map();
+    assert_eq!(
+        messages(&source_map.warnings),
+        ["Q=7", "W0=0.0pt", "Q2=7", "W1=0.0pt"]
+    );
+    let diagnostics: Vec<&str> = source_map
+        .recovered_errors
+        .iter()
+        .map(|error| {
+            error
+                .diagnostic
+                .message
+                .lines()
+                .next()
+                .expect("diagnostic headline")
+        })
+        .collect();
+    assert_eq!(
+        diagnostics,
+        [
+            "TeX diagnostic: ! You can't use `\\badness' in restricted horizontal mode.",
+            "TeX diagnostic: ! You can't use `\\lastskip' in restricted horizontal mode.",
+            "TeX diagnostic: ! You can't use `\\inputlineno' in restricted horizontal mode.",
+            "TeX diagnostic: ! You can't use `\\lastnodetype' in restricted horizontal mode.",
+        ]
+    );
+}
+
+#[test]
+fn math_primitives_outside_math_follow_tex_missing_shift_and_eqno_diagnostics() {
+    let missing_shift = [
+        (r"\overline{A}", "\\overline"),
+        (r"\underline{A}", "\\underline"),
+        (r"\mathchoice{A}{B}{C}{D}", "\\mathchoice"),
+        (r"\vcenter{\hbox{A}}", "\\vcenter"),
+        (r"\mathord{A}", "\\mathord"),
+        (r"\limits", "\\limits"),
+        (r"\displaystyle A", "\\displaystyle"),
+        (r"A\over B", "\\over"),
+        (r"\left( A", "\\left"),
+        (r"A\right)", "\\right"),
+        (r"\mkern2mu", "\\mkern"),
+        (r"\mskip2mu", "\\mskip"),
+        (r"\nonscript", "\\nonscript"),
+        (r#"\mathaccent"7010 A"#, "\\mathaccent"),
+        (r#"\radical"270370 A"#, "\\radical"),
+        (r#"\delimiter"402300"#, "\\delimiter"),
+        (r#"\mathchar"41"#, "\\mathchar"),
+    ];
+    for (body, token) in missing_shift {
+        let source = format!("{SETUP}\\setbox0=\\hbox{{{body}}}\\end");
+        let error = strict_error(&source);
+        assert_eq!(error.message, "Missing $ inserted", "{body}");
+        assert_eq!(error.span.start, source.rfind(token).unwrap(), "{body}");
+    }
+    let illegal_mode = [
+        (
+            r"\eqno A\end",
+            "\\eqno",
+            "You can't use `\\eqno' in vertical mode",
+        ),
+        (
+            r"\setbox0=\hbox{\eqno A}\end",
+            "\\eqno",
+            "You can't use `\\eqno' in restricted horizontal mode",
+        ),
+        (
+            r"\setbox0=\hbox{\leqno A}\end",
+            "\\leqno",
+            "You can't use `\\leqno' in restricted horizontal mode",
+        ),
+        (
+            r"\setbox0=\hbox{$\eqno A$}\end",
+            "\\eqno",
+            "You can't use `\\eqno' in math mode",
+        ),
+        (
+            r"\setbox0=\hbox{$\leqno A$}\end",
+            "\\leqno",
+            "You can't use `\\leqno' in math mode",
+        ),
+    ];
+    for (body, token, expected) in illegal_mode {
+        let source = format!("{SETUP}{body}");
+        let error = strict_error(&source);
+        assert_eq!(error.message, expected, "{body}");
+        assert_eq!(error.span.start, source.rfind(token).unwrap(), "{body}");
+    }
+}
+
+#[test]
+fn eqno_in_inner_math_recovers_with_illegal_mode_diagnostic() {
+    let source = format!(
+        "{SETUP}{}",
+        r"\setbox0=\hbox{$\eqno A$}\message{W0=\the\wd0}
+\setbox1=\hbox{$\leqno A$}\message{W1=\the\wd1}
+\end"
+    );
+    let mut files = fonts();
+    let mut engine = TexEngine::initialization_with_provider(&source, "eqno.tex", &mut files);
+    engine
+        .enable_error_recovery(TexInteractionMode::Nonstop)
+        .unwrap();
+    finish(&mut engine);
+    assert_eq!(engine.diagnostic_count(), 2);
+    let source_map = engine.take_source_map();
+    assert_eq!(messages(&source_map.warnings), ["W0=5.0pt", "W1=5.0pt"]);
+    let diagnostics: Vec<&str> = source_map
+        .recovered_errors
+        .iter()
+        .map(|error| {
+            error
+                .diagnostic
+                .message
+                .lines()
+                .next()
+                .expect("diagnostic headline")
+        })
+        .collect();
+    assert_eq!(
+        diagnostics,
+        [
+            "TeX diagnostic: ! You can't use `\\eqno' in math mode.",
+            "TeX diagnostic: ! You can't use `\\leqno' in math mode.",
+        ]
+    );
+}
+
+#[test]
+fn remaining_math_and_box_list_strict_diagnostics_match_tex() {
+    let cases = [
+        (
+            r"\setbox0=\hbox{$\limits A$}\end",
+            Some("\\limits"),
+            "Limit controls must follow a math operator",
+        ),
+        (
+            r"\setbox0=\hbox{$\left A$}\end",
+            None,
+            "Missing delimiter (. inserted)",
+        ),
+        (
+            r"\setbox0=\hbox{$A^1^2$}\end",
+            Some("^"),
+            "Double superscript",
+        ),
+        (
+            r"\setbox0=\hbox{$A_1_2$}\end",
+            Some("_"),
+            "Double subscript",
+        ),
+        (
+            r"\setbox0=\hbox{$A\over B\over C$}\end",
+            Some("\\over"),
+            "Ambiguous; you need another { and }",
+        ),
+        (
+            r"\setbox0=\hbox{\dimen0=\prevdepth}\end",
+            Some("\\prevdepth"),
+            "Improper \\prevdepth",
+        ),
+        (
+            r"\setbox0=\vbox{\count0=\spacefactor}\end",
+            Some("\\spacefactor"),
+            "Improper \\spacefactor",
+        ),
+        (
+            r"\setbox0=\hbox{\hrule width5pt}\end",
+            Some("\\hrule"),
+            "You can't use `\\hrule' here except with leaders",
+        ),
+        (
+            r"\setbox0=\hbox{\vskip2pt}\end",
+            Some("\\vskip"),
+            "Missing } inserted",
+        ),
+        (
+            r"\setbox0=\hbox{\unvbox9}\end",
+            Some("\\unvbox"),
+            "Missing } inserted",
+        ),
+        (
+            r"\setbox0=\hbox{\leaders\hbox{A}\vskip2pt}\end",
+            Some("\\vskip"),
+            "Leaders not followed by proper glue",
+        ),
+        (
+            r"\setbox1=\hbox{A}\vsplit1 to 5pt\end",
+            Some("\\vsplit"),
+            "\\vsplit needs a \\vbox",
+        ),
+        (
+            r"\setbox1=\hbox{A}\setbox0=\hbox{$\unhbox1$}\end",
+            Some("\\unhbox"),
+            "Incompatible list can't be unboxed",
+        ),
+        (
+            r"\lastbox\end",
+            Some("\\lastbox"),
+            "You can't use `\\lastbox' in vertical mode",
+        ),
+        (
+            r"\unkern\end",
+            Some("\\unkern"),
+            "You can't use `\\unkern' in vertical mode",
+        ),
+        (
+            r"\unpenalty\end",
+            Some("\\unpenalty"),
+            "You can't use `\\unpenalty' in vertical mode",
+        ),
+        (
+            r"\setlanguage1\end",
+            Some("\\setlanguage"),
+            "You can't use `\\setlanguage' in vertical mode",
+        ),
+    ];
+    for (body, token, expected) in cases {
+        let source = format!("{SETUP}\\catcode94=7 \\catcode95=8{body}");
+        let error = strict_error(&source);
+        assert_eq!(error.message, expected, "{body}");
+        if let Some(token) = token {
+            assert_eq!(error.span.start, source.rfind(token).unwrap(), "{body}");
+        }
+    }
+}
+
+#[test]
+fn strict_source_typesetting_uses_tex_math_shift_and_display_errors() {
+    let source = format!("{SETUP}{}", r"\overline{A}\end");
+    let mut files = fonts();
+    let mut engine = TexEngine::initialization_with_provider(&source, "outer-math.tex", &mut files);
+    engine.enable_source_typesetting().unwrap();
+    let error = loop {
+        match engine.next() {
+            Ok(Some(token)) => assert!(engine.initialization_output_allowed(token.kind)),
+            Ok(None) => panic!("outer math primitive should fail strictly"),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(error.message, "Missing $ inserted");
+    assert_eq!(error.span.start, source.rfind("\\overline").unwrap());
+
+    let source = format!(
+        "{SETUP}{}",
+        r"\shipout\vbox{\hsize=100pt \noindent $$A$\par}\end"
+    );
+    let mut files = fonts();
+    let mut engine =
+        TexEngine::initialization_with_provider(&source, "display-shift.tex", &mut files);
+    engine.enable_source_typesetting().unwrap();
+    let error = loop {
+        match engine.next() {
+            Ok(Some(token)) => assert!(engine.initialization_output_allowed(token.kind)),
+            Ok(None) => panic!("single closing display shift should fail strictly"),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(error.message, "Display math should end with $$");
+    assert_eq!(error.span.start, source.rfind("$$A$").unwrap() + 4);
+}
+
 #[test]
 fn invalid_modes_still_stop_strict_jobs_with_tex_diagnostics() {
     let cases = [

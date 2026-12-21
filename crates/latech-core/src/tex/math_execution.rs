@@ -400,36 +400,37 @@ impl TexEngine<'_> {
         use super::characters::Command as CharacterCommand;
 
         if !self.in_source_math() {
-            if let Some(recovery) = self.runtime.active_error_recovery() {
-                let primitive = (!frozen)
-                    .then(|| self.primitive_meaning(token.kind))
-                    .flatten();
-                if matches!(primitive, Some(Primitive::Math(Command::Eqno(_)))) {
-                    self.box_execution_boundary(token.origin)?;
-                    self.report_illegal_mode(token, recovery)?;
-                    return Ok(true);
-                }
-                // Outside source typesetting, tokens belong to the caller
-                // (e.g. expansion or article math), not to a TeX paragraph.
-                if (self.typesets_paragraphs_here() || self.in_box_builder())
-                    && (matches!(
-                        token.kind,
-                        TexTokenKind::Character(_, CatCode::Superscript | CatCode::Subscript)
-                    ) || matches!(
-                        primitive,
-                        Some(
-                            Primitive::Math(_)
-                                | Primitive::Character(
-                                    CharacterCommand::Mathchar
-                                        | CharacterCommand::Mathaccent
-                                        | CharacterCommand::Delimiter
-                                        | CharacterCommand::Radical
-                                )
-                        )
-                    ) || self.math_character_meaning(token.kind).is_some())
-                {
-                    return self.insert_math_shift(token, recovery);
-                }
+            let primitive = (!frozen)
+                .then(|| self.primitive_meaning(token.kind))
+                .flatten();
+            if matches!(primitive, Some(Primitive::Math(Command::Eqno(_)))) {
+                self.box_execution_boundary(token.origin)?;
+                self.report_illegal_mode_or_error(token)?;
+                return Ok(true);
+            }
+            // Outside source typesetting, tokens belong to the caller
+            // (e.g., expansion or article math), not to a TeX paragraph.
+            if (self.typesets_paragraphs_here() || self.in_box_builder())
+                && (matches!(
+                    token.kind,
+                    TexTokenKind::Character(_, CatCode::Superscript | CatCode::Subscript)
+                ) || matches!(
+                    primitive,
+                    Some(
+                        Primitive::Math(_)
+                            | Primitive::Character(
+                                CharacterCommand::Mathchar
+                                    | CharacterCommand::Mathaccent
+                                    | CharacterCommand::Delimiter
+                                    | CharacterCommand::Radical
+                            )
+                    )
+                ) || self.math_character_meaning(token.kind).is_some())
+            {
+                let Some(recovery) = self.runtime.active_error_recovery() else {
+                    return Err(self.source_map.error(token.origin, "Missing $ inserted"));
+                };
+                return self.insert_math_shift(token, recovery);
             }
             if matches!(token.kind, TexTokenKind::Character(_, CatCode::MathShift))
                 && self
@@ -558,7 +559,7 @@ impl TexEngine<'_> {
                 {
                     return Ok(true);
                 }
-                self.execute_math_command(command, token.origin)?;
+                self.execute_math_command(command, token)?;
                 Ok(true)
             }
             Some(Primitive::Box(BoxCommand::Indent)) => {
@@ -571,11 +572,7 @@ impl TexEngine<'_> {
                 Ok(true)
             }
             Some(Primitive::Box(BoxCommand::Setlanguage)) => {
-                let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
-                    self.source_map
-                        .error(token.origin, "setlanguage is unavailable in math mode")
-                })?;
-                self.report_illegal_mode(token, recovery)?;
+                self.report_illegal_mode_or_error(token)?;
                 Ok(true)
             }
             Some(Primitive::Box(BoxCommand::Noboundary)) => Ok(true),
@@ -879,12 +876,15 @@ impl TexEngine<'_> {
         Ok(true)
     }
 
-    fn start_equation_number(&mut self, left: bool, origin: Origin) -> Result<(), CompileError> {
-        if !self.in_outer_display_math()
-            || self
-                .groups
-                .last()
-                .is_none_or(|group| group.kind != GroupKind::MathShift)
+    fn start_equation_number(&mut self, left: bool, token: TexToken) -> Result<(), CompileError> {
+        let origin = token.origin;
+        if !self.in_outer_display_math() {
+            return self.report_illegal_mode_or_error(token);
+        }
+        if self
+            .groups
+            .last()
+            .is_none_or(|group| group.kind != GroupKind::MathShift)
         {
             return Err(self.source_map.error(
                 origin,
@@ -939,7 +939,7 @@ impl TexEngine<'_> {
     ) -> Result<(), CompileError> {
         let (token, _) = self.next_expanded_token()?.ok_or_else(|| {
             self.source_map
-                .error(origin, "display math must end with two math shifts")
+                .error(origin, "Display math should end with $$")
         })?;
         if !self.raw_noexpand
             && matches!(token.kind, TexTokenKind::Character(_, CatCode::MathShift))
@@ -953,7 +953,7 @@ impl TexEngine<'_> {
         }
         Err(self
             .source_map
-            .error(token.origin, "display math must end with two math shifts"))
+            .error(token.origin, "Display math should end with $$"))
     }
 
     fn blank_math_noad(&mut self, class: MathClass, origin: Origin) -> Result<usize, CompileError> {
@@ -1146,16 +1146,20 @@ impl TexEngine<'_> {
         };
         let mut target = Target { index, slot };
         if !matches!(self.math_field_mut(target), MathField::Empty) {
-            let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
-                self.source_map
-                    .error(origin, "double math superscript or subscript")
-            })?;
-            target.index = self.blank_math_noad(MathClass::Ord, origin)?;
             let error = match slot {
                 Slot::Superscript => MathError::DoubleSuperscript,
                 Slot::Subscript => MathError::DoubleSubscript,
                 Slot::Nucleus => unreachable!("script slot"),
             };
+            let Some(recovery) = self.runtime.active_error_recovery() else {
+                let message = match error {
+                    MathError::DoubleSuperscript => "Double superscript",
+                    MathError::DoubleSubscript => "Double subscript",
+                    _ => unreachable!("script slot"),
+                };
+                return Err(self.source_map.error(origin, message));
+            };
+            target.index = self.blank_math_noad(MathClass::Ord, origin)?;
             self.report_math_error(error, recovery, origin)?;
         }
         self.scan_math_field(target, origin)
@@ -1641,10 +1645,9 @@ impl TexEngine<'_> {
             if let Some(recovery) = self.runtime.active_error_recovery() {
                 return self.report_math_error(MathError::AmbiguousFraction, recovery, origin);
             }
-            return Err(self.source_map.error(
-                origin,
-                "ambiguous math fraction; use another pair of braces",
-            ));
+            return Err(self
+                .source_map
+                .error(origin, "Ambiguous; you need another { and }"));
         }
         let fraction = self
             .math
@@ -1718,15 +1721,9 @@ impl TexEngine<'_> {
                     self.report_math_error(MathError::MissingDelimiter, recovery, token.origin)?;
                     return Ok(MathDelimiter::NULL.with_origin(token.origin));
                 }
-                let message = match token.kind {
-                    TexTokenKind::Character(_, CatCode::Letter | CatCode::Other) => {
-                        "missing math delimiter; the character's delcode is negative"
-                    }
-                    _ => {
-                        "missing math delimiter; expected a character with nonnegative delcode or delimiter primitive"
-                    }
-                };
-                return Err(self.source_map.error(token.origin, message));
+                return Err(self
+                    .source_map
+                    .error(token.origin, "Missing delimiter (. inserted)"));
             }
             return Ok(MathDelimiter::from_code(value as u32).with_origin(token.origin));
         }
@@ -1809,8 +1806,9 @@ impl TexEngine<'_> {
     fn execute_math_command(
         &mut self,
         command: Command,
-        origin: Origin,
+        token: TexToken,
     ) -> Result<(), CompileError> {
+        let origin = token.origin;
         match command {
             Command::Choice => self.start_math_choice(origin)?,
             Command::Overline => {
@@ -1855,7 +1853,7 @@ impl TexEngine<'_> {
                     origin,
                 )?;
             }
-            Command::Eqno(left) => self.start_equation_number(left, origin)?,
+            Command::Eqno(left) => self.start_equation_number(left, token)?,
             Command::Fence(side) => self.execute_math_fence(side, origin)?,
             Command::Class(class) => {
                 let index = self.blank_math_noad(class, origin)?;
@@ -1881,10 +1879,9 @@ impl TexEngine<'_> {
                             origin,
                         );
                     }
-                    return Err(self.source_map.error(
-                        origin,
-                        "math limit controls must immediately follow an operator noad",
-                    ));
+                    return Err(self
+                        .source_map
+                        .error(origin, "Limit controls must follow a math operator"));
                 };
                 *limits = setting;
             }

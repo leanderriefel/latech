@@ -1513,27 +1513,22 @@ impl TexEngine<'_> {
         }
     }
 
-    pub(super) fn improper_auxiliary(
-        &self,
-        token: TexToken,
-    ) -> Option<(&'static str, ErrorRecovery)> {
-        let name = self.improper_auxiliary_name(token)?;
-        let recovery = self.runtime.active_error_recovery()?;
-        Some((name, recovery))
-    }
-
     /// TeX substitutes an integer zero for \the and \showthe, but a
     /// dimension of zero for numeric scans, so no extra unit is read.
     pub(super) fn recover_improper_auxiliary(
         &mut self,
         token: TexToken,
     ) -> Result<bool, CompileError> {
-        let Some((name, recovery)) = self.improper_auxiliary(token) else {
+        let Some(name) = self.improper_auxiliary_name(token) else {
             return Ok(false);
+        };
+        let message = format!("Improper {}{name}", self.escape_prefix());
+        let Some(recovery) = self.runtime.active_error_recovery() else {
+            return Err(self.source_map.error(token.origin, message));
         };
         self.report_recovered_error(
             RecoverableError::BuiltIn {
-                message: format!("Improper {}{name}", self.escape_prefix()),
+                message,
                 help: concat!(
                     "You can refer to \\spacefactor only in horizontal mode;\n",
                     "you can refer to \\prevdepth only in vertical mode; and\n",
@@ -1659,14 +1654,17 @@ impl TexEngine<'_> {
         )
     }
 
-    pub(super) fn report_restricted_hrule(
-        &mut self,
-        recovery: ErrorRecovery,
-        origin: Origin,
-    ) -> Result<(), CompileError> {
+    pub(super) fn report_restricted_hrule(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let message = format!(
+            "You can't use `{}hrule' here except with leaders",
+            self.escape_prefix()
+        );
+        let Some(recovery) = self.runtime.active_error_recovery() else {
+            return Err(self.source_map.error(origin, message));
+        };
         self.report_recovered_error(
             RecoverableError::BuiltIn {
-                message: format!("You can't use `{}hrule' here except with leaders", self.escape_prefix()),
+                message,
                 help: "To put a horizontal rule in an hbox or an alignment,\nyou should use \\leaders or \\hrulefill (see The TeXbook).",
             },
             recovery,
@@ -1815,7 +1813,7 @@ impl TexEngine<'_> {
         let (message, fail_fast, help) = match error {
             VsplitError::MissingTo => (
                 "Missing `to' inserted".into(),
-                "vsplit requires the keyword to",
+                "vsplit requires the keyword to".to_owned(),
                 concat!(
                     "I'm working on `\\vsplit<box number> to <dimen>';\n",
                     "will look for the <dimen> next.",
@@ -1825,7 +1823,7 @@ impl TexEngine<'_> {
                 let escape = self.escape_prefix();
                 (
                     format!("{escape}vsplit needs a {escape}vbox"),
-                    "vsplit needs a vertical TeX box",
+                    format!("{escape}vsplit needs a {escape}vbox"),
                     concat!(
                         "The box you are trying to split is an \\hbox.\n",
                         "I can't split such a box, so I'll leave it alone.",
@@ -1849,7 +1847,7 @@ impl TexEngine<'_> {
                 }
                 (
                     message.into(),
-                    "infinite glue shrinkage found in box being split",
+                    "infinite glue shrinkage found in box being split".to_owned(),
                     concat!(
                         "The box you are \\vsplitting contains some infinitely\n",
                         "shrinkable glue, e.g., `\\vss' or `\\vskip 0pt minus 1fil'.\n",
@@ -1875,12 +1873,8 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
-            let message = if self.in_source_math() {
-                "a nonvoid box cannot be unpacked in TeX math mode"
-            } else {
-                "cannot unpack a box into a list of the other axis"
-            };
-            self.source_map.error(origin, message)
+            self.source_map
+                .error(origin, "Incompatible list can't be unboxed")
         })?;
         self.report_recovered_error(
             RecoverableError::BuiltIn {
@@ -1908,12 +1902,29 @@ impl TexEngine<'_> {
             .active_error_recovery()
             .filter(|_| !self.runtime.native_bootstrap)
         else {
-            let message = if command == lastbox {
-                "lastbox requires an active restricted list"
-            } else {
-                "cannot remove a node already passed to the outer TeX page builder"
+            if self.runtime.native_bootstrap {
+                let message = if command == lastbox {
+                    "lastbox requires an active restricted list"
+                } else {
+                    "cannot remove a node already passed to the outer TeX page builder"
+                };
+                return Err(self.source_map.error(origin, message));
+            }
+            let name = match command {
+                Primitive::Page(Unskip) => "unskip",
+                Primitive::Page(Unkern) => "unkern",
+                Primitive::Page(Unpenalty) => "unpenalty",
+                Primitive::Box(super::boxes::Command::Lastbox) => "lastbox",
+                _ => unreachable!("outer vertical list removal"),
             };
-            return Err(self.source_map.error(origin, message));
+            return Err(self.source_map.error(
+                origin,
+                format!(
+                    "You can't use `{}{name}' in {} mode",
+                    self.escape_prefix(),
+                    self.semantic_mode().name()
+                ),
+            ));
         };
         macro_rules! help {
             ($line:literal) => {
@@ -1949,16 +1960,14 @@ impl TexEngine<'_> {
     }
 
     pub(super) fn recover_improper_leaders(&mut self, token: TexToken) -> Result<(), CompileError> {
-        let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
-            self.source_map.error(
-                token.origin,
-                "leaders not followed by proper glue for the active TeX mode",
-            )
-        })?;
+        let message = "Leaders not followed by proper glue";
+        let Some(recovery) = self.runtime.active_error_recovery() else {
+            return Err(self.source_map.error(token.origin, message));
+        };
         self.unread(token);
         self.report_recovered_error(
             RecoverableError::BuiltIn {
-                message: "Leaders not followed by proper glue".into(),
+                message: message.into(),
                 help: concat!(
                     "You should say `\\leaders <box or rule><hskip or vskip>'.\n",
                     "I found the <box or rule>, but there's no suitable\n",

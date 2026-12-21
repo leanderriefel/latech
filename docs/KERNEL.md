@@ -469,14 +469,19 @@ character code of `0` (48) and replays the offending token.
 `\the` and `\showthe`
 consume an invalid operand and use zero after reporting the error. For stretch
 or shrink above `filll`, the engine reports each excess `l` and uses `filll`. A
-standalone `\badness`, `\inputlineno`, `\lastpenalty`, `\lastkern`, `\lastskip`,
-`\lastnodetype`, `\eTeXversion`, `\currentgrouplevel`, `\currentgrouptype`,
-`\currentiflevel`, `\currentiftype`, `\currentifbranch`, `\pdfrandomseed`,
-`\pdfshellescape`, `\pdflastximage`, or another PDF-last query reports the
-current mode through TeX's illegal-mode diagnostic and execution continues. In
-source math lists the same diagnostic discards only the query and resumes the
-formula; `\the`, `\number`, and `\showthe` still read these values. In source
-jobs, an out-of-range stream index in
+standalone `\badness`, `\parshapeindent`, `\parshapelength`, `\parshapedimen`,
+`\inputlineno`, `\lastpenalty`, `\lastkern`, `\lastskip`, `\lastnodetype`,
+`\eTeXversion`, `\currentgrouplevel`, `\currentgrouptype`, `\currentiflevel`,
+`\currentiftype`, `\currentifbranch`, `\pdfrandomseed`, `\pdfshellescape`,
+`\pdflastximage`, another PDF-last query, expression primitive (`\numexpr`,
+`\dimexpr`, `\glueexpr`, `\muexpr`), or glue/font query (`\gluestretch`,
+`\glueshrink`, `\gluestretchorder`, `\glueshrinkorder`, `\mutoglue`,
+`\gluetomu`, `\fontcharwd`, `\fontcharht`, `\fontchardp`, `\fontcharic`)
+reports the current mode through TeX's illegal-mode diagnostic. Recovery
+continues after the diagnostic; strict jobs stop with the same canonical
+message. In source math lists the same diagnostic discards only the query and
+resumes the formula; `\the`, `\number`, and `\showthe` still read these values.
+In source jobs, an out-of-range stream index in
 `\openin`, `\closein`, `\openout`, or `\ifeof` reports an error and uses stream
 zero. For `\insert`, recovery uses class zero when the class is missing,
 outside 0 through 255, or reserved for the output box (255). Each case
@@ -511,7 +516,15 @@ without scanning its operands or arguments, so the remaining input executes
 normally. Strict jobs stop with that diagnostic. `\prevdepth`, `\spacefactor`
 and inner-math `\lastbox` use the same canonical strict and recovered mode
 diagnostics; `\valign` in math keeps its missing-math-shift recovery and uses
-the canonical strict error.
+the canonical strict error. `\setlanguage` requires horizontal mode in both
+strict and recovered jobs. Reading `\prevdepth` or `\spacefactor` in an
+improper mode reports `Improper \prevdepth` or `Improper \spacefactor` in both
+modes, substituting zero only on recovery. Vertical commands in restricted
+horizontal boxes insert the missing closing brace during recovery and report
+`Missing } inserted` in strict jobs, except for `\hrule`'s leaders diagnostic.
+Improper leader glue, `\vsplit` of a horizontal box, incompatible unboxing in
+math, and outer-page `\lastbox`, `\unskip`, `\unkern`, or `\unpenalty` removals
+use their canonical TeX messages in strict jobs as well as recovered ones.
 
 The page builder reports a horizontal box in an insertion class and
 discards it. It reports infinite shrink on an insertion class's `\skip` and
@@ -721,10 +734,20 @@ math and after discarding the query continue the formula without adding a math
 node. `\shipout` inside a source math list scans and ships its box through the
 normal shipout path without adding a math node. Destructive operands consume the box
 register, copies preserve it, and a constructed box body temporarily suspends
-the math nest before the formula resumes. Other mode-sensitive math commands
-retain their TeX diagnostics; inner-math `\halign` reports its illegal-mode
-error and discards the primitive, while remaining box/list operations and
-unrestricted page building still have explicit gaps.
+the math nest before the formula resumes. Outside source math, math-only
+primitives and encoded math commands (`\overline`, `\underline`, `\mathchoice`,
+`\vcenter`, atom classes, styles, fraction and limit controls,
+`\left`/`\right`/`\middle`, `\mkern`/`\mskip`, `\nonscript`, `\mathaccent`,
+`\radical`, `\delimiter`, `\mathchar`, and superscript/subscript scans) follow
+TeX's missing-math-shift path: recovery inserts `$` and replays the command,
+while strict jobs stop on `Missing $ inserted`. `\eqno` and `\leqno` outside
+math and in inner math report TeX's illegal-mode diagnostic in both modes;
+recovery discards the primitive and continues. Strict source math also uses
+TeX's canonical messages for misplaced limit controls, missing delimiters,
+double scripts, ambiguous fractions, and a missing second display shift. Other
+mode-sensitive math commands retain their TeX diagnostics; inner-math `\halign`
+reports its illegal-mode error and discards the primitive, while remaining
+box/list operations and unrestricted page building still have explicit gaps.
 
 `ShippedPage::display_list` returns bounded positioned `ShippedItem` values for
 glyphs, rules and specials, retaining font identities, ligature components and

@@ -288,7 +288,7 @@ fn invalid_setlanguage_still_stops_strict_jobs() {
             Err(error) => break error,
         }
     };
-    assert_eq!(error.message, "setlanguage is unavailable in math mode");
+    assert_eq!(error.message, "You can't use `\\setlanguage' in math mode");
     assert_eq!(error.span.start, source.rfind("\\setlanguage").unwrap());
 }
 
@@ -424,9 +424,6 @@ fn read_only_runtime_query_in_math_still_stops_strict_jobs() {
             Err(error) => break error,
         }
     };
-    assert_eq!(
-        error.message,
-        "read-only runtime quantity is unavailable in math mode"
-    );
+    assert_eq!(error.message, "You can't use `\\eTeXversion' in math mode");
     assert_eq!(error.span.start, source.rfind("\\eTeXversion").unwrap());
 }

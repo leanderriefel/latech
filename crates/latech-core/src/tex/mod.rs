@@ -1638,10 +1638,14 @@ impl<'a> TexEngine<'a> {
             let typesets = self.typesets_paragraphs_here();
             let in_math = self.in_source_math();
             let in_list = typesets || self.in_box_builder() || in_math;
+            if matches!(action, Dispatch::Primitive(p) if p.is_last_item_query()) {
+                self.box_execution_boundary(token.origin)?;
+                self.report_illegal_mode_or_error(token)?;
+                continue;
+            }
             if let Some(recovery) = self.runtime.active_error_recovery()
-                && (matches!(action, Dispatch::Primitive(p) if p.is_last_item_query())
-                    || (in_list
-                        && matches!(token.kind, TexTokenKind::Character(_, CatCode::Parameter))))
+                && in_list
+                && matches!(token.kind, TexTokenKind::Character(_, CatCode::Parameter))
             {
                 self.box_execution_boundary(token.origin)?;
                 self.report_illegal_mode(token, recovery)?;
