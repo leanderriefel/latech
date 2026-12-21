@@ -428,10 +428,15 @@ rejected before the predicate runs.
   `\def\u{\url}\u{a%c` + newline + `b}` renders the URL `a%c b`, including
   multiple newlines, no trailing newline, nested braces, `\let` aliases, and
   nested macro aliases; `\href` first arguments and `\includegraphics` sources
-  follow the same rule. When the alias appears inside an argument KaTeX scans
-  as raw tokens, the enclosing scan still removes comments before the alias
-  expands, matching KaTeX. Comments are also removed before a following
-  control word in pre-scanned command arguments, so
+  follow the same rule. Unbraced arguments after a macro alias also keep the
+  control-word boundary, including `\def\i{\includegraphics}\i x`,
+  `\let\i=\includegraphics\i a`, `\edef\i{\includegraphics}\i b`,
+  parameterized bodies such as `\def\i#1{\includegraphics#1}\i x`, optional
+  bracket forms such as `\def\i{\includegraphics}\i[width=2em]x`, and
+  comment- or newline-separated forms. When the alias appears inside an
+  argument KaTeX scans as raw tokens, the enclosing scan still removes comments
+  before the alias expands, matching KaTeX. Comments are also removed before a
+  following control word in pre-scanned command arguments, so
   `\frac{\url%c` + newline + `\alpha}{2}`, `\text{\url%c` + newline + `\alpha}`,
   and `\boxed{\url%c` + newline + `\alpha}` render the URL `\alpha` across
   fractions, indexed radicals, fonts, operators, colors, stacks, and styled
@@ -1457,10 +1462,11 @@ URL `mtext` nodes now merge across math, text, and macro-expanded forms.
 Unbraced size arguments now follow spacing-macro expansion and shared
 lookahead in `\raisebox`, `\rule`, `\kern`, `\hspace`, and `\above`, including
 macro bodies such as `\def\a{1pt\,}\raisebox\a\a{x}`. Leading comment
-whitespace at the start of macro parameters, some unbraced `\includegraphics`
-URL forms, and other arbitrary expansion interactions beyond the documented
-controls remain outside the documented subset. Native MathML spacing and
-glyph metrics can vary by browser and installed math fonts.
+whitespace at the start of macro parameters, the frozen standalone literal `.`
+markup difference after unbraced `\includegraphics` aliases such as
+`\def\i{\includegraphics}\i a.png`, and other arbitrary expansion interactions
+beyond the documented controls remain outside the documented subset. Native
+MathML spacing and glyph metrics can vary by browser and installed math fonts.
 
 ## Feature checks
 

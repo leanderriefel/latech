@@ -5285,7 +5285,8 @@ class MacroExpander {
       if (positions) {
         for (let i = 0; i < emitted.length; i++) positions.push(token.position + i);
       }
-      afterWord = rawTail === null && backslash &&
+      // An empty raw command tail still ends in its control word.
+      afterWord = (rawTail === null || rawTail === "") && backslash &&
         (isControlWordLetter(value.charCodeAt(1)) || emitted === "\\nobreakspace") &&
         !(value.startsWith("\\verb") && !isControlWordLetter(value.charCodeAt(5)));
       if (value !== " ") previousToken = value;

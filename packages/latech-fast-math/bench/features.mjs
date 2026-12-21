@@ -4405,6 +4405,81 @@ expectMath("\\def\\h{\\href}\\h{a%c\nb}{x}",
   '<mi href="a%c b">x</mi>', TRUST_OPTIONS);
 expectMath("\\def\\i{\\includegraphics}\\i{a%c\nb.png}",
   '<mglyph alt="a%c b" height="0.9em" src="a%c b.png"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\def\i{\includegraphics}\i x`,
+  '<mglyph alt="" height="0.9em" src="x"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\def\i{\includegraphics}\i x y`,
+  '<mglyph alt="" height="0.9em" src="x"></mglyph><mi>y</mi>', TRUST_OPTIONS);
+expectMath(String.raw`\def\i{\includegraphics}\i b`,
+  '<mglyph alt="" height="0.9em" src="b"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\let\i=\includegraphics\i a`,
+  '<mglyph alt="" height="0.9em" src="a"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\edef\i{\includegraphics}\i b`,
+  '<mglyph alt="" height="0.9em" src="b"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\gdef\i{\includegraphics}\i b`,
+  '<mglyph alt="" height="0.9em" src="b"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\xdef\i{\includegraphics}\i b`,
+  '<mglyph alt="" height="0.9em" src="b"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\renewcommand{\i}{\includegraphics}\i b`,
+  '<mglyph alt="" height="0.9em" src="b"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\def\a{x}\includegraphics y`,
+  '<mglyph alt="" height="0.9em" src="y"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\newcommand{\a}{x}\includegraphics b`,
+  '<mglyph alt="" height="0.9em" src="b"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\def\v{\includegraphics}\def\i{\v}\i x`,
+  '<mglyph alt="" height="0.9em" src="x"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\def\i{\includegraphics }\i a`,
+  '<mglyph alt="" height="0.9em" src="a"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\def\i{ \includegraphics}\i a`,
+  '<mglyph alt="" height="0.9em" src="a"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\def\v{\includegraphics}\def\i{ \v }\i a`,
+  '<mglyph alt="" height="0.9em" src="a"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\def\i#1{\includegraphics#1}\i x`,
+  '<mglyph alt="" height="0.9em" src="x"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\def\i#1{\includegraphics #1}\i b`,
+  '<mglyph alt="" height="0.9em" src="b"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\def\i#1{\includegraphics#1}\i{x}`,
+  '<mglyph alt="" height="0.9em" src="x"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\def\i#1{\includegraphics{#1}}\i a`,
+  '<mglyph alt="" height="0.9em" src="a"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\def\i#1[#2]{\includegraphics[width=#2]#1}\i x[2em]`,
+  '<mglyph alt="" height="0.9em" width="2em" src="x"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\def\i{\includegraphics}\i[width=2em]x`,
+  '<mglyph alt="" height="0.9em" width="2em" src="x"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\def\i{\includegraphics}\i[width=2em] x`,
+  '<mglyph alt="" height="0.9em" width="2em" src="x"></mglyph>', TRUST_OPTIONS);
+expectMath("\\def\\i{\\includegraphics}\\i%c\nx",
+  '<mglyph alt="" height="0.9em" src="x"></mglyph>', TRUST_OPTIONS);
+expectMath("\\def\\i{\\includegraphics}\\i%c\n x",
+  '<mglyph alt="" height="0.9em" src="x"></mglyph>', TRUST_OPTIONS);
+expectMath("\\def\\i{\\includegraphics}\\i%c\r\nx",
+  '<mglyph alt="" height="0.9em" src="x"></mglyph>', TRUST_OPTIONS);
+expectMath("\\def\\i{\\includegraphics}\\i\nx",
+  '<mglyph alt="" height="0.9em" src="x"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\def\i{\includegraphics}\i  x`,
+  '<mglyph alt="" height="0.9em" src="x"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\def\i{\includegraphics}\i{x}\i y`,
+  '<mglyph alt="" height="0.9em" src="x"></mglyph>' +
+  '<mglyph alt="" height="0.9em" src="y"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\def\i{\includegraphics}\i x\i y`,
+  '<mglyph alt="" height="0.9em" src="x"></mglyph>' +
+  '<mglyph alt="" height="0.9em" src="y"></mglyph>', TRUST_OPTIONS);
+expectMath(String.raw`\def\i{\includegraphics}\i x^2`,
+  '<msup><mglyph alt="" height="0.9em" src="x"></mglyph><mn>2</mn></msup>', TRUST_OPTIONS);
+expectMath(String.raw`\def\i{\includegraphics}\i x + y`,
+  '<mglyph alt="" height="0.9em" src="x"></mglyph><mo>+</mo><mi>y</mi>', TRUST_OPTIONS);
+expectMath(String.raw`\def\i{\includegraphics}\i x`,
+  '<mstyle mathcolor="#cc0000"><mtext>\\includegraphics</mtext></mstyle>');
+// The frozen standalone literal-dot markup remains <mo> for differential compatibility.
+expectMath(String.raw`\def\i{\includegraphics}\i a.png`,
+  '<mglyph alt="" height="0.9em" src="a"></mglyph>' +
+  '<mo lspace="0" rspace="0">.</mo><mi>p</mi><mi>n</mi><mi>g</mi>', TRUST_OPTIONS);
+expectMath(String.raw`\def\i{\includegraphics}\i{x}.png`,
+  '<mglyph alt="" height="0.9em" src="x"></mglyph>' +
+  '<mo lspace="0" rspace="0">.</mo><mi>p</mi><mi>n</mi><mi>g</mi>', TRUST_OPTIONS);
+expectError(String.raw`\def\i{\includegraphics}\i`,
+  "Incomplete macro or argument", 26, TRUST_OPTIONS);
+expectError(String.raw`\text{\def\i{\includegraphics}\i x}`,
+  "Unsupported text command \\includegraphics", 13, TRUST_OPTIONS);
 expectMath("\\def\\u{\\url{a%c\nb}}\\u",
   '<mtext mathvariant="monospace" href="ab">ab</mtext>', TRUST_OPTIONS);
 expectMath("\\def\\u{\\url{a%c\n b}}\\u",
@@ -10909,6 +10984,113 @@ const unbracedUrlArgumentRenderParityCases = [];
   }
 }
 
+const unbracedIncludeGraphicsAliasRenderParityCases = [];
+{
+  const definitions = [
+    "\\def\\i{\\includegraphics}", "\\def\\i{\\includegraphics }",
+    "\\def\\i{ \\includegraphics}", "\\gdef\\i{\\includegraphics}",
+    "\\edef\\i{\\includegraphics}", "\\xdef\\i{\\includegraphics}",
+    "\\let\\i=\\includegraphics", "\\renewcommand{\\i}{\\includegraphics}",
+    "\\def\\v{\\includegraphics}\\def\\i{\\v}",
+    "\\def\\v{\\includegraphics}\\def\\i{ \\v }",
+  ];
+  const gaps = [" ", "  ", "\t", "\n", "\r\n", "%c\n", "%c\n ", "%c\r\n", "%c\n\t"];
+  const args = ["x", "{x}", "\\alpha", "1", "[width=2em]x"];
+  for (const definition of definitions) {
+    for (const gap of gaps) {
+      for (const arg of args) {
+        unbracedIncludeGraphicsAliasRenderParityCases.push(definition + "\\i" + gap + arg);
+      }
+    }
+  }
+  const callArgs = ["x", "{x}", "\\alpha", "1"];
+  const wrappers = [
+    (s) => `{${s}}`, (s) => `\\frac{${s}}{2}`, (s) => `\\boxed{${s}}`,
+    (s) => `\\sqrt{${s}}`, (s) => `\\left(${s}\\right)`, (s) => `\\operatorname{${s}}`,
+    (s) => `x^{${s}}`,
+  ];
+  for (const definition of definitions) {
+    for (const arg of callArgs) {
+      for (const wrap of wrappers) {
+        unbracedIncludeGraphicsAliasRenderParityCases.push(wrap(definition + "\\i " + arg));
+      }
+    }
+  }
+  for (const source of [
+    "\\newcommand{\\img}{\\includegraphics}\\img x",
+    "\\providecommand{\\img}{\\includegraphics}\\img x",
+    "\\def\\i#1{\\includegraphics#1}\\i x",
+    "\\def\\i#1{\\includegraphics#1}\\i{x}",
+    "\\def\\i#1{\\includegraphics#1}\\i \\alpha",
+    "\\def\\i#1{\\includegraphics #1}\\i b",
+    "\\def\\i#1{\\includegraphics #1}\\i{b}",
+    "\\def\\i#1{\\includegraphics{#1}}\\i a",
+    "\\def\\i#1{\\includegraphics{#1}}\\i{ab}",
+    "\\def\\i#1{\\includegraphics{#1}}\\i{a%c\nb}",
+    "\\def\\i#1[#2]{\\includegraphics[width=#2]#1}\\i x[2em]",
+    "\\def\\i#1[#2]{\\includegraphics[width=#2]#1}\\i x[2em] y",
+    "\\def\\i#1{\\includegraphics[width=2em]#1}\\i x",
+    "\\def\\i#1{\\includegraphics[width=2em]#1}\\i{x}",
+    "\\def\\i#1#2{\\includegraphics#1#2}\\i x y",
+    "\\def\\i#1{\\includegraphics#1}\\i%c\nx",
+    "\\def\\i#1{\\includegraphics#1}\\i%c\n x",
+    "\\def\\i{\\includegraphics}\\i{x}\\i y",
+    "\\def\\i{\\includegraphics}\\i x\\i y",
+    "\\def\\i{\\includegraphics}\\i x + y",
+    "\\def\\i{\\includegraphics}\\i x^2",
+    "\\def\\i{\\includegraphics}\\i{x}^2",
+    "\\def\\i{\\includegraphics}\\i\\alpha x",
+    "\\def\\i{\\includegraphics}\\i\\alpha",
+    "\\def\\i{\\includegraphics}\\i~ x",
+    "\\def\\a{x}\\def\\i{\\includegraphics}\\i\\a y",
+    "\\def\\i{\\includegraphics}\\i\\,x",
+    "\\def\\i{\\includegraphics}\\i\\,a",
+    "{\\def\\i{\\includegraphics}\\i x}",
+    "\\frac{\\def\\i{\\includegraphics}\\i x}{2}",
+    "\\boxed{\\def\\i{\\includegraphics}\\i x}",
+    "\\sqrt{\\def\\i{\\includegraphics}\\i x}",
+    "\\left(\\def\\i{\\includegraphics}\\i x\\right)",
+    "\\operatorname{\\def\\i{\\includegraphics}\\i x}",
+    "x^{\\def\\i{\\includegraphics}\\i x}",
+    "\\def\\a{x}\\includegraphics y",
+    "\\def\\a{x}\\includegraphics y z",
+    "\\def\\a{x}\\includegraphics[width=2em]y",
+    "\\def\\a{x}\\includegraphics{y}",
+    "\\newcommand{\\a}{x}\\includegraphics b",
+    "\\edef\\a{x}\\includegraphics b",
+    "\\let\\a=x\\includegraphics b",
+    "\\def\\a{x}\\text{a}\\includegraphics b",
+    "\\def\\a{x}\\htmlClass{q}{y}\\includegraphics b",
+    "\\def\\a{x}\\includegraphics\\alpha",
+    "\\def\\a{x}\\includegraphics1",
+    "\\def\\a{x}\\includegraphics%c\ny",
+    "\\def\\a{x}\\includegraphics%c\n y",
+    "\\def\\a{x}\\frac{\\includegraphics y}{2}",
+    "\\def\\a{x}\\boxed{\\includegraphics y}",
+    "\\def\\a{x}\\sqrt{\\includegraphics y}",
+  ]) unbracedIncludeGraphicsAliasRenderParityCases.push(source);
+}
+
+const unbracedIncludeGraphicsAliasErrorParityCases = [
+  "\\def\\i{\\includegraphics}\\ix", "\\def\\i{\\includegraphics}\\ib",
+  "\\def\\i{\\includegraphics}\\ixy", "\\def\\v{\\includegraphics}\\def\\i{\\v}\\ix",
+  "\\def\\i{\\includegraphics}\\i",
+  "\\def\\i{\\includegraphics}\\i ",
+  "\\def\\i{\\includegraphics}\\i[width=2em]",
+  "\\def\\i{\\includegraphics}\\i[bad=1]x",
+  "\\def\\i{\\includegraphics}\\i[width=bad]x",
+  "\\def\\i{\\includegraphics}\\i[width=2zz]x",
+  "\\text{\\def\\i{\\includegraphics}\\i x}",
+  "\\textbf{\\def\\i{\\includegraphics}\\i x}",
+  "\\text{\\def\\i{\\includegraphics}\\i{x}}",
+  "\\text{\\def\\i{\\includegraphics}\\i b}",
+  "\\text{\\def\\i{\\includegraphics}\\i\\alpha}",
+  "\\text{\\def\\v{\\includegraphics}\\def\\i{\\v}\\i x}",
+  "\\text{\\def\\i#1{\\includegraphics#1}\\i x}",
+  "\\text{{\\includegraphics{x}}}",
+  "\\text{\\includegraphics{x}}",
+];
+
 trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParityCases,
   ...rawUrlExpansionParityCases, ...rawUrlSpacingMacroParityCases,
   ...carriageReturnCommentRenderParityCases,
@@ -10916,6 +11098,7 @@ trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParity
   ...urlPercentDefinitionParityCases, ...urlPercentArgumentParityCases,
   ...urlMacroParameterCommentParityCases, ...urlPreScannedCommentRenderParityCases,
   ...urlAdjacentMtextRenderParityCases, ...unbracedUrlArgumentRenderParityCases,
+  ...unbracedIncludeGraphicsAliasRenderParityCases,
   ...trustBoundaryRenderParityCases, ...punctuationParityCases);
 errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases,
   ...unicodeScriptErrorParityCases, ...textVerbErrorParityCases,
@@ -10959,7 +11142,8 @@ errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParit
   ...unbracedSizeSpacingErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...carriageReturnCommentErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...urlCommentErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
-  ...urlAliasErrorParityCases.flatMap((source) => [[source, false], [source, true]]));
+  ...urlAliasErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...unbracedIncludeGraphicsAliasErrorParityCases.flatMap((source) => [[source, false], [source, true]]));
 displayParityCases.push(...textLigatureDisplayParityCases, ...tagInternalDisplayParityCases,
   ...expansionControlDisplayParityCases, ...macroBoundaryDisplayParityCases,
   ...alignedatArgumentDisplayParityCases, ...tableRowBreakDisplayParityCases,
