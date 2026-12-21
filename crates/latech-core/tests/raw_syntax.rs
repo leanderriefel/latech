@@ -721,6 +721,63 @@ fn macro_body_conditionals_keep_uncertain_repeated_definitions() {
 }
 
 #[test]
+fn unconditional_top_level_endinput_suppresses_later_duplicate_commands() {
+    for source in [
+        "\\newcommand\\dup{a}\n\\endinput\n\\newcommand\\dup{b}\n",
+        "\\newcommand\\dup{a}\r\n\\endinput\r\n\\newcommand\\dup{b}\r\n",
+        "\\newcommand\\dup{a}\n\\endinput\n\\newcommand\\dup{b}\n\\newcommand\\dup{c}\n",
+        "\\newcommand\\dup{a}\n\\endinput % stop\n\\newcommand\\dup{b}\n",
+    ] {
+        let tree = parse(source);
+        assert!(
+            tree.diagnostics.iter().all(|d| d.code != "L0012"),
+            "{source:?}: {:?}",
+            tree.diagnostics
+        );
+        assert_lossless(source);
+    }
+}
+
+#[test]
+fn endinput_keeps_same_line_and_non_top_level_duplicate_commands() {
+    for (source, expected) in [
+        ("\\newcommand\\dup{a}\n\\endinput \\newcommand\\dup{b}\n", 1),
+        (
+            "\\newcommand\\dup{a}\n\\newcommand\\dup{b}\n\\endinput\n",
+            1,
+        ),
+        (
+            "\\newcommand\\wrap{\\endinput}\n\\newcommand\\dup{a}\n\\newcommand\\dup{b}\n",
+            1,
+        ),
+        (
+            "{\\endinput}\n\\newcommand\\dup{a}\n\\newcommand\\dup{b}\n",
+            1,
+        ),
+        (
+            "\\let\\saved\\endinput\n\\newcommand\\dup{a}\n\\newcommand\\dup{b}\n",
+            1,
+        ),
+        (
+            "\\string\\endinput\n\\newcommand\\dup{a}\n\\newcommand\\dup{b}\n",
+            1,
+        ),
+        (
+            "\\expandafter\\endinput\n\\newcommand\\dup{a}\n\\newcommand\\dup{b}\n",
+            1,
+        ),
+    ] {
+        assert_eq!(
+            duplicate_command_names(source).len(),
+            expected,
+            "{source:?}: {:?}",
+            parse(source).diagnostics
+        );
+        assert_lossless(source);
+    }
+}
+
+#[test]
 fn filecontents_environments_stay_opaque_verbatim_regions() {
     for source in [
         "\\begin{filecontents}[overwrite]{values.tex}\n{ $ \\end{other}\n\\end{filecontents}\n",

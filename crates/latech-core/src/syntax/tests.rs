@@ -261,6 +261,38 @@ fn edits_around_endinput_conditionals_refresh_duplicate_commands() {
 }
 
 #[test]
+fn edits_around_top_level_endinput_refresh_duplicate_commands() {
+    let source = "\\newcommand\\alpha{a}\n\\endinput\n\\newcommand\\alpha{b}\n";
+    let mut snapshot = super::SyntaxSnapshot::new(source.into());
+    for text in [
+        source.to_owned(),
+        source.replace("\\endinput", "\\relax"),
+        source.replace("\\endinput", "\\endinput\n\\relax"),
+        source.replace("\\endinput", "{\\endinput}"),
+        source.replace("\\endinput", "\\string\\endinput"),
+        source.replace("\\endinput", "\\expandafter\\endinput"),
+        source.replace("\\endinput\n", "\\endinput "),
+        source.replace("\\endinput\n", "\\endinput  \n"),
+        source.replace("\\newcommand\\alpha{b}", "\\newcommand\\alpha{c}"),
+        source.replacen(
+            "\\newcommand\\alpha{a}",
+            "\\newcommand\\alpha{a}\\newcommand\\beta{d}",
+            1,
+        ),
+        source.replace('\n', "\r\n"),
+        format!("{source}% trailing\n"),
+    ] {
+        check_snapshot(&mut snapshot, &text);
+        check_snapshot(&mut snapshot, source);
+    }
+    assert!(
+        snapshot.diagnostics.iter().all(|d| d.code != "L0012"),
+        "{:?}",
+        snapshot.diagnostics
+    );
+}
+
+#[test]
 fn edits_inside_conditional_branches_refresh_duplicate_commands() {
     for source in [
         "\\ifx\\a\\b\n\\newcommand\\foo{x}\n\\else\n\\newcommand\\foo{y}\n\\fi\n",

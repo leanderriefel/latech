@@ -3512,6 +3512,7 @@ struct ExclusiveTest {
 struct ConditionalAnalysis {
     paths: Vec<Vec<ConditionalBranch>>,
     tests: HashMap<usize, ExclusiveTest>,
+    terminated_at: Option<usize>,
 }
 
 impl ConditionalAnalysis {
@@ -3519,6 +3520,7 @@ impl ConditionalAnalysis {
         Self {
             paths: vec![Vec::new(); count],
             tests: HashMap::new(),
+            terminated_at: None,
         }
     }
 }
@@ -4376,6 +4378,7 @@ impl ConditionalContext<'_> {
         let mut next_chain = 0usize;
         let mut release_modules: HashMap<String, (usize, u32)> = HashMap::new();
         let mut releases: Vec<Option<ConditionalBranch>> = Vec::new();
+        let mut terminated_at: Option<usize> = None;
         for (i, token) in tokens.iter().copied().enumerate() {
             match token.kind {
                 TokenKind::OpenBrace => {
@@ -4481,6 +4484,20 @@ impl ConditionalContext<'_> {
                 continue;
             }
             if command == "\\endinput" {
+                if brace_depth == 0
+                    && !skipped_region
+                    && !inside_span(opaque, offset)
+                    && stack.is_empty()
+                    && loops.is_empty()
+                    && releases.iter().all(Option::is_none)
+                {
+                    terminated_at = Some(
+                        source[token.span.end..]
+                            .find(['\r', '\n'])
+                            .map_or(source.len(), |offset| token.span.end + offset),
+                    );
+                    break;
+                }
                 // An early \endinput in a top-level branch leaves later source
                 // on the alternate path after \fi.
                 if brace_depth == 0
@@ -4731,7 +4748,11 @@ impl ConditionalContext<'_> {
         if !valid || !stack.is_empty() || in_csname_operand || !loops.is_empty() {
             return None;
         }
-        Some(ConditionalAnalysis { paths, tests })
+        Some(ConditionalAnalysis {
+            paths,
+            tests,
+            terminated_at,
+        })
     }
 
     fn branches(
@@ -5403,6 +5424,12 @@ fn symbols_and_semantics(
     let mut seen_macros: HashMap<(NodeId, String, Option<String>), Vec<usize>> = HashMap::new();
     for (strict_index, &(id, command, _, ref suffix)) in strict_new_macros.iter().enumerate() {
         let symbol = &tree.symbols[id];
+        if conditional_analysis
+            .terminated_at
+            .is_some_and(|end| symbol.span.start >= end)
+        {
+            continue;
+        }
         let key = (symbol.scope, symbol.name.clone(), suffix.clone());
         let previous = seen_macros.entry(key).or_default();
         let duplicate = previous.iter().any(|&earlier| {

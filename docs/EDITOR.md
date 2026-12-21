@@ -523,10 +523,13 @@ environment and math fragments passed across arguments.
 Commented-out or tokenized verbatim environments and literal custom verbatim
 environments also stay opaque. `filecontents` and `filecontents*` environments
 are opaque literal file bodies. Top-level `\endinput` and `\end{document}` end
-structural scanning, and unclosed optional brackets are reported only for
-recognized optional-argument commands. Accepted change batches update the line
-index and raw syntax snapshot incrementally when the edit keeps token boundaries
-and node structure; ordinary text edits can also reuse symbols, diagnostics,
+structural scanning; strict-new definitions after the line containing an
+unconditional top-level `\endinput` are excluded from duplicate-command
+analysis, while same-line definitions and nested, brace-wrapped, conditional,
+or operand uses stay conservative. Unclosed optional brackets are reported only
+for recognized optional-argument commands. Accepted change batches update the
+line index and raw syntax snapshot incrementally when the edit keeps token
+boundaries and node structure; ordinary text edits can also reuse symbols, diagnostics,
 citation spans, project dependency edges and declaration indexes. Edits that
 introduce or remove commands, braces, delimiters or protected regions, change
 raw command operands or alter arguments still rebuild the affected raw parse or
