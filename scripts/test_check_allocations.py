@@ -20,9 +20,9 @@ spec.loader.exec_module(checker)
 class AllocationBudgetContracts(unittest.TestCase):
     def test_linux_defaults_and_overrides(self):
         self.assertEqual(checker.selected_limits("linux", False, "project", None, None),
-                         {"allocation_requests": 8600, "requested_bytes": 3145728})
+                         {"allocation_requests": 9400, "requested_bytes": 3211264})
         self.assertEqual(checker.selected_limits("linux", False, "boxes", None, None),
-                         {"allocation_requests": 7400, "requested_bytes": 3801088})
+                         {"allocation_requests": 8200, "requested_bytes": 3866624})
         self.assertEqual(checker.selected_limits("linux", True, "main", None, None),
                          {"allocation_requests": 333600, "requested_bytes": 157548544})
         self.assertEqual(checker.selected_limits("linux", True, "book", None, None),
