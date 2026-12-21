@@ -9,6 +9,7 @@ use std::{
 
 mod catalog;
 pub(crate) mod date;
+pub(crate) mod forms;
 pub(crate) mod oc;
 mod outline;
 pub(crate) mod structure;
@@ -18,6 +19,7 @@ pub(super) use catalog::{
     DocumentLanguage, GoToAction, GoToDestination, OpenAction, PageMode, StructureDestination,
     StructureTarget,
 };
+use forms::{PostScriptAcroFormSource, PostScriptAppearance};
 use latech_core::{
     PdfAction, PdfActionStep, PdfActionStructureDestination, PdfAnnotation, PdfAnnotationAction,
     PdfAnnotationAdditionalAction, PdfDestinationKey, PdfJavaScriptAction, PdfJavaScriptSource,
@@ -203,7 +205,7 @@ pub(super) struct Annotation {
 
 pub(super) struct NamedAnnotation {
     pub name: ObjectName,
-    pub struct_parent: u32,
+    pub struct_parent: Option<u32>,
 }
 
 pub(super) struct PostScriptAnnotation {
@@ -213,6 +215,9 @@ pub(super) struct PostScriptAnnotation {
     pub border: Option<[f64; 3]>,
     pub color: Option<[f64; 3]>,
     pub entries: Vec<(ObjectName, Vec<u8>)>,
+    pub appearances: BTreeMap<ObjectName, PostScriptAppearance>,
+    pub page_index: usize,
+    pub page_reference: bool,
     pub action: Option<ParsedAction>,
     pub additional_actions: Vec<PostScriptAdditionalAction>,
     pub annotation: Option<NamedAnnotation>,
@@ -2056,6 +2061,7 @@ pub(super) struct CatalogMark {
     pub language: Option<DocumentLanguage>,
     pub view: DocumentView,
     pub oc_properties: Option<OcPropertiesSource>,
+    pub acro_form: Option<PostScriptAcroFormSource>,
 }
 
 enum AnnotationEntry {
@@ -2279,7 +2285,8 @@ impl MarkWriter {
                         let (page, _) = page
                             .as_ref()
                             .ok_or("PDF link emitted outside a native page")?;
-                        self.structure.record_annotation(annotation, id, *page)?;
+                        self.structure
+                            .record_annotation(annotation, id, *page, false)?;
                     }
                     self.annotations.push((id, AnnotationEntry::Link(link)));
                     link_ids.push(id);
@@ -2302,7 +2309,9 @@ impl MarkWriter {
                         let (page_index, _) = page
                             .as_ref()
                             .ok_or("PDF annotation emitted outside a native page")?;
-                        self.structure.record_annotation(named, id, *page_index)?;
+                        let widget = annotation.subtype.as_ref() == "Widget";
+                        self.structure
+                            .record_annotation(named, id, *page_index, widget)?;
                     }
                     self.annotations
                         .push((id, AnnotationEntry::PostScript(Box::new(annotation))));
@@ -2382,6 +2391,7 @@ impl MarkWriter {
                     language,
                     view,
                     oc_properties,
+                    acro_form,
                 }) => {
                     self.structure.link_catalog(links)?;
                     if let Some(language) = language {
@@ -2389,6 +2399,9 @@ impl MarkWriter {
                     }
                     if let Some(oc_properties) = oc_properties {
                         self.structure.link_oc_properties(oc_properties)?;
+                    }
+                    if let Some(acro_form) = acro_form {
+                        self.structure.link_acro_form(acro_form)?;
                     }
                     self.view.apply(view);
                 }
@@ -2716,6 +2729,7 @@ impl MarkWriter {
         let mut named_form_fields = BTreeSet::new();
         let mut named_actions = BTreeSet::new();
         let mut named_beads = BTreeSet::new();
+        let mut named_form_streams = BTreeSet::new();
         for (_, entry) in &self.annotations {
             match entry {
                 AnnotationEntry::Link(link) => {
@@ -2741,6 +2755,9 @@ impl MarkWriter {
                     );
                 }
                 AnnotationEntry::PostScript(annotation) => {
+                    for appearance in annotation.appearances.values() {
+                        appearance.collect_streams(&mut named_form_streams);
+                    }
                     if let Some(action) = &annotation.action {
                         collect_parsed_mark_action_targets(
                             action,
@@ -2820,6 +2837,7 @@ impl MarkWriter {
             &named_form_fields,
             &named_actions,
             &named_beads,
+            &named_form_streams,
         )?;
         let structure_id = prepared_structure.finish().structure_target;
         let named_targets = prepared_structure.finish().named_targets.clone();
@@ -2898,7 +2916,7 @@ impl MarkWriter {
                         body.extend_from_slice(&entries);
                     }
                     let struct_parent = match (link.annotation.as_ref(), link.struct_parent) {
-                        (Some(annotation), None) => Some(annotation.struct_parent),
+                        (Some(annotation), None) => annotation.struct_parent,
                         (None, Some(parent)) => Some(parent),
                         (None, None) => None,
                         (Some(_), Some(_)) => {
@@ -2979,8 +2997,35 @@ impl MarkWriter {
                         body.push(b' ');
                         body.extend_from_slice(value);
                     }
-                    if let Some(named) = &annotation.annotation {
-                        put!(body, " /StructParent {}", named.struct_parent);
+                    if annotation.page_reference {
+                        let &(page_id, _) = pages.get(annotation.page_index).ok_or_else(|| {
+                            format!(
+                                "PDF annotation /P references missing page {}",
+                                annotation.page_index + 1
+                            )
+                        })?;
+                        put!(body, " /P {page_id} 0 R");
+                    }
+                    if !annotation.appearances.is_empty() {
+                        body.extend_from_slice(b" /AP <<");
+                        for (entry, appearance) in &annotation.appearances {
+                            body.extend_from_slice(b" /");
+                            body.extend_from_slice(
+                                crate::pdf_name_bytes(entry.as_bytes()).as_bytes(),
+                            );
+                            body.push(b' ');
+                            crate::pdfmark::forms::write_appearance(
+                                &mut body,
+                                appearance,
+                                |name| named_targets.get(name).copied(),
+                            )?;
+                        }
+                        body.extend_from_slice(b" >>");
+                    }
+                    if let Some(named) = &annotation.annotation
+                        && let Some(parent) = named.struct_parent
+                    {
+                        put!(body, " /StructParent {parent}");
                     }
                     if let Some(action) = &annotation.action {
                         body.extend_from_slice(b" /A ");

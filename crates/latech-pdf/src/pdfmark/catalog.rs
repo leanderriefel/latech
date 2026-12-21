@@ -479,7 +479,7 @@ impl MarkWriter {
             self.optional_content = Some(encode_oc_properties(properties, objects)?);
         }
         if let Some(form) = &catalog.acro_form {
-            if self.acro_form.is_some() {
+            if self.acro_form.is_some() || self.structure.has_acro_form() {
                 return Err("duplicate catalog /AcroForm".into());
             }
             self.acro_form = Some(encode_acro_form(form, objects)?);

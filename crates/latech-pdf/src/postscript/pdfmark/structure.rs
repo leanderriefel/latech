@@ -148,6 +148,7 @@ impl Vm {
                 "OpenAction",
                 "PageLabels",
                 "OCProperties",
+                "AcroForm",
             ],
         )?;
         let reference = |key: &str| {
@@ -192,6 +193,12 @@ impl Vm {
             .transpose()?
             .map_or((None, 0), |(source, bytes)| (Some(source), bytes));
         bytes = bytes.saturating_add(properties_bytes);
+        let (acro_form, acro_bytes) = fields
+            .get("AcroForm")
+            .map(|value| self.parse_postscript_acro_form_source(value))
+            .transpose()?
+            .map_or((None, 0), |(form, bytes)| (Some(form), bytes));
+        bytes = bytes.saturating_add(acro_bytes);
         self.check_allocation(bytes)?;
         Ok((
             PdfMark::Catalog(CatalogMark {
@@ -199,6 +206,7 @@ impl Vm {
                 language,
                 view,
                 oc_properties,
+                acro_form,
             }),
             bytes,
         ))
@@ -331,6 +339,32 @@ impl Vm {
                     target,
                     StructureObject::OcConfiguration(Box::new(configuration)),
                 ),
+                bytes,
+            ));
+        }
+        if self.is_postscript_acro_form_dictionary(fields) {
+            let (form, bytes) =
+                self.parse_postscript_acro_form_dictionary(fields, "pdfmark /AcroForm")?;
+            self.check_allocation(bytes)?;
+            return Ok((
+                StructureMark::Put(target, StructureObject::AcroForm(Box::new(form))),
+                bytes,
+            ));
+        }
+        if self.is_form_stream_dictionary(fields) {
+            let (attributes, bytes) =
+                self.parse_form_stream_attributes(fields, "pdfmark form XObject")?;
+            self.check_allocation(bytes)?;
+            return Ok((
+                StructureMark::Put(target, StructureObject::FormStream(Box::new(attributes))),
+                bytes,
+            ));
+        }
+        if self.is_postscript_font_dictionary(fields) {
+            let (font, bytes) = self.parse_postscript_font(fields, "pdfmark font")?;
+            self.check_allocation(bytes)?;
+            return Ok((
+                StructureMark::Put(target, StructureObject::Font(font)),
                 bytes,
             ));
         }

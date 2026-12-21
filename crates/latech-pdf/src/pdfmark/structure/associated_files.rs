@@ -1,5 +1,9 @@
 use super::{NamedObject, ObjectName, StructureObject, StructureTree, string};
-use crate::pdfmark::{date::PdfDate, text::PdfTextString};
+use crate::pdfmark::{
+    date::PdfDate,
+    forms::{FormStreamAttributes, write_form_stream_entries},
+    text::PdfTextString,
+};
 use crate::{MAX_DVIPS_RESOURCE_BYTES, Pdf, pdf_name};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -83,6 +87,10 @@ impl FileSpec {
 pub(super) enum StreamObject {
     Undeclared(Vec<u8>),
     Metadata(Vec<u8>),
+    Form {
+        attributes: FormStreamAttributes,
+        data: Vec<u8>,
+    },
     Embedded {
         attributes: EmbeddedFileAttributes,
         bytes: Option<Rc<[u8]>>,
@@ -91,15 +99,20 @@ pub(super) enum StreamObject {
 
 impl StreamObject {
     pub(super) fn append(&mut self, name: &str, bytes: Vec<u8>) -> Result<(), String> {
-        let (Self::Undeclared(data) | Self::Metadata(data)) = self else {
-            return Err(format!(
-                "byte-string /PUT is unsupported for embedded file {name}"
-            ));
-        };
-        if data.is_empty() {
-            *data = bytes;
-        } else {
-            data.extend_from_slice(&bytes);
+        match self {
+            Self::Undeclared(data) | Self::Metadata(data) => {
+                if data.is_empty() {
+                    *data = bytes;
+                } else {
+                    data.extend_from_slice(&bytes);
+                }
+            }
+            Self::Form { data, .. } => data.extend_from_slice(&bytes),
+            Self::Embedded { .. } => {
+                return Err(format!(
+                    "byte-string /PUT is unsupported for embedded file {name}"
+                ));
+            }
         }
         Ok(())
     }
@@ -110,9 +123,43 @@ impl StreamObject {
             Self::Metadata(_) => {
                 return Err(format!("duplicate metadata attribute /PUT for {name}"));
             }
+            Self::Form { .. } => {
+                return Err(format!(
+                    "form XObject {name} cannot have metadata stream attributes"
+                ));
+            }
             Self::Embedded { .. } => {
                 return Err(format!(
                     "embedded file {name} cannot have metadata stream attributes"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_form_attributes(
+        &mut self,
+        name: &str,
+        attributes: FormStreamAttributes,
+    ) -> Result<(), String> {
+        match self {
+            Self::Undeclared(data) => {
+                *self = Self::Form {
+                    attributes,
+                    data: std::mem::take(data),
+                };
+            }
+            Self::Metadata(_) => {
+                return Err(format!(
+                    "metadata stream {name} cannot have Form XObject attributes"
+                ));
+            }
+            Self::Form { .. } => {
+                return Err(format!("duplicate form XObject attribute /PUT for {name}"));
+            }
+            Self::Embedded { .. } => {
+                return Err(format!(
+                    "embedded file {name} cannot have Form XObject attributes"
                 ));
             }
         }
@@ -163,10 +210,20 @@ impl StreamObject {
         Ok(())
     }
 
-    pub(super) fn write(self, pdf: &mut Pdf, id: u32, entries: &mut Vec<u8>) {
+    pub(super) fn write(
+        self,
+        pdf: &mut Pdf,
+        id: u32,
+        resolve: &impl Fn(&ObjectName) -> u32,
+        entries: &mut Vec<u8>,
+    ) {
         match self {
             Self::Metadata(data) => {
                 pdf.stream_with_entries(id, &data, None, b" /Type /Metadata /Subtype /XML")
+            }
+            Self::Form { attributes, data } => {
+                write_form_stream_entries(entries, &attributes, |name| resolve(name));
+                pdf.stream_with_entries(id, &data, None, entries);
             }
             Self::Embedded {
                 attributes,

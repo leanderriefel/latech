@@ -18,6 +18,7 @@ use latech_core::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+mod forms;
 mod oc;
 mod structure;
 
@@ -154,15 +155,10 @@ impl Vm {
         mut fields: Fields<'_>,
         page_index: Option<usize>,
     ) -> Result<(PdfMark, usize), String> {
-        if page_index.is_none() {
-            return Err("/ANN pdfmark must run on an active page".into());
-        }
+        let page_index = page_index.ok_or("/ANN pdfmark must run on an active page")?;
         let subtype = name(fields.require("Subtype")?)?;
         if subtype == "Link" {
             return self.link_annotation(fields);
-        }
-        if subtype == "Widget" {
-            return Err("PostScript /ANN pdfmark widgets and forms remain unsupported".into());
         }
         if subtype.is_empty() || subtype.len() > 127 || subtype.as_bytes().contains(&0) {
             return Err(
@@ -171,11 +167,11 @@ impl Vm {
             );
         }
         let subtype: Rc<str> = Rc::from(subtype);
-        self.generic_annotation(fields, subtype)
+        self.generic_annotation(fields, subtype, page_index)
     }
 
     fn link_annotation(&self, mut fields: Fields<'_>) -> Result<(PdfMark, usize), String> {
-        let annotation = self.annotation_identity(&mut fields)?;
+        let annotation = self.annotation_identity(&mut fields, "Link")?;
         let rect = self.annotation_rect(&mut fields)?;
         let border = self.annotation_border(&mut fields, annotation.is_some())?;
         let color = self.annotation_color(&mut fields)?;
@@ -256,11 +252,31 @@ impl Vm {
         &self,
         mut fields: Fields<'_>,
         subtype: Rc<str>,
+        page_index: usize,
     ) -> Result<(PdfMark, usize), String> {
-        let annotation = self.annotation_identity(&mut fields)?;
+        let widget = subtype.as_ref() == "Widget";
+        let annotation = self.annotation_identity(&mut fields, subtype.as_ref())?;
         let rect = self.annotation_rect(&mut fields)?;
         let border = self.annotation_border(&mut fields, annotation.is_some())?;
         let color = self.annotation_color(&mut fields)?;
+        let (appearances, appearance_bytes) = if widget {
+            match fields.0.remove("AP") {
+                Some(value) => self.parse_widget_appearances(value, "pdfmark /ANN /Widget /AP")?,
+                None => (BTreeMap::new(), 0),
+            }
+        } else {
+            (BTreeMap::new(), 0)
+        };
+        let page_reference = if widget {
+            if let Some(value) = fields.0.remove("P") {
+                self.parse_widget_page_reference(value, page_index, "pdfmark /ANN /Widget /P")?;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
         let action_value = match (fields.0.remove("Action"), fields.0.remove("A")) {
             (Some(_), Some(_)) => {
                 return Err("pdfmark /ANN cannot combine /Action and /A".into());
@@ -309,10 +325,13 @@ impl Vm {
             Some(value) => self.annotation_additional_actions(value)?,
             None => (Vec::new(), 0),
         };
-        bytes = bytes.saturating_add(additional_bytes);
+        bytes = bytes
+            .saturating_add(additional_bytes)
+            .saturating_add(appearance_bytes);
         let mut entries = Vec::new();
         let mut keys = BTreeSet::new();
         let mut entry_bytes = 0usize;
+        let mut appearance_state: Option<Rc<str>> = None;
         let remaining = std::mem::take(&mut fields.0);
         for (key, value) in remaining {
             if key == "Type" {
@@ -331,12 +350,27 @@ impl Vm {
             if !keys.insert(pdf_key) {
                 return Err(format!("duplicate pdfmark /ANN annotation key /{pdf_key}"));
             }
+            if widget {
+                self.validate_widget_entry(key, value)?;
+                if key == "AS" {
+                    appearance_state = Some(Rc::from(name(value)?));
+                }
+            }
             let encoded = self.encode_annotation_value(value, 0, &mut entry_bytes)?;
             bytes = bytes
                 .checked_add(encoded.len() + pdf_key.len() + 8)
                 .ok_or("pdfmark /ANN annotation allocation overflow")?;
             self.check_allocation(bytes)?;
             entries.push((Rc::from(pdf_key), encoded));
+        }
+        if let Some(state) = &appearance_state
+            && let Some(crate::pdfmark::forms::PostScriptAppearance::States(states)) =
+                appearances.get("N")
+            && !states.contains_key(state)
+        {
+            return Err(format!(
+                "pdfmark /ANN /Widget /AS state /{state} is missing from /AP /N"
+            ));
         }
         let bytes = bytes.saturating_add(subtype.len() + 128);
         self.check_allocation(bytes)?;
@@ -348,6 +382,9 @@ impl Vm {
                 border,
                 color,
                 entries,
+                appearances,
+                page_index,
+                page_reference,
                 action,
                 additional_actions,
                 annotation,
@@ -359,11 +396,16 @@ impl Vm {
     fn annotation_identity(
         &self,
         fields: &mut Fields<'_>,
+        subtype: &str,
     ) -> Result<Option<NamedAnnotation>, String> {
         match (fields.0.remove("_objdef"), fields.0.remove("StructParent")) {
             (Some(object), Some(parent)) => Ok(Some(NamedAnnotation {
                 name: self.structure_object_name(object)?,
-                struct_parent: structure::nonnegative(parent, "StructParent")?,
+                struct_parent: Some(structure::nonnegative(parent, "StructParent")?),
+            })),
+            (Some(object), None) if subtype == "Widget" => Ok(Some(NamedAnnotation {
+                name: self.structure_object_name(object)?,
+                struct_parent: None,
             })),
             (None, None) => Ok(None),
             _ => Err("/ANN pdfmark requires /_objdef and /StructParent together".into()),

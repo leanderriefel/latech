@@ -366,8 +366,8 @@ fn postscript_nonlink_annotations_reject_malformed_inputs() {
             "pdfmark requires a literal name",
         ),
         (
-            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Widget /ANN pdfmark}%".to_string(),
-            "PostScript /ANN pdfmark widgets and forms remain unsupported",
+            r"\special{ps: mark /Rect [1 1 10 10] /Subtype /Widget /FT /Bad /ANN pdfmark}%".to_string(),
+            "pdfmark /ANN /Widget /FT requires /Btn, /Tx, /Ch or /Sig",
         ),
         (
             r"\special{ps: mark /Subtype /Text /ANN pdfmark}%".to_string(),

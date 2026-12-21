@@ -1739,12 +1739,12 @@ numbering and validated for type and reachability. Named `/SD`
 targets participate in the `/Next` chain grammar, require a catalog structure
 tree, and must be linked `/StructElem` objects. Unsupported action subtypes,
 other action keys, empty or malformed views, empty `/Next` arrays, malformed
-structure destinations, `/Subtype /Widget`, and arbitrary actions remain
-rejected. `/ANN` also accepts non-Link annotation subtypes other than `/Widget`.
-Such an annotation requires `/Rect`, accepts optional transformed `/Border` and
-`/C` or `/Color`, and accepts optional `/Action` or `/A` as a bounded action
-dictionary, `{name}` action object reference or `/Article` action with `/Dest`
-and optional `/File`. Optional `/AA` supplies 1 through 32 standard annotation
+structure destinations and arbitrary actions remain rejected. `/ANN` accepts
+Link, Widget and other non-Link annotation subtypes. A non-Link annotation
+requires `/Rect`, accepts optional transformed `/Border` and `/C` or `/Color`,
+and accepts optional `/Action` or `/A` as a bounded action dictionary,
+`{name}` action object reference or `/Article` action with `/Dest` and optional
+`/File`. Optional `/AA` supplies 1 through 32 standard annotation
 additional-action events (`D`, `E`, `U`, `X`, `PO`, `PC`, `PV`, `PI`, `K`, `F`,
 `V`, `C`, `Fo` and `Bl`) with action dictionaries or `{name}` action object
 references. Non-Link annotations may omit the action, and their `/A` and `/AA`
@@ -1758,14 +1758,59 @@ Object references or executable arrays inside direct values are rejected.
 Named `_objdef`/`StructParent` annotations also work for non-Link subtypes and
 emit `/StructParent`. Non-Link annotations share the generic page `/Annots`
 group before Link annotations, preserving creation order within each group.
-PostScript forms, widgets, appearance streams, direct inline OCG/OCMD property
-dictionaries in `/BDC`, and arbitrary actions remain unsupported through
-PostScript pdfmark; named OCG and OCMD properties, named OCG `/Usage`
-dictionaries, named `/OCProperties` and configuration dictionaries, `/OC`
-marked-content sequences and catalog `/OCProperties` are supported as
+Direct inline OCG/OCMD property dictionaries in `/BDC`, `/BP`/`/EP`
+appearance-capture procedures, `/APPEND`, and arbitrary actions remain
+unsupported through PostScript pdfmark; named OCG and OCMD properties, named OCG
+`/Usage` dictionaries, named `/OCProperties` and configuration dictionaries,
+`/OC` marked-content sequences and catalog `/OCProperties` are supported as
 described below. Form action `/Fields` arrays and named action object
 references participate in `/ANN` link and non-Link annotations, `/OUT`
 bookmarks, catalog `/OpenAction` and recursive `/Next` chains.
+
+`/ANN` also accepts `/Subtype /Widget` annotations. A widget requires `/Rect`,
+accepts the same `/Border`, `/C` or `/Color`, `/Action` or `/A` and `/AA` forms
+as other annotations, and may be named with `_objdef` alone for `/AcroForm`
+registration or `_objdef` with `/StructParent` for structure ownership. Widget
+field entries `/FT` (`/Btn`, `/Tx`, `/Ch` or `/Sig`), `/Ff` and `/MaxLen`
+(nonnegative 32-bit integers), `/Q` (0, 1 or 2), `/F` (nonnegative flags), `/T`
+(nonempty string), `/TU`, `/TM` and `/DA` (strings), `/V` and `/DV` (string or
+literal name), `/AS` (appearance state name), `/H` (`/N`, `/I`, `/O` or `/P`),
+`/BS` and `/MK` (dictionaries), and remaining direct PDF entries are validated
+and written as direct PDF values. `/P` must be `{ThisPage}` or `{PageN}` naming
+the active page and emits that page's indirect reference. `/AP` is a dictionary
+with `/N`, `/R` or `/D` entries; each entry is a `{name}` reference to a Form
+XObject appearance stream or a nonempty dictionary mapping up to 256 appearance
+state names to `{name}` stream references. When `/AS` is present with a state
+dictionary under `/AP /N`, its state must exist in that dictionary. Appearance
+streams are named `/stream` objects given `/Type /XObject /Subtype /Form
+/BBox [...]`, optional `/Matrix [6 numbers]`, `/FormType 1` and `/Resources`
+via `/PUT`, and nonempty content via one or more byte-string `/PUT` writes.
+`/BBox` must have positive extents; `/Resources` accepts `/ExtGState`,
+`/ColorSpace`, `/Pattern`, `/Shading`, `/XObject`, `/Font` and `/Properties`
+direct dictionaries of bounded PDF values, an optional `/ProcSet` name array,
+and `/Font` entries that reference named `/Type /Font` dictionaries. Font
+dictionaries require `/Type /Font`, `/Subtype /Type1` and `/BaseFont`, and
+accept optional `/Name` and `/Encoding` names. Referenced appearance streams,
+fonts and widgets are
+validated and relocated; missing, wrong-type and unreachable appearance
+streams, fonts and widgets are rejected.
+
+Catalog `/PUT {Catalog} << /AcroForm ... >>` accepts a direct AcroForm
+dictionary or a `{name}` reference to a named dictionary declared with `/OBJ`
+and `/PUT` (a named dictionary with `/Fields` and only AcroForm keys, or
+`/Type /AcroForm`). It requires `/Fields` as a direct array or `{name}` array
+reference of 1 through 4096 unique named `/Subtype /Widget` annotations;
+optional `/CO` uses the same array or named-array form and must contain only
+fields listed in `/Fields`. Optional `/DR` is a resource dictionary with the
+same categories and font references as form appearance resources. Optional
+`/DA` is a string, `/NeedAppearances` a boolean, `/SigFlags` an integer from 0
+through 3 and `/Q` 0, 1 or 2. Named field arrays are populated with
+`/PUTINTERVAL`; Widget annotations, names, appearance streams and fonts are
+relocated through writer object numbering. The writer preserves `/Fields`,
+`/CO`, `/DR`, `/DA`, `/NeedAppearances`, `/SigFlags` and `/Q`, and rejects
+missing, duplicate, dangling, wrong-type and unreachable entries. PostScript
+pdfmark does not generate field appearances or process signatures/XFA;
+appearance streams are supplied explicitly.
 
 Article threads use `/ARTICLE` pdfmark beads with a required `/Title` byte
 string (1 through 255 bytes), a required four-number `/Rect`, and an optional

@@ -1,5 +1,6 @@
 use super::{
-    ActionStep, LinkTarget, McidKind, NamedAnnotation, PageContentCoverage, ParsedAction, numbers,
+    ActionStep, LinkTarget, McidKind, NamedAnnotation, PageContentCoverage, ParsedAction, forms,
+    numbers,
     oc::{
         OcConfiguration, OcConfigurationSource, OcOrderEntry, OcOrderList, OcProperties,
         OcPropertiesSource, OcRadioGroup, OcRadioGroups, OcReferenceList, OcUsage, OcmDictionary,
@@ -20,6 +21,7 @@ mod class_map;
 mod id_tree;
 mod namespaces;
 mod number_tree;
+mod postscript_forms;
 mod roles;
 
 use associated_files::StreamObject;
@@ -113,6 +115,9 @@ pub(crate) enum StructureObject {
     OcProperties(Box<OcProperties>),
     OcConfiguration(Box<OcConfiguration>),
     Ocmd(Box<OcmDictionary>),
+    AcroForm(Box<forms::PostScriptAcroForm>),
+    Font(forms::PostScriptFont),
+    FormStream(Box<forms::FormStreamAttributes>),
     Bead(BeadDictionary),
 }
 
@@ -164,7 +169,8 @@ enum NamedObject {
     Annotation {
         id: u32,
         page: usize,
-        struct_parent: u32,
+        struct_parent: Option<u32>,
+        widget: bool,
     },
 }
 
@@ -224,7 +230,7 @@ impl PreparedStructure {
                     continue;
                 }
                 NamedObject::Stream(stream) => {
-                    stream.write(pdf, ids[slot], &mut body);
+                    stream.write(pdf, ids[slot], &id, &mut body);
                     continue;
                 }
                 NamedObject::Annotation { .. } => continue,
@@ -404,6 +410,18 @@ impl PreparedStructure {
                     pdf.object(ids[slot], &body);
                     continue;
                 }
+                StructureObject::AcroForm(form) => {
+                    forms::write_acro_form_body(&mut body, &form, &id);
+                    body.push(b'\n');
+                    pdf.object(ids[slot], &body);
+                    continue;
+                }
+                StructureObject::Font(font) => {
+                    forms::write_font(&mut body, &font);
+                }
+                StructureObject::FormStream(_) => {
+                    unreachable!("form stream attributes are attached to stream objects")
+                }
                 StructureObject::Bead(bead) => {
                     body.extend_from_slice(b"<< /Type /Bead");
                     if let Some(thread) = &bead.thread {
@@ -436,6 +454,7 @@ pub(super) struct StructureTree {
     associated_files: Option<ObjectName>,
     page_labels: Option<Box<DirectOrNamed<NumberTreeNode>>>,
     oc_properties: Option<OcPropertiesSource>,
+    acro_form: Option<forms::PostScriptAcroFormSource>,
     page_parents: HashMap<usize, u32>,
     coverage: HashMap<usize, PageContentCoverage>,
 }
@@ -541,6 +560,9 @@ impl StructureTree {
                 }
                 *body = Some(object);
             }
+            (NamedObject::Stream(stream), StructureObject::FormStream(attributes)) => {
+                stream.set_form_attributes(name, *attributes)?;
+            }
             (NamedObject::Stream(stream), StructureObject::RoleMap(fields)) => {
                 let is_name = |key, expected| matches!(fields.0.get(key), Some(RoleTarget::Name(role)) if role.as_str() == expected);
                 if !is_name("Type", "Metadata") {
@@ -582,6 +604,7 @@ impl StructureTree {
         annotation: &NamedAnnotation,
         id: u32,
         page: usize,
+        widget: bool,
     ) -> Result<(), String> {
         self.define(
             annotation.name.clone(),
@@ -589,6 +612,7 @@ impl StructureTree {
                 id,
                 page,
                 struct_parent: annotation.struct_parent,
+                widget,
             },
         )
     }
@@ -614,6 +638,20 @@ impl StructureTree {
 
     pub(super) fn has_oc_properties(&self) -> bool {
         self.oc_properties.is_some()
+    }
+
+    pub(super) fn link_acro_form(
+        &mut self,
+        acro_form: forms::PostScriptAcroFormSource,
+    ) -> Result<(), String> {
+        if self.acro_form.replace(acro_form).is_some() {
+            return Err("duplicate catalog /AcroForm".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn has_acro_form(&self) -> bool {
+        self.acro_form.is_some()
     }
 
     pub(super) fn has_explicit_metadata(&self) -> bool {
@@ -963,6 +1001,11 @@ impl StructureTree {
                     if !seen.insert(annotation) {
                         return Err(format!("repeated /OBJR for annotation {annotation}"));
                     }
+                    let Some(struct_parent) = struct_parent else {
+                        return Err(format!(
+                            "annotation {annotation} has no /StructParent for its /OBJR"
+                        ));
+                    };
                     if parents.annotations.remove(struct_parent) != Some(owner) {
                         return Err(format!(
                             "annotation {annotation} /StructParent {struct_parent} must map to its owner {owner} in /ParentTree"
@@ -1507,6 +1550,7 @@ impl StructureTree {
         named_form_fields: &BTreeSet<ObjectName>,
         named_actions: &BTreeSet<ObjectName>,
         named_beads: &BTreeSet<ObjectName>,
+        named_form_streams: &BTreeSet<ObjectName>,
     ) -> Result<PreparedStructure, String> {
         let mut named_ocgs = named_ocgs.clone();
         let mut named_url_files = named_url_files.clone();
@@ -1682,6 +1726,7 @@ impl StructureTree {
                 }
             }
         }
+        self.validate_postscript_forms(pages.len(), named_form_streams, &mut extra_targets)?;
         if let Some(root) = &self.root {
             pdf.require_version(
                 self.validate(
@@ -1737,6 +1782,11 @@ impl StructureTree {
                         | NamedObject::Dictionary(Some(StructureObject::FileSpec(_))) => {
                             format!("pdfmark attachment {name} is unreachable from catalog /AF")
                         }
+                        NamedObject::Stream(StreamObject::Form { .. }) => {
+                            format!(
+                                "pdfmark form XObject stream {name} is unreachable from widget /AP appearances"
+                            )
+                        }
                         NamedObject::Stream(_) => {
                             format!("pdfmark stream {name} is unreachable from catalog /Metadata")
                         }
@@ -1759,6 +1809,12 @@ impl StructureTree {
                                 "pdfmark OCMD object {name} is unreachable from /OC marked content"
                             )
                         }
+                        NamedObject::Dictionary(Some(StructureObject::AcroForm(_))) => format!(
+                            "pdfmark AcroForm object {name} is unreachable from catalog /AcroForm"
+                        ),
+                        NamedObject::Dictionary(Some(StructureObject::Font(_))) => {
+                            format!("pdfmark font object {name} is unreachable from form resources")
+                        }
                         NamedObject::Dictionary(Some(StructureObject::Bead(_))) => {
                             format!(
                                 "pdfmark bead object {name} is unreachable from /Thread /B actions"
@@ -1767,7 +1823,10 @@ impl StructureTree {
                         NamedObject::Dictionary(_) | NamedObject::Array(_) => {
                             "linked pdfmark structure requires a catalog /StructTreeRoot".into()
                         }
-                        NamedObject::Annotation { .. } => format!(
+                        NamedObject::Annotation { widget: true, .. } => format!(
+                            "pdfmark widget annotation {name} is unreachable from catalog /AcroForm"
+                        ),
+                        NamedObject::Annotation { widget: false, .. } => format!(
                             "linked pdfmark annotation {name} requires a catalog /StructTreeRoot"
                         ),
                     });
@@ -1849,6 +1908,17 @@ impl StructureTree {
                         properties.write(catalog, &id)?;
                     }
                     OcPropertiesSource::Named(name) => {
+                        put!(catalog, "{} 0 R", id(name));
+                    }
+                }
+            }
+            if let Some(source) = &self.acro_form {
+                catalog.extend_from_slice(b" /AcroForm ");
+                match source {
+                    forms::PostScriptAcroFormSource::Direct(form) => {
+                        forms::write_acro_form_body(catalog, form, &id);
+                    }
+                    forms::PostScriptAcroFormSource::Named(name) => {
                         put!(catalog, "{} 0 R", id(name));
                     }
                 }
