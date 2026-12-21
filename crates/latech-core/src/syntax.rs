@@ -3242,6 +3242,15 @@ fn verbatim_body_cursor(mut regions: &[VerbatimRegion]) -> impl FnMut(usize) -> 
     }
 }
 
+// Literal declaration symbols exclude helpers that expand to or construct
+// another token rather than naming the command being defined.
+fn is_expansion_helper_name(name: &str) -> bool {
+    matches!(name, "\\cs:w" | "\\cs_end:")
+        || name.starts_with("\\exp_not:")
+        || name.starts_with("\\exp_after:")
+        || name.starts_with("\\exp_args:")
+}
+
 fn macro_definition_target(
     tokens: &[Token],
     source: &str,
@@ -3297,6 +3306,9 @@ fn macro_definition_target(
             }
             return Some(target.name);
         }
+        if is_expansion_helper_name(&source[first_span.start..first_span.end]) {
+            return None;
+        }
         return Some(first_span);
     }
     if let Some(declaration) = declaration {
@@ -3331,6 +3343,7 @@ fn macro_definition_target(
         .filter(|token| token.kind == TokenKind::Command)?;
     if reads_token(token_text(source, *token))
         || matches!(token_text(source, *token), "\\csname" | "\\expandafter")
+        || is_expansion_helper_name(&source[target_span.start..target_span.end])
         || tokens
             .get(skip_trivia(tokens, after))
             .is_some_and(|next| next.kind == TokenKind::Command)

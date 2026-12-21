@@ -309,6 +309,46 @@ fn literal_suffix_command_references_resolve_to_full_definitions() {
 }
 
 #[test]
+fn expansion_helper_declaration_targets_are_not_literal_definitions() {
+    for source in [
+        "\\exp_after:wN \\newcommand \\cs:w stexcss#1\\cs_end:[1][]{x}\n",
+        "\\NewDocumentCommand \\exp_not:c {#2} {m} {x}\n",
+        "\\exp_after:wN \\NewDocumentCommand \\exp_after:wN\n {\\cs:w #1m\\cs_end:}{}{x}\n",
+        "\\def\\exp_not:c{x}\n",
+        "\\gdef\\exp_after:wN{y}\n",
+        "\\exp_after:wN \\newcommand \\cs:w foo\\cs_end:{} \\exp_after:wN \\newcommand \\cs:w bar\\cs_end:{}\n",
+    ] {
+        let tree = parse(source);
+        assert!(
+            tree.symbols
+                .iter()
+                .all(|symbol| symbol.kind != SymbolKind::MacroDefinition),
+            "{source:?}: {:?}",
+            tree.symbols
+        );
+        assert!(
+            tree.diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.code != "L0012"),
+            "{source:?}: {:?}",
+            tree.diagnostics
+        );
+        assert_lossless(source);
+    }
+
+    let source = "\\newcommand\\literal{x}\n";
+    let tree = parse(source);
+    let definitions: Vec<_> = tree
+        .symbols
+        .iter()
+        .filter(|symbol| symbol.kind == SymbolKind::MacroDefinition)
+        .map(|symbol| &source[symbol.span.start..symbol.span.end])
+        .collect();
+    assert_eq!(definitions, ["\\literal"]);
+    assert_lossless(source);
+}
+
+#[test]
 fn constructed_declaration_targets_do_not_create_truncated_symbols() {
     for source in [
         "\\expandafter\\newcommand\\expandafter*\\csname foo\\endcsname{x}\n",

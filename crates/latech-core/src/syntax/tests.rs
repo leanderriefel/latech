@@ -406,6 +406,31 @@ fn edits_inside_literal_suffix_command_names_refresh_symbols() {
 }
 
 #[test]
+fn edits_around_expansion_helper_targets_refresh_symbols() {
+    for source in [
+        "\\NewDocumentCommand \\exp_not:c {m} {x}\n",
+        "\\exp_after:wN \\newcommand \\cs:w {x}\n",
+        "\\def\\exp_not:c{x}\n",
+    ] {
+        let mut snapshot = super::SyntaxSnapshot::new(source.into());
+        for text in [
+            source.to_owned(),
+            source.replace("exp_not:c", "exp_not:N"),
+            source.replace("cs:w", "cs:x"),
+            source.replace("exp_not:c", "literal"),
+            source.replace("cs:w", "literal"),
+            source.replace("literal", "exp_not:c"),
+            source.replace("literal", "cs:w"),
+            source.replace("{x}", "{long}"),
+            source.replace('\n', "\r\n"),
+        ] {
+            check_snapshot(&mut snapshot, &text);
+            check_snapshot(&mut snapshot, source);
+        }
+    }
+}
+
+#[test]
 fn edits_inside_macro_body_conditionals_refresh_duplicate_commands() {
     for source in [
         "\\newcommand{\\wrap}{\\ifdefined\\flag\\newcommand\\dup{a}\\else\\newcommand\\dup{b}\\fi}\n",

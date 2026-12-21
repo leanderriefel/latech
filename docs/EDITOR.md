@@ -470,10 +470,12 @@ extend a control word through contiguous `@`, `_`, and `:` suffix characters,
 or a `\@`, `\_`, or `\:` prefix, so distinct package or expl3 names do not
 collapse to one short prefix. This symbol extent does not change token
 categories or the approximation warning, and constructed declaration targets
-such as `\newcommand\csname...` remain templates rather than literal
-definitions. Duplicate-command warnings distinguish definitions in different
-branches of a raw conditional when its structure is balanced, including
-literal `\if...\else...\fi` and `\ifcase...\or...\fi` forms, `\newif` and
+such as `\newcommand\csname...` and expl3 expansion or constructed-name forms
+(`\cs:w`, `\exp_not:c`, `\exp_after:wN`) remain templates rather than
+literal definitions. Duplicate-command warnings distinguish definitions in
+different branches of a raw conditional when its structure is balanced,
+including literal `\if...\else...\fi` and `\ifcase...\or...\fi` forms,
+`\newif` and
 `\let` declarations (including braced and wrapper `\newif` forms),
 `\define@boolkey`, `\DeclareBoolOption` with a literal `\SetupKeyvalOptions`
 prefix, `\csname if...\endcsname`, `\expandafter`-prefixed conditionals,
