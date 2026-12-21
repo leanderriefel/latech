@@ -6,7 +6,7 @@ use std::{ops::Range, sync::OnceLock};
 use crate::cff::Cff;
 use crate::font_math::{MathTable, MathTableError};
 use crate::variation::{
-    GlyphDeltas, GlyphVariation, VariationAxis, VariationData, VariationInstance,
+    GlyphDeltas, GlyphVariation, VariationAxis, VariationData, VariationInstance, parse_cvt_values,
 };
 
 /// Character identifiers used by an embedded CFF1 font, independently of its
@@ -121,6 +121,7 @@ pub struct Font<'a> {
     vertical_advances: Vec<u16>,
     vertical_top_bearings: Vec<i16>,
     vertical_bottom_bearings: Vec<i32>,
+    cvt_values: Option<Vec<i16>>,
     units: u16,
     bbox: [i16; 4],
     metric_values: FontMetricValues,
@@ -287,6 +288,21 @@ fn apply_horizontal_right_side_bearing_deltas(
             return Err("variable horizontal right side bearing outside OpenType range".into());
         }
         *value = rounded as i32;
+    }
+    Ok(())
+}
+
+fn apply_cvt_deltas(values: &mut [i16], deltas: &[f32]) -> Result<(), String> {
+    if values.len() != deltas.len() {
+        return Err("variable CVT value count mismatch".into());
+    }
+    for (value, delta) in values.iter_mut().zip(deltas) {
+        let varied = f64::from(*value) + f64::from(*delta);
+        let rounded = round_metric(varied);
+        if !varied.is_finite() || !(f64::from(i16::MIN)..=f64::from(i16::MAX)).contains(&rounded) {
+            return Err("variable CVT value outside OpenType range".into());
+        }
+        *value = rounded as i16;
     }
     Ok(())
 }
@@ -786,7 +802,15 @@ impl<'a> Font<'a> {
             Some(range) => parse_gasp(&data[range])?,
             None => Vec::new(),
         };
-        let variation = VariationData::parse(data, glyph_count)?;
+        let mut cvt_values = match optional_table_range(data, b"cvt ")? {
+            Some(range) => Some(parse_cvt_values(&data[range])?),
+            None => None,
+        };
+        let has_cvar = optional_table_range(data, b"cvar")?.is_some();
+        let variation = VariationData::parse(data, glyph_count, cvt_values.as_ref().map(Vec::len))?;
+        if has_cvar && variation.is_none() {
+            return Err("cvar requires a variable font".into());
+        }
         if variation.as_ref().is_some_and(VariationData::has_vvar) && vertical_metrics.is_none() {
             return Err("VVAR requires vhea and vmtx tables".into());
         }
@@ -810,6 +834,11 @@ impl<'a> Font<'a> {
         if let Some(variation) = &variation
             && !VariationData::is_default_normalized(&variation_normalized)
         {
+            if variation.has_cvar() {
+                let values = cvt_values.as_mut().ok_or("cvar requires a cvt table")?;
+                let deltas = variation.cvt_deltas(&variation_normalized, values.len())?;
+                apply_cvt_deltas(values, &deltas)?;
+            }
             for (tag, delta) in variation.metric_deltas(&variation_normalized)? {
                 match tag.as_slice() {
                     b"hasc" => {
@@ -1051,6 +1080,7 @@ impl<'a> Font<'a> {
             vertical_advances: Vec::new(),
             vertical_top_bearings: Vec::new(),
             vertical_bottom_bearings: Vec::new(),
+            cvt_values,
             units,
             bbox,
             metric_values,
@@ -1693,6 +1723,11 @@ impl<'a> Font<'a> {
     /// Varied gasp ranges, including MVAR gsp0..gsp9 adjustments.
     pub fn gasp_ranges(&self) -> &[GaspRange] {
         &self.gasp_ranges
+    }
+
+    /// Control-value-table entries after selected `cvar` variation deltas.
+    pub fn cvt_values(&self) -> Option<&[i16]> {
+        self.cvt_values.as_deref()
     }
     pub fn italic_angle(&self) -> f32 {
         self.angle

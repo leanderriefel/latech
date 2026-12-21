@@ -3068,8 +3068,8 @@ The supported variation profile is bounded:
 
 - `fvar` version 1.0 (up to 64 axes and 1,024 named instances), optional `avar`
   version 1.0 or version 2.0, `gvar` version 1.0, optional `HVAR` version 1.0,
-  optional `VVAR` version 1.0, optional `MVAR` version 1.0 and optional `STAT`
-  version 1.0 through 1.2.
+  optional `VVAR` version 1.0, optional `MVAR` version 1.0, optional `cvar`
+  version 1.0 and optional `STAT` version 1.0 through 1.2.
 - `STAT` is bounded to 256 design axes and 4,096 axis-value tables. Formats 1,
   2, 3 and 4 are parsed with reserved flags and malformed ranges rejected.
   Named selection matches the requested label against non-older-sibling axis
@@ -3134,6 +3134,19 @@ The supported variation profile is bounded:
   horizontal fallback; vertical side bearings remain at their base `vmtx`
   values in that fallback. `Font::vertical_advance` and
   `Font::vertical_side_bearings` expose the resulting per-glyph values.
+- `cvar` version 1.0 varies signed 16-bit `cvt ` entries using a bounded
+  tuple variation store with at most 4,095 tuple headers and 8,000,000
+  point-delta operations. Embedded peak tuples are mandatory; intermediate
+  regions, shared and private packed point lists, zero point counts covering
+  all CVTs, cumulative repeated point indexes and packed 8/16-bit delta runs
+  follow the common tuple format.
+  Scaled deltas are summed per CVT entry, added to the base FWORD, rounded to
+  nearest with half values toward positive infinity and rejected outside the
+  signed 16-bit range. `cvar` requires both `fvar` and `cvt `; malformed
+  versions, counts, flags, offsets, tuple headers, point indexes, packed data
+  sizes, trailing data and overflows fail explicitly. `Font::cvt_values`
+  exposes the varied entries, while hint bytecode execution remains
+  unsupported.
 - `MVAR` uses a bounded ItemVariationStore format 1 with up to 4,096 strictly
   ordered `valueTag` records and `valueRecordSize >= 8`. Scaled deltas are
   rounded to the nearest integer with half values toward positive infinity and
@@ -3165,11 +3178,10 @@ design units, writes varied `hmtx` advances and `lsb == xMin`, recomputes
 metrics in the subset's `hhea`, OS/2 and `post` tables, and names the subset
 with the selected coordinates. PDF descriptor ascent, descent and cap height
 use the varied values. The emitted program omits `fvar`, `gvar`, `HVAR`,
-`VVAR`, `MVAR`, `avar`, `STAT`, composite glyph records and hinting
-instructions. PDF
-widths use the varied advances. An OS/2 `fsType` no-subsetting flag (`0x0100`)
-rejects this materialized static embedding rather than emitting a modified
-font program.
+`VVAR`, `MVAR`, `cvar`, `avar`, `STAT`, `cvt `, composite glyph records and
+hinting instructions. PDF widths use the varied advances. An OS/2 `fsType`
+no-subsetting flag (`0x0100`) rejects this materialized static embedding rather
+than emitting a modified font program.
 
 `glyph` and `math` render the varied design outlines directly with the native
 unhinted rasterizer. `font-metrics` continues to print font-wide `vhea`/`MVAR`
@@ -3177,13 +3189,14 @@ vertical metrics, while per-glyph horizontal and vertical advances and side
 bearings are available through `Font::horizontal_side_bearings`,
 `Font::vertical_advance` and `Font::vertical_side_bearings`. Remaining
 variation support is explicitly unclaimed: CFF2/variable CFF fonts, `VVAR`
-vertical-origin mappings, `cvar`, `GSUB`/`GPOS` feature variations and
-composite point-attached `gvar` deltas. Font-wide metrics without a supported
-MVAR tag remain at their default values; `gasp` behavior flags are exposed but
-the native rasterizer remains unhinted. TrueType hint instructions are still
-not executed or grid-fitted, and the static PDF instance also drops hinting
-programs and composite structure. General shaping, bidi, variation selectors
-and MATH table variation remain separate work.
+vertical-origin mappings, `GSUB`/`GPOS` feature variations and composite
+point-attached `gvar` deltas. Font-wide metrics without a supported MVAR tag
+remain at their default values; `gasp` behavior flags are exposed but the
+native rasterizer remains unhinted, and `cvar` entries are exposed through
+`Font::cvt_values` without being referenced by hint instructions. TrueType hint
+instructions are still not executed or grid-fitted, and the static PDF
+instance also drops hinting programs and composite structure. General shaping,
+bidi, variation selectors and MATH table variation remain separate work.
 
 ## Geometry, publication and limits
 

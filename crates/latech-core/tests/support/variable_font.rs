@@ -536,6 +536,47 @@ fn mvar_table(include_vertical: bool) -> Vec<u8> {
     table
 }
 
+fn cvt_table() -> Vec<u8> {
+    let mut table = Vec::new();
+    for value in [100_i16, 0, -50, 300, 25, -10, 40, 55] {
+        table.extend_from_slice(&i16_bytes(value));
+    }
+    table
+}
+
+fn cvar_table() -> Vec<u8> {
+    let mut table = Vec::new();
+    table.extend_from_slice(&u16_bytes(1));
+    table.extend_from_slice(&u16_bytes(0));
+    table.extend_from_slice(&u16_bytes(0x8004));
+    table.extend_from_slice(&u16_bytes(36));
+    // Tuple 0: positive peak, private repeated points.
+    table.extend_from_slice(&u16_bytes(11));
+    table.extend_from_slice(&u16_bytes(0xa000));
+    table.extend_from_slice(&i16_bytes(0x4000));
+    // Tuple 1: negative peak, shared points.
+    table.extend_from_slice(&u16_bytes(4));
+    table.extend_from_slice(&u16_bytes(0x8000));
+    table.extend_from_slice(&i16_bytes(-0x4000));
+    // Tuple 2: intermediate region 0..0.5..1, shared points.
+    table.extend_from_slice(&u16_bytes(4));
+    table.extend_from_slice(&u16_bytes(0xc000));
+    table.extend_from_slice(&i16_bytes(0x2000));
+    table.extend_from_slice(&i16_bytes(0));
+    table.extend_from_slice(&i16_bytes(0x4000));
+    // Tuple 3: positive peak, private all-points zero count.
+    table.extend_from_slice(&u16_bytes(10));
+    table.extend_from_slice(&u16_bytes(0xa000));
+    table.extend_from_slice(&i16_bytes(0x4000));
+    debug_assert_eq!(table.len(), 36);
+    table.extend_from_slice(&[3, 2, 1, 2, 3]);
+    table.extend_from_slice(&[4, 3, 0, 2, 3, 0, 3, 10, 20, 5, 7]);
+    table.extend_from_slice(&[2, 0xf1, 0xfb, 8]);
+    table.extend_from_slice(&[2, 4, 6, 0xf8]);
+    table.extend_from_slice(&[0, 7, 1, 0, 0, 1, 0, 0, 0, 0]);
+    table
+}
+
 pub fn build_font(include_hvar: bool, side_bearing_map: bool) -> Vec<u8> {
     build_font_with_mvar(include_hvar, side_bearing_map, false)
 }
@@ -566,6 +607,7 @@ pub fn build_font_with_hvar_side_bearing_maps(
         false,
         None,
         None,
+        false,
     )
 }
 
@@ -580,6 +622,7 @@ pub fn build_font_with_phantom_advances(include_hvar: bool, use_my_metrics: bool
         false,
         None,
         None,
+        false,
     )
 }
 
@@ -597,6 +640,7 @@ pub fn build_font_with_vvar(
         false,
         None,
         Some((explicit_advance_map, include_side_bearing_maps)),
+        false,
     )
 }
 
@@ -611,6 +655,7 @@ pub fn build_font_with_vertical_phantoms(use_my_metrics: bool) -> Vec<u8> {
         false,
         None,
         None,
+        false,
     )
 }
 
@@ -625,6 +670,7 @@ pub fn build_font_with_stat(include_hvar: bool) -> Vec<u8> {
         true,
         None,
         None,
+        false,
     )
 }
 
@@ -639,6 +685,22 @@ pub fn build_font_with_avar2(include_hvar: bool, explicit_map: bool) -> Vec<u8> 
         false,
         Some(explicit_map),
         None,
+        false,
+    )
+}
+
+pub fn build_font_with_cvar(include_hvar: bool) -> Vec<u8> {
+    build_font_with_options(
+        include_hvar,
+        (false, false),
+        false,
+        false,
+        GvarKind::Default,
+        false,
+        false,
+        None,
+        None,
+        true,
     )
 }
 
@@ -821,6 +883,7 @@ fn build_font_internal(
         false,
         None,
         None,
+        false,
     )
 }
 
@@ -835,6 +898,7 @@ fn build_font_with_options(
     include_stat: bool,
     include_avar2: Option<bool>,
     include_vvar: Option<(bool, bool)>,
+    include_cvar: bool,
 ) -> Vec<u8> {
     let mut tables: BTreeMap<[u8; 4], Vec<u8>> = BTreeMap::new();
     let mut head = vec![0_u8; 54];
@@ -957,6 +1021,10 @@ fn build_font_with_options(
     }
     if let Some(explicit_map) = include_avar2 {
         tables.insert(*b"avar", avar2_table(explicit_map));
+    }
+    if include_cvar {
+        tables.insert(*b"cvt ", cvt_table());
+        tables.insert(*b"cvar", cvar_table());
     }
     let count = tables.len() as u16;
     let entry_selector = count.ilog2() as u16;

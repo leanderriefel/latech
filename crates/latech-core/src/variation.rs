@@ -1,13 +1,14 @@
 //! Bounded OpenType TrueType variation data (`fvar`, `avar`, `gvar`, `HVAR`,
-//! `VVAR`, `MVAR`, `STAT`).
+//! `VVAR`, `MVAR`, `STAT`, `cvar`).
 //!
 //! The supported subset applies design-space coordinates to TrueType `glyf`
 //! outlines, horizontal and vertical advances and side bearings (from
 //! `HVAR`/`VVAR` or `gvar` phantom points), font-wide horizontal and vertical
-//! metrics, gasp ranges and STAT-driven named style selection. `avar` version
-//! 1.0 segment maps and bounded version 2.0 variation-store mapping are
-//! supported. CFF2, `cvar`, GSUB/GPOS variation data and TrueType hinting
-//! programs remain outside this module.
+//! metrics, gasp ranges, STAT-driven named style selection and CVT values.
+//! `avar` version 1.0 segment maps and bounded version 2.0 variation-store
+//! mapping are supported. CFF2, GSUB/GPOS variation data and TrueType hinting
+//! programs remain outside this module; `cvar` supplies varied CVT values
+//! without executing hint bytecode.
 
 use std::ops::Range;
 
@@ -20,6 +21,7 @@ const MAX_STAT_AXIS_VALUES: usize = 4096;
 const STAT_OLDER_SIBLING_FONT_ATTRIBUTE: u16 = 0x0001;
 const MAX_TUPLES_PER_GLYPH: usize = 4095;
 const MAX_GLYPH_VARIATION_WORK: usize = 8_000_000;
+const MAX_CVAR_WORK: usize = 8_000_000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct VariationAxis {
@@ -63,6 +65,7 @@ pub(crate) struct VariationData<'a> {
     vvar: Option<Vvar<'a>>,
     mvar: Option<Mvar<'a>>,
     stat: Option<Stat>,
+    cvar: Option<Cvar>,
 }
 
 #[derive(Debug)]
@@ -119,6 +122,26 @@ struct Vvar<'a> {
     advance_map: Option<DeltaSetIndexMap<'a>>,
     tsb_map: Option<DeltaSetIndexMap<'a>>,
     bsb_map: Option<DeltaSetIndexMap<'a>>,
+}
+
+#[derive(Debug)]
+struct Cvar {
+    tuples: Vec<CvarTuple>,
+}
+
+#[derive(Debug)]
+struct CvarTuple {
+    start: Vec<f32>,
+    peak: Vec<f32>,
+    end: Vec<f32>,
+    points: CvarPoints,
+    deltas: Vec<f32>,
+}
+
+#[derive(Debug)]
+enum CvarPoints {
+    All,
+    Explicit(Vec<usize>),
 }
 
 #[derive(Debug)]
@@ -557,7 +580,11 @@ fn validate_stat_axis(axes: &[StatAxis], index: usize) -> Result<(), String> {
 }
 
 impl<'a> VariationData<'a> {
-    pub(crate) fn parse(data: &'a [u8], glyph_count: u16) -> Result<Option<Self>, String> {
+    pub(crate) fn parse(
+        data: &'a [u8],
+        glyph_count: u16,
+        cvt_count: Option<usize>,
+    ) -> Result<Option<Self>, String> {
         let Some(range) = crate::font::optional_table_range(data, b"fvar")? else {
             return Ok(None);
         };
@@ -588,6 +615,13 @@ impl<'a> VariationData<'a> {
             Some(range) => Some(Stat::parse(&data[range], &name_table)?),
             None => None,
         };
+        let cvar = match crate::font::optional_table_range(data, b"cvar")? {
+            Some(range) => {
+                let count = cvt_count.ok_or("cvar requires a cvt table")?;
+                Some(Cvar::parse(&data[range], axes.len(), count)?)
+            }
+            None => None,
+        };
         Ok(Some(Self {
             axes,
             instances,
@@ -597,6 +631,7 @@ impl<'a> VariationData<'a> {
             vvar,
             mvar,
             stat,
+            cvar,
         }))
     }
 
@@ -793,6 +828,21 @@ impl<'a> VariationData<'a> {
         }
     }
 
+    pub(crate) fn has_cvar(&self) -> bool {
+        self.cvar.is_some()
+    }
+
+    pub(crate) fn cvt_deltas(
+        &self,
+        normalized: &[f32],
+        cvt_count: usize,
+    ) -> Result<Vec<f32>, String> {
+        match &self.cvar {
+            Some(cvar) => cvar.deltas(normalized, cvt_count),
+            None => Ok(vec![0.0; cvt_count]),
+        }
+    }
+
     fn phantom_point_deltas(
         &self,
         normalized: &[f32],
@@ -894,6 +944,18 @@ impl<'a> VariationData<'a> {
 
 fn round_half_up_f32(value: f32) -> f32 {
     (value + 0.5_f32).floor()
+}
+
+pub(crate) fn parse_cvt_values(data: &[u8]) -> Result<Vec<i16>, String> {
+    if !data.len().is_multiple_of(2) {
+        return Err("cvt table length must be a multiple of two".into());
+    }
+    Ok(data
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| i16::from_be_bytes(*pair))
+        .collect())
 }
 
 impl<'a> Avar<'a> {
@@ -1640,6 +1702,236 @@ fn read_packed_deltas(
         }
         if cursor.position > limit {
             return Err("gvar deltas exceed tuple data".into());
+        }
+    }
+    Ok(())
+}
+
+impl Cvar {
+    fn parse(data: &[u8], axis_count: usize, cvt_count: usize) -> Result<Self, String> {
+        let mut cursor = Cursor::new(data);
+        let major = cursor.u16()?;
+        let minor = cursor.u16()?;
+        if major != 1 || minor != 0 {
+            return Err(format!(
+                "unsupported cvar table version {major}.{minor}; only 1.0 is supported"
+            ));
+        }
+        let tuple_variation_count = cursor.u16()?;
+        if tuple_variation_count & 0x7000 != 0 {
+            return Err("reserved cvar tuple variation count flag".into());
+        }
+        let tuple_count = usize::from(tuple_variation_count & 0x0fff);
+        if tuple_count == 0 || tuple_count > MAX_TUPLES_PER_GLYPH {
+            return Err("invalid cvar tuple variation count".into());
+        }
+        let data_offset = usize::from(cursor.u16()?);
+        if data_offset > data.len() {
+            return Err("cvar serialized data offset outside table".into());
+        }
+        let mut headers = Vec::with_capacity(tuple_count);
+        for _ in 0..tuple_count {
+            let size = usize::from(cursor.u16()?);
+            let tuple_index = cursor.u16()?;
+            if tuple_index & 0x1000 != 0 {
+                return Err("reserved cvar tuple index flag".into());
+            }
+            if tuple_index & 0x8000 == 0 {
+                return Err("cvar tuple lacks embedded peak tuple".into());
+            }
+            let mut peak = Vec::with_capacity(axis_count);
+            for _ in 0..axis_count {
+                peak.push(cursor.f2dot14()?);
+            }
+            let (start, end) = if tuple_index & 0x4000 != 0 {
+                let mut start = Vec::with_capacity(axis_count);
+                for _ in 0..axis_count {
+                    start.push(cursor.f2dot14()?);
+                }
+                let mut end = Vec::with_capacity(axis_count);
+                for _ in 0..axis_count {
+                    end.push(cursor.f2dot14()?);
+                }
+                (start, end)
+            } else {
+                (
+                    peak.iter().map(|&value| value.min(0.0)).collect(),
+                    peak.iter().map(|&value| value.max(0.0)).collect(),
+                )
+            };
+            headers.push((size, tuple_index & 0x2000 != 0, start, peak, end));
+        }
+        if cursor.position > data_offset {
+            return Err("cvar tuple headers exceed serialized data offset".into());
+        }
+        let mut data_cursor = Cursor::at(data, data_offset)?;
+        let shared_points = if tuple_variation_count & 0x8000 != 0 {
+            Some(read_cvar_packed_points(
+                &mut data_cursor,
+                data.len(),
+                cvt_count,
+            )?)
+        } else {
+            None
+        };
+        let mut tuples = Vec::with_capacity(tuple_count);
+        let mut work = 0_usize;
+        for (size, private_points, start, peak, end) in headers {
+            let block_start = data_cursor.position;
+            let block_end = block_start
+                .checked_add(size)
+                .ok_or("cvar tuple data range overflow")?;
+            if block_end > data.len() {
+                return Err("truncated cvar tuple data".into());
+            }
+            let mut tuple_cursor = Cursor::at(data, block_start)?;
+            let selected_points = if private_points {
+                Some(read_cvar_packed_points(
+                    &mut tuple_cursor,
+                    block_end,
+                    cvt_count,
+                )?)
+            } else {
+                shared_points.clone()
+            };
+            let (points, delta_count) = match selected_points {
+                Some(Some(points)) => {
+                    let count = points.len();
+                    (CvarPoints::Explicit(points), count)
+                }
+                Some(None) => (CvarPoints::All, cvt_count),
+                None => (CvarPoints::Explicit(Vec::new()), 0),
+            };
+            work = work
+                .checked_add(delta_count)
+                .ok_or("cvar variation work overflow")?;
+            if work > MAX_CVAR_WORK {
+                return Err("cvar variation work limit exceeded".into());
+            }
+            let mut deltas = Vec::with_capacity(delta_count);
+            read_cvar_packed_deltas(&mut tuple_cursor, block_end, delta_count, &mut deltas)?;
+            if tuple_cursor.position != block_end {
+                return Err("cvar tuple data size mismatch".into());
+            }
+            tuples.push(CvarTuple {
+                start,
+                peak,
+                end,
+                points,
+                deltas,
+            });
+            data_cursor = Cursor::at(data, block_end)?;
+        }
+        if data[data_cursor.position..].iter().any(|&byte| byte != 0) {
+            return Err("cvar trailing variation data".into());
+        }
+        Ok(Self { tuples })
+    }
+
+    fn deltas(&self, normalized: &[f32], cvt_count: usize) -> Result<Vec<f32>, String> {
+        let mut net = vec![0.0_f32; cvt_count];
+        for tuple in &self.tuples {
+            let scalar = region_scalar(normalized, &tuple.start, &tuple.peak, &tuple.end);
+            if scalar == 0.0 {
+                continue;
+            }
+            match &tuple.points {
+                CvarPoints::All => {
+                    for (value, &delta) in net.iter_mut().zip(&tuple.deltas) {
+                        *value += scalar * delta;
+                    }
+                }
+                CvarPoints::Explicit(points) => {
+                    for (&point, &delta) in points.iter().zip(&tuple.deltas) {
+                        let Some(value) = net.get_mut(point) else {
+                            return Err("cvar point number outside CVT values".into());
+                        };
+                        *value += scalar * delta;
+                    }
+                }
+            }
+        }
+        Ok(net)
+    }
+}
+
+fn read_cvar_packed_points(
+    cursor: &mut Cursor<'_>,
+    limit: usize,
+    allowed: usize,
+) -> Result<Option<Vec<usize>>, String> {
+    let first = cursor.u8()?;
+    let count = if first == 0 {
+        return Ok(None);
+    } else if first & 0x80 != 0 {
+        ((usize::from(first & 0x7f)) << 8) | usize::from(cursor.u8()?)
+    } else {
+        usize::from(first)
+    };
+    if count > allowed {
+        return Err("cvar point count exceeds CVT values".into());
+    }
+    let mut points = Vec::with_capacity(count);
+    let mut previous = 0_usize;
+    while points.len() < count {
+        let control = cursor.u8()?;
+        if cursor.position > limit {
+            return Err("cvar point numbers exceed tuple data".into());
+        }
+        let words = control & 0x80 != 0;
+        let run = usize::from(control & 0x7f) + 1;
+        if points.len() + run > count {
+            return Err("cvar point number run exceeds declared count".into());
+        }
+        for _ in 0..run {
+            let delta = if words {
+                usize::from(cursor.u16()?)
+            } else {
+                usize::from(cursor.u8()?)
+            };
+            previous = previous
+                .checked_add(delta)
+                .ok_or("cvar point number overflow")?;
+            points.push(previous);
+        }
+        if cursor.position > limit {
+            return Err("cvar point numbers exceed tuple data".into());
+        }
+    }
+    if points.iter().any(|&point| point >= allowed) {
+        return Err("cvar point number outside CVT values".into());
+    }
+    Ok(Some(points))
+}
+
+fn read_cvar_packed_deltas(
+    cursor: &mut Cursor<'_>,
+    limit: usize,
+    count: usize,
+    output: &mut Vec<f32>,
+) -> Result<(), String> {
+    while output.len() < count {
+        if cursor.position >= limit {
+            return Err("truncated cvar packed deltas".into());
+        }
+        let control = cursor.u8()?;
+        let run = usize::from(control & 0x3f) + 1;
+        if output.len() + run > count {
+            return Err("cvar delta run exceeds declared count".into());
+        }
+        if control & 0x80 != 0 {
+            output.resize(output.len() + run, 0.0);
+        } else if control & 0x40 != 0 {
+            for _ in 0..run {
+                output.push(f32::from(cursor.i16()?));
+            }
+        } else {
+            for _ in 0..run {
+                output.push(cursor.u8()? as i8 as f32);
+            }
+        }
+        if cursor.position > limit {
+            return Err("cvar deltas exceed tuple data".into());
         }
     }
     Ok(())

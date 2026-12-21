@@ -4,10 +4,10 @@ use latech_core::{BUNDLED_FONT, Font, GaspRange, VerticalMetrics};
 #[path = "support/variable_font.rs"]
 mod support;
 use support::{
-    build_font, build_font_with_avar2, build_font_with_hvar_side_bearing_maps,
-    build_font_with_mvar, build_font_with_phantom_advances, build_font_with_stat,
-    build_font_with_vertical_mvar, build_font_with_vertical_phantoms, build_font_with_vvar,
-    disable_table, put_u16, put_u32, table_range,
+    build_font, build_font_with_avar2, build_font_with_cvar,
+    build_font_with_hvar_side_bearing_maps, build_font_with_mvar, build_font_with_phantom_advances,
+    build_font_with_stat, build_font_with_vertical_mvar, build_font_with_vertical_phantoms,
+    build_font_with_vvar, disable_table, put_u16, put_u32, table_range,
 };
 
 fn gasp_pairs(font: &Font<'_>) -> Vec<(u16, u16)> {
@@ -28,6 +28,17 @@ fn mvar_record_offset(data: &[u8], tag: &[u8; 4]) -> usize {
         }
     }
     panic!("missing MVAR record {}", String::from_utf8_lossy(tag));
+}
+
+fn table_record_offset(data: &[u8], tag: &[u8; 4]) -> usize {
+    let count = usize::from(u16::from_be_bytes([data[4], data[5]]));
+    for index in 0..count {
+        let record = 12 + 16 * index;
+        if &data[record..record + 4] == tag {
+            return record;
+        }
+    }
+    panic!("missing table record {}", String::from_utf8_lossy(tag));
 }
 
 fn assert_point(point: &latech_core::GlyphPoint, x: f32, y: f32) {
@@ -1399,5 +1410,192 @@ fn malformed_stat_tables_fail_explicitly() {
             .err()
             .unwrap()
             .contains("ambiguous STAT axis value name")
+    );
+}
+
+#[test]
+fn variable_font_cvar_adjusts_cvt_values() {
+    let bytes = build_font_with_cvar(true);
+    let font = Font::parse(&bytes).unwrap();
+    let base = [100_i16, 0, -50, 300, 25, -10, 40, 55];
+    assert_eq!(font.cvt_values(), Some(base.as_slice()));
+
+    let maximum = font.with_variation(&[("wght", 900.0)]).unwrap();
+    assert_eq!(
+        maximum.cvt_values(),
+        Some([111, 0, -30, 301, 25, 2, 40, 55].as_slice())
+    );
+    let midpoint = font.with_variation(&[("wght", 650.0)]).unwrap();
+    assert_eq!(
+        midpoint.cvt_values(),
+        Some([106, 4, -40, 307, 25, -4, 32, 55].as_slice())
+    );
+    let negative_half = font.with_variation(&[("wght", 250.0)]).unwrap();
+    assert_eq!(
+        negative_half.cvt_values(),
+        Some([100, -7, -50, 298, 25, -10, 44, 55].as_slice())
+    );
+    let minimum = font.with_variation(&[("wght", 100.0)]).unwrap();
+    assert_eq!(
+        minimum.cvt_values(),
+        Some([100, -15, -50, 295, 25, -10, 48, 55].as_slice())
+    );
+    let bold = font.with_named_instance("Bold").unwrap();
+    assert_eq!(
+        bold.cvt_values(),
+        Some([107, 3, -38, 305, 25, -3, 34, 55].as_slice())
+    );
+    assert_eq!(bold.glyph('A').unwrap().advance, 540);
+    let outline = bold.outline(bold.glyph('A').unwrap().id).unwrap();
+    assert_point(&outline.contours[0].points[0], 106.0, -12.0);
+
+    assert!(
+        Font::parse(&build_font(true, false))
+            .unwrap()
+            .cvt_values()
+            .is_none()
+    );
+}
+
+#[test]
+fn malformed_cvar_tables_fail_explicitly() {
+    let bytes = build_font_with_cvar(true);
+    let (offset, _) = table_range(&bytes, b"cvar");
+    let check = |name: &str, mutate: &dyn Fn(&mut Vec<u8>), expected: &str| {
+        let mut bad = bytes.clone();
+        mutate(&mut bad);
+        let error = Font::parse(&bad).err().unwrap_or_else(|| {
+            panic!("{name}: malformed cvar was accepted");
+        });
+        assert!(
+            error.contains(expected),
+            "{name}: expected {expected:?}, got {error:?}"
+        );
+    };
+
+    let mut no_cvt = bytes.clone();
+    disable_table(&mut no_cvt, b"cvt ");
+    assert!(
+        Font::parse(&no_cvt)
+            .err()
+            .unwrap()
+            .contains("cvar requires a cvt table")
+    );
+
+    let mut no_fvar = bytes.clone();
+    disable_table(&mut no_fvar, b"fvar");
+    assert!(
+        Font::parse(&no_fvar)
+            .err()
+            .unwrap()
+            .contains("cvar requires a variable font")
+    );
+
+    let mut odd_cvt = bytes.clone();
+    let record = table_record_offset(&odd_cvt, b"cvt ");
+    put_u32(&mut odd_cvt, record + 12, 15);
+    assert!(
+        Font::parse(&odd_cvt)
+            .err()
+            .unwrap()
+            .contains("cvt table length must be a multiple of two")
+    );
+
+    check(
+        "version",
+        &|data| put_u16(data, offset, 2),
+        "unsupported cvar table version",
+    );
+    check(
+        "minor",
+        &|data| put_u16(data, offset + 2, 1),
+        "only 1.0 is supported",
+    );
+    check(
+        "count-flags",
+        &|data| put_u16(data, offset + 4, 0x9004),
+        "reserved cvar tuple variation count flag",
+    );
+    check(
+        "count-zero",
+        &|data| put_u16(data, offset + 4, 0x8000),
+        "invalid cvar tuple variation count",
+    );
+    check(
+        "data-offset",
+        &|data| put_u16(data, offset + 6, 10_000),
+        "cvar serialized data offset outside table",
+    );
+    check(
+        "headers-exceed-data",
+        &|data| put_u16(data, offset + 6, 30),
+        "cvar tuple headers exceed serialized data offset",
+    );
+    check(
+        "tuple-reserved",
+        &|data| put_u16(data, offset + 10, 0x9000),
+        "reserved cvar tuple index flag",
+    );
+    check(
+        "missing-peak",
+        &|data| put_u16(data, offset + 10, 0x2000),
+        "cvar tuple lacks embedded peak tuple",
+    );
+    check(
+        "tuple-size",
+        &|data| put_u16(data, offset + 8, 12),
+        "cvar tuple data size mismatch",
+    );
+    check(
+        "tuple-data",
+        &|data| put_u16(data, offset + 30, 100),
+        "truncated cvar tuple data",
+    );
+    check(
+        "point-count",
+        &|data| data[offset + 41] = 9,
+        "cvar point count exceeds CVT values",
+    );
+    check(
+        "point-run",
+        &|data| data[offset + 42] = 4,
+        "cvar point number run exceeds declared count",
+    );
+    check(
+        "point-index",
+        &|data| data[offset + 45] = 6,
+        "cvar point number outside CVT values",
+    );
+    check(
+        "delta-run",
+        &|data| data[offset + 52] = 3,
+        "cvar delta run exceeds declared count",
+    );
+    check(
+        "delta-truncated",
+        &|data| put_u16(data, offset + 14, 3),
+        "cvar deltas exceed tuple data",
+    );
+
+    let mut positive_overflow = bytes.clone();
+    let (cvt_offset, _) = table_range(&positive_overflow, b"cvt ");
+    put_u16(&mut positive_overflow, cvt_offset, 32760);
+    let font = Font::parse(&positive_overflow).unwrap();
+    assert!(
+        font.with_variation(&[("wght", 900.0)])
+            .err()
+            .unwrap()
+            .contains("variable CVT value outside OpenType range")
+    );
+
+    let mut negative_overflow = bytes.clone();
+    let (cvt_offset, _) = table_range(&negative_overflow, b"cvt ");
+    put_u16(&mut negative_overflow, cvt_offset + 2, 0x8000);
+    let font = Font::parse(&negative_overflow).unwrap();
+    assert!(
+        font.with_variation(&[("wght", 250.0)])
+            .err()
+            .unwrap()
+            .contains("variable CVT value outside OpenType range")
     );
 }

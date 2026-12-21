@@ -87,6 +87,44 @@ fn font_metrics_accepts_vvar_and_rejects_malformed_vvar() {
 }
 
 #[test]
+fn font_metrics_accepts_cvar_and_rejects_malformed_cvar() {
+    let bytes = support::build_font_with_cvar(true);
+    let stem = format!("latech-font-metrics-cvar-{}", std::process::id());
+    let path = std::env::temp_dir().join(format!("{stem}.ttf"));
+    fs::write(&path, bytes).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_latech"))
+        .args([
+            "font-metrics",
+            "--font",
+            path.to_str().unwrap(),
+            "--instance",
+            "Bold",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("Variation: wght=700\n"), "{stdout}");
+    assert!(stdout.contains("Ascender: 800\n"), "{stdout}");
+
+    let mut bad = support::build_font_with_cvar(true);
+    let (offset, _) = support::table_range(&bad, b"cvar");
+    support::put_u16(&mut bad, offset, 2);
+    fs::write(&path, bad).unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_latech"))
+        .args(["font-metrics", "--font", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(&path);
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("unsupported cvar table version"),
+        "{}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+}
+
+#[test]
 fn font_metrics_selects_stat_axis_value_instance_after_fvar() {
     let bytes = support::build_font_with_stat(true);
     let path = std::env::temp_dir().join(format!(
