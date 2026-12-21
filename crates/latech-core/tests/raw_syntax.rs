@@ -669,6 +669,58 @@ fn sequential_value_conditionals_keep_uncertain_or_repeated_definitions() {
 }
 
 #[test]
+fn macro_body_conditional_branches_suppress_duplicate_commands() {
+    for source in [
+        "\\newenvironment{figures}[2][b]{\\ifdim#2pt>1pt\\newcommand{\\space}{a}\\else\\newcommand{\\space}[1]{#1}\\fi}{}\n",
+        "\\newcommand{\\examperiod}[1]{\\ifnum\\the\\month>8 \\newcommand{\\examYear}{a}\\else\\newcommand{\\examYear}{b}\\fi}\n",
+        "\\newif\\ifcustomflag\n\\newcommand{\\wrap}{\\ifcustomflag\\newcommand\\dup{a}\\else\\newcommand\\dup{b}\\fi}\n",
+        "\\newcommand{\\wrap}{\\ifcase\\value{section}\\or\\newcommand\\dup{a}\\or\\newcommand\\dup{b}\\else\\newcommand\\dup{c}\\fi}\n",
+    ] {
+        let tree = parse(source);
+        assert!(
+            tree.diagnostics.iter().all(|d| d.code != "L0012"),
+            "{source:?}: {:?}",
+            tree.diagnostics
+        );
+        assert_lossless(source);
+    }
+}
+
+#[test]
+fn macro_body_conditionals_keep_uncertain_repeated_definitions() {
+    for (source, expected) in [
+        (
+            "\\newcommand{\\wrap}{\\ifdefined\\flag\\newcommand\\dup{a}\\newcommand\\dup{b}\\else\\newcommand\\dup{c}\\fi}\n",
+            1,
+        ),
+        (
+            "\\newcommand{\\wrap}{\\ifdefined\\flag\\newcommand\\dup{a}\\else\\newcommand\\dup{b}}\n",
+            1,
+        ),
+        (
+            "\\newcommand{\\wrap}{\\ifdefined\\flag\\newcommand\\dup{a}\\fi\\ifdefined\\other\\newcommand\\dup{b}\\fi}\n",
+            1,
+        ),
+        (
+            "\\newcommand{\\wrap}{\\ifcustomflag\\newcommand\\dup{a}\\else\\newcommand\\dup{b}\\fi}\n",
+            1,
+        ),
+        (
+            "\\newcommand{\\wrap}{\\ifdefined\\flag\\newcommand\\dup{a}\\fi\\newcommand\\dup{b}}\n",
+            1,
+        ),
+    ] {
+        assert_eq!(
+            duplicate_command_names(source).len(),
+            expected,
+            "{source:?}: {:?}",
+            parse(source).diagnostics
+        );
+        assert_lossless(source);
+    }
+}
+
+#[test]
 fn filecontents_environments_stay_opaque_verbatim_regions() {
     for source in [
         "\\begin{filecontents}[overwrite]{values.tex}\n{ $ \\end{other}\n\\end{filecontents}\n",

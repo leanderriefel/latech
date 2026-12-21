@@ -206,7 +206,7 @@ citation diagnostics, and compiler messages unchanged.
 | `L0003` | A category change makes later source structure approximate. |
 | `L0010` | A label has multiple definitions. |
 | `L0011` | A reference has no known label. |
-| `L0012` | A scope repeats a command name with `\newcommand`, `\NewDocumentCommand`, `\NewExpandableDocumentCommand`, or either `\DeclareMathOperator` form. Definitions in mutually exclusive raw conditional branches or in different `\IncludeInRelease` blocks of the same module are not duplicates. A `\WithSuffix` definition names a distinct literal suffix variant. |
+| `L0012` | A scope repeats a command name with `\newcommand`, `\NewDocumentCommand`, `\NewExpandableDocumentCommand`, or either `\DeclareMathOperator` form. Definitions in mutually exclusive raw conditional branches, including balanced conditionals inside a delayed macro or environment body, or in different `\IncludeInRelease` blocks of the same module are not duplicates. A `\WithSuffix` definition names a distinct literal suffix variant. |
 | `L0015` | A package command appears outside the preamble. |
 | `L0016` | A later load requests a new option for a package that rejects it. |
 | `L0017` | The document explicitly loads `biblatex` and an incompatible package. |
@@ -497,9 +497,12 @@ collide with definitions in the ended branch. Nested or brace-wrapped
 `\endinput`, or `\endinput` in both branches, keeps the conservative warning.
 A balanced fallback recognizes other unknown
 `\if...` conditionals conservatively; unbalanced conditional structure keeps
-the warnings, and conditionals inside delayed macro bodies or protected
-templates (including `\@boole@def` bodies) are not treated as live branches.
-Balanced `\IncludeInRelease` blocks with the same literal module name are
+the warnings. Delayed macro, environment, and other protected body spans track
+their own balanced raw conditionals for duplicate-command suppression without
+exposing those branches to surrounding source; branches from an outer body do
+not leak into a nested protected body, and malformed, unknown, or opaque
+conditionals inside a body keep the conservative warnings. Balanced
+`\IncludeInRelease` blocks with the same literal module name are
 version-gated alternatives for one module, so definitions in different blocks
 of that module are not duplicates; blocks with different or unparseable module
 names stay independent, and repeated definitions within one block still warn.

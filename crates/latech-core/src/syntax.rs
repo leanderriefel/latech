@@ -3076,6 +3076,27 @@ fn body_spans(tokens: &[Token], opens: &[usize], mates: &DelimiterMates) -> Vec<
     merged
 }
 
+fn body_unit_spans(tokens: &[Token], opens: &[usize], mates: &DelimiterMates) -> Vec<Span> {
+    let mut spans = Vec::with_capacity(opens.len());
+    if !opens.is_empty() && !mates.braces.is_empty() {
+        for &open in opens {
+            let i = tokens.partition_point(|token| token.span.start < open);
+            if tokens.get(i).is_some_and(|token| token.span.start == open)
+                && let Some(end) = mates.group(i)
+                && tokens[i].span.end < tokens[end].span.start
+            {
+                spans.push(Span {
+                    start: tokens[i].span.end,
+                    end: tokens[end].span.start,
+                });
+            }
+        }
+    }
+    spans.sort_unstable_by_key(|span| (span.start, span.end));
+    spans.dedup();
+    spans
+}
+
 fn inside_span(spans: &[Span], offset: usize) -> bool {
     let before = spans.partition_point(|span| span.start <= offset);
     before > 0 && offset < spans[before - 1].end
@@ -4315,6 +4336,7 @@ struct ConditionalContext<'a> {
     source: &'a str,
     opaque: &'a [Span],
     bodies: &'a [Span],
+    body_units: &'a [Span],
     regions: &'a [VerbatimRegion],
     operands: &'a LetOperands,
     mates: &'a DelimiterMates,
@@ -4374,8 +4396,11 @@ impl ConditionalContext<'_> {
                 || in_verbatim_region(regions, offset)
                 || is_operand(operands, offset);
             let protected = skipped_region || inside_span(opaque, offset);
+            let non_body_protected = in_verbatim_region(regions, offset)
+                || is_operand(operands, offset)
+                || inside_span(opaque, offset);
             if strict_cursor < strict_commands.len() && strict_commands[strict_cursor].2 == i {
-                if !trivia && !protected && pending_operands == 0 && !in_csname_operand {
+                if !trivia && !non_body_protected && pending_operands == 0 && !in_csname_operand {
                     paths[strict_cursor].extend(ended_branches.iter().copied());
                     paths[strict_cursor].extend(stack.iter().map(|frame| ConditionalBranch {
                         opener: frame.opener,
@@ -4725,11 +4750,267 @@ impl ConditionalContext<'_> {
             self.operands,
             self.mates,
         );
-        if let Some(analysis) = self.scan(&declared, strict_commands, false) {
-            return analysis;
+        let mut analysis = if let Some(analysis) = self.scan(&declared, strict_commands, false) {
+            analysis
+        } else {
+            self.scan(&declared, strict_commands, true)
+                .unwrap_or_else(|| ConditionalAnalysis::empty(strict_commands.len()))
+        };
+        self.apply_body_conditionals(&declared, strict_commands, &mut analysis);
+        analysis
+    }
+
+    /// Branch paths from conditionals inside delayed template bodies stay local:
+    /// surrounding source is not exposed to body branches, nested bodies are
+    /// analyzed separately, and malformed or opaque bodies keep conservative paths.
+    fn apply_body_conditionals(
+        &self,
+        declared: &HashSet<String>,
+        strict_commands: &[(usize, &str, usize, Option<String>)],
+        analysis: &mut ConditionalAnalysis,
+    ) {
+        if self.body_units.is_empty() || strict_commands.is_empty() {
+            return;
         }
-        self.scan(&declared, strict_commands, true)
-            .unwrap_or_else(|| ConditionalAnalysis::empty(strict_commands.len()))
+        let mut by_unit: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+        for (strict_index, &(_, _, token_index, _)) in strict_commands.iter().enumerate() {
+            let Some(token) = self.tokens.get(token_index) else {
+                continue;
+            };
+            let offset = token.span.start;
+            if !inside_span(self.bodies, offset) {
+                continue;
+            }
+            let mut best: Option<(usize, usize)> = None;
+            for (unit_index, span) in self.body_units.iter().enumerate() {
+                if span.start <= offset && offset < span.end {
+                    let length = span.end - span.start;
+                    if best.is_none_or(|(best_length, _)| length < best_length) {
+                        best = Some((length, unit_index));
+                    }
+                }
+            }
+            if let Some((_, unit_index)) = best {
+                by_unit
+                    .entry(unit_index)
+                    .or_default()
+                    .push((strict_index, token_index));
+            }
+        }
+        for (unit_index, mut targets) in by_unit {
+            targets.sort_unstable_by_key(|&(_, token_index)| token_index);
+            let span = self.body_units[unit_index];
+            let children: Vec<Span> = self
+                .body_units
+                .iter()
+                .copied()
+                .filter(|child| child.start > span.start && child.end <= span.end)
+                .collect();
+            let Some(paths) = self.scan_body_span(span, &children, declared, &targets) else {
+                continue;
+            };
+            for ((strict_index, _), path) in targets.into_iter().zip(paths) {
+                if path.is_empty() {
+                    continue;
+                }
+                let target_path = &mut analysis.paths[strict_index];
+                target_path.extend(path);
+                target_path.sort_unstable_by_key(|branch| branch.opener);
+            }
+        }
+    }
+
+    fn scan_body_span(
+        &self,
+        span: Span,
+        children: &[Span],
+        declared: &HashSet<String>,
+        targets: &[(usize, usize)],
+    ) -> Option<Vec<Vec<ConditionalBranch>>> {
+        let ConditionalContext {
+            tokens,
+            source,
+            opaque,
+            regions,
+            operands,
+            mates,
+            ..
+        } = *self;
+        let start = tokens.partition_point(|token| token.span.start < span.start);
+        let end = tokens.partition_point(|token| token.span.start < span.end);
+        let mut frames: Vec<(usize, ConditionalKind, u32, bool)> = Vec::new();
+        let mut loops: Vec<usize> = Vec::new();
+        let mut pending_operands = 0usize;
+        let mut in_csname_operand = false;
+        let mut skip_until: Option<usize> = None;
+        let mut valid = true;
+        let mut target_cursor = 0usize;
+        let mut paths = vec![Vec::new(); targets.len()];
+        for i in start..end {
+            let token = tokens[i];
+            let offset = token.span.start;
+            let protected = inside_span(children, offset)
+                || inside_span(opaque, offset)
+                || in_verbatim_region(regions, offset)
+                || is_operand(operands, offset);
+            if target_cursor < targets.len() && targets[target_cursor].1 == i {
+                if !protected && pending_operands == 0 && !in_csname_operand {
+                    paths[target_cursor] = frames
+                        .iter()
+                        .map(|&(opener, _, branch, _)| ConditionalBranch { opener, branch })
+                        .collect();
+                }
+                target_cursor += 1;
+            }
+            if let Some(end) = skip_until {
+                if i < end {
+                    continue;
+                }
+                skip_until = None;
+            }
+            let trivia = matches!(token.kind, TokenKind::Whitespace | TokenKind::Comment);
+            if trivia {
+                continue;
+            }
+            if in_csname_operand {
+                if token.kind == TokenKind::Command && token_text(source, token) == "\\endcsname" {
+                    in_csname_operand = false;
+                }
+                continue;
+            }
+            if pending_operands > 0 {
+                pending_operands -= 1;
+                if token.kind == TokenKind::Command && token_text(source, token) == "\\csname" {
+                    in_csname_operand = true;
+                }
+                continue;
+            }
+            if protected || token.kind != TokenKind::Command {
+                continue;
+            }
+            let command = token_text(source, token);
+            if command == "\\else" {
+                if let Some(frame) = frames.last_mut() {
+                    if frame.3 {
+                        valid = false;
+                    } else {
+                        frame.3 = true;
+                        frame.2 = match frame.1 {
+                            ConditionalKind::If => 1,
+                            ConditionalKind::IfCase => frame.2 + 1,
+                        };
+                    }
+                } else {
+                    valid = false;
+                }
+                continue;
+            }
+            if command == "\\or" {
+                if let Some(frame) = frames.last_mut() {
+                    if frame.1 == ConditionalKind::IfCase && !frame.3 {
+                        frame.2 += 1;
+                    } else {
+                        valid = false;
+                    }
+                } else {
+                    valid = false;
+                }
+                continue;
+            }
+            if command == "\\fi" {
+                if frames.pop().is_none() {
+                    valid = false;
+                }
+                continue;
+            }
+            if command == "\\loop" {
+                loops.push(frames.len());
+                continue;
+            }
+            if command == "\\repeat" {
+                if let Some(depth) = loops.pop() {
+                    if frames.len() < depth {
+                        valid = false;
+                    } else {
+                        frames.truncate(depth);
+                    }
+                }
+                continue;
+            }
+            if command == "\\newif" {
+                let next = skip_trivia(tokens, i + 1);
+                if tokens.get(next).is_some_and(|next| {
+                    next.kind == TokenKind::Command && token_text(source, *next) == "\\csname"
+                }) {
+                    in_csname_operand = true;
+                } else if let Some(end) = skip_one_argument(tokens, mates, next) {
+                    skip_until = Some(end);
+                }
+                continue;
+            }
+            if command != "\\newif"
+                && let Some(extended) = extended_command_name(source, token)
+                && !extended.starts_with("\\if")
+                && extended.ends_with("newif")
+            {
+                let next = after_extended_command(tokens, token, extended);
+                if tokens.get(next).is_some_and(|next| {
+                    next.kind == TokenKind::Command && token_text(source, *next) == "\\csname"
+                }) {
+                    in_csname_operand = true;
+                } else if let Some(end) = skip_one_argument(tokens, mates, next) {
+                    skip_until = Some(end);
+                }
+                continue;
+            }
+            if extended_command_name(source, token) == Some("\\@ifdefinable") {
+                let next = after_extended_command(tokens, token, "\\@ifdefinable");
+                if let Some(end) = skip_one_argument(tokens, mates, next) {
+                    skip_until = Some(end);
+                }
+                continue;
+            }
+            if matches!(command, "\\ifthenelse" | "\\ifundef") {
+                let next = skip_trivia(tokens, i + 1);
+                if let Some(end) = skip_one_argument(tokens, mates, next) {
+                    skip_until = Some(end);
+                }
+                continue;
+            }
+            if is_known_conditional(command) || declared.contains(command) {
+                let kind = if command == "\\ifcase" {
+                    ConditionalKind::IfCase
+                } else {
+                    ConditionalKind::If
+                };
+                frames.push((i, kind, 0, false));
+                match command {
+                    "\\ifcsname" => in_csname_operand = true,
+                    "\\if" => {
+                        let extended = tokens.get(i + 1).is_some_and(|next| {
+                            next.kind == TokenKind::Text && next.span.start == token.span.end
+                        });
+                        if !extended {
+                            pending_operands = 2;
+                        }
+                    }
+                    "\\ifcat" | "\\iffontchar" | "\\ifx" => pending_operands = 2,
+                    "\\ifeof" | "\\ifvoid" | "\\ifhbox" | "\\ifvbox" | "\\ifdefined" => {
+                        pending_operands = 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !valid
+            || !frames.is_empty()
+            || in_csname_operand
+            || !loops.is_empty()
+            || target_cursor != targets.len()
+        {
+            return None;
+        }
+        Some(paths)
     }
 }
 
@@ -4749,6 +5030,7 @@ fn symbols_and_semantics(
         command_indices,
     } = *context;
     let bodies = body_spans(&tree.tokens, body_opens, mates);
+    let body_units = body_unit_spans(&tree.tokens, body_opens, mates);
     let mut definition_tokens = Vec::new();
     let mut strict_new_macros = Vec::new();
     let mut fallback_definitions = HashSet::new();
@@ -5112,6 +5394,7 @@ fn symbols_and_semantics(
         source,
         opaque,
         bodies: &bodies,
+        body_units: &body_units,
         regions,
         operands,
         mates,

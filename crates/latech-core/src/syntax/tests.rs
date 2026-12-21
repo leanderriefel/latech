@@ -374,6 +374,39 @@ fn edits_inside_literal_suffix_command_names_refresh_symbols() {
 }
 
 #[test]
+fn edits_inside_macro_body_conditionals_refresh_duplicate_commands() {
+    for source in [
+        "\\newcommand{\\wrap}{\\ifdefined\\flag\\newcommand\\dup{a}\\else\\newcommand\\dup{b}\\fi}\n",
+        "\\newenvironment{box}[1][]{\\ifdim#1>1pt\\newcommand{\\dup}{a}\\else\\newcommand{\\dup}[1]{#1}\\fi}{}\n",
+        "\\newif\\ifalphaflag\n\\newcommand{\\wrap}{\\ifalphaflag\\newcommand\\dup{a}\\else\\newcommand\\dup{b}\\fi}\n",
+    ] {
+        let mut snapshot = super::SyntaxSnapshot::new(source.into());
+        assert!(
+            snapshot.diagnostics.iter().all(|d| d.code != "L0012"),
+            "{source:?}: {:?}",
+            snapshot.diagnostics
+        );
+        for text in [
+            source.to_owned(),
+            source.replace("\\else", ""),
+            source.replace("\\fi", ""),
+            source.replace("\\ifdefined", "\\ifx"),
+            source.replace("\\ifdim", "\\ifnum"),
+            source.replace("\\newif\\ifalphaflag", "\\newif\\ifbetaflag"),
+            source.replace("alphaflag", "betaflag"),
+            source.replace("{a}", "{longer}"),
+            source.replace("\\dup", "\\dup@more"),
+            source.replace("\\newcommand", "\\renewcommand"),
+            source.replace("\\else", "\\newcommand\\dup{c}\\else"),
+            format!("{source}\\newcommand\\extra{{c}}\n"),
+        ] {
+            check_snapshot(&mut snapshot, &text);
+            check_snapshot(&mut snapshot, source);
+        }
+    }
+}
+
+#[test]
 fn edits_inside_with_suffix_variants_and_loops_refresh_diagnostics() {
     for source in [
         "\\newcommand\\foo{a}\n\\WithSuffix\\newcommand\\foo*{b}\n",
