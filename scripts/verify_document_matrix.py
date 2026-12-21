@@ -129,6 +129,20 @@ class DocumentMatrixSelfChecks(unittest.TestCase):
             if case["group"] == "base-class":
                 self.assertEqual(case["profile"], "build")
                 self.assertEqual(case["reference"], {"engine": "pdflatex", "passes": 2})
+        packages = {
+            case["id"] for case in manifest["cases"] if case["group"] == "package"
+        }
+        self.assertTrue({
+            "package-amsmath", "package-array", "package-babel",
+            "package-booktabs-siunitx", "package-booktabs-siunitx-ls",
+            "package-geometry", "package-graphicx", "package-hyperref",
+            "package-longtable", "package-multicol", "package-tabularx",
+            "package-verbatim", "package-xcolor",
+        } <= packages)
+        for package_id in ("package-multicol", "package-tabularx", "package-verbatim"):
+            case = next(case for case in manifest["cases"] if case["id"] == package_id)
+            self.assertEqual(case["profile"], "build")
+            self.assertEqual(case["reference"], {"engine": "pdflatex", "passes": 2})
         thermal = next(case for case in manifest["cases"] if case["id"] == "document-thermal-ring")
         self.assertIn("text", thermal["reference"]["ignore"])
         self.assertTrue(thermal["reference"]["ignore"]["text"].strip())

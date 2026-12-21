@@ -705,6 +705,65 @@
       "reference": {"engine": "pdflatex", "passes": 3}
     },
     {
+      "id": "package-multicol",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-multicol.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Multicol package with a balanced two-column block, list and math, then full-width text.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Two-column measure",
+          "First entry in the balanced columns.",
+          "After the columns return to a full-width paragraph."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-tabularx",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-tabularx.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Tabularx package with a width-adaptive X column and wrapping cell text.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Width-adaptive table",
+          "A longer description that wraps inside the X column"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-verbatim",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-verbatim.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Verbatim package with inline \\verb and a block verbatim environment containing special characters.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Verbatim block",
+          "if x < 10 {",
+          "hello % not a comment"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
       "id": "package-xcolor",
       "group": "package",
       "profile": "build",
