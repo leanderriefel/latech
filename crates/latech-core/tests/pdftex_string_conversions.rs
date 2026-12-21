@@ -209,7 +209,7 @@ fn error_details(body: &str) -> (String, Option<String>) {
 #[test]
 fn malformed_arguments_report_messages_at_their_source_origins() {
     let (message, slice) = error_details("\\pdfescapehex X");
-    assert_eq!(message, "\\pdfescapehex text must begin with a group");
+    assert_eq!(message, "Missing { inserted");
     assert_eq!(slice.as_deref(), Some("X"));
 
     let missing = "\\catcode123=1 \\catcode125=2 \\catcode35=6 \\pdfescapehex".to_owned();

@@ -3029,7 +3029,7 @@ impl TexEngine<'_> {
     }
 
     fn show_token_list(&mut self, text: &mut String, origin: Origin) -> Result<(), CompileError> {
-        loop {
+        let token = loop {
             let token = self.next_nonspace_expanded()?.ok_or_else(|| {
                 self.source_map
                     .error(origin, "missing token list after \\showtokens")
@@ -3042,13 +3042,9 @@ impl TexEngine<'_> {
             {
                 continue;
             }
-            if !matches!(token.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
-                return Err(self
-                    .source_map
-                    .error(token.origin, "\\showtokens requires a braced token list"));
-            }
-            break;
-        }
+            break token;
+        };
+        self.require_left_brace(token)?;
         for token in self.read_body(origin)? {
             self.append_diagnostic_output_token(text, token.kind, origin)?;
         }

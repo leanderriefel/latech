@@ -909,20 +909,11 @@ impl TexEngine<'_> {
         table: Table,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        let open = loop {
-            let token = self.next_nonspace_expanded()?.ok_or_else(|| {
-                self.source_map
-                    .error(origin, "missing case-conversion token list")
-            })?;
-            if self.primitive_meaning(token.kind) != Some(Primitive::Relax) {
-                break token;
-            }
-        };
-        if !matches!(open.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
-            return Err(self
-                .source_map
-                .error(open.origin, "case conversion requires a braced token list"));
-        }
+        let open = self.next_nonspace_nonrelax()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, "missing case-conversion token list")
+        })?;
+        self.require_left_brace(open)?;
         // The opening brace is sought with expansion, but its balanced body
         // is scanned without expansion and without opening a runtime group.
         let mut tokens = self.read_body(origin)?;

@@ -289,26 +289,11 @@ impl TexEngine<'_> {
         origin: Origin,
         argument: StringArgument,
     ) -> Result<String, CompileError> {
-        let first = loop {
-            let token = self.next_nonspace_expanded()?.ok_or_else(|| {
-                self.source_map
-                    .error(origin, "missing braced string argument")
-            })?;
-            if argument != StringArgument::Md5
-                || !matches!(
-                    self.primitive_meaning(token.kind),
-                    Some(Primitive::Relax | Primitive::NoexpandRelax)
-                )
-            {
-                break token;
-            }
-        };
-        if !matches!(first.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
-            return Err(self.source_map.error(
-                first.origin,
-                "utility string argument must begin with a group",
-            ));
-        }
+        let first = self.next_nonspace_nonrelax()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, "missing braced string argument")
+        })?;
+        self.require_left_brace(first)?;
         let tokens = self.collect_live_expanded_list_limited(
             origin,
             true,

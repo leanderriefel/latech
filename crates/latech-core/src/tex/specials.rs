@@ -5,7 +5,7 @@
 //! and control-symbol catcodes.
 
 use super::token_lists::MAX_WHATSIT_TOKENS;
-use super::{CatCode, Primitive, TexEngine, TexToken, TexTokenKind};
+use super::{CatCode, TexEngine, TexToken, TexTokenKind};
 use crate::{CompileError, Origin};
 use std::rc::Rc;
 
@@ -119,26 +119,11 @@ impl TexEngine<'_> {
         origin: Origin,
         context: &str,
     ) -> Result<(), CompileError> {
-        let opening = loop {
-            let token = self.next_nonspace_expanded()?.ok_or_else(|| {
-                self.source_map
-                    .error(origin, format!("missing braced {context} text"))
-            })?;
-            // scan_left_brace ignores relaxation commands before the brace.
-            if self.primitive_meaning(token.kind) != Some(Primitive::Relax) {
-                break token;
-            }
-        };
-        if !matches!(
-            opening.kind,
-            TexTokenKind::Character(_, CatCode::BeginGroup)
-        ) {
-            return Err(self.source_map.error(
-                opening.origin,
-                format!("{context} text must begin with a group"),
-            ));
-        }
-        Ok(())
+        let opening = self.next_nonspace_nonrelax()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, format!("missing braced {context} text"))
+        })?;
+        self.require_left_brace(opening)
     }
 
     pub(super) fn retain_special_trace(

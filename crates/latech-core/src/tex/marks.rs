@@ -9,7 +9,7 @@
 //! https://github.com/TeX-Live/texlive-source/blob/trunk/texk/web2c/tex.web
 //! https://github.com/TeX-Live/texlive-source/blob/trunk/texk/web2c/etexdir/etex.ch
 
-use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind};
+use super::{Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind};
 use crate::{CompileError, Origin};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -151,16 +151,9 @@ impl TexEngine<'_> {
 
     fn capture_mark_text(&mut self, class: u16, origin: Origin) -> Result<(), CompileError> {
         let opening = self
-            .next_nonspace_expanded()?
+            .next_nonspace_nonrelax()?
             .ok_or_else(|| self.source_map.error(origin, "missing braced mark text"))?;
-        if !matches!(
-            opening.kind,
-            TexTokenKind::Character(_, CatCode::BeginGroup)
-        ) {
-            return Err(self
-                .source_map
-                .error(opening.origin, "mark text must begin with a group"));
-        }
+        self.require_left_brace(opening)?;
         // scan_toks(false,true) expands now, preserving protected/noexpanded
         // tokens and literal parameter characters with their original origins.
         let tokens = self.collect_live_expanded_list(origin, true, "mark expansion")?;

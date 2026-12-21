@@ -494,10 +494,19 @@ zero. For `\insert`, recovery uses class zero when the class is missing,
 outside 0 through 255, or reserved for the output box (255). Each case
 has its own diagnostic. A required opening brace for a math field or
 construction, restricted box or discretionary fragment, insertion or
-adjustment body, message or write text, or hyphenation data reports TeX's
-`Missing { inserted`. Strict jobs stop with that canonical diagnostic;
-recovery supplies the brace, replays the first token of the body, and reports
-the missing closing group through its existing path.
+adjustment body, message or write text, hyphenation data, mark text,
+token-register assignment (including `\output` and token-list hooks),
+specials and pdfTeX whatsit token payloads, output routine execution,
+expandable string utilities (`\strcmp`/`\pdfstrcmp`,
+`\filesize`/`\pdffilesize`, and `\mdfivesum`/`\pdfmdfivesum`), token or
+case conversions (`\expanded`, `\detokenize`, `\unexpanded`,
+`\lowercase`, and `\uppercase`), or `\showtokens` reports TeX's
+`Missing { inserted`. These scanners ignore `\relax` and temporary
+relaxation tokens before seeking the brace. Strict jobs stop with that
+canonical diagnostic; recovery supplies the brace, replays the first
+token of the body, and reports the missing closing group through its
+existing path. `\pdfximage` filename and attribute arguments still use
+their dedicated diagnostics.
 
 If a definition lacks a control sequence, TeX inserts a private target.
 The public `\inaccessible` keeps its meaning. A misplaced prefix on a

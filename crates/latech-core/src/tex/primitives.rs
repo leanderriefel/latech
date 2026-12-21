@@ -116,26 +116,17 @@ impl TexEngine<'_> {
     ) -> Result<(), CompileError> {
         let origin = target.origin;
         self.consume_optional_equals()?;
-        let first = loop {
-            let token = self.next_nonspace_expanded()?.ok_or_else(|| {
-                self.source_map
-                    .error(origin, "missing token register value")
-            })?;
-            if !self.raw_noexpand
-                && !matches!(
-                    self.primitive_meaning(token.kind),
-                    Some(Primitive::Relax | Primitive::NoexpandRelax)
-                )
-            {
-                break token;
-            }
-        };
+        let first = self.next_nonspace_nonrelax()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, "missing token register value")
+        })?;
         let value = if let Some(source) = self.tok_meaning(first.kind) {
             self.tok_value(source)
         } else if self.primitive_meaning(first.kind) == Some(Primitive::Extra(Command::Toks)) {
             let source = self.read_token_index(first.origin)?;
             self.tok_value(source)
-        } else if matches!(first.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
+        } else {
+            self.require_left_brace(first)?;
             // TeX expands while seeking the opening group, then stores the
             // balanced body exactly as tokenized, including parameter tokens.
             let (mut body, closing) = self.scan_restricted(
@@ -179,11 +170,6 @@ impl TexEngine<'_> {
                 });
             }
             body.into()
-        } else {
-            return Err(self.source_map.error(
-                first.origin,
-                "token register assignment requires a group or another token register",
-            ));
         };
         self.assign_tok_value(index, value, global, origin)
     }

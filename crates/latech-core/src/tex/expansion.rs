@@ -298,25 +298,10 @@ impl TexEngine<'_> {
         }
     }
     pub(super) fn scan_conversion_open(&mut self, origin: Origin) -> Result<(), CompileError> {
-        let open = loop {
-            let token = self
-                .next_nonspace_expanded()?
-                .ok_or_else(|| self.source_map.error(origin, "missing conversion argument"))?;
-            if !self.raw_noexpand
-                && !matches!(
-                    self.primitive_meaning(token.kind),
-                    Some(Primitive::Relax | Primitive::NoexpandRelax)
-                )
-            {
-                break token;
-            }
-        };
-        if !matches!(open.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
-            return Err(self
-                .source_map
-                .error(open.origin, "conversion requires a braced token list"));
-        }
-        Ok(())
+        let open = self
+            .next_nonspace_nonrelax()?
+            .ok_or_else(|| self.source_map.error(origin, "missing conversion argument"))?;
+        self.require_left_brace(open)
     }
 
     fn convert_token_list(&mut self, command: Command, origin: Origin) -> Result<(), CompileError> {

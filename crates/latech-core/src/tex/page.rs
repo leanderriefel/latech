@@ -848,19 +848,11 @@ impl TexEngine<'_> {
             token
         }));
         self.push_token_list(source, tokens.into(), origin)?;
-        let opening = self.next_nonspace_expanded()?.ok_or_else(|| {
+        let opening = self.next_nonspace_nonrelax()?.ok_or_else(|| {
             self.source_map
                 .error(origin, "output routine is missing its opening group")
         })?;
-        if !matches!(
-            opening.kind,
-            TexTokenKind::Character(_, CatCode::BeginGroup)
-        ) {
-            return Err(self
-                .source_map
-                .error(opening.origin, "output routine must begin with a group"));
-        }
-        Ok(())
+        self.require_left_brace(opening)
     }
     pub(super) fn check_output_group_end(&mut self, origin: Origin) -> Result<(), CompileError> {
         if matches!(self.frames.last(), Some(InputFrame::OutputEnd { .. })) {
