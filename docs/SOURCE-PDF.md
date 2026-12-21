@@ -843,11 +843,18 @@ alternation, line and string anchors, common Perl escapes, and greedy or lazy
 quantifiers; replacements support `$1`..`$9`, `$&`, `\x` escapes and case
 controls such as `\L`. Source-map actions cover `map_origfieldval`,
 `map_origfield`, `map_origentrytype`, `map_append`, `map_appendstrict`,
-`map_notfield`, and `map_entry_null`. Maps support `map_overwrite` at the
-`maps` and `map` levels, `map_foreach` with `$MAPLOOP` substitution over
-explicit lists, entry fields and BCF datafield sets, per-type/per-not-type/
-per-datasource/refsection restrictions, and `cited`/`nocited`/`citedornocited`/
-`allnocited`/`starnocited` conditions. Each datalist is sorted with its own
+`map_notfield`, and `map_entry_null`. Maps also create and clone entries with
+`map_entry_new`/`map_entry_newtype` and `map_entry_clone`, redirect field and
+type actions to new entries with `map_entrytarget`, and include or cite
+generated entries with `map_entry_nocite`. Generated and target keys expand
+captures and, inside nonempty `map_foreach` iterations, `$MAPUNIQ` and
+`$MAPUNIQVAL` (assigned deterministic `ltmap…` identifiers instead of
+Biber's random ids); outside `foreach` those variables remain literal as in
+Biber 2.21. Maps support `map_overwrite` at the `maps` and `map` levels,
+`map_foreach` with `$MAPLOOP` substitution over explicit lists, entry fields
+and BCF datafield sets, per-type/per-not-type/per-datasource/refsection
+restrictions, and `cited`/`nocited`/`citedornocited`/`allnocited`/
+`starnocited` conditions. Each datalist is sorted with its own
 BCF sorting template, with the global sorting list written last as BibLaTeX
 expects, and sections whose BCF declares no global entry datalist receive the
 standard one as in Biber 2.21. BCF datalist filters support
@@ -864,10 +871,10 @@ sections with no resolved entries are omitted. Empty filtered datalists are
 omitted as in Biber 2.21. BCF versions other than 3.21, glob or non-BibTeX
 datasources, and unsupported source map expressions or actions are rejected or
 reported rather than silently accepted. Remaining gaps include full Perl
-regular-expression syntax, source-map `entrynew`/`entryclone`/`entrytarget` and
-`$MAPUNIQ` actions, full Biber data-model features (sets, xdata, annotations,
-label/extra-date computation, Biber byte-identical hashes and Unicode
-collation), and verified coverage of styles beyond numeric/`sorting=none`.
+regular-expression syntax, full Biber data-model features (sets, xdata,
+annotations, label/extra-date computation, Biber byte-identical hashes and
+Unicode collation), and verified coverage of styles beyond numeric/
+`sorting=none`.
 Arbitrary external commands remain unsupported.
 
 If TeX reports an error, bibliography processing fails, painting fails or the

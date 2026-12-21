@@ -329,9 +329,13 @@ pub fn prepare_job(
     };
     for map in &control.maps {
         for step in &map.steps {
-            for name in [step.type_source.as_deref(), step.type_target.as_deref()]
-                .into_iter()
-                .flatten()
+            for name in [
+                step.type_source.as_deref(),
+                step.type_target.as_deref(),
+                step.entry_new_type.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
             {
                 add_schema_type(name, &mut type_names);
             }
@@ -345,6 +349,7 @@ pub fn prepare_job(
         min_crossrefs: 2,
     };
 
+    let mut map_uniq = MapUniqState::default();
     let mut rendered_sections: Vec<(usize, String)> = Vec::new();
     for (&section, info) in &citations {
         let datasource_refs = datasources_by_section
@@ -368,7 +373,7 @@ pub fn prepare_job(
             &schema,
             &mut resolve,
         );
-        let entry_keys: HashSet<String> = read
+        let raw_entry_keys: HashSet<String> = read
             .data
             .as_ref()
             .map(|data| {
@@ -378,20 +383,6 @@ pub fn prepare_job(
                     .collect()
             })
             .unwrap_or_default();
-        let mut missing = Vec::new();
-        let mut missing_seen = HashSet::new();
-        for cite in &info.explicit {
-            let folded = String::from_utf8_lossy(&cite.name).to_ascii_lowercase();
-            if !entry_keys.contains(&folded) && missing_seen.insert(folded) {
-                let key = String::from_utf8_lossy(&cite.name).into_owned();
-                reporter.warning(
-                    cite.location.clone(),
-                    format!("I didn't find a database entry for '{key}' (section {section})"),
-                );
-                missing.push(key);
-            }
-        }
-        missing.sort();
         for diagnostic in read.diagnostics {
             if diagnostic.severity == Severity::Warning
                 && diagnostic.message.starts_with("no bibliography entry for")
@@ -414,7 +405,9 @@ pub fn prepare_job(
             .chain(info.wildcard_order)
             .max()
             .unwrap_or(0);
-        let mut entries = Vec::with_capacity(data.entries.len());
+        let mut pending: Vec<PendingMapEntry> = Vec::with_capacity(data.entries.len());
+        let mut created_keys: HashSet<String> = HashSet::new();
+        let mut generated_total: usize = 0;
         for (scan_index, entry) in data.entries.iter().enumerate() {
             let key = String::from_utf8_lossy(&entry.key).into_owned();
             let folded = key.to_ascii_lowercase();
@@ -431,7 +424,7 @@ pub fn prepare_job(
                 explicit_nocite: info.nocited.get(&folded).copied().unwrap_or(false),
                 allkeys_nocite: info.wildcard && info.wildcard_nocite,
             };
-            let dropped = apply_source_maps(
+            let mapped = apply_source_maps(
                 &control,
                 MapEntryInput {
                     section,
@@ -439,12 +432,13 @@ pub fn prepare_job(
                     datasource: &entry.location.path,
                     citation: citation_state,
                 },
+                &mut map_uniq,
                 &mut entry_type,
                 &mut fields,
                 &mut reporter,
                 &location,
             );
-            if dropped {
+            if mapped.dropped {
                 if !info.wildcard && info.cite_order.contains_key(&folded) {
                     reporter.warning(
                         location.clone(),
@@ -455,6 +449,74 @@ pub fn prepare_job(
                 }
                 continue;
             }
+            pending.push(PendingMapEntry {
+                key,
+                entry_type,
+                fields,
+                location: location.clone(),
+                generated: false,
+                entry_nocite: false,
+                original_scan_index: scan_index,
+                original_scan_order: entry.scan_order,
+                generated_rank: 0,
+            });
+            for generated in mapped.generated {
+                let folded_generated = generated.key.to_ascii_lowercase();
+                created_keys.insert(folded_generated.clone());
+                let included = generated.nocite
+                    || info.cite_order.contains_key(&folded_generated)
+                    || info.wildcard;
+                if !included {
+                    continue;
+                }
+                let rank = generated_total;
+                generated_total += 1;
+                pending.push(PendingMapEntry {
+                    key: generated.key,
+                    entry_type: generated.entry_type,
+                    fields: generated.fields,
+                    location: location.clone(),
+                    generated: true,
+                    entry_nocite: generated.nocite,
+                    original_scan_index: scan_index,
+                    original_scan_order: 0,
+                    generated_rank: rank,
+                });
+            }
+        }
+
+        let mut entry_keys = raw_entry_keys;
+        entry_keys.extend(created_keys);
+        let mut missing = Vec::new();
+        let mut missing_seen = HashSet::new();
+        for cite in &info.explicit {
+            let folded = String::from_utf8_lossy(&cite.name).to_ascii_lowercase();
+            if !entry_keys.contains(&folded) && missing_seen.insert(folded) {
+                let key = String::from_utf8_lossy(&cite.name).into_owned();
+                reporter.warning(
+                    cite.location.clone(),
+                    format!("I didn't find a database entry for '{key}' (section {section})"),
+                );
+                missing.push(key);
+            }
+        }
+        missing.sort();
+
+        let original_count = data.entries.len();
+        let mut entries = Vec::with_capacity(pending.len());
+        for pending in pending {
+            let PendingMapEntry {
+                key,
+                entry_type,
+                mut fields,
+                location,
+                generated,
+                entry_nocite,
+                original_scan_index,
+                original_scan_order,
+                generated_rank,
+            } = pending;
+            let folded = key.to_ascii_lowercase();
             parse_dates(&mut fields, &mut reporter, &location);
             let mut parsed_names = BTreeMap::new();
             let mut parsed_lists = BTreeMap::new();
@@ -513,10 +575,16 @@ pub fn prepare_job(
                 Some(value) => format_range(value),
                 None => (None, None),
             };
+            const UNCITED_GENERATED_ORDER: u32 = 2_000_000_000;
             let (order, intorder) = if info.wildcard {
                 let allkeys_order = info.wildcard_order.unwrap_or(0);
+                let sequence_index = if generated {
+                    generated_rank
+                } else {
+                    generated_total + original_scan_order
+                };
                 let biborder = max_key_order
-                    .saturating_add(entry.scan_order as u32)
+                    .saturating_add(sequence_index as u32)
                     .saturating_add(1);
                 match info.cite_order.get(&folded).copied() {
                     Some(cite) if allkeys_order >= cite.0 => cite,
@@ -525,11 +593,25 @@ pub fn prepare_job(
                 }
             } else if let Some(&cite) = info.cite_order.get(&folded) {
                 cite
+            } else if generated {
+                (UNCITED_GENERATED_ORDER, UNCITED_GENERATED_ORDER)
             } else {
-                (0, scan_index as u32)
+                (0, original_scan_index as u32)
             };
-            let is_nocited = info.nocited.get(&folded).copied().unwrap_or(false)
+            let is_nocited = entry_nocite
+                || info.nocited.get(&folded).copied().unwrap_or(false)
                 || (info.wildcard && !info.cite_order.contains_key(&folded));
+            let scan_index = if generated {
+                if info.wildcard {
+                    generated_rank
+                } else {
+                    original_count + generated_rank
+                }
+            } else if info.wildcard && generated_total > 0 {
+                generated_total + original_scan_index
+            } else {
+                original_scan_index
+            };
             entries.push(EntryData {
                 key,
                 entry_type,
@@ -778,11 +860,77 @@ fn perl_truthy(value: &str) -> bool {
     !value.is_empty() && value != "0"
 }
 
-fn map_substitute(value: &str, loop_value: &str) -> String {
-    if perl_truthy(loop_value) && value.contains("$MAPLOOP") {
-        value.replace("$MAPLOOP", loop_value)
+struct PendingMapEntry {
+    key: String,
+    entry_type: String,
+    fields: BTreeMap<String, String>,
+    location: Location,
+    generated: bool,
+    entry_nocite: bool,
+    original_scan_index: usize,
+    original_scan_order: usize,
+    generated_rank: usize,
+}
+
+#[derive(Default)]
+struct MapUniqState {
+    next: u64,
+    last: String,
+}
+
+impl MapUniqState {
+    fn replace(&mut self, value: &str, loop_value: &str) -> String {
+        if !perl_truthy(loop_value) {
+            return value.to_owned();
+        }
+        let mut out = value.replace("$MAPLOOP", loop_value);
+        out = out.replace("$MAPUNIQVAL", &self.last);
+        if out.contains("$MAPUNIQ") {
+            self.next += 1;
+            let id = format!("ltmap{:08x}", self.next);
+            out = out.replace("$MAPUNIQ", &id);
+            self.last = id;
+        }
+        out
+    }
+}
+
+struct MapEntryState {
+    key: String,
+    entrykey_value: String,
+    entry_type: String,
+    fields: BTreeMap<String, String>,
+    nocite: bool,
+}
+
+struct GeneratedMapEntry {
+    key: String,
+    entry_type: String,
+    fields: BTreeMap<String, String>,
+    nocite: bool,
+}
+
+struct MappedOutcome {
+    dropped: bool,
+    generated: Vec<GeneratedMapEntry>,
+}
+
+fn generated_index(states: &[MapEntryState], key: &str) -> Option<usize> {
+    states
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, state)| state.key == key)
+        .map(|(index, _)| index)
+}
+
+fn insert_generated(states: &mut Vec<MapEntryState>, mut state: MapEntryState, nocite: bool) {
+    if let Some(index) = generated_index(states, &state.key) {
+        state.nocite |= states[index].nocite || nocite;
+        states[index] = state;
     } else {
-        value.to_owned()
+        state.nocite = nocite;
+        states.push(state);
     }
 }
 
@@ -856,10 +1004,11 @@ fn source_map_applies(
 fn resolve_regex<'a>(
     regex_match: &'a control::RegexMatch,
     loop_value: &str,
+    uniq: &mut MapUniqState,
     reporter: &mut Reporter,
     location: &Location,
 ) -> Option<Cow<'a, Regex>> {
-    let pattern = map_substitute(&regex_match.pattern, loop_value);
+    let pattern = uniq.replace(&regex_match.pattern, loop_value);
     if pattern == regex_match.pattern {
         return Some(Cow::Borrowed(&regex_match.regex));
     }
@@ -878,47 +1027,117 @@ fn resolve_regex<'a>(
 fn apply_source_maps(
     control: &BcfControl,
     input: MapEntryInput<'_>,
+    uniq: &mut MapUniqState,
     entry_type: &mut String,
     fields: &mut BTreeMap<String, String>,
     reporter: &mut Reporter,
     location: &Location,
-) -> bool {
+) -> MappedOutcome {
     let MapEntryInput {
         section,
         entry_key,
         datasource,
         citation,
     } = input;
-    for map in &control.maps {
-        if !source_map_applies(map, section, entry_type, datasource) {
+    let mut states = vec![MapEntryState {
+        key: entry_key.to_owned(),
+        entrykey_value: entry_key.to_owned(),
+        entry_type: entry_type.clone(),
+        fields: fields.clone(),
+        nocite: false,
+    }];
+    let mut dropped = false;
+    'maps: for map in &control.maps {
+        if !source_map_applies(map, section, &states[0].entry_type, datasource) {
             continue;
         }
-        let mut last_type = entry_type.clone();
+        let mut last_type = states[0].entry_type.clone();
         let mut last_field: Option<String> = None;
         let mut last_fieldval: Option<String> = None;
         let mut last_captures: Vec<String> = Vec::new();
-        for loop_value in foreach_values(control, map, fields) {
+        for loop_value in foreach_values(control, map, &states[0].fields) {
             for step in &map.steps {
                 if step.entry_null {
-                    return true;
+                    dropped = true;
+                    break 'maps;
                 }
                 let overwrite = step.overwrite.unwrap_or(map.overwrite);
+                if let Some(raw_new) = &step.entry_new {
+                    let mut newkey = uniq.replace(raw_new, &loop_value);
+                    if perl_truthy(&newkey) {
+                        newkey = expand_field_captures(&newkey, &last_captures);
+                        let newtype = step
+                            .entry_new_type
+                            .as_ref()
+                            .map(|raw| uniq.replace(raw, &loop_value))
+                            .filter(|value| perl_truthy(value));
+                        let Some(newtype) = newtype else {
+                            reporter.warn_span(
+                                (location.span.start, location.span.end),
+                                "BCF source map entry creation is missing entrynewtype; step skipped"
+                                    .into(),
+                            );
+                            continue;
+                        };
+                        let state = MapEntryState {
+                            key: newkey.clone(),
+                            entrykey_value: newkey,
+                            entry_type: newtype.to_ascii_lowercase(),
+                            fields: BTreeMap::new(),
+                            nocite: false,
+                        };
+                        insert_generated(&mut states, state, step.entry_nocite);
+                    }
+                }
+                if let Some(raw_clone) = &step.entry_clone {
+                    let mut clonekey = uniq.replace(raw_clone, &loop_value);
+                    if perl_truthy(&clonekey) {
+                        clonekey = expand_field_captures(&clonekey, &last_captures);
+                        let state = MapEntryState {
+                            key: clonekey,
+                            entrykey_value: states[0].entrykey_value.clone(),
+                            entry_type: states[0].entry_type.clone(),
+                            fields: states[0].fields.clone(),
+                            nocite: false,
+                        };
+                        insert_generated(&mut states, state, step.entry_nocite);
+                    }
+                }
+                let mut target_index = 0usize;
+                if let Some(raw_target) = &step.entry_target {
+                    let target_key = uniq.replace(raw_target, &loop_value);
+                    if perl_truthy(&target_key) {
+                        let target_key = expand_field_captures(&target_key, &last_captures);
+                        if let Some(index) = generated_index(&states, &target_key) {
+                            target_index = index;
+                        } else {
+                            reporter.warn_span(
+                                (location.span.start, location.span.end),
+                                format!(
+                                    "BCF source map entry {entry_key:?} targets missing entry {target_key:?}; step skipped"
+                                ),
+                            );
+                            continue;
+                        }
+                    }
+                }
                 if let Some(source_raw) = &step.type_source {
-                    let source = map_substitute(source_raw, &loop_value).to_ascii_lowercase();
-                    if entry_type != &source {
+                    let source = uniq.replace(source_raw, &loop_value).to_ascii_lowercase();
+                    if states[target_index].entry_type != source {
                         if step.final_step {
                             break;
                         }
                         continue;
                     }
-                    last_type = entry_type.clone();
+                    last_type = states[target_index].entry_type.clone();
                     if let Some(target_raw) = &step.type_target {
-                        *entry_type = map_substitute(target_raw, &loop_value).to_ascii_lowercase();
+                        let target = uniq.replace(target_raw, &loop_value).to_ascii_lowercase();
+                        states[target_index].entry_type = target;
                     }
                 }
                 if let Some(raw) = &step.notfield {
-                    let name = map_substitute(raw, &loop_value).to_ascii_lowercase();
-                    if fields.contains_key(&name) {
+                    let name = uniq.replace(raw, &loop_value).to_ascii_lowercase();
+                    if states[target_index].fields.contains_key(&name) {
                         if step.final_step {
                             break;
                         }
@@ -947,30 +1166,24 @@ fn apply_source_maps(
                     }
                     continue;
                 }
-                let mut field_continue = false;
-                let mut fieldsource: Option<String> = None;
                 if let Some(source_raw) = &step.field_source {
-                    let source = map_substitute(source_raw, &loop_value).to_ascii_lowercase();
-                    if source != "entrykey" && !fields.contains_key(&source) {
+                    let source = uniq.replace(source_raw, &loop_value).to_ascii_lowercase();
+                    if source != "entrykey" && !states[target_index].fields.contains_key(&source) {
                         if step.final_step {
                             break;
                         }
                         continue;
                     }
-                    field_continue = true;
-                    fieldsource = Some(source);
-                } else if step.notfield.is_some() {
-                    field_continue = true;
-                    last_field = None;
-                    last_fieldval = None;
-                }
-                if field_continue && let Some(source) = fieldsource.clone() {
-                    let last_value = if source == "entrykey" {
-                        entry_key.to_owned()
-                    } else {
-                        fields.get(&source).cloned().unwrap_or_default()
-                    };
                     last_field = Some(source.clone());
+                    let last_value = if source == "entrykey" {
+                        states[target_index].entrykey_value.clone()
+                    } else {
+                        states[target_index]
+                            .fields
+                            .get(&source)
+                            .cloned()
+                            .unwrap_or_default()
+                    };
                     last_fieldval = Some(last_value.clone());
 
                     if let Some(fixed) = &step.fixed_matches {
@@ -984,14 +1197,17 @@ fn apply_source_maps(
                         }
                         for (index, wanted) in fixed.values.iter().enumerate() {
                             if fixed_equal(&last_value, wanted, fixed.case_insensitive) {
-                                fields.insert(source.clone(), replacements[index].clone());
+                                states[target_index]
+                                    .fields
+                                    .insert(source.clone(), replacements[index].clone());
                             }
                         }
                     }
 
                     if let Some(regex_match) = &step.regex_match {
                         let regex =
-                            match resolve_regex(regex_match, &loop_value, reporter, location) {
+                            match resolve_regex(regex_match, &loop_value, uniq, reporter, location)
+                            {
                                 Some(regex) => regex,
                                 None => continue,
                             };
@@ -1000,10 +1216,12 @@ fn apply_source_maps(
                                 if source == "entrykey" {
                                     continue;
                                 }
-                                let replacement = map_substitute(replacement, &loop_value);
+                                let replacement = uniq.replace(replacement, &loop_value);
                                 match regex.replace_all(&last_value, &replacement) {
                                     Ok(replaced) => {
-                                        fields.insert(source.clone(), replaced);
+                                        states[target_index]
+                                            .fields
+                                            .insert(source.clone(), replaced);
                                     }
                                     Err(message) => reporter.warn_span(
                                         (location.span.start, location.span.end),
@@ -1056,30 +1274,42 @@ fn apply_source_maps(
                         if source == "entrykey" {
                             continue;
                         }
-                        let target = map_substitute(target_raw, &loop_value).to_ascii_lowercase();
-                        if fields.contains_key(&target) && !overwrite {
+                        let target = uniq.replace(target_raw, &loop_value).to_ascii_lowercase();
+                        if states[target_index].fields.contains_key(&target) && !overwrite {
                             continue;
                         }
-                        let value = fields
-                            .get(&source)
-                            .cloned()
-                            .unwrap_or_else(|| last_value.clone());
-                        fields.insert(target.clone(), value);
-                        fields.remove(&source);
+                        let value = if target_index == 0 {
+                            states[0]
+                                .fields
+                                .get(&source)
+                                .cloned()
+                                .unwrap_or_else(|| last_value.clone())
+                        } else {
+                            states[0].fields.get(&source).cloned().unwrap_or_default()
+                        };
+                        states[target_index].fields.insert(target.clone(), value);
+                        states[target_index].fields.remove(&source);
                     }
+                } else if step.notfield.is_some() {
+                    last_field = None;
+                    last_fieldval = None;
                 }
                 if let Some(set_raw) = &step.field_set {
-                    let set = map_substitute(set_raw, &loop_value).to_ascii_lowercase();
+                    let set = uniq.replace(set_raw, &loop_value).to_ascii_lowercase();
                     if step.null {
-                        fields.remove(&set);
-                    } else if fields.contains_key(&set) && !overwrite {
+                        states[target_index].fields.remove(&set);
+                    } else if states[target_index].fields.contains_key(&set) && !overwrite {
                         if step.final_step {
                             break;
                         }
                         continue;
                     } else {
                         let raw_orig = if step.append || step.appendstrict {
-                            fields.get(&set).cloned().unwrap_or_default()
+                            states[target_index]
+                                .fields
+                                .get(&set)
+                                .cloned()
+                                .unwrap_or_default()
                         } else {
                             String::new()
                         };
@@ -1104,7 +1334,7 @@ fn apply_source_maps(
                                 _ => continue,
                             }
                         } else if let Some(raw_value) = &step.field_value {
-                            let substituted = map_substitute(raw_value, &loop_value);
+                            let substituted = uniq.replace(raw_value, &loop_value);
                             expand_field_captures(&substituted, &last_captures)
                         } else {
                             reporter.warn_span(
@@ -1124,13 +1354,32 @@ fn apply_source_maps(
                         } else {
                             value
                         };
-                        fields.insert(set, combined);
+                        states[target_index].fields.insert(set, combined);
                     }
                 }
             }
         }
     }
-    false
+    let mut states_iter = states.into_iter();
+    if let Some(original) = states_iter.next() {
+        *entry_type = original.entry_type;
+        *fields = original.fields;
+    }
+    MappedOutcome {
+        dropped,
+        generated: if dropped {
+            Vec::new()
+        } else {
+            states_iter
+                .map(|state| GeneratedMapEntry {
+                    key: state.key,
+                    entry_type: state.entry_type,
+                    fields: state.fields,
+                    nocite: state.nocite,
+                })
+                .collect()
+        },
+    }
 }
 
 fn parse_dates(
@@ -2839,28 +3088,202 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_source_map_variable_is_reported_and_skipped() {
+    fn source_map_entrynew_entryclone_entrytarget_and_mapuniq() {
         let maps = r#"    <bcf:maps datatype="bibtex" level="user">
       <bcf:map>
-        <bcf:map_step map_field_set="note" map_field_value="$MAPUNIQ"/>
+        <bcf:map_step map_field_source="title" map_match="Alpha" map_final="1"/>
+        <bcf:map_step map_entry_new="created" map_entry_newtype="misc" map_entry_nocite="1"/>
+        <bcf:map_step map_entrytarget="created" map_field_set="title" map_field_value="Created Entry"/>
+        <bcf:map_step map_entrytarget="created" map_field_set="author" map_field_value="Zeta, Zoe"/>
+        <bcf:map_step map_entrytarget="created" map_field_set="year" map_field_value="1999"/>
+      </bcf:map>
+      <bcf:map map_overwrite="1">
+        <bcf:map_step map_field_source="title" map_match="^Alpha (.+)$" map_final="1"/>
+        <bcf:map_step map_entry_clone="clone-$1" map_entry_nocite="1"/>
+        <bcf:map_step map_entrytarget="clone-$1" map_field_set="title" map_field_value="Cloned $1"/>
+        <bcf:map_step map_entrytarget="clone-$1" map_field_set="note" map_field_value="Clone Note"/>
+      </bcf:map>
+      <bcf:map map_foreach="tags">
+        <bcf:map_step map_field_source="tags" map_match="." map_final="1"/>
+        <bcf:map_step map_entry_new="made-$MAPLOOP-$MAPUNIQ" map_entry_newtype="misc" map_entry_nocite="1"/>
+        <bcf:map_step map_entrytarget="made-$MAPLOOP-$MAPUNIQVAL" map_field_set="title" map_field_value="Made $MAPLOOP"/>
+        <bcf:map_step map_entrytarget="made-$MAPLOOP-$MAPUNIQVAL" map_field_set="note" map_field_value="loop-$MAPLOOP"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="title" map_match="Alpha" map_final="1"/>
+        <bcf:map_step map_entry_new="cited-new" map_entry_newtype="misc"/>
+        <bcf:map_step map_entrytarget="cited-new" map_field_set="title" map_field_value="Cited New"/>
+        <bcf:map_step map_entrytarget="cited-new" map_field_set="year" map_field_value="1998"/>
       </bcf:map>
     </bcf:maps>"#;
-        let control = with_user_maps(&bcf("nty", &cite(1, 1, "a")), maps);
+        let section = format!("{}\n{}", cite(1, 1, "alpha"), cite(2, 2, "cited-new"));
+        let control = with_user_maps(&with_action_datamodel(&bcf("nty", &section)), maps);
+        let bib = r#"
+@article{alpha, author={Author, Alice}, title={Alpha Study}, journal={Journal of Tests}, year={2000}, tags={one,two}}
+@book{beta, author={Brown, Bob}, title={Beta Book}, year={2001}}
+"#;
+        let job = run(&control, &[("refs.bib", bib)]);
+        assert_eq!(job.status, JobStatus::Success);
+        assert!(job.diagnostics.is_empty(), "{:?}", job.diagnostics);
+        let bbl = text(&job);
+        let block = |key: &str| {
+            let marker = format!("\\entry{{{key}}}");
+            let start = bbl
+                .find(&marker)
+                .unwrap_or_else(|| panic!("missing entry {key}: {bbl}"));
+            let rest = &bbl[start..];
+            let end = rest[marker.len()..]
+                .find("\\entry{")
+                .map(|offset| marker.len() + offset)
+                .unwrap_or(rest.len());
+            &rest[..end]
+        };
+        let created = block("created");
+        assert!(
+            created.starts_with("\\entry{created}{misc}{}{}"),
+            "{created}"
+        );
+        assert!(
+            created.contains("\\field{title}{Created Entry}"),
+            "{created}"
+        );
+        assert!(created.contains("family={Zeta}"), "{created}");
+        assert!(created.contains("\\field{year}{1999}"), "{created}");
+        assert!(created.contains("\\true{nocite}"), "{created}");
+
+        let clone = block("clone-Study");
+        assert!(
+            clone.starts_with("\\entry{clone-Study}{article}{}{}"),
+            "{clone}"
+        );
+        assert!(clone.contains("\\field{title}{Cloned Study}"), "{clone}");
+        assert!(clone.contains("\\field{note}{Clone Note}"), "{clone}");
+        assert!(clone.contains("family={Author}"), "{clone}");
+        assert!(clone.contains("\\field{year}{2000}"), "{clone}");
+        assert!(clone.contains("\\true{nocite}"), "{clone}");
+
+        let made_one = block("made-one-ltmap00000001");
+        assert!(made_one.starts_with("\\entry{made-one-ltmap00000001}{misc}{}{}"));
+        assert!(made_one.contains("\\field{title}{Made one}"), "{made_one}");
+        assert!(made_one.contains("\\field{note}{loop-one}"), "{made_one}");
+        assert!(made_one.contains("\\true{nocite}"), "{made_one}");
+        let made_two = block("made-two-ltmap00000002");
+        assert!(made_two.contains("\\field{title}{Made two}"), "{made_two}");
+        assert!(made_two.contains("\\field{note}{loop-two}"), "{made_two}");
+
+        let cited_new = block("cited-new");
+        assert!(
+            cited_new.starts_with("\\entry{cited-new}{misc}{}{}"),
+            "{cited_new}"
+        );
+        assert!(
+            cited_new.contains("\\field{title}{Cited New}"),
+            "{cited_new}"
+        );
+        assert!(cited_new.contains("\\field{year}{1998}"), "{cited_new}");
+        assert!(!cited_new.contains("\\true{nocite}"), "{cited_new}");
+        assert!(!bbl.contains("\\missing{cited-new}"), "{bbl}");
+
+        let second = run(&control, &[("refs.bib", bib)]);
+        assert_eq!(second.status, JobStatus::Success);
+        assert_eq!(text(&second), bbl);
+    }
+
+    #[test]
+    fn source_map_mapuniq_is_literal_without_foreach_and_tracks_last_id() {
+        let maps = r#"    <bcf:maps datatype="bibtex" level="user">
+      <bcf:map>
+        <bcf:map_step map_field_set="usera" map_field_value="$MAPUNIQ"/>
+      </bcf:map>
+      <bcf:map map_foreach="tags">
+        <bcf:map_step map_field_source="tags" map_match="." map_final="1"/>
+        <bcf:map_step map_field_set="userb" map_field_value="x$MAPUNIQ"/>
+        <bcf:map_step map_field_set="userc" map_field_value="y$MAPUNIQ"/>
+        <bcf:map_step map_field_set="userd" map_field_value="z$MAPUNIQVAL"/>
+      </bcf:map>
+    </bcf:maps>"#;
+        let control = with_user_maps(&with_action_datamodel(&bcf("nty", &cite(1, 1, "a"))), maps);
+        let bib = r#"@book{a, title={Alpha}, author={Author, Ann}, year={2000}, tags={one}}"#;
+        let job = run(&control, &[("refs.bib", bib)]);
+        assert_eq!(job.status, JobStatus::Success);
+        assert!(job.diagnostics.is_empty(), "{:?}", job.diagnostics);
+        let bbl = text(&job);
+        assert!(bbl.contains("\\field{usera}{$MAPUNIQ}"), "{bbl}");
+        assert!(bbl.contains("\\field{userb}{xltmap00000001}"), "{bbl}");
+        assert!(bbl.contains("\\field{userc}{yltmap00000002}"), "{bbl}");
+        assert!(bbl.contains("\\field{userd}{zltmap00000002}"), "{bbl}");
+    }
+
+    #[test]
+    fn source_map_entry_creation_warnings_skip_only_the_step() {
+        let maps = r#"    <bcf:maps datatype="bibtex" level="user">
+      <bcf:map>
+        <bcf:map_step map_field_source="title" map_match="Alpha" map_final="1"/>
+        <bcf:map_step map_entry_new="badnew"/>
+        <bcf:map_step map_entrytarget="missing" map_field_set="title" map_field_value="Nope"/>
+        <bcf:map_step map_field_set="shorthand" map_field_value="Still"/>
+      </bcf:map>
+    </bcf:maps>"#;
+        let control = with_user_maps(&with_action_datamodel(&bcf("nty", &cite(1, 1, "a"))), maps);
         let bib = r#"@book{a, title={Alpha}, author={Author, Ann}, year={2000}}"#;
         let job = run(&control, &[("refs.bib", bib)]);
         assert_eq!(job.status, JobStatus::Success);
+        assert_eq!(job.diagnostics.len(), 2, "{:?}", job.diagnostics);
         assert!(
-            job.diagnostics.iter().any(|diagnostic| {
-                diagnostic.severity == Severity::Warning
-                    && diagnostic
-                        .message
-                        .contains("unsupported BCF source map variable $MAPUNIQ")
-            }),
+            job.diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.severity == Severity::Warning)
+        );
+        assert!(
+            job.diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("entrynewtype")),
+            "{:?}",
+            job.diagnostics
+        );
+        assert!(
+            job.diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("targets missing entry")),
             "{:?}",
             job.diagnostics
         );
         let bbl = text(&job);
-        assert!(!bbl.contains("\\field{note}"), "{bbl}");
+        assert!(bbl.contains("\\field{shorthand}{Still}"), "{bbl}");
+        assert!(!bbl.contains("\\entry{badnew}"), "{bbl}");
+        assert!(!bbl.contains("\\field{title}{Nope}"), "{bbl}");
+    }
+
+    #[test]
+    fn source_map_generated_entries_include_under_wildcard_and_allkeys_order() {
+        let maps = r#"    <bcf:maps datatype="bibtex" level="user">
+      <bcf:map>
+        <bcf:map_step map_field_source="title" map_match="Alpha" map_final="1"/>
+        <bcf:map_step map_entry_new="created" map_entry_newtype="misc"/>
+        <bcf:map_step map_entrytarget="created" map_field_set="title" map_field_value="Created Entry"/>
+      </bcf:map>
+    </bcf:maps>"#;
+        let section =
+            "<bcf:citekey order=\"1\" intorder=\"1\" nocite=\"1\">*</bcf:citekey>".to_owned();
+        let control = with_user_maps(&bcf("none", &section), maps);
+        let bib = r#"
+@article{alpha, author={Author, Alice}, title={Alpha Study}, journal={Journal of Tests}, year={2000}}
+@book{beta, author={Brown, Bob}, title={Beta Book}, year={2001}}
+"#;
+        let job = run(&control, &[("refs.bib", bib)]);
+        assert_eq!(job.status, JobStatus::Success);
+        assert!(job.diagnostics.is_empty(), "{:?}", job.diagnostics);
+        let bbl = text(&job);
+        let created = bbl.find("\\entry{created}").unwrap();
+        let alpha = bbl.find("\\entry{alpha}").unwrap();
+        let beta = bbl.find("\\entry{beta}").unwrap();
+        assert!(created < alpha && alpha < beta, "{bbl}");
+        let created_block = &bbl[created..alpha];
+        assert!(
+            created_block.contains("\\field{title}{Created Entry}"),
+            "{created_block}"
+        );
+        assert!(created_block.contains("\\true{nocite}"), "{created_block}");
     }
 
     #[test]

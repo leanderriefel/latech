@@ -325,6 +325,86 @@ const BIB_SOURCEMAP_ACTIONS: &str = r#"@article{a,
 }
 "#;
 
+const BCF_SOURCEMAP_ENTRIES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<bcf:controlfile version="3.11" bltxversion="3.21">
+  <bcf:sourcemap>
+    <bcf:maps datatype="bibtex" level="user">
+      <bcf:map>
+        <bcf:map_step map_field_source="title" map_match="Alpha" map_final="1"/>
+        <bcf:map_step map_entry_new="created" map_entry_newtype="misc" map_entry_nocite="1"/>
+        <bcf:map_step map_entrytarget="created" map_field_set="title" map_field_value="Created Entry"/>
+        <bcf:map_step map_entrytarget="created" map_field_set="author" map_field_value="Zeta, Zoe"/>
+        <bcf:map_step map_entrytarget="created" map_field_set="year" map_field_value="1999"/>
+      </bcf:map>
+      <bcf:map map_overwrite="1">
+        <bcf:map_step map_field_source="title" map_match="^Alpha (.*)$" map_final="1"/>
+        <bcf:map_step map_entry_clone="clone-$1" map_entry_nocite="1"/>
+        <bcf:map_step map_entrytarget="clone-$1" map_field_set="title" map_field_value="Cloned $1"/>
+        <bcf:map_step map_entrytarget="clone-$1" map_field_set="author" map_field_value="Clone, Clara"/>
+        <bcf:map_step map_entrytarget="clone-$1" map_field_set="year" map_field_value="2001"/>
+        <bcf:map_step map_entrytarget="clone-$1" map_field_set="note" map_field_value="Clone Note"/>
+      </bcf:map>
+      <bcf:map map_foreach="tags">
+        <bcf:map_step map_field_source="tags" map_match="." map_final="1"/>
+        <bcf:map_step map_entry_new="made-$MAPLOOP-$MAPUNIQ" map_entry_newtype="misc" map_entry_nocite="1"/>
+        <bcf:map_step map_entrytarget="made-$MAPLOOP-$MAPUNIQVAL" map_field_set="title" map_field_value="Made $MAPLOOP"/>
+        <bcf:map_step map_entrytarget="made-$MAPLOOP-$MAPUNIQVAL" map_field_set="note" map_field_value="loop-$MAPLOOP"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="title" map_match="Alpha" map_final="1"/>
+        <bcf:map_step map_entry_new="cited-new" map_entry_newtype="misc"/>
+        <bcf:map_step map_entrytarget="cited-new" map_field_set="title" map_field_value="Cited New"/>
+        <bcf:map_step map_entrytarget="cited-new" map_field_set="year" map_field_value="1998"/>
+      </bcf:map>
+    </bcf:maps>
+  </bcf:sourcemap>
+  <bcf:datamodel>
+    <bcf:entrytypes>
+      <bcf:entrytype>article</bcf:entrytype>
+      <bcf:entrytype>book</bcf:entrytype>
+      <bcf:entrytype>misc</bcf:entrytype>
+    </bcf:entrytypes>
+    <bcf:fields>
+      <bcf:field fieldtype="list" datatype="name">author</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">title</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">journaltitle</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">note</bcf:field>
+      <bcf:field fieldtype="field" datatype="datepart">year</bcf:field>
+    </bcf:fields>
+  </bcf:datamodel>
+  <bcf:bibdata section="0">
+    <bcf:datasource type="file" datatype="bibtex" glob="false">refs.bib</bcf:datasource>
+  </bcf:bibdata>
+  <bcf:section number="0">
+    <bcf:citekey order="1" intorder="1">alpha</bcf:citekey>
+    <bcf:citekey order="1" intorder="2">beta</bcf:citekey>
+    <bcf:citekey order="2" intorder="1">cited-new</bcf:citekey>
+  </bcf:section>
+  <bcf:sortingtemplate name="nty">
+    <bcf:sort order="1">
+      <bcf:sortitem order="1">author</bcf:sortitem>
+      <bcf:sortitem order="2">title</bcf:sortitem>
+    </bcf:sort>
+  </bcf:sortingtemplate>
+  <bcf:datalist section="0" name="nty/global//global/global/global"
+    type="entry" sortingtemplatename="nty"></bcf:datalist>
+</bcf:controlfile>
+"#;
+
+const BIB_SOURCEMAP_ENTRIES: &str = r#"@article{alpha,
+  author = {Author, Alice},
+  title = {Alpha Study},
+  journaltitle = {Journal of Tests},
+  year = {2000},
+  tags = {one,two}
+}
+@book{beta,
+  author = {Brown, Bob},
+  title = {Beta Book},
+  year = {2001}
+}
+"#;
+
 const BIB_FILTERED: &str = r#"@book{tiny,
   author = {Ada Lovelace},
   title = {Notes on the Analytical Engine},
@@ -620,6 +700,79 @@ fn biber_cli_applies_source_map_actions_conditions_and_foreach() {
     assert_eq!(
         fs::read(project.0.join("main.bbl")).unwrap(),
         bbl.as_bytes()
+    );
+}
+
+#[test]
+fn biber_cli_applies_source_map_entry_creation_and_mapuniq() {
+    let project = Project::new();
+    project.write("main.bcf", BCF_SOURCEMAP_ENTRIES);
+    project.write("refs.bib", BIB_SOURCEMAP_ENTRIES);
+    let first = project.run(&["biber", "main.bcf"]);
+    let stdout = String::from_utf8_lossy(&first.stdout);
+    let stderr = String::from_utf8_lossy(&first.stderr);
+    assert!(first.status.success(), "{stdout}\n{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+    let bbl = fs::read_to_string(project.0.join("main.bbl")).unwrap();
+    let blg = fs::read_to_string(project.0.join("main.blg")).unwrap();
+    let block = |key: &str| {
+        let marker = format!("\\entry{{{key}}}");
+        let start = bbl
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing entry {key}: {bbl}"));
+        let rest = &bbl[start..];
+        let end = rest[marker.len()..]
+            .find("\\entry{")
+            .map(|offset| marker.len() + offset)
+            .unwrap_or(rest.len());
+        &rest[..end]
+    };
+    let created = block("created");
+    assert!(
+        created.starts_with("\\entry{created}{misc}{}{}"),
+        "{created}"
+    );
+    assert!(
+        created.contains("\\field{title}{Created Entry}"),
+        "{created}"
+    );
+    assert!(created.contains("family={Zeta}"), "{created}");
+    assert!(created.contains("\\true{nocite}"), "{created}");
+    let clone = block("clone-Study");
+    assert!(
+        clone.starts_with("\\entry{clone-Study}{article}{}{}"),
+        "{clone}"
+    );
+    assert!(clone.contains("\\field{title}{Cloned Study}"), "{clone}");
+    assert!(clone.contains("\\field{note}{Clone Note}"), "{clone}");
+    assert!(clone.contains("family={Clone}"), "{clone}");
+    assert!(clone.contains("\\true{nocite}"), "{clone}");
+    let made_one = block("made-one-ltmap00000001");
+    assert!(made_one.contains("\\field{title}{Made one}"), "{made_one}");
+    assert!(made_one.contains("\\field{note}{loop-one}"), "{made_one}");
+    assert!(made_one.contains("\\true{nocite}"), "{made_one}");
+    let made_two = block("made-two-ltmap00000002");
+    assert!(made_two.contains("\\field{title}{Made two}"), "{made_two}");
+    assert!(made_two.contains("\\field{note}{loop-two}"), "{made_two}");
+    let cited_new = block("cited-new");
+    assert!(
+        cited_new.contains("\\field{title}{Cited New}"),
+        "{cited_new}"
+    );
+    assert!(cited_new.contains("\\field{year}{1998}"), "{cited_new}");
+    assert!(!cited_new.contains("\\true{nocite}"), "{cited_new}");
+    assert!(!bbl.contains("\\missing{cited-new}"), "{bbl}");
+    assert!(!blg.contains("WARN -"), "{blg}");
+
+    let second = project.run(&["biber", "main.bcf"]);
+    assert!(second.status.success());
+    assert_eq!(
+        fs::read(project.0.join("main.bbl")).unwrap(),
+        bbl.as_bytes()
+    );
+    assert_eq!(
+        fs::read(project.0.join("main.blg")).unwrap(),
+        blg.as_bytes()
     );
 }
 

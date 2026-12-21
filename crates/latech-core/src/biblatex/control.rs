@@ -17,6 +17,11 @@ pub(super) struct FieldSpec {
 pub(super) struct MapStep {
     pub type_source: Option<String>,
     pub type_target: Option<String>,
+    pub entry_new: Option<String>,
+    pub entry_new_type: Option<String>,
+    pub entry_clone: Option<String>,
+    pub entry_target: Option<String>,
+    pub entry_nocite: bool,
     pub field_source: Option<String>,
     pub field_target: Option<String>,
     pub field_set: Option<String>,
@@ -426,16 +431,6 @@ pub(super) fn parse(root: &Node) -> Parsed {
                         }
                     }
                 }
-                if foreach.as_deref().is_some_and(uses_map_uniq)
-                    || steps.iter().any(map_step_uses_uniq)
-                {
-                    issues.push(Issue {
-                        span: (map.start, map.end),
-                        message: "unsupported BCF source map variable $MAPUNIQ; map skipped".into(),
-                        warning: true,
-                    });
-                    unsupported = true;
-                }
                 maps.push(SourceMap {
                     steps,
                     unsupported,
@@ -696,33 +691,6 @@ fn parse_bool(value: &str) -> bool {
     matches!(value, "1" | "true")
 }
 
-fn uses_map_uniq(value: &str) -> bool {
-    value.contains("$MAPUNIQ")
-}
-
-fn map_step_uses_uniq(step: &MapStep) -> bool {
-    [
-        step.type_source.as_deref(),
-        step.type_target.as_deref(),
-        step.field_source.as_deref(),
-        step.field_target.as_deref(),
-        step.field_set.as_deref(),
-        step.field_value.as_deref(),
-        step.notfield.as_deref(),
-        step.replace.as_deref(),
-        step.regex_match
-            .as_ref()
-            .map(|regex| regex.pattern.as_str()),
-    ]
-    .into_iter()
-    .flatten()
-    .any(uses_map_uniq)
-        || step
-            .fixed_matches
-            .as_ref()
-            .is_some_and(|fixed| fixed.values.iter().any(|value| uses_map_uniq(value)))
-}
-
 fn parse_map_step(step: &Node, issues: &mut Vec<Issue>) -> Option<MapStep> {
     let mut parsed = MapStep::default();
     let mut map_match = None;
@@ -735,6 +703,11 @@ fn parse_map_step(step: &Node, issues: &mut Vec<Issue>) -> Option<MapStep> {
         match key.as_str() {
             "map_type_source" => parsed.type_source = Some(value.clone()),
             "map_type_target" => parsed.type_target = Some(value.clone()),
+            "map_entry_new" => parsed.entry_new = Some(value.clone()),
+            "map_entry_newtype" => parsed.entry_new_type = Some(value.clone()),
+            "map_entry_clone" => parsed.entry_clone = Some(value.clone()),
+            "map_entrytarget" => parsed.entry_target = Some(value.clone()),
+            "map_entry_nocite" => parsed.entry_nocite = parse_bool(value),
             "map_field_source" => parsed.field_source = Some(value.clone()),
             "map_field_target" => parsed.field_target = Some(value.clone()),
             "map_field_set" => parsed.field_set = Some(value.clone()),
