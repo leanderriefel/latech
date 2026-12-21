@@ -3111,6 +3111,145 @@ mod tests {
         );
     }
 
+    #[test]
+    fn source_resource_maps_validate_binding_names_and_limit() {
+        const SHIPOUT: &str = r"\shipout\vbox{\hrule width 20pt height 2pt}\end";
+        const DVIPS_SHIPOUT: &str = r"\pdfoutput=0 \shipout\vbox{\hrule width 20pt height 2pt}\end";
+        const MINIMAL_PRO: &str = "/TeXDict 300 dict def TeXDict begin\n\
+/@start { pop pop pop pop pop pop } def\n\
+/bop { pop pop } def\n\
+/eop { showpage } def\n\
+/a { pop pop } def\n\
+/v { pop pop pop pop } def\n\
+/p {} def\n\
+end\n";
+        let (ok, _, format_bytes) = abi_call(
+            Value::Object(
+                fields([
+                    ("operation", string("makeSourceFormat").unwrap()),
+                    ("source", string(MINIMAL_INIT).unwrap()),
+                    ("path", string("init.tex").unwrap()),
+                    ("outputPath", string("kernel.ltf").unwrap()),
+                ])
+                .unwrap(),
+            ),
+            Vec::new(),
+        );
+        assert!(ok);
+        let (ok, loaded, _) = abi_call(
+            Value::Object(
+                fields([
+                    ("operation", string("loadSourceFormat").unwrap()),
+                    (
+                        "format",
+                        record([
+                            ("path", string("kernel.ltf").unwrap()),
+                            ("offset", 0u32.into()),
+                            ("byteLength", (format_bytes.len() as u32).into()),
+                        ])
+                        .unwrap(),
+                    ),
+                ])
+                .unwrap(),
+            ),
+            format_bytes,
+        );
+        assert!(ok);
+        let format_id = at(&loaded, &["result", "id"]).as_u64().unwrap();
+        let bindings = |count: usize| {
+            let mut map = Object::new();
+            for index in 0..count {
+                let _ = map
+                    .insert(
+                        format!("binding{index}"),
+                        string("fonts/unused.pfb").unwrap(),
+                    )
+                    .unwrap();
+            }
+            Value::Object(map)
+        };
+        let request = |name: &str, value: Value| {
+            let dvips = matches!(name, "psHeaders" | "eps");
+            let mut request = fields([
+                ("operation", string("compileSourcePdf").unwrap()),
+                ("format", format_id.into()),
+                (
+                    "source",
+                    string(if dvips { DVIPS_SHIPOUT } else { SHIPOUT }).unwrap(),
+                ),
+                ("path", string("main.tex").unwrap()),
+            ])
+            .unwrap();
+            if dvips {
+                request
+                    .insert("backend".into(), string("dvips").unwrap())
+                    .unwrap();
+                request
+                    .insert(
+                        "files".into(),
+                        record([("dvips/tex.pro", string(MINIMAL_PRO).unwrap())]).unwrap(),
+                    )
+                    .unwrap();
+            }
+            if name == "eps" {
+                request
+                    .insert(
+                        "psHeaders".into(),
+                        record([("tex.pro", string("dvips/tex.pro").unwrap())]).unwrap(),
+                    )
+                    .unwrap();
+            }
+            request.insert(name.into(), value).unwrap();
+            Value::Object(request)
+        };
+        for name in ["fontMap", "encodings", "unicodeMap", "psHeaders", "eps"] {
+            let accepted = if name == "psHeaders" {
+                let mut map = Object::new();
+                let _ = map
+                    .insert("tex.pro".into(), string("dvips/tex.pro").unwrap())
+                    .unwrap();
+                for index in 0..255 {
+                    let _ = map
+                        .insert(
+                            format!("binding{index}"),
+                            string("fonts/unused.pfb").unwrap(),
+                        )
+                        .unwrap();
+                }
+                Value::Object(map)
+            } else {
+                bindings(256)
+            };
+            let (ok, response, pdf) = abi_call(request(name, accepted), Vec::new());
+            assert!(
+                ok,
+                "{name} should accept 256 bindings: {}",
+                String::from_utf8(
+                    latech_json::serialize(&response, OutputLimit::default()).unwrap()
+                )
+                .unwrap()
+            );
+            assert_eq!(pdf.get(..5), Some(&b"%PDF-"[..]));
+            let (ok, response, _) = abi_call(request(name, bindings(257)), Vec::new());
+            assert!(!ok);
+            assert_eq!(at(&response, &["error", "code"]).as_str(), Some("options"));
+            let limit = format!("{name} exceeds the 256 binding limit");
+            assert_eq!(
+                at(&response, &["error", "message"]).as_str(),
+                Some(limit.as_str())
+            );
+            let empty = record([("", string("fonts/unused.pfb").unwrap())]).unwrap();
+            let (ok, response, _) = abi_call(request(name, empty), Vec::new());
+            assert!(!ok);
+            assert_eq!(at(&response, &["error", "code"]).as_str(), Some("options"));
+            let nonempty = format!("{name} binding names must be nonempty");
+            assert_eq!(
+                at(&response, &["error", "message"]).as_str(),
+                Some(nonempty.as_str())
+            );
+        }
+    }
+
     fn assert_same_charge(full: &Value, compact: &Value, response: &CompactResponse) {
         fn nodes(value: &Value) -> usize {
             1 + match value {

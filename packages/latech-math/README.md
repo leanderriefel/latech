@@ -339,8 +339,11 @@ The targets in `fontMap`, `encodings`, `unicodeMap`, `psHeaders`, and `eps`
 name exact resources relative to the virtual project root. Invalid or
 root-escaping targets, file keys, search roots, and managed outputs fail with
 `ParseError` code `files` before the job upload starts, matching the native
-driver's normalization messages and duplicate/protected-input checks. For
-Type 1 fonts, supply a PFB binding and an encoding file where the slots require one.
+driver's normalization messages and duplicate/protected-input checks. Each
+binding map accepts at most 256 entries and rejects an empty binding name before
+upload: the bridge uses `ParseError` code `inputLimit` above 256 entries and code
+`options` for an empty name, while direct ABI requests use code `options` for
+both. For Type 1 fonts, supply a PFB binding and an encoding file where the slots require one.
 
 Set `dvipsMaps` to an ordered array of up to 16 explicit dvips map paths to
 match the native repeatable `--dvips-map` option. Each entry names an exact
@@ -523,7 +526,9 @@ When `latech_source_dvips_maps_abi_version() === 1`, `compileSourcePdf` accepts
 a JSON `dvipsMaps` array of up to 16 normalized virtual map paths. The map
 files and their PFB or encoding downloads are resolved from the virtual
 `files` and `binaryFiles` inputs only. Older modules reject the field with
-`sourceDvipsMapsUnavailable` through the TypeScript bridge.
+`sourceDvipsMapsUnavailable` through the TypeScript bridge. Direct ABI requests
+also enforce the 256-entry limit and nonempty binding names for `fontMap`,
+`encodings`, `unicodeMap`, `psHeaders`, and `eps` with error code `options`.
 
 For `compilePdf` binary inputs, check
 `latech_compile_pdf_source_abi_version() === 1` in addition to the source ABI.

@@ -18,9 +18,9 @@ use latech_pdf::{
 };
 
 use crate::{
-    BridgeError, MAX_FILES, Number, Object, STATE, State, Value, array, failure, integer,
-    known_fields, map_json_with_expansions, origin_json, project_error_with_expansions, record,
-    save_output, string,
+    BridgeError, Number, Object, STATE, State, Value, array, failure, integer, known_fields,
+    map_json_with_expansions, origin_json, project_error_with_expansions, record, save_output,
+    string,
 };
 
 const MAX_SOURCE_INPUT: usize = 64 * 1024 * 1024;
@@ -29,6 +29,7 @@ const MAX_FORMAT_DECODE_ALLOCATION: usize = 128 * 1024 * 1024;
 const MAX_SOURCE_TOKENS: usize = 160_000_000;
 const MAX_SEARCH_ROOTS: usize = 64;
 const MAX_DVIPS_MAPS: usize = 16;
+const MAX_RESOURCE_BINDINGS: usize = 256;
 
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
@@ -443,15 +444,23 @@ fn resource_map(options: &Object, name: &str) -> Result<BTreeMap<String, String>
     let Some(bindings) = object_field(options, name)? else {
         return Ok(BTreeMap::new());
     };
-    if bindings.len() > MAX_FILES {
+    if bindings.len() > MAX_RESOURCE_BINDINGS {
         return Err(failure(
             "options",
-            format!("{name} exceeds the 1024 binding limit"),
+            format!("{name} exceeds the {MAX_RESOURCE_BINDINGS} binding limit"),
         ));
     }
     bindings
         .iter()
-        .map(|(key, value)| Ok((key.clone(), virtual_path(path_field(value, name)?)?)))
+        .map(|(key, value)| {
+            if key.is_empty() {
+                return Err(failure(
+                    "options",
+                    format!("{name} binding names must be nonempty"),
+                ));
+            }
+            Ok((key.clone(), virtual_path(path_field(value, name)?)?))
+        })
         .collect()
 }
 

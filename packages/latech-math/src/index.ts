@@ -528,6 +528,7 @@ const MAX_FORMAT_OUTPUT = 96 * 1024 * 1024;
 const MAX_SOURCE_FILES = 1024;
 const MAX_SOURCE_ROOTS = 64;
 const MAX_SOURCE_DVIPS_MAPS = 16;
+const MAX_RESOURCE_BINDINGS = 256;
 const MAX_SOURCE_TOKENS = 160_000_000;
 const MAX_FORMAT_TOKENS = 512_000_000;
 const DEFAULT_WASM = new URL("../latech_wasm.wasm", import.meta.url);
@@ -1000,9 +1001,15 @@ function sourceFormatPlan(request: unknown, native: SourcePdfExports) {
 }
 
 function resourceTargets(value: unknown, label: string): Record<string, string> | undefined {
-  const bindings = stringRecord(value, label, MAX_SOURCE_FILES);
+  const bindings = stringRecord(value, label, MAX_RESOURCE_BINDINGS);
   if (bindings === undefined) return undefined;
-  for (const key of Object.keys(bindings).sort(virtualKeyOrder)) virtualPath(bindings[key]!);
+  const names = Object.keys(bindings).sort(virtualKeyOrder);
+  for (const name of names) {
+    if (name.length === 0) {
+      throw new ParseError({ code: "options", message: `${label} binding names must be nonempty`, notes: [] });
+    }
+  }
+  for (const name of names) virtualPath(bindings[name]!);
   return bindings;
 }
 function checkedDvipsMaps(value: unknown): string[] | undefined {

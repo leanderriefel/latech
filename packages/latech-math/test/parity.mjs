@@ -411,6 +411,83 @@ await check("source-project-early-path-validation", async () => {
   }
 });
 
+await check("source-resource-map-binding-limits", async () => {
+  const engine = await createLatechMath(wasmPath);
+  try {
+    const snapshot = engine.makeSourceFormat({ source: MINIMAL_INIT });
+    const bindings = count => Object.fromEntries(Array.from(
+      { length: count }, (_, index) => [`binding${index}`, "fonts/unused.pfb"],
+    ));
+    const dvipsShipout = String.raw`\pdfoutput=0 \shipout\vbox{\hrule width 20pt height 2pt}\end`;
+    const texPro = [
+      "/TeXDict 300 dict def TeXDict begin",
+      "/@start { pop pop pop pop pop pop } def",
+      "/bop { pop pop } def",
+      "/eop { showpage } def",
+      "/a { pop pop } def",
+      "/v { pop pop pop pop } def",
+      "/p {} def",
+      "end",
+      "",
+    ].join("\n");
+    const files = { "dvips/tex.pro": texPro };
+    for (const field of ["fontMap", "encodings", "unicodeMap", "psHeaders", "eps"]) {
+      const dvips = field === "psHeaders" || field === "eps";
+      const backend = dvips ? { backend: "dvips", files } : {};
+      const source = dvips ? dvipsShipout : SHIPOUT;
+      const acceptedBindings = field === "psHeaders"
+        ? { "tex.pro": "dvips/tex.pro", ...bindings(255) }
+        : bindings(256);
+      const acceptedOptions = field === "eps"
+        ? { ...backend, psHeaders: { "tex.pro": "dvips/tex.pro" } }
+        : backend;
+      const accepted = engine.compileSourcePdf({
+        format: snapshot, source, ...acceptedOptions, [field]: acceptedBindings,
+      });
+      assert.equal(accepted.pageCount, 1);
+      assert.equal(Buffer.from(accepted.pdf.subarray(0, 5)).toString(), "%PDF-");
+      await expectParseError(() => engine.compileSourcePdf({
+        format: snapshot, source, ...backend, [field]: bindings(257),
+      }), "inputLimit", `${field} exceeds the 256 binding limit`);
+      await expectParseError(() => engine.compileSourcePdf({
+        format: snapshot, source, ...backend, [field]: { "": "fonts/unused.pfb" },
+      }), "options", `${field} binding names must be nonempty`);
+    }
+    const PFB_PATH = "fonts/type1/cmr10.pfb";
+    const JOB = String.raw`\font\f=test \f\shipout\hbox{A}\end`;
+    const tfm = new Uint8Array(56);
+    const view = new DataView(tfm.buffer);
+    for (const [index, value] of [14, 2, 65, 65, 2, 1, 1, 1, 0, 0, 0, 0].entries()) {
+      view.setUint16(index * 2, value, false);
+    }
+    for (const [index, value] of [0, 10 << 20, 1 << 24, 0, 1 << 19, 0, 0, 0].entries()) {
+      view.setUint32(24 + index * 4, value, false);
+    }
+    const pfb = new Uint8Array(await readFile(resolve(packageRoot, "../../conformance/fixtures/type1/cmr10.pfb")));
+    const binaryFiles = { "test.tfm": tfm, [PFB_PATH]: pfb };
+    const single = engine.compileSourcePdf({
+      format: snapshot, source: JOB, binaryFiles, fontMap: { test: PFB_PATH },
+    });
+    const full = {
+      test: PFB_PATH,
+      ...Object.fromEntries(Array.from({ length: 255 }, (_, index) => [`extra${index}`, PFB_PATH])),
+    };
+    assert.equal(Object.keys(full).length, 256);
+    const limited = engine.compileSourcePdf({
+      format: snapshot, source: JOB, binaryFiles, fontMap: full,
+    });
+    assert.equal(Buffer.from(limited.pdf).equals(Buffer.from(single.pdf)), true);
+    return {
+      maps: 5,
+      acceptedBindings: 256,
+      rejectedBindings: 257,
+      pdfBytes: single.pdf.byteLength,
+    };
+  } finally {
+    engine.dispose();
+  }
+});
+
 await check("compile-pdf-paths-and-binary-upload", async () => {
   const engine = await createLatechMath(wasmPath);
   try {

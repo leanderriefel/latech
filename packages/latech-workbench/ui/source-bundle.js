@@ -81,7 +81,10 @@ function bindings(manifest, key, resources) {
   const value = manifest[key];
   if (value === undefined) return undefined;
   if (!isRecord(value)) throw new Error(key + " must map names to virtual resource paths.");
-  return Object.fromEntries(Object.entries(value).map(([name, path]) => {
+  const entries = Object.entries(value);
+  if (entries.length > 256) throw new Error(key + " exceeds the 256 binding limit.");
+  return Object.fromEntries(entries.map(([name, path]) => {
+    if (!name) throw new Error(key + " binding names must be nonempty.");
     const target = checkedPath(path, key + " binding " + name);
     if (!resources.has(target)) throw new Error(key + " binding " + name + " refers to missing resource " + target + ".");
     return [name, target];

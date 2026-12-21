@@ -322,7 +322,10 @@ For installed LaTeX projects, the bundle manifest can map virtual path names to
 relative bundle files in `files` and `binaryFiles`. Supply TeX resources in
 `files`, and font metrics, Type1 programs, encodings, Unicode maps, and dvips
 headers in `binaryFiles`. Set `searchRoots`, `fontMap`, `encodings`, `unicodeMap`,
-`backend`, `psHeaders`, and `eps` as required by the job. List up to 16 explicit
+`backend`, `psHeaders`, and `eps` as required by the job. Each binding map
+(`fontMap`, `encodings`, `unicodeMap`, `psHeaders`, and `eps`) accepts at most
+256 entries with nonempty names; larger or empty-name maps are rejected before
+compilation. List up to 16 explicit
 dvips maps in order with `dvipsMaps`, each naming a bundle resource in `files`
 or `binaryFiles`. The source job inherits the input mode of the format. Read
 the [source-format API](../packages/latech-math/README.md) for the available
