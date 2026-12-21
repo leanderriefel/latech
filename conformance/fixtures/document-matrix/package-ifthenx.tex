@@ -1,0 +1,8 @@
+\documentclass{article}
+\usepackage{ifthenx}
+\newcommand{\sample}{42}
+\begin{document}
+\section*{Extended conditionals}
+\ifthenelse{\ispositiveinteger{\sample}}{The sample is a positive integer.}{The sample is not a positive integer.}
+\ifthenelse{\packageloaded{xcolor}}{Color is loaded.}{Color is not loaded.}
+\end{document}

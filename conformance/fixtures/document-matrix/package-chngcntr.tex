@@ -1,0 +1,16 @@
+\documentclass{article}
+\usepackage{chngcntr}
+\counterwithin{equation}{section}
+\counterwithin{figure}{section}
+\begin{document}
+\section{Counter within section}
+The equation number follows the section counter.
+\begin{equation}
+a = b
+\end{equation}
+\begin{figure}[h]
+\centering
+\rule{2cm}{1cm}
+\caption{A numbered rule.}
+\end{figure}
+\end{document}

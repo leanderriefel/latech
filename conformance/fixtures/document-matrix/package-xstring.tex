@@ -1,0 +1,7 @@
+\documentclass{article}
+\usepackage{xstring}
+\begin{document}
+\section*{String tests}
+\StrLeft{abcdef}{3}[\result] The left part is \result.
+\IfStrEq{alpha}{alpha}{The strings are equal.}{Different strings.}
+\end{document}

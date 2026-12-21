@@ -138,27 +138,35 @@ link, font and render observation stays identical.
 
 ## Current coverage and limits
 
-The tracked manifest contains 92 cases:
+The tracked manifest contains 137 cases:
 
 - 15 real documents from `examples/`: a multi-file research article, microtype
   note, REVTeX paper, Elsevier preprint, ACM paper, PGFPlots article, Beamer
   deck, standalone TikZ graph, source-latex main, footnotes, alignments, 13-page
   book, itemize, dvips color and dvips xcolor examples.
-- 14 class cases: the ten installed base classes `article`, `report`, `book`,
+- 21 class cases: the ten installed base classes `article`, `report`, `book`,
   `letter`, `proc`, `minimal`, `slides`, `ltxdoc`, `ltxguide` and `ltnews`,
   `amsart`, `amsbook` and `amsproc` AMS class cases covering article, book and
-  proceedings layouts with titles, abstracts, sections and theorems, plus an
-  `article` option case using 11-point two-column letter layout.
-- 55 package families (56 cases): AMS math and symbols, `afterpage`, `alltt`,
-  `amsthm`, `appendix`, `array`, Babel English, `bm`, Booktabs with `siunitx`
-  in `lr` and `S` columns, `braket`, `calc`, `caption`, `cleveref`, `color`,
-  `colortbl`, `dcolumn`, `enumerate`, `enumitem`, `etoolbox`, `fancyhdr`,
-  `fancyvrb`, `fix-cm`, `float`, `geometry`, `graphicx` with a local PNG,
-  `hhline`, `hyperref`, `ifthen`, `indentfirst`, LaTeX lab metadata and table
-  modules, `listings`, `longtable`, `lscape`, `makecell`, `multicol`,
-  `multirow`, `parskip`, `rotating`, `setspace`, `shortvrb`, `subcaption`,
-  `tabularx`, `theorem`, `threeparttable`, `titlesec`, `tocloft`, `trig`,
-  `upref`, `url`, `varioref`, `verbatim`, `xcolor`, `xspace` and `xurl`.
+  proceedings layouts with titles, abstracts, sections and theorems, an
+  `article` option case using 11-point two-column letter layout, extended-size
+  `extarticle` and `extreport` cases, KOMA-Script `scrartcl`, `memoir`, the
+  cropped `standalone` class, `IEEEtran` and `llncs` lecture-notes layout.
+- 93 package families (94 cases): AMS math and symbols, `acronym`, `adjustbox`,
+  `afterpage`, `alltt`, `amsthm`, `appendix`, `array`, `arydshln`, Babel English,
+  `blindtext`, `bm`, Booktabs with `siunitx` in `lr` and `S` columns, `braket`,
+  `calc`, `caption`, `cellspace`, `chngcntr`, `cite`, `cleveref`, `color`,
+  `colortbl`, `comment`, `csquotes`, `dashrule`, `datetime`, `dcolumn`, `doi`,
+  `emptypage`, `endnotes`, `enumerate`, `enumitem`, `epigraph`, `etoolbox`,
+  `fancybox`, `fancyhdr`, `fancyvrb`, `fix-cm`, `flafter`, `float`, `footmisc`,
+  `framed`, `geometry`, `graphicx`, `hhline`, `hyperref`, `ifthen`, `ifthenx`,
+  `indentfirst`, LaTeX lab metadata and table modules, `lastpage`, `lipsum`,
+  `listings`, `longtable`, `lscape`, `makecell`, `mdframed`, `multicol`,
+  `multirow`, `natbib`, `needspace`, `paralist`, `parskip`, `ragged2e`,
+  `rotating`, `setspace`, `shortvrb`, `subcaption`, `subfig`, `supertabular`,
+  `tabularx`, `tabulary`, `tcolorbox`, `textcase`, `theorem`, `threeparttable`,
+  `titlesec`, `titletoc`, `titling`, `tocbibind`, `tocloft`, `trig`, `upref`,
+  `url`, `varioref`, `verbatim`, `wrapfig`, `xcolor`, `xspace`, `xstring`,
+  `xtab` and `xurl`.
 - 5 native compiler documents covering a hello document, the two-page article
   profile, a multi-file project, a custom class with local packages and
   mathematics.

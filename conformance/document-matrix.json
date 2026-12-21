@@ -614,6 +614,149 @@
       "reference": {"engine": "pdflatex", "passes": 2}
     },
     {
+      "id": "class-extarticle",
+      "group": "base-class",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/class-extarticle.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Extended article class at nine point type with title, section and list.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "An Extended Article",
+          "The extarticle class provides nine point type",
+          "First extended item.",
+          "Second extended item with bold text."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "class-extreport",
+      "group": "base-class",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/class-extreport.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Extended report class at twelve point type with title, chapter and section.",
+      "expect": {
+        "exit": 0,
+        "pages": 2,
+        "text": [
+          "An Extended Report",
+          "The extreport class supplies report chapters at twelve point type.",
+          "A short section closes the report sample."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "class-scrartcl",
+      "group": "base-class",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/class-scrartcl.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "KOMA-Script article class with title, abstract, section and list.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "A KOMA Article",
+          "A concise abstract for the KOMA article family.",
+          "The scrartcl class sets a compact article layout",
+          "First KOMA item."
+        ],
+        "geometry": {"page_size_pt": [595.276, 841.89]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "class-memoir",
+      "group": "base-class",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/class-memoir.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Memoir book class with title, chapter, quote and list.",
+      "expect": {
+        "exit": 0,
+        "pages": 3,
+        "text": [
+          "A Memoir Sample",
+          "The memoir class provides chapter headings",
+          "A short quoted paragraph in the memoir sample.",
+          "First memoir item."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "class-standalone",
+      "group": "base-class",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/class-standalone.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Standalone document class cropping a single text page to content and border.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Standalone page text."
+        ],
+        "geometry": {"page_size_pt": [102.892, 16.826]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "class-IEEEtran",
+      "group": "base-class",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/class-IEEEtran.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "IEEEtran conference class with title, abstract, section and equation.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "A Bounded IEEE Paper",
+          "Ada Researcher",
+          "A concise abstract for the IEEEtran class sample.",
+          "a = b + c"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "class-llncs",
+      "group": "base-class",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/class-llncs.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "LNCS class with title, author, institute, abstract and section.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "A Bounded LNCS Paper",
+          "Ada Researcher",
+          "North Lake Institute",
+          "The llncs class formats a Springer lecture notes paper."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
       "id": "package-amsmath",
       "group": "package",
       "profile": "build",
@@ -1748,6 +1891,776 @@
           "Main text before the appendices.",
           "First appendix",
           "Appendix text follows."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-comment",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-comment.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Comment package excludes a hidden block between visible paragraphs.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Comment package",
+          "Visible text remains in the document.",
+          "Text after the excluded block is visible."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-lastpage",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-lastpage.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Lastpage package resolves the final page number across two pages.",
+      "expect": {
+        "exit": 0,
+        "pages": 2,
+        "text": [
+          "Last page reference",
+          "The first page mentions page 2.",
+          "This is page 2 of 2."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-tabulary",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-tabulary.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Tabulary package adaptive LCRJ columns with wrapping justified cell.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Tabulary columns",
+          "A longer description that wraps across multiple lines",
+          "Short entry."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-supertabular",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-supertabular.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Supertabular package multi-page table with repeating head.",
+      "expect": {
+        "exit": 0,
+        "pages": 2,
+        "text": [
+          "Supertabular rows",
+          "Row Value",
+          "0 0",
+          "59 590"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-xtab",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-xtab.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Xtab package multi-page table with repeating head.",
+      "expect": {
+        "exit": 0,
+        "pages": 2,
+        "text": [
+          "Xtab rows",
+          "Row Value",
+          "0 0",
+          "59 590"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-cellspace",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-cellspace.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Cellspace package minimum vertical padding in table cells.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Cell spacing",
+          "Alpha First cell",
+          "Beta Second cell"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-arydshln",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-arydshln.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Arydshln package dashed horizontal and vertical table rules.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Dashed rules",
+          "Alpha Beta",
+          "Gamma Delta",
+          "Epsilon Zeta"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-dashrule",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-dashrule.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Dashrule package dashed horizontal drawing rule between paragraphs.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Dashed rule",
+          "Above the rule.",
+          "Below the rule."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-fancybox",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-fancybox.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Fancybox package shadow and double boxed text.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Fancy boxes",
+          "Shadow boxed text.",
+          "Double boxed text."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-framed",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-framed.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Framed package framed paragraph environment.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Framed box",
+          "A short paragraph inside a framed environment.",
+          "Text after the frame."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-mdframed",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-mdframed.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Mdframed package framed paragraph environment.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "MD framed box",
+          "A short paragraph inside an mdframed box.",
+          "Text after the box."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-tcolorbox",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-tcolorbox.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Tcolorbox package titled black and white box.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Colored box",
+          "Boxed note",
+          "A short paragraph inside a tcolorbox.",
+          "Text after the box."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-tocbibind",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-tocbibind.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Tocbibind package adds bibliography heading to the table of contents.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Contents",
+          "First section",
+          "References",
+          "A reference entry."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-titletoc",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-titletoc.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Titletoc package formatted table of contents entry with dotted leader.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Contents",
+          "Formatted section",
+          "Formatted subsection",
+          "More text follows."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-titling",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-titling.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Titling package customized title and author formatting.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "A Styled Title",
+          "Matrix Author",
+          "Text after the styled title."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-subfig",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-subfig.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Subfig package two subfigures with subcaptions and main caption.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Subfigures",
+          "(a) Left panel",
+          "(b) Right panel",
+          "Figure 1: Two panels"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-wrapfig",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-wrapfig.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Wrapfig package text wrapping beside a narrow rule figure.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Wrapped figure",
+          "A paragraph of text wraps around a small rule figure",
+          "continue below it."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-natbib",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-natbib.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Natbib package author-year parenthetical and textual citations.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Natbib citations",
+          "(Smith, 2020)",
+          "Jones (2021)",
+          "First reference entry."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-cite",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-cite.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Cite package compress consecutive numeric citations.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Compressed citations",
+          "[1–3]",
+          "First reference."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-epigraph",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-epigraph.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Epigraph package quotation and source above opening paragraph.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Epigraph sample",
+          "A measured quotation about patience.",
+          "Matrix Author",
+          "places a quotation above"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-csquotes",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-csquotes.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Csquotes package inline and displayed quotation formatting.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Quoted phrases",
+          "“a short quoted phrase”",
+          "A displayed quotation block",
+          "After the quotation."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-datetime",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-datetime.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Datetime package fixed date formatting and numeric date style.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Formatted date",
+          "Monday 8th June, 2026.",
+          "08/06/2026"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-chngcntr",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-chngcntr.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Chngcntr package equation and figure counters within sections.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Counter within section",
+          "a = b",
+          "(1.1)",
+          "Figure 1.1: A numbered rule."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-paralist",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-paralist.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Paralist package compact item and paragraph enumeration lists.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Compact lists",
+          "First compact item.",
+          "1. First paragraph item."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-ragged2e",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-ragged2e.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Ragged2e package ragged right paragraph and centered text.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Ragged alignment",
+          "This paragraph is set with ragged right alignment",
+          "Centered text on its own line."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-needspace",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-needspace.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Needspace package moves a paragraph to the next page when space is short.",
+      "expect": {
+        "exit": 0,
+        "pages": 2,
+        "text": [
+          "Needspace check",
+          "A short opening paragraph leaves space on the first page.",
+          "The following paragraph requires enough remaining space"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-emptypage",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-emptypage.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Emptypage package inserts a blank page without running headers.",
+      "expect": {
+        "exit": 0,
+        "pages": 3,
+        "text": [
+          "Emptypage check",
+          "First page text.",
+          "Third page text after the blank page."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-endnotes",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-endnotes.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Endnotes package markers in the body and notes collected on the final page.",
+      "expect": {
+        "exit": 0,
+        "pages": 2,
+        "text": [
+          "Endnotes sample",
+          "A sentence with an endnote marker",
+          "First endnote text.",
+          "Second endnote text."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-footmisc",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-footmisc.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Footmisc package hanging footnote text with flush margin.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Footnote layout",
+          "A paragraph with a footnote marker",
+          "A hanging footnote with flush margin text."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-textcase",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-textcase.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Textcase package uppercase and lowercase text commands.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Case changes",
+          "MIXED CASE PHRASE",
+          "another mixed phrase",
+          "AN ITALIC WORD"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-xstring",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-xstring.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Xstring package string extraction and equality tests.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "String tests",
+          "The left part is abc.",
+          "The strings are equal."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-ifthenx",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-ifthenx.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Ifthenx package extended numeric and package-loaded conditionals.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Extended conditionals",
+          "The sample is a positive integer.",
+          "Color is not loaded."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-blindtext",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-blindtext.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Blindtext package generated filler paragraphs.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Blind text sample",
+          "Lorem ipsum dolor sit amet"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-lipsum",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-lipsum.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Lipsum package generated Latin filler paragraph.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Lipsum sample",
+          "Lorem ipsum dolor sit amet"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-adjustbox",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-adjustbox.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Adjustbox package scales a text box to half the text width.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Adjust box",
+          "A scaled text box with ordinary words.",
+          "Text after the adjusted box."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-acronym",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-acronym.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Acronym package defined acronym expansions and list.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Acronym list",
+          "A Bounded Concept (ABC)",
+          "Extended Zeal Example (XYZ)"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-doi",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-doi.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Doi package formats and links a DOI identifier.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "DOI formatting",
+          "doi:10.1000/xyz123"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-flafter",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-flafter.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Flafter package delays a top figure until after its definition.",
+      "expect": {
+        "exit": 0,
+        "pages": 2,
+        "text": [
+          "Float after text",
+          "Text before the figure definition.",
+          "Figure 1: A delayed float."
         ],
         "geometry": {"page_size_pt": [612.0, 792.0]},
         "fonts_embedded": true

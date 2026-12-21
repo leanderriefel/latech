@@ -125,6 +125,9 @@ class DocumentMatrixSelfChecks(unittest.TestCase):
             "class-proc", "class-minimal", "class-slides", "class-ltxdoc",
             "class-ltxguide", "class-ltnews", "class-article-options",
             "class-amsart", "class-amsbook", "class-amsproc",
+            "class-extarticle", "class-extreport", "class-scrartcl",
+            "class-memoir", "class-standalone", "class-IEEEtran",
+            "class-llncs",
         } <= base_classes)
         for case in manifest["cases"]:
             if case["group"] == "base-class":
@@ -153,7 +156,19 @@ class DocumentMatrixSelfChecks(unittest.TestCase):
             "package-listings", "package-titlesec", "package-tocloft",
             "package-subcaption", "package-cleveref",
             "package-threeparttable", "package-xurl", "package-braket",
-            "package-appendix",
+            "package-appendix", "package-acronym", "package-adjustbox",
+            "package-arydshln", "package-blindtext", "package-cellspace",
+            "package-chngcntr", "package-cite", "package-comment",
+            "package-csquotes", "package-dashrule", "package-datetime",
+            "package-doi", "package-emptypage", "package-endnotes",
+            "package-epigraph", "package-fancybox", "package-flafter",
+            "package-footmisc", "package-framed", "package-ifthenx",
+            "package-lastpage", "package-lipsum", "package-mdframed",
+            "package-natbib", "package-needspace", "package-paralist",
+            "package-ragged2e", "package-subfig", "package-supertabular",
+            "package-tabulary", "package-tcolorbox", "package-textcase",
+            "package-titletoc", "package-titling", "package-tocbibind",
+            "package-wrapfig", "package-xstring", "package-xtab",
         } <= packages)
         for package_id in (
             "package-multicol", "package-tabularx", "package-verbatim",
@@ -171,7 +186,19 @@ class DocumentMatrixSelfChecks(unittest.TestCase):
             "package-listings", "package-titlesec", "package-tocloft",
             "package-subcaption", "package-cleveref",
             "package-threeparttable", "package-xurl", "package-braket",
-            "package-appendix",
+            "package-appendix", "package-acronym", "package-adjustbox",
+            "package-arydshln", "package-blindtext", "package-cellspace",
+            "package-chngcntr", "package-cite", "package-comment",
+            "package-csquotes", "package-dashrule", "package-datetime",
+            "package-doi", "package-emptypage", "package-endnotes",
+            "package-epigraph", "package-fancybox", "package-flafter",
+            "package-footmisc", "package-framed", "package-ifthenx",
+            "package-lastpage", "package-lipsum", "package-mdframed",
+            "package-natbib", "package-needspace", "package-paralist",
+            "package-ragged2e", "package-subfig", "package-supertabular",
+            "package-tabulary", "package-tcolorbox", "package-textcase",
+            "package-titletoc", "package-titling", "package-tocbibind",
+            "package-wrapfig", "package-xstring", "package-xtab",
         ):
             case = next(case for case in manifest["cases"] if case["id"] == package_id)
             self.assertEqual(case["profile"], "build")
