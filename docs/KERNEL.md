@@ -498,8 +498,13 @@ its register selector and its value. `\penalty`, `\number`, and
 `\romannumeral` use the same path. An improper alphabetic constant uses the
 character code of `0` (48) and replays the offending token.
 `\the` and `\showthe`
-consume an invalid operand and use zero after reporting the error. For stretch
-or shrink above `filll`, the engine reports each excess `l` and uses `filll`. A
+consume an invalid operand, report TeX's ``You can't use `...' after \the``
+message (including `the letter A` or `the character .` for character tokens
+and `\relax` for a frozen `\noexpand` token), and use zero. Strict jobs stop
+at that diagnostic; an undefined control expanded as the operand reports
+`Undefined control sequence`. Invalid targets of `\advance`, `\multiply` and
+`\divide` use the same canonical wording with the arithmetic command. For
+stretch or shrink above `filll`, the engine reports each excess `l` and uses `filll`. A
 standalone `\badness`, `\parshapeindent`, `\parshapelength`, `\parshapedimen`,
 `\inputlineno`, `\lastpenalty`, `\lastkern`, `\lastskip`, `\lastnodetype`,
 `\eTeXversion`, `\currentgrouplevel`, `\currentgrouptype`, `\currentiflevel`,

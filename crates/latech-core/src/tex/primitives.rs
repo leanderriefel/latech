@@ -206,10 +206,7 @@ impl TexEngine<'_> {
                 .error(origin, "missing internal value after \\the"));
         };
         if self.raw_noexpand {
-            self.recover_invalid_internal_quantity(
-                first,
-                "noexpanded control sequence is not an internal value after \\the",
-            )?;
+            self.recover_invalid_internal_quantity(first)?;
             return self.push_decimal(0, origin);
         }
         let register = if let Some(index) = self.tok_meaning(first.kind) {

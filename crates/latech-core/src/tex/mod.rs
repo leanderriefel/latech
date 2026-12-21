@@ -3677,10 +3677,7 @@ impl<'a> TexEngine<'a> {
             }
             Ok(value)
         } else {
-            self.recover_invalid_internal_quantity(
-                token,
-                "\\the requires a supported internal integer",
-            )?;
+            self.recover_invalid_internal_quantity(token)?;
             Ok(0)
         }
     }

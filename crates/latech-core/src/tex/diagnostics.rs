@@ -1548,9 +1548,8 @@ impl TexEngine<'_> {
     pub(super) fn recover_invalid_internal_quantity(
         &mut self,
         token: TexToken,
-        fail_fast: &'static str,
     ) -> Result<(), CompileError> {
-        self.recover_invalid_operand(token, "the", fail_fast, INVALID_INTERNAL_QUANTITY_HELP)
+        self.recover_invalid_operand(token, "the", INVALID_INTERNAL_QUANTITY_HELP)
     }
 
     pub(super) fn recover_invalid_arithmetic_target(
@@ -1567,7 +1566,6 @@ impl TexEngine<'_> {
         self.recover_invalid_operand(
             token,
             operation,
-            "expected count register",
             "I'm forgetting what you said and not changing anything.",
         )
     }
@@ -1576,25 +1574,38 @@ impl TexEngine<'_> {
         &mut self,
         token: TexToken,
         operation: &str,
-        fail_fast: &'static str,
         help: &'static str,
     ) -> Result<(), CompileError> {
-        let recovery = self
-            .runtime
-            .active_error_recovery()
-            .filter(|_| self.raw_noexpand || !self.token_command_expandable(token.kind))
-            .ok_or_else(|| self.source_map.error(token.origin, fail_fast))?;
         let escape = self.escape_prefix();
+        let recovery = self.runtime.active_error_recovery();
+        let key = match token.kind {
+            TexTokenKind::Control(id) => Some(Key::Control(id)),
+            TexTokenKind::Active(ch) => Some(Key::Active(ch)),
+            _ => None,
+        };
+        if recovery.is_none()
+            && !self.raw_noexpand
+            && key.is_some_and(|key| {
+                matches!(self.bindings.get(&key), None | Some(Meaning::Undefined))
+            })
+        {
+            return Err(self
+                .source_map
+                .error(token.origin, "Undefined control sequence"));
+        }
         let command = if self.raw_noexpand {
             format!("{escape}relax")
         } else {
             self.token_meaning(token.kind)?
         };
+        let message = format!("You can't use `{command}' after {escape}{operation}");
+        let Some(recovery) =
+            recovery.filter(|_| self.raw_noexpand || !self.token_command_expandable(token.kind))
+        else {
+            return Err(self.source_map.error(token.origin, message));
+        };
         self.report_recovered_error(
-            RecoverableError::BuiltIn {
-                message: format!("You can't use `{command}' after {escape}{operation}"),
-                help,
-            },
+            RecoverableError::BuiltIn { message, help },
             recovery,
             token.origin,
         )
@@ -3143,10 +3154,7 @@ impl TexEngine<'_> {
                 .error(origin, "missing internal value after \\showthe"));
         };
         if self.raw_noexpand {
-            self.recover_invalid_internal_quantity(
-                first,
-                "expected an internal value after \\showthe",
-            )?;
+            self.recover_invalid_internal_quantity(first)?;
             text.push('0');
             return Ok(());
         }
