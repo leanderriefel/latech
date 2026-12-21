@@ -1780,13 +1780,9 @@ impl<'a> TexEngine<'a> {
                             primitive,
                             Primitive::Runtime(runtime::Command::End | runtime::Command::Dump)
                         ) {
-                            if let Some(recovery) = self.runtime.active_error_recovery()
-                                && matches!(
-                                    self.semantic_mode(),
-                                    boxes::SemanticMode::InternalVertical
-                                )
+                            if matches!(self.semantic_mode(), boxes::SemanticMode::InternalVertical)
                             {
-                                self.report_illegal_mode(token, recovery)?;
+                                self.report_illegal_mode_or_error(token)?;
                                 continue;
                             }
                             self.runtime.stop_token = Some(token);
@@ -5673,7 +5669,7 @@ impl<'a> TexEngine<'a> {
         }
         if !nested {
             self.check_scanner_file_end(None)?;
-            return Ok(false);
+            return Ok(!self.frames.is_empty());
         }
         self.finish_input_scope()?;
         self.trace_input_eof()?;

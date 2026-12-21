@@ -46,7 +46,7 @@ match; font metrics, line breaking, margins, and other renderer details differ.
 | Hooks | `\AtEndOfClass` / `\AtEndOfPackage` attach to the current resource; begin/end-document hooks run once in registration order |
 | Messages | Class/package/generic Error, Warning, Info and NoLine warning variants; `\message`, `\errmessage`, `\typeout`; scoped literal `\errhelp` with source origins; bounded messages and fatal errors |
 | Boolean flags | `\newif`, scoped true/false setters, global assignment prefixes expanding through setters |
-| Conditionals | Existing `\ifx`, `\ifdefined`, `\ifnum`, true/false; `\if`, `\ifcat`, `\ifodd`, `\ifcase` / `\or`, nested skipping and aliases; `\unless` reverses an immediately following raw boolean conditional |
+| Conditionals | Existing `\ifx`, `\ifdefined`, `\ifnum`, true/false; `\if`, `\ifcat`, `\ifodd`, `\ifcase` / `\or`, nested skipping and aliases; `\unless` reverses an immediately following raw boolean conditional; canonical `Incomplete ...` and job-end cleanup diagnostics |
 | Integer values | Count registers/aliases and arithmetic, `\numexpr` precedence/parentheses, rounded division and combined multiply/divide, `\number`, integer `\the`, `\romannumeral`; decimal, octal, uppercase hexadecimal, backtick character, chardef and catcode operands |
 | Characters | `\char`, `\chardef`, `\string`, `\meaning`, `\detokenize`; conversions honor scoped `\escapechar`, including empty control sequence names; character codes use this engine's Unicode scalar model |
 | Definition controls | `\protected`, `\long`, `\unexpanded`; protected definitions survive direct `\edef`/`\xdef` collection; `\noexpand` retains token identity with TeX's transient relax257 command; nested name/integer and explicit `\expandafter` scanners retain their expansion rules |
@@ -280,6 +280,20 @@ token for later. The response depends on what the scanner was reading.
 | Macro definition or token register assignment | Show the partial list, substitute a space and insert a closing brace. |
 | Macro argument | Substitute a space and insert `\par`. This can match a delimiter or abort the call. A mismatched literal prefix produces its own diagnostic. |
 
+A conditional left incomplete by a skipped branch reports TeX's
+`Incomplete <conditional>; all text was ignored after line <n>` in both strict
+and recovering jobs. At a nested `\input` EOF or an outer interruption,
+recovery inserts `\fi`, restores the parent input, and continues as TeX does.
+At `\end`, open groups and conditionals no longer fail the job in strict mode:
+both strict and recovering jobs report TeX's `(\end occurred inside a group at
+level <n>)` with the group stack, and each
+`(\end occurred when <conditional> on line <n> was incomplete)` in stack
+order. `\end` or `\dump` in internal vertical mode reports the canonical
+illegal-mode diagnostic and is discarded in recovery. At `\dump`, open
+conditionals report the same cleanup messages and are not captured; open
+groups report the cleanup messages before TeX's `You can't dump inside a
+group` error.
+
 If `\ifnum` or `\ifdim` lacks a comparison operator, recovery assumes
 equality and reads the unexpected token as the start of the right operand.
 An operator must have category code 12. Recovery also diagnoses stray
@@ -395,8 +409,9 @@ Rust callers create an initialization engine, call `enable_format_capture`
 before consuming any tokens, execute through the actual `\dump`, then call
 `capture_format` before draining its source map. `TexFormat::start_job` and
 `start_job_with_provider` restore independent execution engines. Capture rejects
-active groups, conditionals, scanners, box builders, pending page contributions
-and native output; already shipped pages must be consumed first.
+active groups, scanners, box builders, pending page contributions and native
+output; conditionals still open at `\dump` report their cleanup diagnostic and
+are not captured. Already shipped pages must be consumed first.
 Missing dump and previously drained provenance are explicit errors. A `TexFormat`
 is not a TeX Live `.fmt` codec, and cannot yet be saved to or loaded from disk.
 

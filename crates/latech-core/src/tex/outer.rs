@@ -222,12 +222,14 @@ impl TexEngine<'_> {
         token: TexToken,
         context: ScannerContext,
     ) -> Result<TexTokenKind, Box<CompileError>> {
+        // Skipped conditionals report the canonical Incomplete diagnostic in
+        // both strict and recovering jobs. Recovery inserts the missing \fi.
+        if let ScannerStatus::Skipping(start) = context.status {
+            self.recover_incomplete_conditional(Interruption::Outer(token), start)?;
+            return Ok(TexTokenKind::Space);
+        }
         if self.runtime.active_error_recovery().is_some() {
             match context.status {
-                ScannerStatus::Skipping(start) => {
-                    self.recover_incomplete_conditional(Interruption::Outer(token), start)?;
-                    return Ok(TexTokenKind::Space);
-                }
                 ScannerStatus::Aligning => {
                     self.interrupt_alignment_preamble(token)?;
                     return Ok(TexTokenKind::Space);
@@ -293,19 +295,20 @@ impl TexEngine<'_> {
             span: crate::Span { start: end, end },
             expansion: None,
         };
+        // A file ending inside skipped conditional text reports Incomplete in
+        // both strict and recovering jobs. Recovery inserts \fi and resumes
+        // the parent input or finishes the main job.
+        if let ScannerStatus::Skipping(start) = context.status {
+            return self.recover_incomplete_conditional(Interruption::FileEnd(origin), start);
+        }
         if closed_end.is_some() && self.runtime.active_error_recovery().is_some() {
             let interruption = Interruption::FileEnd(origin);
-            match context.status {
-                ScannerStatus::Skipping(start) => {
-                    return self.recover_incomplete_conditional(interruption, start);
-                }
-                ScannerStatus::DefiningMacro {
-                    owner,
-                    preview_start,
-                } => {
-                    return self.recover_interrupted_definition(owner, interruption, preview_start);
-                }
-                _ => {}
+            if let ScannerStatus::DefiningMacro {
+                owner,
+                preview_start,
+            } = context.status
+            {
+                return self.recover_interrupted_definition(owner, interruption, preview_start);
             }
         }
         let context_name = context.status.description();

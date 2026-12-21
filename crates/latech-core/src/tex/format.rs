@@ -416,7 +416,7 @@ impl TexEngine<'_> {
                 "cannot capture a format containing registered images, PDF forms or PDF objects",
             ));
         }
-        if !self.groups.is_empty() || !self.conditionals.is_empty() || !self.saves.is_empty() {
+        if !self.groups.is_empty() || !self.saves.is_empty() {
             return Err(self.source_map.error(
                 origin,
                 "cannot capture a format inside an unfinished group or conditional",

@@ -782,37 +782,38 @@ impl TexEngine<'_> {
         interruption: Interruption,
         start: super::streams::InputLineCheckpoint,
     ) -> Result<(), CompileError> {
-        let recovery = self
-            .runtime
-            .active_error_recovery()
-            .expect("skipped text recovery");
         let origin = interruption.origin();
         let test = self.conditionals.last().expect("skipping conditional");
         let label = self.conditional_label(test, origin)?;
         let line = self.line_at_checkpoint(start);
         let message = format!("Incomplete {label}; all text was ignored after line {line}");
+        let help = match interruption {
+            Interruption::Outer(_) => concat!(
+                "A forbidden control sequence occurred in skipped text.\n",
+                "This kind of error happens when you say `\\if...' and forget\n",
+                "the matching `\\fi'. I've inserted a `\\fi'; this might work.",
+            ),
+            Interruption::FileEnd(_) => concat!(
+                "The file ended while I was skipping conditional text.\n",
+                "This kind of error happens when you say `\\if...' and forget\n",
+                "the matching `\\fi'. I've inserted a `\\fi'; this might work.",
+            ),
+        };
+        let Some(recovery) = self.runtime.active_error_recovery() else {
+            return Err(self.source_map.error(origin, message));
+        };
         let fi = TexToken {
             kind: TexTokenKind::Control(self.intern("fi")),
             origin,
         };
-        let help = match interruption {
+        match interruption {
             Interruption::Outer(token) => {
                 self.insert_before_outer(token, vec![fi], true)?;
-                concat!(
-                    "A forbidden control sequence occurred in skipped text.\n",
-                    "This kind of error happens when you say `\\if...' and forget\n",
-                    "the matching `\\fi'. I've inserted a `\\fi'; this might work.",
-                )
             }
             Interruption::FileEnd(_) => {
                 self.push_replay(vec![fi], true, origin)?;
-                concat!(
-                    "The file ended while I was skipping conditional text.\n",
-                    "This kind of error happens when you say `\\if...' and forget\n",
-                    "the matching `\\fi'. I've inserted a `\\fi'; this might work.",
-                )
             }
-        };
+        }
         self.report_recovered_error(
             RecoverableError::BuiltIn { message, help },
             recovery,
