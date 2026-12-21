@@ -5,8 +5,8 @@
 //! byte-valued characters; host file names use the provider's UTF-8 interface.
 
 use super::{
-    CatCode, Key, MAX_BINARY_INPUT_FILES, Meaning, MissingNumber, Primitive, TexEngine, TexToken,
-    TexTokenKind, diagnostics::IntegerRangeError, pdfmatch,
+    CatCode, Key, MAX_BINARY_INPUT_FILES, Meaning, Primitive, TexEngine, TexToken, TexTokenKind,
+    diagnostics::IntegerRangeError, pdfmatch,
 };
 use crate::{BinarySource, CompileError, Origin};
 use std::cmp::Ordering;
@@ -187,7 +187,7 @@ impl TexEngine<'_> {
         let icase = self.scan_keyword("icase", origin, |_| true)?;
         // pdfTeX counts the whole match as slot zero. Negative counts restore the default.
         let slots = if self.scan_keyword("subcount", origin, |_| true)? {
-            usize::try_from(self.scan_integer(origin, MissingNumber::Recover)?).unwrap_or(10)
+            usize::try_from(self.scan_integer(origin)?).unwrap_or(10)
         } else {
             10
         };
@@ -213,7 +213,7 @@ impl TexEngine<'_> {
     }
 
     fn expand_pdf_last_match(&mut self, origin: Origin) -> Result<(), CompileError> {
-        let number = self.scan_integer(origin, MissingNumber::Recover)?;
+        let number = self.scan_integer(origin)?;
         let index = if let Ok(index) = usize::try_from(number) {
             index
         } else {

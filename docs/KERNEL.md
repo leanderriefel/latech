@@ -462,9 +462,16 @@ well-formed `\errmessage` or an out-of-range value for `\mathchar`,
 `\mathchardef`, or `\font ... scaled`. The engine reports the bad value and
 substitutes zero for a math character or 1000 for a font scale. It also reports a
 missing index and uses register zero in `\countdef`, `\dimendef`, `\skipdef`,
-`\muskipdef`, and `\toksdef`. An integer assignment, `\penalty`, `\number`, or
-`\romannumeral` with a missing operand reports an error and uses zero. The
-scanner puts the offending token back into the input. An improper alphabetic constant uses the
+`\muskipdef`, and `\toksdef`. An integer or dimension scan with a missing
+number reports TeX's `Missing number, treated as zero`. Strict jobs stop at
+that diagnostic; recovering jobs report it, substitute zero, and put the
+offending token back into the input. This covers count, dimension, glue,
+muglue, box and token register selectors; box dimensions; paragraph controls;
+character tables; arithmetic and conditional operands; rule, kern and skip
+dimensions; font scales; stream indices; and math, font, runtime and box
+queries. Each missing scan reports in turn, so `\count\end` can report both
+its register selector and its value. `\penalty`, `\number`, and
+`\romannumeral` use the same path. An improper alphabetic constant uses the
 character code of `0` (48) and replays the offending token.
 `\the` and `\showthe`
 consume an invalid operand and use zero after reporting the error. For stretch
@@ -485,8 +492,12 @@ In source jobs, an out-of-range stream index in
 `\openin`, `\closein`, `\openout`, or `\ifeof` reports an error and uses stream
 zero. For `\insert`, recovery uses class zero when the class is missing,
 outside 0 through 255, or reserved for the output box (255). Each case
-has its own diagnostic. If `\insert` or `\vadjust` lacks an opening brace,
-recovery supplies the brace and replays the first token of the body.
+has its own diagnostic. A required opening brace for a math field or
+construction, restricted box or discretionary fragment, insertion or
+adjustment body, message or write text, or hyphenation data reports TeX's
+`Missing { inserted`. Strict jobs stop with that canonical diagnostic;
+recovery supplies the brace, replays the first token of the body, and reports
+the missing closing group through its existing path.
 
 If a definition lacks a control sequence, TeX inserts a private target.
 The public `\inaccessible` keeps its meaning. A misplaced prefix on a

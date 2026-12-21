@@ -7,8 +7,8 @@
 use super::diagnostics::TokenListSource;
 use super::expressions::Expression;
 use super::{
-    BodyItem, CatCode, InputFrame, Key, MAX_TEX_INTEGER, Macro, Meaning, MissingNumber, Primitive,
-    SavedKey, SavedValue, TexEngine, TexToken, TexTokenKind,
+    BodyItem, CatCode, InputFrame, Key, MAX_TEX_INTEGER, Macro, Meaning, Primitive, SavedKey,
+    SavedValue, TexEngine, TexToken, TexTokenKind,
 };
 use crate::{CompileError, Origin};
 use std::rc::Rc;
@@ -104,12 +104,8 @@ impl TexEngine<'_> {
             .unwrap_or_else(|| Rc::from([]))
     }
 
-    pub(super) fn read_token_index(
-        &mut self,
-        origin: Origin,
-        missing_number: MissingNumber,
-    ) -> Result<u16, CompileError> {
-        self.scan_register_index(origin, missing_number, "\\toks register index")
+    pub(super) fn read_token_index(&mut self, origin: Origin) -> Result<u16, CompileError> {
+        self.scan_register_index(origin, "\\toks register index")
     }
 
     pub(super) fn assign_toks(
@@ -137,7 +133,7 @@ impl TexEngine<'_> {
         let value = if let Some(source) = self.tok_meaning(first.kind) {
             self.tok_value(source)
         } else if self.primitive_meaning(first.kind) == Some(Primitive::Extra(Command::Toks)) {
-            let source = self.read_token_index(first.origin, MissingNumber::Fatal)?;
+            let source = self.read_token_index(first.origin)?;
             self.tok_value(source)
         } else if matches!(first.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
             // TeX expands while seeking the opening group, then stores the
@@ -233,7 +229,7 @@ impl TexEngine<'_> {
         let register = if let Some(index) = self.tok_meaning(first.kind) {
             Some(index)
         } else if self.primitive_meaning(first.kind) == Some(Primitive::Extra(Command::Toks)) {
-            Some(self.read_token_index(first.origin, MissingNumber::Fatal)?)
+            Some(self.read_token_index(first.origin)?)
         } else {
             None
         };
@@ -436,7 +432,7 @@ impl TexEngine<'_> {
                 let target = self.extra_target("\\chardef", origin)?;
                 self.assign_meaning(target, Meaning::Primitive(Primitive::Relax), global, origin)?;
                 self.consume_optional_equals()?;
-                let value = self.scan_integer(origin, MissingNumber::Recover)?;
+                let value = self.scan_integer(origin)?;
                 let ch = self.extra_character(value, origin)?;
                 self.assign_meaning(target, Meaning::CharacterCode(ch as u32), global, origin)
             }
@@ -444,12 +440,12 @@ impl TexEngine<'_> {
                 let target = self.extra_target("\\countdef", origin)?;
                 self.assign_meaning(target, Meaning::Primitive(Primitive::Relax), global, origin)?;
                 self.consume_optional_equals()?;
-                let index = self.read_count_index(origin, MissingNumber::Recover)?;
+                let index = self.read_count_index(origin)?;
                 self.assign_meaning(target, Meaning::CountRegister(index), global, origin)
             }
             Command::Futurelet => self.extra_futurelet(origin, global),
             Command::Toks => {
-                let index = self.read_token_index(origin, MissingNumber::Fatal)?;
+                let index = self.read_token_index(origin)?;
                 self.assign_toks(index, global, target)
             }
             Command::Newtoks => {
@@ -469,7 +465,7 @@ impl TexEngine<'_> {
                 let target = self.extra_target("\\toksdef", origin)?;
                 self.assign_meaning(target, Meaning::Primitive(Primitive::Relax), global, origin)?;
                 self.consume_optional_equals()?;
-                let index = self.read_token_index(origin, MissingNumber::Recover)?;
+                let index = self.read_token_index(origin)?;
                 self.assign_meaning(target, Meaning::TokenRegister(index), global, origin)
             }
             Command::Newcounter => self.extra_newcounter(origin),
@@ -504,7 +500,7 @@ impl TexEngine<'_> {
                 self.extra_push_string(&value, origin)
             }
             Command::Romannumeral => {
-                let value = self.scan_integer(origin, MissingNumber::Recover)?;
+                let value = self.scan_integer(origin)?;
                 let result = self.extra_roman(value, false, origin)?;
                 self.extra_push_string(&result, origin)
             }
@@ -1098,7 +1094,7 @@ impl TexEngine<'_> {
         let opening = self
             .next_nonspace_nonrelax()?
             .ok_or_else(|| self.source_map.error(origin, "missing braced message text"))?;
-        self.require_left_brace(opening, "message text must begin with a group")?;
+        self.require_left_brace(opening)?;
         let expanded = self.collect_live_expanded_list(origin, true, "message expansion")?;
         let mut message = String::new();
         for token in expanded {

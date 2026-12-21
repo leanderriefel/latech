@@ -9,10 +9,7 @@
 //! Reference: TeX Live's `etex.ch`, the conditional-reversal section:
 //! https://github.com/TeX-Live/texlive-source/blob/trunk/texk/web2c/etexdir/etex.ch
 
-use super::{
-    CatCode, MissingNumber, Primitive, TexEngine, TexToken, TexTokenKind, boxes, dimensions,
-    streams,
-};
+use super::{CatCode, Primitive, TexEngine, TexToken, TexTokenKind, boxes, dimensions, streams};
 use crate::{CompileError, Origin};
 
 pub(super) fn conditional_type_code(primitive: Primitive, reversed: bool) -> Option<i8> {
@@ -72,9 +69,7 @@ impl TexEngine<'_> {
         use std::cmp::Ordering;
 
         let operand = |engine: &mut Self| match kind {
-            Comparison::Integer | Comparison::AbsoluteInteger => {
-                engine.scan_integer(origin, MissingNumber::Recover)
-            }
+            Comparison::Integer | Comparison::AbsoluteInteger => engine.scan_integer(origin),
             Comparison::Dimension | Comparison::AbsoluteDimension => engine.read_dimension(origin),
         };
         let left = operand(self)?;

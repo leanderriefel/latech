@@ -880,7 +880,7 @@ impl TexEngine<'_> {
     }
 
     fn read_math_font_family(&mut self, origin: Origin) -> Result<u8, CompileError> {
-        let value = self.scan_integer(origin, super::MissingNumber::Recover)?;
+        let value = self.scan_integer(origin)?;
         self.checked_math_font_family(value, origin)
     }
 
@@ -1097,7 +1097,7 @@ impl TexEngine<'_> {
             return Err(self.source_map.error(origin, FONT_SIZE_ERROR));
         }
         let scale = if self.measurement_keyword("scaled", origin)? {
-            self.scan_integer(origin, super::MissingNumber::Recover)?
+            self.scan_integer(origin)?
         } else {
             1000
         };
@@ -1286,7 +1286,7 @@ impl TexEngine<'_> {
                 self.assign_meaning(key, Meaning::Font(id), global, origin)
             }
             Command::Fontdimen => {
-                let number = self.scan_integer(origin, super::MissingNumber::Recover)?;
+                let number = self.scan_integer(origin)?;
                 let id = self.read_font_identity(origin)?;
                 let parameter = self.checked_font_parameter(
                     id,
@@ -1448,7 +1448,7 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<bool, CompileError> {
         let id = self.read_font_identity(origin)?;
-        let index = self.scan_integer(origin, super::MissingNumber::Recover)?;
+        let index = self.scan_integer(origin)?;
         let code = self.font_character_code(index, origin)?;
         Ok(self
             .queried_font_metrics(id, origin)?

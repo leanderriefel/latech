@@ -8,8 +8,8 @@ use super::outer::Interruption;
 use super::primitives::Command;
 use super::streams::WriteEnd;
 use super::{
-    BodyItem, CatCode, InputFrame, Key, Macro, Meaning, MissingNumber, Primitive, TexEngine,
-    TexToken, TexTokenKind,
+    BodyItem, CatCode, InputFrame, Key, Macro, Meaning, Primitive, TexEngine, TexToken,
+    TexTokenKind,
 };
 use crate::{CompileError, Origin, RecoveredTexError, SourceText, TraceNote};
 
@@ -982,14 +982,16 @@ impl TexEngine<'_> {
         )
     }
 
-    pub(super) fn missing_number_recovery(
-        &self,
-        missing_number: MissingNumber,
-    ) -> Option<ErrorRecovery> {
-        match missing_number {
-            MissingNumber::Fatal => None,
-            MissingNumber::Recover => self.runtime.active_error_recovery(),
+    pub(super) fn report_missing_number_or_error(
+        &mut self,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        if let Some(recovery) = self.runtime.active_error_recovery() {
+            return self.report_missing_number(recovery, origin);
         }
+        Err(self
+            .source_map
+            .error(origin, "Missing number, treated as zero"))
     }
 
     pub(super) fn runaway_preview(
@@ -3109,7 +3111,7 @@ impl TexEngine<'_> {
         let register = if let Some(index) = self.tok_meaning(first.kind) {
             Some(index)
         } else if self.primitive_meaning(first.kind) == Some(Primitive::Extra(Command::Toks)) {
-            Some(self.read_token_index(first.origin, MissingNumber::Fatal)?)
+            Some(self.read_token_index(first.origin)?)
         } else {
             None
         };

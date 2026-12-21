@@ -1,7 +1,6 @@
 //! pdfTeX protrusion and expansion belong to the loaded instance, so aliases
 //! share settings and closing a TeX group never restores them.
 use super::{Command, FontExpansion, Primitive, TexEngine};
-use crate::tex::MissingNumber;
 use crate::{CompileError, Origin};
 
 pub(in crate::tex) const PDFTEX_FONT_COMMANDS: [(&str, Primitive); 4] = [
@@ -72,10 +71,10 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         let id = self.read_font_identity(origin)?;
-        let index = self.scan_integer(origin, MissingNumber::Recover)?;
+        let index = self.scan_integer(origin)?;
         let code = self.font_character_code(index, origin)?;
         self.consume_optional_equals()?;
-        let value = self.scan_integer(origin, MissingNumber::Recover)?;
+        let value = self.scan_integer(origin)?;
         let slot = &mut self.fonts.fonts[usize::from(id)].microtype.codes[kind as usize];
         let table = slot.get_or_insert_with(|| Box::new([kind.initial(); 256]));
         table[usize::from(code)] = kind.clipped(value);
@@ -130,9 +129,9 @@ impl TexEngine<'_> {
                 .source_map
                 .error(origin, "font expansion requires a TFM source font"));
         }
-        let stretch = self.scan_integer(origin, MissingNumber::Recover)?;
-        let shrink = self.scan_integer(origin, MissingNumber::Recover)?;
-        let step = self.scan_integer(origin, MissingNumber::Recover)?;
+        let stretch = self.scan_integer(origin)?;
+        let shrink = self.scan_integer(origin)?;
+        let step = self.scan_integer(origin)?;
         let settings = FontExpansion::normalized(stretch, shrink, step)
             .map_err(|error| self.source_map.error(origin, error))?;
         if !self.measurement_keyword("autoexpand", origin)? {

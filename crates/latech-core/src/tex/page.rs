@@ -338,7 +338,7 @@ impl State {
 
 impl TexEngine<'_> {
     pub(super) fn expand_pdf_page_ref(&mut self, origin: Origin) -> Result<(), CompileError> {
-        let page = self.scan_integer(origin, MissingNumber::Recover)?;
+        let page = self.scan_integer(origin)?;
         let index = usize::try_from(page)
             .ok()
             .and_then(|n| n.checked_sub(1))

@@ -100,12 +100,6 @@ mod token_lists;
 mod utilities;
 mod vertical_break;
 
-#[derive(Clone, Copy)]
-enum MissingNumber {
-    Fatal,
-    Recover,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExpansionMode {
     Normal,
@@ -2014,7 +2008,7 @@ impl<'a> TexEngine<'a> {
             Primitive::Let => self.assign_let(global, origin),
             Primitive::Catcode => self.assign_catcode(global, origin),
             Primitive::Count => {
-                let index = self.read_count_index(origin, MissingNumber::Fatal)?;
+                let index = self.read_count_index(origin)?;
                 self.assign_count(index, global, origin)
             }
             Primitive::Newcount => self.new_count(origin),
@@ -3162,7 +3156,7 @@ impl<'a> TexEngine<'a> {
                     left_category == right_category
                 }
             }
-            Primitive::Ifodd => self.scan_integer(origin, MissingNumber::Recover)? % 2 != 0,
+            Primitive::Ifodd => self.scan_integer(origin)? % 2 != 0,
             Primitive::Dimension(dimensions::Command::Ifdim) => {
                 self.compare_operands(conditionals::Comparison::Dimension, origin)?
             }
@@ -3215,7 +3209,7 @@ impl<'a> TexEngine<'a> {
 
     fn start_case(&mut self, origin: Origin) -> Result<(), CompileError> {
         let saved = self.push_conditional(Primitive::Ifcase, origin, false)?;
-        let mut selected = self.scan_integer(origin, MissingNumber::Recover)?;
+        let mut selected = self.scan_integer(origin)?;
         self.finish_conditional_comparison(saved, origin)?;
         if self.command_trace >= TraceLevel::Expansion {
             self.report_traced_diagnostic(format!("{{case {selected}}}"), false, origin)?;
@@ -3462,15 +3456,14 @@ impl<'a> TexEngine<'a> {
         Ok(None)
     }
 
-    fn require_left_brace(&mut self, opening: TexToken, message: &str) -> Result<(), CompileError> {
+    fn require_left_brace(&mut self, opening: TexToken) -> Result<(), CompileError> {
         if !matches!(
             opening.kind,
             TexTokenKind::Character(_, CatCode::BeginGroup)
         ) {
-            let recovery = self
-                .runtime
-                .active_error_recovery()
-                .ok_or_else(|| self.source_map.error(opening.origin, message))?;
+            let Some(recovery) = self.runtime.active_error_recovery() else {
+                return Err(self.source_map.error(opening.origin, "Missing { inserted"));
+            };
             self.unread(opening);
             self.diagnostic_frame = None;
             self.report_missing_left_brace(recovery, opening.origin)?;
@@ -3480,7 +3473,7 @@ impl<'a> TexEngine<'a> {
     }
 
     fn read_integer(&mut self, origin: Origin) -> Result<i64, CompileError> {
-        self.scan_integer(origin, MissingNumber::Fatal)
+        self.scan_integer(origin)
     }
 
     fn read_integer_signs(
@@ -3508,20 +3501,13 @@ impl<'a> TexEngine<'a> {
     fn read_integer_value(
         &mut self,
         origin: Origin,
-        missing_number: MissingNumber,
         mut token: TexToken,
         spelling: TexTokenKind,
     ) -> Result<i64, CompileError> {
         if self.raw_noexpand {
-            if let Some(recovery) = self.missing_number_recovery(missing_number) {
-                self.unread(token);
-                self.report_missing_number(recovery, origin)?;
-                return Ok(0);
-            }
-            return Err(self.source_map.error(
-                token.origin,
-                "noexpanded control sequence is not an integer",
-            ));
+            self.unread(token);
+            self.report_missing_number_or_error(origin)?;
+            return Ok(0);
         }
         if let Some((kind, value)) = self.internal_measurement(token, origin)? {
             return self.measurement_as_integer(kind, value, token.origin);
@@ -3571,10 +3557,7 @@ impl<'a> TexEngine<'a> {
             token = next;
         }
         if !found {
-            let Some(recovery) = self.missing_number_recovery(missing_number) else {
-                return Err(self.source_map.error(origin, "expected integer digits"));
-            };
-            self.report_missing_number(recovery, origin)?;
+            self.report_missing_number_or_error(origin)?;
             return Ok(0);
         }
         Ok(digits.value)
@@ -3728,21 +3711,16 @@ impl<'a> TexEngine<'a> {
         self.counts.get(&index).copied().unwrap_or(default)
     }
 
-    fn read_count_index(
-        &mut self,
-        origin: Origin,
-        missing_number: MissingNumber,
-    ) -> Result<u16, CompileError> {
-        self.scan_register_index(origin, missing_number, indexed::COUNT_INDEX)
+    fn read_count_index(&mut self, origin: Origin) -> Result<u16, CompileError> {
+        self.scan_register_index(origin, indexed::COUNT_INDEX)
     }
 
     fn scan_register_index(
         &mut self,
         origin: Origin,
-        missing_number: MissingNumber,
         label: &'static str,
     ) -> Result<u16, CompileError> {
-        let value = self.scan_integer(origin, missing_number)?;
+        let value = self.scan_integer(origin)?;
         self.checked_register_index(value, origin, label)
     }
 
@@ -3769,7 +3747,7 @@ impl<'a> TexEngine<'a> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         self.consume_optional_equals()?;
-        let value = self.scan_integer(origin, MissingNumber::Recover)?;
+        let value = self.scan_integer(origin)?;
         self.assign_count_value(index, value, global, origin)
     }
 
@@ -3852,18 +3830,18 @@ impl<'a> TexEngine<'a> {
         let first = self
             .next_nonspace_expanded()?
             .ok_or_else(|| self.source_map.error(origin, "missing arithmetic register"))?;
-        if let Some(register) = self.measurement_reference(first, MissingNumber::Recover)? {
+        if let Some(register) = self.measurement_reference(first)? {
             return self.measurement_arithmetic(primitive, global, origin, register);
         }
         let index = if self.primitive_meaning(first.kind) == Some(Primitive::Count) {
-            self.read_count_index(first.origin, MissingNumber::Recover)?
+            self.read_count_index(first.origin)?
         } else if let Some(index) = self.count_meaning(first.kind) {
             index
         } else {
             return self.recover_invalid_arithmetic_target(primitive, first);
         };
         self.measurement_keyword("by", origin)?;
-        let operand = self.scan_integer(origin, MissingNumber::Recover)?;
+        let operand = self.scan_integer(origin)?;
         let current = self.count_value(index);
         let value = match primitive {
             Primitive::Advance => {
@@ -3890,7 +3868,7 @@ impl<'a> TexEngine<'a> {
     }
 
     fn expand_number(&mut self, origin: Origin) -> Result<(), CompileError> {
-        let value = self.scan_integer(origin, MissingNumber::Recover)?;
+        let value = self.scan_integer(origin)?;
         self.push_decimal(value, origin)
     }
 

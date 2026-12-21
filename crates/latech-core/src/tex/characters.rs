@@ -890,7 +890,7 @@ impl TexEngine<'_> {
     }
 
     pub(super) fn read_math_character(&mut self, origin: Origin) -> Result<u16, CompileError> {
-        let value = self.scan_integer(origin, super::MissingNumber::Recover)?;
+        let value = self.scan_integer(origin)?;
         if !(0..=MAX_MATH_CHARACTER).contains(&value) {
             self.recover_integer_range_error(IntegerRangeError::MathCharacter(value), origin)?;
             return Ok(0);

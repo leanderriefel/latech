@@ -9,7 +9,7 @@ use super::characters::LowercaseSnapshot;
 use super::diagnostics::{HyphenationExceptionError, PatternError};
 use super::format_io::{Decoder, Encoder, MAX_NATIVE_FORMAT_BYTES};
 use super::parameters::{LANGUAGE, SAVING_HYPH_CODES};
-use super::{CatCode, Key, Meaning, MissingNumber, Primitive, TexEngine, TexTokenKind};
+use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexTokenKind};
 use crate::{CompileError, Origin};
 use std::borrow::Cow;
 use std::cell::OnceCell;
@@ -819,7 +819,7 @@ impl TexEngine<'_> {
                     } else if self.primitive_meaning(token.kind)
                         == Some(Primitive::Extra(super::primitives::Command::Char))
                     {
-                        let code = self.scan_integer(token.origin, MissingNumber::Recover)?;
+                        let code = self.scan_integer(token.origin)?;
                         self.extra_character(code, token.origin)?
                     } else {
                         self.recover_hyphenation_exception(
@@ -888,7 +888,7 @@ impl TexEngine<'_> {
             {
                 continue;
             }
-            self.require_left_brace(token, "hyphenation data requires a group")?;
+            self.require_left_brace(token)?;
             return Ok(token.origin);
         }
     }

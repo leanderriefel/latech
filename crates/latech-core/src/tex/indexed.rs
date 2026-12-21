@@ -5,7 +5,7 @@ use super::boxes::Command as BoxCommand;
 use super::characters::CodeTable;
 use super::dimensions::{Command as DimensionCommand, RegisterKind};
 use super::fonts::{Command as FontCommand, FontCode, FontReference, MathFontSize};
-use super::{CompileError, MissingNumber, Origin, Primitive, TexEngine, TexToken, paragraph};
+use super::{CompileError, Origin, Primitive, TexEngine, TexToken, paragraph};
 
 pub(super) const COUNT_INDEX: &str = "\\count register index";
 pub(super) const MEASUREMENT_INDEX: &str = "measurement register index";
@@ -57,19 +57,6 @@ impl Primitive {
             Self::Dimension(DimensionCommand::Skip) => Some(RegisterKind::Skip),
             Self::Dimension(DimensionCommand::Muskip) => Some(RegisterKind::Muskip),
             _ => None,
-        }
-    }
-}
-
-impl Query {
-    fn missing_number(&self) -> MissingNumber {
-        match self {
-            Self::Shape(_)
-            | Self::FontParameter
-            | Self::FontCharacter(..)
-            | Self::FontCode(..)
-            | Self::MathFamily(..) => MissingNumber::Recover,
-            _ => MissingNumber::Fatal,
         }
     }
 }
@@ -188,7 +175,7 @@ impl TexEngine<'_> {
             match step {
                 Step::Value(value) => return Ok(value),
                 Step::Index(query, origin) => {
-                    let index = self.scan_integer(origin, query.missing_number())?;
+                    let index = self.scan_integer(origin)?;
                     step = self.indexed_value(query, index, origin)?;
                 }
             }
@@ -249,7 +236,6 @@ impl TexEngine<'_> {
     fn integer_operand(
         &mut self,
         origin: Origin,
-        missing_number: MissingNumber,
         token: TexToken,
         spelling: super::TexTokenKind,
     ) -> Result<Step, CompileError> {
@@ -266,26 +252,18 @@ impl TexEngine<'_> {
                 return Ok(step);
             }
         }
-        self.read_integer_value(origin, missing_number, token, spelling)
+        self.read_integer_value(origin, token, spelling)
             .map(Step::Value)
     }
 
-    pub(super) fn scan_integer(
-        &mut self,
-        origin: Origin,
-        missing_number: MissingNumber,
-    ) -> Result<i64, CompileError> {
+    pub(super) fn scan_integer(&mut self, origin: Origin) -> Result<i64, CompileError> {
         let depth = self.number_depth;
-        let result = self.scan_integer_inner(origin, missing_number);
+        let result = self.scan_integer_inner(origin);
         self.number_depth = depth;
         result
     }
 
-    fn scan_integer_inner(
-        &mut self,
-        mut origin: Origin,
-        mut missing_number: MissingNumber,
-    ) -> Result<i64, CompileError> {
+    fn scan_integer_inner(&mut self, mut origin: Origin) -> Result<i64, CompileError> {
         let mut queries = Vec::new();
         'operand: loop {
             if self.number_depth >= super::MAX_EXPANSION_DEPTH {
@@ -295,11 +273,10 @@ impl TexEngine<'_> {
             }
             self.number_depth += 1;
             let (token, spelling, mut negative) = self.read_integer_signs(origin)?;
-            let mut step = self.integer_operand(origin, missing_number, token, spelling)?;
+            let mut step = self.integer_operand(origin, token, spelling)?;
             loop {
                 let mut value = match step {
                     Step::Index(query, index_origin) => {
-                        missing_number = query.missing_number();
                         queries.push((query, negative, origin));
                         origin = index_origin;
                         continue 'operand;

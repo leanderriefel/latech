@@ -10,8 +10,8 @@ use super::dimensions::{Flex, Glue, MAX_DIMENSION, RegisterKind};
 use super::list_diagnostics::{PackingLocation, PackingProblem};
 use super::parameters::{GlueParameter, H_BADNESS, H_FUZZ, V_BADNESS, V_FUZZ};
 use super::{
-    CatCode, GroupEntry, Key, Meaning, MissingNumber, Primitive, SavedKey, SavedValue, TexEngine,
-    TexToken, TexTokenKind,
+    CatCode, GroupEntry, Key, Meaning, Primitive, SavedKey, SavedValue, TexEngine, TexToken,
+    TexTokenKind,
 };
 use crate::{CompileError, Origin};
 use std::collections::{HashMap, VecDeque};
@@ -1439,15 +1439,11 @@ impl TexEngine<'_> {
     }
 
     pub(super) fn read_box_index(&mut self, origin: Origin) -> Result<u16, CompileError> {
-        self.scan_box_index(origin, MissingNumber::Fatal)
+        self.scan_box_index(origin)
     }
 
-    fn scan_box_index(
-        &mut self,
-        origin: Origin,
-        missing_number: MissingNumber,
-    ) -> Result<u16, CompileError> {
-        self.scan_register_index(origin, missing_number, super::indexed::BOX_INDEX)
+    fn scan_box_index(&mut self, origin: Origin) -> Result<u16, CompileError> {
+        self.scan_register_index(origin, super::indexed::BOX_INDEX)
     }
 
     pub(super) fn semantic_mode(&self) -> SemanticMode {
@@ -1634,7 +1630,7 @@ impl TexEngine<'_> {
                 self.assign_box(index, None, true, origin)
             }
             Command::Setbox => {
-                let index = self.scan_box_index(origin, MissingNumber::Recover)?;
+                let index = self.scan_box_index(origin)?;
                 self.consume_optional_equals()?;
                 if self.alignment_display_waiting() || self.callbacks.accent_assignment {
                     let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
@@ -1805,7 +1801,7 @@ impl TexEngine<'_> {
                         "penalty requires an active restricted TeX list; page building is not implemented",
                     ));
                 }
-                let value = self.scan_integer(origin, MissingNumber::Recover)?;
+                let value = self.scan_integer(origin)?;
                 let penalty = BoxNode::Penalty { value, origin };
                 if self.in_source_math() {
                     return self.append_source_math_passthrough(penalty, origin);
@@ -2390,7 +2386,7 @@ impl TexEngine<'_> {
             self.source_map
                 .error(origin, "missing opening brace for box")
         })?;
-        self.require_left_brace(opening, "box body requires an opening brace")?;
+        self.require_left_brace(opening)?;
         // Packing dimensions and the opening token were scanned in the outer
         // mode. Only the box body enters an independent restricted nest.
         let suspended_math = self.suspend_source_math();
@@ -2534,7 +2530,7 @@ impl TexEngine<'_> {
             self.source_map
                 .error(origin, "missing discretionary fragment")
         })?;
-        self.require_left_brace(opening, "discretionary fragment requires an opening brace")?;
+        self.require_left_brace(opening)?;
         let suspended = self.suspend_source_math();
         self.boxes.active.push(Builder {
             mode_entry: self.current_mode_entry(),

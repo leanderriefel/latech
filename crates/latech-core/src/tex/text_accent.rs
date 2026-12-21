@@ -2,7 +2,7 @@
 
 use super::boxes::{BoxKind, BoxNode, FontGlyph, KernKind, Packing};
 use super::diagnostics::IntegerRangeError;
-use super::{CatCode, MissingNumber, Primitive, TexEngine, TexTokenKind, primitives};
+use super::{CatCode, Primitive, TexEngine, TexTokenKind, primitives};
 use crate::{CompileError, Origin};
 
 impl TexEngine<'_> {
@@ -63,7 +63,7 @@ impl TexEngine<'_> {
     }
 
     fn scan_accent_slot(&mut self, origin: Origin) -> Result<char, CompileError> {
-        let value = self.scan_integer(origin, MissingNumber::Recover)?;
+        let value = self.scan_integer(origin)?;
         match u8::try_from(value) {
             Ok(slot) => Ok(char::from(slot)),
             Err(_) => {

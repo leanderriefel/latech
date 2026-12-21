@@ -1122,10 +1122,7 @@ impl TexEngine<'_> {
                     self.activate_math_character(character, token.origin)?
                 }
                 MathInput::Other => {
-                    self.require_left_brace(
-                        token,
-                        "math field requires a character or braced subformula",
-                    )?;
+                    self.require_left_brace(token)?;
                     return self.start_math_field_group(target, token.origin);
                 }
             }
@@ -1173,7 +1170,7 @@ impl TexEngine<'_> {
             self.source_map
                 .error(origin, "missing math construction opening brace")
         })?;
-        self.require_left_brace(token, "math construction body requires an opening brace")
+        self.require_left_brace(token)
     }
 
     fn start_math_choice(&mut self, origin: Origin) -> Result<(), CompileError> {

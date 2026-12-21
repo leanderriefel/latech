@@ -1,7 +1,7 @@
 use super::{Command, State};
 use crate::tex::format::CaptureProfile;
 use crate::tex::format_io::{Decoder, Encoder};
-use crate::tex::{MissingNumber, Primitive, SavedKey, SavedValue, TexEngine};
+use crate::tex::{Primitive, SavedKey, SavedValue, TexEngine};
 use crate::{CompileError, Origin};
 use std::rc::Rc;
 
@@ -80,7 +80,7 @@ impl TexEngine<'_> {
         global: bool,
     ) -> Result<(), CompileError> {
         self.consume_optional_equals()?;
-        let count = self.scan_integer(origin, MissingNumber::Recover)?;
+        let count = self.scan_integer(origin)?;
         let values = if count <= 0 {
             None
         } else {
@@ -95,7 +95,7 @@ impl TexEngine<'_> {
                     .error(origin, "unable to allocate paragraph penalty array")
             })?;
             for _ in 0..count {
-                values.push(self.scan_integer(origin, MissingNumber::Recover)?);
+                values.push(self.scan_integer(origin)?);
             }
             Some(values.into())
         };

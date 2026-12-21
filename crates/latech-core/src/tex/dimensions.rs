@@ -10,8 +10,8 @@ use super::parameters::{
 };
 use super::register_map::RegisterMap;
 use super::{
-    CatCode, InputFrame, Key, Meaning, MissingNumber, Primitive, SavedKey, SavedValue, TexEngine,
-    TexToken, TexTokenKind,
+    CatCode, InputFrame, Key, Meaning, Primitive, SavedKey, SavedValue, TexEngine, TexToken,
+    TexTokenKind,
 };
 use crate::{CompileError, Origin};
 use std::num::NonZeroU32;
@@ -946,18 +946,13 @@ impl TexEngine<'_> {
         )
     }
 
-    fn read_measurement_index(
-        &mut self,
-        origin: Origin,
-        missing_number: MissingNumber,
-    ) -> Result<u16, CompileError> {
-        self.scan_register_index(origin, missing_number, super::indexed::MEASUREMENT_INDEX)
+    fn read_measurement_index(&mut self, origin: Origin) -> Result<u16, CompileError> {
+        self.scan_register_index(origin, super::indexed::MEASUREMENT_INDEX)
     }
 
     pub(super) fn measurement_reference(
         &mut self,
         token: TexToken,
-        missing_number: MissingNumber,
     ) -> Result<Option<(RegisterKind, u16)>, CompileError> {
         if let Some(reference) = self.measurement_meaning(token.kind) {
             return Ok(Some(reference));
@@ -968,10 +963,7 @@ impl TexEngine<'_> {
         else {
             return Ok(None);
         };
-        Ok(Some((
-            kind,
-            self.read_measurement_index(token.origin, missing_number)?,
-        )))
+        Ok(Some((kind, self.read_measurement_index(token.origin)?)))
     }
 
     pub(super) fn internal_measurement(
@@ -1004,7 +996,7 @@ impl TexEngine<'_> {
                 ScannedMeasurement::fresh(Glue::scalar(value)),
             )));
         }
-        if let Some((kind, index)) = self.measurement_reference(token, MissingNumber::Fatal)? {
+        if let Some((kind, index)) = self.measurement_reference(token)? {
             return Ok(Some((
                 kind,
                 self.measurements.scanned_register(kind, index),
@@ -1101,7 +1093,7 @@ impl TexEngine<'_> {
         };
         match command {
             Command::Dimen | Command::Skip | Command::Muskip => {
-                let index = self.read_measurement_index(origin, MissingNumber::Fatal)?;
+                let index = self.read_measurement_index(origin)?;
                 self.assign_measurement(kind, index, global, origin)
             }
             Command::Dimendef | Command::Skipdef | Command::Muskipdef => {
@@ -1112,7 +1104,7 @@ impl TexEngine<'_> {
                 let target = self.definition_key(token, "measurement register definition")?;
                 self.assign_meaning(target, Meaning::Primitive(Primitive::Relax), global, origin)?;
                 self.consume_optional_equals()?;
-                let index = self.read_measurement_index(origin, MissingNumber::Recover)?;
+                let index = self.read_measurement_index(origin)?;
                 self.assign_meaning(
                     target,
                     Meaning::MeasurementRegister(kind, index),
@@ -1402,7 +1394,7 @@ impl TexEngine<'_> {
         );
         self.unread(token);
         if !decimal {
-            let integer = self.scan_integer(origin, MissingNumber::Recover)?;
+            let integer = self.scan_integer(origin)?;
             return Ok(DimensionCoefficient {
                 integer,
                 fraction: 0,
@@ -1675,7 +1667,7 @@ impl TexEngine<'_> {
                     .ok_or_else(|| self.source_map.error(origin, "dimension register overflow"))
             })?
         } else {
-            let operand = self.scan_integer(origin, MissingNumber::Recover)?;
+            let operand = self.scan_integer(origin)?;
             let scaled = self.scale_measurement(
                 current,
                 if primitive == Primitive::Multiply {

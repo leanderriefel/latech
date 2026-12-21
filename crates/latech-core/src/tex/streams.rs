@@ -5,7 +5,7 @@ use super::diagnostics::IntegerRangeError;
 use super::token_lists::MAX_WHATSIT_TOKENS;
 use super::{
     BodyItem, CatCode, InputFrame, InputLine, Key, LineState, MAX_INPUT_BYTES, Macro, Meaning,
-    MissingNumber, Primitive, TexEngine, TexToken, TexTokenKind,
+    Primitive, TexEngine, TexToken, TexTokenKind,
 };
 use crate::{CompileError, GeneratedFile, InputSnapshot, InputSource, Origin, SourceText, Span};
 use std::collections::{HashMap, HashSet};
@@ -332,7 +332,7 @@ impl TexEngine<'_> {
 
     pub(super) fn stream_condition(&mut self, origin: Origin) -> Result<bool, CompileError> {
         let index = if self.runtime.native_bootstrap {
-            usize::try_from(self.scan_integer(origin, MissingNumber::Recover)?)
+            usize::try_from(self.scan_integer(origin)?)
                 .ok()
                 .filter(|&n| n < 16)
         } else {
@@ -364,7 +364,7 @@ impl TexEngine<'_> {
             Command::Read | Command::Readline => self.stream_read(command, origin, global),
             Command::Newlinechar => {
                 self.consume_optional_equals()?;
-                let value = self.scan_integer(origin, MissingNumber::Recover)?;
+                let value = self.scan_integer(origin)?;
                 self.set_integer_parameter(5, value, self.effective_global(global), origin)
             }
             Command::Immediate => {
@@ -410,7 +410,7 @@ impl TexEngine<'_> {
     }
 
     fn stream_register(&mut self, origin: Origin) -> Result<usize, CompileError> {
-        let index = self.scan_integer(origin, MissingNumber::Recover)?;
+        let index = self.scan_integer(origin)?;
         if (0..16).contains(&index) {
             return Ok(index as usize);
         }
@@ -526,7 +526,7 @@ impl TexEngine<'_> {
         origin: Origin,
         global: bool,
     ) -> Result<(), CompileError> {
-        let index = self.scan_integer(origin, MissingNumber::Recover)?;
+        let index = self.scan_integer(origin)?;
         if !self.measurement_keyword("to", origin)? {
             self.recover_read_missing_to(origin)?;
         }
@@ -865,12 +865,12 @@ impl TexEngine<'_> {
                 let index = if self.runtime.native_bootstrap {
                     self.stream_register(origin)? as u8
                 } else {
-                    source_output_stream(self.scan_integer(origin, MissingNumber::Recover)?) as u8
+                    source_output_stream(self.scan_integer(origin)?) as u8
                 };
                 Ok(DeferredOutput::Close { index, origin })
             }
             Command::Write => {
-                let index = self.scan_integer(origin, MissingNumber::Recover)?;
+                let index = self.scan_integer(origin)?;
                 if immediate && index == 18 {
                     return Err(self
                         .source_map
@@ -897,7 +897,7 @@ impl TexEngine<'_> {
         let open = self
             .next_nonspace_nonrelax()?
             .ok_or_else(|| self.source_map.error(origin, "missing braced write text"))?;
-        self.require_left_brace(open, "write text must begin with a group")?;
+        self.require_left_brace(open)?;
         self.collect_raw_whatsit_tokens(origin, "write text")
     }
 

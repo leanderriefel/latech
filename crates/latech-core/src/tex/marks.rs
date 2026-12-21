@@ -135,7 +135,7 @@ impl TexEngine<'_> {
         if !command.plural() {
             return Ok(0);
         }
-        self.scan_register_index(origin, super::MissingNumber::Recover, "mark class")
+        self.scan_register_index(origin, "mark class")
     }
 
     pub(super) fn execute_mark(
