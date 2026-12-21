@@ -2545,7 +2545,7 @@ mod tests {
 
     fn at<'a>(value: &'a Value, path: &[&str]) -> &'a Value {
         path.iter()
-            .fold(value, |value, key| value.get(*key).unwrap())
+            .fold(value, |value, key| value.get(key).unwrap())
     }
 
     #[test]
