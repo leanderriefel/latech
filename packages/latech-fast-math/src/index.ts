@@ -4623,6 +4623,61 @@ class MacroExpander {
     }
   }
 
+  // KaTeX's unbraced size regex can stop inside a macro expansion and leave trailing tokens for the next argument.
+  private sizeExpansionTokens(
+    token: MacroToken, budget: { remaining: number },
+  ): MacroToken[] | undefined {
+    if (token.text.charCodeAt(0) !== Code.Backslash) return [token];
+    if (token.text === "\\relax") return [token];
+    const macro = this.lookup(token.text) ?? builtinMacros?.get(token.text);
+    if (macro === undefined || macro.prefix.length !== 0 || macro.delimiters.length !== 0 ||
+      macro.paramIndices.length !== 0 || macro.firstDefault !== undefined) return undefined;
+    const tokens: MacroToken[] = [];
+    for (const part of macro.body) {
+      if (typeof part === "number" || --budget.remaining < 0) return undefined;
+      if (part.text.charCodeAt(0) === Code.Backslash && part.text !== "\\relax") {
+        const nested = this.lookup(part.text) ?? builtinMacros?.get(part.text);
+        if (nested !== undefined) {
+          const expanded = this.sizeExpansionTokens(part, budget);
+          if (expanded === undefined) return undefined;
+          for (const item of expanded) tokens.push(item);
+          continue;
+        }
+      }
+      tokens.push({ ...part, fromExpansion: true });
+    }
+    return tokens;
+  }
+
+  private unbracedSizeMacroRemainder(): number | undefined {
+    const pending = this.pending;
+    if (!pending.length) return undefined;
+    const token = pending[pending.length - 1]!;
+    if (token.comment !== undefined || token.frozen || token.text.charCodeAt(0) !== Code.Backslash) {
+      return undefined;
+    }
+    const expanded = this.sizeExpansionTokens(token, { remaining: 64 });
+    if (expanded === undefined || expanded.length === 0) return undefined;
+    const collect = /^[-+]? *(?:$|\d+|\d+\.\d*|\.\d*) *[a-z]{0,2} *$/;
+    let text = "";
+    for (let i = 0; i < expanded.length; i++) {
+      const part = expanded[i]!;
+      if (part.comment !== undefined) continue;
+      const next = text + part.text;
+      if (!collect.test(next)) {
+        if (text === "") return undefined;
+        let count = 0;
+        for (let j = i + 1; j < expanded.length; j++) {
+          const rest = expanded[j]!;
+          if (rest.comment === undefined && rest.text !== " ") count++;
+        }
+        return count;
+      }
+      text = next;
+    }
+    return undefined;
+  }
+
   private prepareUrlArgumentComment(): void {
     const pending = this.pending;
     let index = pending.length - 1;
@@ -4691,17 +4746,24 @@ class MacroExpander {
     }
     let raiseboxUnbracedSize = false;
     let genfracUnbracedSize = false;
+    let wrapUnbracedFollowMacro = false;
     for (let i = 0; i < count; i++) {
       if (control === "\\raisebox" && i === 0) {
         this.skipSpaces();
         raiseboxUnbracedSize = this.peek() !== "{";
+        // The hbox argument consumes one trailing size token; wrap the next macro only when none remain.
+        wrapUnbracedFollowMacro = raiseboxUnbracedSize &&
+          this.unbracedSizeMacroRemainder() === 0;
       }
       if (control === "\\genfrac" && i === 2) {
         this.skipSpaces();
         genfracUnbracedSize = this.peek() !== "{";
+        const remainder = genfracUnbracedSize ? this.unbracedSizeMacroRemainder() : undefined;
+        // Style, numerator, and denominator consume three trailing tokens; wrap when fewer remain.
+        wrapUnbracedFollowMacro = remainder !== undefined && remainder <= 2;
       }
-      const skipMacroWrap = (control === "\\raisebox" && i === 1 && raiseboxUnbracedSize) ||
-        (control === "\\genfrac" && i === 3 && genfracUnbracedSize);
+      const skipMacroWrap = ((control === "\\raisebox" && i === 1 && raiseboxUnbracedSize) ||
+        (control === "\\genfrac" && i === 3 && genfracUnbracedSize)) && !wrapUnbracedFollowMacro;
       this.protectArgument(control, i, count, tokens,
         primitiveArguments, scannedArgument, rejectNoexpandBoundary, skipMacroWrap);
     }

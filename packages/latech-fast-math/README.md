@@ -1378,13 +1378,17 @@ expansions now expand inside URL arguments, including `\url{a\,b}` and
 now follow KaTeX's lookahead and token-scanning behavior, including
 plain-number macros, literal unbraced forms, optional and spaced following
 arguments, scanned text and math contexts, and unterminated-comment
-rejections. Two-macro expansion stacks with trailing tokens, such as
-`\def\a{1ptx}\raisebox\a\a{x}` and
-`\def\a{1ptx}\genfrac{(}{)}\a\a{0}{a}{b}`, adjacent macro-expanded URL
-commands that keep separate `mtext` nodes for frozen differential
-compatibility, URL `%` comments inside macro parameter arguments or before a
-control word in a pre-scanned command argument, some unbraced
-`\includegraphics` URL forms, and other arbitrary expansion interactions
+rejections. Two-macro expansion stacks with trailing tokens now also follow
+KaTeX for unbraced `\raisebox` sizes and `\genfrac` thicknesses, including
+nested and trailing-token definitions such as
+`\def\a{1ptx}\raisebox\a\a{x}`, `\def\b{2em}\def\a{1ptx}\raisebox\a\b{x}`,
+`\def\a{1ptx}\genfrac{(}{)}\a\a{0}{a}{b}`, and
+`\def\a{1pt\relax}\raisebox\a\a{x}`. Adjacent macro-expanded URL commands that
+keep separate `mtext` nodes for frozen differential compatibility, URL `%`
+comments inside macro parameter arguments or before a control word in a
+pre-scanned command argument, some unbraced `\includegraphics` URL forms,
+spacing-macro expansions inside unbraced size macro bodies such as
+`\def\a{1pt\,}\raisebox\a\a{x}`, and other arbitrary expansion interactions
 beyond the documented controls remain outside the documented subset. Native
 MathML spacing and glyph metrics can vary by browser and installed math fonts.
 
