@@ -1,6 +1,9 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::xml::Node;
+use super::{
+    expression::{Regex, split_fixed_list},
+    xml::Node,
+};
 
 #[derive(Debug, Clone)]
 pub(super) struct FieldSpec {
@@ -21,6 +24,21 @@ pub(super) struct MapStep {
     pub null: bool,
     pub final_step: bool,
     pub overwrite: bool,
+    pub regex_match: Option<RegexMatch>,
+    pub fixed_matches: Option<FixedMatches>,
+    pub replace: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct RegexMatch {
+    pub regex: Regex,
+    pub negated: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct FixedMatches {
+    pub values: Vec<String>,
+    pub case_insensitive: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -516,6 +534,12 @@ fn parse_filter(node: &Node, issues: &mut Vec<Issue>) -> Option<DataListFilter> 
 
 fn parse_map_step(step: &Node, issues: &mut Vec<Issue>) -> Option<MapStep> {
     let mut parsed = MapStep::default();
+    let mut map_match = None;
+    let mut map_matchi = None;
+    let mut map_notmatch = None;
+    let mut map_notmatchi = None;
+    let mut map_matches = None;
+    let mut map_matchesi = None;
     for (key, value) in &step.attrs {
         match key.as_str() {
             "map_type_source" => parsed.type_source = Some(value.to_ascii_lowercase()),
@@ -527,6 +551,13 @@ fn parse_map_step(step: &Node, issues: &mut Vec<Issue>) -> Option<MapStep> {
             "map_null" => parsed.null = matches!(value.as_str(), "1" | "true"),
             "map_final" => parsed.final_step = matches!(value.as_str(), "1" | "true"),
             "map_overwrite" => parsed.overwrite = matches!(value.as_str(), "1" | "true"),
+            "map_match" => map_match = Some(value.clone()),
+            "map_matchi" => map_matchi = Some(value.clone()),
+            "map_notmatch" => map_notmatch = Some(value.clone()),
+            "map_notmatchi" => map_notmatchi = Some(value.clone()),
+            "map_matches" => map_matches = Some(value.clone()),
+            "map_matchesi" => map_matchesi = Some(value.clone()),
+            "map_replace" => parsed.replace = Some(value.clone()),
             other => {
                 issues.push(Issue {
                     span: (step.start, step.end),
@@ -535,6 +566,55 @@ fn parse_map_step(step: &Node, issues: &mut Vec<Issue>) -> Option<MapStep> {
                 });
                 return None;
             }
+        }
+    }
+
+    let mut pattern = map_match;
+    let mut negated = false;
+    let mut case_insensitive = false;
+    if map_notmatch.is_some() || map_notmatchi.is_some() {
+        pattern = map_notmatch.or(map_notmatchi.clone());
+        negated = true;
+    }
+    if map_matchi.is_some() || map_notmatchi.is_some() {
+        pattern = map_matchi.or(map_notmatchi);
+        case_insensitive = true;
+    }
+    if let Some(pattern) = pattern
+        && !pattern.is_empty()
+    {
+        match Regex::compile(&pattern, case_insensitive) {
+            Ok(regex) => {
+                parsed.regex_match = Some(RegexMatch { regex, negated });
+            }
+            Err(message) => {
+                issues.push(Issue {
+                    span: (step.start, step.end),
+                    message: format!(
+                        "unsupported BCF source map expression {pattern:?}: {message}; map skipped"
+                    ),
+                    warning: true,
+                });
+                return None;
+            }
+        }
+    }
+
+    let mut fixed = map_matches;
+    let mut fixed_case_insensitive = false;
+    if let Some(matches) = map_matchesi {
+        fixed = Some(matches);
+        fixed_case_insensitive = true;
+    }
+    if let Some(matches) = fixed
+        && !matches.is_empty()
+    {
+        let values = split_fixed_list(&matches);
+        if !values.is_empty() {
+            parsed.fixed_matches = Some(FixedMatches {
+                values,
+                case_insensitive: fixed_case_insensitive,
+            });
         }
     }
     Some(parsed)

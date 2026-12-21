@@ -835,7 +835,13 @@ The native backend covers a bounded subset of BibLaTeX/Biber. It accepts
 multiple refsections with per-section bibdata and citekeys merged from BCF
 section nodes, multiple datalists per refsection, file bibtex datasources
 (non-glob), one or more citekeys per section, `\nocite{*}` per section, and the
-standard entry-type and field source maps. Each datalist is sorted with its own
+standard entry-type and field source maps. BCF source-map expressions cover
+`map_match`/`map_replace`, `map_matchi`, `map_notmatch`/`map_notmatchi`,
+`map_matches`/`map_matchesi`, and capture references in `fieldvalue`. The
+bounded expression grammar supports literals, character classes, groups,
+alternation, line and string anchors, common Perl escapes, and greedy or lazy
+quantifiers; replacements support `$1`..`$9`, `$&`, `\x` escapes and case
+controls such as `\L`. Each datalist is sorted with its own
 BCF sorting template, with the global sorting list written last as BibLaTeX
 expects, and sections whose BCF declares no global entry datalist receive the
 standard one as in Biber 2.21. BCF datalist filters support
@@ -850,12 +856,12 @@ templates are implemented with deterministic text/numeric ordering. Missing
 citekeys produce per-section warnings and `\missing{key}` nodes in the BBL, and
 sections with no resolved entries are omitted. Empty filtered datalists are
 omitted as in Biber 2.21. BCF versions other than 3.21, glob or non-BibTeX
-datasources, and unsupported source map conditions are rejected or reported
-rather than silently accepted. Remaining gaps include custom source-map
-expressions, full Biber data-model features (sets, xdata, annotations,
-label/extra-date computation, Biber byte-identical hashes and Unicode
-collation), and verified coverage of styles beyond numeric/`sorting=none`.
-Arbitrary external commands remain unsupported.
+datasources, and unsupported source map expressions or actions are rejected or
+reported rather than silently accepted. Remaining gaps include full Perl
+regular-expression syntax and source-map actions, full Biber data-model
+features (sets, xdata, annotations, label/extra-date computation, Biber
+byte-identical hashes and Unicode collation), and verified coverage of styles
+beyond numeric/`sorting=none`. Arbitrary external commands remain unsupported.
 
 If TeX reports an error, bibliography processing fails, painting fails or the
 pass limit is reached, the build leaves the previous PDF and auxiliary files

@@ -145,6 +145,85 @@ const BCF_FILTERED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </bcf:controlfile>
 "#;
 
+const BCF_SOURCEMAP: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<bcf:controlfile version="3.11" bltxversion="3.21">
+  <bcf:sourcemap>
+    <bcf:maps datatype="bibtex" level="user">
+      <bcf:map>
+        <bcf:map_step map_field_source="journal" map_match="Journal of Tests" map_replace="J. Test."/>
+        <bcf:map_step map_field_source="title" map_match="^(.+),\s*(.+)$" map_replace="$2 / $1"/>
+        <bcf:map_step map_field_source="note" map_matchi="FINAL NOTES" map_replace="Edited Notes"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="author" map_match="\A([^,]+)\s*," map_final="1"/>
+        <bcf:map_step map_field_set="keywords" map_field_value="$1"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="type" map_notmatch="keep" map_final="1"/>
+        <bcf:map_step map_field_set="shorthand" map_field_value="Mapped"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="publisher" map_matchesi="press,other" map_replace="Press House,Other House"/>
+      </bcf:map>
+    </bcf:maps>
+    <bcf:maps datatype="bibtex" level="driver">
+      <bcf:map>
+        <bcf:map_step map_field_source="journal" map_field_target="journaltitle"/>
+      </bcf:map>
+    </bcf:maps>
+  </bcf:sourcemap>
+  <bcf:datamodel>
+    <bcf:entrytypes>
+      <bcf:entrytype>article</bcf:entrytype>
+      <bcf:entrytype>book</bcf:entrytype>
+    </bcf:entrytypes>
+    <bcf:fields>
+      <bcf:field fieldtype="list" datatype="name">author</bcf:field>
+      <bcf:field fieldtype="list" datatype="literal">publisher</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">title</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">journal</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">journaltitle</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">note</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">type</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">shorthand</bcf:field>
+      <bcf:field fieldtype="field" datatype="keyword">keywords</bcf:field>
+      <bcf:field fieldtype="field" datatype="datepart">year</bcf:field>
+    </bcf:fields>
+  </bcf:datamodel>
+  <bcf:bibdata section="0">
+    <bcf:datasource type="file" datatype="bibtex" glob="false">refs.bib</bcf:datasource>
+  </bcf:bibdata>
+  <bcf:section number="0">
+    <bcf:citekey order="1" intorder="1">alpha</bcf:citekey>
+    <bcf:citekey order="2" intorder="2">beta</bcf:citekey>
+  </bcf:section>
+  <bcf:sortingtemplate name="nty">
+    <bcf:sort order="1"><bcf:sortitem order="1">author</bcf:sortitem></bcf:sort>
+  </bcf:sortingtemplate>
+  <bcf:datalist section="0" name="nty/global//global/global/global"
+    type="entry" sortingtemplatename="nty"></bcf:datalist>
+</bcf:controlfile>
+"#;
+
+const BIB_SOURCEMAP: &str = r#"@article{alpha,
+  author = {Author, Alice},
+  title = {Alpha, A Study},
+  journal = {Journal of Tests},
+  note = {draft notes},
+  publisher = {Press},
+  type = {keep},
+  year = {2000}
+}
+@book{beta,
+  author = {Brown, Bob},
+  title = {Beta Book},
+  note = {final notes},
+  publisher = {Other},
+  type = {mapped},
+  year = {2001}
+}
+"#;
+
 const BIB_FILTERED: &str = r#"@book{tiny,
   author = {Ada Lovelace},
   title = {Notes on the Analytical Engine},
@@ -357,6 +436,43 @@ fn biber_cli_applies_datalist_filters_and_emits_keywords() {
     let log = String::from_utf8_lossy(&blg);
     assert!(log.contains("Sorting list 'shorthand-filter' of type 'list'"));
     assert!(log.contains("Sorting list 'empty-list' of type 'list'"));
+}
+
+#[test]
+fn biber_cli_applies_source_map_expressions() {
+    let project = Project::new();
+    project.write("main.bcf", BCF_SOURCEMAP);
+    project.write("refs.bib", BIB_SOURCEMAP);
+    let first = project.run(&["biber", "main.bcf"]);
+    let stdout = String::from_utf8_lossy(&first.stdout);
+    let stderr = String::from_utf8_lossy(&first.stderr);
+    assert!(first.status.success(), "{stdout}\n{stderr}");
+    let bbl = fs::read_to_string(project.0.join("main.bbl")).unwrap();
+    let alpha = &bbl[bbl.find("\\entry{alpha}").unwrap()..bbl.find("\\entry{beta}").unwrap()];
+    assert!(alpha.contains("\\field{journaltitle}{J. Test.}"), "{alpha}");
+    assert!(alpha.contains("\\field{note}{draft notes}"), "{alpha}");
+    assert!(alpha.contains("\\field{title}{A Study / Alpha}"), "{alpha}");
+    assert!(
+        alpha.contains("\\list{publisher}{1}{%\n        {Press House}%"),
+        "{alpha}"
+    );
+    assert!(alpha.contains("\\keyw{Author}"), "{alpha}");
+    assert!(!alpha.contains("\\field{shorthand}"), "{alpha}");
+    let beta = &bbl[bbl.find("\\entry{beta}").unwrap()..];
+    assert!(beta.contains("\\field{note}{Edited Notes}"), "{beta}");
+    assert!(beta.contains("\\field{shorthand}{Mapped}"), "{beta}");
+    assert!(
+        beta.contains("\\list{publisher}{1}{%\n        {Other House}%"),
+        "{beta}"
+    );
+    assert!(beta.contains("\\keyw{Brown}"), "{beta}");
+
+    let second = project.run(&["biber", "main.bcf"]);
+    assert!(second.status.success());
+    assert_eq!(
+        fs::read(project.0.join("main.bbl")).unwrap(),
+        bbl.as_bytes()
+    );
 }
 
 #[test]
