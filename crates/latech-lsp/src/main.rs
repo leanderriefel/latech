@@ -1,6 +1,7 @@
 //! LSP editor features over the shared raw-source syntax tree. Compiler
 //! diagnostics come from the separate, category-aware execution path.
 use std::{
+    borrow::Cow,
     cell::{LazyCell, OnceCell},
     collections::HashMap,
     error::Error,
@@ -2106,12 +2107,52 @@ fn line_starts(text: &str) -> (Vec<usize>, Vec<bool>) {
 }
 
 /// Offsets following the line terminators whose final byte lies in `range`.
-fn line_breaks(bytes: &[u8], range: std::ops::Range<usize>) -> impl Iterator<Item = usize> + '_ {
-    range.filter_map(|offset| {
-        let byte = bytes[offset];
-        (byte == b'\n' || (byte == b'\r' && bytes.get(offset + 1) != Some(&b'\n')))
-            .then_some(offset + 1)
-    })
+fn line_breaks(bytes: &[u8], range: std::ops::Range<usize>) -> LineBreaks<'_> {
+    LineBreaks {
+        bytes,
+        next: range.start,
+        end: range.end,
+        block_start: range.start,
+        breaks: 0,
+    }
+}
+
+struct LineBreaks<'a> {
+    bytes: &'a [u8],
+    next: usize,
+    end: usize,
+    block_start: usize,
+    breaks: u16,
+}
+
+impl Iterator for LineBreaks<'_> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        const BLOCK: usize = u16::BITS as usize;
+        loop {
+            while self.breaks != 0 {
+                let bit = self.breaks.trailing_zeros() as usize;
+                self.breaks &= self.breaks - 1;
+                let offset = self.block_start + bit;
+                let byte = self.bytes[offset];
+                if byte == b'\n' || (byte == b'\r' && self.bytes.get(offset + 1) != Some(&b'\n')) {
+                    return Some(offset + 1);
+                }
+            }
+            if self.next >= self.end {
+                return None;
+            }
+            let len = (self.end - self.next).min(BLOCK);
+            let mut breaks = 0u16;
+            for (bit, &byte) in self.bytes[self.next..self.next + len].iter().enumerate() {
+                breaks |= u16::from(matches!(byte, b'\r' | b'\n')) << bit;
+            }
+            self.block_start = self.next;
+            self.next += len;
+            self.breaks = breaks;
+        }
+    }
 }
 
 fn ascii_line(text: &str, starts: &[usize], line: usize) -> bool {
@@ -2180,6 +2221,123 @@ fn position_param(params: &Value) -> Option<Position> {
     ))
 }
 
+fn edit_span(
+    change: &TextDocumentContentChangeEvent,
+    text: &str,
+    offset: impl Fn(Position) -> Option<usize>,
+) -> Option<std::ops::Range<usize>> {
+    let range = change.range?;
+    let start = offset(range.start)?;
+    let end = if range.start == range.end {
+        start
+    } else {
+        offset(range.end)?
+    };
+    if start > end
+        || change
+            .range_length
+            .is_some_and(|n| utf16_len(&text[start..end]) != n as usize)
+    {
+        return None;
+    }
+    Some(start..end)
+}
+
+fn changed_text(
+    document: &Document,
+    changes: &[TextDocumentContentChangeEvent],
+    max_bytes: usize,
+) -> Option<(String, Window)> {
+    // Descending ranges stay in the untouched prefix. A shared endpoint
+    // could shift when an inserted LF joins the preceding CR.
+    let descending = changes.windows(2).all(
+        |pair| matches!((pair[0].range, pair[1].range), (Some(a), Some(b)) if b.end < a.start),
+    );
+    // Indenting distinct lines also leaves later positions intact. Empty
+    // replacements could bring a lone CR and LF together.
+    let separate_lines = |pair: &[TextDocumentContentChangeEvent]| {
+        let (Some(a), Some(b)) = (pair[0].range, pair[1].range) else {
+            return false;
+        };
+        a.start.line == a.end.line
+            && a.end.line < b.start.line
+            && !pair[0].text.is_empty()
+            && !pair[0].text.contains(['\r', '\n'])
+    };
+    if changes.len() > 1 && (descending || changes.windows(2).all(separate_lines)) {
+        let old_len = document.text.len();
+        let mut len = old_len;
+        let mut edits = Vec::with_capacity(changes.len());
+        let mut window = Window::unchanged(old_len);
+        for change in changes {
+            let span = edit_span(change, &document.text, |position| document.offset(position))?;
+            len = len - span.len() + change.text.len();
+            if len > max_bytes {
+                return None;
+            }
+            window.replace(span.start, span.end, old_len);
+            edits.push((span, change.text.as_str()));
+        }
+        let mut text = String::with_capacity(len);
+        let mut cursor = 0;
+        if descending {
+            edits.reverse();
+        }
+        for (span, replacement) in edits {
+            text.push_str(&document.text[cursor..span.start]);
+            text.push_str(replacement);
+            cursor = span.end;
+        }
+        text.push_str(&document.text[cursor..]);
+        return Some((text, window));
+    }
+    let mut candidate = Cow::Borrowed(document.text.as_ref());
+    let mut window = Window::unchanged(candidate.len());
+    let mut unchanged_until = Position::new(u32::MAX, u32::MAX);
+    let mut anchor = (Position::default(), 0);
+    for change in changes {
+        if let Some(range) = change.range {
+            let span = edit_span(change, &candidate, |position| {
+                if position < unchanged_until {
+                    document.offset(position)
+                } else {
+                    utf16_offset(&candidate, position, anchor)
+                }
+            })?;
+            if change.text.len() > max_bytes.saturating_sub(candidate.len() - span.len()) {
+                return None;
+            }
+            window.replace(span.start, span.end, candidate.len());
+            let start = span.start;
+            let end = span.end;
+            match candidate {
+                Cow::Borrowed(source) => {
+                    candidate =
+                        Cow::Owned([&source[..start], &change.text, &source[end..]].concat());
+                }
+                Cow::Owned(mut text) => {
+                    text.replace_range(span, &change.text);
+                    candidate = Cow::Owned(text);
+                }
+            }
+            unchanged_until = unchanged_until.min(range.start);
+            // A new LF can join a preceding lone CR. The line still starts
+            // at the same UTF-16 position, one byte later in the new text.
+            let joined = candidate[..start].ends_with('\r') && candidate[start..].starts_with('\n');
+            anchor = (range.start, start + usize::from(joined));
+        } else {
+            if change.text.len() > max_bytes {
+                return None;
+            }
+            window.replace(0, candidate.len(), candidate.len());
+            candidate = Cow::Borrowed(&change.text);
+            unchanged_until = Position::default();
+            anchor = (Position::default(), 0);
+        }
+    }
+    Some((candidate.into_owned(), window))
+}
+
 fn apply_changes(
     document: &mut Document,
     version: i32,
@@ -2188,56 +2346,9 @@ fn apply_changes(
 ) -> bool {
     // All changes in a notification are ordered; an invalid range rejects the
     // entire batch so the document cannot be partially updated.
-    let mut candidate = document.text.to_string();
-    let mut window = Window::unchanged(candidate.len());
-    let mut unchanged_until = Position::new(u32::MAX, u32::MAX);
-    let mut anchor = (Position::default(), 0);
-    for change in changes {
-        if let Some(range) = change.range {
-            let offset = |position: Position| {
-                if position < unchanged_until {
-                    document.offset(position)
-                } else {
-                    utf16_offset(&candidate, position, anchor)
-                }
-            };
-            let Some(start) = offset(range.start) else {
-                return false;
-            };
-            let end = if range.start == range.end {
-                start
-            } else if let Some(end) = offset(range.end) {
-                end
-            } else {
-                return false;
-            };
-            if start > end
-                || change
-                    .range_length
-                    .is_some_and(|n| utf16_len(&candidate[start..end]) != n as usize)
-            {
-                return false;
-            }
-            if change.text.len() > max_bytes.saturating_sub(candidate.len() - (end - start)) {
-                return false;
-            }
-            window.replace(start, end, candidate.len());
-            candidate.replace_range(start..end, &change.text);
-            unchanged_until = unchanged_until.min(range.start);
-            // A new LF can join a preceding lone CR. The line still starts
-            // at the same UTF-16 position, one byte later in the new text.
-            let joined = candidate[..start].ends_with('\r') && candidate[start..].starts_with('\n');
-            anchor = (range.start, start + usize::from(joined));
-        } else {
-            if change.text.len() > max_bytes {
-                return false;
-            }
-            window.replace(0, candidate.len(), candidate.len());
-            candidate = change.text.clone();
-            unchanged_until = Position::default();
-            anchor = (Position::default(), 0);
-        }
-    }
+    let Some((candidate, window)) = changed_text(document, changes, max_bytes) else {
+        return false;
+    };
     let bibliography = document.is_bibliography();
     let semantic_token_identity = Arc::clone(&document.semantic_token_identity);
     let id = document.id;
@@ -4089,6 +4200,109 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn descending_edits_match_individual_notifications() {
+        let source = "α😀 beta\r\n0123456789\rfirst😀\nlast";
+        let mut batch = Document::new(source.into(), 1);
+        let mut single = Document::new(source.into(), 1);
+        let mut changes = [
+            edit((3, 0), (3, 4), "😀\r\nnext"),
+            edit((2, 5), (2, 7), "λ"),
+            edit((2, 0), (2, 0), "\n"),
+            edit((1, 3), (1, 7), ""),
+            edit((0, 3), (1, 1), "\n"),
+            edit((0, 0), (0, 1), "β"),
+        ];
+        changes[1].range_length = Some(2);
+        for (i, change) in changes.iter().enumerate() {
+            assert!(apply_changes(
+                &mut single,
+                i as i32 + 2,
+                std::slice::from_ref(change),
+                128
+            ));
+        }
+        assert!(apply_changes(&mut batch, 2, &changes, 128));
+        assert_eq!(&*batch.text, "β😀\n12789\r\nfirstλ\n😀\r\nnext");
+        assert_eq!(batch.text, single.text);
+        assert_eq!(
+            batch.offset(Position::new(3, 2)),
+            Some(batch.text.find("😀\r").unwrap() + 4)
+        );
+    }
+
+    #[test]
+    fn descending_edits_enforce_each_intermediate_limit_and_utf16_range() {
+        let mut document = Document::new("😀abcd".into(), 1);
+        let insert = edit((0, 6), (0, 6), "!");
+        let mut remove = edit((0, 0), (0, 2), "");
+        remove.range_length = Some(2);
+        for (last, limit) in [
+            (remove.clone(), 8),
+            (edit((0, 1), (0, 2), ""), 9),
+            (
+                TextDocumentContentChangeEvent {
+                    range_length: Some(1),
+                    ..remove.clone()
+                },
+                9,
+            ),
+        ] {
+            assert!(!apply_changes(
+                &mut document,
+                2,
+                &[insert.clone(), last],
+                limit
+            ));
+            assert_eq!(document.version, 1);
+            assert_eq!(&*document.text, "😀abcd");
+        }
+        assert!(apply_changes(&mut document, 2, &[insert, remove], 9));
+        assert_eq!(&*document.text, "abcd!");
+    }
+
+    #[test]
+    fn line_endings_and_utf16_positions_across_block_boundaries() {
+        for padding in 0..48 {
+            let prefix = "x".repeat(padding);
+            let text = format!("{prefix}\r\n😀a\rβ\n\r\n\r");
+            let doc = Document::new(text, 1);
+            for (line, start) in [
+                0,
+                padding + 2,
+                padding + 8,
+                padding + 11,
+                padding + 13,
+                padding + 14,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let position = Position::new(line as u32, 0);
+                assert_eq!(doc.offset(position), Some(start));
+                assert_eq!(doc.position(start), Some(position));
+            }
+            assert_eq!(doc.offset(Position::new(1, 1)), None);
+            assert_eq!(doc.offset(Position::new(1, 2)), Some(padding + 6));
+            assert_eq!(doc.offset(Position::new(0, padding as u32 + 1)), None);
+        }
+    }
+
+    #[test]
+    fn line_edits_account_for_newly_joined_crlf() {
+        let mut doc = Document::new("x\ra\ny\r\nz".into(), 1);
+        let edits = [edit((1, 0), (1, 1), ""), edit((2, 0), (2, 1), "😀")];
+        assert!(apply_changes(&mut doc, 2, &edits, 16));
+        assert_eq!(&*doc.text, "x\r\ny\r\n😀");
+        let edits = [
+            edit((0, 0), (0, 1), "😀"),
+            edit((1, 0), (1, 0), "\t"),
+            edit((2, 0), (2, 2), "z"),
+        ];
+        assert!(apply_changes(&mut doc, 3, &edits, 16));
+        assert_eq!(&*doc.text, "😀\r\n\ty\r\nz");
     }
 
     #[test]
