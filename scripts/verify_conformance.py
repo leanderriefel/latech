@@ -273,6 +273,8 @@ class RunnerContracts(unittest.TestCase):
             ("l3build-latex2e-latex-lab-minipage", "required/latex-lab/testfiles-minipage/minipage-005-footnote.lvt", "minipage-005-footnote.lvt"),
             ("l3build-latex2e-latex-lab-minipage", "required/latex-lab/testfiles-minipage/text-phantom.lvt", "text-phantom.lvt"),
             ("l3build-latex2e-latex-lab-toc", "required/latex-lab/testfiles-toc/toc-math-leaders.lvt", "toc-math-leaders.lvt"),
+            ("l3build-latex2e-latex-lab-OR", "required/latex-lab/testfiles-OR/footmisc-005.lvt", "footmisc-005.lvt"),
+            ("l3build-latex2e-latex-lab-firstaid", "required/latex-lab/testfiles-firstaid/test-amsthm-835.lvt", "test-amsthm-835.lvt"),
             ("l3build-testfiles", "testfiles/02-OMIT.lvt", "02-OMIT.lvt"),
             ("l3build-example-simple-flat", "examples/Simple-Flat/testfiles/simple-flat-001.lvt", "simple-flat-001.lvt"),
             ("l3build-example-simple-tree", "examples/Simple-Tree/testfiles/simple-tree-001.lvt", "simple-tree-001.lvt"),
@@ -315,6 +317,8 @@ class RunnerContracts(unittest.TestCase):
             ("l3build-latex2e-latex-lab-bib", "required/latex-lab/testfiles-float/float-001.lvt"),
             ("l3build-latex2e-latex-lab-minipage", "required/latex-lab/testfiles-toc/toc-math-leaders.lvt"),
             ("l3build-latex2e-latex-lab-toc", "required/latex-lab/testfiles-minipage/minipage-005-footnote.lvt"),
+            ("l3build-latex2e-latex-lab-OR", "required/latex-lab/testfiles-firstaid/test-amsthm-835.lvt"),
+            ("l3build-latex2e-latex-lab-firstaid", "required/latex-lab/testfiles-OR/footmisc-005.lvt"),
             ("l3build-testfiles", "testfiles-plain/plain-pdftex.lvt"),
             ("l3build-example-simple-flat", "examples/Simple-Tree/testfiles/simple-tree-001.lvt"),
         ]:
@@ -457,6 +461,16 @@ class RunnerContracts(unittest.TestCase):
                 (*runner.LATEXLAB_SUPPORT_TREES,
                  ("required/latex-lab/testfiles-toc/support", ("*",))),
             ),
+            "l3build-latex2e-latex-lab-OR": (
+                "required/latex-lab", "latex2e", "testfiles-OR", "config-OR.lua", 2,
+                "required/latex-lab/build.lua + build-config.lua + required/latex-lab/config-OR.lua",
+                runner.LATEXLAB_SUPPORT_TREES,
+            ),
+            "l3build-latex2e-latex-lab-firstaid": (
+                "required/latex-lab", "latex2e", "testfiles-firstaid", "config-firstaid.lua", 4,
+                "required/latex-lab/build.lua + build-config.lua + required/latex-lab/config-firstaid.lua",
+                runner.LATEXLAB_SUPPORT_TREES,
+            ),
             "l3build-testfiles": ("", "l3build", "testfiles", None, 1, "build.lua",
                                   (("testfiles/support", ("regression-test.cfg",)),)),
             "l3build-example-simple-flat": ("examples/Simple-Flat", "l3build", "testfiles", None, 1,
@@ -537,7 +551,9 @@ class RunnerContracts(unittest.TestCase):
                         "l3build-latex2e-latex-lab-float",
                         "l3build-latex2e-latex-lab-bib",
                         "l3build-latex2e-latex-lab-minipage",
-                        "l3build-latex2e-latex-lab-toc"):
+                        "l3build-latex2e-latex-lab-toc",
+                        "l3build-latex2e-latex-lab-OR",
+                        "l3build-latex2e-latex-lab-firstaid"):
             self.assertIs(runner.LATEX2E_SUITES[profile].package, latexlab)
         root = runner.LATEX2E_SUITES["l3build-testfiles"].package
         self.assertEqual((root.module, root.drivers, root.generated_files),
@@ -581,7 +597,7 @@ class RunnerContracts(unittest.TestCase):
                         self.assertEqual(pdf_config_trees[0].get("patterns"), ["pdftexconfig.tex"])
                         self.assertEqual(pdf_config_trees[0].get("files"), 1)
                     reviewed += 1
-        self.assertGreaterEqual(reviewed, 790)
+        self.assertGreaterEqual(reviewed, 794)
         new_latexlab_cases = {
             "required/latex-lab/testfiles/tagging-gh34.lvt": (False, ["tagging-gh34.aux"]),
             "required/latex-lab/testfiles-footnote/footnote-float-above.lvt": (False, ["footnote-float-above.aux"]),
@@ -1243,6 +1259,24 @@ class RunnerContracts(unittest.TestCase):
                 True, False, ["tlb4159.aux"], True, False),
         }
         for source, expected in new_latex2e18_cases.items():
+            with self.subTest(source=source):
+                adapter = adapted[source]["adapter"]
+                self.assertEqual((adapter["l3build"].get("typeset", False),
+                                  adapter["l3build"].get("diagnostics", False),
+                                  adapter.get("managed_outputs", []),
+                                  adapter["l3build"].get("compare_final_pass", False),
+                                  adapter["l3build"].get("pdf_output", False)), expected)
+        new_latex2e20_cases = {
+            "required/latex-lab/testfiles-OR/footmisc-005-tagging-off.lvt": (
+                True, False, ["footmisc-005-tagging-off.aux"], True, True),
+            "required/latex-lab/testfiles-OR/footmisc-005.lvt": (
+                True, False, ["footmisc-005.aux"], True, True),
+            "required/latex-lab/testfiles-OR/tagging-001.lvt": (
+                True, False, ["tagging-001.aux"], True, True),
+            "required/latex-lab/testfiles-firstaid/test-amsthm-835.lvt": (
+                True, False, ["test-amsthm-835.aux"], True, True),
+        }
+        for source, expected in new_latex2e20_cases.items():
             with self.subTest(source=source):
                 adapter = adapted[source]["adapter"]
                 self.assertEqual((adapter["l3build"].get("typeset", False),

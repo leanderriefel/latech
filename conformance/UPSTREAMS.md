@@ -165,18 +165,19 @@ declared pinned amsmath and tools dependency packages. The
 pinned cyrillic configuration with its generated DocStrip files. Other
 configurations remain inventory-only.
 
-Ten `l3build-latex2e-latex-lab` profiles cover the default
+Twelve `l3build-latex2e-latex-lab` profiles cover the default
 `required/latex-lab` configuration and `config-footnote.lua`,
 `config-math.lua`, `config-block.lua`, `config-sec.lua`,
 `config-table-pdftex.lua`, `config-float.lua`, `config-bib.lua`,
-`config-minipage.lua`, and `config-toc.lua`. They extract the pinned
-latex-lab, amsmath, tools, and graphics DocStrip packages, stage the base
-`checksuppfiles` set with `supp-pdf.mkii` and the pinned tagpdf,
-pdfmanagement, and mwe trees, and include the math, bib, and toc test support
-directories. Seventy-nine reviewed cases match complete normalized `.tlg`
-baselines, case-local output grants for 76, evaluated-typeset replay for 76,
-final-pass comparison for 64, explicit `pdf_output` PDF-mode initialization
-for 72, and reviewed diagnostic exits for nine. Those 72 stage the pinned
+`config-minipage.lua`, `config-toc.lua`, `config-OR.lua`, and
+`config-firstaid.lua`. They extract the pinned latex-lab, amsmath, tools, and
+graphics DocStrip packages, stage the base `checksuppfiles` set with
+`supp-pdf.mkii` and the pinned tagpdf, pdfmanagement, and mwe trees, and
+include the math, bib, and toc test support directories. Eighty-three reviewed
+cases match complete normalized `.tlg` baselines, case-local output grants for
+80, evaluated-typeset replay for 80, final-pass comparison for 68, explicit
+`pdf_output` PDF-mode initialization for 76, and reviewed diagnostic exits for
+nine. Those 76 stage the pinned
 `pdftexconfig.tex` and add the supplied `public/pdftex` metric directory; both
 engines load the PDF configuration and kernel, with `--pdftex-compat` on the
 native side, and execute with the reviewed `max_print_line=9999` layout
@@ -189,8 +190,12 @@ after matching an `.aux`), `blocks-key-handling` (diagnostic exit with its
 creates its `.aux`). The newest 19 add 18 evaluated-typesetting footnote
 transcripts and one minipage transcript; 18 grant their own `.aux` files,
 12 use final-pass comparison, and `footmisc-symbols-001` and
-`footmisc-symbols-002` review intentional diagnostic exits. Other latex-lab
-configurations remain inventory-only.
+`footmisc-symbols-002` review intentional diagnostic exits. The newest four
+PDF-mode cases add three output-routine profile transcripts
+(`footmisc-005-tagging-off`, `footmisc-005`, and `tagging-001`) and one
+firstaid profile transcript (`test-amsthm-835`); all four use evaluated
+typesetting, final-pass comparison, and their own `.aux` grants. Other
+latex-lab configurations remain inventory-only.
 
 The `l3build-latex2e-amsmath` adapter uses the same transcript and exit-mode
 checks under AMSMath's default pdfTeX configuration. Its catalog records the

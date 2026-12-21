@@ -224,11 +224,11 @@ xfp, one l3keys2e and one xcoffins case, plus three LaTeX3 backend cases.
 Reviewed LaTeX2e adapters cover 319 base cases, 31 AMSMath cases, 111 cases in
 eight additional base configurations, 51 default tools cases, eight tools-search
 cases, one tools-legacy case, 19 graphics cases, one cyrillic case, one
-firstaid case and 79 latex-lab cases across ten configurations. Six
+firstaid case and 83 latex-lab cases across twelve configurations. Six
 l3build example cases and one l3build root test also replay
 from the pinned l3build repository. Together with the three source/protocol
-adapters above, 793 of the 1,961 upstream entries have reviewed execution
-adapters; the other 1,168 upstream entries still await adapters.
+adapters above, 797 of the 1,961 upstream entries have reviewed execution
+adapters; the other 1,164 upstream entries still await adapters.
 TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -662,17 +662,17 @@ diagnostic exit, and compares the complete original `.tlg`.
 These reviewed protocols do not cover other configurations or the remaining
 cases in those directories.
 
-Ten `l3build-latex2e-latex-lab` profiles replay the default
+Twelve `l3build-latex2e-latex-lab` profiles replay the default
 `required/latex-lab/build.lua` configuration and the declared
 `config-footnote.lua`, `config-math.lua`, `config-block.lua`,
 `config-sec.lua`, `config-table-pdftex.lua`, `config-float.lua`,
-`config-bib.lua`, `config-minipage.lua`, and `config-toc.lua`
-configurations. They extract the pinned latex-lab, amsmath, tools, and
-graphics DocStrip packages, stage the base `checksuppfiles` set with
-`supp-pdf.mkii` and the pinned tagpdf, pdfmanagement, and mwe trees, and add
-the declared math, bib, and toc test support directories. Seventy-nine
-reviewed cases compare complete normalized `.tlg` transcripts across these ten
-profiles. The original fifteen cases are
+`config-bib.lua`, `config-minipage.lua`, `config-toc.lua`,
+`config-OR.lua`, and `config-firstaid.lua` configurations. They extract the
+pinned latex-lab, amsmath, tools, and graphics DocStrip packages, stage the
+base `checksuppfiles` set with `supp-pdf.mkii` and the pinned tagpdf,
+pdfmanagement, and mwe trees, and add the declared math, bib, and toc test
+support directories. Eighty-three reviewed cases compare complete normalized
+`.tlg` transcripts across these twelve profiles. The original fifteen cases are
 `documentmetadata-support-002-language` (four passes, no managed output);
 `gh-tagging998`, `tlb-context-002`, and `gh-tagging994` (four passes,
 case-local `.aux` grants, `compare_final_pass` after the first pass creates
@@ -713,17 +713,22 @@ two-column output and tagging with footnotes; `footmisc-symbols-001` and
 `footmisc-symbols-002` review intentional diagnostic exits, and 12 cases use
 `compare_final_pass` after their first pass creates an `.aux` file. All 19 use
 evaluated typesetting; 18 grant only their own `.aux` file and `footmisc-000`
-grants no managed output. Across all 79 reviewed cases, 76 use evaluated
-typesetting, 76 grant case-local outputs, 64 use `compare_final_pass` after
-the first pass creates those outputs, 72 initialize both formats in PDF
-output mode, and nine review intentional diagnostic exits. The three
-non-typeset cases are `documentmetadata-support-002-language`,
+grants no managed output. The newest four PDF-mode cases add three
+output-routine profile transcripts (`footmisc-005-tagging-off`, `footmisc-005`,
+and `tagging-001`) and one firstaid profile transcript (`test-amsthm-835`).
+All four use evaluated typesetting, compare the final pass after their first
+pass creates an auxiliary file, initialize both formats in PDF output mode,
+and grant only their own `.aux` file. Across all 83 reviewed cases, 80 use
+evaluated typesetting, 80 grant case-local outputs, 68 use
+`compare_final_pass` after the first pass creates those outputs, 76 initialize
+both formats in PDF output mode, and nine review intentional diagnostic exits.
+The three non-typeset cases are `documentmetadata-support-002-language`,
 `gh-tagging998`, and `tlb-context-002`; the only reviewed cases without a
 managed output are `documentmetadata-support-002-language`, `new-or-001`, and
 `footmisc-000`. Both engines execute under the reviewed `max_print_line=9999`
 transcript environment.
 
-Seventy-two latex-lab cases set `pdf_output` in the catalog and initialize both
+Seventy-six latex-lab cases set `pdf_output` in the catalog and initialize both
 formats in pdfTeX PDF mode. The runner stages the pinned
 `tex-ini-files/pdftexconfig.tex`, includes the supplied `public/pdftex` metric
 directory, builds the reference format from `\input pdftexconfig.tex` and
@@ -731,7 +736,7 @@ directory, builds the reference format from `\input pdftexconfig.tex` and
 `--pdftex-compat`. Seven original latex-lab cases and the earlier LaTeX2e
 profiles retain DVI-mode initialization, while 53 non-latex-lab cases across
 the base, AMSMath, lthooks, lthooks2, legacy, tools, and tools-search profiles
-also use the reviewed PDF output mode; the newest batch adds 31 of them.
+also use the reviewed PDF output mode; a previous batch adds 31 of them.
 Replaying the selected cases also exercises `\pdfmapfile`,
 `\pdftrailerid`, and
 `\pdfsuppressptexinfo` through the pinned latex-lab backend configuration, and
@@ -869,16 +874,16 @@ recover intentional diagnostics. All 43 grant only case-local outputs; eight
 generate package, class, style or input files. Their final normalized pdfTeX
 and native transcripts match all 43 complete baselines. The transient second
 pass of `tlb-multicol-004` differs only in rerun page-target state before its
-third and final pass matches. Seventy-nine reviewed cases open the
+third and final pass matches. Eighty-three reviewed cases open the
 `required/latex-lab` source suite across its default, footnote, math, block,
-sec, table-pdftex, float, bib, minipage, and toc pdfTeX configurations. Both
-engines execute all declared passes, check frames, exit modes and managed
-outputs, and match all 79 complete original normalized `.tlg` baselines; 76
-cases use evaluated typesetting, 76 grant case-local outputs, 64 use reviewed
-`compare_final_pass` comparison after creating their own `.aux` or list files,
-72 initialize both engines in PDF output mode with the pinned
-`pdftexconfig.tex` and supplied `public/pdftex` metrics, and nine review
-intentional diagnostic exits. The newest 37 reviewed cases add 30
+sec, table-pdftex, float, bib, minipage, toc, OR, and firstaid pdfTeX
+configurations. Both engines execute all declared passes, check frames, exit
+modes and managed outputs, and match all 83 complete original normalized
+`.tlg` baselines; 80 cases use evaluated typesetting, 80 grant case-local
+outputs, 68 use reviewed `compare_final_pass` comparison after creating their
+own `.aux` or list files, 76 initialize both engines in PDF output mode with
+the pinned `pdftexconfig.tex` and supplied `public/pdftex` metrics, and nine
+review intentional diagnostic exits. The newest 37 reviewed cases add 30
 evaluated-typesetting diagnostic-exit transcripts across base, lthooks, ltcmd,
 lttemplates, tools, xparse, xtemplate and backend; 24 grant only their own
 `.aux` files and six grant no managed output, and every pass matches the
@@ -911,7 +916,12 @@ and match all 51 complete normalized baselines: 43 use evaluated typesetting,
 output mode, 29 use `compare_final_pass`, and all 51 grant case-local managed
 outputs. The PDF-mode base cases include five generated `package-test*.sty`
 files from `github-0408`; the tools-search `xr-newlabel` cases generate their
-shared `test-aux*.aux` files. No upstream expected output was modified.
+shared `test-aux*.aux` files. The newest four reviewed cases extend the
+latex-lab OR (+3) and firstaid (+1) profiles. Live pdfTeX and the native
+release binary execute every declared pass and match all four complete
+normalized baselines; all four use evaluated typesetting, PDF output mode,
+final-pass comparison, and case-local `.aux` grants. No upstream expected
+output was modified.
 Remaining upstream gaps include unreviewed
 pass-1/pass-2 auxiliary message differences, rerun warnings, missing Latin
 Modern metrics, wrapping differences, unsupported TeX or document features,

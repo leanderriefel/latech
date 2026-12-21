@@ -1105,6 +1105,22 @@ LATEX2E_SUITES = {
         "new-or-001.lvt": Latex2eCase(
             typeset=True, diagnostics=True, pdf_output=True),
     }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=4, support_trees=LATEXLAB_SUPPORT_TREES),
+    "l3build-latex2e-latex-lab-OR": Latex2eSuite("required/latex-lab", {
+        "footmisc-005-tagging-off.lvt": Latex2eCase(
+            ("footmisc-005-tagging-off.aux",), typeset=True,
+            compare_final_pass=True, pdf_output=True),
+        "footmisc-005.lvt": Latex2eCase(
+            ("footmisc-005.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+        "tagging-001.lvt": Latex2eCase(
+            ("tagging-001.aux",), typeset=True, compare_final_pass=True, pdf_output=True),
+    }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=2, testfiles="testfiles-OR",
+        config="config-OR.lua", support_trees=LATEXLAB_SUPPORT_TREES),
+    "l3build-latex2e-latex-lab-firstaid": Latex2eSuite("required/latex-lab", {
+        "test-amsthm-835.lvt": Latex2eCase(
+            ("test-amsthm-835.aux",), typeset=True,
+            compare_final_pass=True, pdf_output=True),
+    }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=4, testfiles="testfiles-firstaid",
+        config="config-firstaid.lua", support_trees=LATEXLAB_SUPPORT_TREES),
     "l3build-latex2e-latex-lab-footnote": Latex2eSuite("required/latex-lab", {
         "check-declarations.lvt": Latex2eCase(("check-declarations.aux",), typeset=True),
         "footnote-float-above.lvt": Latex2eCase(
