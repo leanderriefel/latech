@@ -90,6 +90,7 @@ pub struct Entry {
     pub location: Location,
     pub entry_type: Vec<u8>,
     pub type_is_defined: bool,
+    pub(crate) scan_order: usize,
     fields: HashMap<Vec<u8>, Value>,
 }
 
@@ -232,6 +233,7 @@ struct DatabaseReader<'a> {
     expanded: usize,
     value_buffer: Vec<u8>,
     stored_fields: usize,
+    scanned_entries: usize,
 }
 
 impl<'a> DatabaseReader<'a> {
@@ -264,6 +266,7 @@ impl<'a> DatabaseReader<'a> {
             expanded: 0,
             value_buffer: Vec::new(),
             stored_fields: 0,
+            scanned_entries: 0,
         }
     }
 
@@ -400,7 +403,11 @@ impl<'a> DatabaseReader<'a> {
     ) -> ScanResult<()> {
         let key = scanner.key(close)?;
         let type_is_defined = self.entry_types.contains(&kind);
-        let selected = self.selection.begin(&key, kind, type_is_defined)?;
+        let scan_order = self.scanned_entries;
+        self.scanned_entries += 1;
+        let selected = self
+            .selection
+            .begin(&key, kind, type_is_defined, scan_order)?;
         if selected.is_some() && !type_is_defined {
             self.warn_in_database(
                 key.location,
@@ -831,6 +838,7 @@ impl Selection {
         key: &Token<'_>,
         entry_type: Vec<u8>,
         type_is_defined: bool,
+        scan_order: usize,
     ) -> ScanResult<Option<usize>> {
         let folded = key.bytes.to_ascii_lowercase();
         let index = if let Some(&index) = self.indices.get(&folded) {
@@ -862,6 +870,7 @@ impl Selection {
             location: key.location.clone(),
             entry_type,
             type_is_defined,
+            scan_order,
             fields: HashMap::new(),
         });
         if self.wildcard_at.is_some_and(|at| index >= at) {

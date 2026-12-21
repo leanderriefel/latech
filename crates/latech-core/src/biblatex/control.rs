@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::xml::Node;
 
@@ -60,11 +60,46 @@ pub(super) struct SortPass {
     pub items: Vec<SortItem>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct DataList {
     pub section: usize,
     pub name: String,
+    pub list_type: String,
     pub sorting_template: String,
+    pub sorting_name_key_template: String,
+    pub label_prefix: String,
+    pub unique_name_template: String,
+    pub label_alpha_name_template: String,
+    pub name_hash_template: String,
+}
+
+impl DataList {
+    /// Matches the global entry list Biber creates for a section when the BCF
+    /// does not already declare it.
+    pub(super) fn is_global_default(&self, sorting_template: &str) -> bool {
+        self.list_type == "entry"
+            && self.sorting_template == sorting_template
+            && self.sorting_name_key_template == "global"
+            && self.label_prefix.is_empty()
+            && self.unique_name_template == "global"
+            && self.label_alpha_name_template == "global"
+            && self.name_hash_template == "global"
+            && self.name == format!("{sorting_template}/global//global/global/global")
+    }
+
+    pub(super) fn global_default(section: usize, sorting_template: &str) -> Self {
+        Self {
+            section,
+            name: format!("{sorting_template}/global//global/global/global"),
+            list_type: "entry".to_owned(),
+            sorting_template: sorting_template.to_owned(),
+            sorting_name_key_template: "global".to_owned(),
+            label_prefix: String::new(),
+            unique_name_template: "global".to_owned(),
+            label_alpha_name_template: "global".to_owned(),
+            name_hash_template: "global".to_owned(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -79,6 +114,8 @@ pub(super) struct BcfControl {
     pub citekeys: Vec<Citekey>,
     pub sorting_templates: HashMap<String, Vec<SortPass>>,
     pub datalists: Vec<DataList>,
+    pub section_numbers: BTreeSet<usize>,
+    pub global_sorting_template: Option<String>,
 }
 
 #[derive(Debug)]
@@ -130,6 +167,26 @@ pub(super) fn parse(root: &Node) -> Parsed {
         .child("presort")
         .map(|node| node.text.trim().to_owned())
         .unwrap_or_else(|| "mm".to_owned());
+    let mut global_sorting_template = None;
+    for options in root.children_named("options") {
+        if options.attr("component") != Some("biblatex") || options.attr("type") != Some("global") {
+            continue;
+        }
+        for option in options.children_named("option") {
+            let Some(key) = option.child("key") else {
+                continue;
+            };
+            if key.text.trim() != "sortingtemplatename" {
+                continue;
+            }
+            if let Some(value) = option.child("value") {
+                let value = value.text.trim();
+                if !value.is_empty() {
+                    global_sorting_template = Some(value.to_owned());
+                }
+            }
+        }
+    }
     let mut fields = HashMap::new();
     let mut entry_types = HashSet::new();
     let datamodel = root.child("datamodel");
@@ -221,12 +278,14 @@ pub(super) fn parse(root: &Node) -> Parsed {
     }
 
     let mut citekeys = Vec::new();
+    let mut section_numbers = BTreeSet::new();
     let section_nodes: Vec<_> = root.children_named("section").collect();
     for section_node in section_nodes {
         let section = section_node
             .attr("number")
             .and_then(|value| value.parse().ok())
             .unwrap_or(0);
+        section_numbers.insert(section);
         for citekey in section_node.children_named("citekey") {
             let key = citekey.text.trim().to_owned();
             if key.is_empty() {
@@ -314,9 +373,27 @@ pub(super) fn parse(root: &Node) -> Parsed {
         datalists.push(DataList {
             section,
             name: name.to_owned(),
+            list_type: datalist.attr("type").unwrap_or("entry").to_owned(),
             sorting_template: datalist
                 .attr("sortingtemplatename")
                 .unwrap_or_default()
+                .to_owned(),
+            sorting_name_key_template: datalist
+                .attr("sortingnamekeytemplatename")
+                .unwrap_or("global")
+                .to_owned(),
+            label_prefix: datalist.attr("labelprefix").unwrap_or_default().to_owned(),
+            unique_name_template: datalist
+                .attr("uniquenametemplatename")
+                .unwrap_or("global")
+                .to_owned(),
+            label_alpha_name_template: datalist
+                .attr("labelalphanametemplatename")
+                .unwrap_or("global")
+                .to_owned(),
+            name_hash_template: datalist
+                .attr("namehashtemplatename")
+                .unwrap_or("global")
                 .to_owned(),
         });
     }
@@ -333,6 +410,8 @@ pub(super) fn parse(root: &Node) -> Parsed {
             citekeys,
             sorting_templates,
             datalists,
+            section_numbers,
+            global_sorting_template,
         },
         issues,
     }

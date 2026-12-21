@@ -831,22 +831,27 @@ standalone:
 latech biber main.bcf -I . --texlive-root /path/to/texlive
 ```
 
-The native backend covers a bounded subset of BibLaTeX/Biber. It accepts one
-refsection (section 0) with one datalist, file bibtex datasources (non-glob),
-one or more citekeys, `\nocite{*}`, and the standard entry-type and field
-source maps. Names support BibTeX comma, von-part, suffix, braced literal and
-`and others` forms; fields cover BibTeX lists, names, standard literal fields,
-verbatim URI/DOI fields, `--` page ranges, numeric month names and simple ISO
-`date`/`urldate` parts. Standard default and `none` sorting templates are
-implemented with deterministic text/numeric ordering. Missing citekeys produce
-a warning and `\missing{key}` in the BBL. BCF versions other than 3.21, extra
-refsections/datalists, glob or non-BibTeX datasources, and unsupported source
-map conditions are rejected or reported rather than silently accepted.
-Remaining gaps include multiple bibliographies/reference sections, custom
-source-map expressions, full Biber data-model features (sets, xdata,
-annotations, label/extra-date computation, Biber byte-identical hashes and
-Unicode collation), and verified coverage of styles beyond numeric/
-`sorting=none`. Arbitrary external commands remain unsupported.
+The native backend covers a bounded subset of BibLaTeX/Biber. It accepts
+multiple refsections with per-section bibdata and citekeys merged from BCF
+section nodes, multiple datalists per refsection, file bibtex datasources
+(non-glob), one or more citekeys per section, `\nocite{*}` per section, and the
+standard entry-type and field source maps. Each datalist is sorted with its own
+BCF sorting template, with the global sorting list written last as BibLaTeX
+expects, and sections whose BCF declares no global entry datalist receive the
+standard one as in Biber 2.21. Names support BibTeX comma, von-part, suffix,
+braced literal and `and others` forms; fields cover BibTeX lists, names,
+standard literal fields, verbatim URI/DOI fields, `--` page ranges, numeric
+month names and simple ISO `date`/`urldate` parts. Standard default and `none`
+sorting templates are implemented with deterministic text/numeric ordering.
+Missing citekeys produce per-section warnings and `\missing{key}` nodes in the
+BBL, and sections with no resolved entries are omitted. BCF versions other
+than 3.21, glob or non-BibTeX datasources, and unsupported source map
+conditions are rejected or reported rather than silently accepted.
+Remaining gaps include custom source-map expressions, full Biber data-model
+features (sets, xdata, annotations, label/extra-date computation, Biber
+byte-identical hashes and Unicode collation), datalist filters, and verified
+coverage of styles beyond numeric/`sorting=none`. Arbitrary external commands
+remain unsupported.
 
 If TeX reports an error, bibliography processing fails, painting fails or the
 pass limit is reached, the build leaves the previous PDF and auxiliary files

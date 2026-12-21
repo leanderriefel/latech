@@ -42,6 +42,61 @@ const BIB: &str = r#"@book{tiny,
 }
 "#;
 
+const BCF_MULTI: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<bcf:controlfile version="3.11" bltxversion="3.21">
+  <bcf:options component="biblatex" type="global">
+    <bcf:option type="singlevalued">
+      <bcf:key>sortingtemplatename</bcf:key>
+      <bcf:value>none</bcf:value>
+    </bcf:option>
+  </bcf:options>
+  <bcf:datamodel>
+    <bcf:entrytypes>
+      <bcf:entrytype>book</bcf:entrytype>
+    </bcf:entrytypes>
+    <bcf:fields>
+      <bcf:field fieldtype="list" datatype="name">author</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">title</bcf:field>
+      <bcf:field fieldtype="field" datatype="datepart">year</bcf:field>
+    </bcf:fields>
+  </bcf:datamodel>
+  <bcf:bibdata section="0">
+    <bcf:datasource type="file" datatype="bibtex" glob="false">refs.bib</bcf:datasource>
+  </bcf:bibdata>
+  <bcf:section number="0">
+    <bcf:citekey order="1" intorder="1">tiny</bcf:citekey>
+    <bcf:citekey order="1" intorder="2">other</bcf:citekey>
+  </bcf:section>
+  <bcf:bibdata section="1">
+    <bcf:datasource type="file" datatype="bibtex" glob="false">refs.bib</bcf:datasource>
+  </bcf:bibdata>
+  <bcf:section number="1">
+    <bcf:citekey order="1" intorder="1">other</bcf:citekey>
+    <bcf:citekey order="1" intorder="2">absent</bcf:citekey>
+  </bcf:section>
+  <bcf:sortingtemplate name="none">
+    <bcf:sort order="1"><bcf:sortitem order="1">citeorder</bcf:sortitem></bcf:sort>
+    <bcf:sort order="2"><bcf:sortitem order="1">intciteorder</bcf:sortitem></bcf:sort>
+  </bcf:sortingtemplate>
+  <bcf:datalist section="0" name="none/global//global/global/global"
+    type="entry" sortingtemplatename="none"></bcf:datalist>
+  <bcf:datalist section="1" name="none/global//global/global/global"
+    type="entry" sortingtemplatename="none"></bcf:datalist>
+</bcf:controlfile>
+"#;
+
+const BIB_MULTI: &str = r#"@book{tiny,
+  author = {Ada Lovelace},
+  title = {Notes on the Analytical Engine},
+  year = {1843}
+}
+@book{other,
+  author = {Grace Hopper},
+  title = {Compilers},
+  year = {1952}
+}
+"#;
+
 struct Project(PathBuf);
 
 impl Drop for Project {
@@ -148,6 +203,46 @@ fn biber_cli_writes_bbl_and_log_and_reports_errors() {
     let broken = project.run(&["biber", "main.bcf"]);
     assert!(!broken.status.success());
     assert!(!project.0.join("main.bbl").exists());
+}
+
+#[test]
+fn biber_cli_writes_multiple_refsections_deterministically() {
+    let project = Project::new();
+    project.write("main.bcf", BCF_MULTI);
+    project.write("refs.bib", BIB_MULTI);
+    let first = project.run(&["biber", "main.bcf"]);
+    let stdout = String::from_utf8_lossy(&first.stdout);
+    let stderr = String::from_utf8_lossy(&first.stderr);
+    assert!(first.status.success(), "{stdout}\n{stderr}");
+    assert!(stderr.contains("absent"), "{stderr}");
+    let bbl = fs::read_to_string(project.0.join("main.bbl")).unwrap();
+    let blg = fs::read_to_string(project.0.join("main.blg")).unwrap();
+    let section0_start = bbl.find("\\refsection{0}\n").unwrap();
+    let section1_start = bbl.find("\\refsection{1}\n").unwrap();
+    assert!(section0_start < section1_start);
+    let section0 = &bbl[section0_start..section1_start];
+    let section1 = &bbl[section1_start..];
+    assert!(
+        section0.find("\\entry{tiny}{book}").unwrap()
+            < section0.find("\\entry{other}{book}").unwrap()
+    );
+    assert!(section1.contains("\\entry{other}{book}"));
+    assert!(section1.contains("\\missing{absent}"));
+    assert!(blg.contains("Found 2 citekeys in bib section 0"));
+    assert!(blg.contains("Found 2 citekeys in bib section 1"));
+    assert!(blg.contains("Processing section 1"));
+    assert!(blg.contains("WARN - I didn't find a database entry for 'absent' (section 1)"));
+
+    let second = project.run(&["biber", "main.bcf"]);
+    assert!(second.status.success());
+    assert_eq!(
+        fs::read(project.0.join("main.bbl")).unwrap(),
+        bbl.as_bytes()
+    );
+    assert_eq!(
+        fs::read(project.0.join("main.blg")).unwrap(),
+        blg.as_bytes()
+    );
 }
 
 #[test]

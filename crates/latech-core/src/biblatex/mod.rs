@@ -9,7 +9,7 @@ mod names;
 mod xml;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io,
     sync::Arc,
 };
@@ -17,7 +17,7 @@ use std::{
 use crate::{
     Span,
     bibtex::{
-        Diagnostic, InputFile, JobStatus, Location, ReadData, ReadSchema, Reference, Severity,
+        Diagnostic, InputFile, JobStatus, Location, ReadSchema, Reference, Severity,
         read_biblatex_databases,
     },
 };
@@ -123,54 +123,56 @@ pub fn prepare_job(
         }
     }
 
-    // Only one refsection and one datalist are supported by this milestone.
-    let mut unsupported_section = false;
-    for source in &control.datasources {
-        if source.section != 0 {
-            unsupported_section = true;
+    let global_sorting_template = control
+        .global_sorting_template
+        .clone()
+        .or_else(|| {
+            control
+                .datalists
+                .first()
+                .map(|datalist| datalist.sorting_template.clone())
+        })
+        .unwrap_or_else(|| "nty".to_owned());
+
+    let mut datalists: Vec<DataList> = Vec::new();
+    for datalist in &control.datalists {
+        if !datalists.iter().any(|existing| existing == datalist) {
+            datalists.push(datalist.clone());
         }
     }
+    let mut sections: BTreeSet<usize> = control.section_numbers.iter().copied().collect();
     for citekey in &control.citekeys {
-        if citekey.section != 0 {
-            unsupported_section = true;
-        }
+        sections.insert(citekey.section);
     }
     for datalist in &control.datalists {
-        if datalist.section != 0 {
-            unsupported_section = true;
+        sections.insert(datalist.section);
+    }
+    for &section in &sections {
+        if !datalists.iter().any(|datalist| {
+            datalist.section == section && datalist.is_global_default(&global_sorting_template)
+        }) {
+            datalists.push(DataList::global_default(section, &global_sorting_template));
         }
     }
-    if unsupported_section {
-        reporter.error(
-            (0, main.bytes().len()),
-            "only refsection 0 with a single datalist is supported".into(),
-        );
-        return finish_without_bbl(reporter, &main_location);
+    for datalist in &datalists {
+        if !control
+            .sorting_templates
+            .contains_key(&datalist.sorting_template)
+        {
+            reporter.error(
+                (0, main.bytes().len()),
+                format!(
+                    "BCF sorting template {:?} is missing",
+                    datalist.sorting_template
+                ),
+            );
+            return finish_without_bbl(reporter, &main_location);
+        }
     }
-    let datalists: Vec<&DataList> = control.datalists.iter().collect();
-    if datalists.len() != 1 {
-        reporter.error(
-            (0, main.bytes().len()),
-            format!(
-                "expected exactly one BCF datalist, found {} (multiple bibliographies are unsupported)",
-                datalists.len()
-            ),
-        );
-        return finish_without_bbl(reporter, &main_location);
-    }
-    let datalist = datalists[0];
-    let Some(sort_passes) = control.sorting_templates.get(&datalist.sorting_template) else {
-        reporter.error(
-            (0, main.bytes().len()),
-            format!(
-                "BCF sorting template {:?} is missing",
-                datalist.sorting_template
-            ),
-        );
-        return finish_without_bbl(reporter, &main_location);
-    };
 
-    let mut datasource_refs = Vec::new();
+    let mut datasources_by_section: BTreeMap<usize, Vec<Reference>> = BTreeMap::new();
+    let mut found_sources: Vec<String> = Vec::new();
+    let mut found_sources_seen: HashSet<String> = HashSet::new();
     for source in &control.datasources {
         if source.kind != "file" {
             reporter.error(
@@ -199,60 +201,58 @@ pub fn prepare_job(
             );
             continue;
         }
-        datasource_refs.push(Reference {
+        let reference = Reference {
             name: source.path.as_bytes().to_vec(),
             location: reporter.location(source.span),
-        });
+        };
+        let entries = datasources_by_section.entry(source.section).or_default();
+        if !entries
+            .iter()
+            .any(|existing| existing.name == reference.name)
+        {
+            entries.push(reference);
+        }
+        if found_sources_seen.insert(source.path.clone()) {
+            found_sources.push(source.path.clone());
+        }
     }
     if reporter.errors > 0 {
         return finish_without_bbl(reporter, &main_location);
     }
-    if datasource_refs.is_empty() && !control.citekeys.is_empty() {
-        reporter.error(
-            (0, main.bytes().len()),
-            "BCF has citekeys but no BibTeX datasource".into(),
-        );
-        return finish_without_bbl(reporter, &main_location);
-    }
 
-    // Collect citekeys for section 0. Wildcard * means nocite=*.
-    let mut wildcard = false;
-    let mut explicit: Vec<Reference> = Vec::new();
-    let mut seen = HashMap::<String, usize>::new();
-    let mut nocited = HashMap::<String, bool>::new();
-    let mut cite_order = HashMap::<String, (u32, u32)>::new();
+    let mut citations: BTreeMap<usize, SectionCitations> = BTreeMap::new();
     for citekey in &control.citekeys {
+        let section = citations.entry(citekey.section).or_default();
+        section.total_citekeys += 1;
         if citekey.key == "*" {
-            wildcard = true;
+            section.wildcard = true;
+            section.wildcard_order = Some(citekey.order);
             continue;
         }
         let folded = citekey.key.to_ascii_lowercase();
         if citekey.nocite {
-            nocited.insert(folded.clone(), true);
+            section.nocited.insert(folded.clone(), true);
         }
-        if let Some(&index) = seen.get(&folded) {
-            if citekey.nocite {
-                nocited.insert(folded.clone(), true);
-            }
-            let existing = &mut explicit[index];
-            existing.location = reporter.location(citekey.span);
-            cite_order.insert(folded, (citekey.order, citekey.intorder));
+        if section.cite_order.contains_key(&folded) {
             continue;
         }
-        let index = explicit.len();
-        seen.insert(folded.clone(), index);
-        cite_order.insert(folded, (citekey.order, citekey.intorder));
-        explicit.push(Reference {
+        section
+            .cite_order
+            .insert(folded, (citekey.order, citekey.intorder));
+        section.explicit.push(Reference {
             name: citekey.key.as_bytes().to_vec(),
             location: reporter.location(citekey.span),
         });
     }
-    let wildcard_at = wildcard.then_some(explicit.len());
-    reporter.info(
-        "Biber.pm:1002",
-        format!("Found {} citekeys in bib section 0", control.citekeys.len()),
-    );
-    reporter.info("Biber.pm:4487", "Processing section 0".into());
+    for (&section, info) in &citations {
+        reporter.info(
+            "Biber.pm:1002",
+            format!(
+                "Found {} citekeys in bib section {section}",
+                info.total_citekeys
+            ),
+        );
+    }
 
     // Build a schema containing every field the control file knows about and
     // the source-map input aliases needed before mapping.
@@ -261,7 +261,7 @@ pub fn prepare_job(
         .values()
         .map(|spec| spec.name.as_bytes().to_vec())
         .collect();
-    let mut field_set: std::collections::HashSet<Vec<u8>> = field_names.iter().cloned().collect();
+    let mut field_set: HashSet<Vec<u8>> = field_names.iter().cloned().collect();
     for map in &control.maps {
         for step in &map.steps {
             if let Some(name) = &step.field_source {
@@ -278,7 +278,7 @@ pub fn prepare_job(
         .iter()
         .map(|name| name.as_bytes().to_vec())
         .collect();
-    let mut type_set: std::collections::HashSet<Vec<u8>> = type_names.iter().cloned().collect();
+    let mut type_set: HashSet<Vec<u8>> = type_names.iter().cloned().collect();
     for map in &control.maps {
         for step in &map.steps {
             if let Some(name) = &step.type_source {
@@ -297,175 +297,249 @@ pub fn prepare_job(
         min_crossrefs: 2,
     };
 
-    let read = read_biblatex_databases(
-        &main,
-        &datasource_refs,
-        &explicit,
-        wildcard_at,
-        &schema,
-        |reference, limit| resolve(reference, limit),
-    );
-    let mut missing = Vec::new();
-    let mut missing_seen = std::collections::HashSet::new();
-    let data: Option<ReadData> = read.data;
-    // Convert reader diagnostics; missing-entry warnings are re-emitted in
-    // Biber form with \missing nodes in the BBL.
-    let entry_keys: std::collections::HashSet<String> = data
-        .as_ref()
-        .map(|data| {
-            data.entries
-                .iter()
-                .map(|entry| String::from_utf8_lossy(&entry.key).to_ascii_lowercase())
-                .collect()
-        })
-        .unwrap_or_default();
-    for cite in &explicit {
-        let folded = String::from_utf8_lossy(&cite.name).to_ascii_lowercase();
-        if !entry_keys.contains(&folded) && missing_seen.insert(folded) {
-            let key = String::from_utf8_lossy(&cite.name).into_owned();
-            reporter.warning(
-                cite.location.clone(),
-                format!("I didn't find a database entry for '{key}' (section 0)"),
+    let mut rendered_sections: Vec<(usize, String)> = Vec::new();
+    for (&section, info) in &citations {
+        let datasource_refs = datasources_by_section
+            .get(&section)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        if datasource_refs.is_empty() {
+            reporter.error(
+                (0, main.bytes().len()),
+                format!("BCF section {section} has citekeys but no BibTeX datasource"),
             );
-            missing.push(key);
+            return finish_without_bbl(reporter, &main_location);
         }
-    }
-    for diagnostic in read.diagnostics {
-        if diagnostic.severity == Severity::Warning
-            && diagnostic.message.starts_with("no bibliography entry for")
-        {
-            continue;
-        }
-        reporter.record(diagnostic);
-    }
-    let Some(data) = data else {
-        return finish_without_bbl(reporter, &main_location);
-    };
-    if reporter.errors > 0 {
-        return finish_without_bbl(reporter, &main_location);
-    }
-
-    let mut entries = Vec::with_capacity(data.entries.len());
-    for (scan_index, entry) in data.entries.iter().enumerate() {
-        let key = String::from_utf8_lossy(&entry.key).into_owned();
-        let folded = key.to_ascii_lowercase();
-        let mut entry_type = String::from_utf8_lossy(&entry.entry_type).to_ascii_lowercase();
-        let mut fields: BTreeMap<String, String> = BTreeMap::new();
-        for (name, value) in entry.iter_fields() {
-            let name = String::from_utf8_lossy(name).to_ascii_lowercase();
-            let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
-            fields.insert(name, value);
-        }
-        let location = entry.location.clone();
-        apply_source_maps(
-            &control,
-            &mut entry_type,
-            &mut fields,
-            &mut reporter,
-            &location,
+        reporter.info("Biber.pm:4487", format!("Processing section {section}"));
+        let wildcard_at = info.wildcard.then_some(info.explicit.len());
+        let read = read_biblatex_databases(
+            &main,
+            datasource_refs,
+            &info.explicit,
+            wildcard_at,
+            &schema,
+            &mut resolve,
         );
-        parse_dates(&mut fields, &mut reporter, &location);
-        let mut parsed_names = BTreeMap::new();
-        let mut parsed_lists = BTreeMap::new();
-        let name_fields: Vec<String> = control
-            .fields
-            .values()
-            .filter(|spec| spec.fieldtype == "list" && spec.datatype == "name")
-            .map(|spec| spec.name.clone())
-            .collect();
-        for name_field in &name_fields {
-            if let Some(raw) = fields.get(name_field).cloned() {
-                let list = parse_name_list(&raw);
-                if !list.is_empty() {
-                    parsed_names.insert(name_field.clone(), list);
-                }
-                fields.remove(name_field);
+        let entry_keys: HashSet<String> = read
+            .data
+            .as_ref()
+            .map(|data| {
+                data.entries
+                    .iter()
+                    .map(|entry| String::from_utf8_lossy(&entry.key).to_ascii_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut missing = Vec::new();
+        let mut missing_seen = HashSet::new();
+        for cite in &info.explicit {
+            let folded = String::from_utf8_lossy(&cite.name).to_ascii_lowercase();
+            if !entry_keys.contains(&folded) && missing_seen.insert(folded) {
+                let key = String::from_utf8_lossy(&cite.name).into_owned();
+                reporter.warning(
+                    cite.location.clone(),
+                    format!("I didn't find a database entry for '{key}' (section {section})"),
+                );
+                missing.push(key);
             }
         }
-        let list_fields: Vec<String> = control
-            .fields
-            .values()
-            .filter(|spec| spec.fieldtype == "list" && spec.datatype != "name")
-            .map(|spec| spec.name.clone())
-            .collect();
-        for list_field in &list_fields {
-            if let Some(raw) = fields.get(list_field).cloned() {
-                let items = split_list_items(&raw);
-                if !items.is_empty() {
-                    parsed_lists.insert(list_field.clone(), items);
-                }
-                fields.remove(list_field);
+        missing.sort();
+        for diagnostic in read.diagnostics {
+            if diagnostic.severity == Severity::Warning
+                && diagnostic.message.starts_with("no bibliography entry for")
+            {
+                continue;
             }
+            reporter.record(diagnostic);
         }
-        let labelname_source = [
-            "shortauthor",
-            "author",
-            "shorteditor",
-            "editor",
-            "translator",
-        ]
-        .into_iter()
-        .find(|name| parsed_names.get(*name).is_some_and(|list| !list.is_empty()))
-        .map(str::to_owned);
-        let labeltitle_source = ["shorttitle", "title", "maintitle"]
-            .into_iter()
-            .find(|name| fields.get(*name).is_some_and(|value| !value.is_empty()))
-            .map(str::to_owned);
-        let sortinit = compute_sortinit(
-            labelname_source.as_deref(),
-            labeltitle_source.as_deref(),
-            &parsed_names,
-            &fields,
-            &key,
-        );
-        let (page_text, page_range) = match fields.get("pages") {
-            Some(value) => format_range(value),
-            None => (None, None),
+        let Some(data) = read.data else {
+            return finish_without_bbl(reporter, &main_location);
         };
-        let (order, intorder) = cite_order
-            .get(&folded)
-            .copied()
-            .unwrap_or((0, scan_index as u32));
-        let is_nocited = nocited.get(&folded).copied().unwrap_or(false)
-            || (wildcard && !cite_order.contains_key(&folded));
-        entries.push(EntryData {
-            key,
-            entry_type,
-            fields,
-            names: parsed_names,
-            lists: parsed_lists,
-            labelname_source,
-            labeltitle_source,
-            sortinit,
-            page_text,
-            page_range,
-            order,
-            intorder,
-            scan_index,
-            nocite: is_nocited,
-        });
+        if reporter.errors > 0 {
+            return finish_without_bbl(reporter, &main_location);
+        }
+
+        let max_key_order = info
+            .cite_order
+            .values()
+            .map(|(order, _)| *order)
+            .chain(info.wildcard_order)
+            .max()
+            .unwrap_or(0);
+        let mut entries = Vec::with_capacity(data.entries.len());
+        for (scan_index, entry) in data.entries.iter().enumerate() {
+            let key = String::from_utf8_lossy(&entry.key).into_owned();
+            let folded = key.to_ascii_lowercase();
+            let mut entry_type = String::from_utf8_lossy(&entry.entry_type).to_ascii_lowercase();
+            let mut fields: BTreeMap<String, String> = BTreeMap::new();
+            for (name, value) in entry.iter_fields() {
+                let name = String::from_utf8_lossy(name).to_ascii_lowercase();
+                let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+                fields.insert(name, value);
+            }
+            let location = entry.location.clone();
+            apply_source_maps(
+                &control,
+                &mut entry_type,
+                &mut fields,
+                &mut reporter,
+                &location,
+            );
+            parse_dates(&mut fields, &mut reporter, &location);
+            let mut parsed_names = BTreeMap::new();
+            let mut parsed_lists = BTreeMap::new();
+            let name_fields: Vec<String> = control
+                .fields
+                .values()
+                .filter(|spec| spec.fieldtype == "list" && spec.datatype == "name")
+                .map(|spec| spec.name.clone())
+                .collect();
+            for name_field in &name_fields {
+                if let Some(raw) = fields.get(name_field).cloned() {
+                    let list = parse_name_list(&raw);
+                    if !list.is_empty() {
+                        parsed_names.insert(name_field.clone(), list);
+                    }
+                    fields.remove(name_field);
+                }
+            }
+            let list_fields: Vec<String> = control
+                .fields
+                .values()
+                .filter(|spec| spec.fieldtype == "list" && spec.datatype != "name")
+                .map(|spec| spec.name.clone())
+                .collect();
+            for list_field in &list_fields {
+                if let Some(raw) = fields.get(list_field).cloned() {
+                    let items = split_list_items(&raw);
+                    if !items.is_empty() {
+                        parsed_lists.insert(list_field.clone(), items);
+                    }
+                    fields.remove(list_field);
+                }
+            }
+            let labelname_source = [
+                "shortauthor",
+                "author",
+                "shorteditor",
+                "editor",
+                "translator",
+            ]
+            .into_iter()
+            .find(|name| parsed_names.get(*name).is_some_and(|list| !list.is_empty()))
+            .map(str::to_owned);
+            let labeltitle_source = ["shorttitle", "title", "maintitle"]
+                .into_iter()
+                .find(|name| fields.get(*name).is_some_and(|value| !value.is_empty()))
+                .map(str::to_owned);
+            let sortinit = compute_sortinit(
+                labelname_source.as_deref(),
+                labeltitle_source.as_deref(),
+                &parsed_names,
+                &fields,
+                &key,
+            );
+            let (page_text, page_range) = match fields.get("pages") {
+                Some(value) => format_range(value),
+                None => (None, None),
+            };
+            let (order, intorder) = if info.wildcard {
+                let allkeys_order = info.wildcard_order.unwrap_or(0);
+                let biborder = max_key_order
+                    .saturating_add(entry.scan_order as u32)
+                    .saturating_add(1);
+                match info.cite_order.get(&folded).copied() {
+                    Some(cite) if allkeys_order >= cite.0 => cite,
+                    Some(_) => (biborder, 0),
+                    None => (biborder, 0),
+                }
+            } else if let Some(&cite) = info.cite_order.get(&folded) {
+                cite
+            } else {
+                (0, scan_index as u32)
+            };
+            let is_nocited = info.nocited.get(&folded).copied().unwrap_or(false)
+                || (info.wildcard && !info.cite_order.contains_key(&folded));
+            entries.push(EntryData {
+                key,
+                entry_type,
+                fields,
+                names: parsed_names,
+                lists: parsed_lists,
+                labelname_source,
+                labeltitle_source,
+                sortinit,
+                page_text,
+                page_range,
+                order,
+                intorder,
+                scan_index,
+                nocite: is_nocited,
+            });
+        }
+
+        let mut ordered_datalists: Vec<&DataList> = datalists
+            .iter()
+            .filter(|datalist| {
+                datalist.section == section
+                    && !(datalist.list_type == "entry"
+                        && datalist.sorting_template == global_sorting_template)
+            })
+            .collect();
+        ordered_datalists.sort_by(|left, right| left.sorting_template.cmp(&right.sorting_template));
+        ordered_datalists.extend(datalists.iter().filter(|datalist| {
+            datalist.section == section
+                && datalist.list_type == "entry"
+                && datalist.sorting_template == global_sorting_template
+        }));
+        let mut body = String::new();
+        for datalist in ordered_datalists {
+            let passes = control
+                .sorting_templates
+                .get(&datalist.sorting_template)
+                .expect("validated sorting template");
+            let sorted = sorted_indices(&entries, passes, &control);
+            reporter.info(
+                "Biber.pm:4307",
+                format!(
+                    "Sorting list '{}' of type '{}' with template '{}'",
+                    datalist.name, datalist.list_type, datalist.sorting_template
+                ),
+            );
+            if entries.is_empty() {
+                continue;
+            }
+            body.push_str("  \\datalist[");
+            body.push_str(&datalist.list_type);
+            body.push_str("]{");
+            body.push_str(&datalist.name);
+            body.push_str("}\n");
+            for index in sorted {
+                render_entry(&mut body, &control, &entries[index]);
+            }
+            body.push_str("  \\enddatalist\n");
+        }
+        if !entries.is_empty() {
+            for key in &missing {
+                body.push_str("  \\missing{");
+                body.push_str(key);
+                body.push_str("}\n");
+            }
+            rendered_sections.push((section, body));
+        }
     }
 
-    sort_entries(&mut entries, sort_passes, &control);
-
-    reporter.info(
-        "Biber.pm:4307",
-        format!(
-            "Sorting list '{}' of type 'entry' with template '{}'",
-            datalist.name, datalist.sorting_template
-        ),
-    );
-    for source in &control.datasources {
+    for source in &found_sources {
         reporter.info(
             "bibtex.pm:1519",
-            format!("Found BibTeX data source '{}'", source.path),
+            format!("Found BibTeX data source '{source}'"),
         );
     }
     reporter.info(
         "bbl.pm:676",
         format!("Writing '{}.bbl' with encoding 'UTF-8'", basename),
     );
-    let bbl = render_bbl(&control, datalist, &entries, &missing);
+    let bbl = render_bbl(&control, &rendered_sections);
     reporter.info("bbl.pm:779", format!("Output to {basename}.bbl"));
     if reporter.errors > 0 {
         return finish_without_bbl(reporter, &main_location);
@@ -843,6 +917,16 @@ fn split_top_level_and(raw: &str) -> Vec<String> {
     pieces
 }
 
+#[derive(Default)]
+struct SectionCitations {
+    wildcard: bool,
+    wildcard_order: Option<u32>,
+    explicit: Vec<Reference>,
+    nocited: HashMap<String, bool>,
+    cite_order: HashMap<String, (u32, u32)>,
+    total_citekeys: usize,
+}
+
 struct EntryData {
     key: String,
     entry_type: String,
@@ -1084,8 +1168,11 @@ fn sort_key_for_pass(
     None
 }
 
-fn sort_entries(entries: &mut [EntryData], passes: &[SortPass], control: &BcfControl) {
-    entries.sort_by(|left, right| {
+fn sorted_indices(entries: &[EntryData], passes: &[SortPass], control: &BcfControl) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    order.sort_by(|&left_index, &right_index| {
+        let left = &entries[left_index];
+        let right = &entries[right_index];
         for pass in passes {
             let left_key = sort_key_for_pass(left, pass, control);
             let right_key = sort_key_for_pass(right, pass, control);
@@ -1101,14 +1188,10 @@ fn sort_entries(entries: &mut [EntryData], passes: &[SortPass], control: &BcfCon
         }
         left.scan_index.cmp(&right.scan_index)
     });
+    order
 }
 
-fn render_bbl(
-    control: &BcfControl,
-    datalist: &DataList,
-    entries: &[EntryData],
-    missing: &[String],
-) -> Vec<u8> {
+fn render_bbl(control: &BcfControl, sections: &[(usize, String)]) -> Vec<u8> {
     let mut out = String::new();
     out.push_str("% $ biblatex auxiliary file $\n");
     out.push_str(&format!(
@@ -1131,16 +1214,14 @@ fn render_bbl(
     out.push_str("  {}\n");
     out.push_str("\\endgroup\n");
     out.push_str("\n\n");
-    out.push_str("\\refsection{0}\n");
-    out.push_str(&format!("  \\datalist[entry]{{{}}}\n", datalist.name));
-    for entry in entries {
-        render_entry(&mut out, control, entry);
+    for (index, (section, body)) in sections.iter().enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        out.push_str(&format!("\\refsection{{{section}}}\n"));
+        out.push_str(body);
+        out.push_str("\\endrefsection\n");
     }
-    out.push_str("  \\enddatalist\n");
-    for key in missing {
-        out.push_str(&format!("  \\missing{{{key}}}\n"));
-    }
-    out.push_str("\\endrefsection\n");
     out.push_str("\\endinput\n");
     out.into_bytes()
 }
@@ -1449,6 +1530,32 @@ mod tests {
         String::from_utf8(job.bbl.clone().expect("bbl")).unwrap()
     }
 
+    fn with_nodes(control: &str, nodes: &str) -> String {
+        control.replacen(
+            "</bcf:controlfile>",
+            &format!("{nodes}\n</bcf:controlfile>"),
+            1,
+        )
+    }
+
+    fn with_global_sorting(control: &str, sorting: &str) -> String {
+        control.replacen(
+            "bltxversion=\"3.21\">",
+            &format!(
+                "bltxversion=\"3.21\">\n  <bcf:options component=\"biblatex\" type=\"global\">\n    <bcf:option type=\"singlevalued\"><bcf:key>sortingtemplatename</bcf:key><bcf:value>{sorting}</bcf:value></bcf:option>\n  </bcf:options>"
+            ),
+            1,
+        )
+    }
+
+    fn section_bbl(bbl: &str, section: usize) -> &str {
+        let marker = format!("\\refsection{{{section}}}\n");
+        let start = bbl.find(&marker).expect("section exists");
+        let rest = &bbl[start..];
+        let end = rest.find("\\endrefsection").expect("section ends");
+        &rest[..end]
+    }
+
     #[test]
     fn minimal_book_bbl_and_log() {
         let control = bcf("nty", &cite(1, 1, "knuth84"));
@@ -1646,16 +1753,161 @@ mod tests {
     }
 
     #[test]
-    fn multiple_sections_and_glob_sources_are_rejected() {
-        let control = bcf("nty", &cite(1, 1, "a")).replace("section=\"0\"", "section=\"1\"");
-        let job = run(&control, &[("refs.bib", "@book{a,title={A}}")]);
-        assert_eq!(job.status, JobStatus::BibliographyError);
-        assert!(
-            job.diagnostics
-                .iter()
-                .any(|d| d.message.contains("refsection 0"))
+    fn multiple_refsections_emit_entries_and_missing_per_section() {
+        let control = with_nodes(
+            &bcf("none", &format!("{}\n{}", cite(1, 1, "b"), cite(1, 2, "a"))),
+            r#"
+  <bcf:bibdata section="1">
+    <bcf:datasource type="file" datatype="bibtex" glob="false">refs.bib</bcf:datasource>
+  </bcf:bibdata>
+  <bcf:section number="1">
+    <bcf:citekey order="1" intorder="1">a</bcf:citekey>
+    <bcf:citekey order="1" intorder="2">absent</bcf:citekey>
+    <bcf:citekey order="1" intorder="3">b</bcf:citekey>
+  </bcf:section>
+  <bcf:section number="0">
+    <bcf:citekey order="2" intorder="1">a</bcf:citekey>
+  </bcf:section>
+  <bcf:datalist section="1" name="none/global//global/global/global"
+    type="entry" sortingtemplatename="none"></bcf:datalist>
+"#,
         );
+        let bib = r#"
+@book{a, title={Alpha}, author={Adams, Bob}, year={2000}}
+@book{b, title={Beta}, author={Baker, Ann}, year={2001}}
+"#;
+        let job = run(&control, &[("refs.bib", bib)]);
+        assert_eq!(job.status, JobStatus::Success);
+        assert_eq!(job.diagnostics.len(), 1);
+        assert_eq!(job.diagnostics[0].severity, Severity::Warning);
+        assert!(job.diagnostics[0].message.contains("absent"));
+        assert!(job.diagnostics[0].message.contains("(section 1)"));
+        let bbl = text(&job);
+        assert!(bbl.find("\\refsection{0}\n").unwrap() < bbl.find("\\refsection{1}\n").unwrap());
+        let section0 = section_bbl(&bbl, 0);
+        let section1 = section_bbl(&bbl, 1);
+        assert!(
+            section0.find("\\entry{b}{book}").unwrap() < section0.find("\\entry{a}{book}").unwrap()
+        );
+        assert!(!section0.contains("\\missing{"));
+        assert!(
+            section1.find("\\entry{a}{book}").unwrap() < section1.find("\\entry{b}{book}").unwrap()
+        );
+        assert!(section1.contains("\\enddatalist\n  \\missing{absent}\n"));
+        let log = String::from_utf8(job.log).unwrap();
+        assert!(log.contains("Found 3 citekeys in bib section 0"));
+        assert!(log.contains("Found 3 citekeys in bib section 1"));
+        assert!(log.contains("Processing section 0"));
+        assert!(log.contains("Processing section 1"));
+        assert!(log.contains("WARN - I didn't find a database entry for 'absent' (section 1)"));
+    }
 
+    #[test]
+    fn multiple_datalists_and_default_global_list_follow_biber_order() {
+        let control = with_nodes(
+            &with_global_sorting(
+                &bcf(
+                    "none",
+                    &format!("{}\n{}", cite(1, 1, "first"), cite(1, 2, "second")),
+                ),
+                "nty",
+            ),
+            r#"
+  <bcf:bibdata section="1">
+    <bcf:datasource type="file" datatype="bibtex" glob="false">refs.bib</bcf:datasource>
+  </bcf:bibdata>
+  <bcf:section number="1">
+    <bcf:citekey order="1" intorder="1">second</bcf:citekey>
+  </bcf:section>
+"#,
+        );
+        let bib = r#"
+@book{first, title={Zulu}, author={Zulu, Zoe}, year={2000}}
+@book{second, title={Alpha}, author={Alpha, Ann}, year={2001}}
+"#;
+        let job = run(&control, &[("refs.bib", bib)]);
+        assert_eq!(job.status, JobStatus::Success);
+        assert!(job.diagnostics.is_empty(), "{:?}", job.diagnostics);
+        let bbl = text(&job);
+        let section0 = section_bbl(&bbl, 0);
+        let none_list = section0
+            .find("\\datalist[entry]{none/global//global/global/global}")
+            .expect("none list");
+        let nty_list = section0
+            .find("\\datalist[entry]{nty/global//global/global/global}")
+            .expect("generated global nty list");
+        assert!(none_list < nty_list, "{section0}");
+        let none_body = &section0[none_list..nty_list];
+        assert!(
+            none_body.find("\\entry{first}{book}").unwrap()
+                < none_body.find("\\entry{second}{book}").unwrap()
+        );
+        let nty_body = &section0[nty_list..];
+        assert!(
+            nty_body.find("\\entry{second}{book}").unwrap()
+                < nty_body.find("\\entry{first}{book}").unwrap()
+        );
+        let section1 = section_bbl(&bbl, 1);
+        assert!(section1.contains("\\datalist[entry]{nty/global//global/global/global}"));
+        assert!(!section1.contains("\\datalist[entry]{none/global//global/global/global}"));
+        assert!(section1.contains("\\entry{second}{book}"));
+        let log = String::from_utf8(job.log).unwrap();
+        assert!(log.contains(
+            "Sorting list 'none/global//global/global/global' of type 'entry' with template 'none'"
+        ));
+        assert!(log.contains(
+            "Sorting list 'nty/global//global/global/global' of type 'entry' with template 'nty'"
+        ));
+    }
+
+    #[test]
+    fn wildcard_with_explicit_citations_keeps_citation_order_per_section() {
+        let control = with_nodes(
+            &bcf(
+                "none",
+                &format!(
+                    "{}\n{}\n{}",
+                    cite(1, 1, "lamport"),
+                    cite(2, 1, "knuth"),
+                    "<bcf:citekey order=\"3\" intorder=\"1\" nocite=\"1\">*</bcf:citekey>"
+                ),
+            ),
+            r#"
+  <bcf:bibdata section="1">
+    <bcf:datasource type="file" datatype="bibtex" glob="false">refs.bib</bcf:datasource>
+  </bcf:bibdata>
+  <bcf:section number="1">
+    <bcf:citekey order="1" intorder="1" nocite="1">*</bcf:citekey>
+  </bcf:section>
+"#,
+        );
+        let bib = r#"
+@book{knuth, title={The TeXbook}, author={Knuth, Donald}, year={1984}}
+@book{smith, title={A Study}, author={Smith, Alice}, year={2020}}
+@book{lamport, title={LaTeX}, author={Lamport, Leslie}, year={1994}}
+"#;
+        let job = run(&control, &[("refs.bib", bib)]);
+        assert_eq!(job.status, JobStatus::Success);
+        let bbl = text(&job);
+        let section0 = section_bbl(&bbl, 0);
+        let lamport = section0.find("\\entry{lamport}{book}").unwrap();
+        let knuth = section0.find("\\entry{knuth}{book}").unwrap();
+        let smith = section0.find("\\entry{smith}{book}").unwrap();
+        assert!(lamport < knuth && knuth < smith, "{section0}");
+        assert_eq!(section0.matches("\\true{nocite}").count(), 1);
+        assert!(!section0[lamport..knuth].contains("\\true{nocite}"));
+        assert!(section0[smith..].contains("\\true{nocite}"));
+        let section1 = section_bbl(&bbl, 1);
+        assert!(section1.contains("\\datalist[entry]{none/global//global/global/global}"));
+        let knuth = section1.find("\\entry{knuth}{book}").unwrap();
+        let smith = section1.find("\\entry{smith}{book}").unwrap();
+        let lamport = section1.find("\\entry{lamport}{book}").unwrap();
+        assert!(knuth < smith && smith < lamport, "{section1}");
+        assert_eq!(section1.matches("\\true{nocite}").count(), 3);
+    }
+
+    #[test]
+    fn glob_sources_are_rejected() {
         let glob = bcf("nty", &cite(1, 1, "a")).replace("glob=\"false\"", "glob=\"true\"");
         let job = run(&glob, &[("refs.bib", "@book{a,title={A}}")]);
         assert_eq!(job.status, JobStatus::BibliographyError);
