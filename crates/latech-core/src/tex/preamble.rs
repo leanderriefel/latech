@@ -63,6 +63,7 @@ impl TexEngine<'_> {
             || self.expanded_token_depth != 0
             || self.definition_scanner_depth != 0
             || self.number_depth != 0
+            || self.pdf_save_pos.position() != [0, 0]
             || !self.source_map.recovered_errors.is_empty()
         {
             return None;
@@ -96,6 +97,7 @@ impl TexEngine<'_> {
             pdf_info: self.pdf_info.clone(),
             pdf_trailer_seed: self.pdf_trailer_seed.clone(),
             pdf_glyphs: self.pdf_glyphs.clone(),
+            pdf_save_pos: self.pdf_save_pos,
             pdf_no_builtin_to_unicode: self.pdf_no_builtin_to_unicode.clone(),
             pdf_input_budget: self.pdf_input_budget.clone(),
             images: self.images.clone(),
@@ -212,6 +214,7 @@ impl TexEngine<'_> {
             && self.source_limit == self.source.len()
             && self.checksummed_file_inputs().next().is_none()
             && self.pdf_catalog.is_none()
+            && self.pdf_save_pos.position() == [0, 0]
             && self.pdf_no_builtin_to_unicode.is_empty()
             && self.source_map.generated_files.is_empty()
             && self.source_map.checksum_sources.is_empty()

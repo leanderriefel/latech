@@ -640,6 +640,7 @@ impl Walker<'_> {
                 | BoxNode::Mark { .. }
                 | BoxNode::PdfObject { .. }
                 | BoxNode::PdfLink { .. }
+                | BoxNode::PdfSavePos { .. }
                 | BoxNode::Adjustment { .. }
                 | BoxNode::Insertion { .. }
                 | BoxNode::DeferredOutput(_) => {}

@@ -1252,6 +1252,51 @@ page-tree entries fail. Explicit DVI output ignores the parameter, while
 classic DVI rendering rejects nonempty page-tree attributes. Recapture older
 formats to add the binding.
 
+## Save positions
+
+With `--pdftex-compat` or a format captured with it, `\pdfsavepos` inserts a
+zero-size whatsit into the current TeX list. When its page or form ships,
+pdfTeX updates the read-only integer registers `\pdflastxpos` and
+`\pdflastypos`. Both start at zero. Use `\the\pdflastxpos`,
+`\number\pdflastypos` or another internal-integer context; a standalone query
+reports the usual illegal-mode diagnostic. A deferred `\write` after the
+whatsit in the same list sees the position recorded at shipout.
+
+Coordinates are TeX scaled points from the page or form frame. On a page, X is
+the effective horizontal origin plus the position from the left edge, and Y is
+the page height minus the effective vertical origin and the distance down from
+the top. The effective origins combine `\pdfhorigin`/`\pdfvorigin` (or the
+native fallback) with `\hoffset`/`\voffset`. A zero `\pdfpagewidth` or
+`\pdfpageheight` follows the shipped extent plus twice the corresponding
+offset; a legacy page without pdfTeX dimensions uses the native A4 fallback.
+Forms use local coordinates with X from the left edge and Y from
+`height + depth` minus the distance down. `\pdfsavepos` paints nothing, so
+PDF content and classic DVI output are unchanged.
+
+The page list is traversed before its referenced forms. A form records its
+position once when first shipped; an immediate form records it when
+`\pdfxform` runs. Leaders process each repeated copy. In explicit DVI mode
+(`\pdfoutput=0`), positions include TeX's one-inch DVI origin (4,736,286
+scaled points) and `\hoffset`/`\voffset`. This example records a page position
+in a deferred write:
+
+```tex
+\catcode123=1 \catcode125=2
+\pdfoutput=1
+\pdfpagewidth=300bp \pdfpageheight=200bp
+\pdfhorigin=20bp \pdfvorigin=30bp
+\immediate\openout0=savepos.aux
+\setbox0=\hbox{\kern11bp\pdfsavepos
+  \write0{P=\the\pdflastxpos,\the\pdflastypos}}
+\shipout\box0
+\immediate\closeout0
+\end
+```
+
+The deferred write expands during shipout and records `P=2039234,10919773`.
+Recapture older formats without pdfTeX compatibility metadata to add these
+bindings; pdfTeX-compatible snapshots add them on load.
+
 ## Place a PNG or JPEG image
 
 Save this source as `figure.tex` beside `figure.png`. To place a JPEG, use its

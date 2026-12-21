@@ -72,6 +72,7 @@ mod pdf_objects;
 pub use pdf_objects::ShippedPdfObject;
 mod pdf_output;
 pub use pdf_output::{PdfObjectCompression, PdfStreamCompression, PdfTrailerId, TexOutputMode};
+mod pdf_savepos;
 mod pdfmatch;
 mod preamble;
 pub use preamble::{PreamblePoint, TexPreamble};
@@ -279,6 +280,7 @@ enum Primitive {
     Image(images::Command),
     PdfGraphics(pdf_graphics::Command),
     PdfLink(pdf_links::Command),
+    PdfSavePos(pdf_savepos::Command),
     Mark(marks::Command),
     Insertion(insertions::Command),
     Alignment(alignments::Command),
@@ -720,6 +722,7 @@ pub struct TexEngine<'a> {
     pdf_info: Option<Box<crate::PdfInfo>>,
     pdf_trailer_seed: Option<Vec<u8>>,
     pdf_glyphs: pdf_glyphs::Mappings,
+    pdf_save_pos: pdf_savepos::State,
     pdf_no_builtin_to_unicode: BTreeSet<u16>,
     pdf_input_budget: crate::pdf_input::Budget,
     images: images::State,
@@ -822,6 +825,7 @@ impl<'a> TexEngine<'a> {
             pdf_info: None,
             pdf_trailer_seed: None,
             pdf_glyphs: pdf_glyphs::Mappings::default(),
+            pdf_save_pos: pdf_savepos::State::default(),
             pdf_no_builtin_to_unicode: BTreeSet::new(),
             pdf_input_budget: crate::pdf_input::Budget::default(),
             images: images::State::default(),
@@ -1734,6 +1738,7 @@ impl<'a> TexEngine<'a> {
                     | Primitive::Page(_)
                     | Primitive::PdfLink(_)
                     | Primitive::PdfGraphics(_)
+                    | Primitive::PdfSavePos(_)
                     | Primitive::Character(_)
                     | Primitive::Stream(_)
                     | Primitive::Font(_)
@@ -1968,6 +1973,7 @@ impl<'a> TexEngine<'a> {
             Primitive::Page(command) => self.execute_page(command, origin),
             Primitive::PdfGraphics(command) => self.execute_pdf_graphics(command, origin),
             Primitive::PdfLink(command) => self.execute_pdf_link(command, origin),
+            Primitive::PdfSavePos(command) => self.execute_pdf_savepos(command, origin),
             Primitive::Mark(command) => self.execute_mark(command, origin),
             Primitive::Insertion(command) => self.execute_insertion(command, target),
             Primitive::Alignment(command) => self.execute_alignment_command(command, target),

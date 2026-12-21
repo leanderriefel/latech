@@ -60,6 +60,7 @@ fn transparent(node: &BoxNode) -> bool {
         | BoxNode::PdfObject { .. }
         | BoxNode::PdfLink { .. }
         | BoxNode::PdfGraphics { .. }
+        | BoxNode::PdfSavePos { .. }
         | BoxNode::Language { .. } => true,
         BoxNode::Discretionary {
             pre, post, replace, ..

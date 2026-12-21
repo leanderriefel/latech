@@ -29,6 +29,7 @@ use super::super::{
     },
     pdf_graphics::Command as PdfGraphicsCommand,
     pdf_links::Command as PdfLinkCommand,
+    pdf_savepos::Command as PdfSavePosCommand,
     primitives::Command as ExtraCommand,
     runtime::Command as RuntimeCommand,
     streams::Command as StreamCommand,
@@ -913,4 +914,7 @@ pub(super) const CATALOGUE: &[(u32, Primitive)] = &[
         548,
         Primitive::Parameter(ParameterCommand::Tokens(PDF_PAGES_ATTR)),
     ),
+    (549, Primitive::PdfSavePos(PdfSavePosCommand::SavePos)),
+    (550, Primitive::Runtime(RuntimeCommand::PdfLastXPos)),
+    (551, Primitive::Runtime(RuntimeCommand::PdfLastYPos)),
 ];

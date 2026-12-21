@@ -142,6 +142,7 @@ impl TexEngine<'_> {
                 | BoxNode::Special(_)
                 | BoxNode::Image { .. }
                 | BoxNode::PdfGraphics { .. }
+                | BoxNode::PdfSavePos { .. }
                 | BoxNode::PdfObject { .. }
                 | BoxNode::PdfLink { .. }
                 | BoxNode::DeferredOutput(_) => {}
@@ -252,6 +253,7 @@ impl TexEngine<'_> {
                 | BoxNode::Special(_)
                 | BoxNode::Image { .. }
                 | BoxNode::PdfGraphics { .. }
+                | BoxNode::PdfSavePos { .. }
                 | BoxNode::PdfObject { .. }
                 | BoxNode::PdfLink { .. }
                 | BoxNode::Language { .. }

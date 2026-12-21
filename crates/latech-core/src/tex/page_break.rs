@@ -740,6 +740,7 @@ impl State {
             | BoxNode::DeferredOutput(_)
             | BoxNode::Special(_)
             | BoxNode::PdfGraphics { .. }
+            | BoxNode::PdfSavePos { .. }
             | BoxNode::PdfObject { .. }
             | BoxNode::PdfLink { .. }
             | BoxNode::Language { .. } => {}
@@ -888,6 +889,7 @@ pub(super) fn node_type(node: &BoxNode) -> i64 {
         BoxNode::DeferredOutput(_)
         | BoxNode::Special(_)
         | BoxNode::PdfGraphics { .. }
+        | BoxNode::PdfSavePos { .. }
         | BoxNode::PdfObject { .. }
         | BoxNode::PdfLink { .. }
         | BoxNode::Language { .. }
@@ -908,6 +910,7 @@ fn precedes_break(node: &BoxNode) -> bool {
             | BoxNode::DeferredOutput(_)
             | BoxNode::Special(_)
             | BoxNode::PdfGraphics { .. }
+            | BoxNode::PdfSavePos { .. }
             | BoxNode::PdfObject { .. }
             | BoxNode::PdfLink { .. }
             | BoxNode::Language { .. }
@@ -930,6 +933,7 @@ fn node_origin(node: &BoxNode) -> Origin {
         | BoxNode::Language { origin, .. }
         | BoxNode::Image { origin, .. }
         | BoxNode::PdfGraphics { origin, .. }
+        | BoxNode::PdfSavePos { origin }
         | BoxNode::PdfObject { origin, .. }
         | BoxNode::PdfLink { origin, .. }
         | BoxNode::MathBoundary { origin, .. } => *origin,
@@ -985,7 +989,10 @@ impl State {
             && self.page.iter().all(|node| {
                 matches!(
                     node,
-                    BoxNode::DeferredOutput(_) | BoxNode::Special(_) | BoxNode::PdfGraphics { .. }
+                    BoxNode::DeferredOutput(_)
+                        | BoxNode::Special(_)
+                        | BoxNode::PdfGraphics { .. }
+                        | BoxNode::PdfSavePos { .. }
                 )
             })
             && self.insertions.is_empty()
@@ -1036,6 +1043,10 @@ impl State {
                     super::pdf_graphics::encode(w, operation)?;
                     w.origin(*origin)?;
                 }
+                BoxNode::PdfSavePos { origin } => {
+                    w.u8(4)?;
+                    w.origin(*origin)?;
+                }
                 _ => return Err("unsupported page contribution".into()),
             }
         }
@@ -1084,6 +1095,9 @@ impl State {
                 }
                 3 => BoxNode::PdfGraphics {
                     operation: super::pdf_graphics::decode(d)?,
+                    origin: d.origin()?,
+                },
+                4 => BoxNode::PdfSavePos {
                     origin: d.origin()?,
                 },
                 _ => return d.fail("unknown page contribution"),

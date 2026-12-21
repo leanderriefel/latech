@@ -78,6 +78,8 @@ pub(super) enum Command {
     Pdftexversion,
     Pdftexrevision,
     Pdftexbanner,
+    PdfLastXPos,
+    PdfLastYPos,
     PdfCatalog,
     PdfInfo,
     PdfMapFile,
@@ -207,6 +209,15 @@ const PDFTEX_PAGES_ATTR: [(&str, Primitive); 1] = [(
     Primitive::Parameter(ParameterCommand::Tokens(PDF_PAGES_ATTR)),
 )];
 
+const PDFTEX_POSITION: [(&str, Primitive); 3] = [
+    (
+        super::pdf_savepos::Command::SavePos.name(),
+        Primitive::PdfSavePos(super::pdf_savepos::Command::SavePos),
+    ),
+    ("pdflastxpos", Primitive::Runtime(Command::PdfLastXPos)),
+    ("pdflastypos", Primitive::Runtime(Command::PdfLastYPos)),
+];
+
 const PDFTEX_STRING_CONVERSIONS: [(&str, Primitive); 4] = [
     (
         "pdfescapestring",
@@ -226,7 +237,7 @@ const PDFTEX_STRING_CONVERSIONS: [(&str, Primitive); 4] = [
     ),
 ];
 
-pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 15] = [
+pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 16] = [
     &PDFTEX_COMPARISONS,
     &PDFTEX_FORMS,
     &PDFTEX_OBJECTS,
@@ -261,6 +272,7 @@ pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 15] = [
     )],
     &PDFTEX_STRING_CONVERSIONS,
     &PDFTEX_PAGES_ATTR,
+    &PDFTEX_POSITION,
 ];
 
 pub(super) fn pdftex_primitives() -> impl Iterator<Item = (&'static str, Primitive)> {
@@ -317,6 +329,8 @@ impl Command {
                 | Self::Randomseed
                 | Self::Etexversion
                 | Self::Pdftexversion
+                | Self::PdfLastXPos
+                | Self::PdfLastYPos
                 | Self::Currentgrouplevel
                 | Self::Currentgrouptype
                 | Self::Currentiflevel
@@ -805,6 +819,8 @@ impl TexEngine<'_> {
         match command {
             Command::Etexversion => Some(2),
             Command::Pdftexversion => Some(140),
+            Command::PdfLastXPos => Some(self.pdf_save_pos.position()[0]),
+            Command::PdfLastYPos => Some(self.pdf_save_pos.position()[1]),
             Command::Currentgrouplevel => Some(self.group_depth() as i64),
             Command::Currentgrouptype => Some(
                 self.groups

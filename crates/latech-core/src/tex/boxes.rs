@@ -306,6 +306,9 @@ pub(crate) enum BoxNode {
         operation: super::pdf_graphics::PdfGraphicsOperand,
         origin: Origin,
     },
+    PdfSavePos {
+        origin: Origin,
+    },
     Language {
         value: super::paragraph::Language,
         origin: Origin,
@@ -1070,6 +1073,7 @@ impl TexEngine<'_> {
                 | BoxNode::DeferredOutput(_)
                 | BoxNode::Special(_)
                 | BoxNode::PdfGraphics { .. }
+                | BoxNode::PdfSavePos { .. }
                 | BoxNode::PdfObject { .. }
                 | BoxNode::PdfLink { .. }
                 | BoxNode::Language { .. }
@@ -2109,6 +2113,7 @@ impl TexEngine<'_> {
                 | BoxNode::DeferredOutput(_)
                 | BoxNode::Special(_)
                 | BoxNode::PdfGraphics { .. }
+                | BoxNode::PdfSavePos { .. }
                 | BoxNode::PdfObject { .. }
                 | BoxNode::PdfLink { .. }
                 | BoxNode::Language { .. }
@@ -2154,6 +2159,7 @@ impl TexEngine<'_> {
                                 | BoxNode::DeferredOutput(_)
                                 | BoxNode::Special(_)
                                 | BoxNode::PdfGraphics { .. }
+                                | BoxNode::PdfSavePos { .. }
                                 | BoxNode::PdfObject { .. }
                                 | BoxNode::PdfLink { .. }
                                 | BoxNode::Language { .. }
@@ -3312,6 +3318,7 @@ impl TexEngine<'_> {
                 | BoxNode::DeferredOutput(_)
                 | BoxNode::Special(_)
                 | BoxNode::PdfGraphics { .. }
+                | BoxNode::PdfSavePos { .. }
                 | BoxNode::PdfObject { .. }
                 | BoxNode::PdfLink { .. }
                 | BoxNode::Language { .. } => {}
@@ -4256,6 +4263,10 @@ pub(super) mod format {
                     super::super::pdf_graphics::encode(encoder, operation)?;
                     encoder.origin(*origin)?;
                 }
+                BoxNode::PdfSavePos { origin } => {
+                    encoder.u8(20)?;
+                    encoder.origin(*origin)?;
+                }
                 BoxNode::Language { value, origin } => {
                     if !(1..=63).contains(&value.left_min) || !(1..=63).contains(&value.right_min) {
                         return Err(
@@ -4744,6 +4755,9 @@ pub(super) mod format {
                 }
                 19 => BoxNode::PdfLink {
                     operation: super::super::pdf_links::Operation::Running(decoder.bool()?),
+                    origin: decoder.origin()?,
+                },
+                20 => BoxNode::PdfSavePos {
                     origin: decoder.origin()?,
                 },
                 _ => return decoder.fail("invalid box node kind"),

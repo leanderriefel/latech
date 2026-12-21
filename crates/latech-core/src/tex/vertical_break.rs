@@ -111,6 +111,7 @@ pub(super) fn select(
                 | BoxNode::DeferredOutput(_)
                 | BoxNode::Special(_)
                 | BoxNode::PdfGraphics { .. }
+                | BoxNode::PdfSavePos { .. }
                 | BoxNode::PdfObject { .. }
                 | BoxNode::PdfLink { .. }
                 | BoxNode::Language { .. },
@@ -212,6 +213,7 @@ fn precedes_break(node: &BoxNode) -> bool {
             | BoxNode::DeferredOutput(_)
             | BoxNode::Special(_)
             | BoxNode::PdfGraphics { .. }
+            | BoxNode::PdfSavePos { .. }
             | BoxNode::PdfObject { .. }
             | BoxNode::PdfLink { .. }
             | BoxNode::Language { .. }

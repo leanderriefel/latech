@@ -257,6 +257,18 @@ impl TexEngine<'_> {
                 "pdfpageref",
                 Primitive::Utility(utilities::Command::PageRef),
             );
+            self.restore_primitive(
+                "pdfsavepos",
+                Primitive::PdfSavePos(pdf_savepos::Command::SavePos),
+            );
+            self.restore_primitive(
+                "pdflastxpos",
+                Primitive::Runtime(runtime::Command::PdfLastXPos),
+            );
+            self.restore_primitive(
+                "pdflastypos",
+                Primitive::Runtime(runtime::Command::PdfLastYPos),
+            );
         }
     }
 

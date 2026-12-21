@@ -344,6 +344,12 @@ impl Painter<'_, '_, '_> {
                         "pdfTeX graphics transforms require the native source PDF backend",
                     ));
                 }
+                BoxNode::PdfSavePos { origin } => {
+                    return Err(self.engine.source_map().error(
+                        *origin,
+                        "pdfTeX saved positions require the native source PDF backend",
+                    ));
+                }
                 BoxNode::Special(value) => {
                     return Err(self.engine.source_map().error(value.origin, "TeX special backend interpretation is not implemented by native box painting"));
                 }

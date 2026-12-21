@@ -813,6 +813,7 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
                 self.tokens(&body.tokens)
             }
             BoxNode::PdfLink { operation, .. } => self.escaped(operation.command().name()),
+            BoxNode::PdfSavePos { .. } => self.escaped("pdfsavepos"),
             BoxNode::PdfGraphics { operation, .. } => {
                 use super::pdf_graphics::{PdfGraphicsOperand, color::Action};
                 match operation {

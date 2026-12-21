@@ -36,6 +36,7 @@ pub(super) struct ShipoutEffects {
     pub(super) deferred_literals: Vec<PdfLiteral>,
     forms: Vec<usize>,
     is_form: bool,
+    pdf_surface: Option<super::pdf_savepos::Surface>,
 }
 
 struct GraphicsSave {
@@ -1138,8 +1139,18 @@ impl TexEngine<'_> {
             .measurement_value(RegisterKind::Dimen, parameters::PDF_THREAD_MARGIN)
             .width;
         self.page.pdf_links.begin_page();
+        let pdf_surface = self.pdf_save_surface(super::pdf_savepos::PageFrame {
+            height: value.height,
+            depth: value.depth,
+            hoffset: hoffset_sp,
+            voffset: voffset_sp,
+            pdf_origins: pdf_origins_sp,
+            page_dimensions: pdf_page_dimensions_sp,
+            origin,
+        })?;
         let mut effects = ShipoutEffects {
             links: pdf_links::Page::new(margin, dest_margin, thread_margin),
+            pdf_surface: Some(pdf_surface),
             ..ShipoutEffects::new(self.page.interword_enabled)
         };
         self.execute_shipout_nodes(&value, [0, value.height], 0, &mut effects, false)?;
@@ -1232,8 +1243,11 @@ impl TexEngine<'_> {
         compression
             .validate()
             .map_err(|error| self.source_map.error(value.origin, error))?;
+        let pdf_surface =
+            super::pdf_savepos::Surface::form(value.height, value.depth, value.origin)?;
         let mut effects = ShipoutEffects {
             is_form: true,
+            pdf_surface: Some(pdf_surface),
             ..ShipoutEffects::new(self.page.interword_enabled)
         };
         self.page
@@ -1353,6 +1367,16 @@ impl TexEngine<'_> {
                             .error(value.origin, "could not allocate shipped special list")
                     })?;
                     effects.specials.push(special);
+                    0
+                }
+                BoxNode::PdfSavePos { origin } => {
+                    let Some(surface) = effects.pdf_surface else {
+                        return Err(self.source_map.error(
+                            *origin,
+                            "PDF saved position is outside a shipped page or form",
+                        ));
+                    };
+                    self.record_pdf_savepos(surface, coordinates.at(pen), *origin)?;
                     0
                 }
                 BoxNode::PdfObject { id, origin } => {
