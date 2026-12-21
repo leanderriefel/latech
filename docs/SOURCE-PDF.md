@@ -1575,8 +1575,16 @@ inline action dictionaries for local `/GoTo`, `/URI`, `/Named`, `/GoToR`,
 `/Launch`, `/JavaScript`, `/SetOCGState`, `/ResetForm`, `/SubmitForm` and
 article `/Thread` actions. Action dictionaries accept `/S` or `/Subtype` (not
 both), an optional `/Type /Action` preserved in the output, and `/Next` holding
-one action dictionary or an array of 1 through 64 action dictionaries with
-chains at most 16 action dictionaries deep; chained actions are written inline.
+one action dictionary or `{name}` action reference, or an array of 1 through 64
+action dictionaries or `{name}` references, with chains at most 16 action
+dictionaries deep; inline chains are written inline while named action
+references are written as indirect object references. An action dictionary can
+also be declared as a named dictionary with `/OBJ` and `/PUT`; `/ANN` and `/OUT`
+`/Action {name}` references, `/Next {name}` entries, nested `/Next` references
+inside named actions, and catalog `/OpenAction {name}` then emit that relocated
+action object. Named action objects are validated for type, cycle and depth
+limits, reachability from an action, and their own named OCG, form field, URL
+file specification and `/SD` structure targets.
 `/GoTo` requires `/D` naming a destination declared by `/DEST` and accepts
 optional inline `/SD [{StructElem} view]` referencing a named `/StructElem`
 linked through `/StructTreeRoot` `/K`; the writer relocates it to the emitted
@@ -1617,8 +1625,9 @@ other action keys, empty or malformed views, empty `/Next` arrays, malformed
 structure destinations and other non-link annotation actions remain rejected.
 PostScript forms, widgets, appearance streams, `/OC` marked-content properties,
 catalog `/OCProperties` and arbitrary actions remain unsupported through
-PostScript pdfmark; form action `/Fields` arrays participate in `/ANN` link
-annotations, `/OUT` bookmarks and recursive `/Next` chains.
+PostScript pdfmark; form action `/Fields` arrays and named action object
+references participate in `/ANN` link annotations, `/OUT` bookmarks, catalog
+`/OpenAction` and recursive `/Next` chains.
 
 Article threads use `/ARTICLE` pdfmark beads with a required `/Title` byte
 string (1 through 255 bytes), a required four-number `/Rect`, and an optional
@@ -1687,8 +1696,9 @@ with the supplied case. `/PageMode` accepts `/UseNone`, `/UseOutlines`,
 assigned to each key takes effect. `/DOCVIEW` and catalog `/PUT` share the
 same page mode. [PDF 1.7 catalog specification](https://udp.adobe.io/document-services/docs/assets/35e4369068f86065372c18787171a17e/PDF_ISO_32000-1.pdf#page=82) · [RFC 5646 language tags](https://www.rfc-editor.org/rfc/rfc5646#section-2.1)
 
-Set `/OpenAction` to an explicit page destination such as `[{Page1} /Fit]`
-or to a dictionary with `/S /GoTo` and a required `/D`. A GoTo `/D` accepts
+Set `/OpenAction` to an explicit page destination such as `[{Page1} /Fit]`,
+to a dictionary with `/S /GoTo` and a required `/D`, or to a named action object
+reference such as `{openAction}`. A GoTo `/D` accepts
 an explicit page destination or a name or byte string declared through
 `/DEST`. The writer uses a byte string to reference the named destination.
 A GoTo can also specify `/SD [{element} /Fit]`.

@@ -259,10 +259,26 @@ impl Vm {
     }
 
     fn action_dictionary(&self, value: &Value) -> Result<(ParsedAction, usize), String> {
-        let Value::Dict(id) = value else {
-            return Err("unsupported pdfmark /Action: expected a dictionary or /Article".into());
-        };
-        self.parse_action_fields(&self.dictionaries[*id].value, 0)
+        match value {
+            Value::Dict(id) => self.parse_action_fields(&self.dictionaries[*id].value, 0),
+            Value::Array(_, true) => {
+                let name = self.structure_object_name(value)?;
+                let bytes = name.len() + 16;
+                Ok((
+                    ParsedAction {
+                        target: LinkTarget::PostScriptActionObject(name),
+                        has_type: false,
+                        named_action_structure: None,
+                        next: Vec::new(),
+                    },
+                    bytes,
+                ))
+            }
+            _ => Err(
+                "unsupported pdfmark /Action: expected a dictionary or /Article or {name} reference"
+                    .into(),
+            ),
+        }
     }
 
     fn parse_action_fields(
@@ -869,6 +885,11 @@ impl Vm {
         depth: usize,
     ) -> Result<(Vec<ActionStep>, usize), String> {
         match value {
+            Value::Array(_, true) => {
+                let name = self.structure_object_name(value)?;
+                let bytes = name.len() + 16;
+                Ok((vec![ActionStep::PostScriptObject(name)], bytes))
+            }
             Value::Dict(id) => {
                 let (action, bytes) =
                     self.parse_action_fields(&self.dictionaries[*id].value, depth + 1)?;
@@ -877,25 +898,38 @@ impl Vm {
             Value::Array(id, false) => {
                 let values = &self.arrays[*id].value;
                 if values.is_empty() || values.len() > 64 {
-                    return Err("pdfmark /Next array requires 1..=64 action dictionaries".into());
+                    return Err(
+                        "pdfmark /Next array requires 1..=64 action dictionaries or {name} action references"
+                            .into(),
+                    );
                 }
                 let mut next = Vec::with_capacity(values.len());
                 let mut bytes = 0usize;
                 for value in values {
-                    let Value::Dict(id) = value else {
-                        return Err(
-                            "pdfmark /Next array entries must be action dictionaries".into()
-                        );
-                    };
-                    let (action, child_bytes) =
-                        self.parse_action_fields(&self.dictionaries[*id].value, depth + 1)?;
-                    next.push(ActionStep::PostScript(Box::new(action)));
-                    bytes = bytes.saturating_add(child_bytes + 16);
+                    match value {
+                        Value::Dict(id) => {
+                            let (action, child_bytes) = self
+                                .parse_action_fields(&self.dictionaries[*id].value, depth + 1)?;
+                            next.push(ActionStep::PostScript(Box::new(action)));
+                            bytes = bytes.saturating_add(child_bytes + 16);
+                        }
+                        Value::Array(_, true) => {
+                            let name = self.structure_object_name(value)?;
+                            bytes = bytes.saturating_add(name.len() + 16);
+                            next.push(ActionStep::PostScriptObject(name));
+                        }
+                        _ => {
+                            return Err(
+                                "pdfmark /Next array entries must be action dictionaries or {name} action references"
+                                    .into(),
+                            );
+                        }
+                    }
                 }
                 Ok((next, bytes))
             }
             _ => Err(
-                "pdfmark /Next requires an action dictionary or an array of action dictionaries"
+                "pdfmark /Next requires an action dictionary or an array of action dictionaries or {name} action references"
                     .into(),
             ),
         }
@@ -1150,7 +1184,7 @@ impl Vm {
                     let target = self.destination_name(dest)?;
                     let len = target.len();
                     (LinkTarget::Named(target), false, Vec::new(), None, len)
-                } else if let Value::Dict(_) = &action {
+                } else if matches!(&action, Value::Dict(_) | Value::Array(_, true)) {
                     if dest.is_some() || file.is_some() {
                         return Err(
                             "/OUT pdfmark action dictionary cannot be combined with /Dest or /File"
@@ -1167,7 +1201,7 @@ impl Vm {
                     )
                 } else {
                     return Err(
-                            "unsupported /OUT pdfmark action: expected /GoTo, /Article or an action dictionary"
+                            "unsupported /OUT pdfmark action: expected /GoTo, /Article or an action dictionary or {name} reference"
                                 .into(),
                         );
                 }

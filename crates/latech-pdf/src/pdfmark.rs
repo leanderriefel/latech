@@ -167,6 +167,7 @@ pub(super) struct Link {
 pub(super) enum ActionStep {
     Core(PdfActionStep),
     PostScript(Box<ParsedAction>),
+    PostScriptObject(ObjectName),
 }
 
 pub(super) struct ParsedAction {
@@ -214,6 +215,7 @@ pub(super) enum LinkTarget {
     Thread(PdfThreadAction),
     Article(ArticleAction),
     ActionObject(u32),
+    PostScriptActionObject(ObjectName),
     Viewer(latech_core::PdfViewerAction),
 }
 
@@ -386,6 +388,22 @@ impl LinkTarget {
                 put!(body, " /A {id} 0 R");
                 Ok(())
             }
+            LinkTarget::PostScriptActionObject(name) => {
+                if structure_id.is_some()
+                    || action_structure.is_some()
+                    || named_action_structure.is_some()
+                    || action_has_type
+                    || !action_next.is_empty()
+                {
+                    return Err("PDF structure destination requires a /GoTo link target".to_owned());
+                }
+                let id = named_targets
+                    .get(name)
+                    .copied()
+                    .ok_or_else(|| format!("undefined pdfmark action object reference {name}"))?;
+                put!(body, " /A {id} 0 R");
+                Ok(())
+            }
             _ => {
                 body.extend_from_slice(b" /A ");
                 let mut stack = BTreeSet::new();
@@ -444,7 +462,7 @@ fn write_action_fields(
         LinkTarget::Named(_) => {
             return Err("PDF named destination cannot be written as an action dictionary".into());
         }
-        LinkTarget::ActionObject(_) => {
+        LinkTarget::ActionObject(_) | LinkTarget::PostScriptActionObject(_) => {
             return Err("PDF nested indirect action reference is unsupported".into());
         }
         LinkTarget::Uri(uri) => {
@@ -1143,6 +1161,14 @@ fn write_mark_action_step(
             stack,
             action.has_type,
         ),
+        ActionStep::PostScriptObject(name) => {
+            let id = named_targets
+                .get(name)
+                .copied()
+                .ok_or_else(|| format!("undefined pdfmark action object reference {name}"))?;
+            put!(body, "{id} 0 R");
+            Ok(())
+        }
     }
 }
 
@@ -1251,6 +1277,7 @@ fn scan_link_target_threads(
             stack,
             depth,
         ),
+        LinkTarget::PostScriptActionObject(_) => Ok(()),
         _ => Ok(()),
     }
 }
@@ -1324,6 +1351,7 @@ fn scan_mark_action_step_threads(
             }
             Ok(())
         }
+        ActionStep::PostScriptObject(_) => Ok(()),
     }
 }
 
@@ -1925,6 +1953,7 @@ fn collect_postscript_named_targets(
     ocgs: &mut BTreeSet<ObjectName>,
     url_files: &mut BTreeSet<ObjectName>,
     form_fields: &mut BTreeSet<ObjectName>,
+    named_actions: &mut BTreeSet<ObjectName>,
 ) {
     match target {
         LinkTarget::PostScriptSetOcgState(action) => {
@@ -1941,6 +1970,9 @@ fn collect_postscript_named_targets(
             }
             form_fields.extend(action.fields.iter().cloned());
         }
+        LinkTarget::PostScriptActionObject(name) => {
+            named_actions.insert(name.clone());
+        }
         _ => {}
     }
 }
@@ -1950,12 +1982,31 @@ fn collect_action_step_named_targets(
     ocgs: &mut BTreeSet<ObjectName>,
     url_files: &mut BTreeSet<ObjectName>,
     form_fields: &mut BTreeSet<ObjectName>,
+    named_actions: &mut BTreeSet<ObjectName>,
 ) {
-    if let ActionStep::PostScript(action) = step {
-        collect_postscript_named_targets(&action.target, ocgs, url_files, form_fields);
-        for step in &action.next {
-            collect_action_step_named_targets(step, ocgs, url_files, form_fields);
+    match step {
+        ActionStep::PostScript(action) => {
+            collect_postscript_named_targets(
+                &action.target,
+                ocgs,
+                url_files,
+                form_fields,
+                named_actions,
+            );
+            for step in &action.next {
+                collect_action_step_named_targets(
+                    step,
+                    ocgs,
+                    url_files,
+                    form_fields,
+                    named_actions,
+                );
+            }
         }
+        ActionStep::PostScriptObject(name) => {
+            named_actions.insert(name.clone());
+        }
+        ActionStep::Core(_) => {}
     }
 }
 
@@ -1964,9 +2015,10 @@ fn collect_action_named_targets(
     ocgs: &mut BTreeSet<ObjectName>,
     url_files: &mut BTreeSet<ObjectName>,
     form_fields: &mut BTreeSet<ObjectName>,
+    named_actions: &mut BTreeSet<ObjectName>,
 ) {
     for step in steps {
-        collect_action_step_named_targets(step, ocgs, url_files, form_fields);
+        collect_action_step_named_targets(step, ocgs, url_files, form_fields, named_actions);
     }
 }
 
@@ -2285,7 +2337,30 @@ impl MarkWriter {
                         )?;
                     }
                 }
-                OpenAction::Page(_) => {}
+                OpenAction::Page(_) | OpenAction::PostScriptActionObject(_) => {}
+            }
+        }
+        for action in self.structure.actions() {
+            let mut stack = BTreeSet::new();
+            scan_link_target_threads(
+                &action.target,
+                threads,
+                objects,
+                next,
+                first_page_rect,
+                &mut stack,
+                0,
+            )?;
+            for step in &action.next {
+                scan_mark_action_step_threads(
+                    step,
+                    threads,
+                    objects,
+                    next,
+                    first_page_rect,
+                    &mut stack,
+                    0,
+                )?;
             }
         }
         Ok(())
@@ -2397,6 +2472,7 @@ impl MarkWriter {
         let mut named_ocgs = BTreeSet::new();
         let mut named_url_files = BTreeSet::new();
         let mut named_form_fields = BTreeSet::new();
+        let mut named_actions = BTreeSet::new();
         for (_, entry) in &self.annotations {
             if let AnnotationEntry::Link(link) = entry {
                 if let Some(structure) = &link.named_action_structure {
@@ -2408,12 +2484,14 @@ impl MarkWriter {
                     &mut named_ocgs,
                     &mut named_url_files,
                     &mut named_form_fields,
+                    &mut named_actions,
                 );
                 collect_action_named_targets(
                     &link.action_next,
                     &mut named_ocgs,
                     &mut named_url_files,
                     &mut named_form_fields,
+                    &mut named_actions,
                 );
             }
         }
@@ -2427,13 +2505,18 @@ impl MarkWriter {
                 &mut named_ocgs,
                 &mut named_url_files,
                 &mut named_form_fields,
+                &mut named_actions,
             );
             collect_action_named_targets(
                 &outline.action_next,
                 &mut named_ocgs,
                 &mut named_url_files,
                 &mut named_form_fields,
+                &mut named_actions,
             );
+        }
+        if let Some(OpenAction::PostScriptActionObject(name)) = &self.view.open_action {
+            named_actions.insert(name.clone());
         }
         let open_action_structure = self
             .view
@@ -2452,6 +2535,7 @@ impl MarkWriter {
             &named_ocgs,
             &named_url_files,
             &named_form_fields,
+            &named_actions,
         )?;
         let structure_id = prepared_structure.finish().structure_target;
         let named_targets = prepared_structure.finish().named_targets.clone();
@@ -2629,7 +2713,15 @@ impl MarkWriter {
             pdf.object(id, &body);
         }
 
-        prepared_structure.write(&mut pdf, pages);
+        prepared_structure.write(
+            &mut pdf,
+            pages,
+            &self.destinations,
+            &numeric_objects,
+            &threads,
+            objects,
+            &named_targets,
+        )?;
         if !explicit_metadata && let Some(uuid) = self.document_uuid {
             uuid.write_xmp(&mut pdf, &mut catalog, next)?;
         }
@@ -2683,6 +2775,7 @@ impl MarkWriter {
                 structure_id,
                 &threads,
                 objects,
+                &named_targets,
                 next,
                 &mut pdf,
             )?;

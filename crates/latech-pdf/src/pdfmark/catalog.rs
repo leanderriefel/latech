@@ -28,6 +28,7 @@ pub(crate) enum OpenAction {
     GoToObject(Box<GoToAction>),
     Action { has_type: bool, action: PdfAction },
     ActionObject(u32),
+    PostScriptActionObject(ObjectName),
 }
 
 pub(crate) struct GoToAction {
@@ -69,9 +70,11 @@ impl OpenAction {
                 | Some(StructureDestination::Object(_))
                 | None => None,
             },
-            Self::Page(_) | Self::GoToObject(_) | Self::Action { .. } | Self::ActionObject(_) => {
-                None
-            }
+            Self::Page(_)
+            | Self::GoToObject(_)
+            | Self::Action { .. }
+            | Self::ActionObject(_)
+            | Self::PostScriptActionObject(_) => None,
         }
     }
 
@@ -85,6 +88,7 @@ impl OpenAction {
         structure_id: Option<u32>,
         threads: &super::ThreadTable,
         objects: &NumberedObjects<'_>,
+        named_targets: &BTreeMap<ObjectName, u32>,
         next: &mut u32,
         pdf: &mut crate::Pdf,
     ) -> Result<(), String> {
@@ -148,6 +152,13 @@ impl OpenAction {
                     objects,
                 )?;
                 let id = objects.resolve(*source)?;
+                put!(out, "{id} 0 R");
+                Ok(())
+            }
+            Self::PostScriptActionObject(name) => {
+                let id = named_targets.get(name).copied().ok_or_else(|| {
+                    format!("undefined pdfmark /OpenAction action object reference {name}")
+                })?;
                 put!(out, "{id} 0 R");
                 Ok(())
             }

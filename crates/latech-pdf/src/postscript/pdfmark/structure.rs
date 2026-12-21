@@ -196,13 +196,18 @@ impl Vm {
 
     fn catalog_open_action(&self, value: &Value) -> Result<(OpenAction, usize), String> {
         let fields = match value {
+            Value::Array(_, true) => {
+                let name = self.structure_object_name(value)?;
+                let bytes = name.len() + 16;
+                return Ok((OpenAction::PostScriptActionObject(name), bytes));
+            }
             Value::Array(_, false) => {
                 let page = self.open_page_destination(value, "pdfmark /OpenAction")?;
                 return Ok((OpenAction::Page(page), 0));
             }
             Value::Dict(id) => &self.dictionaries[*id].value,
             _ => return Err(
-                "pdfmark /OpenAction requires a page destination array or a local /GoTo action dictionary".into(),
+                "pdfmark /OpenAction requires a page destination array, a local /GoTo action dictionary or a {name} action reference".into(),
             ),
         };
         let action = name(required(fields, "S")?)
@@ -297,6 +302,14 @@ impl Vm {
             let (field, bytes) = self.form_field_dictionary(fields)?;
             return Ok((
                 StructureMark::Put(target, StructureObject::FormField(field)),
+                bytes,
+            ));
+        }
+        if self.is_action_dictionary(fields) {
+            let (action, bytes) = self.parse_action_fields(fields, 0)?;
+            self.check_allocation(bytes)?;
+            return Ok((
+                StructureMark::Put(target, StructureObject::Action(Box::new(action))),
                 bytes,
             ));
         }
@@ -505,6 +518,38 @@ impl Vm {
             }
             _ => false,
         })
+    }
+
+    fn is_action_dictionary(&self, fields: &Dictionary) -> bool {
+        if matches!(
+            fields.get("Type"),
+            Some(Value::Name(kind, false)) if kind.as_ref() == "Action"
+        ) {
+            return true;
+        }
+        if fields.contains_key("Type") {
+            return false;
+        }
+        if fields.contains_key("S") && fields.contains_key("Subtype") {
+            return true;
+        }
+        matches!(
+            fields.get("S").or_else(|| fields.get("Subtype")),
+            Some(Value::Name(kind, false))
+                if matches!(
+                    kind.as_ref(),
+                    "GoTo"
+                        | "URI"
+                        | "GoToR"
+                        | "Launch"
+                        | "Named"
+                        | "JavaScript"
+                        | "SetOCGState"
+                        | "ResetForm"
+                        | "SubmitForm"
+                        | "Thread"
+                )
+        )
     }
 
     fn form_field_dictionary(&self, fields: &Dictionary) -> Result<(FormField, usize), String> {

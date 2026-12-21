@@ -1,4 +1,7 @@
-use super::{McidKind, NamedAnnotation, PageContentCoverage, string, text::PdfTextString};
+use super::{
+    ActionStep, LinkTarget, McidKind, NamedAnnotation, PageContentCoverage, ParsedAction, string,
+    text::PdfTextString,
+};
 use crate::{Pdf, PdfVersion, pdf_name, source::allocate_id};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry},
@@ -99,6 +102,7 @@ pub(crate) enum StructureObject {
         file: Vec<u8>,
     },
     FormField(FormField),
+    Action(Box<ParsedAction>),
 }
 
 pub(crate) struct FormField {
@@ -168,7 +172,17 @@ impl PreparedStructure {
         &self.finish
     }
 
-    pub(super) fn write(self, pdf: &mut Pdf, pages: &[(u32, u32)]) {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn write(
+        self,
+        pdf: &mut Pdf,
+        pages: &[(u32, u32)],
+        destinations: &BTreeMap<Vec<u8>, super::Destination>,
+        numeric_objects: &BTreeMap<u32, u32>,
+        threads: &super::ThreadTable,
+        objects: &crate::source_objects::NumberedObjects<'_>,
+        named_targets: &BTreeMap<ObjectName, u32>,
+    ) -> Result<(), String> {
         let PreparedStructure {
             finish: _,
             bodies,
@@ -197,6 +211,28 @@ impl PreparedStructure {
                 NamedObject::Annotation { .. } => continue,
             };
             match object.expect("all structure objects validated") {
+                StructureObject::Action(action) => {
+                    let mut stack = BTreeSet::new();
+                    super::write_mark_action_dict(
+                        &mut body,
+                        &action.target,
+                        pages,
+                        destinations,
+                        numeric_objects,
+                        None,
+                        None,
+                        action.named_action_structure.as_ref(),
+                        &action.next,
+                        threads,
+                        objects,
+                        named_targets,
+                        &mut stack,
+                        action.has_type,
+                    )?;
+                    body.push(b'\n');
+                    pdf.object(ids[slot], &body);
+                    continue;
+                }
                 StructureObject::Root {
                     kids,
                     parent_tree,
@@ -331,6 +367,7 @@ impl PreparedStructure {
             body.extend_from_slice(b" >>\n");
             pdf.object(ids[slot], &body);
         }
+        Ok(())
     }
 }
 
@@ -551,6 +588,118 @@ impl StructureTree {
         }
     }
 
+    pub(super) fn actions(&self) -> impl Iterator<Item = &ParsedAction> {
+        self.bodies.iter().filter_map(|body| match body {
+            NamedObject::Dictionary(Some(StructureObject::Action(action))) => Some(action.as_ref()),
+            _ => None,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn visit_action_object(
+        &self,
+        name: &ObjectName,
+        depth: usize,
+        stack: &mut Vec<ObjectName>,
+        reachable: &mut BTreeSet<ObjectName>,
+        named_ocgs: &mut BTreeSet<ObjectName>,
+        named_url_files: &mut BTreeSet<ObjectName>,
+        named_form_fields: &mut BTreeSet<ObjectName>,
+        action_targets: &mut BTreeSet<ObjectName>,
+    ) -> Result<(), String> {
+        if stack.contains(name) {
+            return Err(format!(
+                "pdfmark action object reference {name} forms a chain cycle"
+            ));
+        }
+        if depth >= 16 {
+            return Err("pdfmark action chain depth exceeds 16 actions".into());
+        }
+        if !reachable.insert(name.clone()) {
+            return Ok(());
+        }
+        let Ok(StructureObject::Action(action)) = self.object(name) else {
+            return Ok(());
+        };
+        stack.push(name.clone());
+        let result = self.collect_action_object_refs(
+            action,
+            depth,
+            stack,
+            reachable,
+            named_ocgs,
+            named_url_files,
+            named_form_fields,
+            action_targets,
+        );
+        stack.pop();
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_action_object_refs(
+        &self,
+        action: &ParsedAction,
+        depth: usize,
+        stack: &mut Vec<ObjectName>,
+        reachable: &mut BTreeSet<ObjectName>,
+        named_ocgs: &mut BTreeSet<ObjectName>,
+        named_url_files: &mut BTreeSet<ObjectName>,
+        named_form_fields: &mut BTreeSet<ObjectName>,
+        action_targets: &mut BTreeSet<ObjectName>,
+    ) -> Result<(), String> {
+        match &action.target {
+            LinkTarget::PostScriptSetOcgState(target) => {
+                for (_, groups) in &target.changes {
+                    named_ocgs.extend(groups.iter().cloned());
+                }
+            }
+            LinkTarget::PostScriptResetForm(target) => {
+                named_form_fields.extend(target.fields.iter().cloned());
+            }
+            LinkTarget::PostScriptSubmitForm(target) => {
+                if let crate::pdfmark::PostScriptSubmitFormFile::Named(name) = &target.file {
+                    named_url_files.insert(name.clone());
+                }
+                named_form_fields.extend(target.fields.iter().cloned());
+            }
+            _ => {}
+        }
+        if let Some(structure) = &action.named_action_structure {
+            action_targets.insert(structure.target.clone());
+        }
+        for step in &action.next {
+            match step {
+                ActionStep::PostScript(action) => {
+                    self.collect_action_object_refs(
+                        action,
+                        depth,
+                        stack,
+                        reachable,
+                        named_ocgs,
+                        named_url_files,
+                        named_form_fields,
+                        action_targets,
+                    )?;
+                }
+                ActionStep::PostScriptObject(name) => {
+                    self.visit_action_object(
+                        name,
+                        depth + 1,
+                        stack,
+                        reachable,
+                        named_ocgs,
+                        named_url_files,
+                        named_form_fields,
+                        action_targets,
+                    )?;
+                }
+                ActionStep::Core(_) => {}
+            }
+        }
+        Ok(())
+    }
+
     fn parent_owners<'a>(
         &self,
         entries: &'a BTreeMap<u32, NumberTreeValue>,
@@ -646,6 +795,7 @@ impl StructureTree {
         named_ocgs: &BTreeSet<ObjectName>,
         named_url_files: &BTreeSet<ObjectName>,
         named_form_fields: &BTreeSet<ObjectName>,
+        named_actions: &BTreeSet<ObjectName>,
     ) -> Result<PdfVersion, String> {
         let StructureObject::Root {
             kids,
@@ -812,6 +962,7 @@ impl StructureTree {
             .iter()
             .chain(named_url_files.iter())
             .chain(named_form_fields.iter())
+            .chain(named_actions.iter())
         {
             let (name, _) = self
                 .indices
@@ -853,6 +1004,7 @@ impl StructureTree {
         named_ocgs: &BTreeSet<ObjectName>,
         named_url_files: &BTreeSet<ObjectName>,
         named_form_fields: &BTreeSet<ObjectName>,
+        named_actions: &BTreeSet<ObjectName>,
     ) -> Result<(), String> {
         for name in named_ocgs {
             match self.object(name) {
@@ -897,6 +1049,19 @@ impl StructureTree {
                 }
             }
         }
+        for name in named_actions {
+            match self.object(name) {
+                Ok(StructureObject::Action(_)) => {}
+                Ok(_) => {
+                    return Err(format!(
+                        "pdfmark action object reference {name} must be an action dictionary"
+                    ));
+                }
+                Err(error) => {
+                    return Err(format!("pdfmark action object reference {name}: {error}"));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -913,7 +1078,28 @@ impl StructureTree {
         named_ocgs: &BTreeSet<ObjectName>,
         named_url_files: &BTreeSet<ObjectName>,
         named_form_fields: &BTreeSet<ObjectName>,
+        named_actions: &BTreeSet<ObjectName>,
     ) -> Result<PreparedStructure, String> {
+        let mut named_ocgs = named_ocgs.clone();
+        let mut named_url_files = named_url_files.clone();
+        let mut named_form_fields = named_form_fields.clone();
+        let mut action_targets = action_targets.clone();
+        let roots: Vec<ObjectName> = named_actions.iter().cloned().collect();
+        let mut reachable_actions = BTreeSet::new();
+        let mut action_stack = Vec::new();
+        for name in &roots {
+            self.visit_action_object(
+                name,
+                0,
+                &mut action_stack,
+                &mut reachable_actions,
+                &mut named_ocgs,
+                &mut named_url_files,
+                &mut named_form_fields,
+                &mut action_targets,
+            )?;
+        }
+        let named_actions = reachable_actions;
         if let Some(name) = &self.metadata {
             let NamedObject::Stream(stream) = self.named_object(name)? else {
                 return Err("catalog /Metadata must reference a /stream object".into());
@@ -936,7 +1122,12 @@ impl StructureTree {
         };
         let mut associated = self.associated_objects()?;
         self.validate_page_labels(pages.len(), &mut associated)?;
-        self.validate_named_action_objects(named_ocgs, named_url_files, named_form_fields)?;
+        self.validate_named_action_objects(
+            &named_ocgs,
+            &named_url_files,
+            &named_form_fields,
+            &named_actions,
+        )?;
         if let Some(root) = &self.root {
             pdf.require_version(
                 self.validate(
@@ -945,10 +1136,11 @@ impl StructureTree {
                     associated,
                     structure_target,
                     outline_targets,
-                    action_targets,
-                    named_ocgs,
-                    named_url_files,
-                    named_form_fields,
+                    &action_targets,
+                    &named_ocgs,
+                    &named_url_files,
+                    &named_form_fields,
+                    &named_actions,
                 )?,
                 "pdfmark structure",
             )?;
@@ -980,6 +1172,7 @@ impl StructureTree {
                     && !named_ocgs.contains(name)
                     && !named_url_files.contains(name)
                     && !named_form_fields.contains(name)
+                    && !named_actions.contains(name)
                 {
                     return Err(match self.bodies[*index] {
                         NamedObject::Stream(StreamObject::Embedded { .. })
@@ -991,6 +1184,9 @@ impl StructureTree {
                         }
                         NamedObject::Dictionary(Some(StructureObject::FormField(_))) => {
                             format!("pdfmark form field {name} is unreachable from form actions")
+                        }
+                        NamedObject::Dictionary(Some(StructureObject::Action(_))) => {
+                            format!("pdfmark action object {name} is unreachable from actions")
                         }
                         NamedObject::Dictionary(_) | NamedObject::Array(_) => {
                             "linked pdfmark structure requires a catalog /StructTreeRoot".into()
@@ -1039,6 +1235,7 @@ impl StructureTree {
             target_names.extend(named_ocgs.iter().cloned());
             target_names.extend(named_url_files.iter().cloned());
             target_names.extend(named_form_fields.iter().cloned());
+            target_names.extend(named_actions.iter().cloned());
             named_target_ids = target_names
                 .iter()
                 .map(|name| (name.clone(), id(name)))
