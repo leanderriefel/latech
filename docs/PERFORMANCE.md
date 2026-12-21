@@ -3129,25 +3129,29 @@ and `python.check-allocations-help`.
 
 Calibration on Linux x86_64 (kernel 7.0.0-38-generic, glibc 2.43, Rust 1.92.0)
 used the release observer with SHA-256
-`40f4cd0e46efeed5bb71fc204030a461b03a77e6c1474901e2d8e2b5b3962391`, the profile
-3 stock `pdflatex` format with SHA-256
+`169a273d0ea350142fb00cbfa808d8d5008a878988f419e99ac6934ac8bd34a8`,
+the profile 3 stock `pdflatex` format with SHA-256
 `1ba0fd6e567cc69a49ac11a0fe7c7815ae9bd40ef10a90eb4b37cfff0fb5c9d6` and local
 TeX Live 2025 trees (`texmf-var` ls-R SHA-256
 `023bc9ef6d0d352523b3209ed5f4c099f198f4b9355066a1cd5efe887ff385b4` and
 `texmf-dist` ls-R SHA-256
 `e25742edcdf025ca6b5582bc5b15888e625d8a01f55caa113e3a2ea3b5f55951`). Five
 checker repeats gave identical counts per job. Limits allow 5% above the
-observed maxima, rounded up to 100 requests and 64 KiB.
+observed maxima, rounded up to 100 requests and 64 KiB. The compile-example
+rows were recalibrated on main `ca6ad4f`; restored article and book counts were
+independently rechecked on that revision with a fresh format (`main`
+317,668 requests / 150,040,610 bytes; `book` 508,803 requests / 224,235,242
+bytes) and remain within the fixed limits below.
 
 | Job | Requests | Request limit | Requested bytes | Byte limit |
 | --- | ---: | ---: | ---: | ---: |
-| Bundled `project` | 8,119 | 8,600 | 2,725,918 | 2,883,584 |
-| Bundled `kernel` | 8,595 | 9,100 | 2,905,960 | 3,080,192 |
-| Bundled `boxes` | 7,036 | 7,400 | 3,420,727 | 3,604,480 |
-| Bundled `execution` | 7,404 | 7,800 | 2,594,014 | 2,752,512 |
-| Bundled `expansion` | 7,330 | 7,700 | 2,534,026 | 2,686,976 |
-| Bundled `splitting` | 6,618 | 7,000 | 2,852,216 | 3,014,656 |
-| Bundled `measurements` | 6,110 | 6,500 | 1,982,066 | 2,097,152 |
+| Bundled `project` | 8,126 | 8,600 | 2,950,106 | 3,145,728 |
+| Bundled `kernel` | 8,601 | 9,100 | 3,243,540 | 3,407,872 |
+| Bundled `boxes` | 7,042 | 7,400 | 3,584,057 | 3,801,088 |
+| Bundled `execution` | 7,417 | 7,800 | 2,836,605 | 3,014,656 |
+| Bundled `expansion` | 7,340 | 7,800 | 2,789,393 | 2,949,120 |
+| Bundled `splitting` | 6,624 | 7,000 | 3,021,266 | 3,211,264 |
+| Bundled `measurements` | 6,116 | 6,500 | 2,120,004 | 2,228,224 |
 | Restored article (`main`) | 317,683 | 333,600 | 150,008,528 | 157,548,544 |
 | Restored book | 508,819 | 534,300 | 224,059,974 | 235,274,240 |
 

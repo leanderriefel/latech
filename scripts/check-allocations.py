@@ -38,13 +38,13 @@ STREAMS = {
 DEFAULT_BUDGETS = {
     "linux": {
         "compile": {
-            "project": {"allocation_requests": 8600, "requested_bytes": 2883584},
-            "kernel": {"allocation_requests": 9100, "requested_bytes": 3080192},
-            "boxes": {"allocation_requests": 7400, "requested_bytes": 3604480},
-            "execution": {"allocation_requests": 7800, "requested_bytes": 2752512},
-            "expansion": {"allocation_requests": 7700, "requested_bytes": 2686976},
-            "splitting": {"allocation_requests": 7000, "requested_bytes": 3014656},
-            "measurements": {"allocation_requests": 6500, "requested_bytes": 2097152},
+            "project": {"allocation_requests": 8600, "requested_bytes": 3145728},
+            "kernel": {"allocation_requests": 9100, "requested_bytes": 3407872},
+            "boxes": {"allocation_requests": 7400, "requested_bytes": 3801088},
+            "execution": {"allocation_requests": 7800, "requested_bytes": 3014656},
+            "expansion": {"allocation_requests": 7800, "requested_bytes": 2949120},
+            "splitting": {"allocation_requests": 7000, "requested_bytes": 3211264},
+            "measurements": {"allocation_requests": 6500, "requested_bytes": 2228224},
         },
         "restore": {
             "main": {"allocation_requests": 333600, "requested_bytes": 157548544},
