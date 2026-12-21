@@ -334,6 +334,16 @@ class CrossPlatformSelfChecks(unittest.TestCase):
         self.assertEqual(skip["reason"], "Node executable not found; pass --node <executable>")
         self.assertNotIn("PASS", json.dumps(skip))
 
+    def test_check_environment_propagates_explicit_release_binary(self):
+        binary = Path("/opt/latech-release/latech")
+        with patch.dict(os.environ, {"LATECH_RELEASE_BINARY": "/stale/latech", "KEEP_ME": "yes"}):
+            env = runner.build_check_environment(binary)
+        self.assertEqual(env["LATECH_RELEASE_BINARY"], str(binary))
+        self.assertEqual(env["LC_ALL"], "C")
+        self.assertEqual(env["LANG"], "C")
+        self.assertEqual(env["PYTHONDONTWRITEBYTECODE"], "1")
+        self.assertEqual(env["KEEP_ME"], "yes")
+
     def test_report_counts_and_blocked_platforms_are_never_passes(self):
         host = runner.detect_host("linux", "posix", "x86_64", "6")
         platforms = runner.build_platform_coverage(host)

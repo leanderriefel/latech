@@ -929,6 +929,17 @@ def exit_code_for_report(report: dict) -> int:
     return 0 if report["summary"]["result"] == "PASS_HOST_CHECKS" else 1
 
 
+def build_check_environment(binary: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    env.update({
+        "LC_ALL": "C",
+        "LANG": "C",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "LATECH_RELEASE_BINARY": str(binary),
+    })
+    return env
+
+
 def run(args: argparse.Namespace) -> int:
     if not math.isfinite(args.timeout) or not 0 < args.timeout <= MAX_TIMEOUT:
         raise CheckError(f"--timeout must be in (0, {MAX_TIMEOUT:g}]")
@@ -981,8 +992,7 @@ def run(args: argparse.Namespace) -> int:
     platforms = build_platform_coverage(host)
     plans = build_check_plans(host, ROOT, binary, python, node)
     skip_reason = None if node is not None else "Node executable not found; pass --node <executable>"
-    env = dict(os.environ)
-    env.update({"LC_ALL": "C", "LANG": "C", "PYTHONDONTWRITEBYTECODE": "1"})
+    env = build_check_environment(binary)
     results = []
     for plan in plans:
         if plan.special == "compile":
