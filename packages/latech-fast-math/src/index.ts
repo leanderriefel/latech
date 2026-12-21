@@ -52,6 +52,7 @@ const enum Code {
   Prime = 39,
   Star = 42,
   Plus = 43,
+  Comma = 44,
   Minus = 45,
   Dot = 46,
   OpenBracket = 91,
@@ -1355,6 +1356,7 @@ ascii[42] = "<mo>∗</mo>";
 ascii[45] = "<mo>−</mo>";
 ascii[46] = '<mo lspace="0" rspace="0">.</mo>';
 const ordinaryDot = '<mi mathvariant="normal">.</mi>';
+const commaNumberPunctuation = '<mo separator="true" lspace="0em" rspace="0em">,</mo>';
 ascii[96] = '<mi mathvariant="normal">‘</mi>';
 ascii[34] = '<mi mathvariant="normal">&quot;</mi>';
 ascii[47] = '<mi mathvariant="normal">/</mi>';
@@ -5836,11 +5838,14 @@ class Parser {
     let body = "";
     let pendingNot = 0;
     const blockedStarts = new Set<number>();
+    const isolatedStarts = this.preExpanded ? new Set<number>() : undefined;
+    const leadingDotStarts = this.preExpanded ? new Set<number>() : undefined;
     let previousTextOrigin: number | undefined;
     let previousTextPresent = false;
     let previousTextMergeable = false;
     let previousTextUrl = false;
-    const merge = (markup: string): string => mergeAdjacentNodes(markup, blockedStarts);
+    const merge = (markup: string): string =>
+      mergeAdjacentNodes(markup, blockedStarts, this.preExpanded, isolatedStarts, leadingDotStarts);
     const finish = (): string => {
       const merged = merge(body);
       return pendingNot ? merged + notSlashes(pendingNot) : merged;
@@ -5880,6 +5885,9 @@ class Parser {
       let prefix = "";
       let singleCharacterAtom = false;
       let commandNumberAtom = false;
+      let fragmentAtom = false;
+      let leadingDotNumber = false;
+      let overlayBarrier = false;
       let textMergeWrapper = false;
       const elementStart = this.position;
       const simple = listAscii[code];
@@ -5891,6 +5899,7 @@ class Parser {
       } else if (isDigit(code) || code === Code.Dot) {
         atom = this.readNumber(code, font);
         singleCharacterAtom = true;
+        leadingDotNumber = this.preExpanded && code === Code.Dot && /^<mn(?:\s[^>]*)?>\./.test(atom);
       } else if (isScript(code)) {
         if (pendingNot) {
           if (pendingNot > 1) prefix = notSlashes(pendingNot - 1);
@@ -5964,11 +5973,14 @@ class Parser {
         if (command?.atom !== undefined && typeof atom === "string" && atom.startsWith("<mn")) {
           commandNumberAtom = true;
         }
+        fragmentAtom = this.preExpanded && command?.kind === CommandKind.OperatorName;
       } else if (code === Code.OpenBrace) {
         this.position++;
         if (!font && source.charCodeAt(this.position + 1) === Code.CloseBrace) {
           const inner = source.charCodeAt(this.position);
-          const group = inner === Code.Dot && this.usesOrdinaryDot() ? row(ordinaryDot) : groupedAscii[inner];
+          const group = inner === Code.Dot && this.usesOrdinaryDot() ? row(ordinaryDot) :
+            inner === Code.Comma && this.preExpanded ? row(commaNumberPunctuation) :
+              groupedAscii[inner];
           if (group !== undefined) {
             this.checkDepth(depth + 1);
             this.position += 2;
@@ -6012,8 +6024,10 @@ class Parser {
           const operatorFragment = isOperatorFragment(rendered);
           if (pendingNot === 1) {
             const overlaid = overlayNot(rendered);
-            if (overlaid !== undefined) rendered = overlaid;
-            else {
+            if (overlaid !== undefined) {
+              rendered = overlaid;
+              overlayBarrier = true;
+            } else {
               rendered = NOT_SLASH + rendered;
               if (operatorFragment) {
                 blockedStarts.add(body.length + prefix.length + NOT_SLASH.length);
@@ -6026,7 +6040,9 @@ class Parser {
         }
       }
       const chunk = prefix + rendered;
-      if (commandNumberAtom) blockedStarts.add(body.length + prefix.length);
+      if (commandNumberAtom || fragmentAtom) blockedStarts.add(body.length + prefix.length);
+      if (overlayBarrier && isolatedStarts) isolatedStarts.add(body.length + prefix.length);
+      if (leadingDotNumber && leadingDotStarts) leadingDotStarts.add(body.length + prefix.length);
       const text = textElement(chunk);
       if (text) {
         const origin = this.expansion?.positions?.[elementStart] ?? elementStart;
@@ -6900,7 +6916,7 @@ class Parser {
         if (this.source.charCodeAt(argumentStart) === Code.OpenBrace && raw.endsWith("}")) {
           raw = raw.slice(1, -1);
         }
-        return mathClassMarkup(name, body, startsWithNonCharacterFunction(raw));
+        return mathClassMarkup(name, body, startsWithNonCharacterFunction(raw), this.preExpanded);
       }
       case CommandKind.BinRel: {
         this.emptyTextMrowDepth++;
@@ -6922,7 +6938,7 @@ class Parser {
           if (bracedBody && rawBody.endsWith("}")) rawBody = rawBody.slice(1, -1);
           const normalizedBody = !bracedBody && body === EMPTY_ROW ? "" : body;
           return mathClassMarkup("math" + (className ?? "ord"), normalizedBody,
-            startsWithNonCharacterFunction(rawBody));
+            startsWithNonCharacterFunction(rawBody), this.preExpanded);
         } finally {
           this.emptyTextMrowDepth--;
         }
@@ -10997,7 +11013,9 @@ function setMarkupAttribute(attributes: string, name: string, value: string): st
   return match.test(attributes) ? attributes.replace(match, attribute) : attributes + attribute;
 }
 
-function mathClassMarkup(name: string, body: string, forceNonCharacter = false): string {
+function mathClassMarkup(
+  name: string, body: string, forceNonCharacter = false, preExpanded = false,
+): string {
   const className = name.slice(4);
   if (className === "inner") return "<mpadded>" + body + "</mpadded>";
   const elements = topLevelElements(unwrapSingleRow(body));
@@ -11011,6 +11029,9 @@ function mathClassMarkup(name: string, body: string, forceNonCharacter = false):
   if (character) {
     let tag = className === "ord" ? "mi" : "mo";
     let attributes = character[2]!;
+    if (preExpanded && character[3] === ",") {
+      attributes = setMarkupAttribute(attributes, "separator", "true");
+    }
     if (className === "bin") {
       attributes = setMarkupAttribute(attributes, "lspace", "0.22em");
       attributes = setMarkupAttribute(attributes, "rspace", "0.22em");
@@ -11060,12 +11081,32 @@ function topLevelElements(markup: string): string[] {
 }
 
 type NumberElement = { digits: string; opening: string };
+type NumberPunctuation = { text: "." | "," };
 
-function numberElement(element: string): NumberElement | undefined {
+function numberElement(element: string, allowDots = false): NumberElement | undefined {
   let current = element;
   for (;;) {
-    const number = /^<mn([^>]*)>([0-9]+)<\/mn>$/.exec(current);
+    const number = allowDots
+      ? /^<mn([^>]*)>([0-9.,\u0338]+)<\/mn>$/.exec(current)
+      : /^<mn([^>]*)>([0-9]+)<\/mn>$/.exec(current);
     if (number) return { digits: number[2]!, opening: "<mn" + number[1] + ">" };
+    if (!current.startsWith("<mrow>") || !current.endsWith("</mrow>")) return undefined;
+    const children = topLevelElements(current.slice(6, -7));
+    if (children.length !== 1) return undefined;
+    current = children[0]!;
+  }
+}
+
+function numberPunctuationElement(element: string): NumberPunctuation | undefined {
+  let current = element;
+  for (;;) {
+    if (/^<mi(?:\s[^>]*)?>\.<\/mi>$/.test(current)) return { text: "." };
+    const comma = /^<mo(\s[^>]*)>,<\/mo>$/.exec(current);
+    if (comma) {
+      const attributes = comma[1]!;
+      return /\bseparator="true"/.test(attributes) && /\blspace="0em"/.test(attributes) &&
+        /\brspace="0em"/.test(attributes) ? { text: "," } : undefined;
+    }
     if (!current.startsWith("<mrow>") || !current.endsWith("</mrow>")) return undefined;
     const children = topLevelElements(current.slice(6, -7));
     if (children.length !== 1) return undefined;
@@ -11077,7 +11118,9 @@ function numberMarkup(number: NumberElement): string {
   return number.opening + number.digits + "</mn>";
 }
 
-function mergeNumberIntoScript(number: NumberElement, element: string): string | undefined {
+function mergeNumberIntoScript(
+  number: NumberElement, element: string, allowDots = false,
+): string | undefined {
   const opening = /^<(msup|msub)([^>]*)>/.exec(element);
   if (!opening) return undefined;
   const tag = opening[1]!;
@@ -11086,7 +11129,7 @@ function mergeNumberIntoScript(number: NumberElement, element: string): string |
   const inner = element.slice(opening[0].length, -closing.length);
   const children = topLevelElements(inner);
   if (children.length !== 2) return undefined;
-  const base = numberElement(children[0]!);
+  const base = numberElement(children[0]!, allowDots);
   if (!base) return undefined;
   const merged = numberMarkup({
     digits: number.digits + base.digits,
@@ -11125,12 +11168,19 @@ function textElement(element: string): TextElement | undefined {
   }
 }
 
-function mergeAdjacentNodes(body: string, blocked?: ReadonlySet<number>): string {
+type NumberMergeState =
+  | { kind: "number"; number: NumberElement; index: number }
+  | { kind: "punctuation"; text: "." | ","; index: number };
+
+function mergeAdjacentNodes(
+  body: string, blocked?: ReadonlySet<number>, mergePunctuation = false,
+  isolated?: ReadonlySet<number>, leadingDotNumbers?: ReadonlySet<number>,
+): string {
   if (body.length < 2) return body;
   const spans = topLevelElementSpans(body);
   if (spans.length < 2 || spans.map((element) => element.text).join("") !== body) return body;
   const merged: string[] = [];
-  let previous: { number: NumberElement; start: number } | undefined;
+  let previous: NumberMergeState | undefined;
   let previousText: { index: number; attributes: string; variant: string | undefined; content: string } | undefined;
   for (const span of spans) {
     const element = span.text;
@@ -11146,7 +11196,6 @@ function mergeAdjacentNodes(body: string, blocked?: ReadonlySet<number>): string
         previousText.content += text.content;
         merged[previousText.index] = "<mtext" + previousText.attributes + ">" + previousText.content + "</mtext>";
       } else {
-        previous = undefined;
         merged.push(element);
         previousText = {
           index: merged.length - 1,
@@ -11155,6 +11204,7 @@ function mergeAdjacentNodes(body: string, blocked?: ReadonlySet<number>): string
           content: text.content,
         };
       }
+      previous = undefined;
       continue;
     }
     previousText = undefined;
@@ -11169,25 +11219,63 @@ function mergeAdjacentNodes(body: string, blocked?: ReadonlySet<number>): string
         }
       }
     }
-    const number = numberElement(element);
+    const number = numberElement(element, mergePunctuation);
     if (number) {
-      if (previous && !blocked?.has(span.start)) {
+      const spanBlocked = blocked?.has(span.start) ?? false;
+      const spanIsolated = isolated?.has(span.start) ?? false;
+      const spanDisabled = spanBlocked || spanIsolated;
+      if (!spanDisabled && mergePunctuation && previous?.kind === "punctuation" &&
+        !leadingDotNumbers?.has(span.start)) {
+        merged.pop();
+        const combined: NumberElement = {
+          digits: previous.text + number.digits,
+          opening: number.opening,
+        };
+        merged.push(numberMarkup(combined));
+        previous = { kind: "number", number: combined, index: merged.length - 1 };
+        continue;
+      }
+      if (!spanDisabled && previous?.kind === "number") {
         const combined: NumberElement = {
           digits: previous.number.digits + number.digits,
           opening: previous.number.opening,
         };
-        merged[merged.length - 1] = numberMarkup(combined);
-        previous = { number: combined, start: previous.start };
-      } else {
-        merged.push(element);
-        previous = blocked?.has(span.start) ? undefined : { number, start: span.start };
+        merged[previous.index] = numberMarkup(combined);
+        previous = { kind: "number", number: combined, index: previous.index };
+        continue;
       }
+      merged.push(element);
+      previous = spanBlocked ? undefined : { kind: "number", number, index: merged.length - 1 };
       continue;
     }
+    if (mergePunctuation) {
+      const punctuation = numberPunctuationElement(element);
+      if (punctuation) {
+        const spanBlocked = blocked?.has(span.start) ?? false;
+        if (!spanBlocked && previous?.kind === "number") {
+          const combined: NumberElement = {
+            digits: previous.number.digits + punctuation.text,
+            opening: previous.number.opening,
+          };
+          merged[previous.index] = numberMarkup(combined);
+          previous = { kind: "number", number: combined, index: previous.index };
+          continue;
+        }
+        merged.push(element);
+        previous = spanBlocked ? undefined : {
+          kind: "punctuation", text: punctuation.text, index: merged.length - 1,
+        };
+        continue;
+      }
+    }
     if (previous && !blocked?.has(span.start)) {
-      const script = mergeNumberIntoScript(previous.number, element);
+      const script = previous.kind === "number"
+        ? mergeNumberIntoScript(previous.number, element, mergePunctuation)
+        : (isolated?.has(span.start) || leadingDotNumbers?.has(span.start)
+          ? undefined
+          : mergeNumberIntoScript({ digits: previous.text, opening: "" }, element, true));
       if (script !== undefined) {
-        merged[merged.length - 1] = script;
+        merged[previous.index] = script;
         previous = undefined;
         continue;
       }

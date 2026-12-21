@@ -62,9 +62,16 @@ end of the input, so a lone carriage return does not end it, matching KaTeX's
 tokenizer. A decimal literal in a math list is grouped into one
 number. Adjacent digit runs also merge across groups, whitespace, comments,
 `\relax`, and macro-expanded argument boundaries, so `1{2}3`, `1 2`, and
-`\TextOrMath\frac12{3}` each produce one number. Empty groups, explicit
-spacing, and nonnumeric atoms stop the run. An unbraced number or symbol
-argument consumes one token, as in `\frac12` or `x^2`. Unbraced declaration
+`\TextOrMath\frac12{3}` each produce one number. In expressions that require
+macro expansion, decimal dots, standalone dots, and braced comma punctuation
+follow KaTeX's number grouping across groups, whitespace, comments, `\relax`,
+characters, fonts, math classes, scripts, tables, and trusted command bodies,
+so `\def\a{}\a 1.2.3`, `\def\a{1}\a{.}2`, `\def\a{}\a 1{,}2`,
+`\def\a{}\a 1\mathopen{,}2`, and `\def\a{}\a 1\not{2}3` match KaTeX, while
+direct-only grouping such as `1.2.3`, `1{.}2`, and `1{,}2` keeps its frozen
+markup. Empty groups, explicit spacing, and nonnumeric atoms stop the run. An
+unbraced number or symbol argument consumes one token, as in `\frac12` or
+`x^2`. Unbraced declaration
 arguments such as `\frac\displaystyle{b}`, `\hat\tiny`, `\text\rm`, and
 `\boxed\tiny` produce KaTeX's empty style, size, or row wrapper, while
 primitive-argument forms such as `\sqrt\displaystyle`,
@@ -1435,17 +1442,22 @@ as in `\underbrace\relax^2` and `\phantom\relax^2`, and for nonempty frozen
 arguments. Frozen fraction style placement for movable large operators in
 infix fractions keeps the existing differential output. Raw `|`, `\|`, `\%`,
 and `\_` keep their legacy frozen markup instead of KaTeX's upright bar or ord
-classification, and frozen raw `\,` and `\ ` spacing markup remains for
+classification, unbraced `,` keeps its legacy `<mo>` markup without KaTeX's
+separator attribute, and frozen raw `\,` and `\ ` spacing markup remains for
 differential compatibility. Raw `/`, `"`, and `@` now render as upright `mi`
 tokens like KaTeX. Direct standalone literal `.` tokens outside dot-command
 expressions keep the exploratory frozen `<mo>` markup for differential
 compatibility, while macro-expanded standalone dots render as KaTeX's
 `<mi mathvariant="normal">.</mi>` across ordinary lists, groups, arguments,
 scripts, accents, fractions, roots, fonts, operators, boxes, delimiters, and
-trusted image or URL paths. Decimal or comma punctuation grouping across groups
-such as `1.2.3` and `1{.}2` remains an exploratory parity difference. Unlisted
-internal-command boundary interactions remain
-outside the documented subset. Macro-expanded braced groups in unbraced size
+trusted image or URL paths. Direct decimal or comma punctuation grouping across
+groups such as `1.2.3`, `1{.}2`, and `1{,}2` remains an exploratory frozen
+parity difference, while macro-expanded expressions merge those numbers and
+punctuation with KaTeX across groups, comments, `\relax`, `\char`,
+math-class and font wrappers, braced commas, scripts, `\not` overlays,
+tables, and trusted command bodies. Unlisted internal-command boundary
+interactions remain outside the documented subset. Macro-expanded braced
+groups in unbraced size
 arguments now reject like KaTeX across the documented spacing, rule, raisebox,
 genfrac, above, and hspace macros, while literal braced size arguments keep
 accepting nested macro braces. Built-in spacing macros and local spacing
@@ -1471,9 +1483,11 @@ Unbraced size arguments now follow spacing-macro expansion and shared
 lookahead in `\raisebox`, `\rule`, `\kern`, `\hspace`, and `\above`, including
 macro bodies such as `\def\a{1pt\,}\raisebox\a\a{x}`. Leading comment
 whitespace at the start of macro parameters, the frozen direct standalone
-literal `.` markup, and other arbitrary expansion interactions beyond the
-documented controls remain outside the documented subset. Native MathML
-spacing and glyph metrics can vary by browser and installed math fonts.
+literal `.` markup, frozen direct decimal or comma grouping such as `1.2.3`,
+`1{.}2`, and `1{,}2`, raw unbraced comma and frozen spacing markup, and other
+arbitrary expansion interactions beyond the documented controls remain outside
+the documented subset. Native MathML spacing and glyph metrics can vary by
+browser and installed math fonts.
 
 ## Feature checks
 

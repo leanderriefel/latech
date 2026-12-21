@@ -751,6 +751,51 @@ expectMath(String.raw`\frac{1{2}}{3}`,
   "<mfrac><mrow><mn>12</mn></mrow><mrow><mn>3</mn></mrow></mfrac>");
 expectMath(String.raw`\sqrt{1{2}}`, "<msqrt><mrow><mn>12</mn></mrow></msqrt>");
 expectMath(String.raw`\arraystretch1`, "<mn>1</mn><mn>1</mn>");
+// Direct grouping, punctuation, and spacing markup stays frozen; macro-expanded expressions match KaTeX.
+expectMath(String.raw`1.2.3`, "<mn>1.2</mn><mn>.3</mn>");
+expectMath(String.raw`1{.}2`,
+  '<mn>1</mn><mrow><mo lspace="0" rspace="0">.</mo></mrow><mn>2</mn>');
+expectMath(String.raw`1{,}2`, "<mn>1</mn><mrow><mo>,</mo></mrow><mn>2</mn>");
+expectMath(String.raw`1,2`, "<mn>1</mn><mo>,</mo><mn>2</mn>");
+expectMath(String.raw`\def\a{}\a 1.2.3`, "<mn>1.2.3</mn>");
+expectMath(String.raw`\def\a{1.2.3}\a`, "<mn>1.2.3</mn>");
+expectMath(String.raw`\def\a{1}\a{.}2`, "<mn>1.2</mn>");
+expectMath(String.raw`\def\a{.}\a 2`, "<mn>.2</mn>");
+expectMath(String.raw`\def\a{1}\a.`, "<mn>1.</mn>");
+expectMath(String.raw`\def\a{}\a 1.2{3}4`, "<mn>1.234</mn>");
+expectMath(String.raw`\def\a{}\a \mathbf{1.2}3`, '<mn mathvariant="bold">1.23</mn>');
+expectMath(String.raw`\def\a{}\a 1.2.3^2`, "<msup><mn>1.2.3</mn><mn>2</mn></msup>");
+expectMath(String.raw`\def\a{}\a ..2`, '<mi mathvariant="normal">.</mi><mn>.2</mn>');
+expectMath(String.raw`\def\a{}\a 1..2`, "<mn>1..2</mn>");
+expectMath(String.raw`\def\a{}\a .{.2}`, "<mn>..2</mn>");
+expectMath(String.raw`\def\a{}\a ..2^3`,
+  '<mi mathvariant="normal">.</mi><msup><mn>.2</mn><mn>3</mn></msup>');
+expectMath(String.raw`\def\a{}\a ..{.2}^2`,
+  '<mi mathvariant="normal">.</mi><msup><mn>..2</mn><mn>2</mn></msup>');
+expectMath(String.raw`\def\a{}\a 1{,}2`, "<mn>1,2</mn>");
+expectMath(String.raw`\def\a{1}\a{,}2`, "<mn>1,2</mn>");
+expectMath(String.raw`\def\a{}\a 1{,}2{,}3`, "<mn>1,2,3</mn>");
+expectMath(String.raw`\def\a{}\a 1\mathopen{,}2`, "<mn>1,2</mn>");
+expectMath(String.raw`\def\a{}\a 1\mathclose{,}2`, "<mn>1,2</mn>");
+expectMath(String.raw`\def\a{}\a 1\mathrel{,}2`,
+  '<mn>1</mn><mo separator="true">,</mo><mn>2</mn>');
+expectMath(String.raw`\def\a{}\a 1\mathrm{,}2`,
+  "<mn>1</mn><mrow><mo>,</mo></mrow><mn>2</mn>");
+expectMath(String.raw`\def\a{}\a \mathpunct{,}`,
+  '<mo separator="true" lspace="0em" rspace="0.17em">,</mo>');
+expectMath(String.raw`\def\a{}\a 1\mathord{.}2`, "<mn>1.2</mn>");
+expectMath(String.raw`\def\a{}\a 1\mathrel{.}2`,
+  '<mn>1</mn><mo mathvariant="normal">.</mo><mn>2</mn>');
+expectMath(String.raw`\def\a{}\a 1\operatorname{.}2`,
+  '<mn>1</mn><mi mathvariant="normal" style="margin-inline-start:0.166667em">.</mi>' +
+  '<mo lspace="0" rspace="0.166667em">\u2061</mo><mn>2</mn>');
+expectMath(String.raw`\def\a{}\a 1\not{2}3`, "<mn>1</mn><mn>2\u03383</mn>");
+expectMath(String.raw`\def\a{}\a .{2}^2`, "<msup><mn>.2</mn><mn>2</mn></msup>");
+expectMath(String.raw`\def\a{}\a 1.{2}^2`, "<msup><mn>1.2</mn><mn>2</mn></msup>");
+expectMath("\\def\\a{}\\a 1%c\n.2", "<mn>1.2</mn>");
+expectMath("\\def\\a{}\\a 1.%c\r\n2", "<mn>1.2</mn>");
+expectMath(String.raw`\def\a{}\a \href{x}{.}2`, "<mn>.2</mn>", { trust: true });
+expectMath(String.raw`\def\a{}\a .\href{x}{.2}`, '<mn href="x">..2</mn>', { trust: true });
 expectError(String.raw`\frac{\let x}{2}`, "Expected }", 16);
 expectError(String.raw`\sqrt{\let x}`, "Expected }", 13);
 expectError(String.raw`\boxed{\let x}`, "Expected }", 14);
@@ -11209,6 +11254,119 @@ const macroExpandedTrustedDotRenderParityCases = [];
   ]) macroExpandedTrustedDotRenderParityCases.push(source);
 }
 
+const macroExpandedGroupingRenderParityCases = [];
+{
+  const definitions = [
+    "\\def\\a{}", "\\def\\a{.}", "\\def\\a{,}", "\\def\\a{x}",
+    "\\def\\a{1}", "\\def\\a{2}", "\\def\\a{1.2.3}", "\\def\\a{.5}",
+    "\\gdef\\a{.}", "\\edef\\a{1.2.3}", "\\newcommand{\\a}{1{,}2}",
+    "\\def\\a{\\char46}", "\\def\\a{\\char44}", "\\let\\a=\\relax",
+  ];
+  const contexts = [
+    "1.2.3", "1.", ".5", "..2", "1..2", "1...2", ".1.2", "12.34.56",
+    "1.2.3^2", "1.2^3", ".^2", "._2", "1{}2", "1{}.2",
+    "1{2}3", "1.2{3}4", "1{.}2", "1{,}2", "1{,}2{,}3", "1{.}2.3", "1.2{.}3",
+    "1{{.}}2", "1{{,}}2", "1{}{.}2", "1{}{,}2", "1,.2", ". 2", ".2 3",
+    "1 . 2", "1 .2", "1. 2", "1{.} 2", "1 {.}2",
+    "1%c\n.2", "1%c\n2", "1.2%c\n.3", "1%c\n{.}2", "1%c\n{,}2", "1%c\r\n.2",
+    "1\\mathopen{.}2", "1\\mathclose{.}2", "1\\mathbin{.}2", "1\\mathrel{.}2",
+    "1\\mathpunct{.}2", "1\\mathord{.}2", "1\\mathinner{.}2", "1\\mathrm{.}2",
+    "1\\mathbf{.}2", "1\\text{.}2", "1\\mathchoice{.}{.}{.}{.}2", "1\\operatorname{.}2",
+    "1\\operatorname*{.}2", "1\\operatornamewithlimits{.}2", "1\\operatorname{1}2",
+    "1\\mathopen{,}2", "1\\mathclose{,}2", "1\\mathbin{,}2", "1\\mathrel{,}2",
+    "1\\mathpunct{,}2", "1\\mathord{,}2", "1\\mathinner{,}2", "1\\mathrm{,}2",
+    "1\\mathbf{,}2", "1\\text{,}2", "1\\mathchoice{,}{,}{,}{,}2", "1\\operatorname{,}2",
+    "1\\mathopen{,}", "\\mathopen{,}2",
+    "1{.}^2", "1.{2}^2", ".{2}^2", ".{.2}", "..2^3", "1.{.}_2",
+    ".{.2}^2", "..{.2}^2", ".{2}3", "1.{.}2", "1..2^3", ".{.{.2}}^2",
+    "{{.}}{2}^2", ".{2.1}", ".{1.2}", "..{.2}",
+    "\\frac{1{.}2}{3}", "\\sqrt{1{.}2}", "\\sqrt[1{.}2]{x}", "\\hat{1{.}2}",
+    "\\boxed{1{.}2}", "\\textcolor{red}{1{.}2}", "\\begin{matrix}1{.}2&1{,}2\\end{matrix}",
+    "\\a 1.2.3", "\\a .2", "\\a 1.", "1\\a.2", "1\\a{.}2", "1\\a{2}3",
+    "\\a 1{,}2", "1\\a{,}2", "\\a.\\a", "\\a,\\a", "\\a 1\\a", "1\\a 2",
+    "\\a.", "\\a,", ".\\a", ",\\a", "1\\a.\\a 2", "1\\a{.}2\\a", "\\a 1.2.3\\a",
+  ];
+  for (const definition of definitions) {
+    for (const context of contexts) {
+      macroExpandedGroupingRenderParityCases.push(definition + " " + context);
+    }
+  }
+  for (const source of [
+    "\\let\\z=\\relax 1\\,{.}2", "\\let\\z=\\relax 1{.}\\,2",
+    "\\let\\z=\\relax 1\\,{,}2", "\\let\\z=\\relax 1{,}\\,2",
+    "\\let\\z=\\relax 1\\!{.}2", "\\let\\z=\\relax 1{.}\\!2",
+    "\\let\\z=\\relax 1\\quad{.}2", "\\let\\z=\\relax 1{.}\\quad2",
+    "\\let\\z=\\relax 1\\relax.2", "\\let\\z=\\relax 1\\relax{.}2",
+    "\\let\\z=\\relax 1{.}\\relax2", "\\let\\z=\\relax 1.\\relax2",
+    "\\let\\z=\\relax 1.2\\relax.3",
+    "\\let\\z=\\relax \\mathbf{1.2.3}", "\\let\\z=\\relax \\mathbf{1.2}3",
+    "\\let\\z=\\relax 1\\mathrm{,}2", "\\let\\z=\\relax 1\\mathrm{.}2",
+    "\\let\\z=\\relax 1\\mathopen{{,}}2", "\\let\\z=\\relax 1\\mathopen{{.}}2",
+    "\\let\\z=\\relax 1\\mathclose{{,}}2", "\\let\\z=\\relax 1\\mathinner{{,}}2",
+    "\\let\\z=\\relax 1\\mathord{{,}}2", "\\let\\z=\\relax 1\\mathbin{{,}}2",
+    "\\let\\z=\\relax 1\\not{2}3", "\\let\\z=\\relax \\not{2}3",
+    "\\let\\z=\\relax 1\\not{2}.3", "\\let\\z=\\relax 1\\not{2}{3}",
+    "\\let\\z=\\relax 1\\not{2}3.4", "\\let\\z=\\relax \\not\\not{2}3",
+    "\\let\\z=\\relax 1\\not{.}2", "\\let\\z=\\relax 1\\not{x}2",
+    "\\let\\z=\\relax 1\\char46 2", "\\let\\z=\\relax 1\\@char{46}2",
+    "\\let\\z=\\relax 1\\@char{44}2", "\\let\\z=\\relax 1{\\char46}2",
+    "\\let\\z=\\relax 1{\\@char{46}}2", "\\let\\z=\\relax 1{\\@char{44}}2",
+    "\\let\\z=\\relax \\char46 2", "\\let\\z=\\relax .\\char46 2",
+    "\\let\\z=\\relax ..\\char46 2",
+    "\\let\\z=\\relax 1{.}.2", "\\let\\z=\\relax 1,..2",
+    "\\let\\z=\\relax ,..2", "\\let\\z=\\relax 1{{,}}.2",
+    "\\let\\z=\\relax 1{.}.2^3", "\\let\\z=\\relax 1,.2^3",
+    "\\let\\z=\\relax \\frac{1.2.3}{4,!}", "\\let\\z=\\relax \\sqrt{1.2.3}",
+    "\\let\\z=\\relax \\sqrt[1.2.3]{4}", "\\let\\z=\\relax x^{1.2.3}",
+    "\\let\\z=\\relax x_{1.2.3}", "\\let\\z=\\relax \\hat{1.2.3}",
+    "\\let\\z=\\relax \\boxed{1.2.3}", "\\let\\z=\\relax \\left(1.2.3\\right)",
+    "\\let\\z=\\relax \\left.1.2.3\\right|",
+    "\\let\\z=\\relax \\text{a $1.2.3$ b}", "\\let\\z=\\relax \\text{a $1{,}2$ b}",
+    "\\let\\z=\\relax \\text{a $1{.}2$ b}", "\\let\\z=\\relax \\textbf{a $1.2.3$ b}",
+    "\\let\\z=\\relax \\begin{matrix}1.2.3&4{,}5\\\\6{,}7&8\\end{matrix}",
+    "\\let\\z=\\relax \\begin{array}{|c|c|}1.2.3&1{,}2\\end{array}",
+    "\\let\\z=\\relax \\begin{cases}1{.}2&3{,}4\\end{cases}",
+    "\\let\\z=\\relax \\genfrac{(}{)}{}{}{1.2.3}{4{,}5}",
+    "\\def\\v#1{#1}\\v 1.2.3", "\\def\\v#1{#1}\\v{1{.}2}",
+    "\\def\\v#1{#1}\\v 1{,}2", "\\def\\v#1{#1^2}\\v{.}",
+    "\\def\\v{.}\\v ^2", "\\def\\v{.}\\v _1", "\\def\\v{1.2.3}\\v^2",
+    "\\def\\v{1.2.3}\\v_2", "\\def\\v{.}\\v 2", "\\def\\v{1}\\v{.}2",
+    "\\def\\a{1}\\def\\b{.}\\a\\b 2", "\\def\\a{1}\\def\\b{2}\\a.\\b",
+    "\\def\\a{1}\\def\\b{2}\\a,\\b", "\\def\\a{1}\\def\\b{2}\\a{\\b}",
+    "\\let\\a=1\\a.2",
+  ]) macroExpandedGroupingRenderParityCases.push(source);
+}
+
+const macroExpandedTrustedGroupingRenderParityCases = [];
+{
+  const definitions = [
+    "\\def\\a{}", "\\def\\a{.}", "\\def\\a{1}", "\\edef\\a{1.2.3}",
+    "\\let\\a=\\relax", "\\def\\v{\\href}\\def\\a{\\v}",
+  ];
+  const contexts = [
+    "\\href{x}{.}2", "\\href{x}{1.2.3}", ".\\href{x}{.2}",
+    "\\href{x}{1{,}2}3", "\\htmlClass{c}{1.2.3}", "\\html@mathml{x}{1.2.3}",
+    "\\text{\\href{x}{.}2}", "\\text{\\htmlClass{c}{1.2.3}}",
+    "1\\includegraphics{a}.png2", "\\includegraphics{a}.png2",
+  ];
+  for (const definition of definitions) {
+    for (const context of contexts) {
+      macroExpandedTrustedGroupingRenderParityCases.push(definition + " " + context);
+    }
+  }
+  for (const source of [
+    "\\def\\a{}\\a \\href{x}{.}2",
+    "\\def\\a{}\\a .\\href{x}{.2}",
+    "\\def\\a{}\\a \\href{x}{1.2.3}",
+    "\\def\\a{}\\a .\\href{x}{.2}3",
+    "\\def\\a{}\\a \\html@mathml{x}{1.2.3}2",
+    "\\def\\a{}\\a \\htmlClass{c}{1.2.3}",
+    "\\let\\z=\\relax 1\\href{x}{.}2",
+    "\\let\\z=\\relax .\\href{x}{.2}",
+    "\\let\\z=\\relax \\html@mathml{x}{1.2.3}",
+  ]) macroExpandedTrustedGroupingRenderParityCases.push(source);
+}
+
 trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParityCases,
   ...rawUrlExpansionParityCases, ...rawUrlSpacingMacroParityCases,
   ...carriageReturnCommentRenderParityCases,
@@ -11218,6 +11376,7 @@ trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParity
   ...urlAdjacentMtextRenderParityCases, ...unbracedUrlArgumentRenderParityCases,
   ...unbracedIncludeGraphicsAliasRenderParityCases,
   ...macroExpandedTrustedDotRenderParityCases,
+  ...macroExpandedTrustedGroupingRenderParityCases,
   ...trustBoundaryRenderParityCases, ...punctuationParityCases);
 errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases,
   ...unicodeScriptErrorParityCases, ...textVerbErrorParityCases,
@@ -11364,6 +11523,7 @@ const parityCases = [
   ...macroSizeStackRenderParityCases,
   ...unbracedSizeSpacingRenderParityCases,
   ...macroExpandedDotRenderParityCases,
+  ...macroExpandedGroupingRenderParityCases,
   String.raw`\text{a \textbf{b} c}`,
   String.raw`\textbf{a \textit{b} c}`,
   String.raw`\text{a \textnormal{b} c}`,
