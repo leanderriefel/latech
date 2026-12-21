@@ -92,6 +92,7 @@ pub struct Entry {
     pub type_is_defined: bool,
     pub(crate) scan_order: usize,
     fields: HashMap<Vec<u8>, Value>,
+    field_order: Vec<Vec<u8>>,
 }
 
 impl Entry {
@@ -104,6 +105,10 @@ impl Entry {
         self.fields
             .iter()
             .map(|(name, value)| (name.as_slice(), value))
+    }
+
+    pub(crate) fn field_order(&self) -> &[Vec<u8>] {
+        &self.field_order
     }
 }
 
@@ -614,12 +619,12 @@ impl<'a> DatabaseReader<'a> {
         if name == CROSSREF && self.selection.wildcard_at.is_none() {
             self.selection.crossref(&value)?;
         }
-        self.selection.slots[index]
+        let entry = self.selection.slots[index]
             .entry
             .as_mut()
-            .expect("selected entry")
-            .fields
-            .insert(name, value);
+            .expect("selected entry");
+        entry.fields.insert(name.clone(), value);
+        entry.field_order.push(name);
         Ok(())
     }
 
@@ -704,6 +709,11 @@ impl<'a> DatabaseReader<'a> {
                 .as_mut()
                 .expect("entry with cross-reference");
             child.fields.insert(CROSSREF.to_vec(), canonical);
+            child.field_order.push(CROSSREF.to_vec());
+            let mut inherited_names: Vec<_> =
+                inherited.iter().map(|(name, _)| name.clone()).collect();
+            inherited_names.sort();
+            child.field_order.extend(inherited_names);
             child.fields.extend(inherited);
         }
         Ok(())
@@ -872,6 +882,7 @@ impl Selection {
             type_is_defined,
             scan_order,
             fields: HashMap::new(),
+            field_order: Vec::new(),
         });
         if self.wildcard_at.is_some_and(|at| index >= at) {
             self.wildcard_entries.push(index);

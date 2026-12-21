@@ -27,7 +27,7 @@ use crate::{
 
 use control::{BcfControl, DataList, DataListFilter, SortPass, SourceMap};
 use expression::{Regex, expand_field_captures, fixed_equal, split_fixed_list};
-use names::{NameList, parse_name_list};
+use names::{NameList, finalize_name_list, parse_name_piece, split_name_pieces};
 
 pub const MAX_BCF_BYTES: usize = 16 * 1024 * 1024;
 
@@ -408,85 +408,26 @@ pub fn prepare_job(
         let mut pending: Vec<PendingMapEntry> = Vec::with_capacity(data.entries.len());
         let mut created_keys: HashSet<String> = HashSet::new();
         let mut generated_total: usize = 0;
+        let mut dependency_pending: Vec<PendingMapEntry> = Vec::new();
         for (scan_index, entry) in data.entries.iter().enumerate() {
-            let key = String::from_utf8_lossy(&entry.key).into_owned();
-            let folded = key.to_ascii_lowercase();
-            let mut entry_type = String::from_utf8_lossy(&entry.entry_type).to_ascii_lowercase();
-            let mut fields: BTreeMap<String, String> = BTreeMap::new();
-            for (name, value) in entry.iter_fields() {
-                let name = String::from_utf8_lossy(name).to_ascii_lowercase();
-                let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
-                fields.insert(name, value);
-            }
-            let location = entry.location.clone();
-            let citation_state = MapCitationState {
-                cited: info.cited.contains(&folded),
-                explicit_nocite: info.nocited.get(&folded).copied().unwrap_or(false),
-                allkeys_nocite: info.wildcard && info.wildcard_nocite,
-            };
-            let mapped = apply_source_maps(
+            map_raw_entry(
                 &control,
-                MapEntryInput {
-                    section,
-                    entry_key: &key,
-                    datasource: &entry.location.path,
-                    citation: citation_state,
-                },
+                info,
+                section,
                 &mut map_uniq,
-                &mut entry_type,
-                &mut fields,
                 &mut reporter,
-                &location,
+                entry,
+                scan_index,
+                false,
+                &mut generated_total,
+                &mut created_keys,
+                &mut pending,
+                &mut dependency_pending,
             );
-            if mapped.dropped {
-                if !info.wildcard && info.cite_order.contains_key(&folded) {
-                    reporter.warning(
-                        location.clone(),
-                        format!(
-                            "Entry with key '{key}' in section '{section}' is cited and found but not created (likely due to sourcemap)"
-                        ),
-                    );
-                }
-                continue;
-            }
-            pending.push(PendingMapEntry {
-                key,
-                entry_type,
-                fields,
-                location: location.clone(),
-                generated: false,
-                entry_nocite: false,
-                original_scan_index: scan_index,
-                original_scan_order: entry.scan_order,
-                generated_rank: 0,
-            });
-            for generated in mapped.generated {
-                let folded_generated = generated.key.to_ascii_lowercase();
-                created_keys.insert(folded_generated.clone());
-                let included = generated.nocite
-                    || info.cite_order.contains_key(&folded_generated)
-                    || info.wildcard;
-                if !included {
-                    continue;
-                }
-                let rank = generated_total;
-                generated_total += 1;
-                pending.push(PendingMapEntry {
-                    key: generated.key,
-                    entry_type: generated.entry_type,
-                    fields: generated.fields,
-                    location: location.clone(),
-                    generated: true,
-                    entry_nocite: generated.nocite,
-                    original_scan_index: scan_index,
-                    original_scan_order: 0,
-                    generated_rank: rank,
-                });
-            }
         }
 
-        let mut entry_keys = raw_entry_keys;
-        entry_keys.extend(created_keys);
+        let mut entry_keys = raw_entry_keys.clone();
+        entry_keys.extend(created_keys.iter().cloned());
         let mut missing = Vec::new();
         let mut missing_seen = HashSet::new();
         for cite in &info.explicit {
@@ -503,52 +444,210 @@ pub fn prepare_job(
         missing.sort();
 
         let original_count = data.entries.len();
-        let mut entries = Vec::with_capacity(pending.len());
-        for pending in pending {
-            let PendingMapEntry {
+        let mut resolving: Vec<ResolvingEntry> = Vec::with_capacity(pending.len());
+        for pending_entry in pending.drain(..) {
+            resolving.push(parse_pending_entry(
+                &control,
+                section,
+                pending_entry,
+                &mut reporter,
+            ));
+        }
+        for pending_entry in dependency_pending.drain(..) {
+            resolving.push(parse_pending_entry(
+                &control,
+                section,
+                pending_entry,
+                &mut reporter,
+            ));
+        }
+
+        let mut known_keys: HashSet<String> = raw_entry_keys;
+        known_keys.extend(created_keys.iter().cloned());
+        let mut missing_dependencies: HashSet<String> = HashSet::new();
+        loop {
+            let mut needed: Vec<String> = Vec::new();
+            let mut needed_seen: HashSet<String> = HashSet::new();
+            for entry in &resolving {
+                for xref in &entry.xdata_refs {
+                    let folded = xref.source_key.to_ascii_lowercase();
+                    if !known_keys.contains(&folded) && needed_seen.insert(folded) {
+                        needed.push(xref.source_key.clone());
+                    }
+                }
+            }
+            if needed.is_empty() {
+                break;
+            }
+            for key in &needed {
+                known_keys.insert(key.to_ascii_lowercase());
+            }
+            let references: Vec<Reference> = needed
+                .iter()
+                .map(|key| Reference {
+                    name: key.as_bytes().to_vec(),
+                    location: main.location(0, 0),
+                })
+                .collect();
+            let dep_read = read_biblatex_databases(
+                &main,
+                datasource_refs,
+                &references,
+                None,
+                &schema,
+                &mut resolve,
+            );
+            for diagnostic in dep_read.diagnostics {
+                if diagnostic.severity == Severity::Warning
+                    && diagnostic.message.starts_with("no bibliography entry for")
+                {
+                    continue;
+                }
+                reporter.record(diagnostic);
+            }
+            let Some(dep_data) = dep_read.data else {
+                return finish_without_bbl(reporter, &main_location);
+            };
+            if reporter.errors > 0 {
+                return finish_without_bbl(reporter, &main_location);
+            }
+            let mut found_keys: HashSet<String> = HashSet::new();
+            let mut dep_output_pending: Vec<PendingMapEntry> = Vec::new();
+            let mut dep_only_pending: Vec<PendingMapEntry> = Vec::new();
+            for (scan_index, entry) in dep_data.entries.iter().enumerate() {
+                found_keys.insert(String::from_utf8_lossy(&entry.key).to_ascii_lowercase());
+                map_raw_entry(
+                    &control,
+                    info,
+                    section,
+                    &mut map_uniq,
+                    &mut reporter,
+                    entry,
+                    scan_index,
+                    true,
+                    &mut generated_total,
+                    &mut created_keys,
+                    &mut dep_output_pending,
+                    &mut dep_only_pending,
+                );
+            }
+            for key in &needed {
+                if !found_keys.contains(&key.to_ascii_lowercase()) {
+                    missing_dependencies.insert(key.to_ascii_lowercase());
+                }
+            }
+            for key in &found_keys {
+                known_keys.insert(key.clone());
+            }
+            for key in &created_keys {
+                known_keys.insert(key.clone());
+            }
+            for pending_entry in dep_output_pending.drain(..) {
+                resolving.push(parse_pending_entry(
+                    &control,
+                    section,
+                    pending_entry,
+                    &mut reporter,
+                ));
+            }
+            for pending_entry in dep_only_pending.drain(..) {
+                resolving.push(parse_pending_entry(
+                    &control,
+                    section,
+                    pending_entry,
+                    &mut reporter,
+                ));
+            }
+        }
+
+        if !missing_dependencies.is_empty() {
+            for entry in &mut resolving {
+                let Some(raw) = entry.fields.get("xdata").cloned() else {
+                    continue;
+                };
+                let keys: Vec<String> = raw
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|key| !key.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                let mut removed = false;
+                let mut warned: HashSet<String> = HashSet::new();
+                for key in &keys {
+                    let folded = key.to_ascii_lowercase();
+                    if missing_dependencies.contains(&folded) {
+                        if warned.insert(folded) {
+                            let message = format!(
+                                "I didn't find a database entry for xdata entry '{key}' in entry '{}' - ignoring (section {section})",
+                                entry.key
+                            );
+                            reporter.warning(entry.location.clone(), message);
+                        }
+                        removed = true;
+                    }
+                }
+                if removed {
+                    let kept: Vec<&str> = keys
+                        .iter()
+                        .filter(|key| !missing_dependencies.contains(&key.to_ascii_lowercase()))
+                        .map(String::as_str)
+                        .collect();
+                    entry.fields.insert("xdata".to_owned(), kept.join(", "));
+                }
+            }
+        }
+
+        let mut key_index: HashMap<String, usize> = HashMap::new();
+        for (index, entry) in resolving.iter().enumerate() {
+            key_index
+                .entry(entry.key.to_ascii_lowercase())
+                .or_insert(index);
+        }
+        let mut resolved: HashSet<usize> = HashSet::new();
+        let mut inheritance_edges: Vec<(String, String)> = Vec::new();
+        for index in 0..resolving.len() {
+            if resolving[index].entry_type == "xdata" {
+                continue;
+            }
+            if resolve_xdata_entry(
+                index,
+                &mut resolving,
+                &key_index,
+                &mut resolved,
+                &mut inheritance_edges,
+                &control,
+                section,
+                &mut reporter,
+            )
+            .is_err()
+            {
+                return finish_without_bbl(reporter, &main_location);
+            }
+        }
+
+        let mut entries = Vec::with_capacity(resolving.len());
+        for resolving_entry in resolving {
+            let ResolvingEntry {
                 key,
                 entry_type,
-                mut fields,
-                location,
+                fields,
+                mut names,
+                lists,
+                warnings,
+                location: _location,
                 generated,
                 entry_nocite,
                 original_scan_index,
                 original_scan_order,
                 generated_rank,
-            } = pending;
-            let folded = key.to_ascii_lowercase();
-            parse_dates(&mut fields, &mut reporter, &location);
-            let mut parsed_names = BTreeMap::new();
-            let mut parsed_lists = BTreeMap::new();
-            let name_fields: Vec<String> = control
-                .fields
-                .values()
-                .filter(|spec| spec.fieldtype == "list" && spec.datatype == "name")
-                .map(|spec| spec.name.clone())
-                .collect();
-            for name_field in &name_fields {
-                if let Some(raw) = fields.get(name_field).cloned() {
-                    let list = parse_name_list(&raw);
-                    if !list.is_empty() {
-                        parsed_names.insert(name_field.clone(), list);
-                    }
-                    fields.remove(name_field);
-                }
+                dependency_only,
+                ..
+            } = resolving_entry;
+            if dependency_only || control.skip_output_types.contains(&entry_type) {
+                continue;
             }
-            let list_fields: Vec<String> = control
-                .fields
-                .values()
-                .filter(|spec| spec.fieldtype == "list" && spec.datatype != "name")
-                .map(|spec| spec.name.clone())
-                .collect();
-            for list_field in &list_fields {
-                if let Some(raw) = fields.get(list_field).cloned() {
-                    let items = split_list_items(&raw);
-                    if !items.is_empty() {
-                        parsed_lists.insert(list_field.clone(), items);
-                    }
-                    fields.remove(list_field);
-                }
+            for list in names.values_mut() {
+                names::recompute_name_list(list);
             }
             let labelname_source = [
                 "shortauthor",
@@ -558,7 +657,7 @@ pub fn prepare_job(
                 "translator",
             ]
             .into_iter()
-            .find(|name| parsed_names.get(*name).is_some_and(|list| !list.is_empty()))
+            .find(|name| names.get(*name).is_some_and(|list| !list.is_empty()))
             .map(str::to_owned);
             let labeltitle_source = ["shorttitle", "title", "maintitle"]
                 .into_iter()
@@ -567,7 +666,7 @@ pub fn prepare_job(
             let sortinit = compute_sortinit(
                 labelname_source.as_deref(),
                 labeltitle_source.as_deref(),
-                &parsed_names,
+                &names,
                 &fields,
                 &key,
             );
@@ -575,6 +674,7 @@ pub fn prepare_job(
                 Some(value) => format_range(value),
                 None => (None, None),
             };
+            let folded = key.to_ascii_lowercase();
             const UNCITED_GENERATED_ORDER: u32 = 2_000_000_000;
             let (order, intorder) = if info.wildcard {
                 let allkeys_order = info.wildcard_order.unwrap_or(0);
@@ -616,8 +716,8 @@ pub fn prepare_job(
                 key,
                 entry_type,
                 fields,
-                names: parsed_names,
-                lists: parsed_lists,
+                names,
+                lists,
                 labelname_source,
                 labeltitle_source,
                 sortinit,
@@ -627,6 +727,7 @@ pub fn prepare_job(
                 intorder,
                 scan_index,
                 nocite: is_nocited,
+                warnings,
             });
         }
 
@@ -864,12 +965,98 @@ struct PendingMapEntry {
     key: String,
     entry_type: String,
     fields: BTreeMap<String, String>,
+    field_order: Vec<String>,
     location: Location,
     generated: bool,
     entry_nocite: bool,
     original_scan_index: usize,
     original_scan_order: usize,
     generated_rank: usize,
+    dependency_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum XdataPosition {
+    All,
+    One(usize),
+}
+
+#[derive(Debug, Clone)]
+enum XdataKind {
+    Whole,
+    Granular {
+        source_field: String,
+        position: XdataPosition,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct XdataRef {
+    target_field: String,
+    target_position: Option<usize>,
+    source_key: String,
+    kind: XdataKind,
+}
+
+#[derive(Debug)]
+struct ResolvingEntry {
+    key: String,
+    entry_type: String,
+    fields: BTreeMap<String, String>,
+    names: BTreeMap<String, NameList>,
+    lists: BTreeMap<String, Vec<String>>,
+    xdata_refs: Vec<XdataRef>,
+    warnings: Vec<String>,
+    location: Location,
+    generated: bool,
+    entry_nocite: bool,
+    original_scan_index: usize,
+    original_scan_order: usize,
+    generated_rank: usize,
+    dependency_only: bool,
+}
+
+enum XdataMarker {
+    None,
+    Malformed,
+    Valid {
+        key: String,
+        field: String,
+        position: XdataPosition,
+    },
+}
+
+fn parse_xdata_marker(raw: &str) -> XdataMarker {
+    let trimmed = raw.trim();
+    let Some(prefix) = trimmed.get(..6) else {
+        return XdataMarker::None;
+    };
+    if !prefix.eq_ignore_ascii_case("xdata=") {
+        return XdataMarker::None;
+    }
+    let rest = &trimmed[6..];
+    if rest.is_empty() || rest.chars().any(char::is_whitespace) {
+        return XdataMarker::None;
+    }
+    let parts: Vec<&str> = rest.split('-').collect();
+    if parts.len() < 2 || parts.len() > 3 || parts[0].is_empty() || parts[1].is_empty() {
+        return XdataMarker::Malformed;
+    }
+    let position = match parts.get(2) {
+        None => XdataPosition::All,
+        Some(text) if !text.is_empty() && text.chars().all(|ch| ch.is_ascii_digit()) => {
+            match text.parse::<usize>() {
+                Ok(number) => XdataPosition::One(number),
+                Err(_) => return XdataMarker::Malformed,
+            }
+        }
+        Some(_) => return XdataMarker::Malformed,
+    };
+    XdataMarker::Valid {
+        key: parts[0].to_owned(),
+        field: parts[1].to_owned(),
+        position,
+    }
 }
 
 #[derive(Default)]
@@ -1382,6 +1569,594 @@ fn apply_source_maps(
     }
 }
 
+fn push_entry_warning(
+    warnings: &mut Vec<String>,
+    reporter: &mut Reporter,
+    location: &Location,
+    message: String,
+) {
+    reporter.warning(location.clone(), message.clone());
+    warnings.push(message);
+}
+
+fn entry_warning(
+    index: usize,
+    entries: &mut [ResolvingEntry],
+    reporter: &mut Reporter,
+    message: String,
+) {
+    let location = entries[index].location.clone();
+    reporter.warning(location, message.clone());
+    entries[index].warnings.push(message);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn map_raw_entry(
+    control: &BcfControl,
+    info: &SectionCitations,
+    section: usize,
+    map_uniq: &mut MapUniqState,
+    reporter: &mut Reporter,
+    entry: &crate::bibtex::Entry,
+    scan_index: usize,
+    dependency_only: bool,
+    generated_total: &mut usize,
+    created_keys: &mut HashSet<String>,
+    output: &mut Vec<PendingMapEntry>,
+    deps: &mut Vec<PendingMapEntry>,
+) {
+    let key = String::from_utf8_lossy(&entry.key).into_owned();
+    let folded = key.to_ascii_lowercase();
+    let mut entry_type = String::from_utf8_lossy(&entry.entry_type).to_ascii_lowercase();
+    let mut remaining: HashMap<Vec<u8>, String> = entry
+        .iter_fields()
+        .map(|(name, value)| {
+            (
+                name.to_vec(),
+                String::from_utf8_lossy(value.as_bytes()).into_owned(),
+            )
+        })
+        .collect();
+    let mut fields: BTreeMap<String, String> = BTreeMap::new();
+    let mut field_order: Vec<String> = Vec::new();
+    for name in entry.field_order() {
+        let folded_name = String::from_utf8_lossy(name).to_ascii_lowercase();
+        if let Some(value) = remaining.remove(name.as_slice()) {
+            fields.insert(folded_name.clone(), value);
+            field_order.push(folded_name);
+        }
+    }
+    let mut leftovers: Vec<(Vec<u8>, String)> = remaining.into_iter().collect();
+    leftovers.sort_by(|left, right| left.0.cmp(&right.0));
+    for (name, value) in leftovers {
+        let folded_name = String::from_utf8_lossy(&name).to_ascii_lowercase();
+        if !fields.contains_key(&folded_name) {
+            fields.insert(folded_name.clone(), value);
+            field_order.push(folded_name);
+        }
+    }
+    let location = entry.location.clone();
+    let citation_state = MapCitationState {
+        cited: info.cited.contains(&folded),
+        explicit_nocite: info.nocited.get(&folded).copied().unwrap_or(false),
+        allkeys_nocite: info.wildcard && info.wildcard_nocite,
+    };
+    let mapped = apply_source_maps(
+        control,
+        MapEntryInput {
+            section,
+            entry_key: &key,
+            datasource: &entry.location.path,
+            citation: citation_state,
+        },
+        map_uniq,
+        &mut entry_type,
+        &mut fields,
+        reporter,
+        &location,
+    );
+    if mapped.dropped {
+        if !info.wildcard && (info.cite_order.contains_key(&folded) || dependency_only) {
+            reporter.warning(
+                location.clone(),
+                format!(
+                    "Entry with key '{key}' in section '{section}' is cited and found but not created (likely due to sourcemap)"
+                ),
+            );
+        }
+        return;
+    }
+    let pending = PendingMapEntry {
+        key,
+        entry_type,
+        fields,
+        field_order,
+        location: location.clone(),
+        generated: false,
+        entry_nocite: false,
+        original_scan_index: scan_index,
+        original_scan_order: entry.scan_order,
+        generated_rank: 0,
+        dependency_only,
+    };
+    if dependency_only {
+        deps.push(pending);
+    } else {
+        output.push(pending);
+    }
+    for generated in mapped.generated {
+        let folded_generated = generated.key.to_ascii_lowercase();
+        created_keys.insert(folded_generated.clone());
+        let included =
+            generated.nocite || info.cite_order.contains_key(&folded_generated) || info.wildcard;
+        if !included {
+            continue;
+        }
+        let rank = *generated_total;
+        *generated_total += 1;
+        let field_order = generated.fields.keys().cloned().collect();
+        let pending = PendingMapEntry {
+            key: generated.key,
+            entry_type: generated.entry_type,
+            fields: generated.fields,
+            field_order,
+            location: location.clone(),
+            generated: true,
+            entry_nocite: generated.nocite,
+            original_scan_index: scan_index,
+            original_scan_order: 0,
+            generated_rank: rank,
+            dependency_only: false,
+        };
+        output.push(pending);
+    }
+}
+
+fn parse_pending_entry(
+    control: &BcfControl,
+    section: usize,
+    pending: PendingMapEntry,
+    reporter: &mut Reporter,
+) -> ResolvingEntry {
+    let PendingMapEntry {
+        key,
+        entry_type,
+        mut fields,
+        field_order,
+        location,
+        generated,
+        entry_nocite,
+        original_scan_index,
+        original_scan_order,
+        generated_rank,
+        dependency_only,
+    } = pending;
+    parse_dates(&mut fields, reporter, &location);
+    let mut names: BTreeMap<String, NameList> = BTreeMap::new();
+    let mut lists: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut xdata_refs: Vec<XdataRef> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut ordered: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for name in field_order {
+        if fields.contains_key(&name) && seen.insert(name.clone()) {
+            ordered.push(name);
+        }
+    }
+    for name in fields.keys() {
+        if seen.insert(name.clone()) {
+            ordered.push(name.clone());
+        }
+    }
+    for field in ordered {
+        let Some(raw) = fields.get(&field).cloned() else {
+            continue;
+        };
+        if field == "xdata" {
+            for source_key in raw
+                .split(',')
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .map(str::to_owned)
+            {
+                xdata_refs.push(XdataRef {
+                    target_field: "xdata".to_owned(),
+                    target_position: None,
+                    source_key,
+                    kind: XdataKind::Whole,
+                });
+            }
+            continue;
+        }
+        let Some(spec) = control.fields.get(&field) else {
+            continue;
+        };
+        if spec.fieldtype == "list" && spec.datatype == "name" {
+            let mut parsed = Vec::new();
+            let mut more = false;
+            let pieces = split_name_pieces(&raw);
+            for (index, piece) in pieces.into_iter().enumerate() {
+                let piece = piece.trim();
+                match parse_xdata_marker(piece) {
+                    XdataMarker::Valid {
+                        key: source_key,
+                        field: source_field,
+                        position,
+                    } => {
+                        xdata_refs.push(XdataRef {
+                            target_field: field.clone(),
+                            target_position: Some(index + 1),
+                            source_key,
+                            kind: XdataKind::Granular {
+                                source_field,
+                                position,
+                            },
+                        });
+                        parsed.push(names::Name {
+                            hash: names::hash_hex(b""),
+                            ..Default::default()
+                        });
+                    }
+                    XdataMarker::Malformed => {
+                        let message = format!(
+                            "{entry_type} entry '{key}' has XDATA reference from field '{field}' that contains no source field (section {section})"
+                        );
+                        push_entry_warning(&mut warnings, reporter, &location, message);
+                        if piece.eq_ignore_ascii_case("others") {
+                            more = true;
+                        } else if let Some(name) = parse_name_piece(piece) {
+                            parsed.push(name);
+                        }
+                    }
+                    XdataMarker::None => {
+                        if piece.eq_ignore_ascii_case("others") {
+                            more = true;
+                        } else if let Some(name) = parse_name_piece(piece) {
+                            parsed.push(name);
+                        }
+                    }
+                }
+            }
+            let list = finalize_name_list(parsed, more);
+            if !list.is_empty() {
+                names.insert(field.clone(), list);
+            }
+            fields.remove(&field);
+        } else if spec.fieldtype == "list" {
+            let mut items = split_list_items(&raw);
+            for (index, item) in items.iter().enumerate() {
+                match parse_xdata_marker(item) {
+                    XdataMarker::Valid {
+                        key: source_key,
+                        field: source_field,
+                        position,
+                    } => {
+                        xdata_refs.push(XdataRef {
+                            target_field: field.clone(),
+                            target_position: Some(index + 1),
+                            source_key,
+                            kind: XdataKind::Granular {
+                                source_field,
+                                position,
+                            },
+                        });
+                    }
+                    XdataMarker::Malformed => {
+                        let message = format!(
+                            "{entry_type} entry '{key}' has XDATA reference from field '{field}' that contains no source field (section {section})"
+                        );
+                        push_entry_warning(&mut warnings, reporter, &location, message);
+                    }
+                    XdataMarker::None => {}
+                }
+            }
+            if !items.is_empty() {
+                lists.insert(field.clone(), std::mem::take(&mut items));
+            }
+            fields.remove(&field);
+        } else if spec.fieldtype == "field" && spec.format != "xsv" && spec.datatype != "date" {
+            match parse_xdata_marker(&raw) {
+                XdataMarker::Valid {
+                    key: source_key,
+                    field: source_field,
+                    position,
+                } => {
+                    xdata_refs.push(XdataRef {
+                        target_field: field.clone(),
+                        target_position: None,
+                        source_key,
+                        kind: XdataKind::Granular {
+                            source_field,
+                            position,
+                        },
+                    });
+                }
+                XdataMarker::Malformed => {
+                    let message = format!(
+                        "{entry_type} entry '{key}' has XDATA reference from field '{field}' that contains no source field (section {section})"
+                    );
+                    push_entry_warning(&mut warnings, reporter, &location, message);
+                }
+                XdataMarker::None => {}
+            }
+        }
+    }
+    ResolvingEntry {
+        key,
+        entry_type,
+        fields,
+        names,
+        lists,
+        xdata_refs,
+        warnings,
+        location,
+        generated,
+        entry_nocite,
+        original_scan_index,
+        original_scan_order,
+        generated_rank,
+        dependency_only,
+    }
+}
+
+fn has_inheritance_path(edges: &[(String, String)], from: &str, to: &str) -> bool {
+    let mut stack = vec![from.to_owned()];
+    let mut seen: HashSet<String> = HashSet::new();
+    while let Some(current) = stack.pop() {
+        for (source, target) in edges {
+            if source == &current {
+                if target == to {
+                    return true;
+                }
+                if seen.insert(target.clone()) {
+                    stack.push(target.clone());
+                }
+            }
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_xdata_entry(
+    index: usize,
+    entries: &mut [ResolvingEntry],
+    key_index: &HashMap<String, usize>,
+    resolved: &mut HashSet<usize>,
+    inheritance_edges: &mut Vec<(String, String)>,
+    control: &BcfControl,
+    section: usize,
+    reporter: &mut Reporter,
+) -> Result<(), ()> {
+    if resolved.contains(&index) {
+        return Ok(());
+    }
+    resolved.insert(index);
+    let refs = entries[index].xdata_refs.clone();
+    let target_key = entries[index].key.clone();
+    let target_type = entries[index].entry_type.clone();
+    for xref in refs {
+        let source_folded = xref.source_key.to_ascii_lowercase();
+        let Some(&source_idx) = key_index.get(&source_folded) else {
+            let message = format!(
+                "{target_type} entry '{target_key}' references XDATA entry '{}' which does not exist, not resolving (section {section})",
+                xref.source_key
+            );
+            entry_warning(index, entries, reporter, message);
+            continue;
+        };
+        let source_type = entries[source_idx].entry_type.clone();
+        if source_type != "xdata" {
+            let message = format!(
+                "{target_type} entry '{target_key}' references XDATA entry '{}' which is not an XDATA entry, not resolving (section {section})",
+                xref.source_key
+            );
+            entry_warning(index, entries, reporter, message);
+            continue;
+        }
+        let source_key = entries[source_idx].key.clone();
+        inheritance_edges.push((source_key.clone(), target_key.clone()));
+        if has_inheritance_path(inheritance_edges, &target_key, &source_key) {
+            let span = entries[index].location.span;
+            reporter.error(
+                (span.start, span.end),
+                format!(
+                    "Circular XDATA inheritance between '{}'<->'{target_key}'",
+                    xref.source_key
+                ),
+            );
+            return Err(());
+        }
+        resolve_xdata_entry(
+            source_idx,
+            entries,
+            key_index,
+            resolved,
+            inheritance_edges,
+            control,
+            section,
+            reporter,
+        )?;
+        apply_xdata_ref(
+            index, source_idx, &xref, entries, control, section, reporter,
+        );
+    }
+    Ok(())
+}
+
+fn apply_xdata_ref(
+    target_idx: usize,
+    source_idx: usize,
+    xref: &XdataRef,
+    entries: &mut [ResolvingEntry],
+    control: &BcfControl,
+    section: usize,
+    reporter: &mut Reporter,
+) {
+    match &xref.kind {
+        XdataKind::Whole => {
+            let source_fields = entries[source_idx].fields.clone();
+            let source_names = entries[source_idx].names.clone();
+            let source_lists = entries[source_idx].lists.clone();
+            let target = &mut entries[target_idx];
+            for (field, value) in source_fields {
+                if field == "ids" || field.ends_with("dateera") || value.is_empty() {
+                    continue;
+                }
+                target.fields.insert(field, value);
+            }
+            for (name, list) in source_names {
+                target.names.insert(name, list);
+            }
+            for (name, list) in source_lists {
+                target.lists.insert(name, list);
+            }
+        }
+        XdataKind::Granular {
+            source_field,
+            position,
+        } => {
+            let target_field = xref.target_field.clone();
+            let source_field = source_field.clone();
+            let target_type = entries[target_idx].entry_type.clone();
+            let target_key = entries[target_idx].key.clone();
+            let source_key = xref.source_key.clone();
+            let target_spec = control.fields.get(&target_field);
+            let source_spec = control.fields.get(&source_field);
+            let types_match = matches!(
+                (target_spec, source_spec),
+                (Some(target), Some(source))
+                    if target.fieldtype == source.fieldtype && target.datatype == source.datatype
+            );
+            if !types_match {
+                let message = format!(
+                    "Field '{target_field}' in {target_type} entry '{target_key}' which xdata references field '{source_field}' in entry '{source_key}' are not the same types, not resolving (section {section})"
+                );
+                entry_warning(target_idx, entries, reporter, message);
+                return;
+            }
+            let target_spec = target_spec.expect("matched field spec");
+            let is_name_list = target_spec.fieldtype == "list" && target_spec.datatype == "name";
+            let is_list = target_spec.fieldtype == "list" && !is_name_list;
+            if is_name_list {
+                let Some(source_list) = entries[source_idx].names.get(&source_field).cloned()
+                else {
+                    let message = format!(
+                        "Field '{target_field}' in {target_type} entry '{target_key}' references XDATA field '{source_field}' in entry '{source_key}' and this field does not exist, not resolving (section {section})"
+                    );
+                    entry_warning(target_idx, entries, reporter, message);
+                    return;
+                };
+                let target_position = xref.target_position.unwrap_or(1).max(1);
+                let target_index = target_position - 1;
+                match position {
+                    XdataPosition::All => {
+                        let source_names = source_list.names.clone();
+                        let target_list = entries[target_idx]
+                            .names
+                            .entry(target_field.clone())
+                            .or_default();
+                        if target_index <= target_list.names.len() {
+                            if target_index < target_list.names.len() {
+                                let end = target_index + 1;
+                                target_list.names.splice(target_index..end, source_names);
+                            } else {
+                                target_list.names.extend(source_names);
+                            }
+                        }
+                        names::recompute_name_list(target_list);
+                    }
+                    XdataPosition::One(number) => {
+                        let source_index = if *number == 0 { 0 } else { *number - 1 };
+                        let Some(source_name) = source_list.names.get(source_index) else {
+                            let message = format!(
+                                "Field '{target_field}' in {target_type} entry '{target_key}' references field '{source_field}' position {number} in entry '{source_key}' and this position does not exist, not resolving (section {section})"
+                            );
+                            entry_warning(target_idx, entries, reporter, message);
+                            return;
+                        };
+                        let target_list = entries[target_idx]
+                            .names
+                            .entry(target_field.clone())
+                            .or_default();
+                        let replacement = source_name.clone();
+                        if target_index < target_list.names.len() {
+                            target_list.names[target_index] = replacement;
+                        } else {
+                            target_list.names.push(replacement);
+                        }
+                        names::recompute_name_list(target_list);
+                    }
+                }
+            } else if is_list {
+                let Some(source_items) = entries[source_idx].lists.get(&source_field).cloned()
+                else {
+                    let message = format!(
+                        "Field '{target_field}' in {target_type} entry '{target_key}' references XDATA field '{source_field}' in entry '{source_key}' and this field does not exist, not resolving (section {section})"
+                    );
+                    entry_warning(target_idx, entries, reporter, message);
+                    return;
+                };
+                let target_position = xref.target_position.unwrap_or(1).max(1);
+                let target_index = target_position - 1;
+                match position {
+                    XdataPosition::All => {
+                        let target_list = entries[target_idx]
+                            .lists
+                            .entry(target_field.clone())
+                            .or_default();
+                        if target_index <= target_list.len() {
+                            if target_index < target_list.len() {
+                                target_list.splice(target_index..target_index + 1, source_items);
+                            } else {
+                                target_list.extend(source_items);
+                            }
+                        }
+                    }
+                    XdataPosition::One(number) => {
+                        let source_index = if *number == 0 {
+                            source_items.len().checked_sub(1)
+                        } else {
+                            Some(*number - 1)
+                        };
+                        let Some(source_index) =
+                            source_index.filter(|index| *index < source_items.len())
+                        else {
+                            let message = format!(
+                                "Field '{target_field}' in {target_type} entry '{target_key}' references field '{source_field}' position {number} in entry '{source_key}' and this position does not exist, not resolving (section {section})"
+                            );
+                            entry_warning(target_idx, entries, reporter, message);
+                            return;
+                        };
+                        let replacement = source_items[source_index].clone();
+                        let target_list = entries[target_idx]
+                            .lists
+                            .entry(target_field.clone())
+                            .or_default();
+                        if target_index < target_list.len() {
+                            target_list[target_index] = replacement;
+                        } else {
+                            target_list.push(replacement);
+                        }
+                    }
+                }
+            } else {
+                match entries[source_idx].fields.get(&source_field).cloned() {
+                    Some(value) if !value.is_empty() => {
+                        entries[target_idx].fields.insert(target_field, value);
+                    }
+                    _ => {
+                        let message = format!(
+                            "Field '{target_field}' in {target_type} entry '{target_key}' references XDATA field '{source_field}' in entry '{source_key}' and this field does not exist, not resolving (section {section})"
+                        );
+                        entry_warning(target_idx, entries, reporter, message);
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn parse_dates(
     fields: &mut BTreeMap<String, String>,
     reporter: &mut Reporter,
@@ -1588,6 +2363,7 @@ struct EntryData {
     intorder: u32,
     scan_index: usize,
     nocite: bool,
+    warnings: Vec<String>,
 }
 
 fn compute_sortinit(
@@ -1974,7 +2750,7 @@ fn render_entry(out: &mut String, control: &BcfControl, entry: &EntryData) {
                 }
             }
             if parts.is_empty() {
-                out.push_str("           {}}%\n");
+                out.push_str("}}%\n");
             }
         }
         out.push_str("      }\n");
@@ -2088,6 +2864,11 @@ fn render_entry(out: &mut String, control: &BcfControl, entry: &EntryData) {
     if let Some(keywords) = entry.fields.get("keywords") {
         out.push_str("      \\keyw{");
         out.push_str(&split_keywords(keywords).join(","));
+        out.push_str("}\n");
+    }
+    for warning in &entry.warnings {
+        out.push_str("      \\warn{\\item ");
+        out.push_str(warning);
         out.push_str("}\n");
     }
     out.push_str("    \\endentry\n");
@@ -2282,6 +3063,20 @@ mod tests {
         )
     }
 
+    fn with_xdata_datamodel(control: &str) -> String {
+        control
+            .replacen(
+                "<bcf:entrytype>thesis</bcf:entrytype>",
+                "<bcf:entrytype>thesis</bcf:entrytype>\n      <bcf:entrytype skip_output=\"true\">xdata</bcf:entrytype>",
+                1,
+            )
+            .replacen(
+                "<bcf:field fieldtype=\"field\" datatype=\"literal\">note</bcf:field>",
+                "<bcf:field fieldtype=\"field\" datatype=\"literal\">note</bcf:field>\n      <bcf:field fieldtype=\"field\" format=\"xsv\" datatype=\"entrykey\" skip_output=\"true\">xdata</bcf:field>\n      <bcf:field fieldtype=\"field\" format=\"xsv\" datatype=\"keyword\">keywords</bcf:field>",
+                1,
+            )
+    }
+
     fn datalist_block<'a>(bbl: &'a str, name: &str) -> Option<&'a str> {
         let start = bbl
             .find(&format!("\\datalist[list]{{{name}}}"))
@@ -2304,6 +3099,19 @@ mod tests {
         }
         keys.sort();
         keys
+    }
+
+    fn entry_slice<'a>(bbl: &'a str, key: &str) -> &'a str {
+        let marker = format!("\\entry{{{key}}}");
+        let start = bbl
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing {key}: {bbl}"));
+        let rest = &bbl[start..];
+        let end = rest[marker.len()..]
+            .find("\n    \\entry{")
+            .map(|offset| marker.len() + offset + 1)
+            .unwrap_or(rest.len());
+        &rest[..end]
     }
 
     fn section_bbl(bbl: &str, section: usize) -> &str {
@@ -3312,5 +4120,220 @@ mod tests {
                 .expect("filter is ignored so the list stays")
                 .contains("\\entry{book1}{book}")
         );
+    }
+    #[test]
+    fn xdata_whole_nested_granular_and_skip_output() {
+        let section = format!(
+            "{}\n{}\n{}\n{}",
+            cite(1, 1, "child"),
+            cite(2, 2, "gran"),
+            cite(3, 3, "extra"),
+            cite(4, 4, "other")
+        );
+        let control = with_xdata_datamodel(&bcf("nty", &section));
+        let bib = r#"
+@xdata{base,
+  publisher = {Base Press and Other Press},
+  location = {Base City},
+  date = {2001-02-03},
+  url = {https://example.com/base},
+  pages = {10--20},
+  keywords = {alpha, beta}
+}
+@xdata{extra,
+  xdata = {base},
+  author = {Ada Lovelace and Grace Hopper},
+  publisher = {Shared Press},
+  journal = {Journal of Tests},
+  note = {Shared Note},
+  title = {Shared Title}
+}
+@book{child,
+  xdata = {extra},
+  title = {Child Book},
+  location = {Child City},
+  year = {2024}
+}
+@book{gran,
+  author = {xdata=extra-author-2},
+  publisher = {xdata=extra-publisher},
+  title = {xdata=extra-title},
+  year = {2020}
+}
+@book{other,
+  author = {Alan Turing},
+  title = {Other Book},
+  publisher = {Own Press},
+  year = {1952}
+}
+"#;
+        let job = run(&control, &[("refs.bib", bib)]);
+        assert_eq!(job.status, JobStatus::Success);
+        assert!(job.diagnostics.is_empty(), "{:?}", job.diagnostics);
+        let bbl = text(&job);
+        assert!(!bbl.contains("\\entry{extra}{xdata}"), "{bbl}");
+        assert!(!bbl.contains("\\entry{base}{xdata}"), "{bbl}");
+        assert!(!bbl.contains("\\field{xdata}"), "{bbl}");
+        let child = entry_slice(&bbl, "child");
+        assert!(child.contains("\\name{author}{2}{}{%"), "{child}");
+        assert!(child.contains("family={Lovelace}"), "{child}");
+        assert!(child.contains("family={Hopper}"), "{child}");
+        assert!(child.contains("\\list{publisher}{2}{%"), "{child}");
+        assert!(child.contains("{Base Press}%"), "{child}");
+        assert!(child.contains("{Other Press}%"), "{child}");
+        assert!(
+            child.contains("\\list{location}{1}{%\n        {Base City}%"),
+            "{child}"
+        );
+        assert!(child.contains("\\field{note}{Shared Note}"), "{child}");
+        assert!(child.contains("\\field{title}{Shared Title}"), "{child}");
+        assert!(
+            child.contains("\\field{journaltitle}{Journal of Tests}"),
+            "{child}"
+        );
+        assert!(child.contains("\\field{day}{3}"), "{child}");
+        assert!(child.contains("\\field{month}{2}"), "{child}");
+        assert!(child.contains("\\field{year}{2001}"), "{child}");
+        assert!(!child.contains("\\field{dateera}"), "{child}");
+        assert!(child.contains("\\range{pages}{11}"), "{child}");
+        assert!(child.contains("\\verb https://example.com/base"), "{child}");
+        assert!(child.contains("\\keyw{alpha,beta}"), "{child}");
+        let gran = entry_slice(&bbl, "gran");
+        assert!(gran.contains("\\name{author}{1}{}{%"), "{gran}");
+        assert!(gran.contains("family={Hopper}"), "{gran}");
+        assert!(!gran.contains("family={Lovelace}"), "{gran}");
+        assert!(gran.contains("\\list{publisher}{2}{%"), "{gran}");
+        assert!(gran.contains("{Base Press}%"), "{gran}");
+        assert!(gran.contains("{Other Press}%"), "{gran}");
+        assert!(gran.contains("\\field{title}{Shared Title}"), "{gran}");
+        assert!(gran.contains("\\field{year}{2020}"), "{gran}");
+    }
+
+    #[test]
+    fn xdata_warnings_missing_fields_and_cycles() {
+        let section = cite(1, 1, "child");
+        let control = with_xdata_datamodel(&bcf("nty", &section));
+        let bib = r#"
+@xdata{common,
+  author = {Ada Lovelace and Grace Hopper},
+  publisher = {Shared Press},
+  title = {Common Title}
+}
+@xdata{solo, author = {Zed Zulu}}
+@book{notx, title = {Not XData}}
+@book{child,
+  author = {xdata=solo-author-1 and xdata=common-author-9},
+  title = {xdata=missing-title-1},
+  publisher = {xdata=common-publisher},
+  xdata = {notx,missing},
+  year = {2020}
+}
+"#;
+        let job = run(&control, &[("refs.bib", bib)]);
+        assert_eq!(job.status, JobStatus::Success);
+        let bbl = text(&job);
+        let child = entry_slice(&bbl, "child");
+        assert!(child.contains("\\name{author}{2}{}{%"), "{child}");
+        assert!(child.contains("family={Zulu}"), "{child}");
+        assert!(child.contains("given={Zed}"), "{child}");
+        assert!(
+            child.contains("\\list{publisher}{1}{%\n        {Shared Press}%"),
+            "{child}"
+        );
+        assert!(
+            child.contains("\\field{title}{xdata=missing-title-1}"),
+            "{child}"
+        );
+        assert!(child.contains("\\field{year}{2020}"), "{child}");
+        assert!(
+            child.contains(
+                "\\warn{\\item Field 'author' in book entry 'child' references field 'author' position 9 in entry 'common' and this position does not exist, not resolving (section 0)}"
+            ),
+            "{child}"
+        );
+        assert_eq!(child.matches("\\warn{\\item ").count(), 4, "{child}");
+        assert!(
+            child.contains(
+                "\\warn{\\item book entry 'child' references XDATA entry 'notx' which is not an XDATA entry, not resolving (section 0)}"
+            ),
+            "{child}"
+        );
+        assert!(
+            child.contains(
+                "\\warn{\\item book entry 'child' references XDATA entry 'missing' which does not exist, not resolving (section 0)}"
+            ),
+            "{child}"
+        );
+        assert!(
+            job.diagnostics.iter().any(|diagnostic| diagnostic
+                .message
+                .contains("I didn't find a database entry for xdata entry 'missing' in entry 'child' - ignoring")),
+            "{:?}",
+            job.diagnostics
+        );
+        assert!(
+            job.diagnostics.iter().any(|diagnostic| diagnostic
+                .message
+                .contains("references XDATA entry 'notx' which is not an XDATA entry")),
+            "{:?}",
+            job.diagnostics
+        );
+        assert!(
+            job.diagnostics.iter().any(|diagnostic| diagnostic
+                .message
+                .contains("position 9 in entry 'common' and this position does not exist")),
+            "{:?}",
+            job.diagnostics
+        );
+        assert_eq!(job.diagnostics.len(), 5, "{:?}", job.diagnostics);
+
+        let cycle_control = with_xdata_datamodel(&bcf("nty", &cite(1, 1, "child")));
+        let cycle_bib = r#"
+@xdata{a, xdata = {b}}
+@xdata{b, xdata = {a}}
+@book{child, title = {Cycle}, xdata = {a}}
+"#;
+        let cycle = run(&cycle_control, &[("refs.bib", cycle_bib)]);
+        assert_eq!(cycle.status, JobStatus::BibliographyError);
+        assert!(cycle.bbl.is_none());
+        assert!(
+            cycle
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.severity == Severity::Error
+                    && diagnostic
+                        .message
+                        .contains("Circular XDATA inheritance between 'a'<->'b'")),
+            "{:?}",
+            cycle.diagnostics
+        );
+    }
+
+    #[test]
+    fn xdata_created_by_source_map_is_fetched() {
+        let maps = r#"    <bcf:maps datatype="bibtex" level="user">
+      <bcf:map>
+        <bcf:map_step map_field_source="entrykey" map_match="^child$" map_final="1"/>
+        <bcf:map_step map_field_set="xdata" map_field_value="mapped"/>
+      </bcf:map>
+    </bcf:maps>"#;
+        let control = with_user_maps(
+            &with_xdata_datamodel(&bcf("nty", &cite(1, 1, "child"))),
+            maps,
+        );
+        let bib = r#"
+@xdata{mapped, publisher = {Mapped Press}, year = {1999}}
+@book{child, author = {Ada Lovelace}, title = {Child Book}, year = {2021}}
+"#;
+        let job = run(&control, &[("refs.bib", bib)]);
+        assert_eq!(job.status, JobStatus::Success);
+        assert!(job.diagnostics.is_empty(), "{:?}", job.diagnostics);
+        let bbl = text(&job);
+        assert!(
+            bbl.contains("\\list{publisher}{1}{%\n        {Mapped Press}%"),
+            "{bbl}"
+        );
+        assert!(bbl.contains("\\field{year}{1999}"), "{bbl}");
+        assert!(!bbl.contains("\\field{xdata}"), "{bbl}");
     }
 }

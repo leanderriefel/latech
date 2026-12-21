@@ -421,6 +421,98 @@ const BIB_FILTERED: &str = r#"@book{tiny,
 }
 "#;
 
+const BCF_XDATA: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<bcf:controlfile version="3.11" bltxversion="3.21">
+  <bcf:sourcemap>
+    <bcf:maps datatype="bibtex" level="driver">
+      <bcf:map>
+        <bcf:map_step map_field_source="journal" map_field_target="journaltitle"/>
+      </bcf:map>
+    </bcf:maps>
+  </bcf:sourcemap>
+  <bcf:datamodel>
+    <bcf:entrytypes>
+      <bcf:entrytype>book</bcf:entrytype>
+      <bcf:entrytype skip_output="true">xdata</bcf:entrytype>
+    </bcf:entrytypes>
+    <bcf:fields>
+      <bcf:field fieldtype="list" datatype="name">author</bcf:field>
+      <bcf:field fieldtype="list" datatype="literal">publisher</bcf:field>
+      <bcf:field fieldtype="list" datatype="literal">location</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">title</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">journal</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">journaltitle</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">note</bcf:field>
+      <bcf:field fieldtype="field" datatype="datepart">year</bcf:field>
+      <bcf:field fieldtype="field" datatype="datepart">month</bcf:field>
+      <bcf:field fieldtype="field" datatype="datepart">day</bcf:field>
+      <bcf:field fieldtype="field" datatype="date">date</bcf:field>
+      <bcf:field fieldtype="field" datatype="range">pages</bcf:field>
+      <bcf:field fieldtype="field" datatype="uri">url</bcf:field>
+      <bcf:field fieldtype="field" format="xsv" datatype="keyword">keywords</bcf:field>
+      <bcf:field fieldtype="field" format="xsv" datatype="entrykey" skip_output="true">xdata</bcf:field>
+    </bcf:fields>
+  </bcf:datamodel>
+  <bcf:bibdata section="0">
+    <bcf:datasource type="file" datatype="bibtex" glob="false">refs.bib</bcf:datasource>
+  </bcf:bibdata>
+  <bcf:section number="0">
+    <bcf:citekey order="1" intorder="1">child</bcf:citekey>
+    <bcf:citekey order="2" intorder="2">gran</bcf:citekey>
+    <bcf:citekey order="3" intorder="3">other</bcf:citekey>
+    <bcf:citekey order="4" intorder="4">extra</bcf:citekey>
+  </bcf:section>
+  <bcf:sortingtemplate name="nty">
+    <bcf:sort order="1"><bcf:sortitem order="1">author</bcf:sortitem></bcf:sort>
+  </bcf:sortingtemplate>
+  <bcf:datalist section="0" name="nty/global//global/global/global"
+    type="entry" sortingtemplatename="nty"></bcf:datalist>
+</bcf:controlfile>
+"#;
+
+const BIB_XDATA: &str = r#"@xdata{base,
+  publisher = {Base Press and Other Press},
+  location = {Base City},
+  date = {2001-02-03},
+  url = {https://example.com/base},
+  pages = {10--20},
+  keywords = {alpha, beta}
+}
+@xdata{extra,
+  xdata = {base},
+  author = {Ada Lovelace and Grace Hopper},
+  publisher = {Shared Press},
+  journal = {Journal of Tests},
+  note = {Shared Note},
+  title = {Shared Title}
+}
+@xdata{shared,
+  author = {Placeholder One and Zoe Zebra},
+  publisher = {Zed Press},
+  title = {Gran Title},
+  note = {Gran Note}
+}
+@book{child,
+  xdata = {extra},
+  title = {Child Book},
+  location = {Child City},
+  year = {2024}
+}
+@book{gran,
+  author = {xdata=shared-author-2},
+  publisher = {xdata=shared-publisher},
+  title = {xdata=shared-title},
+  note = {xdata=shared-note},
+  year = {2020}
+}
+@book{other,
+  author = {Alan Turing},
+  title = {Other Book},
+  publisher = {Own Press},
+  year = {1952}
+}
+"#;
+
 struct Project(PathBuf);
 
 impl Drop for Project {
@@ -762,6 +854,81 @@ fn biber_cli_applies_source_map_entry_creation_and_mapuniq() {
     assert!(cited_new.contains("\\field{year}{1998}"), "{cited_new}");
     assert!(!cited_new.contains("\\true{nocite}"), "{cited_new}");
     assert!(!bbl.contains("\\missing{cited-new}"), "{bbl}");
+    assert!(!blg.contains("WARN -"), "{blg}");
+
+    let second = project.run(&["biber", "main.bcf"]);
+    assert!(second.status.success());
+    assert_eq!(
+        fs::read(project.0.join("main.bbl")).unwrap(),
+        bbl.as_bytes()
+    );
+    assert_eq!(
+        fs::read(project.0.join("main.blg")).unwrap(),
+        blg.as_bytes()
+    );
+}
+
+#[test]
+fn biber_cli_applies_xdata_inheritance() {
+    let project = Project::new();
+    project.write("main.bcf", BCF_XDATA);
+    project.write("refs.bib", BIB_XDATA);
+    let first = project.run(&["biber", "main.bcf"]);
+    let stdout = String::from_utf8_lossy(&first.stdout);
+    let stderr = String::from_utf8_lossy(&first.stderr);
+    assert!(first.status.success(), "{stdout}\n{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+    let bbl = fs::read_to_string(project.0.join("main.bbl")).unwrap();
+    assert!(!bbl.contains("\\entry{extra}{xdata}"), "{bbl}");
+    assert!(!bbl.contains("\\entry{base}{xdata}"), "{bbl}");
+    assert!(!bbl.contains("\\field{xdata}"), "{bbl}");
+    let block = |key: &str| {
+        let marker = format!("\\entry{{{key}}}");
+        let start = bbl
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing entry {key}: {bbl}"));
+        let rest = &bbl[start..];
+        let end = rest[marker.len()..]
+            .find("\n    \\entry{")
+            .map(|offset| marker.len() + offset + 1)
+            .unwrap_or(rest.len());
+        &rest[..end]
+    };
+    let child = block("child");
+    assert!(child.contains("\\name{author}{2}{}{%"), "{child}");
+    assert!(child.contains("family={Lovelace}"), "{child}");
+    assert!(child.contains("family={Hopper}"), "{child}");
+    assert!(child.contains("\\list{publisher}{2}{%"), "{child}");
+    assert!(child.contains("{Base Press}%"), "{child}");
+    assert!(child.contains("{Other Press}%"), "{child}");
+    assert!(
+        child.contains("\\list{location}{1}{%\n        {Base City}%"),
+        "{child}"
+    );
+    assert!(child.contains("\\field{note}{Shared Note}"), "{child}");
+    assert!(child.contains("\\field{title}{Shared Title}"), "{child}");
+    assert!(
+        child.contains("\\field{journaltitle}{Journal of Tests}"),
+        "{child}"
+    );
+    assert!(child.contains("\\field{day}{3}"), "{child}");
+    assert!(child.contains("\\field{month}{2}"), "{child}");
+    assert!(child.contains("\\field{year}{2001}"), "{child}");
+    assert!(!child.contains("\\field{dateera}"), "{child}");
+    assert!(child.contains("\\range{pages}{11}"), "{child}");
+    assert!(child.contains("\\verb https://example.com/base"), "{child}");
+    assert!(child.contains("\\keyw{alpha,beta}"), "{child}");
+    let gran = block("gran");
+    assert!(gran.contains("\\name{author}{1}{}{%"), "{gran}");
+    assert!(gran.contains("family={Zebra}"), "{gran}");
+    assert!(!gran.contains("family={Placeholder}"), "{gran}");
+    assert!(
+        gran.contains("\\list{publisher}{1}{%\n        {Zed Press}%"),
+        "{gran}"
+    );
+    assert!(gran.contains("\\field{title}{Gran Title}"), "{gran}");
+    assert!(gran.contains("\\field{note}{Gran Note}"), "{gran}");
+    let blg = fs::read_to_string(project.0.join("main.blg")).unwrap();
     assert!(!blg.contains("WARN -"), "{blg}");
 
     let second = project.run(&["biber", "main.bcf"]);

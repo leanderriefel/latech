@@ -10,6 +10,7 @@ pub(super) struct FieldSpec {
     pub name: String,
     pub fieldtype: String,
     pub datatype: String,
+    pub format: String,
     pub skip_output: bool,
 }
 
@@ -178,6 +179,7 @@ pub(super) struct BcfControl {
     pub fields: HashMap<String, FieldSpec>,
     pub datafield_sets: HashMap<String, Vec<String>>,
     pub entry_types: HashSet<String>,
+    pub skip_output_types: HashSet<String>,
     pub maps: Vec<SourceMap>,
     pub datasources: Vec<DataSource>,
     pub citekeys: Vec<Citekey>,
@@ -259,12 +261,16 @@ pub(super) fn parse(root: &Node) -> Parsed {
     let mut fields = HashMap::new();
     let mut field_order = Vec::new();
     let mut entry_types = HashSet::new();
+    let mut skip_output_types = HashSet::new();
     let datamodel = root.child("datamodel");
     if let Some(datamodel) = datamodel {
         if let Some(entrytypes) = datamodel.child("entrytypes") {
             for entry in entrytypes.children_named("entrytype") {
                 let name = entry.text.trim().to_ascii_lowercase();
                 if !name.is_empty() {
+                    if matches!(entry.attr("skip_output"), Some("1") | Some("true")) {
+                        skip_output_types.insert(name.clone());
+                    }
                     entry_types.insert(name);
                 }
             }
@@ -279,6 +285,7 @@ pub(super) fn parse(root: &Node) -> Parsed {
                     name: name.clone(),
                     fieldtype: field.attr("fieldtype").unwrap_or("field").to_owned(),
                     datatype: field.attr("datatype").unwrap_or("literal").to_owned(),
+                    format: field.attr("format").unwrap_or("default").to_owned(),
                     skip_output: field.attr("skip_output") == Some("true"),
                 };
                 if !fields.contains_key(&name) {
@@ -626,6 +633,7 @@ pub(super) fn parse(root: &Node) -> Parsed {
             fields,
             datafield_sets,
             entry_types,
+            skip_output_types,
             maps,
             datasources,
             citekeys,

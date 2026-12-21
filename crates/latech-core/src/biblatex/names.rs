@@ -26,23 +26,20 @@ impl NameList {
     }
 }
 
-pub(super) fn parse_name_list(raw: &str) -> NameList {
-    let mut names = Vec::new();
-    let mut more = false;
-    for piece in split_and(raw) {
-        let piece = piece.trim();
-        if piece.is_empty() {
-            continue;
-        }
-        if piece.eq_ignore_ascii_case("others") {
-            more = true;
-            continue;
-        }
-        let name = parse_name(piece);
-        if !name.family.is_empty() || !name.given.is_empty() || !name.prefix.is_empty() {
-            names.push(name);
-        }
+pub(super) fn split_name_pieces(raw: &str) -> Vec<String> {
+    split_and(raw)
+}
+
+pub(super) fn parse_name_piece(piece: &str) -> Option<Name> {
+    let piece = piece.trim();
+    if piece.is_empty() {
+        return None;
     }
+    let name = parse_name(piece);
+    (!name.family.is_empty() || !name.given.is_empty() || !name.prefix.is_empty()).then_some(name)
+}
+
+pub(super) fn finalize_name_list(names: Vec<Name>, more: bool) -> NameList {
     let mut key = String::new();
     for name in &names {
         key.push_str(&name.family);
@@ -59,6 +56,11 @@ pub(super) fn parse_name_list(raw: &str) -> NameList {
     }
     let hash = hash_hex(key.as_bytes());
     NameList { names, more, hash }
+}
+
+pub(super) fn recompute_name_list(list: &mut NameList) {
+    let names = std::mem::take(&mut list.names);
+    *list = finalize_name_list(names, list.more);
 }
 
 fn parse_name(raw: &str) -> Name {
