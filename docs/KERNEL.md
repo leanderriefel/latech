@@ -986,7 +986,8 @@ executing deferred writes. This requires explicit direction controls.
 Automatic Unicode bidi resolution and contextual shaping remain open in the
 source TeX engine. The separate native article profile applies bounded
 canonical combining-class ordering of accepted U+0300–036F marks followed by
-default-script GSUB `liga` ligature substitution, horizontal GPOS `kern` pair
+default-feature GSUB substitutions (single, multiple, alternate, ligature and
+contextual/chaining), horizontal GPOS `kern` pair
 positioning and GPOS `mark`/`mkmk` mark-to-base and mark-to-mark attachment; see
 [article text](ARTICLE.md#documents-and-text).
 

@@ -2,13 +2,14 @@
 //!
 //! Canonical combining-class ordering runs before horizontal GPOS PairPos
 //! `xPlacement`/`xAdvance` values and GPOS MarkBasePos/MarkMarkPos anchor
-//! attachments. GSUB `liga` ligature substitution (LigatureSubst format 1)
-//! runs before GPOS; the `kern` feature uses PairPos formats 1 and 2, and the
-//! `mark`/`mkmk` features use MarkBasePos and MarkMarkPos format 1. Script
-//! selection uses the default language system for the first strong script in
-//! a word. Other GSUB features and lookups, single/multiple/contextual
-//! substitutions, cursive attachment, vertical positioning, language-specific
-//! LangSys records and bidi reordering remain separate work.
+//! attachments. GSUB default-feature lookups run before GPOS: single, multiple,
+//! alternate, ligature, contextual and chaining-contextual substitutions
+//! (including extension lookup type 7) use the first strong script's default
+//! language system. The `kern` feature uses PairPos formats 1 and 2, and the
+//! `mark`/`mkmk` features use MarkBasePos and MarkMarkPos format 1. Other GPOS
+//! features and lookups, nonzero lookup flags, cursive attachment, vertical
+//! positioning, language-specific LangSys records and bidi reordering remain
+//! separate work.
 
 use crate::{Font, Glyph};
 
@@ -20,6 +21,15 @@ const MAX_MARK_ANCHORS: usize = 1_000_000;
 const MAX_LIGATURE_RULES: usize = 65_536;
 const MAX_LIGATURE_COMPONENTS: usize = 32;
 const MAX_LIGATURE_SOURCE_BYTES: usize = 64;
+const MAX_SUBSTITUTION_RULES: usize = 65_536;
+const MAX_MULTIPLE_GLYPHS: usize = 32;
+const MAX_ALTERNATE_GLYPHS: usize = 64;
+const MAX_CONTEXT_GLYPHS: usize = 32;
+const MAX_CONTEXT_RECORDS: usize = 64;
+const MAX_CONTEXT_DEPTH: u8 = 8;
+const GSUB_DEFAULT_FEATURES: [[u8; 4]; 7] = [
+    *b"ccmp", *b"locl", *b"rlig", *b"liga", *b"clig", *b"calt", *b"rclt",
+];
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ShapedGlyph {
@@ -56,7 +66,7 @@ pub(crate) struct KernData {
 #[derive(Debug, Default)]
 pub(crate) struct GsubData {
     scripts: Vec<ScriptLookups>,
-    lookups: Vec<Option<LigatureLookup>>,
+    lookups: Vec<Option<GsubLookup>>,
 }
 
 #[derive(Debug)]
@@ -96,7 +106,7 @@ impl GsubData {
         lookups_for(&self.scripts, tag)
     }
 
-    fn lookup(&self, index: u16) -> Option<&LigatureLookup> {
+    fn lookup(&self, index: u16) -> Option<&GsubLookup> {
         self.lookups.get(usize::from(index))?.as_ref()
     }
 }
@@ -110,8 +120,36 @@ fn lookups_for(scripts: &[ScriptLookups], tag: [u8; 4]) -> Option<&[u16]> {
 }
 
 #[derive(Debug)]
-struct LigatureLookup {
-    subtables: Vec<LigatureSubtable>,
+struct GsubLookup {
+    subtables: Vec<GsubSubtable>,
+}
+
+#[derive(Debug)]
+enum GsubSubtable {
+    Single(SingleSubtable),
+    Multiple(MultipleSubtable),
+    Alternate(AlternateSubtable),
+    Ligature(LigatureSubtable),
+    Contextual(ContextualSubtable),
+    Chaining(ChainingSubtable),
+}
+
+#[derive(Debug)]
+struct SingleSubtable {
+    coverage: Coverage,
+    substitutes: Vec<u16>,
+}
+
+#[derive(Debug)]
+struct MultipleSubtable {
+    coverage: Coverage,
+    sequences: Vec<Vec<u16>>,
+}
+
+#[derive(Debug)]
+struct AlternateSubtable {
+    coverage: Coverage,
+    alternates: Vec<Vec<u16>>,
 }
 
 #[derive(Debug)]
@@ -125,6 +163,79 @@ struct LigatureRule {
     output: u16,
     /// Following component glyphs; the first component comes from coverage.
     components: Vec<u16>,
+}
+
+#[derive(Debug)]
+struct ContextualSubtable {
+    kind: ContextualKind,
+}
+
+#[derive(Debug)]
+enum ContextualKind {
+    Format1 {
+        coverage: Coverage,
+        sets: Vec<Vec<ContextRule>>,
+    },
+    Format2 {
+        coverage: Coverage,
+        classes: ClassDef,
+        sets: Vec<Option<Vec<ContextRule>>>,
+        set_count: u16,
+    },
+    Format3 {
+        input: Vec<Coverage>,
+        records: Vec<LookupRecord>,
+    },
+}
+
+#[derive(Debug)]
+struct ChainingSubtable {
+    kind: ChainingKind,
+}
+
+#[derive(Debug)]
+enum ChainingKind {
+    Format1 {
+        coverage: Coverage,
+        sets: Vec<Vec<ChainRule>>,
+    },
+    Format2 {
+        coverage: Coverage,
+        backtrack_classes: ClassDef,
+        input_classes: ClassDef,
+        lookahead_classes: ClassDef,
+        sets: Vec<Option<Vec<ChainRule>>>,
+        set_count: u16,
+    },
+    Format3 {
+        backtrack: Vec<Coverage>,
+        input: Vec<Coverage>,
+        lookahead: Vec<Coverage>,
+        records: Vec<LookupRecord>,
+    },
+}
+
+#[derive(Debug)]
+struct ContextRule {
+    /// Glyph IDs (format 1) or class IDs (format 2) after the first input glyph.
+    input: Vec<u16>,
+    records: Vec<LookupRecord>,
+}
+
+#[derive(Debug)]
+struct ChainRule {
+    /// Stored closest-preceding glyph first, as in the OpenType table.
+    backtrack: Vec<u16>,
+    /// Glyph IDs (format 1) or class IDs (format 2) after the first input glyph.
+    input: Vec<u16>,
+    lookahead: Vec<u16>,
+    records: Vec<LookupRecord>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LookupRecord {
+    sequence_index: u16,
+    lookup_index: u16,
 }
 
 #[derive(Debug)]
@@ -215,6 +326,19 @@ impl Coverage {
                 let position = ranges.partition_point(|&(start, _, _)| start <= glyph);
                 let &(start, end, index) = ranges.get(position.checked_sub(1)?)?;
                 (glyph <= end).then(|| usize::from(index) + usize::from(glyph - start))
+            }
+        }
+    }
+
+    fn glyphs(&self) -> Vec<u16> {
+        match self {
+            Self::Glyphs(glyphs) => glyphs.clone(),
+            Self::Ranges(ranges) => {
+                let mut glyphs = Vec::new();
+                for &(start, end, _) in ranges {
+                    glyphs.extend(start..=end);
+                }
+                glyphs
             }
         }
     }
@@ -791,7 +915,563 @@ fn parse_ligature_subtable(
     Some(LigatureSubtable { coverage, sets })
 }
 
-fn parse_gsub_lookup(data: &[u8], offset: usize, glyph_count: u16) -> Option<LigatureLookup> {
+fn parse_lookup_records(data: &[u8], offset: usize, count: u16) -> Option<Vec<LookupRecord>> {
+    let count = usize::from(count);
+    if count > MAX_CONTEXT_RECORDS {
+        return None;
+    }
+    let bytes_len = count.checked_mul(4)?;
+    let bytes = data.get(offset..add(offset, bytes_len)?)?;
+    let mut records = Vec::with_capacity(count);
+    for chunk in bytes.chunks_exact(4) {
+        records.push(LookupRecord {
+            sequence_index: u16::from_be_bytes([chunk[0], chunk[1]]),
+            lookup_index: u16::from_be_bytes([chunk[2], chunk[3]]),
+        });
+    }
+    Some(records)
+}
+
+fn parse_u16_sequence(
+    data: &[u8],
+    offset: usize,
+    count: u16,
+    value_limit: Option<u16>,
+) -> Option<(Vec<u16>, usize)> {
+    let count = usize::from(count);
+    if count > MAX_CONTEXT_GLYPHS {
+        return None;
+    }
+    let bytes_len = count.checked_mul(2)?;
+    let end = add(offset, bytes_len)?;
+    let bytes = data.get(offset..end)?;
+    let mut values = Vec::with_capacity(count);
+    for chunk in bytes.chunks_exact(2) {
+        let value = u16::from_be_bytes([chunk[0], chunk[1]]);
+        if value_limit.is_some_and(|limit| value >= limit) {
+            return None;
+        }
+        values.push(value);
+    }
+    Some((values, end))
+}
+
+fn parse_context_rule(data: &[u8], offset: usize, value_limit: Option<u16>) -> Option<ContextRule> {
+    let glyph_count = u16_at(data, offset)?;
+    if !(1..=MAX_CONTEXT_GLYPHS as u16).contains(&glyph_count) {
+        return None;
+    }
+    let subst_count = u16_at(data, add(offset, 2)?)?;
+    let (input, cursor) = parse_u16_sequence(data, add(offset, 4)?, glyph_count - 1, value_limit)?;
+    let records = parse_lookup_records(data, cursor, subst_count)?;
+    if records
+        .iter()
+        .any(|record| record.sequence_index >= glyph_count)
+    {
+        return None;
+    }
+    Some(ContextRule { input, records })
+}
+
+fn parse_chain_rule(
+    data: &[u8],
+    offset: usize,
+    glyph_limit: Option<u16>,
+    input_class_limit: Option<u16>,
+) -> Option<ChainRule> {
+    let mut cursor = offset;
+    let backtrack_count = u16_at(data, cursor)?;
+    cursor = add(cursor, 2)?;
+    let (backtrack, next) = parse_u16_sequence(data, cursor, backtrack_count, glyph_limit)?;
+    cursor = next;
+    let input_count = u16_at(data, cursor)?;
+    cursor = add(cursor, 2)?;
+    if !(1..=MAX_CONTEXT_GLYPHS as u16).contains(&input_count) {
+        return None;
+    }
+    let input_limit = input_class_limit.or(glyph_limit);
+    let (input, next) = parse_u16_sequence(data, cursor, input_count - 1, input_limit)?;
+    cursor = next;
+    let lookahead_count = u16_at(data, cursor)?;
+    cursor = add(cursor, 2)?;
+    let (lookahead, next) = parse_u16_sequence(data, cursor, lookahead_count, glyph_limit)?;
+    cursor = next;
+    let subst_count = u16_at(data, cursor)?;
+    cursor = add(cursor, 2)?;
+    let records = parse_lookup_records(data, cursor, subst_count)?;
+    if records
+        .iter()
+        .any(|record| record.sequence_index >= input_count)
+    {
+        return None;
+    }
+    Some(ChainRule {
+        backtrack,
+        input,
+        lookahead,
+        records,
+    })
+}
+
+fn parse_rule_offsets(
+    data: &[u8],
+    set_offset: usize,
+    total_rules: &mut usize,
+) -> Option<Vec<usize>> {
+    let rule_count = usize::from(u16_at(data, set_offset)?);
+    *total_rules = total_rules.checked_add(rule_count)?;
+    if *total_rules > MAX_SUBSTITUTION_RULES {
+        return None;
+    }
+    let offsets_start = add(set_offset, 2)?;
+    let offsets_len = rule_count.checked_mul(2)?;
+    let bytes = data.get(offsets_start..add(offsets_start, offsets_len)?)?;
+    let mut offsets = Vec::with_capacity(rule_count);
+    for chunk in bytes.chunks_exact(2) {
+        offsets.push(add(
+            set_offset,
+            usize::from(u16::from_be_bytes([chunk[0], chunk[1]])),
+        )?);
+    }
+    Some(offsets)
+}
+
+fn parse_single_subtable(data: &[u8], offset: usize, glyph_count: u16) -> Option<SingleSubtable> {
+    let format = u16_at(data, offset)?;
+    let coverage = parse_coverage(
+        data,
+        add(offset, usize::from(u16_at(data, add(offset, 2)?)?))?,
+    )?;
+    let expected = coverage.glyph_count()?;
+    let mut substitutes = Vec::with_capacity(expected);
+    match format {
+        1 => {
+            let delta = i32::from(i16_at(data, add(offset, 4)?)?);
+            for glyph in coverage.glyphs() {
+                let output = (i32::from(glyph) + delta).rem_euclid(65536) as u16;
+                if output == 0 || output >= glyph_count {
+                    return None;
+                }
+                substitutes.push(output);
+            }
+        }
+        2 => {
+            let count = usize::from(u16_at(data, add(offset, 4)?)?);
+            if count != expected {
+                return None;
+            }
+            let start = add(offset, 6)?;
+            let bytes = data.get(start..add(start, count.checked_mul(2)?)?)?;
+            for chunk in bytes.chunks_exact(2) {
+                let output = u16::from_be_bytes([chunk[0], chunk[1]]);
+                if output == 0 || output >= glyph_count {
+                    return None;
+                }
+                substitutes.push(output);
+            }
+        }
+        _ => return None,
+    }
+    Some(SingleSubtable {
+        coverage,
+        substitutes,
+    })
+}
+
+fn parse_multiple_subtable(
+    data: &[u8],
+    offset: usize,
+    glyph_count: u16,
+) -> Option<MultipleSubtable> {
+    if u16_at(data, offset)? != 1 {
+        return None;
+    }
+    let coverage = parse_coverage(
+        data,
+        add(offset, usize::from(u16_at(data, add(offset, 2)?)?))?,
+    )?;
+    let sequence_count = usize::from(u16_at(data, add(offset, 4)?)?);
+    if Some(sequence_count) != coverage.glyph_count() || sequence_count > MAX_SUBSTITUTION_RULES {
+        return None;
+    }
+    let offsets_start = add(offset, 6)?;
+    let offsets_len = sequence_count.checked_mul(2)?;
+    let offsets = data.get(offsets_start..add(offsets_start, offsets_len)?)?;
+    let mut sequences = Vec::with_capacity(sequence_count);
+    let mut total_glyphs = 0_usize;
+    for chunk in offsets.chunks_exact(2) {
+        let sequence_offset = add(
+            offset,
+            usize::from(u16::from_be_bytes([chunk[0], chunk[1]])),
+        )?;
+        let count = u16_at(data, sequence_offset)?;
+        if !(1..=MAX_MULTIPLE_GLYPHS as u16).contains(&count) {
+            return None;
+        }
+        let count = usize::from(count);
+        total_glyphs = total_glyphs.checked_add(count)?;
+        if total_glyphs > MAX_SUBSTITUTION_RULES {
+            return None;
+        }
+        let start = add(sequence_offset, 2)?;
+        let bytes = data.get(start..add(start, count.checked_mul(2)?)?)?;
+        let mut sequence = Vec::with_capacity(count);
+        for glyph in bytes.chunks_exact(2) {
+            let output = u16::from_be_bytes([glyph[0], glyph[1]]);
+            if output == 0 || output >= glyph_count {
+                return None;
+            }
+            sequence.push(output);
+        }
+        sequences.push(sequence);
+    }
+    Some(MultipleSubtable {
+        coverage,
+        sequences,
+    })
+}
+
+fn parse_alternate_subtable(
+    data: &[u8],
+    offset: usize,
+    glyph_count: u16,
+) -> Option<AlternateSubtable> {
+    if u16_at(data, offset)? != 1 {
+        return None;
+    }
+    let coverage = parse_coverage(
+        data,
+        add(offset, usize::from(u16_at(data, add(offset, 2)?)?))?,
+    )?;
+    let set_count = usize::from(u16_at(data, add(offset, 4)?)?);
+    if Some(set_count) != coverage.glyph_count() || set_count > MAX_SUBSTITUTION_RULES {
+        return None;
+    }
+    let offsets_start = add(offset, 6)?;
+    let offsets_len = set_count.checked_mul(2)?;
+    let offsets = data.get(offsets_start..add(offsets_start, offsets_len)?)?;
+    let mut alternates = Vec::with_capacity(set_count);
+    let mut total_glyphs = 0_usize;
+    for chunk in offsets.chunks_exact(2) {
+        let set_offset = add(
+            offset,
+            usize::from(u16::from_be_bytes([chunk[0], chunk[1]])),
+        )?;
+        let count = u16_at(data, set_offset)?;
+        if !(1..=MAX_ALTERNATE_GLYPHS as u16).contains(&count) {
+            return None;
+        }
+        let count = usize::from(count);
+        total_glyphs = total_glyphs.checked_add(count)?;
+        if total_glyphs > MAX_SUBSTITUTION_RULES {
+            return None;
+        }
+        let start = add(set_offset, 2)?;
+        let bytes = data.get(start..add(start, count.checked_mul(2)?)?)?;
+        let mut set = Vec::with_capacity(count);
+        for glyph in bytes.chunks_exact(2) {
+            let output = u16::from_be_bytes([glyph[0], glyph[1]]);
+            if output == 0 || output >= glyph_count {
+                return None;
+            }
+            set.push(output);
+        }
+        alternates.push(set);
+    }
+    Some(AlternateSubtable {
+        coverage,
+        alternates,
+    })
+}
+
+fn parse_contextual_subtable(
+    data: &[u8],
+    offset: usize,
+    glyph_count: u16,
+) -> Option<ContextualSubtable> {
+    let format = u16_at(data, offset)?;
+    let kind = match format {
+        1 => {
+            let coverage = parse_coverage(
+                data,
+                add(offset, usize::from(u16_at(data, add(offset, 2)?)?))?,
+            )?;
+            let set_count = usize::from(u16_at(data, add(offset, 4)?)?);
+            if Some(set_count) != coverage.glyph_count() {
+                return None;
+            }
+            let offsets_start = add(offset, 6)?;
+            let offsets_len = set_count.checked_mul(2)?;
+            let offsets = data.get(offsets_start..add(offsets_start, offsets_len)?)?;
+            let mut sets = Vec::with_capacity(set_count);
+            let mut total_rules = 0_usize;
+            for chunk in offsets.chunks_exact(2) {
+                let set_offset = add(
+                    offset,
+                    usize::from(u16::from_be_bytes([chunk[0], chunk[1]])),
+                )?;
+                let rule_offsets = parse_rule_offsets(data, set_offset, &mut total_rules)?;
+                let mut rules = Vec::with_capacity(rule_offsets.len());
+                for rule_offset in rule_offsets {
+                    rules.push(parse_context_rule(data, rule_offset, Some(glyph_count))?);
+                }
+                sets.push(rules);
+            }
+            ContextualKind::Format1 { coverage, sets }
+        }
+        2 => {
+            let coverage = parse_coverage(
+                data,
+                add(offset, usize::from(u16_at(data, add(offset, 2)?)?))?,
+            )?;
+            let classes = parse_class_def(
+                data,
+                add(offset, usize::from(u16_at(data, add(offset, 4)?)?))?,
+            )?;
+            let set_count = u16_at(data, add(offset, 6)?)?;
+            if set_count == 0 || !classes.fits(set_count) {
+                return None;
+            }
+            let offsets_start = add(offset, 8)?;
+            let offsets_len = usize::from(set_count).checked_mul(2)?;
+            let offsets = data.get(offsets_start..add(offsets_start, offsets_len)?)?;
+            let mut sets = Vec::with_capacity(usize::from(set_count));
+            let mut total_rules = 0_usize;
+            for chunk in offsets.chunks_exact(2) {
+                let relative = usize::from(u16::from_be_bytes([chunk[0], chunk[1]]));
+                if relative == 0 {
+                    sets.push(None);
+                    continue;
+                }
+                let set_offset = add(offset, relative)?;
+                let rule_offsets = parse_rule_offsets(data, set_offset, &mut total_rules)?;
+                let mut rules = Vec::with_capacity(rule_offsets.len());
+                for rule_offset in rule_offsets {
+                    rules.push(parse_context_rule(data, rule_offset, Some(set_count))?);
+                }
+                sets.push(Some(rules));
+            }
+            ContextualKind::Format2 {
+                coverage,
+                classes,
+                sets,
+                set_count,
+            }
+        }
+        3 => {
+            let input_count = u16_at(data, add(offset, 2)?)?;
+            if !(1..=MAX_CONTEXT_GLYPHS as u16).contains(&input_count) {
+                return None;
+            }
+            let subst_count = u16_at(data, add(offset, 4)?)?;
+            let mut cursor = add(offset, 6)?;
+            let mut input = Vec::with_capacity(usize::from(input_count));
+            for _ in 0..input_count {
+                let relative = usize::from(u16_at(data, cursor)?);
+                cursor = add(cursor, 2)?;
+                input.push(parse_coverage(data, add(offset, relative)?)?);
+            }
+            let records = parse_lookup_records(data, cursor, subst_count)?;
+            if records
+                .iter()
+                .any(|record| record.sequence_index >= input_count)
+            {
+                return None;
+            }
+            ContextualKind::Format3 { input, records }
+        }
+        _ => return None,
+    };
+    Some(ContextualSubtable { kind })
+}
+
+fn parse_chaining_subtable(
+    data: &[u8],
+    offset: usize,
+    glyph_count: u16,
+) -> Option<ChainingSubtable> {
+    let format = u16_at(data, offset)?;
+    let kind = match format {
+        1 => {
+            let coverage = parse_coverage(
+                data,
+                add(offset, usize::from(u16_at(data, add(offset, 2)?)?))?,
+            )?;
+            let set_count = usize::from(u16_at(data, add(offset, 4)?)?);
+            if Some(set_count) != coverage.glyph_count() {
+                return None;
+            }
+            let offsets_start = add(offset, 6)?;
+            let offsets_len = set_count.checked_mul(2)?;
+            let offsets = data.get(offsets_start..add(offsets_start, offsets_len)?)?;
+            let mut sets = Vec::with_capacity(set_count);
+            let mut total_rules = 0_usize;
+            for chunk in offsets.chunks_exact(2) {
+                let set_offset = add(
+                    offset,
+                    usize::from(u16::from_be_bytes([chunk[0], chunk[1]])),
+                )?;
+                let rule_offsets = parse_rule_offsets(data, set_offset, &mut total_rules)?;
+                let mut rules = Vec::with_capacity(rule_offsets.len());
+                for rule_offset in rule_offsets {
+                    rules.push(parse_chain_rule(
+                        data,
+                        rule_offset,
+                        Some(glyph_count),
+                        None,
+                    )?);
+                }
+                sets.push(rules);
+            }
+            ChainingKind::Format1 { coverage, sets }
+        }
+        2 => {
+            let coverage = parse_coverage(
+                data,
+                add(offset, usize::from(u16_at(data, add(offset, 2)?)?))?,
+            )?;
+            let backtrack_classes = parse_class_def(
+                data,
+                add(offset, usize::from(u16_at(data, add(offset, 4)?)?))?,
+            )?;
+            let input_classes = parse_class_def(
+                data,
+                add(offset, usize::from(u16_at(data, add(offset, 6)?)?))?,
+            )?;
+            let lookahead_classes = parse_class_def(
+                data,
+                add(offset, usize::from(u16_at(data, add(offset, 8)?)?))?,
+            )?;
+            let set_count = u16_at(data, add(offset, 10)?)?;
+            if set_count == 0 || !input_classes.fits(set_count) {
+                return None;
+            }
+            let offsets_start = add(offset, 12)?;
+            let offsets_len = usize::from(set_count).checked_mul(2)?;
+            let offsets = data.get(offsets_start..add(offsets_start, offsets_len)?)?;
+            let mut sets = Vec::with_capacity(usize::from(set_count));
+            let mut total_rules = 0_usize;
+            for chunk in offsets.chunks_exact(2) {
+                let relative = usize::from(u16::from_be_bytes([chunk[0], chunk[1]]));
+                if relative == 0 {
+                    sets.push(None);
+                    continue;
+                }
+                let set_offset = add(offset, relative)?;
+                let rule_offsets = parse_rule_offsets(data, set_offset, &mut total_rules)?;
+                let mut rules = Vec::with_capacity(rule_offsets.len());
+                for rule_offset in rule_offsets {
+                    rules.push(parse_chain_rule(data, rule_offset, None, Some(set_count))?);
+                }
+                sets.push(Some(rules));
+            }
+            ChainingKind::Format2 {
+                coverage,
+                backtrack_classes,
+                input_classes,
+                lookahead_classes,
+                sets,
+                set_count,
+            }
+        }
+        3 => {
+            let mut cursor = add(offset, 2)?;
+            let backtrack_count = u16_at(data, cursor)?;
+            if usize::from(backtrack_count) > MAX_CONTEXT_GLYPHS {
+                return None;
+            }
+            cursor = add(cursor, 2)?;
+            let mut backtrack = Vec::with_capacity(usize::from(backtrack_count));
+            for _ in 0..backtrack_count {
+                let relative = usize::from(u16_at(data, cursor)?);
+                cursor = add(cursor, 2)?;
+                backtrack.push(parse_coverage(data, add(offset, relative)?)?);
+            }
+            let input_count = u16_at(data, cursor)?;
+            if !(1..=MAX_CONTEXT_GLYPHS as u16).contains(&input_count) {
+                return None;
+            }
+            cursor = add(cursor, 2)?;
+            let mut input = Vec::with_capacity(usize::from(input_count));
+            for _ in 0..input_count {
+                let relative = usize::from(u16_at(data, cursor)?);
+                cursor = add(cursor, 2)?;
+                input.push(parse_coverage(data, add(offset, relative)?)?);
+            }
+            let lookahead_count = u16_at(data, cursor)?;
+            if usize::from(lookahead_count) > MAX_CONTEXT_GLYPHS {
+                return None;
+            }
+            cursor = add(cursor, 2)?;
+            let mut lookahead = Vec::with_capacity(usize::from(lookahead_count));
+            for _ in 0..lookahead_count {
+                let relative = usize::from(u16_at(data, cursor)?);
+                cursor = add(cursor, 2)?;
+                lookahead.push(parse_coverage(data, add(offset, relative)?)?);
+            }
+            let subst_count = u16_at(data, cursor)?;
+            cursor = add(cursor, 2)?;
+            let records = parse_lookup_records(data, cursor, subst_count)?;
+            if records
+                .iter()
+                .any(|record| record.sequence_index >= input_count)
+            {
+                return None;
+            }
+            ChainingKind::Format3 {
+                backtrack,
+                input,
+                lookahead,
+                records,
+            }
+        }
+        _ => return None,
+    };
+    Some(ChainingSubtable { kind })
+}
+
+fn parse_gsub_subtable(
+    data: &[u8],
+    offset: usize,
+    lookup_type: u16,
+    glyph_count: u16,
+) -> Option<GsubSubtable> {
+    match lookup_type {
+        1 => Some(GsubSubtable::Single(parse_single_subtable(
+            data,
+            offset,
+            glyph_count,
+        )?)),
+        2 => Some(GsubSubtable::Multiple(parse_multiple_subtable(
+            data,
+            offset,
+            glyph_count,
+        )?)),
+        3 => Some(GsubSubtable::Alternate(parse_alternate_subtable(
+            data,
+            offset,
+            glyph_count,
+        )?)),
+        4 => Some(GsubSubtable::Ligature(parse_ligature_subtable(
+            data,
+            offset,
+            glyph_count,
+        )?)),
+        5 => Some(GsubSubtable::Contextual(parse_contextual_subtable(
+            data,
+            offset,
+            glyph_count,
+        )?)),
+        6 => Some(GsubSubtable::Chaining(parse_chaining_subtable(
+            data,
+            offset,
+            glyph_count,
+        )?)),
+        _ => None,
+    }
+}
+
+fn parse_gsub_lookup(data: &[u8], offset: usize, glyph_count: u16) -> Option<GsubLookup> {
     let lookup_type = u16_at(data, offset)?;
     let flags = u16_at(data, add(offset, 2)?)?;
     if flags != 0 {
@@ -810,22 +1490,58 @@ fn parse_gsub_lookup(data: &[u8], offset: usize, glyph_count: u16) -> Option<Lig
             offset,
             usize::from(u16::from_be_bytes([chunk[0], chunk[1]])),
         )?;
-        let subtable = match lookup_type {
-            4 => parse_ligature_subtable(data, subtable_offset, glyph_count)?,
-            7 => {
-                if u16_at(data, subtable_offset)? != 1
-                    || u16_at(data, add(subtable_offset, 2)?)? != 4
-                {
-                    return None;
-                }
-                let extension_offset = u32_at(data, add(subtable_offset, 4)?)? as usize;
-                parse_ligature_subtable(data, add(subtable_offset, extension_offset)?, glyph_count)?
+        let (effective_type, effective_offset) = if lookup_type == 7 {
+            if u16_at(data, subtable_offset)? != 1 {
+                return None;
             }
-            _ => return None,
+            let extension_type = u16_at(data, add(subtable_offset, 2)?)?;
+            let extension_offset = u32_at(data, add(subtable_offset, 4)?)? as usize;
+            (extension_type, add(subtable_offset, extension_offset)?)
+        } else {
+            (lookup_type, subtable_offset)
         };
+        let subtable = parse_gsub_subtable(data, effective_offset, effective_type, glyph_count)?;
         subtables.push(subtable);
     }
-    Some(LigatureLookup { subtables })
+    Some(GsubLookup { subtables })
+}
+
+fn gsub_lookup_references_valid(lookup: &GsubLookup, lookup_count: usize) -> bool {
+    let records_valid = |records: &[LookupRecord]| {
+        records
+            .iter()
+            .all(|record| usize::from(record.lookup_index) < lookup_count)
+    };
+    lookup.subtables.iter().all(|subtable| match subtable {
+        GsubSubtable::Contextual(contextual) => match &contextual.kind {
+            ContextualKind::Format1 { sets, .. } => sets
+                .iter()
+                .flatten()
+                .all(|rule| records_valid(&rule.records)),
+            ContextualKind::Format2 { sets, .. } => sets
+                .iter()
+                .flatten()
+                .flatten()
+                .all(|rule| records_valid(&rule.records)),
+            ContextualKind::Format3 { records, .. } => records_valid(records),
+        },
+        GsubSubtable::Chaining(chaining) => match &chaining.kind {
+            ChainingKind::Format1 { sets, .. } => sets
+                .iter()
+                .flatten()
+                .all(|rule| records_valid(&rule.records)),
+            ChainingKind::Format2 { sets, .. } => sets
+                .iter()
+                .flatten()
+                .flatten()
+                .all(|rule| records_valid(&rule.records)),
+            ChainingKind::Format3 { records, .. } => records_valid(records),
+        },
+        GsubSubtable::Single(_)
+        | GsubSubtable::Multiple(_)
+        | GsubSubtable::Alternate(_)
+        | GsubSubtable::Ligature(_) => true,
+    })
 }
 
 fn parse_features(data: &[u8], feature_list: usize) -> Option<Vec<([u8; 4], Vec<u16>)>> {
@@ -857,7 +1573,7 @@ fn parse_scripts(
     data: &[u8],
     script_list: usize,
     features: &[([u8; 4], Vec<u16>)],
-    feature_tag: &[u8; 4],
+    feature_tags: &[[u8; 4]],
 ) -> Option<Vec<ScriptLookups>> {
     let script_count = usize::from(u16_at(data, script_list)?);
     let records_len = script_count.checked_mul(6)?;
@@ -899,7 +1615,8 @@ fn parse_scripts(
             );
             for feature_index in feature_indices {
                 let (tag, indices) = features.get(usize::from(feature_index))?;
-                if tag == feature_tag {
+                let is_required = required != u16::MAX && feature_index == required;
+                if is_required || feature_tags.contains(tag) {
                     for &lookup in indices {
                         if !lookups.contains(&lookup) {
                             lookups.push(lookup);
@@ -953,9 +1670,9 @@ pub(crate) fn parse_kern(font: &Font<'_>) -> Option<KernData> {
     let feature_list = usize::from(u16_at(data, 6)?);
     let lookup_list = usize::from(u16_at(data, 8)?);
     let features = parse_features(data, feature_list)?;
-    let mut kern_scripts = parse_scripts(data, script_list, &features, b"kern")?;
-    let mut mark_scripts = parse_scripts(data, script_list, &features, b"mark")?;
-    let mut mark_mark_scripts = parse_scripts(data, script_list, &features, b"mkmk")?;
+    let mut kern_scripts = parse_scripts(data, script_list, &features, &[*b"kern"])?;
+    let mut mark_scripts = parse_scripts(data, script_list, &features, &[*b"mark"])?;
+    let mut mark_mark_scripts = parse_scripts(data, script_list, &features, &[*b"mkmk"])?;
     let (kern_lookups, has_kern) =
         parse_lookup_list(data, lookup_list, &mut kern_scripts, parse_pair_lookup)?;
     let (mark_lookups, has_mark) =
@@ -980,7 +1697,10 @@ pub(crate) fn parse_kern(font: &Font<'_>) -> Option<KernData> {
 }
 
 pub(crate) fn parse_gsub(font: &Font<'_>) -> Option<GsubData> {
-    let data = font.table_bytes(b"GSUB")?;
+    parse_gsub_table(font.table_bytes(b"GSUB")?, font.glyph_count())
+}
+
+fn parse_gsub_table(data: &[u8], glyph_count: u16) -> Option<GsubData> {
     if data.len() < GSUB_HEADER_SIZE || u16_at(data, 0)? != 1 || u16_at(data, 2)? > 1 {
         return None;
     }
@@ -988,13 +1708,27 @@ pub(crate) fn parse_gsub(font: &Font<'_>) -> Option<GsubData> {
     let feature_list = usize::from(u16_at(data, 6)?);
     let lookup_list = usize::from(u16_at(data, 8)?);
     let features = parse_features(data, feature_list)?;
-    let mut scripts = parse_scripts(data, script_list, &features, b"liga")?;
-    let glyph_count = font.glyph_count();
-    let (lookups, has_ligatures) =
-        parse_lookup_list(data, lookup_list, &mut scripts, |data, offset| {
-            parse_gsub_lookup(data, offset, glyph_count)
-        })?;
-    if !has_ligatures {
+    let mut scripts = parse_scripts(data, script_list, &features, &GSUB_DEFAULT_FEATURES)?;
+    let (mut lookups, _) = parse_lookup_list(data, lookup_list, &mut scripts, |data, offset| {
+        parse_gsub_lookup(data, offset, glyph_count)
+    })?;
+    let lookup_count = lookups.len();
+    for slot in &mut lookups {
+        if let Some(lookup) = slot
+            && !gsub_lookup_references_valid(lookup, lookup_count)
+        {
+            *slot = None;
+        }
+    }
+    for script in &mut scripts {
+        script.lookups.retain(|&lookup| {
+            lookups
+                .get(usize::from(lookup))
+                .is_some_and(Option::is_some)
+        });
+    }
+    let has_substitutions = scripts.iter().any(|script| !script.lookups.is_empty());
+    if !has_substitutions {
         return None;
     }
     Some(GsubData { scripts, lookups })
@@ -1066,6 +1800,7 @@ fn glyph_for(font: &Font<'_>, character: char) -> Glyph {
         .expect("article frontend validates glyphs before shaping")
 }
 
+#[derive(Clone, Copy)]
 struct SegmentGlyph {
     id: u16,
     advance: i64,
@@ -1090,72 +1825,493 @@ fn canonical_order(glyphs: &mut [SegmentGlyph]) {
     }
 }
 
-fn apply_ligatures(
+#[derive(Clone, Copy, Debug)]
+struct LookupResult {
+    consumed: usize,
+    new_len: usize,
+}
+
+fn replace_glyph(
     font: &Font<'_>,
-    lookup: &LigatureLookup,
+    glyphs: &mut [SegmentGlyph],
+    position: usize,
+    output: u16,
+) -> Option<()> {
+    let replacement = font.glyph_by_id(output)?;
+    let source = glyphs.get(position)?;
+    let mut updated = *source;
+    updated.id = output;
+    updated.advance = i64::from(replacement.advance);
+    updated.substituted = true;
+    updated.combining_class = 0;
+    glyphs[position] = updated;
+    Some(())
+}
+
+fn apply_single_at(
+    font: &Font<'_>,
+    subtable: &SingleSubtable,
+    glyphs: &mut [SegmentGlyph],
+    position: usize,
+    adjusted: &mut bool,
+) -> Option<LookupResult> {
+    let index = subtable.coverage.index(glyphs.get(position)?.id)?;
+    let output = *subtable.substitutes.get(index)?;
+    replace_glyph(font, glyphs, position, output)?;
+    *adjusted = true;
+    Some(LookupResult {
+        consumed: 1,
+        new_len: 1,
+    })
+}
+
+fn apply_alternate_at(
+    font: &Font<'_>,
+    subtable: &AlternateSubtable,
+    glyphs: &mut [SegmentGlyph],
+    position: usize,
+    adjusted: &mut bool,
+) -> Option<LookupResult> {
+    let index = subtable.coverage.index(glyphs.get(position)?.id)?;
+    let output = *subtable.alternates.get(index)?.first()?;
+    replace_glyph(font, glyphs, position, output)?;
+    *adjusted = true;
+    Some(LookupResult {
+        consumed: 1,
+        new_len: 1,
+    })
+}
+
+fn apply_multiple_at(
+    font: &Font<'_>,
+    subtable: &MultipleSubtable,
+    glyphs: &mut Vec<SegmentGlyph>,
+    position: usize,
+    adjusted: &mut bool,
+) -> Option<LookupResult> {
+    let index = subtable.coverage.index(glyphs.get(position)?.id)?;
+    let sequence = subtable.sequences.get(index)?;
+    if sequence.is_empty() {
+        return None;
+    }
+    let source = *glyphs.get(position)?;
+    let mut replacements = Vec::with_capacity(sequence.len());
+    for &output in sequence {
+        let glyph = font.glyph_by_id(output)?;
+        replacements.push(SegmentGlyph {
+            id: output,
+            advance: i64::from(glyph.advance),
+            byte_start: source.byte_start,
+            byte_len: source.byte_len,
+            substituted: true,
+            combining_class: 0,
+        });
+    }
+    let new_len = replacements.len();
+    glyphs.splice(position..position + 1, replacements);
+    *adjusted = true;
+    Some(LookupResult {
+        consumed: 1,
+        new_len,
+    })
+}
+
+fn match_ligature<'a>(
+    subtable: &'a LigatureSubtable,
+    glyphs: &[SegmentGlyph],
+    position: usize,
+) -> Option<&'a LigatureRule> {
+    let index = subtable.coverage.index(glyphs.get(position)?.id)?;
+    let rules = subtable.sets.get(index)?;
+    for rule in rules {
+        let needed = 1 + rule.components.len();
+        let Some(candidate) = glyphs.get(position..position + needed) else {
+            continue;
+        };
+        if candidate
+            .iter()
+            .skip(1)
+            .zip(&rule.components)
+            .all(|(glyph, &component)| glyph.id == component)
+        {
+            return Some(rule);
+        }
+    }
+    None
+}
+
+fn apply_ligature_at(
+    font: &Font<'_>,
+    subtable: &LigatureSubtable,
+    glyphs: &mut Vec<SegmentGlyph>,
+    position: usize,
+    adjusted: &mut bool,
+) -> Option<LookupResult> {
+    let rule = match_ligature(subtable, glyphs, position)?;
+    let glyph = font.glyph_by_id(rule.output)?;
+    let consumed = 1 + rule.components.len();
+    let start_byte = glyphs.get(position)?.byte_start;
+    let last = glyphs.get(position + consumed - 1)?;
+    let end_byte = last.byte_start.checked_add(last.byte_len)?;
+    if end_byte <= start_byte || end_byte - start_byte > MAX_LIGATURE_SOURCE_BYTES {
+        return None;
+    }
+    let replacement = SegmentGlyph {
+        id: rule.output,
+        advance: i64::from(glyph.advance),
+        byte_start: start_byte,
+        byte_len: end_byte - start_byte,
+        substituted: true,
+        combining_class: 0,
+    };
+    glyphs.splice(position..position + consumed, [replacement]);
+    *adjusted = true;
+    Some(LookupResult {
+        consumed,
+        new_len: 1,
+    })
+}
+
+fn glyph_matches(glyphs: &[SegmentGlyph], position: usize, glyph: u16) -> bool {
+    glyphs
+        .get(position)
+        .is_some_and(|candidate| candidate.id == glyph)
+}
+
+fn class_matches(glyphs: &[SegmentGlyph], position: usize, classes: &ClassDef, class: u16) -> bool {
+    glyphs
+        .get(position)
+        .is_some_and(|candidate| classes.class(candidate.id) == class)
+}
+
+fn coverage_matches(glyphs: &[SegmentGlyph], position: usize, coverage: &Coverage) -> bool {
+    glyphs
+        .get(position)
+        .is_some_and(|candidate| coverage.index(candidate.id).is_some())
+}
+
+fn match_contextual<'a>(
+    subtable: &'a ContextualSubtable,
+    glyphs: &[SegmentGlyph],
+    position: usize,
+) -> Option<(&'a [LookupRecord], usize)> {
+    match &subtable.kind {
+        ContextualKind::Format1 { coverage, sets } => {
+            let index = coverage.index(glyphs.get(position)?.id)?;
+            for rule in sets.get(index)? {
+                let input_len = 1 + rule.input.len();
+                if glyphs
+                    .get(position..position + input_len)
+                    .is_some_and(|candidate| {
+                        candidate
+                            .iter()
+                            .skip(1)
+                            .zip(&rule.input)
+                            .all(|(glyph, &expected)| glyph.id == expected)
+                    })
+                {
+                    return Some((&rule.records, input_len));
+                }
+            }
+            None
+        }
+        ContextualKind::Format2 {
+            coverage,
+            classes,
+            sets,
+            set_count,
+        } => {
+            let first = glyphs.get(position)?.id;
+            coverage.index(first)?;
+            let class = classes.class(first);
+            if class >= *set_count {
+                return None;
+            }
+            for rule in sets.get(usize::from(class))?.as_ref()? {
+                let input_len = 1 + rule.input.len();
+                if glyphs
+                    .get(position..position + input_len)
+                    .is_some_and(|candidate| {
+                        candidate
+                            .iter()
+                            .skip(1)
+                            .zip(&rule.input)
+                            .all(|(glyph, &expected)| classes.class(glyph.id) == expected)
+                    })
+                {
+                    return Some((&rule.records, input_len));
+                }
+            }
+            None
+        }
+        ContextualKind::Format3 { input, records } => {
+            if input
+                .iter()
+                .enumerate()
+                .all(|(offset, coverage)| coverage_matches(glyphs, position + offset, coverage))
+            {
+                Some((records, input.len()))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn match_chaining<'a>(
+    subtable: &'a ChainingSubtable,
+    glyphs: &[SegmentGlyph],
+    position: usize,
+) -> Option<(&'a [LookupRecord], usize)> {
+    match &subtable.kind {
+        ChainingKind::Format1 { coverage, sets } => {
+            let index = coverage.index(glyphs.get(position)?.id)?;
+            for rule in sets.get(index)? {
+                let input_len = 1 + rule.input.len();
+                let end = position + input_len;
+                let input_ok = glyphs.get(position..end).is_some_and(|candidate| {
+                    candidate
+                        .iter()
+                        .skip(1)
+                        .zip(&rule.input)
+                        .all(|(glyph, &expected)| glyph.id == expected)
+                });
+                if !input_ok {
+                    continue;
+                }
+                let backtrack_ok = rule
+                    .backtrack
+                    .iter()
+                    .enumerate()
+                    .all(|(offset, &expected)| {
+                        position
+                            .checked_sub(offset + 1)
+                            .is_some_and(|index| glyph_matches(glyphs, index, expected))
+                    });
+                let lookahead_ok = rule
+                    .lookahead
+                    .iter()
+                    .enumerate()
+                    .all(|(offset, &expected)| glyph_matches(glyphs, end + offset, expected));
+                if backtrack_ok && lookahead_ok {
+                    return Some((&rule.records, input_len));
+                }
+            }
+            None
+        }
+        ChainingKind::Format2 {
+            coverage,
+            backtrack_classes,
+            input_classes,
+            lookahead_classes,
+            sets,
+            set_count,
+        } => {
+            let first = glyphs.get(position)?.id;
+            coverage.index(first)?;
+            let class = input_classes.class(first);
+            if class >= *set_count {
+                return None;
+            }
+            for rule in sets.get(usize::from(class))?.as_ref()? {
+                let input_len = 1 + rule.input.len();
+                let end = position + input_len;
+                let input_ok = glyphs.get(position..end).is_some_and(|candidate| {
+                    candidate
+                        .iter()
+                        .skip(1)
+                        .zip(&rule.input)
+                        .all(|(glyph, &expected)| input_classes.class(glyph.id) == expected)
+                });
+                if !input_ok {
+                    continue;
+                }
+                let backtrack_ok = rule
+                    .backtrack
+                    .iter()
+                    .enumerate()
+                    .all(|(offset, &expected)| {
+                        position.checked_sub(offset + 1).is_some_and(|index| {
+                            class_matches(glyphs, index, backtrack_classes, expected)
+                        })
+                    });
+                let lookahead_ok = rule
+                    .lookahead
+                    .iter()
+                    .enumerate()
+                    .all(|(offset, &expected)| {
+                        class_matches(glyphs, end + offset, lookahead_classes, expected)
+                    });
+                if backtrack_ok && lookahead_ok {
+                    return Some((&rule.records, input_len));
+                }
+            }
+            None
+        }
+        ChainingKind::Format3 {
+            backtrack,
+            input,
+            lookahead,
+            records,
+        } => {
+            if !input
+                .iter()
+                .enumerate()
+                .all(|(offset, coverage)| coverage_matches(glyphs, position + offset, coverage))
+            {
+                return None;
+            }
+            let end = position + input.len();
+            let backtrack_ok = backtrack.iter().enumerate().all(|(offset, coverage)| {
+                position
+                    .checked_sub(offset + 1)
+                    .is_some_and(|index| coverage_matches(glyphs, index, coverage))
+            });
+            let lookahead_ok = lookahead
+                .iter()
+                .enumerate()
+                .all(|(offset, coverage)| coverage_matches(glyphs, end + offset, coverage));
+            (backtrack_ok && lookahead_ok).then_some((records, input.len()))
+        }
+    }
+}
+
+fn apply_context_records(
+    font: &Font<'_>,
+    gsub: &GsubData,
+    glyphs: &mut Vec<SegmentGlyph>,
+    span: std::ops::Range<usize>,
+    records: &[LookupRecord],
+    depth: u8,
+    adjusted: &mut bool,
+) -> usize {
+    let start = span.start;
+    let input_len = span.len();
+    let mut positions = (start..start + input_len).collect::<Vec<_>>();
+    let mut end = start + input_len;
+    for record in records {
+        let Some(&current) = positions.get(usize::from(record.sequence_index)) else {
+            continue;
+        };
+        if current >= glyphs.len() {
+            continue;
+        }
+        let Some(result) = apply_lookup_at(
+            font,
+            gsub,
+            record.lookup_index,
+            glyphs,
+            current,
+            depth,
+            adjusted,
+        ) else {
+            continue;
+        };
+        let delta = result.new_len as isize - result.consumed as isize;
+        for position in &mut positions {
+            if *position >= current + result.consumed {
+                *position = (*position as isize + delta) as usize;
+            } else if *position > current {
+                *position = current;
+            }
+        }
+        if end >= current + result.consumed {
+            end = (end as isize + delta) as usize;
+        } else if end > current {
+            end = current + result.new_len;
+        }
+    }
+    end.saturating_sub(start).max(1)
+}
+
+fn apply_lookup_at(
+    font: &Font<'_>,
+    gsub: &GsubData,
+    lookup_index: u16,
+    glyphs: &mut Vec<SegmentGlyph>,
+    position: usize,
+    depth: u8,
+    adjusted: &mut bool,
+) -> Option<LookupResult> {
+    if depth > MAX_CONTEXT_DEPTH {
+        return None;
+    }
+    let lookup = gsub.lookup(lookup_index)?;
+    for subtable in &lookup.subtables {
+        let result = match subtable {
+            GsubSubtable::Single(single) => {
+                apply_single_at(font, single, glyphs, position, adjusted)
+            }
+            GsubSubtable::Multiple(multiple) => {
+                apply_multiple_at(font, multiple, glyphs, position, adjusted)
+            }
+            GsubSubtable::Alternate(alternate) => {
+                apply_alternate_at(font, alternate, glyphs, position, adjusted)
+            }
+            GsubSubtable::Ligature(ligature) => {
+                apply_ligature_at(font, ligature, glyphs, position, adjusted)
+            }
+            GsubSubtable::Contextual(contextual) => {
+                let Some((records, input_len)) = match_contextual(contextual, glyphs, position)
+                else {
+                    continue;
+                };
+                let new_len = apply_context_records(
+                    font,
+                    gsub,
+                    glyphs,
+                    position..position + input_len,
+                    records,
+                    depth + 1,
+                    adjusted,
+                );
+                Some(LookupResult {
+                    consumed: input_len,
+                    new_len,
+                })
+            }
+            GsubSubtable::Chaining(chaining) => {
+                let Some((records, input_len)) = match_chaining(chaining, glyphs, position) else {
+                    continue;
+                };
+                let new_len = apply_context_records(
+                    font,
+                    gsub,
+                    glyphs,
+                    position..position + input_len,
+                    records,
+                    depth + 1,
+                    adjusted,
+                );
+                Some(LookupResult {
+                    consumed: input_len,
+                    new_len,
+                })
+            }
+        };
+        if let Some(result) = result {
+            return Some(result);
+        }
+    }
+    None
+}
+
+fn apply_lookup(
+    font: &Font<'_>,
+    gsub: &GsubData,
+    lookup_index: u16,
     glyphs: &mut Vec<SegmentGlyph>,
     adjusted: &mut bool,
 ) {
     let mut position = 0;
     while position < glyphs.len() {
-        let first = glyphs[position].id;
-        let mut matched = None;
-        for subtable in &lookup.subtables {
-            let Some(index) = subtable.coverage.index(first) else {
-                continue;
-            };
-            let Some(rules) = subtable.sets.get(index) else {
-                continue;
-            };
-            for rule in rules {
-                let needed = 1 + rule.components.len();
-                let Some(candidate) = glyphs.get(position..position + needed) else {
-                    continue;
-                };
-                if candidate
-                    .iter()
-                    .skip(1)
-                    .zip(&rule.components)
-                    .all(|(glyph, &component)| glyph.id == component)
-                {
-                    matched = Some(rule);
-                    break;
-                }
-            }
-            if matched.is_some() {
-                break;
-            }
+        if let Some(result) =
+            apply_lookup_at(font, gsub, lookup_index, glyphs, position, 0, adjusted)
+        {
+            position += result.new_len.max(1);
+        } else {
+            position += 1;
         }
-        let Some(rule) = matched else {
-            position += 1;
-            continue;
-        };
-        let Some(glyph) = font.glyph_by_id(rule.output) else {
-            position += 1;
-            continue;
-        };
-        let consumed = 1 + rule.components.len();
-        let start_byte = glyphs[position].byte_start;
-        let last = &glyphs[position + consumed - 1];
-        let Some(end_byte) = last.byte_start.checked_add(last.byte_len) else {
-            position += 1;
-            continue;
-        };
-        if end_byte <= start_byte || end_byte - start_byte > MAX_LIGATURE_SOURCE_BYTES {
-            position += 1;
-            continue;
-        }
-        let replacement = SegmentGlyph {
-            id: rule.output,
-            advance: i64::from(glyph.advance),
-            byte_start: start_byte,
-            byte_len: end_byte - start_byte,
-            substituted: true,
-            combining_class: 0,
-        };
-        glyphs.splice(position..position + consumed, [replacement]);
-        *adjusted = true;
-        position += 1;
     }
 }
 
@@ -1273,10 +2429,7 @@ fn shape_segment(
         && let Some(lookups) = gsub.lookups_for(script)
     {
         for &lookup_index in lookups {
-            let Some(lookup) = gsub.lookup(lookup_index) else {
-                continue;
-            };
-            apply_ligatures(font, lookup, &mut glyphs, &mut adjusted);
+            apply_lookup(font, gsub, lookup_index, &mut glyphs, &mut adjusted);
         }
     }
     let count = glyphs.len();
@@ -1376,7 +2529,7 @@ impl Font<'_> {
         self.kern_data().is_some()
     }
 
-    pub(crate) fn has_gsub_ligatures(&self) -> bool {
+    pub(crate) fn has_gsub_shaping(&self) -> bool {
         self.gsub_data().is_some()
     }
 
@@ -1644,7 +2797,7 @@ mod tests {
         assert_eq!(spaced_ligature.glyphs[0].byte_start, 0);
         assert_eq!(spaced_ligature.glyphs[0].byte_len, 2);
         let bundled = Font::parse(BUNDLED_FONT).unwrap();
-        assert!(!bundled.has_gsub_ligatures());
+        assert!(!bundled.has_gsub_shaping());
         for (text, expected, adjusted) in [
             ("fi", vec![310, 271], false),
             ("fl", vec![350, 264], true),
@@ -2130,5 +3283,524 @@ mod tests {
         assert_eq!(ValueFormat::parse(0x0085).unwrap().size, 6);
         assert!(parse_coverage(&[0, 1, 0, 2, 0, 5, 0, 5], 0).is_none());
         assert!(parse_class_def(&[0, 2, 0, 1, 0, 9, 0, 3, 0, 1], 0).is_none());
+    }
+
+    fn push_u16(data: &mut Vec<u8>, value: u16) {
+        data.extend_from_slice(&value.to_be_bytes());
+    }
+
+    fn push_i16(data: &mut Vec<u8>, value: i16) {
+        data.extend_from_slice(&value.to_be_bytes());
+    }
+
+    fn push_coverage(data: &mut Vec<u8>, glyphs: &[u16]) {
+        push_u16(data, 1);
+        push_u16(data, glyphs.len() as u16);
+        for &glyph in glyphs {
+            push_u16(data, glyph);
+        }
+    }
+
+    fn single_format2_subtable() -> Vec<u8> {
+        let mut data = Vec::new();
+        push_u16(&mut data, 2);
+        push_u16(&mut data, 10);
+        push_u16(&mut data, 2);
+        push_u16(&mut data, 3);
+        push_u16(&mut data, 4);
+        push_coverage(&mut data, &[1, 2]);
+        data
+    }
+
+    fn multiple_subtable() -> Vec<u8> {
+        let mut data = Vec::new();
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 14);
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 8);
+        push_u16(&mut data, 2);
+        push_u16(&mut data, 5);
+        push_u16(&mut data, 6);
+        push_coverage(&mut data, &[4]);
+        data
+    }
+
+    fn alternate_subtable() -> Vec<u8> {
+        let mut data = Vec::new();
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 14);
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 8);
+        push_u16(&mut data, 2);
+        push_u16(&mut data, 7);
+        push_u16(&mut data, 8);
+        push_coverage(&mut data, &[4]);
+        data
+    }
+
+    #[test]
+    fn gsub_single_multiple_alternate_subtables_parse_and_reject_bad_outputs() {
+        let single = parse_single_subtable(&single_format2_subtable(), 0, 10).unwrap();
+        assert_eq!(single.substitutes, vec![3, 4]);
+        assert_eq!(single.coverage.index(1), Some(0));
+        assert_eq!(single.coverage.index(2), Some(1));
+
+        let mut bad_single = single_format2_subtable();
+        bad_single[8..10].copy_from_slice(&10_u16.to_be_bytes());
+        assert!(parse_single_subtable(&bad_single, 0, 10).is_none());
+        let mut zero_single = single_format2_subtable();
+        zero_single[6..8].copy_from_slice(&0_u16.to_be_bytes());
+        assert!(parse_single_subtable(&zero_single, 0, 10).is_none());
+
+        let mut format1 = Vec::new();
+        push_u16(&mut format1, 1);
+        push_u16(&mut format1, 6);
+        push_i16(&mut format1, -1);
+        push_coverage(&mut format1, &[2]);
+        let parsed = parse_single_subtable(&format1, 0, 10).unwrap();
+        assert_eq!(parsed.substitutes, vec![1]);
+        let mut bad_format1 = format1.clone();
+        bad_format1[4..6].copy_from_slice(&(-2_i16).to_be_bytes());
+        assert!(parse_single_subtable(&bad_format1, 0, 10).is_none());
+
+        let multiple = parse_multiple_subtable(&multiple_subtable(), 0, 10).unwrap();
+        assert_eq!(multiple.sequences, vec![vec![5, 6]]);
+        let mut bad_multiple = multiple_subtable();
+        bad_multiple[8..10].copy_from_slice(&0_u16.to_be_bytes());
+        assert!(parse_multiple_subtable(&bad_multiple, 0, 10).is_none());
+        let mut out_of_range = multiple_subtable();
+        out_of_range[10..12].copy_from_slice(&10_u16.to_be_bytes());
+        assert!(parse_multiple_subtable(&out_of_range, 0, 10).is_none());
+
+        let alternate = parse_alternate_subtable(&alternate_subtable(), 0, 10).unwrap();
+        assert_eq!(alternate.alternates, vec![vec![7, 8]]);
+        let mut bad_alternate = alternate_subtable();
+        bad_alternate[8..10].copy_from_slice(&0_u16.to_be_bytes());
+        assert!(parse_alternate_subtable(&bad_alternate, 0, 10).is_none());
+        let mut zero_alternate = alternate_subtable();
+        zero_alternate[10..12].copy_from_slice(&0_u16.to_be_bytes());
+        assert!(parse_alternate_subtable(&zero_alternate, 0, 10).is_none());
+    }
+
+    fn contextual_format2_subtable() -> Vec<u8> {
+        let mut data = Vec::new();
+        push_u16(&mut data, 2);
+        push_u16(&mut data, 12);
+        push_u16(&mut data, 18);
+        push_u16(&mut data, 2);
+        push_u16(&mut data, 0);
+        push_u16(&mut data, 30);
+        push_coverage(&mut data, &[3]);
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 3);
+        push_u16(&mut data, 3);
+        for class in [1_u16, 0, 1] {
+            push_u16(&mut data, class);
+        }
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 4);
+        push_u16(&mut data, 2);
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 0);
+        push_u16(&mut data, 1);
+        data
+    }
+
+    fn contextual_format3_subtable() -> Vec<u8> {
+        let mut data = Vec::new();
+        push_u16(&mut data, 3);
+        push_u16(&mut data, 2);
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 14);
+        push_u16(&mut data, 20);
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 2);
+        push_coverage(&mut data, &[3]);
+        push_coverage(&mut data, &[5]);
+        data
+    }
+
+    fn chaining_format1_subtable() -> Vec<u8> {
+        let mut data = Vec::new();
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 30);
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 8);
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 4);
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 2);
+        push_u16(&mut data, 2);
+        push_u16(&mut data, 5);
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 6);
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 0);
+        push_u16(&mut data, 3);
+        push_coverage(&mut data, &[3]);
+        data
+    }
+
+    fn chaining_format2_subtable() -> Vec<u8> {
+        let mut data = Vec::new();
+        push_u16(&mut data, 2);
+        push_u16(&mut data, 16);
+        push_u16(&mut data, 22);
+        push_u16(&mut data, 30);
+        push_u16(&mut data, 42);
+        push_u16(&mut data, 2);
+        push_u16(&mut data, 0);
+        push_u16(&mut data, 50);
+        push_coverage(&mut data, &[3]);
+        for (start, count, classes) in [
+            (2_u16, 1_u16, vec![1_u16]),
+            (3, 3, vec![1, 0, 1]),
+            (6, 1, vec![1]),
+        ] {
+            push_u16(&mut data, 1);
+            push_u16(&mut data, start);
+            push_u16(&mut data, count);
+            for class in classes {
+                push_u16(&mut data, class);
+            }
+        }
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 4);
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 2);
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 1);
+        push_u16(&mut data, 0);
+        push_u16(&mut data, 4);
+        data
+    }
+
+    #[test]
+    fn gsub_contextual_and_chaining_formats_parse_and_match() {
+        let contextual2 = parse_contextual_subtable(&contextual_format2_subtable(), 0, 10).unwrap();
+        let glyphs = [
+            SegmentGlyph {
+                id: 3,
+                advance: 1,
+                byte_start: 0,
+                byte_len: 1,
+                substituted: false,
+                combining_class: 0,
+            },
+            SegmentGlyph {
+                id: 5,
+                advance: 1,
+                byte_start: 1,
+                byte_len: 1,
+                substituted: false,
+                combining_class: 0,
+            },
+        ];
+        let (records, input_len) = match_contextual(&contextual2, &glyphs, 0).unwrap();
+        assert_eq!(input_len, 2);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].lookup_index, 1);
+        let contextual3 = parse_contextual_subtable(&contextual_format3_subtable(), 0, 10).unwrap();
+        let (records, input_len) = match_contextual(&contextual3, &glyphs, 0).unwrap();
+        assert_eq!(input_len, 2);
+        assert_eq!(records[0].sequence_index, 1);
+        assert_eq!(records[0].lookup_index, 2);
+
+        let chaining_glyphs = [
+            SegmentGlyph {
+                id: 2,
+                advance: 1,
+                byte_start: 0,
+                byte_len: 1,
+                substituted: false,
+                combining_class: 0,
+            },
+            glyphs[0],
+            glyphs[1],
+            SegmentGlyph {
+                id: 6,
+                advance: 1,
+                byte_start: 3,
+                byte_len: 1,
+                substituted: false,
+                combining_class: 0,
+            },
+        ];
+        let chaining1 = parse_chaining_subtable(&chaining_format1_subtable(), 0, 10).unwrap();
+        let (records, input_len) = match_chaining(&chaining1, &chaining_glyphs, 1).unwrap();
+        assert_eq!(input_len, 2);
+        assert_eq!(records[0].lookup_index, 3);
+        let chaining2 = parse_chaining_subtable(&chaining_format2_subtable(), 0, 10).unwrap();
+        let (records, input_len) = match_chaining(&chaining2, &chaining_glyphs, 1).unwrap();
+        assert_eq!(input_len, 2);
+        assert_eq!(records[0].lookup_index, 4);
+    }
+
+    #[test]
+    fn gsub_extension_lookup_parses_wrapped_single_and_contextual_subtables() {
+        let single = single_format2_subtable();
+        let mut extension = Vec::new();
+        push_u16(&mut extension, 7);
+        push_u16(&mut extension, 0);
+        push_u16(&mut extension, 1);
+        push_u16(&mut extension, 8);
+        push_u16(&mut extension, 1);
+        push_u16(&mut extension, 1);
+        extension.extend_from_slice(&8_u32.to_be_bytes());
+        extension.extend_from_slice(&single);
+        let lookup = parse_gsub_lookup(&extension, 0, 10).unwrap();
+        assert!(matches!(
+            lookup.subtables.as_slice(),
+            [GsubSubtable::Single(_)]
+        ));
+
+        let contextual = contextual_format3_subtable();
+        let mut extension = Vec::new();
+        push_u16(&mut extension, 7);
+        push_u16(&mut extension, 0);
+        push_u16(&mut extension, 1);
+        push_u16(&mut extension, 8);
+        push_u16(&mut extension, 1);
+        push_u16(&mut extension, 5);
+        extension.extend_from_slice(&8_u32.to_be_bytes());
+        extension.extend_from_slice(&contextual);
+        let lookup = parse_gsub_lookup(&extension, 0, 10).unwrap();
+        assert!(matches!(
+            lookup.subtables.as_slice(),
+            [GsubSubtable::Contextual(_)]
+        ));
+    }
+
+    #[test]
+    fn gsub_default_feature_selection_includes_required_feature() {
+        let mut script_list = Vec::new();
+        push_u16(&mut script_list, 1);
+        script_list.extend_from_slice(b"latn");
+        push_u16(&mut script_list, 8);
+        push_u16(&mut script_list, 4);
+        push_u16(&mut script_list, 0);
+        push_u16(&mut script_list, 0);
+        push_u16(&mut script_list, 4);
+        push_u16(&mut script_list, 4);
+        for index in [0_u16, 1, 2, 3] {
+            push_u16(&mut script_list, index);
+        }
+        let features = vec![
+            (*b"liga", vec![2]),
+            (*b"dlig", vec![3]),
+            (*b"ccmp", vec![0]),
+            (*b"calt", vec![1]),
+            (*b"ss01", vec![4]),
+        ];
+        let scripts = parse_scripts(&script_list, 0, &features, &GSUB_DEFAULT_FEATURES).unwrap();
+        assert_eq!(scripts[0].tag, *b"latn");
+        assert_eq!(scripts[0].lookups, vec![0, 1, 2, 4]);
+    }
+
+    fn class_def(entries: &[(u16, u16)]) -> ClassDef {
+        let mut entries = entries.to_vec();
+        entries.sort_unstable_by_key(|&(glyph, _)| glyph);
+        let mut ranges: Vec<(u16, u16, u16)> = Vec::new();
+        for (glyph, class) in entries {
+            if let Some((_, end, last_class)) = ranges.last_mut()
+                && *last_class == class
+                && *end + 1 == glyph
+            {
+                *end = glyph;
+            } else {
+                ranges.push((glyph, glyph, class));
+            }
+        }
+        ClassDef::Ranges(ranges)
+    }
+
+    fn test_segment(font: &Font<'_>, character: char, byte_start: usize) -> SegmentGlyph {
+        let glyph = font.glyph(character).unwrap();
+        SegmentGlyph {
+            id: glyph.id,
+            advance: i64::from(glyph.advance),
+            byte_start,
+            byte_len: character.len_utf8(),
+            substituted: false,
+            combining_class: 0,
+        }
+    }
+
+    #[test]
+    fn gsub_contextual_application_handles_formats_two_three_and_expansion() {
+        let font = Font::parse(BUNDLED_FONT).unwrap();
+        let id_a = font.glyph('A').unwrap().id;
+        let id_b = font.glyph('B').unwrap().id;
+        let id_c = font.glyph('C').unwrap().id;
+        let id_d = font.glyph('D').unwrap().id;
+        let single = SingleSubtable {
+            coverage: Coverage::Glyphs(vec![id_b]),
+            substitutes: vec![id_c],
+        };
+        let multiple = MultipleSubtable {
+            coverage: Coverage::Glyphs(vec![id_d]),
+            sequences: vec![vec![id_a, id_b]],
+        };
+        let contextual2 = ContextualSubtable {
+            kind: ContextualKind::Format2 {
+                coverage: Coverage::Glyphs(vec![id_b]),
+                classes: class_def(&[(id_b, 1), (id_d, 1)]),
+                sets: vec![
+                    None,
+                    Some(vec![ContextRule {
+                        input: vec![1],
+                        records: vec![LookupRecord {
+                            sequence_index: 0,
+                            lookup_index: 0,
+                        }],
+                    }]),
+                ],
+                set_count: 2,
+            },
+        };
+        let contextual3 = ContextualSubtable {
+            kind: ContextualKind::Format3 {
+                input: vec![Coverage::Glyphs(vec![id_b]), Coverage::Glyphs(vec![id_d])],
+                records: vec![
+                    LookupRecord {
+                        sequence_index: 0,
+                        lookup_index: 0,
+                    },
+                    LookupRecord {
+                        sequence_index: 1,
+                        lookup_index: 1,
+                    },
+                ],
+            },
+        };
+        let gsub = GsubData {
+            scripts: vec![ScriptLookups {
+                tag: *b"latn",
+                lookups: vec![0, 1, 2, 3],
+            }],
+            lookups: vec![
+                Some(GsubLookup {
+                    subtables: vec![GsubSubtable::Single(single)],
+                }),
+                Some(GsubLookup {
+                    subtables: vec![GsubSubtable::Multiple(multiple)],
+                }),
+                Some(GsubLookup {
+                    subtables: vec![GsubSubtable::Contextual(contextual2)],
+                }),
+                Some(GsubLookup {
+                    subtables: vec![GsubSubtable::Contextual(contextual3)],
+                }),
+            ],
+        };
+        let mut glyphs = vec![test_segment(&font, 'B', 0), test_segment(&font, 'D', 1)];
+        let mut adjusted = false;
+        apply_lookup(&font, &gsub, 2, &mut glyphs, &mut adjusted);
+        assert!(adjusted);
+        assert_eq!(
+            glyphs.iter().map(|glyph| glyph.id).collect::<Vec<_>>(),
+            vec![id_c, id_d]
+        );
+
+        let mut glyphs = vec![test_segment(&font, 'B', 0), test_segment(&font, 'D', 1)];
+        let mut adjusted = false;
+        apply_lookup(&font, &gsub, 3, &mut glyphs, &mut adjusted);
+        assert!(adjusted);
+        assert_eq!(
+            glyphs.iter().map(|glyph| glyph.id).collect::<Vec<_>>(),
+            vec![id_c, id_a, id_b]
+        );
+        assert_eq!(
+            glyphs
+                .iter()
+                .map(|glyph| (glyph.byte_start, glyph.byte_len))
+                .collect::<Vec<_>>(),
+            vec![(0, 1), (1, 1), (1, 1)]
+        );
+    }
+
+    #[test]
+    fn gsub_chaining_application_handles_formats_one_and_two() {
+        let font = Font::parse(BUNDLED_FONT).unwrap();
+        let id_a = font.glyph('A').unwrap().id;
+        let id_b = font.glyph('B').unwrap().id;
+        let id_c = font.glyph('C').unwrap().id;
+        let id_d = font.glyph('D').unwrap().id;
+        let id_e = font.glyph('E').unwrap().id;
+        let single = SingleSubtable {
+            coverage: Coverage::Glyphs(vec![id_b]),
+            substitutes: vec![id_c],
+        };
+        let chaining1 = ChainingSubtable {
+            kind: ChainingKind::Format1 {
+                coverage: Coverage::Glyphs(vec![id_b]),
+                sets: vec![vec![ChainRule {
+                    backtrack: vec![id_a],
+                    input: vec![id_d],
+                    lookahead: vec![id_e],
+                    records: vec![LookupRecord {
+                        sequence_index: 0,
+                        lookup_index: 0,
+                    }],
+                }]],
+            },
+        };
+        let chaining2 = ChainingSubtable {
+            kind: ChainingKind::Format2 {
+                coverage: Coverage::Glyphs(vec![id_b]),
+                backtrack_classes: class_def(&[(id_a, 1)]),
+                input_classes: class_def(&[(id_b, 1), (id_d, 1)]),
+                lookahead_classes: class_def(&[(id_e, 1)]),
+                sets: vec![
+                    None,
+                    Some(vec![ChainRule {
+                        backtrack: vec![1],
+                        input: vec![1],
+                        lookahead: vec![1],
+                        records: vec![LookupRecord {
+                            sequence_index: 0,
+                            lookup_index: 0,
+                        }],
+                    }]),
+                ],
+                set_count: 2,
+            },
+        };
+        let gsub = GsubData {
+            scripts: vec![ScriptLookups {
+                tag: *b"latn",
+                lookups: vec![0, 1, 2],
+            }],
+            lookups: vec![
+                Some(GsubLookup {
+                    subtables: vec![GsubSubtable::Single(single)],
+                }),
+                Some(GsubLookup {
+                    subtables: vec![GsubSubtable::Chaining(chaining1)],
+                }),
+                Some(GsubLookup {
+                    subtables: vec![GsubSubtable::Chaining(chaining2)],
+                }),
+            ],
+        };
+        for lookup_index in [1, 2] {
+            let mut glyphs = vec![
+                test_segment(&font, 'A', 0),
+                test_segment(&font, 'B', 1),
+                test_segment(&font, 'D', 2),
+                test_segment(&font, 'E', 3),
+            ];
+            let mut adjusted = false;
+            apply_lookup(&font, &gsub, lookup_index, &mut glyphs, &mut adjusted);
+            assert!(adjusted);
+            assert_eq!(
+                glyphs.iter().map(|glyph| glyph.id).collect::<Vec<_>>(),
+                vec![id_a, id_c, id_d, id_e]
+            );
+        }
     }
 }

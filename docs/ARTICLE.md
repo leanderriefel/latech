@@ -69,9 +69,15 @@ glyphs and are rejected when painting is requested.
   combining-mark sequence by Unicode Canonical Combining Class, preserving
   source order for equal classes and starting a new sequence at class zero,
   then applies bounded OpenType shaping for the default language system of the
-  first strong script in each space-delimited word.
-  GSUB `liga` LigatureSubst format 1 lookups (including lookup type 7 wrapping
-  type 4) replace matching component sequences with one glyph; GPOS `kern`
+  first strong script in each space-delimited word. GSUB default features
+  (`ccmp`, `locl`, `rlig`, `liga`, `clig`, `calt` and `rclt`, plus the selected
+  LangSys required feature) are applied in lookup-index order. Supported
+  lookups are SingleSubst formats 1 and 2, MultipleSubst format 1,
+  AlternateSubst format 1 (selecting the first alternate), LigatureSubst
+  format 1, ContextualSubst formats 1–3, ChainingContextualSubst formats 1–3,
+  and extension lookup type 7 wrapping any of these; contextual lookup records
+  apply nested lookups to the matched input sequence. Ligature lookups replace
+  matching component sequences with one glyph. GPOS `kern`
   PairPos format 1 and format 2 subtables (including lookup type 9 wrapping
   type 2) then adjust horizontal `xPlacement` and `xAdvance` in font design
   units on the substituted glyph sequence. GPOS `mark` MarkBasePos format 1
@@ -89,26 +95,35 @@ glyphs and are rejected when painting is requested.
   supplied CFF1 fixture ligates
   `ff`, `fi`, `fl`, `ffi` and `ffl` and also kerns ligature glyphs such as `ff`
   before punctuation.
-- Shaping uses existing glyph IDs, GSUB ligature outputs and GPOS mark-to-base
+- Shaping uses existing glyph IDs, GSUB substitution outputs and GPOS mark-to-base
   and mark-to-mark attachments, and runs only within one style and between
-  spaces. Ligature runs
+  spaces. Single and alternate substitutions keep their source range and take
+  the substitute's advance; multiple substitutions expand one source scalar
+  into several glyphs sharing its range; contextual records can combine
+  substitutions. Ligature runs
   retain their multi-character source range and map to the substituted glyph's
   original outline and advance; combining marks keep their own source range and
   advance while canonical ordering can reorder their positioned runs and anchor
   offsets move them relative to the base or preceding mark. PDF output
   maps each ligature glyph code to a multi-scalar ToUnicode destination;
-  alias-bearing CFF1 documents also emit bounded `/ActualText` spans. Other GSUB
-  features, single/multiple/alternate/contextual substitutions, cursive
-  attachment, language-specific LangSys records, device-table
-  adjustments, vertical values, bidi reordering, Arabic joining forms and
-  Unicode normalization/composition are not applied. Canonical reordering
+  multiple-substitution clusters and alias-bearing CFF1 documents also emit
+  bounded `/ActualText` spans. Other GSUB features and lookup types, nonzero
+  lookup flags, GDEF mark classes and ligature-component mark grouping, cursive
+  attachment, device-table adjustments, language-specific LangSys records,
+  vertical values, bidi reordering, Arabic joining forms and Unicode
+  normalization/composition are not applied. Canonical reordering
   covers only the accepted U+0300–036F marks before shaping and attachment.
   Lookups with nonzero
   flags, unsupported lookup types and malformed GSUB or GPOS data are ignored.
   Ligature rules are capped at 32 components and 65,536 rules; a match spanning
-  more than 64 source bytes is ignored. Mark attachment parsing caps mark classes
+  more than 64 source bytes is ignored. Multiple substitution allows up to 32
+  outputs per source glyph, alternate sets up to 64 glyphs, substitution rules
+  and total outputs up to 65,536, contextual/chaining sequences up to 32 glyphs
+  and 64 lookup records, and nested contextual lookup application to 8 levels.
+  Mark attachment parsing caps mark classes
   at 256 and anchor matrices at 1,000,000 entries. Text in scripts without a
-  supported `liga` substitution or `kern` feature, including the bundled face's
+  supported default-feature substitution or `kern` feature, including the
+  bundled face's
   Hebrew coverage, keeps plain glyphs and advances; combining marks whose font
   exposes no matching `mark` anchor, including those in the CFF1 fixture, are
   rejected explicitly.
@@ -294,8 +309,9 @@ Headings try to stay with following text. Pagination and word wrapping are greed
 not TeX's paragraph/page optimizers. Nonfinal lines stretch ordinary glue by at
 most two extra natural space widths; final lines remain natural. Hyphenation
 and mid-word splitting are absent; shaping is limited to the documented
-canonical combining-class ordering, default language-system GSUB `liga`, GPOS
-`kern` and `mark`/`mkmk` subset.
+canonical combining-class ordering, default-language-system GSUB substitution
+(single, multiple, alternate, ligature and contextual/chaining) and GPOS `kern`
+and `mark`/`mkmk` subsets.
 
 PDF 1.7 uses classic cross-reference offsets, uncompressed streams, explicit
 advances and ToUnicode maps. The default TrueType path uses Type 0 / Identity-H,

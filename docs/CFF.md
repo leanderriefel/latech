@@ -67,25 +67,32 @@ programs, PaintType stroking and the Type 2 random operator remain explicit
 rejections. Variable TrueType instancing is separate from this CFF reader. Hints
 are consumed without grid fitting. The article layout first applies bounded
 canonical combining-class ordering to accepted U+0300–036F marks, then applies
-default-script GSUB `liga` LigatureSubst format 1 substitution (including
-extension lookup type 7 wrapping lookup type 4), horizontal GPOS `kern` PairPos
-format 1 and format 2 adjustments (including extension lookup type 9 wrapping
-lookup type 2), GPOS `mark` MarkBasePos format 1 mark-to-base attachment
-(including extension lookup type 9 wrapping lookup type 4) and GPOS `mkmk`
-MarkMarkPos format 1 mark-to-mark attachment (including extension lookup type 9
-wrapping lookup type 6) when the font provides those tables. Ligature outputs
-use their original CFF outlines and
-`hmtx` advances; their PDF glyph codes map to multi-scalar ToUnicode
-destinations, and alias-bearing CFF1 documents also emit bounded `/ActualText`
-spans. The CFF1 fixture has no GPOS `mark` or `mkmk` feature, so combining marks
-still fail there. Other GSUB features and lookup types, single/multiple/alternate/
-contextual substitutions, cursive attachment, language-specific
-LangSys records, device tables, vertical positioning, bidi, variation
-selectors, the remaining GPOS features and OpenType MATH typography are
-separate work. Ligature rules are capped at 32
+GSUB default-feature substitutions (`ccmp`, `locl`, `rlig`, `liga`, `clig`,
+`calt`, `rclt` and the required feature): SingleSubst formats 1–2,
+MultipleSubst format 1, AlternateSubst format 1, LigatureSubst format 1,
+ContextualSubst formats 1–3, ChainingContextualSubst formats 1–3, and
+extension lookup type 7 wrapping any of them, when the font provides those
+tables. Horizontal GPOS `kern` PairPos format 1 and format 2 adjustments
+(including extension lookup type 9 wrapping lookup type 2), GPOS `mark`
+MarkBasePos format 1 mark-to-base attachment (including extension lookup type
+9 wrapping lookup type 4) and GPOS `mkmk` MarkMarkPos format 1 mark-to-mark
+attachment (including extension lookup type 9 wrapping lookup type 6) follow
+when the font provides those tables. Substituted glyphs use their original CFF
+outlines and `hmtx` advances; ligature and multiple-substitution PDF glyph codes
+map to their source text, with multi-scalar ToUnicode destinations for ligatures
+and bounded `/ActualText` spans for multiple-substitution clusters and
+alias-bearing CFF1 documents. The CFF1 fixture has no GPOS `mark` or `mkmk`
+feature, so combining marks still fail there. Other GSUB features and lookup
+types, nonzero lookup flags, GDEF mark classes and ligature-component mark
+grouping, cursive attachment, language-specific LangSys records, device tables,
+vertical positioning, bidi, variation selectors, the remaining GPOS features
+and OpenType MATH typography are separate work. Ligature rules are capped at 32
 components and 65,536 rules; matches spanning more than 64 source bytes are
-ignored. Mark attachment parsing caps mark classes at 256 and anchor matrices
-at 1,000,000 entries. See [article text](ARTICLE.md#documents-and-text).
+ignored. Multiple substitution allows 32 outputs per glyph, alternate sets 64
+glyphs, 65,536 substitution rules and total outputs, 32-glyph
+contextual/chaining sequences, 64 lookup records and 8 nested contextual
+lookup levels. Mark attachment parsing caps mark classes at 256 and anchor
+matrices at 1,000,000 entries. See [article text](ARTICLE.md#documents-and-text).
 
 ## PDF embedding
 
@@ -138,7 +145,8 @@ The WASM glyph/math adapter can reuse explicitly loaded static-font handles;
 see [the browser package](../packages/latech-math/README.md). PDF font embedding
 does not add general GSUB shaping, cursive attachment, bidi or
 OpenType MATH typography; article layout supplies canonical combining-class
-ordering for accepted U+0300–036F marks, bounded `liga` ligature substitution,
+ordering for accepted U+0300–036F marks, bounded default-feature GSUB
+substitutions (single, multiple, alternate, ligature and contextual/chaining),
 GPOS pair kerning, GPOS mark-to-base and GPOS mark-to-mark positioning
 described above, mapping substituted glyph IDs to their original outlines and
 advances.

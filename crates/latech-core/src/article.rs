@@ -132,14 +132,14 @@ fn layout_text(text: &str, style: Style, size: f32, font: &Font<'_>) -> TextLayo
     let scale = size * style.scale / f32::from(font.units_per_em());
     let mut glyphs = Vec::with_capacity(shaped.glyphs.len());
     let mut pen = 0_i64;
-    let mut covered = 0_usize;
+    let mut covered = vec![false; text.len()];
     for shaped_glyph in &shaped.glyphs {
         debug_assert!(shaped_glyph.byte_len > 0);
         let end = shaped_glyph.byte_start + shaped_glyph.byte_len;
         debug_assert!(end <= text.len());
         debug_assert!(text.is_char_boundary(shaped_glyph.byte_start));
         debug_assert!(text.is_char_boundary(end));
-        covered += shaped_glyph.byte_len;
+        covered[shaped_glyph.byte_start..end].fill(true);
         glyphs.push(PlacedGlyph {
             byte_start: shaped_glyph.byte_start,
             byte_len: shaped_glyph.byte_len,
@@ -149,7 +149,7 @@ fn layout_text(text: &str, style: Style, size: f32, font: &Font<'_>) -> TextLayo
         });
         pen += shaped_glyph.advance;
     }
-    debug_assert_eq!(covered, text.len());
+    debug_assert!(covered.iter().all(|&covered| covered));
     debug_assert_eq!(pen, shaped.width);
     TextLayout {
         glyphs,
@@ -162,7 +162,7 @@ fn width(content: &Content, range: Span, size: f32, font: &Font<'_>) -> f32 {
     if content.math.is_empty()
         && content.styles.len() <= 1
         && !font.has_pair_kerning()
-        && !font.has_gsub_ligatures()
+        && !font.has_gsub_shaping()
         && !font.has_mark_positioning()
     {
         let scale = content.styles.first().map_or(1.0, |run| run.style.scale);
