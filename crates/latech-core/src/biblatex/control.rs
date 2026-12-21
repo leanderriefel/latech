@@ -21,9 +21,21 @@ pub(super) struct MapStep {
     pub field_target: Option<String>,
     pub field_set: Option<String>,
     pub field_value: Option<String>,
+    pub notfield: Option<String>,
     pub null: bool,
+    pub origfieldval: bool,
+    pub origfield: bool,
+    pub origentrytype: bool,
+    pub append: bool,
+    pub appendstrict: bool,
+    pub entry_null: bool,
+    pub entrykey_cited: bool,
+    pub entrykey_nocited: bool,
+    pub entrykey_citedornocited: bool,
+    pub entrykey_allnocited: bool,
+    pub entrykey_starnocited: bool,
     pub final_step: bool,
-    pub overwrite: bool,
+    pub overwrite: Option<bool>,
     pub regex_match: Option<RegexMatch>,
     pub fixed_matches: Option<FixedMatches>,
     pub replace: Option<String>,
@@ -32,6 +44,8 @@ pub(super) struct MapStep {
 #[derive(Debug, Clone)]
 pub(super) struct RegexMatch {
     pub regex: Regex,
+    pub pattern: String,
+    pub case_insensitive: bool,
     pub negated: bool,
 }
 
@@ -45,6 +59,12 @@ pub(super) struct FixedMatches {
 pub(super) struct SourceMap {
     pub steps: Vec<MapStep>,
     pub unsupported: bool,
+    pub overwrite: bool,
+    pub foreach: Option<String>,
+    pub refsection: Option<usize>,
+    pub per_type: Vec<String>,
+    pub per_nottype: Vec<String>,
+    pub per_datasource: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -151,6 +171,7 @@ pub(super) struct BcfControl {
     pub bbl_version: String,
     pub presort: String,
     pub fields: HashMap<String, FieldSpec>,
+    pub datafield_sets: HashMap<String, Vec<String>>,
     pub entry_types: HashSet<String>,
     pub maps: Vec<SourceMap>,
     pub datasources: Vec<DataSource>,
@@ -231,6 +252,7 @@ pub(super) fn parse(root: &Node) -> Parsed {
         }
     }
     let mut fields = HashMap::new();
+    let mut field_order = Vec::new();
     let mut entry_types = HashSet::new();
     let datamodel = root.child("datamodel");
     if let Some(datamodel) = datamodel {
@@ -254,6 +276,9 @@ pub(super) fn parse(root: &Node) -> Parsed {
                     datatype: field.attr("datatype").unwrap_or("literal").to_owned(),
                     skip_output: field.attr("skip_output") == Some("true"),
                 };
+                if !fields.contains_key(&name) {
+                    field_order.push(name.clone());
+                }
                 fields.insert(name, spec);
             }
         }
@@ -267,6 +292,41 @@ pub(super) fn parse(root: &Node) -> Parsed {
         );
     }
 
+    let mut datafield_sets = HashMap::new();
+    for set in root.children_named("datafieldset") {
+        let Some(name) = set.attr("name") else {
+            continue;
+        };
+        let mut members = Vec::new();
+        for member in set.children_named("member") {
+            if let Some(field) = member.attr("field") {
+                let field = field.trim().to_ascii_lowercase();
+                if !field.is_empty() && !members.contains(&field) {
+                    members.push(field);
+                }
+            }
+            let fieldtype = member.attr("fieldtype");
+            let datatype = member.attr("datatype");
+            if fieldtype.is_some() || datatype.is_some() {
+                for field_name in &field_order {
+                    let Some(spec) = fields.get(field_name) else {
+                        continue;
+                    };
+                    if fieldtype.is_some_and(|value| value != spec.fieldtype) {
+                        continue;
+                    }
+                    if datatype.is_some_and(|value| value != spec.datatype) {
+                        continue;
+                    }
+                    if !members.contains(field_name) {
+                        members.push(field_name.clone());
+                    }
+                }
+            }
+        }
+        datafield_sets.insert(name.to_ascii_lowercase(), members);
+    }
+
     let mut maps = Vec::new();
     if let Some(sourcemap) = root.child("sourcemap") {
         for maps_node in sourcemap.children_named("maps") {
@@ -274,19 +334,118 @@ pub(super) fn parse(root: &Node) -> Parsed {
             if datatype != "bibtex" {
                 continue;
             }
+            let mut group_overwrite = false;
+            let mut group_unsupported = false;
+            for (key, value) in &maps_node.attrs {
+                match key.as_str() {
+                    "datatype" | "level" => {}
+                    "map_overwrite" => group_overwrite = parse_bool(value),
+                    other => {
+                        issues.push(Issue {
+                            span: (maps_node.start, maps_node.end),
+                            message: format!(
+                                "unsupported BCF source map attribute {other:?}; maps skipped"
+                            ),
+                            warning: true,
+                        });
+                        group_unsupported = true;
+                    }
+                }
+            }
             for map in maps_node.children_named("map") {
                 let mut steps = Vec::new();
-                let mut unsupported = false;
-                for step in map.children_named("map_step") {
-                    match parse_map_step(step, &mut issues) {
-                        Some(parsed) => steps.push(parsed),
-                        None => {
+                let mut unsupported = group_unsupported;
+                let mut map_overwrite = None;
+                let mut foreach = None;
+                let mut refsection = None;
+                for (key, value) in &map.attrs {
+                    match key.as_str() {
+                        "map_overwrite" => map_overwrite = Some(parse_bool(value)),
+                        "map_foreach" => foreach = Some(value.clone()),
+                        "refsection" => match value.trim().parse::<usize>() {
+                            Ok(number) => refsection = Some(number),
+                            Err(_) => {
+                                issues.push(Issue {
+                                    span: (map.start, map.end),
+                                    message: format!(
+                                        "invalid BCF source map refsection {value:?}; map skipped"
+                                    ),
+                                    warning: true,
+                                });
+                                unsupported = true;
+                            }
+                        },
+                        other => {
+                            issues.push(Issue {
+                                span: (map.start, map.end),
+                                message: format!(
+                                    "unsupported BCF source map attribute {other:?}; map skipped"
+                                ),
+                                warning: true,
+                            });
                             unsupported = true;
-                            has_errors |= false;
                         }
                     }
                 }
-                maps.push(SourceMap { steps, unsupported });
+                let mut per_type = Vec::new();
+                let mut per_nottype = Vec::new();
+                let mut per_datasource = Vec::new();
+                for child in &map.children {
+                    match child.local() {
+                        "map_step" => match parse_map_step(child, &mut issues) {
+                            Some(parsed) => steps.push(parsed),
+                            None => unsupported = true,
+                        },
+                        "per_type" => {
+                            let value = child.text.trim().to_ascii_lowercase();
+                            if !value.is_empty() {
+                                per_type.push(value);
+                            }
+                        }
+                        "per_nottype" => {
+                            let value = child.text.trim().to_ascii_lowercase();
+                            if !value.is_empty() {
+                                per_nottype.push(value);
+                            }
+                        }
+                        "per_datasource" => {
+                            let value = child.text.trim().to_owned();
+                            if !value.is_empty() {
+                                per_datasource.push(value);
+                            }
+                        }
+                        other => {
+                            issues.push(Issue {
+                                span: (child.start, child.end),
+                                message: format!(
+                                    "unsupported BCF source map element {other:?}; map skipped"
+                                ),
+                                warning: true,
+                            });
+                            unsupported = true;
+                        }
+                    }
+                }
+                if foreach.as_deref().is_some_and(uses_map_uniq)
+                    || steps.iter().any(map_step_uses_uniq)
+                {
+                    issues.push(Issue {
+                        span: (map.start, map.end),
+                        message: "unsupported BCF source map variable $MAPUNIQ; map skipped".into(),
+                        warning: true,
+                    });
+                    unsupported = true;
+                }
+                maps.push(SourceMap {
+                    steps,
+                    unsupported,
+                    overwrite: map_overwrite.unwrap_or(group_overwrite),
+                    foreach,
+                    refsection,
+                    per_type,
+                    per_nottype,
+                    per_datasource,
+                });
             }
         }
     }
@@ -470,6 +629,7 @@ pub(super) fn parse(root: &Node) -> Parsed {
             bbl_version,
             presort,
             fields,
+            datafield_sets,
             entry_types,
             maps,
             datasources,
@@ -532,6 +692,37 @@ fn parse_filter(node: &Node, issues: &mut Vec<Issue>) -> Option<DataListFilter> 
     Some(DataListFilter { kind, value })
 }
 
+fn parse_bool(value: &str) -> bool {
+    matches!(value, "1" | "true")
+}
+
+fn uses_map_uniq(value: &str) -> bool {
+    value.contains("$MAPUNIQ")
+}
+
+fn map_step_uses_uniq(step: &MapStep) -> bool {
+    [
+        step.type_source.as_deref(),
+        step.type_target.as_deref(),
+        step.field_source.as_deref(),
+        step.field_target.as_deref(),
+        step.field_set.as_deref(),
+        step.field_value.as_deref(),
+        step.notfield.as_deref(),
+        step.replace.as_deref(),
+        step.regex_match
+            .as_ref()
+            .map(|regex| regex.pattern.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .any(uses_map_uniq)
+        || step
+            .fixed_matches
+            .as_ref()
+            .is_some_and(|fixed| fixed.values.iter().any(|value| uses_map_uniq(value)))
+}
+
 fn parse_map_step(step: &Node, issues: &mut Vec<Issue>) -> Option<MapStep> {
     let mut parsed = MapStep::default();
     let mut map_match = None;
@@ -542,15 +733,29 @@ fn parse_map_step(step: &Node, issues: &mut Vec<Issue>) -> Option<MapStep> {
     let mut map_matchesi = None;
     for (key, value) in &step.attrs {
         match key.as_str() {
-            "map_type_source" => parsed.type_source = Some(value.to_ascii_lowercase()),
-            "map_type_target" => parsed.type_target = Some(value.to_ascii_lowercase()),
-            "map_field_source" => parsed.field_source = Some(value.to_ascii_lowercase()),
-            "map_field_target" => parsed.field_target = Some(value.to_ascii_lowercase()),
-            "map_field_set" => parsed.field_set = Some(value.to_ascii_lowercase()),
+            "map_type_source" => parsed.type_source = Some(value.clone()),
+            "map_type_target" => parsed.type_target = Some(value.clone()),
+            "map_field_source" => parsed.field_source = Some(value.clone()),
+            "map_field_target" => parsed.field_target = Some(value.clone()),
+            "map_field_set" => parsed.field_set = Some(value.clone()),
             "map_field_value" => parsed.field_value = Some(value.clone()),
-            "map_null" => parsed.null = matches!(value.as_str(), "1" | "true"),
-            "map_final" => parsed.final_step = matches!(value.as_str(), "1" | "true"),
-            "map_overwrite" => parsed.overwrite = matches!(value.as_str(), "1" | "true"),
+            "map_notfield" => parsed.notfield = Some(value.clone()),
+            "map_null" => parsed.null = parse_bool(value),
+            "map_origfieldval" => parsed.origfieldval = parse_bool(value),
+            "map_origfield" => parsed.origfield = parse_bool(value),
+            "map_origentrytype" => parsed.origentrytype = parse_bool(value),
+            "map_append" => parsed.append = parse_bool(value),
+            "map_appendstrict" => parsed.appendstrict = parse_bool(value),
+            "map_entry_null" => parsed.entry_null = parse_bool(value),
+            "map_entrykey_cited" => parsed.entrykey_cited = parse_bool(value),
+            "map_entrykey_nocited" => parsed.entrykey_nocited = parse_bool(value),
+            "map_entrykey_citedornocited" => {
+                parsed.entrykey_citedornocited = parse_bool(value);
+            }
+            "map_entrykey_allnocited" => parsed.entrykey_allnocited = parse_bool(value),
+            "map_entrykey_starnocited" => parsed.entrykey_starnocited = parse_bool(value),
+            "map_final" => parsed.final_step = parse_bool(value),
+            "map_overwrite" => parsed.overwrite = Some(parse_bool(value)),
             "map_match" => map_match = Some(value.clone()),
             "map_matchi" => map_matchi = Some(value.clone()),
             "map_notmatch" => map_notmatch = Some(value.clone()),
@@ -585,7 +790,12 @@ fn parse_map_step(step: &Node, issues: &mut Vec<Issue>) -> Option<MapStep> {
     {
         match Regex::compile(&pattern, case_insensitive) {
             Ok(regex) => {
-                parsed.regex_match = Some(RegexMatch { regex, negated });
+                parsed.regex_match = Some(RegexMatch {
+                    regex,
+                    pattern,
+                    case_insensitive,
+                    negated,
+                });
             }
             Err(message) => {
                 issues.push(Issue {

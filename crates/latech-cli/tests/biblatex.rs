@@ -224,6 +224,107 @@ const BIB_SOURCEMAP: &str = r#"@article{alpha,
 }
 "#;
 
+const BCF_SOURCEMAP_ACTIONS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<bcf:controlfile version="3.11" bltxversion="3.21">
+  <bcf:sourcemap>
+    <bcf:maps datatype="bibtex" level="user">
+      <bcf:map>
+        <bcf:map_step map_field_source="title" map_match="Drop" map_final="1"/>
+        <bcf:map_step map_entry_null="1"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_notfield="note" map_final="1"/>
+        <bcf:map_step map_field_set="usera" map_field_value="NoNote"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="title"/>
+        <bcf:map_step map_field_set="note" map_origfieldval="1"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="journal" map_field_target="journaltitle" map_final="1"/>
+        <bcf:map_step map_field_set="type" map_origfield="1"/>
+      </bcf:map>
+      <bcf:map map_overwrite="1">
+        <bcf:map_step map_field_set="note" map_field_value="[start]" map_append="1"/>
+        <bcf:map_step map_field_source="title"/>
+        <bcf:map_step map_field_set="note" map_origfieldval="1" map_append="1"/>
+        <bcf:map_step map_field_set="note" map_field_value="[end]" map_appendstrict="1"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:per_type>article</bcf:per_type>
+        <bcf:map_step map_field_set="keywords" map_field_value="article-mapped"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:per_nottype>article</bcf:per_nottype>
+        <bcf:map_step map_field_set="shorthand" map_field_value="notarticle"/>
+      </bcf:map>
+      <bcf:map map_overwrite="1" map_foreach="title,note">
+        <bcf:map_step map_field_source="$MAPLOOP" map_match="Alpha" map_replace="OMEGA"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_entrykey_cited="1" map_final="1"/>
+        <bcf:map_step map_field_set="abstract" map_field_value="Cited"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_entrykey_nocited="1" map_final="1"/>
+        <bcf:map_step map_field_set="abstract" map_field_value="Nocited"/>
+      </bcf:map>
+    </bcf:maps>
+  </bcf:sourcemap>
+  <bcf:datamodel>
+    <bcf:entrytypes>
+      <bcf:entrytype>article</bcf:entrytype>
+      <bcf:entrytype>book</bcf:entrytype>
+    </bcf:entrytypes>
+    <bcf:fields>
+      <bcf:field fieldtype="list" datatype="name">author</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">title</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">note</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">journal</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">journaltitle</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">type</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">shorthand</bcf:field>
+      <bcf:field fieldtype="field" datatype="keyword">keywords</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">abstract</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">usera</bcf:field>
+      <bcf:field fieldtype="field" datatype="datepart">year</bcf:field>
+    </bcf:fields>
+  </bcf:datamodel>
+  <bcf:bibdata section="0">
+    <bcf:datasource type="file" datatype="bibtex" glob="false">refs.bib</bcf:datasource>
+  </bcf:bibdata>
+  <bcf:section number="0">
+    <bcf:citekey order="1" intorder="1">a</bcf:citekey>
+    <bcf:citekey order="2" intorder="2" nocite="1">b</bcf:citekey>
+    <bcf:citekey order="3" intorder="3">c</bcf:citekey>
+  </bcf:section>
+  <bcf:sortingtemplate name="nty">
+    <bcf:sort order="1"><bcf:sortitem order="1">author</bcf:sortitem></bcf:sort>
+  </bcf:sortingtemplate>
+  <bcf:datalist section="0" name="nty/global//global/global/global"
+    type="entry" sortingtemplatename="nty"></bcf:datalist>
+</bcf:controlfile>
+"#;
+
+const BIB_SOURCEMAP_ACTIONS: &str = r#"@article{a,
+  author = {Author, Alice},
+  title = {Alpha Study},
+  journal = {Journal of Tests},
+  note = {Original},
+  year = {2000}
+}
+@book{b,
+  author = {Brown, Bob},
+  title = {Beta Book},
+  year = {2001}
+}
+@book{c,
+  author = {Clark, Carol},
+  title = {Drop Me},
+  year = {2002}
+}
+"#;
+
 const BIB_FILTERED: &str = r#"@book{tiny,
   author = {Ada Lovelace},
   title = {Notes on the Analytical Engine},
@@ -466,6 +567,53 @@ fn biber_cli_applies_source_map_expressions() {
         "{beta}"
     );
     assert!(beta.contains("\\keyw{Brown}"), "{beta}");
+
+    let second = project.run(&["biber", "main.bcf"]);
+    assert!(second.status.success());
+    assert_eq!(
+        fs::read(project.0.join("main.bbl")).unwrap(),
+        bbl.as_bytes()
+    );
+}
+
+#[test]
+fn biber_cli_applies_source_map_actions_conditions_and_foreach() {
+    let project = Project::new();
+    project.write("main.bcf", BCF_SOURCEMAP_ACTIONS);
+    project.write("refs.bib", BIB_SOURCEMAP_ACTIONS);
+    let first = project.run(&["biber", "main.bcf"]);
+    let stdout = String::from_utf8_lossy(&first.stdout);
+    let stderr = String::from_utf8_lossy(&first.stderr);
+    assert!(first.status.success(), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("Entry with key 'c' in section '0' is cited and found but not created"),
+        "{stderr}"
+    );
+    let bbl = fs::read_to_string(project.0.join("main.bbl")).unwrap();
+    let a = &bbl[bbl.find("\\entry{a}").unwrap()..bbl.find("\\entry{b}").unwrap()];
+    let b = &bbl[bbl.find("\\entry{b}").unwrap()..];
+    assert!(a.contains("\\entry{a}{article}{}{}"), "{a}");
+    assert!(a.contains("\\field{journaltitle}{Journal of Tests}"), "{a}");
+    assert!(a.contains("\\field{type}{journal}"), "{a}");
+    assert!(
+        a.contains("\\field{note}{Original[start]OMEGA Study[end]}"),
+        "{a}"
+    );
+    assert!(a.contains("\\field{title}{OMEGA Study}"), "{a}");
+    assert!(a.contains("\\keyw{article-mapped}"), "{a}");
+    assert!(a.contains("\\field{abstract}{Cited}"), "{a}");
+    assert!(!a.contains("\\field{usera}"), "{a}");
+    assert!(b.contains("\\entry{b}{book}{}{}"), "{b}");
+    assert!(b.contains("\\field{usera}{NoNote}"), "{b}");
+    assert!(
+        b.contains("\\field{note}{Beta Book[start]Beta Book[end]}"),
+        "{b}"
+    );
+    assert!(b.contains("\\field{shorthand}{notarticle}"), "{b}");
+    assert!(b.contains("\\field{abstract}{Nocited}"), "{b}");
+    assert!(!b.contains("\\keyw{"), "{b}");
+    assert!(!bbl.contains("\\entry{c}"), "{bbl}");
+    assert!(!bbl.contains("\\missing{c}"), "{bbl}");
 
     let second = project.run(&["biber", "main.bcf"]);
     assert!(second.status.success());

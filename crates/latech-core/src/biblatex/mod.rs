@@ -10,8 +10,10 @@ mod names;
 mod xml;
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io,
+    path::Path,
     sync::Arc,
 };
 
@@ -23,8 +25,8 @@ use crate::{
     },
 };
 
-use control::{BcfControl, DataList, DataListFilter, SortPass};
-use expression::{expand_field_captures, fixed_equal, split_fixed_list};
+use control::{BcfControl, DataList, DataListFilter, SortPass, SourceMap};
+use expression::{Regex, expand_field_captures, fixed_equal, split_fixed_list};
 use names::{NameList, parse_name_list};
 
 pub const MAX_BCF_BYTES: usize = 16 * 1024 * 1024;
@@ -231,15 +233,20 @@ pub fn prepare_job(
         section.total_citekeys += 1;
         if citekey.key == "*" {
             section.wildcard = true;
+            if citekey.nocite {
+                section.wildcard_nocite = true;
+            }
             section.wildcard_order = Some(citekey.order);
             continue;
         }
         let folded = citekey.key.to_ascii_lowercase();
-        if citekey.nocite {
-            section.nocited.insert(folded.clone(), true);
-        }
         if section.cite_order.contains_key(&folded) {
             continue;
+        }
+        if citekey.nocite {
+            section.nocited.insert(folded.clone(), true);
+        } else {
+            section.cited.insert(folded.clone());
         }
         section
             .cite_order
@@ -267,13 +274,36 @@ pub fn prepare_job(
         .map(|spec| spec.name.as_bytes().to_vec())
         .collect();
     let mut field_set: HashSet<Vec<u8>> = field_names.iter().cloned().collect();
+    let mut add_schema_field = |name: &str, field_names: &mut Vec<Vec<u8>>| {
+        if name.contains('$') {
+            return;
+        }
+        let name = name.to_ascii_lowercase();
+        if name.is_empty() {
+            return;
+        }
+        let bytes = name.into_bytes();
+        if field_set.insert(bytes.clone()) {
+            field_names.push(bytes);
+        }
+    };
     for map in &control.maps {
+        if let Some(foreach) = &map.foreach {
+            for value in foreach.split(',') {
+                add_schema_field(value.trim(), &mut field_names);
+            }
+        }
         for step in &map.steps {
-            if let Some(name) = &step.field_source {
-                let bytes = name.as_bytes().to_vec();
-                if field_set.insert(bytes.clone()) {
-                    field_names.push(bytes);
-                }
+            for name in [
+                step.field_source.as_deref(),
+                step.field_target.as_deref(),
+                step.field_set.as_deref(),
+                step.notfield.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                add_schema_field(name, &mut field_names);
             }
         }
     }
@@ -284,13 +314,26 @@ pub fn prepare_job(
         .map(|name| name.as_bytes().to_vec())
         .collect();
     let mut type_set: HashSet<Vec<u8>> = type_names.iter().cloned().collect();
+    let mut add_schema_type = |name: &str, type_names: &mut Vec<Vec<u8>>| {
+        if name.contains('$') {
+            return;
+        }
+        let name = name.to_ascii_lowercase();
+        if name.is_empty() {
+            return;
+        }
+        let bytes = name.into_bytes();
+        if type_set.insert(bytes.clone()) {
+            type_names.push(bytes);
+        }
+    };
     for map in &control.maps {
         for step in &map.steps {
-            if let Some(name) = &step.type_source {
-                let bytes = name.as_bytes().to_vec();
-                if type_set.insert(bytes.clone()) {
-                    type_names.push(bytes);
-                }
+            for name in [step.type_source.as_deref(), step.type_target.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                add_schema_type(name, &mut type_names);
             }
         }
     }
@@ -383,14 +426,35 @@ pub fn prepare_job(
                 fields.insert(name, value);
             }
             let location = entry.location.clone();
-            apply_source_maps(
+            let citation_state = MapCitationState {
+                cited: info.cited.contains(&folded),
+                explicit_nocite: info.nocited.get(&folded).copied().unwrap_or(false),
+                allkeys_nocite: info.wildcard && info.wildcard_nocite,
+            };
+            let dropped = apply_source_maps(
                 &control,
-                &key,
+                MapEntryInput {
+                    section,
+                    entry_key: &key,
+                    datasource: &entry.location.path,
+                    citation: citation_state,
+                },
                 &mut entry_type,
                 &mut fields,
                 &mut reporter,
                 &location,
             );
+            if dropped {
+                if !info.wildcard && info.cite_order.contains_key(&folded) {
+                    reporter.warning(
+                        location.clone(),
+                        format!(
+                            "Entry with key '{key}' in section '{section}' is cited and found but not created (likely due to sourcemap)"
+                        ),
+                    );
+                }
+                continue;
+            }
             parse_dates(&mut fields, &mut reporter, &location);
             let mut parsed_names = BTreeMap::new();
             let mut parsed_lists = BTreeMap::new();
@@ -680,159 +744,393 @@ fn main_basename(path: &std::path::Path, extension: &str) -> String {
     }
 }
 
+#[derive(Clone, Copy)]
+struct MapCitationState {
+    cited: bool,
+    explicit_nocite: bool,
+    allkeys_nocite: bool,
+}
+
+impl MapCitationState {
+    fn cited_or_nocited(self) -> bool {
+        self.cited || self.explicit_nocite
+    }
+
+    fn nocited(self) -> bool {
+        !self.cited && (self.explicit_nocite || self.allkeys_nocite)
+    }
+
+    fn starnocited(self) -> bool {
+        // Biber 2.21 treats starnocited as true unless nocite=* included an
+        // explicitly cited or nocited key.
+        !(self.allkeys_nocite && (self.cited || self.explicit_nocite))
+    }
+}
+
+struct MapEntryInput<'a> {
+    section: usize,
+    entry_key: &'a str,
+    datasource: &'a Path,
+    citation: MapCitationState,
+}
+
+fn perl_truthy(value: &str) -> bool {
+    !value.is_empty() && value != "0"
+}
+
+fn map_substitute(value: &str, loop_value: &str) -> String {
+    if perl_truthy(loop_value) && value.contains("$MAPLOOP") {
+        value.replace("$MAPLOOP", loop_value)
+    } else {
+        value.to_owned()
+    }
+}
+
+fn foreach_values(
+    control: &BcfControl,
+    map: &SourceMap,
+    fields: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let Some(raw) = &map.foreach else {
+        return vec![String::new()];
+    };
+    if let Some(members) = control.datafield_sets.get(&raw.to_ascii_lowercase()) {
+        return members.clone();
+    }
+    let field_name = raw.to_ascii_lowercase();
+    if let Some(value) = fields.get(&field_name)
+        && perl_truthy(value)
+    {
+        return split_fixed_list(value);
+    }
+    split_fixed_list(raw)
+}
+
+fn datasource_matches(path: &Path, wanted: &str) -> bool {
+    if path.to_string_lossy() == wanted {
+        return true;
+    }
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == wanted)
+}
+
+fn source_map_applies(
+    map: &SourceMap,
+    section: usize,
+    entry_type: &str,
+    datasource: &Path,
+) -> bool {
+    if map.unsupported {
+        return false;
+    }
+    if map.refsection.is_some_and(|wanted| wanted != section) {
+        return false;
+    }
+    if !map.per_type.is_empty()
+        && !map
+            .per_type
+            .iter()
+            .any(|wanted| entry_type.eq_ignore_ascii_case(wanted))
+    {
+        return false;
+    }
+    if map
+        .per_nottype
+        .iter()
+        .any(|wanted| entry_type.eq_ignore_ascii_case(wanted))
+    {
+        return false;
+    }
+    if !map.per_datasource.is_empty()
+        && !map
+            .per_datasource
+            .iter()
+            .any(|wanted| datasource_matches(datasource, wanted))
+    {
+        return false;
+    }
+    true
+}
+
+fn resolve_regex<'a>(
+    regex_match: &'a control::RegexMatch,
+    loop_value: &str,
+    reporter: &mut Reporter,
+    location: &Location,
+) -> Option<Cow<'a, Regex>> {
+    let pattern = map_substitute(&regex_match.pattern, loop_value);
+    if pattern == regex_match.pattern {
+        return Some(Cow::Borrowed(&regex_match.regex));
+    }
+    match Regex::compile(&pattern, regex_match.case_insensitive) {
+        Ok(regex) => Some(Cow::Owned(regex)),
+        Err(message) => {
+            reporter.warn_span(
+                (location.span.start, location.span.end),
+                format!("BCF source map expression {pattern:?}: {message}; step skipped"),
+            );
+            None
+        }
+    }
+}
+
 fn apply_source_maps(
     control: &BcfControl,
-    entry_key: &str,
+    input: MapEntryInput<'_>,
     entry_type: &mut String,
     fields: &mut BTreeMap<String, String>,
     reporter: &mut Reporter,
     location: &Location,
-) {
+) -> bool {
+    let MapEntryInput {
+        section,
+        entry_key,
+        datasource,
+        citation,
+    } = input;
     for map in &control.maps {
-        if map.unsupported {
+        if !source_map_applies(map, section, entry_type, datasource) {
             continue;
         }
-        let mut skip_map = false;
+        let mut last_type = entry_type.clone();
+        let mut last_field: Option<String> = None;
+        let mut last_fieldval: Option<String> = None;
         let mut last_captures: Vec<String> = Vec::new();
-        for step in &map.steps {
-            if skip_map {
-                break;
-            }
-            if let Some(source) = &step.type_source {
-                if entry_type != source {
-                    if step.final_step {
-                        skip_map = true;
-                    }
-                    continue;
+        for loop_value in foreach_values(control, map, fields) {
+            for step in &map.steps {
+                if step.entry_null {
+                    return true;
                 }
-                if let Some(target) = &step.type_target {
-                    *entry_type = target.clone();
-                }
-            }
-            let mut field_continue = false;
-            let mut fieldsource = None;
-            if let Some(source) = &step.field_source {
-                if source != "entrykey" && !fields.contains_key(source) {
-                    if step.final_step {
-                        skip_map = true;
-                    }
-                    continue;
-                }
-                field_continue = true;
-                fieldsource = Some(source.clone());
-            }
-            if field_continue {
-                let source = fieldsource.as_deref().expect("field source");
-                let last_value = if source == "entrykey" {
-                    entry_key.to_owned()
-                } else {
-                    fields.get(source).cloned().unwrap_or_default()
-                };
-
-                if let Some(fixed) = &step.fixed_matches {
-                    let replacements = step
-                        .replace
-                        .as_deref()
-                        .map(split_fixed_list)
-                        .unwrap_or_default();
-                    if fixed.values.len() != replacements.len() {
+                let overwrite = step.overwrite.unwrap_or(map.overwrite);
+                if let Some(source_raw) = &step.type_source {
+                    let source = map_substitute(source_raw, &loop_value).to_ascii_lowercase();
+                    if entry_type != &source {
+                        if step.final_step {
+                            break;
+                        }
                         continue;
                     }
-                    for (index, wanted) in fixed.values.iter().enumerate() {
-                        if fixed_equal(&last_value, wanted, fixed.case_insensitive) {
-                            fields.insert(source.to_owned(), replacements[index].clone());
-                        }
+                    last_type = entry_type.clone();
+                    if let Some(target_raw) = &step.type_target {
+                        *entry_type = map_substitute(target_raw, &loop_value).to_ascii_lowercase();
                     }
                 }
+                if let Some(raw) = &step.notfield {
+                    let name = map_substitute(raw, &loop_value).to_ascii_lowercase();
+                    if fields.contains_key(&name) {
+                        if step.final_step {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                let mut condition_failed = false;
+                if step.entrykey_citedornocited && !citation.cited_or_nocited() {
+                    condition_failed = true;
+                }
+                if !condition_failed && step.entrykey_cited && !citation.cited {
+                    condition_failed = true;
+                }
+                if !condition_failed && step.entrykey_nocited && !citation.nocited() {
+                    condition_failed = true;
+                }
+                if !condition_failed && step.entrykey_allnocited && !citation.allkeys_nocite {
+                    condition_failed = true;
+                }
+                if !condition_failed && step.entrykey_starnocited && !citation.starnocited() {
+                    condition_failed = true;
+                }
+                if condition_failed {
+                    if step.final_step {
+                        break;
+                    }
+                    continue;
+                }
+                let mut field_continue = false;
+                let mut fieldsource: Option<String> = None;
+                if let Some(source_raw) = &step.field_source {
+                    let source = map_substitute(source_raw, &loop_value).to_ascii_lowercase();
+                    if source != "entrykey" && !fields.contains_key(&source) {
+                        if step.final_step {
+                            break;
+                        }
+                        continue;
+                    }
+                    field_continue = true;
+                    fieldsource = Some(source);
+                } else if step.notfield.is_some() {
+                    field_continue = true;
+                    last_field = None;
+                    last_fieldval = None;
+                }
+                if field_continue && let Some(source) = fieldsource.clone() {
+                    let last_value = if source == "entrykey" {
+                        entry_key.to_owned()
+                    } else {
+                        fields.get(&source).cloned().unwrap_or_default()
+                    };
+                    last_field = Some(source.clone());
+                    last_fieldval = Some(last_value.clone());
 
-                if let Some(regex_match) = &step.regex_match {
-                    match &step.replace {
-                        Some(replacement) => {
-                            if source == "entrykey" {
-                                continue;
-                            }
-                            match regex_match.regex.replace_all(&last_value, replacement) {
-                                Ok(replaced) => {
-                                    fields.insert(source.to_owned(), replaced);
-                                }
-                                Err(message) => reporter.warn_span(
-                                    (location.span.start, location.span.end),
-                                    format!("BCF source map {message}; step skipped"),
-                                ),
+                    if let Some(fixed) = &step.fixed_matches {
+                        let replacements = step
+                            .replace
+                            .as_deref()
+                            .map(split_fixed_list)
+                            .unwrap_or_default();
+                        if fixed.values.len() != replacements.len() {
+                            continue;
+                        }
+                        for (index, wanted) in fixed.values.iter().enumerate() {
+                            if fixed_equal(&last_value, wanted, fixed.case_insensitive) {
+                                fields.insert(source.clone(), replacements[index].clone());
                             }
                         }
-                        None => {
-                            let found = match regex_match.regex.find(&last_value) {
-                                Ok(found) => found,
-                                Err(message) => {
-                                    reporter.warn_span(
-                                        (location.span.start, location.span.end),
-                                        format!("BCF source map {message}; step skipped"),
-                                    );
+                    }
+
+                    if let Some(regex_match) = &step.regex_match {
+                        let regex =
+                            match resolve_regex(regex_match, &loop_value, reporter, location) {
+                                Some(regex) => regex,
+                                None => continue,
+                            };
+                        match &step.replace {
+                            Some(replacement) => {
+                                if source == "entrykey" {
                                     continue;
                                 }
-                            };
-                            let matched = if regex_match.negated {
-                                found.is_none()
-                            } else {
-                                found.is_some()
-                            };
-                            if !matched {
-                                last_captures.clear();
-                                if step.final_step {
-                                    skip_map = true;
+                                let replacement = map_substitute(replacement, &loop_value);
+                                match regex.replace_all(&last_value, &replacement) {
+                                    Ok(replaced) => {
+                                        fields.insert(source.clone(), replaced);
+                                    }
+                                    Err(message) => reporter.warn_span(
+                                        (location.span.start, location.span.end),
+                                        format!("BCF source map {message}; step skipped"),
+                                    ),
                                 }
-                                continue;
                             }
-                            last_captures.clear();
-                            if regex_match.negated {
-                                last_captures.push("1".to_owned());
-                            } else if let Some(found) = found {
-                                let chars: Vec<char> = last_value.chars().collect();
-                                for span in &found.captures {
-                                    last_captures.push(match span {
-                                        Some((start, end)) => chars[*start..*end].iter().collect(),
-                                        None => String::new(),
-                                    });
+                            None => {
+                                let found = match regex.find(&last_value) {
+                                    Ok(found) => found,
+                                    Err(message) => {
+                                        reporter.warn_span(
+                                            (location.span.start, location.span.end),
+                                            format!("BCF source map {message}; step skipped"),
+                                        );
+                                        continue;
+                                    }
+                                };
+                                let matched = if regex_match.negated {
+                                    found.is_none()
+                                } else {
+                                    found.is_some()
+                                };
+                                if !matched {
+                                    last_captures.clear();
+                                    if step.final_step {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                last_captures.clear();
+                                if regex_match.negated {
+                                    last_captures.push("1".to_owned());
+                                } else if let Some(found) = found {
+                                    let chars: Vec<char> = last_value.chars().collect();
+                                    for span in &found.captures {
+                                        last_captures.push(match span {
+                                            Some((start, end)) => {
+                                                chars[*start..*end].iter().collect()
+                                            }
+                                            None => String::new(),
+                                        });
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                if let Some(target) = &step.field_target {
-                    if source == "entrykey" {
-                        continue;
+                    if let Some(target_raw) = &step.field_target {
+                        if source == "entrykey" {
+                            continue;
+                        }
+                        let target = map_substitute(target_raw, &loop_value).to_ascii_lowercase();
+                        if fields.contains_key(&target) && !overwrite {
+                            continue;
+                        }
+                        let value = fields
+                            .get(&source)
+                            .cloned()
+                            .unwrap_or_else(|| last_value.clone());
+                        fields.insert(target.clone(), value);
+                        fields.remove(&source);
                     }
-                    if fields.contains_key(target) && !step.overwrite {
-                        continue;
-                    }
-                    let value = fields
-                        .get(source)
-                        .cloned()
-                        .unwrap_or_else(|| last_value.clone());
-                    fields.insert(target.clone(), value);
-                    fields.remove(source);
                 }
-            }
-            if let Some(set) = &step.field_set {
-                if step.null {
-                    fields.remove(set);
-                } else if fields.contains_key(set) && !step.overwrite {
-                    if step.final_step {
-                        skip_map = true;
+                if let Some(set_raw) = &step.field_set {
+                    let set = map_substitute(set_raw, &loop_value).to_ascii_lowercase();
+                    if step.null {
+                        fields.remove(&set);
+                    } else if fields.contains_key(&set) && !overwrite {
+                        if step.final_step {
+                            break;
+                        }
+                        continue;
+                    } else {
+                        let raw_orig = if step.append || step.appendstrict {
+                            fields.get(&set).cloned().unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+                        let orig = if perl_truthy(&raw_orig) {
+                            raw_orig
+                        } else {
+                            String::new()
+                        };
+                        let value = if step.origentrytype {
+                            if !perl_truthy(&last_type) {
+                                continue;
+                            }
+                            last_type.clone()
+                        } else if step.origfieldval {
+                            match last_fieldval.as_deref() {
+                                Some(value) if perl_truthy(value) => value.to_owned(),
+                                _ => continue,
+                            }
+                        } else if step.origfield {
+                            match last_field.as_deref() {
+                                Some(value) if perl_truthy(value) => value.to_owned(),
+                                _ => continue,
+                            }
+                        } else if let Some(raw_value) = &step.field_value {
+                            let substituted = map_substitute(raw_value, &loop_value);
+                            expand_field_captures(&substituted, &last_captures)
+                        } else {
+                            reporter.warn_span(
+                                (location.span.start, location.span.end),
+                                format!("BCF source map sets field {set:?} without a value"),
+                            );
+                            continue;
+                        };
+                        let combined = if step.appendstrict {
+                            if perl_truthy(&orig) {
+                                format!("{orig}{value}")
+                            } else {
+                                String::new()
+                            }
+                        } else if step.append {
+                            format!("{orig}{value}")
+                        } else {
+                            value
+                        };
+                        fields.insert(set, combined);
                     }
-                } else if let Some(value) = &step.field_value {
-                    fields.insert(set.clone(), expand_field_captures(value, &last_captures));
-                } else {
-                    reporter.warn_span(
-                        (location.span.start, location.span.end),
-                        format!("BCF source map sets field {set:?} without a value"),
-                    );
                 }
             }
         }
     }
+    false
 }
 
 fn parse_dates(
@@ -1017,8 +1315,10 @@ fn split_top_level_and(raw: &str) -> Vec<String> {
 #[derive(Default)]
 struct SectionCitations {
     wildcard: bool,
+    wildcard_nocite: bool,
     wildcard_order: Option<u32>,
     explicit: Vec<Reference>,
+    cited: HashSet<String>,
     nocited: HashMap<String, bool>,
     cite_order: HashMap<String, (u32, u32)>,
     total_citekeys: usize,
@@ -1487,10 +1787,10 @@ fn render_entry(out: &mut String, control: &BcfControl, entry: &EntryData) {
     }
     let mut emitted_pages = false;
     for (name, value) in &entry.fields {
-        if name == "keywords" {
+        if name == "keywords" || value.is_empty() {
             continue;
         }
-        if name.ends_with("dateera") && !value.is_empty() {
+        if name.ends_with("dateera") {
             out.push_str("      \\field{");
             out.push_str(name);
             out.push_str("}{");
@@ -1723,6 +2023,14 @@ mod tests {
                 "<bcf:field fieldtype=\"field\" datatype=\"literal\">type</bcf:field>\n      <bcf:field fieldtype=\"field\" datatype=\"literal\">shorthand</bcf:field>\n      <bcf:field fieldtype=\"field\" datatype=\"literal\">entrysubtype</bcf:field>\n      <bcf:field fieldtype=\"field\" datatype=\"keyword\">keywords</bcf:field>",
                 1,
             )
+    }
+
+    fn with_action_datamodel(control: &str) -> String {
+        control.replacen(
+            "<bcf:field fieldtype=\"field\" datatype=\"literal\">type</bcf:field>",
+            "<bcf:field fieldtype=\"field\" datatype=\"literal\">type</bcf:field>\n      <bcf:field fieldtype=\"field\" datatype=\"literal\">shorthand</bcf:field>\n      <bcf:field fieldtype=\"field\" datatype=\"literal\">addendum</bcf:field>\n      <bcf:field fieldtype=\"field\" datatype=\"literal\">abstract</bcf:field>\n      <bcf:field fieldtype=\"field\" datatype=\"literal\">annotation</bcf:field>\n      <bcf:field fieldtype=\"field\" datatype=\"literal\">titleaddon</bcf:field>\n      <bcf:field fieldtype=\"field\" datatype=\"literal\">usera</bcf:field>\n      <bcf:field fieldtype=\"field\" datatype=\"literal\">userb</bcf:field>\n      <bcf:field fieldtype=\"field\" datatype=\"literal\">userc</bcf:field>\n      <bcf:field fieldtype=\"field\" datatype=\"literal\">userd</bcf:field>\n      <bcf:field fieldtype=\"field\" datatype=\"literal\">usere</bcf:field>\n      <bcf:field fieldtype=\"field\" datatype=\"keyword\">keywords</bcf:field>",
+            1,
+        )
     }
 
     fn datalist_block<'a>(bbl: &'a str, name: &str) -> Option<&'a str> {
@@ -2327,6 +2635,232 @@ mod tests {
         let bbl = text(&job);
         assert!(bbl.contains("\\field{title}{Alpha}"), "{bbl}");
         assert!(!bbl.contains("\\field{note}{changed}"), "{bbl}");
+    }
+
+    #[test]
+    fn source_map_actions_conditions_and_foreach() {
+        let maps = r#"    <bcf:maps datatype="bibtex" level="user">
+      <bcf:map>
+        <bcf:map_step map_notfield="note" map_final="1"/>
+        <bcf:map_step map_field_set="usera" map_field_value="No note"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="title"/>
+        <bcf:map_step map_field_set="note" map_origfieldval="1"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="journal" map_field_target="journaltitle" map_final="1"/>
+        <bcf:map_step map_field_set="type" map_origfield="1"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_type_source="phdthesis" map_type_target="thesis" map_final="1"/>
+        <bcf:map_step map_field_set="addendum" map_origentrytype="1"/>
+      </bcf:map>
+      <bcf:map map_overwrite="1">
+        <bcf:map_step map_field_set="note" map_field_value="[start]" map_append="1"/>
+        <bcf:map_step map_field_source="title"/>
+        <bcf:map_step map_field_set="note" map_origfieldval="1" map_append="1"/>
+        <bcf:map_step map_field_set="note" map_field_value="[end]" map_appendstrict="1"/>
+      </bcf:map>
+      <bcf:map map_overwrite="1">
+        <bcf:map_step map_field_set="abstract" map_field_value="Strict" map_appendstrict="1"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:per_type>article</bcf:per_type>
+        <bcf:map_step map_field_set="keywords" map_field_value="article-mapped"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:per_nottype>article</bcf:per_nottype>
+        <bcf:map_step map_field_set="shorthand" map_field_value="notarticle"/>
+      </bcf:map>
+      <bcf:map map_overwrite="1" map_foreach="title,note">
+        <bcf:map_step map_field_source="$MAPLOOP" map_match="Alpha" map_replace="OMEGA"/>
+      </bcf:map>
+      <bcf:map map_overwrite="1" map_foreach="Alpha,Beta">
+        <bcf:map_step map_field_source="title" map_match="$MAPLOOP" map_replace="Loop"/>
+      </bcf:map>
+      <bcf:map map_overwrite="1">
+        <bcf:map_step map_field_source="title" map_match="Book" map_replace="Volume"/>
+        <bcf:map_step map_field_set="titleaddon" map_origfieldval="1"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_entrykey_cited="1" map_final="1"/>
+        <bcf:map_step map_field_set="annotation" map_field_value="Cited"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_entrykey_nocited="1" map_final="1"/>
+        <bcf:map_step map_field_set="annotation" map_field_value="Nocited"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_entrykey_citedornocited="1" map_final="1"/>
+        <bcf:map_step map_field_set="userc" map_field_value="Specific"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_entrykey_allnocited="1" map_final="1"/>
+        <bcf:map_step map_field_set="userd" map_field_value="AllNocited"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_entrykey_starnocited="1" map_final="1"/>
+        <bcf:map_step map_field_set="userb" map_field_value="StarNocited"/>
+      </bcf:map>
+    </bcf:maps>
+    <bcf:maps datatype="bibtex" level="user" map_overwrite="1">
+      <bcf:map>
+        <bcf:map_step map_field_set="usere" map_field_value="One" map_append="1"/>
+        <bcf:map_step map_field_set="usere" map_field_value="Two" map_append="1"/>
+      </bcf:map>
+      <bcf:map map_overwrite="0">
+        <bcf:map_step map_field_set="title" map_field_value="Blocked"/>
+      </bcf:map>
+    </bcf:maps>"#;
+        let section = format!(
+            "{}\n<bcf:citekey order=\"2\" intorder=\"2\" nocite=\"1\">b</bcf:citekey>\n<bcf:citekey order=\"3\" intorder=\"3\" nocite=\"1\">*</bcf:citekey>",
+            cite(1, 1, "a")
+        );
+        let control = with_user_maps(&with_action_datamodel(&bcf("none", &section)), maps);
+        let bib = r#"
+@article{a, author={Author, Alice}, title={Alpha Study}, journal={Journal of Tests}, note={Original}, year={2000}}
+@phdthesis{b, author={Brown, Bob}, title={Beta Book}, note={Existing}, year={2001}}
+@book{c, author={Clark, Carol}, title={Gamma}, year={2002}}
+"#;
+        let job = run(&control, &[("refs.bib", bib)]);
+        assert_eq!(job.status, JobStatus::Success);
+        assert!(job.diagnostics.is_empty(), "{:?}", job.diagnostics);
+        let bbl = text(&job);
+        let a_start = bbl.find("\\entry{a}{article}").unwrap();
+        let b_start = bbl.find("\\entry{b}{thesis}").unwrap();
+        let c_start = bbl.find("\\entry{c}{book}").unwrap();
+        let a = &bbl[a_start..b_start];
+        let b = &bbl[b_start..c_start];
+        let c = &bbl[c_start..];
+        assert!(a.contains("\\field{journaltitle}{Journal of Tests}"), "{a}");
+        assert!(a.contains("\\field{type}{journal}"), "{a}");
+        assert!(
+            a.contains("\\field{note}{Original[start]OMEGA Study[end]}"),
+            "{a}"
+        );
+        assert!(a.contains("\\field{title}{OMEGA Study}"), "{a}");
+        assert!(a.contains("\\field{titleaddon}{OMEGA Study}"), "{a}");
+        assert!(a.contains("\\keyw{article-mapped}"), "{a}");
+        assert!(a.contains("\\field{annotation}{Cited}"), "{a}");
+        assert!(a.contains("\\field{userc}{Specific}"), "{a}");
+        assert!(a.contains("\\field{userd}{AllNocited}"), "{a}");
+        assert!(a.contains("\\field{usere}{OneTwo}"), "{a}");
+        assert!(!a.contains("\\field{usera}"), "{a}");
+        assert!(!a.contains("\\field{shorthand}"), "{a}");
+        assert!(!a.contains("\\field{abstract}"), "{a}");
+        assert!(b.contains("\\field{addendum}{phdthesis}"), "{b}");
+        assert!(
+            b.contains("\\field{note}{Existing[start]Beta Book[end]}"),
+            "{b}"
+        );
+        assert!(b.contains("\\field{title}{Loop Volume}"), "{b}");
+        assert!(b.contains("\\field{titleaddon}{Loop Book}"), "{b}");
+        assert!(b.contains("\\field{shorthand}{notarticle}"), "{b}");
+        assert!(b.contains("\\field{annotation}{Nocited}"), "{b}");
+        assert!(b.contains("\\field{userc}{Specific}"), "{b}");
+        assert!(b.contains("\\field{userd}{AllNocited}"), "{b}");
+        assert!(b.contains("\\field{usere}{OneTwo}"), "{b}");
+        assert!(!b.contains("\\field{usera}"), "{b}");
+        assert!(!b.contains("\\field{userb}"), "{b}");
+        assert!(c.contains("\\field{usera}{No note}"), "{c}");
+        assert!(c.contains("\\field{note}{Gamma[start]Gamma[end]}"), "{c}");
+        assert!(c.contains("\\field{title}{Gamma}"), "{c}");
+        assert!(c.contains("\\field{titleaddon}{Gamma}"), "{c}");
+        assert!(c.contains("\\field{shorthand}{notarticle}"), "{c}");
+        assert!(c.contains("\\field{annotation}{Nocited}"), "{c}");
+        assert!(!c.contains("\\field{userc}"), "{c}");
+        assert!(c.contains("\\field{userd}{AllNocited}"), "{c}");
+        assert!(c.contains("\\field{userb}{StarNocited}"), "{c}");
+        assert!(c.contains("\\field{usere}{OneTwo}"), "{c}");
+    }
+
+    #[test]
+    fn source_map_entry_null_datafieldset_and_per_datasource() {
+        let maps = r#"    <bcf:maps datatype="bibtex" level="user">
+      <bcf:map>
+        <bcf:map_step map_field_source="note" map_match="drop" map_final="1"/>
+        <bcf:map_step map_entry_null="1"/>
+      </bcf:map>
+      <bcf:map map_overwrite="1" map_foreach="titles">
+        <bcf:map_step map_field_source="$MAPLOOP" map_match="Alpha" map_replace="SET"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:per_datasource>extra.bib</bcf:per_datasource>
+        <bcf:map_step map_field_set="shorthand" map_field_value="Extra"/>
+      </bcf:map>
+    </bcf:maps>"#;
+        let section = format!(
+            "{}\n{}\n{}",
+            cite(1, 1, "a"),
+            cite(1, 2, "b"),
+            cite(1, 3, "c")
+        );
+        let base = with_action_datamodel(&bcf("none", &section)).replacen(
+            "<bcf:datasource type=\"file\" datatype=\"bibtex\" glob=\"false\">refs.bib</bcf:datasource>",
+            "<bcf:datasource type=\"file\" datatype=\"bibtex\" glob=\"false\">refs.bib</bcf:datasource>\n    <bcf:datasource type=\"file\" datatype=\"bibtex\" glob=\"false\">extra.bib</bcf:datasource>",
+            1,
+        );
+        let control = with_nodes(
+            &with_user_maps(&base, maps),
+            r#"  <bcf:datafieldset name="titles">
+    <bcf:member field="title"/>
+    <bcf:member field="booktitle"/>
+  </bcf:datafieldset>"#,
+        );
+        let refs = r#"
+@book{a, author={Author, Alice}, title={Alpha One}, booktitle={Alpha Proceedings}, note={keep}, year={2000}}
+@book{c, author={Clark, Carol}, title={Drop Me}, note={drop}, year={2002}}
+"#;
+        let extra = r#"
+@book{b, author={Brown, Bob}, title={Alpha Two}, year={2001}}
+"#;
+        let job = run(&control, &[("refs.bib", refs), ("extra.bib", extra)]);
+        assert_eq!(job.status, JobStatus::Success);
+        assert!(
+            job.diagnostics.iter().any(|diagnostic| {
+                diagnostic.severity == Severity::Warning
+                    && diagnostic.message.contains(
+                        "Entry with key 'c' in section '0' is cited and found but not created",
+                    )
+            }),
+            "{:?}",
+            job.diagnostics
+        );
+        let bbl = text(&job);
+        assert!(bbl.contains("\\field{title}{SET One}"), "{bbl}");
+        assert!(bbl.contains("\\field{booktitle}{SET Proceedings}"), "{bbl}");
+        assert!(bbl.contains("\\field{title}{SET Two}"), "{bbl}");
+        assert!(bbl.contains("\\field{shorthand}{Extra}"), "{bbl}");
+        assert!(!bbl.contains("\\entry{c}"), "{bbl}");
+        assert!(!bbl.contains("\\missing{c}"), "{bbl}");
+        let a = &bbl[bbl.find("\\entry{a}").unwrap()..bbl.find("\\entry{b}").unwrap()];
+        assert!(!a.contains("\\field{shorthand}"), "{a}");
+    }
+
+    #[test]
+    fn unsupported_source_map_variable_is_reported_and_skipped() {
+        let maps = r#"    <bcf:maps datatype="bibtex" level="user">
+      <bcf:map>
+        <bcf:map_step map_field_set="note" map_field_value="$MAPUNIQ"/>
+      </bcf:map>
+    </bcf:maps>"#;
+        let control = with_user_maps(&bcf("nty", &cite(1, 1, "a")), maps);
+        let bib = r#"@book{a, title={Alpha}, author={Author, Ann}, year={2000}}"#;
+        let job = run(&control, &[("refs.bib", bib)]);
+        assert_eq!(job.status, JobStatus::Success);
+        assert!(
+            job.diagnostics.iter().any(|diagnostic| {
+                diagnostic.severity == Severity::Warning
+                    && diagnostic
+                        .message
+                        .contains("unsupported BCF source map variable $MAPUNIQ")
+            }),
+            "{:?}",
+            job.diagnostics
+        );
+        let bbl = text(&job);
+        assert!(!bbl.contains("\\field{note}"), "{bbl}");
     }
 
     #[test]
