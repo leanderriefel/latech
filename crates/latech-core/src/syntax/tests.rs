@@ -235,6 +235,21 @@ fn semantic_edits_recheck_arguments_and_raw_operands() {
 }
 
 #[test]
+fn edits_inside_literal_suffix_command_names_refresh_symbols() {
+    let source = "\\newcommand\\foo_bar{x}\n\\newcommand\\@bar{x}\n\\foo_bar\\@bar\n";
+    let mut snapshot = super::SyntaxSnapshot::new(source.into());
+    for text in [
+        source.replace("foo_bar", "foo_baz"),
+        source.replace("bar", "baz"),
+        source.replace("foo_bar", "foo@bar"),
+        source.replacen("foo_bar", "foo_qux", 1),
+    ] {
+        check_snapshot(&mut snapshot, &text);
+        check_snapshot(&mut snapshot, source);
+    }
+}
+
+#[test]
 fn randomized_edits_match_fresh_syntax() {
     let mut state = 0xb46a_4c1d_u32;
     let mut pick = |limit: usize| {

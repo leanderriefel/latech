@@ -839,6 +839,70 @@ fn extended_command_name(source: &str, token: Token) -> Option<&str> {
     (end > token.span.end).then(|| &source[token.span.start..end])
 }
 
+/// Literal command name span including contiguous suffix bytes that can be
+/// letters under LaTeX package or expl3 conventions. Tokens keep their
+/// ordinary category boundaries; only symbol spans use this extent.
+fn extended_command_span(source: &str, token: Token) -> Span {
+    if token.kind != TokenKind::Command {
+        return token.span;
+    }
+    let bytes = source.as_bytes();
+    if bytes.get(token.span.start) != Some(&b'\\') {
+        return token.span;
+    }
+    let control_word = bytes
+        .get(token.span.start + 1)
+        .is_some_and(u8::is_ascii_alphabetic);
+    if !control_word
+        && !matches!(
+            &source[token.span.start..token.span.end],
+            "\\@" | "\\_" | "\\:"
+        )
+    {
+        return token.span;
+    }
+    let mut end = token.span.end;
+    while bytes
+        .get(end)
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || matches!(byte, b'@' | b'_' | b':'))
+    {
+        end += 1;
+    }
+    Span {
+        start: token.span.start,
+        end,
+    }
+}
+
+fn text_extends_command_name(tokens: &[Token], source: &str, index: usize) -> bool {
+    let Some(token) = tokens.get(index).copied() else {
+        return false;
+    };
+    if token.kind != TokenKind::Text {
+        return false;
+    }
+    let mut start = token.span.start;
+    let mut previous = index;
+    while previous > 0 {
+        let prior = tokens[previous - 1];
+        if prior.kind == TokenKind::Command {
+            let span = extended_command_span(source, prior);
+            return span.end > start && span.start < token.span.end;
+        }
+        let text = &source[prior.span.start..prior.span.end];
+        if text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphabetic() || matches!(byte, b'@' | b'_' | b':'))
+        {
+            start = prior.span.start;
+            previous -= 1;
+        } else {
+            break;
+        }
+    }
+    false
+}
+
 fn let_declaration(
     source: &str,
     token: Token,
@@ -3173,47 +3237,68 @@ fn macro_definition_target(
         };
         // Dynamic filenames and current-font operands are ambiguous in raw
         // source; only a literal filename establishes a source binding here.
-        return literal.then_some(target.span);
+        return literal.then(|| extended_command_span(source, *target));
     }
     if matches!(
         command,
         "\\def" | "\\edef" | "\\gdef" | "\\xdef" | "\\let" | "\\newbox"
     ) {
-        let first = tokens
-            .get(next)
-            .filter(|t| t.kind == TokenKind::Command)?
-            .span;
+        let first = tokens.get(next).filter(|t| t.kind == TokenKind::Command)?;
+        let first_span = extended_command_span(source, *first);
         if command == "\\let" {
-            return match operands.get(first.start) {
+            return match operands.get(first.span.start) {
                 Some(LetOperand::Target { name }) => Some(*name),
                 _ => None,
             };
         }
-        if command != "\\newbox" && &source[first.start..first.end] == "\\csname" {
-            let target = control_target(source, &tokens[..command_index], operands, first)?;
-            if target.name != first {
+        if command != "\\newbox" && &source[first.span.start..first.span.end] == "\\csname" {
+            let target = control_target(source, &tokens[..command_index], operands, first.span)?;
+            if target.name != first.span {
                 let body = mates.next_brace(token_after(tokens, target.last.end))?;
                 mates.group(body)?;
             }
             return Some(target.name);
         }
-        return Some(first);
+        return Some(first_span);
     }
     if let Some(declaration) = declaration {
         next = declaration.name_index(tokens, source, next);
     }
-    let (target, after) = if let Some(close) = mates.group(next) {
+    let (target, target_span, after) = if let Some(close) = mates.group(next) {
         let target = skip_trivia(tokens, next + 1);
-        if skip_trivia(tokens, target + 1) != close {
+        let token = tokens
+            .get(target)
+            .filter(|token| token.kind == TokenKind::Command)?;
+        let span = extended_command_span(source, *token);
+        let after = tokens.partition_point(|t| t.span.start < span.end);
+        if after == target
+            || tokens
+                .get(after - 1)
+                .is_none_or(|token| token.span.end != span.end)
+            || skip_trivia(tokens, after) != close
+        {
             return None;
         }
-        (target, close + 1)
+        (target, span, close + 1)
     } else {
-        (next, next + 1)
+        let token = tokens
+            .get(next)
+            .filter(|token| token.kind == TokenKind::Command)?;
+        let span = extended_command_span(source, *token);
+        let after = tokens.partition_point(|t| t.span.start < span.end);
+        (next, span, after)
     };
     let token = tokens
         .get(target)
         .filter(|token| token.kind == TokenKind::Command)?;
+    if reads_token(token_text(source, *token))
+        || matches!(token_text(source, *token), "\\csname" | "\\expandafter")
+        || tokens
+            .get(skip_trivia(tokens, after))
+            .is_some_and(|next| next.kind == TokenKind::Command)
+    {
+        return None;
+    }
     if let Some(LatexDeclaration::MathOperator) = declaration {
         mates.group(skip_trivia(tokens, after))?;
     }
@@ -3224,7 +3309,7 @@ fn macro_definition_target(
     {
         return None;
     }
-    Some(token.span)
+    Some(target_span)
 }
 
 fn is_register_definition(command: &str) -> bool {
@@ -3613,11 +3698,21 @@ fn symbols_and_semantics(
         {
             continue;
         }
+        let span = {
+            let extended = extended_command_span(source, token);
+            if extended != token.span
+                && macro_definitions.contains_key(&source[extended.start..extended.end])
+            {
+                extended
+            } else {
+                token.span
+            }
+        };
         add_symbol(
             &mut tree.symbols,
             SymbolKind::MacroReference,
             source,
-            token.span,
+            span,
             scopes[i],
             0,
             name_pool,

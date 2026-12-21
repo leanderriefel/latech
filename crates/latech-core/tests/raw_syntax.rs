@@ -1,4 +1,4 @@
-use latech_core::{NodeKind, Severity, TokenKind, parse};
+use latech_core::{NodeKind, Severity, SymbolKind, TokenKind, parse};
 
 fn error_codes(source: &str) -> Vec<String> {
     let tree = parse(source);
@@ -228,6 +228,112 @@ fn balanced_structure_inside_arguments_and_real_mismatches_remain_live() {
     assert_eq!(error_codes("\\foo{\\begin{a}\n"), ["L0002", "L0006"]);
     assert_eq!(error_codes("\\foo{$x\n"), ["L0002", "L0008"]);
     assert_eq!(error_codes("\\(x\\]\n"), ["L0009"]);
+}
+
+#[test]
+fn literal_suffix_command_names_keep_distinct_declaration_symbols() {
+    let source = "\\newcommand\\alpha@foo{x}\n\\newcommand\\alpha@bar{y}\n\\newcommand\\@one{z}\n\\newcommand*\\alpha_baz[1]{#1}\n\\newcommand\\@_both{q}\n";
+    let tree = parse(source);
+    assert!(tree.diagnostics.is_empty(), "{:?}", tree.diagnostics);
+    let definitions: Vec<_> = tree
+        .symbols
+        .iter()
+        .filter(|symbol| symbol.kind == SymbolKind::MacroDefinition)
+        .map(|symbol| &source[symbol.span.start..symbol.span.end])
+        .collect();
+    assert_eq!(
+        definitions,
+        [
+            "\\alpha@foo",
+            "\\alpha@bar",
+            "\\@one",
+            "\\alpha_baz",
+            "\\@_both"
+        ]
+    );
+    assert_lossless(source);
+}
+
+#[test]
+fn duplicate_full_literal_command_names_still_warn() {
+    for source in [
+        "\\newcommand\\alpha@one{a}\n\\newcommand\\alpha@one{b}\n",
+        "\\newcommand{\\alpha@one}{a}\n\\newcommand{\\alpha@one}{b}\n",
+    ] {
+        let tree = parse(source);
+        let warnings: Vec<_> = tree
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "L0012")
+            .collect();
+        assert_eq!(warnings.len(), 1, "{source:?}: {:?}", tree.diagnostics);
+        assert_eq!(
+            &source[warnings[0].span.start..warnings[0].span.end],
+            "\\alpha@one"
+        );
+        assert_lossless(source);
+    }
+}
+
+#[test]
+fn literal_suffix_command_references_resolve_to_full_definitions() {
+    let source = "\\newcommand{\\alpha@foo}[1]{#1}\n\\newcommand\\@bar{y}\n\\def\\noted@key#1{#1}\n\\alpha@foo{x}\\@bar\\noted@key{z}\n";
+    let tree = parse(source);
+    assert!(tree.diagnostics.is_empty(), "{:?}", tree.diagnostics);
+    let definitions: Vec<_> = tree
+        .symbols
+        .iter()
+        .filter(|symbol| symbol.kind == SymbolKind::MacroDefinition)
+        .map(|symbol| &source[symbol.span.start..symbol.span.end])
+        .collect();
+    assert_eq!(definitions, ["\\alpha@foo", "\\@bar", "\\noted@key"]);
+    let references: Vec<_> = tree
+        .symbols
+        .iter()
+        .filter(|symbol| symbol.kind == SymbolKind::MacroReference)
+        .filter_map(|symbol| {
+            let name = &source[symbol.span.start..symbol.span.end];
+            matches!(name, "\\alpha@foo" | "\\@bar" | "\\noted@key")
+                .then_some((name, symbol.target.is_some()))
+        })
+        .collect();
+    assert_eq!(
+        references,
+        [
+            ("\\alpha@foo", true),
+            ("\\@bar", true),
+            ("\\noted@key", true)
+        ]
+    );
+    assert_lossless(source);
+}
+
+#[test]
+fn constructed_declaration_targets_do_not_create_truncated_symbols() {
+    for source in [
+        "\\expandafter\\newcommand\\expandafter*\\csname foo\\endcsname{x}\n",
+        "\\newcommand\\expandafter\\noexpand\\csname text\\endcsname{x}\n",
+        "\\expandafter\\newcommand\\csname foo\\endcsname{x}\n",
+        "\\@xp\\newcommand\\@xp*\\csname foo\\endcsname{x}\n",
+        "\\newcommand\\csname foo\\endcsname{x}\n",
+    ] {
+        let tree = parse(source);
+        assert!(
+            tree.symbols
+                .iter()
+                .all(|symbol| symbol.kind != SymbolKind::MacroDefinition),
+            "{source:?}: {:?}",
+            tree.symbols
+        );
+        assert!(
+            tree.diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.code != "L0012"),
+            "{source:?}: {:?}",
+            tree.diagnostics
+        );
+        assert_lossless(source);
+    }
 }
 
 #[test]

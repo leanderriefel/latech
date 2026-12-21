@@ -465,11 +465,17 @@ tokenization. Category-dependent syntax, including changed `$`, `%`, brace,
 escape or active-character codes and expl3 or `\makeatletter` naming rules,
 remains outside this scanner; recognized category-changing commands keep their
 `L0003` approximation warning, and none of these forms is treated as fully
-supported source structure. Definitions, references, completion, symbols, folds,
-and quick fixes are therefore best-effort source analysis. Delayed macro bodies,
+supported source structure. Literal declaration and reference symbols may
+extend a control word through contiguous `@`, `_`, and `:` suffix characters,
+or a `\@`, `\_`, or `\:` prefix, so distinct package or expl3 names do not
+collapse to one short prefix. This symbol extent does not change token
+categories or the approximation warning, and constructed declaration targets
+such as `\newcommand\csname...` remain templates rather than literal
+definitions. Definitions, references, completion, symbols, folds, and quick
+fixes are therefore best-effort source analysis. Delayed macro bodies,
 parameter text, read/unexpanded operands, token-string arguments, and common
-declaration templates remain source text rather than live environment, math, or
-optional argument structure.
+declaration templates remain source text rather than live environment, math,
+or optional argument structure.
 Environment and math delimiters do not match across brace-group boundaries: an
 unmatched `\begin`, `\end`, math opener, or math closer inside a closed brace
 group is recovered as deferred template text without a structural error, while

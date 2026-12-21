@@ -361,6 +361,9 @@ impl Structure {
             if index > 0 && tokens[index - 1].kind == TokenKind::Command {
                 return None;
             }
+            if text_extends_command_name(tokens, old, index) {
+                reuse = false;
+            }
             let prior = self.commands.partition_point(|&j| j < index);
             if prior > 0 {
                 let command = tokens[self.commands[prior - 1]];
