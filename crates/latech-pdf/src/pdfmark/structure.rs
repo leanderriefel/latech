@@ -2,9 +2,9 @@ use super::{
     ActionStep, LinkTarget, McidKind, NamedAnnotation, PageContentCoverage, ParsedAction, forms,
     numbers,
     oc::{
-        OcConfiguration, OcConfigurationSource, OcOrderEntry, OcOrderList, OcProperties,
-        OcPropertiesSource, OcRadioGroup, OcRadioGroups, OcReferenceList, OcUsage, OcmDictionary,
-        OcmGroups, OcmVisibility,
+        InlineOcProperty, OcConfiguration, OcConfigurationSource, OcOrderEntry, OcOrderList,
+        OcProperties, OcPropertiesSource, OcRadioGroup, OcRadioGroups, OcReferenceList, OcUsage,
+        OcgDictionary, OcmDictionary, OcmGroup, OcmGroups, OcmVisibility,
     },
     string,
     text::PdfTextString,
@@ -1477,6 +1477,9 @@ impl StructureTree {
                 self.validate_ocg_reference(name, &format!("{context} OCG reference"))?;
                 targets.insert(name.clone());
             }
+            OcmVisibility::Dictionary(group) => {
+                self.validate_inline_ocg(group, context)?;
+            }
             OcmVisibility::Not(inner) => {
                 self.validate_ocm_visibility(inner, context, targets)?;
             }
@@ -1485,6 +1488,13 @@ impl StructureTree {
                     self.validate_ocm_visibility(entry, context, targets)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn validate_inline_ocg(&self, group: &OcgDictionary, context: &str) -> Result<(), String> {
+        if group.name.is_empty() {
+            return Err(format!("{context} OCG /Name requires a non-empty string"));
         }
         Ok(())
     }
@@ -1500,10 +1510,23 @@ impl StructureTree {
             let context = format!("{context} /OCGs");
             match groups {
                 OcmGroups::Direct(values) => {
-                    for name in values {
-                        self.validate_ocg_reference(name, &format!("{context} OCG reference"))?;
-                        targets.insert(name.clone());
+                    for group in values {
+                        match group {
+                            OcmGroup::Reference(name) => {
+                                self.validate_ocg_reference(
+                                    name,
+                                    &format!("{context} OCG reference"),
+                                )?;
+                                targets.insert(name.clone());
+                            }
+                            OcmGroup::Dictionary(group) => {
+                                self.validate_inline_ocg(group, &context)?;
+                            }
+                        }
                     }
+                }
+                OcmGroups::Dictionary(group) => {
+                    self.validate_inline_ocg(group, &context)?;
                 }
                 OcmGroups::Named(name) => match self.named_object(name) {
                     Ok(NamedObject::Dictionary(Some(StructureObject::Ocg { .. }))) => {
@@ -1546,6 +1569,7 @@ impl StructureTree {
         action_targets: &BTreeSet<ObjectName>,
         named_ocgs: &BTreeSet<ObjectName>,
         named_content_properties: &BTreeSet<ObjectName>,
+        inline_content_properties: &[&InlineOcProperty],
         named_url_files: &BTreeSet<ObjectName>,
         named_form_fields: &BTreeSet<ObjectName>,
         named_actions: &BTreeSet<ObjectName>,
@@ -1658,6 +1682,21 @@ impl StructureTree {
         )?;
         let mut extra_targets = BTreeSet::new();
         let mut oc_requires_v16 = false;
+        for property in inline_content_properties {
+            match property {
+                InlineOcProperty::Group(group) => {
+                    self.validate_inline_ocg(group, "pdfmark /BDC /OC")?;
+                }
+                InlineOcProperty::Membership(membership) => {
+                    self.validate_ocm_dictionary(
+                        membership,
+                        "pdfmark /BDC /OC OCMD",
+                        &mut extra_targets,
+                        &mut oc_requires_v16,
+                    )?;
+                }
+            }
+        }
         for name in named_content_properties {
             match self.object(name) {
                 Ok(StructureObject::Ocg { .. }) => {

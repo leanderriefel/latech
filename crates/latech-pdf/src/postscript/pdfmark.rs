@@ -8,7 +8,7 @@ use crate::{
         PostScriptAdditionalAction, PostScriptAnnotation, PostScriptResetForm,
         PostScriptSetOcgState, PostScriptSubmitForm, PostScriptSubmitFormFile, RemoteDestination,
         RemoteFile, RemoteStructureDestination, RemoteTarget, SourcePdfMarks, View, date::PdfDate,
-        structure::AttachmentInputs, text::PdfTextString,
+        oc::OcProperty, structure::AttachmentInputs, text::PdfTextString,
     },
 };
 use latech_core::{
@@ -107,16 +107,24 @@ impl Vm {
             ("EMC", []) => return Ok(Draw::EndMarkedContent),
             ("BMC", [tag]) => (tag, None, None),
             ("BDC", [tag, Value::Dict(id)]) => {
-                let properties = &self.dictionaries[*id].value;
-                let Some(Value::Int(mcid)) = properties.get("MCID") else {
-                    return Err("/BDC pdfmark requires an integer /MCID".into());
-                };
-                if properties.len() != 1 {
-                    return Err("unsupported /BDC pdfmark properties alongside /MCID".into());
+                if matches!(tag, Value::Name(name, false) if name.as_ref() == "OC") {
+                    let properties = &self.dictionaries[*id].value;
+                    let (property, bytes) =
+                        self.parse_inline_oc_property(properties, "pdfmark /BDC /OC")?;
+                    self.check_allocation(bytes)?;
+                    (tag, None, Some(OcProperty::Inline(Box::new(property))))
+                } else {
+                    let properties = &self.dictionaries[*id].value;
+                    let Some(Value::Int(mcid)) = properties.get("MCID") else {
+                        return Err("/BDC pdfmark requires an integer /MCID".into());
+                    };
+                    if properties.len() != 1 {
+                        return Err("unsupported /BDC pdfmark properties alongside /MCID".into());
+                    }
+                    let mcid = u32::try_from(*mcid)
+                        .map_err(|_| "/BDC pdfmark requires a nonnegative /MCID")?;
+                    (tag, Some(mcid), None)
                 }
-                let mcid = u32::try_from(*mcid)
-                    .map_err(|_| "/BDC pdfmark requires a nonnegative /MCID")?;
-                (tag, Some(mcid), None)
             }
             ("BDC", [tag, Value::Array(_, true)]) => {
                 if name(tag)? != "OC" {
@@ -127,7 +135,7 @@ impl Vm {
                 let property = self.structure_object_name(&args[1]).map_err(|_| {
                     "/BDC pdfmark /OC property requires a {name} object reference".to_string()
                 })?;
-                (tag, None, Some(property))
+                (tag, None, Some(OcProperty::Named(property)))
             }
             ("BDC", _) => {
                 return Err(

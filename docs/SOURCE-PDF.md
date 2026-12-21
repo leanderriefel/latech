@@ -1796,12 +1796,12 @@ Object references or executable arrays inside direct values are rejected.
 Named `_objdef`/`StructParent` annotations also work for non-Link subtypes and
 emit `/StructParent`. Non-Link annotations share the generic page `/Annots`
 group before Link annotations, preserving creation order within each group.
-Direct inline OCG/OCMD property dictionaries in `/BDC`, `/BP`/`/EP`
-appearance-capture procedures, `/APPEND`, and arbitrary actions remain
-unsupported through PostScript pdfmark; named OCG and OCMD properties, named OCG
-`/Usage` dictionaries, named `/OCProperties` and configuration dictionaries,
-`/OC` marked-content sequences and catalog `/OCProperties` are supported as
-described below. Form action `/Fields` arrays and named action object
+`/BP`/`/EP` appearance-capture procedures, `/APPEND`, and arbitrary actions
+remain unsupported through PostScript pdfmark; direct inline OCG/OCMD property
+dictionaries in `/BDC`, named OCG and OCMD properties, named OCG `/Usage`
+dictionaries, named `/OCProperties` and configuration dictionaries, `/OC`
+marked-content sequences and catalog `/OCProperties` are supported as described
+below. Form action `/Fields` arrays and named action object
 references participate in `/ANN` link and non-Link annotations, `/OUT`
 bookmarks, catalog `/OpenAction` and recursive `/Next` chains.
 
@@ -1981,11 +1981,19 @@ close its sequences and use each nonnegative integer MCID at most once.
 sequence for a named `/Type /OCG` or `/Type /OCMD` dictionary declared with
 `/OBJ` and `/PUT`; the writer emits the object once as a relocated indirect
 reference and maps it through the page `/Resources /Properties` dictionary.
-The `/BDC pdfmark` property dictionary currently accepts only `/MCID`;
-direct tagged property dictionaries are supported in `\pdfliteral`
-content streams. Source PDF optional-content marked content uses
-`/OC /name BDC` or `/OC/name BDC` with an OCG or OCMD `/Properties` entry, or
-a direct OCG or OCMD dictionary in `/OC << ... >> BDC`, and is described in
+`mark /OC << ... >> /BDC pdfmark` instead accepts a bounded direct OCG or OCMD
+property dictionary in the `/BDC` operand. Direct OCG dictionaries require
+`/Type /OCG`, a nonempty `/Name` byte string and optional `/Usage`; direct
+OCMD dictionaries use the OCMD grammar below, including nested direct
+`/Type /OCG` dictionaries in `/OCGs` and `/VE`. The writer validates the
+dictionary and its references, writes it as a direct inline entry in the page
+`/Resources /Properties` dictionary with referenced OCG objects relocated,
+requires PDF 1.5 for OC marked content and requires PDF 1.6 for `/VE`. A
+non-`/OC` direct `/BDC` dictionary still accepts only an integer `/MCID`.
+Direct tagged property dictionaries in `\pdfliteral` content streams are also
+supported. Source PDF optional-content marked content uses `/OC /name BDC` or
+`/OC/name BDC` with an OCG or OCMD `/Properties` entry, or a direct OCG or OCMD
+dictionary in `/OC << ... >> BDC`, and is described in
 [PDF links and color](#pdf-links-and-color).
 
 Named `/Type /OCG` dictionaries require a nonempty `/Name` byte string and
@@ -2007,12 +2015,14 @@ Unknown categories and entries are rejected. An OCG `/Usage` dictionary
 requires PDF 1.5 and is emitted with its `/Type /OCG` object.
 
 Named OCMD dictionaries require `/Type /OCMD` and accept optional `/OCGs` as
-a `{name}` reference to an OCG or named OCG array, or an array of `{name}` OCG
-references; optional `/P` as `/AllOn`, `/AnyOn`, `/AnyOff` or `/AllOff`; and
+a `{name}` reference to an OCG or named OCG array, a direct `/Type /OCG`
+dictionary, or an array of `{name}` OCG references and direct `/Type /OCG`
+dictionaries; optional `/P` as `/AllOn`, `/AnyOn`, `/AnyOff` or `/AllOff`; and
 optional `/VE` as a nested visibility expression using `/And`, `/Or` and
-`/Not` with `{name}` OCG operands, at most 16 levels deep and 4096 operands.
-`/OC` marked content requires PDF 1.5, and a `/VE` expression requires PDF
-1.6.
+`/Not` with `{name}` OCG operands, direct `/Type /OCG` dictionaries, or nested
+expressions, at most 16 levels deep and 4096 operands. Direct inline OCMD
+dictionaries in `/BDC` use the same grammar. `/OC` marked content requires
+PDF 1.5, and a `/VE` expression requires PDF 1.6.
 
 A catalog `/PUT {Catalog} << /OCProperties ... >>` assignment accepts a direct
 dictionary or a `{name}` reference to a named `/OCProperties` dictionary

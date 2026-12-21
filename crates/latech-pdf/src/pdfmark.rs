@@ -29,7 +29,7 @@ use latech_core::{
     pdf_catalog::StartView,
     pdf_objects::{DestinationObject, PdfEntries, RemoteDestinationObject},
 };
-use oc::OcPropertiesSource;
+use oc::{InlineOcProperty, OcPropertiesSource, OcProperty};
 use structure::{CatalogLinks, ObjectName, StructureMark, StructureTree};
 use threads::{ThreadSlot, ThreadTable};
 
@@ -39,7 +39,7 @@ pub struct SourcePdfMarks {
     pub(super) marks: Vec<PdfMark>,
     pub(super) coverage: PageContentCoverage,
     pub(super) document_uuid: Option<DeviceUuid>,
-    pub(super) properties: BTreeMap<String, ObjectName>,
+    pub(super) properties: BTreeMap<String, OcProperty>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,7 +147,7 @@ pub(super) enum PdfMark {
     Structure(StructureMark),
     PageProperties {
         id: u32,
-        entries: BTreeMap<String, ObjectName>,
+        entries: BTreeMap<String, OcProperty>,
     },
 }
 
@@ -2224,7 +2224,7 @@ pub(super) struct MarkWriter {
     annotations: Vec<(u32, AnnotationEntry)>,
     threads: ThreadTable,
     article_beads: Vec<ArticleBeadMark>,
-    page_properties: Vec<(u32, BTreeMap<String, ObjectName>)>,
+    page_properties: Vec<(u32, BTreeMap<String, OcProperty>)>,
     destinations: BTreeMap<Vec<u8>, Destination>,
     numeric_destinations: BTreeMap<u32, Destination>,
     structure_destinations: BTreeMap<PdfDestinationKey, (StructureDestinationTarget, View)>,
@@ -2815,12 +2815,21 @@ impl MarkWriter {
             .as_ref()
             .and_then(OpenAction::structure_target)
             .cloned();
-        let named_content_properties: BTreeSet<ObjectName> = self
-            .page_properties
-            .iter()
-            .flat_map(|(_, entries)| entries.values().cloned())
-            .collect();
-        if !named_content_properties.is_empty() {
+        let mut named_content_properties: BTreeSet<ObjectName> = BTreeSet::new();
+        let mut inline_content_properties: Vec<&InlineOcProperty> = Vec::new();
+        for (_, entries) in &self.page_properties {
+            for property in entries.values() {
+                match property {
+                    OcProperty::Named(name) => {
+                        named_content_properties.insert(name.clone());
+                    }
+                    OcProperty::Inline(property) => {
+                        inline_content_properties.push(property.as_ref());
+                    }
+                }
+            }
+        }
+        if !named_content_properties.is_empty() || !inline_content_properties.is_empty() {
             pdf.require_version(latech_core::PdfVersion::V1_5, "pdfmark /OC marked content")?;
         }
         let prepared_structure = self.structure.finish(
@@ -2833,6 +2842,7 @@ impl MarkWriter {
             &named_action_targets,
             &named_ocgs,
             &named_content_properties,
+            &inline_content_properties,
             &named_url_files,
             &named_form_fields,
             &named_actions,
@@ -2871,13 +2881,25 @@ impl MarkWriter {
                     let (_, entries) = &self.page_properties[index];
                     body.clear();
                     body.extend_from_slice(b"<<");
-                    for (resource, name) in entries {
-                        let target = named_targets.get(name).copied().ok_or_else(|| {
-                            format!(
-                                "undefined pdfmark /OC marked-content property reference {name}"
-                            )
-                        })?;
-                        put!(body, " /{resource} {target} 0 R");
+                    for (resource, property) in entries {
+                        match property {
+                            OcProperty::Named(name) => {
+                                let target = named_targets.get(name).copied().ok_or_else(|| {
+                                    format!(
+                                        "undefined pdfmark /OC marked-content property reference {name}"
+                                    )
+                                })?;
+                                put!(body, " /{resource} {target} 0 R");
+                            }
+                            OcProperty::Inline(property) => {
+                                body.extend_from_slice(b" /");
+                                body.extend_from_slice(
+                                    crate::pdf_name_bytes(resource.as_bytes()).as_bytes(),
+                                );
+                                body.push(b' ');
+                                property.write(&mut body, &|name| named_targets[name])?;
+                            }
+                        }
                     }
                     body.extend_from_slice(b" >>\n");
                     pdf.object(slot_id, &body);

@@ -373,14 +373,40 @@ impl OcPolicy {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct OcgDictionary {
+    pub(crate) name: Vec<u8>,
+    pub(crate) usage: Option<OcUsage>,
+}
+
+impl OcgDictionary {
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(b"<< /Type /OCG /Name ");
+        string(out, &self.name);
+        if let Some(usage) = &self.usage {
+            out.extend_from_slice(b" /Usage ");
+            usage.write(out);
+        }
+        out.extend_from_slice(b" >>");
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum OcmGroup {
+    Reference(ObjectName),
+    Dictionary(Box<OcgDictionary>),
+}
+
+#[derive(Clone, Debug)]
 pub(crate) enum OcmGroups {
     Named(ObjectName),
-    Direct(Vec<ObjectName>),
+    Dictionary(Box<OcgDictionary>),
+    Direct(Vec<OcmGroup>),
 }
 
 #[derive(Clone, Debug)]
 pub(crate) enum OcmVisibility {
     Group(ObjectName),
+    Dictionary(Box<OcgDictionary>),
     Not(Box<OcmVisibility>),
     And(Vec<OcmVisibility>),
     Or(Vec<OcmVisibility>),
@@ -404,10 +430,15 @@ impl OcmDictionary {
             out.extend_from_slice(b" /OCGs ");
             match groups {
                 OcmGroups::Named(name) => put!(out, "{} 0 R", id(name)),
+                OcmGroups::Dictionary(group) => group.write(out),
                 OcmGroups::Direct(values) => {
                     out.push(b'[');
                     for value in values {
-                        put!(out, " {} 0 R", id(value));
+                        out.push(b' ');
+                        match value {
+                            OcmGroup::Reference(name) => put!(out, "{} 0 R", id(name)),
+                            OcmGroup::Dictionary(group) => group.write(out),
+                        }
                     }
                     out.extend_from_slice(b" ]");
                 }
@@ -433,6 +464,7 @@ fn write_ocm_visibility(
 ) -> Result<(), String> {
     match expression {
         OcmVisibility::Group(name) => put!(out, "{} 0 R", id(name)),
+        OcmVisibility::Dictionary(group) => group.write(out),
         OcmVisibility::Not(inner) => {
             out.extend_from_slice(b"[/Not ");
             write_ocm_visibility(out, inner, id)?;
@@ -456,6 +488,66 @@ fn write_ocm_visibility(
         }
     }
     Ok(())
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum InlineOcProperty {
+    Group(OcgDictionary),
+    Membership(OcmDictionary),
+}
+
+impl InlineOcProperty {
+    pub(crate) fn write(
+        &self,
+        out: &mut Vec<u8>,
+        id: &dyn Fn(&ObjectName) -> u32,
+    ) -> Result<(), String> {
+        match self {
+            Self::Group(group) => {
+                group.write(out);
+                Ok(())
+            }
+            Self::Membership(membership) => membership.write(out, id),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum OcProperty {
+    Named(ObjectName),
+    Inline(Box<InlineOcProperty>),
+}
+
+impl OcProperty {
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        match self {
+            Self::Named(name) => name.len(),
+            Self::Inline(property) => {
+                std::mem::size_of::<InlineOcProperty>() + inline_property_bytes(property)
+            }
+        }
+    }
+}
+
+fn inline_property_bytes(property: &InlineOcProperty) -> usize {
+    match property {
+        InlineOcProperty::Group(group) => group.name.len(),
+        InlineOcProperty::Membership(membership) => {
+            let groups = match &membership.groups {
+                Some(OcmGroups::Named(name)) => name.len(),
+                Some(OcmGroups::Dictionary(group)) => group.name.len() + 64,
+                Some(OcmGroups::Direct(values)) => values
+                    .iter()
+                    .map(|value| match value {
+                        OcmGroup::Reference(name) => name.len() + 16,
+                        OcmGroup::Dictionary(group) => group.name.len() + 64,
+                    })
+                    .sum(),
+                None => 0,
+            };
+            groups + std::mem::size_of::<OcmVisibility>() * 4
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

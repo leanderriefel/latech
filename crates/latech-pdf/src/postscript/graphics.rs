@@ -1,7 +1,7 @@
 //! Graphics state and bounded native glyph transport. Device coordinates remain
 //! independent of PDF points, so the dvips grid can have scaled-point precision.
 use super::{Composite, MAX_DEPTH, Task, Value, Vm, number};
-use crate::pdfmark::structure::ObjectName;
+use crate::pdfmark::oc::OcProperty;
 use std::{collections::BTreeMap, fmt::Write, rc::Rc};
 
 pub(crate) type Matrix = [f64; 6];
@@ -17,7 +17,7 @@ pub(crate) enum Draw {
     BeginMarkedContent {
         tag: Rc<str>,
         mcid: Option<u32>,
-        property: Option<ObjectName>,
+        property: Option<OcProperty>,
     },
     EndMarkedContent,
 }
@@ -416,7 +416,7 @@ impl Vm {
             Draw::Graphics(v) => v.len(),
             Draw::Glyph { prefix, .. } => prefix.len(),
             Draw::BeginMarkedContent { tag, property, .. } => {
-                tag.len() + property.as_ref().map_or(0, |name| name.len())
+                tag.len() + property.as_ref().map_or(0, OcProperty::allocated_bytes)
             }
             Draw::EndMarkedContent => 0,
         };

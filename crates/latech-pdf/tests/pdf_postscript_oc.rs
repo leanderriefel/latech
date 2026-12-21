@@ -1100,3 +1100,219 @@ fn postscript_named_configurations_require_pdf_1_5() {
     let pdf = render(&source(5)).expect("PDF 1.5 accepts named OC configurations");
     assert!(pdf.starts_with(b"%PDF-1.5"));
 }
+
+#[test]
+fn postscript_direct_inline_oc_property_dictionaries_emit_direct_resources() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=0
+\shipout\hbox{\special{papersize=200bp,100bp}%
+\special{ps: mark /_objdef {layerA} /type /dict /OBJ pdfmark}%
+\special{ps: mark {layerA} << /Type /OCG /Name (Layer A) >> /PUT pdfmark}%
+\special{ps: mark /_objdef {layerB} /type /dict /OBJ pdfmark}%
+\special{ps: mark {layerB} << /Type /OCG /Name (Layer B) >> /PUT pdfmark}%
+\special{ps: mark /OC << /Type /OCG /Name (Inline Layer) /Usage << /View << /ViewState /OFF >> /Print << /PrintState /ON /Subtype /Watermark >> >> >> /BDC pdfmark}%
+\special{ps: mark /EMC pdfmark}%
+\special{ps: mark /OC << /Type /OCMD /OCGs [{layerA} {layerB}] /P /AllOff /VE [/And {layerA} [/Not {layerB}]] >> /BDC pdfmark}%
+\special{ps: mark /EMC pdfmark}%
+\special{ps: mark /OC << /Type /OCMD /P /AnyOff /OCGs [<< /Type /OCG /Name (Nested A) >> << /Type /OCG /Name (Nested B) >>] /VE [/Or << /Type /OCG /Name (Vis A) >> {layerA}] >> /BDC pdfmark}%
+\special{ps: mark /EMC pdfmark}%
+\special{ps: mark /_objdef {namedNested} /type /dict /OBJ pdfmark}%
+\special{ps: mark {namedNested} << /Type /OCMD /OCGs [<< /Type /OCG /Name (Named Inline) >>] /P /AllOn /VE [/And << /Type /OCG /Name (Named Vis) >>] >> /PUT pdfmark}%
+\special{ps: mark /OC {namedNested} /BDC pdfmark}%
+\special{ps: mark /EMC pdfmark}%
+}
+\end
+"#;
+    let pdf = render(source).expect("direct inline OC property dictionaries render");
+    assert!(pdf.starts_with(b"%PDF-1.7"));
+    let objects = parse_pdf_objects(&pdf);
+    let layer_a = find_object(
+        &objects,
+        &format!("<< /Type /OCG /Name {} >>", pdf_hex(b"Layer A")),
+    );
+    let layer_b = find_object(
+        &objects,
+        &format!("<< /Type /OCG /Name {} >>", pdf_hex(b"Layer B")),
+    );
+    assert_eq!(
+        objects
+            .values()
+            .filter(|body| compact(body).starts_with("<< /Type /OCG /Name "))
+            .count(),
+        2,
+        "direct inline OCG dictionaries must not become indirect OCG objects"
+    );
+    let named_nested = objects
+        .iter()
+        .find_map(|(&id, body)| body.contains(&pdf_hex(b"Named Inline")).then_some(id))
+        .expect("named OCMD object with direct OCG dictionary");
+    assert_eq!(
+        compact(&objects[&named_nested]),
+        compact(&format!(
+            "<< /Type /OCMD /OCGs [ << /Type /OCG /Name {} >> ] /P /AllOn /VE [/And << /Type /OCG /Name {} >>] >>",
+            pdf_hex(b"Named Inline"),
+            pdf_hex(b"Named Vis"),
+        ))
+    );
+    let page_id = page_ids(&objects)[0];
+    let props_id = parse_reference_after(&compact(&objects[&page_id]), "/Properties ");
+    let expected_props = format!(
+        "<< /oc1 << /Type /OCG /Name {} /Usage << /View << /ViewState /OFF >> /Print << /PrintState /ON /Subtype /Watermark >> >> >> /oc2 << /Type /OCMD /OCGs [ {} 0 R {} 0 R ] /P /AllOff /VE [/And {} 0 R [/Not {} 0 R]] >> /oc3 << /Type /OCMD /OCGs [ << /Type /OCG /Name {} >> << /Type /OCG /Name {} >> ] /P /AnyOff /VE [/Or << /Type /OCG /Name {} >> {} 0 R] >> /oc4 {} 0 R >>",
+        pdf_hex(b"Inline Layer"),
+        layer_a,
+        layer_b,
+        layer_a,
+        layer_b,
+        pdf_hex(b"Nested A"),
+        pdf_hex(b"Nested B"),
+        pdf_hex(b"Vis A"),
+        layer_a,
+        named_nested,
+    );
+    assert_eq!(
+        compact(&objects[&props_id]),
+        compact(&expected_props),
+        "{}",
+        objects[&props_id]
+    );
+    let content = parse_reference_after(&compact(&objects[&page_id]), "/Contents ");
+    assert!(
+        objects[&content].contains(
+            "/OC /oc1 BDC\nEMC\n/OC /oc2 BDC\nEMC\n/OC /oc3 BDC\nEMC\n/OC /oc4 BDC\nEMC\n"
+        ),
+        "{}",
+        objects[&content]
+    );
+}
+
+#[test]
+fn postscript_direct_inline_oc_property_dictionaries_reject_malformed_inputs() {
+    let with_ocgs = format!("{OCG_DEFS}\n");
+    let reject_inline = |dict: &str, expected: &str| {
+        let body = format!(
+            "{with_ocgs}\\special{{ps: mark /OC << {dict} >> /BDC pdfmark}}%\n\\special{{ps: mark /EMC pdfmark}}%"
+        );
+        reject(&body, expected);
+    };
+    reject_inline(
+        "/Name (No Type)",
+        "pdfmark /BDC /OC dictionary requires /Type /OCG or /Type /OCMD",
+    );
+    reject_inline(
+        "/Type /Bogus",
+        "pdfmark /BDC /OC dictionary requires /Type /OCG or /Type /OCMD",
+    );
+    reject_inline("/Type /OCG", "pdfmark /BDC /OC OCG requires /Name");
+    reject_inline(
+        "/Type /OCG /Name ()",
+        "pdfmark /BDC /OC OCG /Name requires a non-empty string",
+    );
+    reject_inline(
+        "/Type /OCG /Name 5",
+        "pdfmark /BDC /OC OCG /Name requires a byte string",
+    );
+    reject_inline(
+        "/Type /OCG /Name (A) /Usage << /View << /ViewState /Maybe >> >>",
+        "pdfmark /BDC /OC OCG /Usage /View /ViewState requires /ON or /OFF",
+    );
+    reject_inline(
+        "/Type /OCG /Name (A) /Usage {other}",
+        "pdfmark /BDC /OC OCG /Usage requires a dictionary",
+    );
+    reject_inline(
+        "/Type /OCG /Name (A) /Extra 1",
+        "unsupported pdfmark /BDC /OC OCG entry /Extra",
+    );
+    reject_inline(
+        "/Type /OCMD /P /Bogus",
+        "pdfmark /BDC /OC OCMD /P requires /AllOn, /AnyOn, /AnyOff or /AllOff",
+    );
+    reject_inline(
+        "/Type /OCMD /OCGs 1",
+        "pdfmark /BDC /OC OCMD /OCGs requires a {name} reference or array of {name} OCG references or direct /Type /OCG dictionaries",
+    );
+    reject_inline(
+        "/Type /OCMD /OCGs [1]",
+        "pdfmark /BDC /OC OCMD /OCGs entries require {name} OCG references or direct /Type /OCG dictionaries",
+    );
+    reject_inline(
+        "/Type /OCMD /OCGs [<< /Type /OCMD /P /AllOn >>]",
+        "pdfmark /BDC /OC OCMD /OCGs requires /Type /OCG",
+    );
+    reject_inline(
+        "/Type /OCMD /OCGs [<< /Type /OCG /Name (Nested) /Bogus 1 >>]",
+        "unsupported pdfmark /BDC /OC OCMD /OCGs entry /Bogus",
+    );
+    reject_inline(
+        "/Type /OCMD /VE []",
+        "pdfmark /BDC /OC OCMD /VE requires an operator and operands",
+    );
+    reject_inline(
+        "/Type /OCMD /VE [/Not]",
+        "pdfmark /BDC /OC OCMD /VE /Not requires exactly one operand",
+    );
+    reject_inline(
+        "/Type /OCMD /VE [/And (layerA)]",
+        "pdfmark /BDC /OC OCMD /VE operands require {name} OCG references or nested expressions or direct /Type /OCG dictionaries",
+    );
+    reject_inline(
+        "/Type /OCMD /VE [/And << /Type /OCMD /P /AllOn >>]",
+        "pdfmark /BDC /OC OCMD /VE OCG requires /Type /OCG",
+    );
+    reject_inline(
+        "/Type /OCMD /OCGs [{missing}]",
+        "pdfmark /BDC /OC OCMD /OCGs OCG reference missing: undefined pdfmark structure object missing",
+    );
+    reject_inline(
+        "/Type /OCMD /VE [/And {missing}]",
+        "pdfmark /BDC /OC OCMD /VE OCG reference missing: undefined pdfmark structure object missing",
+    );
+    reject(
+        &format!(
+            "{with_ocgs}\\special{{ps: mark /_objdef {{other}} /type /dict /OBJ pdfmark}}%\n\\special{{ps: mark {{other}} << /FS /URL /F (https://example.test/x) >> /PUT pdfmark}}%\n\\special{{ps: mark /OC << /Type /OCMD /OCGs [{{other}}] >> /BDC pdfmark}}%\n\\special{{ps: mark /EMC pdfmark}}%"
+        ),
+        "pdfmark /BDC /OC OCMD /OCGs OCG reference other must be a /Type /OCG dictionary",
+    );
+}
+
+#[test]
+fn postscript_direct_inline_oc_property_dictionaries_enforce_pdf_versions() {
+    let source = |minor: u32, body: &str| {
+        format!(
+            r#"\catcode123=1 \catcode125=2 \pdfminorversion={minor}
+\shipout\hbox{{\special{{papersize=200bp,100bp}}%
+{body}
+}}
+\end
+"#
+        )
+    };
+    let ocg = "\\special{ps: mark /OC << /Type /OCG /Name (Inline) >> /BDC pdfmark}%\n\\special{ps: mark /EMC pdfmark}%";
+    let error = render(&source(4, ocg)).expect_err("PDF 1.4 must reject inline OC properties");
+    assert!(
+        error.contains("pdfmark /OC marked content requires PDF 1.5"),
+        "{error}"
+    );
+    assert!(
+        error.contains("\\pdfminorversion selected PDF 1.4"),
+        "{error}"
+    );
+    let pdf = render(&source(5, ocg)).expect("PDF 1.5 accepts inline OCG properties");
+    assert!(pdf.starts_with(b"%PDF-1.5"));
+
+    let ocmd = "\\special{ps: mark /OC << /Type /OCMD /OCGs [<< /Type /OCG /Name (Nested) >>] /P /AnyOn >> /BDC pdfmark}%\n\\special{ps: mark /EMC pdfmark}%";
+    let pdf = render(&source(5, ocmd)).expect("PDF 1.5 accepts inline OCMD without /VE");
+    assert!(pdf.starts_with(b"%PDF-1.5"));
+
+    let ocmd_ve = "\\special{ps: mark /OC << /Type /OCMD /VE [/And << /Type /OCG /Name (A) >>] >> /BDC pdfmark}%\n\\special{ps: mark /EMC pdfmark}%";
+    let error = render(&source(5, ocmd_ve)).expect_err("PDF 1.5 must reject inline OCMD /VE");
+    assert!(
+        error.contains("pdfmark /OCMD /VE requires PDF 1.6"),
+        "{error}"
+    );
+    assert!(
+        error.contains("\\pdfminorversion selected PDF 1.5"),
+        "{error}"
+    );
+    let pdf = render(&source(6, ocmd_ve)).expect("PDF 1.6 accepts inline OCMD /VE");
+    assert!(pdf.starts_with(b"%PDF-1.6"));
+}

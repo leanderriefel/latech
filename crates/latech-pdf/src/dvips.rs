@@ -1,6 +1,6 @@
 //! Explicit native dvips procedure transport. Resources are capabilities supplied
 //! by the host; PostScript programs have no filesystem or process access.
-use crate::pdfmark::structure::ObjectName;
+use crate::pdfmark::{oc::OcProperty, structure::ObjectName};
 use crate::{
     MAX_PAGE_POINTS, SourcePaintGlyph, SourcePaintImage, SourcePaintPage, SourcePaintRule,
     SourcePdfOptions, SourceSpecial, SourceSpecialHandler,
@@ -56,7 +56,7 @@ impl<F: FnMut(&str) -> Result<Vec<u8>, String>> SourceBackendResources for F {
 /// Inline `!` prologs may define procedures that emit supported pdfmarks.
 /// The mark profile covers web and named links, destinations, flat bookmarks,
 /// standard document info, document opening views and page-local marked content
-/// (BMC, BDC with an MCID dictionary, and EMC).
+/// (BMC, BDC with an MCID or OC property, and EMC).
 /// Unknown executed operations, general font creation, IO and unsupported image
 /// forms fail. Procedures may contain unresolved names until they execute.
 /// This deliberately does not claim general dvips or PostScript compatibility.
@@ -76,7 +76,7 @@ pub struct DvipsBackend<R> {
     marked_content: MarkedContentPage,
     property_names: BTreeMap<ObjectName, String>,
     property_counter: u32,
-    page_properties: BTreeMap<String, ObjectName>,
+    page_properties: BTreeMap<String, OcProperty>,
     colors: Colors,
 }
 
@@ -265,17 +265,25 @@ impl<R: SourceBackendResources> DvipsBackend<R> {
                     self.marked_content.begin(&tag, mcid, self.failure_origin)?;
                     let tag = crate::pdf_name(&tag);
                     if let Some(property) = property {
-                        let resource = match self.property_names.get(&property) {
-                            Some(existing) => existing.clone(),
-                            None => {
+                        let resource = match &property {
+                            OcProperty::Named(name) => match self.property_names.get(name) {
+                                Some(existing) => existing.clone(),
+                                None => {
+                                    self.property_counter = self
+                                        .property_counter
+                                        .checked_add(1)
+                                        .ok_or("PostScript /OC property resource overflow")?;
+                                    let resource = format!("oc{}", self.property_counter);
+                                    self.property_names.insert(name.clone(), resource.clone());
+                                    resource
+                                }
+                            },
+                            OcProperty::Inline(_) => {
                                 self.property_counter = self
                                     .property_counter
                                     .checked_add(1)
                                     .ok_or("PostScript /OC property resource overflow")?;
-                                let resource = format!("oc{}", self.property_counter);
-                                self.property_names
-                                    .insert(property.clone(), resource.clone());
-                                resource
+                                format!("oc{}", self.property_counter)
                             }
                         };
                         self.page_properties.insert(resource.clone(), property);

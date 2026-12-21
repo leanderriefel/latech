@@ -1,10 +1,11 @@
 use super::{Value, Vm, name};
 use crate::pdfmark::oc::{
-    OcBaseState, OcConfiguration, OcConfigurationSource, OcIntent, OcListMode, OcOrderEntry,
-    OcOrderList, OcPolicy, OcProperties, OcPropertiesSource, OcRadioGroup, OcRadioGroups,
-    OcReferenceList, OcUsage, OcUsageApplication, OcUsageCreatorInfo, OcUsageEvent,
+    InlineOcProperty, OcBaseState, OcConfiguration, OcConfigurationSource, OcIntent, OcListMode,
+    OcOrderEntry, OcOrderList, OcPolicy, OcProperties, OcPropertiesSource, OcRadioGroup,
+    OcRadioGroups, OcReferenceList, OcUsage, OcUsageApplication, OcUsageCreatorInfo, OcUsageEvent,
     OcUsageLanguage, OcUsageNames, OcUsagePageElement, OcUsagePrint, OcUsageState, OcUsageUser,
-    OcUsageUserKind, OcUsageValue, OcUsageZoom, OcmDictionary, OcmGroups, OcmVisibility,
+    OcUsageUserKind, OcUsageValue, OcUsageZoom, OcgDictionary, OcmDictionary, OcmGroup, OcmGroups,
+    OcmVisibility,
 };
 use crate::pdfmark::structure::ObjectName;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1122,6 +1123,95 @@ impl Vm {
         ))
     }
 
+    pub(super) fn parse_ocg_dictionary(
+        &self,
+        fields: &Dictionary,
+        context: &str,
+    ) -> Result<(OcgDictionary, usize), String> {
+        let legacy = context == "pdfmark /OCG";
+        let mut name = None;
+        let mut usage = None;
+        let mut bytes = 0usize;
+        for (key, value) in fields {
+            match key.as_ref() {
+                "Type" => {
+                    if !matches!(value, Value::Name(kind, false) if kind.as_ref() == "OCG") {
+                        return Err(format!("{context} /Type requires /OCG"));
+                    }
+                }
+                "Name" => {
+                    let raw = self
+                        .pdfmark_string(value)
+                        .map_err(|_| format!("{context} /Name requires a byte string"))?;
+                    if raw.is_empty() {
+                        return Err(format!("{context} /Name requires a non-empty string"));
+                    }
+                    self.check_allocation(bytes.saturating_add(raw.len()))?;
+                    bytes = bytes.saturating_add(raw.len());
+                    name = Some(raw.to_vec());
+                }
+                "Usage" => {
+                    let (parsed, usage_bytes) = self.parse_ocg_usage(value, context)?;
+                    self.check_allocation(bytes.saturating_add(usage_bytes))?;
+                    bytes = bytes.saturating_add(usage_bytes);
+                    usage = Some(parsed);
+                }
+                _ => {
+                    return Err(if legacy {
+                        format!("unsupported /PUT pdfmark dictionary key /{key}")
+                    } else {
+                        format!("unsupported {context} entry /{key}")
+                    });
+                }
+            }
+        }
+        let name = name.ok_or_else(|| {
+            if legacy {
+                "/PUT pdfmark dictionary requires /Name".to_string()
+            } else {
+                format!("{context} requires /Name")
+            }
+        })?;
+        self.check_allocation(bytes)?;
+        Ok((OcgDictionary { name, usage }, bytes))
+    }
+
+    pub(super) fn parse_inline_oc_property(
+        &self,
+        fields: &Dictionary,
+        context: &str,
+    ) -> Result<(InlineOcProperty, usize), String> {
+        match fields.get("Type") {
+            Some(Value::Name(kind, false)) if kind.as_ref() == "OCG" => {
+                let (group, bytes) =
+                    self.parse_ocg_dictionary(fields, &format!("{context} OCG"))?;
+                Ok((InlineOcProperty::Group(group), bytes))
+            }
+            Some(Value::Name(kind, false)) if kind.as_ref() == "OCMD" => {
+                let (membership, bytes) =
+                    self.parse_ocmd_dictionary(fields, &format!("{context} OCMD"))?;
+                Ok((InlineOcProperty::Membership(membership), bytes))
+            }
+            _ => Err(format!(
+                "{context} dictionary requires /Type /OCG or /Type /OCMD"
+            )),
+        }
+    }
+
+    fn parse_ocm_inline_group(
+        &self,
+        fields: &Dictionary,
+        context: &str,
+    ) -> Result<(OcgDictionary, usize), String> {
+        if !matches!(
+            fields.get("Type"),
+            Some(Value::Name(kind, false)) if kind.as_ref() == "OCG"
+        ) {
+            return Err(format!("{context} requires /Type /OCG"));
+        }
+        self.parse_ocg_dictionary(fields, context)
+    }
+
     pub(super) fn parse_ocmd_dictionary(
         &self,
         fields: &Dictionary,
@@ -1146,11 +1236,21 @@ impl Vm {
                                 .structure_object_name(value)
                                 .map_err(|_| {
                                     format!(
-                                        "{context} /OCGs requires a {{name}} reference or array of {{name}} OCG references"
+                                        "{context} /OCGs requires a {{name}} reference or array of {{name}} OCG references or direct /Type /OCG dictionaries"
                                     )
                                 })?;
                             let bytes = name.len() + 16;
                             (OcmGroups::Named(name), bytes)
+                        }
+                        Value::Dict(id) => {
+                            let (group, group_bytes) = self.parse_ocm_inline_group(
+                                &self.dictionaries[*id].value,
+                                &format!("{context} /OCGs"),
+                            )?;
+                            let bytes =
+                                group_bytes.saturating_add(std::mem::size_of::<OcgDictionary>());
+                            self.check_allocation(bytes)?;
+                            (OcmGroups::Dictionary(Box::new(group)), bytes)
                         }
                         Value::Array(id, false) => {
                             let values = &self.arrays[*id].value;
@@ -1159,22 +1259,40 @@ impl Vm {
                                     "{context} /OCGs exceeds {MAX_OCG_REFERENCES} references"
                                 ));
                             }
-                            let bytes = values.len() * std::mem::size_of::<ObjectName>();
+                            let mut bytes = values.len() * std::mem::size_of::<OcmGroup>();
                             self.check_allocation(bytes)?;
                             let mut references = Vec::with_capacity(values.len());
                             for value in values {
-                                references
-                                    .push(self.structure_object_name(value).map_err(|_| {
-                                    format!(
-                                        "{context} /OCGs entries require {{name}} OCG references"
-                                    )
-                                })?);
+                                match value {
+                                    Value::Array(_, true) => {
+                                        let name = self.structure_object_name(value).map_err(|_| {
+                                            format!(
+                                                "{context} /OCGs entries require {{name}} OCG references or direct /Type /OCG dictionaries"
+                                            )
+                                        })?;
+                                        references.push(OcmGroup::Reference(name));
+                                    }
+                                    Value::Dict(id) => {
+                                        let (group, group_bytes) = self.parse_ocm_inline_group(
+                                            &self.dictionaries[*id].value,
+                                            &format!("{context} /OCGs"),
+                                        )?;
+                                        self.check_allocation(bytes.saturating_add(group_bytes))?;
+                                        bytes = bytes.saturating_add(group_bytes);
+                                        references.push(OcmGroup::Dictionary(Box::new(group)));
+                                    }
+                                    _ => {
+                                        return Err(format!(
+                                            "{context} /OCGs entries require {{name}} OCG references or direct /Type /OCG dictionaries"
+                                        ));
+                                    }
+                                }
                             }
                             (OcmGroups::Direct(references), bytes)
                         }
                         _ => {
                             return Err(format!(
-                                "{context} /OCGs requires a {{name}} reference or array of {{name}} OCG references"
+                                "{context} /OCGs requires a {{name}} reference or array of {{name}} OCG references or direct /Type /OCG dictionaries"
                             ));
                         }
                     };
@@ -1305,14 +1423,24 @@ impl Vm {
             Value::Array(_, true) => {
                 let name = self.structure_object_name(value).map_err(|_| {
                     format!(
-                        "{field} operands require {{name}} OCG references or nested expressions"
+                        "{field} operands require {{name}} OCG references or nested expressions or direct /Type /OCG dictionaries"
                     )
                 })?;
                 let bytes = name.len() + 16;
                 Ok((OcmVisibility::Group(name), bytes))
             }
+            Value::Dict(id) => {
+                let (group, bytes) = self.parse_ocm_inline_group(
+                    &self.dictionaries[*id].value,
+                    &format!("{field} OCG"),
+                )?;
+                Ok((
+                    OcmVisibility::Dictionary(Box::new(group)),
+                    bytes.saturating_add(std::mem::size_of::<OcgDictionary>()),
+                ))
+            }
             _ => Err(format!(
-                "{field} operands require {{name}} OCG references or nested expressions"
+                "{field} operands require {{name}} OCG references or nested expressions or direct /Type /OCG dictionaries"
             )),
         }
     }

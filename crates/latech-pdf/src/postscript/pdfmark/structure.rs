@@ -813,37 +813,15 @@ impl Vm {
     }
 
     fn ocg_dictionary(&self, fields: &Dictionary) -> Result<(StructureObject, usize), String> {
-        let mut name = None;
-        let mut usage = None;
-        let mut bytes = 0usize;
-        for (key, value) in fields {
-            match key.as_ref() {
-                "Type" => {}
-                "Name" => {
-                    let raw = self
-                        .pdfmark_string(value)
-                        .map_err(|_| "pdfmark /OCG /Name requires a byte string")?;
-                    if raw.is_empty() {
-                        return Err("pdfmark /OCG /Name requires a non-empty string".into());
-                    }
-                    self.check_allocation(bytes.saturating_add(raw.len()))?;
-                    bytes = bytes.saturating_add(raw.len());
-                    name = Some(raw.to_vec());
-                }
-                "Usage" => {
-                    let (parsed, usage_bytes) = self.parse_ocg_usage(value, "pdfmark /OCG")?;
-                    self.check_allocation(bytes.saturating_add(usage_bytes))?;
-                    bytes = bytes.saturating_add(usage_bytes);
-                    usage = Some(parsed);
-                }
-                _ => {
-                    return Err(format!("unsupported /PUT pdfmark dictionary key /{key}"));
-                }
-            }
-        }
-        let name = name.ok_or("/PUT pdfmark dictionary requires /Name")?;
+        let (group, bytes) = self.parse_ocg_dictionary(fields, "pdfmark /OCG")?;
         self.check_allocation(bytes)?;
-        Ok((StructureObject::Ocg { name, usage }, bytes))
+        Ok((
+            StructureObject::Ocg {
+                name: group.name,
+                usage: group.usage,
+            },
+            bytes,
+        ))
     }
 
     fn namespace_dictionary(
