@@ -1,10 +1,10 @@
 use super::{Value, Vm, name};
 use crate::pdfmark::oc::{
-    OcBaseState, OcConfiguration, OcIntent, OcListMode, OcOrderEntry, OcOrderList, OcPolicy,
-    OcProperties, OcPropertiesSource, OcRadioGroup, OcRadioGroups, OcReferenceList, OcUsage,
-    OcUsageApplication, OcUsageCreatorInfo, OcUsageEvent, OcUsageLanguage, OcUsageNames,
-    OcUsagePageElement, OcUsagePrint, OcUsageState, OcUsageUser, OcUsageUserKind, OcUsageValue,
-    OcUsageZoom, OcmDictionary, OcmGroups, OcmVisibility,
+    OcBaseState, OcConfiguration, OcConfigurationSource, OcIntent, OcListMode, OcOrderEntry,
+    OcOrderList, OcPolicy, OcProperties, OcPropertiesSource, OcRadioGroup, OcRadioGroups,
+    OcReferenceList, OcUsage, OcUsageApplication, OcUsageCreatorInfo, OcUsageEvent,
+    OcUsageLanguage, OcUsageNames, OcUsagePageElement, OcUsagePrint, OcUsageState, OcUsageUser,
+    OcUsageUserKind, OcUsageValue, OcUsageZoom, OcmDictionary, OcmGroups, OcmVisibility,
 };
 use crate::pdfmark::structure::ObjectName;
 use std::collections::{BTreeMap, BTreeSet};
@@ -555,13 +555,8 @@ impl Vm {
                     if default_config.is_some() {
                         return Err(format!("duplicate {context} /D"));
                     }
-                    let Value::Dict(id) = value else {
-                        return Err(format!("{context} /D requires a configuration dictionary"));
-                    };
-                    let (configuration, config_bytes) = self.parse_oc_configuration(
-                        &self.dictionaries[*id].value,
-                        &format!("{context} /D"),
-                    )?;
+                    let (configuration, config_bytes) =
+                        self.parse_oc_configuration_source(value, &format!("{context} /D"))?;
                     bytes = bytes.saturating_add(config_bytes);
                     default_config = Some(configuration);
                 }
@@ -596,7 +591,7 @@ impl Vm {
         &self,
         value: &Value,
         field: &str,
-    ) -> Result<(Vec<OcConfiguration>, usize), String> {
+    ) -> Result<(Vec<OcConfigurationSource>, usize), String> {
         let values = self
             .literal_array(value)
             .ok_or_else(|| format!("{field} requires an array of configuration dictionaries"))?;
@@ -610,17 +605,12 @@ impl Vm {
                 "{field} exceeds {MAX_OC_CONFIGURATIONS} configurations"
             ));
         }
-        let mut bytes = values.len() * std::mem::size_of::<OcConfiguration>();
+        let mut bytes = values.len() * std::mem::size_of::<OcConfigurationSource>();
         self.check_allocation(bytes)?;
         let mut configs = Vec::with_capacity(values.len());
         for value in values {
-            let Value::Dict(id) = value else {
-                return Err(format!(
-                    "{field} entries require configuration dictionaries"
-                ));
-            };
-            let (configuration, configuration_bytes) = self
-                .parse_oc_configuration(&self.dictionaries[*id].value, &format!("{field} entry"))?;
+            let (configuration, configuration_bytes) =
+                self.parse_oc_configuration_source(value, &format!("{field} entry"))?;
             bytes = bytes.saturating_add(configuration_bytes);
             configs.push(configuration);
         }
@@ -628,7 +618,50 @@ impl Vm {
         Ok((configs, bytes))
     }
 
-    fn parse_oc_configuration(
+    fn parse_oc_configuration_source(
+        &self,
+        value: &Value,
+        field: &str,
+    ) -> Result<(OcConfigurationSource, usize), String> {
+        match value {
+            Value::Dict(id) => {
+                let (configuration, bytes) =
+                    self.parse_oc_configuration(&self.dictionaries[*id].value, field)?;
+                Ok((
+                    OcConfigurationSource::Direct(Box::new(configuration)),
+                    bytes,
+                ))
+            }
+            Value::Array(_, true) => {
+                let name = self.structure_object_name(value).map_err(|_| {
+                    format!("{field} requires a configuration dictionary or {{name}} reference")
+                })?;
+                let bytes = name.len() + 16;
+                Ok((OcConfigurationSource::Named(name), bytes))
+            }
+            _ => Err(format!(
+                "{field} requires a configuration dictionary or {{name}} reference"
+            )),
+        }
+    }
+
+    pub(super) fn is_oc_configuration_dictionary(&self, fields: &Dictionary) -> bool {
+        if fields.contains_key("Type") {
+            return false;
+        }
+        fields.contains_key("Intent")
+            || fields.contains_key("BaseState")
+            || fields.contains_key("ON")
+            || fields.contains_key("OFF")
+            || fields.contains_key("Order")
+            || fields.contains_key("RBGroups")
+            || fields.contains_key("Locked")
+            || fields.contains_key("ListMode")
+            || fields.contains_key("AS")
+            || matches!(fields.get("Name"), Some(Value::String(..)))
+    }
+
+    pub(super) fn parse_oc_configuration(
         &self,
         fields: &Dictionary,
         field: &str,

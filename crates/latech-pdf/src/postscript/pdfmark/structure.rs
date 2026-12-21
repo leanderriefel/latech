@@ -321,6 +321,18 @@ impl Vm {
                 bytes,
             ));
         }
+        if self.is_oc_configuration_dictionary(fields) {
+            let (configuration, bytes) =
+                self.parse_oc_configuration(fields, "pdfmark /OCProperties configuration")?;
+            self.check_allocation(bytes)?;
+            return Ok((
+                StructureMark::Put(
+                    target,
+                    StructureObject::OcConfiguration(Box::new(configuration)),
+                ),
+                bytes,
+            ));
+        }
         if let Some((classes, bytes)) = self.structure_class_map(fields)? {
             return Ok((
                 StructureMark::Put(target, StructureObject::ClassMap(classes)),
@@ -552,7 +564,10 @@ impl Vm {
     fn is_oc_properties_dictionary(&self, fields: &Dictionary) -> bool {
         fields.contains_key("OCGs")
             || fields.contains_key("Configs")
-            || matches!(fields.get("D"), Some(Value::Dict(_)))
+            || matches!(
+                fields.get("D"),
+                Some(Value::Dict(_) | Value::Array(_, true))
+            )
     }
 
     fn is_action_dictionary(&self, fields: &Dictionary) -> bool {

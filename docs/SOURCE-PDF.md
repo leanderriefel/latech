@@ -1645,10 +1645,10 @@ targets participate in the `/Next` chain grammar, require a catalog structure
 tree, and must be linked `/StructElem` objects. Unsupported action subtypes,
 other action keys, empty or malformed views, empty `/Next` arrays, malformed
 structure destinations and other non-link annotation actions remain rejected.
-PostScript forms, widgets, appearance streams, named configuration dictionaries
-for `/D` or `/Configs`, direct inline OCG/OCMD property dictionaries in
-`/BDC`, and arbitrary actions remain unsupported through PostScript pdfmark;
-named OCG and OCMD properties, named OCG `/Usage` dictionaries, `/OC`
+PostScript forms, widgets, appearance streams, direct inline OCG/OCMD property
+dictionaries in `/BDC`, and arbitrary actions remain unsupported through
+PostScript pdfmark; named OCG and OCMD properties, named OCG `/Usage`
+dictionaries, named `/OCProperties` and configuration dictionaries, `/OC`
 marked-content sequences and catalog `/OCProperties` are supported as
 described below. Form action `/Fields` arrays and named action object
 references participate in `/ANN` link annotations, `/OUT` bookmarks, catalog
@@ -1812,17 +1812,21 @@ optional `/VE` as a nested visibility expression using `/And`, `/Or` and
 A catalog `/PUT {Catalog} << /OCProperties ... >>` assignment accepts a direct
 dictionary or a `{name}` reference to a named `/OCProperties` dictionary
 declared with `/OBJ` and `/PUT`. It requires `/OCGs` as an array or named array
-of unique `{name}` OCG references and `/D` as a direct configuration
-dictionary; optional `/Configs` is an array of direct configuration
-dictionaries. Configurations accept `/Name`, `/Intent` as a name or nonempty
+of unique `{name}` OCG references and `/D` as a configuration dictionary or a
+`{name}` reference to a named configuration dictionary; optional `/Configs` is
+an array of configuration dictionaries or `{name}` configuration references.
+Configurations are direct dictionaries or named dictionaries declared with
+`/OBJ` and `/PUT`, and accept `/Name`, `/Intent` as a name or nonempty
 name array, `/BaseState /ON|/OFF`, `/ON`, `/OFF` and `/Locked` reference lists,
 `/Order` as nested arrays or a named OCG array, `/RBGroups` as groups of direct
 or named OCG arrays, `/ListMode /AllPages|/VisiblePages`, and `/AS` usage
 applications with `/Event /View|/Print|/Export`, `/OCGs` and an optional
 `/Category` array of standard usage categories. Named arrays are populated with
-`/PUTINTERVAL`. Every referenced OCG must be a named `/Type /OCG` dictionary
-with a nonempty `/Name`, lists in configurations and usage applications must
-contain only OCGs listed in `/OCGs`, and `/OCProperties` requires PDF 1.5.
+`/PUTINTERVAL`. An empty named configuration dictionary is accepted. Every
+referenced OCG must be a named `/Type /OCG` dictionary with a nonempty `/Name`,
+lists in configurations and usage applications must contain only OCGs listed
+in `/OCGs`, named configuration objects must be reachable from `/OCProperties`
+`/D` or `/Configs`, and `/OCProperties` requires PDF 1.5.
 
 To link marked content into a document structure tree, declare named
 dictionaries with `mark /_objdef {name} /type /dict /OBJ pdfmark` and give

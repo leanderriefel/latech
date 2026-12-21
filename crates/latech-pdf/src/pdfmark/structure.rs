@@ -1,8 +1,9 @@
 use super::{
     ActionStep, LinkTarget, McidKind, NamedAnnotation, PageContentCoverage, ParsedAction,
     oc::{
-        OcOrderEntry, OcOrderList, OcProperties, OcPropertiesSource, OcRadioGroup, OcRadioGroups,
-        OcReferenceList, OcUsage, OcmDictionary, OcmGroups, OcmVisibility,
+        OcConfiguration, OcConfigurationSource, OcOrderEntry, OcOrderList, OcProperties,
+        OcPropertiesSource, OcRadioGroup, OcRadioGroups, OcReferenceList, OcUsage, OcmDictionary,
+        OcmGroups, OcmVisibility,
     },
     string,
     text::PdfTextString,
@@ -110,6 +111,7 @@ pub(crate) enum StructureObject {
     FormField(FormField),
     Action(Box<ParsedAction>),
     OcProperties(Box<OcProperties>),
+    OcConfiguration(Box<OcConfiguration>),
     Ocmd(Box<OcmDictionary>),
 }
 
@@ -377,6 +379,12 @@ impl PreparedStructure {
                 }
                 StructureObject::OcProperties(properties) => {
                     properties.write(&mut body, &id)?;
+                    body.push(b'\n');
+                    pdf.object(ids[slot], &body);
+                    continue;
+                }
+                StructureObject::OcConfiguration(configuration) => {
+                    configuration.write(&mut body, &id)?;
                     body.push(b'\n');
                     pdf.object(ids[slot], &body);
                     continue;
@@ -1308,6 +1316,43 @@ impl StructureTree {
         Ok(())
     }
 
+    fn validate_oc_configuration_source(
+        &self,
+        source: &OcConfigurationSource,
+        context: &str,
+        members: &BTreeSet<ObjectName>,
+        targets: &mut BTreeSet<ObjectName>,
+    ) -> Result<(), String> {
+        match source {
+            OcConfigurationSource::Direct(configuration) => {
+                self.validate_oc_configuration(configuration, context, members, targets)
+            }
+            OcConfigurationSource::Named(name) => {
+                match self.object(name) {
+                    Ok(StructureObject::OcConfiguration(configuration)) => {
+                        self.validate_oc_configuration(
+                            configuration,
+                            &format!("{context} reference {name}"),
+                            members,
+                            targets,
+                        )?;
+                    }
+                    Ok(StructureObject::RoleMap(map)) if map.0.is_empty() => {}
+                    Ok(_) => {
+                        return Err(format!(
+                            "{context} reference {name} must be a configuration dictionary"
+                        ));
+                    }
+                    Err(error) => {
+                        return Err(format!("{context} reference {name}: {error}"));
+                    }
+                }
+                targets.insert(name.clone());
+                Ok(())
+            }
+        }
+    }
+
     fn validate_oc_properties(
         &self,
         properties: &OcProperties,
@@ -1324,7 +1369,7 @@ impl StructureTree {
             )?
             .into_iter()
             .collect::<BTreeSet<_>>();
-        self.validate_oc_configuration(
+        self.validate_oc_configuration_source(
             &properties.default_config,
             &format!("{context} /D"),
             &members,
@@ -1332,7 +1377,7 @@ impl StructureTree {
         )?;
         if let Some(configs) = &properties.configs {
             for (index, configuration) in configs.iter().enumerate() {
-                self.validate_oc_configuration(
+                self.validate_oc_configuration_source(
                     configuration,
                     &format!("{context} /Configs[{index}]"),
                     &members,
@@ -1610,6 +1655,11 @@ impl StructureTree {
                         NamedObject::Dictionary(Some(StructureObject::OcProperties(_))) => format!(
                             "pdfmark OCProperties object {name} is unreachable from catalog /OCProperties"
                         ),
+                        NamedObject::Dictionary(Some(StructureObject::OcConfiguration(_))) => {
+                            format!(
+                                "pdfmark OC configuration object {name} is unreachable from catalog /OCProperties /D or /Configs"
+                            )
+                        }
                         NamedObject::Dictionary(Some(StructureObject::Ocmd(_))) => {
                             format!(
                                 "pdfmark OCMD object {name} is unreachable from /OC marked content"

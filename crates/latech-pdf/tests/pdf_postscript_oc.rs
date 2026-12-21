@@ -810,3 +810,293 @@ fn postscript_ocg_usage_requires_pdf_1_5() {
     let pdf = render(&source(5)).expect("PDF 1.5 accepts OCG /Usage");
     assert!(pdf.starts_with(b"%PDF-1.5"));
 }
+
+const NAMED_CONFIG_DEFS: &str = r#"\special{ps: mark /_objdef {layerA} /type /dict /OBJ pdfmark}%
+\special{ps: mark {layerA} << /Type /OCG /Name (Layer A) >> /PUT pdfmark}%
+\special{ps: mark /_objdef {layerB} /type /dict /OBJ pdfmark}%
+\special{ps: mark {layerB} << /Type /OCG /Name (Layer B) >> /PUT pdfmark}%
+\special{ps: mark /_objdef {layers} /type /array /OBJ pdfmark}%
+\special{ps: mark {layers} 0 [ {layerA} {layerB} ] /PUTINTERVAL pdfmark}%"#;
+
+fn find_object(objects: &BTreeMap<u32, String>, body: &str) -> u32 {
+    objects
+        .iter()
+        .find_map(|(&id, actual)| (compact(actual) == compact(body)).then_some(id))
+        .unwrap_or_else(|| panic!("missing PDF object body {body}"))
+}
+
+#[test]
+fn postscript_ocproperties_accept_named_configuration_objects() {
+    let source = format!(
+        r#"\catcode123=1 \catcode125=2 \pdfoutput=0
+\shipout\hbox{{\special{{papersize=200bp,100bp}}%
+{NAMED_CONFIG_DEFS}
+\special{{ps: mark /_objdef {{defaultCfg}} /type /dict /OBJ pdfmark}}%
+\special{{ps: mark {{defaultCfg}} << /Name (Named Default) /Intent [/View /Design] /BaseState /ON /ON {{layers}} /OFF [{{layerB}}] /Order [{{layerA}} [{{layerB}}]] /RBGroups [[{{layerA}} {{layerB}}]] /Locked [{{layerB}}] /ListMode /AllPages /AS [<< /Event /View /OCGs {{layers}} /Category [/View] >>] >> /PUT pdfmark}}%
+\special{{ps: mark /_objdef {{altCfg}} /type /dict /OBJ pdfmark}}%
+\special{{ps: mark {{altCfg}} << /Name (Named Alt) /Intent /Print /BaseState /OFF /ON [{{layerA}}] >> /PUT pdfmark}}%
+\special{{ps: mark /_objdef {{emptyCfg}} /type /dict /OBJ pdfmark}}%
+\special{{ps: mark {{emptyCfg}} << >> /PUT pdfmark}}%
+\special{{ps: mark {{Catalog}} << /OCProperties << /OCGs {{layers}} /D {{defaultCfg}} /Configs [{{altCfg}} {{emptyCfg}} << /Name (Direct Alt) /BaseState /ON >>] >> >> /PUT pdfmark}}%
+\special{{ps: mark /OC {{layerA}} /BDC pdfmark}}%
+\special{{ps: mark /EMC pdfmark}}%
+}}
+\end
+"#
+    );
+    let pdf = render(&source).expect("named PostScript OC configurations render");
+    assert!(pdf.starts_with(b"%PDF-1.7"));
+    let objects = parse_pdf_objects(&pdf);
+    let layer_a = find_object(
+        &objects,
+        &format!("<< /Type /OCG /Name {} >>", pdf_hex(b"Layer A")),
+    );
+    let layer_b = find_object(
+        &objects,
+        &format!("<< /Type /OCG /Name {} >>", pdf_hex(b"Layer B")),
+    );
+    let layers = find_object(&objects, &format!("[ {layer_a} 0 R {layer_b} 0 R ]"));
+    let default_cfg = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            body.contains(&format!("/Name {}", pdf_hex(b"Named Default")))
+                .then_some(id)
+        })
+        .expect("named default configuration object");
+    assert_eq!(
+        compact(&objects[&default_cfg]),
+        compact(&format!(
+            "<< /Name {} /Intent [ /View /Design ] /BaseState /ON /ON {} 0 R /OFF [ {layer_b} 0 R ] /Order [ {layer_a} 0 R [ {layer_b} 0 R ] ] /RBGroups [ [ {layer_a} 0 R {layer_b} 0 R ] ] /Locked [ {layer_b} 0 R ] /ListMode /AllPages /AS [ << /Event /View /OCGs {} 0 R /Category [ /View ] >> ] >>",
+            pdf_hex(b"Named Default"),
+            layers,
+            layers,
+        ))
+    );
+    let alt_cfg = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            body.contains(&format!("/Name {}", pdf_hex(b"Named Alt")))
+                .then_some(id)
+        })
+        .expect("named alternate configuration object");
+    assert_eq!(
+        compact(&objects[&alt_cfg]),
+        compact(&format!(
+            "<< /Name {} /Intent /Print /BaseState /OFF /ON [ {layer_a} 0 R ] >>",
+            pdf_hex(b"Named Alt")
+        ))
+    );
+    let catalog = compact(catalog_object(&objects));
+    assert!(
+        catalog.contains(&format!(
+            "/OCProperties << /OCGs {layers} 0 R /D {default_cfg} 0 R /Configs ["
+        )),
+        "{catalog}"
+    );
+    let configs_part = catalog.split_once("/Configs [").expect("Configs array").1;
+    let end = configs_part.find("<<").unwrap_or(configs_part.len());
+    let refs = parse_ref_list(&configs_part[..end]);
+    assert_eq!(refs.len(), 2);
+    assert_eq!(refs[0], alt_cfg);
+    let empty_cfg = refs[1];
+    assert_eq!(compact(&objects[&empty_cfg]), "<< >>");
+    assert!(
+        catalog.contains(&format!(
+            "/Configs [ {alt_cfg} 0 R {empty_cfg} 0 R << /Name {} /BaseState /ON >> ] >>",
+            pdf_hex(b"Direct Alt")
+        )),
+        "{catalog}"
+    );
+    assert!(
+        objects.values().all(|body| compact(body)
+            != format!("<< /Name {} /BaseState /ON >>", pdf_hex(b"Direct Alt"))),
+        "direct configuration must stay inline"
+    );
+    let page_id = page_ids(&objects)[0];
+    let props_id = parse_reference_after(&compact(&objects[&page_id]), "/Properties ");
+    assert_eq!(
+        compact(&objects[&props_id]),
+        format!("<< /oc1 {layer_a} 0 R >>")
+    );
+    let content = parse_reference_after(&compact(&objects[&page_id]), "/Contents ");
+    assert!(
+        objects[&content].contains("/OC /oc1 BDC\nEMC\n"),
+        "{}",
+        objects[&content]
+    );
+}
+
+#[test]
+fn postscript_named_ocproperties_accept_named_configuration_objects() {
+    let source = format!(
+        r#"\catcode123=1 \catcode125=2 \pdfoutput=0
+\shipout\hbox{{\special{{papersize=200bp,100bp}}%
+{NAMED_CONFIG_DEFS}
+\special{{ps: mark /_objdef {{order}} /type /array /OBJ pdfmark}}%
+\special{{ps: mark {{order}} 0 [ {{layerB}} {{layerA}} ] /PUTINTERVAL pdfmark}}%
+\special{{ps: mark /_objdef {{altCfg}} /type /dict /OBJ pdfmark}}%
+\special{{ps: mark {{altCfg}} << /Name (Named Alt) /BaseState /OFF /Order {{order}} /ON {{layers}} >> /PUT pdfmark}}%
+\special{{ps: mark /_objdef {{defaultCfg}} /type /dict /OBJ pdfmark}}%
+\special{{ps: mark {{defaultCfg}} << /Name (Named Default) /BaseState /ON >> /PUT pdfmark}}%
+\special{{ps: mark /_objdef {{ocprops}} /type /dict /OBJ pdfmark}}%
+\special{{ps: mark {{ocprops}} << /OCGs {{layers}} /D {{defaultCfg}} /Configs [{{altCfg}}] >> /PUT pdfmark}}%
+\special{{ps: mark {{Catalog}} << /OCProperties {{ocprops}} >> /PUT pdfmark}}%
+}}
+\end
+"#
+    );
+    let pdf = render(&source).expect("named OCProperties with named configurations render");
+    let objects = parse_pdf_objects(&pdf);
+    let layer_a = find_object(
+        &objects,
+        &format!("<< /Type /OCG /Name {} >>", pdf_hex(b"Layer A")),
+    );
+    let layer_b = find_object(
+        &objects,
+        &format!("<< /Type /OCG /Name {} >>", pdf_hex(b"Layer B")),
+    );
+    let layers = find_object(&objects, &format!("[ {layer_a} 0 R {layer_b} 0 R ]"));
+    let order = find_object(&objects, &format!("[ {layer_b} 0 R {layer_a} 0 R ]"));
+    let default_cfg = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            body.contains(&format!("/Name {}", pdf_hex(b"Named Default")))
+                .then_some(id)
+        })
+        .expect("named default configuration object");
+    let alt_cfg = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            body.contains(&format!("/Name {}", pdf_hex(b"Named Alt")))
+                .then_some(id)
+        })
+        .expect("named alternate configuration object");
+    assert_eq!(
+        compact(&objects[&alt_cfg]),
+        compact(&format!(
+            "<< /Name {} /BaseState /OFF /ON {layers} 0 R /Order {order} 0 R >>",
+            pdf_hex(b"Named Alt")
+        ))
+    );
+    let props = find_object(
+        &objects,
+        &format!("<< /OCGs {layers} 0 R /D {default_cfg} 0 R /Configs [ {alt_cfg} 0 R ] >>"),
+    );
+    let catalog = compact(catalog_object(&objects));
+    assert!(
+        catalog.contains(&format!("/OCProperties {props} 0 R")),
+        "{catalog}"
+    );
+}
+
+#[test]
+fn postscript_named_configurations_reject_malformed_references_and_bodies() {
+    let with_layers = format!("{NAMED_CONFIG_DEFS}\n");
+    let config_source = |config: &str, properties: &str| {
+        format!(
+            "{with_layers}\\special{{ps: mark /_objdef {{cfg}} /type /dict /OBJ pdfmark}}%\n\\special{{ps: mark {{cfg}} {config} /PUT pdfmark}}%\n\\special{{ps: mark {{Catalog}} << /OCProperties {properties} >> /PUT pdfmark}}%"
+        )
+    };
+    reject(
+        &format!(
+            "{with_layers}\\special{{ps: mark {{Catalog}} << /OCProperties << /OCGs [{{layerA}}] /D {{missing}} >> >> /PUT pdfmark}}%"
+        ),
+        "pdfmark /OCProperties /D reference missing: undefined pdfmark structure object missing",
+    );
+    reject(
+        &format!(
+            "{with_layers}\\special{{ps: mark {{Catalog}} << /OCProperties << /OCGs [{{layerA}}] /D {{layerA}} >> >> /PUT pdfmark}}%"
+        ),
+        "pdfmark /OCProperties /D reference layerA must be a configuration dictionary",
+    );
+    reject(
+        &format!(
+            "{with_layers}\\special{{ps: mark /_objdef {{mapping}} /type /dict /OBJ pdfmark}}%\n\\special{{ps: mark {{mapping}} << /Custom /P >> /PUT pdfmark}}%\n\\special{{ps: mark {{Catalog}} << /OCProperties << /OCGs [{{layerA}}] /D {{mapping}} >> >> /PUT pdfmark}}%"
+        ),
+        "pdfmark /OCProperties /D reference mapping must be a configuration dictionary",
+    );
+    reject(
+        &config_source("<< /BaseState /Maybe >>", "<< /OCGs [{layerA}] /D {cfg} >>"),
+        "pdfmark /OCProperties configuration /BaseState requires /ON or /OFF",
+    );
+    reject(
+        &config_source(
+            "<< /BaseState /ON /Bogus 1 >>",
+            "<< /OCGs [{layerA}] /D {cfg} >>",
+        ),
+        "unsupported or invalid pdfmark /OCProperties configuration entry /Bogus",
+    );
+    reject(
+        &config_source(
+            "<< /BaseState /ON /Name 5 >>",
+            "<< /OCGs [{layerA}] /D {cfg} >>",
+        ),
+        "pdfmark /OCProperties configuration /Name requires a string",
+    );
+    reject(
+        &config_source("<< /OFF [{layerB}] >>", "<< /OCGs [{layerA}] /D {cfg} >>"),
+        "pdfmark /OCProperties /D reference cfg /OFF references OCG layerB not listed in /OCGs",
+    );
+    reject(
+        &format!(
+            "{with_layers}\\special{{ps: mark {{Catalog}} << /OCProperties << /OCGs [{{layerA}}] /D << >> /Configs [{{layerA}}] >> >> /PUT pdfmark}}%"
+        ),
+        "pdfmark /OCProperties /Configs[0] reference layerA must be a configuration dictionary",
+    );
+    reject(
+        &format!(
+            "{with_layers}\\special{{ps: mark {{Catalog}} << /OCProperties << /OCGs [{{layerA}}] /D 5 >> >> /PUT pdfmark}}%"
+        ),
+        "pdfmark /OCProperties /D requires a configuration dictionary or {name} reference",
+    );
+    reject(
+        &format!(
+            "{with_layers}\\special{{ps: mark {{Catalog}} << /OCProperties << /OCGs [{{layerA}}] /D << >> /Configs [(x)] >> >> /PUT pdfmark}}%"
+        ),
+        "pdfmark /OCProperties /Configs entry requires a configuration dictionary or {name} reference",
+    );
+    reject(
+        &format!(
+            "{with_layers}\\special{{ps: mark {{Catalog}} << /OCProperties << /OCGs [{{layerA}}] /D << >> /Configs [{{missing}}] >> >> /PUT pdfmark}}%"
+        ),
+        "pdfmark /OCProperties /Configs[0] reference missing: undefined pdfmark structure object missing",
+    );
+    reject(
+        &format!(
+            "{with_layers}\\special{{ps: mark /_objdef {{cfg}} /type /array /OBJ pdfmark}}%\n\\special{{ps: mark {{cfg}} 0 [] /PUTINTERVAL pdfmark}}%\n\\special{{ps: mark {{Catalog}} << /OCProperties << /OCGs [{{layerA}}] /D {{cfg}} >> >> /PUT pdfmark}}%"
+        ),
+        "pdfmark /OCProperties /D reference cfg: pdfmark structure reference cfg must be a /dict object",
+    );
+    reject(
+        "\\special{ps: mark /_objdef {orphanCfg} /type /dict /OBJ pdfmark}%\n\\special{ps: mark {orphanCfg} << /BaseState /ON >> /PUT pdfmark}%",
+        "pdfmark OC configuration object orphanCfg is unreachable from catalog /OCProperties /D or /Configs",
+    );
+}
+
+#[test]
+fn postscript_named_configurations_require_pdf_1_5() {
+    let source = |minor: u32| {
+        format!(
+            r#"\catcode123=1 \catcode125=2 \pdfminorversion={minor}
+\shipout\hbox{{\special{{papersize=200bp,100bp}}%
+{NAMED_CONFIG_DEFS}
+\special{{ps: mark /_objdef {{cfg}} /type /dict /OBJ pdfmark}}%
+\special{{ps: mark {{cfg}} << /Name (Named Config) /BaseState /ON >> /PUT pdfmark}}%
+\special{{ps: mark {{Catalog}} << /OCProperties << /OCGs {{layers}} /D {{cfg}} >> >> /PUT pdfmark}}%
+}}
+\end
+"#
+        )
+    };
+    let error = render(&source(4)).expect_err("PDF 1.4 must reject named OC configurations");
+    assert!(
+        error.contains("pdfmark /OCProperties requires PDF 1.5"),
+        "{error}"
+    );
+    assert!(
+        error.contains("\\pdfminorversion selected PDF 1.4"),
+        "{error}"
+    );
+    let pdf = render(&source(5)).expect("PDF 1.5 accepts named OC configurations");
+    assert!(pdf.starts_with(b"%PDF-1.5"));
+}

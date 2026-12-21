@@ -341,10 +341,16 @@ pub(crate) struct OcConfiguration {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) enum OcConfigurationSource {
+    Direct(Box<OcConfiguration>),
+    Named(ObjectName),
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct OcProperties {
     pub(crate) groups: OcReferenceList,
-    pub(crate) default_config: OcConfiguration,
-    pub(crate) configs: Option<Vec<OcConfiguration>>,
+    pub(crate) default_config: OcConfigurationSource,
+    pub(crate) configs: Option<Vec<OcConfigurationSource>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -456,6 +462,22 @@ fn write_ocm_visibility(
 pub(crate) enum OcPropertiesSource {
     Direct(Box<OcProperties>),
     Named(ObjectName),
+}
+
+impl OcConfigurationSource {
+    pub(crate) fn write(
+        &self,
+        out: &mut Vec<u8>,
+        id: &dyn Fn(&ObjectName) -> u32,
+    ) -> Result<(), String> {
+        match self {
+            Self::Direct(configuration) => configuration.write(out, id),
+            Self::Named(name) => {
+                put!(out, "{} 0 R", id(name));
+                Ok(())
+            }
+        }
+    }
 }
 
 impl OcProperties {
