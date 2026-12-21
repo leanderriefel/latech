@@ -4355,6 +4355,49 @@ expectMath("\\def\\h{\\href}\\h{a%c\nb}{x}",
   '<mi href="a%c b">x</mi>', TRUST_OPTIONS);
 expectMath("\\def\\i{\\includegraphics}\\i{a%c\nb.png}",
   '<mglyph alt="a%c b" height="0.9em" src="a%c b.png"></mglyph>', TRUST_OPTIONS);
+expectMath("\\def\\u{\\url{a%c\nb}}\\u",
+  '<mtext mathvariant="monospace" href="ab">ab</mtext>', TRUST_OPTIONS);
+expectMath("\\def\\u{\\url{a%c\n b}}\\u",
+  '<mtext mathvariant="monospace" href="a b">a\u00a0b</mtext>', TRUST_OPTIONS);
+expectMath("\\gdef\\u{\\url{a%c\n b}}\\u",
+  '<mtext mathvariant="monospace" href="a b">a\u00a0b</mtext>', TRUST_OPTIONS);
+expectMath("\\edef\\u{\\url{a%c\nb}}\\u",
+  '<mtext mathvariant="monospace" href="ab">ab</mtext>', TRUST_OPTIONS);
+expectMath("\\def\\u{x}\\renewcommand{\\u}{\\url{a%c\n b}}\\u",
+  '<mtext mathvariant="monospace" href="a b">a\u00a0b</mtext>', TRUST_OPTIONS);
+expectMath("\\def\\u{\\href{a%c\n b}{x}}\\u",
+  '<mi href="a b">x</mi>', TRUST_OPTIONS);
+expectMath("\\def\\u{\\includegraphics{a%c\n b.png}}\\u",
+  '<mglyph alt="a b" height="0.9em" src="a b.png"></mglyph>', TRUST_OPTIONS);
+expectMath("\\def\\u{\\url{a%c\n %d\n b}}\\u",
+  '<mtext mathvariant="monospace" href="a  b">a\u00a0\u00a0b</mtext>', TRUST_OPTIONS);
+expectMath("\\url%c\na",
+  '<mtext mathvariant="monospace" href="%">%</mtext><mi>c</mi><mi>a</mi>', TRUST_OPTIONS);
+expectMath("\\url %c\na",
+  '<mtext mathvariant="monospace" href="%">%</mtext><mi>c</mi><mi>a</mi>', TRUST_OPTIONS);
+expectMath("\\url%", '<mtext mathvariant="monospace" href="%">%</mtext>', TRUST_OPTIONS);
+expectMath("\\url%c",
+  '<mtext mathvariant="monospace" href="%">%</mtext><mi>c</mi>', TRUST_OPTIONS);
+expectMath("{\\url%c\na}",
+  '<mrow><mtext mathvariant="monospace" href="%">%</mtext><mi>c</mi><mi>a</mi></mrow>',
+  TRUST_OPTIONS);
+expectMath("\\sqrt{\\url%c\na}",
+  '<msqrt><mrow><mtext mathvariant="monospace" href="%">%</mtext><mi>c</mi><mi>a</mi>' +
+  "</mrow></msqrt>", TRUST_OPTIONS);
+expectMath("\\frac{\\url%c\na}{2}",
+  '<mfrac><mrow><mtext mathvariant="monospace" href="a">a</mtext></mrow>' +
+  "<mrow><mn>2</mn></mrow></mfrac>", TRUST_OPTIONS);
+expectMath("\\text{\\url%c\na}",
+  '<mtext mathvariant="monospace" href="a">a</mtext>', TRUST_OPTIONS);
+expectMath("\\href%c\na{b}",
+  '<mi href="%">c</mi><mi>a</mi><mrow><mi>b</mi></mrow>', TRUST_OPTIONS);
+expectMath("\\def\\u{\\url}\\u%c\na",
+  '<mtext mathvariant="monospace" href="%">%</mtext><mi>c</mi><mi>a</mi>', TRUST_OPTIONS);
+expectMath("\\def\\u{\\url}\\u %c\n{a%c\nb}",
+  '<mtext mathvariant="monospace" href="%">%</mtext><mi>c</mi>' +
+  "<mrow><mi>a</mi><mi>b</mi></mrow>", TRUST_OPTIONS);
+expectMath("\\let\\u=\\url\\u%c\na",
+  '<mtext mathvariant="monospace" href="%">%</mtext><mi>c</mi><mi>a</mi>', TRUST_OPTIONS);
 
 const internalSymbolNames = [
   "@gvertneqq", "@lvertneqq", "@ngeqq", "@ngeqslant", "@nleqq", "@nleqslant",
@@ -10112,9 +10155,73 @@ const urlAliasErrorParityCases = [
   "\\def\\u{\\url}\\u{a%c\n",
 ];
 
+const urlPercentDefinitionParityCases = [];
+{
+  const bodies = [
+    "a%c\nb", "a%c\n b", "a%c\n\tb", "a%c\n \nb", "a%c\n  \n b", "a%c\r\n b",
+    "a%c\n%d\nb", "a%c\n%d\n b", "a%c\n %d\n b", "%c\n a", "a\\%b%c\n d", "a{b%c\n c}d",
+  ];
+  const definitions = [
+    (u) => `\\def\\u{${u}}`,
+    (u) => `\\gdef\\u{${u}}`,
+    (u) => `\\edef\\u{${u}}`,
+    (u) => `\\def\\u{x}\\renewcommand{\\u}{${u}}`,
+  ];
+  const contexts = [
+    (u) => `${u}\\u`, (u) => `${u}{\\u}`, (u) => `${u}\\text{\\u}`,
+    (u) => `${u}\\frac{\\u}{2}`, (u) => `${u}x^{\\u}`, (u) => `${u}\\boxed{\\u}`,
+    (u) => `${u}\\sqrt{\\u}`, (u) => `${u}\\mathrm{\\u}`,
+    (u) => `${u}\\begin{matrix}\\u&y\\end{matrix}`,
+  ];
+  for (const body of bodies) {
+    for (const build of definitions) {
+      for (const context of contexts) {
+        urlPercentDefinitionParityCases.push(context(build(`\\url{${body}}`)));
+        urlPercentDefinitionParityCases.push(context(build(`\\href{${body}}{x}`)));
+      }
+      urlPercentDefinitionParityCases.push(`${build(`\\includegraphics{${body}.png}`)}\\u`);
+    }
+  }
+  urlPercentDefinitionParityCases.push(
+    "\\def\\u{\\url{a%c\n b}}\\text{\\u}",
+    "\\def\\u{\\url{a%c\n b}}\\sqrt{\\u}",
+    "\\def\\u{\\href{a%c\n b}{x}}\\u",
+    "\\def\\u{\\url{%c\n a}}\\u",
+    "\\def\\make{\\def\\u{\\url{a%c\n b}}}\\make\\u",
+  );
+}
+
+const urlPercentArgumentParityCases = [];
+{
+  const tails = [
+    "%c\na", "%c\n a", " %c\na", "%c\n{a}", "%c\n a{b}", "%c\nb%c\na",
+    "%a%b\nc", "%\na", "% \na", "%c\r\na", "%c\na%c\nb", "%c\n{a%c\nb}",
+    "%c\n1", "%c\n~", "%c\né",
+  ];
+  const contexts = [
+    (u) => u, (u) => `{${u}}`, (u) => `x^{${u}}`, (u) => `x_{${u}}`,
+    (u) => `\\frac{${u}}{2}`, (u) => `\\sqrt{${u}}`, (u) => `\\sqrt[3]{${u}}`,
+    (u) => `\\text{${u}}`, (u) => `\\boxed{${u}}`, (u) => `\\mathrm{${u}}`,
+    (u) => `\\operatorname{${u}}`, (u) => `\\begin{matrix}${u}&y\\end{matrix}`,
+  ];
+  for (const tail of tails) {
+    const forms = [
+      `\\url${tail}`, `\\href${tail}{x}`,
+      `\\def\\u{\\url}\\u${tail}`, `\\let\\u=\\url\\u${tail}`,
+      `\\edef\\u{\\url}\\u${tail}`, `\\gdef\\u{\\url}\\u${tail}`,
+      `\\def\\v{\\u}\\def\\u{\\url}\\v${tail}`,
+      `\\def\\h{\\href}\\h${tail}{x}`,
+    ];
+    for (const form of forms) {
+      for (const context of contexts) urlPercentArgumentParityCases.push(context(form));
+    }
+  }
+}
+
 trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParityCases,
   ...rawUrlExpansionParityCases, ...rawUrlSpacingMacroParityCases,
   ...urlCommentRenderParityCases, ...urlAliasRenderParityCases,
+  ...urlPercentDefinitionParityCases, ...urlPercentArgumentParityCases,
   ...trustBoundaryRenderParityCases, ...punctuationParityCases);
 errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParityCases,
   ...unicodeScriptErrorParityCases, ...textVerbErrorParityCases,

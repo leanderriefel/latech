@@ -2623,7 +2623,7 @@ function learnCommand(name: string): Command | undefined {
 const NEEDS_EXPANSION = Symbol();
 const MAX_EXPANSIONS = 4096;
 
-function macroTokens(source: string): MacroToken[] {
+function macroTokens(source: string, trackUrls = true): MacroToken[] {
   const tokens: MacroToken[] = [];
   let skipSpace = false;
   const length = source.length;
@@ -2631,6 +2631,7 @@ function macroTokens(source: string): MacroToken[] {
   let urlArgsPending = 0;
   let urlDepth = 0;
   const trackToken = (text: string): void => {
+    if (!trackUrls) return;
     if (urlDepth > 0) {
       if (text === "{") urlDepth++;
       else if (text === "}") urlDepth--;
@@ -2650,7 +2651,7 @@ function macroTokens(source: string): MacroToken[] {
   while (end < length) {
     const position = end;
     const code = source.charCodeAt(position);
-    if (code === Code.Percent && urlDepth === 0 && urlArgsPending === 0) {
+    if (code === Code.Percent && (!trackUrls || (urlDepth === 0 && urlArgsPending === 0))) {
       end++;
       let newline = false;
       while (end < length) {
@@ -2683,7 +2684,7 @@ function macroTokens(source: string): MacroToken[] {
       );
       if (!skipSpace) {
         const token: MacroToken = { text: " ", position };
-        if (urlDepth > 0) token.rawWhitespace = source.slice(position, end);
+        if (trackUrls && urlDepth > 0) token.rawWhitespace = source.slice(position, end);
         tokens.push(token);
       }
       continue;
@@ -3129,7 +3130,9 @@ class MacroExpander {
     return true;
   }
 
-  private delimited(delimiter: readonly string[], stripGroup = true): MacroToken[] {
+  private delimited(
+    delimiter: readonly string[], stripGroup = true, span?: { close: number },
+  ): MacroToken[] {
     const argument: MacroToken[] = [];
     let depth = 0;
     let units = 0;
@@ -3144,6 +3147,7 @@ class MacroExpander {
             if (single === "{" && argument.length === 0) {
               throw new ParseError("Incomplete macro or argument", token.position);
             }
+            if (span !== undefined) span.close = token.position;
             break;
           }
         }
@@ -3648,6 +3652,40 @@ class MacroExpander {
     }
   }
 
+  private relexDefinitionBody(start: number, end: number): MacroToken[] {
+    let tokens: MacroToken[];
+    try {
+      tokens = macroTokens(this.source.slice(start, end), false);
+    } catch (error) {
+      if (error instanceof ParseError) throw new ParseError(error.message, start + error.position);
+      throw error;
+    }
+    const result: MacroToken[] = [];
+    let commentSpace = false;
+    for (let i = tokens.length - 1; i >= 0; i--) {
+      const token = tokens[i]!;
+      if (token.comment !== undefined) {
+        if (token.commentWhitespace !== undefined) {
+          result.push({
+            text: " ",
+            position: start + (token.commentWhitespacePosition ?? token.position),
+          });
+          commentSpace = true;
+        } else {
+          commentSpace = false;
+        }
+        continue;
+      }
+      if (commentSpace && token.text === " ") {
+        commentSpace = false;
+        continue;
+      }
+      commentSpace = false;
+      result.push({ ...token, position: start + token.position });
+    }
+    return result;
+  }
+
   private define(control: string, position: number, global: boolean, expand: boolean): void {
     this.skipSpaces();
     const primitive = control === "\\def" || control === "\\gdef" ||
@@ -3737,8 +3775,15 @@ class MacroExpander {
       replacement = [opening];
     } else {
       if (opening.text !== "{") throw new ParseError("Expected a group", opening.position);
-      replacement = this.delimited(closeGroupDelimiter, false);
+      const bodySpan = { close: -1 };
+      replacement = this.delimited(closeGroupDelimiter, false, bodySpan);
       if (trailingParameterAtGroup) replacement.push(opening);
+      else if (opening.fromExpansion !== true && bodySpan.close > opening.position &&
+        this.source.charCodeAt(opening.position) === Code.OpenBrace &&
+        this.source.charCodeAt(bodySpan.close) === Code.CloseBrace &&
+        !replacement.some((token) => token.fromExpansion === true || token.internal === true)) {
+        replacement = this.relexDefinitionBody(opening.position + 1, bodySpan.close);
+      }
     }
     if (expand) replacement = this.expandReplacement(replacement);
     const body: (MacroToken | number)[] = [];
@@ -4578,8 +4623,50 @@ class MacroExpander {
     }
   }
 
+  private prepareUrlArgumentComment(): void {
+    const pending = this.pending;
+    let index = pending.length - 1;
+    while (index >= 0) {
+      const token = pending[index]!;
+      if (token.comment === undefined && token.text === " ") index--;
+      else break;
+    }
+    if (index < 0) return;
+    const top = pending[index]!;
+    if (top.comment === undefined || top.fromExpansion === true ||
+      top.comment.charCodeAt(0) !== Code.Percent) return;
+    const comment = top.comment;
+    const base = top.commentPosition ?? top.position;
+    const percent: MacroToken = { text: "%", position: base };
+    const restRaw = comment.slice(1);
+    const restored: MacroToken[] = [percent];
+    if (restRaw.length) {
+      let tokens: MacroToken[];
+      try {
+        tokens = macroTokens(restRaw);
+      } catch (error) {
+        if (error instanceof ParseError) {
+          throw new ParseError(error.message, base + 1 + error.position);
+        }
+        throw error;
+      }
+      for (let i = tokens.length - 1; i >= 0; i--) {
+        const token = tokens[i]!;
+        const mapped: MacroToken = { ...token, position: base + 1 + token.position };
+        if (token.commentPosition !== undefined) mapped.commentPosition = base + 1 + token.commentPosition;
+        if (token.commentWhitespacePosition !== undefined) {
+          mapped.commentWhitespacePosition = base + 1 + token.commentWhitespacePosition;
+        }
+        restored.push(mapped);
+      }
+    }
+    pending.length = index;
+    this.pushForward(restored);
+  }
+
   private protectArguments(control: string, count: 1 | 2 | 3 | 6): void {
     // LaTeX collects arguments before expansion. An unindexed radical scans a math field instead.
+    if (control === "\\url" || control === "\\href") this.prepareUrlArgumentComment();
     const tokens: MacroToken[] = [];
     const arrow = extensibleArrowControls!.has(control);
     this.skipSpaces();
@@ -5333,6 +5420,23 @@ class Parser {
       if (code === Code.LineFeed || code === Code.CarriageReturn) break;
       this.position++;
     }
+  }
+
+  private skipUrlSpace(): number {
+    const { source } = this;
+    let position = this.position;
+    let code = source.charCodeAt(position);
+    while (position < source.length) {
+      if (code === Code.Space || code === Code.Tab || code === Code.LineFeed ||
+        code === Code.CarriageReturn || code === TEXT_SPACE_MARKER_CODE) {
+        position++;
+        code = source.charCodeAt(position);
+      } else {
+        break;
+      }
+    }
+    this.position = position;
+    return position < source.length ? code : End.Source;
   }
 
   private skipSpace(): number {
@@ -10241,7 +10345,7 @@ class Parser {
 
   private readUrlArgument(textContext = false): string {
     const comments = textContext || this.scannedArgumentDepth > 0;
-    let code = this.skipSpace();
+    let code = comments ? this.skipSpace() : this.skipUrlSpace();
     if (!this.preExpanded && this.rawUrlContainsControl(code)) throw NEEDS_EXPANSION;
     if (code !== Code.OpenBrace) {
       if (code === End.Source || code === Code.CloseBrace) {

@@ -401,7 +401,22 @@ rejected before the predicate runs.
   nested macro aliases; `\href` first arguments and `\includegraphics` sources
   follow the same rule. When the alias appears inside an argument KaTeX scans
   as raw tokens, the enclosing scan still removes comments before the alias
-  expands, matching KaTeX.
+  expands, matching KaTeX. An unbraced URL argument can start with `%` after
+  optional whitespace; that single `%` token becomes the URL and the rest of
+  the line continues normally. For example, `\url%c` + newline + `a` emits a
+  `%` URL followed by `c` and `a`, `\href%c` + newline + `a{b}` keeps `c` as
+  the link body, `\url%` emits a `%` URL, and macro aliases such as
+  `\def\u{\url}\u%c` + newline + `a` follow the same rule. In an argument
+  KaTeX scans as raw tokens, comments are still removed before the URL
+  argument is read, so `\text{\url%c` + newline + `a}` renders the URL `a`.
+- Literal `\url`, `\href`, and `\includegraphics` commands written inside a
+  macro definition body are lexed with normal category codes while the
+  definition is read. A `%` inside the stored body starts a comment even when
+  it appears inside the URL argument, and whitespace after the comment newline
+  becomes one space token. For example, `\def\u{\url{a%c` + newline + `b}}\u`
+  renders the URL `ab`, while adding a space after the newline renders `a b`;
+  `\href` and `\includegraphics` bodies follow the same definition-time
+  tokenization.
 - `\htmlClass`, `\htmlId`, `\htmlStyle`, and `\htmlData` parse their raw
   attribute group and body. `\htmlData` splits comma-separated `key=value`
   items, trims keys, and uses `{,}` to escape a literal comma. A missing equals
@@ -1365,15 +1380,13 @@ plain-number macros, literal unbraced forms, optional and spaced following
 arguments, scanned text and math contexts, and unterminated-comment
 rejections. Two-macro expansion stacks with trailing tokens, such as
 `\def\a{1ptx}\raisebox\a\a{x}` and
-`\def\a{1ptx}\genfrac{(}{)}\a\a{0}{a}{b}`, unbraced `%` URL arguments such as
-`\url%c` + newline + `a` or `\def\u{\url}\u%c` + newline + `a`, literal URL
-commands stored inside macro definition bodies whose `%` still uses
-pre-expansion URL tokenization instead of the definition's default comment
-category, adjacent macro-expanded URL commands that keep separate `mtext`
-nodes for frozen differential compatibility, and other arbitrary expansion
-interactions beyond the documented controls remain outside the documented
-subset. Native MathML
-spacing and glyph metrics can vary by browser and installed math fonts.
+`\def\a{1ptx}\genfrac{(}{)}\a\a{0}{a}{b}`, adjacent macro-expanded URL
+commands that keep separate `mtext` nodes for frozen differential
+compatibility, URL `%` comments inside macro parameter arguments or before a
+control word in a pre-scanned command argument, some unbraced
+`\includegraphics` URL forms, and other arbitrary expansion interactions
+beyond the documented controls remain outside the documented subset. Native
+MathML spacing and glyph metrics can vary by browser and installed math fonts.
 
 ## Feature checks
 
