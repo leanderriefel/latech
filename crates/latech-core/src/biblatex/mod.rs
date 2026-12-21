@@ -22,7 +22,7 @@ use crate::{
     },
 };
 
-use control::{BcfControl, DataList, SortPass};
+use control::{BcfControl, DataList, DataListFilter, SortPass};
 use names::{NameList, parse_name_list};
 
 pub const MAX_BCF_BYTES: usize = 16 * 1024 * 1024;
@@ -136,7 +136,10 @@ pub fn prepare_job(
 
     let mut datalists: Vec<DataList> = Vec::new();
     for datalist in &control.datalists {
-        if !datalists.iter().any(|existing| existing == datalist) {
+        if !datalists
+            .iter()
+            .any(|existing| existing.same_identity(datalist))
+        {
             datalists.push(datalist.clone());
         }
     }
@@ -498,7 +501,8 @@ pub fn prepare_job(
                 .sorting_templates
                 .get(&datalist.sorting_template)
                 .expect("validated sorting template");
-            let sorted = sorted_indices(&entries, passes, &control);
+            let mut sorted = sorted_indices(&entries, passes, &control);
+            sorted.retain(|&index| datalist_passes(datalist, &entries[index]));
             reporter.info(
                 "Biber.pm:4307",
                 format!(
@@ -506,7 +510,7 @@ pub fn prepare_job(
                     datalist.name, datalist.list_type, datalist.sorting_template
                 ),
             );
-            if entries.is_empty() {
+            if sorted.is_empty() {
                 continue;
             }
             body.push_str("  \\datalist[");
@@ -1191,6 +1195,56 @@ fn sorted_indices(entries: &[EntryData], passes: &[SortPass], control: &BcfContr
     order
 }
 
+fn datalist_passes(datalist: &DataList, entry: &EntryData) -> bool {
+    datalist.filters.iter().all(|group| {
+        group
+            .filters
+            .iter()
+            .any(|filter| entry_passes_filter(filter, entry))
+    })
+}
+
+fn entry_passes_filter(filter: &DataListFilter, entry: &EntryData) -> bool {
+    match filter.kind.as_str() {
+        "type" => entry.entry_type == filter.value.to_ascii_lowercase(),
+        "nottype" => entry.entry_type != filter.value.to_ascii_lowercase(),
+        "subtype" => entry
+            .fields
+            .get("entrysubtype")
+            .is_some_and(|value| *value == filter.value.to_ascii_lowercase()),
+        "notsubtype" => entry
+            .fields
+            .get("entrysubtype")
+            .is_none_or(|value| *value != filter.value.to_ascii_lowercase()),
+        "keyword" => entry_has_keyword(entry, &filter.value),
+        "notkeyword" => !entry_has_keyword(entry, &filter.value),
+        "field" => entry_has_field(entry, &filter.value),
+        "notfield" => !entry_has_field(entry, &filter.value),
+        _ => true,
+    }
+}
+
+fn entry_has_field(entry: &EntryData, field: &str) -> bool {
+    entry.fields.contains_key(field)
+        || entry.names.contains_key(field)
+        || entry.lists.contains_key(field)
+}
+
+fn entry_has_keyword(entry: &EntryData, keyword: &str) -> bool {
+    entry
+        .fields
+        .get("keywords")
+        .is_some_and(|raw| split_keywords(raw).iter().any(|item| item == keyword))
+}
+
+fn split_keywords(raw: &str) -> Vec<String> {
+    let mut items: Vec<String> = raw.split(',').map(|item| item.trim().to_owned()).collect();
+    while items.last().is_some_and(String::is_empty) {
+        items.pop();
+    }
+    items
+}
+
 fn render_bbl(control: &BcfControl, sections: &[(usize, String)]) -> Vec<u8> {
     let mut out = String::new();
     out.push_str("% $ biblatex auxiliary file $\n");
@@ -1340,6 +1394,9 @@ fn render_entry(out: &mut String, control: &BcfControl, entry: &EntryData) {
     }
     let mut emitted_pages = false;
     for (name, value) in &entry.fields {
+        if name == "keywords" {
+            continue;
+        }
         if name.ends_with("dateera") && !value.is_empty() {
             out.push_str("      \\field{");
             out.push_str(name);
@@ -1385,6 +1442,11 @@ fn render_entry(out: &mut String, control: &BcfControl, entry: &EntryData) {
     }
     if entry.nocite {
         out.push_str("      \\true{nocite}\n");
+    }
+    if let Some(keywords) = entry.fields.get("keywords") {
+        out.push_str("      \\keyw{");
+        out.push_str(&split_keywords(keywords).join(","));
+        out.push_str("}\n");
     }
     out.push_str("    \\endentry\n");
 }
@@ -1546,6 +1608,44 @@ mod tests {
             ),
             1,
         )
+    }
+
+    fn with_filter_datamodel(control: &str) -> String {
+        control
+            .replacen(
+                "<bcf:entrytype>thesis</bcf:entrytype>",
+                "<bcf:entrytype>thesis</bcf:entrytype>\n      <bcf:entrytype>report</bcf:entrytype>",
+                1,
+            )
+            .replacen(
+                "<bcf:field fieldtype=\"field\" datatype=\"literal\">type</bcf:field>",
+                "<bcf:field fieldtype=\"field\" datatype=\"literal\">type</bcf:field>\n      <bcf:field fieldtype=\"field\" datatype=\"literal\">shorthand</bcf:field>\n      <bcf:field fieldtype=\"field\" datatype=\"literal\">entrysubtype</bcf:field>\n      <bcf:field fieldtype=\"field\" datatype=\"keyword\">keywords</bcf:field>",
+                1,
+            )
+    }
+
+    fn datalist_block<'a>(bbl: &'a str, name: &str) -> Option<&'a str> {
+        let start = bbl
+            .find(&format!("\\datalist[list]{{{name}}}"))
+            .or_else(|| bbl.find(&format!("\\datalist[entry]{{{name}}}")))?;
+        let rest = &bbl[start..];
+        let end = rest.find("\\enddatalist")?;
+        Some(&rest[..end])
+    }
+
+    fn entry_keys(block: &str) -> Vec<String> {
+        let mut keys = Vec::new();
+        let mut rest = block;
+        while let Some(start) = rest.find("\\entry{") {
+            let after = &rest[start + "\\entry{".len()..];
+            let Some(end) = after.find('}') else {
+                break;
+            };
+            keys.push(after[..end].to_owned());
+            rest = &after[end + 1..];
+        }
+        keys.sort();
+        keys
     }
 
     fn section_bbl(bbl: &str, section: usize) -> &str {
@@ -1912,5 +2012,144 @@ mod tests {
         let job = run(&glob, &[("refs.bib", "@book{a,title={A}}")]);
         assert_eq!(job.status, JobStatus::BibliographyError);
         assert!(job.diagnostics.iter().any(|d| d.message.contains("glob")));
+    }
+
+    #[test]
+    fn datalist_filters_apply_all_kinds_keywords_and_or_groups() {
+        let cites = [
+            cite(1, 1, "book1"),
+            cite(1, 2, "article1"),
+            cite(1, 3, "report1"),
+            cite(1, 4, "misc1"),
+        ]
+        .join("\n");
+        let extra = r#"
+  <bcf:datalist section="0" name="by-field" type="list" sortingtemplatename="nty">
+    <bcf:filter type="field">shorthand</bcf:filter>
+  </bcf:datalist>
+  <bcf:datalist section="0" name="without-field" type="list" sortingtemplatename="nty">
+    <bcf:filter type="notfield">shorthand</bcf:filter>
+  </bcf:datalist>
+  <bcf:datalist section="0" name="by-type" type="list" sortingtemplatename="nty">
+    <bcf:filter type="type">article</bcf:filter>
+  </bcf:datalist>
+  <bcf:datalist section="0" name="without-type" type="list" sortingtemplatename="nty">
+    <bcf:filter type="nottype">misc</bcf:filter>
+  </bcf:datalist>
+  <bcf:datalist section="0" name="by-subtype" type="list" sortingtemplatename="nty">
+    <bcf:filter type="subtype">research</bcf:filter>
+  </bcf:datalist>
+  <bcf:datalist section="0" name="without-subtype" type="list" sortingtemplatename="nty">
+    <bcf:filter type="notsubtype">research</bcf:filter>
+  </bcf:datalist>
+  <bcf:datalist section="0" name="by-keyword" type="list" sortingtemplatename="nty">
+    <bcf:filter type="keyword">foo</bcf:filter>
+  </bcf:datalist>
+  <bcf:datalist section="0" name="without-keyword" type="list" sortingtemplatename="nty">
+    <bcf:filter type="notkeyword">foo</bcf:filter>
+  </bcf:datalist>
+  <bcf:datalist section="0" name="either" type="list" sortingtemplatename="nty">
+    <bcf:filteror>
+      <bcf:filter type="keyword">bar</bcf:filter>
+      <bcf:filter type="field">shorthand</bcf:filter>
+    </bcf:filteror>
+  </bcf:datalist>
+  <bcf:datalist section="0" name="both" type="list" sortingtemplatename="nty">
+    <bcf:filter type="type">book</bcf:filter>
+    <bcf:filter type="keyword">bar</bcf:filter>
+  </bcf:datalist>
+  <bcf:datalist section="0" name="empty-list" type="list" sortingtemplatename="nty">
+    <bcf:filter type="field">doi</bcf:filter>
+  </bcf:datalist>
+"#;
+        let control = with_filter_datamodel(&with_nodes(&bcf("nty", &cites), extra));
+        let bib = r#"
+@book{book1,
+  title={Book One},
+  author={Alpha, Ann},
+  shorthand={B1},
+  year={2000},
+  keywords={foo, bar}
+}
+@article{article1,
+  title={Article One},
+  author={Beta, Bob},
+  journaltitle={Journal},
+  year={2001},
+  keywords={foo}
+}
+@report{report1,
+  title={Report One},
+  author={Gamma, Gus},
+  institution={Institute},
+  year={2002},
+  entrysubtype={research},
+  keywords={bar}
+}
+@misc{misc1,
+  title={Misc One},
+  author={Delta, Dina},
+  year={2003},
+  keywords={baz}
+}
+"#;
+        let job = run(&control, &[("refs.bib", bib)]);
+        assert_eq!(job.status, JobStatus::Success);
+        assert!(job.diagnostics.is_empty(), "{:?}", job.diagnostics);
+        let bbl = text(&job);
+        let keys = |name: &str| {
+            entry_keys(datalist_block(&bbl, name).unwrap_or_else(|| panic!("missing {name}")))
+        };
+        assert_eq!(keys("by-field"), ["book1"]);
+        assert_eq!(keys("without-field"), ["article1", "misc1", "report1"]);
+        assert_eq!(keys("by-type"), ["article1"]);
+        assert_eq!(keys("without-type"), ["article1", "book1", "report1"]);
+        assert_eq!(keys("by-subtype"), ["report1"]);
+        assert_eq!(keys("without-subtype"), ["article1", "book1", "misc1"]);
+        assert_eq!(keys("by-keyword"), ["article1", "book1"]);
+        assert_eq!(keys("without-keyword"), ["misc1", "report1"]);
+        assert_eq!(keys("either"), ["book1", "report1"]);
+        assert_eq!(keys("both"), ["book1"]);
+        assert!(datalist_block(&bbl, "empty-list").is_none());
+        let global = datalist_block(&bbl, "nty/global//global/global/global").unwrap();
+        assert!(
+            global.contains("    \\entry{book1}{book}{}{}\n"),
+            "{global}"
+        );
+        assert!(bbl.contains("\\keyw{foo,bar}"), "{bbl}");
+        assert!(bbl.contains("\\keyw{foo}"), "{bbl}");
+        assert!(bbl.contains("\\keyw{bar}"), "{bbl}");
+        assert!(bbl.contains("\\keyw{baz}"), "{bbl}");
+        assert!(!bbl.contains("\\field{keywords}"), "{bbl}");
+        let log = String::from_utf8(job.log).unwrap();
+        assert!(log.contains("Sorting list 'empty-list' of type 'list' with template 'nty'"));
+    }
+
+    #[test]
+    fn unknown_datalist_filter_is_reported_and_ignored() {
+        let control = with_nodes(
+            &with_filter_datamodel(&bcf("nty", &cite(1, 1, "book1"))),
+            r#"
+  <bcf:datalist section="0" name="bad-filter" type="list" sortingtemplatename="nty">
+    <bcf:filter type="bogus">x</bcf:filter>
+  </bcf:datalist>
+"#,
+        );
+        let bib = r#"@book{book1, title={Book One}, author={Alpha, Ann}, year={2000}}"#;
+        let job = run(&control, &[("refs.bib", bib)]);
+        assert_eq!(job.status, JobStatus::Success);
+        assert_eq!(job.diagnostics.len(), 1);
+        assert_eq!(job.diagnostics[0].severity, Severity::Warning);
+        assert!(
+            job.diagnostics[0]
+                .message
+                .contains("unsupported BCF datalist filter type")
+        );
+        let bbl = text(&job);
+        assert!(
+            datalist_block(&bbl, "bad-filter")
+                .expect("filter is ignored so the list stays")
+                .contains("\\entry{book1}{book}")
+        );
     }
 }

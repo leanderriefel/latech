@@ -97,6 +97,70 @@ const BIB_MULTI: &str = r#"@book{tiny,
 }
 "#;
 
+const BCF_FILTERED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<bcf:controlfile version="3.11" bltxversion="3.21">
+  <bcf:datamodel>
+    <bcf:entrytypes>
+      <bcf:entrytype>book</bcf:entrytype>
+      <bcf:entrytype>article</bcf:entrytype>
+    </bcf:entrytypes>
+    <bcf:fields>
+      <bcf:field fieldtype="list" datatype="name">author</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">title</bcf:field>
+      <bcf:field fieldtype="field" datatype="datepart">year</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">shorthand</bcf:field>
+      <bcf:field fieldtype="field" datatype="keyword">keywords</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">journaltitle</bcf:field>
+    </bcf:fields>
+  </bcf:datamodel>
+  <bcf:bibdata section="0">
+    <bcf:datasource type="file" datatype="bibtex" glob="false">refs.bib</bcf:datasource>
+  </bcf:bibdata>
+  <bcf:section number="0">
+    <bcf:citekey order="1" intorder="1">tiny</bcf:citekey>
+    <bcf:citekey order="2" intorder="2">other</bcf:citekey>
+  </bcf:section>
+  <bcf:sortingtemplate name="nty">
+    <bcf:sort order="1">
+      <bcf:sortitem order="1">title</bcf:sortitem>
+    </bcf:sort>
+  </bcf:sortingtemplate>
+  <bcf:datalist section="0" name="shorthand-filter" type="list" sortingtemplatename="nty">
+    <bcf:filter type="field">shorthand</bcf:filter>
+  </bcf:datalist>
+  <bcf:datalist section="0" name="only-articles" type="list" sortingtemplatename="nty">
+    <bcf:filter type="type">article</bcf:filter>
+  </bcf:datalist>
+  <bcf:datalist section="0" name="relevant" type="list" sortingtemplatename="nty">
+    <bcf:filteror>
+      <bcf:filter type="keyword">foo</bcf:filter>
+      <bcf:filter type="field">shorthand</bcf:filter>
+    </bcf:filteror>
+  </bcf:datalist>
+  <bcf:datalist section="0" name="empty-list" type="list" sortingtemplatename="nty">
+    <bcf:filter type="field">doi</bcf:filter>
+  </bcf:datalist>
+  <bcf:datalist section="0" name="nty/global//global/global/global"
+    type="entry" sortingtemplatename="nty"></bcf:datalist>
+</bcf:controlfile>
+"#;
+
+const BIB_FILTERED: &str = r#"@book{tiny,
+  author = {Ada Lovelace},
+  title = {Notes on the Analytical Engine},
+  year = {1843},
+  shorthand = {Notes},
+  keywords = {foo, bar}
+}
+@article{other,
+  author = {Grace Hopper},
+  title = {Compilers},
+  journaltitle = {Computing},
+  year = {1952},
+  keywords = {foo}
+}
+"#;
+
 struct Project(PathBuf);
 
 impl Drop for Project {
@@ -243,6 +307,56 @@ fn biber_cli_writes_multiple_refsections_deterministically() {
         fs::read(project.0.join("main.blg")).unwrap(),
         blg.as_bytes()
     );
+}
+
+#[test]
+fn biber_cli_applies_datalist_filters_and_emits_keywords() {
+    let project = Project::new();
+    project.write("main.bcf", BCF_FILTERED);
+    project.write("refs.bib", BIB_FILTERED);
+    let first = project.run(&["biber", "main.bcf"]);
+    let stdout = String::from_utf8_lossy(&first.stdout);
+    let stderr = String::from_utf8_lossy(&first.stderr);
+    assert!(first.status.success(), "{stdout}\n{stderr}");
+    let bbl = fs::read_to_string(project.0.join("main.bbl")).unwrap();
+    let list_block = |name: &str| {
+        let marker = format!("\\datalist[list]{{{name}}}\n");
+        let start = bbl
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        let rest = &bbl[start..];
+        let end = rest.find("\\enddatalist").unwrap();
+        rest[..end].to_owned()
+    };
+    let shorthand = list_block("shorthand-filter");
+    assert!(shorthand.contains("\\entry{tiny}{book}"), "{shorthand}");
+    assert!(!shorthand.contains("\\entry{other}"), "{shorthand}");
+    let articles = list_block("only-articles");
+    assert!(articles.contains("\\entry{other}{article}"), "{articles}");
+    assert!(!articles.contains("\\entry{tiny}"), "{articles}");
+    let relevant = list_block("relevant");
+    assert!(relevant.contains("\\entry{tiny}{book}"), "{relevant}");
+    assert!(relevant.contains("\\entry{other}{article}"), "{relevant}");
+    assert!(!bbl.contains("empty-list"), "{bbl}");
+    assert!(bbl.contains("\\keyw{foo,bar}"), "{bbl}");
+    assert!(bbl.contains("\\keyw{foo}"), "{bbl}");
+    assert!(!bbl.contains("\\field{keywords}"), "{bbl}");
+    let global_start = bbl.find("\\datalist[entry]").unwrap();
+    let global = &bbl[global_start..];
+    assert!(global.contains("\\entry{tiny}{book}"), "{global}");
+    assert!(global.contains("\\entry{other}{article}"), "{global}");
+    assert!(global.contains("\\keyw{foo,bar}"), "{global}");
+
+    let second = project.run(&["biber", "main.bcf"]);
+    assert!(second.status.success());
+    assert_eq!(
+        fs::read(project.0.join("main.bbl")).unwrap(),
+        bbl.as_bytes()
+    );
+    let blg = fs::read(project.0.join("main.blg")).unwrap();
+    let log = String::from_utf8_lossy(&blg);
+    assert!(log.contains("Sorting list 'shorthand-filter' of type 'list'"));
+    assert!(log.contains("Sorting list 'empty-list' of type 'list'"));
 }
 
 #[test]

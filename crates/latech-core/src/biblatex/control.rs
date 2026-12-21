@@ -61,6 +61,17 @@ pub(super) struct SortPass {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DataListFilter {
+    pub kind: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FilterGroup {
+    pub filters: Vec<DataListFilter>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct DataList {
     pub section: usize,
     pub name: String,
@@ -71,9 +82,22 @@ pub(super) struct DataList {
     pub unique_name_template: String,
     pub label_alpha_name_template: String,
     pub name_hash_template: String,
+    pub filters: Vec<FilterGroup>,
 }
 
 impl DataList {
+    pub(super) fn same_identity(&self, other: &Self) -> bool {
+        self.section == other.section
+            && self.name == other.name
+            && self.list_type == other.list_type
+            && self.sorting_template == other.sorting_template
+            && self.sorting_name_key_template == other.sorting_name_key_template
+            && self.label_prefix == other.label_prefix
+            && self.unique_name_template == other.unique_name_template
+            && self.label_alpha_name_template == other.label_alpha_name_template
+            && self.name_hash_template == other.name_hash_template
+    }
+
     /// Matches the global entry list Biber creates for a section when the BCF
     /// does not already declare it.
     pub(super) fn is_global_default(&self, sorting_template: &str) -> bool {
@@ -98,6 +122,7 @@ impl DataList {
             unique_name_template: "global".to_owned(),
             label_alpha_name_template: "global".to_owned(),
             name_hash_template: "global".to_owned(),
+            filters: Vec::new(),
         }
     }
 }
@@ -370,6 +395,28 @@ pub(super) fn parse(root: &Node) -> Parsed {
             .attr("section")
             .and_then(|value| value.parse().ok())
             .unwrap_or(0);
+        let mut filters = Vec::new();
+        for child in &datalist.children {
+            match child.local() {
+                "filter" => {
+                    if let Some(filter) = parse_filter(child, &mut issues) {
+                        filters.push(FilterGroup {
+                            filters: vec![filter],
+                        });
+                    }
+                }
+                "filteror" => {
+                    let group: Vec<DataListFilter> = child
+                        .children_named("filter")
+                        .filter_map(|node| parse_filter(node, &mut issues))
+                        .collect();
+                    if !group.is_empty() {
+                        filters.push(FilterGroup { filters: group });
+                    }
+                }
+                _ => {}
+            }
+        }
         datalists.push(DataList {
             section,
             name: name.to_owned(),
@@ -395,6 +442,7 @@ pub(super) fn parse(root: &Node) -> Parsed {
                 .attr("namehashtemplatename")
                 .unwrap_or("global")
                 .to_owned(),
+            filters,
         });
     }
 
@@ -432,6 +480,38 @@ fn push_issue(
         message,
         warning,
     });
+}
+
+fn parse_filter(node: &Node, issues: &mut Vec<Issue>) -> Option<DataListFilter> {
+    let kind = node.attr("type").unwrap_or_default().trim().to_owned();
+    if !matches!(
+        kind.as_str(),
+        "type"
+            | "nottype"
+            | "subtype"
+            | "notsubtype"
+            | "keyword"
+            | "notkeyword"
+            | "field"
+            | "notfield"
+    ) {
+        issues.push(Issue {
+            span: (node.start, node.end),
+            message: format!("unsupported BCF datalist filter type {kind:?}; filter ignored"),
+            warning: true,
+        });
+        return None;
+    }
+    let value = node.text.trim().to_owned();
+    if value.is_empty() {
+        issues.push(Issue {
+            span: (node.start, node.end),
+            message: format!("BCF datalist filter {kind:?} has an empty value; filter ignored"),
+            warning: true,
+        });
+        return None;
+    }
+    Some(DataListFilter { kind, value })
 }
 
 fn parse_map_step(step: &Node, issues: &mut Vec<Issue>) -> Option<MapStep> {
