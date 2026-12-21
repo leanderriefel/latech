@@ -1,5 +1,5 @@
 use super::{
-    ActionStep, LinkTarget, McidKind, NamedAnnotation, PageContentCoverage, ParsedAction,
+    ActionStep, LinkTarget, McidKind, NamedAnnotation, PageContentCoverage, ParsedAction, numbers,
     oc::{
         OcConfiguration, OcConfigurationSource, OcOrderEntry, OcOrderList, OcProperties,
         OcPropertiesSource, OcRadioGroup, OcRadioGroups, OcReferenceList, OcUsage, OcmDictionary,
@@ -113,6 +113,15 @@ pub(crate) enum StructureObject {
     OcProperties(Box<OcProperties>),
     OcConfiguration(Box<OcConfiguration>),
     Ocmd(Box<OcmDictionary>),
+    Bead(BeadDictionary),
+}
+
+pub(crate) struct BeadDictionary {
+    pub(crate) thread: Option<ObjectName>,
+    pub(crate) previous: ObjectName,
+    pub(crate) next: ObjectName,
+    pub(crate) page: usize,
+    pub(crate) rect: [f64; 4],
 }
 
 pub(crate) struct FormField {
@@ -395,6 +404,20 @@ impl PreparedStructure {
                     pdf.object(ids[slot], &body);
                     continue;
                 }
+                StructureObject::Bead(bead) => {
+                    body.extend_from_slice(b"<< /Type /Bead");
+                    if let Some(thread) = &bead.thread {
+                        put!(body, " /T {} 0 R", id(thread));
+                    }
+                    put!(
+                        body,
+                        " /V {} 0 R /N {} 0 R /P {} 0 R /R ",
+                        id(&bead.previous),
+                        id(&bead.next),
+                        pages[bead.page].0
+                    );
+                    numbers(&mut body, bead.rect);
+                }
             }
             body.extend_from_slice(b" >>\n");
             pdf.object(ids[slot], &body);
@@ -653,6 +676,7 @@ impl StructureTree {
         named_url_files: &mut BTreeSet<ObjectName>,
         named_form_fields: &mut BTreeSet<ObjectName>,
         action_targets: &mut BTreeSet<ObjectName>,
+        named_beads: &mut BTreeSet<ObjectName>,
     ) -> Result<(), String> {
         if stack.contains(name) {
             return Err(format!(
@@ -678,6 +702,7 @@ impl StructureTree {
             named_url_files,
             named_form_fields,
             action_targets,
+            named_beads,
         );
         stack.pop();
         result
@@ -694,6 +719,7 @@ impl StructureTree {
         named_url_files: &mut BTreeSet<ObjectName>,
         named_form_fields: &mut BTreeSet<ObjectName>,
         action_targets: &mut BTreeSet<ObjectName>,
+        named_beads: &mut BTreeSet<ObjectName>,
     ) -> Result<(), String> {
         match &action.target {
             LinkTarget::PostScriptSetOcgState(target) => {
@@ -709,6 +735,11 @@ impl StructureTree {
                     named_url_files.insert(name.clone());
                 }
                 named_form_fields.extend(target.fields.iter().cloned());
+            }
+            LinkTarget::Article(target) => {
+                if let Some(crate::pdfmark::ArticleBeadTarget::Indirect(name)) = &target.bead {
+                    named_beads.insert(name.clone());
+                }
             }
             _ => {}
         }
@@ -727,6 +758,7 @@ impl StructureTree {
                         named_url_files,
                         named_form_fields,
                         action_targets,
+                        named_beads,
                     )?;
                 }
                 ActionStep::PostScriptObject(name) => {
@@ -739,6 +771,7 @@ impl StructureTree {
                         named_url_files,
                         named_form_fields,
                         action_targets,
+                        named_beads,
                     )?;
                 }
                 ActionStep::Core(_) => {}
@@ -843,6 +876,7 @@ impl StructureTree {
         named_url_files: &BTreeSet<ObjectName>,
         named_form_fields: &BTreeSet<ObjectName>,
         named_actions: &BTreeSet<ObjectName>,
+        named_beads: &BTreeSet<ObjectName>,
         extra_targets: &BTreeSet<ObjectName>,
     ) -> Result<PdfVersion, String> {
         let StructureObject::Root {
@@ -1011,6 +1045,7 @@ impl StructureTree {
             .chain(named_url_files.iter())
             .chain(named_form_fields.iter())
             .chain(named_actions.iter())
+            .chain(named_beads.iter())
             .chain(extra_targets.iter())
         {
             let (name, _) = self
@@ -1471,10 +1506,12 @@ impl StructureTree {
         named_url_files: &BTreeSet<ObjectName>,
         named_form_fields: &BTreeSet<ObjectName>,
         named_actions: &BTreeSet<ObjectName>,
+        named_beads: &BTreeSet<ObjectName>,
     ) -> Result<PreparedStructure, String> {
         let mut named_ocgs = named_ocgs.clone();
         let mut named_url_files = named_url_files.clone();
         let mut named_form_fields = named_form_fields.clone();
+        let mut named_beads = named_beads.clone();
         let mut action_targets = action_targets.clone();
         let roots: Vec<ObjectName> = named_actions.iter().cloned().collect();
         let mut reachable_actions = BTreeSet::new();
@@ -1489,9 +1526,64 @@ impl StructureTree {
                 &mut named_url_files,
                 &mut named_form_fields,
                 &mut action_targets,
+                &mut named_beads,
             )?;
         }
         let named_actions = reachable_actions;
+        let mut reachable_beads = BTreeSet::new();
+        let mut bead_stack: Vec<ObjectName> = named_beads.into_iter().collect();
+        while let Some(name) = bead_stack.pop() {
+            if !reachable_beads.insert(name.clone()) {
+                continue;
+            }
+            let (previous, next, thread) = match self.object(&name) {
+                Ok(StructureObject::Bead(bead)) => {
+                    if bead.page >= pages.len() {
+                        return Err(format!(
+                            "pdfmark /Bead {name} /P page {} has no shipped page",
+                            bead.page + 1
+                        ));
+                    }
+                    (
+                        bead.previous.clone(),
+                        bead.next.clone(),
+                        bead.thread.clone(),
+                    )
+                }
+                Ok(_) => {
+                    return Err(format!(
+                        "pdfmark /Thread action /B bead reference {name} must be a /Type /Bead dictionary"
+                    ));
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "pdfmark /Thread action /B bead reference {name}: {error}"
+                    ));
+                }
+            };
+            for (field, target) in [("V", previous), ("N", next)] {
+                match self.object(&target) {
+                    Ok(StructureObject::Bead(_)) => bead_stack.push(target),
+                    Ok(_) => {
+                        return Err(format!(
+                            "pdfmark /Bead {name} /{field} reference {target} must be a /Type /Bead dictionary"
+                        ));
+                    }
+                    Err(error) => {
+                        return Err(format!(
+                            "pdfmark /Bead {name} /{field} reference {target}: {error}"
+                        ));
+                    }
+                }
+            }
+            if let Some(thread) = thread
+                && !self.indices.contains_key(&thread)
+            {
+                return Err(format!(
+                    "pdfmark /Bead {name} /T reference {thread}: undefined pdfmark structure object {thread}"
+                ));
+            }
+        }
         if let Some(name) = &self.metadata {
             let NamedObject::Stream(stream) = self.named_object(name)? else {
                 return Err("catalog /Metadata must reference a /stream object".into());
@@ -1603,6 +1695,7 @@ impl StructureTree {
                     &named_url_files,
                     &named_form_fields,
                     &named_actions,
+                    &reachable_beads,
                     &extra_targets,
                 )?,
                 "pdfmark structure",
@@ -1636,6 +1729,7 @@ impl StructureTree {
                     && !named_url_files.contains(name)
                     && !named_form_fields.contains(name)
                     && !named_actions.contains(name)
+                    && !reachable_beads.contains(name)
                     && !extra_targets.contains(name)
                 {
                     return Err(match self.bodies[*index] {
@@ -1663,6 +1757,11 @@ impl StructureTree {
                         NamedObject::Dictionary(Some(StructureObject::Ocmd(_))) => {
                             format!(
                                 "pdfmark OCMD object {name} is unreachable from /OC marked content"
+                            )
+                        }
+                        NamedObject::Dictionary(Some(StructureObject::Bead(_))) => {
+                            format!(
+                                "pdfmark bead object {name} is unreachable from /Thread /B actions"
                             )
                         }
                         NamedObject::Dictionary(_) | NamedObject::Array(_) => {
@@ -1713,6 +1812,7 @@ impl StructureTree {
             target_names.extend(named_url_files.iter().cloned());
             target_names.extend(named_form_fields.iter().cloned());
             target_names.extend(named_actions.iter().cloned());
+            target_names.extend(reachable_beads.iter().cloned());
             target_names.extend(extra_targets.iter().cloned());
             named_target_ids = target_names
                 .iter()

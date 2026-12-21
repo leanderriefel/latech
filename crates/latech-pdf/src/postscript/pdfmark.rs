@@ -2,13 +2,13 @@ use super::{Draw, Value, Vm, number};
 use crate::{
     MAX_PAGE_POINTS,
     pdfmark::{
-        ActionStep, ArticleAction, ArticleDestination, ArticleInfoValue, Destination, DocumentView,
-        Link, LinkTarget, NamedActionStructure, NamedAnnotation, OpenAction, Outline,
-        OutlineStructureElement, PageMode, ParsedAction, PdfMark, PostScriptAdditionalAction,
-        PostScriptAnnotation, PostScriptResetForm, PostScriptSetOcgState, PostScriptSubmitForm,
-        PostScriptSubmitFormFile, RemoteDestination, RemoteFile, RemoteStructureDestination,
-        RemoteTarget, SourcePdfMarks, View, date::PdfDate, structure::AttachmentInputs,
-        text::PdfTextString,
+        ActionStep, ArticleAction, ArticleBeadTarget, ArticleDestination, ArticleInfoValue,
+        Destination, DocumentView, Link, LinkTarget, NamedActionStructure, NamedAnnotation,
+        OpenAction, Outline, OutlineStructureElement, PageMode, ParsedAction, PdfMark,
+        PostScriptAdditionalAction, PostScriptAnnotation, PostScriptResetForm,
+        PostScriptSetOcgState, PostScriptSubmitForm, PostScriptSubmitFormFile, RemoteDestination,
+        RemoteFile, RemoteStructureDestination, RemoteTarget, SourcePdfMarks, View, date::PdfDate,
+        structure::AttachmentInputs, text::PdfTextString,
     },
 };
 use latech_core::{
@@ -606,9 +606,13 @@ impl Vm {
                 let (mut action, bytes) =
                     self.article_action_from_dest(dest, fields.get("F"), "pdfmark /Thread action")?;
                 if let Some(value) = fields.get("B") {
-                    action.bead = Some(bead_index(value, "pdfmark /Thread action /B")?);
+                    action.bead = Some(self.article_bead_target(value)?);
                 }
-                let bead_bytes = usize::from(action.bead.is_some()) * 12;
+                let bead_bytes = match &action.bead {
+                    None => 0,
+                    Some(ArticleBeadTarget::Index(_)) => 12,
+                    Some(ArticleBeadTarget::Indirect(name)) => name.len() + 24,
+                };
                 (LinkTarget::Article(action), bytes + bead_bytes, None)
             }
             "GoTo" => {
@@ -1318,6 +1322,22 @@ impl Vm {
         Ok(bytes.to_vec())
     }
 
+    fn article_bead_target(&self, value: &Value) -> Result<ArticleBeadTarget, String> {
+        if let Value::Int(number) = value
+            && let Ok(index) = u32::try_from(*number)
+        {
+            return Ok(ArticleBeadTarget::Index(index));
+        }
+        if matches!(value, Value::Array(_, true)) {
+            let name = self.structure_object_name(value).map_err(|_| {
+                "pdfmark /Thread action /B bead reference requires a {name} object reference"
+                    .to_string()
+            })?;
+            return Ok(ArticleBeadTarget::Indirect(name));
+        }
+        Err("pdfmark /Thread action /B requires a nonnegative integer bead index".into())
+    }
+
     fn article_action_from_dest(
         &self,
         dest: &Value,
@@ -1635,15 +1655,6 @@ fn check_action_keys(
         }
     }
     Ok(())
-}
-
-fn bead_index(value: &Value, field: &str) -> Result<u32, String> {
-    if let Value::Int(number) = value
-        && let Ok(index) = u32::try_from(*number)
-    {
-        return Ok(index);
-    }
-    Err(format!("{field} requires a nonnegative integer bead index"))
 }
 
 fn optional_bool(

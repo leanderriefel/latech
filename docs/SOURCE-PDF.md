@@ -1768,12 +1768,19 @@ action, and also accept a `/Thread` action dictionary as
 form with `/S /Thread` and optional `/Type /Action` (preserved). Local title
 and index actions resolve to declared article threads and emit the article
 title string or thread dictionary reference; remote `/File` actions emit `/F`
-and the string or integer index without creating fallback threads. `/B` is a
-nonnegative zero-based bead index preserved in the action dictionary, and
-`/Thread` actions also participate in the shared `/Next` chain grammar above.
-Mixing pdfmark article beads with native `\pdfthread` marks is rejected. Other
-`/Thread` fields and indirect bead dictionary references remain outside this
-bounded form.
+and the string or integer index without creating fallback threads. `/B` accepts
+either a nonnegative zero-based bead index or a `{name}` reference to a named
+`/Type /Bead` dictionary declared with `/OBJ` and `/PUT`. A local direct bead
+index must be smaller than the destination article thread's bead count, while
+remote `/File` actions keep integer indices without a local range check. An
+indirect bead reference cannot combine with `/File`, is emitted as a relocated
+indirect object reference, and must name a validated `/Type /Bead` dictionary
+with `/V` and `/N` `{name}` bead references, `/P {PageN}` on a shipped page, a
+four-number `/R` array and optional `/T {name}`. Named bead dictionaries and
+their `/V`/`/N` chains are validated for type, references, page range and
+reachability. `/Thread` actions also participate in the shared `/Next` chain
+grammar above. Mixing pdfmark article beads with native `\pdfthread` marks is
+rejected.
 
 During setup before the first paint or page, `setpagedevice` accepts `/DocumentUUID` and
 `/InstanceUUID` strings containing 1–39 ASCII letters, digits, periods,

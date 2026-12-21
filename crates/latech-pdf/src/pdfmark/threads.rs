@@ -164,11 +164,23 @@ impl ThreadTable {
         self.entries.get(index as usize).map(|entry| entry.id)
     }
 
-    pub fn article_id_by_title(&self, title: &[u8]) -> Option<u32> {
+    pub fn article_bead_count_at(&self, index: u32) -> Option<usize> {
         if self.order != ThreadOrder::Article {
             return None;
         }
-        self.id_for(&PdfThreadKey::Named(Rc::from(title)))
+        self.entries
+            .get(index as usize)
+            .map(|entry| entry.beads.len())
+    }
+
+    pub fn article_bead_count_by_title(&self, title: &[u8]) -> Option<usize> {
+        if self.order != ThreadOrder::Article {
+            return None;
+        }
+        self.indices
+            .get(&PdfThreadKey::Named(Rc::from(title)))
+            .and_then(|&index| self.entries.get(index))
+            .map(|entry| entry.beads.len())
     }
 
     pub fn ensure_action(

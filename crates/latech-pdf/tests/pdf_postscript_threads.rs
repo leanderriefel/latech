@@ -633,3 +633,191 @@ fn postscript_article_threads_reject_malformed_inputs() {
         );
     }
 }
+
+#[test]
+fn postscript_thread_action_b_supports_indirect_beads_and_local_range_checks() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=0
+\shipout\hbox{\special{papersize=200bp,100bp}%
+\special{ps: mark /Title (Main Story) /Rect [10 10 100 80] /ARTICLE pdfmark}%
+\special{ps: mark /_objdef {manualBead} /type /dict /OBJ pdfmark}%
+\special{ps: mark {manualBead} << /Type /Bead /V {manualBead} /N {manualBead} /P {Page1} /R [5 10 45 40] >> /PUT pdfmark}%
+\special{ps: mark /_objdef {outlineBead} /type /dict /OBJ pdfmark}%
+\special{ps: mark {outlineBead} << /Type /Bead /V {outlineBead} /N {outlineBead} /P {Page1} /R [1 2 30 35] >> /PUT pdfmark}%
+\special{ps: mark /Rect [5 5 55 25] /Subtype /Link /Action << /S /Thread /D (Main Story) /B {manualBead} >> /ANN pdfmark}%
+\special{ps: mark /Rect [60 5 120 25] /Subtype /Link /Action << /S /Thread /D 0 /B 0 >> /ANN pdfmark}%
+\special{ps: mark /Rect [60 30 120 45] /Subtype /Link /Action << /S /Thread /F (remote.pdf) /D 3 /B 7 >> /ANN pdfmark}%
+\special{ps: mark /Title (Beaded bookmark) /Action << /S /Thread /D (Main Story) /B {outlineBead} >> /OUT pdfmark}%
+}
+\end
+"#;
+    let pdf = render(source).expect("PostScript indirect bead action renders");
+    let objects = parse_pdf_objects(&pdf);
+    let pages = page_ids(&objects);
+    assert_eq!(pages.len(), 1);
+    let bead_id = objects
+        .iter()
+        .find_map(|(&id, body)| body.contains("/Type /Bead").then_some(id))
+        .expect("manual bead object");
+    let bead = compact(&objects[&bead_id]);
+    let page_id = pages[0];
+    assert!(
+        bead.contains(&format!(
+            "/Type /Bead /V {bead_id} 0 R /N {bead_id} 0 R /P {page_id} 0 R /R [ 5.0000000000 10.0000000000 45.0000000000 40.0000000000 ]"
+        )),
+        "{bead}"
+    );
+
+    let annotations = page_annotations(&objects, pages[0]);
+    assert_eq!(annotations.len(), 3, "{objects:?}");
+    let thread_id = thread_ids(&objects)[0];
+    let indirect = compact(&objects[&annotations[0]]);
+    assert!(
+        indirect.contains(&format!(
+            "/S /Thread /D {} /B {bead_id} 0 R",
+            pdf_hex(b"Main Story")
+        )),
+        "{indirect}"
+    );
+    let indexed = compact(&objects[&annotations[1]]);
+    assert!(
+        indexed.contains(&format!("/S /Thread /D {thread_id} 0 R /B 0")),
+        "{indexed}"
+    );
+    let remote = compact(&objects[&annotations[2]]);
+    assert!(
+        remote.contains(&format!(
+            "/F {} /S /Thread /D 3 /B 7",
+            pdf_hex(b"remote.pdf")
+        )),
+        "{remote}"
+    );
+
+    let outline_bead = objects
+        .iter()
+        .find_map(|(&id, body)| (id != bead_id && body.contains("/Type /Bead")).then_some(id))
+        .expect("outline bead object");
+    let catalog = objects
+        .values()
+        .find(|body| body.contains("/Type /Catalog"))
+        .expect("catalog object");
+    let outline_root = parse_reference_after(catalog, "/Outlines ");
+    let first_outline = parse_reference_after(&objects[&outline_root], "/First ");
+    let outline = compact(&objects[&first_outline]);
+    assert!(
+        outline.contains(&format!(
+            "/S /Thread /D {} /B {outline_bead} 0 R",
+            pdf_hex(b"Main Story")
+        )),
+        "{outline}"
+    );
+}
+
+#[test]
+fn postscript_thread_action_b_rejects_out_of_range_and_malformed_beads() {
+    let page = "\\catcode123=1 \\catcode125=2 \\pdfoutput=0\n\\shipout\\hbox{\\special{papersize=200bp,100bp}%\n";
+    let cases = [
+        (
+            format!(
+                "{page}\\special{{ps: mark /Title (Story) /Rect [10 10 100 80] /ARTICLE pdfmark}}%\n\\special{{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /Thread /D (Story) /B 1 >> /ANN pdfmark}}%\n}}\\end"
+            ),
+            "pdfmark /Thread action /B bead index 1 exceeds local article thread bead count 1",
+        ),
+        (
+            format!(
+                "{page}\\special{{ps: mark /Title (Story) /Rect [10 10 100 80] /ARTICLE pdfmark}}%\n\\special{{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /Thread /D 0 /B 1 >> /ANN pdfmark}}%\n}}\\end"
+            ),
+            "pdfmark /Thread action /B bead index 1 exceeds local article thread bead count 1",
+        ),
+        (
+            format!(
+                "{page}\\special{{ps: mark /Title (Story) /Rect [10 10 100 80] /ARTICLE pdfmark}}%\n\\special{{ps: mark /_objdef {{manualBead}} /type /dict /OBJ pdfmark}}%\n\\special{{ps: mark {{manualBead}} << /Type /Bead /V {{manualBead}} /N {{manualBead}} /P {{Page1}} /R [5 10 45 40] >> /PUT pdfmark}}%\n\\special{{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /Thread /D (Story) /F (remote.pdf) /B {{manualBead}} >> /ANN pdfmark}}%\n}}\\end"
+            ),
+            "pdfmark /Thread action /B bead object reference cannot combine with /F",
+        ),
+        (
+            format!(
+                "{page}\\special{{ps: mark /Title (Story) /Rect [10 10 100 80] /ARTICLE pdfmark}}%\n\\special{{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /Thread /D (Story) /B {{missing}} >> /ANN pdfmark}}%\n}}\\end"
+            ),
+            "pdfmark /Thread action /B bead reference missing: undefined pdfmark structure object missing",
+        ),
+        (
+            format!(
+                "{page}\\special{{ps: mark /_objdef {{notBead}} /type /dict /OBJ pdfmark}}%\n\\special{{ps: mark {{notBead}} << /Type /OCG /Name (Layer) >> /PUT pdfmark}}%\n\\special{{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /Thread /D (Story) /B {{notBead}} >> /ANN pdfmark}}%\n}}\\end"
+            ),
+            "pdfmark /Thread action /B bead reference notBead must be a /Type /Bead dictionary",
+        ),
+        (
+            format!(
+                "{page}\\special{{ps: mark /_objdef {{manualBead}} /type /dict /OBJ pdfmark}}%\n\\special{{ps: mark {{manualBead}} << /Type /Bead /V {{manualBead}} /P {{Page1}} /R [5 10 45 40] >> /PUT pdfmark}}%\n}}\\end"
+            ),
+            "/PUT pdfmark dictionary requires /N",
+        ),
+        (
+            format!(
+                "{page}\\special{{ps: mark /_objdef {{manualBead}} /type /dict /OBJ pdfmark}}%\n\\special{{ps: mark {{manualBead}} << /Type /Bead /V {{manualBead}} /N {{manualBead}} /P {{Page1}} /R [5 10 45] >> /PUT pdfmark}}%\n}}\\end"
+            ),
+            "pdfmark array must contain exactly 4 numbers",
+        ),
+        (
+            format!(
+                "{page}\\special{{ps: mark /_objdef {{manualBead}} /type /dict /OBJ pdfmark}}%\n\\special{{ps: mark {{manualBead}} << /Type /Bead /V {{manualBead}} /N {{manualBead}} /P {{Page2}} /R [5 10 45 40] >> /PUT pdfmark}}%\n}}\\end"
+            ),
+            "pdfmark bead object manualBead is unreachable",
+        ),
+        (
+            format!(
+                "{page}\\special{{ps: mark /Title (Story) /Rect [10 10 100 80] /ARTICLE pdfmark}}%\n\\special{{ps: mark /_objdef {{manualBead}} /type /dict /OBJ pdfmark}}%\n\\special{{ps: mark {{manualBead}} << /Type /Bead /V {{manualBead}} /N {{manualBead}} /P {{Page2}} /R [5 10 45 40] >> /PUT pdfmark}}%\n\\special{{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /Thread /D (Story) /B {{manualBead}} >> /ANN pdfmark}}%\n}}\\end"
+            ),
+            "pdfmark /Bead manualBead /P page 2 has no shipped page",
+        ),
+        (
+            format!(
+                "{page}\\special{{ps: mark /_objdef {{notBead}} /type /dict /OBJ pdfmark}}%\n\\special{{ps: mark {{notBead}} << /Type /OCG /Name (Layer) >> /PUT pdfmark}}%\n\\special{{ps: mark /_objdef {{manualBead}} /type /dict /OBJ pdfmark}}%\n\\special{{ps: mark {{manualBead}} << /Type /Bead /V {{notBead}} /N {{manualBead}} /P {{Page1}} /R [5 10 45 40] >> /PUT pdfmark}}%\n\\special{{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action << /S /Thread /D (Story) /B {{manualBead}} >> /ANN pdfmark}}%\n}}\\end"
+            ),
+            "pdfmark /Bead manualBead /V reference notBead must be a /Type /Bead dictionary",
+        ),
+    ];
+    for (source, expected) in cases {
+        let error = render_error(&source);
+        assert!(
+            error.contains(expected),
+            "expected {expected:?} in {error:?} for source:\n{source}"
+        );
+    }
+}
+
+#[test]
+fn postscript_thread_action_b_indirect_bead_resolves_through_named_action_objects() {
+    let source = r#"\catcode123=1 \catcode125=2 \pdfoutput=0
+\shipout\hbox{\special{papersize=200bp,100bp}%
+\special{ps: mark /Title (Story) /Rect [10 10 100 80] /ARTICLE pdfmark}%
+\special{ps: mark /_objdef {actionBead} /type /dict /OBJ pdfmark}%
+\special{ps: mark {actionBead} << /Type /Bead /V {actionBead} /N {actionBead} /P {Page1} /R [1 2 3 4] >> /PUT pdfmark}%
+\special{ps: mark /_objdef {threadAction} /type /dict /OBJ pdfmark}%
+\special{ps: mark {threadAction} << /S /Thread /D (Story) /B {actionBead} >> /PUT pdfmark}%
+\special{ps: mark /Rect [1 1 10 10] /Subtype /Link /Action {threadAction} /ANN pdfmark}%
+}
+\end
+"#;
+    let pdf = render(source).expect("PostScript named action with indirect bead renders");
+    let objects = parse_pdf_objects(&pdf);
+    let bead_id = objects
+        .iter()
+        .find_map(|(&id, body)| body.contains("/Type /Bead").then_some(id))
+        .expect("bead object");
+    let action_id = objects
+        .iter()
+        .find_map(|(&id, body)| {
+            (body.contains("/S /Thread") && body.contains(&format!("/B {bead_id} 0 R")))
+                .then_some(id)
+        })
+        .expect("named thread action object");
+    let pages = page_ids(&objects);
+    let annotations = page_annotations(&objects, pages[0]);
+    assert_eq!(annotations.len(), 1);
+    assert!(
+        objects[&annotations[0]].contains(&format!("/A {action_id} 0 R")),
+        "{}",
+        objects[&annotations[0]]
+    );
+}

@@ -260,10 +260,16 @@ pub(super) enum ArticleInfoValue {
     Name(&'static str),
 }
 
+#[derive(Clone, Debug)]
+pub(super) enum ArticleBeadTarget {
+    Index(u32),
+    Indirect(ObjectName),
+}
+
 pub(super) struct ArticleAction {
     pub destination: ArticleDestination,
     pub file: Option<Vec<u8>>,
-    pub bead: Option<u32>,
+    pub bead: Option<ArticleBeadTarget>,
 }
 
 pub(super) struct PostScriptSetOcgState {
@@ -708,7 +714,7 @@ fn write_action_fields(
         }
         LinkTarget::Article(action) => {
             require_no_structure()?;
-            write_article_action(body, action, threads)?;
+            write_article_action(body, action, threads, named_targets)?;
         }
         LinkTarget::JavaScript(action) => {
             require_no_structure()?;
@@ -971,19 +977,24 @@ fn write_article_action(
     out: &mut Vec<u8>,
     action: &ArticleAction,
     threads: &ThreadTable,
+    named_targets: &BTreeMap<ObjectName, u32>,
 ) -> Result<(), String> {
     if let Some(file) = &action.file {
         out.extend_from_slice(b" /F ");
         string(out, file);
     }
     out.extend_from_slice(b" /S /Thread /D ");
+    let mut local_beads = None;
     match &action.destination {
         ArticleDestination::Title(title) => {
-            if action.file.is_none() && threads.article_id_by_title(title).is_none() {
-                return Err(format!(
-                    "undefined pdfmark article thread name {:?}",
-                    String::from_utf8_lossy(title)
-                ));
+            if action.file.is_none() {
+                let count = threads.article_bead_count_by_title(title).ok_or_else(|| {
+                    format!(
+                        "undefined pdfmark article thread name {:?}",
+                        String::from_utf8_lossy(title)
+                    )
+                })?;
+                local_beads = Some(count);
             }
             string(out, title);
         }
@@ -994,12 +1005,39 @@ fn write_article_action(
                 let id = threads
                     .article_id_at(*index)
                     .ok_or_else(|| format!("undefined pdfmark article index {index}"))?;
+                let count = threads
+                    .article_bead_count_at(*index)
+                    .ok_or_else(|| format!("undefined pdfmark article index {index}"))?;
+                local_beads = Some(count);
                 put!(out, "{id} 0 R");
             }
         }
     }
-    if let Some(bead) = action.bead {
-        put!(out, " /B {bead}");
+    if let Some(bead) = &action.bead {
+        match bead {
+            ArticleBeadTarget::Index(index) => {
+                if let Some(count) = local_beads
+                    && (*index as usize) >= count
+                {
+                    return Err(format!(
+                        "pdfmark /Thread action /B bead index {index} exceeds local article thread bead count {count}"
+                    ));
+                }
+                put!(out, " /B {index}");
+            }
+            ArticleBeadTarget::Indirect(name) => {
+                if action.file.is_some() {
+                    return Err(
+                        "pdfmark /Thread action /B bead object reference cannot combine with /F"
+                            .into(),
+                    );
+                }
+                let id = named_targets.get(name).copied().ok_or_else(|| {
+                    format!("undefined pdfmark /Thread action /B bead object reference {name}")
+                })?;
+                put!(out, " /B {id} 0 R");
+            }
+        }
     }
     Ok(())
 }
@@ -2056,6 +2094,7 @@ fn collect_postscript_named_targets(
     url_files: &mut BTreeSet<ObjectName>,
     form_fields: &mut BTreeSet<ObjectName>,
     named_actions: &mut BTreeSet<ObjectName>,
+    named_beads: &mut BTreeSet<ObjectName>,
 ) {
     match target {
         LinkTarget::PostScriptSetOcgState(action) => {
@@ -2072,6 +2111,11 @@ fn collect_postscript_named_targets(
             }
             form_fields.extend(action.fields.iter().cloned());
         }
+        LinkTarget::Article(action) => {
+            if let Some(ArticleBeadTarget::Indirect(name)) = &action.bead {
+                named_beads.insert(name.clone());
+            }
+        }
         LinkTarget::PostScriptActionObject(name) => {
             named_actions.insert(name.clone());
         }
@@ -2085,6 +2129,7 @@ fn collect_action_step_named_targets(
     url_files: &mut BTreeSet<ObjectName>,
     form_fields: &mut BTreeSet<ObjectName>,
     named_actions: &mut BTreeSet<ObjectName>,
+    named_beads: &mut BTreeSet<ObjectName>,
 ) {
     match step {
         ActionStep::PostScript(action) => {
@@ -2094,6 +2139,7 @@ fn collect_action_step_named_targets(
                 url_files,
                 form_fields,
                 named_actions,
+                named_beads,
             );
             for step in &action.next {
                 collect_action_step_named_targets(
@@ -2102,6 +2148,7 @@ fn collect_action_step_named_targets(
                     url_files,
                     form_fields,
                     named_actions,
+                    named_beads,
                 );
             }
         }
@@ -2118,12 +2165,21 @@ fn collect_action_named_targets(
     url_files: &mut BTreeSet<ObjectName>,
     form_fields: &mut BTreeSet<ObjectName>,
     named_actions: &mut BTreeSet<ObjectName>,
+    named_beads: &mut BTreeSet<ObjectName>,
 ) {
     for step in steps {
-        collect_action_step_named_targets(step, ocgs, url_files, form_fields, named_actions);
+        collect_action_step_named_targets(
+            step,
+            ocgs,
+            url_files,
+            form_fields,
+            named_actions,
+            named_beads,
+        );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_parsed_mark_action_targets(
     action: &ParsedAction,
     targets: &mut BTreeSet<ObjectName>,
@@ -2131,14 +2187,29 @@ fn collect_parsed_mark_action_targets(
     url_files: &mut BTreeSet<ObjectName>,
     form_fields: &mut BTreeSet<ObjectName>,
     named_actions: &mut BTreeSet<ObjectName>,
+    named_beads: &mut BTreeSet<ObjectName>,
 ) {
     if let Some(structure) = &action.named_action_structure {
         targets.insert(structure.target.clone());
     }
-    collect_postscript_named_targets(&action.target, ocgs, url_files, form_fields, named_actions);
+    collect_postscript_named_targets(
+        &action.target,
+        ocgs,
+        url_files,
+        form_fields,
+        named_actions,
+        named_beads,
+    );
     for step in &action.next {
         collect_action_step_targets(step, targets);
-        collect_action_step_named_targets(step, ocgs, url_files, form_fields, named_actions);
+        collect_action_step_named_targets(
+            step,
+            ocgs,
+            url_files,
+            form_fields,
+            named_actions,
+            named_beads,
+        );
     }
 }
 
@@ -2644,6 +2715,7 @@ impl MarkWriter {
         let mut named_url_files = BTreeSet::new();
         let mut named_form_fields = BTreeSet::new();
         let mut named_actions = BTreeSet::new();
+        let mut named_beads = BTreeSet::new();
         for (_, entry) in &self.annotations {
             match entry {
                 AnnotationEntry::Link(link) => {
@@ -2657,6 +2729,7 @@ impl MarkWriter {
                         &mut named_url_files,
                         &mut named_form_fields,
                         &mut named_actions,
+                        &mut named_beads,
                     );
                     collect_action_named_targets(
                         &link.action_next,
@@ -2664,6 +2737,7 @@ impl MarkWriter {
                         &mut named_url_files,
                         &mut named_form_fields,
                         &mut named_actions,
+                        &mut named_beads,
                     );
                 }
                 AnnotationEntry::PostScript(annotation) => {
@@ -2675,6 +2749,7 @@ impl MarkWriter {
                             &mut named_url_files,
                             &mut named_form_fields,
                             &mut named_actions,
+                            &mut named_beads,
                         );
                     }
                     for item in &annotation.additional_actions {
@@ -2685,6 +2760,7 @@ impl MarkWriter {
                             &mut named_url_files,
                             &mut named_form_fields,
                             &mut named_actions,
+                            &mut named_beads,
                         );
                     }
                 }
@@ -2702,6 +2778,7 @@ impl MarkWriter {
                 &mut named_url_files,
                 &mut named_form_fields,
                 &mut named_actions,
+                &mut named_beads,
             );
             collect_action_named_targets(
                 &outline.action_next,
@@ -2709,6 +2786,7 @@ impl MarkWriter {
                 &mut named_url_files,
                 &mut named_form_fields,
                 &mut named_actions,
+                &mut named_beads,
             );
         }
         if let Some(OpenAction::PostScriptActionObject(name)) = &self.view.open_action {
@@ -2741,6 +2819,7 @@ impl MarkWriter {
             &named_url_files,
             &named_form_fields,
             &named_actions,
+            &named_beads,
         )?;
         let structure_id = prepared_structure.finish().structure_target;
         let named_targets = prepared_structure.finish().named_targets.clone();

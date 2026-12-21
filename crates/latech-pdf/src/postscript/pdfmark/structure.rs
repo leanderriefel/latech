@@ -1,8 +1,9 @@
 use super::{Fields, PdfMark, Value, Vm, name, page_mode, page_number, view_operands};
 use crate::pdfmark::structure::{
-    CatalogLinks, DirectOrNamed, ElementRole, FormField, FormFieldValue, IdTreeContents,
-    IdTreeNode, MAX_NAMESPACE_ENTRIES, NamedObjectKind, NamespaceDictionary, ObjectName, RoleMap,
-    RoleTarget, StructureId, StructureKid, StructureMark, StructureObject, StructureRole,
+    BeadDictionary, CatalogLinks, DirectOrNamed, ElementRole, FormField, FormFieldValue,
+    IdTreeContents, IdTreeNode, MAX_NAMESPACE_ENTRIES, NamedObjectKind, NamespaceDictionary,
+    ObjectName, RoleMap, RoleTarget, StructureId, StructureKid, StructureMark, StructureObject,
+    StructureRole,
 };
 use crate::pdfmark::text::PdfTextString;
 use crate::pdfmark::{
@@ -476,6 +477,7 @@ impl Vm {
                 let page = self.page_reference(required(fields, "Pg")?, "pdfmark /OBJR /Pg")?;
                 (StructureObject::ObjectReference { annotation, page }, 0)
             }
+            Some("Bead") => self.bead_dictionary(fields)?,
             Some(kind) => return Err(format!("unsupported /PUT pdfmark dictionary /Type /{kind}")),
             None if self.is_number_tree(fields) => {
                 let (tree, bytes) = self.number_tree(fields)?;
@@ -498,6 +500,44 @@ impl Vm {
             None => return Err("unsupported /PUT pdfmark named dictionary".into()),
         };
         Ok((StructureMark::Put(target, object), bytes))
+    }
+
+    fn bead_dictionary(&self, fields: &Dictionary) -> Result<(StructureObject, usize), String> {
+        check_keys(fields, &["Type", "T", "V", "N", "P", "R"])?;
+        let thread = fields
+            .get("T")
+            .map(|value| {
+                self.structure_object_name(value)
+                    .map_err(|_| "pdfmark /Bead /T requires a {name} object reference".to_string())
+            })
+            .transpose()?;
+        let previous = self
+            .structure_object_name(required(fields, "V")?)
+            .map_err(|_| "pdfmark /Bead /V requires a {name} object reference".to_string())?;
+        let next = self
+            .structure_object_name(required(fields, "N")?)
+            .map_err(|_| "pdfmark /Bead /N requires a {name} object reference".to_string())?;
+        let page = self.page_reference(required(fields, "P")?, "pdfmark /Bead /P")?;
+        let rect = self.numeric_array::<4>(required(fields, "R")?)?;
+        if rect.iter().any(|value| !value.is_finite()) {
+            return Err("pdfmark /Bead /R requires four finite numbers".into());
+        }
+        let bytes = std::mem::size_of::<BeadDictionary>()
+            + thread.as_ref().map_or(0, |name| name.len())
+            + previous.len()
+            + next.len()
+            + 64;
+        self.check_allocation(bytes)?;
+        Ok((
+            StructureObject::Bead(BeadDictionary {
+                thread,
+                previous,
+                next,
+                page,
+                rect,
+            }),
+            bytes,
+        ))
     }
 
     fn submit_form_url_file_spec(
