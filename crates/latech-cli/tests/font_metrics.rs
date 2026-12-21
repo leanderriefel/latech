@@ -107,6 +107,35 @@ fn glyph_derives_varied_advance_from_gvar_phantoms_without_hvar() {
 }
 
 #[test]
+fn glyph_applies_avar_version2_coordinates() {
+    let bytes = support::build_font_with_avar2(true, true);
+    let stem = format!("latech-glyph-avar2-{}", std::process::id());
+    let font_path = std::env::temp_dir().join(format!("{stem}.ttf"));
+    let svg_path = std::env::temp_dir().join(format!("{stem}.svg"));
+    fs::write(&font_path, bytes).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_latech"))
+        .args([
+            "glyph",
+            "A",
+            "--font",
+            font_path.to_str().unwrap(),
+            "--variation",
+            "wght=900",
+            "--size",
+            "1000",
+            "-o",
+            svg_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(&font_path);
+    let _ = fs::remove_file(&svg_path);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("advance 525.000px"), "{stdout}");
+}
+
+#[test]
 fn font_metrics_prints_bundled_static_metrics_and_rejects_variations() {
     let output = Command::new(env!("CARGO_BIN_EXE_latech"))
         .arg("font-metrics")

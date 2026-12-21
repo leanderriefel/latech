@@ -4,8 +4,9 @@ use latech_core::{BUNDLED_FONT, Font, GaspRange, VerticalMetrics};
 #[path = "support/variable_font.rs"]
 mod support;
 use support::{
-    build_font, build_font_with_mvar, build_font_with_phantom_advances, build_font_with_stat,
-    build_font_with_vertical_mvar, disable_table, put_u16, put_u32, table_range,
+    build_font, build_font_with_avar2, build_font_with_mvar, build_font_with_phantom_advances,
+    build_font_with_stat, build_font_with_vertical_mvar, disable_table, put_u16, put_u32,
+    table_range,
 };
 
 fn gasp_pairs(font: &Font<'_>) -> Vec<(u16, u16)> {
@@ -682,6 +683,189 @@ fn variable_font_stat_axis_values_select_named_styles_after_fvar() {
             .err()
             .unwrap()
             .contains("no named variation instance")
+    );
+}
+
+#[test]
+fn variable_font_avar_version2_maps_normalized_coordinates() {
+    let bytes = build_font_with_avar2(true, true);
+    let font = Font::parse(&bytes).unwrap();
+    assert_eq!(font.normalized_variation(), &[0.0]);
+    assert_eq!(font.glyph('A').unwrap().advance, 600);
+
+    let maximum = font.with_variation(&[("wght", 900.0)]).unwrap();
+    assert_eq!(maximum.normalized_variation(), &[0.75]);
+    assert_eq!(maximum.glyph('A').unwrap().advance, 525);
+    let outline = maximum.outline(maximum.glyph('A').unwrap().id).unwrap();
+    assert_point(&outline.contours[0].points[0], 107.5, -15.0);
+    assert_point(&outline.contours[0].points[2], 537.5, 730.0);
+
+    let minimum = font.with_variation(&[("wght", 100.0)]).unwrap();
+    assert!((minimum.normalized_variation()[0] + 0.875).abs() < 1e-6);
+    assert_eq!(minimum.glyph('A').unwrap().advance, 600);
+    let outline = minimum.outline(minimum.glyph('A').unwrap().id).unwrap();
+    assert_point(&outline.contours[0].points[0], 100.0, 0.0);
+
+    let midpoint = font.with_variation(&[("wght", 650.0)]).unwrap();
+    assert_eq!(midpoint.normalized_variation(), &[0.1875]);
+    assert_eq!(midpoint.glyph('A').unwrap().advance, 581);
+    let outline = midpoint.outline(midpoint.glyph('A').unwrap().id).unwrap();
+    assert_point(&outline.contours[0].points[0], 101.875, -3.75);
+
+    let bold = font.with_named_instance("Bold").unwrap();
+    assert!((bold.normalized_variation()[0] - 0.30005).abs() < 1e-4);
+    assert_eq!(bold.glyph('A').unwrap().advance, 570);
+
+    let implicit_bytes = build_font_with_avar2(true, false);
+    let implicit = Font::parse(&implicit_bytes).unwrap();
+    let maximum = implicit.with_variation(&[("wght", 900.0)]).unwrap();
+    assert_eq!(maximum.normalized_variation(), &[1.0]);
+    assert_eq!(maximum.glyph('A').unwrap().advance, 500);
+    let midpoint = implicit.with_variation(&[("wght", 650.0)]).unwrap();
+    assert_eq!(midpoint.normalized_variation(), &[0.25]);
+    assert_eq!(midpoint.glyph('A').unwrap().advance, 575);
+
+    let mut no_store = build_font_with_avar2(true, true);
+    let (offset, _) = table_range(&no_store, b"avar");
+    put_u32(&mut no_store, offset + 30, 0);
+    let no_store_font = Font::parse(&no_store).unwrap();
+    let maximum = no_store_font.with_variation(&[("wght", 900.0)]).unwrap();
+    assert_eq!(maximum.normalized_variation(), &[1.0]);
+    assert_eq!(maximum.glyph('A').unwrap().advance, 500);
+}
+
+#[test]
+fn malformed_avar_version2_tables_fail_explicitly() {
+    let mut bad_version = build_font_with_avar2(true, true);
+    let (offset, _) = table_range(&bad_version, b"avar");
+    put_u16(&mut bad_version, offset, 3);
+    assert!(
+        Font::parse(&bad_version)
+            .err()
+            .unwrap()
+            .contains("unsupported avar table version")
+    );
+
+    let mut bad_minor = build_font_with_avar2(true, true);
+    let (offset, _) = table_range(&bad_minor, b"avar");
+    put_u16(&mut bad_minor, offset + 2, 1);
+    assert!(
+        Font::parse(&bad_minor)
+            .err()
+            .unwrap()
+            .contains("only 1.0 and 2.0 are supported")
+    );
+
+    let mut bad_map_offset = build_font_with_avar2(true, true);
+    let (offset, _) = table_range(&bad_map_offset, b"avar");
+    put_u32(&mut bad_map_offset, offset + 26, 10000);
+    assert!(
+        Font::parse(&bad_map_offset)
+            .err()
+            .unwrap()
+            .contains("avar delta-set index map outside table")
+    );
+
+    let mut bad_store_offset = build_font_with_avar2(true, true);
+    let (offset, _) = table_range(&bad_store_offset, b"avar");
+    put_u32(&mut bad_store_offset, offset + 30, 10000);
+    assert!(
+        Font::parse(&bad_store_offset)
+            .err()
+            .unwrap()
+            .contains("avar item variation store outside table")
+    );
+
+    let mut bad_map_format = build_font_with_avar2(true, true);
+    let (offset, _) = table_range(&bad_map_format, b"avar");
+    let map_offset =
+        u32::from_be_bytes(bad_map_format[offset + 26..offset + 30].try_into().unwrap()) as usize;
+    bad_map_format[offset + map_offset] = 1;
+    assert!(
+        Font::parse(&bad_map_format)
+            .err()
+            .unwrap()
+            .contains("unsupported avar delta-set index map format")
+    );
+
+    let mut bad_map_entry_format = build_font_with_avar2(true, true);
+    let (offset, _) = table_range(&bad_map_entry_format, b"avar");
+    let map_offset = u32::from_be_bytes(
+        bad_map_entry_format[offset + 26..offset + 30]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    bad_map_entry_format[offset + map_offset + 1] = 0x40;
+    assert!(
+        Font::parse(&bad_map_entry_format)
+            .err()
+            .unwrap()
+            .contains("reserved avar delta-set index map entry format bits")
+    );
+
+    let mut bad_store_format = build_font_with_avar2(true, true);
+    let (offset, _) = table_range(&bad_store_format, b"avar");
+    let store_offset = u32::from_be_bytes(
+        bad_store_format[offset + 30..offset + 34]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    put_u16(&mut bad_store_format, offset + store_offset, 2);
+    assert!(
+        Font::parse(&bad_store_format)
+            .err()
+            .unwrap()
+            .contains("unsupported item variation store format")
+    );
+
+    let mut bad_axis_count = build_font_with_avar2(true, true);
+    let (offset, _) = table_range(&bad_axis_count, b"avar");
+    let store_offset =
+        u32::from_be_bytes(bad_axis_count[offset + 30..offset + 34].try_into().unwrap()) as usize;
+    let region_list_offset = u32::from_be_bytes(
+        bad_axis_count[offset + store_offset + 2..offset + store_offset + 6]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    put_u16(
+        &mut bad_axis_count,
+        offset + store_offset + region_list_offset,
+        2,
+    );
+    assert!(
+        Font::parse(&bad_axis_count)
+            .err()
+            .unwrap()
+            .contains("item variation region axis count does not match fvar")
+    );
+
+    let mut bad_outer = build_font_with_avar2(true, true);
+    let (offset, _) = table_range(&bad_outer, b"avar");
+    let map_offset =
+        u32::from_be_bytes(bad_outer[offset + 26..offset + 30].try_into().unwrap()) as usize;
+    bad_outer[offset + map_offset + 4] = 4;
+    assert!(
+        Font::parse(&bad_outer)
+            .err()
+            .unwrap()
+            .contains("avar delta-set outer index outside item variation store")
+    );
+
+    let mut bad_inner = build_font_with_avar2(true, true);
+    let (offset, _) = table_range(&bad_inner, b"avar");
+    let store_offset =
+        u32::from_be_bytes(bad_inner[offset + 30..offset + 34].try_into().unwrap()) as usize;
+    let data1_offset = u32::from_be_bytes(
+        bad_inner[offset + store_offset + 12..offset + store_offset + 16]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    put_u16(&mut bad_inner, offset + store_offset + data1_offset, 0);
+    assert!(
+        Font::parse(&bad_inner)
+            .err()
+            .unwrap()
+            .contains("item variation delta-set index outside subtable")
     );
 }
 

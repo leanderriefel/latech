@@ -2936,8 +2936,8 @@ Libertinus face is used unchanged.
 The supported variation profile is bounded:
 
 - `fvar` version 1.0 (up to 64 axes and 1,024 named instances), optional `avar`
-  version 1.0, `gvar` version 1.0, optional `HVAR` version 1.0, optional
-  `MVAR` version 1.0 and optional `STAT` version 1.0 through 1.2.
+  version 1.0 or version 2.0, `gvar` version 1.0, optional `HVAR` version 1.0,
+  optional `MVAR` version 1.0 and optional `STAT` version 1.0 through 1.2.
 - `STAT` is bounded to 256 design axes and 4,096 axis-value tables. Formats 1,
   2, 3 and 4 are parsed with reserved flags and malformed ranges rejected.
   Named selection matches the requested label against non-older-sibling axis
@@ -2947,12 +2947,21 @@ The supported variation profile is bounded:
   coordinates fail as ambiguous. The elided fallback name resolves to the
   default coordinates.
 - Coordinate normalization follows the OpenType 16.16 to 2.14 conversion,
-  including `avar` segment maps. `gvar` applies scalar-weighted tuple deltas for
-  shared and embedded peak tuples, intermediate regions, shared or private
-  packed point lists, all-points lists, packed 8/16-bit deltas and contour IUP
-  interpolation for simple glyphs. Composite glyph variation deltas adjust
-  XY-offset components per the specification and ignore point-attached component
-  deltas. Phantom-point deltas update side-bearing origin geometry.
+  including `avar` version 1.0 segment maps. `avar` version 2.0 adds its
+  8-byte tail with optional format 0 `DeltaSetIndexMap` and format 1
+  `ItemVariationStore` offsets. Segment-mapped coordinates are quantized to
+  2.14, evaluated against the store's regions, scaled by four and rounded
+  toward positive infinity in 16.16 before the final 2.14 conversion; adjusted
+  coordinates are clamped to normalized `-1` through `1`. A zero map offset
+  uses each axis index directly and a zero store offset applies no
+  variation-store delta. Malformed versions, truncated tails, offsets,
+  maps, stores and delta-set indexes fail explicitly. `gvar` applies
+  scalar-weighted tuple deltas for shared and embedded peak tuples, intermediate
+  regions, shared or private packed point lists, all-points lists, packed
+  8/16-bit deltas and contour IUP interpolation for simple glyphs. Composite
+  glyph variation deltas adjust XY-offset components per the specification and
+  ignore point-attached component deltas. Phantom-point deltas update
+  side-bearing origin geometry.
 - `HVAR` uses an ItemVariationStore format 1 and optional format 0
   DeltaSetIndexMap for advance widths. Scaled advance deltas are applied to
   `hmtx`, rounded to the nearest font unit and must remain in the unsigned
@@ -3006,13 +3015,13 @@ font program.
 `glyph` and `math` render the varied design outlines directly with the native
 unhinted rasterizer. Remaining variation support is explicitly unclaimed:
 CFF2/variable CFF fonts, `VVAR`, `cvar`, `GSUB`/`GPOS` feature variations,
-`avar` version 2, HVAR side-bearing maps and composite point-attached `gvar`
-deltas. Font-wide metrics without a supported MVAR tag remain at their default
-values; `gasp` behavior flags are exposed but the native rasterizer remains
-unhinted. TrueType hint instructions are still not executed or grid-fitted,
-and the static PDF instance also drops hinting programs and composite
-structure. General shaping, bidi, variation selectors and MATH table variation
-remain separate work.
+HVAR side-bearing maps and composite point-attached `gvar` deltas. Font-wide
+metrics without a supported MVAR tag remain at their default values; `gasp`
+behavior flags are exposed but the native rasterizer remains unhinted.
+TrueType hint instructions are still not executed or grid-fitted, and the
+static PDF instance also drops hinting programs and composite structure.
+General shaping, bidi, variation selectors and MATH table variation remain
+separate work.
 
 ## Geometry, publication and limits
 

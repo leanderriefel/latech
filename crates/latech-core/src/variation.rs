@@ -4,8 +4,10 @@
 //! The supported subset applies design-space coordinates to TrueType `glyf`
 //! outlines, horizontal advances (from `HVAR` or `gvar` phantom points),
 //! font-wide horizontal and vertical metrics, gasp ranges and STAT-driven
-//! named style selection. CFF2, `VVAR`, `cvar`, GSUB/GPOS variation data and
-//! TrueType hinting programs remain outside this module.
+//! named style selection. `avar` version 1.0 segment maps and bounded version
+//! 2.0 variation-store mapping are supported. CFF2, `VVAR`, `cvar`,
+//! GSUB/GPOS variation data and TrueType hinting programs remain outside this
+//! module.
 
 use std::ops::Range;
 
@@ -55,7 +57,7 @@ pub(crate) struct GlyphVariation<'a> {
 pub(crate) struct VariationData<'a> {
     axes: Vec<VariationAxis>,
     instances: Vec<VariationInstance>,
-    avar: Option<Avar>,
+    avar: Option<Avar<'a>>,
     gvar: Option<Gvar<'a>>,
     hvar: Option<Hvar<'a>>,
     mvar: Option<Mvar<'a>>,
@@ -63,8 +65,15 @@ pub(crate) struct VariationData<'a> {
 }
 
 #[derive(Debug)]
-struct Avar {
+struct Avar<'a> {
     maps: Vec<Vec<(f32, f32)>>,
+    v2: Option<AvarV2<'a>>,
+}
+
+#[derive(Debug)]
+struct AvarV2<'a> {
+    index_map: Option<DeltaSetIndexMap<'a>>,
+    store: Option<ItemVariationStore<'a>>,
 }
 
 #[derive(Debug)]
@@ -632,7 +641,30 @@ impl<'a> VariationData<'a> {
         Err(format!("font has no named variation instance {name:?}"))
     }
 
-    pub(crate) fn normalize(&self, coordinates: &[f32]) -> Vec<f32> {
+    pub(crate) fn normalize(&self, coordinates: &[f32]) -> Result<Vec<f32>, String> {
+        if let Some(avar) = &self.avar
+            && let Some(v2) = &avar.v2
+        {
+            let mut coords_16_16 = Vec::with_capacity(self.axes.len());
+            for (index, (axis, &coordinate)) in self.axes.iter().zip(coordinates).enumerate() {
+                let value = coordinate.clamp(axis.min, axis.max);
+                let normalized = if value == axis.default_value {
+                    0.0_f32
+                } else if value < axis.default_value {
+                    (value - axis.default_value) / (axis.default_value - axis.min)
+                } else {
+                    (value - axis.default_value) / (axis.max - axis.default_value)
+                };
+                let default_16_16 = round_half_up_f32(normalized * 65536.0_f32) as i32;
+                let mapped = avar.map_f32(index, default_16_16 as f32 / 65536.0_f32);
+                coords_16_16.push(round_half_up_f32(mapped * 65536.0_f32) as i32);
+            }
+            v2.map(&mut coords_16_16)?;
+            return Ok(coords_16_16
+                .into_iter()
+                .map(|value| ((i64::from(value) + 2) >> 2) as f32 / 16384.0)
+                .collect());
+        }
         let mut normalized = Vec::with_capacity(self.axes.len());
         for (index, (axis, &coordinate)) in self.axes.iter().zip(coordinates).enumerate() {
             let raw = ((coordinate.clamp(axis.min, axis.max) as f64) * 65536.0).round() as i64;
@@ -664,7 +696,7 @@ impl<'a> VariationData<'a> {
             let quantized = ((value * 65536.0).round() as i64 + 2) >> 2;
             normalized.push(quantized as f32 / 16384.0);
         }
-        normalized
+        Ok(normalized)
     }
 
     pub(crate) fn is_default_normalized(normalized: &[f32]) -> bool {
@@ -758,14 +790,18 @@ impl<'a> VariationData<'a> {
     }
 }
 
-impl Avar {
-    fn parse(data: &[u8], axis_count: usize) -> Result<Self, String> {
+fn round_half_up_f32(value: f32) -> f32 {
+    (value + 0.5_f32).floor()
+}
+
+impl<'a> Avar<'a> {
+    fn parse(data: &'a [u8], axis_count: usize) -> Result<Self, String> {
         let mut cursor = Cursor::new(data);
         let major = cursor.u16()?;
         let minor = cursor.u16()?;
-        if major != 1 || minor != 0 {
+        if !matches!(major, 1 | 2) || minor != 0 {
             return Err(format!(
-                "unsupported avar table version {major}.{minor}; only 1.0 is supported"
+                "unsupported avar table version {major}.{minor}; only 1.0 and 2.0 are supported"
             ));
         }
         let _reserved = cursor.u16()?;
@@ -803,7 +839,67 @@ impl Avar {
                 return Err("avar position map must map normalized zero to zero".into());
             }
         }
-        Ok(Self { maps })
+        let v2 = if major == 2 {
+            if cursor
+                .position
+                .checked_add(8)
+                .is_none_or(|end| end > data.len())
+            {
+                return Err("truncated avar version 2 tail".into());
+            }
+            let index_map_offset = cursor.u32()? as usize;
+            let store_offset = cursor.u32()? as usize;
+            let index_map = if index_map_offset == 0 {
+                None
+            } else if index_map_offset >= data.len() {
+                return Err("avar delta-set index map outside table".into());
+            } else {
+                Some(DeltaSetIndexMap::parse(&data[index_map_offset..], "avar")?)
+            };
+            let store = if store_offset == 0 {
+                None
+            } else if store_offset >= data.len() {
+                return Err("avar item variation store outside table".into());
+            } else {
+                Some(ItemVariationStore::parse(
+                    &data[store_offset..],
+                    axis_count,
+                )?)
+            };
+            Some(AvarV2 { index_map, store })
+        } else {
+            None
+        };
+        Ok(Self { maps, v2 })
+    }
+
+    fn map_f32(&self, axis: usize, value: f32) -> f32 {
+        let Some(map) = self.maps.get(axis) else {
+            return value;
+        };
+        for &(from, to) in map {
+            if value == from {
+                return to;
+            }
+        }
+        if value < map[0].0 {
+            return value - map[0].0 + map[0].1;
+        }
+        let mut end = 1;
+        while end < map.len() && value > map[end].0 {
+            end += 1;
+        }
+        if end == map.len() {
+            let (from, to) = map[map.len() - 1];
+            return value - from + to;
+        }
+        let (from0, to0) = map[end - 1];
+        let (from1, to1) = map[end];
+        let span = from1 - from0;
+        if span == 0.0 {
+            return to1;
+        }
+        to0 + ((to1 - to0) * (value - from0)) / span
     }
 
     fn map(&self, axis: usize, value: f64) -> f64 {
@@ -825,6 +921,44 @@ impl Avar {
         }
         let ratio = (value - f64::from(from0)) / span;
         f64::from(to0) + ratio * (f64::from(to1) - f64::from(to0))
+    }
+}
+
+impl AvarV2<'_> {
+    fn map(&self, coordinates: &mut [i32]) -> Result<(), String> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        let coords_2_14: Vec<i32> = coordinates
+            .iter()
+            .map(|&value| round_half_up_f32(value as f32 / 4.0_f32) as i32)
+            .collect();
+        let normalized: Vec<f32> = coords_2_14
+            .iter()
+            .map(|&value| value as f32 / 16384.0)
+            .collect();
+        let scalars = store.region_scalars(&normalized);
+        let mut output = Vec::with_capacity(coordinates.len());
+        for (axis, &value) in coordinates.iter().enumerate() {
+            let (outer, inner) = match &self.index_map {
+                Some(map) => map.lookup(axis)?,
+                None => (0, axis),
+            };
+            let delta = if outer == 0xffff && inner == 0xffff {
+                0.0_f32
+            } else if outer >= store.data.len() {
+                return Err("avar delta-set outer index outside item variation store".into());
+            } else {
+                store.delta(outer, inner, &scalars)?
+            };
+            let adjustment = round_half_up_f32(delta * 4.0_f32);
+            if !adjustment.is_finite() {
+                return Err("avar coordinate delta is not finite".into());
+            }
+            output.push((i64::from(value) + adjustment as i64).clamp(-65536, 65536) as i32);
+        }
+        coordinates.copy_from_slice(&output);
+        Ok(())
     }
 }
 
@@ -1439,7 +1573,10 @@ impl<'a> Hvar<'a> {
         let advance_map = if advance_map_offset == 0 {
             None
         } else {
-            Some(DeltaSetIndexMap::parse(&data[advance_map_offset..])?)
+            Some(DeltaSetIndexMap::parse(
+                &data[advance_map_offset..],
+                "HVAR",
+            )?)
         };
         Ok(Self { store, advance_map })
     }
@@ -1701,33 +1838,35 @@ impl<'a> ItemVariationStore<'a> {
 }
 
 impl<'a> DeltaSetIndexMap<'a> {
-    fn parse(data: &'a [u8]) -> Result<Self, String> {
+    fn parse(data: &'a [u8], context: &str) -> Result<Self, String> {
         if data.len() < 4 {
-            return Err("truncated HVAR delta-set index map".into());
+            return Err(format!("truncated {context} delta-set index map"));
         }
         if data[0] != 0 {
-            return Err("unsupported HVAR delta-set index map format".into());
+            return Err(format!("unsupported {context} delta-set index map format"));
         }
         let entry_format = data[1];
         if entry_format & 0xc0 != 0 {
-            return Err("reserved HVAR delta-set index map entry format bits".into());
+            return Err(format!(
+                "reserved {context} delta-set index map entry format bits"
+            ));
         }
         let inner_bits = u32::from(entry_format & 0x0f) + 1;
         let entry_size = usize::from((entry_format & 0x30) >> 4) + 1;
         let map_count = usize::from(u16::from_be_bytes([data[2], data[3]]));
         if map_count == 0 {
-            return Err("HVAR delta-set index map has no entries".into());
+            return Err(format!("{context} delta-set index map has no entries"));
         }
         let end = 4_usize
             .checked_add(
                 map_count
                     .checked_mul(entry_size)
-                    .ok_or("HVAR delta-set index map range overflow")?,
+                    .ok_or_else(|| format!("{context} delta-set index map range overflow"))?,
             )
-            .ok_or("HVAR delta-set index map range overflow")?;
+            .ok_or_else(|| format!("{context} delta-set index map range overflow"))?;
         let entries = data
             .get(4..end)
-            .ok_or("truncated HVAR delta-set index map entries")?;
+            .ok_or_else(|| format!("truncated {context} delta-set index map entries"))?;
         Ok(Self {
             inner_bits,
             entry_size,
@@ -1813,6 +1952,39 @@ mod tests {
     }
 
     #[test]
+    fn avar_version2_requires_complete_tail_and_supported_version() {
+        let mut table = Vec::new();
+        push_u16(&mut table, 2);
+        push_u16(&mut table, 0);
+        push_u16(&mut table, 0);
+        push_u16(&mut table, 1);
+        push_u16(&mut table, 3);
+        for (from, to) in [(-1.0, -1.0), (0.0, 0.0), (1.0, 1.0)] {
+            push_i16(&mut table, (from * 16384.0) as i16);
+            push_i16(&mut table, (to * 16384.0) as i16);
+        }
+        assert!(
+            Avar::parse(&table, 1)
+                .err()
+                .unwrap()
+                .contains("truncated avar version 2 tail")
+        );
+        table.extend_from_slice(&0_u32.to_be_bytes());
+        table.extend_from_slice(&0_u32.to_be_bytes());
+        let avar = Avar::parse(&table, 1).unwrap();
+        assert!(avar.v2.is_some());
+        assert!(avar.map(0, 0.5) > 0.4);
+        let mut wrong_minor = table;
+        wrong_minor[3] = 1;
+        assert!(
+            Avar::parse(&wrong_minor, 1)
+                .err()
+                .unwrap()
+                .contains("only 1.0 and 2.0 are supported")
+        );
+    }
+
+    #[test]
     fn avar_maps_intermediate_normalized_coordinates() {
         let mut table = Vec::new();
         push_u16(&mut table, 1);
@@ -1887,12 +2059,12 @@ mod tests {
     #[test]
     fn hvar_delta_set_index_map_reads_packed_entries_and_clamps() {
         let table = [0, 0x13, 0, 2, 0x00, 0x21, 0x00, 0x12];
-        let map = DeltaSetIndexMap::parse(&table).unwrap();
-        assert_eq!(map.lookup(0).unwrap(), (2, 1));
-        assert_eq!(map.lookup(1).unwrap(), (1, 2));
-        assert_eq!(map.lookup(99).unwrap(), (1, 2));
-        assert!(DeltaSetIndexMap::parse(&[1, 0, 0, 1, 0]).is_err());
-        assert!(DeltaSetIndexMap::parse(&[0, 0x40, 0, 1, 0]).is_err());
+        let delta_set_map = DeltaSetIndexMap::parse(&table, "HVAR").unwrap();
+        assert_eq!(delta_set_map.lookup(0).unwrap(), (2, 1));
+        assert_eq!(delta_set_map.lookup(1).unwrap(), (1, 2));
+        assert_eq!(delta_set_map.lookup(99).unwrap(), (1, 2));
+        assert!(DeltaSetIndexMap::parse(&[1, 0, 0, 1, 0], "HVAR").is_err());
+        assert!(DeltaSetIndexMap::parse(&[0, 0x40, 0, 1, 0], "HVAR").is_err());
     }
 
     #[test]

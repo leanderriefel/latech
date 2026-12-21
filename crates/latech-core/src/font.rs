@@ -671,7 +671,7 @@ impl<'a> Font<'a> {
                     Some(VariationRequest::Named(name)) => variation.named_instance(name)?,
                     Some(VariationRequest::Axes(axes)) => variation.resolve_axes(axes)?,
                 };
-                let normalized = variation.normalize(&coordinates);
+                let normalized = variation.normalize(&coordinates)?;
                 (coordinates, normalized)
             }
             None => {

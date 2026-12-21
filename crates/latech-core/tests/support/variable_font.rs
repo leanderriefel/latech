@@ -395,11 +395,89 @@ pub fn build_font_with_phantom_advances(include_hvar: bool, use_my_metrics: bool
         true,
         use_my_metrics,
         false,
+        None,
     )
 }
 
 pub fn build_font_with_stat(include_hvar: bool) -> Vec<u8> {
-    build_font_with_options(include_hvar, false, false, false, false, false, true)
+    build_font_with_options(include_hvar, false, false, false, false, false, true, None)
+}
+
+pub fn build_font_with_avar2(include_hvar: bool, explicit_map: bool) -> Vec<u8> {
+    build_font_with_options(
+        include_hvar,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(explicit_map),
+    )
+}
+
+fn avar2_table(explicit_map: bool) -> Vec<u8> {
+    let mut table = Vec::new();
+    table.extend_from_slice(&u16_bytes(2));
+    table.extend_from_slice(&u16_bytes(0));
+    table.extend_from_slice(&u16_bytes(0));
+    table.extend_from_slice(&u16_bytes(1));
+    let segments = [(-1.0_f32, -1.0_f32), (0.0, 0.0), (0.5, 0.25), (1.0, 1.0)];
+    table.extend_from_slice(&u16_bytes(segments.len() as u16));
+    for (from, to) in segments {
+        table.extend_from_slice(&i16_bytes((from * 16384.0) as i16));
+        table.extend_from_slice(&i16_bytes((to * 16384.0) as i16));
+    }
+    let tail_offset = table.len();
+    table.extend_from_slice(&u32_bytes(0));
+    table.extend_from_slice(&u32_bytes(0));
+    let index_map_offset = if explicit_map {
+        let offset = table.len() as u32;
+        table.extend_from_slice(&[0, 0]);
+        table.extend_from_slice(&u16_bytes(1));
+        table.push(2);
+        Some(offset)
+    } else {
+        None
+    };
+    let store_offset = table.len() as u32;
+    let mut region_list = Vec::new();
+    region_list.extend_from_slice(&u16_bytes(1));
+    region_list.extend_from_slice(&u16_bytes(2));
+    for (start, peak, end) in [(0.0_f32, 1.0_f32, 1.0_f32), (-1.0, -1.0, 0.0)] {
+        region_list.extend_from_slice(&i16_bytes((start * 16384.0) as i16));
+        region_list.extend_from_slice(&i16_bytes((peak * 16384.0) as i16));
+        region_list.extend_from_slice(&i16_bytes((end * 16384.0) as i16));
+    }
+    let mut data0 = Vec::new();
+    data0.extend_from_slice(&u16_bytes(1));
+    data0.extend_from_slice(&u16_bytes(2));
+    data0.extend_from_slice(&u16_bytes(2));
+    data0.extend_from_slice(&u16_bytes(0));
+    data0.extend_from_slice(&u16_bytes(1));
+    data0.extend_from_slice(&i16_bytes(0));
+    data0.extend_from_slice(&i16_bytes(0));
+    let mut data1 = data0.clone();
+    let delta_offset = data1.len() - 4;
+    put_i16(&mut data1, delta_offset, -4096);
+    put_i16(&mut data1, delta_offset + 2, 2048);
+    let header_size = 16_usize;
+    let region_list_offset = header_size as u32;
+    let data0_offset = (header_size + region_list.len()) as u32;
+    let data1_offset = data0_offset + data0.len() as u32;
+    let mut store = Vec::new();
+    store.extend_from_slice(&u16_bytes(1));
+    store.extend_from_slice(&u32_bytes(region_list_offset));
+    store.extend_from_slice(&u16_bytes(2));
+    store.extend_from_slice(&u32_bytes(data0_offset));
+    store.extend_from_slice(&u32_bytes(data1_offset));
+    store.extend_from_slice(&region_list);
+    store.extend_from_slice(&data0);
+    store.extend_from_slice(&data1);
+    table.extend_from_slice(&store);
+    put_u32(&mut table, tail_offset, index_map_offset.unwrap_or(0));
+    put_u32(&mut table, tail_offset + 4, store_offset);
+    table
 }
 
 pub fn stat_table() -> Vec<u8> {
@@ -515,9 +593,11 @@ fn build_font_internal(
         false,
         false,
         false,
+        None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_font_with_options(
     include_hvar: bool,
     side_bearing_map: bool,
@@ -526,6 +606,7 @@ fn build_font_with_options(
     phantom_advances: bool,
     use_my_metrics: bool,
     include_stat: bool,
+    include_avar2: Option<bool>,
 ) -> Vec<u8> {
     let mut tables: BTreeMap<[u8; 4], Vec<u8>> = BTreeMap::new();
     let mut head = vec![0_u8; 54];
@@ -636,6 +717,9 @@ fn build_font_with_options(
     }
     if include_stat {
         tables.insert(*b"STAT", stat_table());
+    }
+    if let Some(explicit_map) = include_avar2 {
+        tables.insert(*b"avar", avar2_table(explicit_map));
     }
     let count = tables.len() as u16;
     let entry_selector = count.ilog2() as u16;
