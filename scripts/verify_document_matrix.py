@@ -135,11 +135,15 @@ class DocumentMatrixSelfChecks(unittest.TestCase):
         self.assertTrue({
             "package-amsmath", "package-array", "package-babel",
             "package-booktabs-siunitx", "package-booktabs-siunitx-ls",
+            "package-caption", "package-enumitem", "package-fancyhdr",
             "package-geometry", "package-graphicx", "package-hyperref",
             "package-longtable", "package-multicol", "package-tabularx",
-            "package-verbatim", "package-xcolor",
+            "package-url", "package-verbatim", "package-xcolor",
         } <= packages)
-        for package_id in ("package-multicol", "package-tabularx", "package-verbatim"):
+        for package_id in (
+            "package-multicol", "package-tabularx", "package-verbatim",
+            "package-caption", "package-enumitem", "package-fancyhdr", "package-url",
+        ):
             case = next(case for case in manifest["cases"] if case["id"] == package_id)
             self.assertEqual(case["profile"], "build")
             self.assertEqual(case["reference"], {"engine": "pdflatex", "passes": 2})

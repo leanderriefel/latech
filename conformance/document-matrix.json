@@ -784,6 +784,85 @@
       "reference": {"engine": "pdflatex", "passes": 2}
     },
     {
+      "id": "package-caption",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-caption.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Caption package small caption font and bold label around a rule figure.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Caption check",
+          "A bounded figure caption."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-enumitem",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-enumitem.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Enumitem configured enumerate labels and compact itemize margins.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Configured lists",
+          "First configured item.",
+          "Another compact item."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-fancyhdr",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-fancyhdr.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Fancyhdr custom running header, footer page number and head rule across two pages.",
+      "expect": {
+        "exit": 0,
+        "pages": 2,
+        "text": [
+          "Header and footer",
+          "Measurement Notes",
+          "A second page repeats the header"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-url",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-url.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Url package formatting a web address and path with special characters.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "URL formatting",
+          "https://example.org/a/b?c=1",
+          "alpha/beta_gamma"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
       "id": "native-hello",
       "group": "native-document",
       "profile": "compile",
