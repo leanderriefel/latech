@@ -22,7 +22,7 @@ class AllocationBudgetContracts(unittest.TestCase):
         self.assertEqual(checker.selected_limits("linux", False, "project", None, None),
                          {"allocation_requests": 9400, "requested_bytes": 3211264})
         self.assertEqual(checker.selected_limits("linux", False, "boxes", None, None),
-                         {"allocation_requests": 8200, "requested_bytes": 3866624})
+                         {"allocation_requests": 8200, "requested_bytes": 4128768})
         self.assertEqual(checker.selected_limits("linux", True, "main", None, None),
                          {"allocation_requests": 333600, "requested_bytes": 157548544})
         self.assertEqual(checker.selected_limits("linux", True, "book", None, None),

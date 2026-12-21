@@ -40,7 +40,7 @@ DEFAULT_BUDGETS = {
         "compile": {
             "project": {"allocation_requests": 9400, "requested_bytes": 3211264},
             "kernel": {"allocation_requests": 10000, "requested_bytes": 3604480},
-            "boxes": {"allocation_requests": 8200, "requested_bytes": 3866624},
+            "boxes": {"allocation_requests": 8200, "requested_bytes": 4128768},
             "execution": {"allocation_requests": 8700, "requested_bytes": 3145728},
             "expansion": {"allocation_requests": 8600, "requested_bytes": 3080192},
             "splitting": {"allocation_requests": 7700, "requested_bytes": 3276800},

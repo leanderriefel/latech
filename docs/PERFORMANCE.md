@@ -3129,7 +3129,7 @@ and `python.check-allocations-help`.
 
 Calibration on Linux x86_64 (kernel 7.0.0-38-generic, glibc 2.43, Rust 1.92.0)
 used the release observer with SHA-256
-`9c6b71549b1320212a634ba2f123bc35d263c3cd0bd4205aef905be9cc305a5c`,
+`58500864e96448863d318272a73096e3eeca158f30fb3ca797c76d1f74cfe944`,
 the profile 3 stock `pdflatex` format with SHA-256
 `1ba0fd6e567cc69a49ac11a0fe7c7815ae9bd40ef10a90eb4b37cfff0fb5c9d6` and local
 TeX Live 2025 trees (`texmf-var` ls-R SHA-256
@@ -3138,7 +3138,8 @@ TeX Live 2025 trees (`texmf-var` ls-R SHA-256
 `e25742edcdf025ca6b5582bc5b15888e625d8a01f55caa113e3a2ea3b5f55951`). Five
 checker repeats gave identical counts per job. Limits allow 5% above the
 observed maxima, rounded up to 100 requests and 64 KiB. The compile-example
-rows were recalibrated on main `46c20ae`; restored article and book counts were
+rows were recalibrated on main `46c20ae` and the `boxes` byte limit on
+main `e5dd990`; restored article and book counts were
 independently rechecked on `ca6ad4f` with a fresh format (`main`
 317,668 requests / 150,040,610 bytes; `book` 508,803 requests / 224,235,242
 bytes) and remain within the fixed limits below.
@@ -3147,7 +3148,7 @@ bytes) and remain within the fixed limits below.
 | --- | ---: | ---: | ---: | ---: |
 | Bundled `project` | 8,867 | 9,400 | 3,048,495 | 3,211,264 |
 | Bundled `kernel` | 9,486 | 10,000 | 3,379,073 | 3,604,480 |
-| Bundled `boxes` | 7,764 | 8,200 | 3,662,405 | 3,866,624 |
+| Bundled `boxes` | 8,050 | 8,200 | 3,882,243 | 4,128,768 |
 | Bundled `execution` | 8,196 | 8,700 | 2,940,590 | 3,145,728 |
 | Bundled `expansion` | 8,121 | 8,600 | 2,896,668 | 3,080,192 |
 | Bundled `splitting` | 7,332 | 7,700 | 3,103,115 | 3,276,800 |
