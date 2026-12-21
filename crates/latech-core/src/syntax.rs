@@ -1659,9 +1659,6 @@ const EXPL3_BODY_COMMANDS: &[&str] = &[
     "\\cs_new:Nn",
     "\\cs_set:Nn",
     "\\cs_gset:Nn",
-    "\\cs_new_eq:NN",
-    "\\cs_set_eq:NN",
-    "\\cs_gset_eq:NN",
     "\\tl_set:Nn",
     "\\tl_set:Nx",
     "\\tl_put_right:Nn",
@@ -1670,7 +1667,6 @@ const EXPL3_BODY_COMMANDS: &[&str] = &[
     "\\tl_put_left:Nx",
     "\\tl_gput_right:Nn",
     "\\tl_gput_left:Nn",
-    "\\tl_new:N",
     "\\tl_const:Nn",
     "\\tl_const:Nx",
 ];
@@ -1804,6 +1800,10 @@ fn command_may_affect_protection(command: &str) -> bool {
             | "\\edef"
             | "\\gdef"
             | "\\xdef"
+            | "\\csdef"
+            | "\\csgdef"
+            | "\\csedef"
+            | "\\csxdef"
             | "\\AtEveryBibitem"
             | "\\AtEveryCitekey"
             | "\\newbibmacro"
@@ -1996,6 +1996,34 @@ fn analyze_protection(
                 }
             } else {
                 protection.add_opaque(tokens[target].span);
+            }
+        } else if matches!(command, "\\csdef" | "\\csgdef" | "\\csedef" | "\\csxdef") {
+            // etoolbox defines these with a computed name followed by def-style
+            // parameter text and a replacement body.
+            if tokens
+                .get(next)
+                .is_none_or(|token| token.kind != TokenKind::OpenBrace)
+            {
+                return;
+            }
+            let Some(close) = mates.group(next) else {
+                return;
+            };
+            let body = skip_trivia(tokens, close + 1);
+            let Some(body) = mates.next_brace(body) else {
+                return;
+            };
+            if tokens[body].kind != TokenKind::OpenBrace {
+                return;
+            }
+            protection.body_opens.push(tokens[body].span.start);
+            for member in &tokens[next..body] {
+                if matches!(member.kind, TokenKind::OpenBrace | TokenKind::CloseBrace)
+                    || matches!(token_text(source, *member), "[" | "]")
+                {
+                    continue;
+                }
+                protection.add_opaque(member.span);
             }
         } else if matches!(command, "\\AtEveryBibitem" | "\\AtEveryCitekey") {
             if mates.group(next).is_some() {
@@ -4112,6 +4140,272 @@ fn setup_keyval_prefix(
     None
 }
 
+fn record_conditional_name(declared: &mut HashSet<String>, source: &str, token: Token) {
+    let raw = token_text(source, token);
+    if raw.starts_with("\\if") {
+        declared.insert(raw.to_owned());
+    }
+    if let Some(extended) = extended_command_name(source, token)
+        && (extended.starts_with("\\if") || !raw.starts_with("\\if"))
+    {
+        declared.insert(extended.to_owned());
+    }
+}
+
+fn expl3_code_definition(name: &str) -> bool {
+    matches!(
+        name,
+        "\\cs_new:Npn"
+            | "\\cs_new_protected:Npn"
+            | "\\cs_set:Npn"
+            | "\\cs_set_protected:Npn"
+            | "\\cs_gset:Npn"
+            | "\\cs_gset_protected:Npn"
+            | "\\cs_new:Nn"
+            | "\\cs_new_protected:Nn"
+            | "\\cs_set:Nn"
+            | "\\cs_set_protected:Nn"
+            | "\\cs_gset:Nn"
+            | "\\cs_gset_protected:Nn"
+    )
+}
+
+fn definition_target_and_body(
+    tokens: &[Token],
+    source: &str,
+    mates: &DelimiterMates,
+    i: usize,
+    command: &str,
+    extended: Option<&str>,
+) -> Option<(usize, usize)> {
+    if matches!(command, "\\def" | "\\edef" | "\\gdef" | "\\xdef") {
+        let target = skip_trivia(tokens, i + 1);
+        if tokens.get(target)?.kind != TokenKind::Command {
+            return None;
+        }
+        let body = mates.next_brace(target + 1)?;
+        return (tokens.get(body)?.kind == TokenKind::OpenBrace).then_some((target, body));
+    }
+    if extended.is_some_and(expl3_code_definition) {
+        let end = extended.map_or(tokens[i].span.end, |name| tokens[i].span.start + name.len());
+        let target = skip_trivia(
+            tokens,
+            tokens.partition_point(|token| token.span.start < end),
+        );
+        if tokens.get(target)?.kind != TokenKind::Command {
+            return None;
+        }
+        let body = mates.next_brace(target + 1)?;
+        return (tokens.get(body)?.kind == TokenKind::OpenBrace).then_some((target, body));
+    }
+    let declaration =
+        LatexDeclaration::parse(command).filter(|declaration| declaration.is_command())?;
+    let mut next = skip_trivia(tokens, i + 1);
+    next = declaration.name_index(tokens, source, next);
+    let token = *tokens.get(next)?;
+    let (target, after) = if token.kind == TokenKind::OpenBrace {
+        let close = mates.group(next)?;
+        let target = (next + 1..close).find(|&index| tokens[index].kind == TokenKind::Command)?;
+        (target, close + 1)
+    } else if token.kind == TokenKind::Command {
+        let end = extended_command_name(source, token)
+            .map_or(token.span.end, |name| token.span.start + name.len());
+        (
+            next,
+            tokens.partition_point(|candidate| candidate.span.start < end),
+        )
+    } else {
+        return None;
+    };
+    let mut cursor = skip_trivia(tokens, after);
+    for _ in 0..2 {
+        if tokens
+            .get(cursor)
+            .is_some_and(|token| token_text(source, *token) == "[")
+        {
+            let after = mates.optional_after(cursor)?;
+            cursor = skip_trivia(tokens, after);
+        } else {
+            break;
+        }
+    }
+    if declaration.has_signature() {
+        if tokens
+            .get(cursor)
+            .is_some_and(|token| token.kind == TokenKind::OpenBrace)
+        {
+            let close = mates.group(cursor)?;
+            cursor = skip_trivia(tokens, close + 1);
+        } else {
+            return None;
+        }
+    }
+    (tokens.get(cursor)?.kind == TokenKind::OpenBrace).then_some((target, cursor))
+}
+
+// A local helper that expands to an open conditional starts or ends with a
+// conditional opener. Balanced conditionals and argument-taking if-macros stay
+// ordinary definitions.
+fn body_leaves_conditional_open(
+    tokens: &[Token],
+    source: &str,
+    body_open: usize,
+    body_close: usize,
+) -> bool {
+    let mut open = 0i32;
+    let mut first_conditional = false;
+    let mut first_seen = false;
+    let mut last_conditional = false;
+    let mut index = body_open + 1;
+    while index < body_close {
+        let token = tokens[index];
+        if matches!(token.kind, TokenKind::Whitespace | TokenKind::Comment) {
+            index += 1;
+            continue;
+        }
+        if token.kind == TokenKind::Command {
+            let command = token_text(source, token);
+            if command == "\\csname" {
+                if !first_seen {
+                    first_seen = true;
+                    first_conditional = false;
+                }
+                last_conditional = false;
+                if literal_csname_control(source, token.span.end) == Some("\\fi") {
+                    open -= 1;
+                }
+                index += 1;
+                continue;
+            }
+            let logical = extended_command_name(source, token).unwrap_or(command);
+            let logical_end = token.span.start + logical.len();
+            if matches!(command, "\\fi" | "\\else" | "\\or") {
+                if !first_seen {
+                    first_seen = true;
+                    first_conditional = false;
+                }
+                last_conditional = false;
+                if command == "\\fi" {
+                    open -= 1;
+                }
+                index += 1;
+                continue;
+            }
+            let conditional = (command.starts_with("\\if") || logical.starts_with("\\if"))
+                && !is_non_conditional_if_macro(command)
+                && !is_non_conditional_if_macro(logical);
+            if !first_seen {
+                first_seen = true;
+                first_conditional = conditional;
+            }
+            last_conditional = conditional;
+            if conditional {
+                open += 1;
+            }
+            index += 1;
+            while index < body_close && tokens[index].span.start < logical_end {
+                index += 1;
+            }
+            continue;
+        }
+        if !first_seen {
+            first_seen = true;
+            first_conditional = false;
+        }
+        last_conditional = false;
+        index += 1;
+    }
+    open > 0 && (first_conditional || last_conditional)
+}
+
+// A conditional token immediately before `}` is a template operand, such as a
+// key-value handler switch, rather than a live branch opener.
+fn conditional_provider_target(
+    tokens: &[Token],
+    source: &str,
+    mates: &DelimiterMates,
+    i: usize,
+    command: &str,
+    extended: Option<&str>,
+) -> Option<usize> {
+    let (target, body_open) =
+        definition_target_and_body(tokens, source, mates, i, command, extended)?;
+    let target_token = tokens[target];
+    let raw = token_text(source, target_token);
+    let logical = extended_command_name(source, target_token).unwrap_or(raw);
+    if !(raw.starts_with("\\if") || logical.starts_with("\\if"))
+        || is_non_conditional_if_macro(raw)
+        || is_non_conditional_if_macro(logical)
+    {
+        return None;
+    }
+    let body_close = mates.group(body_open)?;
+    body_leaves_conditional_open(tokens, source, body_open, body_close).then_some(target)
+}
+
+fn conditional_token_is_bare(tokens: &[Token], source: &str, i: usize) -> bool {
+    let token = tokens[i];
+    let end = extended_command_name(source, token)
+        .map_or(token.span.end, |name| token.span.start + name.len());
+    let next = skip_trivia(
+        tokens,
+        tokens.partition_point(|candidate| candidate.span.start < end),
+    );
+    tokens
+        .get(next)
+        .is_some_and(|token| token.kind == TokenKind::CloseBrace)
+}
+
+fn is_conditional_command(source: &str, token: Token, declared: &HashSet<String>) -> bool {
+    let command = token_text(source, token);
+    if is_known_conditional(command) || declared.contains(command) {
+        return true;
+    }
+    extended_command_name(source, token)
+        .is_some_and(|name| is_known_conditional(name) || declared.contains(name))
+}
+
+// pdfcprot defines `\ifpdftex` as a two-argument macro; two braced arguments
+// distinguish that use from the block conditional with the same spelling.
+fn is_two_group_pdftex_macro(
+    tokens: &[Token],
+    mates: &DelimiterMates,
+    i: usize,
+    command: &str,
+) -> bool {
+    if command != "\\ifpdftex" {
+        return false;
+    }
+    let first = skip_trivia(tokens, i + 1);
+    if tokens
+        .get(first)
+        .is_none_or(|token| token.kind != TokenKind::OpenBrace)
+    {
+        return false;
+    }
+    let Some(close) = mates.group(first) else {
+        return false;
+    };
+    let second = skip_trivia(tokens, close + 1);
+    tokens
+        .get(second)
+        .is_some_and(|token| token.kind == TokenKind::OpenBrace)
+        && mates.group(second).is_some()
+}
+
+fn literal_csname_control(source: &str, from: usize) -> Option<&'static str> {
+    let at = skip_source_trivia(source, from);
+    let rest = source.get(at..)?;
+    for (word, control) in [("fi", "\\fi"), ("else", "\\else"), ("or", "\\or")] {
+        if let Some(after) = rest.strip_prefix(word)
+            && after.starts_with("\\endcsname")
+        {
+            return Some(control);
+        }
+    }
+    None
+}
+
 fn collect_declared_conditionals(
     tokens: &[Token],
     source: &str,
@@ -4120,8 +4414,9 @@ fn collect_declared_conditionals(
     regions: &[VerbatimRegion],
     operands: &LetOperands,
     mates: &DelimiterMates,
-) -> HashSet<String> {
+) -> (HashSet<String>, HashSet<String>) {
     let mut declared = HashSet::new();
+    let mut aliases = HashSet::new();
     let mut kv_prefix: Option<String> = None;
     for (i, token) in tokens.iter().copied().enumerate() {
         if token.kind != TokenKind::Command {
@@ -4160,8 +4455,24 @@ fn collect_declared_conditionals(
             };
             if let Some(next) = candidate {
                 let name = token_text(source, next);
-                if name.starts_with("\\if") {
-                    declared.insert(name.to_owned());
+                let logical = extended_command_name(source, next).unwrap_or(name);
+                let target_conditional = name.starts_with("\\if") || logical.starts_with("\\if");
+                let alias_conditional = command == "\\let" && !target_conditional && {
+                    let end = extended_command_name(source, next)
+                        .map_or(next.span.end, |extended| next.span.start + extended.len());
+                    let rhs_index = skip_trivia(
+                        tokens,
+                        tokens.partition_point(|token| token.span.start < end),
+                    );
+                    tokens.get(rhs_index).is_some_and(|rhs| {
+                        rhs.kind == TokenKind::Command
+                            && is_conditional_command(source, *rhs, &declared)
+                    })
+                };
+                if target_conditional {
+                    record_conditional_name(&mut declared, source, next);
+                } else if alias_conditional {
+                    record_conditional_name(&mut aliases, source, next);
                 } else if command == "\\newif" && name == "\\csname" {
                     let mut at = next.span.end;
                     let bytes = source.as_bytes();
@@ -4178,6 +4489,30 @@ fn collect_declared_conditionals(
                         }
                     }
                 }
+            }
+        } else if command == "\\FamilyBoolKey" {
+            let mut at = skip_trivia(tokens, i + 1);
+            if tokens
+                .get(at)
+                .is_some_and(|token| token_text(source, *token) == "[")
+            {
+                let Some((_, after)) = literal_optional_argument(tokens, source, mates, at) else {
+                    continue;
+                };
+                at = skip_trivia(tokens, after);
+            }
+            let Some((_, after)) = literal_braced_argument(tokens, source, mates, at) else {
+                continue;
+            };
+            at = skip_trivia(tokens, after);
+            let Some((_, after)) = literal_braced_argument(tokens, source, mates, at) else {
+                continue;
+            };
+            at = skip_trivia(tokens, after);
+            if let Some((variable, _)) = literal_braced_argument(tokens, source, mates, at)
+                && !variable.is_empty()
+            {
+                declared.insert(raw_conditional_token(&variable));
             }
         } else if command == "\\SetupKeyvalOptions" {
             let open = skip_trivia(tokens, i + 1);
@@ -4267,9 +4602,16 @@ fn collect_declared_conditionals(
                 suffix
             };
             declared.insert(raw_conditional_token(&suffix));
+        } else if (matches!(command, "\\def" | "\\edef" | "\\gdef" | "\\xdef")
+            || LatexDeclaration::parse(command).is_some_and(|declaration| declaration.is_command())
+            || extended.is_some_and(expl3_code_definition))
+            && let Some(target) =
+                conditional_provider_target(tokens, source, mates, i, command, extended)
+        {
+            record_conditional_name(&mut declared, source, tokens[target]);
         }
     }
-    declared
+    (declared, aliases)
 }
 
 fn is_non_conditional_if_macro(command: &str) -> bool {
@@ -4458,7 +4800,12 @@ impl ConditionalContext<'_> {
             if (protected && !expanded && !csname_in_opaque) || token.kind != TokenKind::Command {
                 continue;
             }
-            let command = token_text(source, token);
+            let raw_command = token_text(source, token);
+            let command = if raw_command == "\\csname" {
+                literal_csname_control(source, token.span.end).unwrap_or(raw_command)
+            } else {
+                raw_command
+            };
             let extended = extended_command_name(source, token);
             let previous_is_global = significant(&tokens[..i]).next().is_some_and(|previous| {
                 previous.kind == TokenKind::Command
@@ -4562,6 +4909,9 @@ impl ConditionalContext<'_> {
                 if let Some(end) = skip_one_argument(tokens, mates, next) {
                     skip_until = Some(end);
                 }
+                continue;
+            }
+            if is_two_group_pdftex_macro(tokens, mates, i, command) {
                 continue;
             }
             if command == "\\loop" {
@@ -4694,7 +5044,10 @@ impl ConditionalContext<'_> {
                 }
                 continue;
             }
-            if is_known_conditional(command) || declared.contains(command) {
+            if is_conditional_command(source, token, declared) {
+                if conditional_token_is_bare(tokens, source, i) {
+                    continue;
+                }
                 let kind = if command == "\\ifcase" {
                     ConditionalKind::IfCase
                 } else {
@@ -4742,10 +5095,10 @@ impl ConditionalContext<'_> {
             if allow_unknown && command.starts_with("\\if") && !is_non_conditional_if_macro(command)
             {
                 let next = skip_trivia(tokens, i + 1);
-                let next_is_brace = tokens
-                    .get(next)
-                    .is_some_and(|token| token.kind == TokenKind::OpenBrace);
-                if !next_is_brace {
+                let next_is_argument = tokens.get(next).is_some_and(|token| {
+                    token.kind == TokenKind::OpenBrace || token_text(source, *token) == "["
+                });
+                if !next_is_argument {
                     stack.push(ConditionalFrame {
                         opener: i,
                         kind: ConditionalKind::If,
@@ -4775,7 +5128,7 @@ impl ConditionalContext<'_> {
         if strict_commands.is_empty() {
             return ConditionalAnalysis::empty(0);
         }
-        let declared = collect_declared_conditionals(
+        let (declared, aliases) = collect_declared_conditionals(
             self.tokens,
             self.source,
             self.opaque,
@@ -4784,12 +5137,17 @@ impl ConditionalContext<'_> {
             self.operands,
             self.mates,
         );
-        let mut analysis = if let Some(analysis) = self.scan(&declared, strict_commands, false) {
-            analysis
-        } else {
-            self.scan(&declared, strict_commands, true)
-                .unwrap_or_else(|| ConditionalAnalysis::empty(strict_commands.len()))
+        let scan_scope = |scope: &HashSet<String>| {
+            self.scan(scope, strict_commands, false)
+                .or_else(|| self.scan(scope, strict_commands, true))
         };
+        let mut analysis = if aliases.is_empty() {
+            scan_scope(&declared)
+        } else {
+            let full: HashSet<String> = declared.union(&aliases).cloned().collect();
+            scan_scope(&full).or_else(|| scan_scope(&declared))
+        }
+        .unwrap_or_else(|| ConditionalAnalysis::empty(strict_commands.len()));
         self.apply_body_conditionals(&declared, strict_commands, &mut analysis);
         analysis
     }
@@ -4922,7 +5280,12 @@ impl ConditionalContext<'_> {
             if protected || token.kind != TokenKind::Command {
                 continue;
             }
-            let command = token_text(source, token);
+            let raw_command = token_text(source, token);
+            let command = if raw_command == "\\csname" {
+                literal_csname_control(source, token.span.end).unwrap_or(raw_command)
+            } else {
+                raw_command
+            };
             if command == "\\else" {
                 if let Some(frame) = frames.last_mut() {
                     if frame.3 {
@@ -4955,6 +5318,9 @@ impl ConditionalContext<'_> {
                 if frames.pop().is_none() {
                     valid = false;
                 }
+                continue;
+            }
+            if is_two_group_pdftex_macro(tokens, mates, i, command) {
                 continue;
             }
             if command == "\\loop" {
@@ -5011,7 +5377,10 @@ impl ConditionalContext<'_> {
                 }
                 continue;
             }
-            if is_known_conditional(command) || declared.contains(command) {
+            if is_conditional_command(source, token, declared) {
+                if conditional_token_is_bare(tokens, source, i) {
+                    continue;
+                }
                 let kind = if command == "\\ifcase" {
                     ConditionalKind::IfCase
                 } else {

@@ -206,7 +206,7 @@ citation diagnostics, and compiler messages unchanged.
 | `L0003` | A category change makes later source structure approximate. |
 | `L0010` | A label has multiple definitions. |
 | `L0011` | A reference has no known label. |
-| `L0012` | A scope repeats a command name with `\newcommand`, `\NewDocumentCommand`, `\NewExpandableDocumentCommand`, or either `\DeclareMathOperator` form. Definitions in mutually exclusive raw conditional branches, including balanced conditionals inside a delayed macro or environment body, or in different `\IncludeInRelease` blocks of the same module are not duplicates. A `\WithSuffix` definition names a distinct literal suffix variant. |
+| `L0012` | A scope repeats a command name with `\newcommand`, `\NewDocumentCommand`, `\NewExpandableDocumentCommand`, or either `\DeclareMathOperator` form. Definitions in mutually exclusive raw conditional branches, including balanced conditionals inside a delayed macro or environment body, local conditional aliases and helper switches, or in different `\IncludeInRelease` blocks of the same module are not duplicates. A `\WithSuffix` definition names a distinct literal suffix variant. |
 | `L0015` | A package command appears outside the preamble. |
 | `L0016` | A later load requests a new option for a package that rejects it. |
 | `L0017` | The document explicitly loads `biblatex` and an incompatible package. |
@@ -476,9 +476,14 @@ literal definitions. Duplicate-command warnings distinguish definitions in
 different branches of a raw conditional when its structure is balanced,
 including literal `\if...\else...\fi` and `\ifcase...\or...\fi` forms,
 `\newif` and
-`\let` declarations (including braced and wrapper `\newif` forms),
+`\let` declarations (including braced and wrapper `\newif` forms, extended
+alias names, and aliases of another conditional),
 `\define@boolkey`, `\DeclareBoolOption` with a literal `\SetupKeyvalOptions`
-prefix, `\csname if...\endcsname`, `\expandafter`-prefixed conditionals,
+prefix, `\FamilyBoolKey`, literal `\def`, LaTeX declaration, and expl3 helper
+definitions whose replacement leaves a conditional opener active,
+`\csname if...\endcsname`, literal `\csname fi\endcsname`,
+`\csname else\endcsname`, and `\csname or\endcsname` conditional
+delimiters, `\expandafter`-prefixed conditionals,
 `\csname...\endcsname` conditional operands, and `\loop...\repeat` loops.
 First test or name arguments of non-conditional `\ifthenelse` and `\ifundef`
 forms, and conditional names declared through `\@ifdefinable`, are not live
@@ -497,9 +502,16 @@ that reaches a literal `\endinput` (including `\expandafter`-prefixed forms)
 ends input, so source after `\fi` belongs to the alternate path and does not
 collide with definitions in the ended branch. Nested or brace-wrapped
 `\endinput`, or `\endinput` in both branches, keeps the conservative warning.
-A balanced fallback recognizes other unknown
-`\if...` conditionals conservatively; unbalanced conditional structure keeps
-the warnings. Delayed macro, environment, and other protected body spans track
+A two-argument `\ifpdftex{...}{...}` macro, unknown conditionals followed by a
+brace or bracket argument, a bare conditional token directly before a closing
+brace in a template argument, and comment-carried conditional tokens in a raw
+file stay outside block-conditioning recovery. A balanced fallback recognizes
+other unknown `\if...` conditionals conservatively; unbalanced conditional
+structure keeps the warnings. etoolbox computed-name definitions such as
+`\csdef` keep parameter text and replacement bodies as templates, and expl3
+variable declarations or alias commands such as `\tl_new:N` and
+`\cs_new_eq:NN` do not hide a following definition. Delayed macro,
+environment, and other protected body spans track
 their own balanced raw conditionals for duplicate-command suppression without
 exposing those branches to surrounding source; branches from an outer body do
 not leak into a nested protected body, and malformed, unknown, or opaque

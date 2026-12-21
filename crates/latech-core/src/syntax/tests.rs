@@ -559,3 +559,37 @@ fn randomized_edits_match_fresh_syntax() {
         }
     }
 }
+
+#[test]
+fn edits_around_conditional_declarations_and_providers_refresh_duplicates() {
+    for source in [
+        "\\let\\ettl@ifdefined\\ifdefined\n\\ettl@ifdefined\\pdfmatch\n\\newcommand\\dup{a}\n\\else\n\\newcommand\\dup{b}\n\\fi\n",
+        "\\def\\ifcaptionlabel{\\if@tempswa}\n\\ifcaptionlabel\n\\newcommand\\dup{a}\n\\else\n\\newcommand\\dup{b}\n\\fi\n",
+        "\\FamilyBoolKey{MUC}{headline}{MUC@headline}\n\\ifMUC@headline\n\\newcommand\\dup{a}\n\\else\n\\newcommand\\dup{b}\n\\fi\n",
+        "\\newif\\ifrecthy@versiongreater\n\\cs_new_protected:Npn \\ifRecthyVersionGreater #1 #2 {\n  \\ifnum #1 > #2\\relax\n    \\recthy@versiongreatertrue\n  \\else\n    \\recthy@versiongreaterfalse\n  \\fi\n  \\ifrecthy@versiongreater\n}\n\\ifRecthyVersionGreater{4}{0}\n\\newcommand\\dup{a}\n\\else\n\\newcommand\\dup{b}\n\\fi\n",
+        "\\long\\csdef{helper}#1\\fi#2{\\fi#1}\n\\ifdefined\\flag\n\\newcommand\\dup{a}\n\\else\n\\newcommand\\dup{b}\n\\fi\n",
+        "\\SetupKeyvalOptions{family=demo,prefix=demo@}\n\\DeclareBoolOption{flag}\n\\ifdemo@flag\n\\tl_new:N \\g_demo_tl\n\\NewDocumentCommand\\SetAuthors{m}{a}\n\\else\n\\NewDocumentCommand\\SetAuthors{m}{b}\n\\fi\n",
+    ] {
+        let mut snapshot = super::SyntaxSnapshot::new(source.into());
+        for text in [
+            source.to_owned(),
+            source.replace("\\ifdefined", "\\ifx"),
+            source.replace("\\if@tempswa", "\\relax"),
+            source.replace("\\else", ""),
+            source.replace("\\fi", ""),
+            source.replace("headline", "other"),
+            source.replace("MUC@", "OTHER@"),
+            source.replace("recthy", "other"),
+            source.replace("{4}{0}", "{5}{1}"),
+            source.replace("\\csdef", "\\def"),
+            source.replace("\\tl_new:N", "\\tl_set:Nn"),
+            source.replace("dup", "dup@more"),
+            source.replace("{a}", "{long}"),
+            source.replace('\n', "\r\n"),
+            format!("{source}% trailing\n"),
+        ] {
+            check_snapshot(&mut snapshot, &text);
+            check_snapshot(&mut snapshot, source);
+        }
+    }
+}

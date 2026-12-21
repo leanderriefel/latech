@@ -837,3 +837,74 @@ fn filecontents_environments_stay_opaque_verbatim_regions() {
         );
     }
 }
+
+#[test]
+fn local_conditional_declarations_suppress_exclusive_branches() {
+    for source in [
+        "\\let\\ettl@ifdefined\\ifdefined\n\\ettl@ifdefined\\pdfmatch\n\\newcommand\\ifOneChar{a}\n\\else\n\\newcommand\\ifOneChar{b}\n\\fi\n",
+        "\\def\\ifcaptionlabel{\\if@tempswa}\n\\ifcaptionlabel\n\\newcommand\\dup{a}\n\\else\n\\newcommand\\dup{b}\n\\fi\n",
+        "\\newcommand*\\ifcaptionwidth{\\ifdim\\captionwidth>\\z@}\n\\ifcaptionwidth\n\\newcommand\\dup{a}\n\\else\n\\newcommand\\dup{b}\n\\fi\n",
+        "\\newif\\ifrecthy@versiongreater\n\\cs_new_protected:Npn \\ifRecthyVersionGreater #1 #2 {\n  \\ifnum #1 > #2\\relax\n    \\recthy@versiongreatertrue\n  \\else\n    \\recthy@versiongreaterfalse\n  \\fi\n  \\ifrecthy@versiongreater\n}\n\\ifRecthyVersionGreater{4}{0}\n\\newcommand\\dup{a}\n\\else\n\\newcommand\\dup{b}\n\\fi\n",
+        "\\FamilyBoolKey{MUC}{headline}{MUC@headline}\n\\ifMUC@headline\n\\newcommand\\dup{a}\n\\else\n\\newcommand\\dup{b}\n\\fi\n",
+    ] {
+        let tree = parse(source);
+        assert!(
+            tree.diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.code != "L0012"),
+            "{source:?}: {:?}",
+            tree.diagnostics
+        );
+        assert_lossless(source);
+    }
+
+    let source = "\\newcommand{\\ifnotdefaultstatus}[3]{\\ifglsentryexists{#1}{#2}{#3}}\n\\newcommand\\dup{a}\n\\newcommand\\dup{b}\n";
+    assert_eq!(duplicate_command_names(source), ["\\dup"]);
+    assert_lossless(source);
+}
+
+#[test]
+fn conditional_recovery_keeps_template_operands_out_of_branch_structure() {
+    for source in [
+        "\\lst@Key{wide}f[t]{\\lstKV@SetIf{#1}\\if@SX@wide}\n\\ifdefined\\flag\n\\newcommand\\dup{a}\n\\else\n\\newcommand\\dup{b}\n\\fi\n",
+        "\\ifpdftex{}{%\n  \\ClassError{x}{y}{z}%\n}\n\\newif\\ifflag\n\\ifflag\n\\newcommand\\dup{a}\n\\else\n\\newcommand\\dup{b}\n\\fi\n",
+        "\\newif\\ifflag\n\\ifflag\n\\newcommand\\dup{a}\n\\else\n\\newcommand\\dup{b}\n\\fi\n\\foo{\\iftensor@bold\\else x\\fi}\n\\ifoot[head]{body}\n",
+        "\\ifdefined\\outer\n  \\ifdefined\\inner\n    \\newcommand\\dup{a}\n  \\else\n    \\newcommand\\dup{b}\n  \\csname fi\\endcsname\n  \\csname iffalse\\relax\\endcsname\n  \\fi\n\\fi\n",
+    ] {
+        let tree = parse(source);
+        assert!(
+            tree.diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.code != "L0012"),
+            "{source:?}: {:?}",
+            tree.diagnostics
+        );
+        assert_lossless(source);
+    }
+
+    let source = "\\lst@Key{wide}f[t]{\\lstKV@SetIf{#1}\\if@SX@wide}\n\\newcommand\\same{a}\n\\newcommand\\same{b}\n";
+    assert_eq!(duplicate_command_names(source), ["\\same"]);
+    assert_lossless(source);
+}
+
+#[test]
+fn computed_definition_parameters_and_expl3_declarations_keep_symbols_visible() {
+    for source in [
+        "\\long\\csdef{helper}#1\\fi#2{\\fi#1}\n\\ifdefined\\flag\n\\newcommand\\dup{a}\n\\else\n\\newcommand\\dup{b}\n\\fi\n",
+        "\\SetupKeyvalOptions{family=demo,prefix=demo@}\n\\DeclareBoolOption{flag}\n\\ifdemo@flag\n\\tl_new:N \\g_demo_formatted_tl\n\\NewDocumentCommand\\SetAuthors{m}{a}\n\\else\n\\NewDocumentCommand\\SetAuthors{m}{b}\n\\fi\n",
+    ] {
+        let tree = parse(source);
+        assert!(
+            tree.diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.code != "L0012"),
+            "{source:?}: {:?}",
+            tree.diagnostics
+        );
+        assert_lossless(source);
+    }
+
+    let source = "\\cs_new_eq:NN \\alias\\original\n\\newcommand\\same{a}\n\\newcommand\\same{b}\n";
+    assert_eq!(duplicate_command_names(source), ["\\same"]);
+    assert_lossless(source);
+}
