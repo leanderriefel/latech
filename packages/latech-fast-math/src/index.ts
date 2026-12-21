@@ -2655,9 +2655,8 @@ function macroTokens(source: string, trackUrls = true): MacroToken[] {
       end++;
       let newline = false;
       while (end < length) {
-        const c = source.charCodeAt(end);
-        if (c === Code.LineFeed || c === Code.CarriageReturn) {
-          end += c === Code.CarriageReturn && source.charCodeAt(end + 1) === Code.LineFeed ? 2 : 1;
+        if (source.charCodeAt(end) === Code.LineFeed) {
+          end++;
           newline = true;
           break;
         }
@@ -3007,12 +3006,11 @@ class MacroExpander {
     for (const token of forward) {
       if (inComment) {
         if (token.comment !== undefined) continue;
-        const raw = token.rawWhitespace;
-        if (raw !== undefined) {
-          const match = /\r\n|\r|\n/.exec(raw);
+        if (token.rawWhitespace !== undefined) {
+          const match = /\n/.exec(token.rawWhitespace);
           if (match === null) continue;
           inComment = false;
-          const rest = raw.slice(match.index + match[0].length);
+          const rest = token.rawWhitespace.slice(match.index + 1);
           if (rest.length > 0) {
             output.push({ ...token, text: " ", rawWhitespace: rest });
           }
@@ -5135,11 +5133,8 @@ function katexTokenAt(source: string, position: number): KaTeXToken | undefined 
       p++;
       while (p < length) {
         const next = source.charCodeAt(p);
-        if (next === Code.LineFeed || next === Code.CarriageReturn) {
-          p += next === Code.CarriageReturn && source.charCodeAt(p + 1) === Code.LineFeed ? 2 : 1;
-          break;
-        }
         p++;
+        if (next === Code.LineFeed) break;
       }
       continue;
     }
@@ -5479,7 +5474,7 @@ class Parser {
     const { source } = this;
     while (this.position < source.length) {
       const code = source.charCodeAt(this.position);
-      if (code === Code.LineFeed || code === Code.CarriageReturn) break;
+      if (code === Code.LineFeed) break;
       this.position++;
     }
   }
@@ -6236,11 +6231,10 @@ class Parser {
             p++;
             while (p < length) {
               const next = source.charCodeAt(p);
-              if (next === Code.LineFeed || next === Code.CarriageReturn) break;
+              if (next === Code.LineFeed) break;
               p++;
             }
-            if (source.charCodeAt(p) === Code.CarriageReturn && source.charCodeAt(p + 1) === Code.LineFeed) p += 2;
-            else if (source.charCodeAt(p) === Code.CarriageReturn || source.charCodeAt(p) === Code.LineFeed) p++;
+            if (source.charCodeAt(p) === Code.LineFeed) p++;
           }
           const nextCode = source.charCodeAt(p);
           const nextReplacement = subKind ? unicodeSubScripts[nextCode] : unicodeSuperScripts[nextCode];
@@ -6939,16 +6933,10 @@ class Parser {
         this.position++;
         while (this.position < source.length) {
           const current = source.charCodeAt(this.position);
-          if (current === Code.LineFeed || current === Code.CarriageReturn) break;
+          if (current === Code.LineFeed) break;
           this.position++;
         }
-        if (source.charCodeAt(this.position) === Code.CarriageReturn &&
-          source.charCodeAt(this.position + 1) === Code.LineFeed) {
-          this.position += 2;
-        } else if (source.charCodeAt(this.position) === Code.CarriageReturn ||
-          source.charCodeAt(this.position) === Code.LineFeed) {
-          this.position++;
-        }
+        if (source.charCodeAt(this.position) === Code.LineFeed) this.position++;
         code = source.charCodeAt(this.position);
       }
       if (isSpace(code)) throw new ParseError("Expected a math argument", this.position);
@@ -7127,7 +7115,7 @@ class Parser {
         this.position++;
         while (this.position < source.length) {
           const next = source.charCodeAt(this.position);
-          if (next === Code.LineFeed || next === Code.CarriageReturn) break;
+          if (next === Code.LineFeed) break;
           this.position++;
         }
         continue;
@@ -7409,12 +7397,7 @@ class Parser {
       }
       if (code === Code.Percent) {
         position++;
-        while (position < length) {
-          const current = source.charCodeAt(position);
-          if (current === Code.LineFeed || current === Code.CarriageReturn) {
-            if (current === Code.CarriageReturn && source.charCodeAt(position + 1) === Code.LineFeed) position++;
-            break;
-          }
+        while (position < length && source.charCodeAt(position) !== Code.LineFeed) {
           position++;
         }
         continue;
@@ -7444,10 +7427,7 @@ class Parser {
           position++;
           while (position < end) {
             const current = source.charCodeAt(position);
-            if (current === Code.LineFeed || current === Code.CarriageReturn) {
-              if (current === Code.CarriageReturn && source.charCodeAt(position + 1) === Code.LineFeed) {
-                position++;
-              }
+            if (current === Code.LineFeed) {
               position++;
               break;
             }
@@ -7539,17 +7519,10 @@ class Parser {
       if (isSpace(code)) return { kind: "other" };
       if (code === Code.Percent) {
         position++;
-        while (position < end) {
-          const current = source.charCodeAt(position);
-          if (current === Code.LineFeed || current === Code.CarriageReturn) {
-            if (current === Code.CarriageReturn && source.charCodeAt(position + 1) === Code.LineFeed) {
-              position++;
-            }
-            position++;
-            break;
-          }
+        while (position < end && source.charCodeAt(position) !== Code.LineFeed) {
           position++;
         }
+        if (position < end) position++;
         continue;
       }
       if (code === Code.Backslash) {
@@ -7636,14 +7609,8 @@ class Parser {
       const code = source.charCodeAt(p);
       if (code === Code.Percent) {
         p++;
-        while (p < length) {
-          const current = source.charCodeAt(p);
-          if (current === Code.LineFeed || current === Code.CarriageReturn) {
-            p += current === Code.CarriageReturn && source.charCodeAt(p + 1) === Code.LineFeed ? 2 : 1;
-            break;
-          }
-          p++;
-        }
+        while (p < length && source.charCodeAt(p) !== Code.LineFeed) p++;
+        if (p < length) p++;
         continue;
       }
       if (isSpace(code)) {
@@ -7927,7 +7894,7 @@ class Parser {
         const commentStart = this.position;
         while (this.position < source.length) {
           const current = source.charCodeAt(this.position);
-          if (current === Code.LineFeed || current === Code.CarriageReturn) break;
+          if (current === Code.LineFeed) break;
           this.position++;
         }
         content += source.slice(commentStart, this.position);
@@ -8285,7 +8252,6 @@ class Parser {
         name += source.slice(segment, position);
         this.position = position + 1;
         this.skipComment();
-        if (source.charCodeAt(this.position) === Code.CarriageReturn) this.position++;
         if (source.charCodeAt(this.position) === Code.LineFeed) this.position++;
         position = this.position;
         segment = position;
@@ -8614,11 +8580,7 @@ class Parser {
         pos++;
       } else if (code === Code.Percent) {
         pos++;
-        while (pos < length) {
-          const c = source.charCodeAt(pos);
-          if (c === Code.LineFeed || c === Code.CarriageReturn) break;
-          pos++;
-        }
+        while (pos < length && source.charCodeAt(pos) !== Code.LineFeed) pos++;
       } else {
         break;
       }
@@ -8657,11 +8619,7 @@ class Parser {
       const code = source.charCodeAt(pos);
       if (code === Code.Percent) {
         pos++;
-        while (pos < length) {
-          const c = source.charCodeAt(pos);
-          if (c === Code.LineFeed || c === Code.CarriageReturn) break;
-          pos++;
-        }
+        while (pos < length && source.charCodeAt(pos) !== Code.LineFeed) pos++;
         continue;
       }
       if (code === Code.Backslash) {
@@ -8715,12 +8673,7 @@ class Parser {
       if (code === Code.Percent) {
         name += source.slice(segment, pos);
         pos++;
-        while (pos < length) {
-          const c = source.charCodeAt(pos);
-          if (c === Code.LineFeed || c === Code.CarriageReturn) break;
-          pos++;
-        }
-        if (source.charCodeAt(pos) === Code.CarriageReturn) pos++;
+        while (pos < length && source.charCodeAt(pos) !== Code.LineFeed) pos++;
         if (source.charCodeAt(pos) === Code.LineFeed) pos++;
         segment = pos;
         continue;
@@ -8741,11 +8694,7 @@ class Parser {
       const code = source.charCodeAt(pos);
       if (code === Code.Percent) {
         pos++;
-        while (pos < length) {
-          const c = source.charCodeAt(pos);
-          if (c === Code.LineFeed || c === Code.CarriageReturn) break;
-          pos++;
-        }
+        while (pos < length && source.charCodeAt(pos) !== Code.LineFeed) pos++;
         continue;
       }
       if (code === Code.Backslash) {
@@ -9036,7 +8985,6 @@ class Parser {
       code = this.source.charCodeAt(++this.position);
       while (code === Code.Percent) {
         this.skipComment();
-        if (this.source.charCodeAt(this.position) === Code.CarriageReturn) this.position++;
         if (this.source.charCodeAt(this.position) === Code.LineFeed) this.position++;
         code = this.source.charCodeAt(this.position);
       }
@@ -9255,13 +9203,7 @@ class Parser {
     while (option === Code.Percent) {
       this.position++;
       this.skipComment();
-      const newline = source.charCodeAt(this.position);
-      if (newline === Code.CarriageReturn) {
-        this.position++;
-        if (source.charCodeAt(this.position) === Code.LineFeed) this.position++;
-      } else if (newline === Code.LineFeed) {
-        this.position++;
-      }
+      if (source.charCodeAt(this.position) === Code.LineFeed) this.position++;
       option = source.charCodeAt(this.position);
     }
     return option;
@@ -9399,12 +9341,7 @@ class Parser {
   private skipTextComment(): void {
     const { source } = this;
     this.skipComment();
-    const newline = source.charCodeAt(this.position);
-    if (newline === Code.CarriageReturn && source.charCodeAt(this.position + 1) === Code.LineFeed) {
-      this.position += 2;
-    } else if (newline === Code.LineFeed || newline === Code.CarriageReturn) {
-      this.position++;
-    }
+    if (source.charCodeAt(this.position) === Code.LineFeed) this.position++;
   }
 
   private readTextAccentItems(depth: number, state: TextState, name: string): TextParseResult {
@@ -9739,12 +9676,7 @@ class Parser {
         items.push({ kind: "text", text: "&#160;", variant: "" });
       } else if (code === Code.Percent) {
         this.skipComment();
-        const newline = source.charCodeAt(this.position);
-        if (newline === Code.CarriageReturn && source.charCodeAt(this.position + 1) === Code.LineFeed) {
-          this.position += 2;
-        } else if (newline === Code.LineFeed || newline === Code.CarriageReturn) {
-          this.position++;
-        }
+        if (source.charCodeAt(this.position) === Code.LineFeed) this.position++;
       } else if (code === Code.Backslash) {
         const name = this.readControlName();
         if (name === "relax" && (this.genfracStyleParsing || this.preExpanded)) {
@@ -10154,7 +10086,7 @@ class Parser {
       if (code === Code.Percent) {
         while (position < source.length) {
           const c = source.charCodeAt(position);
-          if (c === Code.LineFeed || c === Code.CarriageReturn) break;
+          if (c === Code.LineFeed) break;
           position++;
         }
         continue;
@@ -10196,7 +10128,7 @@ class Parser {
       if (code === Code.Percent) {
         while (position < source.length) {
           const c = source.charCodeAt(position);
-          if (c === Code.LineFeed || c === Code.CarriageReturn) break;
+          if (c === Code.LineFeed) break;
           position++;
         }
         continue;
@@ -10443,12 +10375,7 @@ class Parser {
       }
       if (comments && code === Code.Percent) {
         this.skipComment();
-        const newline = source.charCodeAt(this.position);
-        if (newline === Code.CarriageReturn && source.charCodeAt(this.position + 1) === Code.LineFeed) {
-          this.position += 2;
-        } else if (newline === Code.LineFeed || newline === Code.CarriageReturn) {
-          this.position++;
-        }
+        if (source.charCodeAt(this.position) === Code.LineFeed) this.position++;
         continue;
       }
       if (code === TEXT_SPACE_MARKER_CODE) {
@@ -10660,7 +10587,7 @@ function startsWithNonCharacterFunction(rawSource: string): boolean {
       index++;
       while (index < length) {
         const next = rawSource.charCodeAt(index);
-        if (next === Code.LineFeed || next === Code.CarriageReturn) break;
+        if (next === Code.LineFeed) break;
         index++;
       }
       continue;
@@ -10696,7 +10623,7 @@ function classifyBinRelArgument(rawSource: string, markup: string): "bin" | "rel
       index++;
       while (index < length) {
         const next = rawSource.charCodeAt(index);
-        if (next === Code.LineFeed || next === Code.CarriageReturn) break;
+        if (next === Code.LineFeed) break;
         index++;
       }
       continue;

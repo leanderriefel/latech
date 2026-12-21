@@ -4437,6 +4437,35 @@ expectMath(String.raw`\def\b{2em}\def\a{1ptx}\genfrac{(}{)}\a\b{0}{a}{b}`,
 expectError(String.raw`\def\a{1ptx}\raisebox\a\b{x}`, "Unsupported text command \\b", 23);
 expectError(String.raw`\def\a{1ptx}\genfrac{(}{)}\a\b{0}{a}{b}`,
   "Unsupported text command \\b", 28);
+expectMath("x%c\ry", "<mi>x</mi>");
+expectMath("x%c\r\ry", "<mi>x</mi>");
+expectMath("x%c\ry\nz", "<mi>x</mi><mi>z</mi>");
+expectMath("x%c\r\ny", "<mi>x</mi><mi>y</mi>");
+expectMath("%c\ry", "");
+expectMath("x%c\r", "<mi>x</mi>");
+expectError("\\frac{x%c\ry}{2}", "Expected }", 15);
+expectMath("\\frac{x%c\r\ny}{2}",
+  "<mfrac><mrow><mi>x</mi><mi>y</mi></mrow><mrow><mn>2</mn></mrow></mfrac>");
+expectError("\\text{a%c\rb}", "Expected }", 12);
+expectMath("\\text{a%c\r\nb}", "<mtext>ab</mtext>");
+expectError("\\def\\a{1%c\ry}\\a", "Incomplete macro or argument", 15);
+expectMath("\\def\\a{1%c\r\ny}\\a", "<mn>1</mn><mi>y</mi>");
+expectError("\\def\\u#1{#1}\\u{a%c\rb}", "Incomplete macro or argument", 21);
+expectMath("\\def\\u#1{#1}\\u{a%c\r\nb}", "<mi>a</mi><mi>b</mi>");
+expectError("\\textcolor{re%c\rd}{x}", "Expected } after a color", 21);
+expectMath("\\textcolor{re%c\r\nd}{x}",
+  '<mstyle mathcolor="red"><mrow><mi>x</mi></mrow></mstyle>');
+expectError("\\kern{1%c\rem}x", "Expected } after a length", 14);
+expectMath("\\kern{1%c\r\nem}x", '<mspace width="1em"></mspace><mi>x</mi>');
+expectError("\\begin{matrix}x\\\\%c\r[2pt]y\\end{matrix}", "Expected \\end{matrix}", 38);
+expectMath("\\url{a%c\rb}",
+  '<mtext mathvariant="monospace" href="a%c b">a%c\u00a0b</mtext>', TRUST_OPTIONS);
+expectMath("\\url{a%c\r\nb}",
+  '<mtext mathvariant="monospace" href="a%c b">a%c\u00a0b</mtext>', TRUST_OPTIONS);
+expectError("\\frac{\\url{a%c\rb}}{2}", "Expected } after a URL", 21, TRUST_OPTIONS);
+expectMath("\\frac{\\url{a%c\r\nb}}{2}",
+  '<mfrac><mrow><mtext mathvariant="monospace" href="ab">ab</mtext></mrow>' +
+  "<mrow><mn>2</mn></mrow></mfrac>", TRUST_OPTIONS);
 
 const internalSymbolNames = [
   "@gvertneqq", "@lvertneqq", "@ngeqq", "@ngeqslant", "@nleqq", "@nleqslant",
@@ -10131,6 +10160,134 @@ const macroSizeStackErrorParityCases = [];
   );
 }
 
+const carriageReturnCommentRenderParityCases = [];
+{
+  const CR = "\r";
+  const LF = "\n";
+  const bareComments = [
+    `%c${CR}${LF}`, `%c${CR}${CR}${LF}`, `%c${CR}${LF}${CR}${LF}`, `%${CR}${LF}`,
+    `% ${CR}${LF}`, `%c${CR}${LF}%d${CR}${LF}`, `%c${CR}${LF}%d${CR}${CR}${LF}`,
+  ];
+  const spaceComments = [
+    `%c${CR}${LF} `, `%c${CR}${LF}\t`, `%c${CR}${LF}  `,
+    `%c${CR}${LF} %d${CR}${LF} `, `%c${CR}${LF}%d${CR}${LF}\t`,
+  ];
+  const commonWrappers = [
+    (body) => `a${body}b`,
+    (body) => `a${body}b${CR}c`,
+    (body) => `{a${body}b}`,
+    (body) => `\\frac{a${body}b}{2}`,
+    (body) => `x^{a${body}b}`,
+    (body) => `\\sqrt{a${body}b}`,
+    (body) => `\\sqrt[3]{a${body}b}`,
+    (body) => `\\text{a${body}b}`,
+    (body) => `\\textbf{a${body}b}`,
+    (body) => `\\boxed{a${body}b}`,
+    (body) => `\\mathrm{a${body}b}`,
+    (body) => `\\operatorname{a${body}b}`,
+    (body) => `\\raisebox{2pt}{a${body}b}`,
+    (body) => `\\begin{matrix}a${body}b&c\\end{matrix}`,
+    (body) => `\\left(a${body}b\\right)`,
+    (body) => `\\overline{a${body}b}`,
+    (body) => `\\url{a${body}b}`,
+    (body) => `\\href{a${body}b}{x}`,
+    (body) => `\\text{\\url{a${body}b}}`,
+    (body) => `\\frac{\\url{a${body}b}}{2}`,
+    (body) => `\\def\\u#1{#1}\\u{a${body}b}`,
+    (body) => `\\def\\u{a}${body}\\u`,
+  ];
+  const spaceWrappers = [
+    (body) => `a${body}b`,
+    (body) => `{a${body}b}`,
+    (body) => `\\frac{a${body}b}{2}`,
+    (body) => `x^{a${body}b}`,
+    (body) => `\\sqrt{a${body}b}`,
+    (body) => `\\text{a${body}b}`,
+    (body) => `\\textbf{a${body}b}`,
+    (body) => `\\boxed{a${body}b}`,
+    (body) => `\\mathrm{a${body}b}`,
+    (body) => `\\operatorname{a${body}b}`,
+    (body) => `\\raisebox{2pt}{a${body}b}`,
+    (body) => `\\begin{matrix}a${body}b&c\\end{matrix}`,
+    (body) => `\\left(a${body}b\\right)`,
+    (body) => `\\overline{a${body}b}`,
+    (body) => `\\url{a${body}b}`,
+    (body) => `\\href{a${body}b}{x}`,
+    (body) => `\\text{\\url{a${body}b}}`,
+    (body) => `\\frac{\\url{a${body}b}}{2}`,
+    (body) => `\\def\\u#1{#1}\\u{a${body}b}`,
+    (body) => `\\def\\u{a}${body}\\u`,
+  ];
+  for (const comment of bareComments) {
+    for (const wrap of commonWrappers) carriageReturnCommentRenderParityCases.push(wrap(comment));
+  }
+  for (const comment of spaceComments) {
+    for (const wrap of spaceWrappers) carriageReturnCommentRenderParityCases.push(wrap(comment));
+  }
+  for (const comment of bareComments) {
+    carriageReturnCommentRenderParityCases.push(
+      `\\frac{1${comment}}{2}`, `\\frac{1}{${comment}2}`, `\\sqrt{${comment}x}`,
+      `\\sqrt[3]{${comment}x}`, `\\text{${comment}x}`, `\\textbf{${comment}x}`,
+      `\\boxed{${comment}x}`, `\\mathrm{${comment}x}`, `\\operatorname{${comment}x}`,
+      `\\kern{1${comment}em}x`, `\\hspace{1${comment}em}x`,
+      `\\raisebox{${comment}1pt}{x}`, `\\rule{${comment}1pt}{1pt}x`,
+      `\\rule{1pt}{${comment}1pt}x`, `\\genfrac{(}{)}{1pt}{0}{${comment}a}{b}`,
+      `\\begin{matrix}x\\\\${comment}[2pt]y\\end{matrix}`,
+      `\\begin{matrix}${comment}x&y\\end{matrix}`, `\\left(${comment}x\\right)`,
+      `x^{${comment}2}`, `x_${comment}2`, `\\def\\a{1${comment}pt}\\kern\\a x`,
+      `\\url{${comment}a}`, `\\href{${comment}a}{x}`, `\\frac{\\url{${comment}a}}{2}`,
+      `\\text{\\url{${comment}a}}`, `\\def\\u#1{#1}\\u{${comment}x}`,
+      `\\def\\u{a${comment}b}\\u`, `\\newcommand{\\zz}[1]{#1}\\zz{${comment}x}`,
+      `\\text{a${comment}x}`, `\\text{a${comment}}`, `a${comment}`,
+    );
+  }
+  carriageReturnCommentRenderParityCases.push(
+    "\\textcolor{re%c\r\nd}{x}", "\\textcolor{re%c\r\r\nd}{x}",
+    "\\textcolor{red%c\r\n}{x}", "\\textcolor{red%c\r\r\n}{x}",
+  );
+}
+
+const carriageReturnCommentErrorParityCases = [];
+{
+  const CR = "\r";
+  const errorComments = [
+    `%c${CR}`, `%c${CR}${CR}`, `%c${CR} `, `%c${CR}\t`, `%${CR}`, `%c${CR}b`,
+  ];
+  const wrappers = [
+    (body) => `\\frac{a${body}b}{2}`,
+    (body) => `x^{a${body}b}`,
+    (body) => `\\sqrt{a${body}b}`,
+    (body) => `\\sqrt[3]{a${body}b}`,
+    (body) => `\\text{a${body}b}`,
+    (body) => `\\textbf{a${body}b}`,
+    (body) => `\\boxed{a${body}b}`,
+    (body) => `\\mathrm{a${body}b}`,
+    (body) => `\\operatorname{a${body}b}`,
+    (body) => `\\textcolor{red}{a${body}b}`,
+    (body) => `\\raisebox{2pt}{a${body}b}`,
+    (body) => `\\begin{matrix}a${body}b&c\\end{matrix}`,
+    (body) => `\\left(a${body}b\\right)`,
+    (body) => `\\overline{a${body}b}`,
+    (body) => `\\frac{\\url{a${body}b}}{2}`,
+    (body) => `\\text{\\url{a${body}b}}`,
+    (body) => `\\def\\u#1{#1}\\u{a${body}b}`,
+    (body) => `\\textcolor{re${body}d}{x}`,
+    (body) => `\\kern{1${body}em}x`,
+    (body) => `\\begin{matrix}x\\\\${body}[2pt]y\\end{matrix}`,
+  ];
+  for (const comment of errorComments) {
+    for (const wrap of wrappers) carriageReturnCommentErrorParityCases.push(wrap(comment));
+  }
+  carriageReturnCommentErrorParityCases.push(
+    "{x%c\ry}", "\\frac{x%c\ry}{2}", "\\text{a%c\rb}",
+    "\\def\\a{1%c\ry}\\a", "\\def\\a{1%c\rpt}\\kern\\a x",
+    "\\def\\u#1{#1}\\u{a%c\rb}", "\\begin{matrix}x%c\ry\\end{matrix}",
+    "\\begin{matrix}x\\\\%c\r[2pt]y\\end{matrix}",
+    "\\begin{array}{l%c\rr}x&y\\end{array}",
+    "\\textcolor{red%c\r}{x}", "\\smash[t%c\rb]{x}",
+  );
+}
+
 const urlCommentRenderParityCases = [];
 {
   const candidates = [
@@ -10324,6 +10481,7 @@ const urlPercentArgumentParityCases = [];
 
 trustedParityCases.push(...rawArgumentParityCases, ...macroBoundaryTrustedParityCases,
   ...rawUrlExpansionParityCases, ...rawUrlSpacingMacroParityCases,
+  ...carriageReturnCommentRenderParityCases,
   ...urlCommentRenderParityCases, ...urlAliasRenderParityCases,
   ...urlPercentDefinitionParityCases, ...urlPercentArgumentParityCases,
   ...trustBoundaryRenderParityCases, ...punctuationParityCases);
@@ -10366,6 +10524,7 @@ errorParityCases.push(...macroEdgeRejectionParityCases, ...rawArgumentErrorParit
   ...macroBracedSizeErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...unbracedSizeErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...macroSizeStackErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
+  ...carriageReturnCommentErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...urlCommentErrorParityCases.flatMap((source) => [[source, false], [source, true]]),
   ...urlAliasErrorParityCases.flatMap((source) => [[source, false], [source, true]]));
 displayParityCases.push(...textLigatureDisplayParityCases, ...tagInternalDisplayParityCases,

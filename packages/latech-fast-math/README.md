@@ -57,7 +57,9 @@ under [trusted commands](#trusted-urls-html-attributes-and-images).
 
 Pass the math expression itself, such as `x^2 + 1`. Use braces to group
 multiple tokens in an argument or script. Ordinary math whitespace and `%` line
-comments are ignored. A decimal literal in a math list is grouped into one
+comments are ignored. A `%` comment runs through the next line feed (LF) or the
+end of the input, so a lone carriage return does not end it, matching KaTeX's
+tokenizer. A decimal literal in a math list is grouped into one
 number. Adjacent digit runs also merge across groups, whitespace, comments,
 `\relax`, and macro-expanded argument boundaries, so `1{2}3`, `1 2`, and
 `\TextOrMath\frac12{3}` each produce one number. Empty groups, explicit
@@ -389,10 +391,11 @@ rejected before the predicate runs.
   unindexed radical. Inside an argument KaTeX scans as raw tokens, such as a
   text group, fraction numerator, indexed radical, font, operator, or
   boxed-body argument, a nested URL's `%` starts a comment through the
-  following newline and is removed before URL text is assembled. This also
-  applies after outer macro expansion, so
+  following line feed and is removed before URL text is assembled. A comment
+  with no line feed, including one followed only by carriage returns, runs to
+  the end of the input. This also applies after outer macro expansion, so
   `\def\a{\,}\text{\url{\a %c` + newline + `x}}` renders
-  `\kern+.1667em\relaxx`. A percent comment without a terminating newline in
+  `\kern+.1667em\relaxx`. A percent comment without a terminating line feed in
   such a scanned position rejects like KaTeX. A macro that expands directly to
   `\url`, `\href`, or `\includegraphics` scans its braced URL argument with
   `%` active just as the literal command does. For example,
@@ -497,8 +500,11 @@ spaces with `␣`. Inside a monospace text font such as `\texttt`, inline
 KaTeX, so `\texttt{a\verb|b c|d}` renders one `ab cd` monospace run,
 `\texttt{a\verb|<>&|b}` keeps escaped punctuation, and `\texttt{\verb||}`
 emits an empty monospace `mtext`; non-monospace text variants keep the
-separate monospace run. Text-mode comments remove the comment through its line ending
-but keep spaces that follow on the next line.
+separate monospace run. Text-mode comments remove the comment through the
+next line feed but keep spaces that follow on the next line; a lone carriage
+return does not end the comment. Percent comments throughout math, text, macro
+definitions and arguments, sizes, colors, tables, and URL scans follow the same
+LF-only rule; CRLF line endings keep the existing comment whitespace behavior.
 
 Text-mode commands nest inside any text group. Nested font commands combine
 family, weight, and shape, so `\text{a \textbf{b} c}`, `\textbf{a \textit{b} c}`,
@@ -1383,14 +1389,17 @@ KaTeX for unbraced `\raisebox` sizes and `\genfrac` thicknesses, including
 nested and trailing-token definitions such as
 `\def\a{1ptx}\raisebox\a\a{x}`, `\def\b{2em}\def\a{1ptx}\raisebox\a\b{x}`,
 `\def\a{1ptx}\genfrac{(}{)}\a\a{0}{a}{b}`, and
-`\def\a{1pt\relax}\raisebox\a\a{x}`. Adjacent macro-expanded URL commands that
-keep separate `mtext` nodes for frozen differential compatibility, URL `%`
-comments inside macro parameter arguments or before a control word in a
-pre-scanned command argument, some unbraced `\includegraphics` URL forms,
-spacing-macro expansions inside unbraced size macro bodies such as
-`\def\a{1pt\,}\raisebox\a\a{x}`, and other arbitrary expansion interactions
-beyond the documented controls remain outside the documented subset. Native
-MathML spacing and glyph metrics can vary by browser and installed math fonts.
+`\def\a{1pt\relax}\raisebox\a\a{x}`. Comments end only at a line feed, so
+carriage returns inside comments follow KaTeX across math, text, definitions,
+arguments, sizes, tables, colors, and URL scans. Adjacent macro-expanded URL
+commands that keep separate `mtext` nodes for frozen differential
+compatibility, URL `%` comments inside macro parameter arguments or before a
+control word in a pre-scanned command argument, some unbraced
+`\includegraphics` URL forms, spacing-macro expansions inside unbraced size
+macro bodies such as `\def\a{1pt\,}\raisebox\a\a{x}`, and other arbitrary
+expansion interactions beyond the documented controls remain outside the
+documented subset. Native MathML spacing and glyph metrics can vary by browser
+and installed math fonts.
 
 ## Feature checks
 
