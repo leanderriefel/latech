@@ -200,7 +200,10 @@ class RunnerContracts(unittest.TestCase):
             ("l3build-latex2e-lthooks", "base/testfiles-lthooks/github-0675.lvt", "github-0675.lvt"),
             ("l3build-latex2e-lthooks2", "base/testfiles-lthooks2/lthooks2-004.lvt", "lthooks2-004.lvt"),
             ("l3build-latex2e-ltcmd", "base/testfiles-ltcmd/ltcmd002.lvt", "ltcmd002.lvt"),
+            ("l3build-latex2e-ltcmd-xparse", "base/testfiles-ltcmd/ltcmd006.lvt", "ltcmd006.lvt"),
+            ("l3build-latex2e-ltcmd-xparse", "base/testfiles-ltcmd/ltcmd007.lvt", "ltcmd007.lvt"),
             ("l3build-latex2e-lttemplates", "base/testfiles-lttemplates/lttemplates005.lvt", "lttemplates005.lvt"),
+            ("l3build-latex2e-base-xparse", "base/testfiles/github-1022.lvt", "github-1022.lvt"),
             ("l3build-latex2e-tools", "required/tools/testfiles/github-0822.lvt", "github-0822.lvt"),
             ("l3build-latex2e-tools-search", "required/tools/testfiles-search/xr-properties-6.lvt", "xr-properties-6.lvt"),
             ("l3build-latex2e-tools-search", "required/tools/testfiles-search/tlb2563.lvt", "tlb2563.lvt"),
@@ -226,6 +229,7 @@ class RunnerContracts(unittest.TestCase):
             ("l3build-latex2e-latex-lab-footnote", "required/latex-lab/testfiles-footnote/check-declarations.lvt", "check-declarations.lvt"),
             ("l3build-latex2e-latex-lab-footnote", "required/latex-lab/testfiles-footnote/footnote-float-above.lvt", "footnote-float-above.lvt"),
             ("l3build-latex2e-latex-lab-footnote", "required/latex-lab/testfiles-footnote/footmisc-000.lvt", "footmisc-000.lvt"),
+            ("l3build-latex2e-latex-lab-footnote-xparse", "required/latex-lab/testfiles-footnote/footmisc-012-side.lvt", "footmisc-012-side.lvt"),
             ("l3build-latex2e-latex-lab-math", "required/latex-lab/testfiles-math/mathcapture-003.lvt", "mathcapture-003.lvt"),
             ("l3build-latex2e-latex-lab-math", "required/latex-lab/testfiles-math/mathcapture-015.lvt", "mathcapture-015.lvt"),
             ("l3build-latex2e-latex-lab-math", "required/latex-lab/testfiles-math/mathcapture-016.lvt", "mathcapture-016.lvt"),
@@ -268,6 +272,7 @@ class RunnerContracts(unittest.TestCase):
             ("l3build-latex2e-latex-lab-float", "required/latex-lab/testfiles-float/float-002.lvt", "float-002.lvt"),
             ("l3build-latex2e-latex-lab-float", "required/latex-lab/testfiles-float/float-003.lvt", "float-003.lvt"),
             ("l3build-latex2e-latex-lab-float", "required/latex-lab/testfiles-float/float-007-gh55.lvt", "float-007-gh55.lvt"),
+            ("l3build-latex2e-latex-lab-float-xparse", "required/latex-lab/testfiles-float/float-005-double.lvt", "float-005-double.lvt"),
             ("l3build-latex2e-latex-lab-bib", "required/latex-lab/testfiles-bib/bib-001.lvt", "bib-001.lvt"),
             ("l3build-latex2e-latex-lab-bib", "required/latex-lab/testfiles-bib/bib-003.lvt", "bib-003.lvt"),
             ("l3build-latex2e-latex-lab-minipage", "required/latex-lab/testfiles-minipage/minipage-005-footnote.lvt", "minipage-005-footnote.lvt"),
@@ -288,6 +293,14 @@ class RunnerContracts(unittest.TestCase):
                 self.assertEqual(runner.LATEX2E_SUITES[profile].review(Path(source)), runner.LATEX2E_SUITES[profile].cases[name])
         for profile, source in [
             ("l3build-latex2e-ltcmd", "base/testfiles/lttemplates001.lvt"),
+            ("l3build-latex2e-ltcmd", "base/testfiles-ltcmd/ltcmd006.lvt"),
+            ("l3build-latex2e-ltcmd-xparse", "base/testfiles-ltcmd/ltcmd002.lvt"),
+            ("l3build-latex2e-base", "base/testfiles/github-1022.lvt"),
+            ("l3build-latex2e-base-xparse", "base/testfiles/github-0415.lvt"),
+            ("l3build-latex2e-latex-lab-float", "required/latex-lab/testfiles-float/float-005-double.lvt"),
+            ("l3build-latex2e-latex-lab-float-xparse", "required/latex-lab/testfiles-float/float-001.lvt"),
+            ("l3build-latex2e-latex-lab-footnote", "required/latex-lab/testfiles-footnote/footmisc-012-side.lvt"),
+            ("l3build-latex2e-latex-lab-footnote-xparse", "required/latex-lab/testfiles-footnote/footmisc-000.lvt"),
             ("l3build-latex2e-lthooks", "base/testfiles-ltcmd/ltcmd002.lvt"),
             ("l3build-latex2e-lthooks", "base/testfiles-lthooks2/lthooks2-004.lvt"),
             ("l3build-latex2e-lthooks2", "base/testfiles-lthooks/lthooks-001.lvt"),
@@ -341,6 +354,8 @@ class RunnerContracts(unittest.TestCase):
             "l3build-latex2e-legacy": ("config-legacy.lua", "base/build.lua + build-config.lua + base/config-legacy.lua", 2, "testfiles-legacy", (("support", support_patterns), ("base/testfiles/helpers", ("*",)))),
             "l3build-latex2e-search": ("config-search.lua", "base/build.lua + build-config.lua + base/config-search.lua", 2, "testfiles-search", (("support", support_patterns),)),
             "l3build-latex2e-base-TU": ("config-TU.lua", "base/build.lua + build-config.lua + base/config-TU.lua", 2, "testfiles-TU", (("support", support_patterns), ("base/testfiles/helpers", ("*",)))),
+            "l3build-latex2e-base-xparse": (None, "base/build.lua + build-config.lua", 2, "testfiles", (("support", support_patterns), ("base/testfiles/helpers", ("*",)), runner.LATEX2E_XPARSE_TREE, runner.LATEX2E_GRAPHICS_DEF_TREE)),
+            "l3build-latex2e-ltcmd-xparse": ("config-ltcmd.lua", "base/build.lua + build-config.lua + base/config-ltcmd.lua", 1, "testfiles-ltcmd", (("support", ("*",)), runner.LATEX2E_XPARSE_TREE)),
         }
         for profile, (config, configuration, checkruns, testfiles, support) in expected.items():
             suite = runner.LATEX2E_SUITES[profile]
@@ -423,6 +438,18 @@ class RunnerContracts(unittest.TestCase):
                 "required/latex-lab", "latex2e", "testfiles-footnote", "config-footnote.lua", 2,
                 "required/latex-lab/build.lua + build-config.lua + required/latex-lab/config-footnote.lua",
                 runner.LATEXLAB_SUPPORT_TREES,
+            ),
+            "l3build-latex2e-latex-lab-footnote-xparse": (
+                "required/latex-lab", "latex2e", "testfiles-footnote", "config-footnote.lua", 2,
+                "required/latex-lab/build.lua + build-config.lua + required/latex-lab/config-footnote.lua",
+                (*runner.LATEXLAB_SUPPORT_TREES,
+                 runner.LATEX2E_XPARSE_TREE, runner.LATEX2E_GRAPHICS_DEF_TREE),
+            ),
+            "l3build-latex2e-latex-lab-float-xparse": (
+                "required/latex-lab", "latex2e", "testfiles-float", "config-float.lua", 3,
+                "required/latex-lab/build.lua + build-config.lua + required/latex-lab/config-float.lua",
+                (*runner.LATEXLAB_SUPPORT_TREES,
+                 runner.LATEX2E_XPARSE_TREE, runner.LATEX2E_GRAPHICS_DEF_TREE),
             ),
             "l3build-latex2e-latex-lab-math": (
                 "required/latex-lab", "latex2e", "testfiles-math", "config-math.lua", 2,
@@ -551,11 +578,13 @@ class RunnerContracts(unittest.TestCase):
         ))
         self.assertTrue({"amsmath.sty", "array.sty", "graphics.sty"} <= set(latexlab.generated_files))
         for profile in ("l3build-latex2e-latex-lab-footnote",
+                        "l3build-latex2e-latex-lab-footnote-xparse",
                         "l3build-latex2e-latex-lab-math",
                         "l3build-latex2e-latex-lab-block",
                         "l3build-latex2e-latex-lab-sec",
                         "l3build-latex2e-latex-lab-table-pdftex",
                         "l3build-latex2e-latex-lab-float",
+                        "l3build-latex2e-latex-lab-float-xparse",
                         "l3build-latex2e-latex-lab-bib",
                         "l3build-latex2e-latex-lab-minipage",
                         "l3build-latex2e-latex-lab-toc",
@@ -604,7 +633,7 @@ class RunnerContracts(unittest.TestCase):
                         self.assertEqual(pdf_config_trees[0].get("patterns"), ["pdftexconfig.tex"])
                         self.assertEqual(pdf_config_trees[0].get("files"), 1)
                     reviewed += 1
-        self.assertGreaterEqual(reviewed, 817)
+        self.assertGreaterEqual(reviewed, 822)
         new_latexlab_cases = {
             "required/latex-lab/testfiles/tagging-gh34.lvt": (False, ["tagging-gh34.aux"]),
             "required/latex-lab/testfiles-footnote/footnote-float-above.lvt": (False, ["footnote-float-above.aux"]),
@@ -1373,11 +1402,35 @@ class RunnerContracts(unittest.TestCase):
                                   adapter.get("managed_outputs", []),
                                   adapter["l3build"].get("compare_final_pass", False),
                                   adapter["l3build"].get("pdf_output", False)), expected)
+        new_latex2e24_cases = {
+            "base/testfiles/github-1022.lvt": (
+                True, True, ["github-1022.aux"], True, False),
+            "base/testfiles-ltcmd/ltcmd006.lvt": (
+                False, True, [], False, False),
+            "base/testfiles-ltcmd/ltcmd007.lvt": (
+                False, True, [], False, False),
+            "required/latex-lab/testfiles-float/float-005-double.lvt": (
+                True, False, ["float-005-double.aux"], True, True),
+            "required/latex-lab/testfiles-footnote/footmisc-012-side.lvt": (
+                True, False, ["footmisc-012-side.aux"], True, True),
+        }
+        for source, expected in new_latex2e24_cases.items():
+            with self.subTest(source=source):
+                adapter = adapted[source]["adapter"]
+                self.assertEqual((adapter["l3build"].get("typeset", False),
+                                  adapter["l3build"].get("diagnostics", False),
+                                  adapter.get("managed_outputs", []),
+                                  adapter["l3build"].get("compare_final_pass", False),
+                                  adapter["l3build"].get("pdf_output", False)), expected)
 
     def test_latex2e_metrics_include_amsfonts_dummy_and_euler(self):
         for directory in ("public/amsfonts/cmextra", "public/amsfonts/dummy",
                           "public/amsfonts/euler"):
             self.assertIn(directory, runner.LATEX2E_METRICS)
+        self.assertEqual(runner.LATEX2E_XPARSE_TREE,
+                         ("texmf/tex/latex/l3packages/xparse", ("*",)))
+        self.assertEqual(runner.LATEX2E_GRAPHICS_DEF_TREE,
+                         ("texmf/tex/latex/graphics-def", ("*.def",)))
 
     def test_document_tokens_cannot_be_semantic_pass(self):
         allowed = 'Space 1..2 expansion=None\nControl("par") 2..3 expansion=None\nCharacter(\'{\', BeginGroup) 3..4 expansion=None\n'

@@ -33,6 +33,8 @@ LATEX2E_METRICS = (
     "public/amsfonts/cmextra", "public/amsfonts/dummy",
     "public/amsfonts/euler", "jknappen/ec",
 )
+LATEX2E_XPARSE_TREE = ("texmf/tex/latex/l3packages/xparse", ("*",))
+LATEX2E_GRAPHICS_DEF_TREE = ("texmf/tex/latex/graphics-def", ("*.def",))
 
 
 class Latex2eCase(NamedTuple):
@@ -1367,6 +1369,37 @@ LATEX2E_SUITES = {
         config="config-toc.lua",
         support_trees=(*LATEXLAB_SUPPORT_TREES,
                        ("required/latex-lab/testfiles-toc/support", ("*",)))),
+    "l3build-latex2e-base-xparse": Latex2eSuite("base", {
+        "github-1022.lvt": Latex2eCase(
+            ("github-1022.aux",), typeset=True, diagnostics=True,
+            compare_final_pass=True),
+    }, checkruns=2, support_trees=(
+        ("support", LATEX2E_ALTERNATE_SUPPORT_PATTERNS),
+        ("base/testfiles/helpers", ("*",)),
+        LATEX2E_XPARSE_TREE, LATEX2E_GRAPHICS_DEF_TREE)),
+    "l3build-latex2e-ltcmd-xparse": Latex2eSuite("base", {
+        "ltcmd006.lvt": Latex2eCase(diagnostics=True),
+        "ltcmd007.lvt": Latex2eCase(diagnostics=True),
+    }, checkruns=1, testfiles="testfiles-ltcmd", config="config-ltcmd.lua",
+        support_trees=(("support", ("*",)), LATEX2E_XPARSE_TREE)),
+    "l3build-latex2e-latex-lab-float-xparse": Latex2eSuite(
+        "required/latex-lab", {
+            "float-005-double.lvt": Latex2eCase(
+                ("float-005-double.aux",), typeset=True,
+                compare_final_pass=True, pdf_output=True),
+        }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=3, testfiles="testfiles-float",
+        config="config-float.lua",
+        support_trees=(*LATEXLAB_SUPPORT_TREES,
+                       LATEX2E_XPARSE_TREE, LATEX2E_GRAPHICS_DEF_TREE)),
+    "l3build-latex2e-latex-lab-footnote-xparse": Latex2eSuite(
+        "required/latex-lab", {
+            "footmisc-012-side.lvt": Latex2eCase(
+                ("footmisc-012-side.aux",), typeset=True,
+                compare_final_pass=True, pdf_output=True),
+        }, LATEXLAB_DEPENDENCY_PACKAGE, checkruns=2, testfiles="testfiles-footnote",
+        config="config-footnote.lua",
+        support_trees=(*LATEXLAB_SUPPORT_TREES,
+                       LATEX2E_XPARSE_TREE, LATEX2E_GRAPHICS_DEF_TREE)),
     "l3build-testfiles": Latex2eSuite("", {
         "02-OMIT.lvt": Latex2eCase(),
     }, L3BUILD_REGRESSION_PACKAGE, upstream="l3build", checkruns=1,

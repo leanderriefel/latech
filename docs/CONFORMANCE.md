@@ -221,15 +221,15 @@ recovery from an explicit error and the five group-restoration records that
 follow it. One-pass source-format adapters cover 140 LaTeX3 macro cases,
 and package-backed one-pass adapters cover ten xparse, seven xtemplate, one
 xfp, one l3keys2e and one xcoffins case, plus three LaTeX3 backend cases.
-Reviewed LaTeX2e adapters cover 338 base cases, 31 AMSMath cases, one
-AMSMath-TU case, 111 cases in eight additional base configurations, one
-base-TU case, 52 default tools cases, eight tools-search
+Reviewed LaTeX2e adapters cover 338 base cases, one xparse-configured base
+case, 31 AMSMath cases, one AMSMath-TU case, 113 cases across nine additional
+base profiles, one base-TU case, 52 default tools cases, eight tools-search
 cases, one tools-legacy case, 19 graphics cases, one cyrillic case, one
-firstaid case and 83 latex-lab cases across twelve configurations. Six
+firstaid case and 85 latex-lab cases across fourteen profiles. Six
 l3build example cases and one l3build root test also replay
 from the pinned l3build repository. Together with the three source/protocol
-adapters above, 820 of the 1,961 upstream entries have reviewed execution
-adapters; the other 1,141 upstream entries still await adapters.
+adapters above, 825 of the 1,961 upstream entries have reviewed execution
+adapters; the other 1,136 upstream entries still await adapters.
 TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -586,11 +586,12 @@ Seven use evaluated typesetting, four review intentional diagnostic exits,
 six use `compare_final_pass`, and all eight grant only case-local managed
 outputs.
 
-Nine additional LaTeX2e base configurations record 112 more reviewed cases:
+Eleven additional LaTeX2e base profiles record 115 more reviewed cases:
 82 one-pass cases in four configurations, nine two-pass cases in
 `l3build-latex2e-lthooks2`, 20 two-pass cases in the doc, legacy, and
-search configurations, and one two-pass case in the reviewed TU configuration.
-Each profile names and stages its pinned configuration
+search configurations, one two-pass case in the reviewed TU configuration,
+one two-pass xparse-configured base case, and two one-pass xparse-configured
+ltcmd cases. Each profile names and stages its pinned configuration
 file, `testsuppdir` support set, and declared `checksuppfiles` support. The
 base, lthooks, and lthooks2 profiles stage `test2e.tex` and
 `regression-test.tex` without `regression-test.cfg`, so cases that start with
@@ -677,6 +678,15 @@ pdfTeX must complete every declared pass with the complete original normalized
   typesetting, grants its own `.aux` file, and matches the complete original
   `.tlg` under live pdfTeX and native replay. This reviews the
   pdfTeX-compatible subset; engine-specific TU cases remain inventory-only.
+- `l3build-latex2e-base-xparse` stages the pinned `l3packages/xparse` and
+  `graphics-def` support trees with the base helpers for `github-1022`. The
+  case uses evaluated typesetting, recovers an intentional diagnostic exit,
+  grants only its own `.aux` file, and compares the final pass after its
+  first pass creates that file.
+- `l3build-latex2e-ltcmd-xparse` adds the pinned `l3packages/xparse` support
+  tree to `base/config-ltcmd.lua` and `base/testfiles-ltcmd` for `ltcmd006`
+  and `ltcmd007`. Both are non-typeset diagnostic-exit replays with no
+  managed outputs and match their complete normalized baselines.
 
 The `l3build-latex2e-firstaid` adapter replays `firstaid-000` from
 `required/firstaid/testfiles` in two passes under the default pdfTeX
@@ -693,17 +703,23 @@ diagnostic exit, and compares the complete original `.tlg`.
 These reviewed protocols do not cover other configurations or the remaining
 cases in those directories.
 
-Twelve `l3build-latex2e-latex-lab` profiles replay the default
+Twelve `l3build-latex2e-latex-lab` configurations replay the default
 `required/latex-lab/build.lua` configuration and the declared
 `config-footnote.lua`, `config-math.lua`, `config-block.lua`,
 `config-sec.lua`, `config-table-pdftex.lua`, `config-float.lua`,
 `config-bib.lua`, `config-minipage.lua`, `config-toc.lua`,
-`config-OR.lua`, and `config-firstaid.lua` configurations. They extract the
+`config-OR.lua`, and `config-firstaid.lua` configurations across fourteen
+reviewed profiles. They extract the
 pinned latex-lab, amsmath, tools, and graphics DocStrip packages, stage the
 base `checksuppfiles` set with `supp-pdf.mkii` and the pinned tagpdf,
 pdfmanagement, and mwe trees, and add the declared math, bib, and toc test
-support directories. Eighty-three reviewed cases compare complete normalized
-`.tlg` transcripts across these twelve profiles. The original fifteen cases are
+support directories. Eighty-five reviewed cases compare complete normalized
+`.tlg` transcripts across these fourteen profiles. The two xparse-configured
+profiles `l3build-latex2e-latex-lab-float-xparse` and
+`l3build-latex2e-latex-lab-footnote-xparse` add the pinned xparse and
+graphics-def support trees for `float-005-double` and `footmisc-012-side`;
+both use evaluated typesetting, PDF output mode, `compare_final_pass`, and
+their own `.aux` grants. The original fifteen cases are
 `documentmetadata-support-002-language` (four passes, no managed output);
 `gh-tagging998`, `tlb-context-002`, and `gh-tagging994` (four passes,
 case-local `.aux` grants, `compare_final_pass` after the first pass creates
@@ -749,9 +765,9 @@ output-routine profile transcripts (`footmisc-005-tagging-off`, `footmisc-005`,
 and `tagging-001`) and one firstaid profile transcript (`test-amsthm-835`).
 All four use evaluated typesetting, compare the final pass after their first
 pass creates an auxiliary file, initialize both formats in PDF output mode,
-and grant only their own `.aux` file. Across all 83 reviewed cases, 80 use
-evaluated typesetting, 80 grant case-local outputs, 68 use
-`compare_final_pass` after the first pass creates those outputs, 76 initialize
+and grant only their own `.aux` file. Across all 85 reviewed cases, 82 use
+evaluated typesetting, 82 grant case-local outputs, 70 use
+`compare_final_pass` after the first pass creates those outputs, 78 initialize
 both formats in PDF output mode, and nine review intentional diagnostic exits.
 The three non-typeset cases are `documentmetadata-support-002-language`,
 `gh-tagging998`, and `tlb-context-002`; the only reviewed cases without a
@@ -759,7 +775,7 @@ managed output are `documentmetadata-support-002-language`, `new-or-001`, and
 `footmisc-000`. Both engines execute under the reviewed `max_print_line=9999`
 transcript environment.
 
-Seventy-six latex-lab cases set `pdf_output` in the catalog and initialize both
+Seventy-eight latex-lab cases set `pdf_output` in the catalog and initialize both
 formats in pdfTeX PDF mode. The runner stages the pinned
 `tex-ini-files/pdftexconfig.tex`, includes the supplied `public/pdftex` metric
 directory, builds the reference format from `\input pdftexconfig.tex` and
@@ -967,7 +983,15 @@ every declared pass and match all 10 complete normalized baselines: eight use
 evaluated typesetting, five review intentional diagnostic exits, six use
 `compare_final_pass`, and nine grant case-local managed outputs (`m3compare001`
 grants none). Three base cases use the supplied AMSFonts `dummy` and `euler`
-metrics; `github-1002` runs in PDF output mode.
+metrics; `github-1002` runs in PDF output mode. Batch 24 adds five reviewed
+cases extending base (+1), ltcmd (+2), latex-lab float (+1), and latex-lab
+footnote (+1) through xparse-configured profiles that stage the pinned
+`xparse` and `graphics-def` support trees. Live pdfTeX and the native release
+binary execute every declared pass and match all five complete normalized
+baselines: three use evaluated typesetting, three review intentional
+diagnostic exits, three use `compare_final_pass`, two initialize both formats
+in PDF output mode, and three grant case-local managed outputs (`ltcmd006`
+and `ltcmd007` grant none).
 Remaining upstream gaps include unreviewed
 pass-1/pass-2 auxiliary message differences, rerun warnings, missing Latin
 Modern metrics, wrapping differences, unsupported TeX or document features,
