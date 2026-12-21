@@ -745,6 +745,106 @@ await check("source-code-limits", async () => {
   }
 });
 
+await check("source-input-mode-assertion", async () => {
+  const engine = await createLatechMath(wasmPath);
+  try {
+    const unicode = engine.makeSourceFormat({ source: MINIMAL_INIT });
+    const classic = engine.makeSourceFormat({ source: MINIMAL_INIT, inputMode: "classic-bytes" });
+    assert.equal(unicode.inputMode, "unicode");
+    assert.equal(classic.inputMode, "classic-bytes");
+    assert.equal(engine.supportsSourceInputMode, true);
+    const compilePdf = (format, inputMode) => engine.compileSourcePdf({
+      format, source: SHIPOUT, ...(inputMode === undefined ? {} : { inputMode }),
+    });
+    const compileDvi = (format, inputMode) => engine.compileSourceDvi({
+      format, source: SHIPOUT, ...(inputMode === undefined ? {} : { inputMode }),
+    });
+    for (const [format, mode, other] of [
+      [unicode, "unicode", "classic-bytes"],
+      [classic, "classic-bytes", "unicode"],
+    ]) {
+      const baselinePdf = compilePdf(format);
+      assert.equal(baselinePdf.pageCount, 1);
+      assert.equal(Buffer.from(baselinePdf.pdf.subarray(0, 5)).toString(), "%PDF-");
+      const matchedPdf = compilePdf(format, mode);
+      assert.equal(Buffer.from(matchedPdf.pdf).equals(Buffer.from(baselinePdf.pdf)), true);
+      assert.equal(matchedPdf.pageCount, baselinePdf.pageCount);
+      await expectParseError(
+        () => compilePdf(format, other), "options",
+        "inputMode conflicts with the native format's saved input mode",
+      );
+      const baselineDvi = compileDvi(format);
+      assert.equal(baselineDvi.pageCount, 1);
+      assert.deepEqual(Array.from(baselineDvi.dvi.subarray(0, 2)), [0xf7, 0x02]);
+      const matchedDvi = compileDvi(format, mode);
+      assert.equal(Buffer.from(matchedDvi.dvi).equals(Buffer.from(baselineDvi.dvi)), true);
+      await expectParseError(
+        () => compileDvi(format, other), "options",
+        "inputMode conflicts with the native format's saved input mode",
+      );
+    }
+    const handle = engine.loadSourceFormat({ path: "./unicode.ltf", bytes: unicode.bytes });
+    try {
+      const retained = handle.compileSourcePdf({ source: SHIPOUT, inputMode: "unicode" });
+      assert.equal(Buffer.from(retained.pdf).equals(Buffer.from(compilePdf(unicode, "unicode").pdf)), true);
+      await expectParseError(
+        () => handle.compileSourcePdf({ source: SHIPOUT, inputMode: "classic-bytes" }), "options",
+        "inputMode conflicts with the native format's saved input mode",
+      );
+      await expectParseError(
+        () => handle.compileSourceDvi({ source: SHIPOUT, inputMode: "classic-bytes" }), "options",
+        "inputMode conflicts with the native format's saved input mode",
+      );
+    } finally {
+      handle.dispose();
+    }
+    for (const inputMode of ["", "utf8", 1, true, null]) {
+      for (const action of [
+        () => engine.compileSourcePdf({ format: unicode, source: SHIPOUT, inputMode }),
+        () => engine.compileSourceDvi({ format: unicode, source: SHIPOUT, inputMode }),
+        () => engine.makeSourceFormat({ source: MINIMAL_INIT, inputMode }),
+      ]) {
+        const error = await failure(action);
+        assert.equal(error instanceof TypeError, true);
+        assert.match(error.message, /inputMode must be "unicode" or "classic-bytes"/);
+      }
+    }
+    const module = await WebAssembly.compile(await readFile(wasmPath));
+    const legacyExports = { ...new WebAssembly.Instance(module, {}).exports };
+    delete legacyExports.latech_source_input_mode_abi_version;
+    const legacy = new LatechMath({ exports: legacyExports });
+    try {
+      assert.equal(legacy.supportsSourceInputMode, false);
+      for (const action of [
+        () => legacy.compileSourcePdf({
+          format: { path: "kernel.ltf", bytes: unicode.bytes }, source: SHIPOUT, inputMode: "unicode",
+        }),
+        () => legacy.compileSourceDvi({
+          format: { path: "kernel.ltf", bytes: unicode.bytes }, source: SHIPOUT, inputMode: "unicode",
+        }),
+      ]) {
+        await expectParseError(
+          action, "sourceInputModeUnavailable",
+          "This Latech WASM module cannot assert the saved source input mode",
+        );
+      }
+      assert.equal(legacy.compileSourcePdf({
+        format: { path: "kernel.ltf", bytes: unicode.bytes }, source: SHIPOUT,
+      }).pageCount, 1);
+    } finally {
+      legacy.dispose();
+    }
+    return {
+      supported: true,
+      modes: ["unicode", "classic-bytes"],
+      invalidValues: 5,
+      legacyFallback: true,
+    };
+  } finally {
+    engine.dispose();
+  }
+});
+
 await check("biber-source-passes", async () => {
   const engine = await createLatechMath(wasmPath);
   try {

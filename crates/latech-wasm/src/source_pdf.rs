@@ -58,6 +58,12 @@ pub extern "C" fn latech_max_source_input_len() -> u32 {
 
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
+pub extern "C" fn latech_source_input_mode_abi_version() -> u32 {
+    1
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
 pub extern "C" fn latech_source_code_limits_abi_version() -> u32 {
     1
 }
@@ -522,6 +528,20 @@ fn interaction_mode(options: &Object) -> Result<Option<TexInteractionMode>, Brid
         .transpose()
 }
 
+fn input_mode_assertion(options: &Object) -> Result<Option<TexInputMode>, BridgeError> {
+    options
+        .get("inputMode")
+        .map(|value| match value.as_str() {
+            Some("unicode") => Ok(TexInputMode::Unicode),
+            Some("classic-bytes") => Ok(TexInputMode::ClassicBytes),
+            _ => Err(failure(
+                "options",
+                "inputMode must be unicode or classic-bytes",
+            )),
+        })
+        .transpose()
+}
+
 pub(super) fn code_limits_name(limits: TexCodeLimits) -> &'static str {
     match limits {
         TexCodeLimits::Native => "native",
@@ -601,6 +621,7 @@ pub(super) fn compile(
         "maxTokens",
         "clock",
         "codeLimits",
+        "inputMode",
         "interaction",
     ];
     if matches!(target, Target::Pdf) {
@@ -654,6 +675,7 @@ pub(super) fn compile(
     let (format_path, format_byte_len) = requested.identity();
     let max_tokens = token_budget(options, MAX_SOURCE_TOKENS)?.unwrap_or(MAX_TOKEN_BUDGET);
     let requested_code_limits = code_limits(options)?;
+    let requested_input_mode = input_mode_assertion(options)?;
     let interaction = interaction_mode(options)?;
     let paint = match target {
         Target::Pdf => Some(paint_options(options)?),
@@ -664,6 +686,12 @@ pub(super) fn compile(
         return Err(failure(
             "options",
             "codeLimits conflicts with the native format's saved code limits",
+        ));
+    }
+    if requested_input_mode.is_some_and(|mode| mode != format.input_mode()) {
+        return Err(failure(
+            "options",
+            "inputMode conflicts with the native format's saved input mode",
         ));
     }
     let (mut files, source) =

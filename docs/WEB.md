@@ -118,6 +118,11 @@ Initialization and saved-format jobs accept `codeLimits` (`native`, `tex82`,
 or `etex`) when the module exports `latech_source_code_limits_abi_version() === 1`.
 Captured formats retain the choice; a job that passes a different value fails
 with the native `options` error before TeX execution.
+Saved-format PDF and DVI jobs also accept `inputMode` (`unicode` or
+`classic-bytes`) when the module exports
+`latech_source_input_mode_abi_version() === 1`. A job that passes a different
+value from the format's saved mode fails with the native `options` error before
+TeX execution. The Workbench manifest does not expose that assertion field.
 
 ### Create a format from JavaScript
 

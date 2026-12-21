@@ -270,7 +270,8 @@ native limits.
 
 `compileSourceDvi(request)` writes classic DVI from the final TeX shipouts.
 Use a saved format with the same virtual inputs, pass controls, `codeLimits`
-assertion, and upload limits as [source-format PDFs](#source-format-pdfs). Set
+and `inputMode` assertions, and upload limits as
+[source-format PDFs](#source-format-pdfs). Set
 `\pdfoutput` to zero or leave it unset. A positive value at shipout or a job
 with no pages fails.
 
@@ -392,6 +393,14 @@ Source jobs inherit the format's numeric code limits. Pass `codeLimits` equal
 to the saved value to assert it explicitly, or omit it. A different value
 fails before TeX execution with a `ParseError` code `options`, matching the
 native driver's saved-limit check.
+Source PDF and DVI jobs also inherit the format's saved input mode. Pass
+`inputMode` as `"unicode"` or `"classic-bytes"` to assert it explicitly, or
+omit it. A different value fails before TeX execution with a `ParseError` code
+`options` and message `inputMode conflicts with the native format's saved input
+mode`. Modules exporting `latech_source_input_mode_abi_version() === 1` report
+`supportsSourceInputMode === true`; older modules reject the option with a
+`ParseError` code `sourceInputModeUnavailable`. Invalid values throw a
+`TypeError` before upload in every module.
 
 Set `bibtex: true` to run BibTeX and enable automatic passes. Supply the
 `.bib` database and `.bst` style in `files` or `binaryFiles`. Include their
@@ -511,7 +520,12 @@ After both allocations, write JSON at `latech_input_ptr()` and job bytes at
 take those ranges or JSON strings. Call `latech_execute()` once, then read the
 ordinary JSON envelope and binary result. The upload belongs to that request.
 Set the optional JSON `interaction` field to `nonstopmode` or `scrollmode` for
-these jobs when `latech_source_interaction_abi_version() === 1`.
+these jobs when `latech_source_interaction_abi_version() === 1`. When
+`latech_source_input_mode_abi_version() === 1`, a JSON `inputMode` field
+(`unicode` or `classic-bytes`) asserts the format's saved input mode; a
+conflicting value returns error code `options` before TeX execution, and
+invalid values return `options` with message `inputMode must be unicode or
+classic-bytes`.
 
 For capture, check `latech_source_capture_abi_version() === 1` in addition
 to the source ABI. Use the same job upload with operation `makeSourceFormat`

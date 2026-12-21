@@ -194,6 +194,8 @@ export interface SourcePdfRequest {
   maxTokens?: number;
   /** Numeric character/register bounds. Capture selects them; a saved-format job asserts the saved value. */
   codeLimits?: SourceCodeLimits;
+  /** Capture selects the input mode; a saved-format job asserts the format's saved value. */
+  inputMode?: "unicode" | "classic-bytes";
   clock?: JobClock;
   paper?: SourcePdfPaper;
 }
@@ -493,6 +495,7 @@ interface SourcePdfExports extends NativeExports {
   latech_source_input_begin(length: number): number;
   latech_source_input_ptr(): number;
   latech_source_code_limits_abi_version?(): number;
+  latech_source_input_mode_abi_version?(): number;
   latech_source_biber_abi_version?(): number;
   latech_source_interaction_abi_version?(): number;
   latech_source_capture_interaction_abi_version?(): number;
@@ -550,7 +553,7 @@ const sourceProjectFields = [
   "source", "path", "files", "binaryFiles", "searchRoots", "managedOutputs", "maxTokens", "codeLimits", "clock",
 ] as const;
 const sourceFormatRequestFields = [...sourceProjectFields, "inputMode", "pdftexCompat", "outputPath", "interaction"] as const;
-const sourceJobFields = [...sourceProjectFields, "rerun", "maxPasses", "bibtex", "biber", "interaction"] as const;
+const sourceJobFields = [...sourceProjectFields, "inputMode", "rerun", "maxPasses", "bibtex", "biber", "interaction"] as const;
 const sourcePdfJobFields = [...sourceJobFields, "fontMap", "encodings", "unicodeMap", "backend", "psHeaders", "eps", "dvipsMaps", "paper"] as const;
 const sourcePaperFields = ["widthSp", "heightSp", "offsetXSp", "offsetYSp"] as const;
 
@@ -733,6 +736,11 @@ function supportsSourceCodeLimits(native: SourcePdfExports): boolean {
     && native.latech_source_code_limits_abi_version() === 1;
 }
 
+function supportsSourceInputMode(native: SourcePdfExports): boolean {
+  return typeof native.latech_source_input_mode_abi_version === "function"
+    && native.latech_source_input_mode_abi_version() === 1;
+}
+
 function supportsSourceBiber(native: SourcePdfExports): boolean {
   return typeof native.latech_source_biber_abi_version === "function"
     && native.latech_source_biber_abi_version() === 1;
@@ -862,6 +870,13 @@ function checkedCodeLimits(value: unknown): SourceCodeLimits | undefined {
   }
   return value;
 }
+function checkedSourceInputMode(value: unknown): "unicode" | "classic-bytes" | undefined {
+  if (value === undefined) return undefined;
+  if (value !== "unicode" && value !== "classic-bytes") {
+    throw new TypeError('inputMode must be "unicode" or "classic-bytes"');
+  }
+  return value;
+}
 function checkedInteraction(value: unknown): "nonstopmode" | "scrollmode" | undefined {
   if (value === undefined) return undefined;
   if (value !== "nonstopmode" && value !== "scrollmode") {
@@ -974,10 +989,8 @@ function sourceFormatOptions(value: unknown) {
 
 function sourceFormatPlan(request: unknown, native: SourcePdfExports) {
   const checked = objectOptions(request, sourceFormatRequestFields);
-  const { inputMode, outputPath } = checked;
-  if (inputMode !== undefined && inputMode !== "unicode" && inputMode !== "classic-bytes") {
-    throw new TypeError('inputMode must be "unicode" or "classic-bytes"');
-  }
+  const { outputPath } = checked;
+  const inputMode = checkedSourceInputMode(checked.inputMode);
   const pdftexCompat = optionalBoolean(checked, "pdftexCompat");
   if (pdftexCompat && inputMode === "unicode") throw new TypeError('pdftexCompat requires "classic-bytes" input');
   const codeLimits = checkedCodeLimits(checked.codeLimits);
@@ -1055,6 +1068,10 @@ function sourceJobPlan(operation: SourceOperation, request: unknown, native: Sou
   if (codeLimits !== undefined && !supportsSourceCodeLimits(native)) {
     throw new ParseError({ code: "sourceCodeLimitsUnavailable", message: "This Latech WASM module cannot select source code limits", notes: [] });
   }
+  const inputMode = checkedSourceInputMode(checked.inputMode);
+  if (inputMode !== undefined && !supportsSourceInputMode(native)) {
+    throw new ParseError({ code: "sourceInputModeUnavailable", message: "This Latech WASM module cannot assert the saved source input mode", notes: [] });
+  }
   const paint = operation === "compileSourcePdf" ? sourcePaintOptions(checked) : undefined;
   if (paint?.dvipsMaps !== undefined && !supportsSourceDvipsMaps(native)) {
     throw new ParseError({ code: "sourceDvipsMapsUnavailable", message: "This Latech WASM module cannot load explicit dvips map files", notes: [] });
@@ -1085,6 +1102,7 @@ function sourceJobPlan(operation: SourceOperation, request: unknown, native: Sou
     biber,
     interaction,
     codeLimits,
+    inputMode,
   });
 }
 function mathOptions(options: Record<string, unknown>): MathOptions {
@@ -1155,6 +1173,7 @@ export class LatechMath {
   get supportsSourceFormatCapture(): boolean { return this.sourceCaptureNative !== undefined; }
   get supportsSourceFormatHandles(): boolean { return this.sourceFormatNative !== undefined; }
   get supportsSourceCodeLimits(): boolean { return this.sourceNative !== undefined && supportsSourceCodeLimits(this.sourceNative); }
+  get supportsSourceInputMode(): boolean { return this.sourceNative !== undefined && supportsSourceInputMode(this.sourceNative); }
   get supportsSourceBiber(): boolean { return this.sourceNative !== undefined && supportsSourceBiber(this.sourceNative); }
   get supportsSourceInteraction(): boolean { return this.sourceNative !== undefined && supportsSourceInteraction(this.sourceNative); }
   get supportsSourceCaptureInteraction(): boolean { return this.sourceCaptureNative !== undefined && supportsSourceCaptureInteraction(this.sourceCaptureNative); }

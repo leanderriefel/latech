@@ -2847,6 +2847,197 @@ mod tests {
     }
 
     #[test]
+    fn source_input_mode_asserts_saved_mode() {
+        const SHIPOUT: &str = r"\shipout\vbox{\hrule width 20pt height 2pt}\end";
+        assert_eq!(source_pdf::latech_source_input_mode_abi_version(), 1);
+        let capture = |input_mode: Option<&str>| {
+            let mut request = fields([
+                ("operation", string("makeSourceFormat").unwrap()),
+                ("source", string(MINIMAL_INIT).unwrap()),
+                ("path", string("init.tex").unwrap()),
+                ("outputPath", string("kernel.ltf").unwrap()),
+            ])
+            .unwrap();
+            if let Some(mode) = input_mode {
+                request
+                    .insert("inputMode".into(), string(mode).unwrap())
+                    .unwrap();
+            }
+            let (ok, response, bytes) = abi_call(Value::Object(request), Vec::new());
+            assert!(ok);
+            assert_eq!(
+                at(&response, &["result", "inputMode"]).as_str(),
+                Some(input_mode.unwrap_or("unicode"))
+            );
+            assert!(!bytes.is_empty());
+            bytes
+        };
+        let unicode = capture(None);
+        let classic = capture(Some("classic-bytes"));
+        let compile_request = |operation: &str, format: &[u8], input_mode: Option<Value>| {
+            let mut request = fields([
+                ("operation", string(operation).unwrap()),
+                ("path", string("main.tex").unwrap()),
+                ("source", string(SHIPOUT).unwrap()),
+                (
+                    "format",
+                    record([
+                        ("path", string("kernel.ltf").unwrap()),
+                        ("offset", 0u32.into()),
+                        ("byteLength", (format.len() as u32).into()),
+                    ])
+                    .unwrap(),
+                ),
+            ])
+            .unwrap();
+            if let Some(mode) = input_mode {
+                request.insert("inputMode".into(), mode).unwrap();
+            }
+            Value::Object(request)
+        };
+
+        let (ok, _, unicode_pdf) = abi_call(
+            compile_request("compileSourcePdf", &unicode, None),
+            unicode.clone(),
+        );
+        assert!(ok);
+        assert_eq!(unicode_pdf.get(..5), Some(&b"%PDF-"[..]));
+        let (ok, _, matched_pdf) = abi_call(
+            compile_request(
+                "compileSourcePdf",
+                &unicode,
+                Some(string("unicode").unwrap()),
+            ),
+            unicode.clone(),
+        );
+        assert!(ok);
+        assert_eq!(matched_pdf, unicode_pdf);
+        let (ok, response, _) = abi_call(
+            compile_request(
+                "compileSourcePdf",
+                &unicode,
+                Some(string("classic-bytes").unwrap()),
+            ),
+            unicode.clone(),
+        );
+        assert!(!ok);
+        assert_eq!(at(&response, &["error", "code"]).as_str(), Some("options"));
+        assert_eq!(
+            at(&response, &["error", "message"]).as_str(),
+            Some("inputMode conflicts with the native format's saved input mode")
+        );
+
+        let (ok, _, unicode_dvi) = abi_call(
+            compile_request("compileSourceDvi", &unicode, None),
+            unicode.clone(),
+        );
+        assert!(ok);
+        assert_eq!(unicode_dvi.get(..2), Some(&[0xf7, 0x02][..]));
+        let (ok, _, matched_dvi) = abi_call(
+            compile_request(
+                "compileSourceDvi",
+                &unicode,
+                Some(string("unicode").unwrap()),
+            ),
+            unicode.clone(),
+        );
+        assert!(ok);
+        assert_eq!(matched_dvi, unicode_dvi);
+        let (ok, response, _) = abi_call(
+            compile_request(
+                "compileSourceDvi",
+                &unicode,
+                Some(string("classic-bytes").unwrap()),
+            ),
+            unicode.clone(),
+        );
+        assert!(!ok);
+        assert_eq!(at(&response, &["error", "code"]).as_str(), Some("options"));
+        assert_eq!(
+            at(&response, &["error", "message"]).as_str(),
+            Some("inputMode conflicts with the native format's saved input mode")
+        );
+
+        let (ok, _, classic_pdf) = abi_call(
+            compile_request("compileSourcePdf", &classic, None),
+            classic.clone(),
+        );
+        assert!(ok);
+        let (ok, _, classic_matched) = abi_call(
+            compile_request(
+                "compileSourcePdf",
+                &classic,
+                Some(string("classic-bytes").unwrap()),
+            ),
+            classic.clone(),
+        );
+        assert!(ok);
+        assert_eq!(classic_matched, classic_pdf);
+        let (ok, response, _) = abi_call(
+            compile_request(
+                "compileSourcePdf",
+                &classic,
+                Some(string("unicode").unwrap()),
+            ),
+            classic.clone(),
+        );
+        assert!(!ok);
+        assert_eq!(at(&response, &["error", "code"]).as_str(), Some("options"));
+        assert_eq!(
+            at(&response, &["error", "message"]).as_str(),
+            Some("inputMode conflicts with the native format's saved input mode")
+        );
+        let (ok, _, classic_dvi) = abi_call(
+            compile_request("compileSourceDvi", &classic, None),
+            classic.clone(),
+        );
+        assert!(ok);
+        let (ok, _, classic_dvi_matched) = abi_call(
+            compile_request(
+                "compileSourceDvi",
+                &classic,
+                Some(string("classic-bytes").unwrap()),
+            ),
+            classic.clone(),
+        );
+        assert!(ok);
+        assert_eq!(classic_dvi_matched, classic_dvi);
+        let (ok, response, _) = abi_call(
+            compile_request(
+                "compileSourceDvi",
+                &classic,
+                Some(string("unicode").unwrap()),
+            ),
+            classic.clone(),
+        );
+        assert!(!ok);
+        assert_eq!(at(&response, &["error", "code"]).as_str(), Some("options"));
+        assert_eq!(
+            at(&response, &["error", "message"]).as_str(),
+            Some("inputMode conflicts with the native format's saved input mode")
+        );
+
+        for invalid in [
+            string("utf8").unwrap(),
+            string("").unwrap(),
+            Value::Bool(true),
+            1u32.into(),
+            Value::Null,
+        ] {
+            let (ok, response, _) = abi_call(
+                compile_request("compileSourcePdf", &unicode, Some(invalid)),
+                unicode.clone(),
+            );
+            assert!(!ok);
+            assert_eq!(at(&response, &["error", "code"]).as_str(), Some("options"));
+            assert_eq!(
+                at(&response, &["error", "message"]).as_str(),
+                Some("inputMode must be unicode or classic-bytes")
+            );
+        }
+    }
+
+    #[test]
     fn source_dvips_maps_select_virtual_resources() {
         const CMR10: &[u8] = include_bytes!("../../../conformance/fixtures/type1/cmr10.pfb");
         const MAP: &str = "test CMR10 <fonts/type1/cmr10.pfb\n";
