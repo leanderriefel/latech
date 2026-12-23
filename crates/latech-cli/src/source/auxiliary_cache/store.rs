@@ -97,11 +97,12 @@ pub(super) enum Kind {
     History,
     Preamble,
     Result,
+    Forecast,
 }
 
 pub(super) struct Store {
     path: PathBuf,
-    key: [u8; 32],
+    pub key: [u8; 32],
     kind: Kind,
     limit: usize,
     header: &'static [u8],
@@ -141,6 +142,13 @@ impl Store {
                 32,
                 MAX_RESULT_BYTES,
                 b"LTRES\0\x01\0" as &[u8],
+            ),
+            Kind::Forecast => (
+                "forecast",
+                "aux-cache",
+                64,
+                MAX_BYTES,
+                b"LTFOR\0\x01\0" as &[u8],
             ),
         };
         let dir = root.join(name);

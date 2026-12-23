@@ -27,7 +27,7 @@ use std::io::{self, Read};
 use texmf::TreeInputKind;
 pub use texmf::{TexLiveTree, TexLiveTreeStatistics};
 use watch::disk as fs;
-pub use watch::{Presence, finish_watching, start_watching};
+pub use watch::{Presence, Watched, finish_watching, join_watched, start_watching};
 
 fn output_identity(path: &Path) -> Result<PathBuf, String> {
     let InputPath { path, canonical } = resolve_identity(path)?;

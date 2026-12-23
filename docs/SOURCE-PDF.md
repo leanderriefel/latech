@@ -223,6 +223,25 @@ also bypass stored results. An output path that is a link, or has more than
 one hard link, runs the ordinary build. `LATECH_TIMINGS=1` prints the number
 of checked paths when it reuses a result.
 
+### Run the passes of an edited build at the same time
+
+With `LATECH_BUILD_CACHE=1` on Linux, Latech also remembers the generated
+files of each intermediate pass in the private `forecast` directory. Up to
+64 entries of 8 MiB each can coexist. Treat them as private project data.
+
+Most edits leave the auxiliary files as they were. The next build therefore
+starts every pass at once, each on its own engine and thread, with the
+remembered files as input. It then checks the passes in order. A pass counts
+only when the pass before it really produced the files it was given. After
+the first difference, Latech drops the later passes and continues one pass
+at a time from the last real result. Messages, pass counts, publication
+checks and the PDF are those of an ordinary build.
+
+This applies to builds of two to four passes when the machine offers at
+least that many threads. Each engine needs its own memory, so peak memory
+grows with the pass count. `LATECH_TIMINGS=1` prints how many passes were
+accepted.
+
 ### References and bibliography
 
 The default build reruns until generated files stabilize. It follows

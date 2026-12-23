@@ -202,6 +202,21 @@ impl<'a> Passes<'a> {
             .validate_pass(map, primary, initialization, extra)?)
     }
 
+    /// Prepare the next pass from expected files. Nothing is validated, so a
+    /// result obtained this way needs the real files to match first.
+    pub fn anticipate(
+        &mut self,
+        base: &LocalFiles,
+        files: Vec<GeneratedFile>,
+    ) -> Result<LocalFiles, Box<dyn Error>> {
+        let mut next = base.for_pass(&files)?;
+        if let Some(bib) = &mut self.bibliography {
+            bib.prepare(&files, &mut next, &mut self.inputs)?;
+        }
+        self.state.retain(files);
+        Ok(next)
+    }
+
     pub fn advance(
         &mut self,
         base: &LocalFiles,

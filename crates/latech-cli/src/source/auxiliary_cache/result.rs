@@ -6,7 +6,7 @@
 //! implies matching bytes. A reused result starts no engine and reads no format.
 
 use super::{
-    CreationDate, Timestamp,
+    CreationDate, Forecasts, Timestamp,
     sha256::digest,
     store::{Kind, Reader, Record, Store},
 };
@@ -45,7 +45,11 @@ pub(in crate::source) struct Results {
 
 impl Results {
     /// Start recording if this configuration can reuse a finished build.
-    pub fn open(config: &Config, paths: &TreePaths, stock: Option<&Stock>) -> Option<Self> {
+    pub fn open(
+        config: &Config,
+        paths: &TreePaths,
+        stock: Option<&Stock>,
+    ) -> Option<(Self, Forecasts)> {
         if !cfg!(target_os = "linux")
             || !config.build
             || config.fresh
@@ -82,15 +86,19 @@ impl Results {
         for arg in env::args_os().skip(1) {
             key.bytes(arg.as_encoded_bytes())?;
         }
-        let store = Store::open(root, input.to_str()?, digest(&key.0), Kind::Result)?;
+        let key = digest(&key.0);
+        let input = input.to_str()?;
+        let forecasts = Store::open(root.clone(), input, key, Kind::Forecast)?;
+        let store = Store::open(root, input, key, Kind::Result)?;
         let output = std::path::absolute(&config.output).ok()?;
         latech_host::start_watching();
         transcript::start();
-        Some(Self {
+        let results = Self {
             store,
             started,
             output,
-        })
+        };
+        Some((results, Forecasts::new(forecasts)))
     }
 
     /// Publish the stored PDF if nothing the build consulted has changed.

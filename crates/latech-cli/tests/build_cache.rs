@@ -68,7 +68,9 @@ impl Project {
     /// Build with the cached engine state only. Finished results are covered
     /// separately, and would hide these layers.
     fn timed(&self, args: &[&str]) -> Output {
-        let _ = fs::remove_dir_all(self.0.join("cache/result"));
+        for name in ["result", "forecast"] {
+            let _ = fs::remove_dir_all(self.0.join("cache").join(name));
+        }
         self.cached(args)
     }
     fn cached(&self, args: &[&str]) -> Output {
@@ -963,4 +965,61 @@ fn volatile_or_unsettled_builds_store_no_result() {
     p.settle();
     assert!(!p.cached(&[]).status.success());
     assert_eq!(p.result(), None);
+}
+
+/// Three passes: the first writes `first`, later ones write `later`.
+fn chain(first: &str, later: &str, extra: &str) -> String {
+    format!(
+        r"\message{{Warning: {extra}}}\endlinechar=-1
+\openin0=main.aux\relax
+\ifeof0 \def\new{{{first}}}\else\read0 to\old\def\new{{{later}}}\fi
+\closein0
+\message{{Warning: writes \new}}
+\immediate\openout1=main.aux\relax
+\immediate\write1{{\new}}
+\immediate\closeout1
+\shipout\hbox{{\vrule width 2pt height 4pt}}"
+    )
+}
+
+#[test]
+fn passes_run_ahead_only_count_while_their_inputs_were_real() {
+    if std::thread::available_parallelism().unwrap().get() < 3 {
+        return;
+    }
+    let p = Project::new();
+    p.document(&chain("a", "b", "one"));
+    p.run(&[], "Pass 3 execution");
+    let edits = [
+        (chain("a", "b", "two"), Some("Accepted 2 of 2")),
+        (chain("a", "c", "two"), Some("Accepted 2 of 2")),
+        (chain("d", "c", "two"), Some("Accepted 1 of 2")),
+        // Both passes write the same text, so the second is already stable.
+        (chain("c", "c", "two"), Some("Accepted 1 of 2")),
+        (chain("c", "c", "three"), Some("Accepted 1 of 1")),
+        (chain("a", "b", "three"), Some("Accepted 1 of 1")),
+        (chain("a", "b", r"\undefined"), Some("Accepted 0 of 2")),
+        (chain("a", "b", "four"), Some("Accepted 2 of 2")),
+        (r"\relax".to_owned(), Some("Accepted 0 of 2")),
+        (r"\relax\relax".to_owned(), None),
+    ];
+    for (text, accepted) in edits {
+        p.document(&text);
+        let _ = fs::remove_file(p.0.join("main.pdf"));
+        let ordinary = p.build().output().unwrap();
+        let pdf = fs::read(p.0.join("main.pdf")).ok();
+        let _ = fs::remove_file(p.0.join("main.pdf"));
+        let ahead = p.cached(&[]);
+        let log = String::from_utf8(ahead.stderr).unwrap();
+        assert_eq!(pdf, fs::read(p.0.join("main.pdf")).ok(), "{text}\n{log}");
+        assert_eq!(ordinary.status, ahead.status, "{text}\n{log}");
+        assert_eq!(ordinary.stdout, ahead.stdout, "{text}\n{log}");
+        for line in String::from_utf8(ordinary.stderr).unwrap().lines() {
+            assert!(log.contains(line), "{text}\n{line}\n{log}");
+        }
+        match accepted {
+            Some(message) => assert!(log.contains(message), "{text}\n{log}"),
+            None => assert!(!log.contains("Accepted"), "{text}\n{log}"),
+        }
+    }
 }

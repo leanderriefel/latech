@@ -110,6 +110,10 @@ impl Answer for BinaryFileInfo {
 
 pub(in crate::source) struct Trace(pub(super) RefCell<Option<Observations>>);
 impl Trace {
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        Some(self.0.borrow().as_ref()?.data.0.clone())
+    }
+
     pub fn provider<'a>(&'a self, files: &'a mut LocalFiles) -> Provider<'a> {
         Provider { files, trace: self }
     }

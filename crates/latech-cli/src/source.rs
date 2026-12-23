@@ -16,7 +16,7 @@ use std::{
 };
 
 mod auxiliary_cache;
-use auxiliary_cache::{Cache, Results};
+use auxiliary_cache::{Cache, Rehearsals, Results};
 mod build;
 mod passes;
 use passes::Passes;
@@ -625,13 +625,15 @@ fn run_job(
     }
     let timings = build && std::env::var_os("LATECH_TIMINGS").is_some_and(|v| v == "1");
     let build_started = timings.then(std::time::Instant::now);
-    let (mut config, mut paths) = Config::parse(target, build, input, args)?;
+    let args: Vec<_> = args.collect();
+    let (mut config, mut paths) =
+        Config::parse(target, build, input.clone(), args.iter().cloned())?;
     let stock = if build {
         build::configure(&mut config, &mut paths)?
     } else {
         None
     };
-    let mut results = Results::open(&config, &paths, stock.as_ref());
+    let (mut results, mut forecasts) = Results::open(&config, &paths, stock.as_ref()).unzip();
     if let Some(results) = &results
         && results.reuse(build_started).is_some()
     {
@@ -647,6 +649,10 @@ fn run_job(
             )
         })
         .transpose()?;
+    let mut rehearsals = forecasts
+        .as_mut()
+        .zip(job_clock)
+        .and_then(|(forecasts, clock)| forecasts.rehearse(&input, &args, clock));
     let Prepared {
         mut files,
         source,
@@ -704,6 +710,7 @@ fn run_job(
         }
         return Ok(code);
     }
+    let cache_key = cache.as_ref().map(Cache::key);
     let mut passes = Passes::new(&config, &files)?;
     if cache.is_some()
         && let Some(passes) = &mut passes
@@ -712,6 +719,24 @@ fn run_job(
     }
     let mut next_pass = None;
     let mut number = 0;
+    let mut produced = Vec::new();
+    // The last pass runs on this thread, also from expected inputs.
+    if cache.is_none() || passes.is_none() {
+        rehearsals = None;
+    }
+    let mut expected_bibliography = None;
+    // The engine keeps `files` borrowed while the passes are settled.
+    let base = rehearsals.as_ref().map(|_| files.clone());
+    if let Some(ahead) = &rehearsals {
+        if let Some((inputs, bibliography)) = ahead.last_inputs(&config, &files) {
+            next_pass = Some(inputs);
+            expected_bibliography = bibliography;
+            number = ahead.last() - 1;
+        } else {
+            rehearsals = None;
+        }
+    }
+    let mut first = true;
     let mut dependency: Option<auxiliary_cache::Timestamp> = None;
     // This literal only schedules a checkpoint. Its category codes and meaning
     // are still decided by TeX, including when it occurs in a comment or macro.
@@ -730,7 +755,8 @@ fn run_job(
     if capture_at.is_some()
         && let (Some(cache), Some(init), Some(clock)) = (&mut cache, &initialized, job_clock)
     {
-        preamble = cache.restore(&config, &source, init, clock, &mut files, timings);
+        let files = next_pass.as_mut().unwrap_or(&mut files);
+        preamble = cache.restore(&config, &source, init, clock, files, timings);
     }
     if let Some(started) = build_started {
         eprintln!(
@@ -748,7 +774,8 @@ fn run_job(
         let caching = cache.is_some();
         // An auxiliary input can first appear on pass two. On a mismatch,
         // record the fresh execution so the next pass can use its state.
-        let checkpoint = capture_at.filter(|_| number == 1 || preamble.is_some());
+        let checkpoint = capture_at.filter(|_| first || preamble.is_some());
+        first = false;
         let recorded = !resume && (checkpoint.is_some() || (replayable && number == 1));
         let trace = Cache::trace(cache.as_ref(), resume);
         let mut observed;
@@ -759,6 +786,7 @@ fn run_job(
             provider
         };
         let mut recording;
+        let cancelled = || rehearsals.as_ref().is_some_and(Rehearsals::failed);
         let mut engine = if resume && let Some((state, _)) = &preamble {
             if let Some(started) = started {
                 eprintln!(
@@ -816,7 +844,52 @@ fn run_job(
             }
             engine
         };
-        let mut job = match execute_source(&mut engine) {
+        if rehearsals.is_some() {
+            engine.set_cancellation_check(&cancelled);
+        }
+        let executed = execute_source(&mut engine);
+        let mut history = Vec::new();
+        if let Some(ahead) = &rehearsals
+            && let (Some(passes), Some(key), Some(init), Some(base)) =
+                (&mut passes, cache_key, &initialized, &base)
+        {
+            let settled = ahead.settle(
+                key,
+                &config,
+                base,
+                &init.map,
+                passes,
+                &mut produced,
+                expected_bibliography.as_deref(),
+            )?;
+            if started.is_some() {
+                eprintln!(
+                    "Accepted {} of {} passes run ahead",
+                    settled.number,
+                    ahead.last() - 1
+                );
+            }
+            history = settled.history;
+            for (_, _, timestamp) in &history {
+                dependency =
+                    Some(dependency.map_or(*timestamp, |earlier| earlier.combine(*timestamp)));
+            }
+            if !settled.complete {
+                drop(engine);
+                rehearsals = None;
+                Cache::settle(&mut cache, history);
+                number = settled.number;
+                next_pass = settled.inputs;
+                // The last pass can stop before it reaches its checkpoint.
+                first = preamble.is_none();
+                started = timings.then(std::time::Instant::now);
+                resume = preamble.as_ref().is_some_and(|(_, inputs)| {
+                    inputs.matches(next_pass.as_mut().unwrap_or(&mut files))
+                });
+                continue;
+            }
+        }
+        let mut job = match executed {
             Ok(value) => value,
             Err(error) => {
                 drop(engine);
@@ -869,11 +942,20 @@ fn run_job(
             Target::Pdf(paint) => Prerendered::Pdf(paint, job.prepare_render_data(&engine)),
         });
         drop(engine);
+        rehearsals = None;
+        Cache::settle(&mut cache, history);
         if !stable && let Some(passes) = &mut passes {
+            if forecasts.is_some() {
+                produced.push(job.map.generated_files.clone());
+            }
             let binary_sources = job.map.binary_sources.len();
             let initialization = include_initialization(&mut job.map, initialized.as_ref());
             if let Some(entry) = &mut cache
-                && (!repeatable || entry.intermediate(&trace, &job.map, timestamp).is_none())
+                && (!repeatable
+                    || trace
+                        .bytes()
+                        .and_then(|bytes| entry.intermediate(&bytes, &job.map, timestamp))
+                        .is_none())
             {
                 cache = None;
             }
@@ -1007,6 +1089,12 @@ fn run_job(
             &font_summary,
             render_started.zip(build_started),
         )?;
+        if job.diagnostics == 0
+            && repeatable
+            && let Some(forecasts) = &forecasts
+        {
+            forecasts.save(&produced);
+        }
         if job.diagnostics == 0
             && let (Some(results), Some(init), Some(dependency)) =
                 (results, &initialized, dependency)

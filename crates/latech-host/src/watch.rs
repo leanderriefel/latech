@@ -5,7 +5,7 @@
 //! identities are the caller's concern.
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     io,
     path::{Path, PathBuf},
 };
@@ -23,7 +23,7 @@ const MAX_PATHS: usize = 65_536;
 
 enum Watch {
     Idle,
-    Active(HashMap<PathBuf, Presence>),
+    Active(Watched),
     /// An error or contradictory answer cannot be described by a path list.
     Failed,
 }
@@ -37,8 +37,33 @@ pub fn start_watching() {
     WATCH.set(Watch::Active(HashMap::new()));
 }
 
+pub type Watched = HashMap<PathBuf, Presence>;
+
+/// Add the record of another thread that worked on the same job.
+pub fn join_watched(other: Option<Watched>) {
+    WATCH.with_borrow_mut(|watch| {
+        let Watch::Active(paths) = watch else { return };
+        let agrees = other.is_some_and(|other| {
+            other.into_iter().all(|(path, now)| {
+                let known = paths.len();
+                match paths.entry(path) {
+                    Entry::Occupied(before) => *before.get() == now,
+                    Entry::Vacant(entry) if known < MAX_PATHS => {
+                        entry.insert(now);
+                        true
+                    }
+                    Entry::Vacant(_) => false,
+                }
+            })
+        });
+        if !agrees {
+            *watch = Watch::Failed;
+        }
+    });
+}
+
 /// Stop recording. `None` means that no complete record exists.
-pub fn finish_watching() -> Option<HashMap<PathBuf, Presence>> {
+pub fn finish_watching() -> Option<Watched> {
     match WATCH.replace(Watch::Idle) {
         Watch::Active(paths) => Some(paths),
         Watch::Idle | Watch::Failed => None,
@@ -134,6 +159,15 @@ mod tests {
         assert_eq!(paths[&file], Presence::Present);
         assert_eq!(paths[&root.join("absent")], Presence::Missing);
         assert_eq!(paths[&file.join("child")], Presence::NotADirectory);
+
+        start_watching();
+        disk::metadata(&file).unwrap();
+        join_watched(Some(paths.clone()));
+        assert_eq!(finish_watching(), Some(paths.clone()));
+        start_watching();
+        disk::metadata(&root).unwrap();
+        join_watched(Some([(root.clone(), Presence::Missing)].into()));
+        assert_eq!(finish_watching(), None);
 
         start_watching();
         disk::metadata(&file).unwrap();

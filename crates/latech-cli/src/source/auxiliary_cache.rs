@@ -4,6 +4,7 @@
 
 mod checkpoint;
 mod observations;
+mod rehearsal;
 mod result;
 mod sha256;
 mod store;
@@ -16,6 +17,7 @@ use latech_core::{
 use latech_host::{LocalFiles, ValidatedOutputs};
 use latech_pdf::{SourceBackend, SourceExecution, SourcePaint, execute_source, paint_source};
 use observations::{Observations, Trace, replay};
+pub(super) use rehearsal::{Forecasts, Rehearsals, Settled};
 pub(super) use result::Results;
 use sha256::digest;
 use std::{cell::RefCell, env, ffi::OsStr, path::Path, time::Instant};
@@ -173,6 +175,21 @@ impl Cache {
         })
     }
 
+    pub fn key(&self) -> [u8; 32] {
+        self.store.key
+    }
+
+    /// Record passes that ran on other threads.
+    pub fn settle(cache: &mut Option<Self>, history: Vec<Settled>) {
+        for (observations, map, timestamp) in history {
+            if let Some(entry) = cache
+                && entry.intermediate(&observations, &map, timestamp).is_none()
+            {
+                *cache = None;
+            }
+        }
+    }
+
     pub fn trace(cache: Option<&Self>, resume: bool) -> Trace {
         Trace(RefCell::new(cache.and_then(|cache| {
             if resume {
@@ -190,7 +207,7 @@ impl Cache {
 
     pub fn intermediate(
         &mut self,
-        trace: &Trace,
+        observations: &[u8],
         map: &SourceMap,
         timestamp: Timestamp,
     ) -> Option<()> {
@@ -198,7 +215,7 @@ impl Cache {
             self.dependency
                 .map_or(timestamp, |old| old.combine(timestamp)),
         );
-        self.history.bytes(&trace.0.borrow().as_ref()?.data.0)?;
+        self.history.bytes(observations)?;
         write_files(&mut self.history, &map.generated_files)?;
         write_protections(&mut self.history, map)
     }
