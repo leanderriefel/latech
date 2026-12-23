@@ -346,13 +346,16 @@ function expandRange(range: CompactRange): Range | null {
 interface AnalysisTables { mathCommands: string[]; nodes: string[]; symbols: string[]; tokens: string[] }
 interface AnalysisExports extends NativeExports {
   latech_analysis_input(length: number): number;
-  latech_execute_analysis_v3(length: number, flags: number, requestBytes: number): number;
+  latech_analysis_nodes_ptr(): number;
+  latech_execute_analysis_v3(
+    length: number, flags: number, requestBytes: number, namesEpoch: number, namesCount: number,
+  ): number;
   latech_analysis_words_ptr(): number;
   latech_analysis_words_len(): number;
   latech_analysis_tables(): number;
 }
 const analysisExportedFunctions = [
-  "latech_analysis_input", "latech_execute_analysis_v3", "latech_analysis_words_ptr",
+  "latech_analysis_input", "latech_analysis_nodes_ptr", "latech_execute_analysis_v3", "latech_analysis_words_ptr",
   "latech_analysis_words_len", "latech_analysis_tables",
 ] as const;
 /** Rule order and levels follow LintPolicy in the native engine. */
@@ -392,23 +395,27 @@ function decodeRange(words: Uint32Array, at: number): Range | null {
   };
 }
 
-function decodeNodes(words: Uint32Array, count: number, kinds: string[], strings: string[]): SyntaxNode[] {
+const NODE_WORDS = 7;
+
+function decodeNodes(words: Uint32Array, kinds: string[], names: string[]): SyntaxNode[] {
+  const count = words.length / NODE_WORDS;
   const nodes = new Array<SyntaxNode>(count);
-  for (let i = 0, at = 0; i < count; i++) {
-    const label = words[at]!;
+  // Nodes are in source order, so each parent comes before its children.
+  let parentId = ABSENT, siblings: number[] = [];
+  for (let i = 0, at = 0; i < count; i++, at += NODE_WORDS) {
+    const label = words[at]!, id = words[at + 3]!;
+    if (id !== parentId) {
+      if (id >= i) throw new RangeError("Invalid Latech node parent");
+      parentId = id;
+      siblings = nodes[id]!.children;
+    }
+    siblings.push(i);
+    const parent = id === ABSENT ? null : id;
     const span = { end: words[at + 2]!, start: words[at + 1]! };
-    const parentId = words[at + 3]!;
-    const parent = parentId === ABSENT ? null : parentId;
     const tokenRange = { end: words[at + 5]!, start: words[at + 4]! };
-    const childCount = words[at + 6]!;
-    at += 7;
-    if (childCount > words.length - at) throw new RangeError("Invalid Latech child count");
-    // Most nodes are leaves. An empty literal avoids the generic array constructor.
-    const children: number[] = [];
-    for (let j = 0; j < childCount; j++) children.push(words[at++]!);
     nodes[i] = label < NAMED_LABEL
-      ? { children, kind: kinds[label]!, parent, span, tokenRange }
-      : { children, kind: "Environment", name: strings[label - NAMED_LABEL]!, parent, span, tokenRange };
+      ? { children: [], kind: kinds[label]!, parent, span, tokenRange }
+      : { children: [], kind: "Environment", name: names[label - NAMED_LABEL]!, parent, span, tokenRange };
   }
   return nodes;
 }
@@ -446,46 +453,67 @@ function defer<K extends "nodes" | "tokens">(analysis: Analysis, key: K, decode:
   });
 }
 
-function decodeAnalysis(
-  words: Uint32Array, text: string, tables: AnalysisTables, options: { includeNodes: boolean; includeTokens: boolean },
-): Analysis {
-  const HEADER = 6, DIAGNOSTIC = 9, SYMBOL = 12;
-  const [root, nodeCount, tokenCount, diagnosticCount, symbolCount, stringCount] = words as unknown as [number, number, number, number, number, number];
+/** Spellings that the engine has sent, by their index in one epoch. */
+interface NameTable { epoch: number; names: string[] }
+
+interface PackedRows {
+  words: Uint32Array;
+  /** Reads the nodes of this result, or is absent when the caller wants none. */
+  nodes: ((count: number) => Uint32Array) | undefined;
+  text: string;
+  includeTokens: boolean;
+}
+
+function decodeAnalysis({ words, nodes, text, includeTokens }: PackedRows, tables: AnalysisTables, table: NameTable): Analysis {
+  const HEADER = 9, DIAGNOSTIC = 9, SYMBOL = 12;
+  const [
+    root, nodeCount, tokenCount, diagnosticCount, symbolCount, stringCount, epoch, firstName, nameCount,
+  ] = words as unknown as [number, number, number, number, number, number, number, number, number];
   const stringsAt = words.length - stringCount;
   const symbolsAt = stringsAt - SYMBOL * symbolCount;
   const diagnosticsAt = symbolsAt - DIAGNOSTIC * diagnosticCount;
   const tokensAt = diagnosticsAt - tokenCount;
-  if (words.length < HEADER || tokensAt < HEADER + 7 * nodeCount) throw new RangeError("Invalid Latech analysis row count");
+  if (tokensAt !== HEADER || nameCount > stringCount) throw new RangeError("Invalid Latech analysis row count");
 
-  const strings = new Array<string>(stringCount);
+  if (firstName === 0) {
+    // Earlier results can still read the previous names.
+    table.names = [];
+    table.epoch = epoch;
+  } else if (epoch !== table.epoch || firstName !== table.names.length) {
+    throw new RangeError("Invalid Latech analysis names");
+  }
+  const { names } = table;
+  const strings = new Array<string>(stringCount - nameCount);
   for (let i = 0, start = 0; i < stringCount; i++) {
     const end = start + words[stringsAt + i]!;
-    strings[i] = text.slice(start, end);
+    const value = text.slice(start, end);
+    if (i < nameCount) names.push(value);
+    else strings[i - nameCount] = value;
     start = end;
   }
   const diagnostics = new Array<Diagnostic>(diagnosticCount);
   for (let i = 0, at = diagnosticsAt; i < diagnosticCount; i++, at += DIAGNOSTIC) {
     diagnostics[i] = {
-      code: strings[words[at + 7]!]!, message: strings[words[at + 8]!]!, range: decodeRange(words, at + 2),
+      code: strings[words[at + 7]! - nameCount]!, message: strings[words[at + 8]! - nameCount]!, range: decodeRange(words, at + 2),
       severity: words[at + 6] === 1 ? "error" : "warning", span: { end: words[at + 1]!, start: words[at]! },
     };
   }
   const symbols = new Array<SymbolOccurrence>(symbolCount);
   for (let i = 0, at = symbolsAt; i < symbolCount; i++, at += SYMBOL) {
-    const kind = tables.symbols[words[at + 6]!]!, name = strings[words[at + 7]!]!, level = words[at + 10]!;
+    const kind = tables.symbols[words[at + 6]!]!, name = names[words[at + 7]!]!, level = words[at + 10]!;
     const range = decodeRange(words, at + 2), scope = words[at + 8]!, span = { end: words[at + 1]!, start: words[at]! };
     const targetId = words[at + 9]!, target = targetId === ABSENT ? null : targetId;
-    symbols[i] = options.includeNodes
+    symbols[i] = nodes
       ? { kind, level, name, range, scope, span, target }
       : { kind, level, name, range, scope, scopeKind: tables.nodes[words[at + 11]!] ?? "Environment", span, target };
   }
   const analysis: Analysis = { diagnostics, mathCommands: tables.mathCommands.slice(), mode: "raw-source", nodes: [], root, symbols };
   // Later requests overwrite native memory, so deferred rows need their own copy.
-  if (options.includeNodes) {
-    const rows = words.slice(HEADER, tokensAt);
-    defer(analysis, "nodes", () => decodeNodes(rows, nodeCount, tables.nodes, strings));
+  if (nodes) {
+    const rows = nodes(nodeCount);
+    defer(analysis, "nodes", () => decodeNodes(rows, tables.nodes, names));
   }
-  if (options.includeTokens) {
+  if (includeTokens) {
     const rows = words.slice(tokensAt, diagnosticsAt);
     defer(analysis, "tokens", () => decodeTokens(rows, tables.tokens));
   }
@@ -679,6 +707,8 @@ type LoadedFontResult = Omit<LoadedFont, "disposed" | "dispose"> & { id: number 
 type Envelope<T> = { ok: true; result: T } | { ok: false; error: EngineError };
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
+/** Keeps a byte order mark, which can start a name in the middle of a source. */
+const tableDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const MAX_OUTPUT = 33_554_432;
 const MAX_FORMAT_OUTPUT = 96 * 1024 * 1024;
 const MAX_SOURCE_FILES = 1024;
@@ -1295,6 +1325,7 @@ export class LatechMath {
   #mathCommands: string[] = [];
   readonly #analysisNative: AnalysisExports | undefined;
   #analysisTables: AnalysisTables | undefined;
+  readonly #analysisNames: NameTable = { epoch: 0, names: [] };
   private busy = false;
   private disposed = false;
   private readonly fonts = new WeakMap<LoadedFont, { id: number }>();
@@ -1665,6 +1696,12 @@ export class LatechMath {
     });
   }
 
+  /** A view of native memory until the next request. */
+  #words(pointer: number, length: number): Uint32Array {
+    const { buffer, byteOffset } = this.bytes(pointer, 4 * length, MAX_OUTPUT);
+    return new Uint32Array(buffer, byteOffset, length);
+  }
+
   /** Upload the source without JSON and read packed rows. Returns undefined when
    * the request needs the JSON path for a native error or its exact output limit. */
   #analyzePacked(source: string, request: Record<string, unknown>, includeNodes: boolean): Analysis | undefined {
@@ -1684,13 +1721,17 @@ export class LatechMath {
     if (read! < source.length) throw requestLimit(maxInput);
     const includeTokens = request.includeTokens === true;
     const flags = Number(includeTokens) | Number(!includeNodes) << 1 | lint << 2;
-    const status = native.latech_execute_analysis_v3(written!, flags, JSON.stringify({ ...request, source: "" }).length);
+    const requestBytes = JSON.stringify({ ...request, source: "" }).length;
+    const { epoch, names } = this.#analysisNames;
+    const status = native.latech_execute_analysis_v3(written!, flags, requestBytes, epoch, names.length);
     if (status === 2) throw requestLimit(maxInput);
     if (status !== 1) return undefined;
-    const wordBytes = this.bytes(native.latech_analysis_words_ptr(), 4 * native.latech_analysis_words_len(), MAX_OUTPUT);
-    const words = new Uint32Array(wordBytes.buffer, wordBytes.byteOffset, wordBytes.byteLength / 4);
-    const text = decoder.decode(this.bytes(native.latech_output_ptr(), native.latech_output_len(), MAX_OUTPUT));
-    return decodeAnalysis(words, text, this.#analysisTables, { includeNodes, includeTokens });
+    const text = tableDecoder.decode(this.bytes(native.latech_output_ptr(), native.latech_output_len(), MAX_OUTPUT));
+    return decodeAnalysis({
+      words: this.#words(native.latech_analysis_words_ptr(), native.latech_analysis_words_len()),
+      nodes: includeNodes ? count => this.#words(native.latech_analysis_nodes_ptr(), NODE_WORDS * count).slice() : undefined,
+      text, includeTokens,
+    }, this.#analysisTables, this.#analysisNames);
   }
 
   analyze(source: string, options?: AnalyzeOptions): Analysis {

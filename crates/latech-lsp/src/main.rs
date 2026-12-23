@@ -1626,14 +1626,14 @@ impl SyntaxRegions {
         let mut macro_bodies = Vec::new();
         let mut dependency_arguments = Vec::new();
         for node in &syntax.nodes {
-            match node.kind {
-                NodeKind::Comment | NodeKind::Verbatim => suppressed.push(node.span),
+            match node.kind() {
+                NodeKind::Comment | NodeKind::Verbatim => suppressed.push(node.span()),
                 NodeKind::MacroBody => {
-                    macro_bodies.push(node.span);
-                    dependency_arguments.push(node.span);
+                    macro_bodies.push(node.span());
+                    dependency_arguments.push(node.span());
                 }
                 NodeKind::Group | NodeKind::OptionalArgument => {
-                    dependency_arguments.push(node.span);
+                    dependency_arguments.push(node.span());
                 }
                 _ => {}
             }
@@ -3004,21 +3004,14 @@ fn scope_at(document: &Document, offset: usize) -> usize {
         .nodes
         .iter()
         .enumerate()
-        .filter(|(_, node)| node.span.start <= offset && offset < node.span.end)
-        .min_by_key(|(_, node)| node.span.end - node.span.start)
+        .map(|(index, node)| (index, node.span()))
+        .filter(|(_, span)| span.start <= offset && offset < span.end)
+        .min_by_key(|(_, span)| span.end - span.start)
         .map_or(document.syntax.root, |(index, _)| index)
 }
 
-fn scope_contains(document: &Document, ancestor: usize, mut descendant: usize) -> bool {
-    loop {
-        if ancestor == descendant {
-            return true;
-        }
-        let Some(parent) = document.syntax.nodes[descendant].parent else {
-            return false;
-        };
-        descendant = parent;
-    }
+fn scope_contains(document: &Document, ancestor: usize, descendant: usize) -> bool {
+    (ancestor..document.syntax.nodes[ancestor].after()).contains(&descendant)
 }
 
 fn suppressed_completion_region(document: &Document, offset: usize) -> bool {
@@ -3292,13 +3285,13 @@ fn completion<'a>(
         add_imports(SymbolKind::EnvironmentDefinition, prefix, &mut items);
         if marker == "\\end{" {
             for node in &document.syntax.nodes {
-                if let NodeKind::Environment { name } = &node.kind
-                    && node.span.start < offset
-                    && offset <= node.span.end
+                if let Some(name) = document.syntax.environment(node)
+                    && node.span().start < offset
+                    && offset <= node.span().end
                     && name.starts_with(prefix)
                 {
                     items.push(CompletionItem {
-                        label: CompletionText::Borrowed(name.as_str()),
+                        label: CompletionText::Borrowed(name),
                         kind: 7,
                         detail: Some(CompletionText::Borrowed("Open environment")),
                         documentation: None,
@@ -3366,7 +3359,7 @@ fn selection_ranges(
     const MAX_SELECTION_RANGES: usize = 64;
     let mut selections = Vec::with_capacity(positions.len());
     let nodes = &document.syntax.nodes;
-    let root = document.range(nodes[document.syntax.root].span)?;
+    let root = document.range(nodes[document.syntax.root].span())?;
     for &position in positions {
         if cancelled() {
             return None;
@@ -3377,12 +3370,11 @@ fn selection_ranges(
             if cancelled() {
                 return None;
             }
-            let children = &nodes[node].children;
-            let index = children.partition_point(|&child| nodes[child].span.end <= offset);
-            let Some(&next) = children.get(index) else {
+            let mut children = document.syntax.children(node);
+            let Some(next) = children.find(|&child| nodes[child].span().end > offset) else {
                 break;
             };
-            if nodes[next].span.start > offset {
+            if nodes[next].span().start > offset {
                 break;
             }
             node = next;
@@ -3397,11 +3389,11 @@ fn selection_ranges(
                 return None;
             }
             let node = document.syntax.nodes.get(index)?;
-            let range = document.range(node.span)?;
+            let range = document.range(node.span())?;
             if ranges.last() != Some(&range) {
                 ranges.push(range);
             }
-            current = node.parent;
+            current = node.parent();
         }
         // Keep the root as the final parent even when the CST is much deeper.
         // Very deep recursive JSON values can exceed the native codec's limits
@@ -3447,29 +3439,24 @@ fn folding_ranges<R>(
         if cancelled() {
             return prepare(View::Value(&Value::Null));
         }
-        let kind = match node.kind {
+        let kind = match node.kind() {
             NodeKind::Group
             | NodeKind::MacroBody
             | NodeKind::OptionalArgument
             | NodeKind::InlineMath
             | NodeKind::DisplayMath => None,
-            NodeKind::Environment { .. } | NodeKind::Verbatim => Some("region"),
+            NodeKind::Environment | NodeKind::Verbatim => Some("region"),
             NodeKind::Comment => Some("comment"),
             _ => continue,
         };
         let lines = &document.line_starts;
-        if node.span.start < lines[start]
-            || lines
-                .get(start + 1)
-                .is_some_and(|&next| node.span.start >= next)
+        let span = node.span();
+        if span.start < lines[start] || lines.get(start + 1).is_some_and(|&next| span.start >= next)
         {
-            start = line_at(node.span.start);
+            start = line_at(span.start);
         }
-        if lines
-            .get(start + 1)
-            .is_some_and(|&next| next < node.span.end)
-        {
-            let last = line_at(node.span.end - 1);
+        if lines.get(start + 1).is_some_and(|&next| next < span.end) {
+            let last = line_at(span.end - 1);
             folds.push((start as u32, last as u32, kind));
         }
     }
@@ -3533,19 +3520,13 @@ fn folding_ranges<R>(
     prepare(View::Array(&objects))
 }
 
-fn significant_children<'a>(
-    tree: &'a SyntaxTree,
-    node: &'a Node,
-) -> impl DoubleEndedIterator<Item = &'a Node> {
-    node.children
-        .iter()
-        .map(|&i| &tree.nodes[i])
-        .filter(|node| {
-            !matches!(
-                node.kind,
-                NodeKind::Comment | NodeKind::Token(TokenKind::Whitespace)
-            )
-        })
+fn significant_children(tree: &SyntaxTree, node: usize) -> impl Iterator<Item = usize> {
+    tree.children(node).filter(|&child| {
+        !matches!(
+            tree.nodes[child].kind(),
+            NodeKind::Comment | NodeKind::Token(TokenKind::Whitespace)
+        )
+    })
 }
 
 fn package_action(
@@ -3580,16 +3561,18 @@ fn package_action(
     let start = document.line_starts[line as usize];
     let end = *document.line_starts.get(line as usize + 1)?;
 
-    let mut root = significant_children(tree, &tree.nodes[tree.root])
-        .filter(|n| !(start..end).contains(&n.span.start));
-    let body = root.next_back()?;
-    if !matches!(&body.kind, NodeKind::Environment { name } if name == "document") {
+    let root: Vec<usize> = significant_children(tree, tree.root)
+        .filter(|&node| !(start..end).contains(&tree.nodes[node].span().start))
+        .collect();
+    let (&body_id, root) = root.split_last()?;
+    let body = &tree.nodes[body_id];
+    if tree.environment(body) != Some("document") {
         return None;
     }
 
     let simple_options = |node: &Node| {
-        node.kind == NodeKind::OptionalArgument
-            && document.text[node.span.start..node.span.end]
+        node.kind() == NodeKind::OptionalArgument
+            && document.text[node.span().start..node.span().end]
                 .strip_prefix('[')
                 .and_then(|s| s.strip_suffix(']'))
                 .is_some_and(|s| {
@@ -3598,62 +3581,68 @@ fn package_action(
                 })
     };
     // Only cross the class declaration. Other loads could change package order or options.
-    let class = root.next()?;
-    let name = root.next_back()?;
-    if class.kind != NodeKind::Command
-        || &document.text[class.span.start..class.span.end] != "\\documentclass"
-        || name.kind != NodeKind::Group
-        || !root.all(simple_options)
+    let [class, options @ .., name] = root else {
+        return None;
+    };
+    let class = &tree.nodes[*class];
+    if class.kind() != NodeKind::Command
+        || &document.text[class.span().start..class.span().end] != "\\documentclass"
+        || tree.nodes[*name].kind() != NodeKind::Group
+        || !options
+            .iter()
+            .all(|&node| simple_options(&tree.nodes[node]))
     {
         return None;
     }
-    let parent = if command.start < body.span.start {
-        &tree.nodes[tree.root]
+    let parent = if command.start < body.span().start {
+        tree.root
     } else {
         // Skip the opening command and its environment name, then cross only plain text.
-        if significant_children(tree, body)
+        if significant_children(tree, body_id)
+            .map(|node| &tree.nodes[node])
             .skip(2)
-            .take_while(|n| n.span.start < command.start)
-            .any(|n| n.kind != NodeKind::Token(TokenKind::Text))
+            .take_while(|n| n.span().start < command.start)
+            .any(|n| n.kind() != NodeKind::Token(TokenKind::Text))
         {
             return None;
         }
-        body
+        body_id
     };
     let mut declaration = significant_children(tree, parent)
-        .skip_while(|n| n.span.start < command.start)
+        .map(|node| &tree.nodes[node])
+        .skip_while(|n| n.span().start < command.start)
         .peekable();
-    if declaration.next()?.span != command {
+    if declaration.next()?.span() != command {
         return None;
     }
     declaration.next_if(|node| simple_options(node));
     let argument = declaration.next()?;
-    let package = document.text[argument.span.start..argument.span.end]
+    let package = document.text[argument.span().start..argument.span().end]
         .strip_prefix('{')?
         .strip_suffix('}')?;
-    if argument.kind != NodeKind::Group
+    if argument.kind() != NodeKind::Group
         || package.is_empty()
         || !package
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
         || declaration
             .next()
-            .is_some_and(|n| n.kind == NodeKind::OptionalArgument)
+            .is_some_and(|n| n.kind() == NodeKind::OptionalArgument)
         || !document.text[start..command.start]
             .trim_matches([' ', '\t'])
             .is_empty()
         || !document
             .text
-            .get(argument.span.end..end)?
+            .get(argument.span().end..end)?
             .trim_ascii()
             .is_empty()
     {
         return None;
     }
 
-    let target = document.position(body.span.start)?.line;
+    let target = document.position(body.span().start)?.line;
     let insertion = document.line_starts[target as usize];
-    if !document.text[insertion..body.span.start]
+    if !document.text[insertion..body.span().start]
         .trim_matches([' ', '\t'])
         .is_empty()
     {
@@ -3736,14 +3725,9 @@ fn code_actions(document: &Document, uri: &str, requested: Range, lint: LintPoli
                     .nodes
                     .iter()
                     .filter_map(|node| {
-                        if let NodeKind::Environment { name } = &node.kind
-                            && node.span.start <= diagnostic.span.start
-                            && diagnostic.span.end <= node.span.end
-                        {
-                            Some((node.span.end - node.span.start, name.as_str()))
-                        } else {
-                            None
-                        }
+                        let (name, span) = (document.syntax.environment(node)?, node.span());
+                        (span.start <= diagnostic.span.start && diagnostic.span.end <= span.end)
+                            .then_some((span.end - span.start, name))
                     })
                     .min_by_key(|(len, _)| *len)
                     .map(|(_, name)| name);

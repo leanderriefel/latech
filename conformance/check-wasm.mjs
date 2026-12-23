@@ -207,6 +207,7 @@ try {
         for (const [from, to] of [
           ['words', 'longer words'], ['here', 'hér😀'], ['. ', '.\n\n'], ['{a} ', '{b} '], ['Some', '\\begin{x}Some'],
           ['longer', '% longer\n'], ['\\ref{a}', '\\ref{b}\\end{x}'], ['\\section', '\\verb|}|\\section'], ['', '}'], ['}', ''],
+          ['\\label{a}', '\\label{\ufeffa}\\begin{\ufeffb}'],
         ]) {
           edited = edited.replace(from, to);
           const fullAnalysis = legacy.analyze(edited, { includeTokens: true });
@@ -219,6 +220,12 @@ try {
             check(Object.keys(summary).every(name => JSON.stringify(summary[name]) === JSON.stringify(fullAnalysis[name])), 'analysis without nodes changed another field');
           }
         }
+        const unnamed = engine.analyze('\\begin{first}');
+        for (let i = 0; i < 40; i++) {
+          const source = Array.from({ length: 60 }, (_, j) => `\\begin{e${i}-${j}}\\label{l${i}-${j}}\\ref{l${i}-${j}}`).join('\n');
+          check(JSON.stringify(engine.analyze(source)) === JSON.stringify(rows.analyze(source)), 'replaced names changed analysis');
+        }
+        check(unnamed.nodes[1].name === 'first', 'a later call changed the names of deferred nodes');
         const deferred = engine.analyze(edited);
         const plain = { ...deferred };
         engine.analyze('another source');

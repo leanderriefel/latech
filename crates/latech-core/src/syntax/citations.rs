@@ -1,8 +1,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
-use std::slice;
 
-use super::{LatexDeclaration, NodeKind, SyntaxTree, skip_trivia, token_text};
+use super::{Children, Class, LatexDeclaration, NodeKind, SyntaxTree, skip_trivia, token_text};
 use crate::{Span, Token, TokenKind};
 
 /// Literal bibliography and citation syntax in one unchanged source snapshot.
@@ -70,14 +69,21 @@ impl SyntaxTree {
     /// demand. Supply the same source snapshot used to build the tree. Calls,
     /// definitions and resources are returned in source order.
     pub fn citation_syntax(&self, source: &str) -> CitationSyntax {
-        if self.symbols.iter().any(|symbol| {
-            Command::new(&symbol.name).is_some() || unsupported_resources(&symbol.name)
-        }) {
+        if self
+            .symbols
+            .iter()
+            .any(|symbol| self.names.class(symbol.name_id).has(Class::CITES))
+        {
             Scan { tree: self, source }.collect()
         } else {
             CitationSyntax::default()
         }
     }
+}
+
+/// Whether a command can contribute to [`CitationSyntax`].
+pub(super) fn is_indexed(command: &str) -> bool {
+    Command::new(command).is_some() || unsupported_resources(command)
 }
 
 struct Scan<'a> {
@@ -101,7 +107,7 @@ enum Pending {
 }
 
 struct Scope<'a> {
-    children: slice::Iter<'a, usize>,
+    children: Children<'a>,
     context: Context,
     end: usize,
     pending: Pending,
@@ -151,14 +157,14 @@ impl Command {
 impl<'a> Scan<'a> {
     fn scope(&self, id: usize, context: Context) -> Scope<'a> {
         let node = &self.tree.nodes[id];
-        let mut children = node.children.iter();
-        if matches!(&node.kind, NodeKind::Environment { name } if name == "document") {
-            let _ = children.find(|&&child| self.tree.nodes[child].kind == NodeKind::Group);
+        let mut children = self.tree.children(id);
+        if self.tree.environment(node) == Some("document") {
+            let _ = children.find(|&child| self.tree.nodes[child].kind() == NodeKind::Group);
         }
         Scope {
             children,
             context,
-            end: node.token_range.end,
+            end: node.token_range().end,
             pending: Pending::None,
         }
     }
@@ -172,12 +178,12 @@ impl<'a> Scan<'a> {
         let mut custom_conditionals = HashSet::new();
         let mut redefined = HashSet::new();
         while let Some(scope) = stack.last_mut() {
-            let Some(&id) = scope.children.next() else {
+            let Some(id) = scope.children.next() else {
                 stack.pop();
                 continue;
             };
             let node = &self.tree.nodes[id];
-            let index = node.token_range.start;
+            let index = node.token_range().start;
             let limit = input_end.unwrap_or(self.tree.tokens.len());
             if index >= limit {
                 break;
@@ -185,10 +191,10 @@ impl<'a> Scan<'a> {
             if index < consumed {
                 continue;
             }
-            match &node.kind {
-                NodeKind::Environment { name } => {
+            match node.kind() {
+                NodeKind::Environment => {
                     scope.pending = Pending::None;
-                    let context = match name.as_str() {
+                    let context = match self.tree.environment(node).unwrap_or_default() {
                         "thebibliography" => Context::Bibliography,
                         "filecontents" | "filecontents*" | "VerbatimOut" | "SaveVerbatim" => {
                             continue;
@@ -357,10 +363,10 @@ impl<'a> Scan<'a> {
         let bound = scope
             .children
             .clone()
-            .map(|&id| &self.tree.nodes[id])
-            .find(|node| node.token_range.start >= next)
-            .filter(|node| node.token_range.start == next && node.kind == NodeKind::Group)
-            .map_or(end, |node| end.min(node.token_range.end));
+            .map(|id| &self.tree.nodes[id])
+            .find(|node| node.token_range().start >= next)
+            .filter(|node| node.token_range().start == next && node.kind() == NodeKind::Group)
+            .map_or(end, |node| end.min(node.token_range().end));
         let argument = self.argument(next, bound, Delimiter::Brace);
         match command {
             Command::Cite { .. } | Command::NoCite => {

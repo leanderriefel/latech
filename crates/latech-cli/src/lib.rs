@@ -821,9 +821,15 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
     if command == "syntax" {
         let tree = parse(&source);
         for (id, node) in tree.nodes.iter().enumerate() {
+            let kind = match tree.environment(node) {
+                Some(name) => format!("Environment {{ name: {name:?} }}"),
+                None => format!("{:?}", node.kind()),
+            };
+            let (span, parent) = (node.span(), node.parent());
+            let children: Vec<_> = tree.children(id).collect();
             println!(
-                "node {id}: {:?} {}..{} parent={:?} children={:?}",
-                node.kind, node.span.start, node.span.end, node.parent, node.children
+                "node {id}: {kind} {}..{} parent={parent:?} children={children:?}",
+                span.start, span.end
             );
         }
         for (id, symbol) in tree.symbols.iter().enumerate() {

@@ -96,9 +96,9 @@ pub use source::{
 };
 pub use source_text::{MAX_SOURCE_TEXT_BYTES, SourceText};
 pub use syntax::{
-    BibItem, BibliographyKind, BibliographyResource, CitationCall, CitationSlot, CitationSlotKind,
-    CitationSyntax, Node, NodeId, NodeKind, PreservedSyntax, SymbolKind, SymbolOccurrence,
-    SyntaxSnapshot, SyntaxTree, parse,
+    BibItem, BibliographyKind, BibliographyResource, Children, CitationCall, CitationSlot,
+    CitationSlotKind, CitationSyntax, Name, NameId, Names, Node, NodeId, NodeKind, PreservedSyntax,
+    SymbolKind, SymbolOccurrence, SyntaxSnapshot, SyntaxTree, parse,
 };
 pub use tex::{
     CatCode, DEFAULT_PDF_ORIGIN_SP, HyphenationPoint, MAX_EXECUTION_TOKEN_BUDGET,

@@ -18,8 +18,8 @@ use std::cell::RefCell;
 
 use latech_core::{
     CompileError, ControlNames, Diagnostic, Font, FontOutlineFormat, JobClock, Lexer, LineIndex,
-    LintPolicy, MathOptions, MemoryFiles, NodeKind, Origin, RasterMathOptions, RasterOptions,
-    Severity, SourceMap, SourceRun, Span, TokenKind, compile_with_provider, math_commands, parse,
+    LintPolicy, MathOptions, MemoryFiles, Node, Origin, RasterMathOptions, RasterOptions, Severity,
+    SourceMap, SourceRun, Span, TokenKind, compile_with_provider, math_commands, parse,
     render_math, render_math_raster, render_math_raster_with_font, render_math_with_font,
 };
 use latech_json::{JsonError, JsonErrorKind, Limits, Number, Object, OutputLimit, Value};
@@ -298,6 +298,7 @@ fn begin_request(state: &mut State) {
     state.binary = Vec::new();
     state.font_input = Vec::new();
     state.font_ready = false;
+    state.analyzer.release_large();
 }
 
 /// Allocate a zero-initialized request of exactly `length` bytes. Returns 1 on
@@ -2151,15 +2152,17 @@ impl SyntaxLabels {
         self.insert(Value::String(label))
     }
 
-    fn node(&mut self, kind: &NodeKind, charge: &mut CompactResponse) -> JsonResult<usize> {
-        let slot = match kind {
-            NodeKind::Environment { name } => {
-                charge.omitted_bytes += r#","name":"#.len() - "[,]".len();
-                return self.insert(array([string("Environment"), string(name)])?);
-            }
-            kind => analysis::node_label(kind) as usize,
-        };
-        self.kind(slot, kind, charge)
+    fn node(
+        &mut self,
+        tree: &latech_core::SyntaxTree,
+        node: &Node,
+        charge: &mut CompactResponse,
+    ) -> JsonResult<usize> {
+        if let Some(name) = tree.environment(node) {
+            charge.omitted_bytes += r#","name":"#.len() - "[,]".len();
+            return self.insert(array([string("Environment"), string(name)])?);
+        }
+        self.kind(node.label() as usize, &node.kind(), charge)
     }
 }
 
@@ -2168,11 +2171,7 @@ fn packed_syntax(
     include_tokens: bool,
     charge: &mut CompactResponse,
 ) -> JsonResult<(Value, Option<Value>, Vec<u8>)> {
-    let children = tree
-        .nodes
-        .iter()
-        .map(|node| node.children.len())
-        .sum::<usize>();
+    let children = tree.nodes.len() - 1;
     let token_words = if include_tokens {
         3 * tree.tokens.len()
     } else {
@@ -2197,22 +2196,24 @@ fn packed_syntax(
     let mut word = |n: usize| binary.extend_from_slice(&(n as u32).to_le_bytes());
     let mut nodes = SyntaxLabels::default();
     word(tree.nodes.len());
-    for node in &tree.nodes {
-        let kind = nodes.node(&node.kind, charge)?;
-        word(kind);
-        word(node.span.start);
-        word(node.span.end);
-        word(node.parent.unwrap_or(usize::MAX));
-        word(node.token_range.start);
-        word(node.token_range.end);
-        word(node.children.len());
+    for (id, node) in tree.nodes.iter().enumerate() {
+        let (span, tokens) = (node.span(), node.token_range());
+        let children = tree.children(id);
+        let child_count = children.clone().count();
+        word(nodes.node(tree, node, charge)?);
+        word(span.start);
+        word(span.end);
+        word(node.parent().unwrap_or(usize::MAX));
+        word(tokens.start);
+        word(tokens.end);
+        word(child_count);
         charge.omitted_bytes += r#"{"children":[],"kind":,"parent":,"span":,"tokenRange":}"#.len()
-            + span_bytes(node.span.start, node.span.end)
-            + node.parent.map_or("null".len(), decimal_digits)
-            + span_bytes(node.token_range.start, node.token_range.end)
-            + node.children.len().saturating_sub(1);
-        charge.omitted_nodes += 2 * 5 + 2 * SPAN_MEMBERS + node.children.len();
-        for &child in &node.children {
+            + span_bytes(span.start, span.end)
+            + node.parent().map_or("null".len(), decimal_digits)
+            + span_bytes(tokens.start, tokens.end)
+            + child_count.saturating_sub(1);
+        charge.omitted_nodes += 2 * 5 + 2 * SPAN_MEMBERS + child_count;
+        for child in children {
             word(child);
             charge.omitted_bytes += decimal_digits(child);
         }
@@ -2240,30 +2241,27 @@ fn syntax_json(
     include_tokens: bool,
     mut compact: Option<&mut CompactResponse>,
 ) -> JsonResult<(Value, Option<Value>)> {
-    let nodes = array(tree.nodes.iter().map(|node| {
-        let (kind, name) = match &node.kind {
-            NodeKind::Environment { name } => ("Environment".into(), Some(name.as_str())),
-            NodeKind::Token(kind) => (format!("Token({kind:?})"), None),
-            kind => (format!("{kind:?}"), None),
-        };
-        let children = array(node.children.iter().map(|child| Ok((*child).into())))?;
+    let nodes = array(tree.nodes.iter().enumerate().map(|(id, node)| {
+        let kind = format!("{:?}", node.kind());
+        let tokens = node.token_range();
+        let children = array(tree.children(id).map(|child| Ok(child.into())))?;
         wire_record(
             compact.as_deref_mut(),
             [
                 ("kind", WireField::Value(Value::String(kind))),
-                ("span", WireField::Span(node.span)),
-                ("parent", WireField::Value(node.parent.into())),
+                ("span", WireField::Span(node.span())),
+                ("parent", WireField::Value(node.parent().into())),
                 ("children", WireField::Value(children)),
                 (
                     "tokenRange",
                     WireField::Span(Span {
-                        start: node.token_range.start,
-                        end: node.token_range.end,
+                        start: tokens.start,
+                        end: tokens.end,
                     }),
                 ),
                 (
                     "name",
-                    match name {
+                    match tree.environment(node) {
                         Some(name) => WireField::Value(string(name)?),
                         None => WireField::Absent,
                     },
@@ -2366,7 +2364,7 @@ fn packed_metadata(
     for symbol in tree.symbols {
         packed_location(&index, symbol.span, &mut word, charge);
         word(symbols.kind(symbol.kind as usize, &symbol.kind, charge)?);
-        word(symbols.insert(Value::String(symbol.name))?);
+        word(symbols.insert(string(&symbol.name)?)?);
         word(symbol.scope);
         word(symbol.target.unwrap_or(usize::MAX));
         word(symbol.level as usize);

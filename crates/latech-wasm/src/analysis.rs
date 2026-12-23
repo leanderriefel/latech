@@ -2,34 +2,41 @@
 //!
 //! The host writes UTF-8 source text into the buffer from
 //! `latech_analysis_input`, then calls `latech_execute_analysis_v3`. A success
-//! leaves `u32` words behind `latech_analysis_words_ptr` and one UTF-8 string
-//! blob in the ordinary output buffer. Kinds are indices into the tables from
+//! leaves `u32` words behind `latech_analysis_words_ptr`, one UTF-8 string blob
+//! in the ordinary output buffer and the syntax nodes behind
+//! `latech_analysis_nodes_ptr`. Kinds are indices into the tables from
 //! `latech_analysis_tables`, which never change for a module.
 //!
+//! Nodes are the engine's own [`Node`] words, so handing them over costs one
+//! copy on the host. The children of a node are the nodes that name it as
+//! their parent, in order.
+//!
+//! Commands, symbols and environments are named by an index into a table that
+//! the host keeps between calls. A response only adds the spellings that the
+//! host does not have yet. The host passes the epoch and size of its table,
+//! and starts over when the first new spelling has index zero.
+//!
 //! Words start with the header fields in [`Header`], followed by:
-//! * nodes: label, start, end, parent, token start, token end, child count,
-//!   then the child indices. An environment sets the top label bit and puts
-//!   its name's string index in the rest;
 //! * tokens: end byte shifted left by four, or'ed with the kind. Each token
 //!   starts where the previous one ended;
 //! * diagnostics: location, severity (1 for errors), code string, message string;
-//! * symbols: location, kind, name string, scope, target, level, scope label;
-//! * strings: UTF-16 lengths of consecutive pieces of the string blob.
+//! * symbols: location, kind, name, scope, target, level, label of the scope;
+//! * strings: UTF-16 lengths of consecutive pieces of the string blob. The new
+//!   names come first, then the strings of the diagnostics.
 //!
 //! A location is a byte span and two UTF-16 positions. `u32::MAX` stands for a
 //! missing parent, target or position.
 
 use latech_core::{
-    LintPolicy, NodeKind, Severity, Span, SymbolKind, SyntaxSnapshot, TokenKind, math_commands,
+    LintPolicy, Node, Severity, Span, SymbolKind, SyntaxSnapshot, TokenKind, math_commands,
 };
 
 use crate::lines::Lines;
 use crate::{MAX_INPUT, MAX_OUTPUT, STATE, State, Value, array, begin_request, record, string};
 
 const NONE: u32 = u32::MAX;
-const NAMED: u32 = 1 << 31;
-/// Larger trees are released after each call instead of waiting for an edit.
-const MAX_RETAINED_NODES: usize = 1 << 17;
+/// Larger trees are released by the next request instead of waiting for an edit.
+const MAX_RETAINED_NODES: usize = 1 << 18;
 
 const FLAG_TOKENS: u32 = 1;
 const FLAG_OMIT_NODES: u32 = 2;
@@ -62,33 +69,10 @@ const SYMBOL_KINDS: [SymbolKind; 7] = [
     SymbolKind::LabelReference,
     SymbolKind::Section,
 ];
-const STRUCTURE_KINDS: [NodeKind; 9] = [
-    NodeKind::Document,
-    NodeKind::Group,
-    NodeKind::MacroBody,
-    NodeKind::OptionalArgument,
-    NodeKind::Command,
-    NodeKind::InlineMath,
-    NodeKind::DisplayMath,
-    NodeKind::Comment,
-    NodeKind::Verbatim,
-];
-
-/// Environments share one label and carry their name separately.
-pub(super) fn node_label(kind: &NodeKind) -> u32 {
-    match kind {
-        NodeKind::Document => 0,
-        NodeKind::Group => 1,
-        NodeKind::MacroBody => 2,
-        NodeKind::OptionalArgument => 3,
-        NodeKind::Command => 4,
-        NodeKind::InlineMath => 5,
-        NodeKind::DisplayMath => 6,
-        NodeKind::Comment => 7,
-        NodeKind::Verbatim => 8,
-        NodeKind::Token(token) => 9 + *token as u32,
-        NodeKind::Environment { .. } => NAMED,
-    }
+/// The spellings a host has, as of its last response.
+pub(super) struct KnownNames {
+    epoch: u32,
+    count: u32,
 }
 
 #[derive(Default)]
@@ -96,6 +80,22 @@ pub(super) struct Analyzer {
     input: Vec<u8>,
     snapshot: Option<SyntaxSnapshot>,
     words: Vec<u32>,
+    /// Changes whenever names get new indices. Zero is never used.
+    epoch: u32,
+    generation: u32,
+}
+
+impl Analyzer {
+    /// Release a result that is too large to keep until the next edit.
+    pub(super) fn release_large(&mut self) {
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|tree| tree.nodes.len() > MAX_RETAINED_NODES)
+        {
+            self.snapshot = None;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -106,10 +106,13 @@ struct Header {
     diagnostics: usize,
     symbols: usize,
     strings: usize,
+    epoch: usize,
+    first_name: usize,
+    names: usize,
 }
 
 impl Header {
-    fn words(&self) -> [u32; 6] {
+    fn words(&self) -> [u32; 9] {
         [
             self.root,
             self.nodes,
@@ -117,6 +120,9 @@ impl Header {
             self.diagnostics,
             self.symbols,
             self.strings,
+            self.epoch,
+            self.first_name,
+            self.names,
         ]
         .map(|count| count as u32)
     }
@@ -148,15 +154,32 @@ pub extern "C" fn latech_analysis_input(length: u32) -> usize {
 /// Flag 1 returns tokens and flag 2 leaves out nodes. Each following pair of
 /// bits overrides one rule of `LintPolicy::CODES`: off, warning or error.
 /// Returns 1 for a packed result and 2 when the request exceeds its limit.
+/// The last two arguments describe the host's table of names.
 /// Zero asks the host to repeat the request through the JSON ABI, which owns
 /// error responses and the exact output limit.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-pub extern "C" fn latech_execute_analysis_v3(length: u32, flags: u32, request_bytes: u32) -> u32 {
+pub extern "C" fn latech_execute_analysis_v3(
+    length: u32,
+    flags: u32,
+    request_bytes: u32,
+    names_epoch: u32,
+    names_count: u32,
+) -> u32 {
+    let known = KnownNames {
+        epoch: names_epoch,
+        count: names_count,
+    };
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         begin_request(&mut state);
-        execute(&mut state, length as usize, flags, request_bytes as usize)
+        execute(
+            &mut state,
+            length as usize,
+            flags,
+            request_bytes as usize,
+            known,
+        )
     })
 }
 
@@ -172,6 +195,17 @@ pub extern "C" fn latech_analysis_words_len() -> u32 {
     STATE.with(|state| state.borrow().analyzer.words.len() as u32)
 }
 
+/// Address of the nodes of the last packed analysis, until the next request.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_analysis_nodes_ptr() -> usize {
+    STATE.with(|state| {
+        let state = state.borrow();
+        let snapshot = state.analyzer.snapshot.as_ref();
+        snapshot.map_or(0, |tree| tree.nodes.as_ptr() as usize)
+    })
+}
+
 /// Write the kind names and native math commands as an ordinary JSON response.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
@@ -180,13 +214,9 @@ pub extern "C" fn latech_analysis_tables() -> u32 {
         let mut state = state.borrow_mut();
         begin_request(&mut state);
         let tables = (|| {
-            let structure = STRUCTURE_KINDS.map(|kind| format!("{kind:?}"));
-            let tokens = TOKEN_KINDS.map(|kind| format!("{kind:?}"));
-            let nodes = structure
-                .into_iter()
-                .chain(tokens.iter().map(|name| format!("Token({name})")));
-            let nodes = array(nodes.map(|name| Ok(Value::String(name))))?;
-            let tokens = array(tokens.iter().map(|name| string(name)))?;
+            let nodes = Node::LABELS.map(|kind| Ok(Value::String(format!("{kind:?}"))));
+            let nodes = array(nodes)?;
+            let tokens = array(TOKEN_KINDS.map(|kind| string(&format!("{kind:?}"))))?;
             let symbols = SYMBOL_KINDS.map(|kind| string(&format!("{kind:?}")));
             record([
                 ("ok", Value::Bool(true)),
@@ -205,7 +235,13 @@ pub extern "C" fn latech_analysis_tables() -> u32 {
     })
 }
 
-fn execute(state: &mut State, length: usize, flags: u32, request_bytes: usize) -> u32 {
+fn execute(
+    state: &mut State,
+    length: usize,
+    flags: u32,
+    request_bytes: usize,
+    known: KnownNames,
+) -> u32 {
     let State {
         analyzer, output, ..
     } = state;
@@ -223,6 +259,7 @@ fn execute(state: &mut State, length: usize, flags: u32, request_bytes: usize) -
     let Some(lint) = lint_policy(flags >> LINT_SHIFT) else {
         return UNAVAILABLE;
     };
+    let fresh = analyzer.snapshot.is_none();
     let tree = match &mut analyzer.snapshot {
         Some(snapshot) => {
             snapshot.reparse(source.into());
@@ -230,15 +267,28 @@ fn execute(state: &mut State, length: usize, flags: u32, request_bytes: usize) -
         }
         empty => empty.insert(SyntaxSnapshot::new(source.into())),
     };
+    let generation = tree.names().generation();
+    if fresh || analyzer.generation != generation {
+        analyzer.generation = generation;
+        analyzer.epoch = analyzer.epoch.wrapping_add(1).max(1);
+    }
+    let first_name = if known.epoch == analyzer.epoch {
+        (known.count as usize).min(tree.names().iter().len())
+    } else {
+        0
+    };
     let mut packer = Packer {
         words: &mut analyzer.words,
         strings: Strings::new(output),
         json_bytes: RESPONSE_BYTES,
     };
-    let packed = packer.tree(tree, source, lint, flags);
-    if tree.nodes.len() > MAX_RETAINED_NODES {
-        analyzer.snapshot = None;
-    }
+    let header = Header {
+        root: tree.root,
+        epoch: analyzer.epoch as usize,
+        first_name,
+        ..Header::default()
+    };
+    let packed = packer.tree(tree, source, lint, flags, header);
     if packed.is_none() {
         analyzer.words = Vec::new();
         analyzer.snapshot = None;
@@ -306,17 +356,19 @@ impl Packer<'_> {
         source: &str,
         lint: LintPolicy,
         flags: u32,
+        mut header: Header,
     ) -> Option<()> {
-        let mut header = Header {
-            root: tree.root,
-            ..Header::default()
-        };
         self.reserve(header.words().len())?;
         self.words.extend(header.words());
         if flags & FLAG_OMIT_NODES == 0 {
             header.nodes = tree.nodes.len();
-            self.nodes(tree)?;
+            // Every environment node has its name in the source.
+            self.charge(NODE_BYTES * tree.nodes.len() + STRING_BYTE * source.len())?;
         }
+        for name in tree.names().iter().skip(header.first_name) {
+            self.strings.insert(name);
+        }
+        header.names = self.strings.units.len();
         if flags & FLAG_TOKENS != 0 {
             header.tokens = tree.tokens.len();
             self.charge(TOKEN_BYTES * header.tokens)?;
@@ -356,7 +408,7 @@ impl Packer<'_> {
         self.reserve(12 * tree.symbols.len())?;
         for symbol in &tree.symbols {
             self.charge(LOCATED_BYTES + STRING_BYTE * symbol.name.len())?;
-            let scope = &tree.nodes.get(symbol.scope)?.kind;
+            let scope = tree.nodes.get(symbol.scope)?;
             let [start, end, line, character, end_line, end_character] =
                 location(&mut lines, symbol.span);
             self.words.extend_from_slice(&[
@@ -367,11 +419,11 @@ impl Packer<'_> {
                 end_line,
                 end_character,
                 symbol.kind as u32,
-                self.strings.insert(&symbol.name),
+                symbol.name_id,
                 symbol.scope as u32,
                 symbol.target.map_or(NONE, |target| target as u32),
                 u32::from(symbol.level),
-                node_label(scope),
+                scope.label(),
             ]);
         }
         header.strings = self.strings.units.len();
@@ -379,35 +431,6 @@ impl Packer<'_> {
         self.words.extend_from_slice(&self.strings.units);
         for (word, count) in self.words.iter_mut().zip(header.words()) {
             *word = count;
-        }
-        Some(())
-    }
-
-    fn nodes(&mut self, tree: &SyntaxSnapshot) -> Option<()> {
-        self.charge(NODE_BYTES * tree.nodes.len())?;
-        // Every node except the root is the child of one other node.
-        self.reserve(8 * tree.nodes.len())?;
-        for node in &tree.nodes {
-            let label = match &node.kind {
-                NodeKind::Environment { name } => {
-                    self.charge(STRING_BYTE * name.len())?;
-                    NAMED | self.strings.insert(name)
-                }
-                kind => node_label(kind),
-            };
-            self.words.extend_from_slice(&[
-                label,
-                node.span.start as u32,
-                node.span.end as u32,
-                node.parent.map_or(NONE, |parent| parent as u32),
-                node.token_range.start as u32,
-                node.token_range.end as u32,
-                node.children.len() as u32,
-            ]);
-            if !node.children.is_empty() {
-                self.words
-                    .extend(node.children.iter().map(|&child| child as u32));
-            }
         }
         Some(())
     }
@@ -422,11 +445,10 @@ impl Packer<'_> {
     }
 }
 
-/// Consecutive strings in one blob, reusing recent repeats such as command names.
+/// Consecutive strings in one blob.
 struct Strings<'a> {
     text: &'a mut Vec<u8>,
     units: Vec<u32>,
-    recent: [(u32, usize, usize); 64],
 }
 
 impl<'a> Strings<'a> {
@@ -435,26 +457,14 @@ impl<'a> Strings<'a> {
         Self {
             text,
             units: Vec::new(),
-            recent: [(0, 0, usize::MAX); 64],
         }
     }
 
     fn insert(&mut self, value: &str) -> u32 {
-        let bytes = value.as_bytes();
-        let mix = bytes
-            .iter()
-            .rev()
-            .take(4)
-            .fold(bytes.len(), |hash, &byte| hash * 31 + usize::from(byte));
-        let slot = &mut self.recent[mix % 64];
-        if self.text.get(slot.1..slot.2) == Some(bytes) {
-            return slot.0;
-        }
         let id = self.units.len() as u32;
-        *slot = (id, self.text.len(), self.text.len() + bytes.len());
-        self.text.extend_from_slice(bytes);
-        let units = if bytes.is_ascii() {
-            bytes.len()
+        self.text.extend_from_slice(value.as_bytes());
+        let units = if value.is_ascii() {
+            value.len()
         } else {
             value.encode_utf16().count()
         };
@@ -487,21 +497,8 @@ mod tests {
         for (index, kind) in SYMBOL_KINDS.iter().enumerate() {
             assert_eq!(*kind as usize, index);
         }
-        for (index, kind) in STRUCTURE_KINDS.iter().enumerate() {
-            assert_eq!(node_label(kind), index as u32);
-        }
         assert_eq!(TOKEN_KINDS[11], TokenKind::Active);
         assert_eq!(SYMBOL_KINDS[6], SymbolKind::Section);
-    }
-
-    #[test]
-    fn repeated_strings_share_an_index() {
-        let mut text = Vec::new();
-        let mut strings = Strings::new(&mut text);
-        let ids = ["", "frac", "é😀", "frac", ""].map(|value| strings.insert(value));
-        assert_eq!(ids, [0, 1, 2, 1, 0]);
-        assert_eq!(strings.units, [0, 4, 3]);
-        assert_eq!(text, "fracé😀".as_bytes());
     }
 
     #[test]
@@ -535,7 +532,13 @@ mod tests {
                 json_bytes: RESPONSE_BYTES,
             };
             packer
-                .tree(&tree, &padded, LintPolicy::default(), FLAG_TOKENS)
+                .tree(
+                    &tree,
+                    &padded,
+                    LintPolicy::default(),
+                    FLAG_TOKENS,
+                    Header::default(),
+                )
                 .unwrap();
             let bound = packer.json_bytes;
             let (value, _) =

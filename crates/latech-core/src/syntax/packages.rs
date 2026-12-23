@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use super::{Node, NodeKind, SyntaxTree, diagnostic, trim_span};
+use super::{Children, Node, NodeKind, SyntaxTree, diagnostic, trim_span};
 use crate::{Diagnostic, LintPolicy, Severity, Span, TokenKind};
 
 const BIBLATEX_CONFLICTS: &[&str] = &[
@@ -15,8 +15,8 @@ const BIBLATEX_CONFLICTS: &[&str] = &[
 ];
 
 fn argument<'a>(node: &Node, source: &'a str) -> Option<&'a str> {
-    let raw = &source[node.span.start..node.span.end];
-    match node.kind {
+    let raw = &source[node.span().start..node.span().end];
+    match node.kind() {
         NodeKind::Group => raw.strip_prefix('{')?.strip_suffix('}'),
         NodeKind::OptionalArgument => raw.strip_prefix('[')?.strip_suffix(']'),
         _ => None,
@@ -106,13 +106,14 @@ impl<'a> Preamble<'a> {
     }
 }
 
-fn body(nodes: &[Node], document: &Node, source: &str, diagnostics: &mut Vec<Diagnostic>) {
-    for &id in &document.children {
+fn body(children: Children<'_>, nodes: &[Node], source: &str, diagnostics: &mut Vec<Diagnostic>) {
+    for id in children {
         let node = &nodes[id];
-        if node.kind != NodeKind::Command {
+        if node.kind() != NodeKind::Command {
             continue;
         }
-        let command = &source[node.span.start..node.span.end];
+        let span = node.span();
+        let command = &source[span.start..span.end];
         match command {
             "\\begin" | "\\par" | "\\maketitle" | "\\section" | "\\subsection" => {}
             "\\usepackage"
@@ -120,7 +121,7 @@ fn body(nodes: &[Node], document: &Node, source: &str, diagnostics: &mut Vec<Dia
             | "\\RequirePackageWithOptions"
             | "\\PassOptionsToPackage" => {
                 diagnostics.push(diagnostic(
-                    node.span,
+                    span,
                     Severity::Warning,
                     LintPolicy::PACKAGE_POSITION,
                     format!("Move {command} before \\begin{{document}}"),
@@ -131,14 +132,13 @@ fn body(nodes: &[Node], document: &Node, source: &str, diagnostics: &mut Vec<Dia
     }
 }
 
-pub(super) fn check(tree: &mut SyntaxTree, source: &str) {
-    let mut children = tree.nodes[tree.root]
-        .children
-        .iter()
-        .map(|&id| &tree.nodes[id])
-        .filter(|node| {
+pub(super) fn check(tree: &SyntaxTree, source: &str, diagnostics: &mut Vec<Diagnostic>) {
+    let mut children = tree
+        .children(tree.root)
+        .map(|id| (id, &tree.nodes[id]))
+        .filter(|(_, node)| {
             !matches!(
-                node.kind,
+                node.kind(),
                 NodeKind::Comment | NodeKind::Token(TokenKind::Whitespace)
             )
         })
@@ -146,33 +146,36 @@ pub(super) fn check(tree: &mut SyntaxTree, source: &str) {
     let mut packages = Preamble::default();
     let mut before_class = None;
     let mut have_class = false;
-    while let Some(node) = children.next() {
-        if let NodeKind::Environment { name } = &node.kind {
+    while let Some((id, node)) = children.next() {
+        if let Some(name) = tree.environment(node) {
             if have_class && name == "document" {
-                body(&tree.nodes, node, source, &mut tree.diagnostics);
+                let children = tree.children(id);
+                body(children, &tree.nodes, source, diagnostics);
             }
             break;
         }
-        if node.kind != NodeKind::Command {
+        if node.kind() != NodeKind::Command {
             break;
         }
-        let command = &source[node.span.start..node.span.end];
+        let command = &source[node.span().start..node.span().end];
         if command == "\\PassOptionsToPackage"
-            && children.next_if(|n| n.kind == NodeKind::Group).is_none()
+            && children
+                .next_if(|(_, n)| n.kind() == NodeKind::Group)
+                .is_none()
         {
             break;
         }
         let options = children
-            .next_if(|n| n.kind == NodeKind::OptionalArgument)
-            .and_then(|n| argument(n, source))
+            .next_if(|(_, n)| n.kind() == NodeKind::OptionalArgument)
+            .and_then(|(_, n)| argument(n, source))
             .unwrap_or_default();
-        let Some(group) = children.next_if(|n| n.kind == NodeKind::Group) else {
+        let Some((_, group)) = children.next_if(|(_, n)| n.kind() == NodeKind::Group) else {
             break;
         };
         let Some(names) = argument(group, source) else {
             break;
         };
-        children.next_if(|n| n.kind == NodeKind::OptionalArgument);
+        children.next_if(|(_, n)| n.kind() == NodeKind::OptionalArgument);
         match command {
             "\\documentclass" => {
                 if have_class || !matches!(names.trim(), "article" | "book" | "report" | "letter") {
@@ -180,7 +183,7 @@ pub(super) fn check(tree: &mut SyntaxTree, source: &str) {
                 }
                 have_class = true;
                 if let Some(span) = before_class {
-                    tree.diagnostics.push(diagnostic(
+                    diagnostics.push(diagnostic(
                         span,
                         Severity::Warning,
                         LintPolicy::PACKAGE_POSITION,
@@ -200,7 +203,7 @@ pub(super) fn check(tree: &mut SyntaxTree, source: &str) {
             }
             "\\title" | "\\author" | "\\date" => {}
             "\\usepackage" if !have_class => {
-                before_class.get_or_insert(node.span);
+                before_class.get_or_insert(node.span());
             }
             "\\RequirePackage" if !have_class => packages.options_uncertain = true,
             "\\usepackage" | "\\RequirePackage" => {
@@ -209,7 +212,7 @@ pub(super) fn check(tree: &mut SyntaxTree, source: &str) {
                 }) {
                     break;
                 }
-                let mut start = group.span.start + 1;
+                let mut start = group.span().start + 1;
                 let mut seen = HashSet::new();
                 for part in names.split(',') {
                     let span = trim_span(
@@ -222,7 +225,7 @@ pub(super) fn check(tree: &mut SyntaxTree, source: &str) {
                     start += part.len() + 1;
                     let name = &source[span.start..span.end];
                     if !name.is_empty() && seen.insert(name) {
-                        packages.load(name, span, options, &mut tree.diagnostics);
+                        packages.load(name, span, options, diagnostics);
                     }
                 }
             }

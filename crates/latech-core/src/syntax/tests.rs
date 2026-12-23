@@ -73,7 +73,7 @@ fn check_snapshot(snapshot: &mut super::SyntaxSnapshot, text: &str) {
     let spellings = commands(snapshot, &snapshot.source.clone());
     let spans = |tree: &super::SyntaxTree| -> (Vec<_>, Vec<_>) {
         (
-            tree.nodes.iter().map(|node| node.span).collect(),
+            tree.nodes.iter().map(|node| node.span()).collect(),
             tree.symbols.iter().map(|symbol| symbol.span).collect(),
         )
     };
@@ -95,10 +95,7 @@ fn check_snapshot(snapshot: &mut super::SyntaxSnapshot, text: &str) {
                 .eq(fresh.tokens.iter().map(|t| t.kind))
         );
         let shape = |nodes: &[super::Node]| -> Vec<_> {
-            let shape = nodes
-                .iter()
-                .map(|n| (n.kind.clone(), n.token_range.clone()));
-            shape.collect()
+            nodes.iter().map(|n| (n.kind(), n.token_range())).collect()
         };
         assert_eq!(shape(&nodes), shape(&fresh.nodes), "{text:?}");
         assert_eq!(spellings, commands(snapshot, text), "{text:?}");
@@ -107,13 +104,17 @@ fn check_snapshot(snapshot: &mut super::SyntaxSnapshot, text: &str) {
     assert_eq!(snapshot.tokens, fresh.tokens, "{text:?}");
     assert_eq!(snapshot.nodes.len(), fresh.nodes.len(), "{text:?}");
     for (a, b) in snapshot.nodes.iter().zip(&fresh.nodes) {
-        assert_eq!(a.span, b.span, "{text:?}");
-        assert_eq!(a.kind, b.kind);
-        assert_eq!(a.token_range, b.token_range);
-        assert_eq!(a.parent, b.parent);
-        assert_eq!(a.children, b.children);
+        assert_eq!(a.span(), b.span(), "{text:?}");
+        assert_eq!(a.kind(), b.kind());
+        assert_eq!(snapshot.environment(a), fresh.environment(b));
+        assert_eq!(a.token_range(), b.token_range());
+        assert_eq!(a.parent(), b.parent());
+        assert_eq!(a.after(), b.after());
     }
     assert_eq!(snapshot.symbols, fresh.symbols);
+    for symbol in &snapshot.symbols {
+        assert_eq!(snapshot.names().get(symbol.name_id), &symbol.name);
+    }
     assert_eq!(snapshot.reference_arguments, fresh.reference_arguments);
     assert_eq!(snapshot.diagnostics, fresh.diagnostics);
     assert_eq!(
@@ -591,5 +592,68 @@ fn edits_around_conditional_declarations_and_providers_refresh_duplicates() {
             check_snapshot(&mut snapshot, &text);
             check_snapshot(&mut snapshot, source);
         }
+    }
+}
+
+#[test]
+fn nodes_are_contiguous_and_list_their_children() {
+    let source =
+        "\\begin{x}{a [b] $c$}\\end{x} \\verb|}| {open \\begin{verbatim}{\\end{verbatim} \\(m";
+    let tree = parse(source);
+    for (id, node) in tree.nodes.iter().enumerate() {
+        let expected: Vec<_> = (0..tree.nodes.len())
+            .filter(|&child| tree.nodes[child].parent() == Some(id))
+            .collect();
+        assert_eq!(tree.children(id).collect::<Vec<_>>(), expected);
+        assert!(id < node.after() && node.after() <= tree.nodes.len());
+    }
+    assert_eq!(size_of::<super::Node>(), 4 * super::Node::WORDS);
+    for (label, kind) in super::Node::LABELS.into_iter().enumerate() {
+        assert_eq!(super::structure_label(kind), label as u32);
+    }
+}
+
+#[test]
+fn snapshots_forget_spellings_that_edits_left_behind() {
+    let mut snapshot = super::SyntaxSnapshot::new("\\label{a}".into());
+    let generation = snapshot.names().generation();
+    for i in 0..1500 {
+        snapshot.reparse(format!("\\label{{label{i}}} \\ref{{label{i}}}").into());
+        assert_eq!(snapshot.symbols[1].target, Some(0));
+    }
+    assert_ne!(snapshot.names().generation(), generation);
+    assert!(snapshot.names().iter().len() < 1100);
+}
+
+#[test]
+fn edits_keep_trees_with_operands_verbatim_text_and_errors() {
+    let source = "\\let\\old@name=\\new \\font\\x=cmr10 at 5pt [0,1) one \\verb|{$| two\n\
+        \\begin{verbatim}{\\end{verbatim} three } four \\csname a\\endcsname five \
+        \\ref{a} \\let\\y=b six \\begin{q} seven [w] eight";
+    let mut snapshot = super::SyntaxSnapshot::new(source.into());
+    for word in ["two", "three", "four", "five", "six", "seven", "eight"] {
+        for replacement in ["x", "longer", "é", word] {
+            let text = source.replace(word, replacement);
+            let before = snapshot.nodes.len();
+            check_snapshot(&mut snapshot, &text);
+            assert_eq!(snapshot.nodes.len(), before);
+            assert!(
+                snapshot.reparse(source.into()).is_some(),
+                "{word} {replacement}"
+            );
+        }
+    }
+    // These can change what an earlier command reads.
+    for (from, to) in [
+        ("=b", "=b@c"),
+        ("@name", "@names"),
+        ("\\verb|", "\\verb a|"),
+        ("cmr10", "cmr12"),
+        ("\\y=", "\\y ="),
+        ("{$|", "{|"),
+        (" six", "six"),
+    ] {
+        check_snapshot(&mut snapshot, &source.replace(from, to));
+        check_snapshot(&mut snapshot, source);
     }
 }

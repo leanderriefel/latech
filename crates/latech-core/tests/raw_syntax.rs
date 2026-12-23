@@ -38,24 +38,25 @@ fn assert_lossless(source: &str) {
     assert_eq!(offset, source.len(), "tokens do not cover {source:?}");
     for (id, node) in tree.nodes.iter().enumerate() {
         assert!(
-            node.span.start <= node.span.end && node.span.end <= source.len(),
+            node.span().start <= node.span().end && node.span().end <= source.len(),
             "invalid node span in {source:?}: {node:?}"
         );
         assert!(
-            node.token_range.start <= node.token_range.end
-                && node.token_range.end <= tree.tokens.len(),
+            node.token_range().start <= node.token_range().end
+                && node.token_range().end <= tree.tokens.len(),
             "invalid token range in {source:?}: {node:?}"
         );
-        for &child in &node.children {
+        for child in tree.children(id) {
             let child_node = &tree.nodes[child];
-            assert_eq!(child_node.parent, Some(id));
+            assert_eq!(child_node.parent(), Some(id));
             assert!(
-                node.span.start <= child_node.span.start && child_node.span.end <= node.span.end,
+                node.span().start <= child_node.span().start
+                    && child_node.span().end <= node.span().end,
                 "child span escapes parent in {source:?}: {node:?} / {child_node:?}"
             );
             assert!(
-                node.token_range.start <= child_node.token_range.start
-                    && child_node.token_range.end <= node.token_range.end,
+                node.token_range().start <= child_node.token_range().start
+                    && child_node.token_range().end <= node.token_range().end,
                 "child token range escapes parent in {source:?}: {node:?} / {child_node:?}"
             );
         }
@@ -215,14 +216,15 @@ fn balanced_structure_inside_arguments_and_real_mismatches_remain_live() {
     let tree = parse(source);
     assert!(tree.diagnostics.is_empty());
     assert_lossless(source);
-    assert!(tree.nodes.iter().any(|node| matches!(
-        &node.kind,
-        NodeKind::Environment { name } if name == "a"
-    )));
     assert!(
         tree.nodes
             .iter()
-            .any(|node| node.kind == NodeKind::InlineMath)
+            .any(|node| matches!(tree.environment(node), Some("a")))
+    );
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|node| node.kind() == NodeKind::InlineMath)
     );
     assert_eq!(error_codes("\\foo{\\begin{a}\\end{b}}\n"), ["L0014"]);
     assert_eq!(error_codes("\\foo{\\begin{a}\n"), ["L0002", "L0006"]);
@@ -828,12 +830,12 @@ fn filecontents_environments_stay_opaque_verbatim_regions() {
         assert!(
             tree.nodes
                 .iter()
-                .any(|node| node.kind == NodeKind::Verbatim)
+                .any(|node| node.kind() == NodeKind::Verbatim)
         );
         assert!(
             tree.nodes
                 .iter()
-                .all(|node| !matches!(node.kind, NodeKind::InlineMath | NodeKind::DisplayMath))
+                .all(|node| !matches!(node.kind(), NodeKind::InlineMath | NodeKind::DisplayMath))
         );
     }
 }

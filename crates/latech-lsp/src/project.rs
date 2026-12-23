@@ -1947,21 +1947,21 @@ pub(super) fn literal_article_candidate(source: &str, tree: &SyntaxTree) -> bool
     let mut conditional_depth = 0usize;
     let mut consumed_until = 0usize;
     let mut input_end = source.len();
-    for &index in &tree.nodes[tree.root].children {
+    for index in tree.children(tree.root) {
         let node = &tree.nodes[index];
-        if node.span.start < consumed_until || node.span.start >= input_end {
+        if node.span().start < consumed_until || node.span().start >= input_end {
             continue;
         }
-        if matches!(&node.kind, NodeKind::Environment { name } if name == "document") {
+        if tree.environment(node) == Some("document") {
             return class_seen
                 && conditional_depth == 0
-                && redefined_role.is_none_or(|start| start >= node.span.start);
+                && redefined_role.is_none_or(|start| start >= node.span().start);
         }
-        if node.kind != NodeKind::Command || definitions.contains(&node.span.start) {
+        if node.kind() != NodeKind::Command || definitions.contains(&node.span().start) {
             continue;
         }
-        let command = &source[node.span.start..node.span.end];
-        let mut next = tree.tokens[node.token_range.end..]
+        let command = &source[node.span().start..node.span().end];
+        let mut next = tree.tokens[node.token_range().end..]
             .iter()
             .filter(|token| !matches!(token.kind, TokenKind::Whitespace | TokenKind::Comment));
         if matches!(command, "\\def" | "\\gdef" | "\\edef" | "\\xdef") {
@@ -2011,14 +2011,14 @@ pub(super) fn literal_article_candidate(source: &str, tree: &SyntaxTree) -> bool
         } else if command == "\\fi" {
             conditional_depth = conditional_depth.saturating_sub(1);
         } else if command == "\\endinput" && conditional_depth == 0 {
-            input_end = node.span.end
-                + source[node.span.end..]
+            input_end = node.span().end
+                + source[node.span().end..]
                     .find(['\r', '\n'])
-                    .unwrap_or(source.len() - node.span.end);
+                    .unwrap_or(source.len() - node.span().end);
         } else if command == "\\end" && conditional_depth == 0 {
             return false;
         } else if command == "\\documentclass" && conditional_depth == 0 {
-            let mut cursor = node.span.end;
+            let mut cursor = node.span().end;
             skip_space_comments(source, &mut cursor);
             if source.as_bytes().get(cursor) == Some(&b'[') {
                 let Some((_, after)) = braced_argument(source, cursor, b'[', b']') else {

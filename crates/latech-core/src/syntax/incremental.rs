@@ -80,46 +80,78 @@ impl PreservedSyntax {
     }
 }
 
+/// Everything below the tree that one parse derives from the token sequence.
+/// It stays valid while edits keep every token's kind and command spelling.
 pub(super) struct Structure {
-    pub(super) scopes: Vec<NodeId>,
-    pub(super) regions: Vec<VerbatimRegion>,
-    pub(super) commands: Vec<usize>,
+    pub(super) lexed: Lexed,
+    pub(super) mates: DelimiterMates,
     pub(super) protection: Protection,
     pub(super) text_opens: Vec<usize>,
-    pub(super) reads_raw_operands: bool,
+    /// Problems with the structure of the tree.
+    pub(super) diagnostics: Vec<Diagnostic>,
+    pub(super) reads_raw_lines: bool,
 }
 
 impl Structure {
-    pub(super) fn bounded(mut self, tree: &SyntaxTree, source: &str) -> Option<Self> {
+    /// Keep a structure of reasonable size that later edits can reuse.
+    pub(super) fn bounded(mut self, tree: &SyntaxTree) -> Option<Self> {
+        // Text after the line can close an inline region.
+        if self
+            .lexed
+            .regions
+            .iter()
+            .any(|region| matches!(region, VerbatimRegion::Inline { closed: false, .. }))
+        {
+            return None;
+        }
         const LIMIT: usize = 2 * 1024 * 1024;
-        let bytes = (self.scopes.capacity()
-            + self.commands.capacity()
-            + self.text_opens.capacity()
-            + self.protection.body_opens.capacity())
-            * size_of::<usize>()
-            + self.protection.opaque.capacity() * size_of::<Span>()
-            + self.regions.capacity() * size_of::<VerbatimRegion>()
+        self.lexed.commands.shrink_to_fit();
+        self.lexed.marks.shrink_to_fit();
+        let bytes = self.lexed.commands.capacity() * size_of::<CommandToken>()
+            + self.lexed.regions.capacity() * size_of::<VerbatimRegion>()
+            + (self.lexed.marks.capacity()
+                + self.mates.braces.capacity()
+                + self.mates.closings.capacity()
+                + 2 * self.mates.brackets.capacity())
+                * size_of::<u32>()
+            + (self.text_opens.capacity() + self.protection.body_opens.capacity())
+                * size_of::<usize>()
+            + (self.protection.opaque.capacity() + self.lexed.operands.declarations.capacity())
+                * size_of::<Span>()
+            + self.lexed.operands.entries.capacity() * size_of::<(usize, LetOperand)>()
+            + self.diagnostics.capacity() * size_of::<Diagnostic>()
             + self
-                .regions
+                .diagnostics
                 .iter()
-                .map(|region| match region {
-                    VerbatimRegion::Environment { name, .. } => name.capacity(),
-                    VerbatimRegion::Inline { .. } => 0,
-                })
+                .map(|entry| entry.message.capacity())
                 .sum::<usize>();
         if bytes > LIMIT {
             return None;
         }
-        for &i in &self.commands {
-            let command = token_text(source, tree.tokens[i]);
-            if command == r"\let" || is_inline_verbatim(command) {
-                return None;
+        let mut reads_raw_lines = false;
+        {
+            let Lexed {
+                regions, operands, ..
+            } = &self.lexed;
+            let mut at_operand = ascending(&operands.entries, |&(start, _)| start);
+            let mut at_declaration = ascending(&operands.declarations, |span| span.start);
+            let mut at_region = ascending(regions, |region| region.span().start);
+            for command in &self.lexed.commands {
+                let class = tree.names.class(command.name);
+                // A command that did not read its operands could read them after an
+                // edit further on, where only a new parse would look.
+                let start = tree.tokens[command.token as usize].span.start;
+                if (class.has(Class::LET) || class.has(Class::INLINE_VERBATIM))
+                    && !at_operand(start)
+                    && !at_declaration(start)
+                    && !at_region(start)
+                {
+                    return None;
+                }
+                reads_raw_lines |= class.has(Class::RAW_LINE);
             }
-            self.reads_raw_operands |= matches!(
-                command,
-                r"\csname" | r"\font" | r"\endinput" | r"\IncludeInRelease"
-            );
         }
+        self.reads_raw_lines = reads_raw_lines;
         Some(self)
     }
 }
@@ -175,13 +207,28 @@ impl Shifts {
     /// Nodes are stored in token order, parents first. Only the nodes after the
     /// first changed token and the ancestors of its last node reach past it.
     fn nodes(&self, nodes: &mut [Node], first: usize) {
-        let after = nodes.partition_point(|node| node.token_range.start <= first);
+        let after = nodes.partition_point(|node| node.first_token as usize <= first);
         let mut enclosing = after.checked_sub(1);
         while let Some(index) = enclosing {
-            self.span(&mut nodes[index].span);
-            enclosing = nodes[index].parent;
+            let node = &mut nodes[index];
+            node.start = self.offset(node.start as usize) as u32;
+            node.end = self.offset(node.end as usize) as u32;
+            enclosing = node.parent();
         }
-        self.spans(nodes[after..].iter_mut().map(|node| &mut node.span));
+        let nodes = &mut nodes[after..];
+        if let [(end, delta)] = *self.0 {
+            let (end, delta) = (end as u32, delta as u32);
+            let offset = |at: u32| if at < end { at } else { at.wrapping_add(delta) };
+            for node in nodes {
+                node.start = offset(node.start);
+                node.end = offset(node.end);
+            }
+        } else {
+            for node in nodes {
+                node.start = self.offset(node.start as usize) as u32;
+                node.end = self.offset(node.end as usize) as u32;
+            }
+        }
     }
 
     /// Move many spans. One edit usually makes one shift, which needs no search.
@@ -216,11 +263,9 @@ impl Shifts {
         }
         self.spans(tree.symbols.iter_mut().map(|symbol| &mut symbol.span));
         self.spans(tree.diagnostics.iter_mut().map(|entry| &mut entry.span));
-        tree.reference_arguments = tree
-            .reference_arguments
-            .drain()
-            .map(|(open, list)| (self.offset(open), list))
-            .collect();
+        for (open, _) in &mut tree.reference_arguments {
+            *open = self.offset(*open);
+        }
         if let Some(syntax) = citations.get_mut() {
             for resource in &mut syntax.bibliographies {
                 self.span(&mut resource.span);
@@ -256,30 +301,57 @@ fn plain_word(text: &str) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | ':'))
 }
 
+/// Whether an optional argument can contain this token. Readers find the end of
+/// one from matched brackets, from the tree or by scanning to the next bracket,
+/// so check all three.
+fn inside_brackets(tree: &SyntaxTree, mates: &DelimiterMates, index: usize) -> bool {
+    let brackets = &mates.brackets;
+    let before = brackets.partition_point(|&(open, _)| (open as usize) < index);
+    if brackets[..before]
+        .iter()
+        .any(|&(_, close)| close as usize > index)
+    {
+        return true;
+    }
+    let nodes = &tree.nodes;
+    let after = nodes.partition_point(|node| node.first_token as usize <= index);
+    let mut enclosing = after.checked_sub(1);
+    while let Some(id) = enclosing {
+        if nodes[id].kind() == NodeKind::OptionalArgument {
+            return true;
+        }
+        enclosing = nodes[id].parent();
+    }
+    false
+}
+
 // Symbol spellings, package options and resource declarations read argument
 // interiors, even when the node builder suppresses a group in an opaque span.
 // Count lexical delimiters independently of the tree. A lone citation key
 // can change spelling because the citation index stores only its extent.
-fn can_reuse_summaries(tokens: &[Token], source: &str, changed: &[usize]) -> bool {
-    let (mut braces, mut brackets) = (0usize, 0usize);
-    let mut next = 0;
+fn can_reuse_summaries(
+    tree: &SyntaxTree,
+    source: &str,
+    structure: &Structure,
+    changed: &[usize],
+) -> bool {
+    let tokens = &tree.tokens;
+    let (mut braces, mut after_bracket) = (0usize, false);
+    let marks = structure.lexed.marks.iter();
+    let mut marks = marks.map(|&mark| mark as usize).peekable();
     for &index in changed {
-        for &token in &tokens[next..index] {
+        while let Some(mark) = marks.next_if(|&mark| mark < index) {
+            let token = tokens[mark];
             match token.kind {
                 TokenKind::OpenBrace => braces += 1,
                 TokenKind::CloseBrace => braces = braces.saturating_sub(1),
-                TokenKind::Text if braces == 0 && token.span.end - token.span.start == 1 => {
-                    match source.as_bytes()[token.span.start] {
-                        b'[' => brackets += 1,
-                        b']' => brackets = brackets.saturating_sub(1),
-                        _ => {}
-                    }
+                TokenKind::Text if braces == 0 => {
+                    after_bracket = source.as_bytes()[token.span.start] == b'[';
                 }
                 _ => {}
             }
         }
-        next = index + 1;
-        if brackets != 0 {
+        if after_bracket || inside_brackets(tree, &structure.mates, index) {
             return false;
         }
         if braces != 0
@@ -302,9 +374,10 @@ fn can_reuse_summaries(tokens: &[Token], source: &str, changed: &[usize]) -> boo
 impl Structure {
     // Each mismatch must relex as one token of the same kind. Stop before
     // accepting a changed argument to a command that can consume raw bytes.
-    fn edits(&self, tokens: &[Token], old: &str, new: &str) -> Option<(Shifts, bool, bool)> {
+    fn edits(&self, tree: &SyntaxTree, old: &str, new: &str) -> Option<(Shifts, bool, bool)> {
+        let tokens = &tree.tokens;
         let mut changed = Vec::new();
-        let mut reuse = !self.reads_raw_operands;
+        let mut reuse = !self.reads_raw_lines;
         let mut text_only = true;
         let mut shifts = Shifts::default();
         let (mut a, mut b) = (0, 0);
@@ -315,7 +388,7 @@ impl Structure {
             if diff == old.len() && b + same == new.len() {
                 return Some((
                     shifts,
-                    reuse && can_reuse_summaries(tokens, old, &changed),
+                    reuse && can_reuse_summaries(tree, old, self, &changed),
                     text_only,
                 ));
             }
@@ -367,22 +440,32 @@ impl Structure {
             if text_extends_command_name(tokens, old, index) {
                 reuse = false;
             }
-            let prior = self.commands.partition_point(|&j| j < index);
+            let commands = &self.lexed.commands;
+            let prior = commands.partition_point(|command| (command.token as usize) < index);
+            reuse &= !commands[prior.saturating_sub(2)..prior]
+                .iter()
+                .any(|command| tree.names.class(command.name).has(Class::RAW_OPERANDS));
             if prior > 0 {
-                let command = tokens[self.commands[prior - 1]];
+                let command = tokens[commands[prior - 1].token as usize];
                 if matches!(token_text(old, command), "\\begin" | "\\end")
                     && token.span.start < literal_argument_span(old, command.span.end)?.1
                 {
                     return None;
                 }
             }
-            let r = self
-                .regions
-                .partition_point(|r| r.span().end <= token.span.start);
-            if self
-                .regions
+            let regions = &self.lexed.regions;
+            let r = regions.partition_point(|r| r.span().end <= token.span.start);
+            if regions
                 .get(r)
                 .is_some_and(|r| r.span().start < token.span.end)
+            {
+                return None;
+            }
+            let declarations = &self.lexed.operands.declarations;
+            let d = declarations.partition_point(|span| span.end <= token.span.start);
+            if declarations
+                .get(d)
+                .is_some_and(|span| span.start < token.span.end)
             {
                 return None;
             }
@@ -412,7 +495,12 @@ impl Structure {
         source: &str,
         citations: &mut OnceLock<CitationSyntax>,
     ) -> Option<PreservedSyntax> {
-        let (shifts, symbols, text_only) = self.edits(&tree.tokens, old, source)?;
+        assert_addressable(source);
+        let (shifts, symbols, text_only) = self.edits(tree, old, source)?;
+        // Forget unused spellings, which only a full parse can do.
+        if !symbols && tree.names.is_stale() {
+            return None;
+        }
         let first = shifts
             .0
             .first()
@@ -428,28 +516,40 @@ impl Structure {
             {
                 *offset = shifts.offset(*offset);
             }
-            for region in &mut self.regions {
-                let VerbatimRegion::Environment {
-                    span,
-                    begin_end,
-                    body_end,
-                    end_start,
-                    ..
-                } = region
-                else {
-                    return None;
-                };
-                shifts.span(span);
-                *begin_end = shifts.offset(*begin_end);
-                *body_end = shifts.offset(*body_end);
-                *end_start = end_start.map(|at| shifts.offset(at));
+            for region in &mut self.lexed.regions {
+                match region {
+                    VerbatimRegion::Inline { span, .. } => shifts.span(span),
+                    VerbatimRegion::Environment {
+                        span,
+                        begin_end,
+                        body_end,
+                        end_start,
+                        ..
+                    } => {
+                        shifts.span(span);
+                        *begin_end = shifts.offset(*begin_end);
+                        *body_end = shifts.offset(*body_end);
+                        *end_start = end_start.map(|at| shifts.offset(at));
+                    }
+                }
             }
+            let operands = &mut self.lexed.operands;
+            shifts.spans(&mut operands.declarations);
+            for (start, operand) in &mut operands.entries {
+                *start = shifts.offset(*start);
+                match operand {
+                    LetOperand::Target { name } => shifts.span(name),
+                    LetOperand::Value { target } => *target = shifts.offset(*target),
+                }
+            }
+            shifts.spans(self.diagnostics.iter_mut().map(|entry| &mut entry.span));
         }
-        let operands = LetOperands::default();
-        let commands = Some(self.commands.as_slice());
-        let mates = DelimiterMates::new(&tree.tokens, source);
-        if self.protection != analyze_protection(&tree.tokens, source, &mates, &operands, commands)
-            || self.text_opens != text_body_opens(&tree.tokens, source, &operands, commands)
+        let Lexed {
+            operands, commands, ..
+        } = &self.lexed;
+        let (tokens, names, mates) = (&tree.tokens, &tree.names, &self.mates);
+        if self.protection != analyze_protection(tokens, source, mates, operands, commands, names)
+            || self.text_opens != text_body_opens(tokens, source, operands, commands, names)
         {
             return None;
         }
@@ -466,17 +566,7 @@ impl Structure {
             return Some(preserved);
         }
         citations.take();
-        tree.diagnostics.clear();
-        tree.analyze(SymbolContext {
-            source,
-            scopes: &self.scopes,
-            regions: &self.regions,
-            body_opens: &self.protection.body_opens,
-            opaque: &self.protection.opaque,
-            mates: &mates,
-            operands: &operands,
-            command_indices: commands,
-        });
+        tree.analyze(source, self);
         Some(preserved)
     }
 }

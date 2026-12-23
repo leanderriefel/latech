@@ -150,9 +150,9 @@ impl LabelSearch<'_> {
     ) -> Option<()> {
         let mut visible = vec![false; syntax.nodes.len()];
         for (i, node) in syntax.nodes.iter().enumerate() {
-            visible[i] = match node.kind {
+            visible[i] = match node.kind() {
                 NodeKind::Document => true,
-                NodeKind::Environment { .. } => node.parent.is_some_and(|id| visible[id]),
+                NodeKind::Environment => node.parent().is_some_and(|id| visible[id]),
                 _ => false,
             };
         }
