@@ -1,12 +1,13 @@
 //! A continuation has a live job clock, input cursor, notices and work already
 //! charged to the job. Only the retained tables share the format codec.
 use super::*;
+use crate::tex::bindings::{Seed, TimeWatch};
 use crate::tex::format_io::OpcodeOrder;
 use crate::{JobClock, TexLogMessage, TexPreamble, TraceNote};
 use std::collections::HashSet;
 
 const MAGIC: &[u8; 8] = b"LTCHK\0\r\n";
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const PROFILE: u32 = 1;
 const LIMIT: usize = 96 * 1024 * 1024;
 
@@ -494,8 +495,13 @@ impl TexPreamble {
             }
             if observed.refresh_time {
                 let ids = refresh_time(&mut s, old, clock)?;
-                s.bindings
-                    .set_time_watch(crate::tex::bindings::TimeWatch::Watching(ids));
+                let mut seed = Seed::Absent;
+                if let Some(id) = observed.seed.map(std::num::NonZeroU32::get) {
+                    s.refresh_random_seed(id, old, clock)
+                        .ok_or("changed random seed")?;
+                    seed = Seed::Derived(id);
+                }
+                s.bindings.set_time_watch(TimeWatch::Watching(ids, seed));
             }
             let id = refresh_date(&mut s, &previous, &current).ok_or("invalid timestamp macro")?;
             s.bindings.watch(id);
@@ -582,32 +588,45 @@ fn refresh_time(
 
 fn refresh_date(engine: &mut TexEngine<'_>, previous: &str, current: &str) -> Option<u32> {
     let id = *engine.name_ids.get("c_sys_timestamp_str")?;
-    let key = Key::Control(id);
-    let Meaning::Macro(mut definition) = engine.bindings.remove(&key)? else {
-        return None;
-    };
-    let value = Rc::get_mut(&mut definition)?;
-    if value.params != 0
-        || !value.prefix.is_empty()
-        || value.body.len() != previous.len()
-        || current.len() != previous.len()
-    {
-        return None;
-    }
-    for (item, (old, new)) in Rc::get_mut(&mut value.body)?
-        .iter_mut()
-        .zip(previous.chars().zip(current.chars()))
-    {
-        let BodyItem::Token(token) = item else {
+    engine.replace_macro_text(id, previous, current)?;
+    Some(id)
+}
+
+impl TexEngine<'_> {
+    /// Replace the plain characters of a macro and keep every token origin.
+    pub(in crate::tex) fn replace_macro_text(
+        &mut self,
+        id: u32,
+        previous: &str,
+        current: &str,
+    ) -> Option<()> {
+        let key = Key::Control(id);
+        let Meaning::Macro(mut definition) = self.bindings.remove(&key)? else {
             return None;
         };
-        if token.kind != TexTokenKind::Character(old, CatCode::Other) {
+        let value = Rc::get_mut(&mut definition)?;
+        if value.params != 0
+            || !value.prefix.is_empty()
+            || value.body.len() != previous.len()
+            || current.len() != previous.len()
+        {
             return None;
         }
-        token.kind = TexTokenKind::Character(new, CatCode::Other);
+        for (item, (old, new)) in Rc::get_mut(&mut value.body)?
+            .iter_mut()
+            .zip(previous.chars().zip(current.chars()))
+        {
+            let BodyItem::Token(token) = item else {
+                return None;
+            };
+            if token.kind != TexTokenKind::Character(old, CatCode::Other) {
+                return None;
+            }
+            token.kind = TexTokenKind::Character(new, CatCode::Other);
+        }
+        self.bindings.insert(key, Meaning::Macro(definition));
+        Some(())
     }
-    engine.bindings.insert(key, Meaning::Macro(definition));
-    Some(id)
 }
 
 struct NoStartupInputs(std::cell::Cell<bool>);

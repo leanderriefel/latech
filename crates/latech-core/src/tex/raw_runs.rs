@@ -49,7 +49,7 @@ fn scan_grouped_slice<T: RunItem, const CAPTURE: bool>(
     limit: usize,
     trace: Option<u32>,
     bindings: &Bindings,
-    outer_or_watch: u64,
+    outer_mask: u64,
     par_token: Option<TexTokenKind>,
     preview: bool,
     depth: &mut usize,
@@ -77,8 +77,7 @@ fn scan_grouped_slice<T: RunItem, const CAPTURE: bool>(
                 *depth -= 1;
             }
             TexTokenKind::Control(id) => {
-                if (outer_or_watch & 1u64.wrapping_shl(id)) != 0
-                    && bindings.is_outer(Key::Control(id))
+                if (outer_mask & 1u64.wrapping_shl(id)) != 0 && bindings.is_outer(Key::Control(id))
                 {
                     break;
                 }
@@ -110,7 +109,7 @@ fn scan_delimited_slice<T: RunItem>(
     limit: usize,
     trace: Option<u32>,
     bindings: &Bindings,
-    outer_or_watch: u64,
+    outer_mask: u64,
     par_token: Option<TexTokenKind>,
     delimiter0: TexTokenKind,
     single: bool,
@@ -131,8 +130,7 @@ fn scan_delimited_slice<T: RunItem>(
         };
         match token.kind {
             TexTokenKind::Control(id) => {
-                if (outer_or_watch & 1u64.wrapping_shl(id)) != 0
-                    && bindings.is_outer(Key::Control(id))
+                if (outer_mask & 1u64.wrapping_shl(id)) != 0 && bindings.is_outer(Key::Control(id))
                 {
                     break;
                 }
@@ -183,7 +181,7 @@ fn scan_conditional_slice<T: RunItem>(
     limit: usize,
     trace: Option<u32>,
     bindings: &Bindings,
-    outer_or_watch: u64,
+    outer_mask: u64,
     depth: &mut usize,
 ) -> (usize, Option<(Primitive, Origin)>) {
     let start = *index;
@@ -199,8 +197,7 @@ fn scan_conditional_slice<T: RunItem>(
         };
         let key = match token.kind {
             TexTokenKind::Control(id) => {
-                if (outer_or_watch & 1u64.wrapping_shl(id)) != 0
-                    && bindings.is_outer(Key::Control(id))
+                if (outer_mask & 1u64.wrapping_shl(id)) != 0 && bindings.is_outer(Key::Control(id))
                 {
                     break;
                 }
@@ -250,7 +247,7 @@ fn scan_balanced_slice<T: RunItem>(
     limit: usize,
     trace: Option<u32>,
     bindings: &Bindings,
-    outer_or_watch: u64,
+    outer_mask: u64,
     depth: &mut usize,
     body: &mut Vec<TexToken>,
 ) -> (usize, Option<TexToken>) {
@@ -276,8 +273,7 @@ fn scan_balanced_slice<T: RunItem>(
                 *depth -= 1;
             }
             TexTokenKind::Control(id) => {
-                if (outer_or_watch & 1u64.wrapping_shl(id)) != 0
-                    && bindings.is_outer(Key::Control(id))
+                if (outer_mask & 1u64.wrapping_shl(id)) != 0 && bindings.is_outer(Key::Control(id))
                 {
                     break;
                 }
@@ -374,7 +370,7 @@ impl TexEngine<'_> {
             .argument_rejects_paragraph(long)
             .then(|| self.paragraph_token_kind())
             .flatten();
-        let outer_or_watch = self.bindings.outer_or_watch_mask();
+        let outer_mask = self.bindings.outer_mask();
         let bindings = &self.bindings;
         if self.lookahead.is_some() || self.alignment_active() {
             return false;
@@ -401,7 +397,7 @@ impl TexEngine<'_> {
                     limit,
                     Some(*trace),
                     bindings,
-                    outer_or_watch,
+                    outer_mask,
                     par_token,
                     preview,
                     depth,
@@ -421,7 +417,7 @@ impl TexEngine<'_> {
                 limit,
                 Some(*trace),
                 bindings,
-                outer_or_watch,
+                outer_mask,
                 par_token,
                 preview,
                 depth,
@@ -448,7 +444,7 @@ impl TexEngine<'_> {
                 limit,
                 None,
                 bindings,
-                outer_or_watch,
+                outer_mask,
                 par_token,
                 preview,
                 depth,
@@ -476,7 +472,7 @@ impl TexEngine<'_> {
             .argument_rejects_paragraph(long)
             .then(|| self.paragraph_token_kind())
             .flatten();
-        let outer_or_watch = self.bindings.outer_or_watch_mask();
+        let outer_mask = self.bindings.outer_mask();
         let bindings = &self.bindings;
         if self.lookahead.is_some() || self.alignment_active() {
             return false;
@@ -503,7 +499,7 @@ impl TexEngine<'_> {
                     limit,
                     Some(*trace),
                     bindings,
-                    outer_or_watch,
+                    outer_mask,
                     par_token,
                     delimiter0,
                     single,
@@ -525,7 +521,7 @@ impl TexEngine<'_> {
                 limit,
                 Some(*trace),
                 bindings,
-                outer_or_watch,
+                outer_mask,
                 par_token,
                 delimiter0,
                 single,
@@ -554,7 +550,7 @@ impl TexEngine<'_> {
                 limit,
                 None,
                 bindings,
-                outer_or_watch,
+                outer_mask,
                 par_token,
                 delimiter0,
                 single,
@@ -574,7 +570,7 @@ impl TexEngine<'_> {
         depth: &mut usize,
     ) -> Option<(Primitive, Origin)> {
         let limit = self.next_token_check.saturating_sub(self.raw_tokens);
-        let outer_or_watch = self.bindings.outer_or_watch_mask();
+        let outer_mask = self.bindings.outer_mask();
         let bindings = &self.bindings;
         if self.lookahead.is_some() || self.alignment_active() {
             return None;
@@ -601,7 +597,7 @@ impl TexEngine<'_> {
                     limit,
                     Some(*trace),
                     bindings,
-                    outer_or_watch,
+                    outer_mask,
                     depth,
                 );
                 *index = pos as u32;
@@ -618,7 +614,7 @@ impl TexEngine<'_> {
                 limit,
                 Some(*trace),
                 bindings,
-                outer_or_watch,
+                outer_mask,
                 depth,
             ),
             Some(
@@ -642,7 +638,7 @@ impl TexEngine<'_> {
                 limit,
                 None,
                 bindings,
-                outer_or_watch,
+                outer_mask,
                 depth,
             ),
             _ => return None,
@@ -658,7 +654,7 @@ impl TexEngine<'_> {
         body: &mut Vec<TexToken>,
     ) -> Option<TexToken> {
         let limit = self.next_token_check.saturating_sub(self.raw_tokens);
-        let outer_or_watch = self.bindings.outer_or_watch_mask();
+        let outer_mask = self.bindings.outer_mask();
         let bindings = &self.bindings;
         if self.lookahead.is_some() || self.alignment_active() {
             return None;
@@ -685,7 +681,7 @@ impl TexEngine<'_> {
                     limit,
                     Some(*trace),
                     bindings,
-                    outer_or_watch,
+                    outer_mask,
                     depth,
                     body,
                 );
@@ -703,7 +699,7 @@ impl TexEngine<'_> {
                 limit,
                 Some(*trace),
                 bindings,
-                outer_or_watch,
+                outer_mask,
                 depth,
                 body,
             ),
@@ -728,7 +724,7 @@ impl TexEngine<'_> {
                 limit,
                 None,
                 bindings,
-                outer_or_watch,
+                outer_mask,
                 depth,
                 body,
             ),
@@ -745,8 +741,7 @@ impl TexEngine<'_> {
         body: &mut Vec<BodyItem>,
     ) -> bool {
         let limit = self.next_token_check.saturating_sub(self.raw_tokens);
-        let stop_mask =
-            self.bindings.outer_or_watch_mask() | self.bindings.parameter_or_watch_mask();
+        let stop_mask = self.bindings.outer_mask() | self.bindings.parameter_mask();
         let bindings = &self.bindings;
         if self.lookahead.is_some() || self.alignment_active() {
             return false;

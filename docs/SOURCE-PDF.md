@@ -134,8 +134,17 @@ bindings if the rest of the state matches, including token counts and
 diagnostics. The timestamp retains its token origins. A change in the
 number of digits processed during startup can force a miss.
 
-Reading or redefining either time constant after startup freezes the
-minute for that checkpoint. Using or redefining the timestamp macro,
+PGF multiplies `\time` by `\year` while it loads, to seed its random number
+generator. Latech recognizes that exact file text, checks that its commands
+have their usual meanings, and recomputes `\pgfmath@rnd@z` for the current
+minute. TikZ, Beamer and PGFPlots preambles can therefore be reused later on.
+The two products must have the same number of digits, and neither minute can
+be 00:00. A modified copy of that file, or a preamble that already draws a
+random number, keeps its minute.
+
+Reading or redefining a time constant or the PGF seed after startup freezes
+the minute for that checkpoint. Copying a control sequence into a macro or
+skipping over it does not count. Using or redefining the timestamp macro,
 reading the creation date again or accessing host files during startup
 requires an exact timestamp match. An edited body can use the refreshed
 values. Automatic random reads prevent capture.

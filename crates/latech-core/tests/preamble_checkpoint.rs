@@ -377,3 +377,131 @@ fn changed_minutes_reject_derived_state_and_keep_same_minute_hits() {
         assert!(load(&bytes, &format, &input, now).is_err(), "{hook}");
     }
 }
+
+const RANDOM_SEED: &str = r"\begingroup
+\c@pgfmath@counta=\time%
+\multiply\c@pgfmath@counta by\year%
+\ifnum\c@pgfmath@counta=0
+  \c@pgfmath@counta=1
+\fi
+\xdef\pgfmath@rnd@z{\the\c@pgfmath@counta}% The seed.
+\endgroup
+\def\generate{\count5=\pgfmath@rnd@z}
+";
+
+fn seeded(prefix: &str, body: &str, seed: &str) -> (InputSnapshot, MemoryFiles) {
+    let mut files = MemoryFiles::new();
+    files.insert("random.tex", seed).unwrap();
+    let text = format!(
+        "\\catcode64=11 \\countdef\\c@pgfmath@counta=20 {prefix}\\input random.tex\n\\message{{ready}}\n\\begin{{document}}\n{body}\n\\end"
+    );
+    let input = InputSnapshot {
+        path: "main.tex".into(),
+        text: latech_core::SourceText::utf8(text),
+    };
+    (input, files)
+}
+
+fn capture_seeded(
+    format: &TexFormat,
+    (input, mut files): (InputSnapshot, MemoryFiles),
+    clock: JobClock,
+) -> (String, Vec<u8>) {
+    let mut saved = None;
+    let mut job = format
+        .start_job_with_source(input.clone(), &mut files)
+        .unwrap();
+    job.set_job_clock(clock);
+    job.set_execution_token_budget(LIMIT).unwrap();
+    job.enable_source_typesetting().unwrap();
+    job.watch_startup_date();
+    let offset = input
+        .text
+        .as_bytes()
+        .windows(6)
+        .position(|w| w == br"\begin");
+    job.capture_preamble_at(offset.unwrap(), |point| saved = point.capture());
+    (run(job), saved.unwrap().checkpoint_bytes(format).unwrap())
+}
+
+#[test]
+fn an_untouched_pgf_seed_follows_the_job_clock() {
+    // 00:20 to 00:21, five digits in both products.
+    let old = JobClock::from_unix_seconds(1_797_553_259).unwrap();
+    let now = JobClock::from_unix_seconds(1_797_553_260).unwrap();
+    let format = dated_format(TIME_CONSTANTS);
+    let (_, bytes) = capture_seeded(&format, seeded("", "", RANDOM_SEED), old);
+    let point = |body, clock| {
+        let (input, files) = seeded("", body, RANDOM_SEED);
+        (load(&bytes, &format, &input, clock), files)
+    };
+    for body in [
+        r"\message{no use}",
+        r"\generate\message{\the\count5/\the\time}",
+        r"\edef\copy{\pgfmath@rnd@z}\message{\copy}\undefined",
+    ] {
+        let (state, mut files) = point(body, now);
+        assert_eq!(
+            run(state.unwrap().resume(&mut files)),
+            capture_seeded(&format, seeded("", body, RANDOM_SEED), now).0,
+            "{body}"
+        );
+    }
+    for (body, used) in [
+        (r"\relax", false),
+        // Reading over the name in a definition or a skipped branch reveals nothing.
+        (
+            r"\def\other{\pgfmath@rnd@z}\iffalse\pgfmath@rnd@z\fi",
+            false,
+        ),
+        (r"\generate", true),
+        (r"\let\other\pgfmath@rnd@z", true),
+        (r"\def\pgfmath@rnd@z{7}", true),
+    ] {
+        let (state, mut files) = point(body, now);
+        let state = state.unwrap();
+        let mut job = state.resume(&mut files);
+        while job.next().unwrap().is_some() {}
+        assert_eq!(job.observed_clock_registers()[3].is_some(), used, "{body}");
+        assert_eq!(job.observed_clock_registers()[0], Some(2026), "{body}");
+    }
+    // 00:04 has four digits. Another year changes a register the file read.
+    for clock in [
+        JobClock::from_unix_seconds(1_797_552_240).unwrap(),
+        JobClock::from_unix_seconds(1_797_553_260 + 366 * 86400).unwrap(),
+    ] {
+        assert!(point("", clock).0.is_err());
+    }
+}
+
+#[test]
+fn a_used_or_unfamiliar_pgf_seed_keeps_its_minute() {
+    let old = JobClock::from_unix_seconds(1_797_553_203).unwrap();
+    let later = JobClock::from_unix_seconds(1_797_553_259).unwrap();
+    let now = JobClock::from_unix_seconds(1_797_553_260).unwrap();
+    let format = dated_format(TIME_CONSTANTS);
+    let after = |tail: &str| format!("{RANDOM_SEED}{tail}");
+    for (prefix, seed) in [
+        ("", after(r"\generate")),
+        ("", after(r"\let\copy\pgfmath@rnd@z")),
+        ("", after(r"\def\pgfmath@rnd@z{9}")),
+        ("", after(r"\count7=\time")),
+        ("", after(RANDOM_SEED)),
+        ("", RANDOM_SEED.replace("=1\n", "=2\n")),
+        (r"\let\fi@\fi\let\multiply\advance", RANDOM_SEED.to_owned()),
+        (r"\year=2020 ", RANDOM_SEED.to_owned()),
+        (r"\def\pgfmath@rnd@z{1}", RANDOM_SEED.to_owned()),
+        (r"\tracingassigns=1 ", RANDOM_SEED.to_owned()),
+    ] {
+        let (_, bytes) = capture_seeded(&format, seeded(prefix, "", &seed), old);
+        let (input, _) = seeded(prefix, "", &seed);
+        assert!(
+            load(&bytes, &format, &input, now).is_err(),
+            "{prefix} {seed}"
+        );
+        assert!(
+            load(&bytes, &format, &input, later).is_ok(),
+            "{prefix} {seed}"
+        );
+    }
+}

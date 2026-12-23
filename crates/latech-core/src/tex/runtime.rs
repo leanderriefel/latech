@@ -1,7 +1,7 @@
 //! Job metadata and an explicit, unformatted initialization profile.
 use super::{
     CatCode, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind,
-    bindings::TimeWatch,
+    bindings::{Seed, TimeWatch},
     diagnostics::ErrorRecovery,
     parameters::{
         Command as ParameterCommand, PDF_ADJUST_SPACING, PDF_FORCE_PAGEBOX, PDF_GEN_TO_UNICODE,
@@ -669,7 +669,8 @@ impl TexEngine<'_> {
                 self.runtime
                     .observed_clock
                     .set(self.runtime.observed_clock.get() & !TIME);
-                self.bindings.set_time_watch(TimeWatch::Watching(ids));
+                self.bindings
+                    .set_time_watch(TimeWatch::Watching(ids, Seed::Absent));
             }
             self.bindings.watch(id);
             self.runtime.stored_date = Some(self.runtime.creation_date.clone());
@@ -694,9 +695,103 @@ impl TexEngine<'_> {
     fn clock_mask(&self) -> u8 {
         self.runtime.observed_clock.get()
             | match self.bindings.time_watch() {
-                TimeWatch::Observed => TIME,
+                TimeWatch::Observed | TimeWatch::Watching(_, Seed::Pending) => TIME,
+                TimeWatch::Watching(_, Seed::Derived(id))
+                    if self
+                        .random_seed_value(id, self.runtime.clock_values)
+                        .is_none() =>
+                {
+                    TIME
+                }
                 _ => 0,
             }
+    }
+
+    /// PGF derives its generator seed from the job time while it loads. The
+    /// result can be recomputed for another minute if this exact file text ran
+    /// with its ordinary meanings and nothing else consumed the time.
+    fn starts_random_seed(&self) -> Option<[u32; 2]> {
+        let TimeWatch::Watching(ids, Seed::Absent) = self.bindings.time_watch() else {
+            return None;
+        };
+        let clock = self.runtime.clock_values;
+        let start = self.cursor.checked_sub(SEED_READ.len())?;
+        let text = self.source.as_bytes().get(start..)?;
+        let plain = |name: &str, primitive| {
+            let id = self.name_ids.get(name)?;
+            matches!(self.bindings.get(&Key::Control(*id)), Some(Meaning::Primitive(p)) if *p == primitive)
+                .then_some(())
+        };
+        plain("begingroup", Primitive::Begingroup)?;
+        plain("multiply", Primitive::Multiply)?;
+        plain("year", Primitive::Runtime(Command::Year))?;
+        plain("ifnum", Primitive::Ifnum)?;
+        plain("fi", Primitive::Fi)?;
+        plain("xdef", Primitive::Xdef)?;
+        plain("the", Primitive::The)?;
+        plain("endgroup", Primitive::Endgroup)?;
+        let counter = self.name_ids.get("c@pgfmath@counta")?;
+        let ordinary = [
+            ('\\', CatCode::Escape),
+            ('{', CatCode::BeginGroup),
+            ('}', CatCode::EndGroup),
+            ('%', CatCode::Comment),
+            ('@', CatCode::Letter),
+            ('=', CatCode::Other),
+            ('0', CatCode::Other),
+            ('1', CatCode::Other),
+        ];
+        let ready = text.starts_with(SEED_READ)
+            && text[SEED_READ.len()..].starts_with(SEED_REST)
+            && self.runtime.observed_clock.get() & TIME == 0
+            && self.count_value(40020) == clock[0]
+            && clock[0] * clock[3] > 0
+            && matches!(self.bindings.get(&Key::Control(*counter)), Some(Meaning::CountRegister(n)) if *n < 40_000)
+            && ordinary.iter().all(|&(ch, cat)| self.catcode(ch) == cat)
+            && self.count_value(super::parameters::TRACING_ASSIGNS) <= 0
+            && self.command_trace == super::command_tracing::TraceLevel::Off
+            && self
+                .name_ids
+                .get(SEED_NAME)
+                .is_none_or(|id| self.bindings.get(&Key::Control(*id)).is_none());
+        ready.then_some(ids)
+    }
+
+    /// The digits of an untouched seed, if they match this clock.
+    fn random_seed_value(&self, id: u32, [year, _, _, time]: [i64; 4]) -> Option<String> {
+        let digits = (year * time).to_string();
+        // Skip `get` here. The host's inspection is not a use by the document.
+        let Some(Meaning::Macro(definition)) = self.bindings.peek(id) else {
+            return None;
+        };
+        let matches = self.name_ids.get(SEED_NAME) == Some(&id)
+            && definition.params == 0
+            && !definition.protected
+            && !definition.outer
+            && !definition.long
+            && definition.prefix.is_empty()
+            && definition.optional_default.is_none()
+            && definition.body.len() == digits.len()
+            && definition.body.iter().zip(digits.chars()).all(|(item, digit)| {
+                matches!(item, super::BodyItem::Token(token) if token.kind == TexTokenKind::Character(digit, CatCode::Other))
+            });
+        matches.then_some(digits)
+    }
+
+    /// Move a verified seed to another minute without changing token counts.
+    pub(super) fn refresh_random_seed(
+        &mut self,
+        id: u32,
+        old: crate::JobClock,
+        current: crate::JobClock,
+    ) -> Option<()> {
+        let registers = |clock: crate::JobClock| [clock.year(), 0, 0, clock.time()];
+        let previous = self.random_seed_value(id, registers(old))?;
+        let value = (current.year() * current.time()).to_string();
+        if current.time() == 0 || value.len() != previous.len() {
+            return None;
+        }
+        self.replace_macro_text(id, &previous, &value)
     }
 
     /// Initial values of year, month, day and time required by this pass.
@@ -912,7 +1007,14 @@ impl TexEngine<'_> {
             Command::Shellescape => Some(0),
             Command::Randomseed => Some(self.runtime.random.seed()),
             _ => command.parameter().map(|index| {
-                self.runtime.observe_clock(index);
+                if command == Command::Time
+                    && let Some(ids) = self.starts_random_seed()
+                {
+                    self.bindings
+                        .set_time_watch(TimeWatch::Watching(ids, Seed::Pending));
+                } else {
+                    self.runtime.observe_clock(index);
+                }
                 self.count_value(index)
             }),
         }
@@ -1127,6 +1229,10 @@ fn job_time(seconds: u64) -> ([i64; 4], String) {
 
 const TIME: u8 = 1 << 3;
 
+const SEED_NAME: &str = "pgfmath@rnd@z";
+const SEED_READ: &[u8] = b"\\begingroup\n\\c@pgfmath@counta=\\time";
+const SEED_REST: &[u8] = b"%\n\\multiply\\c@pgfmath@counta by\\year%\n\\ifnum\\c@pgfmath@counta=0\n  \\c@pgfmath@counta=1\n\\fi\n\\xdef\\pgfmath@rnd@z{\\the\\c@pgfmath@counta}% The seed.\n\\endgroup\n";
+
 impl State {
     pub(super) fn observe_clock(&self, index: u16) {
         if (40020..=40023).contains(&index) {
@@ -1149,8 +1255,12 @@ impl State {
             w.bool(
                 isolated
                     && mask & TIME == 0
-                    && matches!(engine.bindings.time_watch(), TimeWatch::Watching(_)),
+                    && matches!(engine.bindings.time_watch(), TimeWatch::Watching(..)),
             )?;
+            w.u32(match engine.bindings.time_watch() {
+                TimeWatch::Watching(_, Seed::Derived(id)) if isolated && mask & TIME == 0 => id,
+                _ => 0,
+            })?;
         }
         w.u8(mask)?;
         for (index, initial) in self.job_clock_values() {
@@ -1180,6 +1290,7 @@ pub(super) struct Clock {
     date: bool,
     pub(super) stored: Option<String>,
     pub(super) refresh_time: bool,
+    pub(super) seed: Option<std::num::NonZeroU32>,
     mask: u8,
     values: [i64; 4],
 }
@@ -1192,10 +1303,12 @@ impl Clock {
         let date = d.bool()?;
         let mut stored = None;
         let mut refresh_time = false;
+        let mut seed = None;
         if date {
             let previous = d.string_slice()?;
             let isolated = d.bool()?;
             refresh_time = d.bool()?;
+            seed = std::num::NonZeroU32::new(d.u32()?);
             if isolated && previous.len() <= 23 {
                 stored = Some(previous.to_owned());
             } else if previous != clock.pdf_date() {
@@ -1203,7 +1316,10 @@ impl Clock {
             }
         }
         let mask = d.u8()?;
-        if mask > 15 || (refresh_time && (stored.is_none() || mask & TIME != 0)) {
+        if mask > 15
+            || (refresh_time && (stored.is_none() || mask & TIME != 0))
+            || (seed.is_some() && (!refresh_time || mask & 1 == 0))
+        {
             return d.fail("invalid clock register mask");
         }
         let mut values = [clock.year(), clock.month(), clock.day(), clock.time()];
@@ -1219,6 +1335,7 @@ impl Clock {
             date,
             stored,
             refresh_time,
+            seed,
             mask,
             values,
         })

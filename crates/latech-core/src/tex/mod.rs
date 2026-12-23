@@ -3311,7 +3311,13 @@ impl<'a> TexEngine<'a> {
             let meaning = if self.is_recovery_control(token.kind, "fi") {
                 Some(Primitive::Fi)
             } else {
-                self.primitive_meaning(token.kind)
+                // Passing over a token does not use its meaning.
+                match token.kind {
+                    TexTokenKind::Control(id) => {
+                        self.bindings.conditional_primitive(Key::Control(id))
+                    }
+                    kind => self.primitive_meaning(kind),
+                }
             };
             match meaning {
                 Some(primitive) if conditionals::is_conditional(primitive) => {

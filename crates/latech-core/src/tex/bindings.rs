@@ -16,8 +16,18 @@ type AsciiActive = [Option<Meaning>; 128];
 pub(super) enum TimeWatch {
     #[default]
     Inactive,
-    Watching([u32; 2]),
+    Watching([u32; 2], Seed),
     Observed,
+}
+
+/// A macro that the host can recompute from the job time, like the constants.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Seed {
+    #[default]
+    Absent,
+    /// The next control sequence to receive a meaning holds the derived value.
+    Pending,
+    Derived(u32),
 }
 
 #[derive(Clone, Default)]
@@ -173,8 +183,13 @@ impl Bindings {
         if let Some(id) = self.watched.get() {
             mask |= 1u64.wrapping_shl(id.get());
         }
-        if let TimeWatch::Watching([a, b]) = self.time_watch.get() {
+        if let TimeWatch::Watching([a, b], seed) = self.time_watch.get() {
             mask |= 1u64.wrapping_shl(a) | 1u64.wrapping_shl(b);
+            match seed {
+                Seed::Absent => {}
+                Seed::Pending => mask = u64::MAX,
+                Seed::Derived(id) => mask |= 1u64.wrapping_shl(id),
+            }
         }
         self.watch_mask.set(mask);
     }
@@ -198,13 +213,13 @@ impl Bindings {
     }
 
     #[inline(always)]
-    pub(super) fn outer_or_watch_mask(&self) -> u64 {
-        self.outer_controls | self.watch_mask.get()
+    pub(super) fn outer_mask(&self) -> u64 {
+        self.outer_controls
     }
 
     #[inline(always)]
-    pub(super) fn parameter_or_watch_mask(&self) -> u64 {
-        self.parameter_controls | self.watch_mask.get()
+    pub(super) fn parameter_mask(&self) -> u64 {
+        self.parameter_controls
     }
 
     #[inline(always)]
@@ -227,8 +242,8 @@ impl Bindings {
             self.watched.set(None);
             changed = true;
         }
-        if let TimeWatch::Watching(ids) = self.time_watch.get()
-            && ids.contains(&id)
+        if let TimeWatch::Watching(ids, seed) = self.time_watch.get()
+            && (ids.contains(&id) || seed == Seed::Derived(id))
         {
             self.time_watch.set(TimeWatch::Observed);
             changed = true;
@@ -238,24 +253,26 @@ impl Bindings {
         }
     }
 
+    // Every watched meaning is a non-outer macro or a mathchardef constant, and
+    // refreshing it changes only its value. The three queries below therefore
+    // reveal nothing about the clock. Only `get` and assignments count as uses.
+    // The masks can collide, so an inspection after a match must not count either.
     #[inline]
     pub(super) fn is_outer(&self, key: Key) -> bool {
         if let Key::Control(id) = key
             && self.outer_controls & 1u64.wrapping_shl(id) == 0
         {
-            self.observe(id);
             return false;
         }
-        self.get(&key).is_some_and(Meaning::is_outer)
+        self.probe(&key).is_some_and(Meaning::is_outer)
     }
 
     #[inline]
     pub(super) fn parameter_alias(&self, id: u32) -> Option<char> {
         if self.parameter_controls & 1u64.wrapping_shl(id) == 0 {
-            self.observe(id);
             return None;
         }
-        match self.get(&Key::Control(id)) {
+        match self.peek(id) {
             Some(Meaning::Token(TexTokenKind::Character(ch, CatCode::Parameter))) => Some(*ch),
             _ => None,
         }
@@ -266,10 +283,9 @@ impl Bindings {
         if let Key::Control(id) = key
             && !self.may_be_conditional_control(id)
         {
-            self.observe(id);
             return None;
         }
-        match self.get(&key) {
+        match self.probe(&key) {
             Some(Meaning::Primitive(primitive)) => Some(*primitive),
             _ => None,
         }
@@ -287,6 +303,21 @@ impl Bindings {
         }
     }
 
+    #[inline(always)]
+    fn probe(&self, key: &Key) -> Option<&Meaning> {
+        match *key {
+            Key::Control(id) => self.peek(id),
+            Key::Active(_) => self.get(key),
+        }
+    }
+
+    /// Inspect a control for the host, without recording a use by the document.
+    #[inline]
+    pub(super) fn peek(&self, id: u32) -> Option<&Meaning> {
+        let index = id as usize;
+        self.controls.get(index >> PAGE_BITS)?.as_deref()?[index & (PAGE_LEN - 1)].as_ref()
+    }
+
     #[inline(never)]
     fn active_meaning(&self, character: char) -> Option<&Meaning> {
         if character.is_ascii() {
@@ -300,6 +331,9 @@ impl Bindings {
         match key {
             Key::Control(id) => {
                 self.observe(id);
+                if let TimeWatch::Watching(ids, Seed::Pending) = self.time_watch.get() {
+                    self.set_time_watch(TimeWatch::Watching(ids, Seed::Derived(id)));
+                }
                 if meaning.is_outer() {
                     self.outer_controls |= 1u64.wrapping_shl(id);
                 }
