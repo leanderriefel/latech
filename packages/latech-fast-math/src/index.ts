@@ -53,6 +53,7 @@ const enum Code {
   LineFeed = 10,
   CarriageReturn = 13,
   Space = 32,
+  Hash = 35,
   Dollar = 36,
   Percent = 37,
   Ampersand = 38,
@@ -2405,6 +2406,15 @@ const UNKNOWN_CONTROL_RULES: ControlRules = {
   textTarget: undefined,
 };
 const controlRules = new Map<string, ControlRules>();
+const unknownControls = new Set<string>();
+const MAX_REMEMBERED_NAMES = 1024;
+
+// Names from user input. The limits keep a long session from accumulating them.
+function rememberName(names: Set<string>, name: string): void {
+  if (name.length > 40) return;
+  if (names.size === MAX_REMEMBERED_NAMES) names.clear();
+  names.add(name);
+}
 const activeControls = lazySet(() => [
   "\\hphantom", "\\hspace", "\\expandafter", "\\noexpand", "\\show", "\\nonumber", "\\notag",
   "\\left", "\\right", "\\begin", "\\end", "\\begingroup", "\\endgroup", "\\\\", "\\cr", "\\(", "\\)", "\\ ",
@@ -2412,10 +2422,11 @@ const activeControls = lazySet(() => [
   "\\htmlClass", "\\htmlId", "\\htmlStyle", "\\htmlData", "\\includegraphics",
 ]);
 
-// Unknown names stay out of the cache, so its size is bounded by the command tables.
+// Unknown names are kept apart, so user input cannot grow the cache without bound.
 function rulesFor(control: string): ControlRules {
   const cached = controlRules.get(control);
   if (cached !== undefined) return cached;
+  if (unknownControls.has(control)) return UNKNOWN_CONTROL_RULES;
   const name = control.slice(1);
   const builtIn = control === "\\relax" ? undefined : builtinMacros.get(control);
   const special = specialMacroNames.has(control);
@@ -2423,6 +2434,7 @@ function rulesFor(control: string): ControlRules {
   const textTarget = textArgumentTargets[name];
   const known = commandAtom(name) !== undefined || commandKind(name) !== undefined;
   if (!known && builtIn === undefined && !special && action === undefined && textTarget === undefined) {
+    rememberName(unknownControls, control);
     return UNKNOWN_CONTROL_RULES;
   }
   const inert = known && !activeControls.has(control) && builtIn === undefined && !special &&
@@ -2500,6 +2512,11 @@ function lazyMacros(sources: Record<string, string | undefined>, prefix = ""): L
 }
 const builtinMacros = lazyMacros(builtinMacroSources, "\\");
 
+function builtinMacro(control: string): Macro | undefined {
+  if (control.charCodeAt(0) !== Code.Backslash) return undefined;
+  return rulesFor(control).builtIn ?? (control === "\\relax" ? builtinMacros.get(control) : undefined);
+}
+
 const fixedArities: Record<string, ExpansionArity | undefined> = {
   __proto__: null!,
   frac: 2, dfrac: 2, tfrac: 2, cfrac: 2, genfrac: 6, binom: 2, dbinom: 2, tbinom: 2,
@@ -2558,7 +2575,7 @@ const definedTextNames = lazySet(() => [
 function isBuiltinDefined(control: string): boolean {
   const name = control.slice(1);
   return isReservedName(name) || definedTextNames.has(name) || commandAtom(name) !== undefined ||
-    builtinMacros.has(control) || specialMacroNames.has(control) ||
+    builtinMacro(control) !== undefined || specialMacroNames.has(control) ||
     accents[name] !== undefined || mathTextAccents[name] !== undefined;
 }
 
@@ -2675,7 +2692,7 @@ function commandKind(name: string): CommandKind | undefined {
   return mathFonts[name] === undefined ? undefined : CommandKind.Font;
 }
 
-type Command = { name: string; control: string; atom: Atom | undefined; kind: CommandKind | undefined; shape: number; single: boolean };
+type Command = { name: string; control: string; atom: Atom | undefined; kind: CommandKind | undefined; shape: number; single: boolean; rules: ControlRules | undefined };
 // Recognizes names already seen one letter at a time, so repeated commands are neither copied nor interned.
 // Letters have distinct low six bits. State 0 rejects every continuation and state 1 starts a name.
 const MAX_COMMAND_STATES = 1024;
@@ -2683,14 +2700,20 @@ const commandStates = new Uint16Array(64 * MAX_COMMAND_STATES);
 const commandWords: (Command | undefined)[] = [undefined, undefined];
 const commandSymbols: (Command | undefined)[] = new Array(128).fill(undefined);
 
+const unknownCommands = new Set<string>();
+
 function learnCommand(name: string): Command | undefined {
+  if (unknownCommands.has(name)) return undefined;
   const atom = commandAtom(name);
   const kind = commandKind(name);
   const command: Command = {
     name, control: "\\" + name, atom, kind, shape: atom === undefined ? 0 : markupShape(markup(atom)),
-    single: kind !== undefined && singleElementKinds.has(kind),
+    single: kind !== undefined && singleElementKinds.has(kind), rules: undefined,
   };
-  if (atom === undefined && command.kind === undefined) return undefined;
+  if (atom === undefined && kind === undefined) {
+    rememberName(unknownCommands, name);
+    return undefined;
+  }
   if (!isControlWordLetter(name.charCodeAt(0))) return commandSymbols[name.charCodeAt(0)] = command;
   if (commandWords.length + name.length > MAX_COMMAND_STATES) return command;
   let state = 1;
@@ -2994,6 +3017,15 @@ class PositionMap {
     this.lastShift = shift;
     this.starts.push(start);
     this.shifts.push(shift);
+  }
+
+  // The part of the map that describes the text before `end`.
+  before(end: number): PositionMap {
+    const result = new PositionMap();
+    for (let i = 0; i < this.starts.length && this.starts[i]! < end; i++) {
+      result.add(this.starts[i]!, this.starts[i]! + this.shifts[i]!);
+    }
+    return result;
   }
 
   append(positions: PositionMap, start: number, position: number): void {
@@ -3433,7 +3465,7 @@ class MacroExpander {
 
   private isDefinedName(name: string): boolean {
     if (this.lookup(name) !== undefined) return true;
-    if (name.charCodeAt(0) === Code.Backslash) return isBuiltinDefined(name);
+    if (name.charCodeAt(0) === Code.Backslash) return !freshNames.has(name) && isBuiltinDefined(name);
     if (name === "^" || name === "_" || name === "$" || name === "~") return true;
     if (name.length === 1) {
       const code = name.charCodeAt(0);
@@ -3485,7 +3517,7 @@ class MacroExpander {
     if (token.text.charCodeAt(0) !== Code.Backslash) {
       return this.hasNonControlMacros && this.lookup(token.text) !== undefined;
     }
-    if (this.lookup(token.text) !== undefined || builtinMacros.has(token.text) ||
+    if (this.lookup(token.text) !== undefined || builtinMacro(token.text) !== undefined ||
       specialMacroNames.has(token.text)) return true;
     const name = token.text.slice(1);
     return commandKind(name) !== undefined && !isPrimitiveName(name);
@@ -3498,7 +3530,7 @@ class MacroExpander {
     const name = control.slice(1);
     return commandAtom(name) !== undefined || commandKind(name) !== undefined ||
       expansionArity(control) !== undefined || isReservedName(name) ||
-      builtinMacros.has(control) || specialMacroNames.has(control) ||
+      builtinMacro(control) !== undefined || specialMacroNames.has(control) ||
       delimiters[control] !== undefined || textControls[name] !== undefined;
   }
 
@@ -3725,7 +3757,7 @@ class MacroExpander {
       return true;
     }
     if (token.text === "\\relax") return false;
-    const builtIn = builtinMacros.get(token.text);
+    const builtIn = builtinMacro(token.text);
     if (builtIn !== undefined) {
       pending.pop();
       this.expand(builtIn, token);
@@ -3781,7 +3813,7 @@ class MacroExpander {
 
   private bindLet(targetText: string, rhs: MacroToken, global: boolean): void {
     let macro = this.lookup(rhs.text);
-    if (macro === undefined) macro = builtinMacros.get(rhs.text);
+    if (macro === undefined) macro = builtinMacro(rhs.text);
     if (macro === undefined && specialMacroNames.has(rhs.text)) {
       macro = {
         prefix: EMPTY_STRINGS as string[],
@@ -4131,7 +4163,7 @@ class MacroExpander {
             this.expand(macro, token);
             continue;
           }
-          const builtIn = token.text === "\\relax" ? undefined : builtinMacros.get(token.text);
+          const builtIn = token.text === "\\relax" ? undefined : builtinMacro(token.text);
           if (builtIn !== undefined) {
             this.expand(builtIn, token);
             continue;
@@ -4657,7 +4689,7 @@ class MacroExpander {
         continue;
       }
       if (token.text.charCodeAt(0) === Code.Backslash) {
-        const macro = this.lookup(token.text) ?? builtinMacros.get(token.text);
+        const macro = this.lookup(token.text) ?? builtinMacro(token.text);
         if (macro !== undefined && macro.delimiters.length === 0 && !macro.firstDefault &&
           macro.body.every((part) => typeof part !== "number")) {
           if (++steps > MAX_EXPANSIONS) return undefined;
@@ -4875,7 +4907,7 @@ class MacroExpander {
       (control === "\\genfrac" && i === 2);
     if (start.text.charCodeAt(0) === Code.Backslash && !spacingUnderTextAccent &&
       !unbracedSizeMacro && !skipMacroWrap && !primitiveArguments &&
-      (this.lookup(start.text) !== undefined || builtinMacros.has(start.text) ||
+      (this.lookup(start.text) !== undefined || builtinMacro(start.text) !== undefined ||
         specialMacroNames.has(start.text))) {
       const close: MacroToken = new MacroToken("}", start.position);
       const open: MacroToken = new MacroToken("{", start.position);
@@ -4897,14 +4929,14 @@ class MacroExpander {
   ): MacroToken[] | undefined {
     if (token.text.charCodeAt(0) !== Code.Backslash) return [token];
     if (token.text === "\\relax") return [token];
-    const macro = this.lookup(token.text) ?? builtinMacros.get(token.text);
+    const macro = this.lookup(token.text) ?? builtinMacro(token.text);
     if (macro === undefined || macro.prefix.length !== 0 || macro.delimiters.length !== 0 ||
       macro.paramIndices.length !== 0 || macro.firstDefault !== undefined) return undefined;
     const tokens: MacroToken[] = [];
     for (const part of macro.body) {
       if (typeof part === "number" || --budget.remaining < 0) return undefined;
       if (part.text.charCodeAt(0) === Code.Backslash && part.text !== "\\relax") {
-        const nested = this.lookup(part.text) ?? builtinMacros.get(part.text);
+        const nested = this.lookup(part.text) ?? builtinMacro(part.text);
         if (nested !== undefined) {
           const expanded = this.sizeExpansionTokens(part, budget);
           if (expanded === undefined) return undefined;
@@ -5521,7 +5553,7 @@ const directSpacing = lazySet(() => [
 ]);
 
 function directExpansion(control: string): DirectExpansion | undefined {
-  if (!builtinMacros.has(control)) return undefined;
+  if (builtinMacro(control) === undefined) return undefined;
   const cached = directExpansions.get(control);
   if (cached !== undefined || directExpansions.has(control)) return cached;
   const body = builtinMacroSources[control.slice(1)]!;
@@ -5530,6 +5562,639 @@ function directExpansion(control: string): DirectExpansion | undefined {
   const direct = known ? new MacroExpander(control).expandDirectly() : undefined;
   directExpansions.set(control, direct);
   return direct;
+}
+
+type SourceRange = { start: number; end: number; args: SourceRange[] | undefined; size: number };
+type SourceMacro = {
+  body: SourceRange;
+  parameters: number;
+  firstDefault: SourceRange | undefined;
+  // Position of the \DeclareMathOperator that defined the macro, or -1.
+  operator: number;
+  star: number;
+};
+const enum GroupEnd { Brace, Right, Environment }
+type Expansion = {
+  text: string;
+  positions: PositionMap | undefined;
+  tableStretches: Map<number, number> | undefined;
+  emptyTextGroups: Set<number> | undefined;
+  macroBraceStarts: Map<number, number> | undefined;
+};
+
+function dotsBefore(control: string, next: string): DirectExpansion | undefined {
+  const key = control + next;
+  const cached = directExpansions.get(key);
+  if (cached !== undefined) return cached;
+  const direct = new MacroExpander(key).expandDirectly();
+  if (!direct.text.endsWith(next)) return undefined;
+  const text = direct.text.slice(0, -next.length);
+  const expansion = {
+    ...direct, text, positions: direct.positions.before(text.length), endsInWord: /\\[A-Za-z@]+$/.test(text),
+  };
+  directExpansions.set(key, expansion);
+  return expansion;
+}
+
+const sourceBraces = new Uint16Array(MAX_SOURCE_LENGTH + 1);
+const freshNames = new Set<string>();
+
+// Whether no built-in uses the name of a control word.
+function isFreshName(control: string): boolean {
+  if (freshNames.has(control)) return true;
+  const name = control.slice(1);
+  if (isBuiltinDefined(control) || commandKind(name) !== undefined || textControls[name] !== undefined ||
+    delimiters[control] !== undefined) return false;
+  rememberName(freshNames, control);
+  return true;
+}
+
+// Definitions that started the last source. Their ranges and brace pairs stay valid for sources that start alike.
+let preamble: {
+  source: string; text: string; positions: PositionMap; macros: Map<string, SourceMacro>;
+  redefinesBuiltins: boolean; lastHash: number;
+} | undefined;
+
+// Expands ordinary definitions and calls by copying ranges of the source instead of building tokens.
+// It only accepts input that MacroExpander expands without an error, and produces the same result.
+// Anything else returns undefined and takes the token path.
+class SourceExpander {
+  private text = "";
+  private positions = new PositionMap();
+  private macroBraceStarts: Map<number, number> | undefined = undefined;
+  private macros: Map<string, SourceMacro> | undefined = undefined;
+  private sharesMacros = false;
+  private readonly groups: GroupEnd[] = [];
+  private lastHash = -1;
+  private command: Command | undefined = undefined;
+  // Number of open groups when the outermost text argument started, or zero in math.
+  private textDepth = 0;
+  private afterWord = false;
+  private macroHead = false;
+  private dropSpaces = false;
+  private redefinesBuiltins = false;
+  private expansions = 0;
+  // An upper bound for the work that the token path charges.
+  private work = 0;
+
+  constructor(private readonly source: string) {}
+
+  expand(): Expansion | undefined {
+    const { source } = this;
+    let start = 0;
+    if (preamble !== undefined && source.slice(0, preamble.source.length) === preamble.source) {
+      start = preamble.source.length;
+      this.text = preamble.text;
+      this.positions = preamble.positions.before(Infinity);
+      this.macros = preamble.macros;
+      this.sharesMacros = true;
+      this.redefinesBuiltins = preamble.redefinesBuiltins;
+      this.lastHash = preamble.lastHash;
+    } else preamble = undefined;
+    if (!this.matchBraces(start)) return undefined;
+    start = this.definePreamble(start);
+    if (start < 0 || !this.copy({ start, end: source.length, args: undefined, size: source.length }, 0) ||
+      this.groups.length !== 0) return undefined;
+    const { positions } = this;
+    positions.add(this.text.length, source.length);
+    return {
+      text: this.text, positions, tableStretches: undefined, emptyTextGroups: undefined,
+      macroBraceStarts: this.macroBraceStarts,
+    };
+  }
+
+  // Stores the definitions at the start and remembers them, since formulas of one document often share them.
+  private definePreamble(start: number): number {
+    const { source } = this;
+    const { length } = source;
+    let position = start;
+    for (;;) {
+      const next = this.skipSpaces(position, length);
+      if (source.charCodeAt(next) !== Code.Backslash) break;
+      const wordEnd = this.controlEnd(next, length);
+      if (wordEnd === 0) return -1;
+      const control = this.command?.control ?? source.slice(next, wordEnd);
+      if (this.rules(control).action !== 0 || this.macro(control) !== undefined) break;
+      if (next > position) this.emitText(" ", position);
+      position = this.define(control, next, this.skipSpaces(wordEnd, length), length);
+      if (position < 0) return -1;
+    }
+    if (position > start) {
+      preamble = {
+        source: source.slice(0, position), text: this.text, positions: this.positions.before(Infinity),
+        macros: this.macros!, redefinesBuiltins: this.redefinesBuiltins, lastHash: source.lastIndexOf("#", position),
+      };
+      this.sharesMacros = true;
+    }
+    return position;
+  }
+
+  private matchBraces(start: number): boolean {
+    const { source } = this;
+    const { length } = source;
+    const open: number[] = [];
+    for (let i = start; i < length; i++) {
+      const code = source.charCodeAt(i);
+      if (code === Code.Backslash) {
+        if (++i === length || (source.charCodeAt(i) === 118 && source.startsWith("verb", i))) return false;
+      } else if (code === Code.OpenBrace) {
+        if (open.length === 40) return false;
+        open.push(i);
+      } else if (code === Code.CloseBrace) {
+        if (open.length === 0) return false;
+        sourceBraces[open.pop()!] = i;
+      } else if (code === Code.Hash) {
+        this.lastHash = i;
+      } else if (code === Code.Percent || code >= 0xd800) {
+        return false;
+      }
+    }
+    return open.length === 0;
+  }
+
+  private emit(start: number, end: number): boolean {
+    this.positions.add(this.text.length, start);
+    this.text += this.source.slice(start, end);
+    return this.text.length <= MAX_SOURCE_LENGTH;
+  }
+
+  private emitText(text: string, position: number): void {
+    this.positions.add(this.text.length, position);
+    this.text += text;
+  }
+
+  private skipSpaces(position: number, end: number): number {
+    while (position < end && isRawWhitespace(this.source.charCodeAt(position))) position++;
+    return position;
+  }
+
+  // End of the control sequence at a backslash, or zero for characters the token path must handle.
+  // Leaves the built-in it names, when that is known, in `command`.
+  private controlEnd(position: number, end: number): number {
+    const { source } = this;
+    let next = position + 1;
+    let code = source.charCodeAt(next);
+    if (!isControlWordLetter(code)) {
+      this.command = code < 128 ? commandSymbols[code] : undefined;
+      return next >= end || code === Code.Tab || code === Code.LineFeed || code === Code.CarriageReturn ? 0 : next + 1;
+    }
+    let state = 1;
+    do {
+      state = commandStates[state * 64 + (code & 63)]!;
+      code = source.charCodeAt(++next);
+    } while (isControlWordLetter(code));
+    this.command = commandWords[state];
+    return next;
+  }
+
+  private macro(control: string): SourceMacro | undefined {
+    return this.macros !== undefined && (this.command === undefined || this.redefinesBuiltins)
+      ? this.macros.get(control) : undefined;
+  }
+
+  private rules(control: string): ControlRules {
+    const { command } = this;
+    return command === undefined ? rulesFor(control) : command.rules ??= rulesFor(control);
+  }
+
+  private range(start: number, end: number, args: SourceRange[] | undefined): SourceRange {
+    const { source } = this;
+    let size = end - start;
+    if (args !== undefined && start <= this.lastHash) {
+      for (let i = source.indexOf("#", start); i >= 0 && i < end; i = source.indexOf("#", i + 1)) {
+        size += args[source.charCodeAt(i + 1) - 49]?.size ?? 0;
+      }
+    }
+    return { start, end, args, size };
+  }
+
+  private charge(size: number): boolean {
+    this.work += size + 16;
+    return this.work <= MAX_SOURCE_LENGTH * 2;
+  }
+
+  // Position of the bracket that closes the one at `position`, or -1.
+  private bracketEnd(position: number, end: number, args: SourceRange[] | undefined): number {
+    const { source } = this;
+    for (let i = position + 1; i < end; i++) {
+      const code = source.charCodeAt(i);
+      if (code === Code.Backslash) i++;
+      else if (code === Code.OpenBrace) i = sourceBraces[i]!;
+      else if (code === Code.CloseBracket) return i;
+      else if (code === Code.CloseBrace || (code === Code.Hash && args !== undefined)) return -1;
+    }
+    return -1;
+  }
+
+  // Copies a range, expanding its calls. False hands the whole source to the token path.
+  private copy(range: SourceRange, level: number): boolean {
+    const { source, groups } = this;
+    const { end, args } = range;
+    let i = range.start;
+    // Start of the characters that still have to be copied, or -1.
+    let from = -1;
+    while (i < end) {
+      const code = source.charCodeAt(i);
+      if (this.dropSpaces) {
+        if (isRawWhitespace(code)) {
+          i++;
+          continue;
+        }
+        if (code !== Code.Hash) this.dropSpaces = false;
+        if (code === Code.Backslash && source.startsWith("limits", i + 1)) return false;
+      }
+      switch (code) {
+        case Code.Space: case Code.Tab: case Code.LineFeed: case Code.CarriageReturn: {
+          const next = this.skipSpaces(i + 1, end);
+          if (code === Code.Space && next === i + 1 && this.textDepth === 0) {
+            if (from < 0) from = i;
+          } else {
+            if (from >= 0 && !this.emit(from, i)) return false;
+            from = -1;
+            this.emitText(this.textDepth === 0 ? " " : TEXT_SPACE_MARKER, i);
+          }
+          this.afterWord = false;
+          i = next;
+          continue;
+        }
+        case Code.OpenBrace:
+          if (groups.length >= 48) return false;
+          if (this.macroHead) {
+            if (from >= 0 && !this.emit(from, i)) return false;
+            from = -1;
+            (this.macroBraceStarts ??= new Map()).set(this.text.length, this.text.length);
+          }
+          groups.push(GroupEnd.Brace);
+          break;
+        case Code.CloseBrace:
+          if (groups.pop() !== GroupEnd.Brace) return false;
+          if (groups.length < this.textDepth) this.textDepth = 0;
+          break;
+        case Code.Ampersand:
+          if (groups.length === 0) this.macros = undefined;
+          break;
+        case Code.Dollar:
+          return false;
+        case Code.Hash: {
+          const argument = args?.[source.charCodeAt(i + 1) - 49];
+          if (argument === undefined) return false;
+          if (from >= 0 && !this.emit(from, i)) return false;
+          from = -1;
+          if (!this.copy(argument, level)) return false;
+          i += 2;
+          continue;
+        }
+        case Code.Backslash: {
+          const wordEnd = this.controlEnd(i, end);
+          if (wordEnd === 0) return false;
+          const word = isControlWordLetter(source.charCodeAt(i + 1));
+          const next = word ? this.skipSpaces(wordEnd, end) : wordEnd;
+          const control = this.command?.control ?? source.slice(i, wordEnd);
+          const macro = this.macro(control);
+          if (macro !== undefined) {
+            if (from >= 0 && !this.emit(from, i)) return false;
+            from = -1;
+            i = this.call(macro, next, range, level);
+            if (i < 0) return false;
+            continue;
+          }
+          const rules = this.rules(control);
+          if (!rules.inert) {
+            if (rules.special || rules.builtIn !== undefined) {
+              const direct = this.textDepth !== 0 ? undefined
+                : rules.special ? this.dotsExpansion(control, next, range, level) : directExpansion(control);
+              if (direct === undefined || (this.redefinesBuiltins && this.usesMacro(control))) return false;
+              if (from >= 0 && !this.emit(from, i)) return false;
+              from = -1;
+              this.expansions += direct.expansions;
+              if (this.expansions > MAX_EXPANSIONS || !this.charge(direct.work)) return false;
+              this.positions.append(direct.positions, this.text.length, i);
+              this.text += direct.text;
+              this.macroHead = false;
+              this.afterWord = direct.endsInWord;
+              i = next;
+              continue;
+            }
+            if (rules.action === 0) {
+              if (level !== 0 || groups.length !== 0) return false;
+              if (from >= 0 && !this.emit(from, i)) return false;
+              from = -1;
+              i = this.define(control, i, next, end);
+              if (i < 0) return false;
+              continue;
+            }
+            if (rules.action !== undefined) {
+              if (from < 0) from = i;
+              if (!this.emit(from, wordEnd)) return false;
+              from = -1;
+              this.afterWord = word;
+              this.macroHead = false;
+              i = this.copyArguments(control, rules, next, range, level);
+              if (i < 0) return false;
+              continue;
+            }
+            if (rules.textTarget !== undefined) return false;
+            switch (control) {
+              case "\\left":
+                if (groups.length >= 48) return false;
+                groups.push(GroupEnd.Right);
+                break;
+              case "\\begin":
+                if (groups.length >= 48) return false;
+                groups.push(GroupEnd.Environment);
+                break;
+              case "\\end":
+                if (groups.pop() !== GroupEnd.Environment) return false;
+                break;
+              case "\\right":
+                if (groups.pop() !== GroupEnd.Right || !this.isPlainToken(next, end)) return false;
+                break;
+              case "\\\\":
+                if (groups.length === 0) this.macros = undefined;
+                break;
+              case "\\ ":
+                if (level > 0 && this.textDepth === 0) {
+                  if (from >= 0 && !this.emit(from, i)) return false;
+                  from = -1;
+                  this.emitText("\\nobreakspace", i);
+                  this.macroHead = false;
+                  this.afterWord = true;
+                  i = next;
+                  continue;
+                }
+                break;
+              default:
+                return false;
+            }
+          }
+          if (from < 0) from = i;
+          if (next > wordEnd) {
+            if (!this.emit(from, wordEnd)) return false;
+            from = -1;
+          }
+          this.afterWord = word;
+          this.macroHead = false;
+          i = next;
+          continue;
+        }
+        default:
+          if (this.afterWord && isControlWordLetter(code)) {
+            if (from >= 0 && !this.emit(from, i)) return false;
+            from = -1;
+            this.emitText(" ", i);
+          }
+      }
+      this.afterWord = false;
+      this.macroHead = false;
+      if (from < 0) from = i;
+      i++;
+    }
+    return from < 0 || this.emit(from, end);
+  }
+
+  // Dots depend on the token that follows them.
+  private dotsExpansion(control: string, position: number, range: SourceRange, level: number): DirectExpansion | undefined {
+    const { source } = this;
+    if ((control !== "\\dots" && control !== "\\cdots") || this.redefinesBuiltins) return undefined;
+    // A digit stands for every token without influence on the dots.
+    let next = "0";
+    if (position >= range.end) {
+      if (level !== 0 || range.end !== source.length) return undefined;
+    } else {
+      const code = source.charCodeAt(position);
+      if (code === Code.Backslash) {
+        const end = this.controlEnd(position, range.end);
+        const name = this.command?.control;
+        if (end === 0 || name === undefined) return undefined;
+        if (name === "\\right") next = ")";
+        else if (name !== "\\\\" && name !== "\\end") {
+          if (!this.isPlainToken(position, range.end)) return undefined;
+          next = name;
+        }
+      } else if (code === Code.Hash || code === Code.Dollar || code >= 128) return undefined;
+      else if (!isControlWordLetter(code) && code !== Code.OpenBrace && code !== Code.CloseBrace && code !== Code.Ampersand) {
+        next = source[position]!;
+      }
+    }
+    return dotsBefore(control, next);
+  }
+
+  // Whether the next token is a character or control that is copied without further rules.
+  private isPlainToken(position: number, end: number): boolean {
+    if (position >= end) return false;
+    const { source } = this;
+    switch (source.charCodeAt(position)) {
+      case Code.OpenBrace: case Code.CloseBrace: case Code.Ampersand: case Code.Dollar: case Code.Hash:
+        return false;
+      case Code.Backslash: {
+        const controlEnd = this.controlEnd(position, end);
+        if (controlEnd === 0) return false;
+        const control = this.command?.control ?? source.slice(position, controlEnd);
+        return control !== "\\relax" && this.macro(control) === undefined && this.rules(control).inert;
+      }
+      default:
+        return true;
+    }
+  }
+
+  // Copies the arguments that a built-in control protects. Returns the position after them, or -1.
+  private copyArguments(
+    control: string, rules: ControlRules, position: number, range: SourceRange, level: number,
+  ): number {
+    const { source } = this;
+    const { end, args } = range;
+    const name = control.slice(1);
+    const { textTarget } = rules;
+    if (position >= end || source.charCodeAt(position) === Code.Hash) return -1;
+    let star = false;
+    switch (control) {
+      case "\\hphantom": case "\\raisebox": case "\\genfrac": case "\\url": case "\\href":
+        return -1;
+      case "\\operatorname":
+        star = source.charCodeAt(position) === Code.Star;
+        if (star) {
+          if (!this.copy(this.range(position, position + 1, undefined), level)) return -1;
+          position++;
+        }
+        break;
+      case "\\sqrt": case "\\smash":
+        if (source.charCodeAt(position) === Code.OpenBracket) {
+          const close = this.bracketEnd(position, end, args);
+          if (close < 0 || !this.charge(close - position) ||
+            !this.copy(this.range(position, close + 1, args), level)) return -1;
+          position = close + 1;
+        } else if (control === "\\sqrt") return position;
+        break;
+      case "\\mathop":
+        return position;
+      default:
+        if (mathClassNames[name] !== undefined) return position;
+        if (source.charCodeAt(position) === Code.OpenBracket && extensibleArrows[name] !== undefined) return -1;
+        if (textTarget !== undefined && textTarget !== 1) return -1;
+    }
+    for (let count = rules.action!; count > 0; count--) {
+      position = this.skipSpaces(position, end);
+      if (position < end && source.charCodeAt(position) === Code.OpenBrace) {
+        const group = this.range(position, sourceBraces[position]! + 1, args);
+        if (!this.charge(group.size)) return -1;
+        if (textTarget !== undefined && this.textDepth === 0) this.textDepth = this.groups.length + 1;
+        if (!this.copy(group, level)) return -1;
+        position = group.end;
+        continue;
+      }
+      if (textTarget !== undefined || !this.isPlainToken(position, end)) return -1;
+      const next = source.charCodeAt(position) === Code.Backslash ? this.controlEnd(position, end) : position + 1;
+      if (!this.copy(this.range(position, next, undefined), level)) return -1;
+      position = next > position + 2 ? this.skipSpaces(next, end) : next;
+    }
+    if (control === "\\operatorname@" || (control === "\\operatorname" && !star)) this.dropSpaces = true;
+    return position;
+  }
+
+  // Reads the arguments of a call and copies its body. Returns the position after the call, or -1.
+  private call(macro: SourceMacro, position: number, range: SourceRange, level: number): number {
+    if (++this.expansions > MAX_EXPANSIONS || level >= 40) return -1;
+    const { source } = this;
+    const { end } = range;
+    let args: SourceRange[] | undefined;
+    for (let index = 0; index < macro.parameters; index++) {
+      position = this.skipSpaces(position, end);
+      if (position >= end) return -1;
+      const code = source.charCodeAt(position);
+      args ??= [];
+      if (index === 0 && macro.firstDefault !== undefined) {
+        if (code === Code.OpenBracket) {
+          const close = this.bracketEnd(position, end, range.args);
+          if (close < 0) return -1;
+          args.push(this.optionRange(position, close, range.args));
+          position = close + 1;
+        } else if (code === Code.Hash) return -1;
+        else args.push(macro.firstDefault);
+      } else if (code === Code.OpenBrace) {
+        const close = sourceBraces[position]!;
+        args.push(this.range(position + 1, close, range.args));
+        position = close + 1;
+      } else if (code === Code.Backslash) {
+        const next = this.controlEnd(position, end);
+        if (next === 0) return -1;
+        args.push(this.range(position, next, undefined));
+        position = isControlWordLetter(source.charCodeAt(position + 1)) ? this.skipSpaces(next, end) : next;
+      } else if (code === Code.CloseBrace || code === Code.Hash) {
+        return -1;
+      } else {
+        args.push(this.range(position, position + 1, undefined));
+        position++;
+      }
+    }
+    this.macroHead = true;
+    const body = args === undefined ? macro.body : this.range(macro.body.start, macro.body.end, args);
+    if (!this.charge(body.size)) return -1;
+    if (macro.operator < 0) return this.copy(body, level + 1) ? position : -1;
+    if (this.groups.length >= 48 || this.redefinesBuiltins) return -1;
+    this.emitText("\\operatorname", macro.operator);
+    if (macro.star >= 0) this.emitText("*", macro.star);
+    this.emitText("{", macro.operator);
+    this.macroHead = false;
+    this.afterWord = false;
+    this.groups.push(GroupEnd.Brace);
+    if (!this.copy(body, level + 1) || this.groups.pop() !== GroupEnd.Brace) return -1;
+    this.emitText("}", macro.operator);
+    this.macroHead = false;
+    this.afterWord = false;
+    this.dropSpaces = macro.star < 0;
+    return position;
+  }
+
+  private optionRange(open: number, close: number, args: SourceRange[] | undefined): SourceRange {
+    const start = open + 1;
+    return this.source.charCodeAt(start) === Code.OpenBrace && sourceBraces[start] === close - 1
+      ? this.range(start + 1, close - 1, args) : this.range(start, close, args);
+  }
+
+  // Stores a definition. Returns the position after it, or -1.
+  private define(control: string, start: number, position: number, end: number): number {
+    const { source } = this;
+    const operator = control === "\\DeclareMathOperator";
+    const primitive = control === "\\def" || control === "\\gdef";
+    if (!operator && !primitive && control !== "\\newcommand" && control !== "\\renewcommand" &&
+      control !== "\\providecommand") return -1;
+    let star = -1;
+    if (operator && source.charCodeAt(position) === Code.Star) {
+      star = position;
+      position = this.skipSpaces(position + 1, end);
+    }
+    const group = !primitive && source.charCodeAt(position) === Code.OpenBrace ? position : -1;
+    if (group >= 0) position++;
+    if (source.charCodeAt(position) !== Code.Backslash || !isControlWordLetter(source.charCodeAt(position + 1))) return -1;
+    const nameEnd = this.controlEnd(position, end);
+    const name = source.slice(position, nameEnd);
+    position = this.skipSpaces(nameEnd, end);
+    if (group >= 0) {
+      if (position !== sourceBraces[group]) return -1;
+      position++;
+    }
+    let defined = this.macros?.has(name) === true;
+    if (!defined && !isFreshName(name)) {
+      if (name === "\\arraystretch") return -1;
+      this.redefinesBuiltins = true;
+      defined = isBuiltinDefined(name);
+    }
+    if (!primitive && defined !== (control === "\\renewcommand")) return -1;
+    let parameters = 0;
+    let firstDefault: SourceRange | undefined;
+    if (primitive) {
+      while (source.charCodeAt(position) === Code.Hash) {
+        if (parameters === 9 || source.charCodeAt(position + 1) !== 49 + parameters) return -1;
+        parameters++;
+        position += 2;
+      }
+    } else {
+      position = this.skipSpaces(position, end);
+      if (!operator && source.charCodeAt(position) === Code.OpenBracket) {
+        parameters = source.charCodeAt(position + 1) - 48;
+        if (!(parameters >= 0 && parameters <= 9) || source.charCodeAt(position + 2) !== Code.CloseBracket) return -1;
+        position = this.skipSpaces(position + 3, end);
+        if (parameters > 0 && source.charCodeAt(position) === Code.OpenBracket) {
+          const close = this.bracketEnd(position, end, undefined);
+          if (close < 0) return -1;
+          firstDefault = this.optionRange(position, close, undefined);
+          if (this.hasHash(firstDefault)) return -1;
+          position = this.skipSpaces(close + 1, end);
+        }
+      }
+    }
+    if (source.charCodeAt(position) !== Code.OpenBrace) return -1;
+    const body = this.range(position + 1, sourceBraces[position]!, undefined);
+    if (parameters === 0 ? this.hasHash(body) : !this.hasValidParameters(body, parameters)) return -1;
+    if (this.sharesMacros) {
+      this.macros = new Map(this.macros);
+      this.sharesMacros = false;
+    }
+    (this.macros ??= new Map()).set(name, { body, parameters, firstDefault, operator: operator ? start : -1, star });
+    return body.end + 1;
+  }
+
+  // Whether the expansion of a built-in macro reaches a name that the source has redefined.
+  private usesMacro(control: string): boolean {
+    if (this.macros?.has(control)) return true;
+    const body = builtinMacroSources[control.slice(1)];
+    return body !== undefined && (body.match(/\\(?:[A-Za-z@]+|[^])/g) ?? []).some((name) => this.usesMacro(name));
+  }
+
+  private hasHash({ start, end }: SourceRange): boolean {
+    if (start > this.lastHash) return false;
+    const hash = this.source.indexOf("#", start);
+    return hash >= 0 && hash < end;
+  }
+
+  private hasValidParameters({ start, end }: SourceRange, parameters: number): boolean {
+    const { source } = this;
+    for (let i = source.indexOf("#", start); i >= 0 && i < end; i = source.indexOf("#", i + 2)) {
+      const digit = source.charCodeAt(i + 1) - 48;
+      if (!(digit >= 1 && digit <= parameters) || source.charCodeAt(i - 1) === Code.Backslash) return false;
+    }
+    return true;
+  }
 }
 
 type KaTeXToken = { text: string; start: number; end: number };
@@ -5907,7 +6572,7 @@ class Parser {
   }
 
   private parseExpanded(style: MathStyle): string {
-    const expansion = new MacroExpander(this.source).resolve(true);
+    const expansion = new SourceExpander(this.source).expand() ?? new MacroExpander(this.source).resolve(true);
     try {
       return new Parser(expansion.text, expansion, this.displayMode, this.trust, true).readExpression(style);
     } catch (error) {
@@ -10187,7 +10852,7 @@ class Parser {
       if (name === "vdots") {
         return { items: [{ kind: "markup", markup: textVdotsMarkup }], legacy: "", complex: true };
       }
-      if (builtinMacros.has("\\" + name) || specialMacroNames.has("\\" + name) ||
+      if (builtinMacro("\\" + name) !== undefined || specialMacroNames.has("\\" + name) ||
         definitionNames.has(name) || name === "expandafter") {
         throw NEEDS_EXPANSION;
       }
@@ -10431,7 +11096,7 @@ class Parser {
           if (handled.stop) return finish();
           continue;
         }
-        if (builtinMacros.has("\\" + name) || specialMacroNames.has("\\" + name) ||
+        if (builtinMacro("\\" + name) !== undefined || specialMacroNames.has("\\" + name) ||
           definitionNames.has(name) || name === "expandafter") {
           throw NEEDS_EXPANSION;
         }
@@ -11732,7 +12397,7 @@ function shortName(name: string): string {
 function isMathTextControl(name: string): boolean {
   const control = "\\" + name;
   return commandAtom(name) !== undefined || commandKind(name) !== undefined ||
-    builtinMacros.has(control) || specialMacroNames.has(control) ||
+    builtinMacro(control) !== undefined || specialMacroNames.has(control) ||
     expansionArity(control) !== undefined || isReservedName(name) ||
     delimiters[control] !== undefined;
 }
