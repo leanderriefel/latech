@@ -6,6 +6,63 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Fast Math direct rendering of plain runs and macros on 2026-12-23
+
+The Fast Math TypeScript renderer now writes most formulas in one pass. A run
+of plain atoms, scripts, spacing, math choices and simple text goes straight to
+MathML, and lists carry bit summaries of their shape instead of being scanned
+again. Commands are resolved through a larger learned table. Macro expansion
+copies source ranges into a new string and falls back to the token expander for
+definitions it cannot copy. Common built-in macros have stored expansions, and
+source positions are computed only for errors. After a formula has needed
+expansion, the next 64 are searched for a macro before the first pass. Rare
+commands, tables and symbol sets load when first used.
+
+The caches are bounded and hold commands, symbols and one macro preamble. There
+is no cache of whole formulas.
+
+The baseline is `03a0325` and the candidate is `e40dc1d`. Alternating pairs ran
+on a shared 8-CPU host with load 3.7-5.5, in Node 26.15.1 (seven pairs) and
+headless Chromium 159 (five pairs). Times are median microseconds for each
+formula, with ranges in parentheses for Node. "Insert" includes setting
+`innerHTML`; "layout" also includes the browser's layout.
+
+| Workload | Node `renderToString` before | After | Node | Chromium string | Insert | Layout |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| compact | 1.778 (1.71-2.24) | 0.335 (0.32-0.35) | 5.31x | 5.10x | 1.18x | 1.45x |
+| mixed | 9.601 (9.31-9.96) | 1.401 (1.28-1.56) | 6.85x | 6.98x | 1.54x | 1.01x |
+| dense | 51.39 (48.26-55.56) | 4.926 (4.75-5.45) | 10.43x | 11.19x | 1.59x | 1.05x |
+| distinct | 23.83 (22.64-29.71) | 3.054 (2.91-3.30) | 7.80x | 9.20x | 1.46x | 1.09x |
+| tables | 8.427 (8.24-9.07) | 2.298 (2.22-2.39) | 3.67x | 3.58x | 1.45x | 1.05x |
+| grid | 441.6 (422.3-491.6) | 82.96 (77.41-92.82) | 5.32x | 4.83x | 1.27x | 0.97x |
+| list | 1322.9 (1218.0-1359.3) | 102.8 (99.2-113.0) | 12.87x | 12.69x | 1.43x | 1.07x |
+| spacing | 20.70 (19.66-22.79) | 2.267 (2.04-3.09) | 9.13x | 8.70x | 2.37x | 1.18x |
+| macros | 19.79 (19.09-20.91) | 3.498 (3.33-3.58) | 5.66x | 5.25x | 1.90x | 1.24x |
+| preamble | 125.9 (121.0-158.1) | 8.466 (8.14-9.66) | 14.87x | 14.09x | 3.59x | 1.41x |
+| repeated | 826.6 (787.4-882.4) | 141.0 (139.8-146.3) | 5.86x | 5.91x | 1.88x | 1.07x |
+| text | 7.800 (7.39-11.16) | 1.901 (1.81-2.12) | 4.10x | 4.21x | 1.69x | 1.04x |
+| nested | 27.71 (26.37-29.82) | 2.882 (2.54-3.18) | 9.61x | 8.38x | 2.26x | 1.20x |
+| features | 6.013 (5.65-6.67) | 1.217 (1.10-1.59) | 4.94x | 4.92x | 1.30x | 0.97x |
+| errors | 10.74 (9.79-12.97) | 11.48 (10.42-12.55) | 0.94x | 1.26x | | |
+
+Every valid workload was faster in all string and insert pairs. Rejected
+formulas were slower in six of seven Node pairs and faster in all five Chromium
+pairs. Most layout results are close to noise, and grid and features won only
+two of five.
+
+In 15 fresh Node processes, loading the module fell from 17.1 to 12.4 ms, the
+first formula from 3.83 to 2.43 ms and the total from 29.1 to 19.4 ms, all
+15/15. Importing the module and rendering 143 different formulas once fell from
+48.0 to 34.2 ms over 21 runs. Chromium's import changed from 15.2 to 13.6 ms with
+overlapping ranges. The emitted module grew from 518,368 to 604,842 bytes.
+
+Outputs and errors, with positions, matched the baseline on a 61,976-formula
+corpus and 400,000 random formulas. A further 1.2 million renders of random
+macro sources, 461,659 expansion cases and 10,162 formulas around the macro work
+limit also matched. The KaTeX 0.19.1 comparison matched 56,662 expression/mode
+pairs and 6,367 rejections, and all 2,228 feature assertions passed. The module
+SHA-256 changed from `d7807ac48b312870…` to `8b7132cdba34d153…`.
+
 ## Stock format cache ownership and permission validation on 2026-12-19
 
 The stock pdflatex format cache accepted any regular file at its cache path and
