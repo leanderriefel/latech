@@ -111,9 +111,21 @@ pub(crate) fn inflate_zlib(
     size: OutputSize,
     allow_trailing: bool,
 ) -> Result<Vec<u8>, InflateError> {
+    let (bytes, consumed) = inflate_zlib_prefix(data, size)?;
+    if !allow_trailing && consumed != data.len() {
+        return Err(InflateError::Invalid("trailing bytes after zlib stream"));
+    }
+    Ok(bytes)
+}
+
+/// Decode a stream that may have trailing bytes, also returning its own length.
+pub(crate) fn inflate_zlib_prefix(
+    data: &[u8],
+    size: OutputSize,
+) -> Result<(Vec<u8>, usize), InflateError> {
     let mut literals = LitLenTable::empty();
     let mut distances = DistTable::empty();
-    inflate_zlib_tables(data, size, allow_trailing, &mut literals, &mut distances)
+    inflate_zlib_tables(data, size, &mut literals, &mut distances)
 }
 
 pub(crate) fn inflate_zlib_with_scratch(
@@ -122,13 +134,12 @@ pub(crate) fn inflate_zlib_with_scratch(
     allow_trailing: bool,
     scratch: &mut InflateScratch,
 ) -> Result<Vec<u8>, InflateError> {
-    inflate_zlib_tables(
-        data,
-        size,
-        allow_trailing,
-        &mut scratch.literals,
-        &mut scratch.distances,
-    )
+    let (bytes, consumed) =
+        inflate_zlib_tables(data, size, &mut scratch.literals, &mut scratch.distances)?;
+    if !allow_trailing && consumed != data.len() {
+        return Err(InflateError::Invalid("trailing bytes after zlib stream"));
+    }
+    Ok(bytes)
 }
 
 pub(crate) fn validate_zlib(
@@ -137,6 +148,31 @@ pub(crate) fn validate_zlib(
     allow_trailing: bool,
     scratch: &mut InflateScratch,
 ) -> Result<usize, InflateError> {
+    let (total, consumed) = stream_zlib(data, size, scratch, &mut |_| {})?;
+    if !allow_trailing && consumed != data.len() {
+        return Err(InflateError::Invalid("trailing bytes after zlib stream"));
+    }
+    Ok(total)
+}
+
+/// Validate a stream that may have trailing bytes, passing its output to the
+/// observer in order. The output is only trustworthy after this succeeds.
+/// Returns the length of the zlib stream.
+pub(crate) fn observe_zlib(
+    data: &[u8],
+    size: OutputSize,
+    scratch: &mut InflateScratch,
+    mut observer: impl FnMut(&[u8]),
+) -> Result<usize, InflateError> {
+    stream_zlib(data, size, scratch, &mut observer).map(|(_, consumed)| consumed)
+}
+
+fn stream_zlib(
+    data: &[u8],
+    size: OutputSize,
+    scratch: &mut InflateScratch,
+    observer: &mut dyn FnMut(&[u8]),
+) -> Result<(usize, usize), InflateError> {
     let (deflate, window) = parse_zlib_header(data)?;
     scratch.ensure_window()?;
     let mut bits = Bits::new(deflate);
@@ -146,6 +182,7 @@ pub(crate) fn validate_zlib(
         flushed: 0,
         limit: size.limit,
         adler: Adler32::new(),
+        observer,
     };
     decode_blocks(
         &mut bits,
@@ -159,23 +196,21 @@ pub(crate) fn validate_zlib(
         return Err(InflateError::Short);
     }
     let expected_checksum = u32::from_be_bytes(*bits.aligned(4)?.first_chunk().ok_or(TRUNCATED)?);
-    sink.adler.update(&sink.bytes[..sink.pos]);
+    let pending = &sink.bytes[..sink.pos];
+    sink.adler.update(pending);
+    (sink.observer)(pending);
     if sink.adler.finish() != expected_checksum {
         return Err(InflateError::Checksum);
     }
-    if !allow_trailing && bits.offset != deflate.len() {
-        return Err(InflateError::Invalid("trailing bytes after zlib stream"));
-    }
-    Ok(total)
+    Ok((total, data.len() - deflate.len() + bits.offset))
 }
 
 fn inflate_zlib_tables(
     data: &[u8],
     size: OutputSize,
-    allow_trailing: bool,
     literals: &mut LitLenTable,
     distances: &mut DistTable,
-) -> Result<Vec<u8>, InflateError> {
+) -> Result<(Vec<u8>, usize), InflateError> {
     let (deflate, window) = parse_zlib_header(data)?;
     let limit = size.limit;
     let initial_capacity = if size.minimum == limit {
@@ -194,12 +229,9 @@ fn inflate_zlib_tables(
     if adler32(&output.bytes[..output.position]) != expected_checksum {
         return Err(InflateError::Checksum);
     }
-    if !allow_trailing && bits.offset != deflate.len() {
-        return Err(InflateError::Invalid("trailing bytes after zlib stream"));
-    }
     let mut bytes = output.bytes;
     bytes.truncate(output.position);
-    Ok(bytes)
+    Ok((bytes, data.len() - deflate.len() + bits.offset))
 }
 
 fn parse_zlib_header(data: &[u8]) -> Result<(&[u8], usize), InflateError> {
@@ -363,6 +395,7 @@ struct WindowSink<'a> {
     flushed: usize,
     limit: usize,
     adler: Adler32,
+    observer: &'a mut dyn FnMut(&[u8]),
 }
 
 impl WindowSink<'_> {
@@ -376,6 +409,7 @@ impl WindowSink<'_> {
         if self.pos > WINDOW_SIZE {
             let flush_len = self.pos - WINDOW_SIZE;
             self.adler.update(&self.bytes[..flush_len]);
+            (self.observer)(&self.bytes[..flush_len]);
             self.bytes.copy_within(flush_len..self.pos, 0);
             self.flushed += flush_len;
             self.pos = WINDOW_SIZE;
@@ -418,8 +452,10 @@ impl InflateSink for WindowSink<'_> {
     fn append_stored(&mut self, data: &[u8]) -> Result<(), InflateError> {
         if data.len() >= WINDOW_SIZE {
             self.adler.update(&self.bytes[..self.pos]);
+            (self.observer)(&self.bytes[..self.pos]);
             let keep_from = data.len() - WINDOW_SIZE;
             self.adler.update(&data[..keep_from]);
+            (self.observer)(&data[..keep_from]);
             self.bytes[..WINDOW_SIZE].copy_from_slice(&data[keep_from..]);
             self.flushed += self.pos + keep_from;
             self.pos = WINDOW_SIZE;

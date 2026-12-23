@@ -1,7 +1,9 @@
-use std::{borrow::Cow, fmt, sync::Arc};
+use std::{borrow::Cow, fmt, rc::Rc, sync::Arc};
 
 use super::{SIGNATURE, chunk_crc, paeth};
-use crate::deflate::{InflateError, OutputSize, inflate_zlib};
+use crate::deflate::{
+    InflateError, InflateScratch, OutputSize, inflate_zlib, inflate_zlib_prefix, observe_zlib,
+};
 
 /// Maximum encoded size accepted by the native PNG decoder.
 pub const MAX_PNG_INPUT_BYTES: usize = 64 * 1024 * 1024;
@@ -173,6 +175,44 @@ impl std::error::Error for PngError {}
 /// Decode a static PNG at its native bit depth, including Adam7 images.
 /// Images are limited to 16,384 pixels per side and 8,388,608 pixels total.
 pub fn decode_png(input: &[u8]) -> Result<PngImage, PngError> {
+    parse_container(input)?.decode()
+}
+
+/// Checked chunks of a static PNG. The image data is still compressed.
+struct Container<'a> {
+    header: Header,
+    compressed: Cow<'a, [u8]>,
+    /// Offset of the first IDAT chunk's contents.
+    data_start: usize,
+    palette: Option<&'a [u8]>,
+    transparency: Option<&'a [u8]>,
+    srgb_intent: Option<u8>,
+    icc_profile: Option<PngIccProfile>,
+    pixel_dimensions: Option<PngPixelDimensions>,
+}
+
+impl Container<'_> {
+    fn decode(self) -> Result<PngImage, PngError> {
+        let (filtered, _) = inflate_scanlines(&self.header, &self.compressed)?;
+        drop(self.compressed);
+        let samples = decode_scanlines(&self.header, filtered)?;
+        let (color, samples, transparency) =
+            prepare_samples(&self.header, samples, self.palette, self.transparency)?;
+        Ok(PngImage {
+            width: self.header.width as u32,
+            height: self.header.height as u32,
+            bits_per_component: self.header.depth,
+            color,
+            samples,
+            transparency,
+            srgb_intent: self.srgb_intent,
+            icc_profile: self.icc_profile,
+            pixel_dimensions: self.pixel_dimensions,
+        })
+    }
+}
+
+fn parse_container(input: &[u8]) -> Result<Container<'_>, PngError> {
     if input.len() > MAX_PNG_INPUT_BYTES {
         return Err(PngError::Limit("encoded image exceeds 64 MiB"));
     }
@@ -186,6 +226,7 @@ pub fn decode_png(input: &[u8]) -> Result<PngImage, PngError> {
     }
     let header = Header::parse(data)?;
     let mut compressed = Cow::Borrowed(&[][..]);
+    let mut data_start = 0;
     let mut phase = ImageData::Before;
     let mut palette = None;
     let mut transparency = None;
@@ -216,6 +257,9 @@ pub fn decode_png(input: &[u8]) -> Result<PngImage, PngError> {
                 }
                 if header.format == PixelFormat::Indexed && palette.is_none() {
                     return Err(PngError::Invalid("indexed image is missing PLTE"));
+                }
+                if phase == ImageData::Before {
+                    data_start = data.as_ptr() as usize - input.as_ptr() as usize;
                 }
                 phase = ImageData::Inside;
                 append_image_data(&mut compressed, data)?;
@@ -285,34 +329,290 @@ pub fn decode_png(input: &[u8]) -> Result<PngImage, PngError> {
         ));
     }
 
-    // PNG permits unused bytes following the zlib stream in its final IDAT.
-    let filtered = inflate_zlib(&compressed, OutputSize::exact(header.filtered_size()), true)
-        .map_err(|error| match error {
-            InflateError::Invalid(message) => PngError::Invalid(message),
-            InflateError::Header => PngError::Invalid("invalid PNG zlib header"),
-            InflateError::Checksum => PngError::Invalid("PNG zlib Adler-32 mismatch"),
-            InflateError::Overrun => {
-                PngError::Invalid("inflated PNG data exceeds the scanline size")
-            }
-            InflateError::Short => {
-                PngError::Invalid("inflated PNG data is shorter than its scanlines")
-            }
-            InflateError::Allocation => PngError::Limit("cannot allocate PNG scanlines"),
-        })?;
-    drop(compressed);
-    let samples = decode_scanlines(&header, filtered)?;
-    let (color, samples, transparency) = prepare_samples(&header, samples, palette, transparency)?;
-    Ok(PngImage {
-        width: header.width as u32,
-        height: header.height as u32,
-        bits_per_component: header.depth,
-        color,
-        samples,
+    Ok(Container {
+        header,
+        compressed,
+        data_start,
+        palette,
         transparency,
         srgb_intent,
         icc_profile,
         pixel_dimensions,
     })
+}
+
+fn inflate_error(error: InflateError) -> PngError {
+    match error {
+        InflateError::Invalid(message) => PngError::Invalid(message),
+        InflateError::Header => PngError::Invalid("invalid PNG zlib header"),
+        InflateError::Checksum => PngError::Invalid("PNG zlib Adler-32 mismatch"),
+        InflateError::Overrun => PngError::Invalid("inflated PNG data exceeds the scanline size"),
+        InflateError::Short => PngError::Invalid("inflated PNG data is shorter than its scanlines"),
+        InflateError::Allocation => PngError::Limit("cannot allocate PNG scanlines"),
+    }
+}
+
+/// Scanlines with their filter bytes, and the length of the zlib stream.
+/// PNG permits unused bytes following that stream in its final IDAT.
+fn inflate_scanlines(header: &Header, data: &[u8]) -> Result<(Vec<u8>, usize), PngError> {
+    inflate_zlib_prefix(data, OutputSize::exact(header.filtered_size())).map_err(inflate_error)
+}
+
+/// How a retained PNG stream describes transparent pixels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EncodedPngTransparency {
+    Opaque,
+    /// A native sample value per color channel identifies fully transparent pixels.
+    ColorKey(Vec<u16>),
+    /// The palette supplies 8-bit alpha for each index.
+    Palette(Vec<u8>),
+    /// Alpha is interleaved with the color channels at the image's sample depth.
+    Interleaved,
+}
+
+/// Filtered scanlines, each starting with its PNG filter byte.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PngScanlines {
+    pub color: Vec<u8>,
+    pub alpha: Vec<u8>,
+}
+
+/// A noninterlaced PNG whose complete contents have been checked, retaining the
+/// original file instead of decoded samples.
+#[derive(Clone, Debug)]
+pub struct EncodedPng {
+    header: Header,
+    file: Rc<[u8]>,
+    /// Offset of the first IDAT chunk's contents.
+    data_start: usize,
+    /// Length of the zlib stream across consecutive IDAT chunks.
+    stream_length: usize,
+    pub color: PngColor,
+    pub transparency: EncodedPngTransparency,
+    pub srgb_intent: Option<u8>,
+    pub icc_profile: Option<PngIccProfile>,
+    pub pixel_dimensions: Option<PngPixelDimensions>,
+}
+
+/// A checked PNG in the cheapest form that preserves every sample.
+pub(crate) enum CheckedPng {
+    Decoded(PngImage),
+    Encoded(EncodedPng),
+}
+
+impl CheckedPng {
+    /// Accepts and rejects exactly the inputs of `decode_png`, with the same errors.
+    pub(crate) fn read(file: &Rc<[u8]>) -> Result<Self, PngError> {
+        let png = parse_container(file)?;
+        if png.header.interlaced {
+            return png.decode().map(Self::Decoded);
+        }
+        let header = png.header;
+        let entries = png.palette.map_or(0, |palette| palette.len() / 3);
+        let stream_length = if header.format == PixelFormat::Indexed && entries < 1 << header.depth
+        {
+            // Only decoded samples can be checked against a partial palette.
+            let (filtered, length) = inflate_scanlines(&header, &png.compressed)?;
+            let samples = decode_scanlines(&header, filtered)?;
+            indexed_alpha(&header, &samples, entries, None)?;
+            length
+        } else {
+            check_scanlines(&header, &png.compressed)?
+        };
+        let color = match header.format {
+            PixelFormat::Gray | PixelFormat::GrayAlpha => PngColor::Gray,
+            PixelFormat::Rgb | PixelFormat::Rgba => PngColor::Rgb,
+            PixelFormat::Indexed => PngColor::Indexed {
+                palette: png.palette.unwrap_or_default().to_vec(),
+            },
+        };
+        let transparency = match (header.format, png.transparency) {
+            (PixelFormat::GrayAlpha | PixelFormat::Rgba, _) => EncodedPngTransparency::Interleaved,
+            (_, None) => EncodedPngTransparency::Opaque,
+            (PixelFormat::Indexed, Some(table)) => EncodedPngTransparency::Palette(table.to_vec()),
+            (_, Some(key)) => EncodedPngTransparency::ColorKey(color_key(&header, key)),
+        };
+        Ok(Self::Encoded(EncodedPng {
+            header,
+            file: Rc::clone(file),
+            data_start: png.data_start,
+            stream_length,
+            color,
+            transparency,
+            srgb_intent: png.srgb_intent,
+            icc_profile: png.icc_profile,
+            pixel_dimensions: png.pixel_dimensions,
+        }))
+    }
+}
+
+/// Validate the complete stream and every filter byte without storing scanlines.
+/// Returns the zlib stream's length, excluding unused bytes in its final chunk.
+fn check_scanlines(header: &Header, compressed: &[u8]) -> Result<usize, PngError> {
+    let stride = header.row_size(header.width) + 1;
+    let mut next = 0;
+    let mut valid = true;
+    let mut scratch = Box::new(InflateScratch::new());
+    let length = observe_zlib(
+        compressed,
+        OutputSize::exact(header.filtered_size()),
+        &mut scratch,
+        |bytes| {
+            while let Some(&filter) = bytes.get(next) {
+                valid &= filter <= 4;
+                next += stride;
+            }
+            next -= bytes.len();
+        },
+    )
+    .map_err(inflate_error)?;
+    if valid {
+        Ok(length)
+    } else {
+        Err(PngError::Invalid("scanline filter type"))
+    }
+}
+
+impl EncodedPng {
+    pub fn width(&self) -> u32 {
+        self.header.width as u32
+    }
+
+    pub fn height(&self) -> u32 {
+        self.header.height as u32
+    }
+
+    pub fn bits_per_component(&self) -> u8 {
+        self.header.depth
+    }
+
+    /// The file this image was read from.
+    pub(crate) fn file(&self) -> &Rc<[u8]> {
+        &self.file
+    }
+
+    /// The original zlib stream of filtered scanlines, including interleaved alpha.
+    pub fn zlib_bytes(&self) -> Cow<'_, [u8]> {
+        let mut start = self.data_start;
+        let mut joined = Vec::new();
+        loop {
+            // Reading checked this run of IDAT chunks. Each has an 8-byte
+            // header before its contents and a 4-byte checksum after them.
+            let length = big_endian_u32(&self.file[start - 8..start - 4]) as usize;
+            let missing = self.stream_length - joined.len();
+            let data = &self.file[start..start + length.min(missing)];
+            if data.len() == missing && joined.is_empty() {
+                return Cow::Borrowed(data);
+            }
+            joined.reserve_exact(missing);
+            joined.extend_from_slice(data);
+            if data.len() == missing {
+                return Cow::Owned(joined);
+            }
+            start += length + 12;
+        }
+    }
+
+    /// Bytes of color samples and soft-mask samples in the decoded image.
+    pub fn sample_bytes(&self) -> [usize; 2] {
+        let header = &self.header;
+        let row = header.row_size(header.width);
+        let pixels = header.width * header.height;
+        match self.transparency {
+            EncodedPngTransparency::Interleaved => {
+                let alpha = pixels * usize::from(header.depth) / 8;
+                [row * header.height - alpha, alpha]
+            }
+            EncodedPngTransparency::Palette(_) => [row * header.height, pixels],
+            _ => [row * header.height, 0],
+        }
+    }
+
+    /// Buffer capacity that decoding this image requires, excluding metadata.
+    pub(crate) fn decoded_bytes(&self) -> usize {
+        let [color, alpha] = self.sample_bytes();
+        match self.transparency {
+            EncodedPngTransparency::Interleaved => color + alpha,
+            _ => self.header.filtered_size() + alpha,
+        }
+    }
+
+    pub fn decode(&self) -> Result<PngImage, PngError> {
+        let palette = match &self.color {
+            PngColor::Indexed { palette } => Some(palette.as_slice()),
+            _ => None,
+        };
+        let (filtered, _) = inflate_scanlines(&self.header, &self.zlib_bytes())?;
+        let samples = decode_scanlines(&self.header, filtered)?;
+        let table = match &self.transparency {
+            EncodedPngTransparency::Palette(table) => Some(table.as_slice()),
+            _ => None,
+        };
+        let (color, samples, mut transparency) =
+            prepare_samples(&self.header, samples, palette, table)?;
+        if let EncodedPngTransparency::ColorKey(key) = &self.transparency {
+            transparency = PngTransparency::ColorKey(key.clone());
+        }
+        Ok(PngImage {
+            width: self.width(),
+            height: self.height(),
+            bits_per_component: self.header.depth,
+            color,
+            samples,
+            transparency,
+            srgb_intent: self.srgb_intent,
+            icc_profile: self.icc_profile.clone(),
+            pixel_dimensions: self.pixel_dimensions,
+        })
+    }
+
+    /// Separate interleaved alpha from color without undoing the PNG filters.
+    ///
+    /// Every PNG filter predicts a byte only from the same byte of neighboring
+    /// pixels. The channels therefore keep valid residuals after separation.
+    pub fn split_scanlines(&self) -> Result<PngScanlines, PngError> {
+        if self.transparency != EncodedPngTransparency::Interleaved {
+            return Err(PngError::Invalid("PNG has no interleaved alpha"));
+        }
+        let (filtered, _) = inflate_scanlines(&self.header, &self.zlib_bytes())?;
+        match (self.header.format, self.header.depth) {
+            (PixelFormat::GrayAlpha, 8) => split_filtered::<2, 1, 1>(&self.header, &filtered),
+            (PixelFormat::GrayAlpha, 16) => split_filtered::<4, 2, 2>(&self.header, &filtered),
+            (PixelFormat::Rgba, 8) => split_filtered::<4, 3, 1>(&self.header, &filtered),
+            (PixelFormat::Rgba, 16) => split_filtered::<8, 6, 2>(&self.header, &filtered),
+            _ => unreachable!("validated PNG alpha format"),
+        }
+    }
+}
+
+fn split_filtered<const PIXEL: usize, const COLOR: usize, const ALPHA: usize>(
+    header: &Header,
+    filtered: &[u8],
+) -> Result<PngScanlines, PngError> {
+    let [color_row, alpha_row] = [COLOR, ALPHA].map(|size| header.width * size + 1);
+    let mut color = buffer(color_row * header.height)?;
+    let mut alpha = buffer(alpha_row * header.height)?;
+    color.resize(color_row * header.height, 0);
+    alpha.resize(alpha_row * header.height, 0);
+    for ((row, colors), opacity) in filtered
+        .chunks_exact(header.width * PIXEL + 1)
+        .zip(color.chunks_exact_mut(color_row))
+        .zip(alpha.chunks_exact_mut(alpha_row))
+    {
+        colors[0] = row[0];
+        opacity[0] = row[0];
+        for ((pixel, color), alpha) in row[1..]
+            .as_chunks::<PIXEL>()
+            .0
+            .iter()
+            .zip(colors[1..].as_chunks_mut::<COLOR>().0)
+            .zip(opacity[1..].as_chunks_mut::<ALPHA>().0)
+        {
+            color.copy_from_slice(&pixel[..COLOR]);
+            alpha.copy_from_slice(&pixel[COLOR..]);
+        }
+    }
+    Ok(PngScanlines { color, alpha })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -385,7 +685,7 @@ fn buffer(bytes: usize) -> Result<Vec<u8>, PngError> {
     Ok(result)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PixelFormat {
     Gray,
     Rgb,
@@ -405,6 +705,7 @@ impl PixelFormat {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
 struct Header {
     width: usize,
     height: usize,
@@ -798,15 +1099,17 @@ fn prepare_samples(
             ));
         }
         _ => transparency.map_or(PngTransparency::Opaque, |key| {
-            let mask = u16::MAX >> (16 - header.depth);
-            let values = key
-                .chunks_exact(2)
-                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]) & mask)
-                .collect();
-            PngTransparency::ColorKey(values)
+            PngTransparency::ColorKey(color_key(header, key))
         }),
     };
     Ok((color, samples, alpha))
+}
+
+fn color_key(header: &Header, key: &[u8]) -> Vec<u16> {
+    let mask = u16::MAX >> (16 - header.depth);
+    key.chunks_exact(2)
+        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]) & mask)
+        .collect()
 }
 
 fn indexed_alpha(

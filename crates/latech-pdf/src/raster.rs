@@ -4,8 +4,8 @@ use crate::{
     source_images::{ImageGroup, ImageResource},
 };
 use latech_core::{
-    JpegColor, JpegImage, PdfStreamCompression, PdfVersion, PngColor, PngIccProfile, PngImage,
-    PngTransparency, RasterImage,
+    EncodedPng, EncodedPngTransparency, JpegColor, JpegImage, PdfStreamCompression, PdfVersion,
+    PngColor, PngIccProfile, PngImage, PngTransparency, RasterImage,
 };
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -66,6 +66,85 @@ impl ImageObject {
     }
 }
 
+#[derive(Clone)]
+enum PngSource {
+    Decoded(Rc<PngImage>),
+    /// Checked scanlines in their original zlib stream.
+    Encoded(Rc<EncodedPng>),
+}
+
+impl PngSource {
+    fn dimensions(&self) -> [u32; 2] {
+        match self {
+            Self::Decoded(image) => [image.width, image.height],
+            Self::Encoded(image) => [image.width(), image.height()],
+        }
+    }
+
+    fn bits(&self) -> u8 {
+        match self {
+            Self::Decoded(image) => image.bits_per_component,
+            Self::Encoded(image) => image.bits_per_component(),
+        }
+    }
+
+    fn color(&self) -> &PngColor {
+        match self {
+            Self::Decoded(image) => &image.color,
+            Self::Encoded(image) => &image.color,
+        }
+    }
+
+    fn profile(&self) -> (Option<&PngIccProfile>, Option<u8>) {
+        match self {
+            Self::Decoded(image) => (image.icc_profile.as_ref(), image.srgb_intent),
+            Self::Encoded(image) => (image.icc_profile.as_ref(), image.srgb_intent),
+        }
+    }
+
+    fn has_soft_mask(&self) -> bool {
+        match self {
+            Self::Decoded(image) => matches!(image.transparency, PngTransparency::Alpha { .. }),
+            Self::Encoded(image) => matches!(
+                image.transparency,
+                EncodedPngTransparency::Interleaved | EncodedPngTransparency::Palette(_)
+            ),
+        }
+    }
+
+    fn color_key(&self) -> Option<&[u16]> {
+        match self {
+            Self::Decoded(image) => match &image.transparency {
+                PngTransparency::ColorKey(key) => Some(key),
+                _ => None,
+            },
+            Self::Encoded(image) => match &image.transparency {
+                EncodedPngTransparency::ColorKey(key) => Some(key),
+                _ => None,
+            },
+        }
+    }
+
+    /// Decoded bytes charged against the document's image budget.
+    fn embedded_bytes(&self, model: ColorModel) -> Result<usize, String> {
+        match self {
+            Self::Decoded(image) => validate_samples(image, model),
+            Self::Encoded(image) => {
+                let [color, mut mask] = image.sample_bytes();
+                if self.color_key().is_some() && self.bits() == 16 {
+                    mask = image.width().div_ceil(8) as usize * image.height() as usize;
+                }
+                let palette = match &image.color {
+                    PngColor::Indexed { palette } => palette.len(),
+                    _ => 0,
+                };
+                let profile = image.icc_profile.as_ref().map_or(0, |p| p.bytes().len());
+                Ok(color + mask + palette + profile)
+            }
+        }
+    }
+}
+
 enum RasterObject {
     Profile {
         id: u32,
@@ -75,7 +154,7 @@ enum RasterObject {
     },
     Png {
         object: ImageObject,
-        image: Rc<PngImage>,
+        image: PngSource,
         mask_id: Option<u32>,
         model: ColorModel,
         color: Option<CalibratedColor>,
@@ -113,6 +192,11 @@ impl RasterImages {
 
         let (resource, bytes) = match image {
             RasterImage::Png(image) => {
+                let image = PngSource::Decoded(Rc::clone(image));
+                self.register_png(image, interpolate, next_id, compression)?
+            }
+            RasterImage::EncodedPng(image) => {
+                let image = PngSource::Encoded(Rc::clone(image));
                 self.register_png(image, interpolate, next_id, compression)?
             }
             RasterImage::Jpeg(image) => {
@@ -133,19 +217,19 @@ impl RasterImages {
 
     fn register_png(
         &mut self,
-        image: &Rc<PngImage>,
+        image: PngSource,
         interpolate: Option<bool>,
         next_id: &mut u32,
         compression: PdfStreamCompression,
     ) -> Result<(ImageResource, usize), String> {
-        let model = match image.color {
+        let model = match image.color() {
             PngColor::Gray => ColorModel::Gray,
             PngColor::Rgb | PngColor::Indexed { .. } => ColorModel::Rgb,
         };
-        let bytes = validate_samples(image, model)?;
+        let bytes = image.embedded_bytes(model)?;
         self.check_budget(bytes)?;
 
-        let color = match (&image.icc_profile, image.srgb_intent) {
+        let color = match image.profile() {
             (Some(_), Some(_)) => return Err("conflicting PNG color profiles".into()),
             (Some(profile), None) => {
                 if profile.is_gray() != matches!(model, ColorModel::Gray) {
@@ -186,11 +270,8 @@ impl RasterImages {
             }
             (None, None) => None,
         };
-        let has_soft_mask = matches!(image.transparency, PngTransparency::Alpha { .. });
-        let mask_id = if has_soft_mask
-            || matches!(image.transparency, PngTransparency::ColorKey(_))
-                && image.bits_per_component == 16
-        {
+        let has_soft_mask = image.has_soft_mask();
+        let mask_id = if has_soft_mask || image.color_key().is_some() && image.bits() == 16 {
             Some(allocate_id(next_id)?)
         } else {
             None
@@ -204,7 +285,7 @@ impl RasterImages {
                 id: resource.id,
                 interpolate,
             },
-            image: Rc::clone(image),
+            image,
             mask_id,
             model,
             color,
@@ -264,7 +345,7 @@ impl RasterImages {
                     color,
                     compression,
                 } => {
-                    if image.bits_per_component == 16 {
+                    if image.bits() == 16 {
                         pdf.require_version(PdfVersion::V1_5, "embedding 16-bit PNG samples")?;
                     }
                     write_png(pdf, *object, image, *mask_id, *model, *color, *compression)?;
@@ -279,6 +360,7 @@ impl RasterImages {
 fn image_identity(image: &RasterImage) -> *const () {
     match image {
         RasterImage::Png(image) => Rc::as_ptr(image).cast(),
+        RasterImage::EncodedPng(image) => Rc::as_ptr(image).cast(),
         RasterImage::Jpeg(image) => Rc::as_ptr(image).cast(),
     }
 }
@@ -298,15 +380,17 @@ fn write_jpeg(pdf: &mut Pdf, object: ImageObject, image: &JpegImage) {
 fn write_png(
     pdf: &mut Pdf,
     object: ImageObject,
-    image: &PngImage,
+    source: &PngSource,
     mask_id: Option<u32>,
     model: ColorModel,
     color: Option<CalibratedColor>,
     compression: PdfStreamCompression,
 ) -> Result<(), String> {
-    let mut entries = object.entries([image.width, image.height], image.bits_per_component);
+    let dimensions = source.dimensions();
+    let bits = source.bits();
+    let mut entries = object.entries(dimensions, bits);
     entries.extend_from_slice(b" /ColorSpace ");
-    if matches!(image.color, PngColor::Indexed { .. }) {
+    if matches!(source.color(), PngColor::Indexed { .. }) {
         entries.extend_from_slice(b"[/Indexed ");
     }
     if let Some(color) = color {
@@ -314,7 +398,7 @@ fn write_png(
     } else {
         entries.extend_from_slice(model.device_space().as_bytes());
     }
-    if let PngColor::Indexed { palette } = &image.color {
+    if let PngColor::Indexed { palette } = source.color() {
         put!(entries, " {} <", palette.len() / 3 - 1);
         entries.reserve(palette.len() * 2 + 2);
         for &byte in palette {
@@ -325,37 +409,84 @@ fn write_png(
     if let Some(color) = color {
         put!(entries, " /Intent /{}", color.intent);
     }
-    match (&image.transparency, mask_id) {
-        (PngTransparency::Opaque, None) => {}
-        (PngTransparency::ColorKey(key), None) => {
-            entries.extend_from_slice(b" /Mask [");
-            for component in key {
-                put!(entries, " {component} {component}");
+    if let (Some(key), None) = (source.color_key(), mask_id) {
+        entries.extend_from_slice(b" /Mask [");
+        for component in key {
+            put!(entries, " {component} {component}");
+        }
+        entries.extend_from_slice(b" ]");
+    }
+
+    // A writer that leaves streams uncompressed still receives plain samples.
+    let encoded = match source {
+        PngSource::Encoded(image) if compression.encode(b"")?.is_some() => Some(image),
+        _ => None,
+    };
+    if let (Some(image), Some(mask_id)) = (encoded, mask_id)
+        && image.transparency == EncodedPngTransparency::Interleaved
+    {
+        let rows = image.split_scanlines().map_err(|error| error.to_string())?;
+        let mut mask_entries = image_entries(dimensions, bits);
+        mask_entries.extend_from_slice(b" /ColorSpace /DeviceGray");
+        predictor_entries(&mut mask_entries, 1, bits, dimensions[0]);
+        pdf.generated_stream(mask_id, &rows.alpha, None, &mask_entries, compression)?;
+        put!(entries, " /SMask {mask_id} 0 R");
+        predictor_entries(&mut entries, model.components(), bits, dimensions[0]);
+        return pdf.generated_stream(object.id, &rows.color, None, &entries, compression);
+    }
+
+    // Only a separate mask or an uncompressed image needs decoded samples.
+    let decoded;
+    let image = match source {
+        PngSource::Decoded(image) => Some(&**image),
+        PngSource::Encoded(image) if encoded.is_none() || mask_id.is_some() => {
+            decoded = image.decode().map_err(|error| error.to_string())?;
+            Some(&decoded)
+        }
+        PngSource::Encoded(_) => None,
+    };
+    if let (Some(image), Some(mask_id)) = (image, mask_id) {
+        match &image.transparency {
+            PngTransparency::ColorKey(key) => {
+                let samples = stencil_mask(image, key)?;
+                let mut mask_entries = image_entries(dimensions, 1);
+                mask_entries.extend_from_slice(b" /ImageMask true");
+                pdf.generated_stream(mask_id, &samples, None, &mask_entries, compression)?;
+                put!(entries, " /Mask {mask_id} 0 R");
             }
-            entries.extend_from_slice(b" ]");
-        }
-        (PngTransparency::ColorKey(key), Some(mask_id)) => {
-            let samples = stencil_mask(image, key)?;
-            let mut mask_entries = image_entries([image.width, image.height], 1);
-            mask_entries.extend_from_slice(b" /ImageMask true");
-            pdf.generated_stream(mask_id, &samples, None, &mask_entries, compression)?;
-            put!(entries, " /Mask {mask_id} 0 R");
-        }
-        (
             PngTransparency::Alpha {
                 bits_per_component,
                 samples,
-            },
-            Some(mask_id),
-        ) => {
-            let mut mask_entries = image_entries([image.width, image.height], *bits_per_component);
-            mask_entries.extend_from_slice(b" /ColorSpace /DeviceGray");
-            pdf.generated_stream(mask_id, samples, None, &mask_entries, compression)?;
-            put!(entries, " /SMask {mask_id} 0 R");
+            } => {
+                let mut mask_entries = image_entries(dimensions, *bits_per_component);
+                mask_entries.extend_from_slice(b" /ColorSpace /DeviceGray");
+                pdf.generated_stream(mask_id, samples, None, &mask_entries, compression)?;
+                put!(entries, " /SMask {mask_id} 0 R");
+            }
+            PngTransparency::Opaque => {
+                unreachable!("mask IDs follow the registered raster transparency")
+            }
         }
-        _ => unreachable!("mask IDs follow the registered raster transparency"),
     }
-    pdf.generated_stream(object.id, &image.samples, None, &entries, compression)
+    if let Some(image) = encoded {
+        let components = match image.color {
+            PngColor::Rgb => 3,
+            PngColor::Gray | PngColor::Indexed { .. } => 1,
+        };
+        predictor_entries(&mut entries, components, bits, dimensions[0]);
+        pdf.compressed_stream(object.id, &image.zlib_bytes(), None, &entries);
+        return Ok(());
+    }
+    let samples = &image.expect("uncompressed images are decoded").samples;
+    pdf.generated_stream(object.id, samples, None, &entries, compression)
+}
+
+/// PDF readers undo PNG filters row by row when a predictor of at least 10 is set.
+fn predictor_entries(entries: &mut Vec<u8>, colors: usize, bits: u8, columns: u32) {
+    put!(
+        entries,
+        " /DecodeParms << /Predictor 15 /Colors {colors} /BitsPerComponent {bits} /Columns {columns} >>"
+    );
 }
 
 fn stencil_mask(image: &PngImage, key: &[u16]) -> Result<Vec<u8>, String> {

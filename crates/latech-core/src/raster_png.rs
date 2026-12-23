@@ -5,9 +5,10 @@ mod decoder;
 mod tests;
 use crate::deflate::encode_zlib;
 
+pub(crate) use decoder::CheckedPng;
 pub use decoder::{
-    MAX_PNG_INPUT_BYTES, PngColor, PngError, PngIccProfile, PngImage, PngPixelDimensions,
-    PngTransparency, decode_png,
+    EncodedPng, EncodedPngTransparency, MAX_PNG_INPUT_BYTES, PngColor, PngError, PngIccProfile,
+    PngImage, PngPixelDimensions, PngScanlines, PngTransparency, decode_png,
 };
 
 const MAX_PIXELS: usize = 4_194_304;

@@ -203,3 +203,30 @@ fn px_dimen_controls_pdf_page_and_image_geometry() {
         "{text}"
     );
 }
+
+#[test]
+fn compressed_output_retains_png_streams_and_raw_output_stores_samples() {
+    const PIXEL: &[u8] = include_bytes!("fixtures/pixel.png");
+    let render = |level| {
+        let mut files = MemoryFiles::new();
+        files.insert_binary("pixel.png", PIXEL.to_vec()).unwrap();
+        let source = format!(
+            r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel={level}
+\pdfximage width 10bp height 10bp {{pixel.png}}
+\shipout\hbox{{\pdfrefximage\pdflastximage}}
+\end"
+        );
+        render_with_files(&source, &mut files)
+    };
+    let contains = |pdf: &[u8], part: &[u8]| pdf.windows(part.len()).any(|w| w == part);
+    let start = PIXEL.windows(4).position(|w| w == b"IDAT").unwrap();
+    let length = u32::from_be_bytes(PIXEL[start - 4..start].try_into().unwrap()) as usize;
+    let stream = &PIXEL[start + 4..start + 4 + length];
+
+    let compressed = render(9);
+    assert!(contains(&compressed, stream));
+    assert!(contains(&compressed, b"/DecodeParms << /Predictor 15 "));
+    let raw = render(0);
+    assert!(!contains(&raw, stream));
+    assert!(!contains(&raw, b"/DecodeParms"));
+}

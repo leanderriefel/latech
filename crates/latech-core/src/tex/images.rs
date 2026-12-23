@@ -620,6 +620,18 @@ impl TexEngine<'_> {
         })
     }
 
+    /// Raster images this job has read. Holding them lets a later pass over the
+    /// same files skip their validation.
+    pub fn loaded_raster_images(&self) -> Vec<RasterImage> {
+        let images = self.images.loaded.values();
+        images
+            .filter_map(|image| match image {
+                LoadedImage::Raster(image) => Some(image.clone()),
+                LoadedImage::Pdf(_) => None,
+            })
+            .collect()
+    }
+
     fn load_image(&mut self, requested: &str, origin: Origin) -> Result<String, CompileError> {
         let parent = &self.source_map.sources[self.physical_source_index()].path;
         let loaded = self

@@ -718,6 +718,8 @@ fn run_job(
         passes.observe_bibliography(false);
     }
     let mut next_pass = None;
+    // Keeping the previous pass's images spares the next one checking them again.
+    let mut _images = Vec::new();
     let mut number = 0;
     let mut produced = Vec::new();
     // The last pass runs on this thread, also from expected inputs.
@@ -941,6 +943,9 @@ fn run_job(
             Target::Dvi => Prerendered::Dvi(job.render_dvi(&engine)),
             Target::Pdf(paint) => Prerendered::Pdf(paint, job.prepare_render_data(&engine)),
         });
+        if !stable {
+            _images = engine.loaded_raster_images();
+        }
         drop(engine);
         rehearsals = None;
         Cache::settle(&mut cache, history);

@@ -177,3 +177,125 @@ fn png_checksums_cover_partial_and_complete_blocks() {
         assert_eq!(chunk_crc(b"IDAT", data), !crc);
     }
 }
+
+fn checked(bytes: &[u8]) -> Result<PngImage, PngError> {
+    match CheckedPng::read(&std::rc::Rc::from(bytes))? {
+        CheckedPng::Decoded(image) => Ok(image),
+        CheckedPng::Encoded(image) => image.decode(),
+    }
+}
+
+#[test]
+fn retained_streams_accept_and_reject_the_same_files_as_the_decoder() {
+    let formats = [
+        (0, 1, 1),
+        (0, 4, 1),
+        (0, 8, 1),
+        (0, 16, 1),
+        (2, 8, 3),
+        (2, 16, 3),
+        (3, 1, 1),
+        (4, 8, 2),
+        (4, 16, 2),
+        (6, 8, 4),
+        (6, 16, 4),
+    ];
+    for (format, depth, channels) in formats {
+        let row = (9 * channels * usize::from(depth)).div_ceil(8);
+        let rows: Vec<u8> = (0..6_usize)
+            .flat_map(|y| {
+                std::iter::once((y % 5) as u8)
+                    .chain((0..row).map(move |x| (x * 41 + y * 13 + x * y) as u8))
+            })
+            .collect();
+        let bytes = png(9, 6, depth, format, 0, &rows);
+        assert_eq!(checked(&bytes), decode_png(&bytes));
+        assert!(checked(&bytes).is_ok());
+
+        // Damage the filter bytes and the compressed stream behind valid CRCs.
+        for y in 0..6 {
+            let mut rows = rows.clone();
+            rows[y * (row + 1)] = 5;
+            let bytes = png(9, 6, depth, format, 0, &rows);
+            assert!(decode_png(&bytes).is_err());
+            assert_eq!(checked(&bytes), decode_png(&bytes));
+        }
+        for size in [0, 1, rows.len() - 1, rows.len() + 1] {
+            let mut rows = rows.clone();
+            rows.resize(size, 0);
+            let bytes = png(9, 6, depth, format, 0, &rows);
+            assert!(decode_png(&bytes).is_err());
+            assert_eq!(checked(&bytes), decode_png(&bytes));
+        }
+        let data = bytes.windows(4).position(|w| w == b"IDAT").unwrap() + 4;
+        let end = bytes.len() - 16;
+        for position in data..end {
+            for flip in [1, 0x10, 0xff] {
+                let mut bytes = bytes.clone();
+                bytes[position] ^= flip;
+                let crc = chunk_crc(b"IDAT", &bytes[data..end]);
+                bytes[end..end + 4].copy_from_slice(&crc.to_be_bytes());
+                assert_eq!(checked(&bytes), decode_png(&bytes), "{format} {position}");
+            }
+        }
+    }
+    // A palette entry past the end is only visible in decoded samples.
+    for bytes in [
+        png(1, 1, 8, 3, 0, &[0, 2]),
+        png(3, 1, 2, 3, 0, &[0, 0b0001_1000]),
+    ] {
+        assert!(decode_png(&bytes).is_err());
+        assert_eq!(checked(&bytes), decode_png(&bytes));
+    }
+}
+
+#[test]
+fn separated_alpha_keeps_filter_residuals_and_streams_drop_trailing_bytes() {
+    for (format, depth, channels) in [(4, 8, 2), (4, 16, 2), (6, 8, 4), (6, 16, 4)] {
+        let size = usize::from(depth) / 8;
+        let width = 11;
+        let row = width * channels * size;
+        let rows: Vec<u8> = (0..10_usize)
+            .flat_map(|y| {
+                std::iter::once((y % 5) as u8)
+                    .chain((0..row).map(move |x| (x * 59 + y * 101 + x * y) as u8))
+            })
+            .collect();
+        let mut stream = encode_zlib(&rows);
+        let length = stream.len();
+        stream.extend_from_slice(b"unused");
+        let mut bytes = png(width as u32, 10, depth, format, 0, &rows);
+        bytes.truncate(33);
+        // Split streams and streams in one chunk have different storage.
+        for parts in [1, 3] {
+            let mut bytes = bytes.clone();
+            for part in stream.chunks(stream.len().div_ceil(parts)) {
+                chunk(&mut bytes, b"IDAT", part);
+            }
+            chunk(&mut bytes, b"IEND", &[]);
+            let CheckedPng::Encoded(image) =
+                CheckedPng::read(&std::rc::Rc::from(bytes.as_slice())).unwrap()
+            else {
+                panic!("noninterlaced images retain their stream")
+            };
+            assert_eq!(&*image.zlib_bytes(), &stream[..length]);
+
+            let expected = decode_png(&bytes).unwrap();
+            let split = image.split_scanlines().unwrap();
+            let single = |rows: &[u8], format| {
+                let bytes = png(width as u32, 10, depth, format, 0, rows);
+                decode_png(&bytes).unwrap().samples
+            };
+            let color = if format == 4 { 0 } else { 2 };
+            assert_eq!(single(&split.color, color), expected.samples);
+            let PngTransparency::Alpha { samples, .. } = &expected.transparency else {
+                panic!("missing alpha")
+            };
+            assert_eq!(&single(&split.alpha, 0), samples);
+            assert_eq!(
+                image.sample_bytes(),
+                [expected.samples.len(), samples.len()]
+            );
+        }
+    }
+}
