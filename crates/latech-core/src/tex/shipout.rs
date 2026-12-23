@@ -85,6 +85,7 @@ impl ShippedForm {
             &effects.deferred_literals,
             forms,
             PdfColor::default(),
+            0,
         )?;
         // A form can also refer to another form that has already shipped.
         let mut nesting = 1;
@@ -207,6 +208,15 @@ impl ShippedPage {
     /// Resolve packed lists using original font IDs, scaled metrics, cumulative
     /// glue rounding and captured special bytes. Paper and font mapping are not imposed.
     pub fn display_list(&self) -> Result<Vec<ShippedItem>, ShippedLayoutError> {
+        self.display_list_sized(0)
+    }
+
+    /// The same list with room for an expected number of items. Neighboring
+    /// pages have similar lengths, which spares growing each list in steps.
+    pub fn display_list_sized(
+        &self,
+        expected: usize,
+    ) -> Result<Vec<ShippedItem>, ShippedLayoutError> {
         Walker::layout(
             &self.value,
             self.specials(),
@@ -214,6 +224,7 @@ impl ShippedPage {
             &self.deferred_literals,
             &self.forms,
             self.initial_color.clone(),
+            expected,
         )
     }
 }
@@ -292,11 +303,15 @@ impl Walker<'_> {
         deferred_literals: &[PdfLiteral],
         forms: &ShippedForms,
         initial_color: PdfColor,
+        expected: usize,
     ) -> Result<Vec<ShippedItem>, ShippedLayoutError> {
+        // The room is only a guess. Without it the list grows as usual.
+        let mut items = Vec::new();
+        let _ = items.try_reserve_exact(expected.min(MAX_ITEMS));
         let mut walker = Walker {
             forms,
             specials,
-            items: Vec::new(),
+            items,
             special: 0,
             colors: colors.iter(),
             deferred_literals: deferred_literals.iter(),

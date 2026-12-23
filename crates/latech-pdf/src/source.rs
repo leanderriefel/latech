@@ -123,6 +123,8 @@ impl SourcePdfPages {
 struct DisplayLists {
     slots: Vec<Option<Vec<ShippedItem>>>,
     retained_bytes: usize,
+    /// How many items the page before had.
+    last_len: usize,
 }
 
 impl DisplayLists {
@@ -136,7 +138,12 @@ impl DisplayLists {
         }
         // Preserve the caller's traversal/error timing. Optional retention happens
         // only after a complete successful walk, never as another validation pass.
-        let items = pages[page_index].display_list()?;
+        let expected = self.last_len + self.last_len / 8;
+        let mut items = pages[page_index].display_list_sized(expected)?;
+        self.last_len = items.len();
+        if items.capacity() > items.len() + items.len() / 2 {
+            items.shrink_to_fit();
+        }
         if let Some(bytes) = display_list_bytes(&items)
             && self.reserve_slots(pages.len(), bytes)
         {

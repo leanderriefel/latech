@@ -166,6 +166,7 @@ impl SourceExecution {
             items: &[ShippedItem],
             needed: &mut BTreeMap<u16, BTreeSet<(char, i16)>>,
             seen: &mut BTreeSet<*const ShippedForm>,
+            recent: &mut [Option<(u16, i16)>; 256],
         ) {
             for item in items {
                 if let ShippedItem::Glyph {
@@ -176,6 +177,14 @@ impl SourceExecution {
                     ..
                 } = item
                 {
+                    // Text repeats the same few glyphs. The latest font and
+                    // expansion of each slot are already in the set.
+                    if components.is_none()
+                        && let Some(recent) = recent.get_mut(*character as usize)
+                        && recent.replace((*font, *expansion)) == Some((*font, *expansion))
+                    {
+                        continue;
+                    }
                     let chars = needed.entry(*font).or_default();
                     chars.insert((*character, *expansion));
                     if let Some(parts) = components {
@@ -188,24 +197,25 @@ impl SourceExecution {
                 } = item
                     && seen.insert(Rc::as_ptr(form))
                 {
-                    collect(form.items(), needed, seen);
+                    collect(form.items(), needed, seen, recent);
                 }
             }
         }
         let mut needed = BTreeMap::new();
         let mut seen = BTreeSet::new();
+        let mut recent = [None; 256];
         for page_index in 0..self.pages.pages().len() {
             let items = self
                 .pages
                 .display_list(page_index)
                 .map_err(|error| self.map.error(error.origin, error.message))?;
-            collect(&items, &mut needed, &mut seen);
+            collect(&items, &mut needed, &mut seen, &mut recent);
         }
         for image in self.pages.settings.objects.graphics.values() {
             if let SourceImage::Form(form) = image
                 && seen.insert(Rc::as_ptr(form))
             {
-                collect(form.items(), &mut needed, &mut seen);
+                collect(form.items(), &mut needed, &mut seen, &mut recent);
             }
         }
         for (&id, (_, chars)) in &self.pages.settings.objects.included_chars {
