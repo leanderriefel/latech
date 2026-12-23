@@ -5596,11 +5596,20 @@ type SourceMacro = {
 const enum GroupEnd { Brace, Right, Environment }
 type Expansion = {
   text: string;
-  positions: PositionMap | undefined;
+  positions: { at(offset: number): number } | undefined;
   tableStretches: Map<number, number> | undefined;
   emptyTextGroups: Set<number> | undefined;
   macroBraceStarts: Map<number, number> | undefined;
 };
+
+// Whether a control is directly followed by all its arguments in braces.
+function hasBracedArguments(source: string, position: number, end: number, count: number): boolean {
+  for (; count > 0; count--) {
+    if (position >= end || source.charCodeAt(position) !== Code.OpenBrace) return false;
+    position = sourceBraces[position]! + 1;
+  }
+  return true;
+}
 
 function dotsBefore(control: string, next: string): DirectExpansion | undefined {
   const key = control + next;
@@ -5631,16 +5640,30 @@ function isFreshName(control: string): boolean {
 
 // Definitions that started the last source. Their ranges and brace pairs stay valid for sources that start alike.
 let preamble: {
-  source: string; text: string; positions: PositionMap; macros: Map<string, SourceMacro>;
+  source: string; text: string; macros: Map<string, SourceMacro>;
   redefinesBuiltins: boolean; lastHash: number;
 } | undefined;
+
+// Only errors and adjacent text elements ask where expanded text came from. Expanding again answers them.
+class SourcePositions {
+  private map: PositionMap | undefined = undefined;
+
+  constructor(private readonly source: string) {}
+
+  at(offset: number): number {
+    if (this.map === undefined) {
+      this.map = new PositionMap();
+      new SourceExpander(this.source, this.map).expand();
+    }
+    return this.map.at(offset);
+  }
+}
 
 // Expands ordinary definitions and calls by copying ranges of the source instead of building tokens.
 // It only accepts input that MacroExpander expands without an error, and produces the same result.
 // Anything else returns undefined and takes the token path.
 class SourceExpander {
   private text = "";
-  private positions = new PositionMap();
   private macroBraceStarts: Map<number, number> | undefined = undefined;
   private macros: Map<string, SourceMacro> | undefined = undefined;
   private sharesMacros = false;
@@ -5657,28 +5680,28 @@ class SourceExpander {
   // An upper bound for the work that the token path charges.
   private work = 0;
 
-  constructor(private readonly source: string) {}
+  constructor(private readonly source: string, private readonly positions?: PositionMap) {}
 
   expand(): Expansion | undefined {
-    const { source } = this;
+    const { source, positions } = this;
     let start = 0;
-    if (preamble !== undefined && source.slice(0, preamble.source.length) === preamble.source) {
+    if (preamble === undefined || source.slice(0, preamble.source.length) !== preamble.source) {
+      preamble = undefined;
+    } else if (positions === undefined) {
       start = preamble.source.length;
       this.text = preamble.text;
-      this.positions = preamble.positions.before(Infinity);
       this.macros = preamble.macros;
       this.sharesMacros = true;
       this.redefinesBuiltins = preamble.redefinesBuiltins;
       this.lastHash = preamble.lastHash;
-    } else preamble = undefined;
+    }
     if (!this.matchBraces(start)) return undefined;
     start = this.definePreamble(start);
     if (start < 0 || !this.copy({ start, end: source.length, args: undefined, size: source.length }, 0) ||
       this.groups.length !== 0) return undefined;
-    const { positions } = this;
-    positions.add(this.text.length, source.length);
+    positions?.add(this.text.length, source.length);
     return {
-      text: this.text, positions, tableStretches: undefined, emptyTextGroups: undefined,
+      text: this.text, positions: positions ?? new SourcePositions(source), tableStretches: undefined, emptyTextGroups: undefined,
       macroBraceStarts: this.macroBraceStarts,
     };
   }
@@ -5699,9 +5722,9 @@ class SourceExpander {
       position = this.define(control, next, this.skipSpaces(wordEnd, length), length);
       if (position < 0) return -1;
     }
-    if (position > start) {
+    if (position > start && this.positions === undefined) {
       preamble = {
-        source: source.slice(0, position), text: this.text, positions: this.positions.before(Infinity),
+        source: source.slice(0, position), text: this.text,
         macros: this.macros!, redefinesBuiltins: this.redefinesBuiltins, lastHash: source.lastIndexOf("#", position),
       };
       this.sharesMacros = true;
@@ -5733,13 +5756,13 @@ class SourceExpander {
   }
 
   private emit(start: number, end: number): boolean {
-    this.positions.add(this.text.length, start);
+    this.positions?.add(this.text.length, start);
     this.text += this.source.slice(start, end);
     return this.text.length <= MAX_SOURCE_LENGTH;
   }
 
   private emitText(text: string, position: number): void {
-    this.positions.add(this.text.length, position);
+    this.positions?.add(this.text.length, position);
     this.text += text;
   }
 
@@ -5888,7 +5911,7 @@ class SourceExpander {
               from = -1;
               this.expansions += direct.expansions;
               if (this.expansions > MAX_EXPANSIONS || !this.charge(direct.work)) return false;
-              this.positions.append(direct.positions, this.text.length, i);
+              this.positions?.append(direct.positions, this.text.length, i);
               this.text += direct.text;
               this.macroHead = false;
               this.afterWord = direct.endsInWord;
@@ -5904,6 +5927,19 @@ class SourceExpander {
               continue;
             }
             if (rules.action !== undefined) {
+              if (rules.inPlace && rules.textTarget === undefined && hasBracedArguments(source, next, end, rules.action)) {
+                // The groups are copied like any others.
+                if (!this.charge(range.size)) return false;
+                if (from < 0) from = i;
+                this.afterWord = word;
+                this.macroHead = false;
+                i = next;
+                if (next > wordEnd) {
+                  if (!this.emit(from, wordEnd)) return false;
+                  from = -1;
+                }
+                continue;
+              }
               if (from < 0) from = i;
               if (!this.emit(from, wordEnd)) return false;
               from = -1;
@@ -6580,7 +6616,7 @@ class Parser {
 
   constructor(
     private readonly source: string,
-    private readonly expansion?: ReturnType<MacroExpander["resolve"]>,
+    private readonly expansion?: Expansion,
     private readonly displayMode = false,
     private readonly trust: boolean | TrustFunction = false,
     private readonly preExpanded = false,
@@ -6786,7 +6822,7 @@ class Parser {
     let blockedStarts: Set<number> | undefined;
     let isolatedStarts: Set<number> | undefined;
     let leadingDotStarts: Set<number> | undefined;
-    let previousTextOrigin: number | undefined;
+    let previousTextStart = 0;
     let previousTextPresent = false;
     let previousTextMergeable = false;
     let previousTextUrl = false;
@@ -7050,18 +7086,18 @@ class Parser {
       const text = (atomShape & (Shape.Text | Shape.Wild)) !== 0 && atomShape < Shape.Two
         ? textElement(chunk) : undefined;
       if (text) {
-        const origin = this.expansion?.positions?.at(elementStart) ?? elementStart;
         const currentMergeable = !textMergeWrapper;
         const currentUrl = /\bhref="/.test(text.attributes);
         if (previousTextPresent &&
           (!currentMergeable || !previousTextMergeable ||
-            (previousTextOrigin === origin && !currentUrl && !previousTextUrl))) {
+            (!currentUrl && !previousTextUrl &&
+              this.originOf(previousTextStart) === this.originOf(elementStart)))) {
           (blockedStarts ??= new Set()).add(body.length + prefix.length);
         }
         previousTextPresent = true;
         previousTextMergeable = currentMergeable;
         previousTextUrl = currentUrl;
-        previousTextOrigin = origin;
+        previousTextStart = elementStart;
       } else {
         previousTextPresent = false;
       }
@@ -7167,6 +7203,10 @@ class Parser {
     this.position = position;
     this.listShape = shape;
     return body;
+  }
+
+  private originOf(position: number): number {
+    return this.expansion?.positions?.at(position) ?? position;
   }
 
   // Merge neighbors that TeX typesets as one number or text run, then record the shape of the result.
