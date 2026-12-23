@@ -3,7 +3,6 @@
 use std::{
     collections::HashSet,
     ffi::{OsStr, OsString},
-    fs,
     io::{self, Read},
     path::{Path, PathBuf},
 };
@@ -15,6 +14,7 @@ use crate::{
     LocalFiles,
     bibtex::{BibliographyLookup, Candidate},
     publication::publish_byte_files,
+    watch::disk as fs,
 };
 
 type Observe<'a> = dyn FnMut(&OsStr, &Path, &[u8]) -> io::Result<()> + 'a;

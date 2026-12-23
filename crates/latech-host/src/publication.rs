@@ -365,7 +365,12 @@ fn validate_output_batches(
     let mut validated = Vec::<(Entry<PathBuf>, PathBuf)>::with_capacity(destinations.len());
     let mut identities = Vec::new();
     for (path, batch) in destinations {
-        let canonical = output_identity(path)?;
+        // The job's own destination is an output, not a dependency.
+        let canonical = if matches!(batch, OutputBatch::Primary) {
+            crate::watch::unwatched(|| output_identity(path))?
+        } else {
+            output_identity(path)?
+        };
         let prior_conflict = if let Some(history) = build.as_deref() {
             let id = existing_file_id(&canonical).map_err(|error| error.to_string())?;
             if let Some(id) = id {

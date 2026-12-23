@@ -181,18 +181,47 @@ never publishes intermediate files. The reported pass count and
 
 Latech checks the initial value of each clock register read or assigned
 on any pass. A verified preamble checkpoint can refresh the kernel's
-isolated startup values across UTC minutes. A package that uses `\time`
-after startup, such as PGF when it seeds its random number generator,
-requires the same minute. If any pass reads `\pdfcreationdate` or
-`\creationdate` after startup or consults the stored timestamp, the
-entire timestamp must match. Reading an automatic random seed disables
-reuse.
+isolated startup values and an unused PGF seed across UTC minutes. Any
+other use of `\time` after startup requires the same minute. If any pass
+reads `\pdfcreationdate` or `\creationdate` after startup or consults the
+stored timestamp, the entire timestamp must match. Reading an automatic
+random seed disables reuse.
 
 Use `LATECH_TIMINGS=1` to see validation time and actual execution count.
 An empty `LATECH_CACHE_DIR` disables the cache. Latech also bypasses it
 for `--fresh`, explicit `--bibtex`, interaction overrides, the dvips
 backend, and jobs outside the recording limits. Other commands, browser
 compilation, and the language server do not use this cache.
+
+### Reuse finished builds
+
+On Linux, `LATECH_BUILD_CACHE=1` also stores each finished result in the
+private `result` directory. An entry holds the PDF, the build's messages
+and the identity of every path the build consulted. It includes format
+sources, TeX tree indexes, the engine binary and paths that did not exist.
+Up to 32 entries of 32 MiB each can coexist. Treat them as private project
+data.
+
+When nothing has changed, the next identical command publishes the stored
+PDF and repeats its messages without loading the format or running TeX. A
+file counts as unchanged when its device, inode, mode, owner, size, mtime
+and ctime all match. Restoring an old modification time does not hide an
+edit, because Linux updates ctime on every change. A file changed less than
+50 ms before the build, or 3 seconds on filesystems with whole-second
+timestamps, is too recent to identify. That build stores nothing. A
+filesystem that reports stale or incorrect ctimes, such as some network
+mounts, is unsuitable for this cache.
+
+Observed clock registers must keep their values. A document that prints
+`\time` is therefore reusable only within the same minute. Loading PGF does
+not count unless the document draws a random number. Latech stores no
+result when a pass reads the creation date or an automatic random seed after startup,
+or when the document inspects its own PDF. A saved format passed with
+`--format` must not read the creation date at all. `--verbose` and all
+[auxiliary cache](#reuse-stable-auxiliary-files-across-builds) exclusions
+also bypass stored results. An output path that is a link, or has more than
+one hard link, runs the ordinary build. `LATECH_TIMINGS=1` prints the number
+of checked paths when it reuses a result.
 
 ### References and bibliography
 

@@ -205,6 +205,45 @@ enum FormatInput<'a> {
 }
 
 impl Stock {
+    pub(super) fn cache_file(&self) -> Option<&Path> {
+        self.cache.as_deref()
+    }
+
+    /// Installation files recorded by the format, in fingerprint order.
+    fn recorded<'a>(
+        &self,
+        map: &'a SourceMap,
+    ) -> impl Iterator<Item = (&'a Path, FormatInput<'a>)> {
+        let scratch = self.driver.with_file_name("texsys.aux");
+        let sources = map
+            .sources
+            .iter()
+            .enumerate()
+            .filter(move |(i, file)| {
+                !(map.generated_sources.contains(i)
+                    || map.pseudo_sources.contains(i)
+                    || (map.stream_sources.contains(i) && Path::new(&file.path) == scratch))
+            })
+            .map(|(_, file)| {
+                (
+                    Path::new(&file.path),
+                    FormatInput::Source(map.source_bytes(file.span)),
+                )
+            });
+        let binaries = map
+            .binary_sources
+            .iter()
+            .filter(|file| {
+                file.path != "latech:device/windows/null" && file.path != "latech:device/unix/null"
+            })
+            .map(|file| (Path::new(&file.path), FormatInput::Binary(file.byte_len)));
+        sources.chain(binaries)
+    }
+
+    pub(super) fn inputs<'a>(&self, map: &'a SourceMap) -> impl Iterator<Item = &'a Path> {
+        self.recorded(map).map(|(path, _)| path)
+    }
+
     // The fingerprint is a freshness check. The engine independently verifies
     // the snapshot checksum, allocation limits, references and opcode table.
     fn fingerprint(&self, map: &SourceMap, paths: &TreePaths, capturing: bool) -> io::Result<u64> {
@@ -289,23 +328,8 @@ impl Stock {
         for root in paths.paths() {
             check(&root.join("ls-R"), FormatInput::Database(prefixes.next()))?;
         }
-        let scratch = self.driver.with_file_name("texsys.aux");
-        for (i, file) in map.sources.iter().enumerate() {
-            if map.generated_sources.contains(&i)
-                || map.pseudo_sources.contains(&i)
-                || (map.stream_sources.contains(&i) && Path::new(&file.path) == scratch)
-            {
-                continue;
-            }
-            check(
-                Path::new(&file.path),
-                FormatInput::Source(map.source_bytes(file.span)),
-            )?;
-        }
-        for file in &map.binary_sources {
-            if file.path != "latech:device/windows/null" && file.path != "latech:device/unix/null" {
-                check(Path::new(&file.path), FormatInput::Binary(file.byte_len))?;
-            }
+        for (path, input) in self.recorded(map) {
+            check(path, input)?;
         }
         Ok(hash.finish())
     }

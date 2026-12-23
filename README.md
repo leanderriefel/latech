@@ -40,7 +40,9 @@ can resume a checked preamble within a multi-pass job. Linux builds can
 also [reuse eligible preambles across processes](docs/SOURCE-PDF.md#reuse-preambles-across-native-builds)
 with `LATECH_BUILD_CACHE=1`. Eligible stock LaTeX builds can reuse the
 cache across UTC minutes when the observed clock values still match and
-Latech can refresh the kernel's startup constants. Use
+Latech can refresh the kernel's startup constants. An unchanged project
+can [republish its finished PDF](docs/SOURCE-PDF.md#reuse-finished-builds)
+without running TeX. Use
 `LATECH_TIMINGS=1` to see where time goes.
 
 **Render gallery.** Compare [16 PDFs from four engines](docs/showcase/README.md).

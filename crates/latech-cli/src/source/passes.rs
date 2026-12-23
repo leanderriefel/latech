@@ -1,4 +1,5 @@
 use super::{Config, auxiliary_cache::BibInputs, same_path};
+use crate::transcript;
 use latech_core::{GeneratedFile, InputSnapshot, SourceMap, SourceText};
 use latech_host::{
     BuildInputs, LocalFiles, ValidatedOutputs,
@@ -175,10 +176,10 @@ impl<'a> Passes<'a> {
     pub fn report(&self) -> Result<(), String> {
         if let Some(bib) = &self.bibliography {
             for notice in bib.pending.iter().flatten() {
-                eprintln!("{notice}");
+                transcript::error_line(format_args!("{notice}"));
             }
             for warning in &bib.warnings {
-                eprintln!("{warning}");
+                transcript::error_line(format_args!("{warning}"));
             }
             write_messages(&bib.messages).map_err(|error| error.to_string())?;
         }
@@ -446,6 +447,6 @@ fn notice(pending: &mut Option<Vec<String>>, message: String) {
     if let Some(pending) = pending {
         pending.push(message);
     } else {
-        eprintln!("{message}");
+        transcript::error_line(format_args!("{message}"));
     }
 }

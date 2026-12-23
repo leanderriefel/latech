@@ -2,12 +2,11 @@
 //! This is a bounded search policy, not an implementation of kpathsea.
 mod cache;
 
-use crate::{missing_input, same_identity};
+use crate::{missing_input, same_identity, watch::disk as fs};
 use latech_core::tex_input_candidates;
 use latech_pdf::IndexedPdfResource;
 use std::{
     borrow::Cow,
-    fs,
     hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState},
     io::{ErrorKind, Read},
     path::{Path, PathBuf},

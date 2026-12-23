@@ -16,7 +16,7 @@ use std::{
 };
 
 mod auxiliary_cache;
-use auxiliary_cache::Cache;
+use auxiliary_cache::{Cache, Results};
 mod build;
 mod passes;
 use passes::Passes;
@@ -547,6 +547,51 @@ fn prepare(config: &mut Config) -> Result<Prepared, Box<dyn Error>> {
     })
 }
 
+fn load(
+    config: &mut Config,
+    paths: &super::texmf::TreePaths,
+    stock: Option<&build::Stock>,
+) -> Result<Prepared, Box<dyn Error>> {
+    // A saved snapshot is self-contained. Fresh initialization can read the trees.
+    if (config.format.is_some() || stock.is_some()) && !paths.is_empty() {
+        let (trees, prepared) = paths.load_alongside(|| {
+            let mut ready = prepare(config)?;
+            if let Some(stock) = stock {
+                ready.initialized = stock.restore(paths);
+            }
+            Ok::<_, Box<dyn Error>>(ready)
+        })?;
+        config.trees = trees;
+        prepared
+    } else {
+        config.trees = paths.load()?;
+        prepare(config)
+    }
+}
+
+impl Config {
+    /// Apply this job's settings to a fresh engine.
+    fn start(
+        &self,
+        engine: &mut TexEngine<'_>,
+        clock: Option<latech_core::JobClock>,
+    ) -> Result<(), Box<dyn Error>> {
+        super::apply_print_layout(engine)?;
+        if let Some(mode) = self.input_mode {
+            engine.set_input_mode(mode)?;
+        }
+        self.limits.set_token_budget(engine)?;
+        if let Some(mode) = self.interaction {
+            engine.enable_error_recovery(mode)?;
+        }
+        if let Some(clock) = clock {
+            engine.set_job_clock(clock);
+        }
+        engine.enable_source_typesetting()?;
+        Ok(())
+    }
+}
+
 pub(super) fn run(
     target: Target,
     args: impl Iterator<Item = OsString>,
@@ -586,26 +631,28 @@ fn run_job(
     } else {
         None
     };
-    // A saved snapshot is self-contained. Fresh initialization can read the trees.
+    let mut results = Results::open(&config, &paths, stock.as_ref());
+    if let Some(results) = &results
+        && results.reuse(build_started).is_some()
+    {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let job_clock = build
+        .then(|| {
+            latech_core::JobClock::from_unix_seconds(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs(),
+            )
+        })
+        .transpose()?;
     let Prepared {
         mut files,
         source,
         mut initialized,
-    } = if (config.format.is_some() || stock.is_some()) && !paths.is_empty() {
-        let (trees, prepared) = paths.load_alongside(|| {
-            let mut ready = prepare(&mut config)?;
-            if let Some(stock) = &stock {
-                ready.initialized = stock.restore(&paths);
-            }
-            Ok::<_, Box<dyn Error>>(ready)
-        })?;
-        config.trees = trees;
-        prepared?
-    } else {
-        config.trees = paths.load()?;
-        prepare(&mut config)?
-    };
-    if let Some(stock) = stock {
+    } = load(&mut config, &paths, stock.as_ref())?;
+    if let Some(stock) = &stock {
         if initialized.is_none() {
             initialized = Some(stock.capture(&config, &paths)?);
         } else if config.verbose {
@@ -623,16 +670,6 @@ fn run_job(
         Some(source) => source,
         None => super::native_format::read_source_snapshot(&config.input, mode)?,
     };
-    let job_clock = build
-        .then(|| {
-            latech_core::JobClock::from_unix_seconds(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs(),
-            )
-        })
-        .transpose()?;
     let cache_started = timings.then(std::time::Instant::now);
     let mut cache = Cache::open(&config, &source, initialized.as_ref(), job_clock);
     if let (Some(cache), Some(init), Some(clock)) = (&cache, &initialized, job_clock)
@@ -645,7 +682,7 @@ fn run_job(
             &hit.job.map,
             Some(latech_host::PrimaryOutput::Last(&hit.painted.pdf)),
         )?;
-        return finish(
+        let code = finish(
             &config,
             &hit.job,
             hit.number,
@@ -653,7 +690,19 @@ fn run_job(
             hit.painted.pdf.len(),
             &format!("{} mapped font instance(s), ", hit.painted.mapped_fonts),
             hit.render_started.zip(build_started),
-        );
+        )?;
+        if let Some(results) = results {
+            results.save(
+                &config,
+                &paths,
+                stock.as_ref(),
+                init,
+                hit.dependency,
+                &hit.painted.pdf,
+                timings,
+            );
+        }
+        return Ok(code);
     }
     let mut passes = Passes::new(&config, &files)?;
     if cache.is_some()
@@ -663,6 +712,7 @@ fn run_job(
     }
     let mut next_pass = None;
     let mut number = 0;
+    let mut dependency: Option<auxiliary_cache::Timestamp> = None;
     // This literal only schedules a checkpoint. Its category codes and meaning
     // are still decided by TeX, including when it occurs in a comment or macro.
     const BEGIN: &[u8] = br"\begin{document}";
@@ -742,19 +792,8 @@ fn run_job(
                 }
                 engine
             };
-            crate::apply_print_layout(&mut engine)?;
-            if let Some(mode) = config.input_mode {
-                engine.set_input_mode(mode)?;
-            }
-            config.limits.set_token_budget(&mut engine)?;
-            if let Some(mode) = config.interaction {
-                engine.enable_error_recovery(mode)?;
-            }
-            if let Some(clock) = job_clock {
-                engine.set_job_clock(clock);
-            }
-            engine.enable_source_typesetting()?;
-            if cache.is_some() {
+            config.start(&mut engine, job_clock)?;
+            if cache.is_some() || results.is_some() {
                 engine.watch_startup_date();
             }
             if let Some(offset) = checkpoint {
@@ -793,6 +832,11 @@ fn run_job(
         }
         let repeatable = !engine.read_automatic_seed();
         let timestamp = auxiliary_cache::Timestamp::of(&engine);
+        dependency =
+            repeatable.then(|| dependency.map_or(timestamp, |earlier| earlier.combine(timestamp)));
+        if !repeatable {
+            results = None;
+        }
         if let Some(init) = &initialized {
             job.diagnostics += init.diagnostics;
             if number == 1 {
@@ -954,7 +998,7 @@ fn run_job(
                 );
             }
         }
-        return finish(
+        let code = finish(
             &config,
             &job,
             number,
@@ -962,7 +1006,22 @@ fn run_job(
             bytes.len(),
             &font_summary,
             render_started.zip(build_started),
-        );
+        )?;
+        if job.diagnostics == 0
+            && let (Some(results), Some(init), Some(dependency)) =
+                (results, &initialized, dependency)
+        {
+            results.save(
+                &config,
+                &paths,
+                stock.as_ref(),
+                init,
+                dependency,
+                &bytes,
+                timings,
+            );
+        }
+        return Ok(code);
     }
 }
 
@@ -984,14 +1043,14 @@ fn finish(
     }
     if config.build && !config.verbose {
         let pages = job.pages.pages().len();
-        println!(
+        crate::transcript::output_line(format_args!(
             "Wrote {} ({} {}, {} {}).",
             config.output.display(),
             pages,
             if pages == 1 { "page" } else { "pages" },
             number,
             if number == 1 { "pass" } else { "passes" }
-        );
+        ));
     } else {
         if multiple {
             let unit = if number == 1 { "pass" } else { "passes" };

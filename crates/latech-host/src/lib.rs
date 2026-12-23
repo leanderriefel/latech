@@ -8,7 +8,6 @@ use latech_pdf::{IndexedPdfResource, PdfResource};
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
-    fs,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -18,6 +17,7 @@ pub mod bibtex;
 mod input_journal;
 mod publication;
 mod texmf;
+mod watch;
 pub use input_journal::{InputJournal, PrefixInputs, Recording, RemainingInputs};
 pub use publication::{
     BuildInputs, PrimaryOutput, PublicationError, ValidatedOutputs, validate_outputs,
@@ -26,6 +26,8 @@ pub use publication::{
 use std::io::{self, Read};
 use texmf::TreeInputKind;
 pub use texmf::{TexLiveTree, TexLiveTreeStatistics};
+use watch::disk as fs;
+pub use watch::{Presence, finish_watching, start_watching};
 
 fn output_identity(path: &Path) -> Result<PathBuf, String> {
     let InputPath { path, canonical } = resolve_identity(path)?;

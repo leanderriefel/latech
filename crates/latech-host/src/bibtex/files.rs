@@ -1,7 +1,6 @@
 use std::{
     collections::HashSet,
     ffi::{OsStr, OsString},
-    fs,
     io::{self, Read},
     path::{Path, PathBuf},
 };
@@ -10,7 +9,7 @@ use latech_core::bibtex::{
     Diagnostic, InputFile, JobStatus, Kind, MAX_INPUT_BYTES, Reference, prepare_job, read_aux,
 };
 
-use crate::{LocalFiles, publication::publish_byte_files};
+use crate::{LocalFiles, publication::publish_byte_files, watch::disk as fs};
 
 use super::lookup::{BibliographyLookup, require_regular_file};
 

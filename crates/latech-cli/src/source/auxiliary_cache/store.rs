@@ -6,6 +6,7 @@ use std::{
 };
 
 const HEADER: &[u8] = b"LTAUX\0\x03\0";
+const MAX_RESULT_BYTES: usize = 32 * 1024 * 1024;
 pub(super) const MAX_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Default, Clone)]
@@ -28,6 +29,12 @@ impl Record {
     }
     pub fn text(&mut self, value: &str) -> Option<()> {
         self.bytes(value.as_bytes())
+    }
+    /// Variables that change the messages or files of a document job.
+    pub fn environment(&mut self) -> Option<()> {
+        let width = std::env::var_os("max_print_line");
+        self.raw(&[width.is_some() as u8])?;
+        self.bytes(width.unwrap_or_default().as_encoded_bytes())
     }
     pub fn content(&mut self, data: &[u8]) -> Option<()> {
         self.number(data.len())?;
@@ -85,9 +92,17 @@ fn bounded_read(path: &Path, limit: usize) -> Option<Vec<u8>> {
     (bytes.len() as u64 == meta.len()).then_some(bytes)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    History,
+    Preamble,
+    Result,
+}
+
 pub(super) struct Store {
     path: PathBuf,
     key: [u8; 32],
+    kind: Kind,
     limit: usize,
     header: &'static [u8],
 }
@@ -100,7 +115,7 @@ fn private(meta: &fs::Metadata, mask: u32) -> bool {
 
 impl Store {
     #[cfg(target_os = "linux")]
-    pub fn open(root: PathBuf, input: &str, key: [u8; 32], prefix: bool) -> Option<Self> {
+    pub fn open(root: PathBuf, input: &str, key: [u8; 32], kind: Kind) -> Option<Self> {
         use std::os::unix::fs::DirBuilderExt;
         fs::DirBuilder::new()
             .recursive(true)
@@ -111,16 +126,22 @@ impl Store {
         if !meta.is_dir() || !private(&meta, 0o022) {
             return None;
         }
-        let (name, extension, slots, limit, header) = if prefix {
-            (
+        let (name, extension, slots, limit, header) = match kind {
+            Kind::Preamble => (
                 "preamble",
                 "checkpoint",
                 16,
                 96 * 1024 * 1024,
                 b"LTPRE\0\x01\0" as &[u8],
-            )
-        } else {
-            ("build", "aux-cache", 64, MAX_BYTES, HEADER)
+            ),
+            Kind::History => ("build", "aux-cache", 64, MAX_BYTES, HEADER),
+            Kind::Result => (
+                "result",
+                "pdf-cache",
+                32,
+                MAX_RESULT_BYTES,
+                b"LTRES\0\x01\0" as &[u8],
+            ),
         };
         let dir = root.join(name);
         match fs::DirBuilder::new().mode(0o700).create(&dir) {
@@ -135,6 +156,7 @@ impl Store {
         let slot = digest(input.as_bytes())[0] % slots;
         Some(Self {
             path: dir.join(format!("{slot:02}.{extension}")),
+            kind,
             limit,
             header,
             key,
@@ -142,14 +164,14 @@ impl Store {
     }
 
     #[cfg(not(target_os = "linux"))]
-    pub fn open(_: PathBuf, _: &str, _: [u8; 32], _: bool) -> Option<Self> {
+    pub fn open(_: PathBuf, _: &str, _: [u8; 32], _: Kind) -> Option<Self> {
         None
     }
 
     fn checksum(&self, body: &[u8]) -> Option<[u8; 32]> {
         // Checkpoint payloads have their own bounded, checksummed envelope.
         // Bind the key, journal and that complete header together.
-        let protected = if self.header == HEADER {
+        let protected = if self.kind != Kind::Preamble {
             body
         } else {
             let mut reader = Reader(body);
@@ -191,6 +213,15 @@ impl Store {
         self.write(journal, state)
     }
 
+    pub fn save_result(&self, manifest: &[u8], pdf: &[u8]) -> Option<()> {
+        if pdf.len() > self.limit {
+            return None;
+        }
+        self.write(&[manifest, pdf].concat(), &[])
+    }
+
+    // A crash can leave an incomplete entry under its final name. The checksum
+    // turns that into a miss, so saving does not wait for the disk.
     fn write(&self, data: &[u8], state: &[u8]) -> Option<()> {
         let size = data
             .len()
@@ -227,8 +258,7 @@ impl Store {
         let result = file
             .write_all(&entry)
             .and_then(|_| file.write_all(payload))
-            .and_then(|_| file.write_all(&checksum))
-            .and_then(|_| file.sync_all());
+            .and_then(|_| file.write_all(&checksum));
         drop(file);
         if result
             .and_then(|_| fs::rename(&temporary, &self.path))

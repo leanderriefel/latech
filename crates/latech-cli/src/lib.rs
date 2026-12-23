@@ -20,6 +20,7 @@ mod font_metrics;
 mod native_format;
 mod source;
 mod texmf;
+mod transcript;
 mod type1_glyph;
 
 const TYPE1_HELP: &str = "\nType 1 font inspection:\n  latech type1-glyph <font.pfb> <glyph-name> [-o output.png|output.svg] [--size pixels-per-em]\n  Native unhinted outlines/rasterization; names are font-local PostScript names.\n";
@@ -219,15 +220,15 @@ fn report_messages<'a>(
                 {
                     display = local;
                 }
-                eprintln!(
+                transcript::error_line(format_args!(
                     "{}{}:{}:{}: {label}: {message}",
                     if in_memory { "[in memory] " } else { "" },
                     display,
                     position.line + 1,
                     position.character + 1
-                );
+                ));
             } else {
-                eprintln!("{label}: {message}");
+                transcript::error_line(format_args!("{label}: {message}"));
             }
         }
     }
@@ -254,7 +255,7 @@ fn publish_outputs(
     primary: Option<files::PrimaryOutput<'_>>,
 ) -> Result<(), files::PublicationError> {
     for warning in outputs.publish(map, primary)? {
-        eprintln!("latech: warning: {warning}");
+        transcript::error_line(format_args!("latech: warning: {warning}"));
     }
     Ok(())
 }

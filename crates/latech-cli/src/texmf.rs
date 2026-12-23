@@ -64,6 +64,13 @@ impl TreePaths {
         Ok(())
     }
 
+    /// Distinguishes the ordered roots and their lookup rules.
+    pub fn identity(&self) -> u64 {
+        let mut hash = DefaultHasher::new();
+        self.hash(&mut hash);
+        hash.finish()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.roots.is_empty()
     }

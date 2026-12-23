@@ -4,6 +4,7 @@
 
 mod checkpoint;
 mod observations;
+mod result;
 mod sha256;
 mod store;
 
@@ -15,9 +16,10 @@ use latech_core::{
 use latech_host::{LocalFiles, ValidatedOutputs};
 use latech_pdf::{SourceBackend, SourceExecution, SourcePaint, execute_source, paint_source};
 use observations::{Observations, Trace, replay};
+pub(super) use result::Results;
 use sha256::digest;
 use std::{cell::RefCell, env, ffi::OsStr, path::Path, time::Instant};
-use store::{Reader, Record, Store};
+use store::{Kind, Reader, Record, Store};
 
 #[derive(Default)]
 pub(super) struct BibInputs(Option<Record>);
@@ -66,7 +68,7 @@ impl Timestamp {
         }
     }
 
-    fn combine(self, other: Self) -> Self {
+    pub(super) fn combine(self, other: Self) -> Self {
         Self {
             date: if self.date == other.date {
                 self.date
@@ -96,6 +98,8 @@ pub(super) struct Hit<'a> {
     pub painted: SourcePaint,
     pub outputs: ValidatedOutputs,
     pub render_started: Option<Instant>,
+    /// Clock reads of every pass that led here.
+    pub dependency: Timestamp,
 }
 
 impl Cache {
@@ -135,6 +139,7 @@ impl Cache {
             init.format.input_mode(),
             init.format.code_limits()
         ))?;
+        key.environment()?;
         key.number(config.limits.tokens?)?;
         key.number(config.passes.limit.unwrap_or(6))?;
         // Include all option spellings, including namespace selection, grants and paint options.
@@ -151,11 +156,12 @@ impl Cache {
             key.text(tree.root().to_str()?)?;
             key.disk(&tree.root().join("ls-R"))?;
         }
-        let checkpoint_store = Store::open(root.clone(), &source.path, digest(&key.0), true);
+        let checkpoint_store =
+            Store::open(root.clone(), &source.path, digest(&key.0), Kind::Preamble);
         key.identity(&config.input.metadata().ok()?)?;
         key.content(source.text.as_bytes())?;
         key.disk(&config.input.with_extension("bbl"))?;
-        let store = Store::open(root, &source.path, digest(&key.0), false)?;
+        let store = Store::open(root, &source.path, digest(&key.0), Kind::History)?;
         Some(Self {
             store,
             checkpoint_store,
@@ -325,12 +331,7 @@ impl Cache {
                 .format
                 .start_job_with_source(source.clone(), &mut observed)
                 .ok()?;
-            if let Some(mode) = config.input_mode {
-                engine.set_input_mode(mode).ok()?;
-            }
-            config.limits.set_token_budget(&mut engine).ok()?;
-            engine.set_job_clock(clock);
-            engine.enable_source_typesetting().ok()?;
+            config.start(&mut engine, Some(clock)).ok()?;
             engine
         };
         let mut job = execute_source(&mut engine).ok()?;
@@ -393,6 +394,16 @@ impl Cache {
             painted,
             outputs,
             render_started,
+            dependency: Timestamp {
+                date: if *timestamp == [0; 32] {
+                    CreationDate::Unread
+                } else if *startup != [0; 32] {
+                    CreationDate::Startup(*startup)
+                } else {
+                    CreationDate::Exact
+                },
+                registers: required.map(|value| (value != -1).then_some(value)),
+            },
         })
     }
 }

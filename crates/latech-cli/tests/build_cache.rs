@@ -65,7 +65,13 @@ impl Project {
         command.args(["build", "main.tex", "--format", "init.ltf"]);
         command
     }
+    /// Build with the cached engine state only. Finished results are covered
+    /// separately, and would hide these layers.
     fn timed(&self, args: &[&str]) -> Output {
+        let _ = fs::remove_dir_all(self.0.join("cache/result"));
+        self.cached(args)
+    }
+    fn cached(&self, args: &[&str]) -> Output {
         self.build()
             .env("LATECH_BUILD_CACHE", "1")
             .env("LATECH_TIMINGS", "1")
@@ -797,4 +803,164 @@ fn a_pass_runs_again_unless_its_inputs_and_state_repeat() {
     p.document(&format!("{document}\n\\undefined"));
     let (failed, pdf, _) = p.passes(&[]);
     assert!(!failed.status.success() && pdf.is_empty());
+}
+
+impl Project {
+    /// Let earlier writes age past the timestamp granularity of an entry.
+    fn settle(&self) {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    }
+    fn result(&self) -> Option<PathBuf> {
+        let mut files = fs::read_dir(self.0.join("cache/result")).ok()?;
+        let path = files.next()?.unwrap().path();
+        assert!(files.next().is_none());
+        Some(path)
+    }
+    /// Run a build and report whether it reused a finished result.
+    fn reused(&self, args: &[&str]) -> bool {
+        self.settle();
+        let output = self.cached(args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let reused = stderr.contains("Build result reused");
+        assert_ne!(reused, stderr.contains(" execution"), "{stderr}");
+        reused
+    }
+    /// A change must cause one real build, whose result is then reusable.
+    fn rebuilds(&self, change: &str) {
+        assert!(!self.reused(&[]), "{change}");
+        assert!(self.reused(&[]), "{change}");
+    }
+}
+
+#[test]
+fn unchanged_builds_reuse_the_published_result() {
+    let p = Project::new();
+    p.document(&format!("\\message{{Warning: visible}}\n{WRITE}"));
+    let normal = p.build().output().unwrap();
+    assert!(normal.status.success());
+    let pdf = fs::read(p.0.join("main.pdf")).unwrap();
+    assert_eq!(p.result(), None);
+    p.rebuilds("first build");
+    let entry = p.result().unwrap();
+    for (path, mode) in [(entry.as_path(), 0o600), (entry.parent().unwrap(), 0o700)] {
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, mode);
+    }
+    for damage in [false, true] {
+        if damage {
+            p.write("main.pdf", "replaced");
+        } else {
+            fs::remove_file(p.0.join("main.pdf")).unwrap();
+        }
+        let warm = p.build().env("LATECH_BUILD_CACHE", "1").output().unwrap();
+        assert_eq!(normal, warm);
+        assert_eq!(pdf, fs::read(p.0.join("main.pdf")).unwrap());
+        assert!(!p.0.join("main.aux").exists());
+    }
+    // Options and an ordinary build never see the entry.
+    assert!(!p.reused(&["-I", "."]));
+    assert!(!p.reused(&["--verbose"]));
+    let ordinary = p.build().env("LATECH_TIMINGS", "1").output().unwrap();
+    assert!(String::from_utf8_lossy(&ordinary.stderr).contains("Pass 1 execution"));
+}
+
+#[test]
+fn a_result_requires_every_consulted_path_to_be_unchanged() {
+    let p = Project::new();
+    fs::create_dir(p.0.join("sub")).unwrap();
+    p.write("sub/included.tex", r"\def\answer{a}");
+    p.write("size.bin", "first");
+    let body = format!(
+        "\\input sub/included.tex\n\\message{{\\pdffilesize{{size.bin}}}}\n\\openin0=absent.tex\n\\closein0\n{WRITE}"
+    );
+    p.document(&body);
+    p.rebuilds("first build");
+
+    let file = p.0.join("sub/included.tex");
+    let mtime = file.metadata().unwrap().modified().unwrap();
+    p.write("sub/included.tex", r"\def\answer{b}");
+    fs::File::open(&file).unwrap().set_modified(mtime).unwrap();
+    p.rebuilds("same size and modification time");
+    p.write("size.bin", "other");
+    p.rebuilds("size probe");
+    p.write("absent.tex", "present");
+    p.rebuilds("new file");
+    p.write("main.aux", "existing");
+    p.rebuilds("intermediate file");
+    p.document(&format!("\\relax\n{body}"));
+    p.rebuilds("document");
+    p.write("unrelated.tex", "ignored");
+    assert!(p.reused(&[]));
+
+    fs::rename(p.0.join("sub"), p.0.join("moved")).unwrap();
+    symlink("moved", p.0.join("sub")).unwrap();
+    p.rebuilds("directory replaced by a link to itself");
+    p.write("init.tex", r"\catcode123=1 \catcode125=2 \def\a{a}\dump");
+    let format = p
+        .command()
+        .args(["make-format", "init.tex", "-o", "init.ltf"])
+        .output()
+        .unwrap();
+    assert!(format.status.success());
+    p.rebuilds("format");
+
+    let entry = p.result().unwrap();
+    let original = fs::read(&entry).unwrap();
+    for index in [0, 9, 60, original.len() / 2, original.len() - 1] {
+        let mut damaged = original.clone();
+        damaged[index] ^= 1;
+        fs::write(&entry, damaged).unwrap();
+        assert!(!p.reused(&[]), "byte {index}");
+    }
+    fs::write(&entry, &original[..original.len() / 2]).unwrap();
+    p.rebuilds("truncated entry");
+}
+
+#[test]
+fn reused_results_only_replace_an_unshared_output() {
+    let p = Project::new();
+    p.rebuilds("first build");
+    let pdf = p.0.join("main.pdf");
+    fs::hard_link(&pdf, p.0.join("other.pdf")).unwrap();
+    assert!(!p.reused(&[]));
+    // That build replaced the shared name with a new file.
+    assert!(p.reused(&[]));
+    // Publication through a link keeps its ordinary meaning.
+    fs::remove_file(&pdf).unwrap();
+    symlink("other.pdf", &pdf).unwrap();
+    assert!(!p.reused(&[]));
+    // A document that inspects its own output has no reusable result.
+    p.document(&format!(
+        "\\openin0=main.pdf\n\\closein0\n\\message{{\\pdffilesize{{main.pdf}}}}\n{WRITE}"
+    ));
+    fs::remove_file(&pdf).unwrap();
+    p.settle();
+    p.cached(&[]);
+    p.settle();
+    let output = p.cached(&[]);
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("Build result reused"));
+}
+
+#[test]
+fn volatile_or_unsettled_builds_store_no_result() {
+    let p = Project::new();
+    for input in [
+        r"\message{\the\randomseed}\setrandomseed 4",
+        r"\message{\pdfcreationdate}",
+    ] {
+        p.document(&format!("{input}\n{WRITE}"));
+        assert!(!p.reused(&[]), "{input}");
+        assert_eq!(p.result(), None, "{input}");
+    }
+    p.document(&format!("\\message{{\\the\\year}}\n{WRITE}"));
+    p.rebuilds("calendar register");
+    let _ = fs::remove_dir_all(p.0.join("cache/result"));
+    // A file this new could change again without a new timestamp.
+    p.document(WRITE);
+    assert!(p.cached(&[]).status.success());
+    assert_eq!(p.result(), None);
+    p.document(&format!("{WRITE}\n\\undefined"));
+    p.settle();
+    assert!(!p.cached(&[]).status.success());
+    assert_eq!(p.result(), None);
 }

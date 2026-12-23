@@ -1,12 +1,14 @@
 use std::{
     ffi::OsStr,
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
 use latech_core::bibtex::{DatabaseName, Kind};
 
-use crate::{LocalFiles, TexLiveTree, lookup_path, missing_input, texmf::TreeInputKind};
+use crate::{
+    LocalFiles, TexLiveTree, lookup_path, missing_input, texmf::TreeInputKind, watch::disk as fs,
+};
 
 struct IndexedTree {
     tree: TexLiveTree,
