@@ -5646,12 +5646,18 @@ const knownExpansions: Record<string, [string, number, number]> = {
   "\\;": ["\\mskip+5mu\\relax", 3, 108], "\\:": ["\\mskip+4mu\\relax", 3, 108], "\\!": ["\\mskip-3mu\\relax", 3, 108],
   "\\thinspace": ["\\mskip+3mu\\relax", 3, 108], "\\medspace": ["\\mskip+4mu\\relax", 4, 110],
   "\\thickspace": ["\\mskip+5mu\\relax", 4, 110], "\\negthinspace": ["\\mskip-3mu\\relax", 4, 110],
+  "\\iff": ["\\relax\\mskip+5mu\\relax\\\uE004\\mskip+5mu\\relax", 8, 234],
+  "\\implies": ["\\relax\\mskip+5mu\\relax\\\uE005\\mskip+5mu\\relax", 8, 234],
+  "\\impliedby": ["\\relax\\mskip+5mu\\relax\\\uE006\\mskip+5mu\\relax", 8, 234],
 };
 const knownCalls: Record<string, [string, string, number, number]> = {
   __proto__: null!,
   "\\pod": ["\\allowbreak\\mathchoice{\\mkern18mu}{\\mkern8mu}{\\mkern8mu}{\\mkern8mu}(", ")", 1, 73],
   "\\pmod": ["\\allowbreak\\mathchoice{\\mkern18mu}{\\mkern8mu}{\\mkern8mu}{\\mkern8mu}({\\rm mod}\\mkern6mu", ")", 2, 127],
   "\\hspace": ["\\hskip", "\\relax", 4, 94],
+  "\\bra": ["\\mathinner{\\langle{", "}\\\uE000}", 1, 15],
+  "\\ket": ["\\mathinner{\\\uE000{", "}\\rangle}", 1, 15],
+  "\\braket": ["\\mathinner{\\langle{", "}\\rangle}", 1, 20],
 };
 
 function known(source: string, cut: number, text: string, expansions: number, work: number): DirectExpansion {
@@ -5665,10 +5671,8 @@ function directPositions(direct: DirectExpansion): PositionMap {
 const ENDS_IN_WORD = /\\[A-Za-z@]+$/;
 const DIRECT_SCOPE_DEPTH = 8;
 const directExpansions = new Map<string, DirectExpansion | undefined>();
-const directSpacing = lazySet(() => [
-  "\\:", "\\;", "\\!", "\\>", "\\thinspace", "\\medspace", "\\thickspace", "\\negthinspace",
-  "\\quad", "\\qquad", "\\iff", "\\implies", "\\impliedby", "\\colon",
-]);
+// Spacing macros whose body needs no further expansion.
+const directSpacing = lazySet(() => ["\\>", "\\quad", "\\qquad", "\\colon"]);
 
 function directExpansion(control: string): DirectExpansion | undefined {
   if (!rulesFor(control).expands) return undefined;
@@ -5679,12 +5683,10 @@ function directExpansion(control: string): DirectExpansion | undefined {
   let direct: DirectExpansion | undefined;
   if (spacing !== undefined) {
     direct = known(control, 0, ...spacing);
-  } else if (/^\\math(?:bb|rm|it)\{(?:[A-Za-z]|\\[A-Z][a-z]+)\}$/.test(body) || /^\\hskip\dem\\relax$/.test(body) ||
+  } else if (/^\\math(?:bb|rm|it)\{(?:[A-Za-z]|\\[A-Z][a-z]+)\}$/.test(body) || directSpacing.has(control) ||
     (/^\\[A-Za-z]+$/.test(body) && rulesFor(body).inert)) {
     // One step whose work is below two units for each character.
     direct = known(control, 0, body, 1, 2 * body.length + 4);
-  } else if (directSpacing.has(control)) {
-    direct = new MacroExpander(control).expandDirectly();
   }
   directExpansions.set(control, direct);
   return direct;
@@ -7389,7 +7391,7 @@ class Parser {
           state = commandStates[state * 64 + (next & 63)]!;
           next = source.charCodeAt(++end);
         }
-        const command = commandWords[state];
+        const command = commandWords[state] ?? (end > position + 1 ? learnCommand(source.slice(position + 1, end)) : undefined);
         if (command === undefined || command.run === RunCommand.None ||
           (preExpanded && command.run === RunCommand.Label)) break;
         if (command.run <= RunCommand.Operator) {
