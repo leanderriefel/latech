@@ -14,8 +14,10 @@ the worker and reject outstanding requests.
 | `math` | `source`, optional `path` and `displayMode` | SVG, MathML, metrics, and the native `sourceMap` from the expression renderer. |
 
 Build the adapter from the repository with `scripts/build-wasm.ps1`. Serve its
-`dist/index.js` and `latech_wasm.wasm` under `/latech-math/` when the workbench
-is mounted under `/workbench/`. The worker fetches and instantiates the WASM
+`dist/index.js`, `latech_wasm.wasm` and `latech_analysis.wasm` under
+`/latech-math/` when the workbench is mounted under `/workbench/`. Analysis runs
+in the small `latech_analysis.wasm`, so diagnostics do not wait for the engine
+to load. If that module is missing, the engine analyzes the source. The worker fetches and instantiates the WASM
 once and reuses the successful instance. The worker retries a failed WASM
 fetch or instantiation on the next job and replaces an instance after an
 unexpected execution failure.

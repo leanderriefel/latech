@@ -13,14 +13,23 @@ if ($installedTargets -notcontains 'wasm32-unknown-unknown') {
 
 Push-Location -LiteralPath $repoRoot
 try {
-    & cargo build -p latech-wasm --release --target wasm32-unknown-unknown --locked
-    if ($LASTEXITCODE -ne 0) { throw 'Rust WASM build failed.' }
     $metadataJson = & cargo metadata --no-deps --format-version 1 --locked
     if ($LASTEXITCODE -ne 0) { throw 'Could not locate the Cargo target directory.' }
     $metadata = $metadataJson | ConvertFrom-Json
     $wasmPath = Join-Path $metadata.target_directory 'wasm32-unknown-unknown/release/latech_wasm.wasm'
-    $destination = Join-Path $packageRoot 'latech_wasm.wasm'
-    Copy-Item -LiteralPath $wasmPath -Destination $destination -Force
+    # Both builds write the same Cargo artifact. The analysis module leaves out the engine feature.
+    $modules = @(
+        @{ Name = 'latech_analysis.wasm'; Options = @('--no-default-features') },
+        @{ Name = 'latech_wasm.wasm'; Options = @() }
+    )
+    $destinations = foreach ($module in $modules) {
+        $options = $module.Options
+        & cargo build -p latech-wasm --release --target wasm32-unknown-unknown --locked @options
+        if ($LASTEXITCODE -ne 0) { throw 'Rust WASM build failed.' }
+        $destination = Join-Path $packageRoot $module.Name
+        Copy-Item -LiteralPath $wasmPath -Destination $destination -Force
+        $destination
+    }
     if (-not $SkipTypescript) {
         Push-Location -LiteralPath $packageRoot
         try {
@@ -32,5 +41,7 @@ try {
             if ($LASTEXITCODE -ne 0) { throw 'TypeScript build failed.' }
         } finally { Pop-Location }
     }
-    Write-Output "Built $destination ($((Get-Item -LiteralPath $destination).Length) bytes)"
+    foreach ($destination in $destinations) {
+        Write-Output "Built $destination ($((Get-Item -LiteralPath $destination).Length) bytes)"
+    }
 } finally { Pop-Location }

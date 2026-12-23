@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { access, readFile } from "node:fs/promises";
+import { access, readFile, stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -8,7 +8,7 @@ const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const wasmPath = resolve(process.argv[2] ?? resolve(packageRoot, "latech_wasm.wasm"));
 const bridgePath = resolve(process.argv[3] ?? resolve(packageRoot, "dist/index.js"));
 const {
-  createLatechMath, init, makeSourceFormat, loadSourceFormat,
+  createLatechAnalyzer, createLatechMath, init, makeSourceFormat, loadSourceFormat,
   compileSourcePdf, compileSourceDvi, ParseError, LatechMath,
 } = await import(pathToFileURL(bridgePath).href);
 
@@ -128,6 +128,34 @@ await check("wasm-loading-modes", async () => {
   const missing = await failure(() => createLatechMath(new Response("missing", { status: 404 })));
   assert.match(missing.message, /HTTP 404/);
   return { sources: sources.map(([label]) => label), missingResponse: missing.message };
+});
+
+await check("analysis-only-module", async () => {
+  const path = resolve(dirname(wasmPath), "latech_analysis.wasm");
+  const [size, engineSize] = await Promise.all([path, wasmPath].map(async (file) => (await stat(file)).size));
+  assert.ok(size * 10 < engineSize, `analysis module has ${size} bytes`);
+  const analyzer = await createLatechAnalyzer(path);
+  const engine = await createLatechMath(wasmPath);
+  const sources = [
+    "", "\ufeff\\section{\u{1f600}}\\label{a}\r\n\\ref{b}", "$x$\ud800", "\\begin{a}{\\end{b}",
+    "\\newcommand\\x{y}\\x\n".repeat(2_000), "{".repeat(20_000),
+  ];
+  try {
+    for (const source of sources) {
+      for (const options of [undefined, { includeTokens: true }, { includeNodes: false, lint: { L0003: "error" } }]) {
+        assert.deepEqual(analyzer.analyze(source, options), engine.analyze(source, options));
+      }
+    }
+    const [limit, expected] = await Promise.all([analyzer, engine].map((it) => failure(() => it.analyze("a".repeat(1_048_576)))));
+    assert.equal(limit.message, expected.message);
+    const unsupported = await failure(() => analyzer.renderMath("x"));
+    assert.equal(unsupported.code, "operation");
+    assert.throws(() => analyzer.loadFont(new Uint8Array(4)));
+  } finally {
+    analyzer.dispose();
+    engine.dispose();
+  }
+  return { bytes: size };
 });
 
 await check("module-level-source-format-handle", async () => {

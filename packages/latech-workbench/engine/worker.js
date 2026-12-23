@@ -5,23 +5,42 @@ const MAX_FILES = 1024;
 const encoder = new TextEncoder();
 const ready = { id: "latech-wasm", label: "Latech WASM", state: "ready" };
 const unavailable = { ...ready, state: "unavailable" };
-const wasmUrl = new URL("../../latech-math/latech_wasm.wasm", import.meta.url);
+const adapterUrl = "../../latech-math/dist/index.js";
+const engineModule = {
+  create: "createLatechMath",
+  url: new URL("../../latech-math/latech_wasm.wasm", import.meta.url),
+};
+// Analysis has its own small module, so that the first diagnostics do not wait
+// for the typesetting engine. Without it, the engine answers.
+const analysisModule = {
+  create: "createLatechAnalyzer",
+  url: new URL("../../latech-math/latech_analysis.wasm", import.meta.url),
+};
 
-let enginePromise;
 let lastFormatId = 0;
 
-function getEngine() {
-  enginePromise ??= (async () => {
-    const { createLatechMath, ParseError } = await import("../../latech-math/dist/index.js").catch((error) => {
+function startModule(module) {
+  module.loading ??= (async () => {
+    const adapter = await import(adapterUrl).catch((error) => {
       throw new Error(`Could not load the Latech WASM adapter: ${error.message}`, { cause: error });
     });
-    const engine = await createLatechMath(wasmUrl);
-    return { engine, ParseError };
+    return { engine: await adapter[module.create](module.url), ParseError: adapter.ParseError };
   })().catch((error) => {
-    enginePromise = undefined;
+    module.loading = undefined;
     throw error;
   });
-  return enginePromise;
+  return module.loading;
+}
+
+async function loadModule(module) {
+  let loading;
+  let loaded;
+  // A previous waiter may have invalidated this instance after a native trap.
+  do {
+    loading = startModule(module);
+    loaded = await loading;
+  } while (loading !== module.loading);
+  return loaded;
 }
 
 function isRequestId(id) {
@@ -156,7 +175,7 @@ async function runJob(loaded, { type, source, path, files, displayMode, includeN
     if (loaded.retained || loaded.readingFormat) {
       throw new RequestError("formatLimit", "Only one source format can be retained");
     }
-    const active = enginePromise;
+    const active = engineModule.loading;
     loaded.readingFormat = true;
     try {
       if (Object.hasOwn(format, "file")) {
@@ -166,7 +185,7 @@ async function runJob(loaded, { type, source, path, files, displayMode, includeN
         } catch {
           throw new RequestError("allocation", "Could not read the selected source format");
         }
-        if (enginePromise !== active) {
+        if (engineModule.loading !== active) {
           throw new RequestError("formatHandle", "The source format belongs to a stopped worker");
         }
         format = { path: format.path, bytes };
@@ -213,12 +232,9 @@ async function runJob(loaded, { type, source, path, files, displayMode, includeN
     };
   }
   if (type === "analyze") {
-    const result = engine.analyze(source);
+    const { nodes, ...result } = engine.analyze(source, { includeNodes });
     const diagnostics = result.diagnostics.map((diagnostic) => ({ ...diagnostic, path }));
-    if (includeNodes !== false) return { ...result, path, diagnostics, backend: ready };
-    const { nodes, ...summary } = result;
-    const symbols = result.symbols.map((symbol) => ({ ...symbol, scopeKind: nodes[symbol.scope]?.kind }));
-    return { ...summary, symbols, path, diagnostics, backend: ready };
+    return { ...result, ...(includeNodes !== false && { nodes }), path, diagnostics, backend: ready };
   }
   const result = type === "compile"
     ? engine.compilePdf(source, { path, files })
@@ -240,14 +256,15 @@ async function respond(message) {
     return;
   }
 
+  let module = job.type === "analyze" && !analysisModule.failed ? analysisModule : engineModule;
   let loaded;
   try {
-    let loading;
-    // A previous waiter may have invalidated this instance after a native trap.
-    do {
-      loading = getEngine();
-      loaded = await loading;
-    } while (loading !== enginePromise);
+    loaded = await loadModule(module).catch((error) => {
+      if (module === engineModule) throw error;
+      module.failed = true;
+      module = engineModule;
+      return loadModule(module);
+    });
   } catch (error) {
     replyError(id, "wasmUnavailable", error.message, { backend: unavailable });
     return;
@@ -274,7 +291,7 @@ async function respond(message) {
       replyError(id, error.code ?? "request", error.message, { backend: ready });
       return;
     }
-    enginePromise = undefined;
+    module.loading = undefined;
     replyError(id, "wasmExecution", error.message, { backend: unavailable });
   }
 }

@@ -35,7 +35,7 @@ MATH_NODE_CHECK = r'''
 import assert from "node:assert/strict";
 import { stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { createLatechMath, ParseError } from "@latech/math";
+import { createLatechAnalyzer, createLatechMath, ParseError } from "@latech/math";
 
 const wasmUrl = new URL(import.meta.resolve("@latech/math/wasm"));
 assert.equal(wasmUrl.protocol, "file:");
@@ -51,6 +51,9 @@ try {
   assert.ok(rendered.width > 0 && rendered.height > 0);
   const analysis = engine.analyze(String.raw`\section{Title}\label{intro}\label{intro}\ref{other}`);
   assert.equal(analysis.diagnostics.length, 2);
+  const analyzer = await createLatechAnalyzer();
+  assert.deepEqual(analyzer.analyze(String.raw`\section{Title}\label{intro}\label{intro}\ref{other}`), analysis);
+  analyzer.dispose();
   assert.ok(analysis.symbols.length > 0);
   assert.ok(analysis.mathCommands.includes("frac"));
   const document = engine.compilePdf(String.raw`\documentclass{article}\begin{document}Hello from Latech.\end{document}`);
@@ -125,12 +128,12 @@ PACKAGES = [
         "id": "math",
         "name": "@latech/math",
         "directory": "packages/latech-math",
-        "artifacts": ["dist/index.js", "dist/index.d.ts", "latech_wasm.wasm", "README.md", "FONT-LICENSE.txt"],
+        "artifacts": ["dist/index.js", "dist/index.d.ts", "latech_wasm.wasm", "latech_analysis.wasm", "README.md", "FONT-LICENSE.txt"],
         "build": "run `./scripts/build-wasm.ps1` from the repository root (Rust wasm32-unknown-unknown target, PowerShell, and TypeScript) or compile the wrapper with `tsc -p packages/latech-math/tsconfig.json`",
-        "required": ["FONT-LICENSE.txt", "dist/index.js", "dist/index.d.ts", "latech_wasm.wasm"],
+        "required": ["FONT-LICENSE.txt", "dist/index.js", "dist/index.d.ts", "latech_wasm.wasm", "latech_analysis.wasm"],
         "declarationProbe": "export declare function createLatechMath",
         "fontLicense": True,
-        "wasm": "latech_wasm.wasm",
+        "wasm": ["latech_wasm.wasm", "latech_analysis.wasm"],
         "nodeCheck": MATH_NODE_CHECK,
     },
     {
@@ -142,7 +145,7 @@ PACKAGES = [
         "required": ["dist/index.js", "dist/index.d.ts"],
         "declarationProbe": "export declare function renderToString",
         "fontLicense": False,
-        "wasm": None,
+        "wasm": [],
         "nodeCheck": FAST_NODE_CHECK,
     },
 ]
@@ -285,9 +288,9 @@ def inspect_tarball(spec, package_dir, tarball, extract_dir):
         font_license = (unpacked / "FONT-LICENSE.txt").read_text(encoding="utf-8")
         require("Libertinus" in font_license and re.search(r"SIL\s+OPEN\s+FONT\s+LICENSE", font_license, re.IGNORECASE),
                 "FONT-LICENSE.txt does not contain the bundled Libertinus SIL OFL notice")
-    if spec["wasm"]:
-        with (unpacked / spec["wasm"]).open("rb") as handle:
-            require(handle.read(4) == b"\0asm", f"{spec['name']} tarball does not contain a WebAssembly binary")
+    for wasm in spec["wasm"]:
+        with (unpacked / wasm).open("rb") as handle:
+            require(handle.read(4) == b"\0asm", f"{spec['name']} tarball contains an invalid {wasm}")
 
     blockers = []
     if manifest.get("private") is True:

@@ -58,6 +58,21 @@ try {
 }
 ```
 
+An editor that needs diagnostics before anything else can load source analysis
+alone. `createLatechAnalyzer` fetches `latech_analysis.wasm`, which is about a
+twentieth of the engine's size and gives the same `analyze` results:
+
+```typescript
+import { createLatechAnalyzer } from "@latech/math";
+
+const analyzer = await createLatechAnalyzer();
+const { diagnostics } = analyzer.analyze(source, { includeNodes: false });
+analyzer.dispose();
+```
+
+Bundlers can find the module as `@latech/math/analysis-wasm`. Pass its URL,
+bytes or compiled module to load it from another place.
+
 The optional `lint` object applies to one `analyze` call. The example reports
 duplicate labels as errors and hides unresolved references. Each
 [raw-source rule](https://github.com/leanderriefel/latech/blob/main/docs/EDITOR.md#configure-raw-source-warnings) accepts

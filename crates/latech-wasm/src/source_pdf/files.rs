@@ -11,7 +11,8 @@ use latech_core::{
 use super::{
     MAX_MANAGED_OUTPUTS, MAX_SEARCH_ROOTS, Upload, object_field, path_field, virtual_path,
 };
-use crate::{BridgeError, MAX_FILES, Object, failure, job_clock};
+use crate::engine::{MAX_FILES, job_clock};
+use crate::{BridgeError, Object, failure};
 
 #[derive(Clone)]
 pub(super) struct ProjectFiles {

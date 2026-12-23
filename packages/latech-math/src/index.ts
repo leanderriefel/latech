@@ -719,6 +719,7 @@ const MAX_MANAGED_OUTPUTS = 256;
 const MAX_SOURCE_TOKENS = 160_000_000;
 const MAX_FORMAT_TOKENS = 512_000_000;
 const DEFAULT_WASM = new URL("../latech_wasm.wasm", import.meta.url);
+const ANALYSIS_WASM = new URL("../latech_analysis.wasm", import.meta.url);
 const exportedFunctions = [
   "latech_abi_version", "latech_max_input_len", "latech_input_begin", "latech_input_ptr",
   "latech_execute", "latech_output_ptr", "latech_output_len", "latech_binary_ptr",
@@ -1805,6 +1806,13 @@ async function loadModule(source: unknown): Promise<WebAssembly.Module> {
 /** Load in browsers or Node without wasm-bindgen, bundler plugins, or runtime dependencies. */
 export async function createLatechMath(source: WasmSource = DEFAULT_WASM): Promise<LatechMath> {
   return new LatechMath(await WebAssembly.instantiate(await loadModule(source), {}));
+}
+
+export type LatechAnalyzer = Pick<LatechMath, "analyze" | "dispose">;
+/** Load only source analysis. Its module is a fraction of the engine's size, so
+ * an editor can show diagnostics while the engine still loads. */
+export async function createLatechAnalyzer(source: WasmSource = ANALYSIS_WASM): Promise<LatechAnalyzer> {
+  return createLatechMath(source);
 }
 
 let defaultEngine: LatechMath | undefined;

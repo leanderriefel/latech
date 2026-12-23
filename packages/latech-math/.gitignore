@@ -1,3 +1,4 @@
 /dist/
 /node_modules/
 /latech_wasm.wasm
+/latech_analysis.wasm

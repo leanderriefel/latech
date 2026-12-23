@@ -6,8 +6,8 @@ use super::{
     interaction_mode, path_field, source_error, token_budget, virtual_path,
 };
 use crate::{
-    BridgeError, Object, Value, bool_field, failure, known_fields, map_json_with_expansions,
-    record, string,
+    BridgeError, Object, Value, bool_field, engine::map_json_with_expansions, failure,
+    known_fields, record, string,
 };
 use latech_core::{TexEngine, TexInputMode};
 

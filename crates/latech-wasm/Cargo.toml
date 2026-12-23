@@ -10,8 +10,14 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 latech-core.workspace = true
-latech-pdf.workspace = true
+latech-pdf = { workspace = true, optional = true }
 latech-json.workspace = true
+
+[features]
+default = ["engine"]
+# Everything besides source analysis. Editors can load the far smaller module
+# without it for immediate feedback.
+engine = ["dep:latech-pdf"]
 
 # Export names require Rust's unsafe attribute syntax. The source denies unsafe
 # code and allows only those attributes, individually; it contains no unsafe blocks.

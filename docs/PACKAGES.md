@@ -12,12 +12,12 @@ commands, and the exact operator steps that remain before publishing.
 
 Both packages are ES modules with no third-party runtime dependencies. Their
 `files` lists keep repository-only demos, sources, and benchmarks out of the
-tarballs. `dist/` and `latech_wasm.wasm` are ignored by Git and must be built
+tarballs. `dist/` and the two `.wasm` modules are ignored by Git and must be built
 from the checked-out revision before packing.
 
 | Package | Public exports | Required tarball files |
 | --- | --- | --- |
-| `@latech/math` | `.` (`types`, `import`), `./wasm`, `./package.json` | `package.json`, `README.md`, `FONT-LICENSE.txt`, `dist/index.js`, `dist/index.d.ts`, `latech_wasm.wasm` (current builds also include declaration/source maps) |
+| `@latech/math` | `.` (`types`, `import`), `./wasm`, `./analysis-wasm`, `./package.json` | `package.json`, `README.md`, `FONT-LICENSE.txt`, `dist/index.js`, `dist/index.d.ts`, `latech_wasm.wasm`, `latech_analysis.wasm` (current builds also include declaration/source maps) |
 | `@latech/fast-math` | `.` (`types`, `import`), `./package.json` | `package.json`, `README.md`, `dist/index.js`, `dist/index.d.ts` |
 
 `@latech/math` embeds the Libertinus font in its WASM module. Keep
@@ -40,8 +40,9 @@ local package cache is available):
 ./scripts/build-wasm.ps1 -InstallTarget
 ```
 
-`scripts/build-wasm.ps1` runs the locked release WASM build, copies
-`latech_wasm.wasm` into `packages/latech-math`, and compiles the wrapper with
+`scripts/build-wasm.ps1` runs two locked release WASM builds, copies
+`latech_wasm.wasm` and the analysis-only `latech_analysis.wasm` into
+`packages/latech-math`, and compiles the wrapper with
 `tsc`. To compile only the TypeScript wrapper with an existing compiler:
 
 ```sh
@@ -57,7 +58,7 @@ tsc -p packages/latech-fast-math/tsconfig.json
 
 From inside a package, `npm run build` runs its local `tsc -p tsconfig.json`.
 The built artifacts are ignored by Git. Rebuild both `dist/` directories and
-`latech_wasm.wasm` from the exact release revision; do not reuse a stale WASM
+WASM modules from the exact release revision; do not reuse a stale WASM
 artifact from another commit.
 
 ## Verify packed tarballs offline
@@ -134,7 +135,7 @@ publication readiness stays explicit.
    `npm publish --access public` remains a safe explicit form.
 
 4. **Prepare the release revision and artifacts.** Rebuild `dist/` and
-   `latech_wasm.wasm` from the exact release commit with the pinned Rust
+   both WASM modules from the exact release commit with the pinned Rust
    toolchain and local TypeScript. Confirm version `0.1.0` is unused or bump
    both package versions consistently. Run
    `python3 scripts/check-packages.py --strict-release` and keep its tarballs

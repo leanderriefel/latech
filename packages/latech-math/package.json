@@ -16,9 +16,10 @@
   "exports": {
     ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
     "./wasm": "./latech_wasm.wasm",
+    "./analysis-wasm": "./latech_analysis.wasm",
     "./package.json": "./package.json"
   },
-  "files": ["dist", "latech_wasm.wasm", "README.md", "FONT-LICENSE.txt"],
+  "files": ["dist", "latech_wasm.wasm", "latech_analysis.wasm", "README.md", "FONT-LICENSE.txt"],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "build:wasm": "powershell -NoProfile -ExecutionPolicy Bypass -File ../../scripts/build-wasm.ps1",

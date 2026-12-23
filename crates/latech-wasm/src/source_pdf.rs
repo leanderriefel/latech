@@ -17,9 +17,13 @@ use latech_pdf::{
     SourcePaintOptions, SourcePdfOptions, SourceRenderData, execute_source, paint_source,
 };
 
+use latech_json::Number;
+
+use crate::engine::{
+    integer, map_json_with_expansions, origin_json, project_error_with_expansions,
+};
 use crate::{
-    BridgeError, Number, Object, STATE, State, Value, array, failure, integer, known_fields,
-    map_json_with_expansions, origin_json, project_error_with_expansions, record, save_output,
+    BridgeError, Object, STATE, State, Value, array, failure, known_fields, record, save_output,
     string,
 };
 
@@ -128,7 +132,7 @@ pub extern "C" fn latech_source_format_input_begin(length: u32) -> u32 {
 fn begin_upload(length: usize, kind: UploadKind) -> u32 {
     STATE.with(|state| {
         let mut state = state.borrow_mut();
-        state.source_input = None;
+        state.engine.source_input = None;
         state.output.clear();
         state.binary.clear();
         let mut bytes = Vec::new();
@@ -146,13 +150,13 @@ fn begin_upload(length: usize, kind: UploadKind) -> u32 {
             )
         } else if kind == UploadKind::LargeFormat && length <= MAX_SOURCE_INPUT {
             failure("protocol", "Use the job upload for formats up to 64 MiB")
-        } else if kind == UploadKind::LargeFormat && state.source_format.is_some() {
+        } else if kind == UploadKind::LargeFormat && state.engine.source_format.is_some() {
             failure("formatLimit", "Only one source format can be retained")
         } else if bytes.try_reserve_exact(length).is_err() {
             failure("allocation", "Could not allocate the source upload buffer")
         } else {
             bytes.resize(length, 0);
-            state.source_input = Some(SourceInput { kind, bytes });
+            state.engine.source_input = Some(SourceInput { kind, bytes });
             return 1;
         };
         state.ready = false;
@@ -167,6 +171,7 @@ pub extern "C" fn latech_source_input_ptr() -> usize {
     STATE.with(|state| {
         state
             .borrow()
+            .engine
             .source_input
             .as_ref()
             .map_or(0, |upload| upload.bytes.as_ptr() as usize)
@@ -180,6 +185,7 @@ pub extern "C" fn latech_source_input_byte(index: u32, byte: u32) -> u32 {
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         if let Some(target) = state
+            .engine
             .source_input
             .as_mut()
             .and_then(|upload| upload.bytes.get_mut(index as usize))
@@ -338,9 +344,10 @@ pub(super) fn load_format(state: &mut State, options: &Object, input: Option<Sou
             )
         })?;
         let id = state
+            .engine
             .last_source_format_id
             .checked_add(1)
-            .filter(|_| state.source_format.is_none())
+            .filter(|_| state.engine.source_format.is_none())
             .ok_or_else(|| failure("formatLimit", "Only one source format can be retained"))?;
         let mut upload = Upload {
             bytes: &input.bytes,
@@ -378,8 +385,8 @@ pub(super) fn load_format(state: &mut State, options: &Object, input: Option<Sou
     match parsed {
         Ok((stored, response)) => {
             if save_output(state, Ok(response)) {
-                state.last_source_format_id = stored.id;
-                state.source_format = Some(stored);
+                state.engine.last_source_format_id = stored.id;
+                state.engine.source_format = Some(stored);
                 return 1;
             }
         }
@@ -398,11 +405,12 @@ pub extern "C" fn latech_source_format_release(id: u32) -> u32 {
         state.output.clear();
         state.binary.clear();
         if state
+            .engine
             .source_format
             .as_ref()
             .is_some_and(|format| format.id == id)
         {
-            state.source_format = None;
+            state.engine.source_format = None;
             u32::from(save_output(
                 &mut state,
                 record([("ok", Value::Bool(true)), ("result", Value::Null)]),
