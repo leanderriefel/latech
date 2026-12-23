@@ -922,6 +922,7 @@ const unicodeSuperScripts: Record<number, string | undefined> = Object.assign(Ob
 });
 
 function isUnicodeScript(code: number): boolean {
+  if (!(code >= 0xb2)) return false;
   return unicodeSubScripts[code] !== undefined || unicodeSuperScripts[code] !== undefined;
 }
 
@@ -1098,7 +1099,7 @@ function calculateGraphicSize(size: MathLength): number {
 
 function addRootAttribute(markup: string, name: string, value: string): string {
   const escaped = escapeMarkup(value);
-  if (topLevelElements(markup).length === 1) {
+  if (topLevelCount(markup) === 1) {
     const openEnd = markup.indexOf(">");
     if (openEnd >= 0) {
       return markup.slice(0, openEnd) + " " + name + '="' + escaped + '"' + markup.slice(openEnd);
@@ -1378,11 +1379,139 @@ for (const character of "()[]|") {
     "mo", character, ' stretchy="false" lspace="0" rspace="0"',
   );
 }
+
+// A shape summarizes serialized elements, so lists know whether neighbors merge without rescanning tags.
+// Seven bits classify the first element and seven the last. A flag marks neighbors that may merge.
+// The remaining bits count top-level elements up to three.
+const enum Shape {
+  Number = 1,
+  DottedNumber = 2,
+  Punctuation = 4,
+  Script = 8,
+  Text = 16,
+  Wild = 32,
+  Call = 64,
+  Class = 127,
+  Last = 7,
+  Mergeable = 1 << 14,
+  Count = 15,
+  One = 1 << 15,
+  Two = 2 << 15,
+}
+const FUNCTION_CALL = '<mo lspace="0" rspace="0.166667em">\u2061</mo>';
+
+function joinShapes(left: number, right: number, mergePunctuation: boolean): number {
+  if (left < Shape.One) return right;
+  if (right < Shape.One) return left;
+  const count = (left >> Shape.Count) + (right >> Shape.Count);
+  const joined = (left & Shape.Class) | (right & (Shape.Class << Shape.Last)) |
+    ((left | right) & Shape.Mergeable) | (count > 3 ? 3 : count) << Shape.Count;
+  const before = (left >> Shape.Last) & Shape.Class;
+  const after = right & Shape.Class;
+  if ((before | after) === 0) return joined;
+  const punctuation = mergePunctuation ? Shape.Punctuation : 0;
+  const merges = ((before | after) & Shape.Wild) !== 0 || (before & after & Shape.Text) !== 0 ||
+    ((before & (Shape.Number | Shape.DottedNumber | punctuation)) !== 0 &&
+      (after & (Shape.Number | Shape.DottedNumber | Shape.Script | punctuation |
+        (before & Shape.DottedNumber ? Shape.Punctuation : 0))) !== 0);
+  return merges ? joined | Shape.Mergeable : joined;
+}
+
+function rowShape(shape: number): number {
+  if (shape >> Shape.Count !== 1) return Shape.One;
+  const kind = shape & (Shape.Class & ~(Shape.Script | Shape.Call));
+  return kind | kind << Shape.Last | Shape.One;
+}
+
+function isFragmentShape(shape: number): boolean {
+  return shape >> Shape.Count === 2 && (shape & (Shape.Call << Shape.Last)) !== 0;
+}
+
+function elementEnd(markup: string, start: number): number {
+  let depth = 1;
+  let open = start;
+  while (depth > 0) {
+    open = markup.indexOf("<", open + 1);
+    if (open < 0) return -1;
+    if (markup.charCodeAt(open + 1) === 47) depth--;
+    else depth++;
+  }
+  return markup.indexOf(">", open) + 1;
+}
+
+// Classes overestimate what may merge. The merge itself decides.
+function elementClass(markup: string, start: number, end: number): number {
+  const second = markup.charCodeAt(start + 2);
+  const third = markup.charCodeAt(start + 3);
+  const closed = third === 62 || third === 32;
+  if (second === 110) return markup.charCodeAt(end - 6) === Code.Dot ? Shape.DottedNumber : Shape.Number;
+  if (second === 105 || (second === 111 && closed)) {
+    const content = markup.indexOf(">", start) + 1;
+    if (end - 5 !== content + 1) return 0;
+    const code = markup.charCodeAt(content);
+    if (code === Code.Dot || code === Code.Comma) return Shape.Punctuation;
+    if (code === 0x0338) return Shape.Wild;
+    return code === 0x2061 && markup.slice(start, end) === FUNCTION_CALL ? Shape.Call : 0;
+  }
+  if (second === 116 && markup.startsWith("ext", start + 3)) {
+    const text = markup.slice(markup.indexOf(">", start) + 1, end - 8);
+    return text === "" ? Shape.Wild : spaceNodeCharacters.has(text) ? 0 : Shape.Text;
+  }
+  if (second === 115) {
+    const next = markup.charCodeAt(start + 5);
+    if (!markup.startsWith("<msu", start) || (next !== 62 && next !== 32)) return 0;
+    let base = markup.indexOf(">", start) + 1;
+    while (markup.startsWith("<mrow>", base)) base += 6;
+    return markup.startsWith("<mn", base) ? Shape.Script : 0;
+  }
+  if (second === 114 && markup.startsWith("<mrow>", start)) {
+    const first = start + 6;
+    if (markup.charCodeAt(first + 1) === 47 || elementEnd(markup, first) !== end - 7) return 0;
+    return elementClass(markup, first, end - 7) & ~(Shape.Script | Shape.Call);
+  }
+  return 0;
+}
+
+function markupShape(markup: string): number {
+  let shape = 0;
+  let start = 0;
+  while (start < markup.length) {
+    const end = elementEnd(markup, start);
+    if (end <= 0) return Shape.Mergeable | 3 << Shape.Count;
+    const kind = elementClass(markup, start, end);
+    shape = joinShapes(shape, kind | kind << Shape.Last | Shape.One, true);
+    start = end;
+  }
+  return shape;
+}
+
+function topLevelCount(markup: string): number {
+  let count = 0;
+  let start = 0;
+  while (start < markup.length && count < 2) {
+    const end = elementEnd(markup, start);
+    if (end <= 0) return topLevelElementSpans(markup).length;
+    count++;
+    start = end;
+  }
+  return count;
+}
+
+const spaceNodeCharacters = new Set([
+  "\u200a", "\u2009", "\u2005", "\u2005\u200a",
+  "\u200a\u2063", "\u2009\u2063", "\u205f\u2063", "\u2005\u2063",
+]);
+
 // Build each single-atom group as one string so scripts and fractions can reuse it directly.
 const groupedAscii = ascii.map(value => value === undefined ? undefined : ["<mrow>", value, "</mrow>"].join(""));
 
 // In a list, digits and dots may start numbers. A bare argument consumes one token.
 const listAscii = ascii.map((value, code) => isDigit(code) || code === Code.Dot ? undefined : value);
+const asciiShapes = ascii.map(value => value === undefined ? 0 : markupShape(value));
+const DIGITS_SHAPE = markupShape("<mn>12</mn>");
+const DOTTED_SHAPE = markupShape("<mn>1.</mn>");
+const SLASH_SHAPE = Shape.Wild | Shape.Wild << Shape.Last | Shape.One;
+const SCRIPTED_NUMBER_SHAPE = markupShape("<msup><mn>1</mn><mn>2</mn></msup>");
 
 function registerSymbols(
   tag: string,
@@ -2658,7 +2787,7 @@ registerCommandKind(["@dotsispacing"], CommandKind.DotsISpace);
 registerCommandKind(["@binrel"], CommandKind.BinRel);
 registerCommandKind(["html@mathml"], CommandKind.HtmlMathml);
 
-type Command = { name: string; atom: Atom | undefined; kind: CommandKind | undefined };
+type Command = { name: string; atom: Atom | undefined; kind: CommandKind | undefined; shape: number };
 // Recognizes names already seen one letter at a time, so repeated commands are neither copied nor interned.
 // Letters have distinct low six bits. State 0 rejects every continuation and state 1 starts a name.
 const MAX_COMMAND_STATES = 1024;
@@ -2667,8 +2796,11 @@ const commandWords: (Command | undefined)[] = [undefined, undefined];
 const commandSymbols: (Command | undefined)[] = new Array(128).fill(undefined);
 
 function learnCommand(name: string): Command | undefined {
-  const command: Command = { name, atom: commands[name], kind: commandKinds[name] };
-  if (command.atom === undefined && command.kind === undefined) return undefined;
+  const atom = commands[name];
+  const command: Command = {
+    name, atom, kind: commandKinds[name], shape: atom === undefined ? 0 : markupShape(markup(atom)),
+  };
+  if (atom === undefined && command.kind === undefined) return undefined;
   if (!isControlWordLetter(name.charCodeAt(0))) return commandSymbols[name.charCodeAt(0)] = command;
   if (commandWords.length + name.length > MAX_COMMAND_STATES) return command;
   let state = 1;
@@ -2680,6 +2812,15 @@ function learnCommand(name: string): Command | undefined {
   return commandWords[state] = command;
 }
 
+// Kinds whose markup is always one element that never merges with a neighbor.
+const singleElementKinds = new Set<CommandKind>([
+  CommandKind.PlainFraction, CommandKind.Fraction, CommandKind.Sqrt, CommandKind.Begin,
+  CommandKind.Substack, CommandKind.Enclose, CommandKind.Boxed, CommandKind.TextColor,
+  CommandKind.TextBox, CommandKind.Stack, CommandKind.DelimiterSize, CommandKind.HorizontalMark,
+  CommandKind.Underline, CommandKind.Arrow, CommandKind.Accent, CommandKind.TextAccent,
+  CommandKind.Field, CommandKind.Lap, CommandKind.Pmb, CommandKind.Vcenter,
+  CommandKind.RaiseBox, CommandKind.ReflectBox,
+]);
 const NEEDS_EXPANSION = Symbol();
 const MAX_EXPANSIONS = 4096;
 
@@ -5671,6 +5812,8 @@ class Parser {
   private localMacroBraceStarts: Map<number, number> | undefined = undefined;
   private readonly tagContexts: RowTagState[] = [];
   private topTag: string | undefined;
+  // Shape of the list or fence read last. A negative value asks readers to scan its markup.
+  private listShape = 0;
 
   constructor(
     private readonly source: string,
@@ -5847,19 +5990,15 @@ class Parser {
     const stopAtControl = end <= End.Cell;
     let body = "";
     let pendingNot = 0;
-    const blockedStarts = new Set<number>();
-    const isolatedStarts = this.preExpanded ? new Set<number>() : undefined;
-    const leadingDotStarts = this.preExpanded ? new Set<number>() : undefined;
+    const { preExpanded } = this;
+    let shape = 0;
+    let blockedStarts: Set<number> | undefined;
+    let isolatedStarts: Set<number> | undefined;
+    let leadingDotStarts: Set<number> | undefined;
     let previousTextOrigin: number | undefined;
     let previousTextPresent = false;
     let previousTextMergeable = false;
     let previousTextUrl = false;
-    const merge = (markup: string): string =>
-      mergeAdjacentNodes(markup, blockedStarts, this.preExpanded, isolatedStarts, leadingDotStarts);
-    const finish = (): string => {
-      const merged = merge(body);
-      return pendingNot ? merged + notSlashes(pendingNot) : merged;
-    };
     let code = source.charCodeAt(this.position);
     if (!(code > Code.Percent)) code = this.skipSpace();
     while (this.position < source.length) {
@@ -5871,23 +6010,23 @@ class Parser {
       }
       if (code === closing) {
         if (!stopAtControl) this.position++;
-        return finish();
+        return this.finishList(body, shape, pendingNot, blockedStarts, isolatedStarts, leadingDotStarts);
       }
       if (stopAtControl && code === Code.Backslash) {
         const next = source.charCodeAt(this.position + 1);
         if (end === End.Fence) {
           if (next === 114 && this.atControl("right")) {
             this.position += 6;
-            return finish();
+            return this.finishList(body, shape, pendingNot, blockedStarts, isolatedStarts, leadingDotStarts);
           }
         } else if (end === End.Cell && this.singleRowCell) {
           if (next === 101 && this.atControl("end")) {
-            return finish();
+            return this.finishList(body, shape, pendingNot, blockedStarts, isolatedStarts, leadingDotStarts);
           }
         } else if (next === Code.Backslash ||
           (end === End.Cell && next === 101 && this.atControl("end")) ||
           (next === 99 && this.atControl("cr"))) {
-          return finish();
+          return this.finishList(body, shape, pendingNot, blockedStarts, isolatedStarts, leadingDotStarts);
         }
       }
 
@@ -5899,18 +6038,23 @@ class Parser {
       let leadingDotNumber = false;
       let overlayBarrier = false;
       let textMergeWrapper = false;
+      // A negative shape defers to the markup itself.
+      let atomShape = -1;
       const elementStart = this.position;
       const simple = listAscii[code];
       if (simple !== undefined) {
         this.position++;
         singleCharacterAtom = true;
-        const base = code === Code.Pipe && this.preExpanded ? ordinaryPipe : simple;
+        atomShape = asciiShapes[code]!;
+        const base = code === Code.Pipe && preExpanded ? ordinaryPipe : simple;
         atom = font === "normal" && isLetter(code) ? upright[code]! :
           font ? applyFont(base, font) : base;
       } else if (isDigit(code) || code === Code.Dot) {
         atom = this.readNumber(code, font);
         singleCharacterAtom = true;
-        leadingDotNumber = this.preExpanded && code === Code.Dot && /^<mn(?:\s[^>]*)?>\./.test(atom);
+        atomShape = code === Code.Dot && this.position === elementStart + 1 ? asciiShapes[code]!
+          : source.charCodeAt(this.position - 1) === Code.Dot ? DOTTED_SHAPE : DIGITS_SHAPE;
+        leadingDotNumber = preExpanded && code === Code.Dot && /^<mn(?:\s[^>]*)?>\./.test(atom);
       } else if (isScript(code)) {
         if (pendingNot) {
           if (pendingNot > 1) prefix = notSlashes(pendingNot - 1);
@@ -5930,9 +6074,9 @@ class Parser {
             throw new ParseError("Only one infix fraction is allowed per list", item.position);
           }
           if (this.lastStyleChoice >= start) (this.fractionStarts ??= new Set()).add(start);
-          const numerator = merge(body);
+          const numerator = this.finishList(body, shape, 0, blockedStarts, isolatedStarts, leadingDotStarts);
           return this.readInfixFraction(item.infix,
-            isOperatorFragment(numerator) ? numerator : row(numerator), end, depth, font, outerStyle);
+            isFragmentShape(this.shapeOf(numerator)) ? numerator : row(numerator), end, depth, font, outerStyle);
         }
         if (typeof item !== "string" && "declaration" in item) {
           if (item.declaration === "not") {
@@ -5943,6 +6087,7 @@ class Parser {
           }
           if (pendingNot) {
             body += notSlashes(pendingNot);
+            shape = joinShapes(shape, SLASH_SHAPE, preExpanded);
             pendingNot = 0;
           }
           if (item.declaration === "style") {
@@ -5954,12 +6099,24 @@ class Parser {
             } finally {
               this.spacingStyle = previousSpacingStyle;
             }
-            return merge(body) + "<mstyle" + fractionAttributes[item.style] + ">" + rest + "</mstyle>";
+            const head = this.finishList(body, shape, 0, blockedStarts, isolatedStarts, leadingDotStarts);
+            this.listShape = joinShapes(this.shapeOf(head), Shape.One, preExpanded);
+            return head + "<mstyle" + fractionAttributes[item.style] + ">" + rest + "</mstyle>";
           }
           if (item.declaration === "font") {
             const rest = this.readList(end, depth + 1, item.font, style, part);
-            const wrapped = body !== "" && rest !== "" && topLevelElements(rest).length > 1 ? row(rest) : rest;
-            return merge(body) + (rest === "" ? EMPTY_ROW : wrapped);
+            let restShape = this.shapeOf(rest);
+            let wrapped = rest;
+            if (rest === "") {
+              wrapped = EMPTY_ROW;
+              restShape = Shape.One;
+            } else if (body !== "" && restShape >= Shape.Two) {
+              wrapped = row(rest);
+              restShape = Shape.One;
+            }
+            const head = this.finishList(body, shape, 0, blockedStarts, isolatedStarts, leadingDotStarts);
+            this.listShape = joinShapes(this.shapeOf(head), restShape, preExpanded);
+            return head + wrapped;
           }
           if (item.declaration === "size") {
             const previousSizeCategory = this.sizeCategory;
@@ -5970,10 +6127,14 @@ class Parser {
             } finally {
               this.sizeCategory = previousSizeCategory;
             }
-            return merge(body) + '<mstyle mathsize="' + item.size + '">' + rest + "</mstyle>";
+            const head = this.finishList(body, shape, 0, blockedStarts, isolatedStarts, leadingDotStarts);
+            this.listShape = joinShapes(this.shapeOf(head), Shape.One, preExpanded);
+            return head + '<mstyle mathsize="' + item.size + '">' + rest + "</mstyle>";
           }
           const rest = this.readList(end, depth + 1, font, style, part);
-          return merge(body) + '<mstyle mathcolor="' + item.color + '">' + rest + "</mstyle>";
+          const head = this.finishList(body, shape, 0, blockedStarts, isolatedStarts, leadingDotStarts);
+          this.listShape = joinShapes(this.shapeOf(head), Shape.One, preExpanded);
+          return head + '<mstyle mathcolor="' + item.color + '">' + rest + "</mstyle>";
         }
         if (typeof item !== "string" && "prefix" in item) {
           prefix = item.prefix;
@@ -5981,42 +6142,50 @@ class Parser {
         } else {
           atom = item;
         }
-        if (command?.atom !== undefined && typeof atom === "string" && atom.startsWith("<mn")) {
-          commandNumberAtom = true;
+        const kind = command?.kind;
+        if (kind === undefined) {
+          if (atom === command!.atom) atomShape = command!.shape;
+          commandNumberAtom = typeof atom === "string" && (command!.shape & Shape.Number) !== 0 &&
+            atom.startsWith("<mn");
+        } else if (singleElementKinds.has(kind)) {
+          atomShape = Shape.One;
+        } else if (kind === CommandKind.Left) {
+          atomShape = this.listShape;
         }
-        fragmentAtom = this.preExpanded && (command?.kind === CommandKind.OperatorName ||
-          (command?.kind === CommandKind.HtmlMathml && typeof atom === "string" &&
-            isOperatorFragment(atom)));
+        fragmentAtom = preExpanded && kind === CommandKind.OperatorName;
       } else if (code === Code.OpenBrace) {
         this.position++;
         if (!font && source.charCodeAt(this.position + 1) === Code.CloseBrace) {
           const inner = source.charCodeAt(this.position);
           const group = inner === Code.Dot && this.usesOrdinaryDot() ? row(ordinaryDot) :
-            inner === Code.Comma && this.preExpanded ? row(commaNumberPunctuation) :
-              inner === Code.Pipe && this.preExpanded ? row(ordinaryPipe) :
+            inner === Code.Comma && preExpanded ? row(commaNumberPunctuation) :
+              inner === Code.Pipe && preExpanded ? row(ordinaryPipe) :
                 groupedAscii[inner];
           if (group !== undefined) {
             this.checkDepth(depth + 1);
             this.position += 2;
             atom = group;
+            atomShape = rowShape(asciiShapes[inner]!);
           } else {
-            const content = this.readList(End.Group, depth + 1, font, style);
-            atom = isOperatorFragment(content) ? content : row(content);
+            atom = this.readGroup(depth + 1, font, style);
+            atomShape = this.listShape;
           }
         } else {
-          const content = this.readList(End.Group, depth + 1, font, style);
-          atom = isOperatorFragment(content) ? content : row(content);
+          atom = this.readGroup(depth + 1, font, style);
+          atomShape = this.listShape;
         }
       } else {
         atom = this.readSymbol(code, font);
         singleCharacterAtom = true;
       }
-      if (!fragmentAtom && this.preExpanded && typeof atom === "string" &&
-        isOperatorFragment(atom)) fragmentAtom = true;
+      if (atomShape < 0) atomShape = markupShape(markup(atom));
+      if (!fragmentAtom && preExpanded && typeof atom === "string" &&
+        isFragmentShape(atomShape)) fragmentAtom = true;
 
-      if (singleCharacterAtom) {
+      if (singleCharacterAtom && isCombiningAccent(source.charCodeAt(this.position))) {
         const marks = this.readTrailingAccentMarks();
         if (marks.length) {
+          atomShape = -1;
           if (code === 105 || code === 106) {
             atom = applyUnicodeAccents(this.accentBaseMarkup(String.fromCharCode(code), font)!, marks, "math");
           } else {
@@ -6030,13 +6199,19 @@ class Parser {
       if (isScript(code) || isUnicodeScript(code) || (code === Code.Backslash && typeof atom !== "string")) {
         rendered = this.readScripts(atom, code, depth, font, style);
         code = source.charCodeAt(this.position);
+        if (typeof atom === "string" || rendered !== atom.markup) {
+          atomShape = atomShape >= 0 && (atomShape & (Shape.Number | Shape.DottedNumber)) === 0
+            ? Shape.One : SCRIPTED_NUMBER_SHAPE;
+        }
         if (pendingNot) {
           rendered = notSlashes(pendingNot) + rendered;
           pendingNot = 0;
+          atomShape = -1;
         }
       } else {
         rendered = markup(atom);
         if (pendingNot) {
+          atomShape = -1;
           const operatorFragment = isOperatorFragment(rendered);
           if (pendingNot === 1) {
             const overlaid = overlayNot(rendered);
@@ -6046,7 +6221,7 @@ class Parser {
             } else {
               rendered = NOT_SLASH + rendered;
               if (operatorFragment) {
-                blockedStarts.add(body.length + prefix.length + NOT_SLASH.length);
+                (blockedStarts ??= new Set()).add(body.length + prefix.length + NOT_SLASH.length);
               }
             }
           } else {
@@ -6055,11 +6230,15 @@ class Parser {
           pendingNot = 0;
         }
       }
-      const chunk = prefix + rendered;
-      if (commandNumberAtom || fragmentAtom) blockedStarts.add(body.length + prefix.length);
-      if (overlayBarrier && isolatedStarts) isolatedStarts.add(body.length + prefix.length);
-      if (leadingDotNumber && leadingDotStarts) leadingDotStarts.add(body.length + prefix.length);
-      const text = textElement(chunk);
+      const chunk = prefix === "" ? rendered : prefix + rendered;
+      if (prefix !== "" || atomShape < 0) atomShape = markupShape(chunk);
+      if (commandNumberAtom || fragmentAtom) (blockedStarts ??= new Set()).add(body.length + prefix.length);
+      if (preExpanded) {
+        if (overlayBarrier) (isolatedStarts ??= new Set()).add(body.length + prefix.length);
+        if (leadingDotNumber) (leadingDotStarts ??= new Set()).add(body.length + prefix.length);
+      }
+      const text = (atomShape & (Shape.Text | Shape.Wild)) !== 0 && atomShape < Shape.Two
+        ? textElement(chunk) : undefined;
       if (text) {
         const origin = this.expansion?.positions?.[elementStart] ?? elementStart;
         const currentMergeable = !textMergeWrapper;
@@ -6067,7 +6246,7 @@ class Parser {
         if (previousTextPresent &&
           (!currentMergeable || !previousTextMergeable ||
             (previousTextOrigin === origin && !currentUrl && !previousTextUrl))) {
-          blockedStarts.add(body.length + prefix.length);
+          (blockedStarts ??= new Set()).add(body.length + prefix.length);
         }
         previousTextPresent = true;
         previousTextMergeable = currentMergeable;
@@ -6075,16 +6254,43 @@ class Parser {
         previousTextOrigin = origin;
       } else {
         previousTextPresent = false;
-        previousTextMergeable = false;
-        previousTextUrl = false;
-        previousTextOrigin = undefined;
       }
+      shape = joinShapes(shape, atomShape, preExpanded);
       body += chunk;
     }
 
-    if (end === End.Source || end === End.Cell) return finish();
+    if (end === End.Source || end === End.Cell) return this.finishList(body, shape, pendingNot, blockedStarts, isolatedStarts, leadingDotStarts);
     const token = closing === Code.CloseBrace ? "}" : end === End.Index ? "]" : "\\right";
     throw new ParseError("Expected " + token, this.position);
+  }
+
+  // Merge neighbors that TeX typesets as one number or text run, then record the shape of the result.
+  private finishList(
+    body: string, shape: number, pendingNot: number, blocked: Set<number> | undefined,
+    isolated: Set<number> | undefined, leadingDots: Set<number> | undefined,
+  ): string {
+    if ((shape & Shape.Mergeable) === 0 && pendingNot === 0) {
+      this.listShape = shape;
+      return body;
+    }
+    this.listShape = -1;
+    const merged = (shape & Shape.Mergeable) === 0 ? body
+      : mergeAdjacentNodes(body, blocked, this.preExpanded, isolated, leadingDots);
+    return pendingNot ? merged + notSlashes(pendingNot) : merged;
+  }
+
+  private shapeOf(list: string): number {
+    if (this.listShape < 0) this.listShape = markupShape(list);
+    return this.listShape;
+  }
+
+  // Read a braced group after its opening brace. A lone named operator stays unwrapped.
+  private readGroup(depth: number, font: MathFont, style: MathStyle): string {
+    const content = this.readList(End.Group, depth, font, style);
+    const shape = this.shapeOf(content);
+    if (isFragmentShape(shape)) return content;
+    this.listShape = rowShape(shape);
+    return row(content);
   }
 
   private readInfixFraction(
@@ -6094,7 +6300,9 @@ class Parser {
     if (isScript(this.skipSpace())) throw new ParseError("Expected a denominator before the script", this.position);
     const denominatorContent = this.withSpacingStyle(style, () =>
       this.readList(end, depth, font, fractionStyle(style), "denominator"));
-    const denominator = isOperatorFragment(denominatorContent) ? denominatorContent : row(denominatorContent);
+    const denominator = isFragmentShape(this.shapeOf(denominatorContent))
+      ? denominatorContent : row(denominatorContent);
+    this.listShape = Shape.One;
     if (typeof infix !== "string") return fraction(numerator + denominator, rule, infix[0], infix[1]);
     return fraction(numerator + denominator, rule);
   }
@@ -6298,6 +6506,7 @@ class Parser {
       this.position++;
       let markup = font === "normal" && isLetter(code) ? upright[code]! :
         font ? applyFont(asciiMarkup, font) : asciiMarkup;
+      if (!isCombiningAccent(this.source.charCodeAt(this.position))) return markup;
       const marks = this.readTrailingAccentMarks();
       if (marks.length) {
         if (code === 105 || code === 106) {
@@ -6390,8 +6599,7 @@ class Parser {
       }
       if (!primitive) this.scannedArgumentDepth++;
       try {
-        const content = this.readList(End.Group, depth + 1, font, style);
-        return isOperatorFragment(content) ? content : row(content);
+        return this.readGroup(depth + 1, font, style);
       } finally {
         if (!primitive) this.scannedArgumentDepth--;
       }
@@ -6560,7 +6768,7 @@ class Parser {
         const parser = new Parser(mapped, undefined, this.displayMode, this.trust, true);
         parser.spacingStyle = this.spacingStyle ?? style;
         const content = parser.readList(End.Source, depth + 1, font, argumentStyle);
-        const script = topLevelElements(content).length > 1 ? row(content) : content;
+        const script = topLevelCount(content) > 1 ? row(content) : content;
         if (subKind) sub = script;
         else sup = script;
       } else if (op && code === Code.Backslash) {
@@ -6702,7 +6910,10 @@ class Parser {
         } finally {
           this.fenceDepth--;
         }
-        return opening + body + this.readDelimiter(rightFences);
+        const shape = this.shapeOf(body);
+        const closing = this.readDelimiter(rightFences);
+        this.listShape = opening === "<mrow>" && closing === "</mrow>" ? rowShape(shape) : Shape.One;
+        return opening + body + closing;
       }
       case CommandKind.Right:
         throw new ParseError("Unexpected \\right", start);
@@ -7006,7 +7217,7 @@ class Parser {
           this.readFlatArgument(depth + 1, font, style);
           const mathml = this.readFlatArgument(depth + 1, font, style);
           if (mathml === "") return EMPTY_ROW;
-          return !isOperatorFragment(mathml) && topLevelElements(mathml).length > 1
+          return !isOperatorFragment(mathml) && topLevelCount(mathml) > 1
             ? row(mathml) : mathml;
         } finally {
           this.emptyTextMrowDepth--;
@@ -7278,8 +7489,7 @@ class Parser {
     }
     if (code === Code.OpenBrace) {
       this.position++;
-      const content = this.readList(End.Group, depth + 1, font, style);
-      return isOperatorFragment(content) ? content : row(content);
+      return this.readGroup(depth + 1, font, style);
     }
     if (code === Code.Backslash) {
       const start = this.position;
@@ -8231,7 +8441,7 @@ class Parser {
     }
 
     let result = selected || EMPTY_ROW;
-    if (!isOperatorFragment(result) && topLevelElements(result).length > 1) result = row(result);
+    if (!isOperatorFragment(result) && topLevelCount(result) > 1) result = row(result);
     return result;
   }
 
@@ -11054,7 +11264,7 @@ function unwrapSingleRow(markup: string): string {
   let current = markup;
   while (current.startsWith("<mrow>") && current.endsWith("</mrow>")) {
     const inner = current.slice(6, -7);
-    if (topLevelElements(inner).length !== 1) break;
+    if (topLevelCount(inner) !== 1) break;
     current = inner;
   }
   return current;
@@ -11211,11 +11421,6 @@ function mergeNumberIntoScript(
 }
 
 type TextElement = { attributes: string; variant: string | undefined; content: string };
-
-const spaceNodeCharacters = new Set([
-  "\u200a", "\u2009", "\u2005", "\u2005\u200a",
-  "\u200a\u2063", "\u2009\u2063", "\u205f\u2063", "\u2005\u2063",
-]);
 
 function textElement(element: string): TextElement | undefined {
   const pattern = /^<mtext([^>]*)>([^<]*)<\/mtext>$/;
@@ -11382,9 +11587,9 @@ function mergeAdjacentNodes(
 }
 
 function isOperatorFragment(markup: string): boolean {
-  const elements = topLevelElements(markup);
-  return elements.length === 2 &&
-    /^<mo lspace="0" rspace="0\.166667em">\u2061<\/mo>$/.test(elements[1]!);
+  if (!markup.endsWith(FUNCTION_CALL)) return false;
+  const first = elementEnd(markup, 0);
+  return first > 0 && first === markup.length - FUNCTION_CALL.length;
 }
 
 function shortName(name: string): string {
