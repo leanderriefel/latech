@@ -2747,7 +2747,7 @@ const unknownCommands = new Set<string>();
 const otherCommands = new Map<string, Command>();
 
 // What a command before a macro says about the first pass, which stops at the macro.
-const enum Prefix { Other, Plain, Macro, Delimiter, Label }
+const enum Prefix { Other, Plain, Macro, Delimiter, Label, Break }
 const prefixKinds = lazySet<CommandKind>(() => [
   CommandKind.PlainFraction, CommandKind.Fraction, CommandKind.Sqrt, CommandKind.Accent, CommandKind.Font,
   CommandKind.Mathrm,
@@ -2766,7 +2766,7 @@ function learnCommand(name: string): Command | undefined {
     name, control: "\\" + name, atom, kind, shape: atom === undefined ? 0 : markupShape(markup(atom)),
     single: kind !== undefined && singleElementKinds.has(kind), run: RunCommand.None, rules: undefined,
     delimiter: delimiters["\\" + name],
-    prefix: atom !== undefined || (prefixKinds.has(kind!) && name !== "genfrac") ? Prefix.Plain :
+    prefix: name === "\\" ? Prefix.Break : atom !== undefined || (prefixKinds.has(kind!) && name !== "genfrac") ? Prefix.Plain :
       kind === CommandKind.Macro ? Prefix.Macro :
         kind === CommandKind.Left || kind === CommandKind.Right ? Prefix.Delimiter :
           kind === CommandKind.Text || kind === CommandKind.OperatorName ? Prefix.Label : Prefix.Other,
@@ -6819,6 +6819,13 @@ class Parser {
       }
       if (prefix === Prefix.Other) return false;
       delimiter = prefix === Prefix.Delimiter;
+      if (prefix === Prefix.Break) {
+        // A size may contain the macro, which the first pass rejects.
+        let next = i;
+        while (isSpace(source.charCodeAt(next))) next++;
+        code = source.charCodeAt(next);
+        if (code === Code.OpenBracket || code === Code.Star) return false;
+      }
       if (prefix === Prefix.Label) {
         if (code !== Code.OpenBrace) return false;
         while (code !== Code.CloseBrace) {
