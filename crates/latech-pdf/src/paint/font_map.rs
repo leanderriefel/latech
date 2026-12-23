@@ -4,7 +4,7 @@
 
 use super::{IndexedPdfResource, PdfResource};
 use latech_core::{BinaryInputSource, Type1Encoding, parse_type1_encoding};
-use std::{collections::HashMap, ops::Range, rc::Rc};
+use std::{io::BufRead as _, rc::Rc};
 
 const MAX_FILES: usize = 16;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -13,16 +13,17 @@ const MAX_RECORDS: usize = 262_144;
 const MAX_LINE_BYTES: usize = 65_535;
 const MAX_NAME_BYTES: usize = 1024;
 
-#[derive(Clone)]
-struct Location {
-    file: usize,
-    line: usize,
-    range: Range<usize>,
-}
-
-struct Indexed {
-    first: Location,
-    duplicate: Option<Box<Location>>,
+/// One indexed line. Offsets fit because a file is limited to 16 MiB.
+#[derive(Clone, Copy)]
+struct Record {
+    file: u32,
+    line: u32,
+    start: u32,
+    end: u32,
+    /// The font name, which can follow downloads and quoted code.
+    name: (u32, u32),
+    /// The next record with the same name, plus one.
+    duplicate: u32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -36,7 +37,9 @@ enum MapSource {
 pub(super) struct FontMaps {
     source: MapSource,
     files: Vec<BinaryInputSource>,
-    entries: HashMap<String, Indexed>,
+    entries: Vec<Record>,
+    /// Open-addressed positions in `entries`, plus one. Zero is empty.
+    slots: Vec<u32>,
     records: usize,
     bytes: usize,
 }
@@ -143,9 +146,14 @@ impl FontMaps {
         self.files.push(source);
         // TeX Live aggregate records average about 64 bytes. Bound the
         // initial reservation even for a map consisting entirely of comments.
-        self.entries.reserve((data.len() / 64).min(4096));
+        self.reserve((data.len() / 64).min(4096));
         let mut start = 0;
-        for (number, raw) in data.split_inclusive(|&byte| byte == b'\n').enumerate() {
+        let mut number = 0;
+        while start < data.len() {
+            number += 1;
+            let mut rest = &data[start..];
+            let length = rest.skip_until(b'\n').expect("in-memory map");
+            let raw = &data[start..start + length];
             let line = raw.strip_suffix(b"\n").unwrap_or(raw);
             let line = line.strip_suffix(b"\r").unwrap_or(line);
             if line
@@ -157,54 +165,111 @@ impl FontMaps {
                 if self.records > MAX_RECORDS {
                     return Err("dvips map record budget of 262144 exceeded".into());
                 }
-                // A raw name that is not UTF-8 cannot match a native font name.
-                // Preserve arbitrary bytes in unselected options and comments.
-                if let Ok(key) = std::str::from_utf8(key) {
-                    let location = Location {
-                        file,
-                        line: number + 1,
-                        range: start..start + line.len(),
-                    };
-                    self.entries
-                        .entry(key.to_owned())
-                        .and_modify(|entry| {
-                            entry
-                                .duplicate
-                                .get_or_insert_with(|| Box::new(location.clone()));
-                        })
-                        .or_insert(Indexed {
-                            first: location,
-                            duplicate: None,
-                        });
-                }
+                let name = key.as_ptr() as usize - data.as_ptr() as usize;
+                self.insert(Record {
+                    file: file as u32,
+                    line: number,
+                    start: start as u32,
+                    end: (start + line.len()) as u32,
+                    name: (name as u32, (name + key.len()) as u32),
+                    duplicate: 0,
+                });
             }
-            start += raw.len();
+            start += length;
         }
         Ok(())
     }
 
-    fn location(&self, location: &Location) -> String {
-        format!("{}:{}", self.files[location.file].path, location.line)
+    fn name(&self, record: &Record) -> &[u8] {
+        &self.files[record.file as usize].data[record.name.0 as usize..record.name.1 as usize]
+    }
+
+    /// Keep at least half of the slots empty.
+    fn reserve(&mut self, additional: usize) {
+        self.entries.reserve(additional);
+        let size = ((self.entries.len() + additional) * 2)
+            .next_power_of_two()
+            .max(16);
+        if size <= self.slots.len() {
+            return;
+        }
+        self.slots = vec![0; size];
+        for index in 0..self.entries.len() {
+            let slot = self.slot(self.name(&self.entries[index]));
+            // A duplicate stays reachable only through the first record.
+            if self.slots[slot] == 0 {
+                self.slots[slot] = index as u32 + 1;
+            }
+        }
+    }
+
+    /// The slot holding this name, or the empty slot where it belongs.
+    fn slot(&self, name: &[u8]) -> usize {
+        let mut hash = name.len() as u64;
+        for chunk in name.chunks(8) {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            hash = (hash.rotate_left(5) ^ u64::from_le_bytes(word))
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        }
+        let mask = self.slots.len() - 1;
+        let mut slot = (hash >> 32) as usize & mask;
+        while let Some(index) = self.slots[slot].checked_sub(1) {
+            if self.name(&self.entries[index as usize]) == name {
+                break;
+            }
+            slot = (slot + 1) & mask;
+        }
+        slot
+    }
+
+    fn insert(&mut self, record: Record) {
+        if (self.entries.len() + 1) * 2 > self.slots.len() {
+            self.reserve(self.entries.len() + 1);
+        }
+        let slot = self.slot(self.name(&record));
+        self.entries.push(record);
+        let added = self.entries.len() as u32;
+        if let Some(first) = self.slots[slot].checked_sub(1) {
+            let duplicate = &mut self.entries[first as usize].duplicate;
+            if *duplicate == 0 {
+                *duplicate = added;
+            }
+        } else {
+            self.slots[slot] = added;
+        }
+    }
+
+    fn find(&self, name: &str) -> Option<&Record> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let index = self.slots[self.slot(name.as_bytes())].checked_sub(1)?;
+        Some(&self.entries[index as usize])
+    }
+
+    fn location(&self, record: &Record) -> String {
+        format!("{}:{}", self.files[record.file as usize].path, record.line)
     }
 
     pub fn contains(&self, name: &str) -> bool {
-        self.entries.contains_key(name)
+        self.find(name).is_some()
     }
 
     pub fn select(&self, name: &str) -> Result<Option<MapBinding<'_>>, String> {
-        let Some(indexed) = self.entries.get(name) else {
+        let Some(indexed) = self.find(name) else {
             return Ok(None);
         };
-        if let Some(other) = &indexed.duplicate {
+        if let Some(other) = indexed.duplicate.checked_sub(1) {
             return Err(format!(
                 "ambiguous dvips map entry {name:?}: {} and {}",
-                self.location(&indexed.first),
-                self.location(other)
+                self.location(indexed),
+                self.location(&self.entries[other as usize])
             ));
         }
-        let source = &self.files[indexed.first.file];
-        let line = &source.data[indexed.first.range.clone()];
-        let context = self.location(&indexed.first);
+        let source = &self.files[indexed.file as usize];
+        let line = &source.data[indexed.start as usize..indexed.end as usize];
+        let context = self.location(indexed);
         parse(line, &context, self.source)
             .map(Some)
             .map_err(|error| format!("dvips map {context} ({name:?}): {error}"))
