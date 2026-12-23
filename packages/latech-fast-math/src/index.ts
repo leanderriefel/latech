@@ -1914,6 +1914,13 @@ function spaceText(width: number): string | undefined {
   return undefined;
 }
 
+// The style choices in the expansions of \pmod, \mod and \colon, with their mu widths.
+const builtinChoices: [string, number[]][] = [
+  ["{\\mkern18mu}{\\mkern8mu}{\\mkern8mu}{\\mkern8mu}", [18, 8, 8, 8]],
+  ["{\\mkern18mu}{\\mkern12mu}{\\mkern12mu}{\\mkern12mu}", [18, 12, 12, 12]],
+  ["{\\mkern-3mu}{\\mkern-3mu}{}{}", [-3, -3, 0, 0]],
+];
+
 const spaceMarkups = new Map<number, string>();
 
 function spaceMarkup(width: number): string {
@@ -2697,8 +2704,8 @@ function commandKind(name: string): CommandKind | undefined {
 }
 
 // How readPlainRun handles a command. It leaves the others to readListCore.
-const enum RunCommand { None, Symbol, Operator, Single, Fence, Measured, Label }
-type Command = { name: string; control: string; atom: Atom | undefined; kind: CommandKind | undefined; shape: number; single: boolean; run: RunCommand; rules: ControlRules | undefined };
+const enum RunCommand { None, Symbol, Operator, Single, Fence, Relax, Measured, Label }
+type Command = { name: string; control: string; atom: Atom | undefined; kind: CommandKind | undefined; shape: number; single: boolean; run: RunCommand; rules: ControlRules | undefined; delimiter: string | undefined };
 // Recognizes names already seen one letter at a time, so repeated commands are neither copied nor interned.
 // Letters have distinct low six bits. State 0 rejects every continuation and state 1 starts a name.
 const MAX_COMMAND_STATES = 1024;
@@ -2715,10 +2722,12 @@ function learnCommand(name: string): Command | undefined {
   const command: Command = {
     name, control: "\\" + name, atom, kind, shape: atom === undefined ? 0 : markupShape(markup(atom)),
     single: kind !== undefined && singleElementKinds.has(kind), run: RunCommand.None, rules: undefined,
+    delimiter: delimiters["\\" + name],
   };
   if (atom === undefined) {
     if (command.single) command.run = RunCommand.Single;
     else if (kind === CommandKind.Left) command.run = RunCommand.Fence;
+    else if (kind === CommandKind.Relax) command.run = RunCommand.Relax;
     else if (measuredKinds.has(kind!) && name !== "hbox") command.run = RunCommand.Measured;
     else if (kind === CommandKind.OperatorName) command.run = RunCommand.Label;
   } else if (isControlWordLetter(name.charCodeAt(0))) {
@@ -2747,12 +2756,12 @@ const singleElementKinds = lazySet<CommandKind>(() => [
   CommandKind.TextBox, CommandKind.Stack, CommandKind.DelimiterSize, CommandKind.HorizontalMark,
   CommandKind.Underline, CommandKind.Arrow, CommandKind.Accent, CommandKind.TextAccent,
   CommandKind.Field, CommandKind.Lap, CommandKind.Pmb, CommandKind.Vcenter,
-  CommandKind.RaiseBox, CommandKind.ReflectBox,
+  CommandKind.RaiseBox, CommandKind.ReflectBox, CommandKind.Kern,
 ]);
 // Kinds that return one atom whose shape depends on their arguments.
 const measuredKinds = lazySet<CommandKind>(() => [
-  CommandKind.Font, CommandKind.TextFont, CommandKind.Kern, CommandKind.Spacing, CommandKind.Phantom,
-  CommandKind.MathClass, CommandKind.MathOp, CommandKind.BinRel,
+  CommandKind.Font, CommandKind.TextFont, CommandKind.Spacing, CommandKind.Phantom,
+  CommandKind.MathClass, CommandKind.MathOp, CommandKind.BinRel, CommandKind.MathChoice,
 ]);
 const NEEDS_EXPANSION = Symbol();
 const MAX_EXPANSIONS = 4096;
@@ -3044,6 +3053,16 @@ class PositionMap {
     const result = new PositionMap();
     for (let i = 0; i < this.starts.length && this.starts[i]! < end; i++) {
       result.add(this.starts[i]!, this.starts[i]! + this.shifts[i]!);
+    }
+    return result;
+  }
+
+  // The part of the map that describes the text after `start`.
+  after(start: number): PositionMap {
+    const result = new PositionMap();
+    result.add(0, this.at(start));
+    for (let i = 0; i < this.starts.length; i++) {
+      if (this.starts[i]! > start) result.add(this.starts[i]! - start, this.starts[i]! + this.shifts[i]!);
     }
     return result;
   }
@@ -5233,7 +5252,7 @@ class MacroExpander {
     const { text, positions } = this.resolve(true);
     return {
       text, positions: positions!, expansions: this.expansions,
-      work: 8 * MAX_SOURCE_LENGTH - this.remaining, endsInWord: /\\[A-Za-z@]+$/.test(text),
+      work: 8 * MAX_SOURCE_LENGTH - this.remaining, endsInWord: ENDS_IN_WORD.test(text),
     };
   }
 
@@ -5565,6 +5584,7 @@ class MacroExpander {
 type DirectExpansion = {
   text: string; positions: PositionMap; expansions: number; work: number; endsInWord: boolean;
 };
+const ENDS_IN_WORD = /\\[A-Za-z@]+$/;
 const DIRECT_SCOPE_DEPTH = 8;
 const directExpansions = new Map<string, DirectExpansion | undefined>();
 const directSpacing = lazySet(() => [
@@ -5577,11 +5597,36 @@ function directExpansion(control: string): DirectExpansion | undefined {
   const cached = directExpansions.get(control);
   if (cached !== undefined || directExpansions.has(control)) return cached;
   const body = builtinMacroSources[control.slice(1)]!;
-  const known = directSpacing.has(control) || /^\\math(?:bb|rm)\{[A-Z]\}$/.test(body) ||
+  const known = directSpacing.has(control) || /^\\math(?:bb|rm|it)\{(?:[A-Za-z]|\\[A-Z][a-z]+)\}$/.test(body) ||
     (/^\\[A-Za-z]+$/.test(body) && rulesFor(body).inert);
   const direct = known ? new MacroExpander(control).expandDirectly() : undefined;
   directExpansions.set(control, direct);
   return direct;
+}
+
+// Built-in macros with one argument that they copy without looking at it.
+type DirectCall = { before: DirectExpansion; after: DirectExpansion; groups: number };
+const directCallNames = lazySet(() => ["\\pod", "\\pmod", "\\mod", "\\bra", "\\ket", "\\braket", "\\hspace"]);
+const directCalls = new Map<string, DirectCall>();
+const ARGUMENT_MARK = "\u00a7";
+const directDots = lazySet(() => ["\\dots", "\\cdots", "\\dotsb", "\\dotsm", "\\dotsc", "\\dotso"]);
+
+function directCall(control: string): DirectCall | undefined {
+  if (!directCallNames.has(control)) return undefined;
+  let call = directCalls.get(control);
+  if (call === undefined) {
+    const whole = new MacroExpander(control + "{" + ARGUMENT_MARK + "}").expandDirectly();
+    const cut = whole.text.indexOf(ARGUMENT_MARK);
+    const before = whole.text.slice(0, cut);
+    const after = whole.text.slice(cut + 1);
+    call = {
+      before: { ...whole, text: before, positions: whole.positions.before(cut), endsInWord: ENDS_IN_WORD.test(before) },
+      after: { ...whole, text: after, positions: whole.positions.after(cut + 1) },
+      groups: before.split("{").length - before.split("}").length,
+    };
+    directCalls.set(control, call);
+  }
+  return call;
 }
 
 type SourceRange = { start: number; end: number; args: SourceRange[] | undefined; size: number };
@@ -5619,7 +5664,7 @@ function dotsBefore(control: string, next: string): DirectExpansion | undefined 
   if (!direct.text.endsWith(next)) return undefined;
   const text = direct.text.slice(0, -next.length);
   const expansion = {
-    ...direct, text, positions: direct.positions.before(text.length), endsInWord: /\\[A-Za-z@]+$/.test(text),
+    ...direct, text, positions: direct.positions.before(text.length), endsInWord: ENDS_IN_WORD.test(text),
   };
   directExpansions.set(key, expansion);
   return expansion;
@@ -5670,6 +5715,7 @@ class SourceExpander {
   private readonly groups: GroupEnd[] = [];
   private lastHash = -1;
   private command: Command | undefined = undefined;
+  private argumentEnd = 0;
   // Number of open groups when the outermost text argument started, or zero in math.
   private textDepth = 0;
   private afterWord = false;
@@ -5904,8 +5950,15 @@ class SourceExpander {
           const rules = this.rules(control);
           if (!rules.inert) {
             if (rules.special || rules.builtIn !== undefined) {
+              if (this.textDepth === 0 && directCallNames.has(control)) {
+                if (from >= 0 && !this.emit(from, i)) return false;
+                from = -1;
+                i = this.callDirectly(control, i, next, range, level);
+                if (i < 0) return false;
+                continue;
+              }
               const direct = this.textDepth !== 0 ? undefined
-                : rules.special ? this.dotsExpansion(control, next, range, level) : directExpansion(control);
+                : directDots.has(control) ? this.dotsExpansion(control, next, range, level) : directExpansion(control);
               if (direct === undefined || (this.redefinesBuiltins && this.usesMacro(control))) return false;
               if (from >= 0 && !this.emit(from, i)) return false;
               from = -1;
@@ -6011,7 +6064,7 @@ class SourceExpander {
   // Dots depend on the token that follows them.
   private dotsExpansion(control: string, position: number, range: SourceRange, level: number): DirectExpansion | undefined {
     const { source } = this;
-    if ((control !== "\\dots" && control !== "\\cdots") || this.redefinesBuiltins) return undefined;
+    if (this.redefinesBuiltins) return undefined;
     // A digit stands for every token without influence on the dots.
     let next = "0";
     if (position >= range.end) {
@@ -6107,6 +6160,54 @@ class SourceExpander {
     return position;
   }
 
+  private callDirectly(control: string, start: number, position: number, range: SourceRange, level: number): number {
+    const { source, groups } = this;
+    if (this.redefinesBuiltins || (control === "\\hspace" && source.charCodeAt(position) === Code.Star)) return -1;
+    const { before, after, groups: opened } = directCall(control)!;
+    const replacesBars = specialMacroNames.has(control);
+    if (replacesBars && source.includes("|")) return -1;
+    position = this.skipSpaces(position, range.end);
+    if (position >= range.end) return -1;
+    const argument = this.argument(position, range);
+    if (argument === undefined || groups.length + opened >= 48) return -1;
+    this.expansions += before.expansions;
+    if (this.expansions > MAX_EXPANSIONS || !this.charge(before.work + argument.size * 4)) return -1;
+    this.positions?.append(before.positions, this.text.length, start);
+    this.text += before.text;
+    this.macroHead = false;
+    this.afterWord = before.endsInWord;
+    for (let i = 0; i < opened; i++) groups.push(GroupEnd.Brace);
+    position = this.argumentEnd;
+    if (!this.copy(argument, replacesBars ? level : level + 1)) return -1;
+    for (let i = 0; i < opened; i++) if (groups.pop() !== GroupEnd.Brace) return -1;
+    if (after.text === "") return position;
+    this.positions?.append(after.positions, this.text.length, start);
+    this.text += after.text;
+    this.macroHead = false;
+    this.afterWord = after.endsInWord;
+    return position;
+  }
+
+  // The argument at a position that is not a space. Its end goes to `argumentEnd`.
+  private argument(position: number, range: SourceRange): SourceRange | undefined {
+    const { source } = this;
+    const code = source.charCodeAt(position);
+    if (code === Code.OpenBrace) {
+      const close = sourceBraces[position]!;
+      this.argumentEnd = close + 1;
+      return this.range(position + 1, close, range.args);
+    }
+    if (code === Code.Backslash) {
+      const next = this.controlEnd(position, range.end);
+      if (next === 0) return undefined;
+      this.argumentEnd = isControlWordLetter(source.charCodeAt(position + 1)) ? this.skipSpaces(next, range.end) : next;
+      return this.range(position, next, undefined);
+    }
+    if (code === Code.CloseBrace || code === Code.Hash) return undefined;
+    this.argumentEnd = position + 1;
+    return this.range(position, position + 1, undefined);
+  }
+
   // Reads the arguments of a call and copies its body. Returns the position after the call, or -1.
   private call(macro: SourceMacro, position: number, range: SourceRange, level: number): number {
     if (++this.expansions > MAX_EXPANSIONS || level >= 40) return -1;
@@ -6126,20 +6227,11 @@ class SourceExpander {
           position = close + 1;
         } else if (code === Code.Hash) return -1;
         else args.push(macro.firstDefault);
-      } else if (code === Code.OpenBrace) {
-        const close = sourceBraces[position]!;
-        args.push(this.range(position + 1, close, range.args));
-        position = close + 1;
-      } else if (code === Code.Backslash) {
-        const next = this.controlEnd(position, end);
-        if (next === 0) return -1;
-        args.push(this.range(position, next, undefined));
-        position = isControlWordLetter(source.charCodeAt(position + 1)) ? this.skipSpaces(next, end) : next;
-      } else if (code === Code.CloseBrace || code === Code.Hash) {
-        return -1;
       } else {
-        args.push(this.range(position, position + 1, undefined));
-        position++;
+        const argument = this.argument(position, range);
+        if (argument === undefined) return -1;
+        args.push(argument);
+        position = this.argumentEnd;
       }
     }
     this.macroHead = true;
@@ -7143,6 +7235,16 @@ class Parser {
           itemShape = command.shape;
           if (preExpanded && isFragmentShape(itemShape)) break;
           item = command.atom!;
+        } else if (command.run === RunCommand.Relax) {
+          if (!(next > Code.Percent)) {
+            this.position = end;
+            next = this.skipSpace();
+            end = this.position;
+          }
+          if (isScript(next) || isUnicodeScript(next)) break;
+          position = end;
+          code = next;
+          continue;
         } else {
           this.position = end;
           item = this.readCommand(command, position, depth, "", style, AtomContext.List) as Atom;
@@ -8803,15 +8905,24 @@ class Parser {
     let code = source.charCodeAt(p);
     if (code === Code.Plus || code === Code.Minus) code = source.charCodeAt(++p);
     let digits = 0;
-    for (; isDigit(code); digits++) code = source.charCodeAt(++p);
+    let value = 0;
+    for (; isDigit(code); digits++) {
+      value = value * 10 + code - 48;
+      code = source.charCodeAt(++p);
+    }
+    const whole = code !== Code.Dot && digits < 10;
     if (code === Code.Dot) {
       code = source.charCodeAt(++p);
       for (; isDigit(code); digits++) code = source.charCodeAt(++p);
     }
     if (digits === 0) return undefined;
-    const unit = source.slice(p, p + 2);
-    if (lengthUnits[unit] === undefined && unit !== "mu") return undefined;
-    const number = Number(source.slice(start, p));
+    let unit = "mu";
+    if (source.charCodeAt(p + 1) === 109 && source.charCodeAt(p) === 101) unit = "em";
+    else if (source.charCodeAt(p + 1) !== 117 || source.charCodeAt(p) !== 109) {
+      unit = source.slice(p, p + 2);
+      if (lengthUnits[unit] === undefined) return undefined;
+    }
+    const number = !whole ? Number(source.slice(start, p)) : source.charCodeAt(start) === Code.Minus ? -value : value;
     p += 2;
     code = source.charCodeAt(p);
     while (isSpace(code) || code === TEXT_SPACE_MARKER_CODE) code = source.charCodeAt(++p);
@@ -9414,6 +9525,15 @@ class Parser {
     this.lastStyleChoice = this.position;
     const { source } = this;
     let position = this.position;
+    if (source.startsWith("{\\mkern", position)) {
+      for (const [text, widths] of builtinChoices) {
+        if (!source.startsWith(text, position)) continue;
+        this.checkDepth(depth + 1);
+        this.position = position + text.length;
+        const width = widths[style]!;
+        return width === 0 ? EMPTY_ROW : this.muSpaceMarkup(width, style);
+      }
+    }
     while (position < source.length && isSpace(source.charCodeAt(position))) position++;
     this.position = position;
     let selected = "";
@@ -9787,6 +9907,11 @@ class Parser {
     const start = this.position;
     if (code === End.Source) throw new ParseError("Expected a delimiter", start);
     this.position++;
+    if (code === Code.Backslash && allowed === delimiters) {
+      const known = this.readKnownCommand()?.delimiter;
+      if (known !== undefined) return known;
+      this.position = start + 1;
+    }
     const name = code === Code.Backslash ? "\\" + this.readControlName() : this.source[start]!;
     const delimiter = allowed[name];
     if (delimiter === undefined) throw new ParseError("Invalid delimiter " + shortName(name), start);
@@ -12303,8 +12428,21 @@ function setMarkupAttribute(attributes: string, name: string, value: string): st
   return match.test(attributes) ? attributes.replace(match, attribute) : attributes + attribute;
 }
 
-function mathClassMarkup(
-  name: string, body: string, forceNonCharacter = false, preExpanded = false,
+const mathClassMarkups = new Map<string, string>();
+
+function mathClassMarkup(name: string, body: string, forceNonCharacter: boolean, preExpanded: boolean): string {
+  if (body.length > 64) return buildMathClass(name, body, forceNonCharacter, preExpanded);
+  const key = name + (forceNonCharacter ? "!" : ":") + (preExpanded ? "!" : ":") + body;
+  let markup = mathClassMarkups.get(key);
+  if (markup === undefined) {
+    markup = buildMathClass(name, body, forceNonCharacter, preExpanded);
+    if (mathClassMarkups.size < 256) mathClassMarkups.set(key, markup);
+  }
+  return markup;
+}
+
+function buildMathClass(
+  name: string, body: string, forceNonCharacter: boolean, preExpanded: boolean,
 ): string {
   const className = name.slice(4);
   if (className === "inner") return "<mpadded>" + body + "</mpadded>";
