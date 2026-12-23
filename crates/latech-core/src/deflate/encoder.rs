@@ -9,13 +9,35 @@ const MIN_MATCH: usize = 4;
 const HEADER: [u8; 2] = [0x78, 0x01];
 
 pub(crate) fn encode_zlib(input: &[u8]) -> Vec<u8> {
-    encode(input, 1, 256)
+    let mut output = encode_blocks::<true>(input, 1, 256);
+    output.extend_from_slice(&adler32(input).to_be_bytes());
+    output
 }
 
 pub(crate) fn encode_zlib_level(input: &[u8], level: u8) -> Vec<u8> {
+    let mut output = encode_level_blocks::<true>(input, level);
+    output.extend_from_slice(&adler32(input).to_be_bytes());
+    output
+}
+
+/// Compress text followed by bytes known to be random, such as ciphertext.
+/// The random part goes straight into stored blocks without a match search.
+pub(crate) fn encode_zlib_with_random_tail(input: &[u8], text_len: usize, level: u8) -> Vec<u8> {
+    let (text, random) = input.split_at(text_len);
+    if random.is_empty() {
+        return encode_zlib_level(input, level);
+    }
+    let mut output = encode_level_blocks::<false>(text, level);
+    output.reserve_exact(random.len() + random.len().div_ceil(STORED_BLOCK) * 5 + 4);
+    push_stored::<true>(&mut output, random);
+    output.extend_from_slice(&adler32(input).to_be_bytes());
+    output
+}
+
+fn encode_level_blocks<const LAST: bool>(input: &[u8], level: u8) -> Vec<u8> {
     // Higher levels search more candidates in the same 32 KiB history window.
     let depth = [1, 2, 4, 8, 12, 16, 24, 32, 64][usize::from(level - 1)];
-    let mut output = encode(input, depth, 0);
+    let mut output = encode_blocks::<LAST>(input, depth, 0);
     output[1] = match level {
         1 => 0x01,
         2..=5 => 0x5e,
@@ -25,39 +47,41 @@ pub(crate) fn encode_zlib_level(input: &[u8], level: u8) -> Vec<u8> {
     output
 }
 
-fn encode(input: &[u8], depth: usize, minimum: usize) -> Vec<u8> {
+/// Write the header and blocks. Without `LAST` the output ends on a byte
+/// boundary with the stream still open.
+fn encode_blocks<const LAST: bool>(input: &[u8], depth: usize, minimum: usize) -> Vec<u8> {
     let stored_size = input.len() + input.len().max(1).div_ceil(STORED_BLOCK) * 5 + 6;
     let compressed = if (minimum..=u32::MAX as usize).contains(&input.len())
         && (input.len() <= 16 * 1024 || has_short_repeats(input))
     {
         if input.len() <= u16::MAX as usize && depth > 1 {
-            fixed_block::<true>(input, stored_size, depth)
+            fixed_block::<true, LAST>(input, stored_size, depth)
         } else {
-            fixed_block::<false>(input, stored_size, depth)
+            fixed_block::<false, LAST>(input, stored_size, depth)
         }
     } else {
         None
     };
-    let mut output = compressed.unwrap_or_else(|| stored_blocks(input, stored_size));
-    output.extend_from_slice(&adler32(input).to_be_bytes());
-    output
+    compressed.unwrap_or_else(|| {
+        let mut output = Vec::with_capacity(stored_size);
+        output.extend_from_slice(&HEADER);
+        push_stored::<LAST>(&mut output, input);
+        output
+    })
 }
 
-fn stored_blocks(input: &[u8], capacity: usize) -> Vec<u8> {
-    let mut output = Vec::with_capacity(capacity);
-    output.extend_from_slice(&HEADER);
+fn push_stored<const LAST: bool>(output: &mut Vec<u8>, input: &[u8]) {
     for start in (0..input.len().max(1)).step_by(STORED_BLOCK) {
         let end = (start + STORED_BLOCK).min(input.len());
         let length = (end - start) as u16;
-        output.push(u8::from(end == input.len()));
+        output.push(u8::from(LAST && end == input.len()));
         output.extend_from_slice(&length.to_le_bytes());
         output.extend_from_slice(&(!length).to_le_bytes());
         output.extend_from_slice(&input[start..end]);
     }
-    output
 }
 
-fn fixed_block<const FILTER: bool>(
+fn fixed_block<const FILTER: bool, const LAST: bool>(
     input: &[u8],
     stored_size: usize,
     depth: usize,
@@ -68,7 +92,7 @@ fn fixed_block<const FILTER: bool>(
         bits: 0,
     };
     writer.output.extend_from_slice(&HEADER);
-    writer.write(0b011, 3);
+    writer.write(0b010 | u16::from(LAST), 3);
 
     let mut matches = Matches::<FILTER>::new(input.len(), depth);
     let mut current = 0;
@@ -91,9 +115,16 @@ fn fixed_block<const FILTER: bool>(
         writer.symbol(usize::from(byte));
     }
     writer.symbol(END_OF_BLOCK);
+    if !LAST {
+        // An empty stored block pads to a byte boundary.
+        writer.write(0, 3);
+    }
     writer
         .output
         .extend_from_slice(&writer.pending.to_le_bytes()[..usize::from(writer.bits.div_ceil(8))]);
+    if !LAST {
+        writer.output.extend_from_slice(&[0, 0, 0xff, 0xff]);
+    }
     (writer.output.len() + 4 < stored_size).then_some(writer.output)
 }
 
@@ -348,6 +379,29 @@ mod tests {
                 35, 0, 142, 142, 55, 7
             ]
         );
+    }
+
+    #[test]
+    fn random_tails_follow_compressed_empty_and_stored_text() {
+        let random: Vec<u8> = (0..70_000_u32)
+            .map(|n| (n.wrapping_mul(0x9e37_79b1) >> 13) as u8)
+            .collect();
+        for text in [
+            &b"/dup 1 /A put\n".repeat(90)[..],
+            b"ab",
+            b"",
+            &random[..66_000],
+        ] {
+            for tail in [1, 7, 65_535, 65_536, 70_000] {
+                let input = [text, &random[..tail]].concat();
+                for level in [1, 9] {
+                    let encoded = encode_zlib_with_random_tail(&input, text.len(), level);
+                    let size = OutputSize::exact(input.len());
+                    assert_eq!(inflate_zlib(&encoded, size, false).unwrap(), input);
+                    assert!(encoded.len() <= input.len() + 40);
+                }
+            }
+        }
     }
 
     #[test]

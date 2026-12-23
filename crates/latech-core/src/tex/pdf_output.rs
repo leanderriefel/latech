@@ -54,6 +54,13 @@ impl PdfStreamCompression {
         self.validate()?;
         Ok((self.0 > 0).then(|| crate::deflate::encode_zlib_level(bytes, self.0 as u8)))
     }
+
+    /// Encode a Type 1 program whose encrypted section starts after its clear text.
+    pub fn encode_type1(self, bytes: &[u8], clear_len: usize) -> Result<Option<Vec<u8>>, String> {
+        self.validate()?;
+        Ok((self.0 > 0)
+            .then(|| crate::deflate::encode_zlib_with_random_tail(bytes, clear_len, self.0 as u8)))
+    }
 }
 
 #[derive(Clone)]

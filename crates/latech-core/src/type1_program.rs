@@ -5,8 +5,9 @@ use crate::font_outline::{
     Affine, GlyphContour, GlyphOutline, GlyphPoint, RasterBudget, RasterGlyph, RasterOptions,
     prepare_outline,
 };
-use std::collections::BTreeMap;
+use std::borrow::Cow;
 use std::fmt::Write;
+use std::ops::Range;
 
 const MAX_ENTRIES: usize = 65_536;
 const MAX_OPERATIONS: usize = 1_000_000;
@@ -55,25 +56,164 @@ impl Type1Outline {
     }
 }
 
-/// Decrypted charstrings, retained once rather than decrypting on each glyph.
-/// Parsing follows the restricted font organization in Adobe Type 1 chapter 10,
-/// not arbitrary executable PostScript. Glyph execution remains lazy.
+/// An index into one decrypted private section. Charstrings stay encrypted
+/// until a glyph needs them, so a program costs one buffer however many glyphs
+/// it defines. Parsing follows the restricted font organization in Adobe
+/// Type 1 chapter 10, not arbitrary executable PostScript.
 #[derive(Clone, Debug)]
 pub struct Type1Program {
-    glyphs: BTreeMap<String, Vec<u8>>,
-    subrs: Vec<Option<Vec<u8>>>,
+    /// The eexec section after its four random bytes.
+    private: Vec<u8>,
+    glyphs: GlyphTable,
+    subrs: Vec<Option<Entry>>,
+    layout: Layout,
+    len_iv: i32,
     matrix: [f64; 6],
     encoding: Type1Encoding,
     paint_type: u8,
 }
 
+/// Byte offsets into the private section. A definition runs from its name or
+/// `dup` to the next token, enclosing the payload.
+#[derive(Clone, Copy, Debug)]
+struct Entry {
+    start: u32,
+    data: u32,
+    data_end: u32,
+    end: u32,
+}
+
+impl Entry {
+    fn payload(self) -> Range<usize> {
+        self.data as usize..self.data_end as usize
+    }
+}
+
+/// The parts of the private section that a subset rewrites.
+#[derive(Clone, Debug, Default)]
+struct Layout {
+    lead: [u8; 4],
+    unique_id: Option<Range<usize>>,
+    subrs: Option<Section>,
+    glyphs: Section,
+    /// The binary read operator of the first subroutine.
+    read: Range<usize>,
+    /// The end of `closefile`.
+    end: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Section {
+    count: Range<usize>,
+    entries: Range<usize>,
+}
+
+/// Definitions in program order, found by name through open addressing.
+#[derive(Clone, Debug, Default)]
+struct GlyphTable {
+    entries: Vec<Glyph>,
+    slots: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Glyph {
+    name_end: u32,
+    entry: Entry,
+}
+
+impl Glyph {
+    /// The name after its slash.
+    fn name(self, private: &[u8]) -> &[u8] {
+        &private[self.entry.start as usize + 1..self.name_end as usize]
+    }
+}
+
+impl GlyphTable {
+    fn slot(&self, private: &[u8], name: &[u8]) -> Result<usize, usize> {
+        let mask = self.slots.len() - 1;
+        let hash = name.iter().fold(0x811c_9dc5_u32, |hash, &byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        });
+        let mut slot = (hash ^ (hash >> 15)) as usize & mask;
+        loop {
+            match self.slots[slot] {
+                0 => return Err(slot),
+                index if self.entries[index as usize - 1].name(private) == name => {
+                    return Ok(index as usize - 1);
+                }
+                _ => slot = (slot + 1) & mask,
+            }
+        }
+    }
+
+    /// Returns whether the name was new.
+    fn insert(&mut self, private: &[u8], glyph: Glyph) -> bool {
+        if (self.entries.len() + 1) * 2 > self.slots.len() {
+            self.slots = vec![0; (self.slots.len() * 2).max(256)];
+            for index in 0..self.entries.len() {
+                let slot = self.slot(private, self.entries[index].name(private));
+                self.slots[slot.unwrap_or_else(|vacant| vacant)] = index as u32 + 1;
+            }
+        }
+        let Err(slot) = self.slot(private, glyph.name(private)) else {
+            return false;
+        };
+        self.entries.push(glyph);
+        self.slots[slot] = self.entries.len() as u32;
+        true
+    }
+
+    fn find(&self, private: &[u8], name: &str) -> Option<usize> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        self.slot(private, name.as_bytes()).ok()
+    }
+}
+
+/// The definitions executed for a set of glyphs, including composite parts.
+#[derive(Clone, Debug)]
+pub struct Type1Usage {
+    glyphs: Vec<bool>,
+    subrs: Vec<bool>,
+}
+
+/// A program restricted to selected glyphs, laid out like `program_bytes`.
+/// Its trailer is empty, which PDF permits.
+#[derive(Clone, Debug)]
+pub struct Type1Subset {
+    pub bytes: Vec<u8>,
+    pub clear_len: usize,
+    /// `ABCDEF+Name`, as in the rewritten program.
+    pub postscript_name: String,
+}
+
+const MUL: u16 = 52845;
+const ADD: u16 = 22719;
+
+/// Append the ciphertext of these bytes, continuing from the given state.
+fn encrypt(output: &mut Vec<u8>, bytes: &[u8], mut state: u16) -> u16 {
+    output.extend(bytes.iter().map(|&byte| {
+        let cipher = byte ^ (state >> 8) as u8;
+        state = state
+            .wrapping_add(u16::from(cipher))
+            .wrapping_mul(MUL)
+            .wrapping_add(ADD);
+        cipher
+    }));
+    state
+}
+
 fn decrypt(bytes: &[u8], seed: u16, skip: usize) -> Result<Vec<u8>, String> {
-    const MUL: u16 = 52845;
-    const ADD: u16 = 22719;
+    let mut result = Vec::new();
+    decrypt_into(bytes, seed, skip, &mut result)?;
+    Ok(result)
+}
+
+fn decrypt_into(bytes: &[u8], seed: u16, skip: usize, result: &mut Vec<u8>) -> Result<(), String> {
     let (prefix, payload) = bytes
         .split_at_checked(skip)
         .ok_or("truncated Type 1 encrypted prefix")?;
-    let mut result = Vec::new();
     result
         .try_reserve_exact(payload.len())
         .map_err(|_| "unable to allocate decrypted Type 1 program")?;
@@ -102,7 +242,7 @@ fn decrypt(bytes: &[u8], seed: u16, skip: usize) -> Result<Vec<u8>, String> {
     if let [last] = tail {
         result.push(last ^ (state >> 8) as u8);
     }
-    Ok(result)
+    Ok(())
 }
 
 /// Streaming scanner: binary RD blocks never enter the PostScript tokenizer.
@@ -110,6 +250,8 @@ struct Reader<'a> {
     bytes: &'a [u8],
     pos: usize,
     tokens: usize,
+    /// The operator of the latest binary block.
+    last_read: Range<usize>,
 }
 impl<'a> Reader<'a> {
     fn charge_token(&mut self) -> Result<(), String> {
@@ -263,7 +405,16 @@ impl<'a> Reader<'a> {
             .and_then(|s| s.parse().ok())
             .ok_or_else(|| "Type 1 private literal integer required".into())
     }
-    fn binary(&mut self, length: i32, rd: &[Vec<u8>]) -> Result<&'a [u8], String> {
+    fn located_integer(&mut self) -> Result<(i32, Range<usize>), String> {
+        let value = self.integer()?;
+        let start = self.bytes[..self.pos]
+            .iter()
+            .rposition(|&byte| delimiter(byte))
+            .map_or(0, |at| at + 1);
+        Ok((value, start..self.pos))
+    }
+    /// Locate a charstring that is long enough to hold its random prefix.
+    fn binary(&mut self, length: i32, len_iv: i32, rd: &[Vec<u8>]) -> Result<Range<usize>, String> {
         let length = usize::try_from(length)
             .ok()
             .filter(|n| *n <= 65_535)
@@ -272,6 +423,7 @@ impl<'a> Reader<'a> {
         if !rd.iter().any(|name| token.word(name)) {
             return Err("unsupported Type 1 binary read procedure".into());
         }
+        self.last_read = self.pos - token.bytes.len()..self.pos;
         if !self.bytes.get(self.pos).is_some_and(|b| whitespace(*b)) {
             return Err("missing Type 1 RD delimiter".into());
         }
@@ -286,12 +438,15 @@ impl<'a> Reader<'a> {
             .pos
             .checked_add(length)
             .ok_or("Type 1 binary range overflow")?;
-        let data = self
-            .bytes
-            .get(self.pos..end)
-            .ok_or("truncated Type 1 binary charstring")?;
+        let start = self.pos;
+        if end > self.bytes.len() {
+            return Err("truncated Type 1 binary charstring".into());
+        }
+        if length < usize::try_from(len_iv).unwrap_or(0) {
+            return Err("truncated Type 1 encrypted prefix".into());
+        }
         self.pos = end;
-        Ok(data)
+        Ok(start..end)
     }
 
     fn finish_assignment(
@@ -329,15 +484,21 @@ impl<'a> Reader<'a> {
 
 impl Type1Program {
     pub(super) fn decode(font: &Type1Font) -> Result<Self, String> {
-        let bytes = decrypt(
+        let mut bytes = decrypt(
             &font.program[font.clear_len..font.clear_len + font.encrypted_len],
             55665,
-            4,
+            0,
         )?;
+        let mut layout = Layout::default();
+        layout
+            .lead
+            .copy_from_slice(bytes.get(..4).ok_or("truncated Type 1 encrypted prefix")?);
+        bytes.drain(..4);
         let mut r = Reader {
             bytes: &bytes,
             pos: 0,
             tokens: 0,
+            last_read: 0..0,
         };
         let mut subrs = None;
         let mut glyphs = None;
@@ -356,6 +517,7 @@ impl Type1Program {
             userdict = !private && token.word(b"userdict");
             if token.word(b"closefile") {
                 closed = true;
+                layout.end = r.pos;
                 break;
             }
             if token.word(b"hires") || (private && token.word(b"FontDirectory")) {
@@ -385,14 +547,19 @@ impl Type1Program {
                     if subrs.is_some() || glyphs.is_some() {
                         return Err("duplicate or reordered Type 1 Subrs array".into());
                     }
-                    let count = usize::try_from(r.integer()?)
+                    let (count, count_range) = r.located_integer()?;
+                    let count = usize::try_from(count)
                         .ok()
                         .filter(|n| *n <= MAX_ENTRIES)
                         .ok_or("Type 1 Subrs count limit exceeded")?;
                     r.word(b"array")?;
                     let mut entries = vec![None; count];
+                    let mut first = None;
+                    let mut end;
                     loop {
                         let next = r.required()?;
+                        let start = r.pos - next.bytes.len();
+                        end = start;
                         if !next.word(b"dup") {
                             r.finish_assignment(next, &nd, b"def")?;
                             break;
@@ -402,21 +569,35 @@ impl Type1Program {
                             .filter(|n| *n < count)
                             .ok_or("Type 1 Subrs index outside array")?;
                         let length = r.integer()?;
-                        let data = r.binary(length, &rd)?;
+                        let data = r.binary(length, len_iv, &rd)?;
                         if entries[index].is_some() {
                             return Err("duplicate Type 1 Subrs definition".into());
                         }
-                        entries[index] = Some(decode_charstring(data, len_iv)?);
+                        if first.is_none() {
+                            first = Some(start);
+                            layout.read = r.last_read.clone();
+                        }
                         let finish = r.required()?;
                         r.finish_assignment(finish, &np, b"put")?;
+                        entries[index] = Some(Entry {
+                            start: start as u32,
+                            data: data.start as u32,
+                            data_end: data.end as u32,
+                            end: r.pos as u32,
+                        });
                     }
+                    layout.subrs = Some(Section {
+                        count: count_range,
+                        entries: first.unwrap_or(end)..end,
+                    });
                     subrs = Some(entries);
                 }
                 b"/CharStrings" if private => {
                     if glyphs.is_some() {
                         return Err("duplicate Type 1 CharStrings dictionary".into());
                     }
-                    let capacity = usize::try_from(r.integer()?)
+                    let (capacity, count_range) = r.located_integer()?;
+                    let capacity = usize::try_from(capacity)
                         .ok()
                         .filter(|n| *n <= MAX_ENTRIES)
                         .ok_or("Type 1 CharStrings count limit exceeded")?;
@@ -427,9 +608,13 @@ impl Type1Program {
                     } else if !next.word(b"begin") {
                         return Err("unsupported Type 1 CharStrings dictionary construction".into());
                     }
-                    let mut entries = BTreeMap::new();
+                    let mut entries = GlyphTable::default();
+                    let mut first = None;
+                    let mut end;
                     loop {
                         let name = r.required()?;
+                        let start = r.pos - name.bytes.len();
+                        end = start;
                         if name.word(b"end") {
                             break;
                         }
@@ -437,21 +622,32 @@ impl Type1Program {
                         {
                             return Err("literal Type 1 glyph name required".into());
                         }
-                        let name = std::str::from_utf8(&name.bytes[1..]).unwrap().to_owned();
+                        first.get_or_insert(start);
+                        let name_end = r.pos as u32;
                         let length = r.integer()?;
-                        let data = decode_charstring(r.binary(length, &rd)?, len_iv)?;
+                        let data = r.binary(length, len_iv, &rd)?;
                         let finish = r.required()?;
                         r.finish_assignment(finish, &nd, b"def")?;
-                        if entries.insert(name, data).is_some() {
+                        let entry = Entry {
+                            start: start as u32,
+                            data: data.start as u32,
+                            data_end: data.end as u32,
+                            end: r.pos as u32,
+                        };
+                        if !entries.insert(&bytes, Glyph { name_end, entry }) {
                             return Err("duplicate Type 1 glyph definition".into());
                         }
-                        if entries.len() > capacity {
+                        if entries.entries.len() > capacity {
                             return Err(
                                 "Type 1 CharStrings count exceeds declared dictionary capacity"
                                     .into(),
                             );
                         }
                     }
+                    layout.glyphs = Section {
+                        count: count_range,
+                        entries: first.unwrap_or(end)..end,
+                    };
                     glyphs = Some(entries);
                 }
                 _ if private || user_assignment => {
@@ -460,6 +656,15 @@ impl Type1Program {
                     // a guessed conventional name. Custom executable readers fail.
                     let checkpoint = r.pos;
                     let look = r.required()?;
+                    if token.bytes == b"/UniqueID" && private {
+                        // `/UniqueID number def` is a definition a subset must drop.
+                        let start = checkpoint - token.bytes.len();
+                        let after = r.pos;
+                        if look.bytes.iter().all(u8::is_ascii_digit) && r.required()?.word(b"def") {
+                            layout.unique_id = Some(start..r.pos);
+                        }
+                        r.pos = after;
+                    }
                     if look.kind == Kind::String && look.bytes.starts_with(b"{") {
                         let body = tokenize(&look.bytes[1..look.bytes.len() - 1])?;
                         let words = body.iter().map(|t| t.bytes).collect::<Vec<_>>();
@@ -500,20 +705,33 @@ impl Type1Program {
             return Err("missing Type 1 encrypted closefile".into());
         }
         let glyphs = glyphs.ok_or("missing Type 1 CharStrings dictionary")?;
-        if !glyphs.contains_key(".notdef") {
+        if glyphs.find(&bytes, ".notdef").is_none() {
             return Err("Type 1 CharStrings lacks .notdef".into());
         }
         Ok(Self {
             glyphs,
             subrs: subrs.unwrap_or_default(),
+            layout,
+            len_iv,
+            private: bytes,
             matrix: font.font_matrix,
             encoding: font.encoding.clone(),
             paint_type: font.paint_type,
         })
     }
 
+    /// Glyph names in byte order.
     pub fn glyph_names(&self) -> impl ExactSizeIterator<Item = &str> {
-        self.glyphs.keys().map(String::as_str)
+        let mut names = self
+            .glyphs
+            .entries
+            .iter()
+            .map(|glyph| {
+                std::str::from_utf8(glyph.name(&self.private)).expect("checked ASCII glyph name")
+            })
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        names.into_iter()
     }
     pub fn font_matrix(&self) -> [f64; 6] {
         self.matrix
@@ -526,7 +744,122 @@ impl Type1Program {
     /// Hint and flex grid fitting is deferred; exact design curves are returned.
     pub fn outline(&self, name: &str) -> Result<Type1Outline, String> {
         let mut budget = MAX_OPERATIONS;
-        self.outline_inner(name, &mut Vec::new(), &mut budget)
+        self.outline_inner(name, &mut Vec::new(), &mut budget, None)
+    }
+
+    /// An empty selection for `outline_used` and `subset`.
+    pub fn usage(&self) -> Type1Usage {
+        Type1Usage {
+            glyphs: vec![false; self.glyphs.entries.len()],
+            subrs: vec![false; self.subrs.len()],
+        }
+    }
+
+    /// Decode one glyph and record every definition it executes.
+    pub fn outline_used(&self, name: &str, usage: &mut Type1Usage) -> Result<Type1Outline, String> {
+        let mut budget = MAX_OPERATIONS;
+        self.outline_inner(name, &mut Vec::new(), &mut budget, Some(usage))
+    }
+
+    /// Rewrite the font with only the recorded glyphs and subroutines. Kept
+    /// definitions are copied byte for byte, so their hinted shapes are unchanged.
+    pub fn subset(&self, font: &Type1Font, usage: &Type1Usage) -> Type1Subset {
+        let notdef = self.glyphs.find(&self.private, ".notdef");
+        let kept = |index: usize| usage.glyphs[index] || Some(index) == notdef;
+        let names = || {
+            self.glyphs
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|&(index, _)| kept(index))
+                .map(|(_, glyph)| glyph.name(&self.private))
+        };
+        let postscript_name = format!(
+            "{}+{}",
+            subset_tag(font.postscript_name.as_bytes(), names()),
+            font.postscript_name
+        );
+
+        let mut bytes = Vec::with_capacity(font.clear_len + 4096);
+        font.write_subset_clear(&postscript_name, &mut bytes, |name| {
+            self.glyphs.find(&self.private, name).is_some_and(kept)
+        });
+        let clear_len = bytes.len();
+
+        let mut plain = Vec::with_capacity(16 * 1024);
+        plain.extend_from_slice(&self.layout.lead);
+        let mut from = 0;
+        let mut copy_until = |plain: &mut Vec<u8>, end: usize, next: usize| {
+            match &self.layout.unique_id {
+                Some(id) if from <= id.start && id.end <= end => {
+                    plain.extend_from_slice(&self.private[from..id.start]);
+                    plain.extend_from_slice(&self.private[id.end..end]);
+                }
+                _ => plain.extend_from_slice(&self.private[from..end]),
+            }
+            from = next;
+        };
+        if let Some(section) = &self.layout.subrs {
+            // Every interpreter may call the four standard subroutines, for
+            // example 3 when it does not replace hints.
+            let used = |index: usize| index < 4 || usage.subrs[index];
+            let count = (0..self.subrs.len())
+                .rev()
+                .find(|&index| used(index) && self.subrs[index].is_some())
+                .map_or(0, |last| last + 1);
+            copy_until(&mut plain, section.count.start, section.count.end);
+            let _ = write!(AsciiWriter(&mut plain), "{count}");
+            copy_until(&mut plain, section.entries.start, section.entries.end);
+            let unused = self.return_charstring();
+            for (index, entry) in self.subrs[..count].iter().enumerate() {
+                let Some(entry) = *entry else { continue };
+                if used(index) {
+                    plain
+                        .extend_from_slice(&self.private[entry.start as usize..entry.end as usize]);
+                } else {
+                    // Readers can require a dense array, so keep the index.
+                    let _ = write!(AsciiWriter(&mut plain), "dup {index} {} ", unused.len());
+                    plain.extend_from_slice(&self.private[self.layout.read.clone()]);
+                    plain.push(b' ');
+                    plain.extend_from_slice(&unused);
+                    plain.extend_from_slice(
+                        &self.private[entry.data_end as usize..entry.end as usize],
+                    );
+                }
+                plain.push(b'\n');
+            }
+        }
+        let section = &self.layout.glyphs;
+        copy_until(&mut plain, section.count.start, section.count.end);
+        let _ = write!(AsciiWriter(&mut plain), "{}", names().count());
+        copy_until(&mut plain, section.entries.start, section.entries.end);
+        for (index, glyph) in self.glyphs.entries.iter().enumerate() {
+            if kept(index) {
+                let entry = glyph.entry;
+                plain.extend_from_slice(&self.private[entry.start as usize..entry.end as usize]);
+                plain.push(b'\n');
+            }
+        }
+        copy_until(&mut plain, self.layout.end, self.layout.end);
+        plain.push(b'\n');
+        bytes.reserve_exact(plain.len());
+        encrypt(&mut bytes, &plain, 55665);
+        Type1Subset {
+            bytes,
+            clear_len,
+            postscript_name,
+        }
+    }
+
+    fn return_charstring(&self) -> Vec<u8> {
+        const RETURN: u8 = 11;
+        if self.len_iv < 0 {
+            return vec![RETURN];
+        }
+        let mut result = Vec::new();
+        let state = encrypt(&mut result, &vec![0; self.len_iv as usize], 4330);
+        encrypt(&mut result, &[RETURN], state);
+        result
     }
 
     /// Unhinted native coverage, with FontMatrix applied at pixels_per_em.
@@ -636,16 +969,28 @@ impl Type1Program {
         name: &'a str,
         parents: &mut Vec<&'a str>,
         budget: &mut usize,
+        mut usage: Option<&mut Type1Usage>,
     ) -> Result<Type1Outline, String> {
         if parents.len() >= 32 || parents.contains(&name) {
             return Err("cyclic or excessively nested Type 1 seac glyph".into());
         }
-        let bytes = self
+        let index = self
             .glyphs
-            .get(name)
+            .find(&self.private, name)
             .ok_or_else(|| format!("missing Type 1 glyph {name}"))?;
+        if let Some(usage) = &mut usage {
+            usage.glyphs[index] = true;
+        }
+        let bytes = self.charstring(self.glyphs.entries[index].entry)?;
         let mut exec = Executor::new(self.paint_type, bytes.len());
-        exec.run(self, bytes, 0, budget, &mut Operands::default())?;
+        exec.run(
+            self,
+            &bytes,
+            0,
+            budget,
+            &mut Operands::default(),
+            usage.as_mut().map(|usage| &mut *usage.subrs),
+        )?;
         if !exec.ended {
             return Err("Type 1 glyph lacks endchar or seac".into());
         }
@@ -658,8 +1003,8 @@ impl Type1Program {
             let accent = standard_name(integer(achar, 255)? as u8)
                 .ok_or("undefined Type 1 seac accent StandardEncoding code")?;
             parents.push(name);
-            let base = self.outline_inner(base, parents, budget)?;
-            let accent = self.outline_inner(accent, parents, budget)?;
+            let base = self.outline_inner(base, parents, budget, usage.as_deref_mut())?;
+            let accent = self.outline_inner(accent, parents, budget, usage)?;
             parents.pop();
             exec.outline.commands = base.commands;
             let delta = [exec.outline.sidebearing[0] + adx - asb, ady];
@@ -670,6 +1015,42 @@ impl Type1Program {
         exec.outline.bounds = path_bounds(&exec.outline.commands);
         Ok(exec.outline)
     }
+
+    fn charstring(&self, entry: Entry) -> Result<Cow<'_, [u8]>, String> {
+        let data = &self.private[entry.payload()];
+        if self.len_iv < 0 {
+            Ok(Cow::Borrowed(data))
+        } else {
+            decrypt(data, 4330, self.len_iv as usize).map(Cow::Owned)
+        }
+    }
+}
+
+struct AsciiWriter<'a>(&'a mut Vec<u8>);
+
+impl Write for AsciiWriter<'_> {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.0.extend_from_slice(text.as_bytes());
+        Ok(())
+    }
+}
+
+/// Six letters that depend only on the font and its kept glyphs.
+fn subset_tag<'a>(font: &'a [u8], names: impl Iterator<Item = &'a [u8]>) -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for part in std::iter::once(font).chain(names) {
+        for &byte in part.iter().chain(b"/") {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    hash ^= hash >> 32;
+    (0..6)
+        .map(|_| {
+            let letter = char::from(b'A' + (hash % 26) as u8);
+            hash /= 26;
+            letter
+        })
+        .collect()
 }
 
 fn append_point(
@@ -730,14 +1111,6 @@ fn flatten_cubic(
     let f = mid(d, e);
     flatten_cubic(points, [p[0], a, d, f], depth + 1, budget)?;
     flatten_cubic(points, [f, e, c, p[3]], depth + 1, budget)
-}
-
-fn decode_charstring(data: &[u8], len_iv: i32) -> Result<Vec<u8>, String> {
-    if len_iv == -1 {
-        Ok(data.to_vec())
-    } else {
-        decrypt(data, 4330, len_iv as usize)
-    }
 }
 
 fn integer(value: f64, max: usize) -> Result<usize, String> {
@@ -930,6 +1303,7 @@ impl Executor {
         depth: usize,
         budget: &mut usize,
         stack: &mut Operands,
+        mut used: Option<&mut [bool]>,
     ) -> Result<(), String> {
         if depth >= 32 {
             return Err("Type 1 subroutine nesting limit exceeded".into());
@@ -1054,9 +1428,14 @@ impl Executor {
                     let code = font
                         .subrs
                         .get(index)
-                        .and_then(Option::as_ref)
+                        .copied()
+                        .flatten()
                         .ok_or("missing Type 1 subroutine")?;
-                    self.run(font, code, depth + 1, budget, stack)?;
+                    if let Some(used) = &mut used {
+                        used[index] = true;
+                    }
+                    let code = font.charstring(code)?;
+                    self.run(font, &code, depth + 1, budget, stack, used.as_deref_mut())?;
                     if self.ended {
                         return Ok(());
                     }

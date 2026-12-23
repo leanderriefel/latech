@@ -1,5 +1,5 @@
 mod encoder;
-pub(crate) use encoder::{encode_zlib, encode_zlib_level};
+pub(crate) use encoder::{encode_zlib, encode_zlib_level, encode_zlib_with_random_tail};
 
 use std::sync::OnceLock;
 

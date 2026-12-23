@@ -119,7 +119,9 @@ pub use tfm::{
 pub use variation::{VariationAxis, VariationInstance};
 
 pub const BUNDLED_FONT: &[u8] = include_bytes!("../../../assets/fonts/LibertinusSerif-Regular.ttf");
-pub use type1::{Type1Encoding, Type1Font, Type1Outline, Type1PathCommand, Type1Program};
+pub use type1::{
+    Type1Encoding, Type1Font, Type1Outline, Type1PathCommand, Type1Program, Type1Subset, Type1Usage,
+};
 
 /// Native mathematical command names. Glyph availability still depends on the font.
 pub fn math_commands() -> impl Iterator<Item = &'static str> {

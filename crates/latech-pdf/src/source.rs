@@ -13,9 +13,9 @@ use crate::source_objects::{Dictionaries, NumberedObjects};
 use latech_core::pdf_objects::PdfEntries;
 use latech_core::{
     DEFAULT_PDF_ORIGIN_SP, Magnification, Origin, PdfGraphicsOperation, PdfInterwordSpaces,
-    PdfLiteralMode, PdfLiteralOp, PdfObjectCompression, PdfStreamCompression, ScaledTfm,
-    ShippedForm, ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage, SourceImage,
-    Type1Font, Type1Program,
+    PdfLiteralMode, PdfLiteralOp, PdfObjectCompression, ScaledTfm, ShippedForm,
+    ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage, SourceImage, Type1Font,
+    Type1Program, Type1Usage,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -571,28 +571,9 @@ struct PreparedType1<'a> {
     face: &'a Type1Font,
     widths: Vec<f64>,
     vertical_advances: Vec<f64>,
-    bbox: [f64; 4],
-    cap_height: Option<f64>,
-    file_id: u32,
     descriptor_id: u32,
-    stream: Option<ProgramStream<'a>>,
-}
-
-enum ProgramStream<'a> {
-    Raw(&'a [u8]),
-    Compressed(Vec<u8>),
-}
-
-impl ProgramStream<'_> {
-    fn compress(&mut self, compression: PdfStreamCompression) -> bool {
-        if let Self::Raw(bytes) = self
-            && let Ok(Some(encoded)) = compression.encode(bytes)
-        {
-            *self = Self::Compressed(encoded);
-            return true;
-        }
-        false
-    }
+    /// Whether this font is the first to use its program, and so writes it.
+    embeds: bool,
 }
 
 impl PreparedFont<'_> {
@@ -617,6 +598,10 @@ impl PreparedFont<'_> {
 
 struct CachedProgram<'a> {
     program: Type1Program,
+    /// Definitions that any font sharing this program paints.
+    usage: Type1Usage,
+    /// The subset's name once it is written.
+    name: String,
     widths: BTreeMap<&'a str, [f64; 2]>,
     bbox: [f64; 4],
     cap_height: Option<f64>,
@@ -1171,7 +1156,6 @@ fn render_cached(
     pdf.object(2, &tree);
     rasters.write(&mut pdf)?;
     forms.write(&mut pdf, settings.objects.pdftex_compatibility())?;
-    compress_programs(&mut prepared, pdf.final_compression);
     for (id, font) in &mut prepared {
         let metrics = if matches!(font.program, FontProgram::Type1(_))
             && let Some(fonts) = native
@@ -1186,7 +1170,7 @@ fn render_cached(
         } else {
             None
         };
-        embed_font(&mut pdf, font, metrics.as_ref(), &objects)?;
+        embed_font(&mut pdf, font, metrics.as_ref(), &objects, &mut programs)?;
     }
     if let Some(ids) = space_font {
         embed_space_font(&mut pdf, ids)?;
@@ -2054,6 +2038,8 @@ fn prepare_type1<'a, 'key>(
         programs.insert(
             identity,
             CachedProgram {
+                usage: program.usage(),
+                name: String::new(),
                 program,
                 widths: BTreeMap::new(),
                 bbox,
@@ -2072,7 +2058,7 @@ fn prepare_type1<'a, 'key>(
         } else {
             let glyph = cached
                 .program
-                .outline(key.name)
+                .outline_used(key.name, &mut cached.usage)
                 .map_err(|error| format!("source font {id} glyph /{}: {error}", key.name))?;
             let width = [
                 (matrix[0] * glyph.advance[0] + matrix[2] * glyph.advance[1]) * 1000.0,
@@ -2097,11 +2083,8 @@ fn prepare_type1<'a, 'key>(
         face,
         widths,
         vertical_advances,
-        bbox: cached.bbox,
-        cap_height: cached.cap_height,
-        file_id: cached.file_id,
         descriptor_id: cached.descriptor_id,
-        stream: write_program.then(|| ProgramStream::Raw(face.program_bytes())),
+        embeds: write_program,
     })
 }
 
@@ -2132,73 +2115,20 @@ fn transformed_bbox(bbox: [f64; 4], matrix: [f64; 6]) -> Result<[f64; 4], String
     Ok(result)
 }
 
-fn compress_programs(
-    fonts: &mut BTreeMap<u16, PreparedFont<'_>>,
-    compression: PdfStreamCompression,
-) {
-    const MIN_STREAMS: usize = 8;
-    const MIN_BYTES: usize = 256 * 1024;
-    const MAX_BYTES: usize = 2 * 1024 * 1024;
-    const MAX_STREAMS: usize = 64;
-
-    if cfg!(target_family = "wasm") || fonts.len() < MIN_STREAMS {
-        return;
-    }
-    let mut jobs = Vec::new();
-    let mut bytes = 0;
-    for font in fonts.values_mut() {
-        let FontProgram::Type1(program) = &mut font.program else {
-            continue;
-        };
-        let Some(stream) = &mut program.stream else {
-            continue;
-        };
-        let len = program.face.program_bytes().len();
-        if len > MAX_BYTES - bytes || jobs.len() == MAX_STREAMS {
-            break;
-        }
-        bytes += len;
-        jobs.push(stream);
-    }
-    if jobs.len() < MIN_STREAMS || bytes < MIN_BYTES {
-        return;
-    }
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
-    #[cfg(test)]
-    let workers = font_tests::WORKERS.get().unwrap_or(workers);
-    if workers == 1 || !jobs[0].compress(compression) {
-        return;
-    }
-    let encode = |chunk: &mut [&mut ProgramStream<'_>]| {
-        for stream in chunk {
-            stream.compress(compression);
-        }
-    };
-    std::thread::scope(|scope| {
-        let chunk_size = (jobs.len() - 1).div_ceil(workers);
-        let mut chunks = jobs[1..].chunks_mut(chunk_size);
-        let local = chunks.next().unwrap();
-        for chunk in chunks {
-            #[cfg(test)]
-            if let Some(n) = font_tests::REFUSED.get() {
-                font_tests::REFUSED.set(Some(n + 1));
-                continue;
-            }
-            // Unstarted chunks stay raw. The ordered writer handles them inline.
-            let _ = std::thread::Builder::new().spawn_scoped(scope, move || encode(chunk));
-        }
-        encode(local);
-    });
-}
-
 fn embed_font(
     pdf: &mut Pdf,
     font: &mut PreparedFont<'_>,
     metrics: Option<&ScaledTfm>,
     objects: &NumberedObjects<'_>,
+    programs: &mut BTreeMap<usize, CachedProgram<'_>>,
 ) -> Result<(), String> {
     let entries = match &mut font.program {
-        FontProgram::Type1(face) => embed_type1(pdf, face, metrics)?,
+        FontProgram::Type1(face) => {
+            let program = programs
+                .get_mut(&(std::ptr::from_ref(face.face) as usize))
+                .expect("prepared font program");
+            embed_type1(pdf, face, metrics, program)?
+        }
         FontProgram::Bitmap(bitmap) => bitmap.write(pdf, font.attributes)?,
     };
     for (bank, ((font_id, unicode_id), keys)) in
@@ -2296,33 +2226,30 @@ fn embed_space_font(pdf: &mut Pdf, [id, glyph, cmap]: [u32; 3]) -> Result<(), St
 
 fn embed_type1(
     pdf: &mut Pdf,
-    font: &mut PreparedType1<'_>,
+    font: &PreparedType1<'_>,
     metrics: Option<&ScaledTfm>,
+    program: &mut CachedProgram<'_>,
 ) -> Result<String, String> {
     let face = font.face;
-    let name = pdf_name(face.postscript_name());
-    if let Some(stream) = font.stream.take() {
+    if font.embeds {
+        let subset = program.program.subset(face, &program.usage);
+        program.name = pdf_name(&subset.postscript_name);
+        let name = &program.name;
         let mut entries = Vec::new();
         put!(
             entries,
-            " /Length2 {} /Length3 {}",
-            face.encrypted_len(),
-            face.trailer_len()
+            " /Length2 {} /Length3 0",
+            subset.bytes.len() - subset.clear_len
         );
-        let length1 = Some(face.clear_len());
-        match stream {
-            ProgramStream::Raw(bytes) => {
-                pdf.generated_stream(
-                    font.file_id,
-                    bytes,
-                    length1,
-                    &entries,
-                    pdf.final_compression,
-                )?;
+        let length1 = Some(subset.clear_len);
+        match pdf
+            .final_compression
+            .encode_type1(&subset.bytes, subset.clear_len)?
+        {
+            Some(encoded) => {
+                pdf.compressed_stream(program.file_id, &encoded, length1, &entries);
             }
-            ProgramStream::Compressed(encoded) => {
-                pdf.compressed_stream(font.file_id, &encoded, length1, &entries);
-            }
+            None => pdf.stream_with_entries(program.file_id, &subset.bytes, length1, &entries),
         }
         let italic = face.italic_angle().unwrap_or(0.0);
         if !italic.is_finite() {
@@ -2336,7 +2263,7 @@ fn embed_type1(
             descriptor,
             "<< /Type /FontDescriptor /FontName /{name} /Flags {flags} /FontBBox ["
         );
-        for (index, value) in font.bbox.into_iter().enumerate() {
+        for (index, value) in program.bbox.into_iter().enumerate() {
             if index != 0 {
                 descriptor.push(b' ');
             }
@@ -2361,12 +2288,12 @@ fn embed_type1(
             Some(height(b'H') as f64)
         } else {
             descriptor.extend_from_slice(b" /Ascent ");
-            push_fixed::<8>(&mut descriptor, font.bbox[3]);
+            push_fixed::<8>(&mut descriptor, program.bbox[3]);
             descriptor.extend_from_slice(b" /Descent ");
-            push_fixed::<8>(&mut descriptor, font.bbox[1]);
-            font.cap_height
+            push_fixed::<8>(&mut descriptor, program.bbox[1]);
+            program.cap_height
         };
-        put!(descriptor, " /StemV 0 /FontFile {} 0 R", font.file_id);
+        put!(descriptor, " /StemV 0 /FontFile {} 0 R", program.file_id);
         if let Some(height) = cap_height {
             descriptor.extend_from_slice(b" /CapHeight ");
             push_fixed::<8>(&mut descriptor, height);
@@ -2374,7 +2301,7 @@ fn embed_type1(
         descriptor.extend_from_slice(b" >>\n");
         pdf.object(font.descriptor_id, &descriptor);
     }
-    Ok(format!("/Subtype /Type1 /BaseFont /{name}"))
+    Ok(format!("/Subtype /Type1 /BaseFont /{}", program.name))
 }
 
 fn unicode_cmap(keys: &[GlyphKey<'_>], source_codes: bool) -> Vec<u8> {
@@ -2965,11 +2892,6 @@ mod font_tests {
     use super::*;
     use latech_core::{MemoryFiles, TexEngine};
 
-    thread_local! {
-        pub(super) static WORKERS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-        pub(super) static REFUSED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-    }
-
     const CMR: &[u8] = include_bytes!("../../../conformance/fixtures/type1/cmr10.pfb");
 
     fn test_files() -> MemoryFiles {
@@ -3296,60 +3218,47 @@ mod font_tests {
     }
 
     #[test]
-    fn mixed_font_streams_match_serial_bytes_when_workers_are_unavailable() {
-        let distinct = (0..9)
-            .map(|i| {
-                let mut bytes = CMR.to_vec();
-                let title = bytes.windows(8).position(|w| w == b"%%Title:").unwrap();
-                bytes[title + 9] = b'A' + i;
-                Type1Font::parse_pfb(&bytes).unwrap()
-            })
-            .collect::<Vec<_>>();
-        let mut faces = distinct.iter().collect::<Vec<_>>();
-        faces.insert(1, &distinct[0]);
-        faces.push(&distinct[4]);
-        for level in [1, 6, 9] {
-            WORKERS.set(Some(1));
-            let serial = render_at_level(&faces, "A", level).unwrap();
-            assert_eq!(
-                serial.windows(8).filter(|w| *w == b"/Length2").count(),
-                distinct.len()
-            );
-            WORKERS.set(Some(4));
-            assert_eq!(serial, render_at_level(&faces, "A", level).unwrap());
-            REFUSED.set(Some(0));
-            assert_eq!(serial, render_at_level(&faces, "A", level).unwrap());
-            assert!(REFUSED.take().unwrap() > 0);
+    fn embedded_subset_keeps_exact_outlines_and_drops_unpainted_glyphs() {
+        let font = Type1Font::parse_pfb(CMR).unwrap();
+        let pdf = render(&[&font], "Aacute").unwrap_err();
+        assert!(pdf.contains("missing Type 1 glyph Aacute"));
+        let pdf = render(&[&font], "A").unwrap();
+        let after = |key: &[u8]| {
+            let at = pdf.windows(key.len()).position(|w| w == key).unwrap() + key.len();
+            let end = pdf[at..].iter().position(|b| !b.is_ascii_digit()).unwrap();
+            let number = std::str::from_utf8(&pdf[at..at + end]).unwrap();
+            number.parse::<usize>().unwrap()
+        };
+        let [clear, encrypted] = [after(b"/Length1 "), after(b"/Length2 ")];
+        let start = pdf.windows(4).position(|w| w == b"%!PS").unwrap();
+        let mut pfb = Vec::new();
+        for (kind, range) in [
+            (1, start..start + clear),
+            (2, start + clear..start + clear + encrypted),
+        ] {
+            pfb.extend([0x80, kind]);
+            pfb.extend((range.len() as u32).to_le_bytes());
+            pfb.extend_from_slice(&pdf[range]);
         }
-        WORKERS.set(None);
-    }
-
-    #[test]
-    fn programs_past_the_batch_budget_still_embed_in_order() {
-        let distinct = vec![Type1Font::parse_pfb(CMR).unwrap(); 65];
-        let faces = distinct.iter().collect::<Vec<_>>();
-        WORKERS.set(Some(1));
-        let serial = render_at_level(&faces, "A", 9).unwrap();
-        WORKERS.set(Some(4));
-        assert_eq!(serial, render_at_level(&faces, "A", 9).unwrap());
-        WORKERS.set(None);
+        pfb.extend(b"\x80\x01\x0c\0\0\0cleartomark\n\x80\x03");
+        let subset = Type1Font::parse_pfb(&pfb).unwrap();
+        let name = subset.postscript_name();
+        assert!(name.ends_with("+CMR10") && name[..6].bytes().all(|b| b.is_ascii_uppercase()));
         assert_eq!(
-            serial.windows(8).filter(|w| *w == b"/Length2").count(),
-            distinct.len()
+            pdf.windows(name.len())
+                .filter(|w| *w == name.as_bytes())
+                .count(),
+            3
         );
-    }
-
-    #[test]
-    fn small_shared_and_uncompressed_fonts_do_not_start_workers() {
-        let distinct = vec![Type1Font::parse_pfb(CMR).unwrap(); 9];
-        let faces = distinct.iter().collect::<Vec<_>>();
-        WORKERS.set(Some(4));
-        REFUSED.set(Some(0));
-        render_at_level(&faces[..6], "A", 9).unwrap();
-        render_at_level(&[&distinct[0]; 12], "A", 9).unwrap();
-        render_at_level(&faces, "A", 0).unwrap();
-        assert_eq!(REFUSED.take(), Some(0));
-        WORKERS.set(None);
+        assert_eq!(subset.encoding().glyph_name(b'A'), Some("A"));
+        assert_eq!(subset.encoding().glyph_name(b'B'), Some(".notdef"));
+        let [full, subset] = [&font, &subset].map(|f| f.decode_program().unwrap());
+        assert_eq!(subset.glyph_names().collect::<Vec<_>>(), [".notdef", "A"]);
+        for name in [".notdef", "A"] {
+            let [full, subset] = [&full, &subset].map(|p| p.outline(name).unwrap());
+            assert_eq!(full.commands, subset.commands);
+            assert_eq!(full.advance, subset.advance);
+        }
     }
 
     #[test]
@@ -3392,13 +3301,10 @@ mod font_tests {
         let mut next = 7;
         let mut bind = |id, face: &Type1Font, decoded| {
             prepare_type1(id, face, &[], &mut programs, decoded, &mut next, &mut bytes)
-                .map(|p| (p.file_id, p.descriptor_id, p.stream.is_some()))
+                .map(|p| (p.descriptor_id, p.embeds))
         };
-        assert_eq!(
-            bind(1, &font, Some(font.decode_program())),
-            Ok((7, 8, true))
-        );
-        assert_eq!(bind(2, &font, None), Ok((7, 8, false)));
+        assert_eq!(bind(1, &font, Some(font.decode_program())), Ok((8, true)));
+        assert_eq!(bind(2, &font, None), Ok((8, false)));
         assert_eq!(
             bind(3, &font.clone(), Some(Err("malformed program".into()))).unwrap_err(),
             "source PDF embedded font programs exceed 256 MiB"

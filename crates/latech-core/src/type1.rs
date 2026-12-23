@@ -15,7 +15,7 @@ const MAX_NESTING: usize = 64;
 
 #[path = "type1_program.rs"]
 mod program;
-pub use program::{Type1Outline, Type1PathCommand, Type1Program};
+pub use program::{Type1Outline, Type1PathCommand, Type1Program, Type1Subset, Type1Usage};
 
 /// The encoding declared by the font program, before any PDF reencoding.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +67,17 @@ pub struct Type1Font {
     paint_type: u8,
     italic_angle: Option<f64>,
     is_fixed_pitch: Option<bool>,
+    rewrites: Rewrites,
+}
+
+/// Clear-text ranges that a subset replaces or removes.
+#[derive(Clone, Debug, Default)]
+struct Rewrites {
+    /// The literal font name after its slash.
+    name: std::ops::Range<usize>,
+    unique_id: Option<std::ops::Range<usize>>,
+    /// Each `dup code /name put` of a custom encoding.
+    encoding: Vec<(u8, std::ops::Range<usize>)>,
 }
 
 impl Type1Font {
@@ -162,7 +173,51 @@ impl Type1Font {
             paint_type: metadata.paint_type.ok_or("missing Type 1 /PaintType")?,
             italic_angle: metadata.italic_angle,
             is_fixed_pitch: metadata.is_fixed_pitch,
+            rewrites: metadata.rewrites,
         })
+    }
+
+    /// Write the clear text under a new name, declaring codes only for kept glyphs.
+    fn write_subset_clear(
+        &self,
+        postscript_name: &str,
+        output: &mut Vec<u8>,
+        kept: impl Fn(&str) -> bool,
+    ) {
+        let clear = &self.program[..self.clear_len];
+        let removed = self
+            .rewrites
+            .encoding
+            .iter()
+            .filter(|(code, _)| {
+                self.encoding
+                    .custom_glyph_name(*code)
+                    .is_none_or(|name| !kept(name))
+            })
+            .map(|(_, range)| (range.clone(), ""))
+            .chain(
+                self.rewrites
+                    .unique_id
+                    .iter()
+                    .map(|range| (range.clone(), "")),
+            );
+        let mut edits = removed.collect::<Vec<_>>();
+        edits.push((self.rewrites.name.clone(), postscript_name));
+        edits.sort_unstable_by_key(|(range, _)| range.start);
+        let mut from = 0;
+        for (range, text) in edits {
+            output.extend_from_slice(&clear[from..range.start]);
+            output.extend_from_slice(text.as_bytes());
+            from = range.end;
+            // A removed line also gives up its line ending.
+            if text.is_empty() && output.last().is_none_or(|&byte| whitespace(byte)) {
+                from += clear[from..]
+                    .iter()
+                    .take_while(|&&byte| whitespace(byte))
+                    .count();
+            }
+        }
+        output.extend_from_slice(&clear[from..]);
     }
 
     /// Concatenated clear, encrypted and trailer bytes, with PFB headers removed.
@@ -417,6 +472,7 @@ struct Metadata {
     paint_type: Option<u8>,
     italic_angle: Option<f64>,
     is_fixed_pitch: Option<bool>,
+    rewrites: Rewrites,
 }
 
 impl Metadata {
@@ -433,6 +489,8 @@ impl Metadata {
             return Err("Type 1 clear text must end with currentfile eexec and a delimiter".into());
         }
         let mut result = Self::default();
+        // Tokens borrow from the clear text, so their addresses give their offsets.
+        let offset = |bytes: &[u8]| bytes.as_ptr() as usize - clear.as_ptr() as usize;
         let mut composite_depth = 0usize;
         let mut dictionary_depth = 0usize;
         let mut font_info_begin = None;
@@ -499,7 +557,10 @@ impl Metadata {
                 }
                 b"/FontName" if font_level => {
                     let value = take(&tokens, &mut pos)?;
-                    let value = literal_name(value)?.to_owned();
+                    let name = literal_name(value)?;
+                    let start = offset(name.as_bytes());
+                    result.rewrites.name = start..start + name.len();
+                    let value = name.to_owned();
                     definition_end(&tokens, &mut pos)?;
                     set_once(&mut result.name, value, "FontName")?;
                 }
@@ -537,8 +598,33 @@ impl Metadata {
                     set_once(&mut result.paint_type, value as u8, "PaintType")?;
                 }
                 b"/Encoding" if font_level => {
+                    let start = pos;
                     let encoding = parse_encoding(&tokens, &mut pos)?;
+                    if matches!(encoding, Type1Encoding::Custom(_)) {
+                        // The parser accepted only complete assignments outside
+                        // the initializer.
+                        for entry in tokens[start..pos].windows(4) {
+                            if entry[0].word(b"dup")
+                                && entry[3].word(b"put")
+                                && let Ok(code) = integer(entry[1])
+                            {
+                                result.rewrites.encoding.push((
+                                    code as u8,
+                                    offset(entry[0].bytes)..offset(entry[3].bytes) + 3,
+                                ));
+                            }
+                        }
+                    }
                     set_once(&mut result.encoding, encoding, "Encoding")?;
+                }
+                b"/UniqueID" if font_level => {
+                    if let [value, end, ..] = tokens[pos..]
+                        && value.bytes.iter().all(u8::is_ascii_digit)
+                        && end.word(b"def")
+                    {
+                        result.rewrites.unique_id =
+                            Some(offset(token.bytes)..offset(end.bytes) + 3);
+                    }
                 }
                 b"/ItalicAngle" if font_info_depth == Some(dictionary_depth) => {
                     let value = number(take(&tokens, &mut pos)?)?;
