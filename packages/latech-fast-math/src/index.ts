@@ -42,6 +42,12 @@ const PRIME = '<mo lspace="0" rspace="0">′</mo>';
 const MAX_SOURCE_LENGTH = 32_768;
 const MAX_DEPTH = 64;
 
+// Most formulas need few of the tables, so sets are filled when first queried.
+function lazySet<T = string>(values: () => Iterable<T>): { has(value: T): boolean } {
+  let set: Set<T> | undefined;
+  return { has: (value) => (set ??= new Set(values())).has(value) };
+}
+
 const enum Code {
   Tab = 9,
   LineFeed = 10,
@@ -190,31 +196,35 @@ const mathFontVariant: Record<Exclude<MathFont, "" | "normal" | "boldsymbol">, s
   "sans-serif-italic": "sans-serif-italic",
 };
 
-const mathFonts: Record<string, MathFont | undefined> = Object.assign(Object.create(null), {
+const mathFonts: Record<string, MathFont | undefined> = {
+  __proto__: null!,
   mathrm: "normal", mathit: "italic", mathbf: "bold", mathnormal: "",
   mathsfit: "sans-serif-italic", mathbb: "double-struck", mathcal: "script",
   mathfrak: "fraktur", mathscr: "script", mathsf: "sans-serif", mathtt: "monospace",
   boldsymbol: "boldsymbol", bm: "boldsymbol",
   Bbb: "double-struck", bold: "bold", frak: "fraktur",
-});
+};
 
-const fontDeclarations: Record<string, MathFont | undefined> = Object.assign(Object.create(null), {
+const fontDeclarations: Record<string, MathFont | undefined> = {
+  __proto__: null!,
   rm: "normal", sf: "sans-serif", tt: "monospace", bf: "bold", it: "italic", cal: "script",
-});
+};
 
-const mathStyles: Record<string, MathStyle | undefined> = Object.assign(Object.create(null), {
+const mathStyles: Record<string, MathStyle | undefined> = {
+  __proto__: null!,
   displaystyle: MathStyle.Display,
   textstyle: MathStyle.Text,
   scriptstyle: MathStyle.Script,
   scriptscriptstyle: MathStyle.ScriptScript,
-});
+};
 
-const textFonts: Record<string, string | undefined> = Object.assign(Object.create(null), {
+const textFonts: Record<string, string | undefined> = {
+  __proto__: null!,
   text: "", textrm: "", textnormal: "", textsf: "sans-serif", texttt: "monospace",
   textbf: "bold", textmd: "", textit: "italic", textup: "", emph: "italic", hbox: "",
-});
+};
 
-const primitiveArgumentCommands = new Set([
+const primitiveArgumentCommands = lazySet(() => [
   "frac", "dfrac", "tfrac", "cfrac", "binom", "dbinom", "tbinom",
   "genfrac", "html@mathml", "relax",
   "int", "iint", "iiint", "oint", "oiint", "oiiint",
@@ -222,19 +232,21 @@ const primitiveArgumentCommands = new Set([
   ...Object.keys(textFonts).filter((name) => name !== "hbox"),
 ]);
 
-const primitiveArgumentRejectCommands = new Set([
+const primitiveArgumentRejectCommands = lazySet(() => [
   ",", ":", ";", "!", ">", "quad", "qquad", "enspace", "medspace",
   "thickspace", "thinspace", "negthinspace",
 ]);
 
-const mathSizes: Record<string, string | undefined> = Object.assign(Object.create(null), {
+const mathSizes: Record<string, string | undefined> = {
+  __proto__: null!,
   tiny: "0.5em", sixptsize: "0.6em", scriptsize: "0.7em", footnotesize: "0.8em",
   small: "0.9em", normalsize: "1em", large: "1.2em", Large: "1.44em",
   LARGE: "1.728em", huge: "2.074em", Huge: "2.488em",
-});
-const mathSizeCategories: Record<string, number | undefined> = Object.assign(Object.create(null), {
+};
+const mathSizeCategories: Record<string, number | undefined> = {
+  __proto__: null!,
   tiny: 2, sixptsize: 2, scriptsize: 1, footnotesize: 1,
-});
+};
 
 const mathClassNames: Record<string, "ord" | "bin" | "rel" | "open" | "close" | "punct" | "inner" | undefined> =
   Object.assign(Object.create(null), {
@@ -242,34 +254,36 @@ const mathClassNames: Record<string, "ord" | "bin" | "rel" | "open" | "close" | 
     mathclose: "close", mathpunct: "punct", mathinner: "inner",
   });
 
-const primitiveArgumentControlNames = new Set([
+const primitiveArgumentControlNames = lazySet(() => [
   "mathop", ...Object.keys(mathClassNames),
 ]);
 
 // Commands introduced after the frozen baseline reject in unbraced positions where
 // KaTeX rejects; older accepted forms keep their frozen differential output.
-const postBaselinePrimitiveRejectedKinds = new Set<CommandKind>([
+const postBaselinePrimitiveRejectedKinds = lazySet<CommandKind>(() => [
   CommandKind.Char, CommandKind.BinRel, CommandKind.Spacing, CommandKind.DotsISpace,
   CommandKind.Href, CommandKind.Url, CommandKind.Html, CommandKind.IncludeGraphics,
   CommandKind.NoTag,
 ]);
 
-const postBaselineScannedRejectedKinds = new Set<CommandKind>([
+const postBaselineScannedRejectedKinds = lazySet<CommandKind>(() => [
   CommandKind.Char, CommandKind.BinRel, CommandKind.HtmlMathml,
   CommandKind.Href, CommandKind.Url, CommandKind.Html, CommandKind.IncludeGraphics,
 ]);
 
-const encloseNotations: Record<string, string | undefined> = Object.assign(Object.create(null), {
+const encloseNotations: Record<string, string | undefined> = {
+  __proto__: null!,
   cancel: "updiagonalstrike",
   bcancel: "downdiagonalstrike",
   xcancel: "updiagonalstrike downdiagonalstrike",
   sout: "horizontalstrike",
   phase: "phasorangle",
-});
+};
 
-const textBoxes: Record<string, string | undefined> = Object.assign(Object.create(null), {
+const textBoxes: Record<string, string | undefined> = {
+  __proto__: null!,
   fbox: "box", angl: "actuarial", colorbox: "colorbox", fcolorbox: "fcolorbox",
-});
+};
 
 const delimiterSizes: Record<string, { size: string; fence: boolean } | undefined> =
   Object.assign(Object.create(null), {
@@ -283,20 +297,7 @@ const delimiterSizes: Record<string, { size: string; fence: boolean } | undefine
     Biggr: { size: "3em", fence: true }, Biggm: { size: "3em", fence: false },
   });
 
-const binRelCommands = [
-  "pm", "mp", "times", "div", "ast", "star", "circ", "bullet", "oplus", "ominus",
-  "otimes", "oslash", "cap", "cup", "setminus", "land", "wedge", "lor", "vee",
-  "sqcup", "sqcap", "uplus", "odot", "circledast", "diamond",
-  "le", "leq", "ge", "geq", "ne", "neq", "approx", "sim", "simeq", "cong", "equiv",
-  "propto", "in", "notin", "ni", "subset", "subseteq", "supset", "supseteq",
-  "prec", "preceq", "succ", "succeq", "mid", "parallel", "perp",
-  "to", "rightarrow", "gets", "leftarrow", "leftrightarrow", "Rightarrow", "Leftarrow",
-  "Leftrightarrow", "mapsto", "uparrow", "downarrow", "updownarrow", "Uparrow", "Downarrow",
-  "Updownarrow", "longrightarrow", "longleftarrow", "longleftrightarrow", "longmapsto",
-  "Longrightarrow", "Longleftarrow", "Longleftrightarrow", "hookrightarrow", "hookleftarrow",
-  "rightleftharpoons", "leftrightharpoons", "ll", "gg", "asymp", "doteq", "models",
-  "vdash", "dashv",
-];
+
 
 type TagMode = "none" | "auto" | "manual";
 type TablePreamble = "none" | "array" | "subarray" | "pairs";
@@ -512,6 +513,7 @@ const plainScripts = scriptTags("");
 const functionScripts = scriptTags(' style="margin-inline:0.166667em"');
 
 type LimitPlacement = "side" | "movable" | "fixed";
+type SymbolTable = Record<string, string | undefined>;
 type MathLength = { number: number; unit: string };
 
 type Operator = { markup: string } & (
@@ -546,317 +548,120 @@ const infixFractions = new Map<string, InfixFraction>([
   ["choose", ["(", ")"]], ["brace", ["{", "}"]], ["brack", ["[", "]"]],
 ]);
 
-const extraMiSymbols: Record<string, string> = {
-  flat: "♭",
-  natural: "♮",
-  clubsuit: "♣",
-  wp: "℘",
-  sharp: "♯",
-  diamondsuit: "♢",
-  heartsuit: "♡",
-  spadesuit: "♠",
-  S: "§",
-  P: "¶",
-  dag: "†",
-  ddag: "‡",
-  hslash: "ℏ",
-  triangledown: "▽",
-  lozenge: "◊",
-  circledS: "Ⓢ",
-  circledR: "®",
-  measuredangle: "∡",
-  mho: "℧",
-  Finv: "Ⅎ",
-  Game: "⅁",
-  backprime: "‵",
-  blacktriangle: "▲",
-  blacktriangledown: "▼",
-  blacksquare: "■",
-  blacklozenge: "⧫",
-  bigstar: "★",
-  sphericalangle: "∢",
-  complement: "∁",
-  eth: "ð",
-  diagup: "╱",
-  diagdown: "╲",
-  square: "□",
-  Box: "□",
-  Diamond: "◊",
-  yen: "¥",
-  checkmark: "✓",
-  beth: "ℶ",
-  daleth: "ℸ",
-  gimel: "ℷ",
-  digamma: "ϝ",
-  angle: "∠",
-  triangle: "△",
-  surd: "√",
-  varvdots: "⋮",
-  degree: "°",
-  pounds: "£",
-  mathsterling: "£",
-  maltese: "✠",
-  "@imath": "\ue131",
-  "@jmath": "\ue237",
+// Symbols are stored as characters. Their markup is built when a formula first uses them.
+const identifierSymbols: SymbolTable = {
+  __proto__: null!,
+  alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ϵ", varepsilon: "ε", zeta: "ζ", eta: "η",
+  theta: "θ", vartheta: "ϑ", iota: "ι", kappa: "κ", varkappa: "ϰ", lambda: "λ", mu: "μ", nu: "ν",
+  xi: "ξ", omicron: "ο", pi: "π", varpi: "ϖ", rho: "ρ", varrho: "ϱ", sigma: "σ", varsigma: "ς",
+  tau: "τ", upsilon: "υ", phi: "ϕ", varphi: "φ", chi: "χ", psi: "ψ", omega: "ω", infty: "∞",
+  partial: "∂", nabla: "∇", ell: "ℓ", hbar: "ℏ", imath: "ı", jmath: "ȷ", Re: "ℜ", Im: "ℑ",
+  emptyset: "∅", varnothing: "∅", aleph: "ℵ", flat: "♭", natural: "♮", clubsuit: "♣", wp: "℘",
+  sharp: "♯", diamondsuit: "♢", heartsuit: "♡", spadesuit: "♠", S: "§", P: "¶", dag: "†", ddag: "‡",
+  hslash: "ℏ", triangledown: "▽", lozenge: "◊", circledS: "Ⓢ", circledR: "®", measuredangle: "∡",
+  mho: "℧", Finv: "Ⅎ", Game: "⅁", backprime: "‵", blacktriangle: "▲", blacktriangledown: "▼",
+  blacksquare: "■", blacklozenge: "⧫", bigstar: "★", sphericalangle: "∢", complement: "∁", eth: "ð",
+  diagup: "╱", diagdown: "╲", square: "□", Box: "□", Diamond: "◊", yen: "¥", checkmark: "✓", beth: "ℶ",
+  daleth: "ℸ", gimel: "ℷ", digamma: "ϝ", angle: "∠", triangle: "△", surd: "√", varvdots: "⋮",
+  degree: "°", pounds: "£", mathsterling: "£", maltese: "✠", "@imath": "\ue131", "@jmath": "\ue237",
+};
+const uprightSymbols: SymbolTable = {
+  __proto__: null!,
+  Gamma: "Γ", Delta: "Δ", Theta: "Θ", Lambda: "Λ", Xi: "Ξ", Pi: "Π", Sigma: "Σ", Upsilon: "Υ", Phi: "Φ",
+  Psi: "Ψ", Omega: "Ω", forall: "∀", exists: "∃", nexists: "∄", neg: "¬", lnot: "¬", top: "⊤", bot: "⊥",
+  "#": "#", "&": "&", "$": "$", backslash: "\\", "\ue000": "∣", "\ue001": "∥", vert: "∣", Vert: "∥",
+};
+const operatorSymbols: SymbolTable = {
+  __proto__: null!,
+  times: "×", cdot: "⋅", div: "÷", pm: "±", mp: "∓", ast: "∗", star: "⋆", circ: "∘", bullet: "∙",
+  oplus: "⊕", ominus: "⊖", otimes: "⊗", oslash: "⊘", cap: "∩", cup: "∪", setminus: "∖", land: "∧",
+  wedge: "∧", lor: "∨", vee: "∨", le: "≤", leq: "≤", ge: "≥", geq: "≥", ne: "≠", neq: "≠", approx: "≈",
+  sim: "∼", simeq: "≃", cong: "≅", equiv: "≡", propto: "∝", in: "∈", notin: "∉", ni: "∋", subset: "⊂",
+  subseteq: "⊆", supset: "⊃", supseteq: "⊇", prec: "≺", preceq: "⪯", succ: "≻", succeq: "⪰", mid: "∣",
+  parallel: "∥", perp: "⊥", to: "→", rightarrow: "→", gets: "←", leftarrow: "←", leftrightarrow: "↔",
+  Rightarrow: "⇒", Leftarrow: "⇐", Leftrightarrow: "⇔", mapsto: "↦", uparrow: "↑", downarrow: "↓",
+  updownarrow: "↕", Uparrow: "⇑", Downarrow: "⇓", Updownarrow: "⇕", longrightarrow: "⟶",
+  longleftarrow: "⟵", longleftrightarrow: "⟷", longmapsto: "⟼", Longrightarrow: "⟹", Longleftarrow: "⟸",
+  Longleftrightarrow: "⟺", hookrightarrow: "↪", hookleftarrow: "↩", rightleftharpoons: "⇌",
+  leftrightharpoons: "⇋", ll: "≪", gg: "≫", asymp: "≍", doteq: "≐", models: "⊨", vdash: "⊢", dashv: "⊣",
+  sqcup: "⊔", sqcap: "⊓", uplus: "⊎", odot: "⊙", circledast: "⊛", diamond: "⋄", ldots: "…", ddots: "⋱",
+  "%": "%", _: "_", "@cdots": "⋯", bowtie: "⋈", smile: "⌣", sqsubseteq: "⊑", sqsupseteq: "⊒",
+  frown: "⌢", owns: "∋", ldotp: ".", cdotp: "⋅", bigcirc: "◯", ddagger: "‡", wr: "≀", amalg: "⨿",
+  And: "&", nearrow: "↗", searrow: "↘", leftharpoonup: "↼", rightharpoonup: "⇀", swarrow: "↙",
+  leftharpoondown: "↽", rightharpoondown: "⇁", nwarrow: "↖", nless: "≮", lneq: "⪇", lneqq: "≨",
+  lnsim: "⋦", lnapprox: "⪉", nprec: "⊀", npreceq: "⋠", precnsim: "⋨", precnapprox: "⪹", nsim: "≁",
+  nmid: "∤", nvdash: "⊬", nvDash: "⊭", ntriangleleft: "⋪", ntrianglelefteq: "⋬", subsetneq: "⊊",
+  subsetneqq: "⫋", ngtr: "≯", gneq: "⪈", gneqq: "≩", gnsim: "⋧", gnapprox: "⪊", nsucc: "⊁",
+  nsucceq: "⋡", succnsim: "⋩", succnapprox: "⪺", ncong: "≆", nparallel: "∦", nVDash: "⊯",
+  ntriangleright: "⋫", ntrianglerighteq: "⋭", supsetneq: "⊋", supsetneqq: "⫌", nVdash: "⊮",
+  precneqq: "⪵", succneqq: "⪶", unlhd: "⊴", unrhd: "⊵", nleftarrow: "↚", nrightarrow: "↛",
+  nLeftarrow: "⇍", nRightarrow: "⇏", nleftrightarrow: "↮", nLeftrightarrow: "⇎", vartriangle: "△",
+  leqq: "≦", leqslant: "⩽", eqslantless: "⪕", lesssim: "≲", lessapprox: "⪅", approxeq: "≊",
+  lessdot: "⋖", lll: "⋘", lessgtr: "≶", lesseqgtr: "⋚", lesseqqgtr: "⪋", doteqdot: "≑",
+  risingdotseq: "≓", fallingdotseq: "≒", backsim: "∽", backsimeq: "⋍", subseteqq: "⫅", Subset: "⋐",
+  sqsubset: "⊏", preccurlyeq: "≼", curlyeqprec: "⋞", precsim: "≾", precapprox: "⪷",
+  vartriangleleft: "⊲", trianglelefteq: "⊴", vDash: "⊨", Vvdash: "⊪", smallsmile: "⌣", smallfrown: "⌢",
+  bumpeq: "≏", Bumpeq: "≎", geqq: "≧", geqslant: "⩾", eqslantgtr: "⪖", gtrsim: "≳", gtrapprox: "⪆",
+  gtrdot: "⋗", ggg: "⋙", gtrless: "≷", gtreqless: "⋛", gtreqqless: "⪌", eqcirc: "≖", circeq: "≗",
+  triangleq: "≜", thicksim: "∼", thickapprox: "≈", supseteqq: "⫆", Supset: "⋑", sqsupset: "⊐",
+  succcurlyeq: "≽", curlyeqsucc: "⋟", succsim: "≿", succapprox: "⪸", vartriangleright: "⊳",
+  trianglerighteq: "⊵", Vdash: "⊩", shortmid: "∣", shortparallel: "∥", between: "≬", pitchfork: "⋔",
+  varpropto: "∝", blacktriangleleft: "◀", therefore: "∴", backepsilon: "∍", blacktriangleright: "▶",
+  because: "∵", llless: "⋘", gggtr: "⋙", lhd: "⊲", rhd: "⊳", eqsim: "≂", Join: "⋈", Doteq: "≑",
+  dotplus: "∔", smallsetminus: "∖", Cap: "⋒", Cup: "⋓", doublebarwedge: "⩞", boxminus: "⊟",
+  boxplus: "⊞", divideontimes: "⋇", ltimes: "⋉", rtimes: "⋊", leftthreetimes: "⋋", rightthreetimes: "⋌",
+  curlywedge: "⋏", curlyvee: "⋎", circleddash: "⊝", centerdot: "⋅", intercal: "⊺", doublecap: "⋒",
+  doublecup: "⋓", boxtimes: "⊠", dashrightarrow: "⇢", dashleftarrow: "⇠", leftleftarrows: "⇇",
+  leftrightarrows: "⇆", Lleftarrow: "⇚", twoheadleftarrow: "↞", leftarrowtail: "↢", looparrowleft: "↫",
+  curvearrowleft: "↶", circlearrowleft: "↺", Lsh: "↰", upuparrows: "⇈", upharpoonleft: "↿",
+  downharpoonleft: "⇃", origof: "⊶", imageof: "⊷", multimap: "⊸", leftrightsquigarrow: "↭",
+  rightrightarrows: "⇉", rightleftarrows: "⇄", twoheadrightarrow: "↠", rightarrowtail: "↣",
+  looparrowright: "↬", curvearrowright: "↷", circlearrowright: "↻", Rsh: "↱", downdownarrows: "⇊",
+  upharpoonright: "↾", downharpoonright: "⇂", rightsquigarrow: "⇝", leadsto: "⇝", Rrightarrow: "⇛",
+  restriction: "↾", gt: ">", nsubseteq: "⊈", nsupseteq: "⊉", lt: "<", ngeq: "≱", nleq: "≰",
+  barwedge: "⊼", veebar: "⊻", circledcirc: "⊚", boxdot: "⊡", bigtriangleup: "△", bigtriangledown: "▽",
+  dagger: "†", triangleleft: "◃", triangleright: "▹", mathellipsis: "…", notni: "∌", gvertneqq: "≩",
+  lvertneqq: "≨", ngeqq: "≱", ngeqslant: "≱", nleqq: "≰", nleqslant: "≰", nshortmid: "∤",
+  nshortparallel: "∦", nsubseteqq: "⊈", nsupseteqq: "⊉", varsubsetneq: "⊊", varsubsetneqq: "⫋",
+  varsupsetneq: "⊋", varsupsetneqq: "⫌", "@gvertneqq": "\ue00d", "@lvertneqq": "\ue00c",
+  "@ngeqq": "\ue00e", "@ngeqslant": "\ue00f", "@nleqq": "\ue011", "@nleqslant": "\ue010",
+  "@not": "\ue020", "@nshortmid": "\ue006", "@nshortparallel": "\ue007", "@nsubseteqq": "\ue016",
+  "@nsupseteqq": "\ue018", "@varsubsetneq": "\ue01a", "@varsubsetneqq": "\ue017",
+  "@varsupsetneq": "\ue01b", "@varsupsetneqq": "\ue019",
 };
 
-const extraMoSymbols: Record<string, string> = {
-  bowtie: "⋈",
-  smile: "⌣",
-  sqsubseteq: "⊑",
-  sqsupseteq: "⊒",
-  frown: "⌢",
-  owns: "∋",
-  ldotp: ".",
-  cdotp: "⋅",
-  bigcirc: "◯",
-  ddagger: "‡",
-  wr: "≀",
-  amalg: "⨿",
-  And: "&",
-  nearrow: "↗",
-  searrow: "↘",
-  leftharpoonup: "↼",
-  rightharpoonup: "⇀",
-  swarrow: "↙",
-  leftharpoondown: "↽",
-  rightharpoondown: "⇁",
-  nwarrow: "↖",
-  nless: "≮",
-  lneq: "⪇",
-  lneqq: "≨",
-  lnsim: "⋦",
-  lnapprox: "⪉",
-  nprec: "⊀",
-  npreceq: "⋠",
-  precnsim: "⋨",
-  precnapprox: "⪹",
-  nsim: "≁",
-  nmid: "∤",
-  nvdash: "⊬",
-  nvDash: "⊭",
-  ntriangleleft: "⋪",
-  ntrianglelefteq: "⋬",
-  subsetneq: "⊊",
-  subsetneqq: "⫋",
-  ngtr: "≯",
-  gneq: "⪈",
-  gneqq: "≩",
-  gnsim: "⋧",
-  gnapprox: "⪊",
-  nsucc: "⊁",
-  nsucceq: "⋡",
-  succnsim: "⋩",
-  succnapprox: "⪺",
-  ncong: "≆",
-  nparallel: "∦",
-  nVDash: "⊯",
-  ntriangleright: "⋫",
-  ntrianglerighteq: "⋭",
-  supsetneq: "⊋",
-  supsetneqq: "⫌",
-  nVdash: "⊮",
-  precneqq: "⪵",
-  succneqq: "⪶",
-  unlhd: "⊴",
-  unrhd: "⊵",
-  nleftarrow: "↚",
-  nrightarrow: "↛",
-  nLeftarrow: "⇍",
-  nRightarrow: "⇏",
-  nleftrightarrow: "↮",
-  nLeftrightarrow: "⇎",
-  vartriangle: "△",
-  leqq: "≦",
-  leqslant: "⩽",
-  eqslantless: "⪕",
-  lesssim: "≲",
-  lessapprox: "⪅",
-  approxeq: "≊",
-  lessdot: "⋖",
-  lll: "⋘",
-  lessgtr: "≶",
-  lesseqgtr: "⋚",
-  lesseqqgtr: "⪋",
-  doteqdot: "≑",
-  risingdotseq: "≓",
-  fallingdotseq: "≒",
-  backsim: "∽",
-  backsimeq: "⋍",
-  subseteqq: "⫅",
-  Subset: "⋐",
-  sqsubset: "⊏",
-  preccurlyeq: "≼",
-  curlyeqprec: "⋞",
-  precsim: "≾",
-  precapprox: "⪷",
-  vartriangleleft: "⊲",
-  trianglelefteq: "⊴",
-  vDash: "⊨",
-  Vvdash: "⊪",
-  smallsmile: "⌣",
-  smallfrown: "⌢",
-  bumpeq: "≏",
-  Bumpeq: "≎",
-  geqq: "≧",
-  geqslant: "⩾",
-  eqslantgtr: "⪖",
-  gtrsim: "≳",
-  gtrapprox: "⪆",
-  gtrdot: "⋗",
-  ggg: "⋙",
-  gtrless: "≷",
-  gtreqless: "⋛",
-  gtreqqless: "⪌",
-  eqcirc: "≖",
-  circeq: "≗",
-  triangleq: "≜",
-  thicksim: "∼",
-  thickapprox: "≈",
-  supseteqq: "⫆",
-  Supset: "⋑",
-  sqsupset: "⊐",
-  succcurlyeq: "≽",
-  curlyeqsucc: "⋟",
-  succsim: "≿",
-  succapprox: "⪸",
-  vartriangleright: "⊳",
-  trianglerighteq: "⊵",
-  Vdash: "⊩",
-  shortmid: "∣",
-  shortparallel: "∥",
-  between: "≬",
-  pitchfork: "⋔",
-  varpropto: "∝",
-  blacktriangleleft: "◀",
-  therefore: "∴",
-  backepsilon: "∍",
-  blacktriangleright: "▶",
-  because: "∵",
-  llless: "⋘",
-  gggtr: "⋙",
-  lhd: "⊲",
-  rhd: "⊳",
-  eqsim: "≂",
-  Join: "⋈",
-  Doteq: "≑",
-  dotplus: "∔",
-  smallsetminus: "∖",
-  Cap: "⋒",
-  Cup: "⋓",
-  doublebarwedge: "⩞",
-  boxminus: "⊟",
-  boxplus: "⊞",
-  divideontimes: "⋇",
-  ltimes: "⋉",
-  rtimes: "⋊",
-  leftthreetimes: "⋋",
-  rightthreetimes: "⋌",
-  curlywedge: "⋏",
-  curlyvee: "⋎",
-  circleddash: "⊝",
-  centerdot: "⋅",
-  intercal: "⊺",
-  doublecap: "⋒",
-  doublecup: "⋓",
-  boxtimes: "⊠",
-  dashrightarrow: "⇢",
-  dashleftarrow: "⇠",
-  leftleftarrows: "⇇",
-  leftrightarrows: "⇆",
-  Lleftarrow: "⇚",
-  twoheadleftarrow: "↞",
-  leftarrowtail: "↢",
-  looparrowleft: "↫",
-  curvearrowleft: "↶",
-  circlearrowleft: "↺",
-  Lsh: "↰",
-  upuparrows: "⇈",
-  upharpoonleft: "↿",
-  downharpoonleft: "⇃",
-  origof: "⊶",
-  imageof: "⊷",
-  multimap: "⊸",
-  leftrightsquigarrow: "↭",
-  rightrightarrows: "⇉",
-  rightleftarrows: "⇄",
-  twoheadrightarrow: "↠",
-  rightarrowtail: "↣",
-  looparrowright: "↬",
-  curvearrowright: "↷",
-  circlearrowright: "↻",
-  Rsh: "↱",
-  downdownarrows: "⇊",
-  upharpoonright: "↾",
-  downharpoonright: "⇂",
-  rightsquigarrow: "⇝",
-  leadsto: "⇝",
-  Rrightarrow: "⇛",
-  restriction: "↾",
-  prime: "′",
-  gt: ">",
-  nsubseteq: "⊈",
-  nsupseteq: "⊉",
-  lt: "<",
-  ngeq: "≱",
-  nleq: "≰",
-  barwedge: "⊼",
-  veebar: "⊻",
-  circledcirc: "⊚",
-  boxdot: "⊡",
-  bigtriangleup: "△",
-  bigtriangledown: "▽",
-  dagger: "†",
-  triangleleft: "◃",
-  triangleright: "▹",
-  mathellipsis: "…",
-  notni: "∌",
-  gvertneqq: "≩",
-  lvertneqq: "≨",
-  ngeqq: "≱",
-  ngeqslant: "≱",
-  nleqq: "≰",
-  nleqslant: "≰",
-  nshortmid: "∤",
-  nshortparallel: "∦",
-  nsubseteqq: "⊈",
-  nsupseteqq: "⊉",
-  varsubsetneq: "⊊",
-  varsubsetneqq: "⫋",
-  varsupsetneq: "⊋",
-  varsupsetneqq: "⫌",
-  "@gvertneqq": "\ue00d",
-  "@lvertneqq": "\ue00c",
-  "@ngeqq": "\ue00e",
-  "@ngeqslant": "\ue00f",
-  "@nleqq": "\ue011",
-  "@nleqslant": "\ue010",
-  "@not": "\ue020",
-  "@nshortmid": "\ue006",
-  "@nshortparallel": "\ue007",
-  "@nsubseteqq": "\ue016",
-  "@nsupseteqq": "\ue018",
-  "@varsubsetneq": "\ue01a",
-  "@varsubsetneqq": "\ue017",
-  "@varsupsetneq": "\ue01b",
-  "@varsupsetneqq": "\ue019",
+const largeOperators: Record<"side" | "movable", SymbolTable> = {
+  side: { __proto__: null!, int: "∫", iint: "∬", iiint: "∭", oint: "∮", oiint: "∯", oiiint: "∰" },
+  movable: {
+    __proto__: null!,
+    sum: "∑", prod: "∏", coprod: "∐", bigcup: "⋃", bigcap: "⋂", bigvee: "⋁", bigwedge: "⋀",
+    bigoplus: "⨁", bigotimes: "⨂", bigodot: "⨀", biguplus: "⨄", intop: "∫", bigsqcup: "⨆", smallint: "∫",
+  },
 };
-
-const extraNbspCommands = ["space","nobreakspace"];
-const extraMspaceCommands = ["nobreak","allowbreak"];
-const extraLargeOperators: readonly (readonly [string, string, "side" | "movable"])[] = [
-  ["biguplus", "⨄", "movable"],
-  ["intop", "∫", "movable"],
-  ["oiint", "∯", "side"],
-  ["oiiint", "∰", "side"],
-  ["bigsqcup", "⨆", "movable"],
-  ["smallint", "∫", "movable"],
-];
-
+const functionNames = lazySet(() => [
+  "sin", "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos", "arctan",
+  "sinh", "cosh", "tanh", "coth", "exp", "log", "ln", "lg", "arg", "deg", "dim",
+  "hom", "ker",
+  "arcctg", "arctg", "ch", "cosec", "cotg", "ctg", "cth", "sh", "th", "tg",
+]);
+const limitFunctionNames: SymbolTable = {
+  __proto__: null!,
+  lim: "lim", sup: "sup", inf: "inf", max: "max", min: "min", det: "det", gcd: "gcd", Pr: "Pr",
+  liminf: "lim\u2009inf", limsup: "lim\u2009sup",
+};
+const displayLimitFunctionNames: SymbolTable = {
+  __proto__: null!,
+  argmax: "arg\u2009max", argmin: "arg\u2009min", injlim: "inj\u2009lim", projlim: "proj\u2009lim",
+};
+const colonRelations: SymbolTable = {
+  __proto__: null!,
+  dblcolon: "∷", coloncolon: "∷", coloneqq: "≔", colonequals: "≔", Coloneqq: "∷=", coloncolonequals: "∷=",
+  eqqcolon: "≕", equalscolon: "≕", Eqqcolon: "=∷", equalscoloncolon: "=∷", coloneq: ":−", colonminus: ":−",
+  Coloneq: "∷−", coloncolonminus: "∷−", eqcolon: "∹", minuscolon: "∹", Eqcolon: "−∷", minuscoloncolon: "−∷",
+  colonapprox: ":≈", Colonapprox: "∷≈", coloncolonapprox: "∷≈",
+  colonsim: ":∼", Colonsim: "∷∼", coloncolonsim: "∷∼",
+};
 const ascii: (string | undefined)[] = new Array(128).fill(undefined);
-const upright: string[] = new Array(128).fill("");
-const commands: Record<string, Atom | undefined> = Object.create(null);
-const unicode: Record<string, Atom | undefined> = Object.create(null);
 
 function isLetter(code: number): boolean {
   return ((code | 32) - 97) >>> 0 < 26;
@@ -896,7 +701,8 @@ function isScript(code: number): boolean {
   return code === Code.Superscript || code === Code.Subscript || code === Code.Prime;
 }
 
-const unicodeSubScripts: Record<number, string | undefined> = Object.assign(Object.create(null), {
+const unicodeSubScripts: Record<string, string | undefined> = {
+  __proto__: null!,
   [0x208a]: "+", [0x208b]: "-", [0x208c]: "=", [0x208d]: "(", [0x208e]: ")",
   [0x2080]: "0", [0x2081]: "1", [0x2082]: "2", [0x2083]: "3", [0x2084]: "4",
   [0x2085]: "5", [0x2086]: "6", [0x2087]: "7", [0x2088]: "8", [0x2089]: "9",
@@ -905,8 +711,9 @@ const unicodeSubScripts: Record<number, string | undefined> = Object.assign(Obje
   [0x209a]: "p", [0x1d63]: "r", [0x209b]: "s", [0x209c]: "t", [0x1d64]: "u",
   [0x1d65]: "v", [0x2093]: "x", [0x1d66]: "β", [0x1d67]: "γ",
   [0x1d68]: "ρ", [0x1d69]: "ϕ", [0x1d6a]: "χ",
-});
-const unicodeSuperScripts: Record<number, string | undefined> = Object.assign(Object.create(null), {
+};
+const unicodeSuperScripts: Record<string, string | undefined> = {
+  __proto__: null!,
   [0x207a]: "+", [0x207b]: "-", [0x207c]: "=", [0x207d]: "(", [0x207e]: ")",
   [0x2070]: "0", [0x00b9]: "1", [0x00b2]: "2", [0x00b3]: "3", [0x2074]: "4",
   [0x2075]: "5", [0x2076]: "6", [0x2077]: "7", [0x2078]: "8", [0x2079]: "9",
@@ -920,7 +727,7 @@ const unicodeSuperScripts: Record<number, string | undefined> = Object.assign(Ob
   [0x02b3]: "r", [0x02e2]: "s", [0x1d57]: "t", [0x1d58]: "u", [0x1d5b]: "v",
   [0x02b7]: "w", [0x02e3]: "x", [0x02b8]: "y", [0x1dbb]: "z", [0x1d5d]: "β",
   [0x1d5e]: "γ", [0x1d5f]: "δ", [0x1d60]: "ϕ", [0x1d61]: "χ", [0x1dbf]: "θ",
-});
+};
 
 function isUnicodeScript(code: number): boolean {
   if (!(code >= 0xb2)) return false;
@@ -944,6 +751,10 @@ function token(tag: string, text: string, attributes = ""): string {
 // Flatten reusable symbols once so consuming a formula need not traverse their individual tags.
 function staticToken(tag: string, text: string, attributes = ""): string {
   return ["<", tag, attributes, ">", text, "</", tag, ">"].join("");
+}
+
+function uprightLetter(code: number): string {
+  return staticToken("mi", String.fromCharCode(code), ' mathvariant="normal"');
 }
 
 function row(body: string): string {
@@ -1080,11 +891,12 @@ function escapeMarkup(text: string): string {
       character === '"' ? "&quot;" : "&#x27;");
 }
 
-const GRAPHIC_PT_PER_UNIT: Record<string, number> = Object.assign(Object.create(null), {
+const GRAPHIC_PT_PER_UNIT: Record<string, number> = {
+  __proto__: null!,
   pt: 1, mm: 7227 / 2540, cm: 7227 / 254, in: 72.27, bp: 803 / 800, pc: 12,
   dd: 1238 / 1157, cc: 14856 / 1157, nd: 685 / 642, nc: 1370 / 107,
   sp: 1 / 65536, px: 803 / 800,
-});
+};
 
 function makeEm(value: number): string {
   return (+value.toFixed(4)) + "em";
@@ -1199,9 +1011,10 @@ const DEFAULT_TEXT_STATE: TextState = { family: "", weight: "", shape: "", mathF
 // Other punctuation can form ligatures, needs escaping, or is special in text.
 const plainTextCodes: (true | undefined)[] = new Array(128).fill(undefined);
 for (const character of ",.:;!?()[]/+=*|@\"") plainTextCodes[character.charCodeAt(0)] = true;
-const textFontDeclarations: Record<string, TextState["mathFont"]> = Object.assign(Object.create(null), {
+const textFontDeclarations: Record<string, TextState["mathFont"]> = {
+  __proto__: null!,
   rm: "", sf: "mathsf", tt: "mathtt", bf: "mathbf", it: "mathit", cal: "mathcal",
-});
+};
 type CDTokenKind = "char" | "command" | "group" | "row" | "amp" | "end";
 type CDToken = { kind: CDTokenKind; char?: string; start: number; end: number };
 
@@ -1224,10 +1037,11 @@ function textStateVariant(state: TextState): string {
   return "";
 }
 
-const textUnicodeReplacements: Record<string, string | undefined> = Object.assign(Object.create(null), {
+const textUnicodeReplacements: Record<string, string | undefined> = {
+  __proto__: null!,
   "·": "⋅", "ℂ": "C", "ℍ": "H", "ℕ": "N", "ℙ": "P", "ℚ": "Q", "ℝ": "R", "ℤ": "Z",
   "`": "‘", "'": "’",
-});
+};
 
 function textUnicodeRawMarkup(character: string, state: TextState): string | undefined {
   if (character === "…") return "<mo>…</mo>";
@@ -1346,42 +1160,36 @@ function renderTextExpression(nodes: readonly TextItem[], literalPlainSpaces: bo
 }
 
 for (let code = 48; code <= 122; code++) {
-  const character = String.fromCharCode(code);
-  if (isLetter(code)) {
-    ascii[code] = staticToken("mi", character);
-    upright[code] = staticToken("mi", character, ' mathvariant="normal"');
-  } else if (isDigit(code)) {
-    ascii[code] = staticToken("mn", character);
-  }
+  if (code <= 57) ascii[code] = "<mn>" + String.fromCharCode(code) + "</mn>";
+  else if (isLetter(code)) ascii[code] = "<mi>" + String.fromCharCode(code) + "</mi>";
 }
-
-for (const character of "+=<>!,;:?") {
-  ascii[character.charCodeAt(0)] = staticToken("mo", escapeText(character));
-}
+for (const code of [33, 43, 44, 58, 59, 61, 63]) ascii[code] = "<mo>" + String.fromCharCode(code) + "</mo>";
+ascii[60] = "<mo>&lt;</mo>";
+ascii[62] = "<mo>&gt;</mo>";
 ascii[42] = "<mo>∗</mo>";
 ascii[45] = "<mo>−</mo>";
 ascii[46] = '<mo lspace="0" rspace="0">.</mo>';
 const ordinaryDot = '<mi mathvariant="normal">.</mi>';
 const ordinaryPipe = '<mi mathvariant="normal">∣</mi>';
 const commaNumberPunctuation = '<mo separator="true" lspace="0em" rspace="0em">,</mo>';
-const preExpandedControlAtoms: Record<string, string | undefined> = Object.assign(Object.create(null), {
+const preExpandedControlAtoms: Record<string, string | undefined> = {
+  __proto__: null!,
   "%": '<mi mathvariant="normal">%</mi>',
   _: '<mi mathvariant="normal">_</mi>',
   "|": '<mi mathvariant="normal">∥</mi>',
-});
-const literalCharReplacements: Record<number, string | undefined> = Object.assign(Object.create(null), {
+};
+const literalCharReplacements: Record<string, string | undefined> = {
+  __proto__: null!,
   42: "∗", 45: "−", 96: "‘", 124: "∣",
-});
+};
 ascii[96] = '<mi mathvariant="normal">‘</mi>';
 ascii[34] = '<mi mathvariant="normal">&quot;</mi>';
 ascii[47] = '<mi mathvariant="normal">/</mi>';
 ascii[64] = '<mi mathvariant="normal">@</mi>';
 ascii[126] = "<mtext>\u00a0</mtext>";
-commands["arraystretch"] = "<mn>1</mn>";
+const FIXED_FENCE_ATTRIBUTES = ' stretchy="false" lspace="0" rspace="0"';
 for (const character of "()[]|") {
-  ascii[character.charCodeAt(0)] = staticToken(
-    "mo", character, ' stretchy="false" lspace="0" rspace="0"',
-  );
+  ascii[character.charCodeAt(0)] = staticToken("mo", character, FIXED_FENCE_ATTRIBUTES);
 }
 
 // A shape summarizes serialized elements, so lists know whether neighbors merge without rescanning tags.
@@ -1511,121 +1319,107 @@ const groupedAscii = ascii.map(value => value === undefined ? undefined : ["<mro
 
 // In a list, digits and dots may start numbers. A bare argument consumes one token.
 const listAscii = ascii.map((value, code) => isDigit(code) || code === Code.Dot ? undefined : value);
-const asciiShapes = ascii.map(value => value === undefined ? 0 : markupShape(value));
-const DIGITS_SHAPE = markupShape("<mn>12</mn>");
-const DOTTED_SHAPE = markupShape("<mn>1.</mn>");
+const DIGITS_SHAPE = Shape.Number | Shape.Number << Shape.Last | Shape.One;
+const DOTTED_SHAPE = Shape.DottedNumber | Shape.DottedNumber << Shape.Last | Shape.One;
+const PUNCTUATION_SHAPE = Shape.Punctuation | Shape.Punctuation << Shape.Last | Shape.One;
+const TEXT_SHAPE = Shape.Text | Shape.Text << Shape.Last | Shape.One;
 const SLASH_SHAPE = Shape.Wild | Shape.Wild << Shape.Last | Shape.One;
-const SCRIPTED_NUMBER_SHAPE = markupShape("<msup><mn>1</mn><mn>2</mn></msup>");
+const SCRIPTED_NUMBER_SHAPE = Shape.Script | Shape.Script << Shape.Last | Shape.One;
+const asciiShapes = ascii.map((value, code) => value === undefined ? 0 : isDigit(code) ? DIGITS_SHAPE :
+  code === Code.Dot || code === Code.Comma ? PUNCTUATION_SHAPE : code === 126 ? TEXT_SHAPE : Shape.One);
 
-function registerSymbols(
-  tag: string,
-  symbols: Record<string, string>,
-  attributes = "",
-): void {
-  for (const [command, character] of Object.entries(symbols)) {
-    const markup = staticToken(tag, escapeText(character), attributes);
-    commands[command] = markup;
-    unicode[character] = markup;
+const VCENTCOLON = "<mo><mo><mo>:</mo></mo></mo>";
+const NBSP_TEXT = "<mtext>\u00a0</mtext>";
+// Atoms that no symbol table describes, then every atom a formula has used.
+const atoms: Record<string, Atom | undefined> = {
+  __proto__: null!,
+  arraystretch: "<mn>1</mn>", prime: PRIME, ordinarycolon: "<mo>:</mo>",
+  space: NBSP_TEXT, nobreakspace: NBSP_TEXT, nobreak: "<mspace></mspace>", allowbreak: "<mspace></mspace>",
+  vdots: '<mrow><mi mathvariant="normal">⋮</mi>' +
+    '<mpadded height="0em" voffset="0em"><mspace mathbackground="black" width="0em" height="1.5em"></mspace></mpadded></mrow>',
+  "\\": '<mspace linebreak="newline"></mspace>',
+  ",": '<mtext style="width:0.166667em">\u2009</mtext>',
+  " ": '<mspace width="0.333333em"></mspace>', enspace: '<mspace width="0.5em"></mspace>',
+  textcopyright: '<mi mathvariant="normal">©</mi>', textregistered: '<mi mathvariant="normal">®</mi>',
+  // Private control names keep invented braket and implication helpers out of user input.
+  "\uE000": '<mi mathvariant="normal">∣</mi>', "\uE001": '<mi mathvariant="normal">∥</mi>',
+  "\uE004": "<mo>⟺</mo>", "\uE005": "<mo>⟹</mo>", "\uE006": "<mo>⟸</mo>",
+  vcentcolon: VCENTCOLON, ratio: VCENTCOLON,
+  ulcorner: '<mo><mi mathvariant="normal">⌜</mi></mo>', urcorner: '<mo><mi mathvariant="normal">⌝</mi></mo>',
+  llcorner: '<mo><mi mathvariant="normal">⌞</mi></mo>', lrcorner: '<mo><mi mathvariant="normal">⌟</mi></mo>',
+  "@ulcorner": '<mo stretchy="false">┌</mo>', "@urcorner": '<mo stretchy="false">┐</mo>',
+  "@llcorner": '<mo stretchy="false">└</mo>', "@lrcorner": '<mo stretchy="false">┘</mo>',
+  llbracket: '<mo lspace="0em" rspace="0em">⟦</mo>', rrbracket: '<mo lspace="0em" rspace="0em">⟧</mo>',
+  lBrace: '<mo lspace="0em" rspace="0em">⦃</mo>', rBrace: '<mo lspace="0em" rspace="0em">⦄</mo>',
+  minuso: '<mo lspace="0.22em" rspace="0.22em"><mi mathvariant="normal">⦵</mi></mo>',
+  mapsfrom: '<mo mathvariant="normal">↤</mo>',
+  plim: {
+    kind: "mathop", markup: '<mo><mi mathvariant="normal">plim</mi>' + FUNCTION_CALL + "</mo>", defaultLimits: "fixed",
+  },
+};
+
+// Unknown names stay out of the cache, so its size is bounded by the tables.
+function commandAtom(name: string): Atom | undefined {
+  const known = atoms[name];
+  if (known !== undefined) return known;
+  const atom = buildAtom(name);
+  if (atom !== undefined) atoms[name] = atom;
+  return atom;
+}
+
+function buildAtom(name: string): Atom | undefined {
+  let text = identifierSymbols[name];
+  if (text !== undefined) return staticToken("mi", escapeText(text));
+  if ((text = uprightSymbols[name]) !== undefined) return staticToken("mi", escapeText(text), ' mathvariant="normal"');
+  if ((text = operatorSymbols[name]) !== undefined) return staticToken("mo", escapeText(text), ' stretchy="false"');
+  if ((text = delimiters["\\" + name]) !== undefined) return staticToken("mo", text, FIXED_FENCE_ATTRIBUTES);
+  if ((text = largeOperators.movable[name]) !== undefined) return largeOperator(text, "movable");
+  if ((text = largeOperators.side[name]) !== undefined) return largeOperator(text, "side");
+  if (functionNames.has(name)) return namedOperator(name, "side");
+  if ((text = limitFunctionNames[name]) !== undefined) return namedOperator(text, "movable");
+  if ((text = displayLimitFunctionNames[name]) !== undefined) return namedOperator(text, "movable", true);
+  if ((text = colonRelations[name]) !== undefined) {
+    let markup = "<mo>";
+    for (const character of text) markup += '<mi mathvariant="normal">' + character + "</mi>";
+    return markup + "</mo>";
+  }
+  switch (name) {
+    case "varlimsup": return decoratedLimit("mover", "accent", "‾");
+    case "varliminf": return decoratedLimit("munder", "accentunder", "‾");
+    case "varinjlim": return decoratedLimit("munder", "accentunder", "→");
+    case "varprojlim": return decoratedLimit("munder", "accentunder", "←");
+    default: return undefined;
   }
 }
 
-registerSymbols("mi", {
-  alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ϵ", varepsilon: "ε",
-  zeta: "ζ", eta: "η", theta: "θ", vartheta: "ϑ", iota: "ι", kappa: "κ",
-  varkappa: "ϰ", lambda: "λ", mu: "μ", nu: "ν", xi: "ξ", omicron: "ο",
-  pi: "π", varpi: "ϖ", rho: "ρ", varrho: "ϱ", sigma: "σ", varsigma: "ς",
-  tau: "τ", upsilon: "υ", phi: "ϕ", varphi: "φ", chi: "χ", psi: "ψ", omega: "ω",
-  infty: "∞", partial: "∂", nabla: "∇", ell: "ℓ", hbar: "ℏ", imath: "ı", jmath: "ȷ",
-  Re: "ℜ", Im: "ℑ", emptyset: "∅", varnothing: "∅", aleph: "ℵ",
-});
+let unicodeAtoms: Record<string, Atom | undefined> | undefined;
 
-registerSymbols("mi", {
-  Gamma: "Γ", Delta: "Δ", Theta: "Θ", Lambda: "Λ", Xi: "Ξ", Pi: "Π",
-  Sigma: "Σ", Upsilon: "Υ", Phi: "Φ", Psi: "Ψ", Omega: "Ω",
-}, ' mathvariant="normal"');
-
-registerSymbols("mo", {
-  times: "×", cdot: "⋅", div: "÷", pm: "±", mp: "∓", ast: "∗", star: "⋆",
-  circ: "∘", bullet: "∙", oplus: "⊕", ominus: "⊖", otimes: "⊗", oslash: "⊘",
-  cap: "∩", cup: "∪", setminus: "∖", land: "∧", wedge: "∧", lor: "∨", vee: "∨",
-  le: "≤", leq: "≤", ge: "≥", geq: "≥", ne: "≠", neq: "≠", approx: "≈",
-  sim: "∼", simeq: "≃", cong: "≅", equiv: "≡", propto: "∝",
-  in: "∈", notin: "∉", ni: "∋", subset: "⊂", subseteq: "⊆", supset: "⊃", supseteq: "⊇",
-  prec: "≺", preceq: "⪯", succ: "≻", succeq: "⪰", mid: "∣", parallel: "∥", perp: "⊥",
-  to: "→", rightarrow: "→", gets: "←", leftarrow: "←", leftrightarrow: "↔",
-  Rightarrow: "⇒", Leftarrow: "⇐", Leftrightarrow: "⇔", mapsto: "↦",
-  uparrow: "↑", downarrow: "↓", updownarrow: "↕",
-  Uparrow: "⇑", Downarrow: "⇓", Updownarrow: "⇕",
-  longrightarrow: "⟶", longleftarrow: "⟵", longleftrightarrow: "⟷", longmapsto: "⟼",
-  Longrightarrow: "⟹", Longleftarrow: "⟸", Longleftrightarrow: "⟺",
-  hookrightarrow: "↪", hookleftarrow: "↩", rightleftharpoons: "⇌", leftrightharpoons: "⇋",
-  ll: "≪", gg: "≫", asymp: "≍", doteq: "≐", models: "⊨", vdash: "⊢", dashv: "⊣",
-  sqcup: "⊔", sqcap: "⊓", uplus: "⊎", odot: "⊙", circledast: "⊛", diamond: "⋄",
-  ldots: "…", ddots: "⋱",
-  "%": "%", _: "_",
-}, ' stretchy="false"');
-commands["@cdots"] = '<mo stretchy="false">⋯</mo>';
-unicode["⋯"] = '<mo stretchy="false">⋯</mo>';
-registerSymbols("mi", { vdots: "⋮" }, ' mathvariant="normal"');
-registerSymbols("mi", {
-  forall: "∀", exists: "∃", nexists: "∄", neg: "¬", lnot: "¬", top: "⊤", bot: "⊥",
-}, ' mathvariant="normal"');
-registerSymbols("mi", {
-  "#": "#", "&": "&", "$": "$", backslash: "\\",
-}, ' mathvariant="normal"');
-registerSymbols("mi", extraMiSymbols);
-registerSymbols("mo", extraMoSymbols, ' stretchy="false"');
-for (const command of extraNbspCommands) commands[command] = "<mtext>\u00a0</mtext>";
-for (const command of extraMspaceCommands) commands[command] = "<mspace></mspace>";
-commands["prime"] = PRIME;
-commands["vdots"] = '<mrow><mi mathvariant="normal">⋮</mi>' +
-  '<mpadded height="0em" voffset="0em"><mspace mathbackground="black" width="0em" height="1.5em"></mspace></mpadded></mrow>';
-commands["\\"] = '<mspace linebreak="newline"></mspace>';
-commands["textcopyright"] = '<mi mathvariant="normal">©</mi>';
-commands["textregistered"] = '<mi mathvariant="normal">®</mi>';
-// Private control names keep invented braket and implication helpers out of user input.
-commands["\uE000"] = '<mi mathvariant="normal">∣</mi>';
-commands["\uE001"] = '<mi mathvariant="normal">∥</mi>';
-commands["ordinarycolon"] = ascii[58];
-commands["\uE004"] = "<mo>⟺</mo>";
-commands["\uE005"] = "<mo>⟹</mo>";
-commands["\uE006"] = "<mo>⟸</mo>";
-for (const [name, parts] of Object.entries({
-  dblcolon: ["∷"], coloncolon: ["∷"],
-  coloneqq: ["≔"], colonequals: ["≔"],
-  Coloneqq: ["∷", "="], coloncolonequals: ["∷", "="],
-  eqqcolon: ["≕"], equalscolon: ["≕"],
-  Eqqcolon: ["=", "∷"], equalscoloncolon: ["=", "∷"],
-  coloneq: [":", "−"], colonminus: [":", "−"],
-  Coloneq: ["∷", "−"], coloncolonminus: ["∷", "−"],
-  eqcolon: ["∹"], minuscolon: ["∹"],
-  Eqcolon: ["−", "∷"], minuscoloncolon: ["−", "∷"],
-  colonapprox: [":", "≈"], Colonapprox: ["∷", "≈"], coloncolonapprox: ["∷", "≈"],
-  colonsim: [":", "∼"], Colonsim: ["∷", "∼"], coloncolonsim: ["∷", "∼"],
-} satisfies Record<string, string[]>)) {
-  commands[name] = "<mo>" + parts.map(part =>
-    '<mi mathvariant="normal">' + part + "</mi>").join("") + "</mo>";
+function unicodeAtom(character: string): Atom | undefined {
+  return (unicodeAtoms ??= buildUnicodeAtoms())[character];
 }
-const vcentcolonMarkup = "<mo><mo><mo>:</mo></mo></mo>";
-commands["vcentcolon"] = vcentcolonMarkup;
-commands["ratio"] = vcentcolonMarkup;
-commands["ulcorner"] = '<mo><mi mathvariant="normal">⌜</mi></mo>';
-commands["urcorner"] = '<mo><mi mathvariant="normal">⌝</mi></mo>';
-commands["llcorner"] = '<mo><mi mathvariant="normal">⌞</mi></mo>';
-commands["lrcorner"] = '<mo><mi mathvariant="normal">⌟</mi></mo>';
-commands["@ulcorner"] = '<mo stretchy="false">┌</mo>';
-commands["@urcorner"] = '<mo stretchy="false">┐</mo>';
-commands["@llcorner"] = '<mo stretchy="false">└</mo>';
-commands["@lrcorner"] = '<mo stretchy="false">┘</mo>';
-commands["llbracket"] = '<mo lspace="0em" rspace="0em">⟦</mo>';
-commands["rrbracket"] = '<mo lspace="0em" rspace="0em">⟧</mo>';
-commands["lBrace"] = '<mo lspace="0em" rspace="0em">⦃</mo>';
-commands["rBrace"] = '<mo lspace="0em" rspace="0em">⦄</mo>';
-commands["minuso"] = '<mo lspace="0.22em" rspace="0.22em"><mi mathvariant="normal">⦵</mi></mo>';
-commands["mapsfrom"] = '<mo mathvariant="normal">↤</mo>';
-unicode["−"] = ascii[45];
 
-const rawUnicodeAliases: Record<string, string | undefined> = Object.assign(Object.create(null), {
+// Where several commands share a character, the last table wins.
+function buildUnicodeAtoms(): Record<string, Atom | undefined> {
+  const result: Record<string, Atom | undefined> = { __proto__: null! };
+  for (const symbols of [identifierSymbols, uprightSymbols, operatorSymbols]) {
+    for (const name in symbols) result[symbols[name]!] = commandAtom(name);
+  }
+  for (const name in delimiters) result[delimiters[name]!] ??= commandAtom(name.slice(1));
+  for (const symbols of [largeOperators.movable, largeOperators.side]) {
+    for (const name in symbols) {
+      if (name !== "intop" && name !== "smallint") result[symbols[name]!] = commandAtom(name);
+    }
+  }
+  result["⊥"] = commandAtom("bot");
+  result["⋯"] = commandAtom("@cdots");
+  result["′"] = '<mo stretchy="false">′</mo>';
+  result["−"] = ascii[45];
+  return result;
+}
+
+// A value that starts with a backslash names the command that supplies the markup.
+const rawUnicodeAliases: SymbolTable = {
+  __proto__: null!,
   "ℬ": '<mi mathvariant="script">B</mi>',
   "ℰ": '<mi mathvariant="script">E</mi>',
   "ℱ": '<mi mathvariant="script">F</mi>',
@@ -1637,8 +1431,8 @@ const rawUnicodeAliases: Record<string, string | undefined> = Object.assign(Obje
   "ℭ": '<mi mathvariant="fraktur">C</mi>',
   "ℌ": '<mi mathvariant="fraktur">H</mi>',
   "ℨ": '<mi mathvariant="fraktur">Z</mi>',
-  "≠": commands["ne"]!,
-  "∉": commands["notin"]!,
+  "≠": "\\ne",
+  "∉": "\\notin",
   "≘": '<mo mathvariant="normal">≘</mo>',
   "≙": '<mo mathvariant="normal">≘</mo>',
   "≚": '<mo mathvariant="normal">≚</mo>',
@@ -1646,39 +1440,46 @@ const rawUnicodeAliases: Record<string, string | undefined> = Object.assign(Obje
   "≝": '<mo mathvariant="normal">≝</mo>',
   "≞": '<mo mathvariant="normal">≞</mo>',
   "≟": '<mo mathvariant="normal">≟</mo>',
-  "⟂": commands["perp"]!,
+  "⟂": "\\perp",
   "‼": '<mo lspace="0em" rspace="0em"><mo stretchy="false">!</mo>' +
     '<mspace width="-0.0444em"></mspace><mo stretchy="false">!</mo></mo>',
-  "∌": commands["notni"]!,
-  "⌜": commands["ulcorner"]!,
-  "⌝": commands["urcorner"]!,
-  "⌞": commands["llcorner"]!,
-  "⌟": commands["lrcorner"]!,
+  "∌": "\\notni",
+  "⌜": "\\ulcorner",
+  "⌝": "\\urcorner",
+  "⌞": "\\llcorner",
+  "⌟": "\\lrcorner",
   "©": "<mtext>©</mtext>",
   "®": '<mi mathvariant="normal">®</mi>',
-  "⋮": commands["vdots"]!,
-  "∷": commands["dblcolon"]!,
-  "∹": commands["eqcolon"]!,
-  "≔": commands["coloneqq"]!,
-  "≕": commands["eqqcolon"]!,
-  "⩴": commands["Coloneqq"]!,
-  "⟦": commands["llbracket"]!,
-  "⟧": commands["rrbracket"]!,
-  "⦃": commands["lBrace"]!,
-  "⦄": commands["rBrace"]!,
-  "↤": commands["mapsfrom"]!,
-  "⦵": commands["minuso"]!,
-});
-const rawUnicodeTextRejected = new Set([
+  "⋮": "\\vdots",
+  "∷": "\\dblcolon",
+  "∹": "\\eqcolon",
+  "≔": "\\coloneqq",
+  "≕": "\\eqqcolon",
+  "⩴": "\\Coloneqq",
+  "⟦": "\\llbracket",
+  "⟧": "\\rrbracket",
+  "⦃": "\\lBrace",
+  "⦄": "\\rBrace",
+  "↤": "\\mapsfrom",
+  "⦵": "\\minuso",
+};
+
+function unicodeAlias(character: string): string | undefined {
+  const alias = rawUnicodeAliases[character];
+  return alias !== undefined && alias.charCodeAt(0) === Code.Backslash
+    ? commandAtom(alias.slice(1)) as string : alias;
+}
+const rawUnicodeTextRejected = lazySet(() => [
   "ℬ", "ℰ", "ℱ", "ℋ", "ℐ", "ℒ", "ℳ", "ℛ", "ℭ", "ℌ", "ℨ",
   "≠", "∉", "≘", "≙", "≚", "≛", "≝", "≞", "≟", "⟂", "‼", "∌",
   "⌜", "⌝", "⌞", "⌟", "∷", "∹", "≔", "≕", "⩴",
   "⟦", "⟧", "⦃", "⦄", "↤", "⦵",
 ]);
-const rawMathUnicodeSymbols = new Set(
+const rawMathUnicodeSymbols = lazySet(() => 
   "£¥§¬°±¶·Ð×Þð÷þıȷΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩαβγδεζηθικλμνξοπρςστυφχψωϑϕϖϝϱϵ…ℂℍℎℏℑℓℕ℘ℙℚℜℝℤℲℵℶℷℸ⅁←↑→↓↔↕↖↗↘↙↚↛↞↠↢↣↦↩↪↫↬↭↮↰↱↶↷↺↻↼↽↾↿⇀⇁⇂⇃⇄⇆⇇⇈⇉⇊⇋⇌⇍⇎⇏⇐⇑⇒⇓⇔⇕⇚⇛⇝⇠⇢∀∁∂∃∇∈∋−∓∔∖∗∘∙∝∞∠∡∢∣∤∦∧∨∩∪∴∵∼∽≀≁≂≃≅≆≈≊≍≎≏≐≑≒≓≖≗≜≡≤≥≦≧≨≩≪≫≬≮≯≰≱≲≳≶≷≺≻≼≽≾≿⊀⊁⊂⊃⊆⊇⊈⊉⊊⊋⊎⊏⊐⊑⊒⊓⊔⊕⊖⊗⊘⊙⊚⊛⊝⊞⊟⊠⊡⊢⊣⊨⊩⊪⊬⊭⊮⊯⊶⊷⊸⊺⊻⊼⋅⋇⋈⋉⋊⋋⋌⋍⋎⋏⋐⋑⋒⋓⋔⋘⋙⋚⋛⋞⋟⋠⋡⋦⋧⋨⋩⋬⋭⋯⋱⌈⌉⌊⌋⌢⌣⎰⎱┌┐└┘◯♠♡♢♣♭♮♯✓⟨⟩⟮⟯⟵⟶⟷⟸⟹⟺⟼⩞⩽⩾⪅⪆⪇⪈⪉⪊⪋⪌⪕⪖⪯⪰⪵⪶⪷⪸⪹⪺⫅⫆⫋⫌",
 );
-const rawMathUnicodeExtras: Record<string, string> = Object.assign(Object.create(null), {
+const rawMathUnicodeExtras: Record<string, string> = {
+  __proto__: null!,
   "·": "<mo>⋅</mo>",
   "Ð": "<mi>Ð</mi>", "Þ": "<mi>Þ</mi>", "þ": "<mi>þ</mi>",
   "Α": '<mi mathvariant="normal">A</mi>', "Β": '<mi mathvariant="normal">B</mi>',
@@ -1693,8 +1494,8 @@ const rawMathUnicodeExtras: Record<string, string> = Object.assign(Object.create
   "ℚ": '<mi mathvariant="normal">Q</mi>', "ℝ": '<mi mathvariant="normal">R</mi>',
   "ℤ": '<mi mathvariant="normal">Z</mi>', "ℎ": "<mi>h</mi>",
   "┌": "<mo>┌</mo>", "┐": "<mo>┐</mo>", "└": "<mo>└</mo>", "┘": "<mo>┘</mo>",
-});
-const rawMathUnicodeOperators = new Set("∏∐∑⋀⋁⋂⋃⨀⨁⨂⨄⨆∫∬∭∮∯∰");
+};
+const rawMathUnicodeOperators = lazySet(() => "∏∐∑⋀⋁⋂⋃⨀⨁⨂⨄⨆∫∬∭∮∯∰");
 const wideMathUnicodeRanges: readonly (readonly [number, number])[] = [
   [0x1d400, 0x1d433], [0x1d434, 0x1d467], [0x1d468, 0x1d49b],
   [0x1d49c, 0x1d4b5], [0x1d504, 0x1d537], [0x1d538, 0x1d551],
@@ -1719,26 +1520,28 @@ const textVdotsMarkup = '<mrow><mtext>⋮</mtext>' +
   '<mpadded height="0em" voffset="0em"><mspace mathbackground="black" width="0em" height="1.5em"></mspace></mpadded></mrow>';
 
 type Delimiters = Record<string, string | undefined>;
-const openingDelimiters: Delimiters = Object.assign(Object.create(null), {
+const openingDelimiters: Delimiters = {
+  __proto__: null!,
   "(": "(", "[": "[", "⟨": "⟨", "⌊": "⌊", "⌈": "⌈", ".": "",
   "\\lparen": "(", "\\lbrack": "[", "\\{": "{", "\\lbrace": "{", "\\langle": "⟨",
   "\\lfloor": "⌊", "\\lceil": "⌈", "\\lvert": "∣", "\\lVert": "∥",
   "\\lgroup": "⟮", "⟮": "⟮", "\\lmoustache": "⎰", "⎰": "⎰",
-});
-const closingDelimiters: Delimiters = Object.assign(Object.create(null), {
+};
+const closingDelimiters: Delimiters = {
+  __proto__: null!,
   ")": ")", "]": "]", "⟩": "⟩", "⌋": "⌋", "⌉": "⌉", ".": "",
   "\\rparen": ")", "\\rbrack": "]", "\\}": "}", "\\rbrace": "}", "\\rangle": "⟩",
   "\\rfloor": "⌋", "\\rceil": "⌉", "\\rvert": "∣", "\\rVert": "∥",
   "\\rgroup": "⟯", "⟯": "⟯", "\\rmoustache": "⎱", "⎱": "⎱",
-});
+};
 const delimiters: Delimiters = Object.assign(Object.create(null), openingDelimiters, closingDelimiters, {
   "/": "/", "|": "∣", "<": "⟨", ">": "⟩", "∣": "∣", "∥": "∥",
   "\\vert": "∣", "\\|": "∥", "\\Vert": "∥", "\\backslash": "\\",
   "\\uparrow": "↑", "\\downarrow": "↓", "\\updownarrow": "↕",
   "\\Uparrow": "⇑", "\\Downarrow": "⇓", "\\Updownarrow": "⇕",
 });
-const genfracLeftDelimiterText: Record<string, string | undefined> = Object.assign(
-  Object.create(null), {
+const genfracLeftDelimiterText: Record<string, string | undefined> = {
+  __proto__: null!,
     "(": "(", "[": "[", "⟨": "⟨", "⌊": "⌊", "⌈": "⌈",
     "⟮": "⟮", "⎰": "⎰", "┌": "┌", "└": "└",
     "\\{": "{", "\\lbrace": "lbrace", "\\lbrack": "lbrack",
@@ -1746,9 +1549,9 @@ const genfracLeftDelimiterText: Record<string, string | undefined> = Object.assi
     "\\lceil": "lceil", "\\lvert": "lvert", "\\lVert": "lVert",
     "\\lgroup": "lgroup", "\\lmoustache": "lmoustache",
     "\\@ulcorner": "@ulcorner", "\\@llcorner": "@llcorner",
-  });
-const genfracRightDelimiterText: Record<string, string | undefined> = Object.assign(
-  Object.create(null), {
+};
+const genfracRightDelimiterText: Record<string, string | undefined> = {
+  __proto__: null!,
     ")": ")", "]": "]", "⟩": "⟩", "⌋": "⌋", "⌉": "⌉",
     "⟯": "⟯", "⎱": "⎱", "┐": "┐", "┘": "┘", "?": "?", "!": "!",
     "\\}": "}", "\\rbrace": "rbrace", "\\rbrack": "rbrack",
@@ -1756,23 +1559,18 @@ const genfracRightDelimiterText: Record<string, string | undefined> = Object.ass
     "\\rceil": "rceil", "\\rvert": "rvert", "\\rVert": "rVert",
     "\\rgroup": "rgroup", "\\rmoustache": "rmoustache",
     "\\@urcorner": "@urcorner", "\\@lrcorner": "@lrcorner",
-  });
+};
 const middleDelimiters: Delimiters = Object.assign(Object.create(null), delimiters, {
   "|": "|", "\\vert": "|", ".": ".", "\\lt": "<", "\\gt": ">",
 });
-const leftFences: Delimiters = Object.create(null);
-const rightFences: Delimiters = Object.create(null);
-for (const [command, character] of Object.entries(delimiters)) {
-  leftFences[command] = ["<mrow>", fence(character!, "prefix")].join("");
-  rightFences[command] = [fence(character!, "postfix"), "</mrow>"].join("");
-  if (command[0] === "\\" && commands[command.slice(1)] === undefined) {
-    const markup = staticToken("mo", character!, ' stretchy="false" lspace="0" rspace="0"');
-    commands[command.slice(1)] = markup;
-    unicode[character!] ??= markup;
-  }
+const fences: Record<"prefix" | "postfix", Delimiters> = {
+  prefix: { __proto__: null! }, postfix: { __proto__: null! },
+};
+
+function rowFence(character: string, form: "prefix" | "postfix"): string {
+  return fences[form][character] ??= form === "prefix"
+    ? ["<mrow>", fence(character, form)].join("") : [fence(character, form), "</mrow>"].join("");
 }
-commands["Vert"] = staticToken("mi", "∥", ' mathvariant="normal"');
-commands["vert"] = staticToken("mi", "∣", ' mathvariant="normal"');
 
 const horizontalMarks = { overbrace: "⏞", underbrace: "⏟", overbracket: "⎴", underbracket: "⎵" };
 
@@ -1859,45 +1657,6 @@ function largeOperator(symbol: string, defaultLimits: "side" | "movable"): Opera
   return { kind: "symbol", markup, defaultLimits };
 }
 
-for (const [command, character] of Object.entries({
-  sum: "∑", prod: "∏", coprod: "∐", bigcup: "⋃", bigcap: "⋂", bigvee: "⋁",
-  bigwedge: "⋀", bigoplus: "⨁", bigotimes: "⨂", bigodot: "⨀",
-})) {
-  const atom = largeOperator(character, "movable");
-  commands[command] = atom;
-  unicode[character] = atom;
-}
-
-for (const [command, character] of Object.entries({ int: "∫", iint: "∬", iiint: "∭", oint: "∮" })) {
-  const atom = largeOperator(character, "side");
-  commands[command] = atom;
-  unicode[character] = atom;
-}
-for (const [command, character, limits] of extraLargeOperators) {
-  const atom = largeOperator(character, limits);
-  commands[command] = atom;
-  if (command !== "intop" && command !== "smallint") unicode[character] = atom;
-}
-
-for (const name of [
-  "sin", "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos", "arctan",
-  "sinh", "cosh", "tanh", "coth", "exp", "log", "ln", "lg", "arg", "deg", "dim",
-  "hom", "ker",
-  "arcctg", "arctg", "ch", "cosec", "cotg", "ctg", "cth", "sh", "th", "tg",
-]) {
-  commands[name] = namedOperator(name, "side");
-}
-
-for (const name of ["lim", "sup", "inf", "max", "min", "det", "gcd", "Pr"]) {
-  commands[name] = namedOperator(name, "movable");
-}
-commands["liminf"] = namedOperator("lim\u2009inf", "movable");
-commands["limsup"] = namedOperator("lim\u2009sup", "movable");
-commands["argmax"] = namedOperator("arg\u2009max", "movable", true);
-commands["argmin"] = namedOperator("arg\u2009min", "movable", true);
-commands["injlim"] = namedOperator("inj\u2009lim", "movable", true);
-commands["projlim"] = namedOperator("proj\u2009lim", "movable", true);
-
 function customFunctionOperator(label: string, defaultLimits: "side" | "movable"): Operator {
   const markup = '<mi mathvariant="normal">' + label + "</mi>" +
     '<mo lspace="0" rspace="0.166667em">\u2061</mo>';
@@ -1906,40 +1665,14 @@ function customFunctionOperator(label: string, defaultLimits: "side" | "movable"
   return { kind: "function", markup, base, defaultLimits, displayLimits: true };
 }
 
-const overlineLim = '<mover accent="true"><mrow><mi mathvariant="normal">l</mi>' +
-  '<mi mathvariant="normal">i</mi><mi mathvariant="normal">m</mi></mrow>' +
-  '<mo stretchy="true">‾</mo></mover>';
-const underlineLim = '<munder accentunder="true"><mrow><mi mathvariant="normal">l</mi>' +
-  '<mi mathvariant="normal">i</mi><mi mathvariant="normal">m</mi></mrow>' +
-  '<mo stretchy="true">‾</mo></munder>';
-commands["varlimsup"] = customFunctionOperator(overlineLim, "movable");
-commands["varliminf"] = customFunctionOperator(underlineLim, "movable");
-commands["varinjlim"] = customFunctionOperator(
-  '<munder accentunder="true"><mrow><mi mathvariant="normal">l</mi>' +
-  '<mi mathvariant="normal">i</mi><mi mathvariant="normal">m</mi></mrow>' +
-  '<mo stretchy="true">→</mo></munder>', "movable");
-commands["varprojlim"] = customFunctionOperator(
-  '<munder accentunder="true"><mrow><mi mathvariant="normal">l</mi>' +
-  '<mi mathvariant="normal">i</mi><mi mathvariant="normal">m</mi></mrow>' +
-  '<mo stretchy="true">←</mo></munder>', "movable");
-commands["plim"] = {
-  kind: "mathop",
-  markup: '<mo><mi mathvariant="normal">plim</mi>' +
-    '<mo lspace="0" rspace="0.166667em">\u2061</mo></mo>',
-  defaultLimits: "fixed",
-};
-
-const thinSpace = '<mtext style="width:0.166667em">\u2009</mtext>';
-commands[","] = thinSpace;
-for (const [name, width] of Object.entries({
-  " ": "0.333333em", enspace: "0.5em",
-})) {
-  commands[name] = width.startsWith("-")
-    ? '<mspace style="margin-inline-end:' + width + '"></mspace>'
-    : '<mspace width="' + width + '"></mspace>';
+function decoratedLimit(tag: "mover" | "munder", accent: "accent" | "accentunder", mark: string): Operator {
+  return customFunctionOperator("<" + tag + " " + accent + '="true"><mrow><mi mathvariant="normal">l</mi>' +
+    '<mi mathvariant="normal">i</mi><mi mathvariant="normal">m</mi></mrow>' +
+    '<mo stretchy="true">' + mark + "</mo></" + tag + ">", "movable");
 }
 
-const extensibleArrows: Record<string, string | undefined> = Object.assign(Object.create(null), {
+const extensibleArrows: Record<string, string | undefined> = {
+  __proto__: null!,
   xleftarrow: "←", xrightarrow: "→", xleftrightarrow: "↔",
   xLeftarrow: "⇐", xRightarrow: "⇒", xLeftrightarrow: "⇔",
   xhookleftarrow: "↩", xhookrightarrow: "↪", xmapsto: "↦",
@@ -1947,7 +1680,7 @@ const extensibleArrows: Record<string, string | undefined> = Object.assign(Objec
   xrightleftharpoons: "⇌", xleftrightharpoons: "⇋", xlongequal: "=",
   xtwoheadleftarrow: "↞", xtwoheadrightarrow: "↠", xtofrom: "⇄",
   xrightleftarrows: "⇄", xrightequilibrium: "⇌", xleftequilibrium: "⇋",
-});
+};
 
 function arrowLabel(body: string): string {
   // Chromium treats a relative mpadded width as an absolute width.
@@ -1955,10 +1688,11 @@ function arrowLabel(body: string): string {
   return token("mpadded", body, ' style="' + style + '"');
 }
 
-const textAccentGlyphs: Record<string, string | undefined> = Object.assign(Object.create(null), {
+const textAccentGlyphs: Record<string, string | undefined> = {
+  __proto__: null!,
   "'": "ˊ", "`": "ˋ", "^": "ˆ", "~": "˜", "=": "ˉ", u: "˘", ".": "˙", '"': "¨",
   c: "¸", r: "˚", H: "˝", v: "ˇ",
-});
+};
 const mathTextAccents: Record<string, string | undefined> = Object.assign(
   Object.create(null), textAccentGlyphs, { textcircled: "◯" },
 );
@@ -2014,7 +1748,8 @@ function applyUnicodeAccents(markup: string, marks: readonly string[], mode: "ma
   return result;
 }
 
-const accents: Record<string, string | undefined> = Object.assign(Object.create(null), {
+const accents: Record<string, string | undefined> = {
+  __proto__: null!,
   hat: '<mo stretchy="false">^</mo>',
   widehat: '<mo stretchy="true">^</mo>',
   tilde: '<mo stretchy="false">~</mo>',
@@ -2024,7 +1759,7 @@ const accents: Record<string, string | undefined> = Object.assign(Object.create(
   vec: '<mo stretchy="false">⃗</mo>',
   dot: '<mo stretchy="false">˙</mo>',
   ddot: '<mo stretchy="false">¨</mo>',
-});
+};
 
 type FieldAccent = readonly [glyph: string, placement: "fixed" | "over" | "under"];
 const fieldAccents: Record<string, FieldAccent | undefined> = Object.assign(Object.create(null), {
@@ -2038,7 +1773,8 @@ const fieldAccents: Record<string, FieldAccent | undefined> = Object.assign(Obje
   overlinesegment: ["undefined", "over"], underlinesegment: ["undefined", "under"],
 } satisfies Record<string, FieldAccent>);
 
-const textControls: Record<string, string | undefined> = Object.assign(Object.create(null), {
+const textControls: Record<string, string | undefined> = {
+  __proto__: null!,
   "{": "{", "}": "}", "%": "%", "#": "#", "&": "&amp;", "$": "$", _: "_",
   " ": "&#160;", textbackslash: "\\", textasciicircum: "^", textasciitilde: "~",
   textcopyright: "©", textregistered: "®", textdegree: "°", textsterling: "£",
@@ -2052,39 +1788,29 @@ const textControls: Record<string, string | undefined> = Object.assign(Object.cr
   pounds: "£", checkmark: "✓", degree: "°", yen: "¥", maltese: "✠",
   space: "&#160;", nobreakspace: "&#160;", ordinarycolon: ":",
   nonumber: "", notag: "",
-});
+};
 const operatorControls: typeof textControls = Object.assign(Object.create(null), textControls, {
   ",": "\u2009", thinspace: "\u2009", ":": "\u205f", ">": "\u205f", medspace: "\u205f",
   ";": "\u2005", thickspace: "\u2005", enspace: "\u2002", quad: "\u2003", qquad: "\u2003\u2003",
   textellipsis: undefined,
 });
 
-const binRelMarkups = new Set<string>();
-for (const character of ["+", "-", "*", "=", "<", ">"]) {
-  const markup = ascii[character.charCodeAt(0)];
-  if (markup !== undefined) binRelMarkups.add(markup);
-}
-for (const name of binRelCommands) {
-  const atom = commands[name];
-  if (typeof atom === "string") binRelMarkups.add(atom);
-}
-for (const name of Object.keys(extraMoSymbols)) {
-  if (name === "ldotp" || name === "cdotp" || name === "prime" || name === "mathellipsis") continue;
-  const atom = commands[name];
-  if (typeof atom === "string") binRelMarkups.add(atom);
-}
-for (const name of [
-  "dblcolon", "coloncolon", "coloneqq", "colonequals", "Coloneqq", "coloncolonequals",
-  "eqqcolon", "equalscolon", "Eqqcolon", "equalscoloncolon", "coloneq", "colonminus",
-  "Coloneq", "coloncolonminus", "eqcolon", "minuscolon", "Eqcolon", "minuscoloncolon",
-  "colonapprox", "Colonapprox", "coloncolonapprox", "colonsim", "Colonsim", "coloncolonsim",
-  "vcentcolon", "ratio", "iff", "implies", "impliedby", "mapsfrom",
-]) {
-  const atom = commands[name];
-  if (typeof atom === "string") binRelMarkups.add(atom);
-}
+const nonRelationNames = lazySet(() => ["@cdots", "ldots", "ddots", "%", "_", "ldotp", "cdotp", "prime", "mathellipsis"]);
+const binRelMarkups = lazySet(() => {
+  const markups = [..."+-*=<>"].map((character) => ascii[character.charCodeAt(0)]!);
+  const add = (name: string): void => {
+    const atom = commandAtom(name);
+    if (typeof atom === "string") markups.push(atom);
+  };
+  for (const name in operatorSymbols) {
+    if (!nonRelationNames.has(name)) add(name);
+  }
+  for (const name in colonRelations) add(name);
+  for (const name of ["vcentcolon", "ratio", "mapsfrom"]) add(name);
+  return markups;
+});
 
-const binAtomCommands = new Set([
+const binAtomCommandNames = [
   "mp", "ominus", "uplus", "sqcap", "ast", "sqcup", "bigcirc", "bullet", "ddagger", "wr", "amalg",
   "And", "unlhd", "unrhd", "lessdot", "gtrdot", "lhd", "rhd", "dotplus", "smallsetminus", "Cap",
   "Cup", "doublebarwedge", "boxminus", "boxplus", "divideontimes", "ltimes", "rtimes",
@@ -2093,8 +1819,8 @@ const binAtomCommands = new Set([
   "div", "pm", "times", "cap", "cup", "setminus", "land", "lor", "wedge", "vee", "barwedge",
   "veebar", "odot", "oplus", "otimes", "oslash", "circledcirc", "boxdot", "bigtriangleup",
   "bigtriangledown", "dagger", "diamond", "star", "triangleleft", "triangleright",
-]);
-const macroBackedAtomCommands = new Set([
+];
+const macroBackedAtomCommands = lazySet(() => [
   "!", ",", ":", ";", ">", "Colonapprox", "Coloneq", "Coloneqq", "Colonsim", "Eqcolon", "Eqqcolon",
   "colonapprox", "coloncolon", "coloncolonapprox", "coloncolonequals", "coloncolonminus",
   "coloncolonsim", "coloneq", "coloneqq", "colonequals", "colonminus", "colonsim", "dblcolon",
@@ -2106,23 +1832,19 @@ const macroBackedAtomCommands = new Set([
   "textcopyright", "textregistered", "thickspace", "thinspace", "ulcorner", "urcorner",
   "varsubsetneq", "varsubsetneqq", "varsupsetneq", "varsupsetneqq", "vcentcolon", "vdots",
 ]);
-const ordOnlyAtomCommands = new Set(["ldotp", "cdotp", "prime", "mathellipsis"]);
-const binSymbolMarkups = new Set<string>();
-for (const character of "+-*") {
-  const markup = ascii[character.charCodeAt(0)];
-  if (markup !== undefined) binSymbolMarkups.add(markup);
-}
-for (const name of binAtomCommands) {
-  const atom = commands[name];
-  if (typeof atom === "string") binSymbolMarkups.add(atom);
-}
-const relSymbolMarkups = new Set<string>();
-for (const character of "=<>:") {
-  const markup = ascii[character.charCodeAt(0)];
-  if (markup !== undefined) relSymbolMarkups.add(markup);
-}
-for (const markup of binRelMarkups) {
-  if (!binSymbolMarkups.has(markup)) relSymbolMarkups.add(markup);
+const ordOnlyAtomCommands = lazySet(() => ["ldotp", "cdotp", "prime", "mathellipsis"]);
+const binSymbolMarkups = lazySet(() => {
+  const markups = [..."+-*"].map((character) => ascii[character.charCodeAt(0)]!);
+  for (const name of binAtomCommandNames) {
+    const atom = commandAtom(name);
+    if (typeof atom === "string") markups.push(atom);
+  }
+  return markups;
+});
+
+// Relations are the marked symbols that are not binary operators.
+function isRelSymbolMarkup(markup: string): boolean {
+  return markup === ascii[58] || (binRelMarkups.has(markup) && !binSymbolMarkups.has(markup));
 }
 
 const MOD_MARKUP = "<mrow><mi mathvariant=\"normal\">m</mi><mi mathvariant=\"normal\">o</mi>" +
@@ -2164,11 +1886,12 @@ function formatEm(value: number): string {
   return Number(value.toFixed(4)) + "em";
 }
 
-const lengthUnits: Record<string, number | undefined> = Object.assign(Object.create(null), {
+const lengthUnits: Record<string, number | undefined> = {
+  __proto__: null!,
   pt: 0.1, bp: 803 / 8000, pc: 1.2, mm: 7227 / 25400, cm: 7227 / 2540,
   in: 7.227, em: 1, ex: 0.431, dd: 1238 / 11570, cc: 14856 / 11570,
   nd: 685 / 6420, nc: 1370 / 1070, sp: 1 / 655360, px: 803 / 8000,
-});
+};
 
 function lengthScale(style: MathStyle): number {
   return style === MathStyle.Script ? 10 / 7 : style === MathStyle.ScriptScript ? 2 : 1;
@@ -2253,7 +1976,7 @@ function fontTable(font: MathFont): FontTable {
   const cached = fontTables.get(font);
   if (cached !== undefined) return cached;
   const atoms = ascii.map((value, code) => value === undefined ? undefined :
-    font === "normal" && isLetter(code) ? upright[code]! : applyFont(value, font));
+    font === "normal" && isLetter(code) ? uprightLetter(code) : applyFont(value, font));
   const number = applyFont("<mn>0</mn>", font);
   const table: FontTable = {
     atoms,
@@ -2379,11 +2102,11 @@ type Macro = {
 const EMPTY_STRINGS: readonly string[] = [];
 const EMPTY_NUMBERS: readonly number[] = [];
 
-const definitionNames = [
+const definitionNames = lazySet(() => [
   "def", "gdef", "edef", "xdef", "newcommand", "renewcommand", "providecommand",
   "DeclareMathOperator", "let", "futurelet", "global", "long", "noexpand",
-];
-const prefixTargetControls = new Set([
+]);
+const prefixTargetControls = lazySet(() => [
   "\\global", "\\long", "\\def", "\\gdef", "\\edef", "\\xdef", "\\let", "\\futurelet",
 ]);
 function startsWithExpansion(source: string): boolean {
@@ -2412,7 +2135,8 @@ function startsWithExpansion(source: string): boolean {
   }
 }
 
-const builtinMacroSources: Record<string, string> = Object.assign(Object.create(null), {
+const builtinMacroSources: Record<string, string> = {
+  __proto__: null!,
   varGamma: "\\mathit{\\Gamma}", varDelta: "\\mathit{\\Delta}",
   varTheta: "\\mathit{\\Theta}", varLambda: "\\mathit{\\Lambda}",
   varXi: "\\mathit{\\Xi}", varPi: "\\mathit{\\Pi}",
@@ -2506,21 +2230,21 @@ const builtinMacroSources: Record<string, string> = Object.assign(Object.create(
   mintC: "\\textcolor{##e0e5cc}{#1}", grayA: "\\textcolor{##f6f7f7}{#1}", grayB: "\\textcolor{##f0f1f2}{#1}", grayC: "\\textcolor{##e3e5e6}{#1}",
   grayD: "\\textcolor{##d6d8da}{#1}", grayE: "\\textcolor{##babec2}{#1}", grayF: "\\textcolor{##888d93}{#1}", grayG: "\\textcolor{##626569}{#1}",
   grayH: "\\textcolor{##3b3e40}{#1}", grayI: "\\textcolor{##21242c}{#1}", kaBlue: "\\textcolor{##314453}{#1}", kaGreen: "\\textcolor{##71B307}{#1}",
-});
+};
 
-const spacingMacroNames = new Set([
+const spacingMacroNames = lazySet(() => [
   ":", ";", "!", ">", "thinspace", "medspace", "thickspace", "negthinspace",
   "quad", "qquad", "@hspace", "@hspacer",
 ]);
 
-const specialMacroNames = new Set([
+const specialMacroNames = lazySet(() => [
   "\\@firstoftwo", "\\@secondoftwo", "\\@ifnextchar", "\\char", "\\bra", "\\ket",
   "\\braket", "\\Bra", "\\Ket", "\\bra@ket", "\\bra@set",
   "\\TextOrMath", "\\message", "\\errmessage", "\\show",
   "\\cdots", "\\dots", "\\dotso", "\\dotsc", "\\dotsx",
 ]);
 
-const braketSetRejectedKinds = new Set<CommandKind>([
+const braketSetRejectedKinds = lazySet<CommandKind>(() => [
   CommandKind.PlainFraction, CommandKind.Fraction, CommandKind.Sqrt,
   CommandKind.Font, CommandKind.Accent, CommandKind.TextAccent,
   CommandKind.Underline, CommandKind.Phantom, CommandKind.Stack,
@@ -2530,7 +2254,8 @@ const braketSetRejectedKinds = new Set<CommandKind>([
   CommandKind.MathOp, CommandKind.MathChoice,
 ]);
 
-const dotsByToken: Record<string, string> = Object.assign(Object.create(null), {
+const dotsByToken: Record<string, string> = {
+  __proto__: null!,
   ",": "\\dotsc",
   "\\not": "\\dotsb",
   "+": "\\dotsb", "=": "\\dotsb", "<": "\\dotsb", ">": "\\dotsb",
@@ -2553,9 +2278,10 @@ const dotsByToken: Record<string, string> = Object.assign(Object.create(null), {
   "\\int": "\\dotsi", "\\oint": "\\dotsi", "\\iint": "\\dotsi",
   "\\iiint": "\\dotsi", "\\iiiint": "\\dotsi", "\\idotsint": "\\dotsi",
   "\\DOTSX": "\\dotsx",
-});
+};
 
-const dotsVirtualExpansion: Record<string, string> = Object.assign(Object.create(null), {
+const dotsVirtualExpansion: Record<string, string> = {
+  __proto__: null!,
   "\\not": "\\html@mathml",
   "\\neq": "\\html@mathml",
   "\\ne": "\\html@mathml",
@@ -2579,15 +2305,15 @@ const dotsVirtualExpansion: Record<string, string> = Object.assign(Object.create
   "\\limsup": "\\DOTSB",
   "\\notag": "\\html@mathml",
   "\\minuso": "\\mathbin",
-});
+};
 
-const spaceAfterDots = new Set<string>([
+const spaceAfterDots = lazySet(() => [
   ")", "]", "\\rbrack", "\\}", "\\rbrace", "\\rangle", "\\rceil", "\\rfloor",
   "\\rgroup", "\\rmoustache", "\\right", "\\bigr", "\\biggr", "\\Bigr", "\\Biggr",
   "$", ";", ".", ",",
 ]);
 
-const dotsbCommandTokens = new Set<string>([
+const dotsbCommandTokens = lazySet(() => [
   "*", "+", "-", ":", "<", "=", ">", "\\@gvertneqq",
   "\\@lvertneqq", "\\@ngeqq", "\\@ngeqslant", "\\@nleqq", "\\@nleqslant", "\\@not", "\\@nshortmid", "\\@nshortparallel",
   "\\@nsubseteqq", "\\@nsupseteqq", "\\@varsubsetneq", "\\@varsubsetneqq", "\\@varsupsetneq", "\\@varsupsetneqq", "\\And", "\\Bumpeq",
@@ -2629,7 +2355,7 @@ const dotsbCommandTokens = new Set<string>([
   "\\vdash", "\\vee", "\\veebar", "\\wedge", "\\wr",
 ]);
 
-const dotsbUnicodeTokens = new Set<string>([
+const dotsbUnicodeTokens = lazySet(() => [
   "≡", "≺", "≻", "∼", "⪯", "⪰", "≃", "∣", "≪", "≫", "≍", "⋈", "⌣", "⊑", "⊒", "≐",
   "⌢", "∋", "∝", "⊢", "⊣", "∓", "⊖", "⊎", "⊓", "⊔", "◯", "∙", "≀", "⟵", "⇐", "⟸",
   "⟶", "⇒", "⟹", "↔", "⟷", "⇔", "⟺", "↦", "⟼", "↗", "↩", "↪", "↘", "↼", "⇀", "↙",
@@ -2647,36 +2373,39 @@ const dotsbUnicodeTokens = new Set<string>([
   "⊘", "⊚", "⊡", "↑", "⇑", "↓", "⇓", "↕", "⇕",
 ]);
 
-const textArgumentTargets: Record<string, number | undefined> = Object.assign(Object.create(null), {
+const textArgumentTargets: Record<string, number | undefined> = {
+  __proto__: null!,
   text: 1, textrm: 1, textnormal: 1, textsf: 1, texttt: 1, textbf: 1, textmd: 1,
   textit: 1, textup: 1, emph: 1, hbox: 1, fbox: 1, angl: 1, reflectbox: 1,
   colorbox: 2, fcolorbox: 3, raisebox: 2, tag: 1, "tag@literal": 1, "tag@paren": 1,
-});
+};
 
-let expansionControls: Map<string, 0 | 1 | 2 | 3 | 6> | undefined;
-let reservedControls: Set<string> | undefined;
-let builtinDefinedControls: Set<string> | undefined;
-let extensibleArrowControls: Set<string> | undefined;
-let builtinMacros: Map<string, Macro> | undefined;
-let hphantomMacro: Macro | undefined;
+const hphantomMacro = lazyMacros({ "\\hphantom": "\\smash{\\phantom{#1}}" });
 // KaTeX retokenizes these spacing macros inside size strings; ordinary math keeps direct markup.
-let sizeSpacingMacros: Map<string, Macro> | undefined;
-let primitiveExpansionControls: Set<string> | undefined;
-// Commands whose arguments need only the default marks.
-let inPlaceArgumentControls: Set<string> | undefined;
+const sizeSpacingMacros = lazyMacros({
+  "\\,": "\\tmspace+{3mu}{.1667em}",
+  "\\enspace": "\\kern.5em ",
+  "\\enskip": "\\hskip.5em\\relax",
+  "\\negmedspace": "\\tmspace-{4mu}{.2222em}",
+  "\\negthickspace": "\\tmspace-{5mu}{.277em}",
+});
+type ExpansionArity = 0 | 1 | 2 | 3 | 6;
 type ControlRules = {
   // Whether the control only copies itself to the output.
   inert: boolean;
   builtIn: Macro | undefined;
   special: boolean;
-  action: 0 | 1 | 2 | 3 | 6 | undefined;
+  action: ExpansionArity | undefined;
+  // Whether the arguments need only the default marks.
+  inPlace: boolean;
   textTarget: number | undefined;
 };
 const UNKNOWN_CONTROL_RULES: ControlRules = {
-  inert: false, builtIn: undefined, special: false, action: undefined, textTarget: undefined,
+  inert: false, builtIn: undefined, special: false, action: undefined, inPlace: false,
+  textTarget: undefined,
 };
 const controlRules = new Map<string, ControlRules>();
-const activeControls = new Set([
+const activeControls = lazySet(() => [
   "\\hphantom", "\\hspace", "\\expandafter", "\\noexpand", "\\show", "\\nonumber", "\\notag",
   "\\left", "\\right", "\\begin", "\\end", "\\begingroup", "\\endgroup", "\\\\", "\\cr", "\\(", "\\)", "\\ ",
   "\\@dotsord", "\\@dotsispacing", "\\verb",
@@ -2688,17 +2417,19 @@ function rulesFor(control: string): ControlRules {
   const cached = controlRules.get(control);
   if (cached !== undefined) return cached;
   const name = control.slice(1);
-  const builtIn = control === "\\relax" ? undefined : builtinMacros!.get(control);
+  const builtIn = control === "\\relax" ? undefined : builtinMacros.get(control);
   const special = specialMacroNames.has(control);
-  const action = expansionControls!.get(control);
+  const action = expansionArity(control);
   const textTarget = textArgumentTargets[name];
-  const known = commands[name] !== undefined || commandKinds[name] !== undefined;
+  const known = commandAtom(name) !== undefined || commandKind(name) !== undefined;
   if (!known && builtIn === undefined && !special && action === undefined && textTarget === undefined) {
     return UNKNOWN_CONTROL_RULES;
   }
   const inert = known && !activeControls.has(control) && builtIn === undefined && !special &&
     action === undefined && textTarget === undefined;
-  const rules: ControlRules = { inert, builtIn, special, action, textTarget };
+  const inPlace = action !== undefined && action > 0 && extensibleArrows[name] === undefined &&
+    mathClassNames[name] === undefined && !delayedArgumentNames.has(name);
+  const rules: ControlRules = { inert, builtIn, special, action, inPlace, textTarget };
   controlRules.set(control, rules);
   return rules;
 }
@@ -2747,199 +2478,204 @@ function compileBuiltinMacro(bodyText: string): Macro {
   };
 }
 
-function ensureMacroTables(): void {
-  if (expansionControls !== undefined) return;
-  const controls = new Map<string, 0 | 1 | 2 | 3 | 6>();
-  const reserved = new Set<string>();
-  const arrows = new Set<string>();
-  for (const name of definitionNames) {
-    const key = "\\" + name;
-    controls.set(key, 0);
-    reserved.add(key);
-  }
-  for (const [name, count] of [
-    ["frac", 2], ["dfrac", 2], ["tfrac", 2], ["cfrac", 2], ["genfrac", 6],
-    ["binom", 2], ["dbinom", 2], ["tbinom", 2],
-  ] as const) {
-    const key = "\\" + name;
-    controls.set(key, count);
-    reserved.add(key);
-  }
-  for (const name of [
-    "phantom", "hphantom", "vphantom", "smash", "sqrt", "substack", "mathrm", "text",
-    "operatorname", "operatorname@", "operatornamewithlimits", "underline",
-    ...Object.keys(mathFonts), ...Object.keys(textFonts), ...Object.keys(mathClassNames),
-    ...Object.keys(encloseNotations), ...Object.keys(textBoxes),
-    ...Object.keys(horizontalMarks), ...Object.keys(extensibleArrows), ...Object.keys(fieldAccents),
-    "mathop", "pmb", "vcenter", "raisebox", "reflectbox", "mathreflectbox",
-    "mathllap", "mathrlap", "mathclap",
-  ]) {
-    const key = "\\" + name;
-    controls.set(key, 1);
-    reserved.add(key);
-  }
-  controls.set("\\raisebox", 2);
-  controls.set("\\href", 2);
-  controls.set("\\url", 1);
-  for (const name of ["@binrel", "html@mathml"]) {
-    const key = "\\" + name;
-    controls.set(key, 2);
-    reserved.add(key);
-  }
-  for (const [name, count] of [["textcolor", 2], ["color", 1], ["colorbox", 2], ["fcolorbox", 3],
-    ["boxed", 1], ["overset", 2], ["underset", 2], ["stackrel", 2]] as const) {
-    const key = "\\" + name;
-    controls.set(key, count);
-    reserved.add(key);
-  }
-  for (const name of [
-    ...infixFractions.keys(), ...Object.keys(fontDeclarations), ...Object.keys(mathStyles),
-    ...Object.keys(mathSizes), ...Object.keys(delimiterSizes),
-    "bmod", "not", "begingroup", "endgroup", "left", "right", "begin", "end", "cr",
-    "limits", "nolimits", "displaylimits", "mathchoice", "hline", "hdashline", "cline", "multicolumn",
-    "middle", "kern", "mkern", "hskip", "mskip", "hspace", "rule", "verb",
-    "tag", "tag@literal", "tag@paren", "notag", "nonumber", "href", "url", "htmlClass", "htmlId", "htmlStyle",
-    "htmlData", "includegraphics",
-  ]) {
-    reserved.add("\\" + name);
-  }
-  const defined = new Set<string>(reserved);
-  for (const name of ["enskip", "negmedspace", "negthickspace"]) defined.add("\\" + name);
-  for (const name of Object.keys(commands)) defined.add("\\" + name);
-  for (const name of Object.keys(builtinMacroSources)) defined.add("\\" + name);
-  for (const name of [
-    "@char", "i", "j", "ss", "ae", "oe", "o", "AE", "OE", "O",
-    "textbackslash", "textasciicircum", "textasciitilde", "textdegree",
-    "textsterling", "textdollar", "textendash", "textemdash",
-    "textquoteleft", "textquoteright", "textquotedblleft", "textquotedblright",
-    "textless", "textgreater", "textbar", "textbardbl", "textellipsis",
-    "textdagger", "textdaggerdbl", "textunderscore", "textbraceleft", "textbraceright",
-  ]) defined.add("\\" + name);
-  for (const name of Object.keys(accents)) {
-    const key = "\\" + name;
-    controls.set(key, 1);
-    defined.add(key);
-  }
-  for (const name of Object.keys(mathTextAccents)) {
-    const key = "\\" + name;
-    controls.set(key, 1);
-    defined.add(key);
-  }
-  defined.add("\\expandafter");
-  for (const name of specialMacroNames) defined.add(name);
-  for (const name of Object.keys(extensibleArrows)) arrows.add("\\" + name);
-  const primitive = new Set<string>();
-  for (const name of [
-    "begin", "end", "begingroup", "endgroup", "left", "right", "middle",
-    "limits", "nolimits", "displaylimits",
-    ...definitionNames, ...Object.keys(delimiterSizes), ...Object.keys(mathClassNames),
-    ...Object.keys(mathStyles), ...Object.keys(fontDeclarations),
-  ]) primitive.add("\\" + name);
-  for (const name of ["hbox", "kern", "mkern", "hskip", "mskip", "mathchoice", "mathop"]) {
-    primitive.add("\\" + name);
-  }
-  builtinMacros = new Map<string, Macro>();
-  for (const [name, source] of Object.entries(builtinMacroSources)) {
-    builtinMacros.set("\\" + name, compileBuiltinMacro(source));
-  }
-  hphantomMacro = compileBuiltinMacro("\\smash{\\phantom{#1}}");
-  sizeSpacingMacros = new Map<string, Macro>();
-  for (const [name, source] of Object.entries({
-    "\\,": "\\tmspace+{3mu}{.1667em}",
-    "\\enspace": "\\kern.5em ",
-    "\\enskip": "\\hskip.5em\\relax",
-    "\\negmedspace": "\\tmspace-{4mu}{.2222em}",
-    "\\negthickspace": "\\tmspace-{5mu}{.277em}",
-  })) sizeSpacingMacros.set(name, compileBuiltinMacro(source));
-  inPlaceArgumentControls = new Set();
-  for (const [control, count] of controls) {
-    const name = control.slice(1);
-    if (count > 0 && !arrows.has(control) && mathClassNames[name] === undefined) inPlaceArgumentControls.add(control);
-  }
-  for (const name of ["boxed", "substack", "mathop", "sqrt", "smash", "hphantom", "raisebox", "genfrac",
-    "url", "href", "operatorname", "operatorname@", "operatornamewithlimits"]) {
-    inPlaceArgumentControls.delete("\\" + name);
-  }
-  expansionControls = controls;
-  reservedControls = reserved;
-  builtinDefinedControls = defined;
-  extensibleArrowControls = arrows;
-  primitiveExpansionControls = primitive;
-}
-const commandKinds: Record<string, CommandKind | undefined> = Object.create(null);
-function registerCommandKind(names: Iterable<string>, kind: CommandKind): void {
-  for (const name of names) {
-    if (commands[name] === undefined) commandKinds[name] = kind;
-  }
-}
-registerCommandKind(["frac"], CommandKind.PlainFraction);
-registerCommandKind([
-  "dfrac", "tfrac", "cfrac", "genfrac", "binom", "dbinom", "tbinom",
-], CommandKind.Fraction);
-registerCommandKind(["sqrt"], CommandKind.Sqrt);
-registerCommandKind(["left"], CommandKind.Left);
-registerCommandKind(["right"], CommandKind.Right);
-registerCommandKind(["begin"], CommandKind.Begin);
-registerCommandKind(["limits", "nolimits", "displaylimits"], CommandKind.Limits);
-registerCommandKind(["phantom", "hphantom", "vphantom", "smash"], CommandKind.Phantom);
-registerCommandKind(["substack"], CommandKind.Substack);
-registerCommandKind(["mathchoice"], CommandKind.MathChoice);
-registerCommandKind(Object.keys(mathFonts), CommandKind.Font);
-registerCommandKind(Object.keys(fontDeclarations), CommandKind.FontDeclaration);
-registerCommandKind(Object.keys(mathStyles), CommandKind.Style);
-registerCommandKind(Object.keys(textFonts), CommandKind.TextFont);
-registerCommandKind(["operatorname", "operatorname@", "operatornamewithlimits"], CommandKind.OperatorName);
-registerCommandKind(["textcolor"], CommandKind.TextColor);
-registerCommandKind(["color"], CommandKind.Color);
-registerCommandKind(Object.keys(encloseNotations), CommandKind.Enclose);
-registerCommandKind(["boxed"], CommandKind.Boxed);
-registerCommandKind(Object.keys(textBoxes), CommandKind.TextBox);
-registerCommandKind(["overset", "underset", "stackrel"], CommandKind.Stack);
-registerCommandKind(Object.keys(delimiterSizes), CommandKind.DelimiterSize);
-registerCommandKind(["bmod"], CommandKind.Mod);
-registerCommandKind(["not"], CommandKind.Not);
-registerCommandKind(Object.keys(horizontalMarks), CommandKind.HorizontalMark);
-registerCommandKind(["underline"], CommandKind.Underline);
-registerCommandKind(infixFractions.keys(), CommandKind.Infix);
-registerCommandKind(Object.keys(extensibleArrows), CommandKind.Arrow);
-registerCommandKind(Object.keys(accents), CommandKind.Accent);
-registerCommandKind(Object.keys(mathTextAccents), CommandKind.TextAccent);
-registerCommandKind(Object.keys(fieldAccents), CommandKind.Field);
-registerCommandKind([...definitionNames, "begingroup", "expandafter"], CommandKind.Expansion);
-registerCommandKind(Object.keys(mathClassNames), CommandKind.MathClass);
-registerCommandKind(["mathop"], CommandKind.MathOp);
-registerCommandKind(["middle"], CommandKind.Middle);
-registerCommandKind(["kern", "mkern", "hskip", "mskip"], CommandKind.Kern);
-registerCommandKind(["enskip", "negmedspace", "negthickspace"], CommandKind.Spacing);
-registerCommandKind(["\uE002", "\uE003"], CommandKind.BraketSpacing);
-registerCommandKind(["rule"], CommandKind.Rule);
-registerCommandKind(["mathllap", "mathrlap", "mathclap"], CommandKind.Lap);
-registerCommandKind(["pmb"], CommandKind.Pmb);
-registerCommandKind(["vcenter"], CommandKind.Vcenter);
-registerCommandKind(["raisebox"], CommandKind.RaiseBox);
-registerCommandKind(["reflectbox"], CommandKind.ReflectBox);
-registerCommandKind(["mathreflectbox"], CommandKind.MathReflectBox);
-registerCommandKind(["verb"], CommandKind.Verb);
-registerCommandKind(Object.keys(mathSizes), CommandKind.Sizing);
-registerCommandKind(["tag", "tag@literal", "tag@paren"], CommandKind.Tag);
-registerCommandKind(["notag", "nonumber"], CommandKind.NoTag);
-registerCommandKind(["href"], CommandKind.Href);
-registerCommandKind(["url"], CommandKind.Url);
-registerCommandKind(["htmlClass", "htmlId", "htmlStyle", "htmlData"], CommandKind.Html);
-registerCommandKind(["includegraphics"], CommandKind.IncludeGraphics);
-registerCommandKind(["@char"], CommandKind.Char);
-registerCommandKind(Object.keys(builtinMacroSources), CommandKind.Macro);
-registerCommandKind(["@firstoftwo", "@secondoftwo", "@ifnextchar", "char", "bra", "ket",
-  "braket", "Bra", "Ket", "bra@ket", "bra@set",
-  "TextOrMath", "message", "errmessage", "show", "cdots", "dots", "dotso", "dotsc", "dotsx"],
-CommandKind.Macro);
-registerCommandKind(["relax"], CommandKind.Relax);
-registerCommandKind(["@dotsord"], CommandKind.DotsOrd);
-registerCommandKind(["@dotsispacing"], CommandKind.DotsISpace);
-registerCommandKind(["@binrel"], CommandKind.BinRel);
-registerCommandKind(["html@mathml"], CommandKind.HtmlMathml);
+type LazyMacros = { has(control: string): boolean; get(control: string): Macro | undefined };
 
-type Command = { name: string; control: string; atom: Atom | undefined; kind: CommandKind | undefined; shape: number };
+// Compiles each body when it is first expanded.
+function lazyMacros(sources: Record<string, string | undefined>, prefix = ""): LazyMacros {
+  const compiled = new Map<string, Macro>();
+  const source = (control: string): string | undefined =>
+    control.startsWith(prefix) && Object.hasOwn(sources, control.slice(prefix.length))
+      ? sources[control.slice(prefix.length)] : undefined;
+  return {
+    has: (control) => source(control) !== undefined,
+    get(control) {
+      let macro = compiled.get(control);
+      if (macro === undefined) {
+        const body = source(control);
+        if (body !== undefined) compiled.set(control, macro = compileBuiltinMacro(body));
+      }
+      return macro;
+    },
+  };
+}
+const builtinMacros = lazyMacros(builtinMacroSources, "\\");
+
+const fixedArities: Record<string, ExpansionArity | undefined> = {
+  __proto__: null!,
+  frac: 2, dfrac: 2, tfrac: 2, cfrac: 2, genfrac: 6, binom: 2, dbinom: 2, tbinom: 2,
+  phantom: 1, hphantom: 1, vphantom: 1, smash: 1, sqrt: 1, substack: 1, mathrm: 1, text: 1,
+  operatorname: 1, "operatorname@": 1, operatornamewithlimits: 1, underline: 1,
+  mathop: 1, pmb: 1, vcenter: 1, raisebox: 2, reflectbox: 1, mathreflectbox: 1,
+  mathllap: 1, mathrlap: 1, mathclap: 1, "@binrel": 2, "html@mathml": 2,
+  textcolor: 2, color: 1, colorbox: 2, fcolorbox: 3, boxed: 1, overset: 2, underset: 2, stackrel: 2,
+  href: 2, url: 1,
+};
+const delayedArgumentNames = lazySet(() => [
+  "boxed", "substack", "mathop", "sqrt", "smash", "hphantom", "raisebox", "genfrac",
+  "url", "href", "operatorname", "operatorname@", "operatornamewithlimits",
+]);
+
+function isHorizontalMark(name: string): boolean {
+  return Object.hasOwn(horizontalMarks, name);
+}
+
+// How many arguments a control protects from expansion. Definitions read their own.
+function expansionArity(control: string): ExpansionArity | undefined {
+  if (control.charCodeAt(0) !== Code.Backslash) return undefined;
+  const name = control.slice(1);
+  if (definitionNames.has(name)) return 0;
+  return fixedArities[name] ?? (mathFonts[name] !== undefined || textFonts[name] !== undefined ||
+    mathClassNames[name] !== undefined || encloseNotations[name] !== undefined ||
+    textBoxes[name] !== undefined || isHorizontalMark(name) || extensibleArrows[name] !== undefined ||
+    fieldAccents[name] !== undefined || accents[name] !== undefined || mathTextAccents[name] !== undefined
+    ? 1 : undefined);
+}
+
+const reservedNames = lazySet(() => [
+  "bmod", "not", "begingroup", "endgroup", "left", "right", "begin", "end", "cr",
+  "limits", "nolimits", "displaylimits", "mathchoice", "hline", "hdashline", "cline", "multicolumn",
+  "middle", "kern", "mkern", "hskip", "mskip", "hspace", "rule", "verb",
+  "tag", "tag@literal", "tag@paren", "notag", "nonumber", "href", "url", "htmlClass", "htmlId", "htmlStyle",
+  "htmlData", "includegraphics",
+]);
+
+function isReservedName(name: string): boolean {
+  return reservedNames.has(name) || infixFractions.has(name) || fontDeclarations[name] !== undefined ||
+    mathStyles[name] !== undefined || mathSizes[name] !== undefined || delimiterSizes[name] !== undefined ||
+    (expansionArity("\\" + name) !== undefined && accents[name] === undefined && mathTextAccents[name] === undefined);
+}
+
+const definedTextNames = lazySet(() => [
+  "enskip", "negmedspace", "negthickspace", "expandafter",
+  "@char", "i", "j", "ss", "ae", "oe", "o", "AE", "OE", "O",
+  "textbackslash", "textasciicircum", "textasciitilde", "textdegree",
+  "textsterling", "textdollar", "textendash", "textemdash",
+  "textquoteleft", "textquoteright", "textquotedblleft", "textquotedblright",
+  "textless", "textgreater", "textbar", "textbardbl", "textellipsis",
+  "textdagger", "textdaggerdbl", "textunderscore", "textbraceleft", "textbraceright",
+]);
+
+function isBuiltinDefined(control: string): boolean {
+  const name = control.slice(1);
+  return isReservedName(name) || definedTextNames.has(name) || commandAtom(name) !== undefined ||
+    builtinMacros.has(control) || specialMacroNames.has(control) ||
+    accents[name] !== undefined || mathTextAccents[name] !== undefined;
+}
+
+const primitiveNames = lazySet(() => [
+  "begin", "end", "begingroup", "endgroup", "left", "right", "middle",
+  "limits", "nolimits", "displaylimits",
+  "hbox", "kern", "mkern", "hskip", "mskip", "mathchoice", "mathop",
+]);
+
+function isPrimitiveName(name: string): boolean {
+  return primitiveNames.has(name) || definitionNames.has(name) || delimiterSizes[name] !== undefined ||
+    mathClassNames[name] !== undefined || mathStyles[name] !== undefined || fontDeclarations[name] !== undefined;
+}
+
+const fixedCommandKinds: Record<string, CommandKind | undefined> = {
+  __proto__: null!,
+  frac: CommandKind.PlainFraction,
+  dfrac: CommandKind.Fraction,
+  tfrac: CommandKind.Fraction,
+  cfrac: CommandKind.Fraction,
+  genfrac: CommandKind.Fraction,
+  binom: CommandKind.Fraction,
+  dbinom: CommandKind.Fraction,
+  tbinom: CommandKind.Fraction,
+  sqrt: CommandKind.Sqrt,
+  left: CommandKind.Left,
+  right: CommandKind.Right,
+  begin: CommandKind.Begin,
+  limits: CommandKind.Limits,
+  nolimits: CommandKind.Limits,
+  displaylimits: CommandKind.Limits,
+  phantom: CommandKind.Phantom,
+  hphantom: CommandKind.Phantom,
+  vphantom: CommandKind.Phantom,
+  smash: CommandKind.Phantom,
+  substack: CommandKind.Substack,
+  mathchoice: CommandKind.MathChoice,
+  operatorname: CommandKind.OperatorName,
+  "operatorname@": CommandKind.OperatorName,
+  operatornamewithlimits: CommandKind.OperatorName,
+  textcolor: CommandKind.TextColor,
+  color: CommandKind.Color,
+  boxed: CommandKind.Boxed,
+  overset: CommandKind.Stack,
+  underset: CommandKind.Stack,
+  stackrel: CommandKind.Stack,
+  bmod: CommandKind.Mod,
+  not: CommandKind.Not,
+  underline: CommandKind.Underline,
+  mathop: CommandKind.MathOp,
+  middle: CommandKind.Middle,
+  kern: CommandKind.Kern,
+  mkern: CommandKind.Kern,
+  hskip: CommandKind.Kern,
+  mskip: CommandKind.Kern,
+  enskip: CommandKind.Spacing,
+  negmedspace: CommandKind.Spacing,
+  negthickspace: CommandKind.Spacing,
+  "\uE002": CommandKind.BraketSpacing,
+  "\uE003": CommandKind.BraketSpacing,
+  rule: CommandKind.Rule,
+  mathllap: CommandKind.Lap,
+  mathrlap: CommandKind.Lap,
+  mathclap: CommandKind.Lap,
+  pmb: CommandKind.Pmb,
+  vcenter: CommandKind.Vcenter,
+  raisebox: CommandKind.RaiseBox,
+  reflectbox: CommandKind.ReflectBox,
+  mathreflectbox: CommandKind.MathReflectBox,
+  verb: CommandKind.Verb,
+  tag: CommandKind.Tag,
+  "tag@literal": CommandKind.Tag,
+  "tag@paren": CommandKind.Tag,
+  notag: CommandKind.NoTag,
+  nonumber: CommandKind.NoTag,
+  href: CommandKind.Href,
+  url: CommandKind.Url,
+  htmlClass: CommandKind.Html,
+  htmlId: CommandKind.Html,
+  htmlStyle: CommandKind.Html,
+  htmlData: CommandKind.Html,
+  includegraphics: CommandKind.IncludeGraphics,
+  "@char": CommandKind.Char,
+  relax: CommandKind.Relax,
+  "@dotsord": CommandKind.DotsOrd,
+  "@dotsispacing": CommandKind.DotsISpace,
+  "@binrel": CommandKind.BinRel,
+  "html@mathml": CommandKind.HtmlMathml,
+  begingroup: CommandKind.Expansion,
+  expandafter: CommandKind.Expansion,
+};
+
+// Later checks lose to earlier ones, and any atom hides the kind of the same name.
+function commandKind(name: string): CommandKind | undefined {
+  if (commandAtom(name) !== undefined) return undefined;
+  const fixed = fixedCommandKinds[name];
+  if (fixed !== undefined) return fixed;
+  if (builtinMacroSources[name] !== undefined || specialMacroNames.has("\\" + name)) return CommandKind.Macro;
+  if (mathSizes[name] !== undefined) return CommandKind.Sizing;
+  if (mathClassNames[name] !== undefined) return CommandKind.MathClass;
+  if (definitionNames.has(name)) return CommandKind.Expansion;
+  if (fieldAccents[name] !== undefined) return CommandKind.Field;
+  if (mathTextAccents[name] !== undefined) return CommandKind.TextAccent;
+  if (accents[name] !== undefined) return CommandKind.Accent;
+  if (extensibleArrows[name] !== undefined) return CommandKind.Arrow;
+  if (infixFractions.has(name)) return CommandKind.Infix;
+  if (isHorizontalMark(name)) return CommandKind.HorizontalMark;
+  if (delimiterSizes[name] !== undefined) return CommandKind.DelimiterSize;
+  if (textBoxes[name] !== undefined) return CommandKind.TextBox;
+  if (encloseNotations[name] !== undefined) return CommandKind.Enclose;
+  if (textFonts[name] !== undefined) return CommandKind.TextFont;
+  if (mathStyles[name] !== undefined) return CommandKind.Style;
+  if (fontDeclarations[name] !== undefined) return CommandKind.FontDeclaration;
+  return mathFonts[name] === undefined ? undefined : CommandKind.Font;
+}
+
+type Command = { name: string; control: string; atom: Atom | undefined; kind: CommandKind | undefined; shape: number; single: boolean };
 // Recognizes names already seen one letter at a time, so repeated commands are neither copied nor interned.
 // Letters have distinct low six bits. State 0 rejects every continuation and state 1 starts a name.
 const MAX_COMMAND_STATES = 1024;
@@ -2948,9 +2684,11 @@ const commandWords: (Command | undefined)[] = [undefined, undefined];
 const commandSymbols: (Command | undefined)[] = new Array(128).fill(undefined);
 
 function learnCommand(name: string): Command | undefined {
-  const atom = commands[name];
+  const atom = commandAtom(name);
+  const kind = commandKind(name);
   const command: Command = {
-    name, control: "\\" + name, atom, kind: commandKinds[name], shape: atom === undefined ? 0 : markupShape(markup(atom)),
+    name, control: "\\" + name, atom, kind, shape: atom === undefined ? 0 : markupShape(markup(atom)),
+    single: kind !== undefined && singleElementKinds.has(kind),
   };
   if (atom === undefined && command.kind === undefined) return undefined;
   if (!isControlWordLetter(name.charCodeAt(0))) return commandSymbols[name.charCodeAt(0)] = command;
@@ -2965,7 +2703,7 @@ function learnCommand(name: string): Command | undefined {
 }
 
 // Kinds whose markup is always one element that never merges with a neighbor.
-const singleElementKinds = new Set<CommandKind>([
+const singleElementKinds = lazySet<CommandKind>(() => [
   CommandKind.PlainFraction, CommandKind.Fraction, CommandKind.Sqrt, CommandKind.Begin,
   CommandKind.Substack, CommandKind.Enclose, CommandKind.Boxed, CommandKind.TextColor,
   CommandKind.TextBox, CommandKind.Stack, CommandKind.DelimiterSize, CommandKind.HorizontalMark,
@@ -3324,7 +3062,6 @@ class MacroExpander {
 
   constructor(private readonly source: string, rawArgument = false,
     initialMode: "math" | "text" = "math", sizeExpansion = false) {
-    if (expansionControls === undefined) ensureMacroTables();
     this.hasComments = source.includes("%");
     this.pending = rawArgument ? rawMacroTokens(source).reverse() : macroTokens(source);
     this.scopes[0]!.mode = initialMode;
@@ -3696,14 +3433,14 @@ class MacroExpander {
 
   private isDefinedName(name: string): boolean {
     if (this.lookup(name) !== undefined) return true;
-    if (name.charCodeAt(0) === Code.Backslash) return builtinDefinedControls!.has(name);
+    if (name.charCodeAt(0) === Code.Backslash) return isBuiltinDefined(name);
     if (name === "^" || name === "_" || name === "$" || name === "~") return true;
     if (name.length === 1) {
       const code = name.charCodeAt(0);
       if (isLetter(code) || isDigit(code)) return true;
       if ("!@*()-=+\";:?/.,[]|".includes(name)) return true;
       if (ascii[code] !== undefined || delimiters[name] !== undefined) return true;
-      if (unicode[name] !== undefined || rawMathUnicodeSymbols.has(name) ||
+      if (unicodeAtom(name) !== undefined || rawMathUnicodeSymbols.has(name) ||
         rawMathUnicodeOperators.has(name) || rawUnicodeAliases[name] !== undefined ||
         rawMathUnicodeExtras[name] !== undefined) return true;
     }
@@ -3748,10 +3485,10 @@ class MacroExpander {
     if (token.text.charCodeAt(0) !== Code.Backslash) {
       return this.hasNonControlMacros && this.lookup(token.text) !== undefined;
     }
-    if (this.lookup(token.text) !== undefined || builtinMacros?.has(token.text) ||
+    if (this.lookup(token.text) !== undefined || builtinMacros.has(token.text) ||
       specialMacroNames.has(token.text)) return true;
     const name = token.text.slice(1);
-    return commandKinds[name] !== undefined && !primitiveExpansionControls!.has(token.text);
+    return commandKind(name) !== undefined && !isPrimitiveName(name);
   }
 
   private isKnownControl(control: string): boolean {
@@ -3759,9 +3496,9 @@ class MacroExpander {
       return true;
     }
     const name = control.slice(1);
-    return commands[name] !== undefined || commandKinds[name] !== undefined ||
-      expansionControls!.has(control) || reservedControls!.has(control) ||
-      builtinMacros?.has(control) === true || specialMacroNames.has(control) ||
+    return commandAtom(name) !== undefined || commandKind(name) !== undefined ||
+      expansionArity(control) !== undefined || isReservedName(name) ||
+      builtinMacros.has(control) || specialMacroNames.has(control) ||
       delimiters[control] !== undefined || textControls[name] !== undefined;
   }
 
@@ -3974,7 +3711,7 @@ class MacroExpander {
       return true;
     }
     if (this.sizeExpansion) {
-      const sizeMacro = sizeSpacingMacros!.get(token.text);
+      const sizeMacro = sizeSpacingMacros.get(token.text);
       if (sizeMacro !== undefined) {
         pending.pop();
         this.expand(sizeMacro, token);
@@ -3988,7 +3725,7 @@ class MacroExpander {
       return true;
     }
     if (token.text === "\\relax") return false;
-    const builtIn = builtinMacros?.get(token.text);
+    const builtIn = builtinMacros.get(token.text);
     if (builtIn !== undefined) {
       pending.pop();
       this.expand(builtIn, token);
@@ -4044,7 +3781,7 @@ class MacroExpander {
 
   private bindLet(targetText: string, rhs: MacroToken, global: boolean): void {
     let macro = this.lookup(rhs.text);
-    if (macro === undefined) macro = builtinMacros?.get(rhs.text);
+    if (macro === undefined) macro = builtinMacros.get(rhs.text);
     if (macro === undefined && specialMacroNames.has(rhs.text)) {
       macro = {
         prefix: EMPTY_STRINGS as string[],
@@ -4394,7 +4131,7 @@ class MacroExpander {
             this.expand(macro, token);
             continue;
           }
-          const builtIn = token.text === "\\relax" ? undefined : builtinMacros?.get(token.text);
+          const builtIn = token.text === "\\relax" ? undefined : builtinMacros.get(token.text);
           if (builtIn !== undefined) {
             this.expand(builtIn, token);
             continue;
@@ -4714,7 +4451,7 @@ class MacroExpander {
         if (firstCode === Code.Backslash) {
           const raw = first.text.slice(1);
           if (isControlWord(raw)) {
-            const kind = commandKinds[raw];
+            const kind = commandKind(raw);
             if (kind !== undefined && braketSetRejectedKinds.has(kind)) {
               throw new ParseError("Expected a math argument", first.position);
             }
@@ -4920,7 +4657,7 @@ class MacroExpander {
         continue;
       }
       if (token.text.charCodeAt(0) === Code.Backslash) {
-        const macro = this.lookup(token.text) ?? builtinMacros?.get(token.text);
+        const macro = this.lookup(token.text) ?? builtinMacros.get(token.text);
         if (macro !== undefined && macro.delimiters.length === 0 && !macro.firstDefault &&
           macro.body.every((part) => typeof part !== "number")) {
           if (++steps > MAX_EXPANSIONS) return undefined;
@@ -5138,7 +4875,7 @@ class MacroExpander {
       (control === "\\genfrac" && i === 2);
     if (start.text.charCodeAt(0) === Code.Backslash && !spacingUnderTextAccent &&
       !unbracedSizeMacro && !skipMacroWrap && !primitiveArguments &&
-      (this.lookup(start.text) !== undefined || builtinMacros?.has(start.text) ||
+      (this.lookup(start.text) !== undefined || builtinMacros.has(start.text) ||
         specialMacroNames.has(start.text))) {
       const close: MacroToken = new MacroToken("}", start.position);
       const open: MacroToken = new MacroToken("{", start.position);
@@ -5160,14 +4897,14 @@ class MacroExpander {
   ): MacroToken[] | undefined {
     if (token.text.charCodeAt(0) !== Code.Backslash) return [token];
     if (token.text === "\\relax") return [token];
-    const macro = this.lookup(token.text) ?? builtinMacros?.get(token.text);
+    const macro = this.lookup(token.text) ?? builtinMacros.get(token.text);
     if (macro === undefined || macro.prefix.length !== 0 || macro.delimiters.length !== 0 ||
       macro.paramIndices.length !== 0 || macro.firstDefault !== undefined) return undefined;
     const tokens: MacroToken[] = [];
     for (const part of macro.body) {
       if (typeof part === "number" || --budget.remaining < 0) return undefined;
       if (part.text.charCodeAt(0) === Code.Backslash && part.text !== "\\relax") {
-        const nested = this.lookup(part.text) ?? builtinMacros?.get(part.text);
+        const nested = this.lookup(part.text) ?? builtinMacros.get(part.text);
         if (nested !== undefined) {
           const expanded = this.sizeExpansionTokens(part, budget);
           if (expanded === undefined) return undefined;
@@ -5269,7 +5006,7 @@ class MacroExpander {
 
   // Mark ordinary arguments in place when no comment, space, or macro can change their extent.
   private protectBracedArguments(control: string, count: 1 | 2 | 3 | 6): boolean {
-    if (this.hasComments || !inPlaceArgumentControls!.has(control)) return false;
+    if (this.hasComments || !rulesFor(control).inPlace) return false;
     const { pending } = this;
     const groups = this.argumentGroups;
     groups.length = 0;
@@ -5312,7 +5049,7 @@ class MacroExpander {
     // LaTeX collects arguments before expansion. An unindexed radical scans a math field instead.
     if (control === "\\url" || control === "\\href") this.prepareUrlArgumentComment();
     const tokens: MacroToken[] = [];
-    const arrow = extensibleArrowControls!.has(control);
+    const arrow = extensibleArrows[control.slice(1)] !== undefined;
     this.skipSpaces();
     const sqrtOptional = control === "\\sqrt" && this.peek() === "[";
     const primitiveArguments = control === "\\mathop" ||
@@ -5549,11 +5286,11 @@ class MacroExpander {
           }
           if (value === "\\hphantom" && this.currentMode() === "math" && hphantomMacro !== undefined) {
             macroHead = true;
-            this.expand(hphantomMacro, token);
+            this.expand(hphantomMacro.get("\\hphantom")!, token);
             continue;
           }
           if (this.sizeExpansion) {
-            const sizeMacro = sizeSpacingMacros!.get(value);
+            const sizeMacro = sizeSpacingMacros.get(value);
             if (sizeMacro !== undefined) {
               macroHead = true;
               this.expand(sizeMacro, token);
@@ -5561,7 +5298,7 @@ class MacroExpander {
             }
           }
           if (this.inUrlContent()) {
-            const urlSpacing = sizeSpacingMacros!.get(value);
+            const urlSpacing = sizeSpacingMacros.get(value);
             if (urlSpacing !== undefined) {
               macroHead = true;
               this.expand(urlSpacing, token);
@@ -5778,13 +5515,13 @@ type DirectExpansion = {
 };
 const DIRECT_SCOPE_DEPTH = 8;
 const directExpansions = new Map<string, DirectExpansion | undefined>();
-const directSpacing = new Set([
+const directSpacing = lazySet(() => [
   "\\:", "\\;", "\\!", "\\>", "\\thinspace", "\\medspace", "\\thickspace", "\\negthinspace",
   "\\quad", "\\qquad", "\\iff", "\\implies", "\\impliedby", "\\colon",
 ]);
 
 function directExpansion(control: string): DirectExpansion | undefined {
-  if (!builtinMacros!.has(control)) return undefined;
+  if (!builtinMacros.has(control)) return undefined;
   const cached = directExpansions.get(control);
   if (cached !== undefined || directExpansions.has(control)) return cached;
   const body = builtinMacroSources[control.slice(1)]!;
@@ -5860,8 +5597,8 @@ function katexTokenAt(source: string, position: number): KaTeXToken | undefined 
 }
 
 // KaTeX expands spacing macros before an unbraced size regex checks tokens.
-const sizeSpacingMathExpansion: Record<string, readonly string[] | undefined> = Object.assign(
-  Object.create(null), {
+const sizeSpacingMathExpansion: Record<string, readonly string[] | undefined> = {
+  __proto__: null!,
     "\\,": ["\\mskip", "+", "3", "m", "u", "\\relax"],
     "\\thinspace": ["\\mskip", "+", "3", "m", "u", "\\relax"],
     "\\:": ["\\mskip", "+", "4", "m", "u", "\\relax"],
@@ -5877,9 +5614,9 @@ const sizeSpacingMathExpansion: Record<string, readonly string[] | undefined> = 
     "\\enskip": ["\\hskip", ".", "5", "e", "m", "\\relax"],
     "\\quad": ["\\hskip", "1", "e", "m", "\\relax"],
     "\\qquad": ["\\hskip", "2", "e", "m", "\\relax"],
-  });
-const sizeSpacingTextExpansion: Record<string, readonly string[] | undefined> = Object.assign(
-  Object.create(null), {
+};
+const sizeSpacingTextExpansion: Record<string, readonly string[] | undefined> = {
+  __proto__: null!,
     "\\,": ["\\kern", "+", ".", "1", "6", "6", "7", "e", "m", "\\relax"],
     "\\thinspace": ["\\kern", "+", ".", "1", "6", "6", "7", "e", "m", "\\relax"],
     "\\:": ["\\kern", "+", ".", "2", "2", "2", "2", "e", "m", "\\relax"],
@@ -5895,7 +5632,7 @@ const sizeSpacingTextExpansion: Record<string, readonly string[] | undefined> = 
     "\\enskip": ["\\hskip", ".", "5", "e", "m", "\\relax"],
     "\\quad": ["\\hskip", "1", "e", "m", "\\relax"],
     "\\qquad": ["\\hskip", "2", "e", "m", "\\relax"],
-  });
+};
 
 class KaTeXArgumentStream {
   private readonly stack: KaTeXToken[] = [];
@@ -6479,7 +6216,7 @@ class Parser {
           if (atom === command!.atom) atomShape = command!.shape;
           commandNumberAtom = typeof atom === "string" && (command!.shape & Shape.Number) !== 0 &&
             atom.startsWith("<mn");
-        } else if (singleElementKinds.has(kind)) {
+        } else if (command!.single) {
           atomShape = Shape.One;
         } else if (kind === CommandKind.Left) {
           atomShape = this.listShape;
@@ -6719,10 +6456,10 @@ class Parser {
     if (code < 128) {
       const simple = code === Code.Pipe && this.preExpanded ? ordinaryPipe : ascii[code];
       if (simple === undefined) return undefined;
-      return font === "normal" && isLetter(code) ? upright[code]! :
+      return font === "normal" && isLetter(code) ? uprightLetter(code) :
         font ? applyFont(simple, font) : simple;
     }
-    const value = unicode[key];
+    const value = unicodeAtom(key);
     return value === undefined ? undefined : typeof value === "string"
       ? (font ? applyFont(value, font) : value) : markup(value);
   }
@@ -6741,10 +6478,10 @@ class Parser {
     this.position = start + character.length;
     const hasTrailingMark = this.position < source.length &&
       isCombiningAccent(source.charCodeAt(this.position));
-    const alias = rawUnicodeAliases[character];
+    const alias = unicodeAlias(character);
     if (alias !== undefined && !hasTrailingMark) return alias;
     if (code >= 128 && (rawMathUnicodeSymbols.has(character) || isWideMathUnicodeCharacter(point))) {
-      const value = unicode[character] ?? rawMathUnicodeExtras[character];
+      const value = unicodeAtom(character) ?? rawMathUnicodeExtras[character];
       let result: Atom = value === undefined
         ? applyAtomFont("<mi>" + escapeText(character) + "</mi>", font)
         : applyAtomFont(value, font);
@@ -6753,7 +6490,7 @@ class Parser {
       return result;
     }
     if (rawMathUnicodeOperators.has(character) && !hasTrailingMark) {
-      return applyAtomFont(unicode[character]!, font);
+      return applyAtomFont(unicodeAtom(character)!, font);
     }
     const decomposed = decomposeUnicodeAccents(character);
     if (decomposed !== undefined) {
@@ -7232,7 +6969,7 @@ class Parser {
         return "<mroot>" + radicand + index + "</mroot>";
       }
       case CommandKind.Left: {
-        const opening = this.readDelimiter(leftFences);
+        const opening = rowFence(this.readDelimiter(delimiters), "prefix");
         this.fenceDepth++;
         let body: string;
         try {
@@ -7241,7 +6978,7 @@ class Parser {
           this.fenceDepth--;
         }
         const shape = this.shapeOf(body);
-        const closing = this.readDelimiter(rightFences);
+        const closing = rowFence(this.readDelimiter(delimiters), "postfix");
         this.listShape = opening === "<mrow>" && closing === "</mrow>" ? rowShape(shape) : Shape.One;
         return opening + body + closing;
       }
@@ -7921,7 +7658,7 @@ class Parser {
       const text = tokens[0]!.text;
       if (text === "{" || text === "}") return false;
       if (text.charCodeAt(0) === Code.Backslash) {
-        const atom = commands[text.slice(1)];
+        const atom = commandAtom(text.slice(1));
         return typeof atom === "string" &&
           (atom.startsWith("<mi") || atom.startsWith("<mo"));
       }
@@ -10450,9 +10187,8 @@ class Parser {
       if (name === "vdots") {
         return { items: [{ kind: "markup", markup: textVdotsMarkup }], legacy: "", complex: true };
       }
-      if (builtinMacros === undefined) ensureMacroTables();
-      if (builtinMacros!.has("\\" + name) || specialMacroNames.has("\\" + name) ||
-        expansionControls!.get("\\" + name) === 0 || name === "expandafter") {
+      if (builtinMacros.has("\\" + name) || specialMacroNames.has("\\" + name) ||
+        definitionNames.has(name) || name === "expandafter") {
         throw NEEDS_EXPANSION;
       }
       const value = textControls[name];
@@ -10695,9 +10431,8 @@ class Parser {
           if (handled.stop) return finish();
           continue;
         }
-        if (builtinMacros === undefined) ensureMacroTables();
-        if (builtinMacros!.has("\\" + name) || specialMacroNames.has("\\" + name) ||
-          expansionControls!.get("\\" + name) === 0 || name === "expandafter") {
+        if (builtinMacros.has("\\" + name) || specialMacroNames.has("\\" + name) ||
+          definitionNames.has(name) || name === "expandafter") {
           throw NEEDS_EXPANSION;
         }
         const value = textControls[name];
@@ -11330,8 +11065,7 @@ class Parser {
         if (controlWord) {
           while (source.charCodeAt(this.position) === Code.Space) this.position++;
         }
-        if (sizeSpacingMacros === undefined) ensureMacroTables();
-        if (sizeSpacingMacros!.has(control)) {
+        if (sizeSpacingMacros.has(control)) {
           const expanded = this.expandSizeText(control, start, textContext);
           return textContext ? expanded.replaceAll(TEXT_SPACE_MARKER, " ") : expanded;
         }
@@ -11590,7 +11324,7 @@ function startsWithNonCharacterFunction(rawSource: string): boolean {
     const point = rawSource.codePointAt(end)!;
     end += point > 0xffff ? 2 : 1;
   }
-  const kind = commandKinds[rawSource.slice(index + 1, end)];
+  const kind = commandKind(rawSource.slice(index + 1, end));
   return kind === CommandKind.BinRel || kind === CommandKind.HtmlMathml ||
     kind === CommandKind.Not || kind === CommandKind.MathOp;
 }
@@ -11630,7 +11364,7 @@ function classifyBinRelArgument(rawSource: string, markup: string): "bin" | "rel
         end += point > 0xffff ? 2 : 1;
       }
       const name = rawSource.slice(index + 1, end);
-      if (commandKinds[name] !== undefined || macroBackedAtomCommands.has(name)) return null;
+      if (commandKind(name) !== undefined || macroBackedAtomCommands.has(name)) return null;
       if (Object.prototype.hasOwnProperty.call(builtinMacroSources, name) ||
         specialMacroNames.has("\\" + name)) return null;
     }
@@ -11655,7 +11389,7 @@ function classifyBinRelArgument(rawSource: string, markup: string): "bin" | "rel
   const first = topLevelElements(markup)[0];
   if (first === undefined) return null;
   if (binSymbolMarkups.has(first)) return "bin";
-  if (relSymbolMarkups.has(first)) return "rel";
+  if (isRelSymbolMarkup(first)) return "rel";
   return null;
 }
 
@@ -11996,11 +11730,10 @@ function shortName(name: string): string {
 }
 
 function isMathTextControl(name: string): boolean {
-  if (builtinMacros === undefined) ensureMacroTables();
   const control = "\\" + name;
-  return commands[name] !== undefined || commandKinds[name] !== undefined ||
-    builtinMacros!.has(control) || specialMacroNames.has(control) ||
-    expansionControls!.get(control) !== undefined || reservedControls!.has(control) ||
+  return commandAtom(name) !== undefined || commandKind(name) !== undefined ||
+    builtinMacros.has(control) || specialMacroNames.has(control) ||
+    expansionArity(control) !== undefined || isReservedName(name) ||
     delimiters[control] !== undefined;
 }
 
