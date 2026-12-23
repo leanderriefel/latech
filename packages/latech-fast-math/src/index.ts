@@ -5683,10 +5683,11 @@ function directExpansion(control: string): DirectExpansion | undefined {
   let direct: DirectExpansion | undefined;
   if (spacing !== undefined) {
     direct = known(control, 0, ...spacing);
-  } else if (/^\\math(?:bb|rm|it)\{(?:[A-Za-z]|\\[A-Z][a-z]+)\}$/.test(body) || directSpacing.has(control) ||
-    (/^\\[A-Za-z]+$/.test(body) && rulesFor(body).inert)) {
-    // One step whose work is below two units for each character.
-    direct = known(control, 0, body, 1, 2 * body.length + 4);
+  } else if (/^\\math(?:bb|rm|it)\{(?:[A-Za-z]|\\[A-Z][a-z]+)\}$/.test(body)) {
+    // The body is charged once, its braced argument once more with one extra unit.
+    direct = known(control, 0, body, 1, body.length + 1 + body.length - "\\mathbb{}".length);
+  } else if (directSpacing.has(control) || (/^\\[A-Za-z]+$/.test(body) && rulesFor(body).inert)) {
+    direct = known(control, 0, body, 1, body.length + (control === "\\colon" ? 1 : 0));
   }
   directExpansions.set(control, direct);
   return direct;

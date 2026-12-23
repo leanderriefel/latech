@@ -540,6 +540,12 @@ expectError(String.raw`\def\t{x+y}\boxed\unknown`, "Unsupported command \\unknow
 expectError("\\displaystyle ".repeat(65) + "x", "Expression nesting exceeds 64", 909);
 expectError("\\mathbf{".repeat(65) + "x" + "}".repeat(65), "Expression nesting exceeds 64", 263);
 expectError("\\color{red} ".repeat(65) + "x", "Expression nesting exceeds 64", 779);
+// Built-in macros charge exactly their own work, so only the last \R of the longer source is over the limit.
+const nearWorkLimit = (filler) => String.raw`\def\drop#1{}\def\copied#1{\drop{#1}}` +
+  String.raw`\def\unit{\copied{` + "x".repeat(1000) + "}}" + "\\unit".repeat(64) +
+  "\\copied{" + "x".repeat(filler) + "}" + "\\R ".repeat(100);
+expectMath(nearWorkLimit(1233), '<mrow><mi mathvariant="double-struck">R</mi></mrow>'.repeat(100));
+expectError(nearWorkLimit(1234), "Macro work limit exceeded", 2917);
 expectError(String.raw`\kern1`, "Expected a length with a unit", 5);
 expectError(String.raw`\kern1zz`, 'Invalid length unit "zz"', 5);
 expectError(String.raw`\hspace1em`, "Expected a length with a unit", 7);
