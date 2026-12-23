@@ -1286,6 +1286,11 @@ function elementClass(markup: string, start: number, end: number): number {
 }
 
 function markupShape(markup: string): number {
+  // One identifier or operator around one character is the most common atom.
+  const last = markup.length - 6;
+  if (last > 3 && last < 64 && markup.charCodeAt(1) === 109 && markup.charCodeAt(2) === 105 &&
+    markup.charCodeAt(last - 1) === 62 && markup.charCodeAt(last) > Code.Dot && markup.charCodeAt(last) < 0x338 &&
+    markup.indexOf("<", 1) === last + 1) return Shape.One;
   let shape = 0;
   let start = 0;
   while (start < markup.length) {
@@ -1922,6 +1927,8 @@ const builtinChoices: [string, number[]][] = [
 ];
 
 const spaceMarkups = new Map<number, string>();
+// Whole mu widths from -18 to 18 in the three math sizes.
+const muSpaceMarkups: (string | undefined)[] = new Array(111).fill(undefined);
 
 function spaceMarkup(width: number): string {
   const cached = spaceMarkups.get(width);
@@ -2411,10 +2418,14 @@ type ControlRules = {
   // Whether the arguments need only the default marks.
   inPlace: boolean;
   textTarget: number | undefined;
+  mathClass: boolean;
+  arrow: boolean;
+  direct: DirectRoute;
 };
+const enum DirectRoute { None, Text, Call, Dots }
 const UNKNOWN_CONTROL_RULES: ControlRules = {
   inert: false, builtIn: undefined, special: false, action: undefined, inPlace: false,
-  textTarget: undefined,
+  textTarget: undefined, mathClass: false, arrow: false, direct: DirectRoute.None,
 };
 const controlRules = new Map<string, ControlRules>();
 const unknownControls = new Set<string>();
@@ -2450,9 +2461,12 @@ function rulesFor(control: string): ControlRules {
   }
   const inert = known && !activeControls.has(control) && builtIn === undefined && !special &&
     action === undefined && textTarget === undefined;
-  const inPlace = action !== undefined && action > 0 && extensibleArrows[name] === undefined &&
-    mathClassNames[name] === undefined && !delayedArgumentNames.has(name);
-  const rules: ControlRules = { inert, builtIn, special, action, inPlace, textTarget };
+  const mathClass = mathClassNames[name] !== undefined;
+  const arrow = extensibleArrows[name] !== undefined;
+  const inPlace = action !== undefined && action > 0 && !arrow && !mathClass && !delayedArgumentNames.has(name);
+  const direct = directCallNames.has(control) ? DirectRoute.Call : directDots.has(control) ? DirectRoute.Dots :
+    builtIn !== undefined ? DirectRoute.Text : DirectRoute.None;
+  const rules: ControlRules = { inert, builtIn, special, action, inPlace, textTarget, mathClass, arrow, direct };
   controlRules.set(control, rules);
   return rules;
 }
@@ -2705,7 +2719,7 @@ function commandKind(name: string): CommandKind | undefined {
 
 // How readPlainRun handles a command. It leaves the others to readListCore.
 const enum RunCommand { None, Symbol, Operator, Single, Fence, Relax, Measured, Label }
-type Command = { name: string; control: string; atom: Atom | undefined; kind: CommandKind | undefined; shape: number; single: boolean; run: RunCommand; rules: ControlRules | undefined; delimiter: string | undefined };
+type Command = { name: string; control: string; atom: Atom | undefined; kind: CommandKind | undefined; shape: number; single: boolean; run: RunCommand; rules: ControlRules | undefined; delimiter: string | undefined; prefix: Prefix };
 // Recognizes names already seen one letter at a time, so repeated commands are neither copied nor interned.
 // Letters have distinct low six bits. State 0 rejects every continuation and state 1 starts a name.
 const MAX_COMMAND_STATES = 1024;
@@ -2715,6 +2729,16 @@ const commandSymbols: (Command | undefined)[] = new Array(128).fill(undefined);
 
 const unknownCommands = new Set<string>();
 
+// What a command before a macro says about the first pass, which stops at the macro.
+const enum Prefix { Other, Plain, Macro, Delimiter, Label }
+const prefixKinds = lazySet<CommandKind>(() => [
+  CommandKind.PlainFraction, CommandKind.Fraction, CommandKind.Sqrt, CommandKind.Accent, CommandKind.Font,
+  CommandKind.Mathrm,
+]);
+// Sources that are still searched for a macro before the first pass. Each macro found renews it.
+let macroSearches = 0;
+const MACRO_SEARCHES = 64;
+
 function learnCommand(name: string): Command | undefined {
   if (unknownCommands.has(name)) return undefined;
   const atom = commandAtom(name);
@@ -2723,6 +2747,10 @@ function learnCommand(name: string): Command | undefined {
     name, control: "\\" + name, atom, kind, shape: atom === undefined ? 0 : markupShape(markup(atom)),
     single: kind !== undefined && singleElementKinds.has(kind), run: RunCommand.None, rules: undefined,
     delimiter: delimiters["\\" + name],
+    prefix: atom !== undefined || (prefixKinds.has(kind!) && name !== "genfrac") ? Prefix.Plain :
+      kind === CommandKind.Macro ? Prefix.Macro :
+        kind === CommandKind.Left || kind === CommandKind.Right ? Prefix.Delimiter :
+          kind === CommandKind.Text || kind === CommandKind.OperatorName ? Prefix.Label : Prefix.Other,
   };
   if (atom === undefined) {
     if (command.single) command.run = RunCommand.Single;
@@ -5611,8 +5639,7 @@ const directCalls = new Map<string, DirectCall>();
 const ARGUMENT_MARK = "\u00a7";
 const directDots = lazySet(() => ["\\dots", "\\cdots", "\\dotsb", "\\dotsm", "\\dotsc", "\\dotso"]);
 
-function directCall(control: string): DirectCall | undefined {
-  if (!directCallNames.has(control)) return undefined;
+function directCall(control: string): DirectCall {
   let call = directCalls.get(control);
   if (call === undefined) {
     const whole = new MacroExpander(control + "{" + ARGUMENT_MARK + "}").expandDirectly();
@@ -5950,15 +5977,16 @@ class SourceExpander {
           const rules = this.rules(control);
           if (!rules.inert) {
             if (rules.special || rules.builtIn !== undefined) {
-              if (this.textDepth === 0 && directCallNames.has(control)) {
+              if (this.textDepth === 0 && rules.direct === DirectRoute.Call) {
                 if (from >= 0 && !this.emit(from, i)) return false;
                 from = -1;
                 i = this.callDirectly(control, i, next, range, level);
                 if (i < 0) return false;
                 continue;
               }
-              const direct = this.textDepth !== 0 ? undefined
-                : directDots.has(control) ? this.dotsExpansion(control, next, range, level) : directExpansion(control);
+              const direct = this.textDepth !== 0 || rules.direct === DirectRoute.None ? undefined
+                : rules.direct === DirectRoute.Dots ? this.dotsExpansion(control, next, range, level)
+                  : directExpansion(control);
               if (direct === undefined || (this.redefinesBuiltins && this.usesMacro(control))) return false;
               if (from >= 0 && !this.emit(from, i)) return false;
               from = -1;
@@ -6112,7 +6140,6 @@ class SourceExpander {
   ): number {
     const { source } = this;
     const { end, args } = range;
-    const name = control.slice(1);
     const { textTarget } = rules;
     if (position >= end || source.charCodeAt(position) === Code.Hash) return -1;
     let star = false;
@@ -6137,8 +6164,8 @@ class SourceExpander {
       case "\\mathop":
         return position;
       default:
-        if (mathClassNames[name] !== undefined) return position;
-        if (source.charCodeAt(position) === Code.OpenBracket && extensibleArrows[name] !== undefined) return -1;
+        if (rules.mathClass) return position;
+        if (rules.arrow && source.charCodeAt(position) === Code.OpenBracket) return -1;
         if (textTarget !== undefined && textTarget !== 1) return -1;
     }
     for (let count = rules.action!; count > 0; count--) {
@@ -6163,7 +6190,7 @@ class SourceExpander {
   private callDirectly(control: string, start: number, position: number, range: SourceRange, level: number): number {
     const { source, groups } = this;
     if (this.redefinesBuiltins || (control === "\\hspace" && source.charCodeAt(position) === Code.Star)) return -1;
-    const { before, after, groups: opened } = directCall(control)!;
+    const { before, after, groups: opened } = directCall(control);
     const replacesBars = specialMacroNames.has(control);
     if (replacesBars && source.includes("|")) return -1;
     position = this.skipSpaces(position, range.end);
@@ -6718,6 +6745,19 @@ class Parser {
     if (startsWithExpansion(this.source)) {
       return this.parseExpanded(style);
     }
+    // A trust function must not be asked twice.
+    if (macroSearches > 0 && typeof this.trust !== "function") {
+      macroSearches--;
+      if (this.reachesMacro()) {
+        macroSearches = MACRO_SEARCHES;
+        try {
+          return this.parseExpanded(style);
+        } catch (error) {
+          if (!(error instanceof ParseError)) throw error;
+          // The first pass may find another error before the macro.
+        }
+      }
+    }
     this.defersExpansion = true;
     try {
       const body = this.readExpression(style);
@@ -6725,7 +6765,45 @@ class Parser {
     } catch (error) {
       if (error !== NEEDS_EXPANSION) throw error;
     }
+    macroSearches = MACRO_SEARCHES;
     return this.parseExpanded(style);
+  }
+  // Whether the first pass would certainly stop at a macro, unless it fails before. Leaving the parser
+  // from inside its groups costs more than this search.
+  private reachesMacro(): boolean {
+    const { source } = this;
+    let delimiter = false;
+    for (let i = source.indexOf("\\"); i >= 0; i = source.indexOf("\\", i)) {
+      let code = source.charCodeAt(++i);
+      let command: Command | undefined;
+      if (isControlWordLetter(code)) {
+        let state = 1;
+        do {
+          state = commandStates[state * 64 + (code & 63)]!;
+          code = source.charCodeAt(++i);
+        } while (isControlWordLetter(code));
+        command = commandWords[state];
+      } else {
+        command = commandSymbols[code];
+        i++;
+      }
+      if (command === undefined) return false;
+      const { prefix } = command;
+      if (prefix === Prefix.Macro) {
+        const comment = source.indexOf("%");
+        return !delimiter && (comment < 0 || comment > i);
+      }
+      if (prefix === Prefix.Other) return false;
+      delimiter = prefix === Prefix.Delimiter;
+      if (prefix === Prefix.Label) {
+        if (code !== Code.OpenBrace) return false;
+        while (code !== Code.CloseBrace) {
+          code = source.charCodeAt(++i);
+          if (!(isLetter(code) || code === Code.Space || code === Code.CloseBrace)) return false;
+        }
+      }
+    }
+    return false;
   }
 
   private parseExpanded(style: MathStyle): string {
@@ -7492,7 +7570,10 @@ class Parser {
   }
 
   private muSpaceMarkup(mu: number, style: MathStyle): string {
-    return spaceMarkup(mu * this.muScaleFor(style) / 18);
+    const scale = this.muScaleFor(style);
+    if (!(mu >= -18 && mu <= 18) || mu !== (mu | 0)) return spaceMarkup(mu * scale / 18);
+    const slot = (mu + 18) * 3 + (scale === 1 ? 0 : scale === 1.171 ? 1 : 2);
+    return muSpaceMarkups[slot] ??= spaceMarkup(mu * scale / 18);
   }
 
   private withSpacingStyle<T>(style: MathStyle, run: () => T): T {
@@ -8293,7 +8374,7 @@ class Parser {
       case CommandKind.Kern: {
         const length = this.readLength(true);
         this.rememberSizeSpace();
-        return spaceMarkup(this.lengthEm(length, style));
+        return length.unit === "mu" ? this.muSpaceMarkup(length.number, style) : spaceMarkup(this.lengthEm(length, style));
       }
       case CommandKind.Rule:
         return this.readRuleMarkup(style);
