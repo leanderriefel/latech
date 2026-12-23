@@ -2724,12 +2724,14 @@ const enum RunCommand { None, Symbol, Operator, Single, Fence, Relax, Measured, 
 type Command = { name: string; control: string; atom: Atom | undefined; kind: CommandKind | undefined; shape: number; single: boolean; run: RunCommand; rules: ControlRules | undefined; delimiter: string | undefined; prefix: Prefix };
 // Recognizes names already seen one letter at a time, so repeated commands are neither copied nor interned.
 // Letters have distinct low six bits. State 0 rejects every continuation and state 1 starts a name.
-const MAX_COMMAND_STATES = 1024;
+const MAX_COMMAND_STATES = 4096;
 const commandStates = new Uint16Array(64 * MAX_COMMAND_STATES);
 const commandWords: (Command | undefined)[] = [undefined, undefined];
 const commandSymbols: (Command | undefined)[] = new Array(128).fill(undefined);
 
 const unknownCommands = new Set<string>();
+// Known commands that no longer fit into the states.
+const otherCommands = new Map<string, Command>();
 
 // What a command before a macro says about the first pass, which stops at the macro.
 const enum Prefix { Other, Plain, Macro, Delimiter, Label }
@@ -2743,6 +2745,8 @@ const MACRO_SEARCHES = 64;
 
 function learnCommand(name: string): Command | undefined {
   if (unknownCommands.has(name)) return undefined;
+  const other = otherCommands.get(name);
+  if (other !== undefined) return other;
   const atom = commandAtom(name);
   const kind = commandKind(name);
   const command: Command = {
@@ -2769,7 +2773,10 @@ function learnCommand(name: string): Command | undefined {
     return undefined;
   }
   if (!isControlWordLetter(name.charCodeAt(0))) return commandSymbols[name.charCodeAt(0)] = command;
-  if (commandWords.length + name.length > MAX_COMMAND_STATES) return command;
+  if (commandWords.length + name.length > MAX_COMMAND_STATES) {
+    otherCommands.set(name, command);
+    return command;
+  }
   let state = 1;
   for (let i = 0; i < name.length; i++) {
     const slot = state * 64 + (name.charCodeAt(i) & 63);
