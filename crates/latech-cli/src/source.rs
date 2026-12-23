@@ -943,10 +943,14 @@ fn run_job(
             Target::Dvi => Prerendered::Dvi(job.render_dvi(&engine)),
             Target::Pdf(paint) => Prerendered::Pdf(paint, job.prepare_render_data(&engine)),
         });
-        if !stable {
+        if stable {
+            // The last pass ends the process. Walking every macro and font to
+            // free them would only delay the output.
+            std::mem::forget(engine);
+        } else {
             _images = engine.loaded_raster_images();
+            drop(engine);
         }
-        drop(engine);
         rehearsals = None;
         Cache::settle(&mut cache, history);
         if !stable && let Some(passes) = &mut passes {
@@ -1017,9 +1021,6 @@ fn run_job(
                         return Ok(ExitCode::FAILURE);
                     }
                 };
-                if cache.is_none() {
-                    drop(preamble.take());
-                }
                 let painted = paint_source(
                     &mut job,
                     &render_data,
@@ -1114,6 +1115,8 @@ fn run_job(
                 timings,
             );
         }
+        // As above, leave these large graphs to process exit.
+        std::mem::forget((job, preamble, initialized));
         return Ok(code);
     }
 }
