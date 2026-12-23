@@ -8138,8 +8138,265 @@ class Parser {
         throw new Failure("Unexpected \\right", start);
       case CommandKind.Begin:
         return this.readTable(start, depth + 1, font);
+      case CommandKind.MathChoice:
+        if (context !== AtomContext.List) {
+          throw new Failure("Expected a grouped argument for \\mathchoice", start);
+        }
+        return this.readMathChoice(depth, font, style);
+      case CommandKind.Mathrm:
+      case CommandKind.Font: {
+        const selected = mathFonts[name] ?? "";
+        if (selected === "boldsymbol") {
+          const argumentStart = this.position;
+          const body = this.readArgument(depth + 1, "boldsymbol", style, AtomContext.SimpleArgument);
+          const raw = this.source.slice(argumentStart, this.position);
+          return this.boldSymbolMarkup(raw, body);
+        }
+        return this.readArgument(depth + 1, selected, style, AtomContext.SimpleArgument);
+      }
+      case CommandKind.FontDeclaration:
+        return { declaration: "font", font: fontDeclarations[name] ?? "" };
+      case CommandKind.Style:
+        return { declaration: "style", style: mathStyles[name]! };
+      case CommandKind.Text:
+      case CommandKind.TextFont: {
+        const plain = this.readPlainText(depth + 1);
+        if (plain !== undefined) return variantTextMarkup(plain, textFonts[name] ?? "");
+        return this.readTextCommand(name, depth);
+      }
+      case CommandKind.OperatorName:
+        return this.readOperatorName(name, depth, style);
+      case CommandKind.Accent: {
+        const accent = accents[name]!;
+        return '<mover accent="true">' + this.readArgument(depth + 1, font, style) + accent + "</mover>";
+      }
+      case CommandKind.MathClass: {
+        if (this.atUnbracedRelax()) {
+          throw new Failure("Got group of unknown type: 'internal'", this.position);
+        }
+        const argumentStart = this.position;
+        const body = this.readFlatArgument(depth + 1, font, style, false, true);
+        let raw = this.source.slice(argumentStart, this.position);
+        if (this.source.charCodeAt(argumentStart) === Code.OpenBrace && raw.endsWith("}")) {
+          raw = raw.slice(1, -1);
+        }
+        return mathClassMarkup(name, body, startsWithNonCharacterFunction(raw), this.preExpanded);
+      }
+      case CommandKind.MathOp: {
+        if (this.atUnbracedRelax()) {
+          throw new Failure("Got group of unknown type: 'internal'", this.position);
+        }
+        const body = this.readFlatArgument(depth + 1, font, style, false, true);
+        const atom: Operator = { kind: "mathop", markup: "<mo>" + body + "</mo>", defaultLimits: "side" };
+        return atom;
+      }
+      case CommandKind.Kern: {
+        const length = this.readLength(true);
+        this.rememberSizeSpace();
+        return length.unit === "mu" ? this.muSpaceMarkup(length.number, style) : spaceMarkup(this.lengthEm(length, style));
+      }
+      case CommandKind.Relax: {
+        const next = this.skipSpace();
+        return isScript(next) ? this.readScripts(EMPTY_ROW, next, depth, font, style) : "";
+      }
+      default:
+        return this.readOtherCommand(command, start, depth, font, style, context);
+    }
+  }
+
+  private readTextCommand(name: string, depth: number): string {
+    const derived = applyTextFontState(DEFAULT_TEXT_STATE, name);
+    const arg = this.readTextArgumentItems(depth + 1, derived, false);
+    if (!arg.complex) {
+      const variant = textFonts[name] ?? "";
+      if (arg.legacy === "" &&
+        (name !== "text" || this.emptyTextMrowDepth > 0 || depth > 0)) {
+        return EMPTY_ROW;
+      }
+      return textGroupMarkup(arg.legacy, variant);
+    }
+    const nodes = mergeTextItems(arg.items);
+    const literalSpaces = textStateVariant(derived) !== "";
+    if (name === "hbox") {
+      return "<mrow>" + serializeTextNodes(nodes, literalSpaces) + "</mrow>";
+    }
+    return nodes.length === 0 ? "<mrow></mrow>" : renderTextExpression(nodes, literalSpaces);
+  }
+
+  private readOperatorName(name: string, depth: number, style: MathStyle): Atom {
+    const star = name === "operatorname" && this.skipSpace() === Code.Star;
+    if (star) this.position++;
+    const movable = star || name === "operatornamewithlimits";
+    const labelStart = this.position;
+    let label = this.readPlainOperatorLabel(depth + 1, style);
+    let labelMarkup: string | undefined;
+    if (label !== undefined) {
+      // The label is already complete.
+    } else if (this.skipSpace() === Code.OpenBrace) {
+      this.position = labelStart;
+      this.skipSpace();
+      this.position++;
+      let mathError: Failure | undefined;
+      this.emptyTextMrowDepth++;
+      this.scannedArgumentDepth++;
+      try {
+        labelMarkup = this.readList(End.Group, depth + 1, "normal", style);
+      } catch (error) {
+        if (!isFailure(error)) throw error;
+        mathError = error;
+      } finally {
+        this.scannedArgumentDepth--;
+        this.emptyTextMrowDepth--;
+      }
+      if (mathError !== undefined) {
+        this.position = labelStart;
+        try {
+          label = this.readText(depth + 1, "operator");
+        } catch {
+          throw mathError;
+        }
+      }
+    } else {
+      this.position = labelStart;
+      const code = this.skipSpace();
+      if (code === End.Source || code === Code.CloseBrace || isScript(code)) {
+        label = this.readText(depth + 1, "operator");
+      } else {
+        try {
+          labelMarkup = this.readUnbracedOperatorLabel(depth, style);
+        } catch (error) {
+          if (!isFailure(error)) throw error;
+          this.position = labelStart;
+          label = this.readText(depth + 1, "operator");
+        }
+      }
+    }
+    if (!movable && !this.expansion && this.skipSpace() === Code.Backslash && this.atControl("limits")) {
+      this.position += 7;
+    }
+    if (label !== undefined) return namedOperator(label, movable ? "movable" : "side");
+    const operatorText = operatorNameString(labelMarkup!);
+    return operatorText !== undefined
+      ? namedOperator(operatorText, movable ? "movable" : "side")
+      : operatorNameMarkup(labelMarkup!, movable ? "movable" : "side");
+  }
+
+  // Less common commands are apart, so the first formulas compile less code.
+  private readOtherCommand(
+    command: Command, start: number, depth: number, font: MathFont, style: MathStyle, context: AtomContext,
+  ): ListItem {
+    const { name, kind } = command;
+    switch (kind) {
       case CommandKind.Limits:
         throw new Failure("\\" + name + " requires an operator", start);
+      case CommandKind.Color:
+        if (context !== AtomContext.List) {
+          throw new Failure("Expected a grouped argument for \\color", start);
+        }
+        return { declaration: "color", color: this.readColor() };
+      case CommandKind.TextColor: {
+        const color = this.readColor();
+        const body = this.readArgument(depth + 1, font, style);
+        return '<mstyle mathcolor="' + color + '">' + body + "</mstyle>";
+      }
+      case CommandKind.Enclose: {
+        const notation = encloseNotations[name]!;
+        const body = this.readArgument(depth + 1, font, style);
+        return '<menclose notation="' + notation + '">' + body + "</menclose>";
+      }
+      case CommandKind.Boxed: {
+        const body = this.readArgument(depth + 1, font, MathStyle.Display);
+        return '<menclose notation="box"><mstyle' + fractionAttributes[MathStyle.Display] + ">" +
+          body + "</mstyle></menclose>";
+      }
+      case CommandKind.Stack: {
+        const label = this.withSpacingStyle(style, () =>
+          this.readArgument(depth + 1, font, scriptStyle(style)));
+        const base = this.readFlatArgument(depth + 1, font, style);
+        const stack = name === "underset"
+          ? '<munder><mo>' + base + "</mo>" + label + "</munder>"
+          : '<mover><mo>' + base + "</mo>" + label + "</mover>";
+        const outer = name === "stackrel" || isBinRelMarkup(base) ? "mo" : "mi";
+        return "<" + outer + ">" + stack + "</" + outer + ">";
+      }
+      case CommandKind.DelimiterSize: {
+        const sizing = delimiterSizes[name]!;
+        const delimiter = this.readDelimiter(delimiters);
+        return token("mo", delimiter, ' fence="' + sizing.fence + '" stretchy="true" minsize="' +
+          sizing.size + '" maxsize="' + sizing.size + '"');
+      }
+      case CommandKind.Not:
+        if (context !== AtomContext.List) {
+          throw new Failure("Expected a grouped argument for \\not", start);
+        }
+        return { declaration: "not" };
+      case CommandKind.Mod:
+        return this.modMarkup(style);
+      case CommandKind.HorizontalMark: {
+        if (context !== AtomContext.List) {
+          throw new Failure("Expected a grouped argument for \\" + name, start);
+        }
+        const body = this.readArgument(depth + 1, font, MathStyle.Display, AtomContext.SimpleArgument);
+        return horizontalMark(body, name as keyof typeof horizontalMarks, !isOperatorFragment(body));
+      }
+      case CommandKind.Underline:
+        return '<munder accentunder="true">' + this.readArgument(depth + 1, font, style) +
+          '<mo stretchy="true">‾</mo></munder>';
+      case CommandKind.Infix:
+        return { infix: infixFractions.get(name)!, position: start };
+      case CommandKind.Arrow: {
+        const arrow = extensibleArrows[name]!;
+        if (context !== AtomContext.List) {
+          throw new Failure("Expected a grouped argument for \\" + name, start);
+        }
+        const labelStyle = scriptStyle(style);
+        let below = "";
+        if (this.skipSpace() === Code.OpenBracket) {
+          this.position++;
+          below = arrowLabel(row(this.withSpacingStyle(style, () =>
+            this.readList(End.Index, depth + 1, font, labelStyle))));
+        }
+        const above = arrowLabel(this.withSpacingStyle(style, () =>
+          this.readArgument(depth + 1, font, labelStyle, AtomContext.SimpleArgument)));
+        const base = token("mo", arrow, ' stretchy="true" minsize="3.0em"');
+        return token(below ? "munderover" : "mover", base + below + above);
+      }
+      case CommandKind.TextAccent: {
+        if (context === AtomContext.Argument) {
+          throw new Failure("Expected a grouped argument for \\" + name, start);
+        }
+        const glyph = mathTextAccents[name]!;
+        const base = this.readAccentArgument(depth + 1, font, style, isLetter(name.charCodeAt(0)));
+        return '<mover accent="true">' + base + "<mo>" + glyph + "</mo></mover>";
+      }
+      case CommandKind.Middle: {
+        if (this.fenceDepth <= 0) throw new Failure("\\middle without preceding \\left", start);
+        const delimiter = this.readDelimiter(middleDelimiters);
+        return '<mo fence="true" lspace="0.05em" rspace="0.05em">' + delimiter + "</mo>";
+      }
+      case CommandKind.Spacing: {
+        const markup = name === "enskip" ? '<mspace width="0.5em"></mspace>' :
+          this.muSpaceMarkup(name === "negmedspace" ? -4 : -5, style);
+        return this.appendScriptsOnEmptyBase(markup, depth, font, style);
+      }
+      case CommandKind.Sizing:
+        return { declaration: "size", size: mathSizes[name]!, category: mathSizeCategories[name] ?? 0 };
+      case CommandKind.Expansion:
+        throw NEEDS_EXPANSION;
+      case CommandKind.DotsOrd:
+        if (!this.preExpanded) throw new Failure("Unsupported command \\@dotsord", start);
+        this.mathPeriodOrd = true;
+        return "";
+      default:
+        return this.readRareCommand(command, start, depth, font, style, context);
+    }
+  }
+
+  private readRareCommand(
+    command: Command, start: number, depth: number, font: MathFont, style: MathStyle, context: AtomContext,
+  ): ListItem {
+    const { name, kind } = command;
+    switch (kind) {
       case CommandKind.Phantom: {
         if (context !== AtomContext.List) {
           throw new Failure("Expected a grouped argument for \\" + name, start);
@@ -8173,67 +8430,6 @@ class Parser {
           throw new Failure("Expected a grouped argument for \\substack", start);
         }
         return this.readSubstack(depth + 1, font);
-      case CommandKind.MathChoice:
-        if (context !== AtomContext.List) {
-          throw new Failure("Expected a grouped argument for \\mathchoice", start);
-        }
-        return this.readMathChoice(depth, font, style);
-      case CommandKind.Mathrm:
-      case CommandKind.Font: {
-        const selected = mathFonts[name] ?? "";
-        if (selected === "boldsymbol") {
-          const argumentStart = this.position;
-          const body = this.readArgument(depth + 1, "boldsymbol", style, AtomContext.SimpleArgument);
-          const raw = this.source.slice(argumentStart, this.position);
-          return this.boldSymbolMarkup(raw, body);
-        }
-        return this.readArgument(depth + 1, selected, style, AtomContext.SimpleArgument);
-      }
-      case CommandKind.FontDeclaration:
-        return { declaration: "font", font: fontDeclarations[name] ?? "" };
-      case CommandKind.Style:
-        return { declaration: "style", style: mathStyles[name]! };
-      case CommandKind.Text:
-      case CommandKind.TextFont: {
-        const plain = this.readPlainText(depth + 1);
-        if (plain !== undefined) return variantTextMarkup(plain, textFonts[name] ?? "");
-        const derived = applyTextFontState(DEFAULT_TEXT_STATE, name);
-        const arg = this.readTextArgumentItems(depth + 1, derived, false);
-        if (!arg.complex) {
-          const variant = textFonts[name] ?? "";
-          if (arg.legacy === "" &&
-            (name !== "text" || this.emptyTextMrowDepth > 0 || depth > 0)) {
-            return EMPTY_ROW;
-          }
-          return textGroupMarkup(arg.legacy, variant);
-        }
-        const nodes = mergeTextItems(arg.items);
-        const literalSpaces = textStateVariant(derived) !== "";
-        if (name === "hbox") {
-          return "<mrow>" + serializeTextNodes(nodes, literalSpaces) + "</mrow>";
-        }
-        return nodes.length === 0 ? "<mrow></mrow>" : renderTextExpression(nodes, literalSpaces);
-      }
-      case CommandKind.Color:
-        if (context !== AtomContext.List) {
-          throw new Failure("Expected a grouped argument for \\color", start);
-        }
-        return { declaration: "color", color: this.readColor() };
-      case CommandKind.TextColor: {
-        const color = this.readColor();
-        const body = this.readArgument(depth + 1, font, style);
-        return '<mstyle mathcolor="' + color + '">' + body + "</mstyle>";
-      }
-      case CommandKind.Enclose: {
-        const notation = encloseNotations[name]!;
-        const body = this.readArgument(depth + 1, font, style);
-        return '<menclose notation="' + notation + '">' + body + "</menclose>";
-      }
-      case CommandKind.Boxed: {
-        const body = this.readArgument(depth + 1, font, MathStyle.Display);
-        return '<menclose notation="box"><mstyle' + fractionAttributes[MathStyle.Display] + ">" +
-          body + "</mstyle></menclose>";
-      }
       case CommandKind.TextBox: {
         const box = textBoxes[name]!;
         if (box === "box" || box === "actuarial") {
@@ -8254,139 +8450,6 @@ class Parser {
         return '<mpadded width="+6pt" height="+6pt" lspace="3pt" voffset="3pt" style="border: 0.04em solid ' +
           border + '" mathbackground="' + background + '"><mstyle' + fractionAttributes[MathStyle.Text] +
           ">" + this.topLevelTextMarkup(arg, false) + "</mstyle></mpadded>";
-      }
-      case CommandKind.Stack: {
-        const label = this.withSpacingStyle(style, () =>
-          this.readArgument(depth + 1, font, scriptStyle(style)));
-        const base = this.readFlatArgument(depth + 1, font, style);
-        const stack = name === "underset"
-          ? '<munder><mo>' + base + "</mo>" + label + "</munder>"
-          : '<mover><mo>' + base + "</mo>" + label + "</mover>";
-        const outer = name === "stackrel" || isBinRelMarkup(base) ? "mo" : "mi";
-        return "<" + outer + ">" + stack + "</" + outer + ">";
-      }
-      case CommandKind.DelimiterSize: {
-        const sizing = delimiterSizes[name]!;
-        const delimiter = this.readDelimiter(delimiters);
-        return token("mo", delimiter, ' fence="' + sizing.fence + '" stretchy="true" minsize="' +
-          sizing.size + '" maxsize="' + sizing.size + '"');
-      }
-      case CommandKind.Not:
-        if (context !== AtomContext.List) {
-          throw new Failure("Expected a grouped argument for \\not", start);
-        }
-        return { declaration: "not" };
-      case CommandKind.Mod:
-        return this.modMarkup(style);
-      case CommandKind.OperatorName: {
-        const star = name === "operatorname" && this.skipSpace() === Code.Star;
-        if (star) this.position++;
-        const movable = star || name === "operatornamewithlimits";
-        const labelStart = this.position;
-        let label = this.readPlainOperatorLabel(depth + 1, style);
-        let labelMarkup: string | undefined;
-        if (label !== undefined) {
-          // The label is already complete.
-        } else if (this.skipSpace() === Code.OpenBrace) {
-          this.position = labelStart;
-          this.skipSpace();
-          this.position++;
-          let mathError: Failure | undefined;
-          this.emptyTextMrowDepth++;
-          this.scannedArgumentDepth++;
-          try {
-            labelMarkup = this.readList(End.Group, depth + 1, "normal", style);
-          } catch (error) {
-            if (!isFailure(error)) throw error;
-            mathError = error;
-          } finally {
-            this.scannedArgumentDepth--;
-            this.emptyTextMrowDepth--;
-          }
-          if (mathError !== undefined) {
-            this.position = labelStart;
-            try {
-              label = this.readText(depth + 1, "operator");
-            } catch {
-              throw mathError;
-            }
-          }
-        } else {
-          this.position = labelStart;
-          const code = this.skipSpace();
-          if (code === End.Source || code === Code.CloseBrace || isScript(code)) {
-            label = this.readText(depth + 1, "operator");
-          } else {
-            try {
-              labelMarkup = this.readUnbracedOperatorLabel(depth, style);
-            } catch (error) {
-              if (!isFailure(error)) throw error;
-              this.position = labelStart;
-              label = this.readText(depth + 1, "operator");
-            }
-          }
-        }
-        if (!movable && !this.expansion && this.skipSpace() === Code.Backslash && this.atControl("limits")) {
-          this.position += 7;
-        }
-        if (label !== undefined) return namedOperator(label, movable ? "movable" : "side");
-        const operatorText = operatorNameString(labelMarkup!);
-        return operatorText !== undefined
-          ? namedOperator(operatorText, movable ? "movable" : "side")
-          : operatorNameMarkup(labelMarkup!, movable ? "movable" : "side");
-      }
-      case CommandKind.HorizontalMark: {
-        if (context !== AtomContext.List) {
-          throw new Failure("Expected a grouped argument for \\" + name, start);
-        }
-        const body = this.readArgument(depth + 1, font, MathStyle.Display, AtomContext.SimpleArgument);
-        return horizontalMark(body, name as keyof typeof horizontalMarks, !isOperatorFragment(body));
-      }
-      case CommandKind.Underline:
-        return '<munder accentunder="true">' + this.readArgument(depth + 1, font, style) +
-          '<mo stretchy="true">‾</mo></munder>';
-      case CommandKind.Infix:
-        return { infix: infixFractions.get(name)!, position: start };
-      case CommandKind.Arrow: {
-        const arrow = extensibleArrows[name]!;
-        if (context !== AtomContext.List) {
-          throw new Failure("Expected a grouped argument for \\" + name, start);
-        }
-        const labelStyle = scriptStyle(style);
-        let below = "";
-        if (this.skipSpace() === Code.OpenBracket) {
-          this.position++;
-          below = arrowLabel(row(this.withSpacingStyle(style, () =>
-            this.readList(End.Index, depth + 1, font, labelStyle))));
-        }
-        const above = arrowLabel(this.withSpacingStyle(style, () =>
-          this.readArgument(depth + 1, font, labelStyle, AtomContext.SimpleArgument)));
-        const base = token("mo", arrow, ' stretchy="true" minsize="3.0em"');
-        return token(below ? "munderover" : "mover", base + below + above);
-      }
-      case CommandKind.Accent: {
-        const accent = accents[name]!;
-        return '<mover accent="true">' + this.readArgument(depth + 1, font, style) + accent + "</mover>";
-      }
-      case CommandKind.TextAccent: {
-        if (context === AtomContext.Argument) {
-          throw new Failure("Expected a grouped argument for \\" + name, start);
-        }
-        const glyph = mathTextAccents[name]!;
-        const base = this.readAccentArgument(depth + 1, font, style, isLetter(name.charCodeAt(0)));
-        return '<mover accent="true">' + base + "<mo>" + glyph + "</mo></mover>";
-      }
-      case CommandKind.MathClass: {
-        if (this.atUnbracedRelax()) {
-          throw new Failure("Got group of unknown type: 'internal'", this.position);
-        }
-        const argumentStart = this.position;
-        const body = this.readFlatArgument(depth + 1, font, style, false, true);
-        let raw = this.source.slice(argumentStart, this.position);
-        if (this.source.charCodeAt(argumentStart) === Code.OpenBrace && raw.endsWith("}")) {
-          raw = raw.slice(1, -1);
-        }
-        return mathClassMarkup(name, body, startsWithNonCharacterFunction(raw), this.preExpanded);
       }
       case CommandKind.BinRel: {
         this.emptyTextMrowDepth++;
@@ -8425,29 +8488,6 @@ class Parser {
           this.emptyTextMrowDepth--;
         }
       }
-      case CommandKind.MathOp: {
-        if (this.atUnbracedRelax()) {
-          throw new Failure("Got group of unknown type: 'internal'", this.position);
-        }
-        const body = this.readFlatArgument(depth + 1, font, style, false, true);
-        const atom: Operator = { kind: "mathop", markup: "<mo>" + body + "</mo>", defaultLimits: "side" };
-        return atom;
-      }
-      case CommandKind.Middle: {
-        if (this.fenceDepth <= 0) throw new Failure("\\middle without preceding \\left", start);
-        const delimiter = this.readDelimiter(middleDelimiters);
-        return '<mo fence="true" lspace="0.05em" rspace="0.05em">' + delimiter + "</mo>";
-      }
-      case CommandKind.Spacing: {
-        const markup = name === "enskip" ? '<mspace width="0.5em"></mspace>' :
-          this.muSpaceMarkup(name === "negmedspace" ? -4 : -5, style);
-        return this.appendScriptsOnEmptyBase(markup, depth, font, style);
-      }
-      case CommandKind.Kern: {
-        const length = this.readLength(true);
-        this.rememberSizeSpace();
-        return length.unit === "mu" ? this.muSpaceMarkup(length.number, style) : spaceMarkup(this.lengthEm(length, style));
-      }
       case CommandKind.Rule:
         return this.readRuleMarkup(style);
       case CommandKind.Lap: {
@@ -8477,8 +8517,6 @@ class Parser {
         return unwrapSingleRow(this.readArgument(depth + 1, font, style));
       case CommandKind.Verb:
         return this.readVerb(start);
-      case CommandKind.Sizing:
-        return { declaration: "size", size: mathSizes[name]!, category: mathSizeCategories[name] ?? 0 };
       case CommandKind.Tag: {
         if (!this.displayMode) throw new Failure("\\tag works only in display equations", start);
         let starred = false;
@@ -8535,16 +8573,6 @@ class Parser {
           ? '<munder accentunder="true">' + body + symbol + "</munder>"
           : '<mover accent="true">' + body + symbol + "</mover>";
       }
-      case CommandKind.Expansion:
-        throw NEEDS_EXPANSION;
-      case CommandKind.Relax: {
-        const next = this.skipSpace();
-        return isScript(next) ? this.readScripts(EMPTY_ROW, next, depth, font, style) : "";
-      }
-      case CommandKind.DotsOrd:
-        if (!this.preExpanded) throw new Failure("Unsupported command \\@dotsord", start);
-        this.mathPeriodOrd = true;
-        return "";
       case CommandKind.DotsISpace:
         if (!this.preExpanded) throw new Failure("Unsupported command \\@dotsispacing", start);
         return this.muSpaceMarkup(-3, style);
