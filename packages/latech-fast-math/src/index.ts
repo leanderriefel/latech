@@ -1267,7 +1267,9 @@ function elementClass(markup: string, start: number, end: number): number {
     return code === 0x2061 && markup.slice(start, end) === FUNCTION_CALL ? Shape.Call : 0;
   }
   if (second === 116 && markup.startsWith("ext", start + 3)) {
-    const text = markup.slice(markup.indexOf(">", start) + 1, end - 8);
+    const content = markup.indexOf(">", start) + 1;
+    if (end - 8 > content + 2) return Shape.Text;
+    const text = markup.slice(content, end - 8);
     return text === "" ? Shape.Wild : spaceNodeCharacters.has(text) ? 0 : Shape.Text;
   }
   if (second === 115) {
@@ -6732,6 +6734,8 @@ class Parser {
   private runItem: string | undefined = undefined;
   private runItemShape = 0;
   private runItemStart = 0;
+  // Start of a text element that ended the last run, or -1.
+  private runText = -1;
 
   constructor(
     private readonly source: string,
@@ -6992,9 +6996,9 @@ class Parser {
     let blockedStarts: Set<number> | undefined;
     let isolatedStarts: Set<number> | undefined;
     let leadingDotStarts: Set<number> | undefined;
-    let previousTextStart = 0;
-    let previousTextPresent = false;
-    let previousTextMergeable = false;
+    let previousTextStart = body === "" ? -1 : this.runText;
+    let previousTextPresent = previousTextStart >= 0;
+    let previousTextMergeable = previousTextPresent;
     let previousTextUrl = false;
     let code = source.charCodeAt(this.position);
     if (!(code > Code.Percent)) code = this.skipSpace();
@@ -7033,7 +7037,12 @@ class Parser {
         this.listShape = shape;
         body = this.readPlainRun(body, code, closing, depth, style);
         if (this.position !== runStart) {
-          if (this.runItem === undefined || this.runItemStart !== runStart) previousTextPresent = false;
+          if (this.runItem === undefined || this.runItemStart !== runStart) {
+            previousTextStart = this.runText;
+            previousTextPresent = previousTextStart >= 0;
+            previousTextMergeable = true;
+            previousTextUrl = false;
+          }
           shape = this.listShape;
           code = source.charCodeAt(this.position);
           continue;
@@ -7286,6 +7295,8 @@ class Parser {
     const { source, preExpanded } = this;
     let shape = this.listShape;
     let { position } = this;
+    // Adjacent text elements need the general reader, a single one does not.
+    let text = body === "" ? -1 : -2;
     while (code !== closing) {
       const kind = runKinds[code];
       let end = position + 1;
@@ -7322,6 +7333,7 @@ class Parser {
           if (isScript(next) || isUnicodeScript(next)) break;
           position = end;
           code = next;
+          text = -1;
           continue;
         } else {
           this.position = end;
@@ -7351,13 +7363,17 @@ class Parser {
         item = ascii[code]!;
         itemShape = PUNCTUATION_SHAPE;
       } else break;
+      let isText = false;
       if (typeof item === "string" && (((itemShape & (Shape.Text | Shape.Wild)) !== 0 && itemShape < Shape.Two) ||
         (preExpanded && isFragmentShape(itemShape)))) {
-        this.runItem = item;
-        this.runItemShape = itemShape;
-        this.runItemStart = position;
-        position = end;
-        break;
+        isText = text === -1 && itemShape === TEXT_SHAPE && item.startsWith("<mtext") && !item.includes('href="');
+        if (!isText) {
+          this.runItem = item;
+          this.runItemShape = itemShape;
+          this.runItemStart = position;
+          position = end;
+          break;
+        }
       }
       if (!(next > Code.Percent)) {
         this.position = end;
@@ -7371,15 +7387,18 @@ class Parser {
         if (typeof item === "string" || rendered !== item.markup) {
           itemShape = (itemShape & (Shape.Number | Shape.DottedNumber)) === 0 ? Shape.One : SCRIPTED_NUMBER_SHAPE;
         }
+        isText = false;
         next = source.charCodeAt(this.position);
         if (!(next > Code.Percent)) next = this.skipSpace();
         end = this.position;
       } else rendered = markup(item);
       body += rendered;
       shape = joinShapes(shape, itemShape, preExpanded);
+      text = isText ? position : -1;
       position = end;
       code = next;
     }
+    this.runText = text;
     this.position = position;
     this.listShape = shape;
     return body;
