@@ -23,7 +23,10 @@ use latech_core::{
     render_math, render_math_raster, render_math_raster_with_font, render_math_with_font,
 };
 use latech_json::{JsonError, JsonErrorKind, Limits, Number, Object, OutputLimit, Value};
+use lines::Lines;
 
+mod analysis;
+mod lines;
 mod source_pdf;
 mod wire_number;
 
@@ -45,6 +48,7 @@ struct State {
     ready: bool,
     output: Vec<u8>,
     binary: Vec<u8>,
+    analyzer: analysis::Analyzer,
     source_input: Option<source_pdf::SourceInput>,
     source_format: Option<source_pdf::StoredFormat>,
     // Keep identifiers across reset so stale handles are never reused.
@@ -283,6 +287,19 @@ pub extern "C" fn latech_max_input_len() -> u32 {
     MAX_INPUT as u32
 }
 
+/// Drop the previous request, any pending upload and its response.
+fn begin_request(state: &mut State) {
+    state.ready = false;
+    state.source_input = None;
+    state.input.clear();
+    state.output.clear();
+    // The next result always moves in its own vector. Let format reloads
+    // reuse the old allocation before uploading and decoding the snapshot.
+    state.binary = Vec::new();
+    state.font_input = Vec::new();
+    state.font_ready = false;
+}
+
 /// Allocate a zero-initialized request of exactly `length` bytes. Returns 1 on
 /// success or 0 with error JSON available through the output exports.
 #[allow(unsafe_code)]
@@ -290,15 +307,7 @@ pub extern "C" fn latech_max_input_len() -> u32 {
 pub extern "C" fn latech_input_begin(length: u32) -> u32 {
     STATE.with(|state| {
         let mut state = state.borrow_mut();
-        state.ready = false;
-        state.source_input = None;
-        state.input.clear();
-        state.output.clear();
-        // The next result always moves in its own vector. Let format reloads
-        // reuse the old allocation before uploading and decoding the snapshot.
-        state.binary = Vec::new();
-        state.font_input = Vec::new();
-        state.font_ready = false;
+        begin_request(&mut state);
         if length as usize > MAX_INPUT {
             save_output(
                 &mut state,
@@ -979,7 +988,7 @@ fn origin_json(map: &SourceMap, origin: Origin) -> JsonResult<Value> {
 // path. Reuse the UTF-16 index for warnings, log messages and error notes.
 #[derive(Default)]
 struct RangeIndexes<'a> {
-    files: std::collections::BTreeMap<usize, LineIndex<'a>>,
+    files: std::collections::BTreeMap<usize, Lines<'a>>,
     retained: usize,
 }
 
@@ -990,11 +999,11 @@ impl<'a> RangeIndexes<'a> {
         let mut value = location_json(map, span)?;
         if let Some((file, local)) = map.locate_display(span) {
             let key = file.span.start;
-            let range = if let Some(index) = self.files.get(&key) {
+            let range = if let Some(index) = self.files.get_mut(&key) {
                 range_json(index, local)?
             } else {
-                let index = LineIndex::new(&file.text);
-                let range = range_json(&index, local)?;
+                let mut index = Lines::new(&file.text);
+                let range = range_json(&mut index, local)?;
                 let bytes = index.storage_bytes();
                 if bytes <= MAX_RETAINED - self.retained {
                     self.retained += bytes;
@@ -1172,8 +1181,13 @@ fn execution_message_json<'a>(
     Ok(Value::Object(value))
 }
 
-fn range_json(index: &LineIndex<'_>, span: Span) -> JsonResult<Value> {
-    wire_range(index, span, None)
+fn range_json(lines: &mut Lines<'_>, span: Span) -> JsonResult<Value> {
+    let Some(points) = lines.range(span) else {
+        return Ok(Value::Null);
+    };
+    let [start, end] =
+        points.map(|(line, unit)| record([("line", line.into()), ("character", unit.into())]));
+    record([("start", start?), ("end", end?)])
 }
 
 fn wire_range(
@@ -1212,7 +1226,7 @@ fn response_error(value: JsonResult<Value>) -> BridgeError {
 }
 
 fn compile_error(source: &str, error: CompileError, input_offset: usize) -> BridgeError {
-    let index = LineIndex::new(source);
+    let mut lines = Lines::new(source);
     response_error((|| {
         record([
             ("ok", Value::Bool(false)),
@@ -1222,14 +1236,14 @@ fn compile_error(source: &str, error: CompileError, input_offset: usize) -> Brid
                     ("code", string("compile")?),
                     ("message", Value::String(error.message)),
                     ("span", span_json(error.span)?),
-                    ("range", range_json(&index, error.span)?),
+                    ("range", range_json(&mut lines, error.span)?),
                     ("inputOffset", input_offset.into()),
                     (
                         "notes",
                         array(error.notes.iter().map(|note| {
                             record([
                                 ("span", span_json(note.span)?),
-                                ("range", range_json(&index, note.span)?),
+                                ("range", range_json(&mut lines, note.span)?),
                                 ("message", string(&note.message)?),
                             ])
                         }))?,
@@ -2139,20 +2153,11 @@ impl SyntaxLabels {
 
     fn node(&mut self, kind: &NodeKind, charge: &mut CompactResponse) -> JsonResult<usize> {
         let slot = match kind {
-            NodeKind::Document => 0,
-            NodeKind::Group => 1,
-            NodeKind::MacroBody => 2,
-            NodeKind::OptionalArgument => 3,
-            NodeKind::Command => 4,
-            NodeKind::InlineMath => 5,
-            NodeKind::DisplayMath => 6,
-            NodeKind::Comment => 7,
-            NodeKind::Verbatim => 8,
-            NodeKind::Token(token) => 9 + *token as usize,
             NodeKind::Environment { name } => {
                 charge.omitted_bytes += r#","name":"#.len() - "[,]".len();
                 return self.insert(array([string("Environment"), string(name)])?);
             }
+            kind => analysis::node_label(kind) as usize,
         };
         self.kind(slot, kind, charge)
     }

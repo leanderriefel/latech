@@ -263,6 +263,8 @@ export interface SyntaxNode {
 export interface SymbolOccurrence {
   kind: string; name: string; span: Span; range: Range | null;
   scope: number; target: number | null; level: number;
+  /** Kind of the enclosing node, for an analysis without nodes. */
+  scopeKind?: string;
 }
 export interface Analysis {
   /** Raw editor syntax follows ordinary LaTeX categories; it does not execute TeX. */
@@ -274,6 +276,8 @@ export interface Analysis {
 }
 export interface AnalyzeOptions {
   includeTokens?: boolean;
+  /** Set to false to return no nodes and add scopeKind to each symbol. */
+  includeNodes?: boolean;
   lint?: Partial<Record<
     "L0003" | "L0010" | "L0011" | "L0012" | "L0015" | "L0016" | "L0017",
     "off" | "warning" | "error"
@@ -337,6 +341,155 @@ function expandRange(range: CompactRange): Range | null {
   if (!range) return null;
   const [start, end] = range;
   return { end: { character: end[1], line: end[0] }, start: { character: start[1], line: start[0] } };
+}
+
+interface AnalysisTables { mathCommands: string[]; nodes: string[]; symbols: string[]; tokens: string[] }
+interface AnalysisExports extends NativeExports {
+  latech_analysis_input(length: number): number;
+  latech_execute_analysis_v3(length: number, flags: number, requestBytes: number): number;
+  latech_analysis_words_ptr(): number;
+  latech_analysis_words_len(): number;
+  latech_analysis_tables(): number;
+}
+const analysisExportedFunctions = [
+  "latech_analysis_input", "latech_execute_analysis_v3", "latech_analysis_words_ptr",
+  "latech_analysis_words_len", "latech_analysis_tables",
+] as const;
+/** Rule order and levels follow LintPolicy in the native engine. */
+const lintCodes = ["L0003", "L0010", "L0011", "L0012", "L0015", "L0016", "L0017"];
+const lintLevels = ["off", "warning", "error"];
+const ABSENT = 0xffffffff;
+const NAMED_LABEL = 0x80000000;
+
+function supportsPackedAnalysis(native: NativeExports): native is AnalysisExports {
+  // Typed arrays use the host byte order, while WASM memory is little-endian.
+  return new Uint8Array(new Uint32Array([1]).buffer)[0] === 1
+    && analysisExportedFunctions.every(name => typeof (native as unknown as Record<string, unknown>)[name] === "function");
+}
+
+/** Two bits per rule, or undefined for a setting that needs a native error. */
+function packedLint(lint: Record<string, string> | undefined): number | undefined {
+  let levels = 0;
+  for (const code in lint) {
+    const rule = lintCodes.indexOf(code), level = lintLevels.indexOf(lint[code]!) + 1;
+    if (rule < 0 || level === 0) return undefined;
+    levels |= level << 2 * rule;
+  }
+  return levels;
+}
+
+function isWellFormed(text: string): boolean {
+  const { isWellFormed } = text as { isWellFormed?: () => boolean };
+  return isWellFormed ? isWellFormed.call(text) : !/[\ud800-\udfff]/u.test(text);
+}
+
+function decodeRange(words: Uint32Array, at: number): Range | null {
+  const line = words[at]!;
+  if (line === ABSENT) return null;
+  return {
+    end: { character: words[at + 3]!, line: words[at + 2]! },
+    start: { character: words[at + 1]!, line },
+  };
+}
+
+function decodeNodes(words: Uint32Array, count: number, kinds: string[], strings: string[]): SyntaxNode[] {
+  const nodes = new Array<SyntaxNode>(count);
+  for (let i = 0, at = 0; i < count; i++) {
+    const label = words[at]!;
+    const span = { end: words[at + 2]!, start: words[at + 1]! };
+    const parentId = words[at + 3]!;
+    const parent = parentId === ABSENT ? null : parentId;
+    const tokenRange = { end: words[at + 5]!, start: words[at + 4]! };
+    const childCount = words[at + 6]!;
+    at += 7;
+    if (childCount > words.length - at) throw new RangeError("Invalid Latech child count");
+    // Most nodes are leaves. An empty literal avoids the generic array constructor.
+    const children: number[] = [];
+    for (let j = 0; j < childCount; j++) children.push(words[at++]!);
+    nodes[i] = label < NAMED_LABEL
+      ? { children, kind: kinds[label]!, parent, span, tokenRange }
+      : { children, kind: "Environment", name: strings[label - NAMED_LABEL]!, parent, span, tokenRange };
+  }
+  return nodes;
+}
+
+function decodeTokens(words: Uint32Array, kinds: string[]): NonNullable<Analysis["tokens"]> {
+  const tokens: NonNullable<Analysis["tokens"]> = new Array(words.length);
+  for (let i = 0, start = 0; i < tokens.length; i++) {
+    const word = words[i]!, end = word >>> 4;
+    tokens[i] = { kind: kinds[word & 15]!, span: { end, start } };
+    start = end;
+  }
+  return tokens;
+}
+
+/** Decode a large array when it is first read, then keep it as a plain property. */
+function defer<K extends "nodes" | "tokens">(analysis: Analysis, key: K, decode: () => Analysis[K]): void {
+  let pending: (() => Analysis[K]) | undefined = decode;
+  let value: Analysis[K];
+  const settle = (value: Analysis[K]) =>
+    Reflect.defineProperty(analysis, key, { configurable: true, enumerable: true, value, writable: true });
+  Object.defineProperty(analysis, key, {
+    configurable: true, enumerable: true,
+    get() {
+      if (pending) {
+        value = pending();
+        pending = undefined;
+        // A frozen result keeps this accessor and its decoded array.
+        settle(value);
+      }
+      return value;
+    },
+    set(replacement: Analysis[K]) {
+      if (!settle(replacement)) throw new TypeError(`Cannot assign to read only property '${key}'`);
+    },
+  });
+}
+
+function decodeAnalysis(
+  words: Uint32Array, text: string, tables: AnalysisTables, options: { includeNodes: boolean; includeTokens: boolean },
+): Analysis {
+  const HEADER = 6, DIAGNOSTIC = 9, SYMBOL = 12;
+  const [root, nodeCount, tokenCount, diagnosticCount, symbolCount, stringCount] = words as unknown as [number, number, number, number, number, number];
+  const stringsAt = words.length - stringCount;
+  const symbolsAt = stringsAt - SYMBOL * symbolCount;
+  const diagnosticsAt = symbolsAt - DIAGNOSTIC * diagnosticCount;
+  const tokensAt = diagnosticsAt - tokenCount;
+  if (words.length < HEADER || tokensAt < HEADER + 7 * nodeCount) throw new RangeError("Invalid Latech analysis row count");
+
+  const strings = new Array<string>(stringCount);
+  for (let i = 0, start = 0; i < stringCount; i++) {
+    const end = start + words[stringsAt + i]!;
+    strings[i] = text.slice(start, end);
+    start = end;
+  }
+  const diagnostics = new Array<Diagnostic>(diagnosticCount);
+  for (let i = 0, at = diagnosticsAt; i < diagnosticCount; i++, at += DIAGNOSTIC) {
+    diagnostics[i] = {
+      code: strings[words[at + 7]!]!, message: strings[words[at + 8]!]!, range: decodeRange(words, at + 2),
+      severity: words[at + 6] === 1 ? "error" : "warning", span: { end: words[at + 1]!, start: words[at]! },
+    };
+  }
+  const symbols = new Array<SymbolOccurrence>(symbolCount);
+  for (let i = 0, at = symbolsAt; i < symbolCount; i++, at += SYMBOL) {
+    const kind = tables.symbols[words[at + 6]!]!, name = strings[words[at + 7]!]!, level = words[at + 10]!;
+    const range = decodeRange(words, at + 2), scope = words[at + 8]!, span = { end: words[at + 1]!, start: words[at]! };
+    const targetId = words[at + 9]!, target = targetId === ABSENT ? null : targetId;
+    symbols[i] = options.includeNodes
+      ? { kind, level, name, range, scope, span, target }
+      : { kind, level, name, range, scope, scopeKind: tables.nodes[words[at + 11]!] ?? "Environment", span, target };
+  }
+  const analysis: Analysis = { diagnostics, mathCommands: tables.mathCommands.slice(), mode: "raw-source", nodes: [], root, symbols };
+  // Later requests overwrite native memory, so deferred rows need their own copy.
+  if (options.includeNodes) {
+    const rows = words.slice(HEADER, tokensAt);
+    defer(analysis, "nodes", () => decodeNodes(rows, nodeCount, tables.nodes, strings));
+  }
+  if (options.includeTokens) {
+    const rows = words.slice(tokensAt, diagnosticsAt);
+    defer(analysis, "tokens", () => decodeTokens(rows, tables.tokens));
+  }
+  return analysis;
 }
 
 function unpackAnalysis<T extends PackedAnalysisV2>(result: T, binary: Uint8Array) {
@@ -1140,6 +1293,8 @@ export class LatechMath {
   private readonly sourceFormatUpload: SourceFormatUploadExports | undefined;
   #bootstrapNames: string[] = [];
   #mathCommands: string[] = [];
+  readonly #analysisNative: AnalysisExports | undefined;
+  #analysisTables: AnalysisTables | undefined;
   private busy = false;
   private disposed = false;
   private readonly fonts = new WeakMap<LoadedFont, { id: number }>();
@@ -1151,6 +1306,7 @@ export class LatechMath {
     }
     this.native = exports as unknown as NativeExports;
     if (this.native.latech_abi_version() !== 1) throw new Error("Unsupported Latech WASM ABI version");
+    if (supportsPackedAnalysis(this.native)) this.#analysisNative = this.native;
     const sourceNative = this.native as SourcePdfExports;
     if (sourcePdfExportedFunctions.every(name => typeof sourceNative[name] === "function") && sourceNative.latech_source_abi_version() === 1) {
       this.sourceNative = sourceNative;
@@ -1509,13 +1665,51 @@ export class LatechMath {
     });
   }
 
+  /** Upload the source without JSON and read packed rows. Returns undefined when
+   * the request needs the JSON path for a native error or its exact output limit. */
+  #analyzePacked(source: string, request: Record<string, unknown>, includeNodes: boolean): Analysis | undefined {
+    const native = this.#analysisNative;
+    const lint = packedLint(request.lint as Record<string, string> | undefined);
+    if (!native || lint === undefined || !isWellFormed(source)) return undefined;
+    if (!this.#analysisTables) {
+      native.latech_analysis_tables();
+      this.#analysisTables = this.#readResponse<AnalysisTables>().result;
+    }
+    const maxInput = native.latech_max_input_len();
+    // A UTF-16 unit takes at most three UTF-8 bytes. JSON never shortens a source.
+    const capacity = Math.min(3 * source.length, maxInput);
+    const pointer = native.latech_analysis_input(capacity);
+    if (pointer === 0) return undefined;
+    const { read, written } = encoder.encodeInto(source, this.bytes(pointer, capacity, maxInput));
+    if (read! < source.length) throw requestLimit(maxInput);
+    const includeTokens = request.includeTokens === true;
+    const flags = Number(includeTokens) | Number(!includeNodes) << 1 | lint << 2;
+    const status = native.latech_execute_analysis_v3(written!, flags, JSON.stringify({ ...request, source: "" }).length);
+    if (status === 2) throw requestLimit(maxInput);
+    if (status !== 1) return undefined;
+    const wordBytes = this.bytes(native.latech_analysis_words_ptr(), 4 * native.latech_analysis_words_len(), MAX_OUTPUT);
+    const words = new Uint32Array(wordBytes.buffer, wordBytes.byteOffset, wordBytes.byteLength / 4);
+    const text = decoder.decode(this.bytes(native.latech_output_ptr(), native.latech_output_len(), MAX_OUTPUT));
+    return decodeAnalysis(words, text, this.#analysisTables, { includeNodes, includeTokens });
+  }
+
   analyze(source: string, options?: AnalyzeOptions): Analysis {
     if (typeof source !== "string") throw new TypeError("source must be a string");
-    const checked = objectOptions(options, ["includeTokens", "lint"]);
-    return this.request<Analysis>({
+    const checked = objectOptions(options, ["includeTokens", "includeNodes", "lint"]);
+    const request = {
       operation: "analyze", source, includeTokens: optionalBoolean(checked, "includeTokens"),
       lint: stringRecord(checked.lint, "lint"),
-    }).result;
+    };
+    const includeNodes = optionalBoolean(checked, "includeNodes") ?? true;
+    return this.run(() => {
+      const packed = this.#analyzePacked(source, request, includeNodes);
+      if (packed) return packed;
+      const { result } = this.executeRequest<Analysis>(request);
+      if (includeNodes) return result;
+      const symbols = result.symbols.map(({ kind, level, name, range, scope, span, target }) =>
+        ({ kind, level, name, range, scope, scopeKind: result.nodes[scope]!.kind, span, target }));
+      return { ...result, nodes: [], symbols };
+    });
   }
 
   /** Native, unhinted TrueType/CFF1 rasterization. Pixels are top-down straight-alpha RGBA. */
@@ -1544,30 +1738,32 @@ export class LatechMath {
   }
 }
 
-async function moduleBytes(source: unknown): Promise<ArrayBuffer | Uint8Array> {
-  if (source instanceof Uint8Array || source instanceof ArrayBuffer) return source;
-  if (typeof Response !== "undefined" && source instanceof Response) {
-    if (!source.ok) throw new Error(`Could not load Latech WASM: HTTP ${source.status}`);
-    return source.arrayBuffer();
-  }
+async function responseModule(response: Response): Promise<WebAssembly.Module> {
+  if (!response.ok) throw new Error(`Could not load Latech WASM: HTTP ${response.status}`);
+  // Streaming compiles during the download and lets browsers cache native code. It requires the WASM MIME type.
+  const type = response.headers.get("content-type")?.split(";", 1)[0]!.trim().toLowerCase();
+  if (type === "application/wasm" && typeof WebAssembly.compileStreaming === "function") return WebAssembly.compileStreaming(response);
+  return WebAssembly.compile(await response.arrayBuffer());
+}
+
+async function loadModule(source: unknown): Promise<WebAssembly.Module> {
+  if (source instanceof WebAssembly.Module) return source;
+  if (source instanceof Uint8Array || source instanceof ArrayBuffer) return WebAssembly.compile(source);
+  if (typeof Response !== "undefined" && source instanceof Response) return responseModule(source);
   if (!(source instanceof URL) && typeof source !== "string") throw new TypeError("Unsupported WASM source");
   const url = source instanceof URL ? source : new URL(source, DEFAULT_WASM);
   if (url.protocol === "file:") {
     // Variable import keeps the browser bundle independent of Node typings/runtime.
     const moduleName = "node:fs/promises";
     const fs = await import(moduleName) as { readFile(path: URL): Promise<Uint8Array> };
-    return fs.readFile(url);
+    return WebAssembly.compile(await fs.readFile(url));
   }
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Could not load Latech WASM: HTTP ${response.status}`);
-  return response.arrayBuffer();
+  return responseModule(await fetch(url));
 }
 
 /** Load in browsers or Node without wasm-bindgen, bundler plugins, or runtime dependencies. */
 export async function createLatechMath(source: WasmSource = DEFAULT_WASM): Promise<LatechMath> {
-  const module = source instanceof WebAssembly.Module ? source : await WebAssembly.compile(await moduleBytes(source));
-  const instance = await WebAssembly.instantiate(module, {});
-  return new LatechMath(instance);
+  return new LatechMath(await WebAssembly.instantiate(await loadModule(source), {}));
 }
 
 let defaultEngine: LatechMath | undefined;

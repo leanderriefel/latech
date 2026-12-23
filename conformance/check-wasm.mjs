@@ -123,8 +123,10 @@ try {
         for (const name of names) delete exports[name];
         return new LatechMath({ exports });
       };
-      const v2 = ['latech_execute_analysis_v2', 'latech_execute_pdf_v2'];
+      const v3 = 'latech_execute_analysis_v3';
+      const v2 = [v3, 'latech_execute_analysis_v2', 'latech_execute_pdf_v2'];
       const binary = [...v2, 'latech_execute_analysis_v1', 'latech_execute_pdf_v1'];
+      const rows = without(v3);
       const packed = without(...v2);
       const tuples = without(...binary);
       const legacy = without(...binary, 'latech_execute_source_v1');
@@ -188,6 +190,7 @@ try {
             const expected = JSON.stringify(legacy.analyze(source, { includeTokens }));
             check(JSON.stringify(tuples.analyze(source, { includeTokens })) === expected, 'source tuples changed analysis');
             check(JSON.stringify(packed.analyze(source, { includeTokens })) === expected, 'v1 binary analysis changed');
+            check(JSON.stringify(rows.analyze(source, { includeTokens })) === expected, 'v2 binary analysis changed');
             const actual = engine.analyze(source, { includeTokens });
             engine.analyze('different input');
             check(JSON.stringify(actual) === expected, 'compact analysis changed field order, ranges or symbols');
@@ -200,7 +203,41 @@ try {
             check(JSON.stringify(engine.analyze(source, { includeTokens })) === expected, 'analysis arrays alias earlier results');
           }
         }
-        for (const bridge of [packed, fresh]) {
+        let edited = '\\section{α}\r\nSome words here.\n\\label{a} \\ref{a}';
+        for (const [from, to] of [
+          ['words', 'longer words'], ['here', 'hér😀'], ['. ', '.\n\n'], ['{a} ', '{b} '], ['Some', '\\begin{x}Some'],
+          ['longer', '% longer\n'], ['\\ref{a}', '\\ref{b}\\end{x}'], ['\\section', '\\verb|}|\\section'], ['', '}'], ['}', ''],
+        ]) {
+          edited = edited.replace(from, to);
+          const fullAnalysis = legacy.analyze(edited, { includeTokens: true });
+          for (const bridge of [rows, engine]) {
+            check(JSON.stringify(bridge.analyze(edited, { includeTokens: true })) === JSON.stringify(fullAnalysis), 'analysis after an edit differs from a fresh parse');
+            const { nodes, symbols, ...summary } = JSON.parse(JSON.stringify(bridge.analyze(edited, { includeTokens: true, includeNodes: false })));
+            check(nodes.length === 0 && JSON.stringify(symbols) === JSON.stringify(fullAnalysis.symbols.map(
+              ({ span, target, ...symbol }) => ({ ...symbol, scopeKind: fullAnalysis.nodes[symbol.scope].kind, span, target }),
+            )), 'analysis without nodes changed symbols');
+            check(Object.keys(summary).every(name => JSON.stringify(summary[name]) === JSON.stringify(fullAnalysis[name])), 'analysis without nodes changed another field');
+          }
+        }
+        const deferred = engine.analyze(edited);
+        const plain = { ...deferred };
+        engine.analyze('another source');
+        check(JSON.stringify(deferred) === JSON.stringify(legacy.analyze(edited)) && deferred.nodes === deferred.nodes, 'a later call changed deferred nodes');
+        check(JSON.stringify(plain) === JSON.stringify(structuredClone(deferred)), 'copied analysis lost its nodes');
+        const frozen = Object.freeze(engine.analyze(edited, { includeTokens: true }));
+        let readOnly;
+        try { frozen.tokens = []; } catch (error) { readOnly = error; }
+        check(readOnly instanceof TypeError && frozen.nodes === frozen.nodes && JSON.stringify(frozen) === JSON.stringify(legacy.analyze(edited, { includeTokens: true })), 'a frozen analysis lost its nodes or tokens');
+        for (const lint of [{ L0011: 'error' }, { L0011: 'off', L0010: 'warning' }]) {
+          check(JSON.stringify(engine.analyze('\\ref{x}', { lint })) === JSON.stringify(legacy.analyze('\\ref{x}', { lint })), 'lint levels changed');
+        }
+        for (const lint of [{ L0011: 'loud' }, { L0000: 'off' }]) {
+          const messages = [engine, legacy].map(bridge => {
+            try { bridge.analyze('x', { lint }); } catch (error) { return JSON.stringify([error.message, error]); }
+          });
+          check(messages[0] && messages[0] === messages[1], 'invalid lint options changed their error');
+        }
+        for (const bridge of [rows, packed, fresh]) {
           let tooLarge;
           try { bridge.analyze('a '.repeat(90000), { includeTokens: true }); } catch (error) { tooLarge = error; }
           check(tooLarge instanceof ParseError && tooLarge.code === 'outputLimit', 'analysis missed its logical output limit');
@@ -212,6 +249,7 @@ try {
         }
       } finally {
         fresh.dispose();
+        rows.dispose();
         packed.dispose();
         tuples.dispose();
         legacy.dispose();
