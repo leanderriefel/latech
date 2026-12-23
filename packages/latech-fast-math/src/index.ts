@@ -1328,6 +1328,10 @@ const SLASH_SHAPE = Shape.Wild | Shape.Wild << Shape.Last | Shape.One;
 const SCRIPTED_NUMBER_SHAPE = Shape.Script | Shape.Script << Shape.Last | Shape.One;
 const asciiShapes = ascii.map((value, code) => value === undefined ? 0 : isDigit(code) ? DIGITS_SHAPE :
   code === Code.Dot || code === Code.Comma ? PUNCTUATION_SHAPE : code === 126 ? TEXT_SHAPE : Shape.One);
+const enum RunKind { None, Element, Digit, Comma, Command, Group }
+const runKinds = Uint8Array.from(asciiShapes, (shape, code) => isDigit(code) ? RunKind.Digit :
+  code === Code.Comma ? RunKind.Comma : code === Code.Backslash ? RunKind.Command : code === Code.OpenBrace ? RunKind.Group :
+    shape === Shape.One ? RunKind.Element : RunKind.None);
 
 const VCENTCOLON = "<mo><mo><mo>:</mo></mo></mo>";
 const NBSP_TEXT = "<mtext>\u00a0</mtext>";
@@ -2692,7 +2696,9 @@ function commandKind(name: string): CommandKind | undefined {
   return mathFonts[name] === undefined ? undefined : CommandKind.Font;
 }
 
-type Command = { name: string; control: string; atom: Atom | undefined; kind: CommandKind | undefined; shape: number; single: boolean; rules: ControlRules | undefined };
+// How readPlainRun handles a command. It leaves the others to readListCore.
+const enum RunCommand { None, Symbol, Operator, Single, Fence, Measured, Label }
+type Command = { name: string; control: string; atom: Atom | undefined; kind: CommandKind | undefined; shape: number; single: boolean; run: RunCommand; rules: ControlRules | undefined };
 // Recognizes names already seen one letter at a time, so repeated commands are neither copied nor interned.
 // Letters have distinct low six bits. State 0 rejects every continuation and state 1 starts a name.
 const MAX_COMMAND_STATES = 1024;
@@ -2708,8 +2714,17 @@ function learnCommand(name: string): Command | undefined {
   const kind = commandKind(name);
   const command: Command = {
     name, control: "\\" + name, atom, kind, shape: atom === undefined ? 0 : markupShape(markup(atom)),
-    single: kind !== undefined && singleElementKinds.has(kind), rules: undefined,
+    single: kind !== undefined && singleElementKinds.has(kind), run: RunCommand.None, rules: undefined,
   };
+  if (atom === undefined) {
+    if (command.single) command.run = RunCommand.Single;
+    else if (kind === CommandKind.Left) command.run = RunCommand.Fence;
+    else if (measuredKinds.has(kind!) && name !== "hbox") command.run = RunCommand.Measured;
+    else if (kind === CommandKind.OperatorName) command.run = RunCommand.Label;
+  } else if (isControlWordLetter(name.charCodeAt(0))) {
+    if (typeof atom !== "string") command.run = RunCommand.Operator;
+    else if (command.shape === Shape.One) command.run = RunCommand.Symbol;
+  }
   if (atom === undefined && kind === undefined) {
     rememberName(unknownCommands, name);
     return undefined;
@@ -2733,6 +2748,11 @@ const singleElementKinds = lazySet<CommandKind>(() => [
   CommandKind.Underline, CommandKind.Arrow, CommandKind.Accent, CommandKind.TextAccent,
   CommandKind.Field, CommandKind.Lap, CommandKind.Pmb, CommandKind.Vcenter,
   CommandKind.RaiseBox, CommandKind.ReflectBox,
+]);
+// Kinds that return one atom whose shape depends on their arguments.
+const measuredKinds = lazySet<CommandKind>(() => [
+  CommandKind.Font, CommandKind.TextFont, CommandKind.Kern, CommandKind.Spacing, CommandKind.Phantom,
+  CommandKind.MathClass, CommandKind.MathOp, CommandKind.BinRel,
 ]);
 const NEEDS_EXPANSION = Symbol();
 const MAX_EXPANSIONS = 4096;
@@ -6550,6 +6570,13 @@ class Parser {
   private topTag: string | undefined;
   // Shape of the list or fence read last. A negative value asks readers to scan its markup.
   private listShape = 0;
+  // The first pass over a source stops at its first macro. Returning from the outermost list is faster than throwing.
+  private defersExpansion = false;
+  private needsExpansion = false;
+  // An item that readPlainRun read but could not append, because it may merge with its neighbors.
+  private runItem: string | undefined = undefined;
+  private runItemShape = 0;
+  private runItemStart = 0;
 
   constructor(
     private readonly source: string,
@@ -6563,12 +6590,14 @@ class Parser {
     if (startsWithExpansion(this.source)) {
       return this.parseExpanded(style);
     }
+    this.defersExpansion = true;
     try {
-      return this.readExpression(style);
+      const body = this.readExpression(style);
+      if (!this.needsExpansion) return body;
     } catch (error) {
       if (error !== NEEDS_EXPANSION) throw error;
-      return this.parseExpanded(style);
     }
+    return this.parseExpanded(style);
   }
 
   private parseExpanded(style: MathStyle): string {
@@ -6588,7 +6617,7 @@ class Parser {
     let body = this.readList(End.Source, 0, "", style);
     // An infix operator changes the style of its already parsed numerator.
     // Replay once if a numerator chose markup based on the original style.
-    if (this.fractionStarts) {
+    if (this.fractionStarts && !this.needsExpansion) {
       this.position = 0;
       this.lastStyleChoice = -1;
       this.remainingTableSlots = MAX_TABLE_SLOTS;
@@ -6708,26 +6737,52 @@ class Parser {
       const previousSpacingStyle = this.spacingStyle;
       if (previousSpacingStyle === undefined) this.spacingStyle = outerStyle;
       try {
-        return this.readListCore(end, depth, font, outerStyle, part, fractionStyle(outerStyle));
+        return this.readListItems(end, depth, font, outerStyle, part, fractionStyle(outerStyle));
       } finally {
         this.spacingStyle = previousSpacingStyle;
       }
     }
-    return this.readListCore(end, depth, font, outerStyle, part, outerStyle);
+    return this.readListItems(end, depth, font, outerStyle, part, outerStyle);
   }
 
-  private readListCore(
+  // Most lists are one plain run up to their closing token.
+  private readListItems(
     end: End, depth: number, font: MathFont, outerStyle: MathStyle, part: "denominator" | undefined, style: MathStyle,
   ): string {
     this.checkDepth(depth);
     const { source, position: start } = this;
     const closing = end === End.Stack ? Code.CloseBrace : end;
-    const stopAtControl = end <= End.Cell;
+    let code = source.charCodeAt(start);
+    if (!(code > Code.Percent)) code = this.skipSpace();
     let body = "";
+    this.listShape = 0;
+    if (font === "" && runKinds[code]! > 0) {
+      body = this.readPlainRun(body, code, closing, depth, style);
+      if (this.runItem === undefined) {
+        code = source.charCodeAt(this.position);
+        if (code === closing && this.position < source.length) {
+          if (end > End.Cell) this.position++;
+          return this.finishList(body, this.listShape, 0, undefined, undefined, undefined);
+        }
+        if (this.position >= source.length && (end === End.Source || end === End.Cell)) {
+          return this.finishList(body, this.listShape, 0, undefined, undefined, undefined);
+        }
+      }
+    }
+    return this.readListCore(end, depth, font, outerStyle, part, style, start, body);
+  }
+
+  private readListCore(
+    end: End, depth: number, font: MathFont, outerStyle: MathStyle, part: "denominator" | undefined, style: MathStyle,
+    start: number, body: string,
+  ): string {
+    const { source } = this;
+    const closing = end === End.Stack ? Code.CloseBrace : end;
+    const stopAtControl = end <= End.Cell;
     let pendingNot = 0;
     const { preExpanded } = this;
     const { listAtoms } = fontTable(font);
-    let shape = 0;
+    let shape = this.listShape;
     let blockedStarts: Set<number> | undefined;
     let isolatedStarts: Set<number> | undefined;
     let leadingDotStarts: Set<number> | undefined;
@@ -6737,18 +6792,19 @@ class Parser {
     let previousTextUrl = false;
     let code = source.charCodeAt(this.position);
     if (!(code > Code.Percent)) code = this.skipSpace();
-    while (this.position < source.length) {
-      if (code === SHOW_SPACE_MARKER_CODE || code === TEXT_SPACE_MARKER_CODE) {
+    while (this.position < source.length || this.runItem !== undefined) {
+      const { runItem } = this;
+      if (runItem !== undefined) {
+        // The run stopped after reading this item.
+      } else if (code === SHOW_SPACE_MARKER_CODE || code === TEXT_SPACE_MARKER_CODE) {
         this.position++;
         code = this.source.charCodeAt(this.position);
         if (!(code > Code.Percent)) code = this.skipSpace();
         continue;
-      }
-      if (code === closing) {
+      } else if (code === closing) {
         if (!stopAtControl) this.position++;
         return this.finishList(body, shape, pendingNot, blockedStarts, isolatedStarts, leadingDotStarts);
-      }
-      if (stopAtControl && code === Code.Backslash) {
+      } else if (stopAtControl && code === Code.Backslash) {
         const next = source.charCodeAt(this.position + 1);
         if (end === End.Fence) {
           if (next === 114 && this.atControl("right")) {
@@ -6766,6 +6822,18 @@ class Parser {
         }
       }
 
+      if (runItem === undefined && font === "" && pendingNot === 0 && runKinds[code]! > 0) {
+        const runStart = this.position;
+        this.listShape = shape;
+        body = this.readPlainRun(body, code, closing, depth, style);
+        if (this.position !== runStart) {
+          if (this.runItem === undefined || this.runItemStart !== runStart) previousTextPresent = false;
+          shape = this.listShape;
+          code = source.charCodeAt(this.position);
+          continue;
+        }
+      }
+
       let atom: Atom;
       let prefix = "";
       let singleCharacterAtom = false;
@@ -6776,9 +6844,13 @@ class Parser {
       let textMergeWrapper = false;
       // A negative shape defers to the markup itself.
       let atomShape = -1;
-      const elementStart = this.position;
+      const elementStart = runItem === undefined ? this.position : this.runItemStart;
       const simple = listAtoms[code];
-      if (simple !== undefined) {
+      if (runItem !== undefined) {
+        atom = runItem;
+        atomShape = this.runItemShape;
+        this.runItem = undefined;
+      } else if (simple !== undefined) {
         this.position++;
         singleCharacterAtom = true;
         atomShape = asciiShapes[code]!;
@@ -6801,6 +6873,10 @@ class Parser {
         const atomStart = this.position;
         this.position++;
         const command = this.readKnownCommand();
+        if (command?.kind === CommandKind.Macro && this.defersExpansion && depth === 0) {
+          this.needsExpansion = true;
+          return "";
+        }
         if (command?.name === "hbox") textMergeWrapper = true;
         const item = this.readCommand(command, atomStart, depth, font, style, AtomContext.List);
         if (typeof item !== "string" && "infix" in item) {
@@ -6996,6 +7072,101 @@ class Parser {
     if (end === End.Source || end === End.Cell) return this.finishList(body, shape, pendingNot, blockedStarts, isolatedStarts, leadingDotStarts);
     const token = closing === Code.CloseBrace ? "}" : end === End.Index ? "]" : "\\right";
     throw new ParseError("Expected " + token, this.position);
+  }
+
+  // Appends the items that need no list state beyond their shape. Stops before the first item that readListCore
+  // has to handle, or after storing one in `runItem`. `listShape` carries the shape in and out.
+  private readPlainRun(body: string, code: number, closing: number, depth: number, style: MathStyle): string {
+    const { source, preExpanded } = this;
+    let shape = this.listShape;
+    let { position } = this;
+    while (code !== closing) {
+      const kind = runKinds[code];
+      let end = position + 1;
+      let item: Atom;
+      let itemShape: number = Shape.One;
+      let next = source.charCodeAt(end);
+      if (kind === RunKind.Element) {
+        if (isCombiningAccent(next)) break;
+        item = code === Code.Pipe && preExpanded ? ordinaryPipe : ascii[code]!;
+      } else if (kind === RunKind.Digit) {
+        while (isDigit(next)) next = source.charCodeAt(++end);
+        if (next === Code.Dot || isCombiningAccent(next)) break;
+        item = end === position + 1 ? ascii[code]! : "<mn>" + source.slice(position, end) + "</mn>";
+        itemShape = DIGITS_SHAPE;
+      } else if (kind === RunKind.Command) {
+        let state = 1;
+        while (isControlWordLetter(next)) {
+          state = commandStates[state * 64 + (next & 63)]!;
+          next = source.charCodeAt(++end);
+        }
+        const command = commandWords[state];
+        if (command === undefined || command.run === RunCommand.None ||
+          (preExpanded && command.run === RunCommand.Label)) break;
+        if (command.run <= RunCommand.Operator) {
+          itemShape = command.shape;
+          if (preExpanded && isFragmentShape(itemShape)) break;
+          item = command.atom!;
+        } else {
+          this.position = end;
+          item = this.readCommand(command, position, depth, "", style, AtomContext.List) as Atom;
+          if (command.run === RunCommand.Fence) itemShape = this.listShape;
+          else if (command.run >= RunCommand.Measured) itemShape = markupShape(markup(item));
+          end = this.position;
+          next = source.charCodeAt(end);
+        }
+      } else if (kind === RunKind.Group) {
+        const single = source.charCodeAt(position + 2) === Code.CloseBrace;
+        if (single && (next === Code.Dot || next === Code.Comma || next === Code.Pipe)) break;
+        const group = single ? groupedAscii[next] : undefined;
+        if (group !== undefined && depth < MAX_DEPTH) {
+          item = group;
+          itemShape = rowShape(asciiShapes[next]!);
+          end = position + 3;
+        } else {
+          this.position = end;
+          item = this.readGroup(depth + 1, "", style);
+          itemShape = this.listShape;
+          end = this.position;
+        }
+        next = source.charCodeAt(end);
+      } else if (kind === RunKind.Comma) {
+        if (isCombiningAccent(next)) break;
+        item = ascii[code]!;
+        itemShape = PUNCTUATION_SHAPE;
+      } else break;
+      if (typeof item === "string" && (((itemShape & (Shape.Text | Shape.Wild)) !== 0 && itemShape < Shape.Two) ||
+        (preExpanded && isFragmentShape(itemShape)))) {
+        this.runItem = item;
+        this.runItemShape = itemShape;
+        this.runItemStart = position;
+        position = end;
+        break;
+      }
+      if (!(next > Code.Percent)) {
+        this.position = end;
+        next = this.skipSpace();
+        end = this.position;
+      }
+      let rendered: string;
+      if (isScript(next) || isUnicodeScript(next) || (next === Code.Backslash && typeof item !== "string")) {
+        this.position = end;
+        rendered = this.readScripts(item, next, depth, "", style);
+        if (typeof item === "string" || rendered !== item.markup) {
+          itemShape = (itemShape & (Shape.Number | Shape.DottedNumber)) === 0 ? Shape.One : SCRIPTED_NUMBER_SHAPE;
+        }
+        next = source.charCodeAt(this.position);
+        if (!(next > Code.Percent)) next = this.skipSpace();
+        end = this.position;
+      } else rendered = markup(item);
+      body += rendered;
+      shape = joinShapes(shape, itemShape, preExpanded);
+      position = end;
+      code = next;
+    }
+    this.position = position;
+    this.listShape = shape;
+    return body;
   }
 
   // Merge neighbors that TeX typesets as one number or text run, then record the shape of the result.
@@ -7817,7 +7988,7 @@ class Parser {
         if (star) this.position++;
         const movable = star || name === "operatornamewithlimits";
         const labelStart = this.position;
-        let label = this.readPlainOperatorLabel(depth + 1);
+        let label = this.readPlainOperatorLabel(depth + 1, style);
         let labelMarkup: string | undefined;
         if (label !== undefined) {
           // The label is already complete.
@@ -8160,16 +8331,27 @@ class Parser {
     }
   }
 
-  private readPlainOperatorLabel(depth: number): string | undefined {
+  private readPlainOperatorLabel(depth: number, style: MathStyle): string | undefined {
     if (depth > MAX_DEPTH || this.skipSpace() !== Code.OpenBrace) return undefined;
     const { source } = this;
-    const start = this.position + 1;
+    let start = this.position + 1;
     let end = start;
-    let code = source.charCodeAt(end);
-    while (isLetter(code) || isDigit(code)) code = source.charCodeAt(++end);
-    if (end === start || code !== Code.CloseBrace) return undefined;
+    let label = "";
+    for (;;) {
+      let code = source.charCodeAt(end);
+      while (isLetter(code) || isDigit(code)) code = source.charCodeAt(++end);
+      if (end === start) return undefined;
+      if (code === Code.CloseBrace) break;
+      // A thin space between words is text unless scripts make its width depend on the style.
+      if (code !== Code.Backslash || source.charCodeAt(end + 1) !== Code.Comma || style > MathStyle.Text ||
+        this.sizeCategory !== undefined || !isLetter(source.charCodeAt(end + 2)) || isDigit(source.charCodeAt(end - 1))) {
+        return undefined;
+      }
+      label += source.slice(start, end) + "\u2009";
+      start = end += 2;
+    }
     this.position = end + 1;
-    return source.slice(start, end);
+    return label + source.slice(start, end);
   }
 
   private isPrimitiveArgumentCommand(command: Command): boolean {
