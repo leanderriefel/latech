@@ -1867,7 +1867,20 @@ function notSlashes(count: number): string {
   return count === 1 ? NOT_SLASH : '<mi mathvariant="normal">' + "\u0338".repeat(count) + "</mi>";
 }
 
+const boldSymbolMarkups = new Map<string, string>();
+const overlaidMarkups = new Map<string, string | null>();
+
 function overlayNot(markup: string): string | undefined {
+  if (markup.length > 96) return buildOverlay(markup);
+  let overlaid = overlaidMarkups.get(markup);
+  if (overlaid === undefined) {
+    overlaid = buildOverlay(markup) ?? null;
+    if (overlaidMarkups.size < 256) overlaidMarkups.set(markup, overlaid);
+  }
+  return overlaid ?? undefined;
+}
+
+function buildOverlay(markup: string): string | undefined {
   let target = markup;
   for (;;) {
     if (!target.startsWith("<mrow>") || !target.endsWith("</mrow>")) break;
@@ -8118,28 +8131,7 @@ class Parser {
           const argumentStart = this.position;
           const body = this.readArgument(depth + 1, "boldsymbol", style, AtomContext.SimpleArgument);
           const raw = this.source.slice(argumentStart, this.position);
-          if (this.isCharacterBoxSource(raw)) {
-            const content = unwrapSingleRow(body);
-            const token = /^<(mi|mo|mn)([^>]*)>([^<]*)<\/\1>$/.exec(content);
-            if (token) {
-              if (token[1] === "mn") return "<mi" + content.slice(3, -5) + "</mi>";
-              if (token[1] === "mo" && token[2] === "" && token[3] === "⋅") return "<mi>⋅</mi>";
-              if (token[1] === "mi") return content === NOT_SLASH ? "<mi>" + content + "</mi>" : content;
-              if (token[1] === "mo") {
-                if (!content.includes("largeop=\"true\"") && !isBinRelMarkup(content)) {
-                  return content.replace(/^<mo/, "<mi").replace(/<\/mo>$/, "</mi>");
-                }
-                return content;
-              }
-            }
-          }
-          const wrapped = body.startsWith("<mrow>") && body.endsWith("</mrow>");
-          const content = wrapped ? body.slice(6, -7) : body;
-          const elements = topLevelElements(content);
-          const outer = elements.length > 0 && isBinRelMarkup(elements[0]!) ? "mo" : "mi";
-          const inner = body === EMPTY_ROW ? EMPTY_ROW :
-            elements.length > 1 && wrapped ? "<mrow>" + content + "</mrow>" : content;
-          return "<" + outer + ">" + inner + "</" + outer + ">";
+          return this.boldSymbolMarkup(raw, body);
         }
         return this.readArgument(depth + 1, selected, style, AtomContext.SimpleArgument);
       }
@@ -8740,6 +8732,40 @@ class Parser {
     }
   }
 
+  private boldSymbolMarkup(raw: string, body: string): string {
+    if (raw.length > 32 || body.length > 96) return this.buildBoldSymbol(raw, body);
+    const key = raw + "\u0000" + body;
+    let markup = boldSymbolMarkups.get(key);
+    if (markup === undefined) {
+      markup = this.buildBoldSymbol(raw, body);
+      if (boldSymbolMarkups.size < 256) boldSymbolMarkups.set(key, markup);
+    }
+    return markup;
+  }
+  private buildBoldSymbol(raw: string, body: string): string {
+    if (this.isCharacterBoxSource(raw)) {
+      const content = unwrapSingleRow(body);
+      const token = /^<(mi|mo|mn)([^>]*)>([^<]*)<\/\1>$/.exec(content);
+      if (token) {
+        if (token[1] === "mn") return "<mi" + content.slice(3, -5) + "</mi>";
+        if (token[1] === "mo" && token[2] === "" && token[3] === "⋅") return "<mi>⋅</mi>";
+        if (token[1] === "mi") return content === NOT_SLASH ? "<mi>" + content + "</mi>" : content;
+        if (token[1] === "mo") {
+          if (!content.includes("largeop=\"true\"") && !isBinRelMarkup(content)) {
+            return content.replace(/^<mo/, "<mi").replace(/<\/mo>$/, "</mi>");
+          }
+          return content;
+        }
+      }
+    }
+    const wrapped = body.startsWith("<mrow>") && body.endsWith("</mrow>");
+    const content = wrapped ? body.slice(6, -7) : body;
+    const elements = topLevelElements(content);
+    const outer = elements.length > 0 && isBinRelMarkup(elements[0]!) ? "mo" : "mi";
+    const inner = body === EMPTY_ROW ? EMPTY_ROW :
+      elements.length > 1 && wrapped ? "<mrow>" + content + "</mrow>" : content;
+    return "<" + outer + ">" + inner + "</" + outer + ">";
+  }
   private isCharacterBoxSource(raw: string): boolean {
     const tokens = macroTokens(raw).reverse()
       .filter((token) => token.comment === undefined && token.text !== " " &&
