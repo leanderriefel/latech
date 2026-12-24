@@ -3,6 +3,7 @@
 use super::*;
 use crate::tex::bindings::{Seed, TimeWatch};
 use crate::tex::format_io::OpcodeOrder;
+use crate::tex::preamble::line_end;
 use crate::{JobClock, TexLogMessage, TexPreamble, TraceNote};
 use std::collections::HashSet;
 
@@ -57,14 +58,6 @@ impl Restore<'_> {
             .filter(|_| bytes <= MAX_INPUT_BYTES)
             .ok_or("checkpoint input budget".into())
     }
-}
-
-fn line_end(bytes: &[u8], cursor: usize) -> Option<usize> {
-    let tail = bytes.get(cursor..)?;
-    let Some(end) = tail.iter().position(|b| matches!(b, b'\r' | b'\n')) else {
-        return Some(bytes.len());
-    };
-    Some(cursor + end + 1 + usize::from(tail[end] == b'\r' && tail.get(end + 1) == Some(&b'\n')))
 }
 
 impl TexFormat {

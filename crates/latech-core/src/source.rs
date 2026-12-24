@@ -84,6 +84,29 @@ pub struct TexLogMessage {
     pub(crate) notice_index: usize,
 }
 
+/// How spans move when a [`SourceMap`] releases its reserved addresses.
+#[derive(Debug, Clone, Copy)]
+pub struct SpanShift {
+    after: usize,
+    by: usize,
+}
+
+impl SpanShift {
+    pub fn span(self, span: &mut Span) {
+        if span.start >= self.after {
+            span.start -= self.by;
+            span.end -= self.by;
+        }
+    }
+
+    pub fn error(self, error: &mut CompileError) {
+        self.span(&mut error.span);
+        for note in &mut error.notes {
+            self.span(&mut note.span);
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct SourceMap {
     pub names: ControlNames,
@@ -95,6 +118,9 @@ pub struct SourceMap {
     /// This job's main input. A resumed format keeps its existing source spans
     /// and appends the new main file rather than relocating saved origins.
     pub main_source: usize,
+    /// Unused addresses after the main input, before the next source. A later
+    /// job can continue a preamble there with a longer document.
+    pub main_reserve: usize,
     pub binary_sources: Vec<BinarySource>,
     /// First binary dependency belonging to this job. Earlier entries were
     /// retained by a restored format and are always protected at publication.
@@ -309,7 +335,7 @@ impl SourceMap {
     ) -> std::rc::Rc<str> {
         let file = &self.generated_files[index];
         let text = std::rc::Rc::from(file.text.as_str());
-        let start = self.sources.last().map_or(0, |source| source.span.end + 1);
+        let start = self.next_base();
         let span = Span {
             start,
             end: start + file.text.len(),
@@ -322,6 +348,62 @@ impl SourceMap {
         );
         self.generated_sources.push(source);
         text
+    }
+
+    /// The address of the next source.
+    pub(crate) fn next_base(&self) -> usize {
+        let Some(last) = self.sources.last() else {
+            return 0;
+        };
+        let reserve = if self.sources.len() == self.main_source + 1 {
+            self.main_reserve
+        } else {
+            0
+        };
+        last.span.end + 1 + reserve
+    }
+
+    /// Give the unused addresses back, so that every later source follows the
+    /// main input directly. Apply the result to spans stored outside the map.
+    /// Only call this after execution. The engine cannot continue on this map.
+    pub fn release_reserve(&mut self) -> SpanShift {
+        let shift = SpanShift {
+            after: self.main_source().map_or(0, |main| main.span.end + 1),
+            by: std::mem::take(&mut self.main_reserve),
+        };
+        if shift.by == 0 {
+            return shift;
+        }
+        self.expansions.shift(shift.after, shift.by);
+        for file in &mut self.sources[self.main_source + 1..] {
+            shift.span(&mut file.span);
+            if let Some(origin) = &mut file.included_from {
+                shift.span(&mut origin.span);
+            }
+        }
+        for file in &mut self.binary_sources {
+            shift.span(&mut file.loaded_from.span);
+        }
+        for file in &mut self.generated_files {
+            shift.span(&mut file.origin.span);
+        }
+        let logs = self.log_messages.iter_mut().map(|log| &mut log.diagnostic);
+        let recovered = self.recovered_errors.iter_mut();
+        let recovered = recovered.map(|error| &mut error.diagnostic);
+        for diagnostic in self.warnings.iter_mut().chain(logs).chain(recovered) {
+            shift.error(diagnostic);
+        }
+        shift
+    }
+
+    /// Replace the text of the main input within its addresses.
+    pub(crate) fn replace_main(&mut self, text: &crate::SourceText) -> Option<()> {
+        let main = self.sources.get_mut(self.main_source)?;
+        let end = main.span.start.checked_add(text.len())?;
+        self.main_reserve = (main.span.end + self.main_reserve).checked_sub(end)?;
+        main.span.end = end;
+        main.text = std::rc::Rc::clone(text.display_text());
+        Some(())
     }
 
     pub(crate) fn push_source(

@@ -1,7 +1,7 @@
 //! Host policy and publication for executed source pages.
 use super::ExecutionLimits;
 use latech_core::{BinarySource, SourceMap, TexEngine, TexInputMode, TexInteractionMode};
-use latech_host::{InputJournal, LocalFiles, PrefixInputs, TexLiveTree};
+use latech_host::{InputJournal, LocalFiles, MatchInputs, PrefixInputs, TexLiveTree};
 use latech_pdf::{
     SourceBackend, SourcePaintError, SourcePaintOptions, execute_source, paint_source,
 };

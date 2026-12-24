@@ -51,6 +51,29 @@ impl Arena {
         }
     }
 
+    /// Saved format rows precede the job and repeated calls follow their anchor.
+    pub(super) fn shift(&mut self, after: u32, by: u32) {
+        const START_MASK: u64 = (1 << START_BITS) - 1;
+        for row in &mut self.compact {
+            if row.0 & START_MASK >= u64::from(after) {
+                row.0 -= u64::from(by);
+            }
+        }
+        for row in &mut self.full {
+            let mut call = row.call;
+            call.shift(after, by);
+            row.call = call;
+        }
+        for definition in &mut self.definitions {
+            definition.origin.shift(after, by);
+        }
+        for (_, end) in self.call_ends.iter_mut().chain(&mut self.definition_ends) {
+            if *end >= after {
+                *end -= by;
+            }
+        }
+    }
+
     fn format_rows(&self) -> &[CompactTrace] {
         self.format_compact.as_deref().map_or(&[], Vec::as_slice)
     }

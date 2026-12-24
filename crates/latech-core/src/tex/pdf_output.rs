@@ -52,7 +52,9 @@ impl PdfStreamCompression {
     /// Encode a generated payload, returning None when the writer should keep it raw.
     pub fn encode(self, bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
         self.validate()?;
-        Ok((self.0 > 0).then(|| crate::deflate::encode_zlib_level(bytes, self.0 as u8)))
+        let level = self.0 as u8;
+        let encode = || crate::deflate::encode_zlib_level(bytes, level);
+        Ok((self.0 > 0).then(|| crate::stream_memo::compress(bytes, level, encode)))
     }
 
     /// Encode a Type 1 program whose encrypted section starts after its clear text.

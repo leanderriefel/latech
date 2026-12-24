@@ -1593,8 +1593,11 @@ impl<'a> TexEngine<'a> {
                 && self.source_index == self.source_map.main_source
                 && self.cursor >= request.offset
             {
-                let capture = self.preamble.take().expect("pending preamble");
-                (capture.save)(PreamblePoint(self));
+                let mut capture = self.preamble.take().expect("pending preamble");
+                if let Some(next) = (capture.save)(PreamblePoint(self)) {
+                    capture.offset = next;
+                    self.preamble = Some(capture);
+                }
             }
             self.run_page_builder()?;
             let Some((token, action)) = self.next_expanded_token_in(ExpansionMode::Execute)? else {
@@ -2356,11 +2359,7 @@ impl<'a> TexEngine<'a> {
             pseudo_input: std::mem::replace(&mut self.pseudo_input, pseudo_input),
         })));
         self.input_bytes += loaded.text.len();
-        self.source_base = self
-            .source_map
-            .sources
-            .last()
-            .map_or(0, |file| file.span.end + 1);
+        self.source_base = self.source_map.next_base();
         self.source_index = self.source_map.sources.len();
         self.source_limit = loaded.text.len();
         self.synthetic_endline_consumed = false;

@@ -18,7 +18,8 @@ mod input_journal;
 mod publication;
 mod texmf;
 mod watch;
-pub use input_journal::{InputJournal, PrefixInputs, Recording, RemainingInputs};
+pub use input_journal::MatchInputs;
+pub use latech_core::{InputJournal, PrefixInputs, Recording, RemainingInputs};
 pub use publication::{
     BuildInputs, PrimaryOutput, PublicationError, ValidatedOutputs, validate_outputs,
     validate_outputs_with_initialization, write_output, write_private,

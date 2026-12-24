@@ -447,11 +447,7 @@ impl TexEngine<'_> {
                 .source_map
                 .error(origin, "input source byte budget exceeded"));
         }
-        let base = self
-            .source_map
-            .sources
-            .last()
-            .map_or(0, |file| file.span.end + 1);
+        let base = self.source_map.next_base();
         let index = self.source_map.sources.len();
         self.input_bytes += loaded.text.len();
         self.source_map.push_source(

@@ -38,6 +38,11 @@ impl ExpansionTraces {
         self.0.iter()
     }
 
+    /// Move every job span that starts at or after an address towards zero.
+    pub(super) fn shift(&mut self, after: usize, by: usize) {
+        self.0.shift(after as u32, by as u32);
+    }
+
     pub(crate) fn freeze_format(&mut self) {
         self.0.freeze_format();
     }
@@ -97,6 +102,12 @@ impl PackedOrigin {
             },
             (width >= WIDE_SPAN).then_some(end),
         ))
+    }
+
+    fn shift(&mut self, after: u32, by: u32) {
+        if self.start >= after {
+            self.start -= by;
+        }
     }
 
     fn wide_end(self, key: u32, ends: &[(u32, u32)]) -> Option<u32> {

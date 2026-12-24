@@ -1,5 +1,5 @@
 use latech_core::InputProvider;
-use latech_host::{InputJournal, LocalFiles};
+use latech_host::{InputJournal, LocalFiles, MatchInputs};
 use std::{fs, path::PathBuf};
 
 struct Project(PathBuf);

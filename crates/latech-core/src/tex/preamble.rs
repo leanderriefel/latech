@@ -1,4 +1,4 @@
-use super::{InputProvider, TexEngine};
+use super::{InputProvider, InputSnapshot, MAX_INPUT_BYTES, TexEngine};
 
 /// A continuation of one source job at the end of its preamble. The same
 /// root snapshot, options, job clock and execution budgets apply to each pass.
@@ -13,6 +13,70 @@ impl TexPreamble {
             .fork_preamble(Some(provider))
             .expect("validated preamble")
     }
+
+    /// Whether the job read the same bytes of this main input so far. The rest
+    /// may differ if it fits the addresses from [`TexEngine::reserve_main_input`].
+    pub fn accepts(&self, source: &InputSnapshot) -> bool {
+        let engine = &self.0;
+        let (old, new) = (engine.source.as_bytes(), source.text.as_bytes());
+        if old == new {
+            return engine
+                .source_map
+                .main_source()
+                .is_some_and(|main| main.path == source.path);
+        }
+        // The rest of the current line is in the line buffer, if it has one.
+        let read = engine.input_line.map_or(engine.cursor, |line| line.next);
+        let main = engine.source_map.main_source();
+        read < old.len()
+            && read < new.len()
+            && old[..read] == new[..read]
+            && !(old[..read].ends_with(b"\r") && (old[read] == b'\n' || new[read] == b'\n'))
+            && main.is_some_and(|main| main.path == source.path)
+            && engine.source.is_utf8()
+            && source.text.is_utf8()
+            && engine.source_limit == old.len()
+            && new.len() <= self.main_capacity()
+            && engine.input_bytes - old.len() + new.len() <= MAX_INPUT_BYTES
+    }
+
+    /// How far the job has read into the main input.
+    pub fn main_offset(&self) -> usize {
+        self.0.cursor
+    }
+
+    /// The bytes of main input that fit before the next source.
+    pub fn main_capacity(&self) -> usize {
+        self.0.source.len() + self.0.source_map.main_reserve
+    }
+
+    /// Resume with a main input that [`Self::accepts`] allows.
+    pub fn resume_with_source<'a>(
+        &self,
+        source: &InputSnapshot,
+        provider: &'a mut dyn InputProvider,
+    ) -> TexEngine<'a> {
+        let mut engine = self.resume(provider);
+        if engine.source.as_bytes() != source.text.as_bytes() {
+            engine
+                .source_map
+                .replace_main(&source.text)
+                .expect("accepted main input");
+            engine.input_bytes = engine.input_bytes - engine.source.len() + source.text.len();
+            engine.source_limit = source.text.len();
+            engine.source = source.text.clone();
+        }
+        engine
+    }
+}
+
+/// The end of the physical line that contains this offset, with its line break.
+pub(super) fn line_end(bytes: &[u8], cursor: usize) -> Option<usize> {
+    let tail = bytes.get(cursor..)?;
+    let Some(end) = tail.iter().position(|b| matches!(b, b'\r' | b'\n')) else {
+        return Some(bytes.len());
+    };
+    Some(cursor + end + 1 + usize::from(tail[end] == b'\r' && tail.get(end + 1) == Some(&b'\n')))
 }
 
 /// A safe boundary in the interpreter loop. The host can skip the copy
@@ -21,16 +85,40 @@ pub struct PreamblePoint<'engine, 'job>(pub(super) &'engine TexEngine<'job>);
 
 impl PreamblePoint<'_, '_> {
     pub fn capture(self) -> Option<TexPreamble> {
+        if self.0.pdf_save_pos.position() != [0, 0] || !self.0.shipped_pages().is_empty() {
+            return None;
+        }
         self.0.checkpoint_preamble()
+    }
+
+    /// Like [`Self::capture`], but anywhere in the main input. Only a
+    /// job in this process can continue from the result.
+    pub fn capture_in_body(self) -> Option<TexPreamble> {
+        self.0.checkpoint_preamble()
+    }
+
+    /// How far the job has read into the main input.
+    pub fn main_offset(&self) -> usize {
+        self.0.cursor
     }
 }
 
 pub(super) struct Capture<'a> {
     pub offset: usize,
-    pub save: Box<dyn FnOnce(PreamblePoint<'_, 'a>) + 'a>,
+    /// Returns the offset of the next request.
+    pub save: Box<dyn FnMut(PreamblePoint<'_, 'a>) -> Option<usize> + 'a>,
 }
 
 impl<'a> TexEngine<'a> {
+    /// Keep addresses free after the main input, so that a preamble of this job
+    /// can continue with a longer document. Call this before execution, and
+    /// [`SourceMap::release_reserve`](crate::SourceMap::release_reserve) after it.
+    pub fn reserve_main_input(&mut self, bytes: usize) {
+        if self.source_map.sources.len() == self.source_map.main_source + 1 {
+            self.source_map.main_reserve = bytes;
+        }
+    }
+
     /// Try to capture at the next main control boundary at or past this
     /// root byte offset. The offset is a scheduling hint only. The scanner
     /// continues normally and may read past it or never reach it.
@@ -38,6 +126,21 @@ impl<'a> TexEngine<'a> {
         &mut self,
         offset: usize,
         save: impl FnOnce(PreamblePoint<'_, 'a>) + 'a,
+    ) {
+        let mut save = Some(save);
+        self.capture_points_from(offset, move |point| {
+            save.take().expect("one capture")(point);
+            None
+        });
+    }
+
+    /// Like [`Self::capture_preamble_at`], for several boundaries. The callback
+    /// returns the offset of the next one. The same offset asks for the next
+    /// boundary.
+    pub fn capture_points_from(
+        &mut self,
+        offset: usize,
+        save: impl FnMut(PreamblePoint<'_, 'a>) -> Option<usize> + 'a,
     ) {
         self.preamble = Some(Capture {
             offset,
@@ -55,7 +158,6 @@ impl TexEngine<'_> {
             || self.boxes.format_boundary_error().is_some()
             || self.latex.format_boundary_error().is_some()
             || self.page.output_active
-            || !self.shipped_pages().is_empty()
             || !self.alignment_tails.is_empty()
             || self.streams.read_context.is_some()
             || self.in_output_expansion()
@@ -63,7 +165,6 @@ impl TexEngine<'_> {
             || self.expanded_token_depth != 0
             || self.definition_scanner_depth != 0
             || self.number_depth != 0
-            || self.pdf_save_pos.position() != [0, 0]
             || !self.source_map.recovered_errors.is_empty()
         {
             return None;

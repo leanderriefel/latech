@@ -13,6 +13,7 @@ mod font;
 mod font_math;
 mod font_outline;
 mod glyph_names;
+mod input_journal;
 mod lexer;
 mod lint;
 mod math;
@@ -27,6 +28,7 @@ mod raster_png;
 mod shaping;
 mod source;
 mod source_text;
+mod stream_memo;
 mod syntax;
 mod tex;
 mod tex_box_render;
@@ -53,6 +55,7 @@ pub use glyph_names::{
     glyph_name_to_unicode, glyph_name_to_unicode_strict, glyph_name_to_unicode_zapf,
     glyph_name_to_unicode_zapf_strict, parse_type1_encoding,
 };
+pub use input_journal::{InputJournal, PrefixInputs, Recording, RemainingInputs};
 pub use lexer::{Lexer, Token, TokenKind};
 pub use lint::{Diagnostic, LintPolicy, Severity, lint, lint_with_provider};
 pub use math::RgbColor;
@@ -92,9 +95,10 @@ pub use raster_png::{
 pub use source::{
     BinarySource, ChecksumSource, CompileError, ControlNames, ExpansionTrace, ExpansionTraces,
     GeneratedFile, LineIndex, Origin, Position, RawSourceSnapshot, RecoveredTexError, SourceFile,
-    SourceMap, SourceRun, Span, TexLogMessage, TraceNote,
+    SourceMap, SourceRun, Span, SpanShift, TexLogMessage, TraceNote,
 };
 pub use source_text::{MAX_SOURCE_TEXT_BYTES, SourceText};
+pub use stream_memo::retain_compressed_streams;
 pub use syntax::{
     BibItem, BibliographyKind, BibliographyResource, Children, CitationCall, CitationSlot,
     CitationSlotKind, CitationSyntax, Name, NameId, Names, Node, NodeId, NodeKind, PreservedSyntax,
