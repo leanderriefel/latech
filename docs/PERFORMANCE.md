@@ -164,6 +164,60 @@ cache-saving warning. The focused stock-cache unit test, 20 `build_cache`
 integration tests, 12 `input_journal` tests, `cargo fmt --check` and strict
 workspace Clippy all passed.
 
+## PDF output, fonts and native PGF macros on 2026-12-24
+
+PDF output now embeds PNG scanlines without decoding and compressing them again,
+subsets Type 1 programs, stops searching for matches in random font data, looks
+up the font map by hashed name, and sizes each page list from the page before.
+The CLI leaves the last pass's object graphs to process exit. The engine runs
+PGF's number and key parsers, `\@ifnextchar` and expl3's case changer natively.
+It recognizes them by a fingerprint of every definition they rely on. Changed
+definitions, tracing and unsupported input run the original macros.
+
+The baseline is `03a0325`. All builds are Rust 1.92 thin-LTO releases on the
+shared 8-CPU x86-64 Linux host, in alternating pairs under the benchmark lock
+with warm format caches and TeX Live 2025. Times are median wall milliseconds
+for a whole default build, with ranges.
+
+PDF changes without native macros or the page list change, 11 pairs. This candidate
+(`4187a7fe296b8996…`) was built before the work was split into commits:
+
+| Document | Before | After | Paired |
+| --- | ---: | ---: | ---: |
+| 24-bit PNG photographs | 446 | 272 | 1.64x |
+| Two photographs | 436 | 309 | 1.41x |
+
+Rendering and publishing the PNG document fell from 55.5 to 5.0 ms. Both builds now peak at
+81 MB, down from 106 and 101 MB. Total times of documents without photographs
+did not change measurably, but their PDFs are 55 to 70% smaller with subset
+fonts: `charging-curve` fell from 239,464 to 70,712 bytes and `research-paper`
+from 372,657 to 128,937.
+
+Native macros at `4dda32d`, against the PDF changes above. The candidate also has
+the page list change, which saves about 10 ms on the book and nothing elsewhere:
+
+| Document | Before | After | Median ratio | Wins |
+| --- | ---: | ---: | ---: | ---: |
+| 196-page book | 5807.9 (5529-6383) | 2608.7 (2586-2728) | 2.23x | 9/9 |
+| TikZ pictures | 904.4 (836-929) | 718.0 (695-813) | 1.26x | 9/9 |
+| charging-curve | 1720.8 (1629-1761) | 1402.4 (1374-1425) | 1.23x | 9/9 |
+| charging-slides | 2417.5 (2297-2499) | 2126.0 (2024-2238) | 1.14x | 9/9 |
+| thermal-ring | 1243.5 (1195-1370) | 1146.0 (1087-1171) | 1.09x | 9/9 |
+| research-paper | 1106.4 (1045-1189) | 1114.0 (1059-1167) | 0.99x | 8/15 |
+| lost-sample | 1720.8 (1660-1771) | 1741.4 (1674-1893) | 0.99x | 4/15 |
+| rain-gauge | 578.9 (564-646) | 594.3 (545-629) | 0.97x | 5/15 |
+
+The last three gain nothing. They execute 0.2 to 0.9% fewer user instructions,
+and a comparison of one binary with itself on this host differed by up to 3%.
+
+Page text positions, links, outlines and rendered pixels of 14 documents matched
+the baseline after the PDF changes. The native macros then left 13 of those PDFs
+byte-identical. `lost-sample` differed only in its XMP timestamps, as two runs of
+one binary do. Three trace documents with 1,951 lines, covering numbers, keys and
+case changes, also matched the baseline. Inside native macros, error traces list
+fewer "while expanding" steps. The CLI SHA-256 changed from `4cdbb1d4f70d3e84…`
+to `aa24662b701722d7…`.
+
 ## Frame-token emission and provenance lookups on 2026-12-19
 
 Expanded token reads now emit plain tokens already stored in replacement,
