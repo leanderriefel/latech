@@ -137,7 +137,7 @@ await check("analysis-only-module", async () => {
   const analyzer = await createLatechAnalyzer(path);
   const engine = await createLatechMath(wasmPath);
   const sources = [
-    "", "\ufeff\\section{\u{1f600}}\\label{a}\r\n\\ref{b}", "$x$\ud800", "\\begin{a}{\\end{b}",
+    "", "\ufeff\\section{\u{1f600}}\\label{a}\r\n\\ref{b}", "\\begin{a}{\\end{b}",
     "\\newcommand\\x{y}\\x\n".repeat(2_000), "{".repeat(20_000),
   ];
   try {
@@ -146,8 +146,12 @@ await check("analysis-only-module", async () => {
         assert.deepEqual(analyzer.analyze(source, options), engine.analyze(source, options));
       }
     }
-    const [limit, expected] = await Promise.all([analyzer, engine].map((it) => failure(() => it.analyze("a".repeat(1_048_576)))));
-    assert.equal(limit.message, expected.message);
+    for (const [source, code] of [["$x$\ud800", "json"], ["a".repeat(1_048_576), undefined]]) {
+      const [actual, expected] = await Promise.all([analyzer, engine].map((it) => failure(() => it.analyze(source))));
+      assert.equal(actual.message, expected.message);
+      assert.equal(actual.code, expected.code);
+      if (code) assert.equal(actual.code, code);
+    }
     const unsupported = await failure(() => analyzer.renderMath("x"));
     assert.equal(unsupported.code, "operation");
     assert.throws(() => analyzer.loadFont(new Uint8Array(4)));
