@@ -43,6 +43,7 @@ mod indexed;
 mod input_nesting;
 mod input_transcript;
 mod insertions;
+mod intrinsics;
 mod latex;
 pub(crate) mod leaders;
 mod line_break;
@@ -105,6 +106,8 @@ mod vertical_break;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExpansionMode {
     Normal,
+    /// The command loop asks for the next command to run.
+    Execute,
     StopAtProtected,
 }
 
@@ -768,6 +771,7 @@ pub struct TexEngine<'a> {
     frames: Vec<InputFrame>,
     empty_argument: Rc<[TexToken]>,
     argument_buffer: Vec<TexToken>,
+    intrinsics: intrinsics::State,
     short_arguments: [[Option<Rc<[TexToken]>>; 2]; 8],
     lookahead: Option<TexToken>,
     lookahead_frozen: bool,
@@ -872,6 +876,7 @@ impl<'a> TexEngine<'a> {
             empty_argument: Rc::from([]),
             argument_buffer: Vec::new(),
             short_arguments: Default::default(),
+            intrinsics: Default::default(),
             lookahead: None,
             lookahead_frozen: false,
             raw_frozen: false,
@@ -1592,7 +1597,7 @@ impl<'a> TexEngine<'a> {
                 (capture.save)(PreamblePoint(self));
             }
             self.run_page_builder()?;
-            let Some((token, action)) = self.next_expanded_token_in(ExpansionMode::Normal)? else {
+            let Some((token, action)) = self.next_expanded_token_in(ExpansionMode::Execute)? else {
                 if let Some(group) = self.groups.last() {
                     return Err(self.source_map.error(group.origin, "unclosed TeX group"));
                 }
@@ -2680,7 +2685,8 @@ impl<'a> TexEngine<'a> {
                     {
                         return Ok(Some((*token, Dispatch::Frozen)));
                     }
-                    self.expand(key, token.origin, Rc::clone(definition))?;
+                    let execute = mode == ExpansionMode::Execute;
+                    self.expand(key, token.origin, Rc::clone(definition), execute)?;
                 }
                 Some(&Meaning::Token(kind)) => {
                     // Saved token lists retain the control token so later
@@ -2897,7 +2903,7 @@ impl<'a> TexEngine<'a> {
         match binding {
             Some((_, Meaning::Undefined)) if self.recover_undefined_control(second.origin)? => {}
             Some((key, Meaning::Macro(definition))) => {
-                self.expand(key, second.origin, definition)?
+                self.expand(key, second.origin, definition, false)?
             }
             Some((_, Meaning::Primitive(Primitive::Noexpand))) => {
                 self.push_noexpand(second.origin)?;
@@ -4701,6 +4707,7 @@ impl<'a> TexEngine<'a> {
         key: Key,
         call: Origin,
         definition: Rc<Macro>,
+        execute: bool,
     ) -> Result<(), CompileError> {
         self.unproductive_expansions += 1;
         if self.unproductive_expansions > MAX_UNPRODUCTIVE_EXPANSIONS {
@@ -4761,6 +4768,9 @@ impl<'a> TexEngine<'a> {
             return Err(self
                 .source_map
                 .error(call, "macro expansion depth exceeded"));
+        }
+        if execute && self.run_intrinsic(name, &definition, &args, call, trace)? {
+            return Ok(());
         }
         self.back_up_lookahead();
         let frame = match args {

@@ -16,7 +16,7 @@ use super::{
 use crate::{CompileError, Origin};
 use std::num::NonZeroU32;
 
-const UNITY: i64 = 65_536;
+pub(super) const UNITY: i64 = 65_536;
 pub(super) const MAX_DIMENSION: i64 = 1_073_741_823;
 /// pdfTeX's default page origin on either axis, one inch rounded to a scaled point.
 pub const DEFAULT_PDF_ORIGIN_SP: i64 = 4_736_287;
@@ -1403,7 +1403,7 @@ impl TexEngine<'_> {
             });
         }
         let mut integer = super::IntegerDigits::default();
-        let mut digits = [0_i64; 17];
+        let mut digits = [0_u8; 17];
         let mut digit_count = 0;
         let mut found = false;
         let mut fraction = false;
@@ -1414,14 +1414,14 @@ impl TexEngine<'_> {
             match token.kind {
                 TexTokenKind::Character(ch @ '0'..='9', CatCode::Other) => {
                     found = true;
-                    let digit = i64::from(ch as u8 - b'0');
+                    let digit = ch as u8 - b'0';
                     if fraction {
                         if digit_count < digits.len() {
                             digits[digit_count] = digit;
                             digit_count += 1;
                         }
                     } else {
-                        integer.push(self, 10, digit, token.origin)?;
+                        integer.push(self, 10, i64::from(digit), token.origin)?;
                     }
                 }
                 TexTokenKind::Character('.' | ',', CatCode::Other) if !fraction => {
@@ -1437,13 +1437,9 @@ impl TexEngine<'_> {
         if !found && !fraction {
             return Err(self.source_map.error(origin, "expected measurement digits"));
         }
-        let mut rounded = 0;
-        for digit in digits[..digit_count].iter().rev() {
-            rounded = (rounded + digit * 2 * UNITY) / 10;
-        }
         Ok(DimensionCoefficient {
             integer: integer.value,
-            fraction: (rounded + 1) / 2,
+            fraction: decimal_fraction(&digits[..digit_count]),
         })
     }
 
@@ -1866,6 +1862,14 @@ pub(super) fn measurement_text(kind: RegisterKind, value: Glue) -> String {
         }
     }
     text
+}
+
+/// TeX's `round_decimals`: decimal digits after the point, in scaled points.
+pub(super) fn decimal_fraction(digits: &[u8]) -> i64 {
+    let rounded = digits.iter().take(17).rev().fold(0, |rounded, &digit| {
+        (rounded + i64::from(digit) * 2 * UNITY) / 10
+    });
+    (rounded + 1) / 2
 }
 
 pub(super) fn print_scaled(value: i64) -> String {

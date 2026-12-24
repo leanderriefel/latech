@@ -143,6 +143,7 @@ impl TexEngine<'_> {
             empty_argument: self.empty_argument.clone(),
             argument_buffer: self.argument_buffer.clone(),
             short_arguments: Default::default(),
+            intrinsics: Default::default(),
             lookahead: self.lookahead,
             lookahead_frozen: self.lookahead_frozen,
             raw_frozen: self.raw_frozen,

@@ -339,6 +339,11 @@ impl TexEngine<'_> {
 }
 
 impl State {
+    /// Whether `\afterassignment` has a token waiting for the next assignment.
+    pub(super) fn assignment_pending(&self) -> bool {
+        self.after_assignment.is_some()
+    }
+
     pub(super) fn checkpoint_ready(&self) -> bool {
         self.after_assignment.is_none()
             && self.after_group_tokens == 0

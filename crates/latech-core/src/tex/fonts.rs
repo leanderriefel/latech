@@ -945,6 +945,12 @@ impl TexEngine<'_> {
         }
         Ok(())
     }
+    /// A selected font's `em`.
+    pub(super) fn font_quad(&self, id: u16) -> i64 {
+        let font = &self.fonts.fonts[usize::from(id)];
+        font.parameters.get(5).copied().unwrap_or(0)
+    }
+
     pub(super) fn sync_font_measurements(&mut self) {
         let font = &self.fonts.fonts[usize::from(self.fonts.current)];
         self.measurements.em = font.parameters.get(5).copied().unwrap_or(0);
