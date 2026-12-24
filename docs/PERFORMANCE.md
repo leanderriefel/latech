@@ -142,6 +142,67 @@ limit also matched. The KaTeX 0.19.1 comparison matched 56,662 expression/mode
 pairs and 6,367 rejections, and all 2,228 feature assertions passed. The module
 SHA-256 changed from `d7807ac48b312870…` to `8b7132cdba34d153…`.
 
+## WASM analysis, incremental source jobs and an analysis-only module on 2026-12-24
+
+An analysis now builds its syntax tree in one pass over interned names. It
+returns packed rows, and the TypeScript decoder builds nodes, symbols and tokens
+only when they are read. A separate analysis-only module serves editors.
+
+With a retained format, a source job continues from an earlier job's state. It
+resumes at the furthest captured point whose preceding text and recorded inputs
+still match: the end of the preamble, the edited line or paragraph, or one of
+several paragraphs that divide the document. Reruns within a job do the same.
+Job messages use a compact table, and compressed page streams are reused.
+
+The baseline is `03a0325` and the candidate is `cc40f7a`. Alternating pairs ran
+on a shared 8-CPU host with load 2.5-3.0, in Node 26.15.1 and headless Chromium
+159. Times are median milliseconds, with ranges in parentheses.
+
+| Chromium analysis (nine pairs) | Before | After | Median paired |
+| --- | ---: | ---: | ---: |
+| short paper | 0.106 (0.092-0.109) | 0.027 (0.020-0.035) | 3.79x |
+| usrguide | 6.54 (6.26-9.25) | 0.91 (0.78-1.08) | 7.37x |
+| amsldoc | 10.89 (10.60-11.56) | 1.20 (1.13-1.46) | 9.16x |
+| amsldoc with tokens | 12.24 (11.55-13.73) | 2.03 (1.66-2.53) | 6.44x |
+| typing in amsldoc | 11.60 (10.90-12.70) | 1.49 (1.31-1.98) | 8.23x |
+| typing in a large project | 9.53 (8.88-11.42) | 2.76 (2.50-3.62) | 3.55x |
+| amsldoc, nodes unread | 10.68 (10.51-11.06) | 0.74 (0.59-0.88) | 14.64x |
+| 720 KB non-BMP comment | 6.44 (6.16-7.23) | 4.36 (4.20-6.30) | 1.46x |
+
+All 27 workloads won 9/9 pairs. The comment is the smallest gain.
+
+In Node, all 27 workloads also won 9/9 pairs. Median paired gains ran from 1.32x
+for the comment to 22.33x for amsldoc with its nodes unread; amsldoc gained
+5.02x and typing in the large project 1.85x. Both builds share one heap in these
+runs, so each can pay for collecting the other's results.
+
+| Source job after an edit (Node, 15 pairs) | Before | After | Median paired |
+| --- | ---: | ---: | ---: |
+| short document | 123.7 (109.8-148.0) | 15.2 (13.3-20.5) | 8.27x |
+| short document, reruns | 217.6 (197.7-234.1) | 22.6 (21.2-26.3) | 9.64x |
+| short document, DVI | 114.1 (108.2-139.6) | 11.5 (10.6-12.5) | 10.10x |
+| long document, near the start | 358.4 (329.7-441.2) | 241.7 (226.6-281.1) | 1.45x |
+| long document, middle | 349.9 (329.7-384.1) | 138.1 (129.5-150.6) | 2.53x |
+| long document, end | 339.1 (327.7-363.3) | 30.2 (28.8-38.0) | 11.14x |
+| long document, end, reruns | 661.9 (606.9-693.9) | 36.6 (34.3-38.5) | 18.09x |
+| long document, new place each time | 351.0 (329.9-432.4) | 188.8 (141.4-228.1) | 1.99x |
+| preamble | 123.1 (113.1-149.0) | 102.0 (91.2-116.6) | 1.22x |
+
+All pairs won. The text after an edit still runs again, so edits near the start
+of a long document gain least. Retained states raised WASM memory after these
+cases from 67.1 to 109.4 MiB. `compilePdf`, math layout and raster stayed within
+2% of the baseline in 25 pairs.
+
+The full module fell from 8,491,491 to 8,160,827 bytes, so Chromium can compile
+it synchronously. The analysis module has 438,950 bytes. The time from a cold
+start to the first analysis of a 20 KB source fell from 83.0 to 53.6 ms in Node,
+from 99.4 to 33.9 ms in Chromium over loopback, and from 1,364 to 155 ms over a
+simulated 20 Mbit/s link, all 9/9.
+
+Results were equal in 2,734 analysis cases, including 224 errors, and every
+benchmark compared output. Unit tests compare 160 random edits
+in each of three job modes against cold jobs.
+
 ## Stock format cache ownership and permission validation on 2026-12-19
 
 The stock pdflatex format cache accepted any regular file at its cache path and
