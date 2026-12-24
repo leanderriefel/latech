@@ -6,6 +6,48 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Opt-in build cache results, side-by-side passes and PGF clocks on 2026-12-23
+
+These changes apply only with `LATECH_BUILD_CACHE=1`. A build whose inputs are
+unchanged now republishes the stored PDF without starting an engine. An edited
+build starts its later passes from the files that the previous build generated
+and keeps each one only if the pass before it produced those same files. A
+preamble checkpoint now records how PGF seeded its random numbers from the
+clock, so a build in a later minute can use it.
+
+The baseline is `03a0325` and the candidate is `33dfcfb` before its rebase, which
+changed only Fast Math and this file. Alternating pairs ran under the shared
+benchmark lock on the 8-CPU host. Both binaries used the opt-in cache. Times are
+median wall milliseconds for a whole process, with ranges.
+
+| Project | Edited before | Edited after | Paired | Unchanged before | Unchanged after | Paired |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| research-paper | 807.6 (793-865) | 528.2 (505-646) | 1.54x | 507.6 | 6.7 | 77.2x |
+| rain-gauge | 436.9 (411-469) | 387.1 (370-403) | 1.14x | 388.1 | 5.4 | 71.7x |
+| thermal-ring | 1292.4 (1224-1405) | 662.0 (610-741) | 1.96x | 634.6 | 7.3 | 87.6x |
+| charging-curve | 1347.1 (1306-1373) | 912.4 (881-947) | 1.48x | 910.2 | 6.7 | 137.4x |
+| charging-slides | 1868.2 (1812-3008) | 1173.2 (1112-1258) | 1.64x | 1089.4 | 6.3 | 173.5x |
+| lost-sample | 1823.2 (1745-1912) | 1386.2 (1350-1434) | 1.31x | 1753.3 | 1399.4 | 1.29x |
+| book | | | | 291.1 | 5.5 | 51.2x |
+
+Every edited run changed the text of the document. The candidate won all eight
+pairs in every row. `lost-sample` reads the exact time, so its result is never
+stored and its output differs between any two runs, including two baseline runs.
+
+With every run in a later minute, six pairs each, `research-paper` fell from
+800.6 to 519.9 ms, `thermal-ring` from 1277.0 to 679.4, `charging-curve` from
+2276.0 (2089-2390) to 940.3 (863-1038) and `charging-slides` from 2919.1
+(2815-3033) to 1159.9 (1128-1269), all 6/6.
+
+Passes that run together need more memory. An edited `research-paper` build
+peaked at 469 MB, up from 167 MB. Loading the format, checking and decoding the
+checkpoint, and one pass over the body now limit edited builds.
+
+With a fixed clock, 125 default and 125 cached cases matched the baseline in PDF,
+auxiliary files, messages and exit status. In 125 edited cases one differed only
+in a PDF left behind by an earlier case. The CLI SHA-256 changed from
+`520c6a303601bc79…` to `bfe25320bc01192e…`.
+
 ## Fast Math direct rendering of plain runs and macros on 2026-12-23
 
 The Fast Math TypeScript renderer now writes most formulas in one pass. A run
