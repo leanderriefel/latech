@@ -6,6 +6,43 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Profile-guided CLI builds on 2026-12-24
+
+`scripts/build-optimized.py` builds the CLI, records which code runs while it
+builds example documents, then compiles it again with those counts. The source
+and the output do not change, and an ordinary release build is not affected.
+
+The baseline is `03a0325`. The candidate is `33dfcfb` built by the script. Eight
+alternating pairs of clean default builds ran under the shared benchmark lock on
+the 8-CPU host. Times are median wall milliseconds with ranges.
+
+| Project | In training | Before | After | Paired |
+| --- | --- | ---: | ---: | ---: |
+| research-paper | no | 1142.5 (1077-1192) | 975.7 (945-1057) | 1.13x |
+| book | no | 272.5 (253-296) | 230.2 (226-246) | 1.13x |
+| charging-curve | no | 1750.3 (1680-1791) | 1484.6 (1410-1522) | 1.19x |
+| charging-slides | no | 2458.1 (2351-2511) | 2086.7 (1987-2146) | 1.17x |
+| rain-gauge | yes | 619.9 (598-670) | 534.6 (504-554) | 1.15x |
+| thermal-ring | yes | 1230.4 (1182-1300) | 1094.6 (1038-1120) | 1.15x |
+
+The candidate won 8/8 in every row. An ordinary build of `33dfcfb` stayed within
+3% of the baseline, so the gain comes from the profile. Against that ordinary
+build, edited builds with the opt-in cache improved 1.11x on `research-paper`
+(5/6) and 1.17x on `charging-slides` (6/6).
+
+Other commands did not become slower beyond noise in six pairs each. A long
+native article compiled 1.10x faster (6/6). BibTeX with 5,000 entries (4/6),
+token listing (4/6), source checks (3/6) and glyph images (3/6) had overlapping
+ranges.
+
+All 125 default parity cases matched the baseline. The executable shrank from
+12,453,664 to 11,990,328 bytes. Its SHA-256 is `34fa7dc5e130e2ca…`, against
+`bfe25320bc01192e…` for the ordinary build. The interpreter still limits these
+builds, and its profile is flat.
+
+Two allocator settings were tried and dropped. Huge pages made builds 6-19%
+slower, and keeping freed memory gained about 1%.
+
 ## Opt-in build cache results, side-by-side passes and PGF clocks on 2026-12-23
 
 These changes apply only with `LATECH_BUILD_CACHE=1`. A build whose inputs are

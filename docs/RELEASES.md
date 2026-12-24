@@ -81,6 +81,24 @@ It exits with status 0 after publishing the verified archive and status 1 with
 an error on stderr otherwise. The output path must differ from the input binary
 and must not be an existing directory.
 
+## Build a faster executable
+
+`scripts/build-optimized.py` builds the CLI with profile-guided optimization. It
+builds an instrumented CLI, runs it on example documents, then builds again with
+the recorded counts. It takes about eight minutes with one Cargo job.
+
+```sh
+rustup component add llvm-tools
+python3 scripts/build-optimized.py \
+  --texlive-root /path/to/texlive \
+  --output dist/latech
+```
+
+Pass `dist/latech` to the packager as `--binary`. The script needs a TeX Live
+tree with the packages of its training documents, and stops if one of them does
+not build. It targets the host only. An ordinary `cargo build --release` does not
+use a profile. Measurements are in [PERFORMANCE.md](PERFORMANCE.md).
+
 ## Archive contents
 
 Every archive contains exactly three regular files at its root:
