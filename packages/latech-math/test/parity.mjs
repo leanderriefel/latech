@@ -162,6 +162,55 @@ await check("analysis-only-module", async () => {
   return { bytes: size };
 });
 
+await check("deferred-analysis-arrays", async () => {
+  const engine = await createLatechMath(wasmPath);
+  const read = (source = "\\section{a}\\label{b}\\ref{b}") => engine.analyze(source, { includeTokens: true });
+  const keys = ["nodes", "symbols", "tokens"];
+  const getter = (analysis, key) => Object.getOwnPropertyDescriptor(analysis, key).get;
+  try {
+    const expected = JSON.parse(JSON.stringify(read()));
+    for (const key of keys) {
+      assert.equal(expected[key].length > 0, true);
+      // Accessors of their own would keep dropped results alive for longer.
+      assert.equal(getter(read(), key), getter(read(), key));
+
+      const plain = read();
+      const later = read("\\begin{x}");
+      assert.deepEqual(plain[key], expected[key], "a later request changed an unread result");
+      assert.notDeepEqual(later[key], expected[key]);
+      assert.equal(plain[key], plain[key]);
+      assert.deepEqual(Object.getOwnPropertyDescriptor(plain, key), {
+        configurable: true, enumerable: true, value: plain[key], writable: true,
+      });
+
+      const target = read();
+      const proxy = new Proxy(target, {});
+      assert.deepEqual(proxy[key], expected[key]);
+      assert.equal(proxy[key], target[key]);
+      const base = read();
+      const derived = Object.create(base);
+      assert.deepEqual(derived[key], expected[key]);
+      assert.equal(derived[key], base[key]);
+
+      const frozen = Object.freeze(read());
+      assert.deepEqual(frozen[key], expected[key]);
+      assert.equal(frozen[key], frozen[key]);
+      assert.throws(() => { frozen[key] = []; }, TypeError);
+      assert.deepEqual(frozen[key], expected[key]);
+
+      const assigned = read();
+      assigned[key] = [];
+      assert.deepEqual(assigned, { ...expected, [key]: [] });
+    }
+    assert.deepEqual(Object.keys(read()).sort(), Object.keys(expected).sort());
+    assert.deepEqual({ ...read() }, expected);
+    assert.deepEqual(structuredClone(read()), expected);
+  } finally {
+    engine.dispose();
+  }
+  return { keys };
+});
+
 await check("module-level-source-format-handle", async () => {
   const engine = await init(wasmPath);
   try {

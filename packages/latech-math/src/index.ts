@@ -448,27 +448,52 @@ function decodeTokens(words: Uint32Array, kinds: string[]): NonNullable<Analysis
   return tokens;
 }
 
-/** Decode a large array when it is first read, then keep it as a plain property. */
-function defer<K extends "nodes" | "symbols" | "tokens">(analysis: Analysis, key: K, decode: () => Analysis[K]): void {
-  let pending: (() => Analysis[K]) | undefined = decode;
-  let value: Analysis[K];
-  const settle = (value: Analysis[K]) =>
-    Reflect.defineProperty(analysis, key, { configurable: true, enumerable: true, value, writable: true });
-  Object.defineProperty(analysis, key, {
+type DeferredKey = "nodes" | "symbols" | "tokens";
+type Arrays = Pick<Analysis, DeferredKey>;
+interface Deferred {
+  owner: Analysis;
+  /** Arrays that have not been read. */
+  pending: { [K in DeferredKey]?: (() => Arrays[K]) | undefined };
+  /** Decoded arrays of a frozen result, which keeps its accessors. */
+  frozen: Partial<Arrays>;
+}
+
+const DEFERRED = Symbol("deferred");
+
+function settle<K extends DeferredKey>(owner: Analysis, key: K, value: Arrays[K]): boolean {
+  return Reflect.defineProperty(owner, key, { configurable: true, enumerable: true, value, writable: true });
+}
+
+// All results share these functions. With closures for each result, V8 would
+// also keep a hidden class for each one, and that would hold the decoded
+// arrays of a dropped result until a full collection.
+function accessor<K extends DeferredKey>(key: K): PropertyDescriptor & ThisType<{ [DEFERRED]: Deferred }> {
+  return {
     configurable: true, enumerable: true,
     get() {
-      if (pending) {
-        value = pending();
-        pending = undefined;
-        // A frozen result keeps this accessor and its decoded array.
-        settle(value);
-      }
+      // The receiver can be a proxy or can inherit from the result.
+      const { owner, pending, frozen } = this[DEFERRED];
+      const decode = pending[key];
+      if (!decode) return key in frozen ? frozen[key] : owner[key];
+      const value = decode() as Arrays[K];
+      pending[key] = undefined;
+      if (!settle(owner, key, value)) frozen[key] = value;
       return value;
     },
-    set(replacement: Analysis[K]) {
-      if (!settle(replacement)) throw new TypeError(`Cannot assign to read only property '${key}'`);
+    set(value: Arrays[K]) {
+      const { owner, pending } = this[DEFERRED];
+      if (!settle(owner, key, value)) throw new TypeError(`Cannot assign to read only property '${key}'`);
+      pending[key] = undefined;
     },
-  });
+  };
+}
+const ACCESSORS = { nodes: accessor("nodes"), symbols: accessor("symbols"), tokens: accessor("tokens") };
+
+/** Decode large arrays when they are first read, then keep them as plain properties. */
+function defer(owner: Analysis, pending: Deferred["pending"]): void {
+  const value: Deferred = { owner, pending, frozen: {} };
+  Object.defineProperty(owner, DEFERRED, { value });
+  for (const key in pending) Object.defineProperty(owner, key, ACCESSORS[key as DeferredKey]);
 }
 
 /** Spellings that the engine has sent, by their index in one epoch. */
@@ -518,18 +543,20 @@ function decodeAnalysis({ words, nodes, text, includeTokens }: PackedRows, table
   }
   const analysis: Analysis = { diagnostics, mathCommands: tables.mathCommands.slice(), mode: "raw-source", nodes: [], root, symbols: [] };
   // Later requests overwrite native memory, so deferred rows need their own copy.
+  const pending: Deferred["pending"] = {};
   if (nodes) {
     const rows = nodes(nodeCount);
-    defer(analysis, "nodes", () => decodeNodes(rows, tables.nodes, names));
+    pending.nodes = () => decodeNodes(rows, tables.nodes, names);
   }
   if (symbolCount > 0) {
     const rows = words.slice(symbolsAt, stringsAt);
-    defer(analysis, "symbols", () => decodeSymbols(rows, tables, names, nodes === undefined));
+    pending.symbols = () => decodeSymbols(rows, tables, names, nodes === undefined);
   }
   if (includeTokens) {
     const rows = words.slice(tokensAt, diagnosticsAt);
-    defer(analysis, "tokens", () => decodeTokens(rows, tables.tokens));
+    pending.tokens = () => decodeTokens(rows, tables.tokens);
   }
+  defer(analysis, pending);
   return analysis;
 }
 
