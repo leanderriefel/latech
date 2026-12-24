@@ -9,8 +9,9 @@
 use std::{collections::BTreeMap, rc::Rc};
 
 use latech_core::{
-    BinarySource, CompileError, MAX_TOKEN_BUDGET, MemoryFiles, Origin, SourceMap, TexCodeLimits,
-    TexFormat, TexInputMode, TexInteractionMode,
+    BinarySource, CompileError, InputJournal, InputProvider, MAX_TOKEN_BUDGET, MemoryFiles, Origin,
+    SourceMap, TexCodeLimits, TexFormat, TexInputMode, TexInteractionMode,
+    retain_compressed_streams,
 };
 use latech_pdf::{
     IndexedPdfResource, PdfResource, SourceBackend, SourceExecution, SourcePaint, SourcePaintError,
@@ -20,14 +21,17 @@ use latech_pdf::{
 use latech_json::Number;
 
 use crate::engine::{
-    integer, map_json_with_expansions, origin_json, project_error_with_expansions,
+    FormatLines, RangeIndexes, integer, map_json_with_indexes, origin_json,
+    project_error_with_expansions,
 };
 use crate::{
-    BridgeError, Object, STATE, State, Value, array, failure, known_fields, record, save_output,
-    string,
+    BridgeError, CompactResponse, Object, STATE, State, Value, array, failure, known_fields,
+    record, save_output, string,
 };
 
 const MAX_SOURCE_INPUT: usize = 64 * 1024 * 1024;
+/// Raw and compressed streams of recent jobs on a retained format.
+const MAX_RETAINED_STREAMS: usize = 16 * 1024 * 1024;
 pub(super) const MAX_FORMAT_INPUT: usize = 96 * 1024 * 1024;
 const MAX_FORMAT_DECODE_ALLOCATION: usize = 128 * 1024 * 1024;
 const MAX_SOURCE_TOKENS: usize = 160_000_000;
@@ -297,6 +301,16 @@ pub(super) struct StoredFormat {
     byte_len: usize,
     upload_kind: UploadKind,
     format: Rc<TexFormat>,
+    /// The end of the last preamble that ran on this format.
+    preamble: std::cell::RefCell<Option<warm::Captured>>,
+    lines: FormatLines,
+}
+
+#[cfg(test)]
+impl StoredFormat {
+    pub(super) fn forget_preamble(&self) {
+        self.preamble.take();
+    }
 }
 
 fn uploaded_format<'a>(
@@ -378,6 +392,8 @@ pub(super) fn load_format(state: &mut State, options: &Object, input: Option<Sou
                 byte_len,
                 upload_kind,
                 format,
+                preamble: Default::default(),
+                lines: Default::default(),
             },
             response,
         ))
@@ -387,6 +403,7 @@ pub(super) fn load_format(state: &mut State, options: &Object, input: Option<Sou
             if save_output(state, Ok(response)) {
                 state.engine.last_source_format_id = stored.id;
                 state.engine.source_format = Some(stored);
+                retain_compressed_streams(MAX_RETAINED_STREAMS);
                 return 1;
             }
         }
@@ -411,6 +428,7 @@ pub extern "C" fn latech_source_format_release(id: u32) -> u32 {
             .is_some_and(|format| format.id == id)
         {
             state.engine.source_format = None;
+            retain_compressed_streams(0);
             u32::from(save_output(
                 &mut state,
                 record([("ok", Value::Bool(true)), ("result", Value::Null)]),
@@ -452,8 +470,10 @@ pub(super) use capture::capture;
 pub(super) use capture::latech_source_capture_interaction_abi_version;
 mod files;
 mod passes;
+pub(crate) mod warm;
 use files::ProjectFiles;
 use passes::Passes;
+use warm::{JobKey, Preamble};
 
 fn resource_map(options: &Object, name: &str) -> Result<BTreeMap<String, String>, BridgeError> {
     let Some(bindings) = object_field(options, name)? else {
@@ -502,7 +522,8 @@ fn virtual_path_list(
         .collect()
 }
 
-fn source_error(error: CompileError, map: &mut SourceMap) -> BridgeError {
+fn source_error(mut error: CompileError, map: &mut SourceMap) -> BridgeError {
+    map.release_reserve().error(&mut error);
     map.generated_files.clear();
     project_error_with_expansions(error, map, false)
 }
@@ -612,6 +633,7 @@ pub(super) fn compile(
     bytes: &[u8],
     stored: Option<&StoredFormat>,
     target: Target,
+    compact: Option<&mut CompactResponse>,
 ) -> Result<(Value, Vec<u8>), BridgeError> {
     let mut fields = vec![
         "operation",
@@ -709,25 +731,59 @@ pub(super) fn compile(
         TexInputMode::Unicode => "unicode",
         TexInputMode::ClassicBytes => "classic-bytes",
     };
+    let mut preamble = Preamble::new(
+        match &requested {
+            FormatReference::Retained(stored) => Some(&stored.preamble),
+            FormatReference::Uploaded(..) => None,
+        },
+        JobKey {
+            max_tokens,
+            recovers: interaction.is_some(),
+        },
+        &source,
+        passes.is_some(),
+    );
+    let format_lines = match &requested {
+        FormatReference::Retained(stored) => Some(&stored.lines),
+        FormatReference::Uploaded(..) => None,
+    };
     let mut next_pass = None;
     let mut number = 0;
     let (mut job, binary, page_size) = loop {
         number += 1;
         let provider = next_pass.as_mut().unwrap_or(&mut files);
-        let mut engine = format
-            .start_job_with_source(source.clone(), provider)
-            .map_err(|error| project_error_with_expansions(error, format.source_map(), false))?;
-        engine
-            .set_execution_token_budget(max_tokens)
-            .map_err(|message| failure("compile", message))?;
-        if let Some(mode) = interaction {
-            engine
-                .enable_error_recovery(mode)
-                .map_err(|message| failure("compile", message))?;
-        }
-        engine
-            .enable_source_typesetting()
-            .map_err(|error| source_error(error, &mut engine.take_source_map()))?;
+        let journal = InputJournal::default();
+        let mut recording;
+        let start = preamble.start(&source, provider);
+        let input: &mut dyn InputProvider = if start.captures() {
+            recording = journal.record(provider);
+            &mut recording
+        } else {
+            provider
+        };
+        let mut engine = match start.resume(&source, input) {
+            Ok(engine) => engine,
+            Err(input) => {
+                let mut engine = format
+                    .start_job_with_source(source.clone(), input)
+                    .map_err(|error| {
+                        project_error_with_expansions(error, format.source_map(), false)
+                    })?;
+                engine
+                    .set_execution_token_budget(max_tokens)
+                    .map_err(|message| failure("compile", message))?;
+                if let Some(mode) = interaction {
+                    engine
+                        .enable_error_recovery(mode)
+                        .map_err(|message| failure("compile", message))?;
+                }
+                engine
+                    .enable_source_typesetting()
+                    .map_err(|error| source_error(error, &mut engine.take_source_map()))?;
+                engine
+            }
+        };
+        start.capture(&mut engine, &journal, source.text.len());
         let mut job = execute_source(&mut engine)
             .map_err(|mut err| source_error(err.error, &mut err.source_map))?;
         if let Some(state) = &mut passes {
@@ -780,6 +836,7 @@ pub(super) fn compile(
         .validate_outputs(&job.map)
         .map_err(|error| source_error(error, &mut job.map))?;
 
+    let shift = job.map.release_reserve();
     let pages = job.pages.pages();
     let mut result = crate::fields([
         ("pageCount", pages.len().into()),
@@ -788,6 +845,8 @@ pub(super) fn compile(
         (
             "pages",
             array(pages.iter().map(|page| {
+                let mut span = page.origin.span;
+                shift.span(&mut span);
                 record([
                     ("widthSp", page.width_sp.into()),
                     ("heightSp", page.height_sp.into()),
@@ -801,7 +860,7 @@ pub(super) fn compile(
                             &job.map,
                             Origin {
                                 expansion: None,
-                                ..page.origin
+                                span,
                             },
                         )?,
                     ),
@@ -810,7 +869,12 @@ pub(super) fn compile(
         ),
         (
             "sourceMap",
-            Value::Object(map_json_with_expansions(&job.map, false)?),
+            Value::Object(map_json_with_indexes(
+                &job.map,
+                false,
+                &mut RangeIndexes::with_format(format_lines),
+                compact,
+            )?),
         ),
     ])?;
     if let Some([width, height]) = page_size {

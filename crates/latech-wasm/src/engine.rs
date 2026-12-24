@@ -1,6 +1,8 @@
 //! Math, PDF, source job and font requests. Builds without the `engine`
 //! feature leave this module out and only analyze sources.
 
+use std::rc::Rc;
+
 use latech_core::{
     CompileError, ControlNames, Font, FontOutlineFormat, JobClock, Lexer, MathOptions, MemoryFiles,
     Origin, RasterMathOptions, RasterOptions, SourceMap, SourceRun, TokenKind,
@@ -36,6 +38,7 @@ impl Retained {
 
     /// Release everything except the last issued identifiers.
     pub(super) fn reset(&self) -> Self {
+        latech_core::retain_compressed_streams(0);
         Self {
             last_font_id: self.last_font_id,
             last_source_format_id: self.last_source_format_id,
@@ -75,6 +78,7 @@ pub(super) fn run(
         CompactAbi::Pdf | CompactAbi::PdfV2(_) => operation == "compilePdf",
         CompactAbi::Math => matches!(operation, "renderMath" | "rasterizeMath"),
         CompactAbi::Source => operation == "compilePdf",
+        CompactAbi::SourceJob => matches!(operation, "compileSourcePdf" | "compileSourceDvi"),
     });
     let binary_limit = if operation == "makeSourceFormat" {
         source_pdf::MAX_FORMAT_INPUT
@@ -83,6 +87,17 @@ pub(super) fn run(
     };
     let response = dispatch(object, operation, state, bytes, compact.as_deref_mut());
     respond(state, response, binary_limit, compact.as_deref())
+}
+
+/// Sends repeated places and texts of messages in successful source jobs once.
+/// `messageTables` then holds them, and each list has flat rows of indices.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_execute_source_job_v1() -> u32 {
+    super::execute(Some(&mut CompactResponse {
+        abi: CompactAbi::SourceJob,
+        ..CompactResponse::default()
+    }))
 }
 
 const MAX_MACROS: usize = 1_024;
@@ -395,7 +410,13 @@ fn dispatch(
                 "Call latech_source_input_begin before compiling a source job",
             )
         })?;
-        return source_pdf::compile(object, bytes, state.engine.source_format.as_ref(), target);
+        return source_pdf::compile(
+            object,
+            bytes,
+            state.engine.source_format.as_ref(),
+            target,
+            compact,
+        );
     }
     if source_input.is_some() && operation != "compilePdf" {
         return Err(failure(
@@ -535,34 +556,64 @@ pub(super) fn origin_json(map: &SourceMap, origin: Origin) -> JsonResult<Value> 
     Ok(Value::Object(value))
 }
 
+/// Line starts of format sources, by their start address. These never change.
+pub(super) type FormatLines = std::cell::RefCell<std::collections::BTreeMap<usize, Rc<Vec<u32>>>>;
+
 // Within one response, file offsets distinguish separate reads of the same
 // path. Reuse the UTF-16 index for warnings, log messages and error notes.
 #[derive(Default)]
-struct RangeIndexes<'a> {
+pub(super) struct RangeIndexes<'a> {
     files: std::collections::BTreeMap<usize, Lines<'a>>,
     retained: usize,
+    format: Option<&'a FormatLines>,
 }
 
 impl<'a> RangeIndexes<'a> {
-    fn location(&mut self, map: &'a SourceMap, span: Span) -> JsonResult<Object> {
+    pub fn with_format(format: Option<&'a FormatLines>) -> Self {
+        Self {
+            format,
+            ..Self::default()
+        }
+    }
+
+    /// The UTF-16 range of a span with a location. It is `Some(None)` if the
+    /// text cannot give the positions.
+    pub fn range(&mut self, map: &'a SourceMap, span: Span) -> Option<Option<[(u32, u32); 2]>> {
         const MAX_RETAINED: usize = 4 * 1024 * 1024;
 
-        let mut value = location_json(map, span)?;
-        if let Some((file, local)) = map.locate_display(span) {
-            let key = file.span.start;
-            let range = if let Some(index) = self.files.get_mut(&key) {
-                range_json(index, local)?
-            } else {
-                let mut index = Lines::new(&file.text);
-                let range = range_json(&mut index, local)?;
-                let bytes = index.storage_bytes();
-                if bytes <= MAX_RETAINED - self.retained {
-                    self.retained += bytes;
-                    self.files.insert(key, index);
+        let (file, local) = map.locate_display(span)?;
+        let key = file.span.start;
+        if let Some(index) = self.files.get_mut(&key) {
+            return Some(index.range(local));
+        }
+        let format = self
+            .format
+            .filter(|_| map.main_source().is_some_and(|main| key < main.span.start));
+        let saved = format.and_then(|lines| lines.borrow().get(&key).cloned());
+        let mut index = match &saved {
+            Some(starts) => Lines::with_starts(&file.text, Rc::clone(starts)),
+            None => Lines::new(&file.text),
+        };
+        let range = index.range(local);
+        let bytes = index.storage_bytes();
+        if bytes <= MAX_RETAINED - self.retained {
+            self.retained += bytes;
+            if let (Some(lines), None) = (format, saved) {
+                let mut lines = lines.borrow_mut();
+                let total: usize = lines.values().map(|starts| starts.capacity() * 4).sum();
+                if total + bytes <= MAX_RETAINED {
+                    lines.insert(key, Rc::clone(index.starts()));
                 }
-                range
-            };
-            value.insert("range".into(), range)?;
+            }
+            self.files.insert(key, index);
+        }
+        Some(range)
+    }
+
+    fn location(&mut self, map: &'a SourceMap, span: Span) -> JsonResult<Object> {
+        let mut value = location_json(map, span)?;
+        if let Some(range) = self.range(map, span) {
+            value.insert("range".into(), range_json(range)?)?;
         }
         Ok(value)
     }
@@ -575,12 +626,27 @@ pub(super) fn map_json_with_expansions(
     map_json_with_indexes(map, include_expansions, &mut RangeIndexes::default(), None)
 }
 
-fn map_json_with_indexes<'a>(
+pub(super) fn map_json_with_indexes<'a>(
     map: &'a SourceMap,
     include_expansions: bool,
     indexes: &mut RangeIndexes<'a>,
     mut compact: Option<&mut CompactResponse>,
 ) -> JsonResult<Object> {
+    let mut packed = None;
+    if let Some(response) = compact.take_if(|c| matches!(c.abi, CompactAbi::SourceJob)) {
+        packed = messages::pack(map, indexes, response)?;
+    }
+    let packed_tables = packed
+        .as_mut()
+        .map(|packed| std::mem::take(&mut packed.tables));
+    let [packed_warnings, packed_errors, packed_log] = match packed {
+        Some(packed) => [
+            Some(packed.warnings),
+            Some(packed.recovered_errors),
+            Some(packed.log_messages),
+        ],
+        None => [None, None, None],
+    };
     let name_offset = if let Some(response) = compact.as_deref_mut() {
         response.abbreviate(&map.names);
         response.omitted_count()
@@ -600,7 +666,7 @@ fn map_json_with_indexes<'a>(
             )
         }
     };
-    fields([
+    let mut value = fields([
         (
             "names",
             if include_expansions {
@@ -692,29 +758,42 @@ fn map_json_with_indexes<'a>(
         ),
         (
             "warnings",
-            array(
-                map.warnings
-                    .iter()
-                    .map(|warning| execution_message_json(map, warning, indexes)),
-            )?,
+            match packed_warnings {
+                Some(rows) => rows,
+                None => array(
+                    map.warnings
+                        .iter()
+                        .map(|warning| execution_message_json(map, warning, indexes)),
+                )?,
+            },
         ),
         (
             "recoveredErrors",
-            array(
-                map.recovered_errors
-                    .iter()
-                    .map(|error| execution_message_json(map, &error.diagnostic, indexes)),
-            )?,
+            match packed_errors {
+                Some(rows) => rows,
+                None => array(
+                    map.recovered_errors
+                        .iter()
+                        .map(|error| execution_message_json(map, &error.diagnostic, indexes)),
+                )?,
+            },
         ),
         (
             "logMessages",
-            array(
-                map.log_messages
-                    .iter()
-                    .map(|message| execution_message_json(map, &message.diagnostic, indexes)),
-            )?,
+            match packed_log {
+                Some(rows) => rows,
+                None => array(
+                    map.log_messages
+                        .iter()
+                        .map(|message| execution_message_json(map, &message.diagnostic, indexes)),
+                )?,
+            },
         ),
-    ])
+    ])?;
+    if let Some(tables) = packed_tables {
+        value.insert("messageTables".into(), tables)?;
+    }
+    Ok(value)
 }
 
 fn execution_message_json<'a>(
@@ -735,8 +814,8 @@ fn execution_message_json<'a>(
     Ok(Value::Object(value))
 }
 
-fn range_json(lines: &mut Lines<'_>, span: Span) -> JsonResult<Value> {
-    let Some(points) = lines.range(span) else {
+fn range_json(range: Option<[(u32, u32); 2]>) -> JsonResult<Value> {
+    let Some(points) = range else {
         return Ok(Value::Null);
     };
     let [start, end] =
@@ -762,14 +841,14 @@ fn compile_error(source: &str, error: CompileError, input_offset: usize) -> Brid
                     ("code", string("compile")?),
                     ("message", Value::String(error.message)),
                     ("span", span_json(error.span)?),
-                    ("range", range_json(&mut lines, error.span)?),
+                    ("range", range_json(lines.range(error.span))?),
                     ("inputOffset", input_offset.into()),
                     (
                         "notes",
                         array(error.notes.iter().map(|note| {
                             record([
                                 ("span", span_json(note.span)?),
-                                ("range", range_json(&mut lines, note.span)?),
+                                ("range", range_json(lines.range(note.span))?),
                                 ("message", string(&note.message)?),
                             ])
                         }))?,
@@ -1584,6 +1663,14 @@ mod tests {
     }
 
     fn abi_call(request: Value, upload: Vec<u8>) -> (bool, Value, Vec<u8>) {
+        abi_call_with(request, upload, None)
+    }
+
+    fn abi_call_with(
+        request: Value,
+        upload: Vec<u8>,
+        compact: Option<&mut CompactResponse>,
+    ) -> (bool, Value, Vec<u8>) {
         let json =
             String::from_utf8(latech_json::serialize(&request, OutputLimit::default()).unwrap())
                 .unwrap();
@@ -1599,7 +1686,7 @@ mod tests {
             state.output.clear();
             state.binary.clear();
         });
-        let ok = execute(None) == 1;
+        let ok = execute(compact) == 1;
         let (output, binary) = STATE.with(|state| {
             let state = state.borrow();
             (state.output.clone(), state.binary.clone())
@@ -2507,6 +2594,383 @@ end\n";
                 at(&response, &["error", "message"]).as_str(),
                 Some(nonempty.as_str())
             );
+        }
+    }
+
+    #[test]
+    fn packed_job_messages_charge_the_full_response() {
+        let nodes = |value: &Value| {
+            fn count(value: &Value) -> usize {
+                1 + match value {
+                    Value::Array(values) => values.iter().map(count).sum(),
+                    Value::Object(object) => object.iter().map(|(_, v)| 1 + count(v)).sum(),
+                    _ => 0,
+                }
+            }
+            count(value)
+        };
+        let record = |members| Value::Object(fields::<3>(members).unwrap());
+        let init = r"\catcode123=1 \catcode125=2 \catcode35=6 \dump";
+        let (ok, _, format_bytes) = abi_call(
+            Value::Object(
+                fields([
+                    ("operation", string("makeSourceFormat").unwrap()),
+                    ("source", string(init).unwrap()),
+                ])
+                .unwrap(),
+            ),
+            Vec::new(),
+        );
+        assert!(ok);
+        let deep = r#"\def\one#1{\message{Warning: "é😀" #1}\immediate\write-1{log #1}}\def\two{\one{x}\one{y}}"#;
+        for (source, packs) in [
+            ("\\shipout\\vbox{\\hrule}\\end".to_owned(), false),
+            (
+                format!("{deep}\né😀\\two \\two\r\n\\two\\shipout\\vbox{{\\hrule}}\\end"),
+                true,
+            ),
+        ] {
+            let request = Value::Object(
+                fields([
+                    ("operation", string("compileSourcePdf").unwrap()),
+                    ("source", string(&source).unwrap()),
+                    (
+                        "format",
+                        record([
+                            ("path", string("kernel.ltf").unwrap()),
+                            ("offset", 0u32.into()),
+                            ("byteLength", (format_bytes.len() as u32).into()),
+                        ]),
+                    ),
+                ])
+                .unwrap(),
+            );
+            let (ok, full, pdf) = abi_call(request.clone(), format_bytes.clone());
+            assert!(ok, "{full:?}");
+            let mut compact = CompactResponse {
+                abi: CompactAbi::SourceJob,
+                ..CompactResponse::default()
+            };
+            let (ok, packed, packed_pdf) =
+                abi_call_with(request, format_bytes.clone(), Some(&mut compact));
+            assert!(ok);
+            assert!(pdf == packed_pdf);
+            let tables = at(&packed, &["result", "sourceMap"]).get("messageTables");
+            assert_eq!(tables.is_some(), packs);
+            assert_eq!(compact.omitted_bytes != 0, packs);
+            let bytes = |value: &Value| {
+                latech_json::serialize(value, OutputLimit::default())
+                    .unwrap()
+                    .len()
+            };
+            assert_eq!(bytes(&packed) + compact.omitted_bytes, bytes(&full));
+            assert_eq!(nodes(&packed) + compact.omitted_nodes, nodes(&full));
+        }
+    }
+
+    #[test]
+    fn edited_documents_continue_after_their_preamble() {
+        const DEFS: &str = concat!(
+            "\\def\\begin#1{\\def\\env{#1}}\\def\\page#1{\\message{page #1}",
+            "\\shipout\\vbox{\\hrule width #1pt height 2pt}}\n",
+            "\\def\\broken{\\undefinedcommand}\\newlinechar=10 \\count1=3 ",
+        );
+        const PREAMBLE: &str = "% notes\n\\input defs \\count2=7\n\\immediate\\openout3=main.toc\n";
+        let (ok, _, format_bytes) = abi_call(
+            record([
+                ("operation", string("makeSourceFormat").unwrap()),
+                (
+                    "source",
+                    string(r"\catcode123=1 \catcode125=2 \catcode35=6 \dump").unwrap(),
+                ),
+            ])
+            .unwrap(),
+            Vec::new(),
+        );
+        assert!(ok);
+        let length = format_bytes.len() as u32;
+        let format = record([
+            ("path", string("kernel.ltf").unwrap()),
+            ("offset", 0u32.into()),
+            ("byteLength", length.into()),
+        ]);
+        let (ok, loaded, _) = abi_call(
+            record([
+                ("operation", string("loadSourceFormat").unwrap()),
+                ("format", format.unwrap()),
+            ])
+            .unwrap(),
+            format_bytes,
+        );
+        assert!(ok);
+        let id = at(&loaded, &["result", "id"]).as_u64().unwrap();
+        let job = |source: &str, defs: &str, chapter: &str, more: &[(&str, Value)]| {
+            let mut request = fields([
+                ("operation", string("compileSourcePdf").unwrap()),
+                ("source", string(source).unwrap()),
+                ("format", id.into()),
+                (
+                    "files",
+                    record([
+                        ("defs.tex", string(defs).unwrap()),
+                        ("chapter.tex", string(chapter).unwrap()),
+                    ])
+                    .unwrap(),
+                ),
+            ])
+            .unwrap();
+            for (name, value) in more {
+                request.insert((*name).into(), value.clone()).unwrap();
+            }
+            let (ok, response, binary) = abi_call(Value::Object(request), Vec::new());
+            let response = latech_json::serialize(&response, OutputLimit::default()).unwrap();
+            (ok, String::from_utf8(response).unwrap(), binary)
+        };
+        let forget = || {
+            STATE.with(|state| {
+                let state = state.borrow();
+                state
+                    .engine
+                    .source_format
+                    .as_ref()
+                    .unwrap()
+                    .forget_preamble();
+            });
+        };
+        let resumed = || source_pdf::warm::RESUMED.take().len();
+        let document = |body: &str| format!("{PREAMBLE}\\begin{{document}}\n{body}");
+        let first = document("\\page{20}\\input chapter \\end\n");
+        let chapter = "\\page{\\number\\count2}";
+        let long = format!("\\page{{30}}%{}\n\\input chapter \\end", "x".repeat(50_000));
+        let huge = format!(
+            "\\page{{30}}%{}\n\\input chapter \\end",
+            "x".repeat(200_000)
+        );
+        let rerun = ("rerun", Value::Bool(true));
+        let writes = concat!(
+            "\\immediate\\write3{line}\\immediate\\closeout3 \\input chapter ",
+            "\\immediate\\openout4=other.aux \\immediate\\write4{again}\\immediate\\closeout4 \\end",
+        );
+        let new_defs = DEFS.replace("2pt", "3pt");
+        type Case<'a> = (String, &'a str, &'a str, Vec<(&'a str, Value)>, usize);
+        let cases: Vec<Case<'_>> = vec![
+            (first.clone(), DEFS, chapter, vec![], 1),
+            (document("\\end"), DEFS, chapter, vec![], 1),
+            (document("\\page{1}\\end"), DEFS, chapter, vec![], 1),
+            (
+                document("\\page{25}\\page{26}\\input chapter \\end"),
+                DEFS,
+                chapter,
+                vec![],
+                1,
+            ),
+            (document(&long), DEFS, chapter, vec![], 1),
+            (document(&huge), DEFS, chapter, vec![], 0),
+            (document("\u{e9}\\end"), DEFS, chapter, vec![], 1),
+            // Errors in the document, in a chapter and inside a preamble macro.
+            (
+                document("\\page{1}\n\n\\broken\\end"),
+                DEFS,
+                chapter,
+                vec![],
+                1,
+            ),
+            (
+                document("\\input chapter"),
+                DEFS,
+                "\\page{4}\n \\broken",
+                vec![],
+                1,
+            ),
+            (document("\\page{4}\\undefined"), DEFS, chapter, vec![], 1),
+            // Only the preamble's own requests matter.
+            (first.clone(), DEFS, "\\page{9}\\page{8}", vec![], 1),
+            (first.clone(), &new_defs, chapter, vec![], 0),
+            (
+                first.replace("count2=7", "count2=8"),
+                DEFS,
+                chapter,
+                vec![],
+                0,
+            ),
+            (first.replace("% notes", "% note"), DEFS, chapter, vec![], 0),
+            (
+                // The preamble ends before this line is read.
+                first.replace("{document}\n", "{document}\\page{3}\n"),
+                DEFS,
+                chapter,
+                vec![],
+                1,
+            ),
+            (
+                first.replace("\\begin{document}", "\\page{3}"),
+                DEFS,
+                chapter,
+                vec![],
+                1,
+            ),
+            (
+                first.clone(),
+                DEFS,
+                chapter,
+                vec![("path", string("other.tex").unwrap())],
+                0,
+            ),
+            (
+                first.clone(),
+                DEFS,
+                chapter,
+                vec![("maxTokens", 100_000u32.into())],
+                0,
+            ),
+            (
+                first.clone(),
+                DEFS,
+                chapter,
+                vec![("interaction", string("nonstopmode").unwrap())],
+                0,
+            ),
+            (document(writes), DEFS, chapter, vec![], 1),
+            (document(writes), DEFS, chapter, vec![rerun], 2),
+        ];
+        let mut fresh = Vec::new();
+        for (source, defs, chapter, options, continues) in &cases {
+            forget();
+            resumed();
+            let cold = job(source, defs, chapter, options);
+            let cold_resumes = continues.saturating_sub(1);
+            assert_eq!(resumed(), cold_resumes, "{source:.200}");
+            forget();
+            assert!(job(&first, DEFS, "\\page{1}", &[]).0);
+            resumed();
+            let warm = job(source, defs, chapter, options);
+            assert_eq!(resumed(), *continues, "{source:.200}");
+            assert!(
+                warm == cold,
+                "{source:.200}\n{:.3000}\n{:.3000}",
+                warm.1,
+                cold.1
+            );
+            fresh.push(cold);
+        }
+        // Edits in any order end where a fresh job does, also after errors.
+        forget();
+        for ((source, defs, chapter, options, _), cold) in cases.iter().zip(&fresh).rev() {
+            assert!(
+                job(source, defs, chapter, options) == *cold,
+                "{source:.200}"
+            );
+        }
+
+        // Edit paragraphs at random. A job may continue in the document.
+        const PARAGRAPHS: [&str; 16] = [
+            "\\page{#}",
+            "\\advance\\count1 by # \\page{\\number\\count1}",
+            "\\input chapter ",
+            "\\immediate\\write3{line # \\number\\count1}",
+            "\\write3{shipped # \\number\\count1}\\page{#}",
+            "\\setbox1\\vbox{\\hrule height #pt}",
+            "\\shipout\\copy1",
+            "\\def\\word{word #}",
+            "\\message{\\word}",
+            "{\\count1=# \\def\\word{local}\n\n\\page{\\number\\count1}\n\n}\\message{\\word}",
+            "\\hrule height #pt\n\n\\vfill\\penalty-10000",
+            "\\ifnum\\count1>#\n\n\\message{more}\n\n\\else\\message{less}\\fi",
+            "\\setbox1\\vbox{\\hrule height 1pt\n\n\\vskip #pt}",
+            "\\catcode`\\!=13 \\def!{\\message{bang #}}",
+            "\\catcode`\\!=12 \\message{!}% comment #",
+            "\\openin5=other.aux \\ifeof5 \\else\\read5 to\\word \\fi\\closein5 \\immediate\\openout4=other.aux \\immediate\\write4{#}\\immediate\\closeout4 ",
+        ];
+        const OPENING: &str = concat!(
+            "\\begin{document}\n\\openin5=main.toc \\def\\word{none}",
+            "\\ifeof5 \\else\\read5 to\\word \\fi\\closein5 \\message{\\word}\\page{1}",
+        );
+        let mut seed = 7u32;
+        let mut random = |below: usize| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as usize % below
+        };
+        let mut paragraphs: Vec<String> = (0..24)
+            .map(|at| PARAGRAPHS[at % PARAGRAPHS.len()].replace('#', &format!("{}", at + 3)))
+            .collect();
+        let mut chapter = 5;
+        let mut count = 7;
+        let mut at = 0;
+        let edits: Vec<_> = (0..160)
+            .map(|step| {
+                // Stay in one paragraph for a while, as an author does.
+                if step % 4 == 0 {
+                    at = random(paragraphs.len());
+                }
+                // An error lasts for one job.
+                for paragraph in &mut paragraphs {
+                    *paragraph = paragraph.replace(" \\broken", "");
+                }
+                match random(12) {
+                    0 => paragraphs.insert(at, "\\page{6}".into()),
+                    1 if paragraphs.len() > 12 => {
+                        paragraphs.remove(at);
+                        at = at.min(paragraphs.len() - 1);
+                    }
+                    2 => chapter += 1,
+                    6 => count += 1,
+                    3 => paragraphs[at].push_str(" \\broken"),
+                    4 | 5 => {}
+                    _ => {
+                        paragraphs[at] = PARAGRAPHS[random(PARAGRAPHS.len())]
+                            .replace('#', &format!("{}", random(40) + 1));
+                    }
+                }
+                let blank = if step % 3 == 0 { "\n \n" } else { "\n\n" };
+                let source = format!(
+                    "{}{OPENING}\n\n{}\n\n\\immediate\\closeout3 \\end\n",
+                    PREAMBLE.replace("=7", &format!("={count}")),
+                    paragraphs.join(blank).replace("\n \n", "\r\n\r\n"),
+                );
+                (source, format!("\\page{{{chapter}}}"))
+            })
+            .collect();
+        let empty = [];
+        let rerun = [("rerun", Value::Bool(true))];
+        for (options, begins) in [(&empty[..], true), (&rerun[..], true), (&rerun, false)] {
+            // A job without the usual begin also has places to continue.
+            let edits: Vec<_> = edits
+                .iter()
+                .map(|(source, chapter)| {
+                    let begin = if begins {
+                        "\\begin{document}"
+                    } else {
+                        "\\def\\env{none}"
+                    };
+                    (source.replace("\\begin{document}", begin), chapter)
+                })
+                .collect();
+            let cold = edits.iter().map(|(source, chapter)| {
+                forget();
+                job(source, DEFS, chapter, options)
+            });
+            let cold: Vec<_> = cold.collect();
+            forget();
+            resumed();
+            let mut in_body = 0;
+            for ((source, chapter), cold) in edits.iter().zip(&cold) {
+                let warm = job(source, DEFS, chapter, options);
+                assert!(
+                    warm == *cold,
+                    "{source}\n{:.3000}\n{:.3000}",
+                    warm.1,
+                    cold.1
+                );
+                let body = PREAMBLE.len() + OPENING.len();
+                in_body += source_pdf::warm::RESUMED
+                    .take()
+                    .into_iter()
+                    .filter(|offset| *offset > body)
+                    .count();
+            }
+            let successful = cold.iter().filter(|job| job.0).count();
+            assert!(in_body > 60, "{in_body}");
+            assert!(successful > 40, "{successful} {:.900}", cold[0].1);
         }
     }
 

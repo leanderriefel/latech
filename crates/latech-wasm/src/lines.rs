@@ -1,5 +1,7 @@
 //! UTF-16 line positions for the many spans of one response.
 
+use std::rc::Rc;
+
 use latech_core::{LineIndex, Span};
 
 /// Set on a line start when the line has characters outside ASCII.
@@ -17,11 +19,34 @@ fn needs_scan(block: [u8; 8]) -> bool {
     (word | zero_byte(line_feeds) | zero_byte(returns)) & HIGH != 0
 }
 
+fn line_starts(source: &str) -> Vec<u32> {
+    let mut starts = vec![0u32];
+    let mut scan = |offset: usize, block: &[u8]| {
+        for (at, &byte) in (offset..).zip(block) {
+            if byte == b'\n' || (byte == b'\r' && source.as_bytes().get(at + 1) != Some(&b'\n')) {
+                starts.push(at as u32 + 1);
+            } else if !byte.is_ascii()
+                && let Some(start) = starts.last_mut()
+            {
+                *start |= WIDE;
+            }
+        }
+    };
+    let (blocks, rest) = source.as_bytes().as_chunks::<8>();
+    for (index, &block) in blocks.iter().enumerate() {
+        if needs_scan(block) {
+            scan(index * 8, &block);
+        }
+    }
+    scan(blocks.len() * 8, rest);
+    starts
+}
+
 /// UTF-16 positions, for offsets that mostly stay near the previous one.
 pub(super) struct Lines<'a> {
     source: &'a str,
     /// Byte offsets of line starts, some with the `WIDE` bit.
-    starts: Vec<u32>,
+    starts: Rc<Vec<u32>>,
     line: usize,
     index: Option<LineIndex<'a>>,
 }
@@ -31,34 +56,21 @@ impl<'a> Lines<'a> {
     const MAX_COUNTED: usize = 1024;
 
     pub(super) fn new(source: &'a str) -> Self {
-        let mut lines = Self {
-            source,
-            starts: vec![0],
-            line: 0,
-            index: None,
-        };
-        let (blocks, rest) = source.as_bytes().as_chunks::<8>();
-        for (index, &block) in blocks.iter().enumerate() {
-            if needs_scan(block) {
-                lines.scan(index * 8, &block);
-            }
-        }
-        lines.scan(blocks.len() * 8, rest);
-        lines
+        Self::with_starts(source, Rc::new(line_starts(source)))
     }
 
-    fn scan(&mut self, offset: usize, block: &[u8]) {
-        for (at, &byte) in (offset..).zip(block) {
-            if byte == b'\n'
-                || (byte == b'\r' && self.source.as_bytes().get(at + 1) != Some(&b'\n'))
-            {
-                self.starts.push(at as u32 + 1);
-            } else if !byte.is_ascii()
-                && let Some(start) = self.starts.last_mut()
-            {
-                *start |= WIDE;
-            }
+    /// Reuse the starts from another table of the same text.
+    pub(super) fn with_starts(source: &'a str, starts: Rc<Vec<u32>>) -> Self {
+        Self {
+            source,
+            starts,
+            line: 0,
+            index: None,
         }
+    }
+
+    pub(super) fn starts(&self) -> &Rc<Vec<u32>> {
+        &self.starts
     }
 
     fn start(&self, line: usize) -> usize {

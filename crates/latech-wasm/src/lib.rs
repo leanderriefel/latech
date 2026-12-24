@@ -26,6 +26,8 @@ mod analysis;
 mod engine;
 mod lines;
 #[cfg(feature = "engine")]
+mod messages;
+#[cfg(feature = "engine")]
 mod source_pdf;
 mod wire_number;
 
@@ -543,6 +545,7 @@ enum CompactAbi {
     #[default]
     Math,
     Source,
+    SourceJob,
     Pdf,
     PdfV2(Option<latech_core::ExpansionTrace>),
     Analysis,

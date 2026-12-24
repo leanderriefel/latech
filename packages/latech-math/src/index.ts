@@ -420,6 +420,24 @@ function decodeNodes(words: Uint32Array, kinds: string[], names: string[]): Synt
   return nodes;
 }
 
+const SYMBOL_WORDS = 12;
+
+function decodeSymbols(words: Uint32Array, tables: AnalysisTables, names: string[], withScopeKind: boolean): SymbolOccurrence[] {
+  const symbols = new Array<SymbolOccurrence>(words.length / SYMBOL_WORDS);
+  for (let i = 0, at = 0; i < symbols.length; i++, at += SYMBOL_WORDS) {
+    const kind = tables.symbols[words[at + 6]!]!, name = names[words[at + 7]!]!, level = words[at + 10]!;
+    const range = decodeRange(words, at + 2), scope = words[at + 8]!, span = { end: words[at + 1]!, start: words[at]! };
+    const targetId = words[at + 9]!, target = targetId === ABSENT ? null : targetId;
+    if (!withScopeKind) {
+      symbols[i] = { kind, level, name, range, scope, span, target };
+      continue;
+    }
+    const label = words[at + 11]!, scopeKind = label < NAMED_LABEL ? tables.nodes[label]! : "Environment";
+    symbols[i] = { kind, level, name, range, scope, scopeKind, span, target };
+  }
+  return symbols;
+}
+
 function decodeTokens(words: Uint32Array, kinds: string[]): NonNullable<Analysis["tokens"]> {
   const tokens: NonNullable<Analysis["tokens"]> = new Array(words.length);
   for (let i = 0, start = 0; i < tokens.length; i++) {
@@ -431,7 +449,7 @@ function decodeTokens(words: Uint32Array, kinds: string[]): NonNullable<Analysis
 }
 
 /** Decode a large array when it is first read, then keep it as a plain property. */
-function defer<K extends "nodes" | "tokens">(analysis: Analysis, key: K, decode: () => Analysis[K]): void {
+function defer<K extends "nodes" | "symbols" | "tokens">(analysis: Analysis, key: K, decode: () => Analysis[K]): void {
   let pending: (() => Analysis[K]) | undefined = decode;
   let value: Analysis[K];
   const settle = (value: Analysis[K]) =>
@@ -465,12 +483,12 @@ interface PackedRows {
 }
 
 function decodeAnalysis({ words, nodes, text, includeTokens }: PackedRows, tables: AnalysisTables, table: NameTable): Analysis {
-  const HEADER = 9, DIAGNOSTIC = 9, SYMBOL = 12;
+  const HEADER = 9, DIAGNOSTIC = 9;
   const [
     root, nodeCount, tokenCount, diagnosticCount, symbolCount, stringCount, epoch, firstName, nameCount,
   ] = words as unknown as [number, number, number, number, number, number, number, number, number];
   const stringsAt = words.length - stringCount;
-  const symbolsAt = stringsAt - SYMBOL * symbolCount;
+  const symbolsAt = stringsAt - SYMBOL_WORDS * symbolCount;
   const diagnosticsAt = symbolsAt - DIAGNOSTIC * diagnosticCount;
   const tokensAt = diagnosticsAt - tokenCount;
   if (tokensAt !== HEADER || nameCount > stringCount) throw new RangeError("Invalid Latech analysis row count");
@@ -498,20 +516,15 @@ function decodeAnalysis({ words, nodes, text, includeTokens }: PackedRows, table
       severity: words[at + 6] === 1 ? "error" : "warning", span: { end: words[at + 1]!, start: words[at]! },
     };
   }
-  const symbols = new Array<SymbolOccurrence>(symbolCount);
-  for (let i = 0, at = symbolsAt; i < symbolCount; i++, at += SYMBOL) {
-    const kind = tables.symbols[words[at + 6]!]!, name = names[words[at + 7]!]!, level = words[at + 10]!;
-    const range = decodeRange(words, at + 2), scope = words[at + 8]!, span = { end: words[at + 1]!, start: words[at]! };
-    const targetId = words[at + 9]!, target = targetId === ABSENT ? null : targetId;
-    symbols[i] = nodes
-      ? { kind, level, name, range, scope, span, target }
-      : { kind, level, name, range, scope, scopeKind: tables.nodes[words[at + 11]!] ?? "Environment", span, target };
-  }
-  const analysis: Analysis = { diagnostics, mathCommands: tables.mathCommands.slice(), mode: "raw-source", nodes: [], root, symbols };
+  const analysis: Analysis = { diagnostics, mathCommands: tables.mathCommands.slice(), mode: "raw-source", nodes: [], root, symbols: [] };
   // Later requests overwrite native memory, so deferred rows need their own copy.
   if (nodes) {
     const rows = nodes(nodeCount);
     defer(analysis, "nodes", () => decodeNodes(rows, tables.nodes, names));
+  }
+  if (symbolCount > 0) {
+    const rows = words.slice(symbolsAt, stringsAt);
+    defer(analysis, "symbols", () => decodeSymbols(rows, tables, names, nodes === undefined));
   }
   if (includeTokens) {
     const rows = words.slice(tokensAt, diagnosticsAt);
@@ -607,6 +620,49 @@ function mainOrigin(path: string, expansion: number | null, start: number, end: 
   return { expansion, localSpan: { end, start }, path, span: { end, start } };
 }
 
+type MessageList = "warnings" | "recoveredErrors" | "logMessages";
+/** Lists hold flat rows of indices if the map has message tables. */
+type PackedJobMap = Omit<SourceMap, MessageList> & Record<MessageList, CompilerMessage[] | number[]>
+  & { messageTables?: { places: number[]; texts: string[] } };
+
+const PLACE_COLUMNS = 10;
+
+/** Replace the tables and rows by the objects of the full response. */
+function unpackMessages(map: PackedJobMap): void {
+  const tables = map.messageTables;
+  if (!tables) return;
+  delete map.messageTables;
+  const { places, texts } = tables;
+  const note = (place: number, message: string, notes?: ErrorNote[]): ErrorNote => {
+    const at = place * PLACE_COLUMNS;
+    const span = { end: places[at + 1]!, start: places[at]! };
+    const source = places[at + 2]!;
+    const state = places[at + 5]!;
+    if (source === 0) return notes ? { message, notes, span } as CompilerMessage : { message, span };
+    const localSpan = { end: places[at + 4]!, start: places[at + 3]! };
+    const { path } = map.sources[source - 1]!;
+    if (state === 0) return notes ? { localSpan, message, notes, path, span } as CompilerMessage : { localSpan, message, path, span };
+    const range = state === 1 ? null : {
+      end: { character: places[at + 9]!, line: places[at + 8]! },
+      start: { character: places[at + 7]!, line: places[at + 6]! },
+    };
+    return notes ? { localSpan, message, notes, path, range, span } as CompilerMessage : { localSpan, message, path, range, span };
+  };
+  for (const list of ["warnings", "recoveredErrors", "logMessages"] as const) {
+    const rows = map[list] as number[];
+    const messages: CompilerMessage[] = [];
+    for (let at = 0; at < rows.length;) {
+      const place = rows[at]!, text = rows[at + 1]!;
+      let count = rows[at + 2]!;
+      const notes: ErrorNote[] = [];
+      at += 3;
+      for (; count > 0; count--, at += 2) notes.push(note(rows[at]!, texts[rows[at + 1]!]!));
+      messages.push(note(place, texts[text]!, notes) as CompilerMessage);
+    }
+    map[list] = messages;
+  }
+}
+
 function expandSource(source: SourceFile | CompactSource): SourceFile {
   if (!Array.isArray(source)) return source;
   const [path, start, end, role, managed, origin] = source;
@@ -654,6 +710,7 @@ interface NativeExports {
   latech_execute_analysis_v2?(knownCommands: number): number;
   latech_execute_pdf_v1?(knownNames: number): number;
   latech_execute_pdf_v2?(knownNames: number): number;
+  latech_execute_source_job_v1?(): number;
   latech_output_ptr(): number;
   latech_output_len(): number;
   latech_binary_ptr(): number;
@@ -1469,6 +1526,14 @@ export class LatechMath {
       const shared = this.native.latech_execute_math_v1(this.#bootstrapNames.length);
       const response = this.response<T & { sourceMap: SourceMap }>();
       this.#restoreNames(response.result.sourceMap, shared);
+      return response;
+    }
+    const executeSourceJob = this.native.latech_execute_source_job_v1;
+    if ((request.operation === "compileSourcePdf" || request.operation === "compileSourceDvi")
+        && typeof executeSourceJob === "function") {
+      executeSourceJob();
+      const response = this.response<T & { sourceMap: PackedJobMap }>();
+      unpackMessages(response.result.sourceMap);
       return response;
     }
     this.native.latech_execute();

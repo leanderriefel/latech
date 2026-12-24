@@ -480,6 +480,15 @@ format or compiling an inline format. Run large workloads in a dedicated worker
 and terminate it when finished to release its WASM memory. The module-level
 `loadSourceFormat` uses the engine from `await init()`.
 
+A retained format also keeps the engine state at a few places in the last
+document: after the preamble, before recent edits and between larger parts. The
+next job continues at the last place before the first change, so typing near the
+end of a long document takes a small part of a full build. A job only continues
+if it starts with the same source bytes and all files that TeX read or looked
+for before that place give the same answers. Its result is the same as that of
+a full job. Jobs with an `interaction` mode always start from the format. The
+saved states and up to 16 MiB of compressed streams are released with the handle.
+
 The token budget defaults to 2,000,000 per TeX pass. For larger projects,
 set `maxTokens` up to 160,000,000 to match the native `latech build` budget.
 This does not change the memory limits. `clock` defaults to one local Date
@@ -581,6 +590,17 @@ format at `latech_source_input_ptr()` and execute `loadSourceFormat` with a
 descriptor covering the whole upload. The response supplies an ID. Send that
 ID as `format` in subsequent `compileSourcePdf` or `compileSourceDvi` jobs and release it with
 `latech_source_format_release(id)`.
+
+For source jobs, detect `latech_execute_source_job_v1` and call it instead of
+`latech_execute`. A successful response can then hold `messageTables` in its
+source map. Each of `warnings`, `recoveredErrors` and `logMessages` is in that
+case a flat array with, for each message, a place, a text, the number of notes
+and a place and a text for each note. A place selects a row of ten numbers in
+`places`: the span, the index of the source plus one or zero without a source,
+the local span, a range state (0 absent, 1 unknown, 2 known), and the line and
+character of the start and end. A text is an index into `texts`. Without
+`messageTables` the response has the full form. The 32 MiB limit applies to the
+size of the full form in both cases.
 
 ## Native pixels
 
