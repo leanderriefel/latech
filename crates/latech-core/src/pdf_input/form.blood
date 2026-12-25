@@ -144,7 +144,7 @@ priv fn Plan.push(mut plan: Plan, source: Option<latech.core.pdf_input.syntax.So
     plan.frozen.push(ImportObjectView { slot, key, body, targets, stream: payload })
 }
 
-priv fn Plan.source(mut plan: Plan, r: latech.core.pdf_input.syntax.SourceRef, mut objects: latech.core.pdf_input.xref.Objects, mut b: Budget) fails { Error } {
+priv fn Plan.source_body(mut plan: Plan, r: latech.core.pdf_input.syntax.SourceRef, mut objects: latech.core.pdf_input.xref.Objects, mut b: Budget) -> (latech.core.pdf_input.form.Template, Option<latech.core.pdf_input.xref.Range>) fails { Error } {
     let obj = objects.required(r, mut b)?
     let body = latech.core.pdf_input.form.Template.new()
     if obj.stream is .Some(range) {
@@ -154,11 +154,11 @@ priv fn Plan.source(mut plan: Plan, r: latech.core.pdf_input.syntax.SourceRef, m
         for entry in d.entries {
             if !entry.key.view_of().eq("Length") { body.entry(entry.key, entry.value) }
         }
-        plan.push(.Some(r), move body, .Some(objects.bytes(range)), mut b)?
+        (body, .Some(range))
     } else {
         plan.visit(obj.value, mut b)?
         body.value(obj.value)
-        plan.push(.Some(r), move body, .None, mut b)?
+        (body, .None)
     }
 }
 
@@ -215,7 +215,11 @@ priv fn freeze(snapshot: u64, version: latech.core.pdf_version.PdfVersion, recor
     let i: u64 = 0
     while i < plan.pending.len() {
         let r = plan.pending[i]
-        plan.source(r, mut objects, mut b) catch { e => fail latech.core.pdf_input.xref.object_error(r, e.message) }
+        let (source_body, source_range) = plan.source_body(r, mut objects, mut b) catch {
+            e => fail latech.core.pdf_input.xref.object_error(r, e.message)
+        }
+        let payload: Option<[u8]> = if source_range is .Some(range) { .Some(objects.bytes(range)) } else { .None }
+        plan.push(.Some(r), move source_body, payload, mut b)?
         i += 1
     }
     PdfPageImage { plan_id: std.sync.next_unique_id(), version, request, geometry, group: group_slot, objects: plan.frozen }

@@ -328,7 +328,9 @@ pub fn Objects.open(bytes: [u8], mut budget: latech.core.pdf_input.Budget) -> (O
         let .Some(older) = prev else { break }
         at = older
     }
-    for offset in companions.keys_view() {
+    let offsets = companions.keys_view().to_vec()
+    offsets.sort()
+    for offset in offsets {
         if companions.lookup(offset) is .Some(c) {
             let entry = if c.table_entry.is_some() { c.table_entry } else { c.stream_entry }
             check_self(c.reference, offset, entry)?

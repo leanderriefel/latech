@@ -145,6 +145,10 @@ priv fn classic(bodies: [str]) -> str {
 }
 
 priv fn packed(bodies: [str], override_header: str) -> Vec<u8> {
+    packed_streams(bodies, override_header, false, true)
+}
+
+priv fn packed_streams(bodies: [str], override_header: str, flate_objects: bool, flate_xref: bool) -> Vec<u8> {
     let pdf = std.bytes.Bytes.new()
     pdf.push_str("%PDF-1.5\n")
     let rows = std.bytes.Bytes.new()
@@ -174,13 +178,19 @@ priv fn packed(bodies: [str], override_header: str) -> Vec<u8> {
     rows.push_byte(1)
     rows.push_u24_be(pdf.len().to_u32())
     rows.push_byte(0)
-    pdf.push_str("$container 0 obj\n<< /Type /ObjStm /N $count /First ${header.len()} /Length ${header.len() + members.len()} >>\nstream\n$header$members\nendstream\nendobj\n")
+    let raw = "$header$members"
+    let payload = if flate_objects { std.compress.deflate.deflate_zlib(raw) } else { std.bytes.of_str(raw) }
+    let filter = if flate_objects { "/Filter/FlateDecode " } else { "" }
+    pdf.push_str("$container 0 obj\n<< /Type /ObjStm /N $count /First ${header.len()} ${filter}/Length ${payload.len()} >>\nstream\n")
+    pdf.push_bytes(payload)
+    pdf.push_str("\nendstream\nendobj\n")
     let at = pdf.len()
     rows.push_byte(1)
     rows.push_u24_be(at.to_u32())
     rows.push_byte(0)
-    let encoded = std.compress.deflate.deflate_zlib(rows)
-    pdf.push_str("$xref 0 obj\n<< /Type /XRef /Size ${xref + 1} /W [1 3 1] /Root 1 0 R /Filter/FlateDecode /Length ${encoded.len()} >>\nstream\n")
+    let encoded = if flate_xref { std.compress.deflate.deflate_zlib(rows) } else { rows.into_vec() }
+    let xref_filter = if flate_xref { "/Filter/FlateDecode " } else { "" }
+    pdf.push_str("$xref 0 obj\n<< /Type /XRef /Size ${xref + 1} /W [1 3 1] /Root 1 0 R ${xref_filter}/Length ${encoded.len()} >>\nstream\n")
     pdf.push_bytes(encoded)
     pdf.push_str("\nendstream\nendobj\nstartxref\n$at\n%%EOF\n")
     pdf.into_vec()
@@ -986,4 +996,59 @@ test "PDF version formatting and page box selectors preserve their source spelli
     assert choices[1].0 == .Crop && choices[1].1 == "cropbox" && choices[4].1 == "artbox"
     assert latech.core.pdf_input.form.decimal(1.0e20).view_of().eq("100000000000000000000")
     assert latech.core.pdf_input.form.decimal(-1.25e-8).view_of().eq("-0.0000000125")
+}
+
+test "archived packed pages agree across unfiltered and Flate object and xref streams" {
+    let source = pages()
+    let base = Budget.new()
+    let classic_input = PdfInput.read(classic(source), mut base)?
+    let req = PageRequest { number: 2 }
+    let expected = encode_image(classic_input.page(req, mut base)?, 20)?
+    for flags in [(false, false), (true, false), (false, true), (true, true)] {
+        let pdf = packed_streams(source, "", flags.0, flags.1)
+        let b = Budget.new()
+        let input = PdfInput.read(pdf, mut b)?
+        let image = input.page(req, mut b)?
+        assert encode_image(image, 20)? == expected
+        let decoded = b.checkpoint()[2]
+        assert (decoded > 0) == (flags.0 || flags.1)
+        if decoded > 0 {
+            let exhausted = Budget.new()
+            exhausted.decoded_bytes = MAX_JOB_DECODED_BYTES - decoded + 1
+            assert (try PdfInput.read(pdf, mut exhausted)) is .Err(e) && e.message().contains("PDF decoded stream byte budget exceeded")
+        }
+    }
+}
+
+test "shared resources charge every newly requested page exactly through its last budget byte" {
+    let b = Budget.new()
+    let input = PdfInput.read(packed_streams(pages(), "", false, false), mut b)?
+    let requests: [PageRequest; 3] = [
+        PageRequest { number: 1 }, PageRequest { number: 2 },
+        PageRequest { number: 1, attributes: ImageAttributes { interpolate: .Some(true) } }
+    ]
+    for request in requests {
+        let before = b.checkpoint()
+        let prior = input.clone()
+        let image = input.page(request, mut b)?
+        let after = b.checkpoint()
+        let retained = after[1] - before[1]
+        let expanded = after[3] - before[3]
+        assert retained > 16 && expanded > 0
+        let exact = Budget.new()
+        exact.restore_checkpoint([0, MAX_JOB_STRUCTURE_BYTES - retained, 0, MAX_JOB_EXPANDED_BYTES - expanded])?
+        let fork = prior.clone()
+        assert encode_image(fork.page(request, mut exact)?, 20)? == encode_image(image, 20)?
+        let full = exact.checkpoint()
+        assert full[1] == MAX_JOB_STRUCTURE_BYTES && full[3] == MAX_JOB_EXPANDED_BYTES
+        let _ = fork.page(request, mut exact)?
+        assert exact.checkpoint() == full
+        let short = Budget.new()
+        short.retain(MAX_JOB_STRUCTURE_BYTES - retained + 1)?
+        let limited = prior.clone()
+        assert (try limited.page(request, mut short)) is .Err(e) && e.message().contains("PDF object and resource budget exceeded")
+        let small = Budget.new()
+        small.expand(MAX_JOB_EXPANDED_BYTES - expanded + 1)?
+        assert (try prior.page(request, mut small)) is .Err(e) && e.message() == "page ${request.number}: PDF object ${request.number + 2} 0: PDF object output budget exceeded"
+    }
 }
