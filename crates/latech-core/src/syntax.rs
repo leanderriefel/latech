@@ -5456,6 +5456,68 @@ impl DefinitionIndex {
     }
 }
 
+/// A range index over the definitions of one heavily shadowed name. A whole
+/// range can be skipped when its scopes cannot contain the reference. Keep
+/// bounds for regular definitions (last visible wins) and provide commands
+/// (first visible wins). The leaves follow the original candidate order.
+struct ScopedDefinitions {
+    bounds: Vec<[Range<u32>; 2]>,
+}
+
+impl ScopedDefinitions {
+    fn new(tree: &SyntaxTree, ids: &[usize], fallback: &HashSet<usize>) -> Self {
+        let first = ids.len().next_power_of_two();
+        const EMPTY_SCOPE: Range<u32> = Range {
+            start: u32::MAX,
+            end: 0,
+        };
+        let mut bounds = vec![[EMPTY_SCOPE, EMPTY_SCOPE]; 2 * first];
+        for (leaf, &id) in bounds[first..].iter_mut().zip(ids) {
+            let scope = tree.symbols[id].scope;
+            leaf[usize::from(fallback.contains(&id))] =
+                scope as u32..tree.nodes[scope].after() as u32;
+        }
+        for i in (1..first).rev() {
+            bounds[i] = std::array::from_fn(|kind| {
+                let left = &bounds[2 * i][kind];
+                let right = &bounds[2 * i + 1][kind];
+                left.start.min(right.start)..left.end.max(right.end)
+            });
+        }
+        Self { bounds }
+    }
+
+    fn lookup(&self, scope: NodeId, ids: &[usize]) -> Option<usize> {
+        let count = self.bounds.len() / 2;
+        self.find::<false>(scope, ids, 1, count)
+            .or_else(|| self.find::<true>(scope, ids, 1, count))
+    }
+
+    fn find<const PROVIDED: bool>(
+        &self,
+        scope: NodeId,
+        ids: &[usize],
+        node: usize,
+        count: usize,
+    ) -> Option<usize> {
+        if ids.is_empty() || !self.bounds[node][usize::from(PROVIDED)].contains(&(scope as u32)) {
+            return None;
+        }
+        if count == 1 {
+            return Some(ids[0]);
+        }
+        let half = count / 2;
+        let (left, right) = ids.split_at(half.min(ids.len()));
+        let earlier = || self.find::<PROVIDED>(scope, left, node * 2, half);
+        let later = || self.find::<PROVIDED>(scope, right, node * 2 + 1, half);
+        if PROVIDED {
+            earlier().or_else(later)
+        } else {
+            later().or_else(earlier)
+        }
+    }
+}
+
 fn symbols_and_semantics(tree: &mut SyntaxTree, source: &str, structure: &Structure) {
     let Structure {
         lexed:
@@ -5719,6 +5781,7 @@ fn symbols_and_semantics(tree: &mut SyntaxTree, source: &str, structure: &Struct
             tree.add_symbol(kind, entry.name, token.span, scope, 0);
         }
     }
+    let mut scoped = HashMap::new();
     for i in 0..tree.symbols.len() {
         let symbol = &tree.symbols[i];
         let candidates = match symbol.kind {
@@ -5757,7 +5820,15 @@ fn symbols_and_semantics(tree: &mut SyntaxTree, source: &str, structure: &Struct
         };
         let before = candidates.partition_point(|&id| tree.symbols[id].span.start < at);
         let mut best = None;
-        for &id in candidates[..before].iter().rev() {
+        for (scanned, &id) in candidates[..before].iter().rev().enumerate() {
+            if scanned == 16 {
+                // A definition belongs to exactly one candidate list.
+                let index = scoped.entry(candidates[0]).or_insert_with(|| {
+                    ScopedDefinitions::new(tree, candidates, &fallback_definitions)
+                });
+                best = index.lookup(symbol.scope, &candidates[..before]);
+                break;
+            }
             if is_scope_ancestor(tree, tree.symbols[id].scope, symbol.scope) {
                 best = Some(id);
                 if !fallback_definitions.contains(&id) {
