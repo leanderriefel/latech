@@ -202,6 +202,7 @@ pub(super) struct State {
     resident: Option<usize>,
     pub(super) initialized: bool,
     output: VecDeque<(u16, bool)>,
+    pub(super) shapes: super::text_runs::ShapeCache,
 }
 impl Default for State {
     fn default() -> Self {
@@ -229,6 +230,7 @@ impl Default for State {
             resident: None,
             initialized: false,
             output: VecDeque::new(),
+            shapes: Default::default(),
         }
     }
 }
@@ -497,6 +499,7 @@ impl State {
             resident,
             initialized,
             output: VecDeque::new(),
+            shapes: Default::default(),
         })
     }
 
@@ -521,6 +524,7 @@ impl State {
             resident: self.resident,
             initialized: self.initialized,
             output: VecDeque::new(),
+            shapes: Default::default(),
         }
     }
 
@@ -1543,6 +1547,22 @@ impl TexEngine<'_> {
             .copied()
             .unwrap_or(0)
     }
+    /// The font that typesets `character`, after reporting a missing one.
+    pub(super) fn box_character_font(
+        &mut self,
+        character: char,
+        origin: Origin,
+    ) -> Result<Option<u16>, CompileError> {
+        let id = self.fonts.current;
+        if let Some(metrics) = self.fonts.text_metrics(id)
+            && u8::try_from(character as u32).is_ok_and(|code| metrics.has_glyph(code))
+        {
+            return Ok(Some(id));
+        }
+        Ok(self
+            .box_font_glyph(character, origin)?
+            .map(|glyph| glyph.font))
+    }
     pub(super) fn box_font_glyph(
         &mut self,
         character: char,
@@ -1815,8 +1835,6 @@ enum Slot {
         /// An inserted right ligature is still on TeX's lig_stack.
         pending: bool,
     },
-    Kern(i64, Origin),
-    Disc(Origin),
 }
 
 impl Slot {
@@ -1843,7 +1861,8 @@ impl Slot {
 
 #[derive(Default)]
 pub(super) struct WordScratch {
-    slots: Vec<Slot>,
+    pending: Vec<Slot>,
+    pub(super) glyphs: Vec<FontGlyph>,
     pub(super) output: Vec<super::boxes::BoxNode>,
 }
 
@@ -1856,8 +1875,17 @@ impl Clone for WordScratch {
 impl WordScratch {
     pub(super) fn clear(&mut self) {
         use super::boxes::clear_word_buffer;
-        clear_word_buffer(&mut self.slots);
+        clear_word_buffer(&mut self.pending);
+        clear_word_buffer(&mut self.glyphs);
         clear_word_buffer(&mut self.output);
+    }
+}
+
+impl State {
+    /// Metrics of a font whose characters are TFM codes.
+    #[inline]
+    pub(super) fn text_metrics(&self, font: u16) -> Option<&ScaledTfm> {
+        self.fonts[usize::from(font)].scaled.as_deref()
     }
 }
 
@@ -1874,7 +1902,9 @@ impl TexEngine<'_> {
         let Some(first) = word.first() else {
             return Ok(());
         };
-        let WordScratch { slots, output } = scratch;
+        let WordScratch {
+            pending, output, ..
+        } = scratch;
         let font = &self.fonts.fonts[usize::from(first.font)];
         let automatic_disc = self.in_source_paragraph();
         let hyphen = u8::try_from(font.hyphenchar).ok().map(char::from);
@@ -1898,101 +1928,109 @@ impl TexEngine<'_> {
             }
             return Ok(());
         };
-        slots.try_reserve(word.len() + 2).map_err(|_| {
-            self.source_map
-                .error(first.origin, "could not allocate font ligature slots")
-        })?;
-        if left_boundary {
-            slots.push(Slot::Boundary);
-        }
         debug_assert!(
             word.iter()
                 .all(|glyph| glyph.ligature_components().is_none())
         );
-        slots.extend((0..word.len()).map(Slot::Source));
-        if right_boundary {
-            slots.push(Slot::Boundary);
-        }
-        // This is TeX's wrapup operation: use the last consumed source
-        // character before the finished ligature is packed, then append the
-        // empty discretionary after that glyph and before any font kern.
-        let wrapup = |slots: &mut Vec<Slot>,
-                      index: usize,
-                      left_hit: &mut bool,
-                      right_hit: &mut bool|
-         -> Result<usize, CompileError> {
-            let stack_nonempty = matches!(
-                slots.get(index + 1),
-                Some(Slot::Ligature { pending: true, .. })
-            );
-            if let Some(Slot::Ligature { value, .. }) = slots.get_mut(index) {
-                value.left_boundary_hit |= *left_hit;
-                *left_hit = false;
-                if !stack_nonempty {
-                    value.right_boundary_hit |= *right_hit;
-                    *right_hit = false;
-                }
-            }
-            if !automatic_disc {
-                return Ok(0);
-            }
-            let consumed = match slots.get(index) {
-                Some(Slot::Source(index)) => Some(&word[*index]),
-                Some(Slot::Ligature {
-                    components: Some(parts),
-                    ..
-                }) => Some(&word[parts.last]),
-                _ => None,
-            };
-            let Some(consumed) = consumed.filter(|glyph| Some(glyph.character) == hyphen) else {
-                return Ok(0);
-            };
-            let origin = consumed.origin;
-            if matches!(slots.get(index + 1), Some(Slot::Disc(_))) {
-                return Ok(0);
-            }
-            if slots.len() >= 131_072 {
-                return Err(self
-                    .source_map
-                    .error(origin, "font ligature machine node limit exceeded"));
-            }
-            slots.try_reserve(1).map_err(|_| {
-                self.source_map
-                    .error(origin, "could not allocate automatic discretionary")
-            })?;
-            slots.insert(index + 1, Slot::Disc(origin));
-            Ok(1)
-        };
-        let mut cursor = 0_usize;
+        debug_assert!(pending.is_empty());
+        // Unread characters stay in the word. Only operands pushed back by a
+        // ligature need stack space. Count the whole logical list for TeX's
+        // work limits, including retired boundaries and inserted material.
+        let mut source = left_boundary
+            .then_some(Slot::Boundary)
+            .into_iter()
+            .chain((0..word.len()).map(Slot::Source))
+            .chain(right_boundary.then_some(Slot::Boundary));
+        let mut count = word.len() + usize::from(left_boundary) + usize::from(right_boundary);
+        let mut next = |stack: &mut Vec<Slot>| stack.pop().or_else(|| source.next());
+        let mut left = next(pending).expect("nonempty word");
         let mut work = 0_usize;
         let mut instruction_budget = 2_000_000usize;
-        let mut left_hit = false;
-        let mut right_hit = false;
-        while cursor + 1 < slots.len() {
+        let mut hits = (false, false);
+        let mut wrapup = |slot: Slot,
+                          next_pending: bool,
+                          hits: &mut (bool, bool),
+                          count: &mut usize,
+                          kern: Option<(i64, Origin)>|
+         -> Result<(), CompileError> {
+            let consumed = match &slot {
+                Slot::Source(index) => Some(*index),
+                Slot::Ligature { components, .. } => components.map(|parts| parts.last),
+                Slot::Boundary => None,
+            };
+            let disc =
+                consumed.filter(|&index| automatic_disc && Some(word[index].character) == hyphen);
+            if let Some(index) = disc {
+                if *count >= 131_072 {
+                    return Err(self.source_map.error(
+                        word[index].origin,
+                        "font ligature machine node limit exceeded",
+                    ));
+                }
+                *count += 1;
+            }
+            output
+                .try_reserve(1 + usize::from(disc.is_some()) + usize::from(kern.is_some()))
+                .map_err(|_| {
+                    self.source_map
+                        .error(first.origin, "could not allocate shaped word")
+                })?;
+            match slot {
+                Slot::Source(index) => output.push(BoxNode::Glyph(word[index].clone())),
+                Slot::Ligature {
+                    mut value,
+                    components,
+                    ..
+                } => {
+                    value.left_boundary_hit |= std::mem::take(&mut hits.0);
+                    if !next_pending {
+                        value.right_boundary_hit |= std::mem::take(&mut hits.1);
+                    }
+                    let originals =
+                        components.map_or(&[][..], |parts| &word[parts.first..=parts.last]);
+                    value.components = GlyphComponents::Ligature(Rc::from(originals));
+                    output.push(BoxNode::Glyph(value));
+                }
+                Slot::Boundary => {}
+            }
+            // The discretionary belongs after the ligature that consumed
+            // the hyphen and before the kern for the following pair.
+            if let Some(index) = disc {
+                output.push(BoxNode::Discretionary {
+                    pre: Rc::from([]),
+                    post: Rc::from([]),
+                    replace: Rc::from([]),
+                    origin: word[index].origin,
+                });
+            }
+            if let Some((width, origin)) = kern {
+                *count += 1;
+                output.push(BoxNode::Kern {
+                    width,
+                    kind: KernKind::Normal,
+                    origin,
+                });
+            }
+            Ok(())
+        };
+        let is_pending = |slot: &Slot| matches!(slot, Slot::Ligature { pending: true, .. });
+        while let Some(right) = next(pending) {
             work += 1;
-            if work > 262_144 || slots.len() > 131_072 {
+            if work > 262_144 || count > 131_072 {
                 return Err(self
                     .source_map
                     .error(first.origin, "font ligature machine work limit exceeded"));
             }
             let code = |slot: &Slot| slot.glyph(word).map(|glyph| glyph.character as u8);
-            if matches!(slots[cursor], Slot::Kern(..) | Slot::Disc(_))
-                || matches!(slots[cursor + 1], Slot::Kern(..) | Slot::Disc(_))
-            {
-                cursor += 1;
-                continue;
-            }
-            // A real missing right glyph never enters main_control's pair
-            // program. An implicit boundary is allowed to use a missing code.
-            let right = match &slots[cursor + 1] {
+            let right_code = match &right {
                 Slot::Boundary => tfm.tfm().boundary_char(),
                 slot => code(slot).filter(|&code| tfm.has_glyph(code)),
             };
-            let instruction = if let Some(right) = right {
+            let instruction = if let Some(right_code) = right_code {
                 self.reconstitution_pair_tfm(
                     tfm,
-                    code(&slots[cursor]).map_or(256, u16::from),
-                    u16::from(right),
+                    code(&left).map_or(256, u16::from),
+                    u16::from(right_code),
                     &mut instruction_budget,
                     first.origin,
                     "font ligature machine instruction-work limit exceeded",
@@ -2001,16 +2039,6 @@ impl TexEngine<'_> {
                 None
             };
             match instruction.map(|(step, kern)| (step.operation(), kern)) {
-                Some((TfmLigKernOperation::Kern { .. }, amount)) => {
-                    let origin = slots[cursor].glyph(word).map_or(first.origin, |g| g.origin);
-                    let inserted = wrapup(slots, cursor, &mut left_hit, &mut right_hit)?;
-                    slots.try_reserve(1).map_err(|_| {
-                        self.source_map
-                            .error(origin, "could not allocate font ligature slots")
-                    })?;
-                    slots.insert(cursor + 1 + inserted, Slot::Kern(amount, origin));
-                    cursor += 2 + inserted;
-                }
                 Some((
                     TfmLigKernOperation::Ligature {
                         code,
@@ -2020,22 +2048,11 @@ impl TexEngine<'_> {
                     },
                     _,
                 )) => {
-                    if matches!(slots[cursor], Slot::Boundary) {
-                        left_hit = true;
-                    }
-                    if matches!(slots[cursor + 1], Slot::Boundary) {
-                        right_hit = true;
-                    }
-                    let consumed = |index: usize, retained: bool| {
-                        if retained {
-                            None
-                        } else {
-                            slots[index].components(word)
-                        }
-                    };
+                    hits.0 |= matches!(left, Slot::Boundary);
+                    hits.1 |= matches!(right, Slot::Boundary);
                     let components = match (
-                        consumed(cursor, keep_left),
-                        consumed(cursor + 1, keep_right),
+                        (!keep_left).then(|| left.components(word)).flatten(),
+                        (!keep_right).then(|| right.components(word)).flatten(),
                     ) {
                         (None, other) | (other, None) => other,
                         (Some(left), Some(right)) => Some(left.join(right, word)),
@@ -2047,67 +2064,48 @@ impl TexEngine<'_> {
                         components,
                         pending: keep_left,
                     };
-                    if !keep_right {
-                        slots.remove(cursor + 1);
+                    let retained = usize::from(keep_left) + usize::from(keep_right);
+                    count = count - 1 + retained;
+                    pending.try_reserve(retained).map_err(|_| {
+                        self.source_map
+                            .error(origin, "could not allocate font ligature slots")
+                    })?;
+                    if keep_right {
+                        pending.push(right);
                     }
                     if keep_left {
-                        slots.try_reserve(1).map_err(|_| {
-                            self.source_map
-                                .error(origin, "could not allocate font ligature slots")
-                        })?;
-                        slots.insert(cursor + 1, glyph);
+                        pending.push(glyph);
                     } else {
-                        slots[cursor] = glyph;
+                        left = glyph;
                     }
                     for _ in 0..pass_over {
-                        if cursor >= slots.len() {
-                            break;
-                        }
-                        let inserted = wrapup(slots, cursor, &mut left_hit, &mut right_hit)?;
-                        cursor += 1 + inserted;
+                        let following = next(pending);
+                        wrapup(
+                            left,
+                            following.as_ref().is_some_and(is_pending),
+                            &mut hits,
+                            &mut count,
+                            None,
+                        )?;
+                        let Some(following) = following else {
+                            return Ok(());
+                        };
+                        left = following;
                     }
                 }
-                _ => {
-                    let inserted = wrapup(slots, cursor, &mut left_hit, &mut right_hit)?;
-                    cursor += 1 + inserted;
+                other => {
+                    let kern = match other {
+                        Some((TfmLigKernOperation::Kern { .. }, width)) => {
+                            Some((width, left.glyph(word).map_or(first.origin, |g| g.origin)))
+                        }
+                        _ => None,
+                    };
+                    wrapup(left, is_pending(&right), &mut hits, &mut count, kern)?;
+                    left = right;
                 }
             }
         }
-        if cursor < slots.len() {
-            wrapup(slots, cursor, &mut left_hit, &mut right_hit)?;
-        }
-        output.try_reserve(slots.len()).map_err(|_| {
-            self.source_map
-                .error(first.origin, "could not allocate shaped word")
-        })?;
-        for slot in slots.drain(..) {
-            output.push(match slot {
-                Slot::Source(index) => BoxNode::Glyph(word[index].clone()),
-                Slot::Ligature {
-                    mut value,
-                    components,
-                    ..
-                } => {
-                    let originals =
-                        components.map_or(&[][..], |parts| &word[parts.first..=parts.last]);
-                    value.components = GlyphComponents::Ligature(Rc::from(originals));
-                    BoxNode::Glyph(value)
-                }
-                Slot::Kern(width, origin) => BoxNode::Kern {
-                    width,
-                    kind: KernKind::Normal,
-                    origin,
-                },
-                Slot::Disc(origin) => BoxNode::Discretionary {
-                    pre: Rc::from([]),
-                    post: Rc::from([]),
-                    replace: Rc::from([]),
-                    origin,
-                },
-                Slot::Boundary => continue,
-            });
-        }
-        Ok(())
+        wrapup(left, false, &mut hits, &mut count, None)
     }
 
     pub(super) fn font_glyph(

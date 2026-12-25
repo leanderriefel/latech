@@ -99,7 +99,7 @@ impl ParagraphTrace {
                 breaks,
                 parameters,
                 engine.cancellation,
-                adjust,
+                Some(adjust),
                 |_| Ok(()),
             );
         };
@@ -131,7 +131,7 @@ impl ParagraphTrace {
             breaks,
             parameters,
             engine.cancellation,
-            adjust,
+            Some(adjust),
             |event| {
                 if let BreakTrace::Feasible { breakpoint, .. } = &event {
                     while let Some(warning) = pending.next_if(|w| w.word_start <= breakpoint.at) {

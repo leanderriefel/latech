@@ -134,3 +134,33 @@ fn long_cascade_preserves_every_original_across_the_scratch_limit() {
         assert_eq!(part.origin.span.start, origin.span.start + offset);
     }
 }
+
+#[test]
+fn literal_text_runs_match_token_by_token_execution() {
+    // Command tracing keeps every character on the ordinary main loop. The
+    // two sources have equal lengths, so all origins must agree as well.
+    let body = r"\catcode35=6 \def\m#1{AB#1 BA CBD}\toks0{AB  AB}\sfcode65=999 \sfcode66=3000 \xspaceskip=9pt
+        AB  AB AzB CB\m{ABD CBD AB} \the\toks0 A\noboundary B CB% skipped AB
+          CB AB{AB}CD \m{A}\m{} ABDDD AB
+        ABDD ABDD A\input tail.tex \hyphenchar\f=66 AB AB AB \hyphenchar\f=-1 AB AB AB
+        AB ABD\vrule AB CBCB AB";
+    for op in [0, 1, 2, 3, 5, 6, 7, 11] {
+        for list in [
+            format!(r"\spaceskip=3pt plus1pt minus1pt {body}"),
+            format!(
+                r"\vbox{{\hsize=90pt \tolerance=10000 \parfillskip=0pt plus1fil
+                  \spaceskip=3pt plus9pt minus1pt \noindent {body}\par
+                  \noindent ABD \m{{CB}} AB AB\par}}"
+            ),
+        ] {
+            let direct = shape(op, &format!(r"\tracingcommands=0 {list}"));
+            let traced = shape(op, &format!(r"\tracingcommands=1 {list}"));
+            assert!(direct.len() > 40, "operation {op}: {}", direct.len());
+            assert_eq!(
+                format!("{direct:?}"),
+                format!("{traced:?}"),
+                "operation {op}"
+            );
+        }
+    }
+}

@@ -282,7 +282,7 @@ fn alignment_builder(kind: BoxKind, body_depth: usize, prevdepth: i64) -> Builde
         paragraph: false,
         adjusted_marks: false,
         nodes: Vec::new(),
-        word: Vec::new(),
+        word: Default::default(),
         word_left_boundary: true,
         language: 0,
         prevdepth,

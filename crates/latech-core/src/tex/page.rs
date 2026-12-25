@@ -277,7 +277,7 @@ pub(super) struct State {
     suspended_math: Option<super::math_execution::SuspendedMath>,
     pub(super) output_nodes: Vec<BoxNode>,
     pub(super) held_insertions: Vec<BoxNode>,
-    build_requested: bool,
+    pub(super) build_requested: bool,
     pub(super) prevdepth: i64,
     pub(super) prev_graf: i64,
     pub(super) output_prev_graf: i64,

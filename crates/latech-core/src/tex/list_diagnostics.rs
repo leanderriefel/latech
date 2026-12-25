@@ -9,9 +9,9 @@ use super::paragraph::Language;
 use super::parameters::{SHOW_BOX_BREADTH, SHOW_BOX_DEPTH};
 use super::primitives::Command;
 use super::specials::SpecialText;
-use super::streams::{DeferredOutput, source_output_stream};
+use super::streams::{DeferredOutput, InputLineCheckpoint, source_output_stream};
 use super::{TexEngine, TexToken};
-use crate::{CompileError, Origin, Span};
+use crate::{CompileError, Origin};
 use std::fmt::{self, Write};
 
 mod math;
@@ -95,7 +95,10 @@ impl fmt::Display for PageTrace<'_> {
 pub(super) enum ModeEntry {
     #[default]
     Outer,
-    Input(usize),
+    Input {
+        source: usize,
+        end: usize,
+    },
     Pseudo(usize),
 }
 
@@ -143,27 +146,22 @@ impl TexEngine<'_> {
         if let Some(input) = &self.pseudo_input {
             ModeEntry::Pseudo(input.line)
         } else {
-            ModeEntry::Input(
-                self.source_base + self.input_line.map_or(self.cursor, |line| line.end),
-            )
+            ModeEntry::Input {
+                source: self.source_index,
+                end: self.input_line.map_or(self.cursor, |line| line.end),
+            }
         }
     }
 
     fn mode_entry_line(&self, entry: ModeEntry) -> Option<usize> {
         match entry {
             ModeEntry::Outer => Some(0),
-            ModeEntry::Input(at) => self
-                .source_map
-                .locate_display(Span { start: at, end: at })
-                .map(|(file, local)| {
-                    let mut line = 1;
-                    let mut previous_cr = false;
-                    for byte in file.text.as_bytes()[..local.start].iter().copied() {
-                        line += usize::from(byte == b'\r' || byte == b'\n' && !previous_cr);
-                        previous_cr = byte == b'\r';
-                    }
-                    line
-                }),
+            ModeEntry::Input { source, end } => {
+                let file = self.source_map.sources.get(source)?;
+                (end <= file.span.end - file.span.start).then(|| {
+                    self.line_at_checkpoint(InputLineCheckpoint::Physical { source, end }) as usize
+                })
+            }
             ModeEntry::Pseudo(line) => Some(line),
         }
     }
@@ -178,22 +176,24 @@ impl TexEngine<'_> {
         let problem = problem.title(value.kind);
         let mut preview = ListDisplay::new(self);
         let mut details = ListDisplay::new(self);
-        let start = match location {
-            PackingLocation::Explicit => None,
-            PackingLocation::Paragraph(entry) => {
-                self.mode_entry_line(entry).map(|line| ("paragraph", line))
-            }
-            PackingLocation::Alignment(entry) => {
-                self.mode_entry_line(entry).map(|line| ("alignment", line))
-            }
-        };
-        let line = self.line_at_checkpoint(self.input_line_checkpoint());
         preview.text = if self.page.output_active {
             format!(r"{problem} has occurred while \output is active")
-        } else if let Some((kind, start)) = start {
-            format!("{problem} in {kind} at lines {start}--{line}")
         } else {
-            format!("{problem} detected at line {line}")
+            let start = match location {
+                PackingLocation::Explicit => None,
+                PackingLocation::Paragraph(entry) => {
+                    self.mode_entry_line(entry).map(|line| ("paragraph", line))
+                }
+                PackingLocation::Alignment(entry) => {
+                    self.mode_entry_line(entry).map(|line| ("alignment", line))
+                }
+            };
+            let line = self.line_at_checkpoint(self.input_line_checkpoint());
+            if let Some((kind, start)) = start {
+                format!("{problem} in {kind} at lines {start}--{line}")
+            } else {
+                format!("{problem} detected at line {line}")
+            }
         };
         let nodes = value.diagnostic_nodes(pending_ends);
         let summary = if value.kind == BoxKind::Horizontal {

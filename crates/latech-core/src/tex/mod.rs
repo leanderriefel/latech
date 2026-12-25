@@ -99,6 +99,7 @@ mod stack_diagnostics;
 use stack_diagnostics::{GroupEntry, GroupTrace};
 mod streams;
 mod text_accent;
+mod text_runs;
 mod token_lists;
 mod utilities;
 mod vertical_break;
@@ -1600,6 +1601,10 @@ impl<'a> TexEngine<'a> {
                 }
             }
             self.run_page_builder()?;
+            // Other horizontal lists return their characters to the box reader.
+            if self.in_source_paragraph() || self.alignment_active() {
+                self.run_text()?;
+            }
             let Some((token, action)) = self.next_expanded_token_in(ExpansionMode::Execute)? else {
                 if let Some(group) = self.groups.last() {
                     return Err(self.source_map.error(group.origin, "unclosed TeX group"));
