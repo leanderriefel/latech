@@ -2406,18 +2406,26 @@ fn raw_diagnostics(
 ) -> Vec<Diagnostic> {
     let mut range = document.ranges();
     let mut resolved_labels = None;
+    let mut next = 0;
     document
         .syntax
         .diagnostics
         .iter()
         .filter_map(|item| {
             let severity = project.lint.severity(item)?;
-            if item.code == LintPolicy::UNDEFINED_LABEL
-                && resolved_labels
-                    .get_or_insert_with(|| project.resolved_label_spans(documents, uri))
-                    .contains(&item.span)
-            {
-                return None;
+            if item.code == LintPolicy::UNDEFINED_LABEL {
+                let resolved = resolved_labels
+                    .get_or_insert_with(|| project.resolved_label_spans(documents, uri));
+                // References normally arrive in source order. A range can
+                // put a nested reference between its two arguments.
+                if resolved.get(next) != Some(&item.span) {
+                    let key = |span: &Span| (span.start, span.end);
+                    next = resolved.partition_point(|span| key(span) < key(&item.span));
+                }
+                if resolved.get(next) == Some(&item.span) {
+                    next += 1;
+                    return None;
+                }
             }
             Some(Diagnostic {
                 range: range(item.span)?,
