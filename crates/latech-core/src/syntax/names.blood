@@ -3,6 +3,10 @@ namespace latech.core.syntax
 /// The insertion order of this table determines environment labels in the wire tree.
 pub struct Names {
     priv ids: Map<str, u32> = []
+    priv generation: u32 = 0
+    priv bytes: u64 = 0
+    priv fresh_count: u64 = 0
+    priv fresh_bytes: u64 = 0
 }
 
 pub fn Names.new() -> Names { Names {} }
@@ -11,10 +15,23 @@ pub fn Names.is_empty(names: Names) -> bool { names.ids.is_empty() }
 pub fn Names.get(names: Names, id: u32) -> view str { names.ids.keys_view()[id] }
 pub fn Names.find(names: Names, name: str) -> Option<u32> { names.ids.lookup(name) }
 pub fn Names.iter(names: Names) -> [str] { names.ids.keys_view() }
+pub fn Names.generation(names: Names) -> u32 { names.generation }
+
+priv fn stale(names: Names) -> bool {
+    names.len() > 2 * names.fresh_count + 1024 || names.bytes > 2 * names.fresh_bytes + 65536
+}
+
+priv fn settle(mut names: Names) {
+    if names.fresh_count == 0 {
+        names.fresh_count = names.len()
+        names.fresh_bytes = names.bytes
+    }
+}
 
 pub fn Names.intern(mut names: Names, name: str) -> u32 {
     if names.find(name) is .Some(id) { return id }
     let id = names.len().to_u32()
+    names.bytes += name.len()
     names.ids.insert(name.clone(), id)
     id
 }

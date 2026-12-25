@@ -4,7 +4,6 @@ priv const READ: u8 = 1
 priv const BODY: u8 = 2
 priv const OPAQUE: u8 = 4
 priv const VERBATIM: u8 = 8
-priv const DECLARED: u8 = 16
 priv const TEMPLATE: u8 = 32
 priv const UNMATCHED: u32 = 0xffffffff
 

@@ -165,3 +165,265 @@ test "repository diagnostics and broken document fixtures" {
     assert_errors("% Project-authored reference fixture; seeking the brace expands, body does not.\n\\batchmode\n\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6\n\\def\\space{ }\\def\\foo{EXPANDED}\\let\\bgroup={\n\\immediate\\write-1{START}\n\\showtokens{}\n\\showtokens{#\\foo\\noexpand\\foo{nested}}\n\\showtokens\\relax\\space{raw\\foo}\n\\showtokens\\noexpand\\foo{shielded}\n\\def\\opener{\\bgroup}\\showtokens\\opener\\foo}\n\\showtokens\\bgroup\\foo}\n\\expandafter\\showtokens\\expandafter{\\foo}\n\\showtokens\\expanded{{\\foo\\noexpand\\foo}}\n\\immediate\\write-1{END}\n\\end\n", [])
     assert_errors("\\documentclass{article}\n\\begin{document}\nAn unmatched {group.\n\\end{document}\n", ["L0002"])
 }
+
+priv fn assert_duplicates(source: str, expected: u64) {
+    let tree = parse(source)
+    assert_lossless(source, tree)
+    let count: u64 = 0
+    for issue in tree.diagnostics {
+        if issue.code == "L0012" { count += 1 }
+    }
+    assert count == expected
+}
+
+priv fn assert_definitions(source: str, names: [str]) {
+    let tree = parse(source)
+    assert_lossless(source, tree)
+    let found: Vec<str> = []
+    for item in tree.symbols {
+        if item.kind == .MacroDefinition {
+            assert text(source, item.span) == item.name
+            found.push(item.name.clone())
+        }
+    }
+    assert found.view_of().eq(names)
+}
+
+test "literal suffix command definitions and references retain the full name" {
+    assert_definitions("\\newcommand\\alpha@foo{x}\n\\newcommand\\alpha@bar{y}\n\\newcommand\\@one{z}\n\\newcommand*\\alpha_baz[1]{#1}\n\\newcommand\\@_both{q}\n", [r"\alpha@foo", r"\alpha@bar", r"\@one", r"\alpha_baz", r"\@_both"])
+    let source = "\\newcommand{\\alpha@foo}[1]{#1}\n\\newcommand\\@bar{y}\n\\def\\noted@key#1{#1}\n\\alpha@foo{x}\\@bar\\noted@key{z}\n"
+    assert_definitions(source, [r"\alpha@foo", r"\@bar", r"\noted@key"])
+    let tree = parse(source)
+    let refs: u64 = 0
+    for item in tree.symbols {
+        if item.kind == .MacroReference && item.target is .Some(target) {
+            assert item.name == tree.symbols[target].name
+            refs += 1
+        }
+    }
+    assert refs == 3
+}
+
+test "expansion helper declaration targets are not literal definitions" {
+    assert_definitions("\\exp_after:wN \\newcommand \\cs:w stexcss#1\\cs_end:[1][]{x}\n", [])
+    assert_definitions("\\NewDocumentCommand \\exp_not:c {#2} {m} {x}\n", [])
+    assert_definitions("\\exp_after:wN \\NewDocumentCommand \\exp_after:wN\n {\\cs:w #1m\\cs_end:}{}{x}\n", [])
+    assert_definitions("\\def\\exp_not:c{x}\n", [])
+    assert_definitions("\\gdef\\exp_after:wN{y}\n", [])
+    assert_definitions("\\exp_after:wN \\newcommand \\cs:w foo\\cs_end:{} \\exp_after:wN \\newcommand \\cs:w bar\\cs_end:{}\n", [])
+    assert_definitions("\\newcommand\\literal{x}\n", [r"\literal"])
+}
+
+test "constructed declaration targets do not create truncated symbols" {
+    assert_definitions("\\expandafter\\newcommand\\expandafter*\\csname foo\\endcsname{x}\n", [])
+    assert_definitions("\\newcommand\\expandafter\\noexpand\\csname text\\endcsname{x}\n", [])
+    assert_definitions("\\expandafter\\newcommand\\csname foo\\endcsname{x}\n", [])
+    assert_definitions("\\@xp\\newcommand\\@xp*\\csname foo\\endcsname{x}\n", [])
+    assert_definitions("\\newcommand\\csname foo\\endcsname{x}\n", [])
+}
+
+test "duplicate full literal command names still warn" {
+    assert_duplicates("\\newcommand\\alpha@one{a}\n\\newcommand\\alpha@one{b}\n", 1)
+    assert_duplicates("\\newcommand{\\alpha@one}{a}\n\\newcommand{\\alpha@one}{b}\n", 1)
+}
+
+test "conditional branches suppress mutually exclusive duplicate commands" {
+    assert_duplicates("\\ifdefined\\foo\n\\newcommand\\alpha@one{a}\n\\else\n\\newcommand\\alpha@one{b}\n\\fi\n", 0)
+    assert_duplicates("\\ifcase\\count@\n\\newcommand\\alpha@two{c}\n\\or\n\\newcommand\\alpha@two{d}\n\\else\n\\newcommand\\alpha@two{e}\n\\fi\n", 0)
+    assert_duplicates("\\newif\\ifmyflag\n\\ifmyflag\n\\newcommand\\alpha@three{f}\n\\else\n\\newcommand\\alpha@three{g}\n\\fi\n", 0)
+    assert_duplicates("\\iftrue\n\\ifdim\\count@>0pt\n\\newcommand\\alpha@four{h}\n\\else\n\\newcommand\\alpha@four{i}\n\\fi\n\\else\n\\newcommand\\alpha@four{j}\n\\fi\n", 0)
+    assert_duplicates("\\ifdefined\\a\n\\ifdefined\\b\n\\newcommand\\alpha@nested{x}\n\\else\n\\newcommand\\alpha@nested{y}\n\\fi\n\\fi\n", 0)
+    assert_duplicates("\\define@boolkey{example.sty}[gls]{acronym}[true]{}\n\\ifglsacronym\n\\newcommand\\alpha@bool{a}\n\\else\n\\newcommand\\alpha@bool{b}\n\\fi\n", 0)
+    assert_duplicates("\\SetupKeyvalOptions{family=demo, prefix=demo@}\n\\DeclareBoolOption[false]{enabled}\n\\ifdemo@enabled\n\\newcommand\\alpha@kv{a}\n\\else\n\\newcommand\\alpha@kv{b}\n\\fi\n", 0)
+    assert_duplicates("\\csname iftrue\\endcsname\n\\newcommand\\alpha@cs{a}\n\\else\n\\newcommand\\alpha@cs{b}\n\\fi\n", 0)
+    assert_duplicates("\\expandafter\\ifx\\csname foo\\endcsname\\relax\n\\newcommand\\alpha@ex{a}\n\\else\n\\newcommand\\alpha@ex{b}\n\\fi\n", 0)
+    assert_duplicates("\\ifcustomflag\n\\newcommand\\alpha@fallback{a}\n\\else\n\\newcommand\\alpha@fallback{b}\n\\fi\n", 0)
+}
+
+test "duplicate commands in same or unrelated branches still warn" {
+    assert_duplicates("\\ifdefined\\foo\n\\newcommand\\dup{a}\n\\newcommand\\dup{b}\n\\fi\n", 1)
+    assert_duplicates("\\ifdefined\\foo\n\\newcommand\\seq{a}\n\\fi\n\\ifdefined\\bar\n\\newcommand\\seq{b}\n\\fi\n", 1)
+    assert_duplicates("\\newcommand\\mix{a}\n\\ifdefined\\foo\n\\newcommand\\mix{b}\n\\else\n\\newcommand\\mix{c}\n\\fi\n", 2)
+    assert_duplicates("\\ifdefined\\a\n\\newcommand\\bad{a}\n\\else\n\\newcommand\\bad{b}\n\\fi\n\\fi\n", 1)
+}
+
+test "with suffix variants are distinct new commands" {
+    assert_duplicates("\\newcommand\\alpha{a}\n\\WithSuffix\\newcommand\\alpha*{b}\n\\WithSuffix\\newcommand\\alpha+{c}\n\\WithSuffix\\newcommand\\alpha!{d}\n", 0)
+    assert_duplicates("\\WithSuffix\\newcommand{\\alpha}*{a}\n\\WithSuffix\\newcommand{\\alpha}+{b}\n", 0)
+    assert_duplicates("\\WithSuffix\n\\newcommand\\alpha*{a}\n", 0)
+}
+
+test "duplicate with suffix variants and plain definitions still warn" {
+    assert_duplicates("\\newcommand\\alpha{a}\n\\WithSuffix\\newcommand\\alpha*{b}\n\\WithSuffix\\newcommand\\alpha*{c}\n", 1)
+    assert_duplicates("\\newcommand\\beta{a}\n\\newcommand\\beta{b}\n", 1)
+    assert_duplicates("\\newcommand\\beta{a}\n\\WithSuffix\\newcommand\\beta{b}\n", 1)
+}
+
+test "recovered raw conditional constructs suppress exclusive branches" {
+    assert_duplicates("\\loop\n\\ifnum\\count@<2\n\\newcommand\\alpha@loop{a}\n\\repeat\n\\ifdefined\\flag\n\\newcommand\\alpha@after{a}\n\\else\n\\newcommand\\alpha@after{b}\n\\fi\n", 0)
+    assert_duplicates("\\expandafter\\ifx\\csname foo bar\\endcsname\\iftrue\n\\newcommand\\alpha@cs{a}\n\\else\n\\newcommand\\alpha@cs{b}\n\\fi\n", 0)
+    assert_duplicates("\\newif{\\ifalphaflag}\n\\ifalphaflag\n\\newcommand\\alpha@newif{a}\n\\else\n\\newcommand\\alpha@newif{b}\n\\fi\n", 0)
+    assert_duplicates("\\tud@newif\\if@alpha@flag\n\\if@alpha@flag\n\\newcommand\\alpha@wrapper{a}\n\\else\n\\newcommand\\alpha@wrapper{b}\n\\fi\n", 0)
+    assert_duplicates("\\@ifdefinable\\ifalphaflag{\\newif\\ifalphaflag}\n\\ifalphaflag\n\\newcommand\\alpha@definable{a}\n\\else\n\\newcommand\\alpha@definable{b}\n\\fi\n", 0)
+    assert_duplicates("\\@boole@def\\@ifvoid#1{\\ifvoid#1}\n\\ifdefined\\flag\n\\newcommand\\alpha@template{a}\n\\else\n\\newcommand\\alpha@template{b}\n\\fi\n", 0)
+    assert_duplicates("\\ifundef{\\if@chapter}{\\newif\\if@chapter}{}\n\\if@chapter\n\\newcommand\\alpha@undef{a}\n\\else\n\\newcommand\\alpha@undef{b}\n\\fi\n", 0)
+    assert_duplicates("\\ifthenelse{\\equal{a}{b}\\or\\equal{c}{d}}{}{}\n\\ifdefined\\flag\n\\newcommand\\alpha@then{a}\n\\else\n\\newcommand\\alpha@then{b}\n\\fi\n", 0)
+}
+
+test "endinput terminated conditional branches are exclusive" {
+    assert_duplicates("\\ifdefined\\flag\n\\newcommand\\alpha@one{a}\n\\expandafter\\endinput\\fi\n\\newcommand\\alpha@one{b}\n", 0)
+    assert_duplicates("\\ifdefined\\flag\n\\newcommand\\alpha@two{a}\n\\expandafter\\expandafter\\expandafter\\endinput\\fi\n\\newcommand\\alpha@two{b}\n", 0)
+    assert_duplicates("\\ifdefined\\flag\n\\else\n\\newcommand\\alpha@three{a}\n\\relax\\expandafter\\endinput\\fi\n\\newcommand\\alpha@three{b}\n", 0)
+    assert_duplicates("\\ifdefined\\a\n\\newcommand\\alpha@four{a}\n\\expandafter\\endinput\\fi\n\\ifdefined\\b\n\\newcommand\\alpha@four{b}\n\\expandafter\\endinput\\fi\n\\newcommand\\alpha@four{c}\n", 0)
+}
+
+test "endinput conditionals keep real duplicate commands" {
+    assert_duplicates("\\ifdefined\\flag\n\\newcommand\\alpha@one{a}\n\\expandafter\\endinput\\fi\n\\newcommand\\alpha@one{b}\n\\newcommand\\alpha@one{c}\n", 1)
+    assert_duplicates("\\newcommand\\alpha@two{a}\n\\ifdefined\\flag\n\\newcommand\\alpha@two{b}\n\\expandafter\\endinput\\fi\n", 1)
+    assert_duplicates("\\ifdefined\\flag\n\\newcommand\\alpha@three{a}\n\\else\n\\newcommand\\alpha@three{b}\n\\expandafter\\endinput\\fi\n\\newcommand\\alpha@three{c}\n", 1)
+    assert_duplicates("\\ifdefined\\flag\n\\newcommand\\alpha@four{a}\n\\endinput\n\\newcommand\\alpha@four{b}\n\\fi\n", 1)
+    assert_duplicates("\\ifdefined\\flag\n\\ifdefined\\inner\n\\newcommand\\alpha@five{a}\n\\endinput\n\\fi\n\\newcommand\\alpha@five{b}\n\\fi\n", 1)
+    assert_duplicates("\\ifdefined\\flag\n\\newcommand\\alpha@six{a}\n\\let\\saved\\endinput\n\\fi\n\\newcommand\\alpha@six{b}\n", 1)
+    assert_duplicates("\\ifdefined\\flag\n\\newcommand\\alpha@seven{a}\n\\string\\endinput\n\\fi\n\\newcommand\\alpha@seven{b}\n", 1)
+    assert_duplicates("\\ifdefined\\flag\n\\newcommand\\alpha@eight{a}\n{\\endinput}\n\\fi\n\\newcommand\\alpha@eight{b}\n", 1)
+    assert_duplicates("\\ifdefined\\flag\n\\newcommand\\alpha@nine{a}\n\\endinput\n\\else\n\\newcommand\\alpha@nine{b}\n\\endinput\n\\fi\n\\newcommand\\alpha@nine{c}\n", 1)
+}
+
+test "include in release blocks suppress same module duplicate commands" {
+    assert_duplicates("\\IncludeInRelease{2025/06/01}{\\dup}{new}%\n\\newcommand{\\dup}{a}\n\\EndIncludeInRelease\n\\IncludeInRelease{0000/00/00}{\\dup}{old}%\n\\newcommand{\\dup}{b}\n\\EndIncludeInRelease\n", 0)
+    assert_duplicates("\\IncludeInRelease{2024/11/01}%\n                 {\\MakeLinkTarget}{Record}%\n\\NewDocumentCommand\\dup{}{a}\n\\EndIncludeInRelease\n\\IncludeInRelease{2022/06/01}%\n                 {\\MakeLinkTarget}{Record}%\n\\NewDocumentCommand\\dup{}{b}\n\\EndIncludeInRelease\n", 0)
+    assert_duplicates("\\IncludeInRelease{2021/11/15}{ltmeta}{new}\n\\newcommand\\alpha{a}\n\\EndIncludeInRelease\n\\IncludeInRelease{0000/00/00}{ltmeta}{old}\n\\newcommand\\alpha{b}\n\\EndIncludeInRelease\n", 0)
+}
+
+test "include in release blocks keep unrelated and repeated duplicates" {
+    assert_duplicates("\\IncludeInRelease{2025/06/01}{alpha}{new}\n\\newcommand\\dup{a}\n\\EndIncludeInRelease\n\\IncludeInRelease{2024/01/01}{beta}{old}\n\\newcommand\\dup{b}\n\\EndIncludeInRelease\n", 1)
+    assert_duplicates("\\IncludeInRelease{2025/06/01}{alpha}{new}\n\\newcommand\\dup{a}\n\\newcommand\\dup{b}\n\\EndIncludeInRelease\n", 1)
+    assert_duplicates("\\IncludeInRelease{2025/06/01}{\\foo#1}{new}\n\\newcommand\\dup{a}\n\\EndIncludeInRelease\n\\IncludeInRelease{2024/01/01}{\\foo#1}{old}\n\\newcommand\\dup{b}\n\\EndIncludeInRelease\n", 1)
+    assert_duplicates("\\newcommand\\dup{pre}\n\\IncludeInRelease{2025/06/01}{\\dup}{new}\n\\newcommand\\dup{a}\n\\EndIncludeInRelease\n", 1)
+}
+
+test "sequential value conditionals suppress distinct true branches" {
+    assert_duplicates("\\ifnum\\UL@ptsize=10\\relax\n\\newcommand*{\\UL@fonttitle}{a}\n\\fi\n\\ifnum\\UL@ptsize=11\\relax\n\\newcommand*{\\UL@fonttitle}{b}\n\\fi\n\\ifnum\\UL@ptsize=12\\relax\n\\newcommand*{\\UL@fonttitle}{c}\n\\fi\n", 0)
+    assert_duplicates("\\newcommand{\\ahl}{ahl}\n\\newcommand{\\algad}{algad}\n\\AtBeginDocument{\n\\ifx\\lsSeries\\ahl\n\\newcommand{\\lsSeriesTitle}{A}\n\\fi\n\\ifx\\lsSeries\\algad\n\\newcommand{\\lsSeriesTitle}{B}\n\\fi\n}\n", 0)
+    assert_duplicates("\\AtBeginDocument{\n\\def\\@test{french}%\n\\ifx\\languagename\\@test\n\\newcommand{\\slidename}{transparent}%\n\\fi\n\\def\\@test{english}%\n\\ifx\\languagename\\@test\n\\newcommand{\\slidename}{slide}%\n\\fi\n}\n", 0)
+    assert_duplicates("\\ifnum\\count@=-1\\relax\\newcommand\\dup{a}\\fi\n\\ifnum\\count@=0\\relax\\newcommand\\dup{b}\\fi\n\\ifnum\\count@=010\\relax\\newcommand\\dup{c}\\fi\n", 0)
+}
+
+test "sequential value conditionals keep uncertain or repeated definitions" {
+    assert_duplicates("\\ifnum\\count@=10\\relax\\newcommand\\dup{a}\\fi\n\\ifnum\\count@=010\\relax\\newcommand\\dup{b}\\fi\n", 1)
+    assert_duplicates("\\ifnum\\count@=10\\relax\\newcommand\\dup{a}\\else\\newcommand\\dup{b}\\fi\n\\ifnum\\count@=11\\relax\\newcommand\\dup{c}\\fi\n", 1)
+    assert_duplicates("\\newcommand{\\one}{same}\n\\newcommand{\\two}{same}\n\\ifx\\subject\\one\\newcommand\\dup{a}\\fi\n\\ifx\\subject\\two\\newcommand\\dup{b}\\fi\n", 1)
+    assert_duplicates("\\ifx\\subject\\one\\newcommand\\dup{a}\\fi\n\\ifx\\subject\\two\\newcommand\\dup{b}\\fi\n", 1)
+    assert_duplicates("\\def\\one{a}\n\\def\\two{\\relax}\n\\ifx\\subject\\one\\newcommand\\dup{a}\\fi\n\\ifx\\subject\\two\\newcommand\\dup{b}\\fi\n", 1)
+    assert_duplicates("\\newcommand{\\one}{a}\n\\newcommand{\\two}{b}\n\\ifx\\subject\\one\\newcommand\\dup{a}\\fi\n\\relax\n\\ifx\\subject\\two\\newcommand\\dup{b}\\fi\n", 1)
+    assert_duplicates("\\ifnum\\count@=10\\relax\\newcommand\\dup{a}\\fi\n\\def\\count@{20}\n\\ifnum\\count@=20\\relax\\newcommand\\dup{b}\\fi\n", 1)
+    assert_duplicates("\\ifnum\\count@=10\\relax\\def\\count@{11}\\newcommand\\dup{a}\\fi\n\\ifnum\\count@=11\\relax\\newcommand\\dup{b}\\fi\n", 1)
+    assert_duplicates("\\def\\probe{a}\\ifx\\subject\\probe\\newcommand\\dup{a}\\fi\n\\def\\probe{x\\relax}\n\\ifx\\subject\\probe\\newcommand\\dup{b}\\fi\n", 1)
+    assert_duplicates("\\ifnum\\count@<10\\relax\\newcommand\\dup{a}\\fi\n\\ifnum\\count@<11\\relax\\newcommand\\dup{b}\\fi\n", 1)
+    assert_duplicates("\\newcommand{\\one}{a}\n\\newcommand{\\two}{b}\n\\ifx\\subject\\one\\newcommand\\dup{a}\\fi\n\\ifx\\other\\two\\newcommand\\dup{b}\\fi\n", 1)
+}
+
+test "macro body conditional branches suppress duplicate commands" {
+    assert_duplicates("\\newenvironment{figures}[2][b]{\\ifdim#2pt>1pt\\newcommand{\\space}{a}\\else\\newcommand{\\space}[1]{#1}\\fi}{}\n", 0)
+    assert_duplicates("\\newcommand{\\examperiod}[1]{\\ifnum\\the\\month>8 \\newcommand{\\examYear}{a}\\else\\newcommand{\\examYear}{b}\\fi}\n", 0)
+    assert_duplicates("\\newif\\ifcustomflag\n\\newcommand{\\wrap}{\\ifcustomflag\\newcommand\\dup{a}\\else\\newcommand\\dup{b}\\fi}\n", 0)
+    assert_duplicates("\\newcommand{\\wrap}{\\ifcase\\value{section}\\or\\newcommand\\dup{a}\\or\\newcommand\\dup{b}\\else\\newcommand\\dup{c}\\fi}\n", 0)
+}
+
+test "macro body conditionals keep uncertain repeated definitions" {
+    assert_duplicates("\\newcommand{\\wrap}{\\ifdefined\\flag\\newcommand\\dup{a}\\newcommand\\dup{b}\\else\\newcommand\\dup{c}\\fi}\n", 1)
+    assert_duplicates("\\newcommand{\\wrap}{\\ifdefined\\flag\\newcommand\\dup{a}\\else\\newcommand\\dup{b}}\n", 1)
+    assert_duplicates("\\newcommand{\\wrap}{\\ifdefined\\flag\\newcommand\\dup{a}\\fi\\ifdefined\\other\\newcommand\\dup{b}\\fi}\n", 1)
+    assert_duplicates("\\newcommand{\\wrap}{\\ifcustomflag\\newcommand\\dup{a}\\else\\newcommand\\dup{b}\\fi}\n", 1)
+    assert_duplicates("\\newcommand{\\wrap}{\\ifdefined\\flag\\newcommand\\dup{a}\\fi\\newcommand\\dup{b}}\n", 1)
+}
+
+test "unconditional top level endinput suppresses later duplicate commands" {
+    assert_duplicates("\\newcommand\\dup{a}\n\\endinput\n\\newcommand\\dup{b}\n", 0)
+    assert_duplicates("\\newcommand\\dup{a}\r\n\\endinput\r\n\\newcommand\\dup{b}\r\n", 0)
+    assert_duplicates("\\newcommand\\dup{a}\n\\endinput\n\\newcommand\\dup{b}\n\\newcommand\\dup{c}\n", 0)
+    assert_duplicates("\\newcommand\\dup{a}\n\\endinput % stop\n\\newcommand\\dup{b}\n", 0)
+}
+
+test "endinput keeps same line and non top level duplicate commands" {
+    assert_duplicates("\\newcommand\\dup{a}\n\\endinput \\newcommand\\dup{b}\n", 1)
+    assert_duplicates("\\newcommand\\dup{a}\n\\newcommand\\dup{b}\n\\endinput\n", 1)
+    assert_duplicates("\\newcommand\\wrap{\\endinput}\n\\newcommand\\dup{a}\n\\newcommand\\dup{b}\n", 1)
+    assert_duplicates("{\\endinput}\n\\newcommand\\dup{a}\n\\newcommand\\dup{b}\n", 1)
+    assert_duplicates("\\let\\saved\\endinput\n\\newcommand\\dup{a}\n\\newcommand\\dup{b}\n", 1)
+    assert_duplicates("\\string\\endinput\n\\newcommand\\dup{a}\n\\newcommand\\dup{b}\n", 1)
+    assert_duplicates("\\expandafter\\endinput\n\\newcommand\\dup{a}\n\\newcommand\\dup{b}\n", 1)
+}
+
+test "local conditional declarations suppress exclusive branches" {
+    assert_duplicates("\\let\\ettl@ifdefined\\ifdefined\n\\ettl@ifdefined\\pdfmatch\n\\newcommand\\ifOneChar{a}\n\\else\n\\newcommand\\ifOneChar{b}\n\\fi\n", 0)
+    assert_duplicates("\\def\\ifcaptionlabel{\\if@tempswa}\n\\ifcaptionlabel\n\\newcommand\\dup{a}\n\\else\n\\newcommand\\dup{b}\n\\fi\n", 0)
+    assert_duplicates("\\newcommand*\\ifcaptionwidth{\\ifdim\\captionwidth>\\z@}\n\\ifcaptionwidth\n\\newcommand\\dup{a}\n\\else\n\\newcommand\\dup{b}\n\\fi\n", 0)
+    assert_duplicates("\\newif\\ifrecthy@versiongreater\n\\cs_new_protected:Npn \\ifRecthyVersionGreater #1 #2 {\n  \\ifnum #1 > #2\\relax\n    \\recthy@versiongreatertrue\n  \\else\n    \\recthy@versiongreaterfalse\n  \\fi\n  \\ifrecthy@versiongreater\n}\n\\ifRecthyVersionGreater{4}{0}\n\\newcommand\\dup{a}\n\\else\n\\newcommand\\dup{b}\n\\fi\n", 0)
+    assert_duplicates("\\FamilyBoolKey{MUC}{headline}{MUC@headline}\n\\ifMUC@headline\n\\newcommand\\dup{a}\n\\else\n\\newcommand\\dup{b}\n\\fi\n", 0)
+    assert_duplicates("\\newcommand{\\ifnotdefaultstatus}[3]{\\ifglsentryexists{#1}{#2}{#3}}\n\\newcommand\\dup{a}\n\\newcommand\\dup{b}\n", 1)
+}
+
+test "conditional recovery keeps template operands out of branch structure" {
+    assert_duplicates("\\lst@Key{wide}f[t]{\\lstKV@SetIf{#1}\\if@SX@wide}\n\\ifdefined\\flag\n\\newcommand\\dup{a}\n\\else\n\\newcommand\\dup{b}\n\\fi\n", 0)
+    assert_duplicates("\\ifpdftex{}{%\n  \\ClassError{x}{y}{z}%\n}\n\\newif\\ifflag\n\\ifflag\n\\newcommand\\dup{a}\n\\else\n\\newcommand\\dup{b}\n\\fi\n", 0)
+    assert_duplicates("\\newif\\ifflag\n\\ifflag\n\\newcommand\\dup{a}\n\\else\n\\newcommand\\dup{b}\n\\fi\n\\foo{\\iftensor@bold\\else x\\fi}\n\\ifoot[head]{body}\n", 0)
+    assert_duplicates("\\ifdefined\\outer\n  \\ifdefined\\inner\n    \\newcommand\\dup{a}\n  \\else\n    \\newcommand\\dup{b}\n  \\csname fi\\endcsname\n  \\csname iffalse\\relax\\endcsname\n  \\fi\n\\fi\n", 0)
+    assert_duplicates("\\lst@Key{wide}f[t]{\\lstKV@SetIf{#1}\\if@SX@wide}\n\\newcommand\\same{a}\n\\newcommand\\same{b}\n", 1)
+}
+
+test "computed definition parameters and expl3 declarations keep symbols visible" {
+    assert_duplicates("\\long\\csdef{helper}#1\\fi#2{\\fi#1}\n\\ifdefined\\flag\n\\newcommand\\dup{a}\n\\else\n\\newcommand\\dup{b}\n\\fi\n", 0)
+    assert_duplicates("\\SetupKeyvalOptions{family=demo,prefix=demo@}\n\\DeclareBoolOption{flag}\n\\ifdemo@flag\n\\tl_new:N \\g_demo_formatted_tl\n\\NewDocumentCommand\\SetAuthors{m}{a}\n\\else\n\\NewDocumentCommand\\SetAuthors{m}{b}\n\\fi\n", 0)
+    assert_duplicates("\\cs_new_eq:NN \\alias\\original\n\\newcommand\\same{a}\n\\newcommand\\same{b}\n", 1)
+}
+
+test "forward references keep the first label across duplicates and verbatim" {
+    let source = "\\cref{ β ,missing,β }\\label{ β }\\label{β}\\label{ β }\n\\verb|\\ref{missing}|\\begin{verbatim}\\label{missing}\\end{verbatim}\\ref{β}"
+    let tree = parse(r"\label{missing}\ref{missing}")
+    tree.reparse(source)
+    let first = source.find(r"β }\label{β}") ?? 0
+    let references: u64 = 0
+    for symbol in tree.symbols {
+        if symbol.kind != .LabelReference { continue }
+        if references == 1 { assert symbol.target.is_none() }
+        else { assert tree.symbols[symbol.target ?? 0].span.start == first }
+        references += 1
+    }
+    assert references == 4 && tree.diagnostics.len() == 3
+    for i in 0..3 {
+        let d: view latech.core.lint.Diagnostic = tree.diagnostics[i]
+        assert d.severity == .Warning
+        if i == 0 { assert d.code == "L0011" && text(source, d.span) == "missing" }
+        else { assert d.code == "L0010" && text(source, d.span) == "β" }
+    }
+}
+
+test "let values see the previous binding and do not execute as commands" {
+    let source = "\\def\\x{a}\\let\\x=\\x\\verb|\\let\\x=\\wrong|\\x\n\\let\\c=\\catcode\\let\\b=\\begin\\let\\l=\\label{not-a-label}\n\\expandafter\\let\\csname alias-1\\endcsname=\\x\n\\csname alias-1\\endcsname"
+    let tree = parse(source)
+    assert tree.diagnostics.is_empty()
+    let expected = [source.find("\\x")?, source.find("\\x=")?, source.find("\\x=")?, source.find("alias-1")?]
+    let i: u64 = 0
+    for symbol in tree.symbols {
+        assert symbol.kind != .LabelDefinition
+        if symbol.kind != .MacroReference || !(symbol.name is "\\x" | "\\alias-1") { continue }
+        assert symbol.target.is_some() && tree.symbols[symbol.target ?? 0].span.start == expected[i]
+        i += 1
+    }
+    assert i == expected.len()
+}
+
+test "macro scope respects fallbacks local overrides and global definitions" {
+    let source = r"\def\x{a}\providecommand{\x}{b}{\def\x{c}\x}\x{\gdef\x{d}}\x"
+    let tree = parse(source)
+    let expected = [source.find("\\x{c}")?, source.find("\\x{a}")?, source.find("\\x{d}")?]
+    let i: u64 = 0
+    for symbol in tree.symbols {
+        if symbol.kind == .MacroReference && symbol.name == "\\x" {
+            assert symbol.target.is_some() && tree.symbols[symbol.target ?? 0].span.start == expected[i]
+            i += 1
+        }
+    }
+    assert i == expected.len()
+}
