@@ -1,0 +1,81 @@
+namespace latech.host.biblatex
+
+priv const BCF: str = """
+<?xml version="1.0" encoding="UTF-8"?>
+<bcf:controlfile version="3.11" bltxversion="3.21">
+  <bcf:datamodel>
+    <bcf:entrytypes><bcf:entrytype>book</bcf:entrytype></bcf:entrytypes>
+    <bcf:fields><bcf:field fieldtype="field" datatype="literal">title</bcf:field></bcf:fields>
+  </bcf:datamodel>
+  <bcf:bibdata section="0">
+    <bcf:datasource type="file" datatype="bibtex" glob="false">references.data</bcf:datasource>
+  </bcf:bibdata>
+  <bcf:section number="0"><bcf:citekey order="1" intorder="1">A</bcf:citekey></bcf:section>
+  <bcf:sortingtemplate name="nty"><bcf:sort order="1"><bcf:sortitem order="1">title</bcf:sortitem></bcf:sort></bcf:sortingtemplate>
+</bcf:controlfile>
+"""
+priv const DATABASE: str = "@book{A,title={A real title}}"
+
+test "BibLaTeX selects exact names, protects disk inputs and retains a successful BBL when a datasource disappears" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-biber")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let control = tmp.join("main.bcf")?
+        let db = tmp.join("references.data")?
+        let log = tmp.join("main.blg")?
+        let output = tmp.join("other.bbl")?
+        std.sys.write_text(control, BCF)?
+        std.sys.write_text(db, DATABASE)?
+        std.sys.write_text(tmp.join("references.data.bib")?, "@book{A,title={wrong}}")?
+        let job = FileJob { control: control.clone(), output: output.clone() }
+        let published = write_bibliography(job)?
+        assert published.status == .Success && published.wrote_output
+        let first = std.sys.Fs.read_text(output)?
+        assert first.contains(r"\entry{A}{book}") && first.contains("A real title")
+        assert std.sys.Fs.read(log)? == published.log
+        let conflict = try {
+            let _ = write_bibliography(FileJob { control: control.clone(), output: db.clone() })?
+            false
+        } catch { latech.core.project.InputError { .. } => true, latech.host.PublicationError { .. } => false }
+        assert conflict && std.sys.Fs.read_text(db)? == DATABASE && std.sys.Fs.read(log)? == published.log
+        std.sys.Fs.remove(db)?
+        let failed = write_bibliography(job)?
+        assert failed.status == .BibliographyError && !failed.wrote_output
+        assert std.sys.Fs.read_text(output)? == first && std.sys.Fs.read(log)? == failed.log && std.sys.Fs.read_text(log)?.contains("ERROR")
+    }
+}
+
+test "Biber detects staged controls within 4096 bytes and reads private previous outputs" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-biber")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let control = tmp.join("main.bcf")?
+        let db = tmp.join("references.data")?
+        let files = latech.host.LocalFiles.new(tmp.path())
+        std.sys.write_text(control, BCF)?
+        assert !biber_requested(control, files)
+        let marker = "<bcf:controlfile"
+        files.overlay(control, std.text.concat(" ".repeat(4097 - marker.len()), marker))?
+        assert !biber_requested(control, files)
+        files.overlay(control, std.text.concat(" ".repeat(4096 - marker.len()), marker))?
+        assert biber_requested(control, files)
+        files.overlay(control, BCF)?
+        let lookup = latech.host.bibtex.BibliographyLookup.new([], [])?
+        let generated = latech.core.source.GeneratedFile { path: db.clone(), text: DATABASE, origin: latech.core.source.SourceMap.new().main_origin() }
+        let normal = files.for_pass([generated.clone()])?
+        assert prepare_biblatex(control, lookup, normal)?.bbl.is_none()
+        files.keep_intermediates_in_memory()
+        let private_pass = files.for_pass([generated])?
+        let names: Vec<str> = []
+        let prepared = prepare_biblatex_observed(control, lookup, private_pass) { name, _, _ =>
+            names.push(name.clone())
+            .Ok(())
+        }?
+        assert prepared.status == .Success && prepared.inputs.is_empty() && prepared.bbl.is_some()
+        assert names.len() == 2 && names[0] == "main.bcf" && names[1] == "references.data"
+        let refused = prepare_biblatex_observed(control, lookup, private_pass) { name, _, _ =>
+            if name == "references.data" { .Err(latech.core.project.InputError { message: "recording rejected" }) } else { .Ok(()) }
+        }?
+        assert refused.bbl.is_none() && std.text.from_utf8_lossy(refused.log).contains("recording rejected")
+    }
+}

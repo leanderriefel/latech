@@ -1,0 +1,82 @@
+namespace latech.host.biblatex
+
+pub struct FileJob {
+    pub control: str
+    pub output: str
+    pub include_directories: Vec<str> = []
+    pub texmf_trees: Vec<str> = []
+}
+
+pub fn biber_requested(control: str, overlays: latech.host.LocalFiles) -> bool {
+    let .Some(path) = overlays.overlay_path(control) else { return false }
+    let .Some(text) = overlays.overlay_text(path) else { return false }
+    let bytes = text.as_bytes()
+    let end = std.num.min(bytes.len(), 4096)
+    bytes.find(0, end, "<bcf:controlfile") < end
+}
+
+priv fn open_datasource(root: str, lookup: latech.host.bibtex.BibliographyLookup, overlays: Option<view latech.host.LocalFiles>,
+    reference: latech.core.bibtex.Reference, limit: u64, mut inputs: Set<str>) -> Result<latech.core.bibtex.InputFile, latech.core.bibtex.ResolveError>
+    needs { std.sys.Fs } {
+    let source = latech.core.bibtex.DatabaseName.Explicit(reference.name.clone())
+    let selected = lookup.resolve_database(root, source, overlays) catch {
+        latech.core.project.InputError { message } => return .Err(latech.core.bibtex.ResolveError { message, host: true })
+    }
+    let .Some(path) = selected else {
+        let name = std.text.from_utf8_lossy(reference.name)
+        return .Err(latech.core.bibtex.ResolveError { message: "BibTeX data source \"$name\" was not found" })
+    }
+    let file = latech.host.bibtex.read_input(path, reference.name, .Database, limit, overlays, mut inputs) catch {
+        latech.core.project.InputError { message } => return .Err(latech.core.bibtex.ResolveError { message, host: true })
+    }
+    if file.bytes.len() > limit && inputs.contains(path) {
+        return .Err(latech.core.bibtex.ResolveError { message: "$path exceeds its input limit", host: true })
+    }
+    .Ok(file)
+}
+
+priv fn prepare(control: str, name: str, lookup: latech.host.bibtex.BibliographyLookup, overlays: Option<view latech.host.LocalFiles>,
+    observe: (str, str, [u8]) -> Result<(), latech.core.project.InputError>) -> latech.host.bibtex.PreparedBibliography
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let path = std.path.resolve(control) catch {
+        std.sys.IoError { kind, .. } => fail latech.core.project.InputError { message: "cannot resolve $control: $kind" }
+    }
+    let root = std.path.parent_in(std.path.host_flavor(), path) ?? fail latech.core.project.InputError { message: "BCF path has no parent directory" }
+    let inputs = lookup.index_paths()
+    let main = latech.host.bibtex.read_input(path, name, .Aux, latech.core.biblatex.MAX_BCF_BYTES, overlays, mut inputs)?
+    if main.bytes.len() > latech.core.biblatex.MAX_BCF_BYTES {
+        fail latech.core.project.InputError { message: "$path exceeds its input limit" }
+    }
+    if observe(name, main.path, main.bytes) is .Err(error) { fail error }
+    let job = latech.core.biblatex.prepare_job(main) { reference, limit =>
+        let result = open_datasource(root, lookup, overlays, reference, limit, mut inputs)
+        if result is .Ok(file) {
+            let requested = std.text.from_utf8_lossy(file.name())
+            if observe(requested, file.path, file.bytes) is .Err(error) {
+                return .Err(latech.core.bibtex.ResolveError { message: error.message, host: true })
+            }
+        }
+        result
+    }
+    latech.host.bibtex.PreparedBibliography { bbl: job.bbl, log: job.log, diagnostics: job.diagnostics,
+        messages: job.messages, status: job.status, inputs }
+}
+
+pub fn prepare_biblatex_observed(control: str, lookup: latech.host.bibtex.BibliographyLookup, overlays: latech.host.LocalFiles,
+    observe: (str, str, [u8]) -> Result<(), latech.core.project.InputError>) -> latech.host.bibtex.PreparedBibliography
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let name = std.path.file_name_in(std.path.host_flavor(), control) ?? fail latech.core.project.InputError { message: "BCF path has no filename" }
+    prepare(control, name, lookup, .Some(overlays), observe)?
+}
+
+pub fn prepare_biblatex(control: str, lookup: latech.host.bibtex.BibliographyLookup, overlays: latech.host.LocalFiles)
+    -> latech.host.bibtex.PreparedBibliography needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    prepare_biblatex_observed(control, lookup, overlays) { _, _, _ => .Ok(()) }?
+}
+
+pub fn write_bibliography(job: FileJob) -> latech.host.bibtex.Publication
+    needs { std.sys.Fs } fails { latech.core.project.InputError, latech.host.PublicationError } {
+    let lookup = latech.host.bibtex.BibliographyLookup.new(job.include_directories, job.texmf_trees)?
+    let result = prepare(job.control, job.control, lookup, .None) { _, _, _ => .Ok(()) }?
+    latech.host.bibtex.publish_bibliography(move result, job.output, job.control)?
+}
