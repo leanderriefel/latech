@@ -1,0 +1,49 @@
+namespace latech.pdf.truetype
+
+priv fn find_table(bytes: [u8], tag: str) -> u64 fails { NotFound } {
+    for i in 0..bytes.load_u16_be(4).to_u64() {
+        let at = 12 + i * 16
+        if bytes[at..at + 4].eq(tag) { return bytes.load_u32_be(at + 8).to_u64() }
+    }
+    fail NotFound {}
+}
+
+test "Libertinus subset remaps composite glyphs, preserves advances and fixes checksums" {
+    let f = latech.core.font.Font.bundled()?
+    let .Some(a) = f.glyph('A') else { fail NotFound {} }
+    let .Some(accent) = f.glyph('é') else { fail NotFound {} }
+    let program = Program.for_document(f, [accent.id, a.id, a.id])?
+    let d = program.data.view_of()
+    assert d.len() < f.data().len() / 4
+    assert program.name.ends_with("+LibertinusSerif-Regular")
+    assert checksum(d) == 0xb1b0afba
+    let count = d.load_u16_be(find_table(d, "maxp")? + 4)
+    assert count >= 3 && count < f.glyph_count()
+    assert program.glyph_id(0) is .Some(0)
+    let .Some(gid) = program.glyph_id(a.id) else { fail NotFound {} }
+    assert d.load_u16_be(find_table(d, "hmtx")? + gid.to_u64() * 4) == 695
+    let loca = find_table(d, "loca")?
+    let glyf = find_table(d, "glyf")?
+    assert d.load_u16_be(find_table(d, "head")? + 50) == 0
+    for i in 0..count.to_u64() {
+        let start = glyf + d.load_u16_be(loca + 2 * i).to_u64() * 2
+        let end = glyf + d.load_u16_be(loca + 2 * i + 2).to_u64() * 2
+        let children: Vec<u16> = []
+        assert components(d[start..end], { _, child => children.push(child) }) is .Some(_)
+        for child in children { assert child < count }
+    }
+    let again = Program.for_document(f, [a.id, accent.id])?
+    assert again.data.view_of().eq(d)
+}
+
+test "a no-subsetting license preserves the complete original program and GIDs" {
+    let bytes = latech.core.bundled_font.bytes()?
+    let offset = find_table(bytes, "OS/2")?
+    bytes.put_u16_be(offset + 8, 0x100)
+    let f = latech.core.font.Font.from_bytes(move bytes)?
+    let .Some(a) = f.glyph('A') else { fail NotFound {} }
+    let p = Program.for_document(f, [a.id])?
+    assert p.data.view_of().eq(f.data()) && p.name == f.postscript_name()
+    assert p.glyph_id(a.id) is .Some(id) && id == a.id
+    assert (try Program.for_document(f, [f.glyph_count()])) is .Err(_)
+}

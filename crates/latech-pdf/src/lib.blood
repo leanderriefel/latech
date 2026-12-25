@@ -173,7 +173,7 @@ pub fn Pdf.extend_object(mut doc: Pdf, number: u32, entries: [u8]) fails { Error
 
 // FNV-1a 128 uses the multiplier 2^88 + 315 and little-endian output.
 @overflow(wrap)
-priv fn file_identifier(data: [u8]) -> [u8; 16] {
+pub fn file_identifier(data: [u8]) -> [u8; 16] {
     let low: u64 = 0x62b821756295c58d
     let high: u64 = 0x6c62272e07bb0142
     for byte in data {
