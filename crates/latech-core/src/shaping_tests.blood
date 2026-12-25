@@ -1,0 +1,44 @@
+namespace latech.core.shaping
+
+test "Libertinus GPOS pair kerning matches the archived HarfBuzz vectors" {
+    let f = latech.core.font.Font.bundled()?
+    let cases: Vec<(str, Vec<i64>)> = [
+        ("AV", [583, 652]), ("To", [534, 504]), ("Wa", [891, 457]), ("Yo", [504, 504]),
+        ("LT", [528, 597]), ("VA", [540, 695]), ("AW", [583, 951]), ("AVAV", [583, 540, 583, 652]),
+        ("A V", [695, 250, 652]), ("То", [562, 504]), ("ΑΥ", [635, 575]), ("WAVE", [839, 583, 652, 557]),
+        ("fi", [310, 271]), ("fl", [350, 264]), ("ff", [310, 310]), ("ffi", [310, 310, 271]), ("ffl", [310, 350, 264])
+    ]
+    for (text, expected) in cases {
+        let run = f.shape_text(text)?
+        assert run.glyphs.len() == expected.len()
+        let width: i64 = 0
+        for i in 0..expected.len() {
+            assert run.glyphs[i].advance == expected[i]
+            width += expected[i]
+        }
+        assert run.width == width
+    }
+    assert f.shape_text("AV")?.adjusted
+    assert !f.shape_text("A V")?.adjusted
+}
+
+test "GPOS mark anchors retain original UTF-8 ranges and design-unit coordinates" {
+    let f = latech.core.font.Font.bundled()?
+    let cases: Vec<(str, i64, i64, i64)> = [
+        ("q́", 503, -74, -37), ("q̈", 503, -55, 0), ("Q́", 702, -163, 168),
+        ("x̣", 490, -50, 3), ("g̣", 500, -55, -206)
+    ]
+    for (text, width, x, y) in cases {
+        let run = f.shape_text(text)?
+        assert run.width == width
+        assert run.glyphs.len() == 2
+        let mark = run.glyphs[1]
+        assert mark.x_offset == x
+        assert mark.y_offset == y
+        assert mark.byte_start == 1 && mark.byte_len == 2
+        assert mark.advance == 0
+    }
+    let stacked = f.shape_text("q̈̀")?
+    assert stacked.glyphs[2].x_offset == -123
+    assert stacked.glyphs[2].y_offset == 116
+}
