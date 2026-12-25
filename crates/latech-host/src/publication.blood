@@ -1,0 +1,217 @@
+namespace latech.host
+
+@derive(Copy)
+priv enum Batch { Primary, Document(u64), Initialization(u64), Additional(u64) }
+
+priv struct Protection {
+    path: str
+    id: Option<std.sys.FileId>
+    document: bool
+    initialization: bool
+}
+
+pub struct BuildInputs {
+    priv intermediate_root: Option<str> = .None
+    priv managed: Set<str> = []
+    priv previous: Set<str> = []
+    priv inputs: Vec<Protection> = []
+}
+
+@derive(Copy)
+pub struct Initialization {
+    pub map: view latech.core.source.SourceMap
+    pub first_output: u64
+}
+
+pub fn BuildInputs.new(files: LocalFiles, feedback: Option<str>) -> BuildInputs {
+    let managed = files.managed.clone()
+    if feedback is .Some(path) { let _ = managed.insert(path.clone()) }
+    BuildInputs { intermediate_root: files.intermediate_root.clone(), managed, previous: files.previous.clone() }
+}
+
+pub fn BuildInputs.start_pass(mut history: BuildInputs, files: LocalFiles) {
+    history.previous = if history.intermediate_root.is_some() && history.intermediate_root == files.intermediate_root {
+        files.previous.clone()
+    } else { [] }
+}
+
+priv fn manages(history: BuildInputs, path: str) -> bool {
+    chapter_aux(history.intermediate_root, path) || contains_path(history.managed, path) || contains_path(history.previous, path)
+}
+
+priv fn remember(mut history: BuildInputs, input: str, document: bool, initialization: bool)
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let path = identity(input)?
+    let id = existing_id(path)?
+    for prior in mut history.inputs {
+        if same_identity(prior.path, path) && prior.id == id {
+            prior.document = prior.document && document
+            prior.initialization = prior.initialization && (initialization || document)
+            return
+        }
+    }
+    history.inputs.push(Protection { path, id, document, initialization: initialization || document })
+}
+
+pub fn BuildInputs.protect(mut history: BuildInputs, path: str) needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    remember(mut history, path, false, false)?
+}
+
+priv fn protect_dependencies(mut history: BuildInputs, map: latech.core.source.SourceMap, initialization: Option<Initialization>)
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    for i in 0..map.sources.len() {
+        let path: view str = map.sources[i].path
+        if path.starts_with("latech:") || (i > map.main_source && map.generated_sources.contains(i)) { continue }
+        let document = i > map.main_source &&
+            (map.stream_sources.contains(i) || map.managed_sources.contains(i) || manages(history, path))
+        let init = initialization is .Some(phase) && i > phase.map.main_source && i < map.main_source &&
+            (phase.map.stream_sources.contains(i) || phase.map.generated_sources.contains(i) || phase.map.managed_sources.contains(i))
+        remember(mut history, path.to_owned(), document, init)?
+    }
+    for i in 0..map.binary_sources.len() {
+        let path: view str = map.binary_sources[i].path
+        if path.starts_with("latech:") { continue }
+        let managed = map.is_managed_binary_source(i) || (i >= map.binary_main && map.is_binary_query(i) && manages(history, path))
+        let init = initialization is .Some(phase) && i >= phase.map.binary_main && i < map.binary_main && managed
+        remember(mut history, path.to_owned(), i >= map.binary_main && managed, init)?
+    }
+}
+
+priv struct Binding {
+    target: Destination
+    batch: Batch
+}
+
+pub struct ValidatedOutputs {
+    priv entries: Vec<Binding> = []
+    priv generated: u64
+    priv has_primary: bool
+    priv additional: Vec<latech.core.project.InputSnapshot> = []
+}
+
+priv fn bind(mut outputs: ValidatedOutputs, history: BuildInputs, path: str, batch: Batch)
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let target = destination(path)?
+    let id = original_id(target)
+    for input in history.inputs {
+        let allowed = match batch {
+            .Primary => false
+            .Document(_) | .Additional(_) => input.document
+            .Initialization(_) => input.initialization
+        }
+        let named = same_identity(input.path, target.path)
+        if (named && !allowed) || (!named && id.is_some() && id == input.id) {
+            let kind = if batch is .Primary { "primary" } else { "generated" }
+            fail input_error("$kind output path refers to an input dependency: $path")
+        }
+    }
+    for entry in outputs.entries {
+        if same_identity(entry.target.path, target.path) || (id.is_some() && id == original_id(entry.target)) {
+            fail input_error("output destinations collide: $path")
+        }
+    }
+    outputs.entries.push(Binding { target, batch })
+}
+
+priv fn validate_batches(mut history: BuildInputs, map: latech.core.source.SourceMap, primary: Option<str>,
+    initialization: Option<Initialization>, additional: [latech.core.project.InputSnapshot]) -> ValidatedOutputs
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    protect_dependencies(mut history, map, initialization)?
+    let outputs = ValidatedOutputs { generated: map.generated_files.len(), has_primary: primary.is_some(), additional: additional.to_vec() }
+    if primary is .Some(path) { bind(mut outputs, history, path, .Primary)? }
+    for i in 0..map.generated_files.len() {
+        let batch: Batch = if initialization is .Some(phase) && i >= phase.first_output { .Initialization(i) } else { .Document(i) }
+        bind(mut outputs, history, map.generated_files[i].path, batch)?
+    }
+    for i in 0..additional.len() { bind(mut outputs, history, additional[i].path, .Additional(i))? }
+    if history.intermediate_root.is_some() {
+        outputs.entries.retain { item => item.batch is .Primary | .Additional(_) }
+    }
+    outputs
+}
+
+pub fn validate_outputs(map: latech.core.source.SourceMap, primary: Option<str>) -> ValidatedOutputs
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let history = BuildInputs {}
+    validate_batches(mut history, map, primary, .None, [])?
+}
+
+pub fn validate_outputs_with_initialization(map: latech.core.source.SourceMap, primary: Option<str>, initialization: latech.core.source.SourceMap,
+    first_initialization_output: u64) -> ValidatedOutputs needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let history = BuildInputs {}
+    let phase = Initialization { map: initialization, first_output: first_initialization_output }
+    validate_batches(mut history, map, primary, .Some(phase), [])?
+}
+
+pub fn BuildInputs.validate_pass(mut history: BuildInputs, map: latech.core.source.SourceMap, primary: str,
+    initialization: Option<Initialization>, additional: [latech.core.project.InputSnapshot]) -> ValidatedOutputs
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    validate_batches(mut history, map, .Some(primary.clone()), initialization, additional)?
+}
+
+@derive(Copy)
+pub enum PrimaryOutput { First([u8]), Last([u8]) }
+
+@derive(Show)
+pub struct PublicationError {
+    pub operation: str
+    pub path: Option<str> = .None
+    pub message: str
+    pub rolled_back: bool = false
+    pub recovery_issues: Vec<str> = []
+}
+
+priv fn invalid_payload() -> PublicationError {
+    PublicationError { operation: "bind output payloads", message: "destinations differ from the validated output set" }
+}
+
+priv fn payload(binding: Binding, map: latech.core.source.SourceMap, primary: Option<PrimaryOutput>, additional: [latech.core.project.InputSnapshot])
+    -> [u8] from { map, primary, additional } fails { PublicationError } {
+    match binding.batch {
+        .Primary => match primary {
+            .Some(.First(bytes)) | .Some(.Last(bytes)) => bytes
+            .None => fail invalid_payload()
+        }
+        .Document(i) | .Initialization(i) => {
+            if map.generated_files[i].path != binding.target.requested { fail invalid_payload() }
+            map.generated_files[i].text
+        }
+        .Additional(i) => {
+            if additional[i].path != binding.target.requested { fail invalid_payload() }
+            additional[i].text.as_bytes()
+        }
+    }
+}
+
+pub fn ValidatedOutputs.publish(outputs: ValidatedOutputs, map: latech.core.source.SourceMap, primary: Option<PrimaryOutput>)
+    -> Vec<str> needs { std.sys.Fs } fails { PublicationError } {
+    if outputs.generated != map.generated_files.len() || primary.is_some() != outputs.has_primary { fail invalid_payload() }
+    let entries: Vec<Payload> = []
+    let n = outputs.entries.len()
+    for i in 0..n {
+        let index = if primary is .Some(.Last(_)) { (i + 1) % n } else { i }
+        let binding: view Binding = outputs.entries[index]
+        let bytes = payload(binding, map, primary, outputs.additional)?
+        entries.push(Payload { destination: binding.target.clone(), bytes })
+    }
+    publish(entries)?
+}
+
+pub struct ByteOutput {
+    pub path: str
+    pub bytes: [u8]
+}
+
+pub fn publish_byte_files(outputs: [ByteOutput], inputs: Set<str>, retained: Option<str>) -> Vec<str>
+    needs { std.sys.Fs } fails { latech.core.project.InputError, PublicationError } {
+    let history = BuildInputs {}
+    for path in inputs.items_view() { history.protect(path)? }
+    if retained is .Some(path) { history.protect(path)? }
+    let validated = ValidatedOutputs { generated: 0, has_primary: false }
+    for item in outputs { bind(mut validated, history, item.path, .Primary)? }
+    let entries: Vec<Payload> = []
+    for i in 0..outputs.len() {
+        entries.push(Payload { destination: validated.entries[i].target.clone(), bytes: outputs[i].bytes })
+    }
+    publish(entries)?
+}

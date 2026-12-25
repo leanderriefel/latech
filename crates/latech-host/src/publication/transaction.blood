@@ -1,0 +1,163 @@
+namespace latech.host
+
+priv struct Payload {
+    destination: Destination
+    bytes: [u8]
+}
+
+priv enum Change { Staged, Linked, Exchanged, Saved(str), Replaced(str) }
+
+priv struct Stage {
+    path: str
+    stamp: std.sys.Stat
+    change: Change = .Staged
+}
+
+priv fn failure(operation: str, dest: Destination, reason: str) -> PublicationError {
+    let path = dest.requested.clone()
+    PublicationError { operation: operation.clone(), path: .Some(path.clone()), message: "cannot $operation output $path: $reason" }
+}
+
+priv fn prepare_stage(item: Payload) -> Stage needs { std.sys.Fs } fails { PublicationError } {
+    let dest: view Destination = item.destination
+    if !original_intact(dest) { fail failure("verify", dest, "destination changed since validation") }
+    let (path, stamp) = stage_bytes(dest.dir, item.bytes, 438) catch {
+        std.sys.IoError { kind, .. } => fail failure("stage", dest, "$kind")
+    }
+    Stage { path, stamp }
+}
+
+priv fn install(mut stage: Stage, dest: Destination) needs { std.sys.Fs } fails { PublicationError } {
+    if !original_intact(dest) { fail failure("verify", dest, "destination changed since validation") }
+    if !same_file(stage.path, stage.stamp) { fail failure("verify", dest, "staged output changed before installation") }
+    if dest.original is .Some(original) {
+        if std.os.target() is .Windows && original.mode & 128 == 0 {
+            fail failure("move previous", dest, "previous output is read-only")
+        }
+        let exchanged = !(std.os.target() is .Windows) && (try std.sys.Fs.exchange(stage.path, dest.path)).is_ok()
+        if exchanged {
+            stage.change = .Exchanged
+            if !same_file(stage.path, original) { fail failure("verify", dest, "destination changed during exchange") }
+        } else {
+            // Filesystems without rename-exchange retain the previous inode under a private sibling.
+            if !original_intact(dest) { fail failure("verify", dest, "destination changed since validation") }
+            let backup = save_previous(dest) catch {
+                std.sys.IoError { kind, .. } => fail failure("move previous", dest, "$kind")
+            }
+            stage.change = .Saved(backup.clone())
+            if !directory_intact(dest) || !same_file(backup, original) || !same_file(dest.path, original) ||
+                !same_file(stage.path, stage.stamp) { fail failure("verify", dest, "destination changed during backup") }
+            std.sys.Fs.rename(stage.path, dest.path) catch {
+                std.sys.IoError { kind, .. } => fail failure("install", dest, "$kind")
+            }
+            stage.change = .Replaced(backup)
+        }
+    } else {
+        link_vacant(stage.path, dest.path) catch {
+            std.sys.IoError { kind, .. } => fail failure("install", dest, "$kind")
+        }
+        stage.change = .Linked
+    }
+    if !directory_intact(dest) || !same_file(dest.path, stage.stamp) {
+        fail failure("verify", dest, "destination changed during installation")
+    }
+}
+
+priv fn discard_scratch(dest: Destination, path: str, stamp: std.sys.Stat, mut issues: Vec<str>) needs { std.sys.Fs } {
+    if !directory_intact(dest) || !same_file(path, stamp) || (try std.sys.Fs.remove(path)).is_err() {
+        issues.push("Could not remove $path. The file was left for recovery.")
+    }
+}
+
+priv fn verify_installed(item: Payload, stage: Stage) -> bool needs { std.sys.Fs } {
+    if !directory_intact(item.destination) || !same_file(item.destination.path, stage.stamp) { return false }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(item.destination.path, item.bytes.len()) ?? return false
+    bytes.view_of().eq(item.bytes) && same_file(item.destination.path, stage.stamp)
+}
+
+priv fn rollback(item: Payload, stage: Stage, mut issues: Vec<str>) needs { std.sys.Fs } {
+    let dest: view Destination = item.destination
+    let path: view str = dest.path
+    match stage.change {
+        .Staged => discard_scratch(dest, stage.path, stage.stamp, mut issues)
+        .Saved(backup) => {
+            if dest.original is .Some(old) && same_file(path, old) {
+                discard_scratch(dest, backup, old, mut issues)
+            } else {
+                issues.push("Previous output changed at $path. Recovery file: $backup.")
+            }
+            discard_scratch(dest, stage.path, stage.stamp, mut issues)
+        }
+        .Linked => {
+            if !verify_installed(item, stage) || (try std.sys.Fs.remove(path)).is_err() {
+                issues.push("Could not remove installed file $path. Recovery file: ${stage.path}.")
+                return
+            }
+            discard_scratch(dest, stage.path, stage.stamp, mut issues)
+        }
+        .Exchanged | .Replaced(_) => {
+            let backup = match stage.change {
+                .Replaced(name) => name.clone()
+                _ => stage.path.clone()
+            }
+            if !(dest.original is .Some(old) && same_file(backup, old)) || !verify_installed(item, stage) {
+                issues.push("Could not restore changed output $path. Recovery file: $backup.")
+                return
+            }
+            if stage.change is .Exchanged {
+                if (try std.sys.Fs.exchange(backup, path)).is_err() {
+                    issues.push("Could not restore $path. Recovery file: $backup.")
+                    return
+                }
+                discard_scratch(dest, backup, stage.stamp, mut issues)
+            } else if (try std.sys.Fs.rename(backup, path)).is_err() {
+                issues.push("Could not restore $path. Recovery file: $backup.")
+            }
+        }
+    }
+}
+
+priv fn recover(payloads: [Payload], stages: [Stage], move error: PublicationError) -> PublicationError needs { std.sys.Fs } {
+    for offset in 0..stages.len() {
+        let i = stages.len() - offset - 1
+        rollback(payloads[i], stages[i], mut error.recovery_issues)
+    }
+    if !stages.is_empty() {
+        error.rolled_back = error.recovery_issues.is_empty()
+        error.message.push(if error.rolled_back { ". Output publication rolled back." } else { ". Output publication rollback incomplete." })
+        for issue in error.recovery_issues { error.message.push(" $issue") }
+    }
+    error
+}
+
+priv fn publish(payloads: [Payload]) -> Vec<str> needs { std.sys.Fs } fails { PublicationError } {
+    let stages: Vec<Stage> = []
+    for item in payloads {
+        let stage = prepare_stage(item) catch { error => fail recover(payloads, stages, move error) }
+        stages.push(stage)
+    }
+    install_all(payloads, move stages)?
+}
+
+priv fn install_all(payloads: [Payload], move stages: Vec<Stage>) -> Vec<str> needs { std.sys.Fs } fails { PublicationError } {
+    for i in 0..stages.len() {
+        install(mut stages[i], payloads[i].destination) catch {
+            error => fail recover(payloads, stages, move error)
+        }
+    }
+    let issues: Vec<str> = []
+    for i in 0..stages.len() {
+        let stage: view Stage = stages[i]
+        let dest: view Destination = payloads[i].destination
+        if stage.change is .Linked {
+            discard_scratch(dest, stage.path, stage.stamp, mut issues)
+        } else if dest.original is .Some(old) {
+            if stage.change is .Replaced(backup) {
+                discard_scratch(dest, backup, old, mut issues)
+            } else {
+                discard_scratch(dest, stage.path, old, mut issues)
+            }
+        }
+    }
+    issues
+}

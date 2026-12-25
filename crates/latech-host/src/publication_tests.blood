@@ -1,0 +1,215 @@
+namespace latech.host
+
+priv fn add_source(mut map: latech.core.source.SourceMap, path: str) {
+    let start = map.next_base()
+    let _ = map.push_source(path, latech.core.source.SourceText.utf8("in"), latech.core.source.Span { start, end: start + 2 }, .None)
+}
+
+priv fn generate(mut map: latech.core.source.SourceMap, path: str, text: str) {
+    let origin = map.main_origin()
+    map.generated_files.push(latech.core.source.GeneratedFile { path: path.clone(), text: text.clone(), origin })
+}
+
+test "batch protects main, format, binary and hard-linked inputs despite managed names" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-publish")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let main = tmp.join("main.tex")?
+        let fmt = tmp.join("input.fmt")?
+        let binary = tmp.join("font.pfb")?
+        let alias = tmp.join("other")?
+        let aux = tmp.join("main.aux")?
+        for path in [main.clone(), fmt.clone(), binary.clone(), aux.clone()] { std.sys.write_text(path, "old")? }
+        link_vacant(main, alias)?
+        let map = latech.core.source.SourceMap.new()
+        add_source(mut map, fmt)
+        add_source(mut map, main)
+        add_source(mut map, aux)
+        map.main_source = 1
+        map.managed_sources = [0, 1, 2]
+        let origin = map.main_origin()
+        map.binary_sources.push(latech.core.source.BinarySource { path: binary.clone(), byte_len: 3, loaded_from: origin })
+        let files = LocalFiles.new(tmp.path())
+        files.manage_output(binary)?
+        let history = BuildInputs.new(files, .None)
+        for path in [main.clone(), fmt.clone(), binary.clone(), alias.clone()] {
+            map.generated_files.clear()
+            generate(mut map, path, "bad")
+            assert (try validate_outputs(map, .None)).is_err()
+            assert (try history.validate_pass(map, tmp.join("out.pdf")?, .None, [])).is_err()
+        }
+        map.generated_files.clear()
+        generate(mut map, aux, "updated")
+        assert (try validate_outputs(map, .Some(aux.clone()))).is_err()
+        let validated = validate_outputs(map, .None)?
+        assert validated.publish(map, .None)?.is_empty()
+        assert std.sys.Fs.read_text(aux)? == "updated"
+        for path in [main.clone(), fmt.clone(), binary.clone(), alias.clone()] { assert std.sys.Fs.read_text(path)? == "old" }
+    }
+}
+
+test "validate every alias before staging and reject symlink replacement after validation" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-publish")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let aux = tmp.join("main.aux")?
+        let alias = tmp.join("alias")?
+        let pdf = tmp.join("main.pdf")?
+        let target = tmp.join("untouched")?
+        std.sys.write_text(aux, "old aux")?
+        std.sys.write_text(pdf, "old pdf")?
+        std.sys.write_text(target, "untouched")?
+        link_vacant(aux, alias)?
+        let map = latech.core.source.SourceMap.new()
+        generate(mut map, aux, "new aux")
+        assert (try validate_outputs(map, .Some(alias.clone()))).is_err()
+        assert (try validate_outputs(map, .Some(tmp.join("./main.aux")?))).is_err()
+        let validated = validate_outputs(map, .Some(pdf.clone()))?
+        std.sys.Fs.remove(aux)?
+        std.sys.Fs.symlink(target, aux)?
+        assert (try validated.publish(map, .Some(.First("new pdf")))).is_err()
+        assert (try validate_outputs(map, .Some(pdf.clone()))).is_err()
+        assert (try write_output(aux, "bad")).is_err()
+        assert std.sys.Fs.read_text(pdf)? == "old pdf" && std.sys.Fs.read_text(target)? == "untouched"
+        assert std.sys.Fs.read_text(alias)? == "old aux" && std.sys.Fs.list(tmp.path())?.len() == 4
+    }
+}
+
+test "multi-file publication binds names and installs primary last" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-publish")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let aux = tmp.join("main.aux")?
+        let pdf = tmp.join("main.pdf")?
+        std.sys.write_text(pdf, "old")?
+        let map = latech.core.source.SourceMap.new()
+        generate(mut map, aux, "new aux")
+        let validated = validate_outputs(map, .Some(pdf.clone()))?
+        assert (try validated.publish(map, .None)).is_err()
+        map.generated_files[0].path = tmp.join("changed")?
+        assert (try validated.publish(map, .Some(.Last("bad")))).is_err()
+        assert std.sys.Fs.read_text(pdf)? == "old" && !std.sys.Fs.exists(aux)?
+        map.generated_files[0].path = aux.clone()
+        let bytes: Vec<u8> = [0, 255, 0, 3]
+        assert validated.publish(map, .Some(.Last(bytes)))?.is_empty()
+        assert std.sys.Fs.read(pdf)? == bytes && std.sys.Fs.read_text(aux)? == "new aux"
+        assert std.sys.Fs.list(tmp.path())?.len() == 2
+    }
+}
+
+test "later installation failure restores changed and newly created outputs in reverse order" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-publish")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let first = tmp.join("first")?
+        let second = tmp.join("second")?
+        let third = tmp.join("third")?
+        std.sys.write_text(first, "old first")?
+        std.sys.write_text(third, "old third")?
+        let payloads: Vec<Payload> = [
+            Payload { destination: destination(first)?, bytes: "one" },
+            Payload { destination: destination(second)?, bytes: "two" },
+            Payload { destination: destination(third)?, bytes: "three" },
+        ]
+        let stages: Vec<Stage> = []
+        for item in payloads { stages.push(prepare_stage(item)?) }
+        std.sys.write_text(third, "concurrent edit")?
+        let result = try install_all(payloads, move stages)
+        assert result is .Err(err) && err.rolled_back && err.recovery_issues.is_empty()
+        assert std.sys.Fs.read_text(first)? == "old first"
+        assert !std.sys.Fs.exists(second)?
+        assert std.sys.Fs.read_text(third)? == "concurrent edit"
+        assert std.sys.Fs.list(tmp.path())?.len() == 2
+    }
+}
+
+test "recovery refuses to discard concurrent edits and retains the original" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-recover")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let first = tmp.join("first")?
+        std.sys.write_text(first, "old")?
+        let item = Payload { destination: destination(first)?, bytes: "new" }
+        let stage = prepare_stage(item)?
+        install(mut stage, item.destination)?
+        assert std.sys.Fs.read_text(first)? == "new"
+        std.sys.write_text(first, "edit")?
+        let issues: Vec<str> = []
+        rollback(item, stage, mut issues)
+        assert !issues.is_empty() && std.sys.Fs.read_text(first)? == "edit"
+        let files = std.sys.Fs.list(tmp.path())?
+        assert files.len() == 2
+        for file in files { if file.name != "first" { assert std.sys.Fs.read_text(tmp.join(file.name)?)? == "old" } }
+    }
+}
+
+test "build history protects past reads and suppresses private files only after checking collisions" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-publish")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let pdf = tmp.join("main.pdf")?
+        let aux = tmp.join("part.aux")?
+        let input = tmp.join("part.tex")?
+        let files = LocalFiles.new(tmp.path())
+        files.keep_intermediates_in_memory()
+        let history = BuildInputs.new(files, .None)
+        let first = latech.core.source.SourceMap.new()
+        add_source(mut first, input)
+        let _ = history.validate_pass(first, pdf, .None, [])?
+        let map = latech.core.source.SourceMap.new()
+        generate(mut map, aux, "private")
+        assert (try history.validate_pass(map, input, .None, [])).is_err()
+        assert (try history.validate_pass(map, aux, .None, [])).is_err()
+        let additional = latech.core.project.InputSnapshot { path: tmp.join("main.bbl")?, text: latech.core.source.SourceText.utf8("bbl") }
+        let outputs = history.validate_pass(map, pdf, .None, [additional])?
+        assert outputs.publish(map, .Some(.First("pdf")))?.is_empty()
+        assert std.sys.Fs.read_text(pdf)? == "pdf"
+        assert !std.sys.Fs.exists(aux)? && std.sys.Fs.read_text(tmp.join("main.bbl")?)? == "bbl"
+    }
+}
+
+test "retained bibliography alias prevents replacing the prior bbl with a log" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-publish")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let bbl = tmp.join("main.bbl")?
+        let blg = tmp.join("main.blg")?
+        std.sys.write_text(bbl, "previous")?
+        link_vacant(bbl, blg)?
+        let outputs = [ByteOutput { path: blg, bytes: "error" }]
+        let failed = try { let _ = publish_byte_files(outputs, [], .Some(bbl.clone()))?
+            false
+        } catch { latech.core.project.InputError { .. } => true, PublicationError { .. } => false }
+        assert failed && std.sys.Fs.read_text(bbl)? == "previous"
+    }
+}
+
+test "initialization and metadata grants stay scoped to the permitted batch" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-publish")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let stream = tmp.join("init.log")?
+        let init = latech.core.source.SourceMap.new()
+        add_source(mut init, tmp.join("init.tex")?)
+        add_source(mut init, stream)
+        init.stream_sources.push(1)
+        let map = init.clone()
+        add_source(mut map, tmp.join("main.tex")?)
+        map.main_source = 2
+        generate(mut map, stream, "initialized")
+        assert (try validate_outputs_with_initialization(map, .None, init, 1)).is_err()
+        let outputs = validate_outputs_with_initialization(map, .None, init, 0)?
+        assert outputs.publish(map, .None)?.is_empty()
+        assert std.sys.Fs.read_text(stream)? == "initialized"
+        let metadata = tmp.join("meta.aux")?
+        let next = latech.core.source.SourceMap.new()
+        let origin = next.main_origin()
+        next.binary_sources.push(latech.core.source.BinarySource { path: metadata.clone(), byte_len: 0, loaded_from: origin })
+        next.metadata_sources.push(0)
+        next.manage_binary_query(0)
+        generate(mut next, metadata, "aux")
+        assert (try validate_outputs(next, .None)).is_ok()
+        next.protect_binary_source(0)
+        assert (try validate_outputs(next, .None)).is_err()
+    }
+}
