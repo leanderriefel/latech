@@ -1,0 +1,32 @@
+namespace latech.cli
+
+test "BibTeX defaults to AUX and writes the log beside it even with a custom output" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-bib")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("root")?
+        let output = tmp.join("other.bbl")?
+        let style = tmp.join("show.bst")?
+        std.sys.write_text(tmp.join("root.aux")?, "\\citation{A}\n\\bibstyle{show}\n\\bibdata{refs}\n")?
+        std.sys.write_text(tmp.join("refs.bib")?, "@article{A,title={from disk}}")?
+        std.sys.write_text(style, "ENTRY { title } {} {} FUNCTION {article} {} READ FUNCTION {show} { title write$ newline$ } ITERATE {show}")?
+        assert run(["bibtex", path.clone(), "-o", output.clone(), "--min-crossrefs", "1"]) == 0
+        assert std.sys.Fs.read_text(output)? == "from disk\n"
+        assert std.sys.Fs.exists(tmp.join("root.blg")?)?
+        std.sys.Fs.remove(style)?
+        assert run(["bibtex", path, "-o", output.clone()]) == 2
+        assert std.sys.Fs.read_text(output)? == "from disk\n"
+        assert !Recording.take().stderr.is_empty()
+    }
+}
+
+test "Biber rejects BibTeX options and non-BCF extensions before opening files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        assert run(["biber", "main.tex"]) == 1
+        assert Recording.take().stderr == "latech: biber input must have the .bcf extension\n"
+        assert run(["biber", "main.BCF", "--min-crossrefs", "1"]) == 1
+        assert Recording.take().stderr == "latech: unknown biber option \"--min-crossrefs\"\n"
+        assert run(["biber", "main", "-o", "one.bbl", "-o"]) == 1
+        assert Recording.take().stderr == "latech: -o may be given once\n"
+    }
+}

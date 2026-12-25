@@ -1,0 +1,39 @@
+namespace latech.cli
+
+priv struct TreePaths {
+    paths: Vec<str> = []
+    installed: Vec<bool> = []
+}
+
+priv fn tex_directory(path: str) -> str needs { std.sys.Fs } fails { Error } {
+    let dir = std.path.resolve(path) catch { e => fail error("cannot resolve TeX directory $path: ${io_message(e.kind)}") }
+    if (try std.sys.Fs.stat(dir)).ok() is .Some(stat) && stat.kind == .Dir { return dir }
+    fail error("expected a TeX directory, got $path")
+}
+
+priv fn insert_tree(mut trees: TreePaths, move path: str, installed: bool) fails { Error } {
+    if trees.paths.contains(path) { return }
+    if trees.paths.len() == 16 {
+        fail error("at most 16 distinct TeX trees are allowed after expanding --texlive-root")
+    }
+    trees.paths.push(move path)
+    trees.installed.push(installed)
+}
+
+priv fn tree_option(mut trees: TreePaths, option: str, mut args: Arguments) needs { std.sys.Fs } fails { Error } {
+    if option == "--texmf-tree" {
+        let path = require_arg(mut args, "--texmf-tree requires a directory containing ls-R")?
+        insert_tree(mut trees, tex_directory(path)?, false)?
+        return
+    }
+    let path = require_arg(mut args, "--texlive-root requires a TeX Live installation directory")?
+    let root = tex_directory(path)?
+    let subdirs: [str; 2] = ["texmf-var", "texmf-dist"]
+    for name in subdirs {
+        let dir = tex_directory(std.path.join(root, name))?
+        if dir == root || !std.path.is_under_in(std.path.host_flavor(), dir, root) {
+            fail error("--texlive-root requires $name inside $root, resolved to $dir")
+        }
+        insert_tree(mut trees, move dir, true)?
+    }
+}

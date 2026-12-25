@@ -1,3 +1,55 @@
 namespace latech.cli
 
 priv const BIBTEX_HELP: str = "\nBibliography:\n  latech bibtex <job.aux> [-I directory] [--texlive-root directory] [--texmf-tree directory] [-o output.bbl] [--min-crossrefs count]\n  Read AUX, BIB, and BST files. Write the BBL and a BLG job log.\n  Search the job directory, then the supplied -I directories and TeX Live filename databases.\n  --texlive-root adds texmf-var then texmf-dist in option order. Both must contain ls-R.\n  The BBL defaults to job.bbl. The BLG always follows the AUX file name.\n  The default cross-reference threshold is 2.\n"
+
+priv fn bibliography(command: str, values: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio }
+    fails { Error, std.sys.IoError, latech.core.project.InputError, latech.host.PublicationError } {
+    let args = Arguments { values }
+    let biber = command == "biber"
+    let suffix = if biber { "bcf" } else { "aux" }
+    let name = require_arg(mut args, "$command requires a job.$suffix input")?
+    let input = if std.path.extension_view_in(std.path.host_flavor(), name) is .Some(ext) {
+        if !ext.eq_ignore_ascii_case(suffix) { fail error("$command input must have the .$suffix extension") }
+        name
+    } else { with_extension(name, suffix) }
+    let output: Option<str> = .None
+    let min_crossrefs: u64 = 2
+    let include: Vec<str> = []
+    let trees = TreePaths {}
+    while next_arg(mut args) is .Some(option) {
+        match option {
+            "-I" => include.push(require_arg(mut args, "-I requires a directory")?)
+            "--texlive-root" | "--texmf-tree" => tree_option(mut trees, option, mut args)?
+            "-o" => {
+                if output.is_some() { fail error("-o may be given once") }
+                output = .Some(require_arg(mut args, "-o requires an output path")?)
+            }
+            "--min-crossrefs" if !biber => {
+                let count = require_arg(mut args, "--min-crossrefs requires a count")?
+                min_crossrefs = natural(count) ?? fail error("invalid cross-reference count")
+            }
+            _ => fail error("unknown $command option ${quote(option)}")
+        }
+    }
+    let dest = output ?? with_extension(input, "bbl")
+    let result = if biber {
+        latech.host.biblatex.write_bibliography(latech.host.biblatex.FileJob {
+            control: input, output: dest, include_directories: include, texmf_trees: trees.paths
+        })?
+    } else {
+        latech.host.bibtex.write_bibliography(latech.host.bibtex.FileJob {
+            auxiliary: input, output: dest, include_directories: include, texmf_trees: trees.paths, min_crossrefs
+        })?
+    }
+    for item in result.diagnostics {
+        let severity = if item.severity == .Error { "error" } else { "warning" }
+        let span = item.location.span
+        std.sys.Stdio.eprintln("${item.location.path}:${span.start}..${span.end}: $severity: ${item.message}")
+    }
+    for message in result.messages {
+        std.sys.Stdio.write_out(message)?
+        std.sys.Stdio.write_out("\n")?
+    }
+    for warning in result.cleanup_warnings { std.sys.Stdio.eprintln("latech: warning: $warning") }
+    result.status.code()
+}
