@@ -110,3 +110,62 @@ test "source format upload rejects archived formats, missing paths and partial l
     let partial = respond(engine, r#"{"operation":"loadSourceFormat","format":{"path":"x.ltf","offset":1,"byteLength":4}}"#)
     assert !partial.ok && partial.json.view_of().to_str()?.contains("protocol")
 }
+
+test "BibTeX reads the staged AUX and publishes the BBL and log only with a successful PDF" {
+    let stored = saved_fixture()?
+    let options = source_fixture(r#"{
+        "source":"\\immediate\\openout1=main.aux \\immediate\\write1{\\string\\citation{A}}\\immediate\\write1{\\string\\bibstyle{check}}\\immediate\\write1{\\string\\bibdata{refs}}\\immediate\\closeout1 \\input main.bbl \\page\\end",
+        "bibtex":true,
+        "files":{
+            "main.bbl":"\\relax",
+            "lib/refs.bib":"@article{A,title={from virtual files}}",
+            "lib/check.bst":"ENTRY { title } {} {} FUNCTION {article} {} READ FUNCTION {show} { \"\\message{staged}\" write$ newline$ } ITERATE {show}"
+        },
+        "searchRoots":["lib"],
+        "managedOutputs":["main.bbl"]
+    }"#)?
+    let response = compile_source_pdf(options, [], stored)?
+    assert response.ok
+    let wire = latech.json.parse(response.json, latech.json.Limits {})?
+    let result = wire.get("result").get()?
+    assert result.get("passCount").get()?.as_u64() == .Some(2)
+    let bib = result.get("bibliography").get()?
+    assert bib.get("bbl").get()?.get("text").get()?.as_str() == .Some("\\message{staged}\n")
+    assert bib.get("blg").get()?.get("path").get()?.as_str() == .Some("main.blg")
+    assert result.get("sourceMap").get()?.get("warnings").get()?.get_index(0).get()?.get("message").get()?.as_str() == .Some("TeX message: staged")
+    let conflict = source_fixture(r#"{"source":"\\page\\end","bibtex":true,"files":{"main.bbl":"protected"}}"#)?
+    assert (try compile_source_pdf(conflict, [], stored)) is .Err(error) && error.code == "files"
+    let no_bcf = source_fixture(r#"{"source":"\\page\\end","biber":true}"#)?
+    assert (try compile_source_pdf(no_bcf, [], stored)) is .Err(error) && error.code == "biber"
+}
+
+test "BibLaTeX resolves UTF-8 data sources through project search roots and returns generated bibliography bytes" {
+    let stored = saved_fixture()?
+    let bcf = """
+<bcf:controlfile version="3.11" bltxversion="3.21">
+  <bcf:datamodel>
+    <bcf:entrytypes><bcf:entrytype>article</bcf:entrytype></bcf:entrytypes>
+    <bcf:fields><bcf:field fieldtype="field" datatype="literal">title</bcf:field></bcf:fields>
+  </bcf:datamodel>
+  <bcf:bibdata section="0"><bcf:datasource type="file" datatype="bibtex" glob="false">refs.bib</bcf:datasource></bcf:bibdata>
+  <bcf:section number="0"><bcf:citekey order="1" intorder="1">A</bcf:citekey></bcf:section>
+  <bcf:sortingtemplate name="none">
+    <bcf:sort order="1"><bcf:sortitem order="1">citeorder</bcf:sortitem></bcf:sort>
+  </bcf:sortingtemplate>
+  <bcf:datalist section="0" name="none/global//global/global/global" type="entry" sortingtemplatename="none"></bcf:datalist>
+</bcf:controlfile>
+"""
+    let source = "\\immediate\\openout1=main.bcf \\immediate\\write1{$bcf}\\immediate\\closeout1 \\page\\end"
+    let options = latech.json.Object.from_fields([
+        ("source", .String(move source)), ("biber", .Bool(true)), ("searchRoots", .Array([.String("lib")])),
+        ("files", latech.json.Value.object([("lib/refs.bib", .String("@article{A,title={from virtual files}}"))]))
+    ])
+    let response = compile_source_pdf(options, [], stored)?
+    assert response.ok
+    let wire = latech.json.parse(response.json, latech.json.Limits {})?
+    let result = wire.get("result").get()?
+    assert result.get("passCount").get()?.as_u64() == .Some(2)
+    let bib = result.get("bibliography").get()?
+    assert bib.get("bbl").get()?.get("text").get()?.as_str().get()?.contains("from virtual files")
+    assert bib.get("messages").get()?.get_index(0).is_some()
+}

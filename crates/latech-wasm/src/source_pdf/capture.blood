@@ -39,13 +39,13 @@ priv fn configure(mut engine: latech.core.tex.TexEngine<SearchFiles>, options: l
     }
 }
 
-priv fn format_path(path: str) -> str {
+priv fn with_extension(path: str, ext: str) -> str {
     let slash = path.rfind("/") ?? 0
     if (try path.rfind(".")).ok() is .Some(dot) && dot > slash && path.byte(dot - 1) != '/' {
         let base: view str = path[..dot]
-        return "$base.ltf"
+        return "$base.$ext"
     }
-    "$path.ltf"
+    "$path.$ext"
 }
 
 priv struct Captured {
@@ -66,7 +66,7 @@ priv fn capture(options: latech.json.Object, bytes: [u8]) -> Capture fails { Err
     let mode = source_mode(options, if compat { .ClassicBytes } else { .Unicode })?
     if compat && mode == .Unicode { fail option_error("pdftexCompat conflicts with unicode input") }
     let path = path_field(options, "path", "init.tex")?
-    let output = path_field(options, "outputPath", format_path(path))?
+    let output = path_field(options, "outputPath", with_extension(path, "ltf"))?
     let project = project_files(options, bytes, path, output, mode, 0)?
     let source = snapshot(mut project.files, path)?
     let provider = SearchFiles { files: project.files, roots: project.roots }

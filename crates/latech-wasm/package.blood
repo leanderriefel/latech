@@ -48,6 +48,7 @@ Package {
             "latech_reset",
             "latech_set_handle",
             "latech_source_abi_version",
+            "latech_source_biber_abi_version",
             "latech_source_capture_abi_version",
             "latech_source_capture_interaction_abi_version",
             "latech_source_code_limits_abi_version",

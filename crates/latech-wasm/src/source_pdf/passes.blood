@@ -15,30 +15,45 @@ priv fn paper_options(options: latech.json.Object) -> latech.pdf.SourcePdfOption
     paper
 }
 
-priv fn pass_limit(options: latech.json.Object) -> Option<u64> fails { Error } {
+priv fn pass_limit(options: latech.json.Object, feedback: bool) -> Option<u64> fails { Error } {
     let rerun = flag(options, "rerun", false)?
-    let bibtex = flag(options, "bibtex", false)?
-    let biber = flag(options, "biber", false)?
-    if bibtex && biber { fail option_error("bibtex and biber are mutually exclusive") }
-    if bibtex || biber { fail option_error("Bibliography passes are unavailable for source jobs") }
     if options.get("maxPasses") is .Some(value) {
         let n = value.as_u64() ?? 0
         if n < 2 || n > latech.pdf.MAX_SOURCE_PASSES { fail option_error("maxPasses must be an integer in 2..16") }
         return .Some(n)
     }
-    if rerun { .Some(6) } else { .None }
+    if rerun || feedback { .Some(6) } else { .None }
 }
 
-priv fn stage_files(mut files: latech.core.project.MemoryFiles, generated: [latech.core.source.GeneratedFile],
-    project: ProjectFiles) fails { Error } {
-    let available = project.remaining
-    let count = project.supplied.len() - 2
-    for file in generated {
-        charge(mut available, file.text.len())?
-        if !project.supplied.contains(file.path) { count += 1 }
-        if count > 1024 { fail Error { code: "inputLimit", message: "Source project exceeds the 1024 file limit" } }
-        files.insert(file.path, file.text) catch { error => fail files_error(error.message) }
-        files.manage_output(file.path) catch { error => fail files_error(error.message) }
+@derive(Copy)
+priv struct StageBudget {
+    priv available: u64
+    priv count: u64
+}
+
+priv fn stage(mut files: latech.core.project.MemoryFiles, mut budget: StageBudget, path: str, text: str) fails { Error } {
+    let previous = files.file_size("", path) catch { error => fail files_error(error.message) }
+    if previous is .Some(info) { budget.available += info.byte_len }
+    else { budget.count += 1 }
+    charge(mut budget.available, text.len())?
+    if budget.count > 1024 { fail Error { code: "inputLimit", message: "Source project exceeds the 1024 file limit" } }
+    files.insert(path, text) catch { error => fail files_error(error.message) }
+    files.manage_output(path) catch { error => fail files_error(error.message) }
+}
+
+priv fn protect_pass(mut protected: Set<str>, map: latech.core.source.SourceMap, managed: Set<str>) {
+    for i in map.main_source + 1..map.sources.len() {
+        let path = map.sources[i].path
+        if !map.generated_sources.contains(i) && !map.stream_sources.contains(i) && !managed.contains(path) &&
+            !map.managed_sources.contains(i) {
+            let _ = protected.insert(path.clone())
+        }
+    }
+    for i in map.binary_main..map.binary_sources.len() {
+        let path = map.binary_sources[i].path
+        if !map.is_binary_query(i) || (!managed.contains(path) && !map.is_managed_binary_source(i)) {
+            let _ = protected.insert(path.clone())
+        }
     }
 }
 
@@ -55,13 +70,14 @@ priv fn compile_source_pdf(options: latech.json.Object, bytes: [u8], stored: Sto
     let reserved: u64 = if stored.large { 0 } else { stored.byte_len }
     let project = project_files(options, bytes, path, stored.path, mode, reserved)?
     let source = snapshot(mut project.files, path)?
-    let limit = pass_limit(options)?
+    let bib = bibliography(options, path, project)?
+    let limit = pass_limit(options, bib.is_some())?
     let passes = latech.pdf.SourcePasses.new(limit) catch { error => fail option_error(error.message) }
-    let files = project.files.clone()
+    let provider = SearchFiles { files: project.files.clone(), roots: project.roots.clone() }
     let number: u64 = 0
+    let protected: Set<str> = []
     loop {
         number += 1
-        let provider = SearchFiles { files, roots: project.roots.clone() }
         let engine = stored.format.start_job_with_source(source.clone(), move provider) catch {
             error => return compile_failure(stored.format.source_map(), error)?
         }
@@ -77,12 +93,24 @@ priv fn compile_source_pdf(options: latech.json.Object, bytes: [u8], stored: Sto
             return compile_failure(job.map, error)?
         }
         if limit.is_some() {
+            for file in job.map.generated_files {
+                if protected.contains(file.path) { fail files_error("Generated output ${file.path} refers to a previous pass input") }
+            }
+            if bib is .Some(state) { check_bibliography(state, job.map)? }
             let stable = passes.stable(number, job.map.generated_files, same_path) catch {
-                error => fail Error { code: "compile", message: error.message }
+                error => fail Error { code: "passLimit", message: error.message }
             }
             if !stable {
-                files = project.files.clone()
-                stage_files(mut files, job.map.generated_files, project)?
+                provider = SearchFiles { files: project.files.clone(), roots: project.roots.clone() }
+                let budget = StageBudget { available: project.remaining, count: project.supplied.len() - 2 }
+                for file in job.map.generated_files {
+                    stage(mut provider.files, mut budget, file.path, file.text)?
+                }
+                if bib.take() is .Some(state) {
+                    prepare_bibliography(mut provider, mut state, job.map.generated_files, mut budget)?
+                    bib = .Some(move state)
+                }
+                protect_pass(mut protected, job.map, project.managed)
                 passes.retain(job.map.generated_files)
                 continue
             }
@@ -90,12 +118,12 @@ priv fn compile_source_pdf(options: latech.json.Object, bytes: [u8], stored: Sto
         if job.pages.pages().is_empty() { fail Error { code: "pdf", message: "Source execution produced no shipped pages" } }
         let loaded_from = job.map.main_origin()
         job.map.binary_sources.push(latech.core.source.BinarySource { path: stored.path.clone(), byte_len: stored.byte_len, loaded_from })
-        return paint_source_pdf(move job, paper, mode, if limit.is_some() { .Some(number) } else { .None })?
+        return paint_source_pdf(move job, paper, mode, bib, if limit.is_some() { .Some(number) } else { .None })?
     }
 }
 
 priv fn paint_source_pdf(move job: latech.pdf.SourceExecution, paper: latech.pdf.SourcePdfOptions,
-    mode: latech.core.tex.TexInputMode, passes: Option<u64>) -> Response fails { Error } {
+    mode: latech.core.tex.TexInputMode, bib: Option<Bibliography>, passes: Option<u64>) -> Response fails { Error } {
     let painted = job.pages.paint(paper) catch { error => fail Error { code: "pdf", message: error.message } }
     for notice in painted.notices {
         let warning = job.map.error(notice.0, notice.1)
@@ -108,6 +136,7 @@ priv fn paint_source_pdf(move job: latech.pdf.SourceExecution, paper: latech.pdf
     out.field_str("inputMode", mode_name(mode))
     out.field_u64("diagnostics", job.diagnostics)
     if passes is .Some(n) { out.field_u64("passCount", n) }
+    if bib is .Some(state) { write_bibliography(mut out, state)? }
     out.field_f64("pageWidth", painted.first_page_size_bp[0])
     out.field_f64("pageHeight", painted.first_page_size_bp[1])
     out.key("pages")
@@ -131,3 +160,147 @@ priv fn paint_source_pdf(move job: latech.pdf.SourceExecution, paper: latech.pdf
     source_map(mut out, job.map)?
     binary_response(move out, painted.pdf)?
 }
+
+priv struct Bibliography {
+    priv backend: str
+    priv control: str
+    priv bbl: str
+    priv blg: str
+    priv inputs: Set<str> = []
+    priv output: Option<latech.core.bibtex.PreparedJob> = .None
+}
+
+priv fn bibliography(options: latech.json.Object, path: str, project: ProjectFiles) -> Option<Bibliography> fails { Error } {
+    let bibtex = flag(options, "bibtex", false)?
+    let biber = flag(options, "biber", false)?
+    if bibtex && biber { fail option_error("bibtex and biber are mutually exclusive") }
+    if !bibtex && !biber { return .None }
+    let bbl = with_extension(path, "bbl")
+    let blg = with_extension(path, "blg")
+    for dest in [bbl.clone(), blg.clone()] {
+        if project.supplied.contains(dest) && !project.managed.contains(dest) {
+            fail files_error("Bibliography output $dest refers to an unmanaged input")
+        }
+    }
+    let backend = if biber { "biber" } else { "bibtex" }
+    let control = with_extension(path, if biber { "bcf" } else { "aux" })
+    .Some(Bibliography { backend, control, bbl, blg })
+}
+
+priv fn check_bibliography(bib: Bibliography, map: latech.core.source.SourceMap) fails { Error } {
+    let found = false
+    for file in map.generated_files {
+        if file.path == bib.control { found = true }
+        if file.path == bib.bbl || file.path == bib.blg || bib.inputs.contains(file.path) {
+            fail files_error("Generated output ${file.path} collides with bibliography input or output")
+        }
+    }
+    if !found { fail Error { code: bib.backend.clone(), message: "${bib.backend} needs the generated control file ${bib.control}" } }
+    for i in 0..=map.main_source {
+        if map.sources[i].path == bib.bbl || map.sources[i].path == bib.blg {
+            fail files_error("Bibliography output collides with an input dependency")
+        }
+    }
+    for i in 0..map.binary_sources.len() {
+        if (i < map.binary_main || !map.is_binary_query(i)) &&
+            (map.binary_sources[i].path == bib.bbl || map.binary_sources[i].path == bib.blg) {
+            fail files_error("Bibliography output collides with a binary input dependency")
+        }
+    }
+}
+
+priv fn bib_file(mut provider: SearchFiles, mut bib: Bibliography, generated: [latech.core.source.GeneratedFile],
+    reference: latech.core.bibtex.Reference, kind: latech.core.bibtex.Kind, limit: u64) -> latech.core.bibtex.InputFile
+    fails { latech.core.bibtex.ResolveError } {
+    let requested = if bib.backend == "biber" { reference.name.clone() } else { kind.requested_name(reference.name)? }
+    let name = requested.view_of().to_str() ?? fail latech.core.bibtex.ResolveError { message: "Bibliography paths must be UTF-8" }
+    let found = provider.file_size(bib.control, name) catch {
+        error => fail latech.core.bibtex.ResolveError { message: error.message }
+    }
+    let info = found ?? fail latech.core.bibtex.ResolveError { message: "$name was not found" }
+    if info.byte_len > limit { fail latech.core.bibtex.ResolveError { message: "$name exceeds the bibliography input limit" } }
+    if info.path == bib.bbl || info.path == bib.blg {
+        fail latech.core.bibtex.ResolveError { message: "Bibliography input conflicts with its own output" }
+    }
+    if generated.any({ file => file.path == info.path }) {
+        if kind != .Aux { fail latech.core.bibtex.ResolveError { message: "Bibliography database or style conflicts with staged TeX output" } }
+    } else { let _ = bib.inputs.insert(info.path.clone()) }
+    let file = provider.files.load_binary("", info.path) catch {
+        error => fail latech.core.bibtex.ResolveError { message: error.message }
+    }
+    latech.core.bibtex.InputFile { path: file.path, bytes: file.data, logical_name: .Some(move requested) }
+}
+
+priv fn bib_diagnostic(item: latech.core.bibtex.Diagnostic) -> str {
+    let kind = if item.severity == .Error { "error" } else { "warning" }
+    "${item.location.path}:${item.location.span.start}..${item.location.span.end}: $kind: ${item.message}"
+}
+
+priv fn bib_text(bytes: [u8]) -> str fails { Error } {
+    bytes.to_str() ?? fail Error { code: "utf8", message: "Browser bibliography output must be UTF-8" }
+}
+
+priv fn prepare_bibliography(mut provider: SearchFiles, mut bib: Bibliography, generated: [latech.core.source.GeneratedFile],
+    mut budget: StageBudget) fails { Error } {
+    let i = generated.find_index { file => file.path == bib.control } ?? fail files_error("Missing bibliography control file")
+    let start = if (try bib.control.rfind("/")).ok() is .Some(slash) { slash + 1 } else { 0 }
+    let file_name = bib.control[start..]
+    let main = latech.core.bibtex.InputFile.new(bib.control, generated[i].text).with_name(file_name)
+    let job = if bib.backend == "biber" {
+        let result = latech.core.biblatex.prepare_job(main) { reference, limit =>
+            try bib_file(mut provider, mut bib, generated, reference, .Database, limit)
+        }
+        latech.core.bibtex.PreparedJob { bbl: result.bbl, log: result.log, diagnostics: result.diagnostics,
+            messages: result.messages, status: result.status }
+    } else {
+        latech.core.bibtex.prepare_job(main, 2) { reference, kind, limit =>
+            try bib_file(mut provider, mut bib, generated, reference, kind, limit)
+        }
+    }
+    if job.status != .Success {
+        for diagnostic in job.diagnostics {
+            if diagnostic.severity == .Error { fail Error { code: bib.backend.clone(), message: bib_diagnostic(diagnostic) } }
+        }
+        fail Error { code: bib.backend.clone(), message: "Bibliography processing failed" }
+    }
+    let .Some(bbl) = job.bbl else { fail Error { code: bib.backend.clone(), message: "Bibliography produced no BBL" } }
+    stage(mut provider.files, mut budget, bib.bbl, bib_text(bbl)?)?
+    stage(mut provider.files, mut budget, bib.blg, bib_text(job.log)?)?
+    bib.output = .Some(move job)
+}
+
+priv fn write_bibliography(mut out: std.json.Writer, bib: Bibliography) fails { Error } {
+    let .Some(job) = bib.output else { fail Error { code: bib.backend.clone(), message: "Missing bibliography output" } }
+    let .Some(bbl) = job.bbl else { fail Error { code: bib.backend.clone(), message: "Bibliography produced no BBL" } }
+    out.key("bibliography")
+    out.begin_object()
+    out.key("bbl")
+    out.begin_object()
+    out.field_str("path", bib.bbl)
+    out.field_str("text", bib_text(bbl)?)
+    out.end_object()
+    out.key("blg")
+    out.begin_object()
+    out.field_str("path", bib.blg)
+    out.field_str("text", bib_text(job.log)?)
+    out.end_object()
+    check_size(out)?
+    out.key("warnings")
+    out.begin_array()
+    for i in 0..job.diagnostics.len() {
+        out.str(bib_diagnostic(job.diagnostics[i]))
+        check_size(out)?
+    }
+    out.end_array()
+    out.key("messages")
+    out.begin_array()
+    for i in 0..job.messages.len() {
+        out.str(bib_text(job.messages[i])?)
+        check_size(out)?
+    }
+    out.end_array()
+    out.end_object()
+}
+
+@export("latech_source_biber_abi_version")
+pub fn source_biber_version() -> u32 { 1 }
