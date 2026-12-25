@@ -1,0 +1,107 @@
+# Verified benchmark catalog
+
+This catalog is generated from [benchmarks/verified.json](../benchmarks/verified.json)
+by `python3 scripts/benchmark_table.py --update`. It records real measurements
+from alternating paired runs on the host named in each linked report. A ratio
+above `1.00x` means the result column is faster than the baseline column; ratios
+below `1.00x` are kept so slower results remain visible. Wins count paired runs
+won by the result, not raw samples, and an em dash means the linked report did
+not state a win count.
+
+The README shows the featured subset near the top. The full catalog below keeps
+all curated records, including regressions and neutral results. Raw parser
+measurements are in [parser-877f57ea.tsv](../benchmarks/parser-877f57ea.tsv);
+full reports and methodology for the other families are in
+[PERFORMANCE.md](PERFORMANCE.md). Update the JSON and regenerate both tables
+after a verified benchmark batch; `--check` fails when either page is stale.
+
+<!-- benchmarks-all:start -->
+**Updated 2026-12-25** at revision `c9b7e65`. All **80** verified records.
+
+Ratios above 1.00x mean the result is faster than the baseline; values below 1.00x are kept to record slower results. Records: [benchmarks/verified.json](../benchmarks/verified.json).
+
+| Area | Benchmark | Baseline → result | Ratio | Wins | Evidence |
+| --- | --- | ---: | ---: | ---: | --- |
+| Native build vs pdfLaTeX | main | pdfLaTeX 152.9 ms → Latech 156.8 ms | 0.99x | 3/6 | [Linux build report](PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
+| Native build vs pdfLaTeX | footnotes | pdfLaTeX 156.9 ms → Latech 156.8 ms | 0.99x | 2/6 | [Linux build report](PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
+| Native build vs pdfLaTeX | alignments | pdfLaTeX 176.0 ms → Latech 173.8 ms | 1.05x | 5/6 | [Linux build report](PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
+| Native build vs pdfLaTeX | book | pdfLaTeX 222.1 ms → Latech 203.4 ms | 1.04x | 5/6 | [Linux build report](PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
+| Native build vs pdfLaTeX | longtable | pdfLaTeX 161.8 ms → Latech 175.3 ms | 0.92x | 0/6 | [Linux build report](PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
+| Native build vs pdfLaTeX | research-paper | pdfLaTeX 1120.6 ms → Latech 1059.4 ms | 1.06x | 5/6 | [Linux build report](PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
+| Native build vs pdfLaTeX | rain-gauge | pdfLaTeX 514.4 ms → Latech 569.1 ms | 0.90x | 1/6 | [Linux build report](PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
+| Native build vs pdfLaTeX | charging-curve | pdfLaTeX 1155.4 ms → Latech 1372.0 ms | 0.84x | 0/6 | [Linux build report](PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
+| Native build vs pdfLaTeX | charging-slides | pdfLaTeX 1489.5 ms → Latech 2112.9 ms | 0.70x | 0/6 | [Linux build report](PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
+| Native build vs pdfLaTeX | lost-sample | pdfLaTeX 1196.0 ms → Latech 1770.7 ms | 0.67x | 0/6 | [Linux build report](PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
+| Native build vs pdfLaTeX | thermal-ring | pdfLaTeX 907.0 ms → Latech 1132.9 ms | 0.81x | 0/6 | [Linux build report](PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
+| Native build vs pdfLaTeX | 196-page book | pdfLaTeX 3039.6 ms → Latech 2681.0 ms | 1.13x | 6/6 | [Linux build report](PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
+| PGO build | research-paper | 1142.5 ms → 975.7 ms | 1.13x | 8/8 | [PGO report](PERFORMANCE.md#profile-guided-cli-builds-on-2026-12-24) |
+| PGO build | book | 272.5 ms → 230.2 ms | 1.13x | 8/8 | [PGO report](PERFORMANCE.md#profile-guided-cli-builds-on-2026-12-24) |
+| PGO build | charging-curve | 1750.3 ms → 1484.6 ms | 1.19x | 8/8 | [PGO report](PERFORMANCE.md#profile-guided-cli-builds-on-2026-12-24) |
+| PGO build | charging-slides | 2458.1 ms → 2086.7 ms | 1.17x | 8/8 | [PGO report](PERFORMANCE.md#profile-guided-cli-builds-on-2026-12-24) |
+| PGO build | rain-gauge | 619.9 ms → 534.6 ms | 1.15x | 8/8 | [PGO report](PERFORMANCE.md#profile-guided-cli-builds-on-2026-12-24) |
+| PGO build | thermal-ring | 1230.4 ms → 1094.6 ms | 1.15x | 8/8 | [PGO report](PERFORMANCE.md#profile-guided-cli-builds-on-2026-12-24) |
+| Opt-in build cache | charging-slides unchanged | 1089.4 ms → 6.3 ms | 173.5x | 8/8 | [Cache report](PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23) |
+| Opt-in build cache | charging-curve unchanged | 910.2 ms → 6.7 ms | 137.4x | 8/8 | [Cache report](PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23) |
+| Opt-in build cache | thermal-ring unchanged | 634.6 ms → 7.3 ms | 87.6x | 8/8 | [Cache report](PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23) |
+| Opt-in build cache | research-paper unchanged | 507.6 ms → 6.7 ms | 77.2x | 8/8 | [Cache report](PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23) |
+| Opt-in build cache | rain-gauge unchanged | 388.1 ms → 5.4 ms | 71.7x | 8/8 | [Cache report](PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23) |
+| Opt-in build cache | book unchanged | 291.1 ms → 5.5 ms | 51.2x | 8/8 | [Cache report](PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23) |
+| Opt-in build cache | thermal-ring edited | 1292.4 ms → 662.0 ms | 1.96x | 8/8 | [Cache report](PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23) |
+| Opt-in build cache | charging-slides edited | 1868.2 ms → 1173.2 ms | 1.64x | 8/8 | [Cache report](PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23) |
+| Opt-in build cache | research-paper edited | 807.6 ms → 528.2 ms | 1.54x | 8/8 | [Cache report](PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23) |
+| Opt-in build cache | charging-curve edited | 1347.1 ms → 912.4 ms | 1.48x | 8/8 | [Cache report](PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23) |
+| Opt-in build cache | lost-sample edited | 1823.2 ms → 1386.2 ms | 1.31x | 8/8 | [Cache report](PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23) |
+| Opt-in build cache | rain-gauge edited | 436.9 ms → 387.1 ms | 1.14x | 8/8 | [Cache report](PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23) |
+| Parser / CLI / LSP | Syntax probe: computed1800 full reparse | 67.43 ms → 0.382 ms | 176.61x | 5/5 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | Syntax probe: defs1800 full reparse | 113.95 ms → 0.349 ms | 326.68x | 5/5 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | Syntax probe: scopes6000 full reparse | 19.68 ms → 4.913 ms | 4.01x | 7/7 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | Syntax probe: scopes6000 single character | 20.22 ms → 4.232 ms | 4.78x | 7/7 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | Syntax probe: scopes6000 insert words | 19.83 ms → 4.057 ms | 4.89x | 7/7 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | Syntax probe: provided full reparse | 4.548 ms → 0.739 ms | 6.16x | 7/7 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | Syntax probe: unicode insert words | 1.271 ms → 0.886 ms | 1.44x | 7/7 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | Syntax probe: mixed-scopes full reparse | 2.987 ms → 3.045 ms | 0.98x | 1/7 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | Syntax probe: deep full reparse | 0.238 ms → 0.268 ms | 0.89x | 5/7 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | CLI check: scopes36000 | 773.77 ms → 54.31 ms | 14.25x | 7/7 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | CLI check: scopes12000 | 96.94 ms → 17.49 ms | 5.54x | 7/7 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | CLI check: defs1800 | 117.49 ms → 3.917 ms | 29.99x | 7/7 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | CLI check: computed1800 | 73.62 ms → 3.545 ms | 20.77x | 7/7 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | CLI syntax: large paper | 183.74 ms → 56.30 ms | 3.26x | 7/7 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | CLI tokens: large paper | 67.93 ms → 19.40 ms | 3.50x | 7/7 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | CLI expand: expand.tex | 88.28 ms → 34.64 ms | 2.55x | 7/7 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | CLI bench-lex: large | 111.65 ms → 62.80 ms | 1.78x | 7/7 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | CLI bench-lex: unicode | 65.88 ms → 58.07 ms | 1.13x | 7/7 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | Framed LSP: bibliography edit | 5.044 ms → 0.231 ms | 21.86x | 7/7 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | Framed LSP: bibliography hover | 0.951 ms → 0.100 ms | 9.53x | 7/7 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | Framed LSP: cross-file label edit | 1.459 ms → 0.268 ms | 5.45x | 7/7 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | Framed LSP: labels fresh analysis | 3.202 ms → 2.622 ms | 1.22x | 7/7 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Parser / CLI / LSP | Framed LSP: dense project open | 9.597 ms → 10.302 ms | 0.93x | 2/5 | [Raw measurements](../benchmarks/parser-877f57ea.tsv) |
+| Fast Math (Node) | compact | 1.778 µs → 0.335 µs | 5.31x | 7/7 | [Fast Math report](PERFORMANCE.md#fast-math-direct-rendering-of-plain-runs-and-macros-on-2026-12-23) |
+| Fast Math (Node) | mixed | 9.601 µs → 1.401 µs | 6.85x | 7/7 | [Fast Math report](PERFORMANCE.md#fast-math-direct-rendering-of-plain-runs-and-macros-on-2026-12-23) |
+| Fast Math (Node) | dense | 51.39 µs → 4.926 µs | 10.43x | 7/7 | [Fast Math report](PERFORMANCE.md#fast-math-direct-rendering-of-plain-runs-and-macros-on-2026-12-23) |
+| Fast Math (Node) | distinct | 23.83 µs → 3.054 µs | 7.80x | 7/7 | [Fast Math report](PERFORMANCE.md#fast-math-direct-rendering-of-plain-runs-and-macros-on-2026-12-23) |
+| Fast Math (Node) | tables | 8.427 µs → 2.298 µs | 3.67x | 7/7 | [Fast Math report](PERFORMANCE.md#fast-math-direct-rendering-of-plain-runs-and-macros-on-2026-12-23) |
+| Fast Math (Node) | list | 1322.9 µs → 102.8 µs | 12.87x | 7/7 | [Fast Math report](PERFORMANCE.md#fast-math-direct-rendering-of-plain-runs-and-macros-on-2026-12-23) |
+| Fast Math (Node) | preamble | 125.9 µs → 8.466 µs | 14.87x | 7/7 | [Fast Math report](PERFORMANCE.md#fast-math-direct-rendering-of-plain-runs-and-macros-on-2026-12-23) |
+| Fast Math (Node) | errors | 10.74 µs → 11.48 µs | 0.94x | 1/7 | [Fast Math report](PERFORMANCE.md#fast-math-direct-rendering-of-plain-runs-and-macros-on-2026-12-23) |
+| WASM analysis and source jobs | Chromium analysis: short paper | 0.106 ms → 0.027 ms | 3.79x | 9/9 | [WASM report](PERFORMANCE.md#wasm-analysis-incremental-source-jobs-and-an-analysis-only-module-on-2026-12-24) |
+| WASM analysis and source jobs | Chromium analysis: usrguide | 6.54 ms → 0.91 ms | 7.37x | 9/9 | [WASM report](PERFORMANCE.md#wasm-analysis-incremental-source-jobs-and-an-analysis-only-module-on-2026-12-24) |
+| WASM analysis and source jobs | Chromium analysis: amsldoc | 10.89 ms → 1.20 ms | 9.16x | 9/9 | [WASM report](PERFORMANCE.md#wasm-analysis-incremental-source-jobs-and-an-analysis-only-module-on-2026-12-24) |
+| WASM analysis and source jobs | Chromium analysis: amsldoc with tokens | 12.24 ms → 2.03 ms | 6.44x | 9/9 | [WASM report](PERFORMANCE.md#wasm-analysis-incremental-source-jobs-and-an-analysis-only-module-on-2026-12-24) |
+| WASM analysis and source jobs | Chromium analysis: amsldoc nodes unread | 10.68 ms → 0.74 ms | 14.64x | 9/9 | [WASM report](PERFORMANCE.md#wasm-analysis-incremental-source-jobs-and-an-analysis-only-module-on-2026-12-24) |
+| WASM analysis and source jobs | Chromium analysis: typing in large project | 9.53 ms → 2.76 ms | 3.55x | 9/9 | [WASM report](PERFORMANCE.md#wasm-analysis-incremental-source-jobs-and-an-analysis-only-module-on-2026-12-24) |
+| WASM analysis and source jobs | Node source job: short document | 123.7 ms → 15.2 ms | 8.27x | 15/15 | [WASM report](PERFORMANCE.md#wasm-analysis-incremental-source-jobs-and-an-analysis-only-module-on-2026-12-24) |
+| WASM analysis and source jobs | Node source job: long document end reruns | 661.9 ms → 36.6 ms | 18.09x | 15/15 | [WASM report](PERFORMANCE.md#wasm-analysis-incremental-source-jobs-and-an-analysis-only-module-on-2026-12-24) |
+| WASM analysis and source jobs | Node source job: long document middle | 349.9 ms → 138.1 ms | 2.53x | 15/15 | [WASM report](PERFORMANCE.md#wasm-analysis-incremental-source-jobs-and-an-analysis-only-module-on-2026-12-24) |
+| PDF, fonts and native PGF | 24-bit PNG photographs | 446 ms → 272 ms | 1.64x | — | [PDF/font/PGF report](PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24) |
+| PDF, fonts and native PGF | Two photographs | 436 ms → 309 ms | 1.41x | — | [PDF/font/PGF report](PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24) |
+| PDF, fonts and native PGF | 196-page book | 5807.9 ms → 2608.7 ms | 2.23x | 9/9 | [PDF/font/PGF report](PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24) |
+| PDF, fonts and native PGF | TikZ pictures | 904.4 ms → 718.0 ms | 1.26x | 9/9 | [PDF/font/PGF report](PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24) |
+| PDF, fonts and native PGF | charging-curve | 1720.8 ms → 1402.4 ms | 1.23x | 9/9 | [PDF/font/PGF report](PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24) |
+| PDF, fonts and native PGF | charging-slides | 2417.5 ms → 2126.0 ms | 1.14x | 9/9 | [PDF/font/PGF report](PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24) |
+| PDF, fonts and native PGF | thermal-ring | 1243.5 ms → 1146.0 ms | 1.09x | 9/9 | [PDF/font/PGF report](PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24) |
+| PDF, fonts and native PGF | research-paper | 1106.4 ms → 1114.0 ms | 0.99x | 8/15 | [PDF/font/PGF report](PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24) |
+| PDF, fonts and native PGF | lost-sample | 1720.8 ms → 1741.4 ms | 0.99x | 4/15 | [PDF/font/PGF report](PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24) |
+| PDF, fonts and native PGF | rain-gauge | 578.9 ms → 594.3 ms | 0.97x | 5/15 | [PDF/font/PGF report](PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24) |
+
+Refresh with `python3 scripts/benchmark_table.py --update`; verify with `python3 scripts/benchmark_table.py --check`.
+<!-- benchmarks-all:end -->

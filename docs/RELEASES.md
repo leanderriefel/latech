@@ -240,9 +240,19 @@ repository root. A missing binary is an error, not a skipped test.
 ## Platform verification status
 
 The Linux x86-64 archive path was packaged, extracted, checksum-verified and
-executed with the existing release binary on this Linux host. Windows and macOS
-binaries themselves were not built, packaged, extracted or executed on this
-host. The tests cover Windows PE and macOS Mach-O header validation and the zip
-and tar.gz archive layouts, but those checks do not establish runtime behavior
-of Windows or macOS builds. Native Windows and macOS builds still need to be
-packaged and verified on their respective platforms.
+executed with the existing release binary on this Linux host. On 2026-12-25 the
+release binary at `180081c820d28eba798f169f7342c1f6a0d4682cda95104c3b37a4daab4f701d`
+passed all four `scripts/test_package_release.py` tests and produced the
+deterministic archive `latech-0.1.0-x86_64-unknown-linux-gnu.tar.gz` with SHA-256
+`c47f7ac43a419522cbdfbd8624cad78f6443abf81b9e768b63172e48a6e88d3a`; extraction,
+`sha256sum -c SHA256SUMS`, `--version` and `--help` all succeeded. Windows and
+macOS binaries themselves were not built, packaged, extracted or executed on
+this host. The tests cover Windows PE and macOS Mach-O header validation and
+the zip and tar.gz archive layouts, but those checks do not establish runtime
+behavior of Windows or macOS builds. Native Windows and macOS builds still
+need to be packaged and verified on their respective platforms.
+
+Public package release remains blocked on an owner-selected code license for
+`@latech/math` and `@latech/fast-math`, removal of their private flags, registry
+credentials, and post-publication clean-install verification; see
+[PACKAGES.md](PACKAGES.md#release-blockers-and-operator-steps).
