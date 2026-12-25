@@ -1,0 +1,64 @@
+namespace latech.cli
+
+priv const MAX_WATCHED_PATHS: u64 = 65536
+priv const MAX_RECORD_BYTES: u64 = 8 * 1024 * 1024
+
+/// Include misses as well as successful lookups. A new local file can shadow a tree file.
+priv fn observation(path: str, mut budget: u64, before: Option<std.time.Timestamp>)
+    -> Option<(latech.host.Presence, [u8; 32])> needs { std.sys.Fs } {
+    if !std.path.is_abs(path) { return .None }
+    let file = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Some((.Missing, [0; 32]))
+        std.sys.IoError { kind: .NotDir, .. } => return .Some((.NotADirectory, [1; 32]))
+        std.sys.IoError { .. } => return .None
+    }
+    if file.kind != .File || file.file_id().is_none() || file.len > budget { return .None }
+    if (std.path.resolve(path) ?? return .None) != path { return .None }
+    if before is .Some(t) && (file.changed.ns >= t.ns || file.modified.ns >= t.ns) { return .None }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, file.len) ?? return .None
+    if data.len() != file.len || (std.sys.Fs.lstat(path) ?? return .None) != file { return .None }
+    budget -= data.len()
+    let key = ResultKey {}
+    key_identity(mut key, file)
+    key_field(mut key, data)
+    .Some((.Present, key.digest.finish()))
+}
+
+priv fn record_inputs(mut watched: latech.host.Watched, map: latech.core.source.SourceMap, output: str,
+    before: std.time.Timestamp, mut record: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+    for generated in map.generated_files {
+        if watched.paths.contains(generated.path) { continue }
+        let presence: latech.host.Presence = match (try std.sys.Fs.lstat(generated.path)) {
+            .Ok(_) => .Present
+            .Err(std.sys.IoError { kind: .NotFound, .. }) => .Missing
+            _ => return false
+        }
+        watched.paths.insert(generated.path.clone(), presence)
+    }
+    if watched.paths.len() > MAX_WATCHED_PATHS || watched.paths.contains(output) { return false }
+    let budget = MAX_STOCK_INPUT_BYTES
+    record.push_u64_le(watched.paths.len())
+    for path in watched.paths.keys_view() {
+        let .Some((presence, digest)) = observation(path, mut budget, .Some(before)) else { return false }
+        if watched.paths.get_cloned(path) != .Some(presence) { return false }
+        record.push_u64_le(path.len())
+        record.push_str(path)
+        record.push_bytes(digest)
+        if record.len() > MAX_RECORD_BYTES { return false }
+    }
+    true
+}
+
+priv fn check_inputs(mut reader: std.bytes.Reader) -> Option<u64> needs { std.sys.Fs } {
+    let count = reader.u64_le()?
+    if count > MAX_WATCHED_PATHS { return .None }
+    let budget = MAX_STOCK_INPUT_BYTES
+    for _ in 0..count {
+        let len = reader.u64_le()?
+        let path = reader.take(len)?.to_str() ?? return .None
+        let expected = reader.take(32)?
+        let (_, digest) = observation(path, mut budget, .None)?
+        if !expected.eq(digest) { return .None }
+    }
+    .Some(count)
+}

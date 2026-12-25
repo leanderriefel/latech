@@ -1,7 +1,7 @@
 namespace latech.cli
 
 priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnapshot, output: str,
-    captured: Option<view Captured>, mut base: latech.host.LocalFiles) -> u8
+    captured: Option<view Captured>, mut base: latech.host.LocalFiles, move cache: Option<BuildResult>) -> u8
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
     fails { Error, std.sys.IoError, latech.core.project.InputError, latech.host.PublicationError } {
     let bibliography = options.bibtex || options.biber
@@ -20,6 +20,7 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
     for tree in options.trees.paths { inputs.protect(std.path.join(tree, "ls-R"))? }
     let passes = latech.pdf.SourcePasses.new(options.limit) catch { e => fail error(e.message) }
     let files = base.for_pass([])?
+    if cache.is_some() { files.start_watching() }
     if options.started is .Some(start) { std.sys.Stdio.eprintln("Build setup in ${phase_time(start)} ms") }
     let number: u64 = 0
     loop {
@@ -46,6 +47,7 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
                     auto_backend(source.path, job.map.generated_files, next, options.execution.roots)?
                 } else { .None }
                 if backend is .Some(biber) {
+                    cache = .None
                     if lookup.is_none() {
                         supplied = supplied_bibliography(source.path, biber, mut inputs)?
                         if !supplied {
@@ -64,6 +66,10 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
                 let _ = inputs.validate_pass(job.map, output, phase, extra)?
                 inputs.start_pass(next)
                 if phase is .Some(init) { job.map.generated_files.truncate(init.first_output) }
+                if cache.is_some() {
+                    next.start_watching()
+                    next.join_watched(files.finish_watching())
+                }
                 files = next
                 let check = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }
                 if !repeats_pass(pass.observed, job.map.generated_files, mut files) {
@@ -80,7 +86,11 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
         for notice in notices { std.sys.Stdio.eprintln(notice) }
         bibliography_messages([], messages)?
         let .Some((data, font_summary)) = render_job(options, mut job, mut files)? else { return 1 }
-        source_messages(options, job.map, .None, .Some(files))
+        let transcript: Option<str> = .None
+        if cache.is_some() {
+            transcript = .Some("")
+            print_messages(job.map, .None, options.relative, .Some(files), mut transcript)
+        } else { source_messages(options, job.map, .None, .Some(files)) }
         let phase: Option<latech.host.Initialization> = if captured is .Some(init) {
             let first = combine_initialization(mut job.map, init.map)
             .Some(latech.host.Initialization { map: init.map, first_output: first })
@@ -94,7 +104,14 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
             let pages = job.pages.pages().len()
             let page_unit = if pages == 1 { "page" } else { "pages" }
             let pass_unit = if number == 1 { "pass" } else { "passes" }
-            std.sys.Stdio.write_out("Wrote $output ($pages $page_unit, $number $pass_unit).\n")?
+            let summary = "Wrote $output ($pages $page_unit, $number $pass_unit).\n"
+            std.sys.Stdio.write_out(summary)?
+            if cache is .Some(entry) && transcript is .Some(log) && job.diagnostics == 0 {
+                let start = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }
+                if save_result(entry, mut files, job.map, summary, log, data) && options.started.is_some() {
+                    std.sys.Stdio.eprintln("Build result saved in ${phase_time(start)} ms")
+                }
+            }
             return if job.diagnostics == 0 { 0 } else { 1 }
         }
         if multiple {

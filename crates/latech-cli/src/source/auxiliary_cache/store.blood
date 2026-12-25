@@ -1,0 +1,29 @@
+namespace latech.cli
+
+/// Fs exposes permission bits, file identity and link count but no numeric owner.
+/// Only enable automatic reuse for unprivileged Linux processes where traversing
+/// a 0700 directory and reading a 0600 file both require owner access.
+priv fn private_cache(trees: TreePaths, area: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(dir) = trees.cache else { return .None }
+    if !(std.os.target() is .Linux) || std.os.current_euid()? == 0 { return .None }
+    let _ = std.sys.Fs.make_dir_all(dir) ?? return .None
+    let base = std.path.join(dir, area)
+    if !(std.sys.Fs.exists(base) ?? return .None) {
+        let _ = std.sys.Fs.create_dir_mode(base, 448) ?? return .None
+    }
+    let meta = std.sys.Fs.lstat(base) ?? return .None
+    if meta.kind != .Dir || (meta.mode & 511) != 448 || (std.path.resolve(base) ?? return .None) != base { return .None }
+    .Some(base)
+}
+
+priv fn private_bytes(path: str, limit: u64) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    let dir = std.path.parent(path) ?? return .None
+    let before = std.sys.Fs.lstat(dir) ?? return .None
+    if before.kind != .Dir || (before.mode & 511) != 448 { return .None }
+    let stat = std.sys.Fs.lstat(path) ?? return .None
+    if stat.kind != .File || stat.nlink != 1 || (stat.mode & 511) != 384 || stat.file_id().is_none() { return .None }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, limit) ?? return .None
+    if (std.sys.Fs.lstat(path) ?? return .None) != stat || bytes.len() != stat.len { return .None }
+    if (std.sys.Fs.lstat(dir) ?? return .None) != before { return .None }
+    .Some(bytes)
+}

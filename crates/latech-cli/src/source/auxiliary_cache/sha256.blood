@@ -1,0 +1,17 @@
+namespace latech.cli
+
+/// Hash length-prefixed fields so command lines and path tuples retain their boundaries.
+priv struct ResultKey {
+    digest: std.crypto.Sha256 = std.crypto.Sha256.new()
+}
+
+priv fn key_field(mut key: ResultKey, data: [u8]) {
+    let size = std.bytes.Bytes.new()
+    size.push_u64_le(data.len())
+    key.digest.update(size)
+    key.digest.update(data)
+}
+
+priv fn key_identity(mut key: ResultKey, meta: std.sys.Stat) {
+    key_field(mut key, "${meta.dev}/${meta.inode}/${meta.inode_hi}/${meta.nlink}/${meta.mode}/${meta.len}/${meta.modified.ns}/${meta.changed.ns}")
+}

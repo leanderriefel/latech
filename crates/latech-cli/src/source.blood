@@ -177,6 +177,7 @@ priv fn source_job(command: str, values: [str]) -> u8
     let started: Option<u64> = if command == "build" && std.sys.Env.var("LATECH_TIMINGS") == .Some("1") {
         .Some(std.sys.Clock.now())
     } else { .None }
+    let before = std.sys.Clock.wall()
     let options = source_options(command, values)?
     options.started = started
     if command == "build" { build_options(mut options)? }
@@ -206,7 +207,10 @@ priv fn source_job(command: str, values: [str]) -> u8
     }
     for managed in options.execution.managed { files.manage_output(std.path.join(parent, managed))? }
     let captured = if saved.is_some() { saved } else { initialize_source(options, mut files)? }
-    run_passes(options, source, output, if captured is .Some(init) { .Some(init) } else { .None }, mut files)?
+    let init: Option<view Captured> = if captured is .Some(saved_state) { .Some(saved_state) } else { .None }
+    let cache = open_result(options, values, source, output, init, files, before)
+    if cache is .Some(candidate) && reuse_result(candidate, output, started)? { return 0 }
+    run_passes(options, source, output, init, mut files, move cache)?
 }
 
 priv fn hidden_notice(message: str) -> bool {

@@ -296,3 +296,46 @@ test "TFM source fonts share a Type 1 program and protect explicit mappings" {
         assert Recording.take().stderr.contains("duplicate mapping")
     }
 }
+
+test "completed result reuse rechecks input bytes and missing candidates before publishing" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-results")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.path.resolve(tmp.join(".")?)?
+        let dir = tmp.join("private")?
+        std.sys.Fs.create_dir_mode(dir, 448)?
+        let path = tmp.join("private/job.cache")?
+        let output = tmp.join("job.pdf")?
+        let child = tmp.join("child.tex")?
+        let main_file = tmp.join("job.tex")?
+        let new_file = tmp.join("missing.tex")?
+        let files = latech.host.LocalFiles.new(root)
+        std.sys.write_text(child, "child")?
+        files.start_watching()
+        assert files.load(main_file, "child.tex")?.text == "child"
+        assert files.try_load(main_file, "missing.tex")?.is_none()
+        let entry = BuildResult {
+            path: path.clone(), output: output.clone(), key: std.crypto.sha256("job"),
+            before: std.time.Timestamp { ns: std.sys.Clock.wall().ns + 1000000000 }
+        }
+        let pdf = latech.pdf.demo_pdf()?
+        assert save_result(entry, mut files, latech.core.source.SourceMap.new(), "Wrote PDF\n", "a warning\n", pdf)
+        assert reuse_result(entry, output, .None)?
+        let log = Recording.take()
+        assert log.stdout == "Wrote PDF\n" && log.stderr == "a warning\n"
+        assert std.sys.Fs.read(output)? == pdf
+        std.sys.write_text(output, "previous")?
+        std.sys.write_text(new_file, "shadow")?
+        assert !reuse_result(entry, output, .None)?
+        std.sys.Fs.remove(new_file)?
+        assert reuse_result(entry, output, .None)?
+        let _ = Recording.take()
+        std.sys.write_text(output, "previous")?
+        std.sys.write_text(child, "other")?
+        assert !reuse_result(entry, output, .None)?
+        std.sys.write_text(path, "corruption")?
+        assert !reuse_result(entry, output, .None)?
+        assert std.sys.Fs.read_text(output)? == "previous"
+    }
+}

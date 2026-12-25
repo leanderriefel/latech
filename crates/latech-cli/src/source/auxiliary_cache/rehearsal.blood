@@ -1,0 +1,9 @@
+namespace latech.cli
+
+/// A negative preflight is sufficient to rerun. A positive one still requires every host answer.
+priv fn repeats_pass(observed: Option<latech.core.input_journal.RemainingInputs>,
+    generated: [latech.core.source.GeneratedFile], mut next: latech.host.LocalFiles) -> bool
+    needs { std.sys.Fs, std.tasks.Tasks } {
+    let .Some(inputs) = observed else { return false }
+    inputs.may_match(generated) && next.matches_remaining(inputs)
+}

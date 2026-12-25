@@ -74,6 +74,12 @@ priv fn source_messages(options: SourceOptions, map: latech.core.source.SourceMa
 
 priv fn messages(map: latech.core.source.SourceMap, fatal: Option<view latech.core.source.CompileError>,
     relative: Option<str>, files: Option<view latech.host.LocalFiles>) needs { std.sys.Stdio } {
+    let log: Option<str> = .None
+    print_messages(map, fatal, relative, files, mut log)
+}
+
+priv fn print_messages(map: latech.core.source.SourceMap, fatal: Option<view latech.core.source.CompileError>,
+    relative: Option<str>, files: Option<view latech.host.LocalFiles>, mut log: Option<str>) needs { std.sys.Stdio } {
     let events = map.execution_diagnostics()
     if fatal is .Some(item) { events.push((.Error, item)) }
     let indexes: Vec<(u64, latech.core.source.LineIndex)> = []
@@ -130,8 +136,13 @@ priv fn messages(map: latech.core.source.SourceMap, fatal: Option<view latech.co
                     location = "$path:${pos.line + 1}:${pos.character + 1}: "
                 }
             }
-            if relative.is_some() { std.sys.Stdio.eprintln("$location$label: ${compact_message(message)}") }
-            else { std.sys.Stdio.eprintln("$location$label: $message") }
+            let line = if relative.is_some() { "$location$label: ${compact_message(message)}" } else { "$location$label: $message" }
+            std.sys.Stdio.eprintln(line)
+            if std.mem.take(mut log) is .Some(text) && text.len() + line.len() < MAX_RECORD_BYTES {
+                text.push(line)
+                text.push("\n")
+                log = .Some(text)
+            }
         }
     }
 }

@@ -1,0 +1,105 @@
+namespace latech.cli
+
+priv const MAX_RESULT_BYTES: u64 = 128 * 1024 * 1024
+
+priv struct BuildResult {
+    path: str
+    output: str
+    key: [u8; 32]
+    before: std.time.Timestamp
+}
+
+priv fn open_result(options: SourceOptions, args: [str], source: latech.core.project.InputSnapshot, output: str,
+    captured: Option<view Captured>, files: latech.host.LocalFiles, before: std.time.Timestamp) -> Option<BuildResult>
+    needs { std.sys.Fs, std.sys.Env } {
+    if !options.build || options.fresh || options.verbose || options.execution.interaction.is_some() ||
+        options.bibtex || options.biber || std.sys.Env.var("LATECH_BUILD_CACHE") != .Some("1") { return .None }
+    let .Some(init) = captured else { return .None }
+    let format = options.format.clone() ?? init.cache.clone()?
+    let root = private_cache(options.trees, "results")?
+    let cwd = options.relative.clone()?
+    let destination = std.path.resolve(output) ?? return .None
+    let executable = std.sys.Fs.read_link("/proc/self/exe") ?? return .None
+    let exe = std.sys.Fs.lstat(executable) ?? return .None
+    if exe.kind != .File { return .None }
+    let input = std.sys.Fs.lstat(source.path) ?? return .None
+    let key = ResultKey {}
+    key_field(mut key, executable)
+    key_identity(mut key, exe)
+    key_identity(mut key, input)
+    key_field(mut key, latech.core.tex.TexFormat.producer_id())
+    key_field(mut key, cwd)
+    key_field(mut key, source.path)
+    key_field(mut key, source.text.as_bytes())
+    key_field(mut key, destination)
+    key_field(mut key, output)
+    key_field(mut key, format)
+    key_field(mut key, installation_key(options.trees))
+    key_field(mut key, std.sys.Env.var("max_print_line") ?? "")
+    // The engine has no per-register read mask yet. Pin the entire job clock.
+    key_field(mut key, files.job_clock()?.pdf_date())
+    for arg in args { key_field(mut key, arg) }
+    let budget = MAX_STOCK_INPUT_BYTES
+    let (.Present, stamp) = observation(format, mut budget, .None)? else { return .None }
+    key_field(mut key, stamp)
+    for tree in options.trees.paths {
+        let (.Present, database) = observation(std.path.join(tree, "ls-R"), mut budget, .Some(before))? else { return .None }
+        key_field(mut key, database)
+    }
+    let index = std.text.fmt_hex_u64(std.bytes.load_u64_le(std.crypto.sha256(source.path), 0), 16)
+    .Some(BuildResult { path: std.path.join(root, "$index.cache"), output: destination, key: key.digest.finish(), before })
+}
+
+priv fn save_result(cache: BuildResult, mut files: latech.host.LocalFiles, map: latech.core.source.SourceMap,
+    stdout: str, stderr: str, pdf: [u8]) -> bool needs { std.sys.Fs } {
+    let .Some(watched) = files.finish_watching() else { return false }
+    if watched.paths.contains(cache.path) || (try latech.host.validate_outputs(map, .Some(cache.path.clone()))).is_err() { return false }
+    if pdf.len() > MAX_RESULT_BYTES || stdout.len() + stderr.len() > MAX_RECORD_BYTES { return false }
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(cache.key)
+    if !record_inputs(mut watched, map, cache.output, cache.before, mut data) { return false }
+    data.push_u64_le(stdout.len())
+    data.push_str(stdout)
+    data.push_u64_le(stderr.len())
+    data.push_str(stderr)
+    if data.len() > MAX_RECORD_BYTES { return false }
+    data.push_bytes(pdf)
+    let digest = std.crypto.sha256(data)
+    data.push_bytes(digest)
+    (try latech.host.write_private(cache.path, data)) is .Ok(_)
+}
+
+priv fn reuse_result(cache: BuildResult, output: str, started: Option<u64>) -> bool
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let check = if started.is_some() { std.sys.Clock.now() } else { 0u64 }
+    let bytes = private_bytes(cache.path, MAX_RECORD_BYTES + MAX_RESULT_BYTES + 32) ?? return false
+    if bytes.len() < 64 { return false }
+    let data = bytes.view_of()
+    let end = bytes.len() - 32
+    if !data[..32].eq(cache.key) || !data[end..].eq(std.crypto.sha256(data[..end])) { return false }
+    let reader = std.bytes.Reader.new(data[32..end])
+    let count = check_inputs(mut reader) ?? return false
+    let out_size = reader.u64_le() ?? return false
+    let out_at = 32 + reader.pos()
+    let _ = reader.skip(out_size) ?? return false
+    let stdout = data[out_at..out_at + out_size]
+    let err_size = reader.u64_le() ?? return false
+    let err_at = 32 + reader.pos()
+    let _ = reader.skip(err_size) ?? return false
+    let stderr = data[err_at..err_at + err_size]
+    if reader.pos() > MAX_RECORD_BYTES || reader.remaining() > MAX_RESULT_BYTES { return false }
+    let pdf = data[32 + reader.pos()..end]
+    if pdf.len() < 5 || !pdf[..5].eq(b"%PDF-") { return false }
+    match (try std.sys.Fs.lstat(output)) {
+        .Ok(file) if file.kind == .File && file.nlink == 1 => ()
+        .Err(std.sys.IoError { kind: .NotFound, .. }) => ()
+        _ => return false
+    }
+    let _ = latech.host.write_output(output, pdf) ?? return false
+    std.sys.Stdio.write_err_bytes(stderr)?
+    if started is .Some(start) {
+        std.sys.Stdio.eprintln("Build result reused, $count paths checked in ${phase_time(check)} ms, build total ${phase_time(start)} ms")
+    }
+    std.sys.Stdio.write_out(stdout)?
+    true
+}
