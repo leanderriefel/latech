@@ -24,18 +24,21 @@ priv fn origin(mut out: std.json.Writer, map: latech.core.source.SourceMap, span
 priv fn message_location(mut out: std.json.Writer, mut indexes: RangeIndexes, map: latech.core.source.SourceMap, span: latech.core.source.Span) {
     location(mut out, map, span)
     let .Some(place) = map.locate_display(span) else { return }
-    let base = place.0.span.start
-    if indexes.files.get_view(base) is .Some(index) {
-        write_range(mut out, index, place.1)
-        return
-    }
-    let index = latech.core.source.LineIndex.new(place.0.text)
-    write_range(mut out, index, place.1)
+    write_positions(mut out, message_range(mut indexes, place.0, place.1))
+}
+
+priv fn message_range(mut indexes: RangeIndexes, file: latech.core.source.SourceFile, local: latech.core.source.Span)
+    -> Option<[latech.core.source.Position; 2]> {
+    let base = file.span.start
+    if indexes.files.get_view(base) is .Some(index) { return range(index, local) }
+    let index = latech.core.source.LineIndex.new(file.text)
+    let positions = range(index, local)
     let size = index.storage_bytes()
     if size <= 4194304 - indexes.retained {
         indexes.retained += size
         indexes.files.insert(base, move index)
     }
+    positions
 }
 
 priv fn execution_message(mut out: std.json.Writer, mut indexes: RangeIndexes, map: latech.core.source.SourceMap,
@@ -70,7 +73,7 @@ priv fn compile_failure(map: latech.core.source.SourceMap, diagnostic: latech.co
     response
 }
 
-priv fn source_map(mut out: std.json.Writer, map: latech.core.source.SourceMap, include_outputs: bool = true, expansions: bool = false) fails { Error } {
+priv fn source_map(mut out: std.json.Writer, map: latech.core.source.SourceMap, include_outputs: bool = true, expansions: bool = false, compact: bool = false) fails { Error } {
     out.key("sourceMap")
     out.begin_object()
     out.field_u64("mainSource", map.main_source)
@@ -144,6 +147,12 @@ priv fn source_map(mut out: std.json.Writer, map: latech.core.source.SourceMap, 
         check_size(out)?
     }
     out.end_array()
+    if compact { compact_messages(mut out, map)? }
+    else { full_messages(mut out, map)? }
+    out.end_object()
+}
+
+priv fn full_messages(mut out: std.json.Writer, map: latech.core.source.SourceMap) fails { Error } {
     let indexes = RangeIndexes {}
     out.key("warnings")
     out.begin_array()
@@ -169,5 +178,107 @@ priv fn source_map(mut out: std.json.Writer, map: latech.core.source.SourceMap, 
         out.end_object()
     }
     out.end_array()
+}
+
+priv struct MessageTables {
+    priv place_ids: Map<latech.core.source.Span, u64> = []
+    priv text_ids: Map<str, u64> = []
+    priv places: Vec<u64> = []
+    priv texts: Vec<str> = []
+    priv lists: [Vec<u64>; 3] = [[], [], []]
+    priv full_nodes: u64 = 0
+}
+
+priv fn pack_place(mut table: MessageTables, mut indexes: RangeIndexes, map: latech.core.source.SourceMap,
+    span: latech.core.source.Span) -> u64 {
+    let id = table.place_ids.get_cloned(span) ?? table.place_ids.len()
+    if id == table.place_ids.len() {
+        let row: [u64; 10] = [span.start, span.end, 0, 0, 0, 0, 0, 0, 0, 0]
+        if map.source_index(span) is .Some(i) {
+            row[2] = i + 1
+            row[3] = span.start - map.sources[i].span.start
+            row[4] = span.end - map.sources[i].span.start
+        }
+        if map.locate_display(span) is .Some(place) {
+            row[5] = 1
+            if message_range(mut indexes, place.0, place.1) is .Some(points) {
+                row[5] = 2
+                row[6] = points[0].line.to_u64()
+                row[7] = points[0].character.to_u64()
+                row[8] = points[1].line.to_u64()
+                row[9] = points[1].character.to_u64()
+            }
+        }
+        table.place_ids.insert(span, id)
+        for word in row { table.places.push(word) }
+    }
+    table.full_nodes += 9
+    if table.places[10 * id + 2] != 0 { table.full_nodes += 8 }
+    let state = table.places[10 * id + 5]
+    if state > 0 { table.full_nodes += if state == 2 { 14 } else { 2 } }
+    id
+}
+
+priv fn pack_note(mut table: MessageTables, mut indexes: RangeIndexes, map: latech.core.source.SourceMap,
+    list: u64, span: latech.core.source.Span, text: str) {
+    let place = pack_place(mut table, mut indexes, map, span)
+    let id = table.text_ids.get_cloned(text) ?? table.texts.len()
+    if id == table.texts.len() {
+        table.texts.push(text.clone())
+        table.text_ids.insert(text.clone(), id)
+    }
+    table.lists[list].push(place)
+    table.lists[list].push(id)
+}
+
+priv fn pack_message(mut table: MessageTables, mut indexes: RangeIndexes, map: latech.core.source.SourceMap,
+    list: u64, item: latech.core.source.CompileError) {
+    pack_note(mut table, mut indexes, map, list, item.span, item.message)
+    table.lists[list].push(item.notes.len())
+    table.full_nodes += 2
+    for i in 0..item.notes.len() { pack_note(mut table, mut indexes, map, list, item.notes[i].span, item.notes[i].message) }
+}
+
+priv fn write_tables(mut out: std.json.Writer, table: MessageTables) {
+    out.field("warnings", table.lists[0])
+    out.field("recoveredErrors", table.lists[1])
+    out.field("logMessages", table.lists[2])
+    out.key("messageTables")
+    out.begin_object()
+    out.field("places", table.places)
+    out.field("texts", table.texts)
     out.end_object()
 }
+
+// Test the expanded size before selecting the shorter source-job response.
+// The ordinary v1 JSON path skips all interning and size probes.
+priv fn compact_messages(mut out: std.json.Writer, map: latech.core.source.SourceMap) fails { Error } {
+    let full = std.json.Writer.new()
+    full.begin_object()
+    full_messages(mut full, map)?
+    full.end_object()
+    if out.len() + full.len() + 2 > MAX_OUTPUT {
+        fail Error { code: "outputLimit", message: "Output exceeds the 32 MiB bridge limit" }
+    }
+    let table = MessageTables {}
+    let indexes = RangeIndexes {}
+    for i in 0..map.warnings.len() { pack_message(mut table, mut indexes, map, 0, map.warnings[i]) }
+    for i in 0..map.recovered_errors.len() { pack_message(mut table, mut indexes, map, 1, map.recovered_errors[i].diagnostic) }
+    for i in 0..map.log_messages.len() { pack_message(mut table, mut indexes, map, 2, map.log_messages[i].diagnostic) }
+    let nodes = 6 + table.places.len() + table.texts.len()
+    for list in table.lists { nodes += list.len() }
+    if nodes < table.full_nodes {
+        let packed = std.json.Writer.new()
+        packed.begin_object()
+        write_tables(mut packed, table)
+        packed.end_object()
+        if packed.len() < full.len() {
+            write_tables(mut out, table)
+            return
+        }
+    }
+    full_messages(mut out, map)?
+}
+
+@export("latech_execute_source_job_v1")
+pub fn execute_source_job() -> u32 needs { Storage } { execute_wire(.SourceJob) }

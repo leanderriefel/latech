@@ -59,7 +59,7 @@ priv fn protect_pass(mut protected: Set<str>, map: latech.core.source.SourceMap,
 
 priv fn same_path(left: str, right: str) -> bool { left == right }
 
-priv fn compile_source_pdf(options: latech.json.Object, bytes: [u8], stored: StoredFormat) -> Response fails { Error } {
+priv fn compile_source_pdf(options: latech.json.Object, bytes: [u8], stored: StoredFormat, compact: bool = false) -> Response fails { Error } {
     known_fields(options, ["operation", "source", "path", "format", "files", "binaryFiles", "searchRoots",
         "managedOutputs", "rerun", "maxPasses", "bibtex", "biber", "maxTokens", "clock", "codeLimits",
         "inputMode", "interaction", "backend", "paper"])?
@@ -118,12 +118,12 @@ priv fn compile_source_pdf(options: latech.json.Object, bytes: [u8], stored: Sto
         if job.pages.pages().is_empty() { fail Error { code: "pdf", message: "Source execution produced no shipped pages" } }
         let loaded_from = job.map.main_origin()
         job.map.binary_sources.push(latech.core.source.BinarySource { path: stored.path.clone(), byte_len: stored.byte_len, loaded_from })
-        return paint_source_pdf(move job, paper, mode, bib, if limit.is_some() { .Some(number) } else { .None })?
+        return paint_source_pdf(move job, paper, mode, bib, if limit.is_some() { .Some(number) } else { .None }, compact)?
     }
 }
 
 priv fn paint_source_pdf(move job: latech.pdf.SourceExecution, paper: latech.pdf.SourcePdfOptions,
-    mode: latech.core.tex.TexInputMode, bib: Option<Bibliography>, passes: Option<u64>) -> Response fails { Error } {
+    mode: latech.core.tex.TexInputMode, bib: Option<Bibliography>, passes: Option<u64>, compact: bool) -> Response fails { Error } {
     let painted = job.pages.paint(paper) catch { error => fail Error { code: "pdf", message: error.message } }
     for notice in painted.notices {
         let warning = job.map.error(notice.0, notice.1)
@@ -157,7 +157,7 @@ priv fn paint_source_pdf(move job: latech.pdf.SourceExecution, paper: latech.pdf
         check_size(out)?
     }
     out.end_array()
-    source_map(mut out, job.map)?
+    source_map(mut out, job.map, true, false, compact)?
     binary_response(move out, painted.pdf)?
 }
 

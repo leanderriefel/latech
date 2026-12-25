@@ -88,7 +88,7 @@ priv fn request(engine: Engine, input: [u8], wire: Wire) -> Response fails { Err
     let name = operation.as_str() ?? fail Error { code: "request", message: "operation must be a string" }
     if name == "compilePdf" && engine.upload != .LargeFormat { return compile_article(engine, object)? }
     if engine.upload is .Job | .LargeFormat || name is "compileSourcePdf" | "compileSourceDvi" | "loadSourceFormat" | "makeSourceFormat" {
-        return source_request(engine, object, name)?
+        return source_request(engine, object, name, wire == .SourceJob)?
     }
     if name == "analyze" { return analyze(object, wire)? }
     if name == "rasterizeGlyph" { return glyph(engine, object)? }

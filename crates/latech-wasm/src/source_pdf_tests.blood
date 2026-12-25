@@ -169,3 +169,23 @@ test "BibLaTeX resolves UTF-8 data sources through project search roots and retu
     assert bib.get("bbl").get()?.get("text").get()?.as_str().get()?.contains("from virtual files")
     assert bib.get("messages").get()?.get_index(0).is_some()
 }
+
+test "the compact source ABI interns repeated messages and retains the expanded byte and UTF16 locations" {
+    let stored = saved_fixture()?
+    let options = source_fixture(r#"{"source":"\\message{😀}\\message{😀}\\page\\end"}"#)?
+    let full = compile_source_pdf(options, [], stored)?
+    let compact = compile_source_pdf(options, [], stored, true)?
+    assert full.ok && compact.ok && full.binary == compact.binary
+    assert compact.json.len() < full.json.len()
+    let wire = latech.json.parse(compact.json, latech.json.Limits {})?
+    let map = wire.get("result").get()?.get("sourceMap").get()?
+    let tables = map.get("messageTables").get()?
+    let texts = tables.get("texts").get()?.as_array().get()?
+    assert texts.len() == 1 && texts[0].as_str() == .Some("TeX message: 😀")
+    let rows = map.get("warnings").get()?.as_array().get()?
+    assert rows.len() == 6 && rows[1].as_u64() == .Some(0) && rows[4].as_u64() == .Some(0)
+    let places = tables.get("places").get()?.as_array().get()?
+    assert places.len() == 20 && places[2].as_u64() == .Some(2)
+    assert places[5].as_u64() == .Some(2)
+    assert places[13].as_u64().get()? == places[17].as_u64().get()? + 2
+}

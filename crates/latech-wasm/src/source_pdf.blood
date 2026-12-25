@@ -3,7 +3,7 @@ namespace latech.wasm
 pub const MAX_SOURCE_INPUT: u64 = 67_108_864
 pub const MAX_FORMAT_INPUT: u64 = 100_663_296
 
-priv fn source_request(engine: Engine, object: latech.json.Object, name: str) -> Response fails { Error } {
+priv fn source_request(engine: Engine, object: latech.json.Object, name: str, compact: bool) -> Response fails { Error } {
     if engine.upload == .LargeFormat && name != "loadSourceFormat" {
         fail Error { code: "protocol", message: "A large format upload requires loadSourceFormat" }
     }
@@ -29,7 +29,7 @@ priv fn source_request(engine: Engine, object: latech.json.Object, name: str) ->
             }
         }
     }
-    if name == "compileSourcePdf" { return source_job(engine, object)? }
+    if name == "compileSourcePdf" { return source_job(engine, object, compact)? }
     if name == "compileSourceDvi" { fail Error { code: "dvi", message: "Source DVI output is unavailable" } }
     fail Error { code: "protocol", message: "Source input requires a source job, compilePdf or format request" }
 }

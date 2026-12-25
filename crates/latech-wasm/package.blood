@@ -28,6 +28,7 @@ Package {
             "latech_execute_analysis_v1",
             "latech_execute_analysis_v2",
             "latech_execute_analysis_v3",
+            "latech_execute_source_job_v1",
             "latech_font_abi_version",
             "latech_font_begin",
             "latech_font_commit",

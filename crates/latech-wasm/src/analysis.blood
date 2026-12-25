@@ -66,7 +66,7 @@ priv fn policy(object: latech.json.Object) -> latech.core.lint.LintPolicy fails 
 }
 
 @derive(Copy, Eq)
-pub enum Wire { Full, Analysis, AnalysisV2(u32) }
+pub enum Wire { Full, Analysis, AnalysisV2(u32), SourceJob }
 
 pub fn analyze(object: latech.json.Object, wire: Wire = .Full) -> Response fails { Error } {
     let .Some(.String(source)) = object.get("source") else { fail Error { code: "request", message: "source must be a string" } }
@@ -81,7 +81,7 @@ priv fn analyze_source(source: str, object: latech.json.Object, wire: Wire) -> R
     let symbols = flag(object, "includeSymbols", true)?
     let tree = latech.core.syntax.parse(source)
     let index = latech.core.source.LineIndex.new(source)
-    if wire != .Full {
+    if wire is .Analysis | .AnalysisV2(_) {
         // Legacy compact calls share the exact expanded JSON budget. Packed v3
         // uses the cheaper bound below and falls back when it cannot prove it.
         let _ = syntax_json(tree, index, lint, nodes, tokens, symbols)?
