@@ -594,5 +594,5 @@ priv fn embed_type1_face(mut doc: Pdf, binding: Type1Binding, program: EmbeddedT
     doc.object(id, body)?
     let compression = doc.settings.final_compression
     doc.generated_stream(id + 1, simple_cmap(unique), .None, "", compression)?
-    PaintedFace { id, codes, simple: true, actual_text: unique.len() != all.len() }
+    PaintedFace { id, codes, kind: .Type1, actual_text: unique.len() != all.len() }
 }

@@ -1,0 +1,182 @@
+namespace latech.pdf.paint.pk
+
+pub struct PkFont {
+    pub checksum: u32
+    pub design_size_sp: i64
+    pub hppp: u32
+    pub vppp: u32
+    pub glyphs: Map<u32, PkGlyph>
+    pub mask_bytes: u64
+}
+
+pub struct PkGlyph {
+    pub tfm_width_fix: i32
+    pub width: u64
+    pub height: u64
+    pub x_offset: i32
+    pub y_offset: i32
+    // PDF starts every scanline on a byte boundary. One bits paint ink.
+    pub bitmap: Vec<u8>
+}
+
+priv fn error(move message: str) -> latech.pdf.Error { latech.pdf.Error { message } }
+priv fn truncated() -> latech.pdf.Error { error("truncated PK data") }
+
+priv fn unsigned(mut r: std.bytes.Reader, n: u64) -> u32 fails { latech.pdf.Error } {
+    let d = r.take(n) ?? fail truncated()
+    let value: u32 = 0
+    for b in d { value = (value << 8) | b.to_u32() }
+    value
+}
+
+priv fn signed(mut r: std.bytes.Reader, n: u64) -> i32 fails { latech.pdf.Error } {
+    let shift = ((4 - n) * 8).to_u32()
+    (unsigned(mut r, n)? << shift).to_i32() >> shift.to_i32()
+}
+
+@derive(Copy)
+priv struct Runs { data: [u8], pos: u64 = 0, dyn_f: u64 }
+
+priv fn nibble(mut runs: Runs) -> u64 fails { latech.pdf.Error } {
+    if runs.pos / 2 >= runs.data.len() { fail error("truncated packed raster") }
+    let byte = runs.data[runs.pos / 2]
+    runs.pos += 1
+    if runs.pos % 2 == 1 { (byte >> 4).to_u64() } else { (byte & 15).to_u64() }
+}
+
+priv fn count(mut runs: Runs, first: u64) -> u64 fails { latech.pdf.Error } {
+    let d = runs.dyn_f
+    if first == 0 {
+        let digits: u64 = 1
+        let n = nibble(mut runs)?
+        while n == 0 {
+            digits += 1
+            if digits > 15 { fail error("packed count overflow") }
+            n = nibble(mut runs)?
+        }
+        for _ in 0..digits {
+            let digit = nibble(mut runs)?
+            n = n * 16 + digit
+        }
+        return (n - 15).checked_add((13 - d) * 16 + d) ?? fail error("packed count overflow")
+    }
+    if first <= d { return first }
+    if first <= 13 { return (first - d - 1) * 16 + nibble(mut runs)? + d + 1 }
+    fail error("nested row repeat")
+}
+
+priv fn unpack(mut bitmap: Vec<u8>, data: [u8], width: u64, height: u64, flag: u8) fails { latech.pdf.Error } {
+    let stride = (width + 7) / 8
+    let runs = Runs { data, dyn_f: (flag >> 4).to_u64() }
+    let ink = (flag & 8) != 0
+    let x: u64 = 0
+    let y: u64 = 0
+    let repeat: u64 = 0
+    while y < height {
+        let first = nibble(mut runs)?
+        if first >= 14 {
+            if repeat != 0 { fail error("multiple repeats in one row") }
+            if first == 15 { repeat = 1 }
+            else {
+                let prefix = nibble(mut runs)?
+                repeat = count(mut runs, prefix)?
+            }
+            if repeat >= height - y { fail error("row repeat exceeds bitmap height") }
+            first = nibble(mut runs)?
+        }
+        let left = count(mut runs, first)?
+        while left > 0 {
+            if y == height { fail error("run exceeds bitmap height") }
+            let span = std.num.min(left, width - x)
+            let row = y * stride
+            if ink {
+                for bit in x..x + span { bitmap[row + bit / 8] |= 0x80 >> (bit % 8).to_u8() }
+            }
+            left -= span
+            x += span
+            if x == width {
+                // A repeat copies a complete row, even across a run boundary.
+                for dst in 1..repeat + 1 {
+                    for i in 0..stride { bitmap[row + dst * stride + i] = bitmap[row + i] }
+                }
+                y += repeat + 1
+                repeat = 0
+                x = 0
+            }
+        }
+        ink = !ink
+    }
+    if (runs.pos + 1) / 2 != data.len() { fail error("extra bytes in packed raster") }
+}
+
+priv fn decode_glyph(packet: [u8], flag: u8, field: u64, mut remaining: u64) -> PkGlyph fails { latech.pdf.Error } {
+    let r = std.bytes.Reader.new(packet)
+    let tfm_width_fix = if field == 4 { signed(mut r, 4)? } else { unsigned(mut r, 3)?.to_i32() }
+    let _ = r.skip(field) ?? fail truncated()
+    if field == 4 && signed(mut r, 4)? != 0 { fail error("vertical PK escapement is unsupported") }
+    let width = unsigned(mut r, field)?.to_u64()
+    let height = unsigned(mut r, field)?.to_u64()
+    let x_offset = signed(mut r, field)?
+    let y_offset = signed(mut r, field)?
+    if width > 65535 || height > 65535 { fail error("bitmap dimension exceeds 65535 pixels") }
+    let stride = (width + 7) / 8
+    let len = stride * height
+    if len > remaining { fail error("PK masks exceed 16 MiB") }
+    remaining -= len
+    let bitmap = Vec.filled<u8>(len, 0)
+    let data = packet[r.pos()..]
+    if len == 0 || flag >> 4 == 14 {
+        if data.len() != (width * height + 7) / 8 { fail error("incorrect raster length") }
+        for i in 0..width * height {
+            if (data[i / 8] & (0x80 >> (i % 8).to_u8())) != 0 {
+                let x = i % width
+                bitmap[(i / width) * stride + x / 8] |= 0x80 >> (x % 8).to_u8()
+            }
+        }
+    } else {
+        unpack(mut bitmap, data, width, height, flag)?
+    }
+    PkGlyph { tfm_width_fix, width, height, x_offset, y_offset, bitmap }
+}
+
+pub fn decode(bytes: [u8]) -> PkFont fails { latech.pdf.Error } {
+    if bytes.len() > 16777216 { fail error("PK file exceeds 16 MiB") }
+    let r = std.bytes.Reader.new(bytes)
+    if unsigned(mut r, 2)? != 0xf759 { fail error("invalid PK preamble") }
+    let comment = r.u8() ?? fail truncated()
+    let _ = r.skip(comment.to_u64()) ?? fail truncated()
+    let design = signed(mut r, 4)?
+    let checksum = unsigned(mut r, 4)?
+    let hppp = unsigned(mut r, 4)?
+    let vppp = unsigned(mut r, 4)?
+    if design < 1048576 || hppp.to_i32() <= 0 || vppp.to_i32() <= 0 {
+        fail error("invalid PK design size or resolution")
+    }
+    let glyphs: Map<u32, PkGlyph> = []
+    let remaining: u64 = 16777216
+    loop {
+        let flag = r.u8() ?? fail truncated()
+        if flag <= 239 {
+            if glyphs.len() >= 65536 { fail error("PK glyph count limit exceeded") }
+            // All three PK formats exclude the character code from packet length.
+            let field: u64 = if (flag & 7) == 7 { 4 } else if (flag & 7) >= 4 { 2 } else { 1 }
+            let high = if field == 4 { 0u32 } else { (flag & 3).to_u32() << (field * 8).to_u32() }
+            let len = high | unsigned(mut r, field)?
+            let code = unsigned(mut r, if field == 4 { 4 } else { 1 })?
+            let packet = r.take(len.to_u64()) ?? fail truncated()
+            let glyph = decode_glyph(packet, flag, field, mut remaining) catch {
+                e => fail error("PK character $code: ${e.message}")
+            }
+            if glyphs.contains(code) { fail error("duplicate PK character $code") }
+            glyphs.insert(code, glyph)
+        } else if flag <= 243 {
+            let len = unsigned(mut r, (flag - 239).to_u64())?
+            let _ = r.skip(len.to_u64()) ?? fail truncated()
+        } else if flag == 244 {
+            let _ = r.skip(4) ?? fail truncated()
+        } else if flag == 245 { break }
+        else if flag != 246 { fail error("invalid PK command $flag") }
+    }
+    for b in bytes[r.pos()..] { if b != 246 { fail error("invalid PK postamble") } }
+    PkFont { checksum, design_size_sp: (design >> 4).to_i64(), hppp, vppp, glyphs, mask_bytes: 16777216 - remaining }
+}

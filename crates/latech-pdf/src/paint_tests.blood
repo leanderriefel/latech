@@ -171,5 +171,9 @@ test "user-selected maps allow local companions and reject mismatched PFB names 
     assert (try fonts.bind(mut job.pages)).is_err()
     assert (try job.pages.render(.{})) is .Err(e) && e.message.contains("no explicit PDF font binding")
     let none = SourceFontResources.new(job.render_data(), .{})?
+    none.supply(.None)?
+    assert none.next() == .Some(.LocalOrIndexed(.BitmapFont("single.72pk")))
+    none.supply(.None)?
+    none.supply(.None)?
     assert (try none.supply(.None)) is .Err(e) && e.message.contains("pdftex.map")
 }

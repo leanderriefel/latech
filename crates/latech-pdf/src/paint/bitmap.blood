@@ -1,0 +1,43 @@
+namespace latech.pdf.paint.bitmap
+
+priv fn error(move message: str) -> latech.pdf.Error { latech.pdf.Error { message } }
+
+pub fn is_pk_path(path: str) -> bool {
+    let d: [u8] = path
+    let i = d.len()
+    while i > 0 && d[i - 1] != '.' { i -= 1 }
+    if i == 0 || d.len() - i < 2 || !(d[d.len() - 2] is 'p' | 'P') || !(d[d.len() - 1] is 'k' | 'K') { return false }
+    for b in d[i..d.len() - 2] { if !std.text.is_ascii_digit(b) { return false } }
+    true
+}
+
+pub fn basename(name: str) -> Option<str> {
+    let end = if name.ends_with(".tfm") { name.len() - 4 } else { name.len() }
+    if end == 0 || end > 255 || name.starts_with(".") { return .None }
+    let bytes: [u8] = name[..end]
+    for b in bytes {
+        if !std.text.is_ascii_digit(b) && !std.text.is_ascii_alpha(b) && !(b is '+' | '-' | '_' | '.') { return .None }
+    }
+    .Some(name[..end].clone())
+}
+
+pub fn requested_dpi(size_sp: i64, design: i64, resolution: u16) -> i64 fails { latech.pdf.Error } {
+    if design <= 0 || size_sp <= 0 { fail error("invalid PK font size") }
+    let scaled = size_sp.checked_mul(resolution.to_i64()) ?? fail error("invalid PK font size")
+    let rounded = scaled.checked_add(design / 2) ?? fail error("invalid PK font size")
+    rounded / design
+}
+
+priv fn dots(ppp: u32) -> i64 { (ppp.to_i64() * 7227 + 3276800) / 6553600 }
+
+pub fn validate(font: latech.pdf.paint.pk.PkFont, metrics: latech.core.tfm.Tfm, dpi: i64) fails { latech.pdf.Error } {
+    if font.design_size_sp != metrics.design_size_sp() { fail error("PK design size disagrees with TFM") }
+    if font.checksum != 0 && metrics.checksum() != 0 && font.checksum != metrics.checksum() {
+        fail error("PK checksum disagrees with TFM")
+    }
+    let x = dots(font.hppp)
+    let y = dots(font.vppp)
+    if dpi <= 0 || x != dpi || y != dpi {
+        fail error("PK resolution $x by $y dpi disagrees with requested $dpi dpi")
+    }
+}

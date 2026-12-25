@@ -1,0 +1,50 @@
+namespace latech.pdf.paint.pk
+
+priv fn file(packet: [u8]) -> Vec<u8> {
+    let d: Vec<u8> = [247, 89, 0]
+    d.push_u32_be(10 << 20)
+    d.push_u32_be(5)
+    d.push_u32_be(544093)
+    d.push_u32_be(544093)
+    d.push_bytes(packet)
+    d.push_bytes([245, 246])
+    d
+}
+
+test "PK short, extended and long packets retain signed bearings and unpack across scanlines" {
+    let packet: Vec<u8> = [240, 2, 1, 2, 244, 0, 0, 0, 7, 246,
+        224, 9, 65, 8, 0, 0, 3, 3, 2, 255, 1, 0xac,
+        228, 0, 14, 66, 8, 0, 0, 0, 3, 0, 3, 0, 2, 255, 254, 0, 1, 0xac, 231]
+    for v in [29u32, 257, 524288, 0, 0, 3, 2, 4294967293, 1] { packet.push_u32_be(v) }
+    packet.push(0xac)
+    let font = decode(file(packet))?
+    assert font.design_size_sp == 655360 && font.checksum == 5 && font.mask_bytes == 6
+    for (code, offset) in [(65u32, -1i32), (66u32, -2i32), (257u32, -3i32)] {
+        let glyph = font.glyphs.get_view(code) ?? fail NotFound {}
+        assert glyph.width == 3 && glyph.height == 2 && glyph.x_offset == offset && glyph.y_offset == 1
+        assert glyph.bitmap == [0xa0, 0x60] && glyph.tfm_width_fix == 524288
+    }
+}
+
+test "PK row repeats copy full rows while preserving runs across the final row" {
+    let raster = file([0xd8, 10, 65, 8, 0, 0, 4, 4, 4, 0, 3, 0xe2, 0x62])
+    let font = decode(raster)?
+    let glyph = font.glyphs.get_view(65) ?? fail NotFound {}
+    assert glyph.bitmap == [0xf0, 0xf0, 0xf0, 0xc0]
+    for end in 0..raster.len() - 2 { assert (try decode(raster[..end])).is_err() }
+    let long_run = file([0xd8, 10, 65, 8, 0, 0, 20, 20, 1, 0, 0, 0x01, 0x60])
+    let solid = decode(long_run)?
+    let packed = solid.glyphs.get_view(65) ?? fail NotFound {}
+    assert packed.bitmap == [255, 255, 240]
+}
+
+test "PK rejects nested, oversized and truncated runs, duplicate codes and trailing bytes" {
+    for bad in [0xeeu8, 0xef, 0xe3, 0x99, 0x00, 0x12] {
+        assert (try decode(file([0xd8, 9, 65, 8, 0, 0, 4, 4, 2, 0, 1, bad]))) is .Err(e) && e.message.contains("PK character 65")
+    }
+    let two = file([224, 8, 65, 8, 0, 0, 4, 0, 0, 0, 0, 224, 8, 65, 8, 0, 0, 4, 0, 0, 0, 0])
+    assert (try decode(two)) is .Err(e) && e.message.contains("duplicate")
+    let tail = file([])
+    tail.push(254)
+    assert (try decode(tail)) is .Err(e) && e.message.contains("postamble")
+}

@@ -1,0 +1,118 @@
+namespace latech.pdf.source.bitmap
+
+priv fn error(move message: str) -> latech.pdf.Error { latech.pdf.Error { message } }
+
+priv fn ratio(value: i64, divisor: i64, scale: i64) -> i64 fails { latech.pdf.Error } {
+    if divisor <= 0 { fail error("invalid PK metric divisor") }
+    let n = value.checked_mul(scale) ?? fail error("PK metric overflow")
+    let half = if n < 0 { -(divisor / 2) } else { divisor / 2 }
+    (n.checked_add(half) ?? fail error("PK metric overflow")) / divisor
+}
+
+priv struct CharProc {
+    code: u32
+    width: str
+    glyph: latech.pdf.paint.pk.PkGlyph
+}
+
+pub struct PreparedBitmap {
+    priv scale: str
+    priv procs: Vec<CharProc> = []
+    priv unicode: Map<u32, str> = []
+}
+
+pub fn PreparedBitmap.objects(font: PreparedBitmap) -> u64 {
+    font.procs.len() + if font.unicode.is_empty() { 1 } else { 2 }
+}
+
+pub fn PreparedBitmap.key(font: PreparedBitmap, character: u32) -> latech.pdf.GlyphKey {
+    let text: latech.pdf.GlyphText = if font.unicode.get_cloned(character) is .Some(s) { .Ligature(s) } else { .Absent }
+    latech.pdf.GlyphKey { glyph_id: character.to_u16(), text }
+}
+
+pub fn prepare(font: latech.pdf.paint.pk.PkFont, metrics: latech.core.tfm.ScaledTfm, codes: [u32],
+    resolution: u16, digits: u8, overrides: Map<str, str>, mut total: u64) -> PreparedBitmap fails { latech.pdf.Error } {
+    let units: [i64; 5] = [1, 10, 100, 1000, 10000]
+    if digits > 4 { fail error("invalid PK precision") }
+    let size = ratio(metrics.size_sp(), 6578176, 100 * units[digits])?
+    if size <= 0 { fail error("PK font size rounds to zero at the selected PDF precision") }
+    let scale = ratio(72 * units[digits], size * resolution.to_i64(), 100000)?
+    if scale <= 0 { fail error("PK font matrix rounds to zero") }
+    let result = PreparedBitmap { scale: latech.pdf.source_graphics.decimal(scale.to_f64() / 100000.0) }
+    let sorted = codes.to_vec()
+    sorted.sort()
+    for code in sorted {
+        if code > 255 { fail error("PK fonts require byte-sized TeX slots") }
+        let glyph = font.glyphs.get_view(code) ?? fail error("PK font has no glyph for TeX slot $code")
+        let metric = metrics.glyph(code.to_u8()) ?? fail error("missing PK font TFM width")
+        let raw = metrics.tfm().glyph(code.to_u8()) ?? fail error("missing PK font TFM width")
+        if raw.width_fix != glyph.tfm_width_fix { fail error("PK width disagrees with TFM for TeX slot $code") }
+        let denom = metrics.size_sp().checked_mul(scale) ?? fail error("PK metric overflow")
+        let width = ratio(metric.width_sp, denom, 10000000)?
+        total += glyph.bitmap.len() + 256
+        if total > 268435456 { fail error("source PDF embedded font programs exceed 256 MiB") }
+        if overrides.get_cloned("a$code") is .Some(text) && !text.is_empty() {
+            result.unicode.insert(code, text)
+        }
+        result.procs.push(CharProc { code, width: latech.pdf.source_graphics.decimal(width.to_f64() / 100.0), glyph: glyph.to_owned() })
+    }
+    result
+}
+
+pub fn PreparedBitmap.write(font: PreparedBitmap, mut doc: latech.pdf.Pdf, cmap: [u8], compression: i64)
+    -> u32 fails { latech.pdf.Error } {
+    if font.procs.is_empty() { fail error("empty PK source font") }
+    let first = font.procs[0].code
+    let last = font.procs[font.procs.len() - 1].code
+    let next = first
+    let bbox: [i64; 4] = [1000000000, 1000000000, -1000000000, -1000000000]
+    let names = ""
+    let widths = ""
+    let differences = ""
+    let body = std.bytes.Bytes.new()
+    for item in font.procs {
+        let glyph: view latech.pdf.paint.pk.PkGlyph = item.glyph
+        let w = glyph.width.to_i64()
+        let h = glyph.height.to_i64()
+        let left = -glyph.x_offset.to_i64()
+        let top = glyph.y_offset.to_i64() + 1
+        let bottom = top - h
+        let right = left + w + 1
+        for n in [left, top, bottom, right] {
+            if n.abs() > 1000000000 { fail error("PK glyph exceeds PDF geometry limits") }
+        }
+        bbox[0] = std.num.min(bbox[0], left)
+        bbox[1] = std.num.min(bbox[1], bottom)
+        bbox[2] = std.num.max(bbox[2], right)
+        bbox[3] = std.num.max(bbox[3], top)
+        body.clear()
+        body.push_str("${item.width} 0 $left $bottom $right $top d1\n")
+        if !glyph.bitmap.is_empty() {
+            body.push_str("q\n$w 0 0 $h $left $bottom cm\nBI\n/W $w\n/H $h\n/IM true\n/BPC 1\n/D [1 0]\nID ")
+            body.push_bytes(glyph.bitmap)
+            body.push_str("\nEI\nQ\n")
+        }
+        let id = doc.next_id()?
+        doc.generated_stream(id, body, .None, "", compression)?
+        let code = item.code
+        names.push(" /a$code $id 0 R")
+        if code != next { differences.push(" $code") }
+        differences.push(" /a$code")
+        while next < code {
+            widths.push(" 0")
+            next += 1
+        }
+        widths.push(" ${item.width}")
+        next += 1
+    }
+    let id = doc.next_id()?
+    let scale: view str = font.scale
+    let entry = "<< /Type /Font /Subtype /Type3 /FontMatrix [$scale 0 0 $scale 0 0] /FontBBox [${bbox[0]} ${bbox[1]} ${bbox[2]} ${bbox[3]}]"
+    entry.push(" /Resources << /ProcSet [/PDF /ImageB] >> /CharProcs <<$names >>")
+    entry.push(" /FirstChar $first /LastChar $last /Widths [$widths ] /Encoding << /Type /Encoding /Differences [$first$differences] >>")
+    if !font.unicode.is_empty() { entry.push(" /ToUnicode ${id + 1} 0 R") }
+    entry.push(" >>\n")
+    doc.object(id, entry)?
+    if !font.unicode.is_empty() { doc.generated_stream(id + 1, cmap, .None, "", compression)? }
+    id
+}

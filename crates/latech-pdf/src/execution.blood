@@ -111,6 +111,8 @@ pub struct NeededGlyph {
 }
 
 priv struct SourceFace {
+    bitmap: Option<latech.pdf.source.bitmap.PreparedBitmap> = .None
+    painted: Set<u32> = []
     type1: Option<Type1Binding> = .None
     snapshot: latech.core.tex.TexFontSnapshot
     needed: Set<NeededGlyph> = []
@@ -119,6 +121,7 @@ priv struct SourceFace {
 }
 
 pub struct SourceRenderData {
+    priv pk_resolution: u16 = 72
     priv programs: Vec<latech.core.type1.Type1Font> = []
     priv program_bytes: u64 = 0
     priv faces: Vec<SourceFace> = []
@@ -150,7 +153,7 @@ priv fn SourceFace.include<P>(mut face: SourceFace, engine: latech.core.tex.TexE
 /// Only referenced forms contribute font programs and component text.
 pub fn prepare_render_data<P>(pages: SourcePdfPages, engine: latech.core.tex.TexEngine<P>) -> SourceRenderData
     fails { latech.core.source.CompileError } {
-    let data = SourceRenderData {}
+    let data = SourceRenderData { pk_resolution: engine.fixed_pdf_pk_resolution() }
     if pages.pages().is_empty() { return data }
     let plan = surfaces(pages.pages(), pages.forms(), [], 3) catch {
         e => fail engine.source_map().error(engine.source_map().main_origin(), e.message)
@@ -165,6 +168,7 @@ pub fn prepare_render_data<P>(pages: SourcePdfPages, engine: latech.core.tex.Tex
                     data.index.insert(font, i)
                     i
                 }
+                data.faces[index].painted.insert(character)
                 data.faces[index].include(engine, character, expansion)
                 if components is .Some(parts) {
                     for part in parts { data.faces[index].include(engine, part.character, 0) }

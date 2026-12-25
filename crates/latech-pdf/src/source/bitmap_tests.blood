@@ -1,0 +1,69 @@
+namespace latech.pdf
+
+priv fn bitmap_job() -> SourceExecution fails { latech.core.project.InputError, latech.core.project.ProjectError } {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", metric_file())?
+    let source = r"\catcode123=1 \catcode125=2 \pdfpkresolution=600 \font\a=single at 10pt \shipout\hbox{\a\special{color push Red}AA\special{color pop}}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(source, "doc.tex", move files)
+    execute_source(mut engine)?
+}
+
+priv fn bitmap_file() -> Vec<u8> {
+    let pk: Vec<u8> = [247, 89, 0]
+    for v in [10485760u32, 5, 544093, 544093] { pk.push_u32_be(v) }
+    pk.push_bytes([224, 9, 65, 8, 0, 0, 3, 3, 2, 255, 1, 0xac, 245])
+    pk
+}
+
+test "PK fallback emits a single mask CharProc with correct bearings, scale and no guessed Unicode" {
+    let job = bitmap_job()?
+    let fonts = SourceFontResources.new(job.render_data(), .{})?
+    assert fonts.next() == .Some(.Indexed(.PdftexMap))
+    fonts.supply(.None)?
+    assert fonts.next() == .Some(.LocalOrIndexed(.BitmapFont("single.600pk")))
+    fonts.supply(.None)?
+    assert fonts.next() == .Some(.LocalOrIndexed(.BitmapFont("single.pk")))
+    fonts.supply(loaded("single.pk", bitmap_file()))?
+    assert fonts.next().is_none()
+    fonts.bind(mut job.pages)?
+    let result = job.pages.render(.{})?
+    let d = result.view_of()
+    verify_xref(d, 7)
+    assert d.find(0, d.len(), "/Subtype /Type3 /FontMatrix [0.01204 0 0 0.01204 0 0] /FontBBox [1 0 5 2]") < d.len()
+    assert d.find(0, d.len(), "/CharProcs << /a65 3 0 R >>") < d.len()
+    assert d.find(0, d.len(), "41.53 0 1 0 5 2 d1\nq\n3 0 0 2 1 0 cm") < d.len()
+    assert d.find(0, d.len(), b"/IM true\n/BPC 1\n/D [1 0]\nID \xa0\x60\nEI\n") < d.len()
+    assert d.find(0, d.len(), "Tm <41> Tj ET") < d.len()
+    assert d.find(0, d.len(), "/ToUnicode") == d.len() && d.find(0, d.len(), "/ActualText") == d.len()
+    let doc = pdf.parse_doc(d)?
+    assert pdf.collect_pages_strict(d, mut doc)?.len() == 1
+}
+
+test "PK explicit bindings validate TFM widths, checksum, resolution and Unicode overrides" {
+    let options = SourcePaintOptions {}
+    options.font_map.insert("single", "face.600PK")
+    for pos in [10u64, 12, 16, 22] {
+        let job = bitmap_job()?
+        let pk = bitmap_file()
+        pk[pos] += 1
+        let fonts = SourceFontResources.new(job.render_data(), options)?
+        assert fonts.next() == .Some(.Explicit("face.600PK"))
+        fonts.supply(loaded("face.600PK", pk))?
+        assert (try fonts.bind(mut job.pages)) is .Err(e) && e.message.contains("disagrees")
+    }
+    options.unicode_map.insert("single", "manual.map")
+    let job = bitmap_job()?
+    let fonts = SourceFontResources.new(job.render_data(), options)?
+    fonts.supply(loaded("face.600PK", bitmap_file()))?
+    assert fonts.next() == .Some(.Explicit("manual.map"))
+    fonts.supply(loaded("manual.map", "a65;0391"))?
+    fonts.bind(mut job.pages)?
+    let result = job.pages.render(.{})?
+    let d = result.view_of()
+    verify_xref(d, 8)
+    assert d.find(0, d.len(), "<41> <0391>") < d.len()
+    assert d.find(0, d.len(), "/ToUnicode 5 0 R") < d.len()
+    options.encodings.insert("single", "bad.enc")
+    let fresh = bitmap_job()?
+    assert (try SourceFontResources.new(fresh.render_data(), options)) is .Err(e) && e.message.contains("encoding")
+}
