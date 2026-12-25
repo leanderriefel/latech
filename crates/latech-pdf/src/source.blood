@@ -244,6 +244,7 @@ pub fn render_source(pages: [latech.core.tex.ShippedPage], options: SourcePdfOpt
                 .Special { payload, .. } => {
                     if !payload.is_empty() { fail unsupported_special(i, payload) }
                 }
+                .Form { slot, .. } => fail Error { message: "source PDF form painting is not implemented yet (slot ${slot})" }
             }
         }
         doc.page(ids[i], g, "", "", content, settings.final_compression)?
