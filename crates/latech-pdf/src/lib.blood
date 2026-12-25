@@ -298,3 +298,213 @@ pub fn pdf_name(name: [u8]) -> str {
     }
     out.into_str() ?? "LatechFont"
 }
+
+@derive(Eq, Ord, Hash)
+pub enum GlyphText { Absent, Char(u32), Ligature(str) }
+
+@derive(Eq, Ord, Hash)
+pub struct GlyphKey {
+    pub text: GlyphText
+    pub glyph_id: u16
+}
+
+@derive(Copy)
+pub struct CodedGlyph {
+    pub code: u16
+    pub glyph_id: u16
+    pub advance: u16
+}
+
+pub struct GlyphCodes {
+    priv font_data: [u8]
+    priv keys: Vec<GlyphKey>
+    priv entries: Vec<CodedGlyph>
+    priv codes: Map<GlyphKey, u16>
+    priv plain: Map<u32, u16> = []
+    priv actual_text: bool
+}
+
+pub fn GlyphCodes.code(codes: GlyphCodes, key: GlyphKey) -> Option<u16> { codes.codes.get_cloned(key) }
+pub fn GlyphCodes.entries(codes: GlyphCodes) -> [CodedGlyph] { codes.entries.view_of() }
+pub fn GlyphCodes.actual_text(codes: GlyphCodes) -> bool { codes.actual_text }
+
+pub fn GlyphCodes.collect(font: latech.core.font.Font, keys: [GlyphKey]) -> GlyphCodes from { font } fails { Error } {
+    let unique: Set<GlyphKey> = []
+    for key in keys {
+        unique.insert(key.clone())
+        if unique.len() > 65534 { fail Error { message: "document uses more than 65534 distinct glyph codes" } }
+    }
+    let ordered = unique.items()
+    ordered.sort()
+    let codes: Map<GlyphKey, u16> = []
+    let plain: Map<u32, u16> = []
+    let seen: Set<u16> = []
+    let logical: Set<u16> = []
+    let actual_text = false
+    let entries: Vec<CodedGlyph> = []
+    for key in ordered {
+        let id = key.glyph_id
+        let .Some(glyph) = font.glyph_by_id(id) else { fail Error { message: "invalid PDF glyph identifier $id" } }
+        if id == 0 { fail Error { message: "invalid PDF glyph identifier 0" } }
+        if !seen.contains(id) {
+            let _ = font.outline(id) catch { e => fail Error { message: "font outline for glyph $id: ${e.message}" } }
+            seen.insert(id)
+        }
+        let code = (entries.len() + 1).to_u16()
+        if !(key.text is .Absent) {
+            if logical.contains(id) { actual_text = true }
+            logical.insert(id)
+        }
+        if key.text is .Char(ch) {
+            if ch > 0x10ffff || (ch >= 0xd800 && ch <= 0xdfff) { fail Error { message: "invalid Unicode scalar" } }
+            if font.glyph(ch) is .Some(g) && g.id == id { plain.insert(ch, code) }
+        }
+        if key.text is .Ligature(s) && (s.is_empty() || s.len() > 65535) {
+            fail Error { message: "invalid logical glyph text" }
+        }
+        entries.push(CodedGlyph { code, glyph_id: id, advance: glyph.advance })
+        codes.insert(key.clone(), code)
+    }
+    GlyphCodes { font_data: font.data(), keys: ordered, entries, codes, plain, actual_text }
+}
+
+pub fn text_keys(font: latech.core.font.Font, text: str) -> Vec<GlyphKey> fails { Error } {
+    let seen: Set<u32> = []
+    let keys: Vec<GlyphKey> = []
+    for scalar in text.chars() {
+        let ch: u32 = scalar
+        if seen.contains(ch) { continue }
+        seen.insert(ch)
+        let .Some(glyph) = font.glyph(ch) else {
+            let hex = std.bytes.Bytes.new()
+            hex.push_hex(ch.to_u64(), 4, .Upper)
+            fail Error { message: "font has no glyph for U+${hex.to_str() ?? ""}" }
+        }
+        keys.push(GlyphKey { text: .Char(ch), glyph_id: glyph.id })
+    }
+    keys
+}
+
+pub fn hex_u16(mut out: std.bytes.Bytes, value: u16) {
+    out.push_hex(value.to_u64(), 4, .Upper)
+}
+
+priv fn utf16_scalar(mut out: std.bytes.Bytes, ch: u32) {
+    if ch <= 65535 {
+        hex_u16(mut out, ch.to_u16())
+    } else {
+        let value = ch - 65536
+        hex_u16(mut out, 0xd800 | (value >> 10).to_u16())
+        hex_u16(mut out, 0xdc00 | (value & 1023).to_u16())
+    }
+}
+
+pub fn begin_actual_text(mut out: std.bytes.Bytes, text: str) {
+    out.push_str("/Span << /ActualText <FEFF")
+    for ch in text.chars() { utf16_scalar(mut out, ch) }
+    out.push_str("> >> BDC")
+}
+
+pub fn GlyphCodes.unicode_cmap(codes: GlyphCodes) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /LatechToUnicode def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n")
+    let at: u64 = 0
+    while at < codes.keys.len() && codes.keys[at].text is .Absent { at += 1 }
+    while at < codes.keys.len() {
+        let n = std.num.min(100, codes.keys.len() - at)
+        out.push_str("$n beginbfchar\n")
+        for i in at..(at + n) {
+            out.push_byte('<')
+            hex_u16(mut out, codes.entries[i].code)
+            out.push_str("> <")
+            match codes.keys[i].text {
+                .Char(ch) => utf16_scalar(mut out, ch)
+                .Ligature(text) => for ch in text.chars() { utf16_scalar(mut out, ch) }
+                .Absent => {}
+            }
+            out.push_str(">\n")
+        }
+        out.push_str("endbfchar\n")
+        at += n
+    }
+    out.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n")
+    out.into_vec()
+}
+
+pub fn font_descriptor(font: latech.core.font.Font, name: str, file_id: u32, cff: bool) -> str fails { Error } {
+    let italic = font.italic_angle().to_f64()
+    if !italic.is_finite() { fail Error { message: "font has a nonfinite italic angle" } }
+    let flags: u32 = if cff { 4 } else { 32 }
+    if italic != 0.0 { flags |= 64 }
+    let units = font.units_per_em().to_f64()
+    let bbox = font.bbox()
+    let body = "<< /Type /FontDescriptor /FontName /$name /Flags $flags /FontBBox ["
+    for i in 0..4 {
+        if i != 0 { body.push(" ") }
+        body.push(std.text.fmt_f64_fixed_ties_even(bbox[i].to_f64() * 1000.0 / units, 5))
+    }
+    body.push("] /ItalicAngle ${std.text.fmt_f64_fixed_ties_even(italic, 5)}")
+    body.push(" /Ascent ${std.text.fmt_f64_fixed_ties_even(font.ascender().to_f64() * 1000.0 / units, 5)}")
+    body.push(" /Descent ${std.text.fmt_f64_fixed_ties_even(font.descender().to_f64() * 1000.0 / units, 5)}")
+    body.push(" /CapHeight ${std.text.fmt_f64_fixed_ties_even(font.cap_height().to_f64() * 1000.0 / units, 5)}")
+    let kind = if cff { "FontFile3" } else { "FontFile2" }
+    body.push(" /StemV 80 /$kind $file_id 0 R >>\n")
+    body
+}
+
+pub fn Pdf.embed_font(mut doc: Pdf, font: latech.core.font.Font, codes: GlyphCodes) -> u32 fails { Error } {
+    if !codes.font_data.eq(font.data()) { fail Error { message: "PDF paint font differs from the document layout font" } }
+    let first = doc.next_id()?
+    if first > std.u32.MAX - 6 { fail Error { message: "too many PDF objects" } }
+    if font.outline_format() is .Cff1 {
+        latech.pdf.cff.write_font(mut doc, font, codes.entries(), first)?
+    } else {
+        let roots: Vec<u16> = []
+        for glyph in codes.entries { roots.push(glyph.glyph_id) }
+        let embedded = latech.pdf.truetype.Program.for_document(font, roots)?
+        let name = pdf_name(embedded.name)
+        doc.object(first, "<< /Type /Font /Subtype /Type0 /BaseFont /$name /Encoding /Identity-H /DescendantFonts [${first+1} 0 R] /ToUnicode ${first+5} 0 R >>\n")?
+        let body = "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /$name /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor ${first+2} 0 R /DW 1000 /CIDToGIDMap ${first+4} 0 R /W ["
+        let map = std.bytes.Bytes.new()
+        map.push_u16_be(0)
+        if !codes.entries.is_empty() {
+            body.push(" 1 [")
+            for glyph in codes.entries {
+                let width = glyph.advance.to_f64() * 1000.0 / font.units_per_em().to_f64()
+                body.push(" ${std.text.fmt_f64_fixed_ties_even(width, 8)}")
+                let id = embedded.glyph_id(glyph.glyph_id) ?? fail Error { message: "missing subset glyph" }
+                map.push_u16_be(id)
+            }
+            body.push(" ]")
+        }
+        body.push(" ] >>\n")
+        doc.object(first + 1, body)?
+        doc.object(first + 2, font_descriptor(font, name, first + 3, false)?)?
+        doc.stream(first + 3, embedded.data, .Some(embedded.data.len()))?
+        doc.stream(first + 4, map, .None)?
+    }
+    doc.stream(first + 5, codes.unicode_cmap(), .None)?
+    first
+}
+
+pub fn GlyphCodes.show(codes: GlyphCodes, mut out: std.bytes.Bytes, text: str, size: f64, extra_space: f64) fails { Error } {
+    if !(size >= 0.01 && size <= 14400.0) || !extra_space.is_finite() { fail Error { message: "invalid text metrics" } }
+    let spaced = extra_space != 0.0 && text.contains(" ")
+    let shift = if spaced { std.text.fmt_f64_fixed_ties_even(-extra_space * 1000.0 / size, 8) } else { "" }
+    let start: u64 = 0
+    while start < text.len() {
+        let end = if codes.actual_text { text.floor_char_boundary(std.num.min(start + 8192, text.len())) } else { text.len() }
+        let part: view str = text[start..end]
+        if codes.actual_text { begin_actual_text(mut out, part); out.push_byte(' ') }
+        let array = spaced || codes.actual_text
+        out.push_str(if array { "[<" } else { "<" })
+        for ch in part.chars() {
+            let code = codes.plain.get_cloned(ch) ?? fail Error { message: "text contains an unregistered glyph" }
+            hex_u16(mut out, code)
+            if ch == ' ' && spaced { out.push_str("> $shift <") }
+        }
+        out.push_str(if array { ">] TJ " } else { "> Tj " })
+        if codes.actual_text { out.push_str("EMC ") }
+        start = end
+    }
+}

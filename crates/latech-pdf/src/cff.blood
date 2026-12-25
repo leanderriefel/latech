@@ -1,0 +1,73 @@
+namespace latech.pdf.cff
+
+priv fn system(registry: [u8], ordering: [u8], supplement: u32) -> str fails { latech.pdf.Error } {
+    if registry.is_empty() || ordering.is_empty() || registry.len() > 65535 || ordering.len() > 65535 || supplement > 2147483647 {
+        fail latech.pdf.Error { message: "CFF character collection exceeds PDF string/integer limits" }
+    }
+    "<< /Registry <${std.enc.hex_str_in(registry, .Upper)}> /Ordering <${std.enc.hex_str_in(ordering, .Upper)}> /Supplement $supplement >>"
+}
+
+pub fn write_font(mut doc: latech.pdf.Pdf, font: latech.core.font.Font, codes: [latech.pdf.CodedGlyph],
+    first: u32) fails { latech.pdf.Error } {
+    let .Some(info) = font.cff1_info() else { fail latech.pdf.Error { message: "font has no CFF1 embedding metadata" } }
+    let m = info.font_matrix
+    let units = font.units_per_em().to_f64()
+    if m[1] != 0.0 || m[2] != 0.0 || m[4] != 0.0 || m[5] != 0.0 ||
+        (m[0] * units - 1.0).abs() > 0.00000001 || (m[3] * units - 1.0).abs() > 0.00000001 {
+        fail latech.pdf.Error { message: "CFF PDF embedding requires a FontMatrix matching units per em without shear or translation" }
+    }
+    let collection = match info.charset {
+        .NameKeyed => system("Adobe", "Identity", 0)?
+        .CidKeyed { registry, ordering, supplement, .. } => system(registry, ordering, supplement)?
+    }
+    let name = if info.charset is .NameKeyed { latech.pdf.pdf_name(font.postscript_name()) } else { latech.pdf.pdf_name(info.postscript_name) }
+    let widths: Map<u16, u16> = []
+    let cids: Vec<u16> = []
+    for glyph in codes {
+        let cid = if info.charset is .CidKeyed { glyph_cids, .. } {
+            if glyph.glyph_id.to_u64() >= glyph_cids.len() { fail latech.pdf.Error { message: "invalid CFF glyph ID" } }
+            glyph_cids[glyph.glyph_id]
+        } else { glyph.glyph_id }
+        widths.insert(cid, glyph.advance)
+        cids.push(cid)
+    }
+    doc.object(first, "<< /Type /Font /Subtype /Type0 /BaseFont /$name-LatechCff-H /Encoding ${first+4} 0 R /DescendantFonts [${first+1} 0 R] /ToUnicode ${first+5} 0 R >>\n")?
+    let body = "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /$name /CIDSystemInfo $collection /FontDescriptor ${first+2} 0 R /DW 1000 /W ["
+    let ordered = widths.keys_view().to_vec()
+    ordered.sort()
+    for i in 0..ordered.len() {
+        let cid = ordered[i]
+        if i == 0 || cid.to_u32() != ordered[i - 1].to_u32() + 1 {
+            if i != 0 { body.push(" ]") }
+            body.push(" $cid [")
+        }
+        let advance = widths.get_cloned(cid) ?? fail latech.pdf.Error { message: "missing CFF width" }
+        body.push(" ${std.text.fmt_f64_fixed_ties_even(advance.to_f64() * 1000.0 / units, 8)}")
+    }
+    if !ordered.is_empty() { body.push(" ]") }
+    body.push(" ] >>\n")
+    doc.object(first + 1, body)?
+    doc.object(first + 2, latech.pdf.font_descriptor(font, name, first + 3, true)?)?
+    if info.charset is .NameKeyed {
+        doc.require_version(.V1_6, "embedding OpenType fonts")?
+        doc.stream_with_entries(first + 3, font.data(), .None, " /Subtype /OpenType")?
+    } else {
+        doc.stream_with_entries(first + 3, info.data, .None, " /Subtype /CIDFontType0C")?
+    }
+    let cmap = std.bytes.Bytes.new()
+    cmap.push_str("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo $collection def\n/CMapName /LatechCff-H def\n/CMapType 1 def\n/WMode 0 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n")
+    let at: u64 = 0
+    while at < codes.len() {
+        let count = std.num.min(100, codes.len() - at)
+        cmap.push_str("$count begincidchar\n")
+        for i in at..(at + count) {
+            cmap.push_byte('<')
+            latech.pdf.hex_u16(mut cmap, codes[i].code)
+            cmap.push_str("> ${cids[i]}\n")
+        }
+        cmap.push_str("endcidchar\n")
+        at += count
+    }
+    cmap.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n")
+    doc.stream_with_entries(first + 4, cmap, .None, " /Type /CMap /CMapName /LatechCff-H /WMode 0 /CIDSystemInfo $collection")?
+}

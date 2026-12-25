@@ -119,3 +119,77 @@ test "version checks, object numbering, trailer identifiers and PDF names" {
     assert bytes.view_of().find(start, bytes.len(), "/ID [<$id><$id>]") < bytes.len()
     assert pdf_name(b"A #/\xff{}") == "A#20#23#2F#FF#7B#7D"
 }
+
+priv fn font_page(font: latech.core.font.Font, text: str) -> Vec<u8> fails { Error } {
+    let doc = Pdf.new(.{})?
+    doc.page_tree([9], "")?
+    let codes = GlyphCodes.collect(font, text_keys(font, text)?)?
+    let font_id = doc.embed_font(font, codes)?
+    let g = Geometry.new([300.0, 100.0], [0, 0], 1000, .None)?
+    let content = std.bytes.Bytes.new()
+    content.push_str("BT /F1 14 Tf 1 0 0 1 12 50 Tm ")
+    codes.show(mut content, text, 14.0, 0.0)?
+    content.push_str("ET\n")
+    doc.page(9, g, "", " /Font << /F1 $font_id 0 R >>", content, 0)?
+    doc.finish()?
+}
+
+test "Libertinus font dictionaries preserve advance, CID mappings and spacing" {
+    let font = latech.core.font.Font.bundled()?
+    let bytes = font_page(font, "A")?
+    let d = bytes.view_of()
+    verify_xref(d, 11)
+    assert d.find(0, d.len(), "/CIDToGIDMap 7 0 R /W [ 1 [ 695.00000000 ] ]") < d.len()
+    assert d.find(0, d.len(), "/StemV 80 /FontFile2 6 0 R") < d.len()
+    assert d.find(0, d.len(), "1 beginbfchar\n<0001> <0041>") < d.len()
+    assert d.find(0, d.len(), "12 50 Tm <0001> Tj ET") < d.len()
+    let parsed = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut parsed)?.pages == 1
+    let codes = GlyphCodes.collect(font, text_keys(font, "A B")?)?
+    let out = std.bytes.Bytes.new()
+    codes.show(mut out, "A B", 10.0, 2.0)?
+    assert out.to_str()? == "[<00020001> -200.00000000 <0003>] TJ "
+    assert (try codes.show(mut out, "C", 10.0, 0.0)) is .Err(_)
+}
+
+test "Unicode aliases, ligatures, supplementary scalars and unlabelled components keep distinct codes" {
+    let f = latech.core.font.Font.bundled()?
+    let .Some(a) = f.glyph('A') else { fail NotFound {} }
+    let codes = GlyphCodes.collect(f, [
+        GlyphKey { text: .Absent, glyph_id: a.id },
+        GlyphKey { text: .Char(0x2211), glyph_id: a.id },
+        GlyphKey { text: .Ligature("fi"), glyph_id: a.id },
+        GlyphKey { text: .Char(0x1d465), glyph_id: a.id }
+    ])?
+    assert codes.actual_text()
+    let cmap = std.text.from_utf8(codes.unicode_cmap())?
+    assert cmap.contains("3 beginbfchar\n<0002> <2211>\n<0003> <D835DC65>\n<0004> <00660069>\nendbfchar")
+    let actual = std.bytes.Bytes.new()
+    begin_actual_text(mut actual, "𝑥β")
+    assert actual.to_str()? == "/Span << /ActualText <FEFFD835DC6503B2> >> BDC"
+}
+
+test "Latin Modern CFF1 uses OpenType, a CID CMap, and no CIDToGIDMap" {
+    let source = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/cff/lmroman10-regular.otf")? }
+    let font = latech.core.font.Font.from_bytes(move source)?
+    let bytes = font_page(font, "Hello PDF")?
+    let d = bytes.view_of()
+    verify_xref(d, 11)
+    assert d.find(0, d.len(), "/Subtype /CIDFontType0 /BaseFont /LMRoman10-Regular") < d.len()
+    assert d.find(0, d.len(), "/Subtype /OpenType >>\nstream\n") < d.len()
+    assert d.find(0, d.len(), font.data()) < d.len()
+    assert d.find(0, d.len(), "/CIDToGIDMap") == d.len()
+    assert d.find(0, d.len(), "8 begincidchar\n") < d.len()
+    let parsed = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut parsed)?.pages == 1
+}
+
+test "the paint font must match the source of the assigned glyphs" {
+    let source = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/cff/lmroman10-regular.otf")? }
+    let latin = latech.core.font.Font.from_bytes(move source)?
+    let libertinus = latech.core.font.Font.bundled()?
+    let codes = GlyphCodes.collect(libertinus, text_keys(libertinus, "X")?)?
+    let doc = Pdf.new(.{})?
+    assert (try doc.embed_font(latin, codes)) is .Err(e) && e.message.contains("differs")
+    assert doc.next_id()? == 1
+}
