@@ -57,6 +57,12 @@ pub fn Pdf.require_version(mut doc: Pdf, version: latech.core.pdf_version.PdfVer
 }
 
 pub fn Pdf.version(doc: Pdf) -> latech.core.pdf_version.PdfVersion { doc.version }
+pub fn Pdf.exact_version(doc: Pdf) -> bool { doc.settings.version.is_some() }
+
+pub fn Pdf.imported_object(mut doc: Pdf, number: u32, body: [u8]) fails { Error } {
+    let compression = doc.settings.final_compression
+    doc.write_object(number, body, 2, compression)?
+}
 pub fn Pdf.output(doc: Pdf) -> [u8] { doc.bytes.view_of() }
 pub fn Pdf.retain_compressed_streams(mut doc: Pdf, limit: u64) { doc.memo.retain_compressed_streams(limit) }
 

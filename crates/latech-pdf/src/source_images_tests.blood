@@ -1,0 +1,87 @@
+namespace latech.pdf
+
+priv fn shared_pdf(version: latech.core.pdf_version.PdfVersion) -> Vec<u8> fails { Error } {
+    let source = Pdf.new(.{ version: .Some(version) })?
+    source.page_tree([5, 7], "")?
+    source.object(3, "<< /S /Transparency /I true /CS /DeviceRGB >>")?
+    source.object(4, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")?
+    let g = Geometry.new([72.0, 72.0], [0, 0], 1000, .None)?
+    source.page(5, g, " /Group 3 0 R", " /Font << /A 4 0 R >>", "BT /A 12 Tf (First) Tj ET", 0)?
+    source.page(7, g, " /Group 3 0 R", " /Font << /A 4 0 R >>", "BT /A 12 Tf (Second) Tj ET", 0)?
+    source.finish()?
+}
+
+test "page imports share a source group and font across requests while separate snapshots stay independent" {
+    let bytes = shared_pdf(.V1_7)?
+    let budget = latech.core.pdf_input.Budget.new()
+    let input = latech.core.pdf_input.PdfInput.read(bytes, mut budget)?
+    let other = latech.core.pdf_input.PdfInput.read(bytes, mut budget)?
+    let pages: Vec<latech.core.pdf_input.PdfPageImage> = [
+        input.page(.{ number: 1 }, mut budget)?, input.page(.{ number: 2 }, mut budget)?,
+        other.page(.{ number: 1 }, mut budget)?
+    ]
+    let imports = latech.pdf.source_images.FormImports.new(move pages)
+    imports.register(1)?
+    imports.register(0)?
+    imports.register(1)?
+    imports.register(2)?
+    assert (try imports.register(3)) is .Err(_)
+    let next: u32 = 3
+    let forms = imports.allocate(mut next)?
+    let first = forms.resource(0)?
+    let second = forms.resource(1)?
+    let distinct = forms.resource(2)?
+    assert next == 10 && second.id == 3 && first.id == 6 && distinct.id == 7
+    assert first.group.is_some() && first.group == second.group && distinct.group != first.group
+    assert (try forms.resource(3)) is .Err(_)
+    for compression in [0u8, 2u8] {
+        let doc = Pdf.new(.{ object_compression: compression })?
+        doc.page_tree([next], "")?
+        forms.write(mut doc, false)?
+        let image = latech.pdf.source_images.PageImages.new()
+        let content = std.bytes.Bytes.new()
+        image.paint(first, ["72", "72", "0", "0"], mut content)
+        image.paint(second, ["72", "72", "72", "0"], mut content)
+        let attrs = std.bytes.Bytes.new()
+        image.write_group(mut attrs)
+        let resources = std.bytes.Bytes.new()
+        image.write_resources(mut resources)
+        doc.page(next, Geometry.new([144.0, 72.0], [0, 0], 1000, .None)?, attrs, resources, content, 0)?
+        let result = doc.finish()?
+        let data = result.view_of()
+        if compression == 0 { verify_xref(data, 12) }
+        let reader = pdf.parse_doc(data)?
+        assert pdf.collect_pages_strict(data, mut reader)?.len() == 1
+        assert data.find(0, data.len(), "/A 12 Tf (First) Tj ET") < data.len()
+        assert data.find(0, data.len(), "/A 12 Tf (Second) Tj ET") < data.len()
+        let reopened = latech.core.pdf_input.PdfInput.read(data, mut budget)?
+        assert reopened.page_count() == 1
+        let image2 = reopened.page(.{ number: 1 }, mut budget)?
+        assert image2.source_group_slot().is_some()
+    }
+}
+
+test "import version policy honors pdfTeX compatibility and number allocation is transactional" {
+    let budget = latech.core.pdf_input.Budget.new()
+    let input = latech.core.pdf_input.PdfInput.read(shared_pdf(.V2_0)?, mut budget)?
+    let pages: Vec<latech.core.pdf_input.PdfPageImage> = [input.page(.{ number: 1 }, mut budget)?]
+    let overflow = latech.pdf.source_images.FormImports.new(pages.clone())
+    overflow.register(0)?
+    let cursor = std.u32.MAX - 1
+    assert (try overflow.allocate(mut cursor)) is .Err(e) && e.message.contains("overflow")
+    assert cursor == std.u32.MAX - 1
+    let imports = latech.pdf.source_images.FormImports.new(move pages)
+    imports.register(0)?
+    let next: u32 = 3
+    let forms = imports.allocate(mut next)?
+    let fixed = Pdf.new(.{ version: .Some(.V1_5) })?
+    fixed.page_tree([next], "")?
+    assert (try forms.write(mut fixed, false)) is .Err(e) && e.message.contains("included PDF requires PDF 2.0")
+    assert fixed.next_id()? == 3
+    forms.write(mut fixed, true)?
+    assert fixed.version() == .V1_5 && fixed.next_id()? == next
+    let auto_version = Pdf.new(.{})?
+    auto_version.page_tree([next], "")?
+    forms.write(mut auto_version, true)?
+    assert auto_version.version() == .V2_0 && auto_version.next_id()? == next
+}

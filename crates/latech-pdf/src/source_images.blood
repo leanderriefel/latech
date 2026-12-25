@@ -54,3 +54,86 @@ pub fn PageImages.write_group(page: PageImages, mut body: std.bytes.Bytes) {
         .None => {}
     }
 }
+
+/// Input slots name immutable page requests. Two different requests may still
+/// share indirect resources when the reader identifies the same source object.
+pub struct FormImports {
+    priv pages: Vec<latech.core.pdf_input.PdfPageImage>
+    priv order: Vec<u64> = []
+    priv indices: Map<u64, u64> = []
+}
+
+pub fn FormImports.new(move pages: Vec<latech.core.pdf_input.PdfPageImage>) -> FormImports {
+    FormImports { pages }
+}
+
+pub fn FormImports.register(mut imports: FormImports, slot: u64) fails { latech.pdf.Error } {
+    if slot >= imports.pages.len() { fail latech.pdf.Error { message: "source PDF Form was not registered" } }
+    if imports.indices.get_cloned(slot).is_some() { return }
+    imports.indices.insert(slot, imports.order.len())
+    imports.order.push(slot)
+}
+
+priv struct NumberedForm {
+    first_id: u32
+    destinations: Vec<u32>
+}
+
+pub struct PdfForms {
+    priv inputs: FormImports
+    priv numbering: Vec<NumberedForm>
+}
+
+pub fn FormImports.allocate(move inputs: FormImports, mut next_id: u32) -> PdfForms fails { latech.pdf.Error } {
+    let next = next_id
+    let sources: Map<latech.core.pdf_input.ImportObjectKey, u32> = []
+    let numbering: Vec<NumberedForm> = []
+    for slot in inputs.order {
+        let first_id = next
+        let destinations: Vec<u32> = []
+        for obj in inputs.pages[slot].objects() {
+            let id = if obj.source_identity() is .Some(key) {
+                sources.get_cloned(key) ?? {
+                    let fresh = latech.pdf.allocate_id(mut next)?
+                    sources.insert(key, fresh)
+                    fresh
+                }
+            } else {
+                latech.pdf.allocate_id(mut next)?
+            }
+            destinations.push(id)
+        }
+        numbering.push(NumberedForm { first_id, destinations })
+    }
+    next_id = next
+    PdfForms { inputs, numbering }
+}
+
+pub fn PdfForms.resource(forms: PdfForms, slot: u64) -> ImageResource fails { latech.pdf.Error } {
+    let index = forms.inputs.indices.get_cloned(slot) ?? fail latech.pdf.Error { message: "source PDF Form was not registered" }
+    let page: view latech.core.pdf_input.PdfPageImage = forms.inputs.pages[slot]
+    let ids = forms.numbering[index].destinations.view_of()
+    let group: Option<ImageGroup> = if page.source_group_slot() is .Some(g) { .Some(.Imported(ids[g.index()])) } else { .None }
+    ImageResource { id: ids[page.form_slot().index()], group }
+}
+
+pub fn PdfForms.write(forms: PdfForms, mut doc: latech.pdf.Pdf, pdftex_compatibility: bool) fails { latech.pdf.Error } {
+    let body = std.bytes.Bytes.new()
+    for i in 0..forms.numbering.len() {
+        let page: view latech.core.pdf_input.PdfPageImage = forms.inputs.pages[forms.inputs.order[i]]
+        if !pdftex_compatibility || !doc.exact_version() { doc.require_version(page.version(), "included PDF")? }
+        let plan: view NumberedForm = forms.numbering[i]
+        for obj in page.objects() {
+            let id = plan.destinations[obj.slot().index()]
+            if id < plan.first_id { continue }
+            body.clear()
+            let encoded = obj.encode(plan.destinations, mut body) catch {
+                e => fail latech.pdf.Error { message: e.message }
+            }
+            match encoded {
+                .Plain => doc.imported_object(id, body)?
+                .Stream(bytes) => doc.stream_with_entries(id, bytes, .None, body)?
+            }
+        }
+    }
+}
