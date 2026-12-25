@@ -1,0 +1,247 @@
+namespace latech.wasm
+
+priv struct ProjectFiles {
+    priv files: latech.core.project.MemoryFiles = latech.core.project.MemoryFiles.new()
+    priv roots: Vec<str> = []
+    priv supplied: Map<str, bool> = []
+    priv managed: Set<str> = []
+    priv remaining: u64 = MAX_SOURCE_INPUT
+}
+
+priv fn option_error(message: str) -> Error { Error { code: "options", message: message.clone() } }
+priv fn files_error(message: str) -> Error { Error { code: "files", message: message.clone() } }
+
+priv fn virtual_path(path: str) -> str fails { Error } {
+    latech.core.project.MemoryFiles.normalize_path(path) catch { error => fail files_error(error.message) }
+}
+
+priv fn path_field(object: latech.json.Object, key: str, fallback: str) -> str fails { Error } {
+    let .Some(value) = object.get(key) else { return virtual_path(fallback)? }
+    let path = value.as_str() ?? fail option_error("$key must be a virtual path string")
+    virtual_path(path)?
+}
+
+priv fn register(mut project: ProjectFiles, name: str, writable: bool) -> str fails { Error } {
+    let path = virtual_path(name)?
+    if project.supplied.contains(path) { fail files_error("Duplicate virtual input path $path") }
+    project.supplied.insert(path.clone(), writable)
+    path
+}
+
+priv fn charge(mut remaining: u64, length: u64) fails { Error } {
+    if length > remaining { fail Error { code: "inputLimit", message: "Referenced source bytes exceed the upload limit" } }
+    remaining -= length
+}
+
+priv fn count_field(object: latech.json.Object, field: str, name: str) -> u64 fails { Error } {
+    if object.get(field) is .Some(value) && value.as_u64() is .Some(n) { return n }
+    fail option_error("$name.$field must be a byte count")
+}
+
+priv fn uploaded_range(object: latech.json.Object, name: str, size: u64, mut remaining: u64) -> latech.core.source.Span fails { Error } {
+    let start = count_field(object, "offset", name)?
+    let length = count_field(object, "byteLength", name)?
+    if start > size || length > size - start { fail files_error("$name range is outside the source upload") }
+    charge(mut remaining, length)?
+    latech.core.source.Span { start, end: start + length }
+}
+
+priv fn insert_file(mut project: ProjectFiles, value: latech.json.Value, path: str, bytes: [u8], binary: bool,
+    mode: latech.core.tex.TexInputMode) fails { Error } {
+    if !binary && value.as_str() is .Some(text) {
+        charge(mut project.remaining, text.len())?
+        project.files.insert(path, text.to_owned()) catch { error => fail files_error(error.message) }
+        return
+    }
+    let descriptor = value.as_object() ?? fail option_error("$path must describe an uploaded byte range")
+    known_fields(descriptor, ["offset", "byteLength"])?
+    let span = uploaded_range(descriptor, path, bytes.len(), mut project.remaining)?
+    let data = bytes[span.start..span.end]
+    if binary {
+        project.files.insert_binary(path, data) catch { error => fail files_error(error.message) }
+    } else {
+        if mode == .Unicode {
+            std.bytes.validate_utf8(data) catch { std.Malformed { at } => fail Error { code: "utf8", message: "$path: Invalid UTF-8 at byte $at" } }
+        }
+        project.files.insert_bytes(path, data) catch { error => fail files_error(error.message) }
+    }
+}
+
+priv fn integer(object: latech.json.Object, key: str) -> i64 fails { Error } {
+    if object.get(key) is .Some(value) && value.as_number() is .Some(n) && n.as_str() != "-0" && n.as_i64() is .Some(i) {
+        return i
+    }
+    fail option_error("$key must be an integer")
+}
+
+priv fn job_clock(value: latech.json.Value) -> latech.core.project.JobClock fails { Error } {
+    let clock = value.as_object() ?? fail option_error("clock must be an object")
+    known_fields(clock, ["year", "month", "day", "time", "second", "utcOffsetMinutes"])?
+    let year = integer(clock, "year")?
+    let month = integer(clock, "month")?
+    let day = integer(clock, "day")?
+    let time = integer(clock, "time")?
+    let civil = latech.core.project.JobClock.new(year, month, day, time) catch { error => fail option_error(error.message) }
+    if clock.get("second").is_none() && clock.get("utcOffsetMinutes").is_none() { return civil }
+    let second = integer(clock, "second")?
+    let offset = integer(clock, "utcOffsetMinutes")?
+    civil.with_seconds_and_offset(second, offset) catch {
+        error => fail option_error(error.message)
+    }
+}
+
+priv fn project_files(options: latech.json.Object, bytes: [u8], main: str, format: str,
+    mode: latech.core.tex.TexInputMode, reserved: u64) -> ProjectFiles fails { Error } {
+    if bytes.len() > MAX_SOURCE_INPUT { fail Error { code: "inputLimit", message: "Source upload exceeds the 64 MiB limit" } }
+    let project = ProjectFiles {}
+    charge(mut project.remaining, reserved)?
+    if options.get("clock") is .Some(value) { project.files.set_job_clock(job_clock(value)?) }
+    let _ = register(mut project, format, false)?
+    let _ = register(mut project, main, false)?
+    let source = options.get("source") ?? fail Error { code: "request", message: "source must be text or describe an uploaded byte range" }
+    insert_file(mut project, source, main, bytes, false, mode)?
+    for key in ["files", "binaryFiles"] {
+        let .Some(value) = options.get(key) else { continue }
+        let items = value.as_object() ?? fail option_error("$key must be an object")
+        if items.len() + project.supplied.len() > 1026 { fail option_error("files and binaryFiles exceed the combined 1024 file limit") }
+        for item in items.iter() {
+            let path = register(mut project, item.name, key == "files")?
+            insert_file(mut project, item.value, path, bytes, key == "binaryFiles", mode)?
+        }
+    }
+    if options.get("searchRoots") is .Some(value) {
+        let roots = value.as_array() ?? fail option_error("searchRoots must be an array of at most 64 paths")
+        if roots.len() > 64 { fail option_error("searchRoots must be an array of at most 64 paths") }
+        for i in 0..roots.len() {
+            let name = roots[i].as_str() ?? fail option_error("searchRoots entry must be a virtual path string")
+            if name == "." || name == "/" { project.roots.push("") }
+            else {
+                let root = virtual_path(name)?
+                project.roots.push("$root/")
+            }
+        }
+    }
+    if options.get("managedOutputs") is .Some(value) {
+        let names = value.as_array() ?? fail option_error("managedOutputs must be an array of at most 256 paths")
+        if names.len() > 256 { fail option_error("managedOutputs must be an array of at most 256 paths") }
+        for i in 0..names.len() {
+            let name = names[i].as_str() ?? fail option_error("managedOutputs entry must be a virtual path string")
+            let path = virtual_path(name)?
+            if !(project.supplied.get(path) ?? true) { fail files_error("Managed output $path refers to a protected input") }
+            project.files.manage_output(path) catch { error => fail files_error(error.message) }
+            let _ = project.managed.insert(move path)
+        }
+    }
+    project
+}
+
+priv fn snapshot(mut files: latech.core.project.MemoryFiles, path: str) -> latech.core.project.InputSnapshot fails { Error } {
+    let result = files.try_load_source("", path) catch { error => fail files_error(error.message) }
+    result ?? fail files_error("Missing main source")
+}
+
+priv fn output_error(supplied: Map<str, bool>, managed: Set<str>, map: latech.core.source.SourceMap) -> Option<latech.core.source.CompileError> {
+    if map.generated_files.is_empty() { return .None }
+    let protected: Set<str> = []
+    for i in 0..map.sources.len() {
+        if i <= map.main_source || !(map.stream_sources.contains(i) || map.generated_sources.contains(i) || map.managed_sources.contains(i)) {
+            if (try virtual_path(map.sources[i].path)).ok() is .Some(path) { let _ = protected.insert(move path) }
+        }
+    }
+    for i in 0..map.binary_sources.len() {
+        if i < map.binary_main || !map.is_managed_binary_source(i) {
+            if (try virtual_path(map.binary_sources[i].path)).ok() is .Some(path) { let _ = protected.insert(move path) }
+        }
+    }
+    for file in map.generated_files {
+        if protected.contains(file.path) || (supplied.contains(file.path) && !managed.contains(file.path)) {
+            return .Some(map.error(file.origin, "Generated output ${file.path} refers to an input dependency"))
+        }
+    }
+    .None
+}
+
+priv struct SearchFiles {
+    priv files: latech.core.project.MemoryFiles
+    priv roots: Vec<str>
+}
+
+// Direct relative reads may ascend within the project. Fallback reads may
+// never traverse above a configured root, or reinterpret an absolute path.
+priv fn fallback(name: str) -> Option<str> {
+    if name.starts_with("/") || name.starts_with("\\") { return .None }
+    (try latech.core.project.MemoryFiles.normalize_path(name)).ok()
+}
+
+impl latech.core.project.InputProvider for SearchFiles {
+    fn job_clock(mut p: Self) -> Option<latech.core.project.JobClock> { p.files.job_clock() }
+    fn same_output_identity(mut p: Self, left: str, right: str) -> bool { left == right }
+
+    fn output_path(mut p: Self, root: str, name: str) -> str fails { latech.core.project.InputError } {
+        p.files.output_path(root, name)?
+    }
+
+    fn managed_output(mut p: Self, path: str) -> bool fails { latech.core.project.InputError } {
+        p.files.managed_output(path)?
+    }
+
+    fn managed_output_path(mut p: Self, root: str, name: str) -> Option<str> fails { latech.core.project.InputError } {
+        p.files.managed_output_path(root, name)?
+    }
+
+    fn load(mut p: Self, parent: str, name: str) -> latech.core.project.InputSource fails { latech.core.project.InputError } {
+        p.try_load(parent, name)? ?? fail latech.core.project.InputError { message: "input file $name was not found relative to $parent" }
+    }
+
+    fn load_binary(mut p: Self, parent: str, name: str) -> latech.core.project.BinaryInputSource fails { latech.core.project.InputError } {
+        p.try_load_binary(parent, name)? ?? fail latech.core.project.InputError { message: "binary input $name was not found relative to $parent" }
+    }
+
+    fn try_load_read_stream(mut p: Self, parent: str, name: str) -> Option<latech.core.project.InputSnapshot> fails { latech.core.project.InputError } {
+        p.try_load_source(parent, name)?
+    }
+
+    fn try_load_file_bytes(mut p: Self, parent: str, name: str) -> Option<latech.core.project.BinaryInputSource> fails { latech.core.project.InputError } {
+        p.try_load_binary(parent, name)?
+    }
+
+    fn try_load(mut p: Self, parent: str, name: str) -> Option<latech.core.project.InputSource> fails { latech.core.project.InputError } {
+        if p.files.try_load(parent, name)? is .Some(file) { return .Some(file) }
+        if !p.roots.is_empty() && fallback(name) is .Some(relative) {
+            for root in p.roots {
+                if p.files.try_load(root, relative)? is .Some(file) { return .Some(file) }
+            }
+        }
+        .None
+    }
+
+    fn try_load_source(mut p: Self, parent: str, name: str) -> Option<latech.core.project.InputSnapshot> fails { latech.core.project.InputError } {
+        if p.files.try_load_source(parent, name)? is .Some(file) { return .Some(file) }
+        if !p.roots.is_empty() && fallback(name) is .Some(relative) {
+            for root in p.roots {
+                if p.files.try_load_source(root, relative)? is .Some(file) { return .Some(file) }
+            }
+        }
+        .None
+    }
+
+    fn try_load_binary(mut p: Self, parent: str, name: str) -> Option<latech.core.project.BinaryInputSource> fails { latech.core.project.InputError } {
+        if p.files.try_load_binary(parent, name)? is .Some(file) { return .Some(file) }
+        if !p.roots.is_empty() && fallback(name) is .Some(relative) {
+            for root in p.roots {
+                if p.files.try_load_binary(root, relative)? is .Some(file) { return .Some(file) }
+            }
+        }
+        .None
+    }
+
+    fn file_size(mut p: Self, parent: str, name: str) -> Option<latech.core.project.BinaryFileInfo> fails { latech.core.project.InputError } {
+        if p.files.file_size(parent, name)? is .Some(file) { return .Some(file) }
+        if !p.roots.is_empty() && fallback(name) is .Some(relative) {
+            for root in p.roots {
+                if p.files.file_size(root, relative)? is .Some(file) { return .Some(file) }
+            }
+        }
+        .None
+    }
+}

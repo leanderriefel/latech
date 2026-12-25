@@ -1,0 +1,133 @@
+namespace latech.wasm
+
+priv fn paper_options(options: latech.json.Object) -> latech.pdf.SourcePdfOptions fails { Error } {
+    let paper = latech.pdf.SourcePdfOptions {}
+    if options.get("backend") is .Some(backend) && backend.as_str() != .Some("native") {
+        fail option_error("Only the native source PDF backend is available")
+    }
+    let .Some(value) = options.get("paper") else { return paper }
+    let fields = value.as_object() ?? fail option_error("paper must be an object")
+    known_fields(fields, ["widthSp", "heightSp", "offsetXSp", "offsetYSp"])?
+    if fields.get("widthSp").is_some() { paper.page_width_sp = .Some(integer(fields, "widthSp")?) }
+    if fields.get("heightSp").is_some() { paper.page_height_sp = .Some(integer(fields, "heightSp")?) }
+    if fields.get("offsetXSp").is_some() { paper.offset_x_sp = integer(fields, "offsetXSp")? }
+    if fields.get("offsetYSp").is_some() { paper.offset_y_sp = integer(fields, "offsetYSp")? }
+    paper
+}
+
+priv fn pass_limit(options: latech.json.Object) -> Option<u64> fails { Error } {
+    let rerun = flag(options, "rerun", false)?
+    let bibtex = flag(options, "bibtex", false)?
+    let biber = flag(options, "biber", false)?
+    if bibtex && biber { fail option_error("bibtex and biber are mutually exclusive") }
+    if bibtex || biber { fail option_error("Bibliography passes are unavailable for source jobs") }
+    if options.get("maxPasses") is .Some(value) {
+        let n = value.as_u64() ?? 0
+        if n < 2 || n > latech.pdf.MAX_SOURCE_PASSES { fail option_error("maxPasses must be an integer in 2..16") }
+        return .Some(n)
+    }
+    if rerun { .Some(6) } else { .None }
+}
+
+priv fn stage_files(mut files: latech.core.project.MemoryFiles, generated: [latech.core.source.GeneratedFile],
+    project: ProjectFiles) fails { Error } {
+    let available = project.remaining
+    let count = project.supplied.len() - 2
+    for file in generated {
+        charge(mut available, file.text.len())?
+        if !project.supplied.contains(file.path) { count += 1 }
+        if count > 1024 { fail Error { code: "inputLimit", message: "Source project exceeds the 1024 file limit" } }
+        files.insert(file.path, file.text) catch { error => fail files_error(error.message) }
+        files.manage_output(file.path) catch { error => fail files_error(error.message) }
+    }
+}
+
+priv fn same_path(left: str, right: str) -> bool { left == right }
+
+priv fn compile_source_pdf(options: latech.json.Object, bytes: [u8], stored: StoredFormat) -> Response fails { Error } {
+    known_fields(options, ["operation", "source", "path", "format", "files", "binaryFiles", "searchRoots",
+        "managedOutputs", "rerun", "maxPasses", "bibtex", "biber", "maxTokens", "clock", "codeLimits",
+        "inputMode", "interaction", "backend", "paper"])?
+    check_format(options, stored.format)?
+    let paper = paper_options(options)?
+    let path = path_field(options, "path", "main.tex")?
+    let mode = stored.format.input_mode()
+    let reserved: u64 = if stored.large { 0 } else { stored.byte_len }
+    let project = project_files(options, bytes, path, stored.path, mode, reserved)?
+    let source = snapshot(mut project.files, path)?
+    let limit = pass_limit(options)?
+    let passes = latech.pdf.SourcePasses.new(limit) catch { error => fail option_error(error.message) }
+    let files = project.files.clone()
+    let number: u64 = 0
+    loop {
+        number += 1
+        let provider = SearchFiles { files, roots: project.roots.clone() }
+        let engine = stored.format.start_job_with_source(source.clone(), move provider) catch {
+            error => return compile_failure(stored.format.source_map(), error)?
+        }
+        configure(mut engine, options, 160000000)?
+        let job = latech.pdf.execute_source(mut engine) catch {
+            error => return compile_failure(error.source_map.view(), error.error)?
+        }
+        if limit.is_some() {
+            if job.diagnostics != 0 { fail Error { code: "compile", message: "Pass $number reported TeX errors" } }
+            job.map.generated_files = passes.effective(job.map.generated_files, same_path)
+        }
+        if output_error(project.supplied, project.managed, job.map) is .Some(error) {
+            return compile_failure(job.map, error)?
+        }
+        if limit.is_some() {
+            let stable = passes.stable(number, job.map.generated_files, same_path) catch {
+                error => fail Error { code: "compile", message: error.message }
+            }
+            if !stable {
+                files = project.files.clone()
+                stage_files(mut files, job.map.generated_files, project)?
+                passes.retain(job.map.generated_files)
+                continue
+            }
+        }
+        if job.pages.pages().is_empty() { fail Error { code: "pdf", message: "Source execution produced no shipped pages" } }
+        let loaded_from = job.map.main_origin()
+        job.map.binary_sources.push(latech.core.source.BinarySource { path: stored.path.clone(), byte_len: stored.byte_len, loaded_from })
+        return paint_source_pdf(move job, paper, mode, if limit.is_some() { .Some(number) } else { .None })?
+    }
+}
+
+priv fn paint_source_pdf(move job: latech.pdf.SourceExecution, paper: latech.pdf.SourcePdfOptions,
+    mode: latech.core.tex.TexInputMode, passes: Option<u64>) -> Response fails { Error } {
+    let painted = job.pages.paint(paper) catch { error => fail Error { code: "pdf", message: error.message } }
+    for notice in painted.notices {
+        let warning = job.map.error(notice.0, notice.1)
+        job.map.warnings.push(move warning)
+    }
+    let shift = job.map.release_reserve()
+    let pages = job.pages.pages()
+    let out = success()
+    out.field_u64("pageCount", pages.len())
+    out.field_str("inputMode", mode_name(mode))
+    out.field_u64("diagnostics", job.diagnostics)
+    if passes is .Some(n) { out.field_u64("passCount", n) }
+    out.field_f64("pageWidth", painted.first_page_size_bp[0])
+    out.field_f64("pageHeight", painted.first_page_size_bp[1])
+    out.key("pages")
+    out.begin_array()
+    for page in pages {
+        let span = page.origin.span
+        shift.span(mut span)
+        out.begin_object()
+        out.field_i64("widthSp", page.width_sp)
+        out.field_i64("heightSp", page.height_sp)
+        out.field_i64("depthSp", page.depth_sp)
+        out.field_i64("hOffsetSp", page.hoffset_sp)
+        out.field_i64("vOffsetSp", page.voffset_sp)
+        out.field_u64("nodeCount", page.node_count())
+        out.key("origin")
+        origin(mut out, job.map, span)
+        out.end_object()
+        check_size(out)?
+    }
+    out.end_array()
+    source_map(mut out, job.map)?
+    binary_response(move out, painted.pdf)?
+}

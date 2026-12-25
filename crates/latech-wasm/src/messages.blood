@@ -1,0 +1,151 @@
+namespace latech.wasm
+
+priv struct RangeIndexes {
+    priv files: Map<u64, latech.core.source.LineIndex> = []
+    priv retained: u64 = 0
+}
+
+priv fn location(mut out: std.json.Writer, map: latech.core.source.SourceMap, span: latech.core.source.Span) {
+    write_span(mut out, "span", span)
+    if map.locate(span) is .Some(place) {
+        out.field_str("path", place.0.path)
+        write_span(mut out, "localSpan", place.1)
+    }
+}
+
+priv fn origin(mut out: std.json.Writer, map: latech.core.source.SourceMap, span: latech.core.source.Span) {
+    out.begin_object()
+    location(mut out, map, span)
+    out.key("expansion")
+    out.null()
+    out.end_object()
+}
+
+priv fn message_location(mut out: std.json.Writer, mut indexes: RangeIndexes, map: latech.core.source.SourceMap, span: latech.core.source.Span) {
+    location(mut out, map, span)
+    let .Some(place) = map.locate_display(span) else { return }
+    let base = place.0.span.start
+    if indexes.files.get_view(base) is .Some(index) {
+        write_range(mut out, index, place.1)
+        return
+    }
+    let index = latech.core.source.LineIndex.new(place.0.text)
+    write_range(mut out, index, place.1)
+    let size = index.storage_bytes()
+    if size <= 4194304 - indexes.retained {
+        indexes.retained += size
+        indexes.files.insert(base, move index)
+    }
+}
+
+priv fn execution_message(mut out: std.json.Writer, mut indexes: RangeIndexes, map: latech.core.source.SourceMap,
+    diagnostic: latech.core.source.CompileError) fails { Error } {
+    message_location(mut out, mut indexes, map, diagnostic.span)
+    out.field_str("message", diagnostic.message)
+    out.key("notes")
+    out.begin_array()
+    for i in 0..diagnostic.notes.len() {
+        out.begin_object()
+        message_location(mut out, mut indexes, map, diagnostic.notes[i].span)
+        out.field_str("message", diagnostic.notes[i].message)
+        out.end_object()
+        check_size(out)?
+    }
+    out.end_array()
+    check_size(out)?
+}
+
+priv fn compile_failure(map: latech.core.source.SourceMap, diagnostic: latech.core.source.CompileError) -> Response fails { Error } {
+    let indexes = RangeIndexes {}
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field_bool("ok", false)
+    out.key("error")
+    out.begin_object()
+    out.field_str("code", "compile")
+    execution_message(mut out, mut indexes, map, diagnostic)?
+    let response = finish(move out)?
+    response.ok = false
+    response
+}
+
+priv fn source_map(mut out: std.json.Writer, map: latech.core.source.SourceMap) fails { Error } {
+    out.key("sourceMap")
+    out.begin_object()
+    out.field_u64("mainSource", map.main_source)
+    out.field_u64("binaryMain", map.binary_main)
+    for key in ["names", "expansions"] {
+        out.key(key)
+        out.begin_array()
+        out.end_array()
+    }
+    out.key("sources")
+    out.begin_array()
+    for i in 0..map.sources.len() {
+        let role = if map.pseudo_sources.contains(i) { "pseudo" }
+            else if map.stream_sources.contains(i) { "stream" }
+            else if map.generated_sources.contains(i) { "generated" } else { "executed" }
+        out.begin_object()
+        out.field_str("path", map.sources[i].path)
+        write_span(mut out, "span", map.sources[i].span)
+        out.field_str("role", role)
+        out.field_bool("managed", map.managed_sources.contains(i))
+        out.key("includedFrom")
+        if map.sources[i].included_from is .Some(point) { origin(mut out, map, point.span) } else { out.null() }
+        out.end_object()
+        check_size(out)?
+    }
+    out.end_array()
+    out.key("binarySources")
+    out.begin_array()
+    for i in 0..map.binary_sources.len() {
+        out.begin_object()
+        out.field_str("path", map.binary_sources[i].path)
+        out.field_u64("byteLength", map.binary_sources[i].byte_len)
+        out.key("loadedFrom")
+        origin(mut out, map, map.binary_sources[i].loaded_from.span)
+        out.field_bool("metadataOnly", map.metadata_sources.contains(i))
+        out.field_bool("managed", map.is_managed_binary_source(i))
+        out.end_object()
+        check_size(out)?
+    }
+    out.end_array()
+    out.key("generatedFiles")
+    out.begin_array()
+    for i in 0..map.generated_files.len() {
+        out.begin_object()
+        out.field_str("path", map.generated_files[i].path)
+        out.field_str("text", map.generated_files[i].text)
+        out.key("origin")
+        origin(mut out, map, map.generated_files[i].origin.span)
+        out.end_object()
+        check_size(out)?
+    }
+    out.end_array()
+    let indexes = RangeIndexes {}
+    out.key("warnings")
+    out.begin_array()
+    for i in 0..map.warnings.len() {
+        out.begin_object()
+        execution_message(mut out, mut indexes, map, map.warnings[i])?
+        out.end_object()
+    }
+    out.end_array()
+    out.key("recoveredErrors")
+    out.begin_array()
+    for i in 0..map.recovered_errors.len() {
+        out.begin_object()
+        execution_message(mut out, mut indexes, map, map.recovered_errors[i].diagnostic)?
+        out.end_object()
+    }
+    out.end_array()
+    out.key("logMessages")
+    out.begin_array()
+    for i in 0..map.log_messages.len() {
+        out.begin_object()
+        execution_message(mut out, mut indexes, map, map.log_messages[i].diagnostic)?
+        out.end_object()
+    }
+    out.end_array()
+    out.end_object()
+}

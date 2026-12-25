@@ -1,0 +1,95 @@
+namespace latech.wasm
+
+priv fn source_mode(options: latech.json.Object, fallback: latech.core.tex.TexInputMode) -> latech.core.tex.TexInputMode fails { Error } {
+    let .Some(value) = options.get("inputMode") else { return fallback }
+    match value.as_str() {
+        .Some("unicode") => .Unicode
+        .Some("classic-bytes") => .ClassicBytes
+        _ => fail option_error("inputMode must be unicode or classic-bytes")
+    }
+}
+
+priv fn mode_name(mode: latech.core.tex.TexInputMode) -> str {
+    if mode == .Unicode { "unicode" } else { "classic-bytes" }
+}
+
+priv fn code_limits(options: latech.json.Object) -> Option<latech.core.tex.TexCodeLimits> fails { Error } {
+    let .Some(value) = options.get("codeLimits") else { return .None }
+    match value.as_str() {
+        .Some("native") => .Some(.Native)
+        .Some("tex82") => .Some(.Tex82)
+        .Some("etex") => .Some(.Etex)
+        _ => fail option_error("codeLimits must be native, tex82 or etex")
+    }
+}
+
+priv fn configure(mut engine: latech.core.tex.TexEngine<SearchFiles>, options: latech.json.Object, maximum: u64) fails { Error } {
+    if options.get("interaction") is .Some(value) {
+        let mode: latech.core.tex.TexInteractionMode = match value.as_str() {
+            .Some("nonstopmode") => .Nonstop
+            .Some("scrollmode") => .Scroll
+            _ => fail option_error("interaction must be nonstopmode or scrollmode")
+        }
+        engine.enable_error_recovery(mode) catch { error => fail option_error(error.message) }
+    }
+    if options.get("maxTokens") is .Some(value) {
+        let n = value.as_u64() ?? 0
+        if n == 0 || n > maximum { fail option_error("maxTokens must be an integer in 1..$maximum") }
+        engine.set_execution_token_budget(n) catch { error => fail option_error(error.message) }
+    }
+}
+
+priv fn format_path(path: str) -> str {
+    let slash = path.rfind("/") ?? 0
+    if (try path.rfind(".")).ok() is .Some(dot) && dot > slash && path.byte(dot - 1) != '/' {
+        let base: view str = path[..dot]
+        return "$base.ltf"
+    }
+    "$path.ltf"
+}
+
+priv struct Captured {
+    priv path: str
+    priv format: latech.core.tex.TexFormat
+    priv report: Response
+}
+
+priv enum Capture {
+    Ready(Captured)
+    Rejected(Response)
+}
+
+priv fn capture(options: latech.json.Object, bytes: [u8]) -> Capture fails { Error } {
+    known_fields(options, ["operation", "source", "path", "files", "binaryFiles", "searchRoots", "maxTokens",
+        "clock", "managedOutputs", "inputMode", "pdftexCompat", "outputPath", "codeLimits", "interaction"])?
+    let compat = flag(options, "pdftexCompat", false)?
+    let mode = source_mode(options, if compat { .ClassicBytes } else { .Unicode })?
+    if compat && mode == .Unicode { fail option_error("pdftexCompat conflicts with unicode input") }
+    let path = path_field(options, "path", "init.tex")?
+    let output = path_field(options, "outputPath", format_path(path))?
+    let project = project_files(options, bytes, path, output, mode, 0)?
+    let source = snapshot(mut project.files, path)?
+    let provider = SearchFiles { files: project.files, roots: project.roots }
+    let engine = latech.core.tex.TexEngine.initialization_with_source(move source, mode, move provider) catch {
+        error => fail Error { code: "compile", message: error.message }
+    }
+    if code_limits(options)? is .Some(limits) {
+        engine.set_code_limits(limits) catch { error => fail option_error(error.message) }
+    }
+    if compat { engine.enable_pdftex_compatibility() catch { error => fail option_error(error.message) } }
+    engine.enable_format_capture() catch { error => fail option_error(error.message) }
+    configure(mut engine, options, 512000000)?
+    engine.run_format_initialization() catch { error => return .Rejected(compile_failure(engine.source_map(), error)?) }
+    let format = engine.capture_format() catch { error => return .Rejected(compile_failure(engine.source_map(), error)?) }
+    let diagnostics = engine.diagnostic_count()
+    let map = engine.take_source_map()
+    if output_error(project.supplied, project.managed, map) is .Some(error) { return .Rejected(compile_failure(map, error)?) }
+    let out = success()
+    out.field_str("path", output)
+    out.field_str("inputMode", mode_name(mode))
+    out.field_str("codeLimits", match format.code_limits() { .Native => "native", .Tex82 => "tex82", .Etex => "etex" })
+    out.field_u64("tokenCount", format.initialization_token_count())
+    out.field_u64("diagnostics", diagnostics)
+    source_map(mut out, map)?
+    .Ready(Captured { path: output, format, report: finish(move out)? })
+}

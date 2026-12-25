@@ -1,0 +1,74 @@
+namespace latech.wasm
+
+priv fn source_fixture(input: str) -> latech.json.Object fails { Error } {
+    let .Object(object) = parse_request(std.bytes.of_str(input))? else { fail option_error("expected object") }
+    object
+}
+
+priv fn saved_fixture() -> StoredFormat fails { Error } {
+    let init = source_fixture(r#"{"path":"base.ini","source":"\\catcode123=1 \\catcode125=2 \\def\\page{\\shipout\\hbox{\\vrule width3pt height4pt depth1pt}}\\message{init}\\dump"}"#)?
+    let .Ready(saved) = capture(init, [])? else { fail option_error("capture failed") }
+    StoredFormat { format: saved.format, path: saved.path, byte_len: 7 }
+}
+
+test "source format capture isolates jobs, expands inputs, stages writes and replays to stability" {
+    let stored = saved_fixture()?
+    assert stored.path == "base.ltf"
+    let job = source_fixture(r#"{"source":"\\input body \\end","searchRoots":["lib"],"files":{"lib/body.tex":"\\message{run}\\immediate\\openout1=result.aux \\immediate\\write1{value}\\immediate\\closeout1 \\page"},"maxPasses":2}"#)?
+    let response = compile_source_pdf(job, [], stored)?
+    assert response.ok
+    assert response.binary[..5] == b"%PDF-"
+    let value = latech.json.parse(response.json, latech.json.Limits {})?
+    let result = value.get("result").get()?
+    assert result.get("passCount").get()?.as_u64() == .Some(2)
+    assert result.get("pageCount").get()?.as_u64() == .Some(1)
+    let page = result.get("pages").get()?.get_index(0).get()?
+    assert page.get("widthSp").get()?.as_u64() == .Some(196608)
+    let map = result.get("sourceMap").get()?
+    assert map.get("sources").get()?.get_index(2).get()?.get("path").get()?.as_str() == .Some("lib/body.tex")
+    assert map.get("binarySources").get()?.get_index(0).get()?.get("path").get()?.as_str() == .Some("base.ltf")
+    assert map.get("generatedFiles").get()?.get_index(0).get()?.get("text").get()?.as_str() == .Some("value\n")
+    assert map.get("warnings").get()?.get_index(0).get()?.get("message").get()?.as_str() == .Some("TeX message: run")
+    let fresh = source_fixture(r#"{"source":"\\input body \\end"}"#)?
+    let failed = compile_source_pdf(fresh, [], stored)?
+    assert !failed.ok && failed.binary.is_empty()
+    assert failed.json.view_of().to_str()?.contains("main.tex")
+}
+
+test "source jobs reject collisions, invalid descriptors, and excessive budgets before executing" {
+    let stored = saved_fixture()?
+    for request in [
+        r#"{"source":"\\end","files":{"folder/../main.tex":"x"}}"#,
+        r#"{"source":"\\end","binaryFiles":{"base.ltf":{"offset":0,"byteLength":0}}}"#,
+        r#"{"source":"\\end","managedOutputs":["main.tex"]}"#,
+        r#"{"source":"\\end","inputMode":"classic-bytes"}"#,
+        r#"{"source":"\\end","maxTokens":160000001}"#,
+        r#"{"source":"\\end","maxPasses":1}"#,
+        r#"{"source":"\\end","clock":{"year":2024,"month":2,"day":30,"time":100}}"#,
+        r#"{"source":{"offset":18446744073709551615,"byteLength":1}}"#,
+        r#"{"source":{"offset":1,"byteLength":18446744073709551615}}"#
+    ] {
+        let options = source_fixture(request)?
+        assert (try compile_source_pdf(options, b"x", stored)) is .Err(error) && error.code is "files" | "options"
+    }
+    let small: u64 = 4
+    let range = source_fixture(r#"{"offset":2,"byteLength":4}"#)?
+    let _ = uploaded_range(range, "test", 6, mut small)?
+    assert (try uploaded_range(range, "again", 6, mut small)) is .Err(error) && error.code == "inputLimit"
+}
+
+test "capture uses uploaded source bytes and reports UTF16 errors at the physical file" {
+    let options = source_fixture(r#"{"source":{"offset":1,"byteLength":5},"inputMode":"classic-bytes","codeLimits":"tex82","outputPath":"saved.ltf"}"#)?
+    let .Ready(saved) = capture(options, b"!\\dump")? else { fail NotFound {} }
+    assert saved.format.input_mode() == .ClassicBytes && saved.format.code_limits() == .Tex82
+    assert saved.report.json.view_of().to_str()?.contains("saved.ltf")
+    let bad = source_fixture(r#"{"source":"\\catcode123=1 \\catcode125=2 \\message{😀}\\unknown\\dump"}"#)?
+    let .Rejected(error) = capture(bad, [])? else { fail NotFound {} }
+    let wire = latech.json.parse(error.json, latech.json.Limits {})?
+    let diagnostic = wire.get("error").get()?
+    assert diagnostic.get("code").get()?.as_str() == .Some("compile")
+    assert diagnostic.get("path").get()?.as_str() == .Some("init.tex")
+    let offset = diagnostic.get("localSpan").get()?.get("start").get()?.as_u64().get()?
+    let character = diagnostic.get("range").get()?.get("start").get()?.get("character").get()?.as_u64().get()?
+    assert offset == character + 2
+}

@@ -5,6 +5,7 @@ Package {
     deps: [
         Dep { name: "latech-core" }
         Dep { name: "latech-json" }
+        Dep { name: "latech-pdf" }
         Dep { name: "latech-math", allow_ffi: true }
         Dep { name: "latech-math-renderer", allow_ffi: true }
     ]

@@ -1,0 +1,35 @@
+namespace latech.wasm
+
+/// The decoded snapshot is immutable. No job files or output grants survive a request.
+priv struct StoredFormat {
+    priv path: str
+    priv format: latech.core.tex.TexFormat
+    priv byte_len: u64
+    priv large: bool = false
+}
+
+priv fn check_format(options: latech.json.Object, format: latech.core.tex.TexFormat) fails { Error } {
+    if code_limits(options)? is .Some(limits) && limits != format.code_limits() {
+        fail option_error("codeLimits conflicts with the native format's saved code limits")
+    }
+    if source_mode(options, format.input_mode())? != format.input_mode() {
+        fail option_error("inputMode conflicts with the native format's saved input mode")
+    }
+}
+
+priv fn format_handle_error() -> Error {
+    Error { code: "formatHandle", message: "Unknown or released source format handle" }
+}
+
+priv fn uploaded_format(options: latech.json.Object, bytes: [u8], large: bool) -> (str, latech.core.source.Span) fails { Error } {
+    let .Some(.Object(descriptor)) = options.get("format") else { fail option_error("format must describe an uploaded native snapshot") }
+    known_fields(descriptor, ["path", "offset", "byteLength"])?
+    if descriptor.get("path").is_none() { fail option_error("format.path is required") }
+    let path = path_field(descriptor, "path", "")?
+    let remaining = if large { MAX_FORMAT_INPUT } else { MAX_SOURCE_INPUT }
+    let span = uploaded_range(descriptor, "format", bytes.len(), mut remaining)?
+    if large && span.end - span.start != bytes.len() {
+        fail Error { code: "protocol", message: "A retained format must occupy the entire format upload" }
+    }
+    (path, span)
+}
