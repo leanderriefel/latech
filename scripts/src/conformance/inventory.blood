@@ -125,7 +125,7 @@ priv fn append_cases(root: std.json.DocNode, catalog: bool, mut seen: Set<str>, 
         let id = string_value(item, "id") ?? ""
         if !safe_id(id) { fail Problem { message: "invalid case id: '$id'" } }
         if !seen.insert(id.clone()) { fail Problem { message: "duplicate case id: $id" } }
-        let purpose = string_value(item, "purpose") ?? "compatibility"
+        let purpose = if item.get("purpose") is .Some(field) { field.as_str() ?? "" } else { "compatibility" }
         let profile = string_value(item, "profile")
         if profile.is_none() { profile = string_value(item, "targetprofile") }
         let adapted = !catalog
@@ -133,7 +133,7 @@ priv fn append_cases(root: std.json.DocNode, catalog: bool, mut seen: Set<str>, 
         if catalog && item.get("adapter") is .Some(adapter) && adapter.is_object() {
             adapted = true
             if adapter.get("profile").is_some() { profile = string_value(adapter, "profile") }
-            purpose = string_value(adapter, "purpose") ?? purpose
+            if adapter.get("purpose") is .Some(field) { purpose = field.as_str() ?? "" }
             spec = flatten_adapter(item, adapter)?
         } else if !catalog { spec = item.encode() }
         if purpose != "compatibility" && purpose != "reject" && purpose != "unsupported" {

@@ -345,9 +345,8 @@ priv fn run_matrix_case(item: MatrixCase, args: CheckDocumentMatrix, timeout: f6
     defer std.r#test.TempDir.close_quiet(move scratch)
     let work = scratch.join("latech")?
     copy_tree(source, work, [], 0)?
-    let path = std.path.join(work, "latech.pdf")
-    if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
     let main_file = std.path.file_name(item.path) ?? item.path.clone()
+    let path = prepare_staged_pdf(work, std.path.join(work, main_file), "latech.pdf")?
     let command: Vec<str> = [args.binary.clone(), item.profile.clone(), main_file, "-o", "latech.pdf"]
     if item.profile == "build" {
         if args.texlive_root is .Some(root) {

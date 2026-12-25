@@ -125,11 +125,22 @@ priv fn stage_workspace(c: Contract, catalog: bool, dest: str) -> (str, str)
     (std.path.join(dest, std.path.relative(workspace, source)), workspace)
 }
 
+priv fn prepare_staged_pdf(dest: str, source: str, name: str) -> str
+    needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let output = std.path.join(dest, name)
+    if output == source { fail Problem { message: "PDF output would overwrite the staged input" } }
+    if std.sys.Fs.exists(output)? { std.sys.Fs.remove(output)? }
+    output
+}
+
 priv fn native_command(c: Contract, catalog: bool, args: Conformance, binary: str, dest: str) -> Vec<str>
     needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     let (source, workspace) = stage_workspace(c, catalog, dest)?
     let command: Vec<str> = match c.profile {
-        "native-pdf" => [binary.clone(), "compile", source.clone(), "-o", std.path.join(dest, "result.pdf")],
+        "native-pdf" => {
+            let output = prepare_staged_pdf(dest, source, "result.pdf")?
+            [binary.clone(), "compile", source.clone(), "-o", output]
+        },
         "source-initex" => [binary.clone(), "initex", source.clone()],
         "source-format" => {
             let init = within(".", c.init ?? "")?
@@ -237,7 +248,7 @@ priv fn check_expected(c: Contract, expected: Expected, exit: i64, stdout: str, 
     }
     if c.profile == "native-pdf" && exit == 0 {
         let .Some(spec) = expected.pdf else { fail Problem { message: "native-pdf compatibility contracts require expected PDF text" } }
-        let pdf = std.sys.Fs.read_regular_bounded(std.path.join(workspace, "result.pdf"), 134217728)?
+        let pdf = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(workspace, "result.pdf"), 134217728)?
         let info = native_pdf(pdf)?
         check_pdf(spec, info, mut errors)?
         obs.pdf = .Some(info)

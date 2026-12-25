@@ -64,6 +64,8 @@ test "case identity, purpose, exact selection and artifact paths fail closed" {
     for bad in [
         r#"{"version":1,"cases":[{"id":".."}]}"#,
         r#"{"version":1,"cases":[{"id":"x"},{"id":"x"}]}"#,
+        r#"{"version":1,"cases":[{"id":"x","purpose":null}]}"#,
+        r#"{"version":1,"cases":[{"id":"x","purpose":true}]}"#,
         r#"{"version":1,"cases":[{"id":"x","purpose":"reject "}]}"#
     ] {
         let doc = std.json.Doc.parse(bad)?
@@ -178,4 +180,29 @@ test "multiline patterns and full-line transcript filters preserve substantive t
     let spec = Transcript { path: "body.tlg", start: .None, end: .None, ignore_lines: ["INFO [0-9]+"] }
     assert body("INFO 22\nINFO 22 other\n", spec)? == ["INFO 22 other"]
     assert (try body("INFO 22\n", spec)).is_err()
+}
+
+test "native PDF staging cannot inherit an old output or remove original inputs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project")?
+        std.sys.write_text("/project/main.tex", "input")?
+        std.sys.write_text("/project/result.pdf", "stale")?
+        copy_tree("/project", "/run", [], 0)?
+        assert try {
+            let _ = prepare_staged_pdf("/run", "/run/result.pdf", "result.pdf")?
+            false
+        } catch { Problem { .. } => true, _ => ? }
+        assert read_text("/run/result.pdf", 1024)? == "stale"
+        let output = prepare_staged_pdf("/run", "/run/main.tex", "result.pdf")?
+        assert !std.sys.Fs.exists(output)?
+        assert read_text("/project/result.pdf", 1024)? == "stale"
+        assert read_text("/run/main.tex", 1024)? == "input"
+    }
+}
+
+test "adapter purpose must be a recognized string" {
+    let doc = std.json.Doc.parse(r#"{"version":1,"cases":[{"id":"u","adapter":{"purpose":22}}]}"#)?
+    let seen: Set<str> = []
+    let inventory: Vec<Case> = []
+    assert (try append_cases(doc.root(), true, mut seen, mut inventory)).is_err()
 }
