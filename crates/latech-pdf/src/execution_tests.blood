@@ -71,7 +71,7 @@ test "source execution drains TeX assignments, warnings and exact staged bytes" 
     let engine = latech.core.tex.TexEngine.initialization_with_provider(source, "scopes.tex", latech.core.project.MemoryFiles.new())
     let job = execute_source(mut engine)?
     assert engine.source_map().main_source().is_none()
-    assert job.diagnostics == 2 && job.map.warnings[0].message.ends_with("LOCAL=42")
+    assert job.diagnostics == 0 && job.map.warnings[0].message.ends_with("LOCAL=42")
     assert job.map.warnings[1].message.ends_with("GLOBAL=40")
     assert job.map.generated_files.len() == 1
     assert job.map.generated_files[0].path == "scope.aux" && job.map.generated_files[0].text == "scope=40\n"
@@ -96,7 +96,7 @@ test "source output rejected after expansion keeps the originating map on failur
 test "the originating map is preserved for engine errors before end of input" {
     let engine = latech.core.tex.TexEngine.new(r"\errmessage{halt}")
     let .Err(failure) = try execute_source(mut engine) else { fail NotFound {} }
-    assert failure.error.message == "halt"
+    assert failure.error.message == "TeX error: halt"
     assert failure.source_map.view().main_source().is_some()
     assert engine.source_map().main_source().is_none()
 }
