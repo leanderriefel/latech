@@ -1,0 +1,102 @@
+namespace latech.pdf
+
+test "AMS and Computer Modern names use the embedded PostScript identity" {
+    assert builtin_unicode("MSAM10", "dblarrowright", false) == .Some("⇉")
+    assert builtin_unicode("MSAM7", "followsorequal", false) == .Some("≿")
+    assert builtin_unicode("MSBM7", "followsorequal", false) == .Some("⪸")
+    assert builtin_unicode("CMEX10", "summationdisplay", false) == .Some("∑")
+    assert builtin_unicode("LMMathExtension10-Regular", "backslashBigg", false) == .Some("\\")
+    assert builtin_unicode("CMSY10", "circleminus", false) == .Some("⊖")
+    assert builtin_unicode("CMMIB9", "arrowrighttophalf", false) == .Some("⇀")
+    assert builtin_unicode("SFRM1000", "tieaccentlowercase.new", false) == .Some("⁀")
+    assert builtin_unicode("CMR10", "followsorequal", false).is_none()
+    assert builtin_unicode("LINE10", "a1", true) == .Some("")
+    assert builtin_unicode("ZapfDingbats", "a1", false) == .Some("✁")
+    assert builtin_unicode("CMR10", "dotlessj", true) == .Some("ȷ")
+    assert builtin_unicode("CMR10", "ffi", true) == .Some("ffi")
+    assert use_ligature_mapping("endash", "--") && !use_ligature_mapping("endash", "---")
+}
+
+test "Unicode overrides retain scalar sequences and reject duplicate or invalid declarations" {
+    let values = unicode_overrides("# comment\n A ; 1D400 0301\n ffi ; 0066\t0066 0069 \r\n")?
+    assert values.get_cloned("A") == .Some("𝐀́")
+    assert values.get_cloned("ffi") == .Some("ffi")
+    for invalid in ["A;0041\nA;0041", "A;110000", "A;DFFF", "A;", "A", ";0041", "A;ZZ"] {
+        assert (try unicode_overrides(invalid)).is_err()
+    }
+    let mapping = Type1Mapping { mappings: unicode_overrides("A;0061\ntfm:test/A;0042")? }
+    let overridden = type1_unicode(mapping, "test", "CMR10", "A_C.alt")?
+    assert overridden.0 == "BC" && overridden.1
+    assert type1_unicode(mapping, "other", "CMR10", "A")?.0 == "a"
+    assert (try type1_unicode(mapping, "other", "CMR10", "A_noSuchGlyph")).is_err()
+}
+
+priv fn metric_file() -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    let sizes: [u16; 12] = [16, 2, 65, 67, 2, 1, 1, 1, 0, 0, 0, 0]
+    let words: [u32; 10] = [5, 10 << 20, 1 << 24, 1 << 24, 1 << 24, 0, 1 << 19, 0, 0, 0]
+    for v in sizes { bytes.push_u16_be(v) }
+    for v in words { bytes.push_u32_be(v) }
+    bytes
+}
+
+test "two TFM sizes share a Type 1 subset while retaining independent slots and positions" {
+    let bytes = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", metric_file())?
+    let source = r"\catcode123=1 \catcode125=2 \font\a=single at 10pt \font\b=single at 12pt \shipout\hbox{\a AC\b B}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(source, "doc.tex", move files)
+    let job = execute_source(mut engine)?
+    let .Glyph { font: a, .. } = job.pages.display_list(0)[0] else { fail NotFound {} }
+    let .Glyph { font: b, .. } = job.pages.display_list(0)[2] else { fail NotFound {} }
+    assert a != b
+    assert (try job.pages.bind_type1([a, a], latech.core.type1.Type1Font.parse_pfb(bytes)?, .{})).is_err()
+    job.pages.bind_type1([a, b], latech.core.type1.Type1Font.parse_pfb(bytes)?, .{})?
+    let result = job.pages.render(.{})?
+    let data = result.view_of()
+    verify_xref(data, 11)
+    let doc = pdf.parse_doc(data)?
+    assert pdf.collect_pages_strict(data, mut doc)?.len() == 1
+    let pos = data.find(0, data.len(), "/Length2 ")
+    assert pos < data.len() && data.find(pos + 1, data.len(), "/Length2 ") == data.len()
+    assert data.find(0, data.len(), "/Length3 0") < data.len()
+    assert data.find(0, data.len(), "/FontBBox [-40.00000000 -250.00000000 1009.00000000 750.00000000]") < data.len()
+    assert data.find(0, data.len(), "/Widths [ 750.00000000 0 ") < data.len()
+    assert data.find(0, data.len(), "/Differences [65 /A 67 /C]") < data.len()
+    assert data.find(0, data.len(), "/Differences [66 /B]") < data.len()
+    assert data.find(0, data.len(), "<41> <0041>\n<43> <0043>") < data.len()
+    assert data.find(0, data.len(), "BT /F5 9.9626400996 Tf 1 0 0 1 72.0000042565 ") < data.len()
+    assert data.find(0, data.len(), "BT /F7 11.9551681196 Tf 1 0 0 1 81.9626443561 ") < data.len()
+    assert data.find(0, data.len(), "Tm <42> Tj ET") < data.len()
+    assert result == job.pages.render(.{})?
+}
+
+test "distinct PFB resources remain separate under compression and accept explicit reencoding" {
+    let bytes = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", metric_file())?
+    let source = r"\catcode123=1 \catcode125=2 \font\a=single at 10pt \font\b=single at 12pt \shipout\hbox{\a A\b A}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(source, "doc.tex", move files)
+    let job = execute_source(mut engine)?
+    let .Glyph { font: a, .. } = job.pages.display_list(0)[0] else { fail NotFound {} }
+    let .Glyph { font: b, .. } = job.pages.display_list(0)[1] else { fail NotFound {} }
+    let encoding = Vec.filled<str>(256, ".notdef")
+    let mapping = Type1Mapping { encoding: .Some(.Custom(encoding.clone())) }
+    assert (try job.pages.bind_type1([a], latech.core.type1.Type1Font.parse_pfb(bytes)?, mapping)) is .Err(e) && e.message.contains("slot 65")
+    encoding[65] = "B"
+    let options = Type1Mapping { encoding: .Some(.Custom(encoding)), overrides: unicode_overrides("B;1D401")? }
+    job.pages.bind_type1([a], latech.core.type1.Type1Font.parse_pfb(bytes)?, options)?
+    job.pages.bind_type1([b], latech.core.type1.Type1Font.parse_pfb(bytes)?, .{})?
+    let plain = job.pages.render(.{})?
+    let d = plain.view_of()
+    assert d.find(0, d.len(), "/Differences [65 /B]") < d.len()
+    assert d.find(0, d.len(), "<41> <D835DC01>") < d.len()
+    job.pages.settings.final_compression = 9
+    let result = job.pages.render(.{})?
+    let data = result.view_of()
+    verify_xref(data, 13)
+    let pos = data.find(0, data.len(), "/Length2 ")
+    assert pos < data.len() && data.find(pos + 1, data.len(), "/Length2 ") < data.len()
+    assert data.find(0, data.len(), "/Length3 0 /Filter /FlateDecode") < data.len()
+    assert result == job.pages.render(.{})?
+}

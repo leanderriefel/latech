@@ -55,6 +55,7 @@ pub fn SourceExecution.check_backend(job: SourceExecution, backend: SourceBacken
 }
 
 priv struct PaintedFace {
+    simple: bool = false
     id: u32
     codes: Map<GlyphKey, u16>
     actual_text: bool
@@ -62,6 +63,7 @@ priv struct PaintedFace {
 
 priv fn glyph_key(face: SourceFace, character: u32, components: Option<Vec<latech.core.tex.ShippedGlyphComponent>>)
     -> GlyphKey fails { Error } {
+    if face.type1 is .Some(binding) { return type1_key(binding, character, components)? }
     let glyph_id = face.glyphs.get_cloned(character) ?? fail Error { message: "font ${face.snapshot.name} has no visual glyph for character $character" }
     let text: GlyphText = .Absent
     if components is .Some(parts) {
@@ -80,7 +82,7 @@ priv fn embed_source_fonts(mut doc: Pdf, plan: Surfaces, pages: [latech.core.tex
     forms: [latech.core.tex.ShippedForm], data: SourceRenderData) -> Vec<PaintedFace> fails { Error } {
     let keys: Vec<Set<GlyphKey>> = []
     for face in data.faces {
-        if !(face.snapshot.source is .TrueType { .. }) {
+        if face.type1.is_none() && !(face.snapshot.source is .TrueType { .. }) {
             fail Error { message: "no explicit PDF font binding for source font ${face.snapshot.id} (${face.snapshot.name})" }
         }
         keys.push([])
@@ -100,7 +102,12 @@ priv fn embed_source_fonts(mut doc: Pdf, plan: Surfaces, pages: [latech.core.tex
         }
     }
     let fonts: Vec<PaintedFace> = []
+    let embedded = embed_type1_programs(mut doc, data, keys)?
     for i in 0..data.faces.len() {
+        if data.faces[i].type1 is .Some(binding) {
+            fonts.push(embed_type1_face(mut doc, binding, embedded[binding.program], keys[i])?)
+            continue
+        }
         let snapshot: view latech.core.tex.TexFontSnapshot = data.faces[i].snapshot
         let .TrueType { data: bytes, .. } = snapshot.source else { fail Error { message: "missing PDF font program" } }
         let font = latech.core.font.Font.from_bytes(bytes.clone()) catch {
@@ -142,7 +149,209 @@ priv fn paint_glyph(face: PaintedFace, mut output: std.bytes.Bytes, g: Geometry,
     // Absolute placement preserves every kern and expanded advance already
     // resolved by TeX, including glyphs sharing a baseline in different faces.
     output.push_str("BT /F${face.id} ${g.coordinate(size)} Tf $scale 0 0 1 ${g.coordinate(xy[0])} ${g.coordinate(xy[1])} Tm <")
-    hex_u16(mut output, code)
+    if face.simple { output.push_hex(code.to_u64(), 2, .Upper) }
+    else { hex_u16(mut output, code) }
     output.push_str("> Tj ET\n")
     if marked { output.push_str("EMC\n") }
+}
+
+/// Resolve a byte-encoded TFM against an explicit visual program.
+/// Overrides refer to whole names. pdfTeX mappings apply per component.
+pub struct Type1Mapping {
+    pub encoding: Option<latech.core.type1.Type1Encoding> = .None
+    pub overrides: Map<str, str> = []
+    pub mappings: Map<str, str> = []
+    pub pdftex_unicode: bool = false
+}
+
+pub fn unicode_overrides(text: str) -> Map<str, str> fails { Error } {
+    let values: Map<str, str> = []
+    let index: u64 = 0
+    for raw in text.split("\n") {
+        index += 1
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let separator = line.find(";") ?? fail Error { message: "Unicode map line $index requires glyph;HEX HEX" }
+        let name = line[..separator].trim()
+        if name.is_empty() || name.len() > 1024 || values.len() == 65536 {
+            fail Error { message: "Unicode map name or entry limit exceeded" }
+        }
+        let value = ""
+        for code in std.text.split_whitespace(line[separator + 1..]) {
+            let scalar = std.num.parse_u64_radix(code, 16) ?? fail Error { message: "invalid hexadecimal Unicode map entry at line $index" }
+            if scalar > 0x10ffff || (scalar >= 0xd800 && scalar <= 0xdfff) { fail Error { message: "Unicode map contains an invalid scalar" } }
+            value.push(std.text.from_scalar(scalar.to_u32()))
+            if value.len() > 1024 { fail Error { message: "Unicode map sequence exceeds 1024 UTF-8 bytes" } }
+        }
+        if value.is_empty() || values.contains(name) {
+            fail Error { message: "Unicode map requires nonempty text and unique glyph names" }
+        }
+        values.insert(name, value)
+    }
+    values
+}
+
+priv fn pdftex_text(name: str) -> Option<str> {
+    match name {
+        "SS" | "Germandbls" => .Some("SS")
+        "cwm" | "compwordmark" => .Some(std.text.from_scalar(0x200c))
+        "dotlessj" => .Some("ȷ")
+        "dblbracketleft" => .Some("⟦")
+        "dblbracketright" => .Some("⟧")
+        "interrobang" => .Some("‽")
+        "zerooldstyle" => .Some("0")
+        "oneoldstyle" => .Some("1")
+        "twooldstyle" => .Some("2")
+        "threeoldstyle" => .Some("3")
+        "fouroldstyle" => .Some("4")
+        "fiveoldstyle" => .Some("5")
+        "sixoldstyle" => .Some("6")
+        "sevenoldstyle" => .Some("7")
+        "eightoldstyle" => .Some("8")
+        "nineoldstyle" => .Some("9")
+        "centoldstyle" => .Some("¢")
+        "dollaroldstyle" => .Some("$")
+        "ff" | "fi" | "fl" | "ffi" | "ffl" => .Some(name.clone())
+        _ => .None
+    }
+}
+
+priv fn use_ligature_mapping(name: str, components: str) -> bool {
+    match name {
+        "endash" | "hyphen" => components == "--"
+        "emdash" => components == "---"
+        "quotedblleft" => components == "‘‘"
+        "quotedblright" => components == "’’"
+        "quotedblbase" => components == ",,"
+        "guillemotleft" => components == "<<"
+        "guillemotright" => components == ">>"
+        "exclamdown" => components == "!‘"
+        "questiondown" => components == "?‘"
+        "ff" | "fi" | "fl" | "ffi" | "ffl" => components == name
+        _ => false
+    }
+}
+
+priv fn builtin_unicode(font: str, name: str, pdftex_unicode: bool) -> Option<str> {
+    if font is "LCIRCLE10" | "LCIRCLEW10" | "LINE10" | "LINEW10" { return .Some("") }
+    if pdftex_unicode && pdftex_text(name) is .Some(text) { return .Some(text) }
+    if font == "ZapfDingbats" { return latech.core.glyph_names.glyph_name_to_unicode_zapf_strict(name) }
+    if latech.pdf.paint.ams.lookup(font, name) is .Some(text) { return .Some(text) }
+    if latech.core.glyph_names.glyph_name_to_unicode_strict(name) is .Some(text) { return .Some(text) }
+    latech.pdf.paint.computer_modern.lookup(font, name)
+}
+
+priv fn type1_unicode(mapping: Type1Mapping, tfm: str, font: str, name: str) -> (str, bool) fails { Error } {
+    if mapping.overrides.get_cloned(name) is .Some(text) {
+        if text.len() > 1024 { fail Error { message: "Unicode map sequence exceeds 1024 UTF-8 bytes" } }
+        return (text, true)
+    }
+    if !mapping.mappings.is_empty() {
+        let base = name[..name.find(".") ?? name.len()].clone()
+        let text = ""
+        let mapped = false
+        for part in base.split("_") {
+            if mapping.mappings.get_view("tfm:$tfm/$part") is .Some(value) {
+                text.push(value)
+                mapped = true
+            } else if mapping.mappings.get_view(part) is .Some(value) {
+                text.push(value)
+                mapped = true
+            } else if part == base {
+                break
+            } else {
+                text.push(builtin_unicode(font, part, mapping.pdftex_unicode) ?? fail Error { message: "font $tfm, glyph $name: Unicode mapping is unavailable for $part" })
+            }
+            if text.len() > 1024 { fail Error { message: "Unicode map sequence exceeds 1024 UTF-8 bytes" } }
+        }
+        if mapped { return (text, true) }
+    }
+    let text = builtin_unicode(font, name, mapping.pdftex_unicode) ?? fail Error { message: "font $tfm, glyph $name: Unicode mapping is unavailable" }
+    (text, false)
+}
+
+priv struct Type1Slot {
+    name: str
+    unicode: str
+    mapped: bool
+}
+
+priv struct Type1Binding {
+    program: u64
+    pdftex_unicode: bool
+    slots: Map<u32, Type1Slot> = []
+}
+
+priv fn resolve_type1(face: SourceFace, program: u64, font: latech.core.type1.Type1Font,
+    mapping: Type1Mapping, encoding: latech.core.type1.Type1Encoding) -> Type1Binding fails { Error } {
+    let name: view str = face.snapshot.name
+    let .Metric { metrics, .. } = face.snapshot.source else {
+        fail Error { message: "font $name does not use a font-local TFM encoding" }
+    }
+    if encoding is .Unknown(reason) {
+        fail Error { message: "font $name needs an explicit supported encoding: $reason" }
+    }
+    let binding = Type1Binding { program, pdftex_unicode: mapping.pdftex_unicode }
+    for key in face.needed.items_view() {
+        let code = key.character
+        if binding.slots.contains(code) { continue }
+        if code > 255 { fail Error { message: "TFM source characters must be font-local bytes" } }
+        let glyph = encoding.glyph_name(code.to_u8()) ?? ".notdef"
+        if glyph.is_empty() || glyph == ".notdef" {
+            fail Error { message: "font $name has no glyph for TeX slot $code" }
+        }
+        let (unicode, mapped) = type1_unicode(mapping, name, font.postscript_name(), glyph)?
+        binding.slots.insert(code, Type1Slot { name: glyph, unicode, mapped })
+    }
+    if !binding.slots.contains(32) && encoding.glyph_name(32) == .Some("space") && metrics.glyph(32).is_some() {
+        binding.slots.insert(32, Type1Slot { name: "space", unicode: " ", mapped: false })
+    }
+    binding
+}
+
+/// A single call shares one physical subset across all specified TeX sizes.
+/// Validate every face before publishing any of the new bindings.
+pub fn SourcePdfPages.bind_type1(mut source: SourcePdfPages, ids: [u16], move font: latech.core.type1.Type1Font,
+    mapping: Type1Mapping) fails { Error } {
+    if ids.len() == 0 { fail Error { message: "Type 1 binding requires at least one source font" } }
+    let size = font.program_bytes().len()
+    if size > 268435456 - source.data.program_bytes { fail Error { message: "source PDF embedded font programs exceed 256 MiB" } }
+    let encoding: view latech.core.type1.Type1Encoding = if mapping.encoding is .Some(e) { e } else { font.encoding() }
+    let pending: Vec<(u64, Type1Binding)> = []
+    let seen: Set<u16> = []
+    for id in ids {
+        let index = source.data.index.get_cloned(id) ?? fail Error { message: "unknown source font $id" }
+        let face: view SourceFace = source.data.faces[index]
+        if seen.contains(id) || face.type1.is_some() { fail Error { message: "multiple bindings for source font $id" } }
+        seen.insert(id)
+        pending.push((index, resolve_type1(face, source.data.programs.len(), font, mapping, encoding)?))
+    }
+    source.data.program_bytes += size
+    source.data.programs.push(move font)
+    while (try pending.pop()).ok() is .Some(entry) { source.data.faces[entry.0].type1 = .Some(entry.1) }
+}
+
+priv fn type1_key(binding: Type1Binding, character: u32, components: Option<Vec<latech.core.tex.ShippedGlyphComponent>>)
+    -> GlyphKey fails { Error } {
+    let slot = binding.slots.get_view(character) ?? fail Error { message: "missing TFM slot $character" }
+    let text = slot.unicode.clone()
+    if components is .Some(parts) {
+        let logical = ""
+        for part in parts {
+            let item = binding.slots.get_view(part.character) ?? fail Error { message: "missing Unicode for ligature component" }
+            logical.push(item.unicode)
+            if logical.len() > 4096 { fail Error { message: "source PDF ligature exceeds 4096 UTF-8 bytes" } }
+        }
+        if logical.is_empty() || !(slot.mapped || (binding.pdftex_unicode && use_ligature_mapping(slot.name, logical))) {
+            text = logical
+        }
+    }
+    GlyphKey { glyph_id: character.to_u16(), text: if text.is_empty() { .Absent } else { .Ligature(text) } }
+}
+
+priv fn first_page_id(data: SourceRenderData) -> u32 fails { Error } {
+    let count = 3 + data.programs.len() * 2
+    for face in data.faces { count += if face.type1.is_some() { 2 } else { EMBEDDED_FONT_OBJECTS.to_u64() } }
+    if count > std.u32.MAX.to_u64() { fail Error { message: "too many PDF font objects" } }
+    count.to_u32()
 }

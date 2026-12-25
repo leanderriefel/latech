@@ -1,0 +1,172 @@
+namespace latech.pdf.paint.computer_modern
+
+// Select by the embedded PostScript name. The filename and TeX slot can be misleading.
+pub fn lookup(font: str, name: str) -> Option<str> {
+    match font {
+        "CMEX7" | "CMEX8" | "CMEX9" | "CMEX10" | "LMMathExtension10-Regular" => extension(name)
+        "CMSY5" | "CMSY6" | "CMSY7" | "CMSY8" | "CMSY9" | "CMSY10" | "CMBSY5" | "CMBSY6" |
+        "CMBSY7" | "CMBSY8" | "CMBSY9" | "CMBSY10" | "LMMathSymbols5-Regular" |
+        "LMMathSymbols6-Regular" | "LMMathSymbols7-Regular" | "LMMathSymbols8-Regular" |
+        "LMMathSymbols9-Regular" | "LMMathSymbols10-Regular" | "LMMathSymbols5-Bold" |
+        "LMMathSymbols7-Bold" | "LMMathSymbols10-Bold" => symbol(name)
+        "CMMI5" | "CMMI6" | "CMMI7" | "CMMI8" | "CMMI9" | "CMMI10" | "CMMI12" | "CMMIB5" |
+        "CMMIB6" | "CMMIB7" | "CMMIB8" | "CMMIB9" | "CMMIB10" | "LMMathItalic5-Regular" |
+        "LMMathItalic6-Regular" | "LMMathItalic7-Regular" | "LMMathItalic8-Regular" |
+        "LMMathItalic9-Regular" | "LMMathItalic10-Regular" | "LMMathItalic12-Regular" |
+        "LMMathItalic5-Bold" | "LMMathItalic7-Bold" | "LMMathItalic10-Bold" => italic(name)
+        "SFRM0500" | "SFRM0600" | "SFRM0700" | "SFRM0800" | "SFRM0900" | "SFRM1000" |
+        "SFRM1095" | "SFRM1200" | "SFRM1440" | "SFRM1728" | "SFRM2074" | "SFRM2488" |
+        "SFRM2986" | "SFRM3583" => tie(name)
+        _ => .None
+    }
+}
+
+priv fn tie(name: str) -> Option<str> {
+    match name {
+        "tieaccentlowercase" | "tieaccentlowercase.new" => .Some("⁀")
+        "tieaccentcapital" | "tieaccentcapital.new" => .Some("͡")
+        _ => .None
+    }
+}
+
+priv fn operator_name(name: str) -> Option<str> {
+    match name {
+        "summation" => .Some("∑")
+        "product" => .Some("∏")
+        "coproduct" => .Some("∐")
+        "integral" => .Some("∫")
+        "contintegral" => .Some("∮")
+        "logicaland" => .Some("⋀")
+        "logicalor" => .Some("⋁")
+        "intersection" => .Some("⋂")
+        "union" => .Some("⋃")
+        "unionmulti" => .Some("⨄")
+        "unionsq" => .Some("⨆")
+        "circledot" => .Some("⨀")
+        "circleplus" => .Some("⨁")
+        "circlemultiply" => .Some("⨂")
+        _ => .None
+    }
+}
+
+priv fn delimiter(name: str) -> Option<str> {
+    match name {
+        "parenleft" => .Some("(")
+        "parenright" => .Some(")")
+        "bracketleft" => .Some("[")
+        "bracketright" => .Some("]")
+        "braceleft" => .Some("{")
+        "braceright" => .Some("}")
+        "angbracketleft" => .Some("⟨")
+        "angbracketright" => .Some("⟩")
+        "floorleft" => .Some("⌊")
+        "floorright" => .Some("⌋")
+        "ceilingleft" => .Some("⌈")
+        "ceilingright" => .Some("⌉")
+        "slash" => .Some("/")
+        "backslash" => .Some("\\")
+        "radical" => .Some("√")
+        _ => .None
+    }
+}
+
+priv fn extension(name: str) -> Option<str> {
+    for suffix in ["text", "display"] {
+        if name.ends_with(suffix) { return operator_name(name[..name.len() - suffix.len()]) }
+    }
+    for size in ["big", "Big", "bigg", "Bigg"] {
+        if name.ends_with(size) { return delimiter(name[..name.len() - size.len()]) }
+    }
+    match name {
+        "hatwide" | "hatwider" | "hatwidest" => .Some("̂")
+        "tildewide" | "tildewider" | "tildewidest" => .Some("̃")
+        "vextendsingle" => .Some("|")
+        "vextenddouble" => .Some("‖")
+        "radicalbt" => .Some("⎷")
+        "radicaltp" => .Some("⌜")
+        "radicalvertex" => .Some("⃓")
+        "arrowvertexdbl" => .Some("⃦")
+        "arrowtp" => .Some("↑")
+        "arrowbt" => .Some("↓")
+        "arrowdbltp" => .Some("⇑")
+        "arrowdblbt" => .Some("⇓")
+        "bracehtipdownleft" | "bracehtipdownright" => .Some("⏟")
+        "bracehtipupleft" | "bracehtipupright" => .Some("⏞")
+        _ => .None
+    }
+}
+
+priv fn italic(name: str) -> Option<str> {
+    match name {
+        "epsilon1" => .Some("ϵ")
+        "pi1" => .Some("ϖ")
+        "rho1" => .Some("ϱ")
+        "arrowlefttophalf" => .Some("↼")
+        "arrowleftbothalf" => .Some("↽")
+        "arrowrighttophalf" => .Some("⇀")
+        "arrowrightbothalf" => .Some("⇁")
+        "arrowhookleft" => .Some("↪")
+        "arrowhookright" => .Some("↩")
+        "triangleright" => .Some("▷")
+        "triangleleft" => .Some("◁")
+        "star" => .Some("⋆")
+        "flat" => .Some("♭")
+        "natural" => .Some("♮")
+        "sharp" => .Some("♯")
+        "slurbelow" => .Some("⌣")
+        "slurabove" => .Some("⌢")
+        "lscript" => .Some("ℓ")
+        "vector" => .Some("⃗")
+        "tie" => .Some("⁀")
+        _ => .None
+    }
+}
+
+priv fn symbol(name: str) -> Option<str> {
+    match name {
+        "diamondmath" => .Some("⋄")
+        "circleminus" => .Some("⊖")
+        "circledivide" => .Some("⊘")
+        "circledot" => .Some("⊙")
+        "circlecopyrt" => .Some("⃝")
+        "equivasymptotic" => .Some("≍")
+        "precedesequal" => .Some("⪯")
+        "followsequal" => .Some("⪰")
+        "lessmuch" => .Some("≪")
+        "greatermuch" => .Some("≫")
+        "follows" => .Some("≻")
+        "arrownortheast" => .Some("↗")
+        "arrowsoutheast" => .Some("↘")
+        "arrownorthwest" => .Some("↖")
+        "arrowsouthwest" => .Some("↙")
+        "similarequal" => .Some("≃")
+        "prime" => .Some("′")
+        "owner" => .Some("∋")
+        "triangle" => .Some("△")
+        "triangleinv" => .Some("▽")
+        "negationslash" => .Some("̸")
+        "mapsto" => .Some("↦")
+        "Rfractur" => .Some("ℜ")
+        "Ifractur" => .Some("ℑ")
+        "latticetop" => .Some("⊤")
+        "unionmulti" => .Some("⊎")
+        "turnstileleft" => .Some("⊢")
+        "turnstileright" => .Some("⊣")
+        "floorleft" => .Some("⌊")
+        "floorright" => .Some("⌋")
+        "ceilingleft" => .Some("⌈")
+        "ceilingright" => .Some("⌉")
+        "angbracketleft" => .Some("⟨")
+        "angbracketright" => .Some("⟩")
+        "bardbl" => .Some("∥")
+        "arrowbothv" => .Some("↕")
+        "arrowdblbothv" => .Some("⇕")
+        "wreathproduct" => .Some("≀")
+        "coproduct" => .Some("⨿")
+        "unionsq" => .Some("⊔")
+        "intersectionsq" => .Some("⊓")
+        "subsetsqequal" => .Some("⊑")
+        "supersetsqequal" => .Some("⊒")
+        _ => .None
+    }
+}

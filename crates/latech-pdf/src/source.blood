@@ -340,7 +340,7 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
     options: SourcePdfOptions, settings: PdfSettings) -> PaintedSourcePages fails { Error } {
     let _ = Geometry.for_page(options, .None, [0; 3], [.None; 2], [0; 2], 1000, .None)?
     let notices: Vec<(latech.core.source.Origin, str)> = []
-    let first_page = 3 + EMBEDDED_FONT_OBJECTS * data.faces.len().to_u32()
+    let first_page = first_page_id(data)?
     if definitions.has_reserved_links() { fail Error { message: "source PDF links require an annotation writer" } }
     let plan = surfaces(pages, forms, definitions.graphics(), first_page)?
     let next = plan.next_id
@@ -422,4 +422,170 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
     }
     objects.write(mut doc)?
     PaintedSourcePages { pdf: doc.finish()?, notices, first_page_size_bp: [sizes[0].width, sizes[0].height] }
+}
+
+priv struct EmbeddedType1 {
+    name: str
+    descriptor: u32
+    widths: Map<str, f64>
+}
+
+priv fn type1_number(value: f64) -> str { std.text.fmt_f64_fixed_ties_even(value, 8) }
+
+priv fn transformed_bbox(bounds: [f64; 4], m: [f64; 6]) -> [f64; 4] fails { Error } {
+    let result = [1000000000.0, 1000000000.0, -1000000000.0, -1000000000.0]
+    for x in [bounds[0], bounds[2]] {
+        for y in [bounds[1], bounds[3]] {
+            let px = (m[0] * x + m[2] * y + m[4]) * 1000.0
+            let py = (m[1] * x + m[3] * y + m[5]) * 1000.0
+            if !px.is_finite() || !py.is_finite() || px.abs() > 1000000000.0 || py.abs() > 1000000000.0 {
+                fail Error { message: "Type 1 transformed FontBBox exceeds PDF geometry limits" }
+            }
+            result[0] = std.num.min(result[0], px)
+            result[1] = std.num.min(result[1], py)
+            result[2] = std.num.max(result[2], px)
+            result[3] = std.num.max(result[3], py)
+        }
+    }
+    result
+}
+
+priv fn embed_type1(mut doc: Pdf, font: latech.core.type1.Type1Font, names: Set<str>)
+    -> EmbeddedType1 fails { Error } {
+    let m = font.font_matrix()
+    let italic = font.italic_angle() ?? 0.0
+    if font.paint_type() != 0 {
+        fail Error { message: "Type 1 PaintType ${font.paint_type()} font ${font.postscript_name()} requires a stroke backend" }
+    }
+    for value in m {
+        if !value.is_finite() { fail Error { message: "source font has an invalid FontMatrix" } }
+    }
+    if m[0] * m[3] == m[1] * m[2] { fail Error { message: "source font has an invalid FontMatrix" } }
+    if m[3] == 0.0 { fail Error { message: "unsupported zero vertical FontMatrix scale" } }
+    if !italic.is_finite() { fail Error { message: "Type 1 font has nonfinite ItalicAngle" } }
+    let bbox = transformed_bbox(font.font_bbox(), m)?
+    let program = font.decode_program() catch {
+        e => fail Error { message: "source font ${font.postscript_name()}: ${e.message}" }
+    }
+    let usage = program.usage()
+    let widths: Map<str, f64> = []
+    for glyph in names.items_view() {
+        let outline = program.outline_used(glyph, mut usage) catch {
+            e => fail Error { message: "source font ${font.postscript_name()} glyph /$glyph: ${e.message}" }
+        }
+        let x = outline.advance[0]
+        let y = outline.advance[1]
+        let width = (m[0] * x + m[2] * y) * 1000.0
+        let vertical = (m[1] * x + m[3] * y) * 1000.0
+        if !width.is_finite() || !vertical.is_finite() || width.abs() > 1000000000.0 || vertical.abs() > 1000000000.0 {
+            fail Error { message: "source font ${font.postscript_name()} glyph /$glyph has invalid width" }
+        }
+        widths.insert(glyph.clone(), width)
+    }
+    let subset = program.subset(font, usage) catch { e => fail Error { message: e.message } }
+    let name = pdf_name(subset.postscript_name)
+    let file = doc.next_id()?
+    let compression = doc.settings.final_compression
+    doc.generated_stream(file, subset.bytes, .Some(subset.clear_len), " /Length2 ${subset.bytes.len() - subset.clear_len} /Length3 0", compression)?
+    let descriptor = doc.next_id()?
+    let flags: u32 = 4
+    if font.is_fixed_pitch() == .Some(true) { flags |= 1 }
+    if italic != 0.0 { flags |= 64 }
+    let body = "<< /Type /FontDescriptor /FontName /$name /Flags $flags /FontBBox ["
+    for i in 0..4 {
+        if i > 0 { body.push(" ") }
+        body.push(type1_number(bbox[i]))
+    }
+    body.push("] /ItalicAngle ${type1_number(italic)} /Ascent ${type1_number(bbox[3])} /Descent ${type1_number(bbox[1])} /StemV 0 /FontFile $file 0 R")
+    if (try program.outline("H")) is .Ok(cap) && (try transformed_bbox(cap.bounds, m)) is .Ok(bounds) {
+        body.push(" /CapHeight ${type1_number(bounds[3])}")
+    }
+    body.push(" >>\n")
+    doc.object(descriptor, body)?
+    EmbeddedType1 { name, descriptor, widths }
+}
+
+// Only glyphs that paint ink belong to the subset. The components of a
+// ligature still contribute logical text, even if they never paint separately.
+priv fn embed_type1_programs(mut doc: Pdf, data: SourceRenderData, keys: [Set<GlyphKey>])
+    -> Vec<EmbeddedType1> fails { Error } {
+    let names: Vec<Set<str>> = []
+    for _ in data.programs { names.push([]) }
+    for i in 0..data.faces.len() {
+        let .Some(binding) = data.faces[i].type1 else { continue }
+        for key in keys[i].items_view() {
+            let slot = binding.slots.get_view(key.glyph_id.to_u32()) ?? fail Error { message: "missing TFM slot" }
+            names[binding.program].insert(slot.name.clone())
+        }
+    }
+    let embedded: Vec<EmbeddedType1> = []
+    for i in 0..data.programs.len() { embedded.push(embed_type1(mut doc, data.programs[i], names[i])?) }
+    embedded
+}
+
+priv fn simple_cmap(keys: [GlyphKey]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /LatechSourceUnicode def\n/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n")
+    let at: u64 = 0
+    while at < keys.len() {
+        let end = std.num.min(at + 100, keys.len())
+        let count: u64 = 0
+        for key in keys[at..end] { if !(key.text is .Absent) { count += 1 } }
+        if count > 0 {
+            out.push_str("$count beginbfchar\n")
+            for key in keys[at..end] {
+                if key.text is .Absent { continue }
+                out.push_str("<")
+                out.push_hex(key.glyph_id.to_u64(), 2, .Upper)
+                out.push_str("> <")
+                match key.text {
+                    .Ligature(text) => for ch in text.chars() { utf16_scalar(mut out, ch) }
+                    .Char(ch) => utf16_scalar(mut out, ch)
+                    .Absent => {}
+                }
+                out.push_str(">\n")
+            }
+            out.push_str("endbfchar\n")
+        }
+        at = end
+    }
+    out.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n")
+    out.into_vec()
+}
+
+priv fn embed_type1_face(mut doc: Pdf, binding: Type1Binding, program: EmbeddedType1, keys: Set<GlyphKey>)
+    -> PaintedFace fails { Error } {
+    let all = keys.items()
+    all.sort()
+    let unique: Vec<GlyphKey> = []
+    let codes: Map<GlyphKey, u16> = []
+    for key in all {
+        if unique.is_empty() || unique[unique.len() - 1].glyph_id != key.glyph_id { unique.push(key.clone()) }
+        codes.insert(key.clone(), key.glyph_id)
+    }
+    if unique.is_empty() { fail Error { message: "empty Type 1 source font" } }
+    let id = doc.next_id()?
+    let first = unique[0].glyph_id
+    let last = unique[unique.len() - 1].glyph_id
+    let body = "<< /Type /Font /Subtype /Type1 /BaseFont /${program.name} /FirstChar $first /LastChar $last /Widths ["
+    let differences = ""
+    let next = first
+    for key in unique {
+        let code = key.glyph_id
+        let slot = binding.slots.get_view(code.to_u32()) ?? fail Error { message: "missing TFM slot" }
+        let width = program.widths.get_cloned(slot.name) ?? fail Error { message: "missing Type 1 glyph width" }
+        if code != next { differences.push(" $code") }
+        while next < code {
+            body.push(" 0")
+            next += 1
+        }
+        next += 1
+        body.push(" ${type1_number(width)}")
+        differences.push(" /${pdf_name(slot.name)}")
+    }
+    body.push(" ] /FontDescriptor ${program.descriptor} 0 R /Encoding << /Type /Encoding /Differences [$first$differences] >> /ToUnicode ${id + 1} 0 R >>\n")
+    doc.object(id, body)?
+    let compression = doc.settings.final_compression
+    doc.generated_stream(id + 1, simple_cmap(unique), .None, "", compression)?
+    PaintedFace { id, codes, simple: true, actual_text: unique.len() != all.len() }
 }

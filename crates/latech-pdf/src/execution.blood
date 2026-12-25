@@ -108,6 +108,7 @@ pub struct NeededGlyph {
 }
 
 priv struct SourceFace {
+    type1: Option<Type1Binding> = .None
     snapshot: latech.core.tex.TexFontSnapshot
     needed: Set<NeededGlyph> = []
     glyphs: Map<u32, u16> = []
@@ -115,6 +116,8 @@ priv struct SourceFace {
 }
 
 pub struct SourceRenderData {
+    priv programs: Vec<latech.core.type1.Type1Font> = []
+    priv program_bytes: u64 = 0
     priv faces: Vec<SourceFace> = []
     priv index: Map<u16, u64> = []
 }
