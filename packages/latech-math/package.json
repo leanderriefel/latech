@@ -23,6 +23,7 @@
   "files": ["dist", "latech_wasm.wasm", "latech_math.wasm", "README.md", "FONT-LICENSE.txt"],
   "scripts": {
     "build": "cd ../.. && blood run latech.workbench.assets.main && blood build latech-math --target wasm32 --emit cdylib -o packages/latech-math/dist/adapter.wasm",
+    "build:renderer": "cd ../.. && blood build latech-math-renderer --target wasm32 --emit cdylib -o packages/latech-math/latech_math.wasm",
     "build:wasm": "cd ../.. && blood build latech-wasm --target wasm32 --emit cdylib -o packages/latech-math/latech_wasm.wasm",
     "demo": "cd ../.. && blood run latech.scripts.web.main -- serve",
     "test": "node test/parity.mjs"

@@ -1,13 +1,14 @@
 # Browser packages in Blood
 
-The Workbench and the math adapter each build a WebAssembly library.
-The adapter includes the Blood editor parser and linter. A separate engine
-supplies typesetting and rendering. Run these commands from the workspace
-root with Blood 0.0.23.
+The Workbench, editor adapter and math renderer build separate WebAssembly
+libraries. The adapter includes the Blood parser and linter. The renderer
+contains the TeX interpreter, math layout and bundled font. Run these
+commands from the workspace root with Blood 0.0.23.
 
 ```sh
 blood run latech.workbench.assets.main
 blood build latech-math --target wasm32 --emit cdylib -o packages/latech-math/dist/adapter.wasm
+blood build latech-math-renderer --target wasm32 --emit cdylib -o packages/latech-math/latech_math.wasm
 blood build latech-workbench --target wasm32 --emit cdylib -o packages/latech-workbench/workbench.wasm
 ```
 
@@ -23,9 +24,9 @@ blood run latech.scripts.web.main -- serve 4173
 
 Open `http://127.0.0.1:4173/workbench/`. The math demo is at
 `http://127.0.0.1:4173/latech-math/demo/`. Editing, source diagnostics,
-Inspect source and local persistence work without a compiler. Place the full
-engine at `packages/latech-math/latech_wasm.wasm` to enable typesetting.
-The separate renderer factory expects `latech_math.wasm`.
+Inspect source, SVG equations and local persistence work without a document
+compiler. Place the full engine at `packages/latech-math/latech_wasm.wasm`
+to enable document compilation.
 
 ## Editor analysis
 
@@ -52,6 +53,28 @@ the decoded request and returns a complete success envelope or raises
 `latech.math.Error`. A full engine can call it from its own dispatcher.
 The parser uses raw source, with UTF-8 byte spans and UTF-16 line positions.
 Its results describe editor syntax and do not execute TeX.
+
+## Math rendering
+
+`createLatechRenderer()` loads `latech_math.wasm`. The Workbench worker loads
+this module on the first math request. Both the worker and demo can also
+use the full engine if the separate renderer is missing. The dedicated
+module exports the v1 slice interface below and accepts `renderMath`.
+
+```json
+{"operation":"renderMath","source":"\\half{x}","options":{"displayMode":true,"macros":{"\\half":"\\frac{1}{2}#1"}}}
+```
+
+`latech.math.renderer.render(call: latech.math.Fields)` returns a JSON envelope
+containing SVG, MathML, em dimensions and a source map. The adapter selects
+the output requested by `renderToString`. Macro bodies become TeX definitions
+in name order, with up to 1,024 definitions and 1 MiB total input. Source
+spans count bytes in the combined text, including the macro preamble.
+Subtract `inputOffset` for spans in the expression. Resolve an expansion's
+`name` through that result's `sourceMap.names`. Core command IDs can differ
+between builds. The standalone renderer currently supports the bundled font
+and vector output. Supplied font handles, glyph rasterization and RGBA math
+require a capable full engine.
 
 ## Engine boundary
 
@@ -127,16 +150,19 @@ contain no executable implementation.
 ## Verification
 
 ```sh
-blood check packages/latech-math/ packages/latech-workbench/
-blood test packages/latech-math/ packages/latech-workbench/ --engine native
-blood test packages/latech-math/ packages/latech-workbench/ --release
-blood lint packages/latech-math/ packages/latech-workbench/
+blood check packages/latech-math/ packages/latech-math/renderer/ packages/latech-workbench/
+blood test packages/latech-math/ packages/latech-math/renderer/ packages/latech-workbench/ --engine native
+blood test packages/latech-math/ packages/latech-math/renderer/ packages/latech-workbench/ --release
+blood lint packages/latech-math/ packages/latech-math/renderer/ packages/latech-workbench/
 node packages/latech-math/test/parity.mjs --bridge-only
+node packages/latech-math/test/parity.mjs --renderer-only
 LATECH_PARITY_LARGE=1 node packages/latech-math/test/parity.mjs
 ```
 
 The bridge-only checks exercise the Blood adapter, buffer lifetimes and
 JSON responses and real editor analysis without a typesetting engine. The
+renderer checks run real math, macro expansion, source mapping, accessible
+markup, errors and buffer retries against the standalone Blood module. The
 last command exercises the browser API under Node, including a comparison
 of Blood analysis against the full module. It requires the full and math-only
 engine artifacts alongside one another.

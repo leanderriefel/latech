@@ -1,0 +1,57 @@
+namespace latech.math.renderer
+
+@export("latech_abi_version")
+pub fn abi_version() -> u32 { 1 }
+
+@export("latech_dispatch")
+pub fn dispatch(input: [u8], mut out: [u8]) -> u32 {
+    let response = request(input) catch {
+        latech.math.Error { code, message } => {
+            let category = if code == "type" { "options" } else { code.clone() }
+            latech.math.failure(latech.math.Error { code: category, message })
+        }
+    }
+    latech.math.write_response(response, mut out)
+}
+
+priv fn request(input: [u8]) -> str fails { latech.math.Error } {
+    let call = latech.math.decode_request(input)?
+    let operation = call.text("operation", "")?
+    if operation != "renderMath" {
+        fail latech.math.Error { code: "operation", message: "The math module does not support operation ${std.json.encode(operation)}" }
+    }
+    render(call)?
+}
+
+/// The JSON entry point is reusable from a full engine dispatching renderMath.
+pub fn render(call: latech.math.Fields) -> str fails { latech.math.Error } {
+    call.only("operation source options")?
+    let .Some(source) = call.get("source").as_str() else {
+        fail latech.math.Error { code: "request", message: "source must be a string" }
+    }
+    let options = call.object("options")?
+    options.only("displayMode macros font")?
+    if options.has("font") {
+        fail latech.math.Error { code: "font", message: "This renderer only supports the bundled math font" }
+    }
+    let input = expression(source, options.object("macros")?)?
+    let settings = latech.core.math_render.MathOptions { display_mode: options.flag("displayMode", false)? }
+    let result = latech.core.math_render.render_math(input.source, settings) catch {
+        error => return compile_error(input, error)?
+    }
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field_bool("ok", true)
+    out.key("result")
+    out.begin_object()
+    out.field_str("svg", result.svg)
+    out.field_str("mathml", result.mathml)
+    out.field_f64("width", result.width.to_f64())
+    out.field_f64("height", result.height.to_f64())
+    out.field_f64("depth", result.depth.to_f64())
+    source_map(mut out, result.source_map, input)?
+    out.end_object()
+    out.end_object()
+    latech.math.check_size(out)?
+    std.json.Writer.finish(move out)
+}

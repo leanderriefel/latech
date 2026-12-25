@@ -1,5 +1,5 @@
 let workbench, checkSourceCapture, checkSourceFormat, checkSourcePayload, RequestError;
-let createLatechMath, createLatechAnalyzer, ParseError;
+let createLatechMath, createLatechAnalyzer, createLatechRenderer, ParseError;
 let loading;
 
 async function initialize() {
@@ -7,16 +7,20 @@ async function initialize() {
     import("./source-request.js"), import("../../latech-math/dist/index.js"),
   ]);
   ({workbench, checkSourceCapture, checkSourceFormat, checkSourcePayload, RequestError} = core);
-  ({createLatechMath, createLatechAnalyzer, ParseError} = adapter);
+  ({createLatechMath, createLatechAnalyzer, createLatechRenderer, ParseError} = adapter);
 }
 
 const ready = {id:"latech-wasm", label:"Latech WASM", state:"ready"};
 const unavailable = {...ready,state:"unavailable"};
-let engine, analyzer, retained, sequence = 0;
+let engine, analyzer, renderer, retained, sequence = 0;
 
-async function load(analysis) {
+async function load({analysis,method}) {
   if (analysis) {
     const dedicated = await (analyzer ??= createLatechAnalyzer().catch(() => undefined));
+    if (dedicated) return dedicated;
+  }
+  if (method === "renderMath") {
+    const dedicated = await (renderer ??= createLatechRenderer().catch(() => undefined));
     if (dedicated) return dedicated;
   }
   return engine ??= createLatechMath();
@@ -104,7 +108,7 @@ async function respond(message) {
   }
   try {
     job = validate(message);
-    api = await load(job.analysis);
+    api = await load(job);
     const result = await run(api,job,message);
     const data = result?.pdf ?? result?.bytes;
     self.postMessage({id,ok:true,result},data ? [data.buffer] : []);
@@ -120,6 +124,7 @@ async function respond(message) {
       return reject(code === "requestId" ? null : id, code === "requestId" ? "request" : code ?? "request",reason,api && {backend:ready});
     }
     if (job.analysis) analyzer = undefined;
+    if (job.method === "renderMath") renderer = undefined;
     if (api === await engine?.catch(() => undefined) || !api) {
       engine = undefined;
       retained = undefined;

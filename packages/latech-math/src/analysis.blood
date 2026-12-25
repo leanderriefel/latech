@@ -1,7 +1,7 @@
 namespace latech.math
 
-priv const INPUT_LIMIT: u64 = 1_048_576
-priv const OUTPUT_LIMIT: u64 = 33_554_432
+pub const INPUT_LIMIT: u64 = 1_048_576
+pub const OUTPUT_LIMIT: u64 = 33_554_432
 
 // The v1 names are part of the public interface and must be independent of debug display.
 priv fn token_kind(kind: latech.core.lexer.TokenKind) -> str {
@@ -49,11 +49,11 @@ priv fn symbol_kind(kind: latech.core.syntax.SymbolKind) -> str {
     }
 }
 
-priv fn check_size(out: std.json.Writer) fails { Error } {
+pub fn check_size(out: std.json.Writer) fails { Error } {
     if out.len() > OUTPUT_LIMIT { fail Error { code: "outputLimit", message: "Output exceeds the 32 MiB bridge limit" } }
 }
 
-priv fn write_span(mut out: std.json.Writer, key: str, span: latech.core.source.Span) {
+pub fn write_span(mut out: std.json.Writer, key: str, span: latech.core.source.Span) {
     out.key(key)
     out.begin_object()
     out.field_u64("start", span.start)
@@ -69,8 +69,12 @@ priv fn write_position(mut out: std.json.Writer, key: str, point: latech.core.so
     out.end_object()
 }
 
-priv fn location(mut out: std.json.Writer, index: latech.core.source.LineIndex, span: latech.core.source.Span) {
+pub fn location(mut out: std.json.Writer, index: latech.core.source.LineIndex, span: latech.core.source.Span) {
     write_span(mut out, "span", span)
+    write_range(mut out, index, span)
+}
+
+pub fn write_range(mut out: std.json.Writer, index: latech.core.source.LineIndex, span: latech.core.source.Span) {
     if index.position(span.start) is .Some(start) && index.position(span.end) is .Some(end) {
         out.key("range")
         out.begin_object()
@@ -187,12 +191,16 @@ pub fn analyze(call: Fields) -> str fails { Error } {
     std.json.Writer.finish(move out)
 }
 
-priv fn analysis_request(input: [u8]) -> str fails { Error } {
+pub fn decode_request(input: [u8]) -> Fields fails { Error } {
     if input.len() > INPUT_LIMIT { fail Error { code: "inputLimit", message: "Request exceeds the 1048576 byte input limit" } }
     let value = std.json.decode_value_bytes(input, 48) catch {
         std.json.Bad { .. } => fail Error { code: "json", message: "Invalid request JSON" }
     }
-    let call = fields(value)?
+    fields(value)?
+}
+
+priv fn analysis_request(input: [u8]) -> str fails { Error } {
+    let call = decode_request(input)?
     let operation = call.text("operation", "")?
     if operation != "analyze" {
         fail Error { code: "operation", message: "Unsupported operation ${std.json.encode(operation)} in the analysis module" }

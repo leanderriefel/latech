@@ -1,0 +1,92 @@
+namespace latech.math.renderer
+
+priv struct Definition {
+    name: str
+    span: latech.core.source.Span
+    body: latech.core.source.Span
+}
+
+priv struct Expression {
+    source: str = ""
+    definitions: Vec<Definition> = []
+    offset: u64 = 0
+}
+
+priv fn option(message: str) -> latech.math.Error {
+    latech.math.Error { code: "options", message: message.clone() }
+}
+
+priv fn check_name(name: str) fails { latech.math.Error } {
+    if !name.starts_with("\\") { fail option("Macro names must begin with a backslash") }
+    let count: u64 = 0
+    let letters = true
+    let valid = true
+    for cp in name[1..name.len()].chars() {
+        count += 1
+        if std.text.is_whitespace(cp) { valid = false }
+        if cp > 127 || !std.text.is_ascii_alpha(cp.to_u8()) { letters = false }
+    }
+    if count == 0 || !valid || (!letters && count != 1) {
+        fail option("Invalid macro name ${std.json.encode(name)}")
+    }
+}
+
+priv fn definition(mut input: Expression, name: str, body: str) fails { latech.math.Error } {
+    check_name(name)?
+    let arity: u64 = 0
+    let depth: u64 = 0
+    let trailing = false
+    let i: u64 = 0
+    while latech.core.lexer.token_at(body, i) is .Some(token) {
+        i = token.span.end
+        match token.kind {
+            .OpenBrace => { depth += 1 }
+            .CloseBrace => {
+                if depth == 0 { fail option("Macro ${std.json.encode(name)} has an unmatched closing brace") }
+                depth -= 1
+            }
+            .Comment => { trailing = i == body.len() }
+            .Parameter if i < body.len() => {
+                let b = body.byte(i)
+                if b == '#' { i += 1 }
+                else if b >= '1' && b <= '9' { arity = std.num.max(arity, (b - '0').to_u64()) }
+            }
+            _ => ()
+        }
+    }
+    if depth != 0 { fail option("Macro ${std.json.encode(name)} has an unmatched opening brace") }
+    let start = input.source.len()
+    input.source.push("\\def$name")
+    for number in 0..arity { input.source.push("#${number + 1}") }
+    input.source.push("{")
+    let body_start = input.source.len()
+    input.source.push(body)
+    let end = input.source.len()
+    if trailing { input.source.push("\n") }
+    input.source.push("}\n")
+    input.definitions.push(Definition {
+        name: name.clone(),
+        span: latech.core.source.Span { start, end: input.source.len() },
+        body: latech.core.source.Span { start: body_start, end }
+    })
+}
+
+priv fn expression(source: str, macros: latech.math.Fields) -> Expression fails { latech.math.Error } {
+    if macros.data.len() > 1024 { fail option("macros exceeds the 1024 definition limit") }
+    let result = Expression {}
+    let names: Vec<str> = []
+    for name in macros.data.keys_view() { names.push(name.clone()) }
+    names.sort()
+    for name in names {
+        definition(mut result, name, macros.text(name, "")?)?
+        if result.source.len() > latech.math.INPUT_LIMIT {
+            fail latech.math.Error { code: "inputLimit", message: "Macro preamble exceeds the 1 MiB source limit" }
+        }
+    }
+    result.offset = result.source.len()
+    if source.len() > latech.math.INPUT_LIMIT - result.offset {
+        fail latech.math.Error { code: "inputLimit", message: "Source with macros exceeds the 1 MiB source limit" }
+    }
+    result.source.push(source)
+    result
+}

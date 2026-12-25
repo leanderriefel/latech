@@ -1,0 +1,12 @@
+Package {
+    name: "latech-math-renderer"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "latech-core" },
+        Dep { name: "latech-math", allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: ["latech_dispatch", "latech_abi_version"]
+    }
+}

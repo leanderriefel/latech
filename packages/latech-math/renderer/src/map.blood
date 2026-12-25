@@ -1,0 +1,166 @@
+namespace latech.math.renderer
+
+priv fn compile_error(input: Expression, error: latech.core.source.CompileError) -> str fails { latech.math.Error } {
+    let index = latech.core.source.LineIndex.new(input.source)
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field_bool("ok", false)
+    out.key("error")
+    out.begin_object()
+    out.field_str("code", "compile")
+    out.field_str("message", error.message)
+    out.field_u64("inputOffset", input.offset)
+    latech.math.location(mut out, index, error.span)
+    out.key("notes")
+    out.begin_array()
+    for note in error.notes {
+        out.begin_object()
+        latech.math.location(mut out, index, note.span)
+        out.field_str("message", note.message)
+        out.end_object()
+        latech.math.check_size(out)?
+    }
+    out.end_array()
+    out.end_object()
+    out.end_object()
+    latech.math.check_size(out)?
+    std.json.Writer.finish(move out)
+}
+
+// A renderMath request has no project path. The v1 API calls its root <memory>.
+priv fn source_path(map: latech.core.source.SourceMap, file: latech.core.source.SourceFile) -> view str {
+    if map.is_main_source(file) { "<memory>" } else { file.path }
+}
+
+priv fn origin(mut out: std.json.Writer, map: latech.core.source.SourceMap, point: latech.core.source.Origin) {
+    out.begin_object()
+    out.field("expansion", point.expansion)
+    latech.math.write_span(mut out, "span", point.span)
+    if map.locate(point.span) is .Some((file, local)) {
+        out.field_str("path", source_path(map, file))
+        latech.math.write_span(mut out, "localSpan", local)
+    }
+    out.end_object()
+}
+
+priv fn message_location(mut out: std.json.Writer, map: latech.core.source.SourceMap, span: latech.core.source.Span, text: str) {
+    out.field_str("message", text)
+    latech.math.write_span(mut out, "span", span)
+    if map.locate_display(span) is .Some((file, local)) {
+        out.field_str("path", source_path(map, file))
+        latech.math.write_span(mut out, "localSpan", local)
+        latech.math.write_range(mut out, latech.core.source.LineIndex.new(file.text), local)
+    }
+}
+
+priv fn message(mut out: std.json.Writer, map: latech.core.source.SourceMap, item: latech.core.source.CompileError) fails { latech.math.Error } {
+    out.begin_object()
+    message_location(mut out, map, item.span, item.message)
+    out.key("notes")
+    out.begin_array()
+    for note in item.notes {
+        out.begin_object()
+        message_location(mut out, map, note.span, note.message)
+        out.end_object()
+        latech.math.check_size(out)?
+    }
+    out.end_array()
+    out.end_object()
+    latech.math.check_size(out)?
+}
+
+priv fn source_map(mut out: std.json.Writer, map: latech.core.source.SourceMap, input: Expression) fails { latech.math.Error } {
+    out.key("sourceMap")
+    out.begin_object()
+    out.field_u64("inputOffset", input.offset)
+    out.field_u64("mainSource", map.main_source)
+    out.field_u64("binaryMain", map.binary_main)
+    out.key("names")
+    out.begin_array()
+    for name in map.names.iter() { out.str(name) }
+    out.end_array()
+    out.key("macroDefinitions")
+    out.begin_array()
+    for def in input.definitions {
+        out.begin_object()
+        out.field_str("name", def.name)
+        latech.math.write_span(mut out, "span", def.span)
+        latech.math.write_span(mut out, "body", def.body)
+        out.end_object()
+    }
+    out.end_array()
+    out.key("sources")
+    out.begin_array()
+    for i in 0..map.sources.len() {
+        let file = map.sources[i]
+        let role = if map.is_pseudo_input(i) { "pseudo" }
+            else if map.stream_sources.contains(i) { "stream" }
+            else if map.generated_sources.contains(i) { "generated" } else { "executed" }
+        out.begin_object()
+        out.field_str("path", source_path(map, file))
+        latech.math.write_span(mut out, "span", file.span)
+        out.field_str("role", role)
+        out.field_bool("managed", map.managed_sources.contains(i))
+        out.key("includedFrom")
+        if file.included_from is .Some(point) { origin(mut out, map, point) } else { out.null() }
+        out.end_object()
+        latech.math.check_size(out)?
+    }
+    out.end_array()
+    out.key("expansions")
+    out.begin_array()
+    for i in 0..map.expansions.len() {
+        let .Some(trace) = map.expansions.get(i) else {
+            fail latech.math.Error { code: "sourceMap", message: "Invalid expansion trace" }
+        }
+        out.begin_object()
+        out.field_u64("name", trace.name.to_u64())
+        out.key("call")
+        origin(mut out, map, trace.call)
+        out.key("definition")
+        origin(mut out, map, trace.definition)
+        out.end_object()
+        latech.math.check_size(out)?
+    }
+    out.end_array()
+    out.key("binarySources")
+    out.begin_array()
+    for i in 0..map.binary_sources.len() {
+        let file = map.binary_sources[i]
+        out.begin_object()
+        out.field_str("path", file.path)
+        out.field_u64("byteLength", file.byte_len)
+        out.field_bool("metadataOnly", map.metadata_sources.contains(i))
+        out.field_bool("managed", map.is_managed_binary_source(i))
+        out.key("loadedFrom")
+        origin(mut out, map, file.loaded_from)
+        out.end_object()
+        latech.math.check_size(out)?
+    }
+    out.end_array()
+    out.key("generatedFiles")
+    out.begin_array()
+    for file in map.generated_files {
+        out.begin_object()
+        out.field_str("path", file.path)
+        out.field_str("text", file.text)
+        out.key("origin")
+        origin(mut out, map, file.origin)
+        out.end_object()
+        latech.math.check_size(out)?
+    }
+    out.end_array()
+    out.key("warnings")
+    out.begin_array()
+    for warning in map.warnings { message(mut out, map, warning)? }
+    out.end_array()
+    out.key("logMessages")
+    out.begin_array()
+    for item in map.log_messages { message(mut out, map, item.diagnostic)? }
+    out.end_array()
+    out.key("recoveredErrors")
+    out.begin_array()
+    for item in map.recovered_errors { message(mut out, map, item.diagnostic)? }
+    out.end_array()
+    out.end_object()
+}

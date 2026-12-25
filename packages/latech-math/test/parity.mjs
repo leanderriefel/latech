@@ -8,8 +8,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const compareAnalysis = process.argv[2] === "--compare-analysis";
 const bridgeOnly = process.argv[2] === "--bridge-only";
-const wasmPath = resolve((bridgeOnly ? undefined : process.argv[2]) ?? resolve(packageRoot, "latech_wasm.wasm"));
-const bridgePath = resolve((compareAnalysis ? undefined : process.argv[3]) ?? resolve(packageRoot, "dist/index.js"));
+const rendererOnly = process.argv[2] === "--renderer-only";
+const wasmPath = resolve((bridgeOnly || compareAnalysis || rendererOnly ? undefined : process.argv[2]) ?? resolve(packageRoot, "latech_wasm.wasm"));
+const bridgePath = resolve((compareAnalysis || rendererOnly ? undefined : process.argv[3]) ?? resolve(packageRoot, "dist/index.js"));
 const {
   createLatechAnalyzer, createLatechMath, createLatechRenderer, init, makeSourceFormat, loadSourceFormat,
   compileSourcePdf, compileSourceDvi, ParseError, LatechMath,
@@ -74,8 +75,9 @@ function biberSource(bcf) {
 }
 const results = [];
 
-async function check(name, action, bridge = false) {
-  if (compareAnalysis || (bridgeOnly && !bridge)) return;
+async function check(name, action, group = "engine") {
+  if (compareAnalysis || (bridgeOnly && group !== "bridge")) return;
+  if (rendererOnly ? group !== "renderer" : group === "renderer") return;
   try {
     results.push({ name, status: "PASS", observations: await action() });
   } catch (error) {
@@ -138,7 +140,7 @@ await check("blood-adapter-slices", async () => {
   assert.throws(() => slices(host, () => { throw new Error("dispatch failed"); }, {}), /dispatch failed/);
   assert.equal(live.size, 0);
   return {calls, allocations, outstanding:live.size};
-}, true);
+}, "bridge");
 
 await check("blood-dispatch-envelopes", async () => {
   const {instantiate} = await import(new URL("../dist/wasm.js", import.meta.url));
@@ -171,7 +173,7 @@ await check("blood-dispatch-envelopes", async () => {
   } finally { api.dispose(); }
   assert.throws(() => api.analyze("x"), /disposed/);
   return {requests:requests.length};
-}, true);
+}, "bridge");
 
 await check("blood-editor-analysis", async () => {
   const analyzer = await createLatechAnalyzer();
@@ -197,7 +199,44 @@ await check("blood-editor-analysis", async () => {
     await expectParseError(() => analyzer.analyze("x", {lint:{bad:"off"}}), "options");
     return {nodes:all.nodes.length, symbols:all.symbols.length, commands:all.mathCommands.length};
   } finally { analyzer.dispose(); }
-}, true);
+}, "bridge");
+
+await check("blood-renderer", async () => {
+  const renderer = await createLatechRenderer();
+  try {
+    const source = String.raw`\half{x}`;
+    const options = {macros:{"\\half":"\\frac{1}{2}#1"},displayMode:true};
+    const {svg,mathml,sourceMap:map} = renderer.renderMath(source, options);
+    assert.match(svg, /<path/);
+    assert.match(mathml, /<mfrac>/);
+    assert.equal(map.inputOffset, 27);
+    assert.deepEqual(map.macroDefinitions, [{name:"\\half",span:{start:0,end:27},body:{start:12,end:25}}]);
+    const [expansion] = map.expansions;
+    assert.equal(map.names[expansion.name], "half");
+    assert.equal(expansion.call.path, "<memory>");
+    assert.deepEqual(expansion.call.localSpan, {start:27,end:32});
+    assert.equal(renderer.renderToString(source,{...options,output:"mathml"}), mathml);
+    assert.equal(renderer.renderToString(source,{...options,output:"svg"}).includes("<math"), false);
+    assert.match(renderer.renderToString(source, options), /aria-hidden="true"/);
+    const long = renderer.renderMath("x+".repeat(30) + "y");
+    assert.ok(long.svg.length > 16384);
+    return {svgBytes:long.svg.length, names:map.names.length, inputOffset:map.inputOffset};
+  } finally { renderer.dispose(); }
+}, "renderer");
+
+await check("blood-renderer-errors", async () => {
+  const renderer = await createLatechRenderer();
+  try {
+    const error = await expectParseError(() => renderer.renderMath("\\foo", {macros:{"\\foo":"\\badcommand"}}), "compile");
+    assert.deepEqual(error.inputSpan, {start:0,end:4});
+    assert.deepEqual(error.notes[0].span, {start:9,end:20});
+    await expectParseError(() => renderer.renderMath("x",{macros:{bad:"x"}}), "options");
+    await expectParseError(() => renderer.analyze("x"), "operation");
+    assert.match(renderer.renderToString("\\badcommand<&", {throwOnError:false}), /&lt;&amp;/);
+    assert.ok(renderer.renderMath("y").width > 0);
+    return {code:error.code, inputSpan:error.inputSpan, notes:error.notes.length};
+  } finally { renderer.dispose(); }
+}, "renderer");
 
 await check("wasm-loading-modes", async () => {
   const bytes = new Uint8Array(await readFile(wasmPath));

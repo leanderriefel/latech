@@ -1,0 +1,62 @@
+namespace latech.math.renderer
+
+test "v1 renders real outlines and accessible math with display style" {
+    let json = request(r#"{"operation":"renderMath","source":"\\frac{a}{b}","options":{"displayMode":true}}"#)?
+    let result = std.json.Value.parse(json)?.get("result")?
+    assert (result.get("svg")?.as_str() ?? "").contains("<path")
+    let mathml = result.get("mathml")?.as_str() ?? ""
+    assert mathml.contains("<mfrac>") && mathml.contains("display=\"block\"")
+    assert (result.get("width")?.as_f64() ?? 0.0) > 0.0
+    assert (result.get("height")?.as_f64() ?? 0.0) > 0.0
+    assert (result.get("depth")?.as_f64() ?? 0.0) > 0.0
+    let map = result.get("sourceMap")?
+    assert map.get("sources")?.at(0)?.get("path")? == .Str("<memory>")
+    assert map.get("inputOffset")?.as_u64() == .Some(0)
+}
+
+test "macro source map resolves definitions and calls through the current name table" {
+    let json = request(r#"{"operation":"renderMath","source":"\\half{x}","options":{"macros":{"\\half":"\\frac{1}{2}#1"}}}"#)?
+    let map = std.json.Value.parse(json)?.get("result")?.get("sourceMap")?
+    assert map.get("inputOffset")?.as_u64() == .Some(27)
+    let def = map.get("macroDefinitions")?.at(0)?
+    assert def.get("name")? == .Str(r"\half")
+    assert def.get("body")?.get("start")?.as_u64() == .Some(12)
+    assert def.get("body")?.get("end")?.as_u64() == .Some(25)
+    let expansion = map.get("expansions")?.at(0)?
+    assert map.get("names")?.at(expansion.get("name")?.as_u64() ?? 0)? == .Str("half")
+    assert expansion.get("definition")?.get("localSpan")?.get("start")?.as_u64() == .Some(4)
+    assert expansion.get("call")?.get("path")? == .Str("<memory>")
+    assert expansion.get("call")?.get("span")?.get("start")?.as_u64() == .Some(27)
+}
+
+test "macro arity ignores escaped hashes, double hashes and comments" {
+    let source = Expression {}
+    definition(mut source, r"\name", r"#2##9\#8\{\}%#7}")?
+    assert source.source == "\\def\\name#1#2{#2##9\\#8\\{\\}%#7}\n}\n"
+    assert (try definition(mut source, "foo", "x")).is_err()
+    assert (try definition(mut source, r"\a1", "x")).is_err()
+    assert (try definition(mut source, r"\x", "{")).is_err()
+    assert (try definition(mut source, r"\x", "}")).is_err()
+}
+
+test "macro expansion errors report the user call and the definition" {
+    let json = request(r#"{"operation":"renderMath","source":"\\foo","options":{"macros":{"\\foo":"\\badcommand"}}}"#)?
+    let error = std.json.Value.parse(json)?.get("error")?
+    assert error.get("code")? == .Str("compile")
+    assert error.get("inputOffset")?.as_u64() == .Some(22)
+    assert error.get("span")?.get("start")?.as_u64() == .Some(22)
+    assert error.get("range")?.get("start")?.get("line")?.as_u64() == .Some(1)
+    assert error.get("notes")?.at(0)?.get("span")?.get("start")?.as_u64() == .Some(9)
+}
+
+test "slice dispatch rejects unknown operations, options, fonts and short output buffers" {
+    assert abi_version() == 1
+    let tiny: [u8; 1] = [42]
+    assert dispatch(r#"{"operation":"renderMath","source":"x"}"#, mut tiny) > 1
+    assert tiny[0] == 42
+    assert (try request(r#"{"operation":"compilePdf","source":"x"}"#)).is_err()
+    assert (try request(r#"{"operation":"renderMath","source":"x","options":{"font":1}}"#)).is_err()
+    assert (try request(r#"{"operation":"renderMath","source":"x","options":{"unknown":true}}"#)).is_err()
+    assert (try request(r#"{"operation":"renderMath","source":"x","options":{"displayMode":1}}"#)).is_err()
+    assert (try request(r#"{"operation":"renderMath","source":"x","options":{"macros":[]}}"#)).is_err()
+}
