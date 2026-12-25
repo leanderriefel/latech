@@ -83,3 +83,16 @@ pub fn PdfAnnotation.parse(bytes: [u8], source_id: u32, mut budget: latech.core.
     let action: Option<PdfAnnotationAction> = if actions.is_empty() { .None } else { actions.get_cloned(actions.len() - 1) }
     PdfAnnotation { source_id, subtype, entries, action, actions, additional_actions, additional_action_groups }
 }
+
+pub fn PdfAnnotationAction.payload_len(action: PdfAnnotationAction) -> u64 {
+    match action { .Direct(a) => a.payload_len(), .Object(id) => "$id 0 R".len() }
+}
+
+pub fn PdfAnnotation.payload_len(a: PdfAnnotation) -> u64 {
+    let n = a.entries.encoded_size_bound()
+    for action in a.actions { n += action.payload_len() }
+    for group in a.additional_action_groups {
+        for entry in group { n += entry.event.len() + entry.action.payload_len() + 2 }
+    }
+    n
+}

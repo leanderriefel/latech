@@ -24,15 +24,18 @@ pub fn PdfThreadBead.payload_len(bead: PdfThreadBead) -> u64 {
     bead.key.payload_len() + extra
 }
 
-pub fn PdfThreadAction.payload_len(action: PdfThreadAction) -> u64 {
-    let size = match action.destination {
+pub fn PdfThreadDestination.payload_len(d: PdfThreadDestination) -> u64 {
+    match d {
         .Named(name) => name.len()
         .Numeric(n) => "num$n".len()
         .Object(n) => "$n 0 R".len()
     }
+}
+
+pub fn PdfThreadAction.payload_len(action: PdfThreadAction) -> u64 {
+    let size = action.destination.payload_len()
     if action.bead is .Some(id) { size += " /B $id 0 R".len() }
-    if action.file is .Some(.Direct(file)) { size += file.len() }
-    if action.file is .Some(.Object(id)) { size += "$id 0 R".len() }
+    if action.file is .Some(file) { size += file.payload_len() }
     size
 }
 

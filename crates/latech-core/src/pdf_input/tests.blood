@@ -953,3 +953,13 @@ test "PDF archived outline structure rejection vectors" {
         assert (try test_outline(pair.0)) is .Err(e) && e.message.contains(pair.1)
     }
 }
+
+test "action payload accounting counts each ordered action once including chains and additional events" {
+    let b = Budget.new()
+    let a = latech.core.pdf_input.annotations.PdfAnnotation.parse("/Subtype /Link /A 2 0 R /A << /S /GoTo /D (dest) /SD [12 0 R /Fit] /Next [7 0 R <</S /Named /N /Find>>] >> /AA << /U 12 0 R >> /AA <</E 3 0 R>>", 4, mut b, .None)?
+    let main = "2 0 R".len() + "dest".len() + "12 0 R".len() + "/Fit".len() + "7 0 R".len() + "Find".len() + 2
+    let events = "U".len() + "12 0 R".len() + 2 + "E".len() + "3 0 R".len() + 2
+    assert a.payload_len() == a.entries.encoded_size_bound() + main + events
+    let oc = latech.core.pdf_input.links.action_dictionary("<</S/SetOCGState /State [/ON 12 0 R /OFF 6 0 R] /PreserveRB false>>", mut b)?
+    assert oc.payload_len() == "ON".len() + "12 0 R".len() + "OFF".len() + "6 0 R".len() + 4 + 16
+}

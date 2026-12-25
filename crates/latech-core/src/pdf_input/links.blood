@@ -608,3 +608,104 @@ pub fn link(source_id: u32, move attrs: LinkAttributes, move target: PdfLinkTarg
         action_next: attrs.action_next, entries: attrs.entries, additional_actions: attrs.additional_actions
     }
 }
+
+/// Account for the payload retained by TeX actions before source object relocation.
+priv fn reference_len(source: u32) -> u64 { "$source 0 R".len() }
+
+priv fn references_len(ids: [u32]) -> u64 {
+    let n: u64 = 0
+    for id in ids { n += reference_len(id) }
+    n
+}
+
+pub fn PdfUriTarget.payload_len(t: PdfUriTarget) -> u64 { t.uri.len() + (if t.is_map { 8 } else { 0 }) }
+
+pub fn PdfRemoteFile.payload_len(f: PdfRemoteFile) -> u64 {
+    match f { .Direct(name) => name.len(), .Object(id) => reference_len(id) }
+}
+
+pub fn PdfLaunchTarget.payload_len(t: PdfLaunchTarget) -> u64 {
+    let n = t.file.payload_len()
+    if t.new_window.is_some() { n += 8 }
+    if t.win is .Some(win) {
+        n += 12
+        if win.file is .Some(file) { n += file.len() }
+        if win.parameter is .Some(p) { n += p.len() }
+        if win.operation.is_some() { n += 8 }
+    }
+    n
+}
+
+pub fn PdfRemoteTarget.payload_len(t: PdfRemoteTarget) -> u64 {
+    let n = t.file.payload_len()
+    n += match t.destination {
+        .Named(name) => name.len()
+        .Page { view, .. } => view.encoded().len() + 8
+        .Object(id) => reference_len(id)
+    }
+    if t.structure is .Some(s) { n += s.id.len() + s.view.encoded().len() + 4 }
+    if t.new_window.is_some() { n += 1 }
+    n
+}
+
+pub fn PdfJavaScriptSource.payload_len(s: PdfJavaScriptSource) -> u64 {
+    match s { .String(script) => script.len(), .Object(id) => reference_len(id) }
+}
+
+pub fn PdfJavaScriptAction.payload_len(a: PdfJavaScriptAction) -> u64 { a.script.payload_len() + 16 }
+
+pub fn PdfSetOcgStateAction.payload_len(a: PdfSetOcgStateAction) -> u64 {
+    let n: u64 = if a.preserve_rb.is_some() { 16 } else { 0 }
+    for change in a.changes { n += change.operation.name().len() + references_len(change.groups) + 2 }
+    n
+}
+
+pub fn PdfResetFormAction.payload_len(a: PdfResetFormAction) -> u64 {
+    references_len(a.fields) + (if a.flags.is_some() { 8 } else { 0 }) + 16
+}
+
+pub fn PdfSubmitFormFile.payload_len(f: PdfSubmitFormFile) -> u64 {
+    match f { .Direct(name) => name.len() + 24, .Object(id) => reference_len(id) + 12 }
+}
+
+pub fn PdfSubmitFormAction.payload_len(a: PdfSubmitFormAction) -> u64 {
+    a.file.payload_len() + references_len(a.fields) + (if a.flags.is_some() { 8 } else { 0 }) + 16
+}
+
+pub fn PdfActionStructureDestination.payload_len(s: PdfActionStructureDestination) -> u64 {
+    match s {
+        .Inline { source, view } => reference_len(source) + view.encoded().len()
+        .Object(id) => reference_len(id)
+    }
+}
+
+pub fn PdfActionStep.payload_len(step: PdfActionStep) -> u64 {
+    match step { .Inline(action) => action.payload_len() + 2, .Object(id) => reference_len(id) }
+}
+
+pub fn PdfAction.payload_len(a: PdfAction) -> u64 {
+    let n = a.target.payload_len()
+    if a.structure is .Some(s) { n += s.payload_len() }
+    for step in a.next { n += step.payload_len() }
+    n
+}
+
+pub fn PdfLinkTarget.payload_len(t: PdfLinkTarget) -> u64 {
+    match t {
+        .NoAction => 0
+        .GoTo(name) => name.len()
+        .GoToNumber(id) => "num$id".len()
+        .GoToPage(page) => "page${page.index}".len() + page.view.encoded().len()
+        .GoToSourcePage { source, view } => reference_len(source) + view.encoded().len()
+        .GoToDestinationObject(id) | .ActionObject(id) => reference_len(id)
+        .GoToRemote(remote) => remote.payload_len()
+        .Uri(uri) => uri.payload_len()
+        .Launch(launch) => launch.payload_len()
+        .JavaScript(script) => script.payload_len()
+        .SetOcgState(state) => state.payload_len()
+        .ResetForm(reset) => reset.payload_len()
+        .SubmitForm(submit) => submit.payload_len()
+        .Thread(thread) => thread.payload_len()
+        .Viewer(action) => action.name().len()
+    }
+}
