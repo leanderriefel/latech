@@ -1,0 +1,63 @@
+namespace latech.pdf.paint.virtual_fonts.packet
+
+priv fn file(name: str, body: [u8]) -> Vec<u8> {
+    let d: Vec<u8> = [247, 202, 0]
+    d.push_u32_be(5)
+    d.push_u32_be(10485760)
+    d.push_bytes([243, 17])
+    d.push_u32_be(1)
+    d.push_u32_be(1048576)
+    d.push_u32_be(10485760)
+    d.push_bytes([0, name.len().to_u8()])
+    d.push_bytes(name)
+    d.push_bytes([body.len().to_u8(), 65, 8, 0, 0])
+    d.push_bytes(body)
+    d.push_bytes([248, 248])
+    d
+}
+
+test "VF packet cursor restores dimensions, separates set from put and emits top-aligned rules" {
+    let vf = VirtualFont.parse(file("cmr10", [65, 141, 148, 255, 147, 162, 2, 161, 133, 66, 142,
+        132, 0, 1, 0, 0, 0, 2, 0, 0, 239, 2, 65, 66, 188, 128, 67]))?
+    let def = vf.font(17) ?? fail NotFound {}
+    assert def.name == "cmr10" && def.scale == 1048576
+    let r = vf.cursor(65, 524288, 1048576)?
+    let budget: u64 = 20
+    assert r.next(vf, mut budget)? is .Some(.Glyph { font, slot: code, x, y, advance }) && font == 17 && code == 65 && x == 0 && y == 0 && advance
+    r.advance(100)?
+    assert r.next(vf, mut budget)? is .Some(.Glyph { x, y, advance, .. }) && x == 98 && y == 4 && !advance
+    assert r.next(vf, mut budget)? is .Some(.Rule { x, y, width, height }) && x == 100 && y == -65536 && width == 131072 && height == 65536
+    assert r.next(vf, mut budget)? is .Some(.Special { x, y, bytes }) && x == 131172 && y == 0 && bytes.view_of().eq("AB")
+    assert r.next(vf, mut budget)? is .Some(.Glyph { slot: code, x, .. }) && code == 67 && x == 131172
+    assert r.next(vf, mut budget)?.is_none() && budget == 8
+}
+
+test "VF parsing is bounded, validates names and skips unused packet code" {
+    for name in ["", "a..b", "font.", ".hidden", "../cmr", "a/b", "area:font"] {
+        assert (try VirtualFont.parse(file(name, []))) is .Err(e) && e.message.contains("unsafe")
+    }
+    let raw = file("cmr10", [139])
+    for end in 0..raw.len() - 1 { assert (try VirtualFont.parse(raw[..end].to_vec())).is_err() }
+    let vf = VirtualFont.parse(move raw)?
+    assert (try vf.cursor(65, 4, 655360)) is .Err(e) && e.message.contains("width")
+    assert (try vf.cursor(66, 524288, 655360)) is .Err(e) && e.message.contains("missing")
+    let reader = vf.cursor(65, 524288, 655360)?
+    let budget: u64 = 1
+    assert (try reader.next(vf, mut budget)) is .Err(e) && e.message.contains("invalid DVI opcode")
+    assert scale(-1, 655360)? == -1 && scale(1048576, 8388609)? == 8388608
+}
+
+test "VF rejects stack errors, undefined local fonts, oversized slots and exhausted operation budgets" {
+    for cmd in [141u8, 142, 171, 235] {
+        let vf = VirtualFont.parse(file("real", [cmd]))?
+        let r = vf.cursor(65, 524288, 655360)?
+        let budget: u64 = 3
+        assert (try r.next(vf, mut budget)).is_err()
+    }
+    let vf = VirtualFont.parse(file("real", [138, 129, 1, 0]))?
+    let r = vf.cursor(65, 524288, 655360)?
+    let budget: u64 = 1
+    assert (try r.next(vf, mut budget)) is .Err(e) && e.message.contains("budget")
+    budget = 1
+    assert (try r.next(vf, mut budget)) is .Err(e) && e.message.contains("exceeds 8 bits")
+}

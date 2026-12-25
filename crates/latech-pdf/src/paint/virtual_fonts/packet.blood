@@ -1,0 +1,215 @@
+namespace latech.pdf.paint.virtual_fonts.packet
+
+pub struct LocalFont {
+    pub name: str
+    pub checksum: u32
+    pub scale: u32
+    pub design_sp: i64
+}
+
+@derive(Copy)
+priv struct Packet { width_fix: i32, start: u64, len: u64 }
+
+pub struct VirtualFont {
+    pub checksum: u32
+    pub design_sp: i64
+    priv data: Vec<u8>
+    priv fonts: Map<u32, LocalFont>
+    priv first: Option<u32>
+    priv packets: Map<u8, Packet>
+}
+
+pub enum Op {
+    Glyph { font: u32, slot: u8, x: i64, y: i64, advance: bool }
+    Rule { x: i64, y: i64, width: i64, height: i64 }
+    Special { x: i64, y: i64, bytes: Vec<u8> }
+}
+
+priv fn error(move message: str) -> latech.pdf.Error { latech.pdf.Error { message } }
+priv fn truncated() -> latech.pdf.Error { error("truncated VF data") }
+
+priv fn unsigned(mut r: std.bytes.Reader, n: u8) -> u32 fails { latech.pdf.Error } {
+    let d = r.take(n.to_u64()) ?? fail truncated()
+    let value: u32 = 0
+    for b in d { value = (value << 8) | b.to_u32() }
+    value
+}
+
+priv fn slot(mut r: std.bytes.Reader, n: u8) -> u8 fails { latech.pdf.Error } {
+    let code = unsigned(mut r, n)?
+    if code > 255 { fail error("VF character $code exceeds 8 bits") }
+    code.to_u8()
+}
+
+priv fn design_size(mut r: std.bytes.Reader) -> i64 fails { latech.pdf.Error } {
+    let fix = unsigned(mut r, 4)?.to_i32()
+    if fix < 1048576 { fail error("VF design size must be at least one point and below 2048 points") }
+    (fix >> 4).to_i64()
+}
+
+// pdfTeX discards low bits of large sizes before multiplication. Signed
+// shifts keep negative displacements rounded down to the next scaled point.
+pub fn scale(fix: i32, size_sp: i64) -> i64 fails { latech.pdf.Error } {
+    if size_sp < 1 || size_sp >= 134217728 { fail error("VF font size out of range") }
+    let size = size_sp
+    let shift: i64 = 20
+    while size >= 8388608 {
+        size >>= 1
+        shift -= 1
+    }
+    (fix.to_i64() * size) >> shift
+}
+
+priv fn dimension(mut r: std.bytes.Reader, n: u8, size_sp: i64) -> i64 fails { latech.pdf.Error } {
+    let shift = (4 - n).to_u32() * 8
+    let fix = (unsigned(mut r, n)? << shift).to_i32() >> shift.to_i32()
+    if fix.to_i64().abs() >= 16777216 { fail error("VF dimension out of range") }
+    scale(fix, size_sp)?
+}
+
+priv fn local_font(mut r: std.bytes.Reader) -> LocalFont fails { latech.pdf.Error } {
+    let checksum = unsigned(mut r, 4)?
+    let factor = unsigned(mut r, 4)?
+    if factor == 0 || factor >= 16777216 { fail error("VF local font scale out of range") }
+    let design_sp = design_size(mut r)?
+    if (r.u8() ?? fail truncated()) != 0 { fail error("VF local font areas are unsupported") }
+    let len = r.u8() ?? fail truncated()
+    let raw = r.take(len.to_u64()) ?? fail truncated()
+    let empty = true
+    for b in raw {
+        if b == '.' && !empty { empty = true }
+        else if std.text.is_ascii_alpha(b) || std.text.is_ascii_digit(b) || b is '-' | '+' | '_' { empty = false }
+        else { fail error("unsafe VF local font name") }
+    }
+    if empty { fail error("unsafe VF local font name") }
+    let name = std.text.from_utf8_slice(raw) ?? fail error("unsafe VF local font name")
+    LocalFont { name, checksum, scale: factor, design_sp }
+}
+
+pub fn VirtualFont.parse(move data: Vec<u8>) -> VirtualFont fails { latech.pdf.Error } {
+    if data.len() > 67108864 { fail error("virtual font resources exceed 64 MiB") }
+    let r = std.bytes.Reader.new(data)
+    if unsigned(mut r, 2)? != 0xf7ca { fail error("invalid VF preamble") }
+    let comment = r.u8() ?? fail truncated()
+    let _ = r.skip(comment.to_u64()) ?? fail truncated()
+    let checksum = unsigned(mut r, 4)?
+    let design_sp = design_size(mut r)?
+    let fonts: Map<u32, LocalFont> = []
+    let first: Option<u32> = .None
+    let tag = r.u8() ?? fail truncated()
+    while tag >= 243 && tag <= 246 {
+        if fonts.len() >= 4096 { fail error("VF local font limit exceeded") }
+        let id = unsigned(mut r, tag - 242)?
+        if fonts.contains(id) { fail error("duplicate VF local font $id") }
+        fonts.insert(id, local_font(mut r)?)
+        if first.is_none() { first = .Some(id) }
+        tag = r.u8() ?? fail truncated()
+    }
+    let packets: Map<u8, Packet> = []
+    while tag <= 242 {
+        let len = if tag == 242 { unsigned(mut r, 4)?.to_u64() } else { tag.to_u64() }
+        let ch = slot(mut r, if tag == 242 { 4 } else { 1 })?
+        let width_fix = unsigned(mut r, if tag == 242 { 4 } else { 3 })?.to_i32()
+        if width_fix < -16777216 || width_fix >= 16777216 { fail error("VF width out of range for character $ch") }
+        let start = r.pos()
+        let _ = r.skip(len) ?? fail truncated()
+        if packets.contains(ch) { fail error("duplicate VF packet for character $ch") }
+        packets.insert(ch, Packet { width_fix, start, len })
+        tag = r.u8() ?? fail truncated()
+    }
+    if tag != 248 { fail error("invalid VF postamble") }
+    for b in data[r.pos()..] { if b != 248 { fail error("invalid VF postamble") } }
+    VirtualFont { checksum, design_sp, data: move data, fonts, first, packets }
+}
+
+@derive(Copy)
+priv struct Registers {
+    h: i64 = 0, v: i64 = 0, w: i64 = 0, x: i64 = 0, y: i64 = 0, z: i64 = 0
+}
+
+pub struct Cursor {
+    priv reader: std.bytes.Reader
+    priv size: i64
+    priv current: Option<u32>
+    priv state: Registers = Registers {}
+    priv stack: Vec<Registers> = []
+}
+
+pub fn VirtualFont.font(font: VirtualFont, id: u32) -> Option<view LocalFont> { font.fonts.get_view(id) }
+
+pub fn VirtualFont.cursor(font: VirtualFont, ch: u8, width_fix: i32, size_sp: i64) -> Cursor fails { latech.pdf.Error } {
+    let packet = font.packets.get_cloned(ch) ?? fail error("missing VF packet for character $ch")
+    if packet.width_fix != width_fix { fail error("VF packet width disagrees with TFM for character $ch") }
+    if size_sp < 1 || size_sp >= 134217728 { fail error("VF font size out of range") }
+    let reader = std.bytes.Reader.new(font.data[packet.start..packet.start + packet.len])
+    Cursor { reader, size: size_sp, current: font.first }
+}
+
+priv fn add(value: i64, delta: i64) -> i64 fails { latech.pdf.Error } {
+    value.checked_add(delta) ?? fail error("VF position overflow")
+}
+
+/// Set commands use the actual scaled advance of the selected local font.
+pub fn Cursor.advance(mut cursor: Cursor, width: i64) fails { latech.pdf.Error } {
+    cursor.state.h = add(cursor.state.h, width)?
+}
+
+pub fn Cursor.next(mut cursor: Cursor, font: VirtualFont, mut budget: u64) -> Option<Op> fails { latech.pdf.Error } {
+    while !cursor.reader.is_empty() {
+        if budget == 0 { fail error("VF opcode budget exceeded") }
+        budget -= 1
+        let cmd = cursor.reader.u8() ?? fail truncated()
+        let x = cursor.state.h
+        let y = cursor.state.v
+        if cmd <= 131 || (cmd >= 133 && cmd <= 136) {
+            let code = if cmd <= 127 { cmd } else { slot(mut cursor.reader, if cmd <= 131 { cmd - 127 } else { cmd - 132 })? }
+            let id = cursor.current ?? fail error("VF character has no local font")
+            return .Some(.Glyph { font: id, slot: code, x, y, advance: cmd <= 131 })
+        }
+        if cmd == 132 || cmd == 137 {
+            let h = dimension(mut cursor.reader, 4, cursor.size)?
+            let w = dimension(mut cursor.reader, 4, cursor.size)?
+            if cmd == 132 { cursor.advance(w)? }
+            if h > 0 && w > 0 {
+                let top = y.checked_sub(h) ?? fail error("VF rule position overflow")
+                return .Some(.Rule { x, y: top, width: w, height: h })
+            }
+        } else if cmd == 138 { continue }
+        else if cmd == 141 {
+            if cursor.stack.len() >= 1024 { fail error("VF stack depth limit exceeded") }
+            cursor.stack.push(cursor.state)
+        } else if cmd == 142 {
+            cursor.state = cursor.stack.pop() ?? fail error("VF stack underflow")
+        } else if cmd >= 143 && cmd <= 156 {
+            let delta = if cmd <= 146 { dimension(mut cursor.reader, cmd - 142, cursor.size)? }
+                else if cmd <= 151 {
+                    if cmd != 147 { cursor.state.w = dimension(mut cursor.reader, cmd - 147, cursor.size)? }
+                    cursor.state.w
+                } else {
+                    if cmd != 152 { cursor.state.x = dimension(mut cursor.reader, cmd - 152, cursor.size)? }
+                    cursor.state.x
+                }
+            cursor.advance(delta)?
+        } else if cmd >= 157 && cmd <= 170 {
+            let delta = if cmd <= 160 { dimension(mut cursor.reader, cmd - 156, cursor.size)? }
+                else if cmd <= 165 {
+                    if cmd != 161 { cursor.state.y = dimension(mut cursor.reader, cmd - 161, cursor.size)? }
+                    cursor.state.y
+                } else {
+                    if cmd != 166 { cursor.state.z = dimension(mut cursor.reader, cmd - 166, cursor.size)? }
+                    cursor.state.z
+                }
+            cursor.state.v = add(y, delta)?
+        } else if cmd >= 171 && cmd <= 238 {
+            let id = if cmd <= 234 { (cmd - 171).to_u32() } else { unsigned(mut cursor.reader, cmd - 234)? }
+            if !font.fonts.contains(id) { fail error("undefined VF local font $id") }
+            cursor.current = .Some(id)
+        } else if cmd >= 239 && cmd <= 242 {
+            let len = unsigned(mut cursor.reader, cmd - 238)?.to_u64()
+            let raw = cursor.reader.take(len) ?? fail truncated()
+            return .Some(.Special { x, y, bytes: raw.to_vec() })
+        } else { fail error("invalid DVI opcode $cmd in VF packet") }
+    }
+    if !cursor.stack.is_empty() { fail error("unbalanced VF push and pop") }
+    .None
+}
