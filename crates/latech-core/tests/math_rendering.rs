@@ -1,5 +1,6 @@
 use latech_core::{
-    BUNDLED_FONT, Font, MathOptions, RasterOptions, Span, render_math, render_math_with_font,
+    BUNDLED_FONT, Font, MathOptions, RasterMathOptions, RasterOptions, Span, render_math,
+    render_math_raster, render_math_with_font,
 };
 
 #[test]
@@ -113,4 +114,31 @@ fn fractional_glyph_preserves_subpixel_coverage_and_limits() {
         assert!(raster(rows).unwrap_err().contains("subpixel rows"));
     }
     assert!(face.outline(face.glyph_count()).is_err());
+}
+
+#[test]
+fn unselected_math_choices_leave_no_ink_or_space() {
+    let render = |source: &str| {
+        let options = RasterMathOptions {
+            display_mode: true,
+            ..RasterMathOptions::default()
+        };
+        let output = render_math_raster(source, options).unwrap();
+        (
+            output.width,
+            output.height,
+            output.logical_width,
+            output.rgba,
+        )
+    };
+    let unused =
+        r"{\sqrt{\frac{a}{b}}\quad\hat{x}\overline{y}\begin{pmatrix}1&2\\3&4\end{pmatrix}}";
+    let choice = format!(r"\frac{{a+\mathchoice{{x}}{unused}{unused}{unused}+b}}{{c}}");
+    let nested = format!(r"\frac{{a+\mathchoice{unused}{{x}}{unused}{unused}+b}}{{c}}");
+    let expected = render(r"\frac{a+x+b}{c}");
+    // The numerator of a display fraction is set in text style.
+    assert!(render(&nested) == expected);
+    assert!(render(&choice) != expected);
+    let display = format!(r"a+\mathchoice{{x}}{unused}{unused}{unused}+b");
+    assert!(render(&display) == render("a+x+b"));
 }

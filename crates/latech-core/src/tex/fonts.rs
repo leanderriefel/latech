@@ -8,7 +8,7 @@ use super::format_io::{Decoder, Encoder, Result as FormatResult, SharedKind};
 use super::{
     CatCode, Key, Meaning, Primitive, SavedKey, SavedValue, TexEngine, TexToken, TexTokenKind,
 };
-use crate::{BUNDLED_FONT, BinarySource, CompileError, Font, Origin, ScaledTfm, Tfm};
+use crate::{BUNDLED_FONT, BinarySource, CompileError, Font, Origin, OwnedFont, ScaledTfm, Tfm};
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
@@ -154,13 +154,39 @@ impl Command {
     }
 }
 
+/// A parsed outline font that a face resolves its characters in.
+#[derive(Clone)]
+enum ResidentFont {
+    Bundled {
+        face: &'static Font<'static>,
+        bytes: Rc<[u8]>,
+    },
+    Loaded(Rc<OwnedFont<Rc<[u8]>>>),
+}
+
+impl ResidentFont {
+    fn font(&self) -> Result<Font<'_>, String> {
+        match self {
+            Self::Bundled { face, .. } => Ok((*face).clone()),
+            Self::Loaded(font) => font.font(),
+        }
+    }
+
+    /// The loaded bytes, which the bundled font leaves empty.
+    fn data(&self) -> Rc<[u8]> {
+        match self {
+            Self::Bundled { bytes, .. } => Rc::clone(bytes),
+            Self::Loaded(font) => Rc::clone(font.data()),
+        }
+    }
+}
+
 #[derive(Clone)]
 enum Face {
     Null,
     Tfm(Tfm),
     Resident {
-        data: Rc<[u8]>,
-        bundled: Option<Rc<Font<'static>>>,
+        font: ResidentFont,
         glyphs: RefCell<HashMap<char, [f64; 4]>>,
         units: u16,
         x_height: Option<i16>,
@@ -253,11 +279,12 @@ impl State {
                     e.u8(1)?;
                     tfm.encode_format(e)?;
                 }
-                Face::Resident { data, bundled, .. } => {
+                Face::Resident { font, .. } => {
                     e.u8(2)?;
-                    e.bool(bundled.is_some())?;
-                    if e.shared(SharedKind::Bytes, Rc::as_ptr(data) as *const () as usize)? {
-                        e.bytes(data)?;
+                    let data = font.data();
+                    e.bool(matches!(font, ResidentFont::Bundled { .. }))?;
+                    if e.shared(SharedKind::Bytes, Rc::as_ptr(&data) as *const () as usize)? {
+                        e.bytes(&data)?;
                     }
                 }
             }
@@ -333,26 +360,22 @@ impl State {
                     }
                     let raw = if bundled { BUNDLED_FONT } else { &data };
                     claim_format_font(d, raw)?;
-                    let (bundled, units, x_height, space) = if bundled {
-                        let parsed = Font::parse(BUNDLED_FONT)?;
-                        let units = parsed.units_per_em();
-                        let x_height = parsed.x_height();
-                        let space = parsed.glyph(' ').map_or(0, |glyph| glyph.advance);
-                        (Some(Rc::new(parsed)), units, x_height, space)
+                    let resident = if bundled {
+                        ResidentFont::Bundled {
+                            face: Font::bundled()?,
+                            bytes: data,
+                        }
                     } else {
-                        let parsed = Font::parse(&data)?;
-                        (
-                            None,
-                            parsed.units_per_em(),
-                            parsed.x_height(),
-                            parsed.glyph(' ').map_or(0, |glyph| glyph.advance),
-                        )
+                        ResidentFont::Loaded(Rc::new(OwnedFont::from_bytes(data)?))
                     };
+                    let font = resident.font()?;
+                    let (units, x_height) = (font.units_per_em(), font.x_height());
+                    let space = font.glyph(' ').map_or(0, |glyph| glyph.advance);
+                    drop(font);
                     // Glyph bounds are derived lazily from these revalidated
                     // bytes; no cached floating-point measurements are trusted.
                     Face::Resident {
-                        data,
-                        bundled,
+                        font: resident,
                         glyphs: RefCell::new(HashMap::new()),
                         units,
                         x_height,
@@ -612,12 +635,11 @@ impl TexEngine<'_> {
                 path: path.expect("TFM input retains its resource path"),
                 metrics: metrics.clone(),
             },
-            Face::Resident { data, bundled, .. } => TexFontSource::TrueType {
+            Face::Resident { font, .. } => TexFontSource::TrueType {
                 path,
-                data: if bundled.is_some() {
-                    Rc::from(BUNDLED_FONT)
-                } else {
-                    Rc::clone(data)
+                data: match font {
+                    ResidentFont::Bundled { .. } => Rc::from(BUNDLED_FONT),
+                    ResidentFont::Loaded(font) => Rc::clone(font.data()),
                 },
             },
         };
@@ -671,18 +693,14 @@ impl TexEngine<'_> {
             && font.data().len() == BUNDLED_FONT.len();
         let face = self.fonts.faces.len();
         self.fonts.faces.push(Face::Resident {
-            data: if bundled {
-                Rc::from([])
-            } else {
-                Rc::from(font.data())
-            },
-            bundled: if bundled {
-                Some(Rc::new(
-                    Font::parse(BUNDLED_FONT)
+            font: if bundled {
+                ResidentFont::Bundled {
+                    face: Font::bundled()
                         .map_err(|e| self.source_map.error(self.font_origin(), e))?,
-                ))
+                    bytes: Rc::from([]),
+                }
             } else {
-                None
+                ResidentFont::Loaded(Rc::new(OwnedFont::copy_of(font)))
             },
             glyphs: RefCell::new(HashMap::new()),
             units: font.units_per_em(),
@@ -1178,15 +1196,15 @@ impl TexEngine<'_> {
                     loaded_from: origin,
                 });
                 let face = if resident {
-                    let font = Font::parse(&data.data)
-                        .map_err(|error| self.source_map.error(origin, error))?;
+                    let fail = |error: String| self.source_map.error(origin, error);
+                    let loaded = OwnedFont::from_bytes(Rc::clone(&data.data)).map_err(fail)?;
+                    let font = loaded.font().map_err(fail)?;
                     Face::Resident {
                         units: font.units_per_em(),
                         x_height: font.x_height(),
                         space: font.glyph(' ').map_or(0, |glyph| glyph.advance),
-                        data: Rc::clone(&data.data),
-                        bundled: None,
                         glyphs: RefCell::new(HashMap::new()),
+                        font: ResidentFont::Loaded(Rc::new(loaded)),
                     }
                 } else {
                     match Tfm::parse(&data.data) {
@@ -1736,15 +1754,9 @@ impl TexEngine<'_> {
             Face::Tfm(_) => u8::try_from(character as u32)
                 .ok()
                 .is_some_and(|code| font.scaled.as_ref().expect("TFM instance").has_glyph(code)),
-            Face::Resident { data, bundled, .. } => {
-                if let Some(face) = bundled {
-                    face.glyph(character).is_some()
-                } else {
-                    Font::parse(data)
-                        .ok()
-                        .is_some_and(|face| face.glyph(character).is_some())
-                }
-            }
+            Face::Resident { font, .. } => font
+                .font()
+                .is_ok_and(|face| face.glyph(character).is_some()),
         }
     }
 
@@ -2145,8 +2157,7 @@ impl TexEngine<'_> {
                 ]
             }
             Face::Resident {
-                data,
-                bundled,
+                font: resident,
                 glyphs,
                 units,
                 ..
@@ -2155,13 +2166,9 @@ impl TexEngine<'_> {
                 let raw = if let Some(raw) = cached {
                     raw
                 } else {
-                    let parsed;
-                    let face = if let Some(face) = bundled {
-                        face.as_ref()
-                    } else {
-                        parsed = Font::parse(data).map_err(|e| self.source_map.error(origin, e))?;
-                        &parsed
-                    };
+                    let face = resident
+                        .font()
+                        .map_err(|e| self.source_map.error(origin, e))?;
                     let glyph = face.glyph(character).ok_or_else(|| {
                         self.source_map.error(
                             origin,

@@ -76,6 +76,7 @@ mod pdf_output;
 pub use pdf_output::{PdfObjectCompression, PdfStreamCompression, PdfTrailerId, TexOutputMode};
 mod pdf_savepos;
 mod pdfmatch;
+pub(crate) mod plain_math;
 mod preamble;
 pub use preamble::{PreamblePoint, TexPreamble};
 mod primitives;
@@ -931,8 +932,13 @@ impl<'a> TexEngine<'a> {
             let mut slot = cell.borrow_mut();
             if slot.is_none() {
                 let engine = Self::from_source_text_uncached(SourceText::utf8(""));
+                let mut names = engine.source_map.names;
+                let shared = plain_math::bootstrap_names();
+                if names.len() == shared.len() && names.starts_with(&shared) {
+                    names = shared;
+                }
                 *slot = Some(Bootstrap {
-                    names: engine.source_map.names,
+                    names,
                     name_ids: engine.name_ids,
                     bindings: engine.bindings,
                     counts: engine.counts,
@@ -1267,13 +1273,20 @@ impl<'a> TexEngine<'a> {
             let meaning = engine.bindings[&Key::Control(id)].clone();
             engine.bindings.insert(Key::Control(alias), meaning);
         }
+        // Only commands of the same family can be equal.
+        let mut families: HashMap<_, Vec<Primitive>> = HashMap::new();
         for (id, name) in engine.source_map.names.iter().enumerate() {
             if !name.starts_with("latech@")
                 && let Some(Meaning::Primitive(primitive)) =
                     engine.bindings.get(&Key::Control(id as u32))
-                && !engine.primitive_labels.iter().any(|(p, _)| p == primitive)
             {
-                engine.primitive_labels.push((*primitive, id as u32));
+                let labelled = families
+                    .entry(std::mem::discriminant(primitive))
+                    .or_default();
+                if !labelled.contains(primitive) {
+                    labelled.push(*primitive);
+                    engine.primitive_labels.push((*primitive, id as u32));
+                }
             }
         }
         engine

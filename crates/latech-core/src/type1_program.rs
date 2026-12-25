@@ -2,9 +2,10 @@
 
 use super::{Kind, Token, Type1Encoding, Type1Font, delimiter, tokenize, whitespace};
 use crate::font_outline::{
-    Affine, GlyphContour, GlyphOutline, GlyphPoint, RasterBudget, RasterGlyph, RasterOptions,
-    prepare_outline,
+    Affine, GlyphContour, GlyphOutline, GlyphPoint, RasterGlyph, RasterOptions, prepare_outline,
+    rasterize_edges,
 };
+use crate::glyph_raster::RasterBudget;
 use std::borrow::Cow;
 use std::fmt::Write;
 use std::ops::Range;
@@ -937,7 +938,8 @@ impl Type1Program {
         }
         let geometry = GlyphOutline::from_contours(contours, advance[0] as f32)?;
         let mut budget = RasterBudget::new(64_000_000);
-        let prepared = prepare_outline(
+        let mut edges = Vec::new();
+        let bounds = prepare_outline(
             &geometry,
             Affine {
                 xx: 1.0,
@@ -949,8 +951,9 @@ impl Type1Program {
             },
             0.0,
             &mut budget,
+            &mut edges,
         )?;
-        if prepared.edge_count() == 0 {
+        if edges.is_empty() {
             return Ok(RasterGlyph {
                 width: 0,
                 height: 0,
@@ -960,7 +963,7 @@ impl Type1Program {
                 rgba: Vec::new(),
             });
         }
-        let mut raster = prepared.rasterize(options, &mut budget)?;
+        let mut raster = rasterize_edges(&edges, bounds, options, &mut budget)?;
         raster.advance = advance[0] as f32;
         Ok(raster)
     }

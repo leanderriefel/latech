@@ -119,6 +119,15 @@ options, &font)` return SVG, MathML, dimensions in ems, and a source map. Reusin
 a parsed font avoids reparsing font tables in persistent callers. The default
 renderers share `Font::bundled()`, which validates and retains one immutable
 bundled face per process or WASM instance. Caller-supplied faces remain independent.
+A parsed face keeps its decoded glyphs and a bounded set of drawn glyph coverage,
+which its clones share. `OwnedFont::parse(bytes)` keeps a validated face with
+its immutable bytes. Call `font()` to borrow it for each render.
+
+Bare expressions with ordinary characters, supported control names and simple
+undelimited `\def` macros can go directly to math layout. Any uncertain input,
+including category changes, delimited arguments or execution primitives,
+starts again through the TeX engine. Both paths record the original byte
+ranges and macro expansion calls.
 PDF geometry uses the same box dimensions and source runs.
 
 `render_math_raster` and `render_math_raster_with_font` return whole-expression

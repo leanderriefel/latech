@@ -119,16 +119,16 @@ fn charset_preserves_custom_names_and_checks_supplements() {
     let data = table(&[14], &[11]);
     let font = Cff::parse(&data, 2).unwrap();
     assert_eq!(font.info().postscript_name, b"Test");
-    assert_eq!(font.charset, [0, 391]);
+    assert_eq!(font.program.charset, [0, 391]);
     let mut names = vec![];
     index(&mut names, &[b"custom"]);
     let strings = Index::parse(&names, &mut 0, &mut 1).unwrap();
-    assert_eq!(sid_bytes(34, &strings).unwrap(), b"A");
-    assert_eq!(sid_bytes(391, &strings).unwrap(), b"custom");
-    assert!(sid_bytes(392, &strings).is_err());
+    assert_eq!(*sid_bytes(&names, 34, &strings).unwrap(), *b"A");
+    assert_eq!(*sid_bytes(&names, 391, &strings).unwrap(), *b"custom");
+    assert!(sid_bytes(&names, 392, &strings).is_err());
     let codes = [0, 0, 128, 0, 1, 65, 0, 34];
     assert_eq!(
-        encoding(&codes, 2, &font.charset, 1).unwrap_err(),
+        encoding(&codes, 2, &font.program.charset, 1).unwrap_err(),
         "invalid CFF encoding supplement"
     );
     let ids = [0, 0, 0, 0, 0, 63, 0, 64, 255, 255];
@@ -156,7 +156,8 @@ fn index_accepts_empty_items_and_preserves_error_precedence() {
         let mut cursor = 0;
         let mut budget = 2;
         let entries = Index::parse(&data, &mut cursor, &mut budget).unwrap();
-        assert_eq!(entries.items, [&[][..], &[14][..]]);
+        let items = [0, 1, 2].map(|item| entries.get(&data, item));
+        assert_eq!(items, [Some(&[][..]), Some(&[14][..]), None]);
         assert_eq!((cursor, budget), (data.len(), 0));
         assert_eq!(
             Index::parse(&data, &mut 0, &mut budget).err().unwrap(),
