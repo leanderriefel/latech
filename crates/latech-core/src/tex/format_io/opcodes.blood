@@ -21,6 +21,7 @@ priv fn slot_code(key: Slot) -> u64 {
         .EveryEof => 0x0a000005
         .Output => 0x0a000006
         .NewLineChar => 0x0a000007
+        .SfCode(n) => 0x0b000000 + n.to_u64()
     }
 }
 
@@ -41,6 +42,7 @@ priv fn decode_slot(code: u64) -> Slot fails { FormatError } {
         7 if n <= 65535 => .Dimen(n)
         8 if n <= 65535 => .Skip(n)
         9 if n <= 32767 => .Toks(n)
+        11 => .SfCode(checked_scalar(n.to_u64())?)
         10 => match n {
             0 => .EndLineChar, 1 => .EscapeChar, 2 => .GlobalDefs, 3 => .Font
             4 => .EveryJob, 5 => .EveryEof, 6 => .Output, 7 => .NewLineChar
@@ -193,6 +195,7 @@ priv fn decode_bindings(mut r: FormatReader, map: latech.core.source.SourceMap, 
         let valid = match key {
             .Toks(_) | .EveryJob | .EveryEof | .Output => false
             .CatCode(_) => n >= 0 && n <= 15
+            .SfCode(_) => n >= 0 && n <= 32767
             .MathCode(_) => n >= 0 && n <= 32768
             .DelCode(_) => n >= -MAX_TEX_INTEGER && n <= 0xffffff
             .LcCode(_) | .UcCode(_) => n >= 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff)

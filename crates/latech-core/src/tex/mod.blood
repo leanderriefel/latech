@@ -259,6 +259,13 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
             .Primitive(.Font(.Font)) => define_font(mut e, at, force)?
             .Primitive(.Font(.Nullfont)) => select_font(mut e, 0, force, at)?
             .Token(.Font(id)) => select_font(mut e, id, force, at)?
+            .Primitive(.Box(.Spacefactor)) => {
+                let index = horizontal_builder(e, at)?
+                optional_equals(mut e)?
+                let factor = integer(mut e, at)?
+                if factor < 1 || factor > 32767 { fail e.source_map.error(at, "spacefactor must be 1..32767") }
+                e.builders[index].spacefactor = factor
+            }
             .Primitive(.Box(.Setbox)) => {
                 let index = register_index(mut e, at)?
                 optional_equals(mut e)?

@@ -61,6 +61,7 @@ priv fn append_node<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, m
     if !e.builders.is_empty() {
         let n = e.builders.len() - 1
         if e.builders[n].nodes.len() >= MAX_LIST_NODES { fail e.source_map.error(at, "box node limit exceeded") }
+        if node.kind is .Box(_) | .Rule { e.builders[n].spacefactor = 1000 }
         e.builders[n].nodes.push(node)
         return
     }

@@ -37,6 +37,7 @@ pub struct Node {
 priv struct Builder {
     vertical: bool = true
     body_depth: u64 = 0
+    spacefactor: i64 = 1000
     max_depth: i64 = MAX_DIMENSION
     nodes: Vec<Node> = []
 }
@@ -347,4 +348,49 @@ priv fn box_condition<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
         .Ifmmode => false // Source math lists are not executable in the current set of builders.
         _ => fail e.source_map.error(at, "expected box conditional")
     }
+}
+
+priv fn horizontal_builder<P>(e: TexEngine<P>, at: latech.core.source.Origin) -> u64 fails { latech.core.source.CompileError } {
+    if e.builders.is_empty() || e.builders[e.builders.len() - 1].vertical {
+        fail e.source_map.error(at, "spacefactor requires horizontal mode")
+    }
+    e.builders.len() - 1
+}
+
+priv fn default_sfcode(character: u32, native: bool) -> i64 {
+    if character >= 'A' && character <= 'Z' { return 999 }
+    if !native { return 1000 }
+    match character {
+        '.' | '!' | '?' => 3000
+        ':' => 2000
+        ';' => 1500
+        ',' => 1250
+        ')' | ']' | '\'' => 0
+        _ => 1000
+    }
+}
+
+priv fn nonzero_glue(glue: Glue) -> bool {
+    glue.width != 0 || glue.stretch.value != 0 || glue.shrink.value != 0
+}
+
+priv fn box_space<P>(e: TexEngine<P>, font: u16, factor: i64, at: latech.core.source.Origin) -> Glue fails { latech.core.source.CompileError } {
+    if factor >= 2000 {
+        let extra = glue_value(e.state, .Skip(EXTRA_SPACE_SKIP))
+        if nonzero_glue(extra) { return extra }
+    }
+    let spec = glue_value(e.state, .Skip(SPACE_SKIP))
+    if font > 0 {
+        let f: view Instance = e.state.fonts.instances[font.to_u64() - 1]
+        if !nonzero_glue(spec) {
+            spec = Glue { width: f.space, stretch: Flex { value: f.stretch }, shrink: Flex { value: f.shrink } }
+        }
+        if factor >= 2000 && f.metrics is .Some(metrics) { spec.width += metrics.fontdimen(7) ?? 0 }
+    }
+    spec.stretch.value = spec.stretch.value * factor / 1000
+    spec.shrink.value = spec.shrink.value * 1000 / factor
+    for value in [spec.width, spec.stretch.value, spec.shrink.value] {
+        if value < -MAX_DIMENSION || value > MAX_DIMENSION { fail e.source_map.error(at, "spacefactor glue overflow") }
+    }
+    spec
 }

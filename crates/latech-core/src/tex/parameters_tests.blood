@@ -47,3 +47,34 @@ test "scoped newlinechar controls write conversion before the normal terminating
     job.run_format_initialization()?
     assert job.source_map.generated_files[0].text == "one\ntwo\nthree\nfour\n!\n\n"
 }
+
+test "INITEX paragraph parameters and sfcode defaults are independent of user registers and native article layout" {
+    let source = r"\catcode123=1 \catcode125=2 \message{\the\tolerance,\the\hangafter,\the\maxdeadcycles,\the\sfcode65,\the\sfcode46}\count1=22 \tolerance=200 \parindent=20pt \parskip=0pt plus1pt \sfcode46=3000 \defaulthyphenchar=45 \defaultskewchar=-1 {\sfcode46=123 \global\advance\tolerance by1 \parindent=3pt}\dump"
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    assert init.source_map.warnings[0].message == "TeX message: 10000,1,25,999,1000"
+    let saved = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = saved.start_job(r"\message{\the\count1,\the\tolerance,\the\parindent,\the\parskip,\the\sfcode46,\the\defaulthyphenchar,\the\defaultskewchar}\end", "job.tex")?
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 22,201,20.0pt,0.0pt plus 1.0pt,3000,45,-1"
+    let native = TexEngine.new(r"\ifdefined\parindent X\else Y\fi\the\sfcode46")
+    assert drain(mut native)? == "Y3000"
+}
+
+test "horizontal box spaces use sfcode state and respect explicit or sentence glue" {
+    let e = TexEngine.new(r"\spaceskip=3pt plus2pt minus1pt \xspaceskip=8pt \sfcode46=2000 \hbox{A. a. a\spacefactor=1500{} b}")
+    e.configure_resident_font(latech.core.font.Font.bundled()?, 10 * UNITY)?
+    let _ = drain(mut e)?
+    let id = e.take_box_output() ?? fail NotFound {}
+    let b = e.packed_box(id) ?? fail NotFound {}
+    assert b.nodes[2].width == 3 * UNITY && b.nodes[5].width == 8 * UNITY
+    assert b.nodes[7].kind is .Glue(plus, minus) && plus.value == 3 * UNITY && minus.value == 43690
+}
+
+test "sfcode and spacefactor reject invalid ranges and vertical spacefactor access" {
+    for s in [r"\sfcode46=-1 ", r"\sfcode46=32768 ", r"\spacefactor=10 ", r"\the\spacefactor", r"\catcode123=1 \catcode125=2 \setbox0=\hbox{\spacefactor=0 }"] {
+        let job = TexEngine.new_initialization(s)
+        assert (try job.run_format_initialization()).is_err()
+    }
+}

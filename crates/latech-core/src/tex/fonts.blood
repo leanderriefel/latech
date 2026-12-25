@@ -271,13 +271,18 @@ priv fn glyph_metrics<P>(mut e: TexEngine<P>, id: u16, character: u32, at: latec
 priv fn append_text<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) fails { latech.core.source.CompileError } {
     let origin = t.origin
     let font = e.selected_font_identity()
+    let index = horizontal_builder(e, origin)?
     if t.kind == .Space {
-        if font == 0 { return }
-        let value: view Instance = e.state.fonts.instances[font.to_u64() - 1]
-        let node = Node { kind: .Glue(Flex { value: value.stretch }, Flex { value: value.shrink }), origin, width: value.space }
+        let value = box_space(e, font, e.builders[index].spacefactor, origin)?
+        let node = Node { kind: .Glue(value.stretch, value.shrink), origin, width: value.width }
         append_node(mut e, move node)?
     } else if t.kind is .Character(character, _) {
+        let factor = slot_value(e, .SfCode(character))
+        if factor != 0 {
+            e.builders[index].spacefactor = if factor > 1000 && e.builders[index].spacefactor < 1000 { 1000 } else { factor }
+        }
         let .Some(m) = glyph_metrics(mut e, font, character, origin)? else {
+            if !e.native_bootstrap && slot_value(e, .Count(TRACING_LOST_CHARS)) <= 0 { return }
             transcript(mut e, origin, "warning", "Missing character: $character in font $font")?
             return
         }

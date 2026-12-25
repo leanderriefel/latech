@@ -32,3 +32,84 @@ priv fn prepare_magnification<P>(mut e: TexEngine<P>, at: latech.core.source.Ori
     e.page.frozen_mag = .Some(selected.to_u32())
     selected.to_u32()
 }
+
+priv const TOLERANCE: u32 = 41_001
+priv const TRACING_LOST_CHARS: u32 = 41_027
+priv const HANG_AFTER: u32 = 41_036
+priv const MAX_DEAD_CYCLES: u32 = 41_039
+priv const SPLIT_MAX_DEPTH: u32 = 42_005
+priv const SPLIT_TOP_SKIP: u32 = 43_008
+priv const SPACE_SKIP: u32 = 40_014
+priv const EXTRA_SPACE_SKIP: u32 = 40_015
+priv const DEFAULT_HYPHEN_CHAR: u32 = 41_100
+priv const DEFAULT_SKEW_CHAR: u32 = 41_101
+
+// INITEX and restored jobs have their own paragraph parameters. The native
+// article frontend handles paragraph layout independently.
+priv fn format_parameter(name: str) -> Option<Slot> {
+    let slot: Slot = match name {
+        "pretolerance" => .Count(41_000)
+        "tolerance" => .Count(TOLERANCE)
+        "linepenalty" => .Count(41_002)
+        "hyphenpenalty" => .Count(41_003)
+        "exhyphenpenalty" => .Count(41_004)
+        "clubpenalty" => .Count(41_005)
+        "widowpenalty" => .Count(41_006)
+        "displaywidowpenalty" => .Count(41_007)
+        "brokenpenalty" => .Count(41_008)
+        "binoppenalty" => .Count(41_009)
+        "relpenalty" => .Count(41_010)
+        "predisplaypenalty" => .Count(41_011)
+        "postdisplaypenalty" => .Count(41_012)
+        "interlinepenalty" => .Count(41_013)
+        "doublehyphendemerits" => .Count(41_014)
+        "finalhyphendemerits" => .Count(41_015)
+        "adjdemerits" => .Count(41_016)
+        "delimiterfactor" => .Count(41_018)
+        "looseness" => .Count(41_019)
+        "tracinglostchars" => .Count(TRACING_LOST_CHARS)
+        "language" => .Count(41_030)
+        "uchyph" => .Count(41_031)
+        "lefthyphenmin" => .Count(41_032)
+        "righthyphenmin" => .Count(41_033)
+        "holdinginserts" => .Count(41_034)
+        "errorcontextlines" => .Count(41_035)
+        "hangafter" => .Count(HANG_AFTER)
+        "floatingpenalty" => .Count(41_037)
+        "maxdeadcycles" => .Count(MAX_DEAD_CYCLES)
+        "fam" => .Count(41_040)
+        "showboxbreadth" => .Count(41_041)
+        "showboxdepth" => .Count(41_042)
+        "hbadness" => .Count(41_043)
+        "vbadness" => .Count(41_044)
+        "lineskiplimit" => .Dimen(40_012)
+        "hfuzz" => .Dimen(40_016)
+        "vfuzz" => .Dimen(40_017)
+        "overfullrule" => .Dimen(40_018)
+        "parindent" => .Dimen(42_000)
+        "mathsurround" => .Dimen(42_001)
+        "splitmaxdepth" => .Dimen(SPLIT_MAX_DEPTH)
+        "delimitershortfall" => .Dimen(42_006)
+        "nulldelimiterspace" => .Dimen(42_007)
+        "scriptspace" => .Dimen(42_008)
+        "predisplaysize" => .Dimen(42_009)
+        "displaywidth" => .Dimen(42_010)
+        "displayindent" => .Dimen(42_011)
+        "hangindent" => .Dimen(42_012)
+        "emergencystretch" => .Dimen(42_015)
+        "lineskip" => .Skip(40_011)
+        "baselineskip" => .Skip(40_010)
+        "parskip" => .Skip(43_000)
+        "abovedisplayskip" => .Skip(43_001)
+        "belowdisplayskip" => .Skip(43_002)
+        "abovedisplayshortskip" => .Skip(43_003)
+        "belowdisplayshortskip" => .Skip(43_004)
+        "leftskip" => .Skip(43_005)
+        "rightskip" => .Skip(43_006)
+        "splittopskip" => .Skip(SPLIT_TOP_SKIP)
+        "tabskip" => .Skip(43_009)
+        "parfillskip" => .Skip(43_010)
+        _ => return .None
+    }
+    .Some(slot)
+}

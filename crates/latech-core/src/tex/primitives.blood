@@ -27,6 +27,8 @@ pub enum Command {
     Escapechar
     Globaldefs
     Endlinechar
+    Defaulthyphenchar
+    Defaultskewchar
 }
 
 namespace latech.core.tex.runtime
@@ -161,6 +163,8 @@ pub enum Command {
     Unvcopy
     Lastnodetype
     Prevdepth
+    Sfcode
+    Spacefactor
 }
 
 namespace latech.core.tex.page
@@ -274,6 +278,12 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "everyeof" => .Everyeof
         "output" => .Output
         "newlinechar" => .Parameter(.NewLineChar)
+        "defaulthyphenchar" => .Expansion(.Defaulthyphenchar)
+        "defaultskewchar" => .Expansion(.Defaultskewchar)
+        "spaceskip" => .Parameter(.Skip(SPACE_SKIP))
+        "xspaceskip" => .Parameter(.Skip(EXTRA_SPACE_SKIP))
+        "sfcode" => .Box(.Sfcode)
+        "spacefactor" => .Box(.Spacefactor)
         "mag" => .Parameter(.Count(MAG))
         "pdfmajorversion" => .Parameter(.Count(PDF_MAJOR_VERSION))
         "pdfminorversion" => .Parameter(.Count(PDF_MINOR_VERSION))
@@ -427,7 +437,7 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "pdfxform" => .Image(.RegisterForm)
         "pdfrefxform" => .Image(.ReferenceForm)
         "pdflastxform" => .Image(.LastForm)
-        _ => return .None
+        _ => .Parameter(format_parameter(name)?)
     }
     .Some(op)
 }

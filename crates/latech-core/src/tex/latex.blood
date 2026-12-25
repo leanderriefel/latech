@@ -95,9 +95,9 @@ pub fn TexEngine.enable_latex<P: latech.core.project.InputProvider>(mut e: TexEn
     let space = intern(mut e, "latech@spacetoken")
     bind(mut e.state, .Control(space), .Token(.Space), true)
     let split = intern(mut e, "splitmaxdepth")
-    bind(mut e.state, .Control(split), .Register(.Dimen(42004)), true)
+    bind(mut e.state, .Control(split), .Register(.Dimen(SPLIT_MAX_DEPTH)), true)
     let skip = intern(mut e, "splittopskip")
-    bind(mut e.state, .Control(skip), .Register(.Skip(43010)), true)
+    bind(mut e.state, .Control(skip), .Register(.Skip(SPLIT_TOP_SKIP)), true)
     e.input_package("latech-kernel.ltx", origin)?
 }
 

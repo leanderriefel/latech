@@ -4,6 +4,7 @@ namespace latech.core.tex
 priv enum Slot {
     CatCode(u32)
     MathCode(u32)
+    SfCode(u32)
     DelCode(u32)
     LcCode(u32)
     UcCode(u32)
