@@ -5,3 +5,153 @@ pub fn is_bibliography(uri: str, language: str) -> bool {
     let path = file_uri_path(uri) ?? return false
     std.text.eq_ignore_ascii_case(std.path.extension(path) ?? return false, "bib")
 }
+
+priv struct Binding {
+    priv uri: str
+    priv entry: CitationDefinition
+    priv inline: bool
+}
+
+priv struct Catalog {
+    priv inline: Map<str, Vec<Binding>> = []
+    priv databases: Map<str, bool> = []
+    priv members: Vec<str> = []
+    priv complete: bool = true
+    priv truncated: bool = false
+}
+
+priv fn build_catalog(p: Project, docs: Documents, uri: str) -> Catalog {
+    let members: Set<str> = []
+    let catalog = Catalog {}
+    if p.databases.contains(uri) {
+        catalog.databases.insert(uri.clone(), false)
+        for parent in p.links.keys_view() {
+            let .Some(edges) = p.links.get_view(parent) else { continue }
+            for edge in edges.view_of() {
+                if edge.target != uri { continue }
+                for file in component_files(p, parent) { let _ = members.insert(file.clone()) }
+                break
+            }
+        }
+        catalog.members = members.items_view().to_vec()
+        catalog.members.sort()
+    } else { catalog.members = component_files(p, uri) }
+    let remaining: u64 = 16384
+    for file in catalog.members {
+        if p.gaps.contains(file) { catalog.complete = false }
+        let .Some(syntax) = p.citations.get_view(file) else { continue }
+        if syntax.uncertain { catalog.complete = false }
+        if p.links.get_view(file) is .Some(edges) {
+            for edge in edges.view_of() {
+                if !edge.bibliography { continue }
+                if remaining == 0 { catalog.truncated = true; break }
+                remaining -= 1
+                let .Some(db) = p.databases.get_view(edge.target) else { catalog.complete = false; continue }
+                if !db.complete { catalog.complete = false }
+                let classic = catalog.databases.lookup(edge.target) ?? false
+                for resource in syntax.bibliographies.view_of() {
+                    if resource.span == edge.span && resource.kind == .BibTeX { classic = true; break }
+                }
+                catalog.databases.insert(edge.target.clone(), classic)
+            }
+        }
+        let .Some(doc) = p.document(docs, file) else { continue }
+        for item in syntax.bibitems.view_of() {
+            if remaining == 0 { catalog.truncated = true; break }
+            remaining -= 1
+            let key = item.key.slice(doc.text) ?? continue
+            if key.len() > 1024 { catalog.complete = false; continue }
+            let entry = CitationDefinition { key: key.to_owned(), range: doc.range(item.key) ?? continue }
+            catalog.inline.push_entry(key.to_owned(), Binding { uri: file.clone(), entry, inline: true })
+        }
+    }
+    if catalog.truncated || (catalog.databases.is_empty() && catalog.inline.is_empty()) { catalog.complete = false }
+    catalog
+}
+
+priv fn definitions(p: Project, catalog: Catalog, key: str) -> Vec<Binding> {
+    let found: Vec<Binding> = []
+    if key.len() > 1024 { return found }
+    if catalog.inline.get_view(key) is .Some(rows) {
+        for row in rows.view_of() {
+            if found.len() == 8 { return found }
+            found.push(row.clone())
+        }
+    }
+    let folded = key.ascii_lower_str()
+    for file in catalog.databases.keys_view() {
+        let .Some(db) = p.databases.get_view(file) else { continue }
+        let classic = catalog.databases.lookup(file) ?? false
+        let hits = if classic { db.folded.get_view(folded) } else { db.exact.get_view(key) }
+        let .Some(indices) = hits else { continue }
+        for i in indices.view_of() {
+            if found.len() == 8 { return found }
+            found.push(Binding { uri: file.clone(), entry: db.entries[i].clone(), inline: false })
+        }
+    }
+    found
+}
+
+priv fn citation_issues(p: Project, docs: Documents, uri: str, doc: Document) -> Vec<Diagnostic> {
+    if doc.bibliography { return database_issues(p, uri) }
+    let issues: Vec<Diagnostic> = []
+    let .Some(syntax) = p.citations.get_view(uri) else { return issues }
+    if syntax.citations.is_empty() && syntax.bibliographies.is_empty() { return issues }
+    let catalog = build_catalog(p, docs, uri)
+    let index = latech.core.source.LineIndex.new(doc.text)
+    if catalog.truncated {
+        issues.push(citation_issue(Range { start: pos(0,0), end: pos(0,0) }, "BIB005", .Warning, "Bibliography scope reached the editor declaration limit"))
+    }
+    for resource in syntax.bibliographies.view_of() {
+        if issues.len() >= 128 { return issues }
+        let message = "Could not load bibliography database"
+        if p.links.get_view(uri) is .Some(edges) {
+            for edge in edges.view_of() {
+                if !edge.bibliography || edge.span != resource.span { continue }
+                if p.databases.get_view(edge.target) is .Some(db) {
+                    message = if db.complete { "" } else { "Bibliography has syntax errors or exceeds an index limit" }
+                }
+                break
+            }
+        }
+        if !message.is_empty() { issues.push(citation_issue(doc.range(resource.span) ?? continue, "BIB001", .Warning, move message)) }
+    }
+    for call in syntax.citations.view_of() {
+        if !call.closed { continue }
+        for slot in call.slots {
+            if issues.len() >= 128 { return issues }
+            let .Key(span) = slot.kind else { continue }
+            let raw = span.slice(doc.text) ?? continue
+            if raw.len() > 1024 { continue }
+            let range = Range { start: index.position(span.start) ?? continue, end: index.position(span.end) ?? continue }
+            let matches = definitions(p, catalog, raw.to_owned())
+            if matches.is_empty() {
+                if catalog.complete {
+                    let spelling = std.json.encode(raw)
+                    issues.push(citation_issue(range, "BIB002", .Warning, "Unresolved citation key $spelling"))
+                }
+                continue
+            }
+            if matches.len() == 1 {
+                if matches[0].entry.key != raw {
+                    let spelling = std.json.encode(matches[0].entry.key)
+                    issues.push(citation_issue(range, "BIB004", .Information, "Bibliography spells this key $spelling"))
+                }
+            } else {
+                let spelling = std.json.encode(raw)
+                let issue = citation_issue(range, "BIB003", .Warning, "Ambiguous citation key $spelling")
+                let related: Vec<DiagnosticRelatedInformation> = []
+                for item in matches.view_of() {
+                    if related.len() == 8 { break }
+                    related.push(DiagnosticRelatedInformation {
+                        location: Location { uri: Uri.parse(item.uri) ?? continue, range: item.entry.range },
+                        message: "Citation key definition",
+                    })
+                }
+                issue.related_information = .Some(related)
+                issues.push(move issue)
+            }
+        }
+    }
+    issues
+}

@@ -1,0 +1,106 @@
+namespace latech.lsp
+
+priv struct CitationDefinition {
+    priv key: str
+    priv range: Range
+    priv title: str = ""
+    priv byline: str = ""
+}
+
+priv struct Database {
+    priv exact: Map<str, Vec<u64>> = []
+    priv folded: Map<str, Vec<u64>> = []
+    priv entries: Vec<CitationDefinition> = []
+    priv issues: Vec<Diagnostic> = []
+    priv complete: bool = true
+}
+
+priv fn compact_field(text: str, span: Option<latech.core.source.Span>, limit: u64) -> str {
+    let .Some(s) = span else { return "" }
+    let raw = s.slice(text) ?? return ""
+    let result = ""
+    let count: u64 = 0
+    let pending = false
+    for cp in raw.chars() {
+        if count == limit {
+            if !result.is_empty() { result.push("…") }
+            break
+        }
+        count += 1
+        if std.text.is_whitespace(cp) || cp < 32 || cp == 127 { pending = !result.is_empty() }
+        else {
+            if pending { result.push(" "); pending = false }
+            result.push(std.text.from_scalar(cp))
+        }
+    }
+    result
+}
+
+priv fn citation_issue(range: Range, code: str, level: DiagnosticSeverity, move message: str) -> Diagnostic {
+    Diagnostic { range, severity: .Some(level), code: .Some(.String(code.clone())),
+        source: .Some("latech bibliography"), message }
+}
+
+priv fn index_database(uri: str, doc: Document) -> Database {
+    let (index, fields) = latech.core.bibtex.EntryIndex.with_literal_fields(uri, doc.text, ["title", "author", "year", "date"])
+    let db = Database { complete: index.complete }
+    let lines = latech.core.source.LineIndex.new(doc.text)
+    for issue in index.diagnostics {
+        if db.issues.len() >= 128 { break }
+        let range = doc.range(issue.location.span) ?? continue
+        let level: DiagnosticSeverity = if issue.severity == .Error { .Error } else { .Warning }
+        db.issues.push(citation_issue(range, "BIB000", level, issue.message.clone()))
+    }
+    for i in 0..index.entries.len() {
+        let span = index.entries[i].key_span
+        if span.end - span.start > 1024 || db.entries.len() >= 200000 { db.complete = false; continue }
+        let key = span.slice(doc.text) ?? continue
+        let range = Range { start: lines.position(span.start) ?? continue, end: lines.position(span.end) ?? continue }
+        let title = compact_field(doc.text, fields[i][0], 240)
+        let byline = compact_field(doc.text, fields[i][1], 160)
+        let issued = compact_field(doc.text, if fields[i][2].is_some() { fields[i][2] } else { fields[i][3] }, 32)
+        if !issued.is_empty() {
+            if !byline.is_empty() { byline.push(" · ") }
+            byline.push(issued)
+        }
+        db.exact.push_entry(key.to_owned(), db.entries.len())
+        db.folded.push_entry(key.to_owned().ascii_lower_str(), db.entries.len())
+        db.entries.push(CitationDefinition { key: key.to_owned(), range, title, byline })
+    }
+    db
+}
+
+priv fn summary(entry: CitationDefinition, separator: str) -> str {
+    let value = entry.title.clone()
+    if !entry.byline.is_empty() {
+        if !value.is_empty() { value.push(separator) }
+        value.push(entry.byline)
+    }
+    value
+}
+
+priv fn database_issues(p: Project, uri: str) -> Vec<Diagnostic> {
+    let .Some(db) = p.databases.get_view(uri) else { return [] }
+    let issues = db.issues.clone()
+    let classic = !p.exact.contains(uri) || p.classic.contains(uri)
+    let first: Map<str, Range> = []
+    let duplicates: Map<str, Vec<Diagnostic>> = []
+    let remaining = 128 - issues.len()
+    for entry in db.entries.view_of() {
+        if remaining == 0 { break }
+        let key = if classic { entry.key.ascii_lower_str() } else { entry.key.clone() }
+        if first.lookup(key) is .Some(range) {
+            let item = citation_issue(entry.range, "BIB003", .Warning, "Repeated bibliography key")
+            item.related_information = .Some([DiagnosticRelatedInformation {
+                location: Location { uri: Uri.parse(uri) ?? continue, range },
+                message: "First definition of this key",
+            }])
+            duplicates.push_entry(move key, move item)
+            remaining -= 1
+        } else { first.insert(move key, entry.range) }
+    }
+    let names = duplicates.keys_view().to_vec()
+    names.sort()
+    for name in names { if duplicates.remove(name) is .Some(rows) { issues.append_move(move rows) } }
+    issues
+}

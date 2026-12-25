@@ -37,6 +37,9 @@ pub struct Project {
     priv command_gaps: Set<str> = []
     priv aliases: Map<str, str> = []
     priv citations: Map<str, latech.core.syntax.CitationSyntax> = []
+    priv databases: Map<str, Database> = []
+    priv exact: Set<str> = []
+    priv classic: Set<str> = []
     priv bytes: u64 = 0
 }
 
@@ -160,6 +163,24 @@ pub fn Project.refresh(docs: Documents) -> Project needs { std.sys.Fs } {
                     p.links.push_entry(uri.clone(), Edge { span: dep.span, target, bibliography: dep.bibliography })
                 } else if dep.resource { let _ = p.command_gaps.insert(uri.clone()) }
                 else { let _ = p.gaps.insert(uri.clone()) }
+            }
+        }
+    }
+    for file in docs.uris() {
+        if docs.get(file) is .Some(d) && d.bibliography { p.databases.insert(file.clone(), index_database(file, d)) }
+    }
+    for file in p.cached.keys_view() {
+        if p.cached.get_view(file) is .Some(d) && d.bibliography { p.databases.insert(file.clone(), index_database(file, d)) }
+    }
+    for file in p.links.keys_view() {
+        let .Some(edges) = p.links.get_view(file) else { continue }
+        let .Some(syntax) = p.citations.get_view(file) else { continue }
+        for edge in edges.view_of() {
+            if !edge.bibliography { continue }
+            for resource in syntax.bibliographies.view_of() {
+                if resource.span != edge.span { continue }
+                if resource.kind == .BibTeX { let _ = p.classic.insert(edge.target.clone()) }
+                else { let _ = p.exact.insert(edge.target.clone()) }
             }
         }
     }
@@ -453,6 +474,10 @@ priv fn project_request(p: Project, docs: Documents, uri: str, doc: Document, re
         return error_response(req.id, .InvalidParams, invalid)
     }
     let result: latech.json.Value = if doc.offset(position) is .Some(at) {
+        let citation = citation_request(p, docs, uri, doc, at, req) catch {
+            CommandError { code, message } => return error_response(req.id, code, move message),
+        }
+        if move citation is .Some(value) { return latech.lsp.wire.Response.new_ok(req.id.clone(), move value) }
         match method {
             "textDocument/hover" => hover(p, docs, uri, doc, at) ?? latech.json.Value.Null,
             "textDocument/completion" => completion(p, docs, uri, doc, at),

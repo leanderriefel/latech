@@ -68,3 +68,79 @@ test "command metadata and visible declarations drive hover and completion" {
         assert info.get("contents") is .Some(c) && string(c, "kind") is .Some(kind) && kind == "markdown"
     }
 }
+
+test "classic citations fold keys and show literal previews, exact resources preserve case" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/paper")?
+        let main = "file:///paper/main.tex"
+        let bib = "file:///paper/works.bib"
+        let docs = Documents {}
+        let _ = docs.open(open_item(bib, "@book{Other,title={A   Title},author={A. B.},year=2024}")?)?
+        for command in ["\\bibliography{works}", "\\addbibresource{works.bib}"] {
+            let _ = docs.open(open_item(main, "$command\n😀 \\cite{other,missing}\n\\cite{O}")?)?
+            let p = Project.refresh(docs)
+            let doc = docs.get(main) ?? fail NotFound {}
+            let issues = citation_issues(p, docs, main, doc)
+            assert issues.len() == 3
+            assert issues[0].range.start == pos(1, 9)
+            assert issues[1].code == .Some(.String("BIB002"))
+            let result = query(p, docs, main, "definition", 1, 10)
+            if command.starts_with("\\bibliography") {
+                assert issues[0].code == .Some(.String("BIB004"))
+                assert string(result, "uri") is .Some(u) && u == bib
+                let hover = query(p, docs, main, "hover", 1, 10)
+                assert hover.get("contents") is .Some(c) && string(c, "value") is .Some(t) && t.contains("A Title\nA. B. · 2024")
+                let refs = query(p, docs, bib, "references", 0, 7)
+                assert refs.as_array() is .Some(a) && a.len() == 2
+            } else {
+                assert issues[0].code == .Some(.String("BIB002"))
+                assert result.is_null()
+            }
+            let completion = query(p, docs, main, "completion", 2, 7)
+            assert completion.get("items") is .Some(items) && items.get_index(0) is .Some(item) && string(item, "label") is .Some(label) && label == "Other"
+        }
+    }
+}
+
+test "ambiguous and duplicate bibliography keys point at definitions and respect diagnostic budgets" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/paper")?
+        let main = "file:///paper/main.tex"
+        let bib = "file:///paper/works.bib"
+        let docs = Documents {}
+        let _ = docs.open(open_item(bib, "@book{Key,}\n@book{KEY,}\n@book{Valid,}")?)?
+        let source = "\\bibliography{works}\n\\cite{Key}\n"
+        source.push("\\cite{Valid}".repeat(150))
+        source.push("\\cite{missing}".repeat(200))
+        let _ = docs.open(open_item(main, source)?)?
+        let p = Project.refresh(docs)
+        let issues = citation_issues(p, docs, main, docs.get(main) ?? fail NotFound {})
+        assert issues.len() == 128
+        assert issues[0].code == .Some(.String("BIB003"))
+        assert issues[0].related_information is .Some(info) && info.len() == 2
+        let db = database_issues(p, bib)
+        assert db.len() == 1 && db[0].range.start.line == 1
+    }
+}
+
+test "one scope applies exact spelling to inline and BibLaTeX entries while folding classic entries" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/paper")?
+        let main = "file:///paper/main.tex"
+        let docs = Documents {}
+        let _ = docs.open(open_item("file:///paper/one.bib", "@book{Classic,}")?)?
+        let _ = docs.open(open_item("file:///paper/two.bib", "@book{Exact,}")?)?
+        let _ = docs.open(open_item(main, "\\bibliography{one}\n\\addbibresource{two.bib}\n\\begin{thebibliography}{1}\\bibitem{Local} x\\end{thebibliography}\n\\cite{classic,exact,local,Local,Exact}")?)?
+        let p = Project.refresh(docs)
+        let issues = citation_issues(p, docs, main, docs.get(main) ?? fail NotFound {})
+        assert issues.len() == 3
+        assert issues[0].code == .Some(.String("BIB004"))
+        assert issues[1].code == .Some(.String("BIB002"))
+        assert issues[2].code == .Some(.String("BIB002"))
+        let _ = docs.open(open_item(main, "\\bibliography{notfound}\n\\cite{missing}")?)?
+        let missing = citation_issues(Project.refresh(docs), docs, main, docs.get(main) ?? fail NotFound {})
+        assert missing.len() == 1 && missing[0].code == .Some(.String("BIB001"))
+        let _ = docs.open(open_item(main, "\\cite{missing}")?)?
+        assert citation_issues(Project.refresh(docs), docs, main, docs.get(main) ?? fail NotFound {}).is_empty()
+    }
+}

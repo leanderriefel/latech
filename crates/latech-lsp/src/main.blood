@@ -254,6 +254,7 @@ priv fn publish_diagnostics(out: latech.lsp.wire.Outbound, docs: Documents, proj
                 code: .Some(.String(d.code.clone())), source: .Some("latech raw syntax"), message: d.message.clone(),
             })
         }
+        items.diagnostics.append_move(citation_issues(project, docs, uri.as_str().to_owned(), doc))
     }
     notify(out, "textDocument/publishDiagnostics", items.to_json())?
 }

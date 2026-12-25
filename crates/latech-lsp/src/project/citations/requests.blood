@@ -1,0 +1,133 @@
+namespace latech.lsp
+
+priv fn citation_completion(p: Project, catalog: Catalog, doc: Document, call: latech.core.syntax.CitationCall, at: u64) -> Option<latech.json.Value> {
+    let used: Set<str> = []
+    let active: Option<latech.core.source.Span> = .None
+    for slot in call.slots {
+        if slot.span.start <= at && at <= slot.span.end {
+            active = match slot.kind {
+                .Key(span) if span.start <= at && at <= span.end => .Some(span),
+                .Empty => .Some(latech.core.source.Span { start: at, end: at }),
+                _ => return .None,
+            }
+        } else if slot.kind is .Key(span) {
+            let defs = definitions(p, catalog, doc.text[span.start..span.end].clone())
+            if defs.len() == 1 { let _ = used.insert(defs[0].entry.key.clone()) }
+        }
+    }
+    let edit = active?
+    let range = doc.range(edit)?
+    let prefix = doc.text[edit.start..at].clone()
+    let lower = prefix.ascii_lower_str()
+    let candidates: Set<str> = []
+    for key in catalog.inline.keys_view() {
+        if key.starts_with(prefix) { let _ = candidates.insert(key.clone()) }
+        if candidates.len() >= 1024 { break }
+    }
+    for file in catalog.databases.keys_view() {
+        let .Some(db) = p.databases.get_view(file) else { continue }
+        let classic = catalog.databases.lookup(file) ?? false
+        for row in db.entries.view_of() {
+            if candidates.len() >= 1024 { break }
+            let matches = if classic { row.key.ascii_lower_str().starts_with(lower) } else { row.key.starts_with(prefix) }
+            if matches { let _ = candidates.insert(row.key.clone()) }
+        }
+    }
+    let entries: Map<str, latech.json.Value> = []
+    for key in candidates.items_view() {
+        if used.contains(key) { continue }
+        let rows = definitions(p, catalog, key)
+        if rows.len() != 1 { continue }
+        let entry = rows[0].entry
+        entries.insert(entry.key.clone(), completion_item(entry.key, 18, summary(entry, " · "), range, ""))
+    }
+    .Some(completion_list(mut entries, true, 256))
+}
+
+priv fn citation_references(p: Project, docs: Documents, catalog: Catalog, key: str, target: Binding, include: bool)
+    -> latech.json.Value fails { CommandError } {
+    let items: Vec<Location> = []
+    if include && (try Uri.parse(target.uri)) is .Ok(uri) { items.push(Location { uri, range: target.entry.range }) }
+    for file in catalog.members {
+        let .Some(syntax) = p.citations.get_view(file) else { continue }
+        let .Some(doc) = p.document(docs, file) else { continue }
+        for call in syntax.citations.view_of() {
+            for slot in call.slots {
+                let .Key(span) = slot.kind else { continue }
+                let spelling = doc.text[span.start..span.end].clone()
+                if !std.text.eq_ignore_ascii_case(spelling, key) { continue }
+                let defs = definitions(p, catalog, spelling)
+                if defs.len() != 1 || defs[0].uri != target.uri || defs[0].entry.range != target.entry.range { continue }
+                if items.len() >= 256 {
+                    fail CommandError { code: .RequestFailed, message: "citation references exceed the 256-location response limit" }
+                }
+                items.push(Location { uri: Uri.parse(file) ?? continue, range: doc.range(span) ?? continue })
+            }
+        }
+    }
+    items.sort_by { a, b =>
+        if a.uri != b.uri { std.text.cmp(a.uri.as_str(), b.uri.as_str()) }
+        else if a.range.start.line != b.range.start.line { a.range.start.line.cmp(b.range.start.line) }
+        else { a.range.start.character.cmp(b.range.start.character) }
+    }
+    .Array([item.to_json() for item in items])
+}
+
+priv fn citation_request(p: Project, docs: Documents, uri: str, doc: Document, at: u64, req: latech.lsp.wire.Request)
+    -> Option<latech.json.Value> fails { CommandError } {
+    let method = req.method
+    if !(method is "textDocument/hover" | "textDocument/definition" | "textDocument/completion" | "textDocument/references") {
+        return .None
+    }
+    let site: Option<(str, Range)> = .None
+    if p.databases.get_view(uri) is .Some(db) {
+        let pos = doc.position(at) ?? return .None
+        for entry in db.entries.view_of() {
+            if !earlier(pos, entry.range.start) && earlier(pos, entry.range.end) {
+                site = .Some((entry.key.clone(), entry.range))
+                break
+            }
+        }
+    } else if p.citations.get_view(uri) is .Some(syntax) {
+        for call in syntax.citations.view_of() {
+            if at < call.argument.start || at > call.argument.end { continue }
+            if method == "textDocument/completion" { return citation_completion(p, build_catalog(p, docs, uri), doc, call, at) }
+            for slot in call.slots {
+                if slot.kind is .Key(span) && span.start <= at && at < span.end {
+                    site = .Some((doc.text[span.start..span.end].clone(), doc.range(span) ?? continue))
+                    break
+                }
+            }
+        }
+        for item in syntax.bibitems.view_of() {
+            if item.key.start <= at && at < item.key.end {
+                site = .Some((doc.text[item.key.start..item.key.end].clone(), doc.range(item.key) ?? continue))
+                break
+            }
+        }
+    }
+    let .Some((spelling, range)) = move site else { return .None }
+    let catalog = build_catalog(p, docs, uri)
+    let key = spelling
+    let absent: latech.json.Value = if method == "textDocument/references" { .Array([]) } else { .Null }
+    let rows = definitions(p, catalog, key)
+    if rows.len() != 1 { return .Some(absent) }
+    let target = rows[0]
+    if method == "textDocument/definition" { return .Some(location_json(target.uri, target.entry.range)) }
+    if method == "textDocument/references" {
+        let include = req.params.get("context") is .Some(ctx) && ctx.get("includeDeclaration") is .Some(.Bool(true))
+        return .Some(citation_references(p, docs, catalog, key, target, include)?)
+    }
+    if method != "textDocument/hover" { return .None }
+    let file = std.path.file_name(target.uri) ?? target.uri.clone()
+    let name = target.entry.key.clone()
+    let value = if target.inline {
+        let line = target.entry.range.start.line + 1
+        "Bibliography item $name\n$file · line $line"
+    } else {
+        let info = summary(target.entry, "\n")
+        if info.is_empty() { return .Some(.Null) }
+        "$info\n\n$name · $file"
+    }
+    .Some(hover_text(move value, range, "plaintext"))
+}
