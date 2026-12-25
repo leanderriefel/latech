@@ -23,7 +23,7 @@ priv fn capture<P: latech.core.project.InputProvider>(mut engine: latech.core.te
         }
     }
     initialize_progress(engine)
-    let diagnostics = engine.source_map.recovered_errors.len()
+    let diagnostics = engine.diagnostic_count()
     .Some(Captured { format, diagnostics, map: engine.take_source_map() })
 }
 

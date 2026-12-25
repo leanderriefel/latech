@@ -310,7 +310,6 @@ priv fn validate_layout(mut options: Execution) needs { std.sys.Env } fails { Er
         if width < 60 || width > 1000000 { fail error("max_print_line must be between 60 and 1000000") }
         options.width = .Some(width)
     }
-    if options.latex { fail unavailable("--latex") }
 }
 
 priv fn compiler_input(path: str, limit: str) -> str needs { std.sys.Fs } fails { Error, std.sys.IoError, std.Malformed } {
@@ -416,6 +415,7 @@ priv fn execute_engine<P: latech.core.project.InputProvider>(mut engine: latech.
     if options.interaction is .Some(mode) {
         engine.enable_error_recovery(mode) catch { e => fail error(e.message) }
     }
+    if options.latex { engine.enable_latex() catch { e => fail error(e.message) } }
     if init {
         initialize(mut engine) catch {
             failure => {
@@ -436,7 +436,7 @@ priv fn execute_engine<P: latech.core.project.InputProvider>(mut engine: latech.
         if !ok { return .None }
     }
     let tokens = engine.execution_token_count()
-    let diagnostics = engine.source_map.recovered_errors.len()
+    let diagnostics = engine.diagnostic_count()
     let pages = engine.take_shipped_pages()
     .Some(Job { tokens, diagnostics, pages, map: engine.take_source_map() })
 }

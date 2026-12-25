@@ -173,7 +173,6 @@ priv fn source_job(command: str, values: [str]) -> u8
     if command == "build" { build_options(mut options)? }
     if command == "source-dvi" { fail unavailable(command) }
     if options.format.is_some() { fail unavailable("--format") }
-    if options.bibtex || options.biber { fail unavailable("source bibliography passes") }
     validate_layout(mut options.execution)?
     let output = options.output ?? with_extension(options.input, "pdf")
     let path = std.path.resolve(options.input)?

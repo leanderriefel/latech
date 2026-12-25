@@ -48,3 +48,38 @@ test "source PDF jobs re-read generated auxiliaries and preserve the previous re
         assert std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded(pdf, 65536)?) == data
     }
 }
+
+test "BibTeX feeds the next pass and commits its BBL and log only together with the PDF" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-passes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("root.tex")?
+        let style = tmp.join("show.bst")?
+        let bbl = tmp.join("root.bbl")?
+        std.sys.write_text(tmp.join("refs.bib")?, "@article{A,title={from disk}}")?
+        std.sys.write_text(style, "ENTRY { title } {} {} FUNCTION {article} {} READ FUNCTION {show} { \"\\message{Staged BBL found}\" write$ newline$ } ITERATE {show}")?
+        std.sys.write_text(path, """
+\\catcode123=1 \\catcode125=2
+\\immediate\\openout1=root.aux
+\\immediate\\write1{\\string\\citation{A}}
+\\immediate\\write1{\\string\\bibstyle{show}}
+\\immediate\\write1{\\string\\bibdata{refs}}
+\\immediate\\closeout1
+\\input root.bbl
+\\shipout\\hbox{\\vrule width1pt height4pt}
+\\end
+""")?
+        std.sys.write_text(bbl, r"\relax")?
+        let status = run(["source-pdf", path.clone(), "--bibtex"])
+        let log = Recording.take()
+        assert status == 0
+        assert log.stdout.contains("Auxiliary files stable after 2 passes.")
+        assert log.stderr.contains("Staged BBL found")
+        assert std.sys.Fs.read_text(bbl)? == "\\message{Staged BBL found}\n"
+        assert std.sys.Fs.exists(tmp.join("root.blg")?)?
+        std.sys.Fs.remove(style)?
+        assert run(["source-pdf", path, "--bibtex"]) == 1
+        assert Recording.take().stderr.contains("bibliography processing failed")
+        assert std.sys.Fs.read_text(bbl)? == "\\message{Staged BBL found}\n"
+    }
+}

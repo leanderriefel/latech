@@ -41,15 +41,20 @@ priv fn bibliography(command: str, values: [str]) -> u8 needs { std.sys.Fs, std.
             auxiliary: input, output: dest, include_directories: include, texmf_trees: trees.paths, min_crossrefs
         })?
     }
-    for item in result.diagnostics {
+    bibliography_messages(result.diagnostics, result.messages)?
+    for warning in result.cleanup_warnings { std.sys.Stdio.eprintln("latech: warning: $warning") }
+    result.status.code()
+}
+
+priv fn bibliography_messages(diagnostics: [latech.core.bibtex.Diagnostic], messages: [Vec<u8>])
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for item in diagnostics {
         let severity = if item.severity == .Error { "error" } else { "warning" }
         let span = item.location.span
         std.sys.Stdio.eprintln("${item.location.path}:${span.start}..${span.end}: $severity: ${item.message}")
     }
-    for message in result.messages {
+    for message in messages {
         std.sys.Stdio.write_out(message)?
         std.sys.Stdio.write_out("\n")?
     }
-    for warning in result.cleanup_warnings { std.sys.Stdio.eprintln("latech: warning: $warning") }
-    result.status.code()
 }

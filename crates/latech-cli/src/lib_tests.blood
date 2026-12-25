@@ -156,3 +156,17 @@ test "interaction recovery preserves notices and emits following tokens before f
         assert text.stderr.find("bad")? < text.stderr.find("last")?
     }
 }
+
+test "expand latex runs the bundled kernel with article macro provenance" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-expand")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("article.tex")?
+        std.sys.write_text(path, r"\documentclass{article}\newcommand{\pair}[2]{#2#1}\begin{document}\pair{A}{B}\end{document}")?
+        assert run(["expand", path, "--latex"]) == 0
+        let tokens = Recording.take().stdout
+        assert tokens.contains("Control(\"latech@articleconfig\")")
+        assert tokens.contains("Character('B', Letter)")
+        assert tokens.contains("source=Some(\"A\")")
+    }
+}

@@ -4,8 +4,14 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
     captured: Option<view Captured>, mut base: latech.host.LocalFiles) -> u8
     needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
     fails { Error, std.sys.IoError, latech.core.project.InputError, latech.host.PublicationError } {
-    let multiple = options.rerun || options.limit.is_some()
-    let inputs = latech.host.BuildInputs.new(base, .None)
+    let bibliography = options.bibtex || options.biber
+    let multiple = options.rerun || options.limit.is_some() || bibliography
+    let feedback: Option<str> = if bibliography { .Some(with_extension(source.path, "bbl")) } else { .None }
+    let inputs = latech.host.BuildInputs.new(base, feedback)
+    let lookup: Option<latech.host.bibtex.BibliographyLookup> = if bibliography {
+        .Some(latech.host.bibtex.BibliographyLookup.new(options.execution.roots, options.trees.paths)?)
+    } else { .None }
+    let extra: Vec<latech.core.project.InputSnapshot> = []
     for tree in options.trees.paths { inputs.protect(std.path.join(tree, "ls-R"))? }
     let passes = latech.pdf.SourcePasses.new(options.limit) catch { e => fail error(e.message) }
     let files = base.for_pass([])?
@@ -28,13 +34,16 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
             }
             job.map.generated_files = passes.effective(job.map.generated_files, same_path)
             let stable = passes.stable(number, job.map.generated_files, same_path) catch { e => fail error(e.message) }
-            if !stable {
+            if !stable || (bibliography && job.map.generated_files.is_empty()) {
                 let next = base.for_pass(job.map.generated_files)?
+                if lookup is .Some(search) {
+                    extra = stage_bibliography(options.biber, source.path, job.map.generated_files, search, mut next, mut inputs)?
+                }
                 let phase: Option<latech.host.Initialization> = if captured is .Some(init) {
                     let first = combine_initialization(mut job.map, init.map)
                     .Some(latech.host.Initialization { map: init.map, first_output: first })
                 } else { .None }
-                let _ = inputs.validate_pass(job.map, output, phase, [])?
+                let _ = inputs.validate_pass(job.map, output, phase, extra)?
                 inputs.start_pass(next)
                 if phase is .Some(init) { job.map.generated_files.truncate(init.first_output) }
                 passes.retain(move job.map.generated_files)
@@ -63,7 +72,7 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
             let first = combine_initialization(mut job.map, init.map)
             .Some(latech.host.Initialization { map: init.map, first_output: first })
         } else { .None }
-        let outputs = inputs.validate_pass(job.map, output, phase, [])?
+        let outputs = inputs.validate_pass(job.map, output, phase, extra)?
         publish(outputs, job.map, .Some(.Last(result_pdf.pdf)))?
         if multiple {
             let unit = if number == 1 { "pass" } else { "passes" }
@@ -72,7 +81,51 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
         let count = job.pages.pages().len()
         let bytes = result_pdf.pdf.len()
         let generated = job.map.generated_files.len()
-        std.sys.Stdio.write_out("Compiled $count executed source page(s) to $output ($bytes bytes; 0 mapped font instance(s), 0 paragraph(s), 0 line(s), $generated generated file(s))\n")?
+        std.sys.Stdio.write_out("Compiled $count executed source page(s) to $output ($bytes bytes; ${mapped_fonts(job)} mapped font instance(s), 0 paragraph(s), 0 line(s), $generated generated file(s))\n")?
         return if job.diagnostics == 0 { 0 } else { 1 }
     }
+}
+
+priv fn stage_bibliography(biber: bool, path: str, generated: [latech.core.source.GeneratedFile],
+    lookup: latech.host.bibtex.BibliographyLookup, mut files: latech.host.LocalFiles, mut inputs: latech.host.BuildInputs)
+    -> Vec<latech.core.project.InputSnapshot> needs { std.sys.Fs, std.sys.Stdio }
+    fails { Error, std.sys.IoError, latech.core.project.InputError } {
+    let control = with_extension(path, if biber { "bcf" } else { "aux" })
+    if !generated.any({ file => same_path(file.path, control) }) {
+        if biber { fail error("--biber needs the generated BCF file $control") }
+        fail error("--bibtex needs the generated AUX file $control")
+    }
+    let prepared = if biber {
+        latech.host.biblatex.prepare_biblatex(control, lookup, files)?
+    } else {
+        latech.host.bibtex.prepare_bibliography(control, lookup, files, 2)?
+    }
+    bibliography_messages(prepared.diagnostics, prepared.messages)?
+    if prepared.status != .Success { fail error("bibliography processing failed") }
+    for input in prepared.inputs.items_view() { inputs.protect(input)? }
+    let bbl = prepared.bbl ?? fail error("bibliography produced no BBL")
+    let outputs: Vec<latech.core.project.InputSnapshot> = []
+    for extension in ["bbl", "blg"] {
+        let dest = with_extension(path, extension)
+        let bytes: [u8] = if extension == "bbl" { bbl.view_of() } else { prepared.log.view_of() }
+        let text = latech.core.source.SourceText.from_bytes(bytes) catch { e => fail error(e.message) }
+        files.overlay_source_text(dest, text.clone())?
+        outputs.push(latech.core.project.InputSnapshot { path: dest, text })
+    }
+    outputs
+}
+
+priv fn mapped_fonts(job: latech.pdf.SourceExecution) -> u64 {
+    let ids: Set<u16> = []
+    for page in job.pages.pages() {
+        for item in page.display_list() {
+            if item is .Glyph { font, .. } { ids.insert(font) }
+        }
+    }
+    for form in job.pages.forms() {
+        for item in form.items() {
+            if item is .Glyph { font, .. } && job.render_data().font(font).is_some() { ids.insert(font) }
+        }
+    }
+    ids.len()
 }
