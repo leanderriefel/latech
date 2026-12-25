@@ -194,6 +194,24 @@ impl Default for State {
 }
 
 impl State {
+    /// Encode without the patterns if they are still those of the format.
+    pub(super) fn encode_changes(
+        &self,
+        base: &Self,
+        e: &mut Encoder,
+    ) -> super::format_io::Result<()> {
+        let same = Rc::ptr_eq(&self.trie, &base.trie);
+        e.bool(same)?;
+        if !same {
+            return self.encode_format(e);
+        }
+        Self {
+            trie: Self::default().trie,
+            ..self.clone()
+        }
+        .encode_format(e)
+    }
+
     pub(super) fn freeze_patterns(&mut self) {
         self.patterns_frozen = true;
     }

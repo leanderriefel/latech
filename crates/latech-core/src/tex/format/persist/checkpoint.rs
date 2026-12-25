@@ -12,9 +12,11 @@ const VERSION: u32 = 5;
 const PROFILE: u32 = 1;
 const LIMIT: usize = 96 * 1024 * 1024;
 
+#[derive(Clone, Copy)]
 pub(super) struct Capture<'a> {
     pub format: &'a TexFormat,
     pub prefix: usize,
+    pub changes: bool,
 }
 
 pub(super) struct Restore<'a> {
@@ -81,6 +83,18 @@ impl TexPreamble {
     /// Save a portable subset of the captured job. The host must bind these
     /// bytes to the exact format, options, path and ordered input observations.
     pub fn checkpoint_bytes(&self, format: &TexFormat) -> Result<Vec<u8>, String> {
+        let mut bytes = self.encode(format, false)?;
+        let length = bytes.len() as u64;
+        bytes[48..56].copy_from_slice(&length.to_le_bytes());
+        let hash = envelope::checksum(
+            &bytes[..envelope::CHECKSUM_OFFSET],
+            &bytes[envelope::HEADER_BYTES..],
+        );
+        bytes[envelope::CHECKSUM_OFFSET..envelope::HEADER_BYTES].copy_from_slice(&hash);
+        Ok(bytes)
+    }
+
+    fn encode(&self, format: &TexFormat, changes: bool) -> Result<Vec<u8>, String> {
         let s = &self.0;
         if !s.checkpoint_ready()
             || s.source_index != format.source_map.sources.len()
@@ -98,7 +112,9 @@ impl TexPreamble {
         w.u64(0)?;
         w.u32(0)?;
         w.raw(&[0; 16])?;
-        w.string(&format.checkpoint_identity()?)?;
+        if !changes {
+            w.string(&format.checkpoint_identity()?)?;
+        }
         s.runtime.write_clock(&mut w, s)?;
         w.usize(s.token_budget)?;
         w.usize(s.cursor)?;
@@ -150,7 +166,14 @@ impl TexPreamble {
             initialization_tokens: s.raw_tokens,
             input_bytes: s.input_bytes,
         };
-        tables.encode_state(&mut w, Some(Capture { format, prefix }))?;
+        tables.encode_state(
+            &mut w,
+            Some(Capture {
+                format,
+                prefix,
+                changes,
+            }),
+        )?;
         w.usize(s.frames.len())?;
         for frame in &s.frames {
             let InputFrame::BackedUp { token, frozen } = frame else {
@@ -221,15 +244,7 @@ impl TexPreamble {
         for n in s.pdf_input_budget.checkpoint() {
             w.usize(n)?;
         }
-        let mut bytes = w.finish();
-        let length = bytes.len() as u64;
-        bytes[48..56].copy_from_slice(&length.to_le_bytes());
-        let hash = envelope::checksum(
-            &bytes[..envelope::CHECKSUM_OFFSET],
-            &bytes[envelope::HEADER_BYTES..],
-        );
-        bytes[envelope::CHECKSUM_OFFSET..envelope::HEADER_BYTES].copy_from_slice(&hash);
-        Ok(bytes)
+        Ok(w.finish())
     }
 
     /// Restore only after replaying this prefix's journal against a fresh
@@ -469,22 +484,7 @@ impl TexPreamble {
                     .ok_or("changed creation date")?
             };
             if previous != current {
-                let normalize = |at| {
-                    startup(
-                        format,
-                        source,
-                        at,
-                        clock,
-                        observed.refresh_time,
-                        token_budget,
-                    )
-                };
-                let mut before = normalize(old)?;
-                let mut after = normalize(clock)?;
-                before.0.bindings.omit_shared_pages(&mut after.0.bindings);
-                if before.checkpoint_bytes(format)? != after.checkpoint_bytes(format)? {
-                    return Err("changed startup state".into());
-                }
+                format.check_startup(source, old, clock, observed.refresh_time, token_budget)?;
             }
             if observed.refresh_time {
                 let ids = refresh_time(&mut s, old, clock)?;
@@ -648,6 +648,24 @@ impl InputProvider for NoStartupInputs {
     fn same_output_identity(&self, _: &str, _: &str) -> bool {
         self.0.set(true);
         false
+    }
+}
+
+impl TexFormat {
+    fn check_startup(
+        &self,
+        source: &InputSnapshot,
+        old: JobClock,
+        current: JobClock,
+        time: bool,
+        budget: usize,
+    ) -> Result<(), String> {
+        // Both probes start from this format. Only their changes can differ.
+        let changes = |at| startup(self, source, at, current, time, budget)?.encode(self, true);
+        if changes(old)? != changes(current)? {
+            return Err("changed startup state".into());
+        }
+        Ok(())
     }
 }
 

@@ -101,12 +101,18 @@ impl TexFormat {
             TexInputMode::Unicode => 0,
             TexInputMode::ClassicBytes => 1,
         })?;
+        // Set when only the changes since this format matter.
+        let base = checkpoint.filter(|c| c.changes).map(|c| c.format);
         write_source_map(writer, &self.source_map, checkpoint)?;
         // Fonts establish the ID space used by tokens, meanings and box glyphs.
-        self.fonts.encode_format(writer)?;
+        self.fonts
+            .encode_format(base.map(|base| &base.fonts), writer)?;
         self.characters.encode_format(writer)?;
         self.measurements.encode_format(writer)?;
-        self.hyphenation.encode_format(writer)?;
+        match base {
+            Some(base) => self.hyphenation.encode_changes(&base.hyphenation, writer)?,
+            None => self.hyphenation.encode_format(writer)?,
+        }
         self.boxes.encode_format(writer)?;
         self.latex.encode_format(writer)?;
         for &value in &self.integer_parameters {
@@ -128,7 +134,11 @@ impl TexFormat {
             writer.u8(code as u8)?;
         }
         // Frozen control IDs are excluded from the public name interner.
-        let mut names: Vec<_> = self.name_ids.iter().collect();
+        // A new one always extends the names of the source map as well.
+        let mut names: Vec<_> = match base {
+            Some(_) => Vec::new(),
+            None => self.name_ids.iter().collect(),
+        };
         names.sort_unstable_by_key(|(_, id)| **id);
         writer.usize(names.len())?;
         for (name, &id) in names {
@@ -141,7 +151,10 @@ impl TexFormat {
                 writer.key(key)?;
             }
         }
-        self.bindings.encode_format(writer)?;
+        match base {
+            Some(base) => self.bindings.encode_changes(&base.bindings, writer)?,
+            None => self.bindings.encode_format(writer)?,
+        }
         let mut counts: Vec<_> = self
             .counts
             .iter()
@@ -159,6 +172,14 @@ impl TexFormat {
         writer.usize(tokens.len())?;
         for (&index, value) in tokens {
             writer.u16(index)?;
+            if let Some(base) = base {
+                let old = base.toks.get(&index);
+                let same = old.is_some_and(|old| std::rc::Rc::ptr_eq(old, value));
+                writer.bool(same)?;
+                if same {
+                    continue;
+                }
+            }
             writer.tokens(value)?;
         }
         writer.u16(self.next_toks)?;
@@ -182,8 +203,11 @@ impl TexFormat {
             &self.source_map.names,
             self.metadata.capture_profile(),
         )?;
-        self.pdf_glyphs
-            .encode_format(writer, &self.primitive_labels)
+        self.pdf_glyphs.encode_format(
+            base.map(|base| &base.pdf_glyphs),
+            writer,
+            &self.primitive_labels,
+        )
     }
 
     fn decode_state(
@@ -514,12 +538,24 @@ fn write_source_map(
     {
         return Err("format snapshot contains transient outputs or diagnostics".into());
     }
+    let base = checkpoint
+        .filter(|c| c.changes)
+        .map(|c| &c.format.source_map);
+    if base.is_some_and(|base| !map.names.starts_with(&base.names)) {
+        return Err("changed format names".into());
+    }
     writer.usize(map.names.len())?;
-    for name in map.names.iter() {
+    for name in map
+        .names
+        .iter()
+        .skip(base.map_or(0, |base| base.names.len()))
+    {
         writer.string(name)?;
     }
     writer.usize(map.sources.len())?;
-    for (index, file) in map.sources.iter().enumerate() {
+    // Sources never change once a map holds them.
+    let kept = base.map_or(0, |base| base.sources.len());
+    for (index, file) in map.sources.iter().enumerate().skip(kept) {
         writer.string(&file.path)?;
         let source = map.source_text(index).ok_or("missing source snapshot")?;
         if let Some(c) = checkpoint.as_ref().filter(|_| index == map.main_source) {

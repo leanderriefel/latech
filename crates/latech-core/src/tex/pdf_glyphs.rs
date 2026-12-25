@@ -140,11 +140,19 @@ impl Mappings {
 
     pub(super) fn encode_format(
         &self,
+        base: Option<&Self>,
         writer: &mut Encoder,
         labels: &[(Primitive, u32)],
     ) -> Result<(), String> {
         if Self::registered(labels) {
             writer.raw(TAG)?;
+            if let Some(base) = base {
+                let same = Rc::ptr_eq(&self.entries, &base.entries);
+                writer.bool(same)?;
+                if same {
+                    return Ok(());
+                }
+            }
             writer.usize(self.entries.len())?;
             for (name, text) in self.entries.iter() {
                 writer.string(name)?;
