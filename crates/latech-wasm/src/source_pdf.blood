@@ -15,9 +15,22 @@ priv fn source_request(engine: Engine, object: latech.json.Object, name: str) ->
         }
         fail Error { code: "protocol", message: "Call latech_source_input_begin before $purpose" }
     }
-    if name is "compileSourcePdf" | "compileSourceDvi" | "loadSourceFormat" | "makeSourceFormat" {
-        fail Error { code: "format", message: "The Blood core does not yet support portable format serialization" }
+    if name == "loadSourceFormat" { return load_format(engine, object)? }
+    if name == "makeSourceFormat" {
+        let captured = capture(object, engine.data)?
+        match move captured {
+            .Rejected(error) => return error
+            .Ready(saved) => {
+                let report = saved.report
+                report.binary = saved.format.to_bytes_with_limit(MAX_FORMAT_INPUT) catch {
+                    error => fail Error { code: "format", message: error.message }
+                }
+                return report
+            }
+        }
     }
+    if name == "compileSourcePdf" { return source_job(engine, object)? }
+    if name == "compileSourceDvi" { fail Error { code: "dvi", message: "Source DVI output is unavailable" } }
     fail Error { code: "protocol", message: "Source input requires a source job, compilePdf or format request" }
 }
 
@@ -73,3 +86,24 @@ pub fn source_input_byte(index: u32, byte: u32) -> u32 needs { Storage } {
         put_byte(mut state.engine.data, index, byte)
     }
 }
+
+@export("latech_source_abi_version")
+pub fn source_version() -> u32 { 1 }
+
+@export("latech_source_capture_abi_version")
+pub fn source_capture_version() -> u32 { 1 }
+
+@export("latech_source_capture_interaction_abi_version")
+pub fn source_capture_interaction_version() -> u32 { 1 }
+
+@export("latech_source_format_abi_version")
+pub fn source_format_version() -> u32 { 1 }
+
+@export("latech_source_code_limits_abi_version")
+pub fn source_code_limits_version() -> u32 { 1 }
+
+@export("latech_source_input_mode_abi_version")
+pub fn source_input_mode_version() -> u32 { 1 }
+
+@export("latech_source_interaction_abi_version")
+pub fn source_interaction_version() -> u32 { 1 }

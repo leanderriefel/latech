@@ -10,6 +10,8 @@ priv struct Engine {
     priv data: Vec<u8> = []
     priv fonts: Map<u32, latech.core.font.Font> = []
     priv last_font: u32 = 0
+    priv saved: Option<Box<StoredFormat>> = .None
+    priv last_format: u32 = 0
 }
 
 priv fn discard_upload(mut engine: Engine) {

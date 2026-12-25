@@ -12,6 +12,7 @@ pub struct Response {
     pub json: Vec<u8>
     pub binary: Vec<u8> = []
     pub ok: bool = true
+    priv retain: Option<Box<StoredFormat>> = .None
 }
 
 priv fn failure(code: str, message: str) -> Response {
@@ -123,6 +124,7 @@ priv fn begin(mut state: State) {
 
 priv fn publish(mut state: State, move response: Response) -> u32 {
     let status: u32 = if response.ok { 1 } else { 0 }
+    retain_format(mut state.engine, response.retain)
     state.output = response.json
     state.binary = response.binary
     status
@@ -182,6 +184,7 @@ pub fn dispatch(input: [u8], mut out: [u8]) -> u32 needs { Storage } {
     if required <= out.len() {
         let _ = std.slice.copy_bytes(mut out, response.json)
         begin(mut state)
+        retain_format(mut state.engine, response.retain)
         state.binary = response.binary
     }
     std.hot.box_put(handle, move state)
@@ -249,7 +252,7 @@ pub fn output_byte(index: u32) -> i32 needs { Storage } {
 @export("latech_reset")
 pub fn reset() needs { Storage } {
     with_state { mut state =>
-        let next = Engine { last_font: state.engine.last_font }
+        let next = Engine { last_font: state.engine.last_font, last_format: state.engine.last_format }
         state = State { engine: next }
     }
 }

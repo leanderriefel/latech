@@ -73,3 +73,40 @@ test "capture uses uploaded source bytes and reports UTF16 errors at the physica
     let character = diagnostic.get("range").get()?.get("start").get()?.get("character").get()?.as_u64().get()?
     assert offset == character + 2
 }
+
+test "Blood snapshots survive byte upload and repeated retained PDF jobs" {
+    let state = State {}
+    assert prepare_upload(mut state, 0, .Job) == 1
+    let init = respond(state.engine, r#"{"operation":"makeSourceFormat","source":"\\catcode123=1 \\catcode125=2 \\def\\page{\\shipout\\hbox{\\vrule width1pt height2pt}}\\dump"}"#)
+    assert init.ok && init.binary[..8] == b"LTBLOOD\n"
+    let size = init.binary.len()
+    let descriptor = "{\"format\":{\"path\":\"init.ltf\",\"offset\":0,\"byteLength\":$size},"
+    let load = "$descriptor\"operation\":\"loadSourceFormat\"}"
+    let inline = "$descriptor\"operation\":\"compileSourcePdf\",\"source\":\"\\\\page\\\\end\"}"
+    assert prepare_upload(mut state, size.to_u32(), .Job) == 1
+    state.engine.data = move init.binary
+    let pdf = respond(state.engine, std.bytes.of_str(inline))
+    assert pdf.ok && pdf.binary[..5] == b"%PDF-"
+    let pending = respond(state.engine, std.bytes.of_str(load))
+    assert pending.ok && state.engine.saved.is_none() && state.engine.last_format == 0
+    assert publish(mut state, move pending) == 1
+    assert state.engine.saved.is_some() && state.engine.last_format == 1
+    let duplicate = respond(state.engine, std.bytes.of_str(load))
+    assert !duplicate.ok && duplicate.json.view_of().to_str()?.contains("formatLimit")
+    assert prepare_upload(mut state, 0, .Job) == 1
+    let warm = respond(state.engine, r#"{"operation":"compileSourcePdf","format":1,"source":"\\page\\end"}"#)
+    assert warm.ok && warm.binary == pdf.binary
+    let stale = respond(state.engine, r#"{"operation":"compileSourcePdf","format":2,"source":"\\page\\end"}"#)
+    assert !stale.ok && stale.json.view_of().to_str()?.contains("formatHandle")
+}
+
+test "source format upload rejects archived formats, missing paths and partial large payloads" {
+    let engine = Engine { upload: .Job, data: std.bytes.of_str("LTFMT") }
+    let invalid = respond(engine, r#"{"operation":"loadSourceFormat","format":{"path":"plain.ltf","offset":0,"byteLength":5}}"#)
+    assert !invalid.ok && invalid.json.view_of().to_str()?.contains("Invalid Blood format")
+    let missing = respond(engine, r#"{"operation":"loadSourceFormat","format":{"offset":0,"byteLength":5}}"#)
+    assert !missing.ok && missing.json.view_of().to_str()?.contains("format.path is required")
+    engine.upload = .LargeFormat
+    let partial = respond(engine, r#"{"operation":"loadSourceFormat","format":{"path":"x.ltf","offset":1,"byteLength":4}}"#)
+    assert !partial.ok && partial.json.view_of().to_str()?.contains("protocol")
+}

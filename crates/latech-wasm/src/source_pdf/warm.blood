@@ -33,3 +33,69 @@ priv fn uploaded_format(options: latech.json.Object, bytes: [u8], large: bool) -
     }
     (path, span)
 }
+
+priv fn decode_format(options: latech.json.Object, bytes: [u8], large: bool) -> StoredFormat fails { Error } {
+    let descriptor = uploaded_format(options, bytes, large)?
+    let span = descriptor.1
+    let data = bytes[span.start..span.end]
+    let format = if large {
+        latech.core.tex.TexFormat.from_bytes_with_allocation_limit(data, 134217728) catch {
+            error => fail Error { code: "format", message: "Invalid Blood format: ${error.message}" }
+        }
+    } else {
+        latech.core.tex.TexFormat.from_bytes(data) catch {
+            error => fail Error { code: "format", message: "Invalid Blood format: ${error.message}" }
+        }
+    }
+    StoredFormat { path: descriptor.0, format, byte_len: data.len(), large }
+}
+
+priv fn load_format(engine: Engine, options: latech.json.Object) -> Response fails { Error } {
+    known_fields(options, ["operation", "format"])?
+    if engine.saved.is_some() || engine.last_format == std.u32.MAX {
+        fail Error { code: "formatLimit", message: "Only one source format can be retained" }
+    }
+    let stored = decode_format(options, engine.data, engine.upload == .LargeFormat)?
+    let out = success()
+    out.field_u64("id", engine.last_format.to_u64() + 1)
+    let response = finish(move out)?
+    response.retain = .Some(Box.new(move stored))
+    response
+}
+
+// Loading a handle commits only after the caller has provided enough output space.
+priv fn retain_format(mut engine: Engine, move pending: Option<Box<StoredFormat>>) {
+    if pending.is_some() {
+        engine.last_format += 1
+        engine.saved = move pending
+    }
+}
+
+priv fn source_job(engine: Engine, options: latech.json.Object) -> Response fails { Error } {
+    if options.get("format") is .Some(value) && value.as_u64() is .Some(id) {
+        if id != engine.last_format.to_u64() { fail format_handle_error() }
+        let .Some(boxed) = engine.saved else { fail format_handle_error() }
+        let stored = boxed.view()
+        if !stored.large && engine.data.len() > MAX_SOURCE_INPUT - stored.byte_len {
+            fail Error { code: "inputLimit", message: "Format and source upload exceed the 64 MiB job limit" }
+        }
+        return compile_source_pdf(options, engine.data, stored)?
+    }
+    if engine.saved is .Some(boxed) && boxed.view().large {
+        fail Error { code: "formatLimit", message: "Release the large retained format before compiling an inline format" }
+    }
+    let stored = decode_format(options, engine.data, false)?
+    compile_source_pdf(options, engine.data, stored)?
+}
+
+@export("latech_source_format_release")
+pub fn source_format_release(id: u32) -> u32 needs { Storage } {
+    with_state { mut state =>
+        if state.engine.saved.is_none() || id != state.engine.last_format {
+            let error = format_handle_error()
+            return publish(mut state, failure(error.code, error.message))
+        }
+        state.engine.saved = .None
+        publish(mut state, Response { json: std.bytes.of_str(r#"{"ok":true,"result":null}"#) })
+    }
+}

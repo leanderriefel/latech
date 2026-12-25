@@ -47,11 +47,19 @@ Package {
             "latech_output_ptr",
             "latech_reset",
             "latech_set_handle",
+            "latech_source_abi_version",
+            "latech_source_capture_abi_version",
+            "latech_source_capture_interaction_abi_version",
+            "latech_source_code_limits_abi_version",
+            "latech_source_format_abi_version",
             "latech_source_format_input_begin",
+            "latech_source_format_release",
             "latech_source_format_upload_abi_version",
             "latech_source_input_begin",
             "latech_source_input_byte",
+            "latech_source_input_mode_abi_version",
             "latech_source_input_ptr",
+            "latech_source_interaction_abi_version",
         ]
         common: Link { c_sources: ["src/storage.c"] }
     }
