@@ -185,8 +185,18 @@ impl Shifts {
             .expect("validated token offset")
     }
 
-    /// Move `tokens`, which start at or before the first changed token.
+    /// Move the suffix beginning with the first changed token.
     fn tokens(&self, tokens: &mut [Token]) {
+        if let [(end, shift)] = *self.0 {
+            let (changed, following) = tokens.split_first_mut().expect("changed token");
+            debug_assert_eq!(changed.span.end, end);
+            changed.span.end = end.wrapping_add_signed(shift);
+            for token in following {
+                token.span.start = token.span.start.wrapping_add_signed(shift);
+                token.span.end = token.span.end.wrapping_add_signed(shift);
+            }
+            return;
+        }
         let mut changes = self.0.iter().peekable();
         let mut delta = 0;
         let mut start = tokens.first().map_or(0, |token| token.span.start);
@@ -216,12 +226,11 @@ impl Shifts {
             enclosing = node.parent();
         }
         let nodes = &mut nodes[after..];
-        if let [(end, delta)] = *self.0 {
-            let (end, delta) = (end as u32, delta as u32);
-            let offset = |at: u32| if at < end { at } else { at.wrapping_add(delta) };
+        if let [(_, delta)] = *self.0 {
+            // Nodes crossing the edited token were handled as ancestors above.
             for node in nodes {
-                node.start = offset(node.start);
-                node.end = offset(node.end);
+                node.start = node.start.wrapping_add(delta as u32);
+                node.end = node.end.wrapping_add(delta as u32);
             }
         } else {
             for node in nodes {
