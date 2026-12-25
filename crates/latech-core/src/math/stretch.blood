@@ -28,10 +28,15 @@ priv fn delimiter_box(mut p: Parser, delim: Option<(u32, latech.core.source.Orig
     let em = p.context.style.em()
     let axis = p.axis * em
     let extent = ((height - axis).max(depth + axis) * 2.0 + em * 0.12).max(em)
-    let value = glyph(mut p, c, pair.1, class_of(c))?
-    let old = (value.height + value.depth).max(0.1)
-    stretch(mut value, 1.0, (extent / old).max(1.0), false)
-    let y = axis - (value.height - value.depth) / 2.0
+    let authored = font_stretch(mut p, c, c, pair.1, .Vertical, extent, em)?
+    let y: f32 = 0.0
+    let value = authored ?? {
+        let item = glyph(mut p, c, pair.1, class_of(c))?
+        let old = (item.height + item.depth).max(0.1)
+        stretch(mut item, 1.0, (extent / old).max(1.0), false)
+        y = axis - (item.height - item.depth) / 2.0
+        item
+    }
     let text = escape_xml(std.text.from_scalar(c))
     let markup = "<mo fence=\"true\" stretchy=\"true\" symmetric=\"true\" lspace=\"0em\" rspace=\"0em\">$text</mo>"
     if color != p.context.color {
@@ -100,4 +105,217 @@ priv fn big_delimiter(mut p: Parser, name: str, at: latech.core.source.Origin) -
     let class: Class = if name.ends_with("l") { .Open } else if name.ends_with("r") { .Close }
         else if name.ends_with("m") { .Rel } else { .Ord }
     Atom { value, class }
+}
+
+namespace latech.core.math.stretch
+
+pub fn required_design_units(target: f32, units_to_em: f64) -> Option<u32> {
+    if !target.is_finite() || target < 0.0 || !(units_to_em > 0.0) { return .None }
+    if target == 0.0 { return .Some(0) }
+    let previous = std.f32.from_bits(target.to_bits() - 1)
+    let lower = (target.to_f64() + previous.to_f64()) * 0.5
+    let units = (lower / units_to_em).ceil()
+    if (units * units_to_em).to_f32() < target { units += 1.0 }
+    if units > 4294967295.0 { return .None }
+    .Some(units.to_u32())
+}
+
+@derive(Copy)
+priv struct Extent { priv count: u64, priv minimum: u64, priv maximum: u64 }
+
+priv fn connector(a: latech.core.font_math.MathGlyphPart, b: latech.core.font_math.MathGlyphPart) -> u64 {
+    let cap = std.num.min(a.end_connector_length, b.start_connector_length)
+    std.num.min(cap, std.num.min(a.full_advance, b.full_advance)).to_u64()
+}
+
+priv fn measure(parts: [latech.core.font_math.MathGlyphPart], overlap: u64, copies: u64) -> Option<Extent> {
+    let previous: Option<latech.core.font_math.MathGlyphPart> = .None
+    let count: u64 = 0
+    let full: u64 = 0
+    let maximum: u64 = 0
+    for part in parts {
+        let n = if part.is_extender { copies } else { 1 }
+        if n == 0 { continue }
+        count += n
+        full += n * part.full_advance.to_u64()
+        if previous is .Some(before) {
+            let cap = connector(before, part)
+            if cap < overlap { return .None }
+            maximum += cap
+        }
+        if n > 1 {
+            let cap = connector(part, part)
+            if cap < overlap { return .None }
+            maximum += (n - 1) * cap
+        }
+        previous = .Some(part)
+    }
+    if count == 0 { return .None }
+    .Some(Extent { count, minimum: full - maximum, maximum: full - (count - 1) * overlap })
+}
+
+@derive(Copy)
+pub struct AssemblyLimit {}
+
+pub struct Assembly {
+    pub advance: f64
+    pub glyphs: Vec<(u16, f64)>
+}
+
+pub fn assembly(parts: [latech.core.font_math.MathGlyphPart], min_overlap: u16, required: u32, budget: u64) -> Option<Assembly> fails { AssemblyLimit } {
+    let target = required.to_u64()
+    let overlap = min_overlap.to_u64()
+    let copies: u64 = 0
+    let extent = measure(parts, overlap, 0)
+    if extent.is_none() || (extent is .Some(e) && e.maximum < target) {
+        let .Some(one) = measure(parts, overlap, 1) else { return .None }
+        copies = 1
+        if one.maximum < target {
+            let .Some(two) = measure(parts, overlap, 2) else { return .None }
+            if two.maximum <= one.maximum { return .None }
+            let growth = two.maximum - one.maximum
+            copies += (target - one.maximum + growth - 1) / growth
+        }
+        extent = measure(parts, overlap, copies)
+    }
+    let .Some(e) = extent else { return .None }
+    if e.count > budget { fail AssemblyLimit {} }
+    let advance = std.num.max(target, e.minimum)
+    let ratio: f64 = if e.minimum == e.maximum { 0.0 }
+        else { (e.maximum - advance).to_f64() / (e.maximum - e.minimum).to_f64() }
+    let previous: Option<latech.core.font_math.MathGlyphPart> = .None
+    let offset: f64 = 0.0
+    let glyphs: Vec<(u16, f64)> = []
+    for part in parts {
+        let n = if part.is_extender { copies } else { 1 }
+        for _ in 0..n {
+            if previous is .Some(before) {
+                let cap = connector(before, part)
+                let join = overlap.to_f64() + (cap - overlap).to_f64() * ratio
+                offset += before.full_advance.to_f64() - join
+            }
+            glyphs.push((part.glyph_id, offset))
+            previous = .Some(part)
+        }
+    }
+    .Some(Assembly { advance: advance.to_f64(), glyphs })
+}
+
+pub enum Plan { Glyph(u16, f64), Assembled(Assembly) }
+
+pub fn select(variants: latech.core.font_math.MathVariants, direction: latech.core.font_math.MathDirection, id: u16, advance: f64,
+    target: u32, budget: u64) -> Plan fails { AssemblyLimit } {
+    let .Some(c) = variants.construction(id, direction) else { return .Glyph(id, advance) }
+    let candidates = c.variants()
+    let largest = (id, advance)
+    for v in candidates {
+        if v.glyph_id == id {
+            largest.1 = v.advance.to_f64()
+            break
+        }
+    }
+    if largest.1 >= target.to_f64() { return .Glyph(id, largest.1) }
+    let found: Option<latech.core.font_math.MathGlyphVariant> = .None
+    for v in candidates {
+        if v.advance.to_u32() >= target {
+            if found.is_none() || (found is .Some(best) && v.advance < best.advance) { found = .Some(v) }
+        } else if v.advance.to_f64() > largest.1 { largest = (v.glyph_id, v.advance.to_f64()) }
+    }
+    if found is .Some(v) { return .Glyph(v.glyph_id, v.advance.to_f64()) }
+    if c.assembly() is .Some(recipe) {
+        let parts = recipe.parts()
+        let plan = assembly(parts.view_of(), variants.min_connector_overlap(), target, budget)?
+        if plan.is_some() { return .Assembled(plan ?? fail AssemblyLimit {}) }
+    }
+    .Glyph(largest.0, largest.1)
+}
+
+namespace latech.core.math
+
+priv fn stretch_metrics(mut p: Parser, id: u16, at: latech.core.source.Origin, em: f32) -> (latech.core.font.Glyph, [f32; 4]) fails { latech.core.source.CompileError } {
+    let .Some(g) = p.font.glyph_by_id(id) else { fail p.map.error(at, "invalid OpenType stretch glyph identifier") }
+    if id == 0 { fail p.map.error(at, "invalid OpenType stretch glyph identifier") }
+    let b = bounds(mut p, id, at)?
+    for x in mut b { x *= em }
+    (g, b)
+}
+
+priv fn font_stretch(mut p: Parser, semantic: u32, preferred: u32, at: latech.core.source.Origin, direction: latech.core.font_math.MathDirection,
+    target: f32, em: f32) -> Option<MathBox> fails { latech.core.source.CompileError } {
+    if p.discard { return .None }
+    if p.math.is_none() { return .None }
+    let base = p.font.glyph(preferred) ?? p.font.glyph(semantic) ?? fail p.map.error(at, "font has no stretch glyph for ${codepoint(semantic)}")
+    let units = p.font.units_per_em().to_f64()
+    let scale = em.to_f64() / units
+    let required = latech.core.math.stretch.required_design_units(target, scale) ?? fail p.map.error(at, "mathematical stretch size exceeds the design-unit range")
+    let b = bounds(mut p, base.id, at)?
+    let vertical = direction == .Vertical
+    let advance = if vertical { (b[3] - b[1]).to_f64() * units }
+        else if base.advance == 0 { (b[2] - b[0]).to_f64() * units }
+        else { base.advance.to_f64() }
+    let .Some(math) = p.math else { return .None }
+    let plan = latech.core.math.stretch.select(math.variants(), direction, base.id, advance, required, p.remaining) catch {
+        latech.core.math.stretch.AssemblyLimit {} => fail p.map.error(at, "mathematical glyph assembly part limit exceeded")
+    }
+    let value = MathBox {}
+    run(mut value, semantic, at)
+    let range = value.sources[0].output
+    match plan {
+        .Glyph(id, selected) => {
+            let item = stretch_metrics(mut p, id, at, em)?
+            let g = item.0
+            let ink = item.1
+            let width = (g.advance.to_f64() * scale).to_f32()
+            let part = piece(p, id, at, em, range)
+            if vertical {
+                value.width = width
+                part.y = p.axis * p.context.style.em() - (ink[3] + ink[1]) / 2.0
+            } else {
+                let extent = (selected * scale).to_f32()
+                if g.advance == 0 {
+                    let actual = ink[2] - ink[0]
+                    value.width = extent.max(actual)
+                    part.x = (value.width - actual) / 2.0 - ink[0]
+                } else {
+                    let start = ink[0].min(0.0)
+                    value.width = width.max(extent).max(ink[2]) - start
+                    part.x = -start
+                }
+                part.y = -ink[1]
+            }
+            value.height = (ink[3] + part.y).max(0.0)
+            value.depth = (-ink[1] - part.y).max(0.0)
+            value.pieces.push(part)
+        }
+        .Assembled(assembly) => {
+            p.remaining -= assembly.glyphs.len()
+            let length = (assembly.advance * scale).to_f32()
+            let shift = if vertical { p.axis * p.context.style.em() - length / 2.0 } else { 0.0 }
+            if !vertical { value.width = length }
+            let bottom = std.f32.INFINITY
+            let top = std.f32.NEG_INFINITY
+            for record in assembly.glyphs {
+                let metrics = stretch_metrics(mut p, record.0, at, em)?
+                let ink = metrics.1
+                let offset = (record.1 * scale).to_f32()
+                let part = piece(p, record.0, at, em, range)
+                part.assembled = true
+                if vertical {
+                    value.width = value.width.max((metrics.0.advance.to_f64() * scale).to_f32())
+                    part.y = shift + offset - ink[1]
+                } else { part.x = offset }
+                bottom = bottom.min(ink[1] + part.y)
+                top = top.max(ink[3] + part.y)
+                value.pieces.push(part)
+            }
+            if vertical {
+                value.height = top.max(shift + length).max(0.0)
+                value.depth = (-bottom).max(-shift).max(0.0)
+            } else {
+                for part in mut value.pieces { part.y -= bottom }
+                value.height = top - bottom
+            }
+        }
+    }
+    .Some(value)
 }

@@ -1,0 +1,89 @@
+namespace latech.core.math.arrow
+
+pub fn padded(label: str) -> str { "<mpadded width=\"+0.6em\" lspace=\"0.3em\">$label</mpadded>" }
+
+namespace latech.core.math
+
+priv fn labeled_arrow(mut p: Parser, c: u32, at: latech.core.source.Origin) -> Atom fails { latech.core.source.CompileError } {
+    let style = p.context.style.script()
+    let lower = optional(mut p, style, at, "unclosed lower arrow label")?
+    let upper = argument(mut p, style)?
+    if p.discard { return Atom { value: MathBox {}, class: .Rel } }
+    let em = p.context.style.em()
+    let target = (1.75 * em).max(upper.width + 0.6 * em)
+    upper.markup = latech.core.math.arrow.padded(upper.markup)
+    if lower.is_some() {
+        let item = lower ?? MathBox {}
+        target = target.max(item.width + 0.6 * em)
+        item.markup = latech.core.math.arrow.padded(item.markup)
+        lower = .Some(item)
+    }
+    let authored: Option<MathBox> = if p.font.glyph(c).is_some() {
+        font_stretch(mut p, c, c, at, .Horizontal, target, em)?
+    } else { .None }
+    let centered = if authored.is_some() {
+        let body = authored ?? MathBox {}
+        let center = body.height / 2.0
+        (body, center)
+    } else { arrow_glyph(mut p, c, at, target)? }
+    let shift = p.axis * em - centered.1
+    let body = centered.0
+    if body.width > 0.0 && body.width < target {
+        let scale = target / body.width
+        stretch(mut body, scale, 1.0, false)
+    }
+    let text = escape_xml(std.text.from_scalar(c))
+    let markup = "<mo stretchy=\"true\" minsize=\"3.0em\" lspace=\"0em\" rspace=\"0em\">$text</mo>"
+    let base = MathBox { width: body.width, markup }
+    place(mut base, move body, 0.0, shift)
+    Atom { value: scripts(move base, .Some(upper), move lower, true, em), class: .Rel }
+}
+
+priv fn arrow_glyph(mut p: Parser, c: u32, at: latech.core.source.Origin, target: f32) -> (MathBox, f32) fails { latech.core.source.CompileError } {
+    let base = match c {
+        0x21a0 | 0x21aa if p.font.glyph(c).is_none() => 0x2192
+        0x219e | 0x21a9 if p.font.glyph(c).is_none() => 0x2190
+        _ => c
+    }
+    let body = glyph(mut p, base, at, .Rel)?
+    if body.pieces.len() != 1 {
+        let center = (body.height - body.depth) / 2.0
+        return (body, center)
+    }
+    let b = bounds(mut p, body.pieces[0].glyph_id, at)?
+    let em = p.context.style.em()
+    let center = (b[3] + b[1]) * em / 2.0
+    if !(base is 0x2190 | 0x2192) { return (body, center) }
+    let right = base == 0x2192
+    let edge = 0.06 * em
+    let extra = if base != c { 0.22 * em } else { 0.0 }
+    let width = target.max((b[2] - b[0]) * em + 2.0 * edge + extra)
+    let tail = if right { edge + extra } else { width - edge - extra }
+    let x = if right { width - edge - b[2] * em } else { edge - b[0] * em }
+    body.pieces[0].x = x
+    let stem = x + (if right { b[0] } else { b[2] }) * em
+    let t = 0.05 * em
+    rule(p, mut body, tail.min(stem) - t * 0.25, center - t / 2.0, (stem - tail).abs() + t / 2.0, t)
+    body.width = width
+    if base != c {
+        body.text = std.text.from_scalar(c)
+        body.pieces[0].assembled = true
+        let other = body.pieces[0].clone()
+        if c is 0x21a0 | 0x219e { other.x += if right { -extra } else { extra } }
+        else {
+            let hook: u32 = if right { 0x2282 } else { 0x2283 }
+            let .Some(g) = p.font.glyph(hook) else { fail p.map.error(at, "missing arrow hook glyph") }
+            let bb = bounds(mut p, g.id, at)?
+            if bb[2] <= bb[0] || bb[3] <= bb[1] { fail p.map.error(at, "invalid arrow hook bounds") }
+            other.glyph_id = g.id
+            other.x_scale = 0.26 / (bb[2] - bb[0])
+            other.y_scale = 0.26 / (bb[3] - bb[1])
+            let tip = tail + (if right { t } else { -t })
+            other.x = tip - (if right { bb[2] } else { bb[0] }) * em * other.x_scale
+            other.y = center - t / 2.0 - bb[1] * em * other.y_scale
+            body.height = body.height.max(center + 0.26 * em)
+        }
+        body.pieces.push(other)
+    }
+    (body, center)
+}

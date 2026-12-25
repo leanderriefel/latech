@@ -1,0 +1,28 @@
+namespace latech.core.math.stretch
+
+test "assembly extenders interpolate overlap within the remaining part budget" {
+    let parts: Vec<latech.core.font_math.MathGlyphPart> = [
+        latech.core.font_math.MathGlyphPart { glyph_id: 6, start_connector_length: 0, end_connector_length: 36, full_advance: 600, is_extender: false }
+        latech.core.font_math.MathGlyphPart { glyph_id: 7, start_connector_length: 45, end_connector_length: 50, full_advance: 330, is_extender: true }
+    ]
+    let .Some(a) = assembly(parts.view_of(), 25, 1200, 3)? else { fail NotFound {} }
+    assert a.glyphs.len() == 3 && a.advance == 1200.0
+    assert a.glyphs[0] == (6, 0.0) && a.glyphs[2] == (7, 870.0)
+    assert (try assembly(parts.view_of(), 25, 1200, 2)) is .Err(_)
+    assert assembly(parts.view_of(), 45, 1200, 3)?.is_none()
+    assert required_design_units(1.2, 0.001) == .Some(1200)
+    assert required_design_units(std.f32.INFINITY, 0.001).is_none()
+}
+
+test "article layout can own an empty public math box" {
+    let value = latech.core.math.MathBox.new()
+    assert value.sources.is_empty() && value.pieces.is_empty() && value.rules.is_empty()
+    assert value.width == 0.0 && value.height == 0.0 && value.depth == 0.0
+}
+
+test "labeled arrows keep padding, upper and lower labels and a centered shaft" {
+    let output = latech.core.math_render.render_math("a\\xrightarrow[b]{cd}e", latech.core.math_render.MathOptions {})?
+    assert output.mathml.contains("<munderover><mo stretchy=\"true\" minsize=\"3.0em\" lspace=\"0em\" rspace=\"0em\">→</mo>")
+    assert output.mathml.split("<mpadded width=\"+0.6em\" lspace=\"0.3em\">").len() == 3
+    assert output.svg.contains("<rect ")
+}

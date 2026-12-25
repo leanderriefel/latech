@@ -26,6 +26,8 @@ pub struct MathBox {
     priv markup: str = ""
 }
 
+pub fn MathBox.new() -> MathBox { MathBox {} }
+
 priv fn run(mut value: MathBox, c: u32, origin: latech.core.source.Origin) {
     let start = value.text.len()
     value.text.push_scalar(c)
