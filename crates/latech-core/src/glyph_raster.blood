@@ -35,12 +35,16 @@ pub fn composite_alpha(mut row: [u8], alpha: [u8], color: [u8; 4]) requires row.
 @derive(Copy)
 priv struct Point { x: f32, y: f32 }
 @derive(Copy)
-priv struct Device { scale: f32, left: f32, top: f32 }
+priv struct Device { matrix: [f32; 6] }
 priv fn Device.apply(m: Device, p: latech.core.font_outline.GlyphPoint) -> Point {
-    Point { x: p.x * m.scale - m.left, y: m.top - p.y * m.scale }
+    let a = m.matrix
+    Point { x: p.x * a[0] + p.y * a[2] + a[4], y: p.x * a[1] + p.y * a[3] + a[5] }
 }
 priv fn mid(a: Point, b: Point) -> Point { Point { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 } }
 priv fn edge(mut edges: Vec<Edge>, a: Point, b: Point) fails { latech.core.font_outline.Error } {
+    if !(a.x.abs() <= 16777216.0 && b.x.abs() <= 16777216.0 && a.y.abs() <= 16777216.0 && b.y.abs() <= 16777216.0) {
+        fail latech.core.font_outline.Error { message: "invalid transformed glyph coordinate" }
+    }
     if a.y == b.y { return }
     if edges.len() >= MAX_EDGES { fail latech.core.font_outline.Error { message: "glyph raster edge limit exceeded" } }
     edges.push(Edge { x0: a.x, y0: a.y, x1: b.x, y1: b.y })
@@ -74,7 +78,9 @@ priv fn curve(mut edges: Vec<Edge>, a: Point, b: Point, c: Point, last: Option<P
 }
 
 @derive(Copy)
-priv struct Crossing { x: f32, turn: i32 }
+priv struct Crossing { x: f32, turn: i32, part: u64 }
+@derive(Copy)
+priv struct Event { start: f32, end: f32, index: u64, part: u64 }
 pub fn sort_work(len: u64) -> u64 {
     let cost = len
     let n = len
@@ -86,8 +92,37 @@ pub fn sort_work(len: u64) -> u64 {
     cost
 }
 
-// Cut each subrow at vertices as well. A thin curve can lie entirely between sample heights.
-priv fn fill(edges: [Edge], width: u64, height: u64, rows: u64, color: [u8; 4], mut budget: RasterBudget) -> Vec<u8> fails { latech.core.font_outline.Error } {
+pub fn fill(edges: [Edge], width: u64, height: u64, rows: u64, color: [u8; 4], mut budget: RasterBudget) -> Vec<u8> fails { latech.core.font_outline.Error } {
+    fill_union(edges, [edges.len()], width, height, rows, color, mut budget)?
+}
+
+// Each part has its own nonzero winding. A reflected or overlapping outline
+// must not cancel coverage of another part. End offsets are cumulative.
+pub fn fill_union(edges: [Edge], ends: [u64], width: u64, height: u64, rows: u64, color: [u8; 4], mut budget: RasterBudget) -> Vec<u8> fails { latech.core.font_outline.Error } {
+    if width > 16384 || height > 16384 || width * height > 16777216 || rows < 1 || rows > 16 || edges.len() > 2097152 || ends.len() > 2097152 {
+        fail latech.core.font_outline.Error { message: "invalid raster bounds or sampling limits" }
+    }
+    budget.charge(width * height + sort_work(edges.len()) + ends.len())?
+    let events = Vec.with_capacity<Event>(edges.len())
+    let begin: u64 = 0
+    for part in 0..ends.len() {
+        let end = ends[part]
+        if end < begin || end > edges.len() { fail latech.core.font_outline.Error { message: "invalid raster edge range" } }
+        for i in begin..end {
+            let e = edges[i]
+            if !(e.x0.abs() <= 16777216.0 && e.x1.abs() <= 16777216.0 && e.y0.abs() <= 16777216.0 && e.y1.abs() <= 16777216.0) {
+                fail latech.core.font_outline.Error { message: "raster edge outside coordinate range" }
+            }
+            if e.y0 == e.y1 { continue }
+            events.push(Event { start: std.num.min(e.y0, e.y1), end: std.num.max(e.y0, e.y1), index: i, part })
+        }
+        begin = end
+    }
+    if begin != edges.len() { fail latech.core.font_outline.Error { message: "unassigned raster edges" } }
+    events.sort_by { a, b => a.start.cmp(b.start) }
+    let active: Vec<Event> = []
+    let windings = Vec.filled<i32>(ends.len(), 0)
+    let cursor: u64 = 0
     let pixels = Vec.with_capacity<u8>(4 * width * height)
     let coverage = Vec.filled<f32>(width, 0.0)
     let cuts: Vec<f32> = []
@@ -96,11 +131,24 @@ priv fn fill(edges: [Edge], width: u64, height: u64, rows: u64, color: [u8; 4], 
         let low = row.to_f32()
         cuts.clear()
         for i in 1..=rows { cuts.push(low + i.to_f32() / rows.to_f32()) }
-        budget.charge(edges.len())?
-        for e in edges {
+        while cursor < events.len() && events[cursor].start < low + 1.0 {
+            active.push(events[cursor])
+            cursor += 1
+        }
+        budget.charge(active.len())?
+        let kept: u64 = 0
+        for i in 0..active.len() {
+            let event = active[i]
+            if event.end <= low { continue }
+            active[kept] = event
+            kept += 1
+            let e = edges[event.index]
             if e.y0 > low && e.y0 < low + 1.0 { cuts.push(e.y0) }
             if e.y1 > low && e.y1 < low + 1.0 { cuts.push(e.y1) }
         }
+        active.truncate(kept)
+        // A thin contour may lie entirely between sample heights.
+        budget.charge(sort_work(cuts.len()))?
         cuts.sort()
         let prev = low
         for high in cuts {
@@ -109,11 +157,12 @@ priv fn fill(edges: [Edge], width: u64, height: u64, rows: u64, color: [u8; 4], 
             let weight = (high - prev) * rows.to_f32()
             prev = high
             order.clear()
-            budget.charge(edges.len())?
-            for e in edges {
+            budget.charge(active.len())?
+            for event in active {
+                let e = edges[event.index]
                 if (y >= e.y0) == (y >= e.y1) { continue }
                 let x = e.x0 + (y - e.y0) * (e.x1 - e.x0) / (e.y1 - e.y0)
-                order.push(Crossing { x, turn: if e.y0 < e.y1 { 1 } else { -1 } })
+                order.push(Crossing { x, turn: if e.y0 < e.y1 { 1 } else { -1 }, part: event.part })
             }
             budget.charge(sort_work(order.len()))?
             order.sort_by { a, b => a.x.cmp(b.x) }
@@ -121,7 +170,9 @@ priv fn fill(edges: [Edge], width: u64, height: u64, rows: u64, color: [u8; 4], 
             let start: f32 = 0.0
             for crossing in order {
                 if winding == 0 { start = std.num.max(0.0, crossing.x) }
-                winding += crossing.turn
+                if windings[crossing.part] == 0 { winding += 1 }
+                windings[crossing.part] += crossing.turn
+                if windings[crossing.part] == 0 { winding -= 1 }
                 if winding != 0 { continue }
                 let end = std.num.min(crossing.x, width.to_f32())
                 if end <= start { continue }
@@ -139,7 +190,7 @@ priv fn fill(edges: [Edge], width: u64, height: u64, rows: u64, color: [u8; 4], 
             pixels.push(color[0])
             pixels.push(color[1])
             pixels.push(color[2])
-            pixels.push((value / rows.to_f32() * color[3].to_f32()).round().to_u8())
+            pixels.push((std.num.min(1.0, value / rows.to_f32()) * color[3].to_f32()).round().to_u8())
             value = 0.0
         }
     }
@@ -160,14 +211,28 @@ pub fn raster(g: latech.core.font_outline.GlyphOutline, units: u16, options: lat
     if width > 4096 || height > 4096 || width * height > 4194304 {
         fail latech.core.font_outline.Error { message: "glyph raster dimensions exceed the pixel limit" }
     }
-    let map = Device { scale, left, top }
     let budget = RasterBudget.new(64000000)
+    let edges: Vec<Edge> = []
+    let _ = append_edges(g, [scale, 0.0, 0.0, -scale, -left, top], mut edges, mut budget)?
+    let rgba = fill(edges, width, height, rows, options.color, mut budget)?
+    latech.core.font_outline.RasterGlyph { width: width.to_u32(), height: height.to_u32(), left: left.to_i32(), top: top.to_i32(), advance: g.advance_width * scale, rgba }
+}
+
+/// Append one outline using the SVG matrix convention [a, b, c, d, e, f].
+/// A failed append leaves the caller's edge list unchanged.
+pub fn append_edges(g: latech.core.font_outline.GlyphOutline, transform: [f32; 6], mut destination: Vec<Edge>, mut budget: RasterBudget) -> u64 fails { latech.core.font_outline.Error } {
+    for value in transform {
+        if !value.is_finite() { fail latech.core.font_outline.Error { message: "invalid glyph transform" } }
+    }
+    budget.charge(g.point_count())?
+    let map = Device { matrix: transform }
     let edges: Vec<Edge> = []
     let start = Point { x: 0.0, y: 0.0 }
     let current = start
     for op in g.segments() {
         match op {
             .Move(a) => {
+                edge(mut edges, current, start)?
                 start = map.apply(a)
                 current = start
             },
@@ -183,11 +248,17 @@ pub fn raster(g: latech.core.font_outline.GlyphOutline, units: u16, options: lat
                 current = map.apply(d)
                 curve(mut edges, map.apply(a), map.apply(b), map.apply(c), .Some(current), 0, mut budget)?
             },
-            .Close => edge(mut edges, current, start)?
+            .Close => {
+                edge(mut edges, current, start)?
+                current = start
+            }
         }
     }
-    let rgba = fill(edges, width, height, rows, options.color, mut budget)?
-    latech.core.font_outline.RasterGlyph { width: width.to_u32(), height: height.to_u32(), left: left.to_i32(), top: top.to_i32(), advance: g.advance_width * scale, rgba }
+    edge(mut edges, current, start)?
+    let n = edges.len()
+    if destination.len() + n > 2097152 { fail latech.core.font_outline.Error { message: "combined raster edge limit exceeded" } }
+    destination.append_move(move edges)
+    n
 }
 
 namespace latech.core.font

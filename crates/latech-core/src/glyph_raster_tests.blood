@@ -1,0 +1,26 @@
+namespace latech.core.glyph_raster
+
+test "shared affine edge budget and nonzero union preserve reflected overlaps" {
+    let path: Vec<latech.core.font_outline.CubicPathCommand> = [
+        .Move([0.0,0.0]), .Line([2.0,0.0]), .Line([2.0,1.0]), .Line([0.0,1.0]), .Close
+    ]
+    let g = latech.core.font_outline.GlyphOutline.from_cubic_commands(move path, 2.0)?
+    let budget = RasterBudget.new(100000)
+    let edges: Vec<Edge> = []
+    let transform: [f32;6] = [1.0,0.0,0.0,1.0,0.0,0.0]
+    assert append_edges(g, transform, mut edges, mut budget)? == 2
+    assert append_edges(g, [-1.0,0.0,0.0,1.0,3.0,0.0], mut edges, mut budget)? == 2
+    let color: [u8;4] = [11,33,55,200]
+    let rgba = fill_union(edges,[2,4],4,1,8,color,mut budget)?
+    assert rgba[3] == 200 && rgba[7] == 200 && rgba[11] == 200 && rgba[15] == 0
+    assert fill(edges,4,1,8,color,mut budget)?[7] == 0
+    assert budget.remaining < 100000
+    assert (try fill_union(edges,[4,2],4,1,8,color,mut budget)).is_err()
+    assert (try fill(edges,4,1,0,color,mut budget)).is_err()
+    let empty: Vec<Edge> = []
+    assert fill(empty,5000,1,1,color,mut budget)?.len() == 20000
+    budget.remaining = 1
+    assert (try append_edges(g, transform, mut edges, mut budget)).is_err()
+    assert edges.len() == 4
+    assert (try fill(edges,4,1,8,color,mut budget)).is_err()
+}
