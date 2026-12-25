@@ -97,6 +97,9 @@ pub fn execute_source<P: latech.core.project.InputProvider>(mut engine: latech.c
     pages.data = prepare_render_data(pages, engine) catch {
         error => fail latech.core.project.ProjectError { error, source_map: Box.new(engine.take_source_map()) }
     }
+    pages.settings.version = engine.fixed_pdf_version()
+    pages.settings.object_compression = engine.fixed_pdf_object_compression()
+    pages.settings.pk_resolution = engine.fixed_pdf_pk_resolution()
     pages.settings.final_compression = engine.pdf_stream_compression().level
     SourceExecution { pages, output_mode, map: engine.take_source_map(), diagnostics }
 }

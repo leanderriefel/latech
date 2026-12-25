@@ -10,6 +10,7 @@ pub struct Error {
 pub struct PdfSettings {
     pub version: Option<latech.core.pdf_version.PdfVersion> = .None
     pub object_compression: u8 = 0
+    pub pk_resolution: u16 = 72
     pub final_compression: i64 = 0
     pub trailer_id: Option<[u8; 16]> = .None
     pub suppress_id: bool = false

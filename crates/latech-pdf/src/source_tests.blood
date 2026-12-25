@@ -19,7 +19,7 @@ test "nested and repeated form references share local streams and forward resour
     verify_xref(bytes, 9)
     let doc = pdf.parse_doc(bytes)?
     assert pdf.collect_pages_strict(bytes, mut doc)?.len() == 2
-    assert bytes.find(0, bytes.len(), "1 0 0 1 77.9775883163 764.9084335840 cm\n/Fm7 Do") < bytes.len()
+    assert bytes.find(0, bytes.len(), "1 0 0 1 77.9775883163 72.0000042565 cm\n/Fm7 Do") < bytes.len()
     assert bytes.find(0, bytes.len(), "/BBox [0 0 5.9775840598 4.9813200498] /Matrix [1 0 0 1 0 0]") < bytes.len()
     assert bytes.find(0, bytes.len(), "/XObject << /Fm8 8 0 R >>") < bytes.len()
     assert bytes.find(0, bytes.len(), "/Fm8 Do\nQ\nq\n1 0 0 1 2.9887920299 0.0000000000 cm\n/Fm8 Do") < bytes.len()
@@ -141,4 +141,48 @@ test "ligature ownership and horizontal expansion survive separate absolute glyp
     assert data.find(0, data.len(), "/ActualText <FEFF0041> >> BDC") < data.len()
     job.pages.shipped[0].items[0] = .Glyph { font, character, x_sp, baseline_sp, size_sp, advance_sp, origin, expansion: -1000, components: .None }
     assert (try job.pages.render(.{})) is .Err(e) && e.message.contains("invalid horizontal font expansion")
+}
+
+test "first shipout fixes PDF header and object compression settings through the source writer" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfpageheight=11 true in \pdfpagewidth=8.5 true in \pdfminorversion=6 \pdfobjcompresslevel=2 \pdfcompresslevel=9 \pdfdecimaldigits=3 \pdfpkresolution=600 \pdfhorigin=1 true in \pdfvorigin=1 true in \shipout\hbox{\vrule width3pt height4pt}\pdfobjcompresslevel=0 \pdfpkresolution=800 \shipout\hbox{}\end"
+    let job = form_job(source)?
+    let settings = job.pages.settings()
+    assert settings.version == .Some(.V1_6) && settings.pk_resolution == 600
+    assert settings.object_compression == 2 && settings.final_compression == 9
+    let output = job.pages.paint(.{})?
+    let d = output.pdf.view_of()
+    assert d[..8].eq("%PDF-1.6")
+    assert d.find(0, d.len(), "/Type /ObjStm") < d.len()
+    assert d.find(0, d.len(), "/Type /XRef") < d.len()
+    assert d.find(0, d.len(), "/FlateDecode") < d.len()
+    let doc = pdf.parse_doc(d)?
+    assert pdf.collect_pages_strict(d, mut doc)?.len() == 2
+    assert (output.first_page_size_bp[0] - 612.0).abs() < 0.0001
+    assert (output.first_page_size_bp[1] - 792.0).abs() < 0.0001
+}
+
+test "shipped origins, automatic paper dimensions and precision are applied per page" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfdecimaldigits=3 \pdfhorigin=2pt \pdfvorigin=4pt \hoffset=1pt \voffset=2pt \shipout\hbox{\vrule width10pt height4pt depth1pt}\pdfpagewidth=100pt \pdfpageheight=200pt \pdfhorigin=1pt \pdfdecimaldigits=1 \shipout\hbox{\vrule width10pt height4pt depth1pt}\end"
+    let job = form_job(source)?
+    let result = job.pages.render(.{})?
+    let d = result.view_of()
+    assert d.find(0, d.len(), "/MediaBox [0 0 15.94 16.936]") < d.len()
+    assert d.find(0, d.len(), "2.989 5.978 9.963 4.981 re f") < d.len()
+    assert d.find(0, d.len(), "/MediaBox [0 0 99.626 199.253]") < d.len()
+    assert d.find(0, d.len(), "1.993 188.294 9.963 4.981 re f") < d.len()
+    let sized = job.pages.render(.{ page_width_sp: .Some(50 * 65536) })?
+    let data = sized.view_of()
+    assert data.find(0, data.len(), "/MediaBox [0 0 49.813 16.936]") < data.len()
+    assert data.find(0, data.len(), "/MediaBox [0 0 49.813 199.253]") < data.len()
+}
+
+test "source magnification scales shipped page geometry but leaves explicit host paper sizes fixed" {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \mag=1200 \pdfpagewidth=100pt \pdfpageheight=200pt \shipout\hbox{\vrule width10pt height4pt depth1pt}\end")?
+    let out = job.pages.paint(.{ page_width_sp: .Some(80 * 65536) })?
+    assert (out.first_page_size_bp[0] - 79.7011207970).abs() < 0.000001
+    assert (out.first_page_size_bp[1] - 239.1033623910).abs() < 0.000001
+    let d = out.pdf.view_of()
+    assert d.find(0, d.len(), "11.9551681196 5.9775840598 re f") < d.len()
+    let g = Geometry.new([100.0, 100.0], [0, 0], 1200, .Some(1))?
+    assert g.font_size(g.length(10 * 65536)) == "9.9626"
 }

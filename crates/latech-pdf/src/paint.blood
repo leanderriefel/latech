@@ -148,7 +148,7 @@ priv fn paint_glyph(face: PaintedFace, mut output: std.bytes.Bytes, g: Geometry,
     }
     // Absolute placement preserves every kern and expanded advance already
     // resolved by TeX, including glyphs sharing a baseline in different faces.
-    output.push_str("BT /F${face.id} ${g.coordinate(size)} Tf $scale 0 0 1 ${g.coordinate(xy[0])} ${g.coordinate(xy[1])} Tm <")
+    output.push_str("BT /F${face.id} ${g.font_size(size)} Tf $scale 0 0 1 ${g.coordinate(xy[0])} ${g.coordinate(xy[1])} Tm <")
     if face.simple { output.push_hex(code.to_u64(), 2, .Upper) }
     else { hex_u16(mut output, code) }
     output.push_str("> Tj ET\n")

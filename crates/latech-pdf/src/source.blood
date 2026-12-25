@@ -101,6 +101,12 @@ pub fn Geometry.coordinate(g: Geometry, value: f64) -> str {
     std.text.fmt_f64_fixed_ties_even(value, 10)
 }
 
+// pdfTeX retains four decimals for font sizes even at coarser page precision.
+pub fn Geometry.font_size(g: Geometry, value: f64) -> str {
+    if g.digits.is_some() { return from_sp(value / g.sp_to_bp, 4) }
+    std.text.fmt_f64_fixed_ties_even(value, 10)
+}
+
 pub fn Geometry.paper(g: Geometry, value: f64) -> str {
     if g.digits is .Some(digits) { return from_sp((value * 1000.0 / SP_TO_BP).round() / 1000.0, digits) }
     std.text.fmt_f64_fixed_ties_even(value, 10)
@@ -193,6 +199,7 @@ pub fn SourcePdfPages.new(move pages: Vec<latech.core.tex.ShippedPage>) -> Sourc
     SourcePdfPages { shipped: move pages }
 }
 
+pub fn SourcePdfPages.settings(doc: SourcePdfPages) -> PdfSettings { doc.settings }
 pub fn SourcePdfPages.pages(doc: SourcePdfPages) -> [latech.core.tex.ShippedPage] { doc.shipped.view_of() }
 pub fn SourcePdfPages.display_list(doc: SourcePdfPages, index: u64) -> [latech.core.tex.ShippedItem] {
     doc.shipped[index].display_list()
@@ -348,8 +355,8 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
     let sizes: Vec<Geometry> = []
     for i in 0..pages.len() {
         let page: view latech.core.tex.ShippedPage = pages[i]
-        let geometry = Geometry.for_page(options, .None, [page.width_sp, page.height_sp, page.depth_sp],
-            [.None; 2], [page.hoffset_sp, page.voffset_sp], 1000, .None) catch {
+        let geometry = Geometry.for_page(options, page.pdf_page_dimensions_sp, [page.width_sp, page.height_sp, page.depth_sp],
+            page.pdf_origins_sp, [page.hoffset_sp, page.voffset_sp], page.magnification, page.pdf_precision) catch {
             e => fail Error { message: "source PDF page ${i + 1}: ${e.message}" }
         }
         sizes.push(geometry)
