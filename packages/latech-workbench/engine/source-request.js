@@ -1,3 +1,5 @@
+export const MAX_PROJECT_BYTES = 1_048_576;
+export const REFERENCE_BATCH = 64;
 export const MAX_SOURCE_BYTES = 64 * 1024 * 1024;
 export const MAX_RETAINED_FORMAT_BYTES = 96 * 1024 * 1024;
 

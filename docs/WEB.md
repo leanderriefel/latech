@@ -18,6 +18,13 @@ node scripts/web.mjs serve
   MathML rendering. The synchronous TypeScript renderer supports a subset of
   TeX math. [Open Fast Math](http://127.0.0.1:4173/fast/).
 
+Workbench checks a file as soon as you open it. After typing, it waits 260 ms
+for another edit before checking. These checks use a separate worker, so you
+can review diagnostics while a PDF builds. When a reference is unresolved,
+Workbench follows literal `\input` and `\include` paths from the root and
+checks labels in the included files. Dynamic paths and ambiguous matches
+still need a full build.
+
 Project checks in Chrome 158, Firefox 155 and Windows Playwright WebKit 26
 covered format initialization, saved bundles and repeat PDF builds.
 Firefox and WebKit produced identical downloaded PDFs for eight project

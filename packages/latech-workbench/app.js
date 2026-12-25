@@ -1,9 +1,10 @@
+import {MAX_PROJECT_BYTES, REFERENCE_BATCH} from "./engine/source-request.js";
 import {attachEditor} from "./ui/editor.js";
 import {icon, installIcons} from "./ui/icons.js";
 import {updateBuild, updatePreview, updateProblems} from "./ui/panels.js";
 import {
-  canonicalPath, checkPathAvailable, examples, fileName, fileTree, forgetFolder, includedPath, openProject,
-  readProjectFolder, referenceSummary, savedFolders, saveProject, sourceExtensions,
+  canonicalPath, examples, fileName, fileTree, forgetFolder, includedPath, openProject,
+  projectPaths, readProjectFolder, savedFolders, saveProject, sourceExtensions,
 } from "./ui/project.js";
 import {
   forgetBundle, nextSourceJournal, readSourceBundle, reopenBundle, saveBundle, savedBundles, sourceJob, sourcePassMode,
@@ -35,8 +36,9 @@ try {
 const collapsedFolders = new Set();
 const treeButtons = new Map();
 const referenceSummaries = new Map();
-let workerModule;
+const workerModule = import("./engine/client.js");
 let engine;
+let analyzer;
 let backend;
 let sourceCapability = "checking";
 let sourceBundle;
@@ -64,7 +66,7 @@ let deletingPath = null;
 
 const editor = attachEditor(source => {
   project.files.set(project.active, source);
-  sourceChanged();
+  sourceChanged(260);
 });
 
 function status(message, error = false) {
@@ -84,7 +86,6 @@ function setEngineState(value) {
 }
 
 async function getEngine() {
-  workerModule ??= import("./engine/client.js");
   const {createEngineClient} = await workerModule;
   return engine ??= createEngineClient();
 }
@@ -413,34 +414,57 @@ function renderProblems() {
   updateProblems(diagnostics, project, jumpTo, analysis.pending, analysis.error);
 }
 
-async function editorDiagnostics(result, id) {
-  const {diagnostics, symbols} = result;
-  if (!diagnostics.some(item => item.code === "L0011")) return diagnostics;
-  const paths = new Set([project.root]);
+async function editorDiagnostics({path: active, diagnostics, references, summary}, id) {
+  if (!references) return diagnostics;
+  const {files, root} = project;
+  referenceSummaries.set(active, {...summary, source: files.get(active)});
+  const paths = new Set([root]);
   const labels = new Set();
-  for (const path of paths) {
-    const source = project.files.get(path);
-    let summary = referenceSummaries.get(path);
-    if (summary?.source !== source) {
-      const file = path === project.active ? result : await request("analyze", {source, path, includeNodes: false}).catch(() => null);
-      if (id !== analysisRequest) return diagnostics;
-      if (!file) continue;
-      summary = referenceSummary(source, file);
-      referenceSummaries.set(path, summary);
+  const queue = [root];
+  for (let start = 0; start < queue.length;) {
+    // Limit both the number of small files and the size of the strings cloned
+    // in one message. The worker applies the exact UTF-8 limit per file.
+    const pending = new Map();
+    let remaining = MAX_PROJECT_BYTES;
+    let end = start;
+    while (end < queue.length && pending.size < REFERENCE_BATCH) {
+      const path = queue[end];
+      const source = files.get(path);
+      const size = path.length + source.length;
+      if (size <= MAX_PROJECT_BYTES && referenceSummaries.get(path)?.source !== source) {
+        if (size > remaining) break;
+        remaining -= size;
+        pending.set(path, source);
+      }
+      end++;
     }
-    for (const name of summary.labels) labels.add(name);
-    for (const input of summary.inputs) {
-      const child = includedPath(project.files, path, input);
-      if (child) paths.add(child);
+    if (pending.size) {
+      const {summaries} = await analyzer.request("references", {files: Object.fromEntries(pending)});
+      if (id !== analysisRequest) return diagnostics;
+      for (const [path, value] of Object.entries(summaries)) {
+        referenceSummaries.set(path, {...value, source: pending.get(path)});
+      }
+    }
+    while (start < end) {
+      const path = queue[start++];
+      const file = referenceSummaries.get(path);
+      if (!file || file.source !== files.get(path)) continue;
+      for (const name of file.labels) labels.add(name);
+      for (const input of file.inputs) {
+        const child = includedPath(files, path, input);
+        if (child && !paths.has(child)) {
+          paths.add(child);
+          queue.push(child);
+        }
+      }
     }
   }
-  if (!paths.has(project.active)) return diagnostics;
-  const resolved = new Set(symbols.filter(item => item.kind === "LabelReference" && labels.has(item.name))
-    .map(item => item.span.start));
+  if (!paths.has(active)) return diagnostics;
+  const resolved = new Set(references.filter(item => labels.has(item.name)).map(item => item.start));
   return diagnostics.filter(item => item.code !== "L0011" || !resolved.has(item.span.start));
 }
 
-function scheduleAnalysis() {
+function scheduleAnalysis(delay = 0) {
   const id = ++analysisRequest;
   const current = project;
   const path = project.active;
@@ -448,25 +472,27 @@ function scheduleAnalysis() {
   analysis = {diagnostics: [], pending: true, error: false};
   renderProblems();
   clearTimeout(analysisTimer);
-  analysisTimer = setTimeout(async () => {
+  async function check() {
     try {
-      const result = await request("analyze", {source, path, includeNodes: false});
+      const {createEngineClient} = await workerModule;
+      analyzer ??= createEngineClient();
+      const result = await analyzer.request("diagnose", {source, path});
       if (analysisRequest !== id || project !== current) return;
       const diagnostics = await editorDiagnostics(result, id);
       if (analysisRequest !== id || project !== current) return;
-      setEngineState(result.backend);
       analysis = {
         diagnostics: diagnostics.map(item => ({...item, path: item.path ?? path, kind: "Editor"})),
         pending: false,
         error: false,
       };
-    } catch (error) {
+    } catch {
       if (analysisRequest !== id || project !== current) return;
-      setEngineState(error.backend);
       analysis = {diagnostics: [], pending: false, error: true};
     }
     renderProblems();
-  }, 260);
+  }
+  if (delay) analysisTimer = setTimeout(check, delay);
+  else void check();
 }
 
 function renderBuild() {
@@ -489,11 +515,11 @@ function renderBuild() {
   renderSourceProfile();
 }
 
-function sourceChanged() {
+function sourceChanged(delay = 0) {
   revision++;
   compilerDiagnostics = [];
   saveSoon();
-  scheduleAnalysis();
+  scheduleAnalysis(delay);
   renderBuild();
   if (build?.status !== "working") status(sourceProfileIssue()?.text ?? "Source changed. Compile to update the PDF.");
 }
@@ -834,8 +860,8 @@ function addOrRename(event) {
   let path;
   try {
     path = canonicalPath(filePath.value);
-    checkPathAvailable(project.files, path, renamingPath);
-    checkPathAvailable(project.figures, path);
+    const others = Array.from(project.files.keys()).filter(existing => existing !== renamingPath);
+    projectPaths(others, project.figures.keys()).add(path);
   } catch (error) {
     byId("file-form-error").textContent = error.message;
     filePath.focus();
@@ -919,10 +945,10 @@ async function importFiles(input, folder) {
     }));
     if (project !== current) return;
     const files = new Map(project.files);
+    const paths = projectPaths(files.keys(), project.figures.keys());
     for (const [path, content] of imported) {
       try {
-        checkPathAvailable(files, path);
-        checkPathAvailable(project.figures, path);
+        paths.add(path);
       } catch (error) {
         throw new Error(path + ". " + error.message);
       }
@@ -1035,6 +1061,7 @@ window.addEventListener("pagehide", event => {
   if (!event.persisted) {
     if (pdf) URL.revokeObjectURL(pdf.url);
     engine?.dispose();
+    analyzer?.dispose();
   }
 });
 

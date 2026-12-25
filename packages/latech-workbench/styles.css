@@ -358,8 +358,7 @@ kbd { font: 11px var(--mono); }
   caret-color: var(--ink);
 }
 #source::selection { color: transparent; background: #8db4a073; }
-.source-block { display: block; height: calc(var(--lines) * var(--line-height)); content-visibility: hidden; }
-.source-block-visible { content-visibility: visible; }
+.source-row { display: block; height: var(--line-height); }
 .tok-command { color: #4d3e86; }
 .tok-directive { color: #335e82; }
 .tok-comment { color: #697961; }
@@ -537,6 +536,11 @@ dialog::backdrop { background: #28332d5c; }
 #bundle-feedback { flex: 1; }
 #bundle-feedback[data-tone="error"] { color: var(--red); }
 
+/* The desktop grid sizes these areas, so a change inside one leaves the layout of the others alone. */
+@media (min-width: 851px) {
+  .workspace { grid-template-rows: minmax(0, 1fr); }
+  .file-tree, .source-pane, .editor, .output-body, .pdf-pane { contain: size layout; }
+}
 @media (max-width: 1060px) {
   .app-header-inner, .app-shell { width: calc(100% - 38px); }
   .workspace { grid-template-columns: minmax(160px, 182px) minmax(320px, 1.1fr) minmax(274px, 1fr); }

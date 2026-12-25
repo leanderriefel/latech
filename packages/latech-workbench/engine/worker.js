@@ -1,6 +1,5 @@
-import { checkSourceCapture, checkSourceFormat, checkSourcePayload, isRecord, RequestError } from "./source-request.js";
+import { MAX_PROJECT_BYTES, REFERENCE_BATCH, checkSourceCapture, checkSourceFormat, checkSourcePayload, isRecord, RequestError } from "./source-request.js";
 
-const MAX_PROJECT_BYTES = 1_048_576;
 const MAX_FILES = 1024;
 const encoder = new TextEncoder();
 const ready = { id: "latech-wasm", label: "Latech WASM", state: "ready" };
@@ -72,6 +71,16 @@ function readJob(message) {
     throw new RequestError("request", "Every engine request needs a numeric or string id");
   }
   if (message.type === "probe") return { type: message.type };
+  if (message.type === "references") {
+    const { files } = message;
+    if (!isRecord(files) || Object.keys(files).length > REFERENCE_BATCH) {
+      throw new RequestError("request", `Reference checks accept up to ${REFERENCE_BATCH} files`);
+    }
+    for (const text of Object.values(files)) {
+      if (typeof text !== "string") throw new RequestError("request", "Project files must contain text");
+    }
+    return { type: message.type, files };
+  }
   if (message.type === "make-source-format") {
     const request = message.request;
     checkSourceCapture(request);
@@ -105,7 +114,7 @@ function readJob(message) {
     return { type: message.type, path, request };
   }
   const { type, source, path = "main.tex", files, displayMode, includeNodes } = message;
-  if (!["analyze", "compile", "math"].includes(type)) {
+  if (!["analyze", "diagnose", "compile", "math"].includes(type)) {
     throw new RequestError("request", "Unknown engine request type");
   }
   if (typeof source !== "string") {
@@ -147,6 +156,27 @@ function warnings(sourceMap, path) {
 
 function supportsSourcePdf(engine) {
   return engine.supportsSourcePdf === true && typeof engine.compileSourcePdf === "function";
+}
+
+function referenceSummary(source, symbols) {
+  const labels = [];
+  const inputs = [];
+  let lines;
+  for (const symbol of symbols) {
+    const scope = symbol.scopeKind;
+    if (scope !== "Document" && scope !== "Environment") continue;
+    if (symbol.kind === "MacroReference" && /^\\(?:if\w*|includeonly|endinput)$/.test(symbol.name)) {
+      return {labels: [], inputs: []};
+    }
+    if (symbol.kind === "LabelDefinition" && !symbol.name.includes("\\")) labels.push(symbol.name);
+    if (symbol.kind !== "MacroReference" || !symbol.range || symbol.target !== null ||
+        (symbol.name !== "\\input" && symbol.name !== "\\include")) continue;
+    lines ??= source.split(/\r\n?|\n/);
+    const {line, character} = symbol.range.end;
+    const match = /^\s*\{([a-zA-Z0-9._/-]+)\}/.exec(lines[line]?.slice(character));
+    if (match) inputs.push(match[1].replace(/^\.\//, ""));
+  }
+  return {labels, inputs};
 }
 
 async function runJob(loaded, { type, source, path, files, displayMode, includeNodes, request, format, formatId }) {
@@ -231,6 +261,28 @@ async function runJob(loaded, { type, source, path, files, displayMode, includeN
       profile: { mode: "source-format", formatPath, backend: request.backend ?? "native" },
     };
   }
+  if (type === "references") {
+    const summaries = Object.create(null);
+    for (const [name, text] of Object.entries(files)) {
+      try {
+        remainingBytes(text, checkPath(name, MAX_PROJECT_BYTES));
+        const { symbols } = engine.analyze(text, { includeNodes: false });
+        summaries[name] = referenceSummary(text, symbols);
+      } catch (error) {
+        if (!(error instanceof loaded.ParseError || error instanceof RequestError)) throw error;
+      }
+    }
+    return { summaries, backend: ready };
+  }
+  if (type === "diagnose") {
+    const result = engine.analyze(source, { includeNodes: false });
+    const diagnostics = result.diagnostics.map((item) => ({ ...item, path }));
+    if (!diagnostics.some((item) => item.code === "L0011")) return { path, diagnostics, backend: ready };
+    const { symbols } = result;
+    const references = symbols.filter((item) => item.kind === "LabelReference")
+      .map((item) => ({ name: item.name, start: item.span.start }));
+    return { path, diagnostics, references, summary: referenceSummary(source, symbols), backend: ready };
+  }
   if (type === "analyze") {
     const { nodes, ...result } = engine.analyze(source, { includeNodes });
     const diagnostics = result.diagnostics.map((diagnostic) => ({ ...diagnostic, path }));
@@ -256,7 +308,8 @@ async function respond(message) {
     return;
   }
 
-  let module = job.type === "analyze" && !analysisModule.failed ? analysisModule : engineModule;
+  const analysis = ["analyze", "diagnose", "references"].includes(job.type);
+  let module = analysis && !analysisModule.failed ? analysisModule : engineModule;
   let loaded;
   try {
     loaded = await loadModule(module).catch((error) => {
