@@ -1,0 +1,411 @@
+namespace latech.scripts.inspect_dvi
+
+@derive(cli.Command)
+priv struct Args {
+    @cli.Command(positional: true)
+    actual: str
+    @cli.Command(positional: true)
+    reference: str
+    tfm_root: str
+}
+
+@derive(Show)
+priv struct Invalid { message: str }
+@derive(Eq, Ord)
+priv struct Font { checksum: u64, size: u64, design: u64, name: str }
+priv struct Face { font: Font, widths: Map<u64, i64> }
+@derive(Copy)
+priv struct Registers { h: i64 = 0, v: i64 = 0, w: i64 = 0, x: i64 = 0, y: i64 = 0, z: i64 = 0 }
+
+@derive(Eq)
+priv enum Paint {
+    Glyph { font: str, size: u64, code: u64, advance: i64 }
+    Rule { width: i64, height: i64 }
+    Special(str)
+}
+@derive(Eq)
+priv struct Operation { x: i64, y: i64, paint: Paint }
+priv struct Page { counts: Vec<i64>, ops: Vec<Operation> }
+priv struct Document { mag: u64, height: u64, width: u64, fonts: Vec<Font>, pages: Vec<Page> }
+
+priv fn number(mut r: std.bytes.Reader, n: u64) -> u64 fails { Invalid } {
+    let .Some(raw) = r.take(n) else {
+        fail Invalid { message: "truncated DVI at byte ${r.pos()}, requested $n" }
+    }
+    let value: u64 = 0
+    for b in raw { value = value * 256 + b.to_u64() }
+    value
+}
+
+priv fn signed(mut r: std.bytes.Reader, n: u64) -> i64 fails { Invalid } {
+    let value = number(mut r, n)?.to_i64()
+    let modulus: i64 = (1 << (8 * n)).to_i64()
+    if value >= modulus / 2 { value - modulus } else { value }
+}
+
+priv fn definition(mut r: std.bytes.Reader, op: u64) -> (u64, Font) fails { Invalid } {
+    let id = number(mut r, op - 242)?
+    let checksum = number(mut r, 4)?
+    let size = number(mut r, 4)?
+    let design = number(mut r, 4)?
+    if number(mut r, 1)? != 0 {
+        fail Invalid { message: "DVI font directory names require an explicit resolver" }
+    }
+    let length = number(mut r, 1)?
+    let .Some(raw) = r.take(length) else { fail Invalid { message: "truncated DVI font name" } }
+    if !raw.is_ascii() { fail Invalid { message: "non-ASCII DVI font name" } }
+    let name = std.text.from_utf8_slice(raw) ?? ""
+    if name.is_empty() || name.contains("/") || name.contains("\\") || name.contains(":") ||
+        name.contains("\0") || name == "." || name == ".." || size == 0 || size >= 134217728 {
+        fail Invalid { message: "unsupported DVI font name/size: '$name', $size" }
+    }
+    (id, Font { checksum, size, design, name })
+}
+
+priv fn advances(font: Font, data: [u8]) -> Map<u64, i64> fails { Invalid } {
+    let name = font.name
+    if data.len() < 24 { fail Invalid { message: "truncated TFM: $name" } }
+    let lf = data.load_u16_be(0).to_u64()
+    let lh = data.load_u16_be(2).to_u64()
+    let bc = data.load_u16_be(4).to_u64()
+    let ec = data.load_u16_be(6).to_u64()
+    let nw = data.load_u16_be(8).to_u64()
+    if lh < 2 || ec > 255 || bc > ec + 1 || nw == 0 || nw > 256 {
+        fail Invalid { message: "invalid TFM table bounds: $name" }
+    }
+    let info = (6 + lh) * 4
+    let start = info + (ec + 1 - bc) * 4
+    let words = start / 4
+    for i in 4..12 { words += data.load_u16_be(i * 2).to_u64() }
+    if lf * 4 != data.len() || lf != words { fail Invalid { message: "inconsistent TFM lengths: $name" } }
+    let check = data.load_u32_be(24).to_u64()
+    if (font.checksum != 0 && check != 0 && font.checksum != check) ||
+        font.design != data.load_u32_be(28).to_u64() / 16 {
+        fail Invalid { message: "DVI and TFM font metadata disagree: $name" }
+    }
+    let reduced = font.size.to_i64()
+    let alpha: i64 = 16
+    while reduced >= 8388608 {
+        reduced /= 2
+        alpha *= 2
+    }
+    let widths: Vec<i64> = []
+    for i in 0..nw {
+        let at = start + i * 4
+        let sign = data[at]
+        if sign != 0 && sign != 255 { fail Invalid { message: "invalid TFM width: $name" } }
+        let fraction = (data[at + 3].to_i64() * reduced / 256 + data[at + 2].to_i64() * reduced) / 256
+        let width = (fraction + data[at + 1].to_i64() * reduced) / (256 / alpha)
+        widths.push(if sign == 255 { width - reduced * alpha } else { width })
+    }
+    let result: Map<u64, i64> = []
+    for code in bc..(ec + 1) {
+        let index = data[info + (code - bc) * 4].to_u64()
+        if index >= nw { fail Invalid { message: "invalid TFM character width index: $name, $code" } }
+        if index != 0 { result.insert(code, widths[index]) }
+    }
+    result
+}
+
+priv fn units(mut r: std.bytes.Reader) -> u64 fails { Invalid } {
+    let num = number(mut r, 4)?
+    let den = number(mut r, 4)?
+    let mag = number(mut r, 4)?
+    if num != 25400000 || den != 473628672 || mag == 0 || mag > 32768 {
+        fail Invalid { message: "unsupported DVI units/magnification: ($num, $den, $mag)" }
+    }
+    mag
+}
+
+priv fn decode(data: [u8], root: str) -> Document needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    let r = std.bytes.Reader.new(data)
+    if number(mut r, 1)? != 247 || number(mut r, 1)? != 2 {
+        fail Invalid { message: "expected a classic DVI version-2 preamble" }
+    }
+    let mag = units(mut r)?
+    let comment = number(mut r, 1)?
+    if r.skip(comment) is .None { fail Invalid { message: "truncated DVI comment" } }
+    let body = r.pos()
+    let end = data.len()
+    while end != 0 && data[end - 1] == 223 { end -= 1 }
+    if data.len() % 4 != 0 || data.len() - end < 4 || end < 6 || data[end - 1] != 2 {
+        fail Invalid { message: "invalid DVI trailer" }
+    }
+    if data[end - 6] != 249 { fail Invalid { message: "missing DVI post_post" } }
+    let post = data.load_u32_be(end - 5).to_u64()
+    if post < body || post >= end - 6 || r.seek(post) is .None {
+        fail Invalid { message: "invalid DVI postamble pointer" }
+    }
+    if number(mut r, 1)? != 248 { fail Invalid { message: "missing DVI postamble" } }
+    let final_bop = signed(mut r, 4)?
+    if units(mut r)? != mag { fail Invalid { message: "DVI preamble/postamble units differ" } }
+    let height = number(mut r, 4)?
+    let width = number(mut r, 4)?
+    let depth = number(mut r, 2)?
+    let page_count = number(mut r, 2)?
+    let faces: Map<u64, Face> = []
+    let fonts: Vec<Font> = []
+    while r.pos() < end - 6 {
+        let op = number(mut r, 1)?
+        if op == 138 { continue }
+        if op < 243 || op > 246 { fail Invalid { message: "unsupported DVI postamble opcode: $op" } }
+        let (id, font) = definition(mut r, op)?
+        if faces.contains(id) { fail Invalid { message: "duplicate DVI font definition: $id" } }
+        if faces.len() >= 4096 { fail Invalid { message: "too many DVI fonts" } }
+        let tfm = std.sys.Fs.read_regular_bounded(std.path.join(root, "${font.name}.tfm"), 262140)?
+        let widths = advances(font, tfm)?
+        fonts.push(font.clone())
+        faces.insert(id, Face { font, widths })
+    }
+    if r.pos() != end - 6 { fail Invalid { message: "DVI postamble overlaps trailer" } }
+    fonts.sort()
+    let pages = decode_body(data[0..post], body, faces, depth, final_bop, page_count)?
+    Document { mag, height, width, fonts, pages }
+}
+
+priv fn decode_body(data: [u8], start: u64, faces: Map<u64, Face>, depth: u64, final_bop: i64,
+                    page_count: u64) -> Vec<Page> fails { Invalid } {
+    let r = std.bytes.Reader.new(data)
+    let _ = r.seek(start)
+    let declared: Set<u64> = []
+    let pages: Vec<Page> = []
+    let stack: Vec<Registers> = []
+    let regs = Registers {}
+    let selected: Option<u64> = .None
+    let previous: i64 = -1
+    let opened = false
+    let painted: u64 = 0
+    while !r.is_empty() {
+        let offset = r.pos()
+        let op = number(mut r, 1)?
+        if op == 138 { continue }
+        if op >= 243 && op <= 246 {
+            let (id, font) = definition(mut r, op)?
+            if !declared.insert(id) { fail Invalid { message: "duplicate DVI body font definition: $id" } }
+            if !(faces.get_view(id) is .Some(face) && face.font == font) {
+                fail Invalid { message: "DVI body/postamble font mismatch: $id" }
+            }
+            continue
+        }
+        if op == 139 {
+            if opened { fail Invalid { message: "nested DVI bop" } }
+            if pages.len() >= page_count { fail Invalid { message: "DVI page/postamble mismatch" } }
+            let counts: Vec<i64> = []
+            for _ in 0..10 { counts.push(signed(mut r, 4)?) }
+            if signed(mut r, 4)? != previous { fail Invalid { message: "invalid DVI page back-pointer" } }
+            previous = offset.to_i64()
+            regs = Registers {}
+            selected = .None
+            opened = true
+            pages.push(Page { counts, ops: [] })
+            continue
+        }
+        if !opened { fail Invalid { message: "DVI page operation outside bop/eop: $op" } }
+        let x = regs.h
+        let y = regs.v
+        let paint: Paint = match op {
+            132 | 137 => {
+                let height = signed(mut r, 4)?
+                let width = signed(mut r, 4)?
+                if op == 132 { regs.h += width }
+                if height <= 0 || width <= 0 { continue }
+                .Rule { width, height }
+            }
+            n if n <= 136 => {
+                let code = if op < 128 { op } else { number(mut r, op - (if op < 132 { 127 } else { 132 }))? }
+                let .Some(id) = selected else { fail Invalid { message: "DVI character without a selected font" } }
+                let .Some(face) = faces.get_view(id) else { fail Invalid { message: "undefined DVI font: $id" } }
+                let .Some(advance) = face.widths.lookup(code) else {
+                    fail Invalid { message: "unresolved reference character: ${face.font.name}, $code" }
+                }
+                if op < 132 { regs.h += advance }
+                .Glyph { font: face.font.name.clone(), size: face.font.size, code, advance }
+            }
+            140 => {
+                if !stack.is_empty() { fail Invalid { message: "nonempty DVI stack at eop" } }
+                opened = false
+                continue
+            }
+            141 => {
+                if stack.len() >= depth { fail Invalid { message: "DVI exceeds declared stack depth" } }
+                stack.push(regs)
+                continue
+            }
+            142 => {
+                regs = stack.pop() catch { NotFound {} => fail Invalid { message: "DVI stack underflow" } }
+                continue
+            }
+            n if n <= 170 => {
+                if op <= 146 { regs.h += signed(mut r, op - 142)? }
+                else if op <= 151 {
+                    if op > 147 { regs.w = signed(mut r, op - 147)? }
+                    regs.h += regs.w
+                } else if op <= 156 {
+                    if op > 152 { regs.x = signed(mut r, op - 152)? }
+                    regs.h += regs.x
+                } else if op <= 160 { regs.v += signed(mut r, op - 156)? }
+                else if op <= 165 {
+                    if op > 161 { regs.y = signed(mut r, op - 161)? }
+                    regs.v += regs.y
+                } else {
+                    if op > 166 { regs.z = signed(mut r, op - 166)? }
+                    regs.v += regs.z
+                }
+                continue
+            }
+            n if n <= 238 => {
+                let id = if op <= 234 { op - 171 } else { number(mut r, op - 234)? }
+                if !declared.contains(id) { fail Invalid { message: "undefined DVI font: $id" } }
+                selected = .Some(id)
+                continue
+            }
+            n if n <= 242 => {
+                let length = number(mut r, op - 238)?
+                let .Some(raw) = r.take(length) else { fail Invalid { message: "truncated DVI special" } }
+                .Special(std.enc.hex_str(raw))
+            }
+            _ => fail Invalid { message: "unsupported DVI opcode $op at byte $offset" }
+        }
+        if painted >= 2_000_000 { fail Invalid { message: "too many DVI operations" } }
+        let index = pages.len() - 1
+        pages[index].ops.push(Operation { x, y, paint })
+        painted += 1
+    }
+    if opened || previous != final_bop || pages.len() != page_count {
+        fail Invalid { message: "DVI page/postamble mismatch" }
+    }
+    if declared.len() != faces.len() {
+        fail Invalid { message: "DVI body and postamble have different font sets" }
+    }
+    pages
+}
+
+priv fn kind(paint: Paint) -> str {
+    match paint { .Glyph { .. } => "glyph", .Rule { .. } => "rule", .Special(_) => "special" }
+}
+
+priv fn write_op(mut out: std.json.Writer, item: Operation) {
+    out.begin_object()
+    out.field_str("kind", kind(item.paint))
+    out.field_i64("x_sp", item.x)
+    out.field_i64("y_sp", item.y)
+    match item.paint {
+        .Glyph { font, size, code, advance } => {
+            out.field_str("font", font)
+            out.field_u64("size_sp", size)
+            out.field_u64("code", code)
+            out.field_i64("advance_sp", advance)
+        }
+        .Rule { width, height } => {
+            out.field_i64("width_sp", width)
+            out.field_i64("height_sp", height)
+        }
+        .Special(payload) => out.field_str("payload", payload)
+    }
+    out.end_object()
+}
+
+priv fn write_fonts(mut out: std.json.Writer, fonts: Vec<Font>) {
+    out.begin_array()
+    for f in fonts {
+        out.begin_array()
+        out.u64(f.checksum)
+        out.u64(f.size)
+        out.u64(f.design)
+        out.str(f.name)
+        out.end_array()
+    }
+    out.end_array()
+}
+
+priv fn difference<T: std.Json>(mut out: std.json.Writer, field: str, a: T, b: T) -> bool {
+    out.field_str("field", field)
+    out.field("actual", a)
+    out.field("reference", b)
+    true
+}
+
+priv fn first_difference(mut out: std.json.Writer, a: Document, b: Document) -> bool {
+    if a.mag != b.mag { return difference(mut out, "magnification", a.mag, b.mag) }
+    if a.height != b.height { return difference(mut out, "max_height_depth_sp", a.height, b.height) }
+    if a.width != b.width { return difference(mut out, "max_width_sp", a.width, b.width) }
+    if a.fonts != b.fonts {
+        out.field_str("field", "fonts")
+        out.key("actual")
+        write_fonts(mut out, a.fonts)
+        out.key("reference")
+        write_fonts(mut out, b.fonts)
+        return true
+    }
+    if a.pages.len() != b.pages.len() { return difference(mut out, "pages", a.pages.len(), b.pages.len()) }
+    for i in 0..a.pages.len() {
+        let left: view Page = a.pages[i]
+        let right: view Page = b.pages[i]
+        if left.counts != right.counts {
+            out.field_u64("page", i + 1)
+            return difference(mut out, "counts", left.counts, right.counts)
+        }
+        for j in 0..std.num.min(left.ops.len(), right.ops.len()) {
+            if left.ops[j] != right.ops[j] {
+                out.field_u64("page", i + 1)
+                out.field_u64("operation", j + 1)
+                out.key("actual")
+                write_op(mut out, left.ops[j])
+                out.key("reference")
+                write_op(mut out, right.ops[j])
+                return true
+            }
+        }
+        if left.ops.len() != right.ops.len() {
+            out.field_u64("page", i + 1)
+            return difference(mut out, "operations", left.ops.len(), right.ops.len())
+        }
+    }
+    false
+}
+
+priv fn compare(a: Document, b: Document) -> (str, u8) fails { std.json.Bad } {
+    let diff = std.json.Writer.new()
+    diff.begin_object()
+    let mismatch = first_difference(mut diff, a, b)
+    diff.end_object()
+    let counts: Map<str, u64> = []
+    for page in a.pages {
+        for item in page.ops {
+            let key = kind(item.paint)
+            let n = counts.lookup(key) ?? 0
+            counts.insert(key, n + 1)
+        }
+    }
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field_bool("matched", !mismatch)
+    out.field_u64("pages", a.pages.len())
+    out.field_u64("magnification", a.mag)
+    out.field_u64("fonts", a.fonts.len())
+    out.field("operations", counts)
+    if mismatch { out.field_raw("firstDifference", diff.finish())? }
+    else { out.field_null("firstDifference") }
+    out.end_object()
+    (std.json.format_pretty(out.finish())?, if mismatch { 1 } else { 0 })
+}
+
+priv fn load(path: str, root: str) -> Document needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    let data = std.sys.Fs.read_regular_bounded(path, 67108864)?
+    decode(data, root)?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    let args = cli.parse<Args>(std.os.args()) catch { usage => return cli.report(usage) }
+    let (report, code): (str, u8) = try {
+        let a = load(args.actual, args.tfm_root)?
+        let b = load(args.reference, args.tfm_root)?
+        compare(a, b)?
+    } catch {
+        Invalid { message } => ("{\"error\": ${std.json.encode(message)}}", 2),
+        std.sys.IoError { path, kind } => ("{\"error\": ${std.json.encode("$path: $kind")}}", 2),
+        _ => ?
+    }
+    std.sys.Stdio.write_out("$report\n")?
+    code
+}

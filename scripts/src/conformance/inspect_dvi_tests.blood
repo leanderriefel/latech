@@ -1,0 +1,89 @@
+namespace latech.scripts.inspect_dvi
+
+priv fn fixture(ops: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes([247, 2])
+    b.push_u32_be(25400000)
+    b.push_u32_be(473628672)
+    b.push_u32_be(1000)
+    b.push_byte(0)
+    b.push_byte(139)
+    for _ in 0..10 { b.push_u32_be(0) }
+    b.push_u32_be(std.u32.MAX)
+    b.push_bytes(ops)
+    b.push_byte(140)
+    let post = b.len().to_u32()
+    b.push_byte(248)
+    b.push_u32_be(15)
+    b.push_u32_be(25400000)
+    b.push_u32_be(473628672)
+    b.push_u32_be(1000)
+    b.push_u32_be(0)
+    b.push_u32_be(0)
+    b.push_u16_be(1)
+    b.push_u16_be(1)
+    b.push_byte(249)
+    b.push_u32_be(post)
+    b.push_byte(2)
+    for _ in 0..4 { b.push_byte(223) }
+    while b.len() % 4 != 0 { b.push_byte(223) }
+    b
+}
+
+test "DVI comparisons resolve signed moves, stack state and binary specials" {
+    provide { std.sys.MemFs } {
+        let data = fixture([148, 254, 147, 141, 162, 3, 161, 239, 2, 0, 255, 142, 239, 0])
+        let other = fixture([143, 252, 157, 6, 239, 2, 0, 255, 157, 250, 239, 0])
+        let doc = decode(data, ".")?
+        let reference = decode(other, ".")?
+        let (json, code) = compare(doc, reference)?
+        assert code == 0
+        assert json.contains("\"special\": 2")
+        assert doc.pages[0].ops[0] == Operation { x: -4, y: 6, paint: .Special("00ff") }
+        assert doc.pages[0].ops[1].y == 0
+    }
+}
+
+test "DVI reports the first different operation on its page" {
+    provide { std.sys.MemFs } {
+        let a = decode(fixture([132, 0, 0, 0, 1, 0, 0, 0, 2, 239, 0]), ".")?
+        let b = decode(fixture([137, 0, 0, 0, 1, 0, 0, 0, 2, 239, 0]), ".")?
+        let (json, code) = compare(a, b)?
+        assert code == 1
+        let diff = std.json.Value.parse(json)?.get("firstDifference")?
+        assert diff.get("operation")?.as_u64() == .Some(2)
+        assert diff.get("actual")?.get("x_sp")?.as_u64() == .Some(2)
+    }
+}
+
+priv fn refused(data: [u8]) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = decode(data, ".")?
+        false
+    } catch { Invalid { .. } => true, std.sys.IoError { .. } => false }
+}
+
+test "DVI rejects all truncations and invalid stack, font and special operations" {
+    provide { std.sys.MemFs } {
+        let data = fixture([239, 1, 0])
+        for i in 0..data.len() { assert refused(data.view_of()[0..i]) }
+        assert refused(fixture([142]))
+        assert refused(fixture([141, 141]))
+        assert refused(fixture([141]))
+        assert refused(fixture([65]))
+        assert refused(fixture([171, 65]))
+        assert refused(fixture([242, 255, 255, 255, 255]))
+        assert refused(fixture([250]))
+    }
+}
+
+test "TFM scaling preserves negative widths including large sizes and checks indices" {
+    let font = Font { name: "test", size: 16777216, design: 655360, checksum: 0 }
+    let raw = std.enc.hex_decode_vec("000b000200410041000200000000000000000000000000000000000000a000000100000000000000fff80000")?
+    assert advances(font, raw)?.lookup(65) == .Some(-8388608)
+    raw[32] = 2
+    assert (try advances(font, raw)).is_err()
+    raw[32] = 1
+    raw[40] = 128
+    assert (try advances(font, raw)).is_err()
+}
