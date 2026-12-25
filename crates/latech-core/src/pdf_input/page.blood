@@ -1,0 +1,280 @@
+namespace latech.core.pdf_input
+
+pub struct PageGeometry {
+    pub bounds: [f64; 4]
+    pub matrix: Option<[f64; 6]>
+    priv extent: [f64; 2]
+    priv dimensions: [i64; 2]
+}
+
+pub fn PageGeometry.new(bounds: [f64; 4], rotation: i64) -> PageGeometry fails { Error } {
+    let x = bounds[0]
+    let y = bounds[1]
+    let right = bounds[2]
+    let top = bounds[3]
+    let matrix: Option<[f64; 6]> = match rotation {
+        0 => .None
+        90 => .Some([0.0, -1.0, 1.0, 0.0, x - y, y + right])
+        180 => .Some([-1.0, 0.0, 0.0, -1.0, x + right, y + top])
+        270 => .Some([0.0, 1.0, -1.0, 0.0, x + top, y - x])
+        _ => fail Error { message: "PDF page /Rotate must be an integer multiple of 90" }
+    }
+    let extent: [f64; 2] = if rotation is 90 | 270 { [top - y, right - x] } else { [right - x, top - y] }
+    let dimensions: [i64; 2] = [0, 0]
+    for i in 0..2 {
+        // pdfTeX stores the original extent as a float before converting to sp.
+        let sp = (extent[i].to_f32().to_f64() * 65781.76).round()
+        if !sp.is_finite() || sp < 1.0 || sp > 2147483647.0 {
+            fail Error { message: "PDF page box is empty or outside TeX's dimension range" }
+        }
+        dimensions[i] = sp.to_i64()
+    }
+    PageGeometry { bounds, matrix, extent, dimensions }
+}
+
+pub fn PageGeometry.natural_sp(g: PageGeometry) -> [i64; 2] { g.dimensions }
+
+pub fn PageGeometry.placement(g: PageGeometry, origin: [f64; 2], size: [f64; 2]) -> [f64; 6] {
+    let sx = size[0] / g.extent[0]
+    let sy = size[1] / g.extent[1]
+    [sx, 0.0, 0.0, sy, origin[0] - sx * g.bounds[0], origin[1] - sy * g.bounds[1]]
+}
+
+namespace latech.core.pdf_input.page
+
+priv fn error(message: str) -> latech.core.pdf_input.Error { latech.core.pdf_input.Error { message: message.clone() } }
+
+pub struct PageRecord {
+    pub reference: latech.core.pdf_input.syntax.SourceRef
+    pub dictionary: latech.core.pdf_input.syntax.Dictionary
+    priv boxes: [[f64; 4]; 5]
+    priv rotate: i64
+    priv resources: Vec<latech.core.pdf_input.syntax.SourceRef>
+}
+
+priv struct Inherited {
+    media: Option<[f64; 4]> = .None
+    crop: Option<[f64; 4]> = .None
+    rotate: i64 = 0
+    resources: Vec<latech.core.pdf_input.syntax.SourceRef> = []
+}
+
+priv struct Tree {
+    seen: Set<latech.core.pdf_input.syntax.SourceRef> = []
+    pages: Vec<PageRecord> = []
+}
+
+priv fn optional_box(d: latech.core.pdf_input.syntax.Dictionary, name: str, mut objects: latech.core.pdf_input.xref.Objects, mut b: latech.core.pdf_input.Budget) -> Option<[f64; 4]> fails { latech.core.pdf_input.Error } {
+    let v = objects.resolve(d.field(name), mut b)?
+    if v is .Null { return .None }
+    let .Array(values) = v else { fail error("PDF page box must be an array") }
+    if values.len() != 4 { fail error("PDF page box requires four coordinates") }
+    let p: [f64; 4] = [0.0; 4]
+    for i in 0..4 {
+        let n = objects.resolve(values[i], mut b)?.numeric()
+        if n is .Some(x) && x.is_finite() { p[i] = x }
+        else { fail error("PDF page box requires finite numeric coordinates") }
+    }
+    .Some([std.num.min(p[0], p[2]), std.num.min(p[1], p[3]), std.num.max(p[0], p[2]), std.num.max(p[1], p[3])])
+}
+
+priv fn intersect(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [std.num.max(a[0], b[0]), std.num.max(a[1], b[1]), std.num.min(a[2], b[2]), std.num.min(a[3], b[3])]
+}
+
+pub fn read_tree(mut objects: latech.core.pdf_input.xref.Objects, root: latech.core.pdf_input.syntax.SourceRef, header: latech.core.pdf_version.PdfVersion,
+    mut b: latech.core.pdf_input.Budget) -> (Vec<PageRecord>, latech.core.pdf_version.PdfVersion) fails { latech.core.pdf_input.Error } {
+    let catalog = objects.required(root, mut b)?
+    let .Dict(d) = catalog.value else { fail error("expected a PDF dictionary") }
+    if catalog.stream.is_some() || !d.is_name("Type", "Catalog") {
+        fail latech.core.pdf_input.xref.object_error(root, "expected a PDF document catalog")
+    }
+    let version = header
+    let declared = objects.resolve(d.field("Version"), mut b)?
+    if declared is .Name(name) {
+        let v = latech.core.pdf_version.PdfVersion.parse(name) catch { e => fail latech.core.pdf_input.xref.object_error(root, e.message) }
+        if v > version { version = v }
+    } else if !(declared is .Null) { fail latech.core.pdf_input.xref.object_error(root, "invalid PDF catalog /Version") }
+    for key in ["OCProperties", "OutputIntents", "Extensions"] {
+        if !(d.field(key) is .Null) { fail latech.core.pdf_input.xref.object_error(root, "unsupported PDF catalog /$key") }
+    }
+    let .Ref(pages) = d.field("Pages") else { fail latech.core.pdf_input.xref.object_error(root, "expected an indirect PDF catalog /Pages") }
+    let tree = Tree {}
+    tree.walk(pages, .None, Inherited {}, 0, mut objects, mut b)?
+    if tree.pages.is_empty() { fail latech.core.pdf_input.xref.object_error(pages, "PDF page tree is empty") }
+    (tree.pages, version)
+}
+
+priv fn Tree.walk(mut tree: Tree, node: latech.core.pdf_input.syntax.SourceRef, parent: Option<latech.core.pdf_input.syntax.SourceRef>, inherited: Inherited,
+    depth: u64, mut objects: latech.core.pdf_input.xref.Objects, mut b: latech.core.pdf_input.Budget) fails { latech.core.pdf_input.Error } {
+    tree.walk_node(node, parent, inherited, depth, mut objects, mut b) catch { e => fail latech.core.pdf_input.xref.object_error(node, e.message) }
+}
+
+priv fn Tree.walk_node(mut tree: Tree, node: latech.core.pdf_input.syntax.SourceRef, parent: Option<latech.core.pdf_input.syntax.SourceRef>, inherited: Inherited,
+    depth: u64, mut objects: latech.core.pdf_input.xref.Objects, mut b: latech.core.pdf_input.Budget) fails { latech.core.pdf_input.Error } {
+    if depth == 64 || !tree.seen.insert(node) { fail error("cyclic, duplicate or over-deep PDF page tree") }
+    b.retain(8)?
+    let obj = objects.required(node, mut b)?
+    let .Dict(d) = obj.value else { fail error("expected a PDF dictionary") }
+    if obj.stream.is_some() { fail error("PDF page tree node cannot be a stream") }
+    let valid_parent = match d.field("Parent") {
+        .Null => parent.is_none()
+        .Ref(actual) => parent is .Some(expected) && actual == expected
+        _ => false
+    }
+    if !valid_parent { fail error("PDF page tree /Parent does not match /Kids") }
+    let state = inherited.clone()
+    if optional_box(d, "MediaBox", mut objects, mut b)? is .Some(rect) { state.media = .Some(rect) }
+    if optional_box(d, "CropBox", mut objects, mut b)? is .Some(rect) { state.crop = .Some(rect) }
+    let turn = objects.resolve(d.field("Rotate"), mut b)?
+    if !(turn is .Null) {
+        let angle = turn.integer() ?? 1
+        if angle % 90 != 0 { fail error("PDF page /Rotate must be an integer multiple of 90") }
+        state.rotate = ((angle % 360) + 360) % 360
+    }
+    if d.get("Resources") is .Some(v) && !(v is .Null) {
+        if !(v is .Dict(_) | .Ref(_)) { fail error("PDF page tree /Resources must be a dictionary or an indirect reference") }
+        b.retain(32)?
+        state.resources.push(node)
+    }
+    if d.is_name("Type", "Page") && parent.is_some() {
+        let .Some(media) = state.media else { fail error("PDF page has no effective /MediaBox") }
+        if media[2] <= media[0] || media[3] <= media[1] { fail error("PDF page /MediaBox is empty") }
+        if tree.pages.len() == 65536 { fail error("PDF page count limit exceeded") }
+        let crop = intersect(state.crop ?? media, media)
+        let boxes: [[f64; 4]; 5] = [media, crop, crop, crop, crop]
+        let names: [str; 3] = ["BleedBox", "TrimBox", "ArtBox"]
+        for i in 0..3 {
+            if optional_box(d, names[i], mut objects, mut b)? is .Some(rect) { boxes[i + 2] = intersect(rect, media) }
+        }
+        b.retain(200)?
+        tree.pages.push(PageRecord { reference: node, dictionary: d, boxes, rotate: state.rotate, resources: state.resources })
+        return
+    }
+    if !d.is_name("Type", "Pages") { fail error("expected /Type /Pages or a leaf /Type /Page") }
+    let .Some(children) = d.get("Kids") else { fail error("missing PDF page tree /Kids") }
+    let .Array(kids) = objects.resolve(children, mut b)? else { fail error("PDF page tree /Kids must be an array") }
+    let .Some(declared) = d.get("Count") else { fail error("missing PDF page tree /Count") }
+    let count = objects.resolve(declared, mut b)?.integer() ?? -1
+    if count < 0 || count > 65536 { fail error("invalid PDF page tree /Count") }
+    let before = tree.pages.len()
+    for kid in kids {
+        let .Ref(child) = kid else { fail error("PDF page tree /Kids needs indirect references") }
+        tree.walk(child, .Some(node), state, depth + 1, mut objects, mut b)?
+    }
+    let actual = tree.pages.len() - before
+    if actual != count.to_u64() { fail error("PDF page tree /Count is $count, with $actual actual leaf pages") }
+}
+
+pub fn PageRecord.geometry(record: PageRecord, selection: latech.core.pdf_input.PageBox, mut objects: latech.core.pdf_input.xref.Objects, mut b: latech.core.pdf_input.Budget) -> latech.core.pdf_input.PageGeometry fails { latech.core.pdf_input.Error } {
+    let unit = objects.resolve(record.dictionary.field("UserUnit"), mut b)?
+    if !(unit is .Null) && (unit.numeric() ?? 0.0) != 1.0 { fail error("non-default PDF page /UserUnit is unsupported") }
+    let index: u64 = match selection { .Media => 0, .Crop => 1, .Bleed => 2, .Trim => 3, .Art => 4 }
+    latech.core.pdf_input.PageGeometry.new(record.boxes[index], record.rotate)?
+}
+
+pub fn PageRecord.resource_value(record: PageRecord, mut objects: latech.core.pdf_input.xref.Objects, mut b: latech.core.pdf_input.Budget) -> latech.core.pdf_input.syntax.Value fails { latech.core.pdf_input.Error } {
+    let i = record.resources.len()
+    while i != 0 {
+        i -= 1
+        let obj = objects.required(record.resources[i], mut b)?
+        let .Dict(d) = obj.value else { fail error("expected a PDF dictionary") }
+        let v = d.field("Resources")
+        match objects.resolve(v, mut b)? {
+            .Null => continue
+            .Dict(_) => return v
+            _ => fail error("PDF page /Resources must be a dictionary")
+        }
+    }
+    .Dict(latech.core.pdf_input.syntax.Dictionary {})
+}
+
+priv fn group_color_space(value: latech.core.pdf_input.syntax.Value, resources: latech.core.pdf_input.syntax.Value, mut objects: latech.core.pdf_input.xref.Objects,
+    mut b: latech.core.pdf_input.Budget) -> Option<latech.core.pdf_input.syntax.Value> fails { latech.core.pdf_input.Error } {
+    let definition = value.clone()
+    let aliases: Vec<Vec<u8>> = []
+    loop {
+        let v = objects.resolve(definition, mut b)?
+        if v is .Null && aliases.is_empty() { return .None }
+        if v is .Name(key) {
+            let name = std.text.from_utf8_lossy(key)
+            if name is "DeviceGray" | "DeviceRGB" | "DeviceCMYK" { break }
+            if aliases.len() == 64 || aliases.contains(key) { fail error("cyclic or over-deep PDF group color space alias") }
+            let .Dict(d) = objects.resolve(resources, mut b)? else { fail error("PDF group names a color space absent from page /Resources") }
+            let .Some(spaces) = d.get("ColorSpace") else { fail error("PDF group names a color space absent from page /Resources") }
+            let .Dict(colors) = objects.resolve(spaces, mut b)? else { fail error("PDF group color space /$name is undefined") }
+            let .Some(entry) = colors.get(key) else { fail error("PDF group color space /$name is undefined") }
+            definition = entry.to_owned()
+            aliases.push(key.clone())
+        } else if v is .Array(items) && !items.is_empty() && items[0] is .Name(key) &&
+            std.text.from_utf8_lossy(key) is "CalGray" | "CalRGB" | "ICCBased" { break }
+        else { fail error("unsupported PDF transparency group blending color space") }
+    }
+    if aliases.is_empty() { .None } else { .Some(definition) }
+}
+
+pub fn PageRecord.group(record: PageRecord, resources: latech.core.pdf_input.syntax.Value, mut objects: latech.core.pdf_input.xref.Objects,
+    mut b: latech.core.pdf_input.Budget) -> latech.core.pdf_input.syntax.Value fails { latech.core.pdf_input.Error } {
+    let source = record.dictionary.field("Group")
+    let v = objects.resolve(source, mut b)?
+    if v is .Null { return .Null }
+    let .Dict(d) = v else { fail error("PDF page /Group must be a dictionary") }
+    if !d.is_name("S", "Transparency") { fail error("unsupported PDF page group; expected /S /Transparency") }
+    for entry in d.entries {
+        let key = std.text.from_utf8_lossy(entry.key)
+        if key is "S" | "CS" { continue }
+        if key == "Type" && d.is_name("Type", "Group") { continue }
+        if (key is "I" | "K") && objects.resolve(entry.value, mut b)? is .Null | .Bool(_) { continue }
+        fail error("unsupported PDF transparency group entry /$key")
+    }
+    if d.get("CS") is .Some(cs) && group_color_space(cs, resources, mut objects, mut b)? is .Some(resolved) {
+        let updated = d.clone()
+        for entry in mut updated.entries {
+            if entry.key.view_of().eq("CS") { entry.value = resolved.clone() }
+        }
+        return .Dict(updated)
+    }
+    source
+}
+
+pub struct PageContent {
+    pub bytes: Vec<u8> = []
+    pub filter: latech.core.pdf_input.syntax.Value = .Null
+    pub parameters: latech.core.pdf_input.syntax.Value = .Null
+}
+
+priv fn single(r: latech.core.pdf_input.syntax.SourceRef, obj: latech.core.pdf_input.xref.Object, mut objects: latech.core.pdf_input.xref.Objects, mut b: latech.core.pdf_input.Budget) -> PageContent fails { latech.core.pdf_input.Error } {
+    let .Some(range) = obj.stream else { fail latech.core.pdf_input.xref.object_error(r, "expected PDF page content stream") }
+    let .Dict(d) = obj.value else { fail error("expected a PDF dictionary") }
+    let filters = objects.stream_filters(d, mut b) catch { e => fail latech.core.pdf_input.xref.object_error(r, e.message) }
+    let validate = !filters.is_empty()
+    for filter in filters { if filter is .Opaque { validate = false } }
+    if validate {
+        let _ = objects.decode_content(r, obj, mut b) catch { e => fail latech.core.pdf_input.xref.object_error(r, e.message) }
+    }
+    PageContent { bytes: objects.bytes(range).to_vec(), filter: d.field("Filter"), parameters: d.field("DecodeParms") }
+}
+
+pub fn PageRecord.content(record: PageRecord, mut objects: latech.core.pdf_input.xref.Objects, mut b: latech.core.pdf_input.Budget) -> PageContent fails { latech.core.pdf_input.Error } {
+    let v = record.dictionary.field("Contents")
+    if v is .Ref(r) {
+        let .Some((dest, obj)) = objects.target(r, mut b)? else { return PageContent {} }
+        if obj.stream.is_some() { return single(dest, obj, mut objects, mut b)? }
+        v = obj.value
+    }
+    if v is .Null { return PageContent {} }
+    let .Array(items) = v else { fail error("PDF page /Contents must be a local stream or an array of streams") }
+    let joined = std.bytes.Bytes.new()
+    for i in 0..items.len() {
+        let .Ref(r) = items[i] else { fail error("PDF page /Contents array needs indirect stream references") }
+        let .Some((dest, obj)) = objects.target(r, mut b)? else { fail latech.core.pdf_input.xref.object_error(r, "missing PDF page content stream") }
+        if items.len() == 1 { return single(dest, obj, mut objects, mut b)? }
+        let data = objects.decode_content(dest, obj, mut b) catch { e => fail latech.core.pdf_input.xref.object_error(dest, e.message) }
+        let extra = data.len() + (if i == 0 { 0 } else { 1 })
+        if extra > 16777216 - joined.len() { fail error("joined PDF page content exceeds 16 MiB") }
+        b.retain(extra)?
+        if i != 0 { joined.push_byte('\n') }
+        joined.push_bytes(data)
+    }
+    PageContent { bytes: joined.into_vec() }
+}

@@ -253,3 +253,33 @@ test "PDF newest xref revision wins and earlier rows may be unordered" {
     let (objects, root, _) = latech.core.pdf_input.xref.Objects.open(source, mut b)?
     assert objects.resolve(.Ref(root), mut b)? is .String(bytes) && bytes.view_of().eq("new")
 }
+
+test "PDF page tree inherits resources and rotates cropped dimensions" {
+    let b = Budget {}
+    let input = PdfInput.read(packed(pages(), ""), mut b)?
+    assert input.page_count() == 3
+    let record = input.pages[1].clone()
+    let g = record.geometry(.Crop, mut input.objects, mut b)?
+    assert g.natural_sp()[0] == 2960179 && g.natural_sp()[1] == 4933632
+    let p = g.placement([10.0, 20.0], [90.0, 150.0])
+    assert p[0] == 2.0 && p[3] == 2.0 && p[4] == 0.0 && p[5] == 10.0
+    assert record.resource_value(mut input.objects, mut b)? is .Ref(r) && r.number == 6
+    let content = record.content(mut input.objects, mut b)?
+    assert content.bytes.view_of().eq("/X Do\n/X Do")
+}
+
+test "PDF page tree rejects incorrect parent, leaf count, rotation, cycles and catalog features" {
+    let cases: Vec<(str, str, str)> = [
+        ("/Parent 2 0 R", "/Parent 8 0 R", "/Parent does not match /Kids"),
+        ("/Count 3", "/Count 2", "/Count is 2, with 3 actual leaf pages"),
+        ("/Rotate 90", "/Rotate 91", "/Rotate must be an integer multiple of 90"),
+        ("/Kids [3 0 R", "/Kids [2 0 R", "cyclic, duplicate or over-deep"),
+        ("/Catalog", "/Catalog /Extensions <<>>", "unsupported PDF catalog /Extensions")
+    ]
+    for pair in cases {
+        let b = Budget {}
+        let bodies = pages()
+        for body in mut bodies { body = body.replace(pair.0, pair.1) }
+        assert (try PdfInput.read(classic(bodies), mut b)) is .Err(e) && e.message().contains(pair.2)
+    }
+}

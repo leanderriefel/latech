@@ -28,7 +28,6 @@ pub struct Budget {
     priv retained: u64 = 0
     priv decoded_bytes: u64 = 0
     priv expanded: u64 = 0
-    priv snapshots: u64 = 0
 }
 
 pub fn Budget.object_syntax(mut b: Budget, bytes: [u8]) -> latech.core.pdf_input.syntax.Syntax fails { Error } {
@@ -133,3 +132,18 @@ pub struct PageRequest {
     pub page_box: PageBox = .Crop
     pub attributes: ImageAttributes = ImageAttributes {}
 }
+
+pub struct PdfInput {
+    priv snapshot: u64
+    priv version: latech.core.pdf_version.PdfVersion
+    priv objects: latech.core.pdf_input.xref.Objects
+    priv pages: Vec<latech.core.pdf_input.page.PageRecord>
+}
+
+pub fn PdfInput.read(bytes: [u8], mut budget: Budget) -> PdfInput fails { InputError } {
+    let (objects, root, header) = latech.core.pdf_input.xref.Objects.open(bytes, mut budget) catch { e => fail .Read(e.message) }
+    let (pages, version) = latech.core.pdf_input.page.read_tree(mut objects, root, header, mut budget) catch { e => fail .Read(e.message) }
+    PdfInput { snapshot: std.sync.next_unique_id(), version, objects, pages }
+}
+
+pub fn PdfInput.page_count(input: PdfInput) -> u32 { input.pages.len().to_u32() }
