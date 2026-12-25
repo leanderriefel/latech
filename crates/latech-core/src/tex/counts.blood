@@ -74,6 +74,7 @@ priv fn scan_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: 
         .Primitive(.Catcode) => .CatCode(character_code(mut e, at)?)
         .Primitive(.Extra(.Toks)) => .Toks(register_index(mut e, at)?)
         .Primitive(.Dimension(.Dimen)) => .Dimen(register_index(mut e, at)?)
+        .Primitive(.Dimension(.Skip)) => .Skip(register_index(mut e, at)?)
         .Primitive(.Expansion(.Endlinechar)) => .EndLineChar
         .Primitive(.Expansion(.Globaldefs)) => .GlobalDefs
         .Primitive(.Expansion(.Escapechar)) => .EscapeChar
@@ -112,6 +113,7 @@ priv fn numeric_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
     }
     let value: i64 = match meaning(e, t.kind) {
         .Character(ch) => ch.to_i64()
+        .Token(.MathCharacter(code)) => code.to_i64()
         .Primitive(.Extra(.Numexpr)) => expression(mut e, t.origin, false, 0)?
         .Primitive(.Dimension(.Dimexpr)) => return (expression(mut e, t.origin, true, 0)?, true)
         .Primitive(.Box(.Lastnodetype)) => last_node_type(e)

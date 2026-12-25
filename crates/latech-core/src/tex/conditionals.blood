@@ -136,7 +136,7 @@ priv fn token_kinds_equal(a: [TexToken], b: [TexToken]) -> bool {
 }
 
 priv fn macros_equal(a: Macro, b: Macro) -> bool {
-    if a.long != b.long || a.protected != b.protected || a.prefix != b.prefix || a.delimiters != b.delimiters { return false }
+    if a.long != b.long || a.protected != b.protected || a.parameter_chars != b.parameter_chars || a.prefix != b.prefix || a.delimiters != b.delimiters { return false }
     if a.default_argument is .Some(first) {
         let .Some(second) = b.default_argument else { return false }
         if !token_kinds_equal(first, second) { return false }

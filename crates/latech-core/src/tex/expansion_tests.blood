@@ -1,0 +1,36 @@
+namespace latech.core.tex
+
+test "latex strips the meaning prefix by expanding the description before the argument scanner" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \catcode64=11 \def\strip@prefix#1>{}\def\@currdir{./}\def\typeout{\immediate\write17}\typeout{\noexpand\@currdir set to: \expandafter\strip@prefix\meaning\@currdir.}\end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == r"TeX write: \@currdir set to: ./."
+}
+
+test "meaning describes protected macros, aliases, registers, characters and undefined controls" {
+    let source = r"\protected\long\def\swap#1:#2;{#2\relax#1}\let\alias\swap\countdef\total=42 \chardef\letter=171 \let\add\advance\message{\meaning\alias|\meaning\total|\meaning\letter|\meaning\add|\meaning x|\meaning\missing}"
+    let e = TexEngine.new(source)
+    let _ = drain(mut e)?
+    assert e.source_map.warnings[0].message == "TeX message: \\protected\\long macro:#1:#2;->#2\\relax #1|\\count42|\\char\"AB|\\advance|the letter x|undefined"
+}
+
+test "active parameter markers survive snapshot restoration and affect ifx" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \catcode33=6 \def\first!1{X}\def\second#1{X}\dump"
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = fmt.start_job(r"\ifx\first\second X\else\meaning\first\fi\end", "job.tex")?
+    assert drain(mut job)? == "macro:!1->X"
+}
+
+test "an opening brace can delimit a parameter and is restored after expansion" {
+    let job = TexEngine.new(r"\def\before#1#{[#1]}\before abc{def}")
+    assert drain(mut job)? == "[abc]{def}"
+}
+
+test "register allocation can compare mathchardef limits and expose a skip register alias" {
+    let source = r"\catcode123=1 \catcode125=2 \mathchardef\top=32767 \count12=9 \advance\count12 by1 \ifnum\count12<\top \global\skipdef\space=\count12 \fi\space=2.5pt\relax\the\skip10:\meaning\space\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "2.5pt:\\skip10"
+}

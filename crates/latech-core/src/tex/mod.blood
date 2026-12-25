@@ -241,13 +241,14 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
                 }
                 bind(mut e.state, key, value, force)
             }
-            .Primitive(.Extra(.Countdef | .Toksdef | .Chardef)) | .Primitive(.Dimension(.Dimendef)) => {
+            .Primitive(.Extra(.Countdef | .Toksdef | .Chardef)) | .Primitive(.Dimension(.Dimendef | .Skipdef)) => {
                 let (key, _) = target(mut e, at)?
                 optional_equals(mut e)?
                 let value: Meaning = match m {
                     .Primitive(.Extra(.Countdef)) => .Register(.Count(register_index(mut e, at)?))
                     .Primitive(.Extra(.Toksdef)) => .Register(.Toks(register_index(mut e, at)?))
                     .Primitive(.Dimension(.Dimendef)) => .Register(.Dimen(register_index(mut e, at)?))
+                    .Primitive(.Dimension(.Skipdef)) => .Register(.Skip(register_index(mut e, at)?))
                     _ => .Character(character_code(mut e, at)?)
                 }
                 bind(mut e.state, key, value, force)

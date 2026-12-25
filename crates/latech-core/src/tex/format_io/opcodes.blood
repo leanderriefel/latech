@@ -186,11 +186,14 @@ priv fn encode_definitions(mut w: FormatWriter, macros: [Macro]) fails { FormatE
     put_word(mut w, macros.len())?
     for m in macros {
         put_origin(mut w, m.definition)?
-        put_flag(mut w, m.long)?
+        let custom = m.parameter_chars != ['#'; 9]
+        let flags: u8 = if m.long { 1 } else { 0 }
+        put_byte(mut w, if custom { flags + 2 } else { flags })?
         put_flag(mut w, m.protected)?
         put_word(mut w, m.prefix.len())?
         for kind in m.prefix { put_kind(mut w, kind)? }
         put_word(mut w, m.delimiters.len())?
+        if custom { for i in 0..m.delimiters.len() { put_word(mut w, m.parameter_chars[i].to_u64())? } }
         for delimiter in m.delimiters {
             put_word(mut w, delimiter.len())?
             for kind in delimiter { put_kind(mut w, kind)? }
@@ -205,12 +208,15 @@ priv fn decode_definitions(mut r: FormatReader, mut state: State) fails { Format
     let count = read_count(mut r, 2_000_000, 256)?
     for _ in 0..count {
         let definition = read_origin(mut r)?
-        let long = read_flag(mut r)?
+        let flags = read_byte(mut r)?
+        if flags > 3 { fail bad_format("invalid macro flags") }
+        let long = (flags & 1) != 0
         let protected = read_flag(mut r)?
         let m = Macro { definition, long, protected }
         let prefix = read_count(mut r, MAX_WHATSIT_TOKENS, 32)?
         for _ in 0..prefix { m.prefix.push(read_kind(mut r)?) }
         let args = read_count(mut r, 9, 64)?
+        if flags >= 2 { for i in 0..args { m.parameter_chars[i] = checked_scalar(read_word(mut r)?)? } }
         for _ in 0..args {
             let delimiter: Vec<TexTokenKind> = []
             let length = read_count(mut r, MAX_WHATSIT_TOKENS, 32)?

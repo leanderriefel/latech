@@ -124,25 +124,27 @@ priv fn string_tokens(text: str, origin: latech.core.source.Origin) -> Vec<TexTo
     tokens
 }
 
+priv fn append_token_text<P>(mut text: str, e: TexEngine<P>, kind: TexTokenKind, delimit: bool) {
+    match kind {
+        .Character(ch, _) | .Active(ch) => text.push_scalar(ch)
+        .Space => text.push(" ")
+        .Control(id) => {
+            let name = e.name(id)
+            let escape = number(e.state, .EscapeChar, 92)
+            if escape >= 0 && escape <= 255 { text.push_scalar(escape.to_u32()) }
+            text.push(name)
+            if delimit && (name.is_empty() || name.char_count() > 1 || category(e, std.text.scalar_at(name, 0)) == .Letter) {
+                text.push(" ")
+            }
+        }
+        .MathCharacter(c) => text.push("\\mathchar$c")
+        .Font(id) => text.push("\\font$id")
+    }
+}
+
 priv fn token_text<P>(e: TexEngine<P>, tokens: [TexToken], delimit: bool) -> str {
     let text = ""
-    for t in tokens {
-        match t.kind {
-            .Character(ch, _) | .Active(ch) => text.push_scalar(ch)
-            .Space => text.push(" ")
-            .Control(id) => {
-                let name = e.name(id)
-                let escape = number(e.state, .EscapeChar, 92)
-                if escape >= 0 && escape <= 255 { text.push_scalar(escape.to_u32()) }
-                text.push(name)
-                if delimit && (name.is_empty() || name.char_count() > 1 || category(e, std.text.scalar_at(name, 0)) == .Letter) {
-                    text.push(" ")
-                }
-            }
-            .MathCharacter(c) => text.push("\\mathchar$c")
-            .Font(id) => text.push("\\font$id")
-        }
-    }
+    for t in tokens { append_token_text(mut text, e, t.kind, delimit) }
     text
 }
 
