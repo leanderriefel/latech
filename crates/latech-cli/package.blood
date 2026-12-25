@@ -1,4 +1,10 @@
 Package {
     name: "latech-cli"
     version: "0.1.0"
+    entry: "latech.cli.main"
+    caps: [.Fs, .Env, .Stdio, .Clock, .Scheduler]
+    deps: [
+        Dep { name: "latech-core" }
+        Dep { name: "latech-host" }
+    ]
 }

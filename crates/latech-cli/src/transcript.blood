@@ -1,0 +1,37 @@
+namespace latech.cli
+
+priv fn optional_id(value: Option<u64>) -> str {
+    if value is .Some(id) { "Some($id)" } else { "None" }
+}
+
+priv fn escaped(mut text: str, cp: u32, delimiter: u32) {
+    match cp {
+        '\n' => text.push("\\n")
+        '\r' => text.push("\\r")
+        '\t' => text.push("\\t")
+        0 => text.push("\\0")
+        _ if cp == delimiter || cp == '\\' => {
+            text.push("\\")
+            text.push_scalar(cp)
+        }
+        _ if cp < 32 || (cp >= 127 && cp <= 160) => {
+            text.push("\\u{")
+            text.push_hex_u64(cp.to_u64(), 1)
+            text.push("}")
+        }
+        _ => text.push_scalar(cp)
+    }
+}
+
+priv fn quote(value: str) -> str {
+    let text = "\""
+    for cp in value.chars() { escaped(mut text, cp, '"') }
+    text.push("\"")
+    text
+}
+
+priv fn variant<T: std.Show>(value: T) -> str {
+    let name = std.text.show(value)
+    let dot = name.find(".") ?? return name
+    name[dot + 1..].clone()
+}

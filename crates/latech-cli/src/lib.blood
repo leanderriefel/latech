@@ -1,1 +1,222 @@
 namespace latech.cli
+
+priv const HELP: str = "Latech: experimental Rust LaTeX toolchain\n\nUsage:\n  latech build [paper.tex | directory] [-o paper.pdf] [--texlive-root directory] [--verbose]\n  latech compile <file.tex> [-I directory] [--font font.ttf|font.otf] [--variation axis=value]... [--instance name] [-o output.pdf]\n  latech bibtex <job.aux> ... | latech biber <job.bcf> ...\n  latech math <expression.tex> [--font font.ttf|font.otf] [--variation axis=value]... [--instance name] [-o output.svg|mathml|png] [--display] [--size pixels-per-em]\n  latech glyph <character> [--font font.ttf|font.otf] [--variation axis=value]... [--instance name] [-o glyph.png|glyph.svg] [--size pixels-per-em]\n  latech font-metrics [--font font.ttf|font.otf] [--variation axis=value]... [--instance name]\n  latech expand <file.tex> [--latex] [-I directory] [--max-tokens count]\n  latech initex <file.tex> [--code-limits native|tex82|etex] [-I directory] [--max-tokens count]\n  latech run-format <init.tex> <job.tex> [--code-limits native|tex82|etex] [-I directory] [--managed-output path] [--max-tokens count]\n  latech run-format --format <format.ltf> <job.tex> [run-format options]\n  latech trace <file.tex> [-I directory]\n  latech check <file.tex> [--lint CODE=LEVEL]...\n  latech syntax <file.tex>\n  latech tokens <file.tex>\n  latech bench-lex <file.tex> <iterations>\n  latech demo-pdf <output.pdf>\n\nCompiler: source-executed native LaTeX bootstrap, classes/packages, article layout and math.\nCompatibility and limits: docs/KERNEL.md, docs/ARTICLE.md, docs/MATH.md.\n-I: additional local class/package/input directory; repeatable, no automatic downloads\nmath: bare TeX expression to native glyph-path SVG, MathML or software-rasterized PNG\ncompile --font: TrueType (including fvar/gvar/HVAR/MVAR instances), static CFF1 font, shared metrics and PDF embedding; default is bundled Libertinus\n--variation axis=value: select a variable-font design coordinate (repeatable); --instance selects a named fvar instance\nglyph: native unhinted TrueType/CFF1 outlines to PNG or SVG; --size specifies pixels per em\nfont-metrics: print horizontal, vertical and gasp font metrics for the selected static or variable instance\nexpand: executed catcode-aware tokens; --latex loads the native bootstrap\ninitex: execute initialization source and persist staged text outputs; disk format dumps and source-profile PDF serialization are unsupported\nrun-format: execute INITEX through dump, capture an in-memory format, then print executed job tokens and shipout summaries; no source-profile PDF serialization\n--managed-output: caller-declared replaceable job artifact, relative to job input directory; repeatable for run-format; main/format and binary inputs stay protected\n--max-tokens: explicit finite budget for initex/expand and each run-format phase; other resource guards still apply\ntrace: compiler layout/source mappings; syntax: recoverable editor tree and symbols\ncheck: raw source lint diagnostics; editor server: latech-lsp (stdio)\n"
+
+priv const TYPE1_HELP: str = "\nType 1 font inspection:\n  latech type1-glyph <font.pfb> <glyph-name> [-o output.png|output.svg] [--size pixels-per-em]\n  Native unhinted outlines/rasterization; names are font-local PostScript names.\n"
+
+priv const SOURCE_HELP: str = "\nExecuted source pages:\n  latech source-dvi <job.tex> [-o output.dvi] [--init init.tex | --format saved.ltf] [--code-limits native|tex82|etex] [-I directory] [--texlive-root directory] [--texmf-tree directory]\n  Classic DVI with TeX font references and raw specials. See latech source-dvi --help.\n  latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [--code-limits native|tex82|etex] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--font-map tex-name=font.pfb]\n  Real TeX box shipouts with embedded Type1 or PK bitmap fonts.\n  See latech source-pdf --help and docs/SOURCE-PDF.md for options and limits.\n"
+
+priv const INTERACTION_HELP: str = "\n--interaction=nonstopmode|scrollmode enables TeX error recovery. It can continue after a well-formed \\errmessage, an out-of-range value for \\mathchar, \\mathchardef, or \\font ... scaled, a missing register index in a shorthand definition or \\setbox, a missing integer in an assignment or after \\penalty, \\number, or \\romannumeral, an improper alphabetic constant, an invalid operand for \\the or \\showthe, a glue order above filll, a standalone last-item query, a missing or out-of-range stream number, a missing `to` after \\read, an outer command or unbalanced EOF in a numbered read, unbalanced braces in a write expansion, an invalid arithmetic target, an unbalanced output routine, an output loop, an oversized page at shipout, a stray parameter character, an extra closing brace in a macro argument, an invalid insertion class, a missing opening brace after \\insert or \\vadjust, a horizontal box assigned to an insertion class, infinite shrink on an insertion skip, an occupied box 255 before page output or after an output routine, an out-of-range scanned dimension, a missing dimension number, an invalid dimension or glue unit, mixed normal and math glue, an ambiguous math fraction, insufficient math fonts, an invalid math font family number, a character with an undefined math font family, an extra closing brace at the outer level of a formula, an improper outer display alignment, an improper \\setbox or missing $$$$ after a display alignment, a missing math shift during typesetting or after a display, leaders without a suitable skip, vertical commands in restricted horizontal boxes, a missing to or horizontal box in \\vsplit, infinite shrink on current-page glue, \\eqno or \\leqno outside math, a missing math delimiter or group terminator, a malformed alignment template, an extra alignment tab, an invalid assignment prefix or definition target, an oversized integer literal, a multiplication or division error in register arithmetic, a missing font identifier, an invalid removal from the outer page, an out-of-range \\spacefactor, an undefined source control, an invalid input character, incorrect macro parameter numbering, a paragraph ending in a non-long argument, a forbidden outer token in a macro definition, argument, skipped branch, alignment preamble or token register assignment, a missing comparison operator, an extra conditional delimiter, a missing or extra \\endcsname, an invalid \\fontdimen index, a negative \\prevgraf, a missing box or message opening brace, a misplaced alignment token, an extra group closer, a missing math field brace, a double script, an improper discretionary list, an illegal math discretionary, an unmatched outer \\right or \\middle, infinite paragraph glue shrinkage, an invalid TeX font at-size, or a missing or malformed TeX font metric. During initex it can also continue after a bad token, nonletter, duplicate, or late load for \\patterns. The 100-error limit resets after each completed paragraph. A job that reports an error exits nonzero. Applies to expand, initex, make-format, run-format, source-pdf, and source-dvi jobs.\n"
+
+priv struct Error { message: str }
+
+priv fn error(move message: str) -> Error { Error { message } }
+
+priv fn io_message(kind: std.sys.IoKind) -> str {
+    let code: i32 = match kind {
+        .NotFound => std.os.ENOENT
+        .Denied => std.os.EACCES
+        .Exists => std.os.EEXIST
+        .NotDir => std.os.ENOTDIR
+        .IsDir => std.os.EISDIR
+        .Invalid => std.os.EINVAL
+        .BrokenPipe => std.os.EPIPE
+        .Other(value) => value
+        _ => return kind.message()
+    }
+    "$kind (os error $code)"
+}
+
+/// The first argument is the command. No executable name is included.
+pub fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    let message = try {
+        return dispatch(args)?
+    } catch {
+        Error { message } => message
+        std.sys.IoError { kind, .. } => io_message(kind)
+        std.Malformed {} => "stream did not contain valid UTF-8"
+    }
+    std.sys.Stdio.eprintln("latech: $message")
+    1
+}
+
+priv fn global_help() -> str {
+    let codes = ""
+    for rule in latech.core.lint.CODES {
+        if !codes.is_empty() { codes.push(", ") }
+        codes.push(rule)
+    }
+    "${HELP}Repeat --lint CODE=LEVEL to configure $codes. Levels are off, warning (default), and error.\n$INTERACTION_HELP$TYPE1_HELP$SOURCE_HELP$NATIVE_FORMAT_HELP$BIBTEX_HELP$BIBER_HELP"
+}
+
+priv fn command_help(command: str) -> Option<str> {
+    match command {
+        "initex" | "run-format" => .Some("$HELP$NATIVE_FORMAT_HELP$INTERACTION_HELP")
+        "make-format" => .Some("$NATIVE_FORMAT_HELP$INTERACTION_HELP")
+        "migrate-format" | "upgrade-format" => .Some(NATIVE_FORMAT_HELP)
+        "bibtex" => .Some(BIBTEX_HELP)
+        "biber" => .Some(BIBER_HELP)
+        "source-pdf" => .Some("$PDF_HELP$INTERACTION_HELP")
+        "source-dvi" => .Some("$DVI_HELP$INTERACTION_HELP")
+        "build" => .Some(BUILD_HELP)
+        _ => .None
+    }
+}
+
+priv fn dispatch(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+    fails { Error, std.sys.IoError, std.Malformed } {
+    if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
+        std.sys.Stdio.write_out(global_help())?
+        return 0
+    }
+    let command = args[0]
+    if command == "--version" {
+        std.sys.Stdio.write_out("latech 0.1.0\n")?
+        return 0
+    }
+    if args.len() > 1 && (args[1] == "--help" || args[1] == "-h") {
+        if command_help(command) is .Some(help) {
+            std.sys.Stdio.write_out(help)?
+            return 0
+        }
+    }
+    match command {
+        "check" | "syntax" | "tokens" | "bench-lex" | "demo-pdf" | "compile" | "trace" |
+        "expand" | "initex" | "run-format" | "math" => {
+            if args.len() < 2 { fail error("missing file path; use --help") }
+        }
+        "build" | "source-pdf" | "source-dvi" | "make-format" | "migrate-format" | "upgrade-format" |
+        "bibtex" | "biber" | "glyph" | "type1-glyph" | "font-metrics" => fail unavailable(command)
+        _ => fail error("unknown command: $command\n$HELP")
+    }
+    let path = args[1]
+    let rest = args[2..]
+    let iterations: u64 = 0
+    match command {
+        "check" => return check_file(path, lint_options(rest)?)?
+        "bench-lex" => {
+            if rest.is_empty() { fail error("missing iteration count") }
+            iterations = natural(rest[0])?
+            if iterations > 4294967295 { fail error("number too large to fit in target type") }
+            if iterations == 0 { fail error("iteration count must be greater than zero") }
+        }
+        "syntax" | "tokens" | "demo-pdf" => ()
+        _ => fail unavailable(command)
+    }
+    if rest.len() > (if iterations > 0 { 1u64 } else { 0u64 }) { fail error("unexpected extra argument; use --help") }
+    if command == "demo-pdf" { fail unavailable(command) }
+    let source = std.sys.Fs.read_text(path)?
+    if command == "syntax" { return syntax(source)? }
+    if iterations > 0 { bench_lex(source, iterations)? } else { tokens(source)? }
+    0
+}
+
+priv fn unavailable(command: str) -> Error {
+    error("$command is not yet available in the Blood CLI")
+}
+
+priv fn natural(value: str) -> u64 fails { Error } {
+    if value.is_empty() { fail error("cannot parse integer from empty string") }
+    let digits: view str = if value.starts_with("+") { value[1..] } else { value }
+    if digits.is_empty() { fail error("invalid digit found in string") }
+    for i in 0..digits.len() {
+        if digits.byte(i) < '0' || digits.byte(i) > '9' { fail error("invalid digit found in string") }
+    }
+    std.num.parse_u64(digits) ?? fail error("number too large to fit in target type")
+}
+
+priv fn lint_options(args: [str]) -> latech.core.lint.LintPolicy fails { Error } {
+    let policy = latech.core.lint.LintPolicy.new()
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] != "--lint" { fail error("check expects --lint CODE=LEVEL") }
+        if i + 1 == args.len() { fail error("--lint expects CODE=LEVEL") }
+        let setting = args[i + 1]
+        let split = setting.find("=") ?? fail error("--lint expects CODE=LEVEL")
+        let code: view str = setting[..split]
+        policy.set(code, setting[split + 1..]) catch {
+            latech.core.lint.PolicyError { message } => fail error("--lint ${quote(code)}: $message")
+        }
+        i += 2
+    }
+    policy
+}
+
+priv fn check_file(path: str, policy: latech.core.lint.LintPolicy) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Error, std.sys.IoError, std.Malformed } {
+    let source = std.sys.Fs.read_text(path)?
+    let absolute = (try std.path.resolve(path)).ok()
+    let items = if policy.enabled(latech.core.lint.UNDEFINED_LABEL) && absolute is .Some(name) {
+        let files = latech.host.LocalFiles.for_lint(std.path.parent(name) ?? ".")
+        files.with_provider { mut provider => latech.core.lint.lint_with_provider(name, source, mut provider) }
+    } else { latech.core.lint.lint(source) }
+    policy.apply(mut items)
+    let out = std.io.StdoutWriter.new()
+    let status: u8 = 0
+    if !items.is_empty() {
+        let index = latech.core.source.LineIndex.new(source)
+        for item in items {
+            let at = index.position(item.span.start) ?? fail error("invalid diagnostic span")
+            out.write_str("$path:${at.line + 1}:${at.character + 1}: ${variant(item.severity)} ${item.code}: ${item.message}\n")?
+            if item.severity == .Error { status = 1 }
+        }
+    }
+    if status == 0 { out.write_str("Structural check finished; this does not establish TeX validity.\n")? }
+    out.finish()?
+    status
+}
+
+priv fn syntax(source: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let tree = latech.core.syntax.parse(source)
+    let out = std.io.StdoutWriter.new()
+    for id in 0..tree.nodes.len() {
+        let node = tree.nodes[id]
+        let label = if tree.environment(node) is .Some(name) {
+            "Environment { name: ${quote(name)} }"
+        } else if node.kind() is .Token(kind) { "Token(${variant(kind)})" } else { variant(node.kind()) }
+        out.write_str("node $id: $label ${node.start}..${node.end} parent=${optional_id(node.parent())} children=[")?
+        let separator = ""
+        for child in tree.children(id) {
+            out.write_str("$separator$child")?
+            separator = ", "
+        }
+        out.write_str("]\n")?
+    }
+    for id in 0..tree.symbols.len() {
+        let symbol = tree.symbols[id]
+        out.write_str("symbol $id: ${variant(symbol.kind)} ${quote(symbol.name)} ${symbol.span.start}..${symbol.span.end} scope=${symbol.scope} target=${optional_id(symbol.target)}\n")?
+    }
+    let status: u8 = 0
+    for item in tree.diagnostics {
+        out.write_str("${item.code} ${item.span.start}..${item.span.end}: ${item.message}\n")?
+        if item.severity == .Error { status = 1 }
+    }
+    out.finish()?
+    status
+}
+
+priv fn tokens(source: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.io.StdoutWriter.new()
+    for token in latech.core.lexer.Lexer.new(source) {
+        let span = token.span
+        out.write_str("${variant(token.kind)} ${span.start}..${span.end} ${quote(source[span.start..span.end])}\n")?
+    }
+    out.finish()?
+}
+
+priv fn count_tokens(source: str) -> u64 {
+    let count: u64 = 0
+    for _token in latech.core.lexer.Lexer.new(source) { count += 1 }
+    count
+}
+
+priv fn bench_lex(source: str, iterations: u64) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let _ = count_tokens(source)
+    let start = std.sys.Clock.now()
+    let total: u64 = 0
+    for _i in 0..iterations { total += count_tokens(source) }
+    let seconds = (std.sys.Clock.now() - start).to_f64() / 1000000000.0
+    let ms = std.text.fmt_f64_fixed_ties_even(seconds * 1000.0, 3)
+    let rate = std.text.fmt_f64_fixed_ties_even(source.len().to_f64() * iterations.to_f64() / 1048576.0 / seconds, 2)
+    std.sys.Stdio.write_out("lexer only: $total tokens, $iterations iterations, $ms ms, $rate MiB/s\n")?
+}

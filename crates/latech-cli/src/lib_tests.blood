@@ -1,0 +1,85 @@
+namespace latech.cli
+
+priv struct Transcript {
+    stdout: str = ""
+    stderr: str = ""
+}
+
+priv shareable service Recording {
+    fn take() -> Transcript
+}
+
+priv layer Capture: std.sys.Stdio, Recording {
+    let state: Shared<Mutex<Transcript>> = Shared.new_mutex(Transcript {})
+
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn is_tty(_fd: i32) -> bool { false }
+    fn write_out(data: [u8]) fails { std.sys.IoError } {
+        state.with_mutex { mut log => log.stdout.push(std.text.from_utf8_lossy(data)) }
+    }
+    fn write_err_bytes(data: [u8]) fails { std.sys.IoError } {
+        state.with_mutex { mut log => log.stderr.push(std.text.from_utf8_lossy(data)) }
+    }
+    fn eprintln(text: str) {
+        state.with_mutex { mut log =>
+            log.stderr.push(text)
+            log.stderr.push("\n")
+        }
+    }
+    fn take() -> Transcript {
+        state.with_mutex { mut log => std.mem.replace(mut log, Transcript {}) }
+    }
+}
+
+test "help version and bad command use distinct streams" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        assert run([]) == 0
+        let help = Recording.take()
+        assert help.stdout.starts_with("Latech: experimental Rust LaTeX toolchain\n\nUsage:\n")
+        assert help.stdout.ends_with(BIBER_HELP)
+        assert help.stderr == ""
+        assert run(["--version"]) == 0
+        assert Recording.take().stdout == "latech 0.1.0\n"
+        assert run(["bad"]) == 1
+        let bad = Recording.take()
+        assert bad.stdout == ""
+        assert bad.stderr == "latech: unknown command: bad\n$HELP\n"
+    }
+}
+
+test "UTF-16 diagnostics in input order and repeated lint policy" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("root.tex")?
+        std.sys.write_text(path, "😀 \\ref{missing}\n{a\n")?
+        assert run(["check", path.clone()]) == 1
+        let diagnostics = Recording.take()
+        assert diagnostics.stdout == "$path:1:9: Warning L0011: Reference to undefined label \"missing\"\n$path:2:1: Error L0002: Opening brace has no matching closing brace\n"
+        assert diagnostics.stderr == ""
+        std.sys.write_text(path, "\\input{child}\n\\ref{key}")?
+        assert run(["check", path.clone(), "--lint", "L0011=error"]) == 1
+        assert Recording.take().stdout.starts_with("$path:2:6: Error L0011:")
+        assert run(["check", path.clone(), "--lint", "L0011=error", "--lint", "L0011=off"]) == 0
+        let success = Recording.take().stdout
+        assert success == "Structural check finished; this does not establish TeX validity.\n"
+        std.sys.write_text(tmp.join("child.tex")?, "\\label{key}")?
+        assert run(["check", path, "--lint", "L0011=error"]) == 0
+        assert Recording.take().stdout == success
+    }
+}
+
+test "tokens escape quoted text and syntax retains raw byte intervals" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("input.tex")?
+        std.sys.write_text(path, "α\"\n")?
+        assert run(["tokens", path.clone()]) == 0
+        assert Recording.take().stdout == "Text 0..3 \"α\\\"\"\nWhitespace 3..4 \"\\n\"\n"
+        assert run(["syntax", path.clone()]) == 0
+        assert Recording.take().stdout == "node 0: Document 0..4 parent=None children=[1, 2]\nnode 1: Token(Text) 0..3 parent=Some(0) children=[]\nnode 2: Token(Whitespace) 3..4 parent=Some(0) children=[]\n"
+        assert run(["check", path, "--lint", "L0002=off"]) == 1
+        assert Recording.take().stderr == "latech: --lint \"L0002\": unknown or non-configurable lint rule\n"
+    }
+}
