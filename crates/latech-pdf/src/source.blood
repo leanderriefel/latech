@@ -218,7 +218,25 @@ pub fn SourcePdfPages.render(source: SourcePdfPages, options: SourcePdfOptions) 
 
 pub fn render_source(pages: [latech.core.tex.ShippedPage], options: SourcePdfOptions,
     settings: PdfSettings) -> Vec<u8> fails { Error } {
+    let output = paint_source(pages, options, settings)?
+    output.pdf
+}
+
+pub struct PaintedSourcePages {
+    pub pdf: Vec<u8>
+    pub first_page_size_bp: [f64; 2]
+    pub notices: Vec<(latech.core.source.Origin, str)>
+}
+
+pub fn SourcePdfPages.paint(source: SourcePdfPages, options: SourcePdfOptions) -> PaintedSourcePages fails { Error } {
+    paint_source(source.pages(), options, source.settings)?
+}
+
+priv fn paint_source(pages: [latech.core.tex.ShippedPage], options: SourcePdfOptions,
+    settings: PdfSettings) -> PaintedSourcePages fails { Error } {
     let _ = Geometry.for_page(options, .None, [0; 3], [.None; 2], [0; 2], 1000, .None)?
+    let notices: Vec<(latech.core.source.Origin, str)> = []
+    let first_page_size_bp: [f64; 2] = [0.0; 2]
     if pages.is_empty() { fail Error { message: "source PDF requires at least one shipped page" } }
     if pages.len() > 10000 { fail Error { message: "source PDF exceeds the 10000-page limit" } }
     let ids: Vec<u32> = []
@@ -230,6 +248,7 @@ pub fn render_source(pages: [latech.core.tex.ShippedPage], options: SourcePdfOpt
     }
     let doc = Pdf.new(settings)?
     doc.page_tree(ids, "")?
+    let colors = latech.pdf.source.color.NativeColors.new()
     let content = std.bytes.Bytes.new()
     for i in 0..pages.len() {
         let page: view latech.core.tex.ShippedPage = pages[i]
@@ -237,17 +256,33 @@ pub fn render_source(pages: [latech.core.tex.ShippedPage], options: SourcePdfOpt
             [.None; 2], [page.hoffset_sp, page.voffset_sp], 1000, .None) catch {
             e => fail Error { message: "source PDF page ${i + 1}: ${e.message}" }
         }
+        if i == 0 { first_page_size_bp = [g.width, g.height] }
         content.clear()
+        let has_specials = false
+        for item in page.display_list() {
+            if item is .Special { payload, .. } {
+                has_specials = true
+                colors.preflight(payload) catch {
+                    e => fail Error { message: "${unsupported_special(i, payload).message}: ${e.message}" }
+                }
+            }
+        }
+        colors.paint_page(has_specials, g.width, g.height, mut content)?
         for item in page.display_list() {
             match item {
                 .Rule { x_sp, y_sp, width_sp, height_sp, .. } => g.write_rule(mut content, x_sp, y_sp, width_sp, height_sp)?
-                .Special { payload, .. } => {
-                    if !payload.is_empty() { fail unsupported_special(i, payload) }
-                }
                 .Form { slot, .. } => fail Error { message: "source PDF form painting is not implemented yet (slot ${slot})" }
+                .Special { payload, origin, .. } => {
+                    if payload.is_empty() || colors.render(payload, mut content)? { continue }
+                    if latech.pdf.dvips.paper_size(payload)? is .None { fail unsupported_special(i, payload) }
+                    if notices.is_empty() {
+                        notices.push((origin, "Native PDF uses its own page dimensions and ignores dvips papersize specials"))
+                    }
+                }
             }
+            if content.len() > 268435456 { fail Error { message: "source PDF content exceeds 256 MiB" } }
         }
         doc.page(ids[i], g, "", "", content, settings.final_compression)?
     }
-    doc.finish()?
+    PaintedSourcePages { pdf: doc.finish()?, notices, first_page_size_bp }
 }

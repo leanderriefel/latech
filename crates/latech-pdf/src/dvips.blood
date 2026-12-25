@@ -1,0 +1,73 @@
+namespace latech.pdf.dvips
+
+priv fn error(move message: str) -> latech.pdf.Error { latech.pdf.Error { message } }
+
+pub fn validate_special_bytes(payload: [u8]) fails { latech.pdf.Error } {
+    if payload.len() > 1048576 { fail error("dvips special exceeds 1 MiB") }
+    if payload.find(0, payload.len(), b"\x00") < payload.len() {
+        fail error("dvips specials containing NUL require unsupported C-string truncation semantics")
+    }
+}
+
+priv fn paper_dimension(input: str) -> i64 fails { latech.pdf.Error } {
+    let text = input.trim_view()
+    let bytes: [u8] = text
+    if text.len() > 64 || !bytes.is_ascii() { fail error("dvips paper dimension exceeds bounded ASCII syntax") }
+    let split: u64 = 0
+    while split < text.len() && !std.text.is_ascii_alpha(text.byte(split)) { split += 1 }
+    if split == text.len() { fail error("dvips paper dimension requires explicit units") }
+    let scale: i64 = match text[split..] {
+        "cm" => 1864680
+        "pt" => 65536
+        "pc" => 786432
+        "mm" => 186468
+        "sp" => 1
+        "bp" => 65782
+        "dd" => 70124
+        "cc" => 841489
+        "in" => 4736286
+        _ => fail error("unsupported dvips paper dimension units")
+    }
+    let number = bytes[..split].trim_ascii()
+    let dot = number.find(0, number.len(), ".")
+    let whole = number[..dot]
+    let fraction = number[std.num.min(number.len(), dot + 1)..]
+    if whole.is_empty() && fraction.is_empty() { fail error("dvips paper dimension must be a positive decimal") }
+    for i in 0..number.len() {
+        if i != dot && !std.text.is_ascii_digit(number[i]) { fail error("dvips paper dimension must be a positive decimal") }
+    }
+    let integer: i64 = 0
+    for byte in whole {
+        integer = integer * 10 + (byte - '0').to_i64()
+        if integer > 100000000 { fail error("dvips paper dimension overflow") }
+    }
+    // dvips uses four decimal places and a half-digit, with its own integer unit scales.
+    let num: i64 = 0
+    let den: i64 = 1
+    for byte in fraction[..std.num.min(5, fraction.len())] {
+        if den <= 1000 {
+            den *= 10
+            num = num * 10 + (byte - '0').to_i64()
+        } else {
+            den *= 2
+            num = num * 2 + ((byte - '0') / 5).to_i64()
+        }
+    }
+    let value = integer * scale + num * (scale / den) + ((scale % den) * num * 2 + den) / (2 * den)
+    if value < 1 || value > 1073741824 { fail error("dvips paper dimension exceeds positive 30-bit bound") }
+    if value.to_f64() * latech.pdf.SP_TO_BP > 14400.0 { fail error("dvips paper dimension exceeds 14400 big points") }
+    value
+}
+
+pub fn paper_size(payload: [u8]) -> Option<[i64; 2]> fails { latech.pdf.Error } {
+    let trimmed = payload.trim_ascii_start()
+    if !trimmed.starts_with("papersize") { return .None }
+    let tail = trimmed[9..]
+    if !tail.is_empty() && tail[0] != '=' && !std.text.is_ascii_space(tail[0]) { return .None }
+    validate_special_bytes(payload)?
+    let arguments = tail.trim_ascii_start()
+    let body = if arguments.starts_with("=") { arguments[1..] } else { arguments }
+    let text = std.text.from_utf8_slice(body) ?? fail error("dvips papersize must be ASCII")
+    let comma = text.find(",") ?? fail error("dvips papersize requires width,height with explicit units")
+    .Some([paper_dimension(text[..comma])?, paper_dimension(text[comma + 1..])?])
+}

@@ -126,3 +126,22 @@ test "source pages reject missing pages and identify the first unsupported speci
     assert (try job.pages.render(.{})) is .Err(e) && e.message == "unsupported source-page special on page 2: unknown: op"
     assert unsupported_special(0, b"a\xff\t\n").message.ends_with(r"a\xff\t\n")
 }
+
+test "native shipout paints colors in order and reports ignored papersize once with provenance" {
+    let source = r"\catcode123=1 \catcode125=2 \shipout\vbox{\special{papersize=8in,10in}\special{color push Red}\hrule width6pt height2pt\special{background gray .8}}\shipout\vbox{\special{papersize=5cm,7cm}\hrule width6pt height2pt\special{color pop}\special{background White}}\end"
+    let engine = latech.core.tex.TexEngine.new_initialization(source)
+    let job = execute_source(mut engine)?
+    let output = job.pages.paint(.{})?
+    assert output.notices.len() == 1 && job.map.locate(output.notices[0].0.span).is_some()
+    assert output.notices[0].1.contains("ignores dvips papersize")
+    assert output.first_page_size_bp[0] > 595.0 && output.first_page_size_bp[0] < 596.0
+    let data = output.pdf.view_of()
+    let page1 = data.find(0, data.len(), "stream\nq\n0.8 g\n0 0 ")
+    let page2 = data.find(page1, data.len(), "stream\n0 1 1 0 k\n0 1 1 0 K\n")
+    assert page1 < page2 && page2 < data.len()
+    assert data.find(page1, page2, " re f\nQ\n0 1 1 0 k\n0 1 1 0 K\n") < page2
+    assert data.find(page2, data.len(), " re f\n0 0 0 1 k\n0 0 0 1 K\n") < data.len()
+    let bad = latech.core.tex.TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \shipout\hbox{\special{color push hsb 1 1 1}}\end")
+    let invalid = execute_source(mut bad)?
+    assert (try invalid.pages.render(.{})) is .Err(e) && e.message == "unsupported source-page special on page 1: color push hsb 1 1 1: source-page HSB colors are unsupported"
+}

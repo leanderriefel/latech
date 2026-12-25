@@ -1,0 +1,19 @@
+namespace latech.pdf.dvips
+
+test "papersize uses dvips unit scales and final half-digit rounding" {
+    assert paper_size(" papersize = 8.5in,11in ")? == .Some([40258431, 52099146])
+    assert paper_size("papersize 1bp, 1cm")? == .Some([65782, 1864680])
+    assert paper_size("papersize=.123459pt, 1sp")? == .Some([8090, 1])
+    assert paper_size("papersize=.123499pt, 1sp")? == .Some([8090, 1])
+    assert paper_size("papersize=.123449pt, 1sp")? == .Some([8087, 1])
+    assert paper_size("papersized=1pt,1pt")? is .None
+}
+
+test "papersize rejects malformed, ambiguous and out-of-range dimensions" {
+    for s in ["papersize", "papersize=0sp,1pt", "papersize=-2bp,3bp", "papersize=12,23", "papersize=1cm,2px",
+        "papersize=99999999999999in,1in", "papersize=16000bp,2in", "papersize=2in,1.2.3pt", "papersize=1in,1in,2in"] {
+        assert (try paper_size(s)) is .Err(_)
+    }
+    assert (try paper_size(b"papersize=1pt,2pt\x00")) is .Err(e) && e.message.contains("NUL")
+    assert (try paper_size(b"papersize=\xff")) is .Err(e) && e.message.contains("ASCII")
+}

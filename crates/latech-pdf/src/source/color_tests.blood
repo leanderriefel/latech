@@ -1,0 +1,67 @@
+namespace latech.pdf.source.color
+
+test "named, numeric and raw device colors emit exact fill and stroke operands" {
+    let colors = NativeColors.new()
+    let content = std.bytes.Bytes.new()
+    for (input, expected) in [
+        ("color push gray .4", "0.4 g\n0.4 G\n"),
+        ("color push grey 0.4", "0.4 g\n0.4 G\n"),
+        (" color   rgb 2 -1 .5  ", "1 0 0.5 rg\n1 0 0.5 RG\n"),
+        ("color push cmyk .1 .2 .3 .4", "0.1 0.2 0.3 0.4 k\n0.1 0.2 0.3 0.4 K\n"),
+        ("color push Red", "0 1 1 0 k\n0 1 1 0 K\n"),
+        ("color push Black", "0 0 0 1 k\n0 0 0 1 K\n"),
+        ("color White", "0 0 0 0 k\n0 0 0 0 K\n"),
+        ("color \"0.25 setgray", "0.25 g\n0.25 G\n"),
+        ("color push \"0.1 0.2 0.3 setrgbcolor", "0.1 0.2 0.3 rg\n0.1 0.2 0.3 RG\n"),
+        ("color \"0.1 0.2 0.3 0.4 setcmykcolor", "0.1 0.2 0.3 0.4 k\n0.1 0.2 0.3 0.4 K\n"),
+        ("color gray 1e-8", "0.00000001 g\n0.00000001 G\n")
+    ] {
+        content.clear()
+        assert colors.render(input, mut content)?
+        assert content.to_str()? == expected
+    }
+    assert !colors.render("colorful", mut content)?
+    assert !colors.render("driver:", mut content)?
+}
+
+test "malformed programs, nonfinite components and unbounded color plans fail" {
+    for input in ["color push", "color push hsb 0 0 0", "color push rgb 1 0", "color push rgb 1 x 0",
+        "color push rgb NaN 0 0", "color push setgray .5", "color push \"0.5 setlinewidth",
+        "color push \"1 setgray 2 setgray", "background \"0.5 setgray extra", "background UnknownColor"] {
+        assert (try parse(input)) is .Err(_)
+    }
+    assert (try parse("background ${"x".repeat(121)}")) is .Err(e) && e.message.contains("120")
+    assert (try parse("color push ${"x".repeat(65537)}")) is .Err(e) && e.message.contains("64 KiB")
+    assert (try parse(b"color gray \xff")) is .Err(e) && e.message.contains("ASCII")
+    let colors = NativeColors.new()
+    for _ in 1..128 { colors.preflight("color push gray 0")? }
+    assert (try colors.preflight("color push gray 0")) is .Err(e) && e.message.contains("128")
+}
+
+test "color stacks cross blank pages and the last background applies to the whole page" {
+    let colors = NativeColors.new()
+    let page = std.bytes.Bytes.new()
+    colors.preflight("color push rgb 1 0 0")?
+    colors.paint_page(true, 612.0, 792.0, mut page)?
+    assert page.len() == 0
+    assert colors.render("color push rgb 1 0 0", mut page)?
+    let specials = ["color push rgb 0 .5 0", "color pop", "background rgb .9 .95 1", "background"]
+    for s in specials { colors.preflight(s)? }
+    page.clear()
+    colors.paint_page(true, 612.0, 792.0, mut page)?
+    let expected = "q\n0.9 0.95 1 rg\n0 0 612 792 re f\nQ\n1 0 0 rg\n1 0 0 RG\n"
+    assert page.to_str()? == expected
+    for s in specials { assert colors.render(s, mut page)? }
+    page.clear()
+    colors.paint_page(false, 612.0, 792.0, mut page)?
+    assert page.to_str()? == expected
+    page.clear()
+    colors.preflight("background \"newpath clip")?
+    colors.preflight("color pop")?
+    colors.paint_page(true, 612.0, 792.0, mut page)?
+    assert page.to_str()? == "1 0 0 rg\n1 0 0 RG\n"
+    page.clear()
+    assert colors.render("color pop", mut page)?
+    assert colors.render("color pop", mut page)?
+    assert page.to_str()? == "0 0 0 1 k\n0 0 0 1 K\n"
+}
