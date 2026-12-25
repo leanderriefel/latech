@@ -100,3 +100,76 @@ test "distinct PFB resources remain separate under compression and accept explic
     assert data.find(0, data.len(), "/Length3 0 /Filter /FlateDecode") < data.len()
     assert result == job.pages.render(.{})?
 }
+
+priv fn paired_job() -> SourceExecution fails { latech.core.project.InputError, latech.core.project.ProjectError } {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", metric_file())?
+    let source = r"\catcode123=1 \catcode125=2 \font\a=single at 10pt \font\b=single at 12pt \shipout\hbox{\a A\b B}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(source, "doc.tex", move files)
+    execute_source(mut engine)?
+}
+
+priv fn loaded(path: str, data: [u8]) -> Option<latech.core.project.BinaryInputSource> {
+    .Some(latech.core.project.BinaryInputSource { path: path.clone(), data: data.to_vec() })
+}
+
+test "indexed map downloads are requested once for two sizes and never search the local directory" {
+    let bytes = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let job = paired_job()?
+    let fonts = SourceFontResources.new(job.render_data(), .{})?
+    assert fonts.next() == .Some(.Indexed(.PdftexMap))
+    fonts.supply(loaded("pdftex.map", "other printer\nsingle CMR10 <cmr10.pfb\n"))?
+    assert fonts.next() == .Some(.Indexed(.FontProgram("cmr10.pfb")))
+    fonts.supply(loaded("texmf/cmr10.pfb", bytes))?
+    assert fonts.next().is_none()
+    fonts.bind(mut job.pages)?
+    let result = job.pages.render(.{})?
+    let data = result.view_of()
+    verify_xref(data, 11)
+    assert data.find(0, data.len(), "/Differences [65 /A]") < data.len()
+    assert data.find(0, data.len(), "/Differences [66 /B]") < data.len()
+}
+
+test "explicit font and encoding assignments take precedence over maps by ID, metric path and name" {
+    let bytes = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let job = paired_job()?
+    let .Glyph { font: a, .. } = job.pages.display_list(0)[0] else { fail NotFound {} }
+    let .Glyph { font: b, .. } = job.pages.display_list(0)[1] else { fail NotFound {} }
+    let options = SourcePaintOptions {}
+    options.font_map.insert("single", "wrong.pfb")
+    options.font_map.insert("single.tfm", "cmr.pfb")
+    options.font_map.insert("@$a", "alias.pfb")
+    options.encodings.insert("@$a", "override.enc")
+    options.unicode_map.insert("@$b", "letters.unicode")
+    let fonts = SourceFontResources.new(job.render_data(), options)?
+    assert fonts.next() == .Some(.Explicit("alias.pfb"))
+    fonts.supply(loaded("cmr.pfb", bytes))?
+    assert fonts.next() == .Some(.Explicit("override.enc"))
+    let vector = "/Name [${std.text.repeat("/C ", 256)}] def"
+    fonts.supply(loaded("override.enc", vector))?
+    assert fonts.next() == .Some(.Explicit("cmr.pfb"))
+    fonts.supply(loaded("cmr.pfb", bytes))?
+    assert fonts.next() == .Some(.Explicit("letters.unicode"))
+    fonts.supply(loaded("letters.unicode", "B;1D401\n"))?
+    assert fonts.next().is_none()
+    fonts.bind(mut job.pages)?
+    let result = job.pages.render(.{})?
+    let d = result.view_of()
+    verify_xref(d, 11)
+    assert d.find(0, d.len(), "/Differences [65 /C]") < d.len()
+    assert d.find(0, d.len(), "<42> <D835DC01>") < d.len()
+}
+
+test "user-selected maps allow local companions and reject mismatched PFB names before painting" {
+    let bytes = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let job = paired_job()?
+    let fonts = SourceFontResources.new(job.render_data(), .{ dvips_maps: ["local.map"] })?
+    assert fonts.next() == .Some(.Explicit("local.map"))
+    fonts.supply(loaded("local.map", "single NotCMR10 <cm.pfb"))?
+    assert fonts.next() == .Some(.LocalOrIndexed(.FontProgram("cm.pfb")))
+    assert (try fonts.supply(loaded("cm.pfb", bytes))) is .Err(e) && e.message.contains("local.map:1") && e.message.contains("expected /FontName")
+    assert (try fonts.bind(mut job.pages)).is_err()
+    assert (try job.pages.render(.{})) is .Err(e) && e.message.contains("no explicit PDF font binding")
+    let none = SourceFontResources.new(job.render_data(), .{})?
+    assert (try none.supply(.None)) is .Err(e) && e.message.contains("pdftex.map")
+}

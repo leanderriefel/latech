@@ -1,0 +1,41 @@
+namespace latech.pdf.paint.font_map
+
+priv fn source(data: [u8]) -> latech.core.project.BinaryInputSource {
+    latech.core.project.BinaryInputSource { path: "fonts.map", data: data.to_vec() }
+}
+
+test "map selection preserves line numbers, duplicate records and byte boundaries" {
+    let maps = FontMaps.indexed(.Some(source(b"% comment\r\n<first.pfb first First\r\nsecond\tSecond <second.pfb\n\"ignored\" first First <other.pfb\nwrong\x00name <bad.pfb\n\xff <invalid.pfb\n")))?
+    let entry = maps.select("second")? ?? fail NotFound {}
+    assert entry.program == "second.pfb" && entry.context == "fonts.map:3"
+    assert (try maps.select("first")) is .Err(e) && e.message == "ambiguous dvips map entry \"first\": fonts.map:2 and fonts.map:4"
+    assert !maps.contains("name")
+    assert (try maps.select("wrong")) is .Err(e) && e.message.contains("fonts.map:5 (\"wrong\")")
+    assert entry.download(.FontProgram(entry.program.clone())) == .Indexed(.FontProgram("second.pfb"))
+}
+
+test "map reencoding accepts exact named literal vectors and rejects transforms and numeric names" {
+    let maps = FontMaps.new()
+    maps.add(source("cm CMR10 <[cm.enc << cm.PFB \"TexEnc ReEncodeFont\nbad CMR10 <cm.pfb \"0.2 SlantFont\"\nu CMR10 <u.enc <u.pfb \"-1.42e+4 ReEncodeFont\"\nbad2 CMR10 <a.pfb <b.pfb\nresident Helvetica\n"))?
+    maps.add(source("cm Ignored <bad.pfb\n"))?
+    let entry = maps.select("cm")? ?? fail NotFound {}
+    entry.verify_font_name("CMR10")?
+    assert (try entry.verify_font_name("Other")) is .Err(e) && e.message.contains("expected /FontName")
+    assert entry.program == "cm.PFB" && entry.encoding is .Some(enc) && enc.file == "cm.enc" && enc.name == "TexEnc"
+    assert entry.download(.Encoding("cm.enc")) == .LocalOrIndexed(.Encoding("cm.enc"))
+    let tail = " [${std.text.repeat("/A ", 256)}] readonly def"
+    let encoding = entry.parse_encoding("% comment\r\n /TexEnc$tail")?
+    assert encoding.glyph_name(65) == .Some("A")
+    assert (try entry.parse_encoding("/Other$tail")) is .Err(e) && e.message.contains("does not declare")
+    for name in ["bad", "u", "bad2", "resident"] { assert (try maps.select(name)).is_err() }
+    for name in ["16#FF", "ReEncodeFont", "1.25", "+.3", "2e9", "2E+8", "name/thing", "{x}"] { assert !executable_name(name) }
+    for name in ["-Encoding", "TeXEncoding", "42abc", "1e", "tex#1"] { assert executable_name(name) }
+}
+
+test "unused duplicate records consume the map budget without publishing a partial index" {
+    let maps = FontMaps.new()
+    assert (try maps.add(source(std.text.repeat("unused\n", 262145)))) is .Err(e) && e.message.contains("record budget")
+    assert !maps.contains("unused")
+    maps.add(source("cmr10 CMR10 <cmr10.pfb"))?
+    assert maps.contains("cmr10")
+}

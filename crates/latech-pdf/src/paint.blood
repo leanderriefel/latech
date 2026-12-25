@@ -1,6 +1,6 @@
 namespace latech.pdf
 
-@derive(Eq)
+@derive(Eq, Hash)
 pub enum IndexedPdfResource {
     PdftexMap
     DvipsMap
@@ -21,7 +21,7 @@ pub fn IndexedPdfResource.filename(resource: IndexedPdfResource) -> view str {
     }
 }
 
-@derive(Eq)
+@derive(Eq, Hash)
 pub enum PdfResource {
     Explicit(str)
     LocalOrIndexed(IndexedPdfResource)
@@ -354,4 +354,225 @@ priv fn first_page_id(data: SourceRenderData) -> u32 fails { Error } {
     for face in data.faces { count += if face.type1.is_some() { 2 } else { EMBEDDED_FONT_OBJECTS.to_u64() } }
     if count > std.u32.MAX.to_u64() { fail Error { message: "too many PDF font objects" } }
     count.to_u32()
+}
+
+pub struct SourcePaintOptions {
+    pub font_map: Map<str, str> = []
+    pub encodings: Map<str, str> = []
+    pub unicode_map: Map<str, str> = []
+    pub dvips_maps: Vec<str> = []
+    pub backend: SourceBackend = .Native
+    pub paper: SourcePdfOptions = SourcePdfOptions {}
+}
+
+priv fn assignment(values: Map<str, str>, font: latech.core.tex.TexFontSnapshot, path: str) -> Option<str> {
+    if values.get_cloned("@${font.id}") is .Some(value) { return .Some(value) }
+    if values.get_cloned(path) is .Some(value) { return .Some(value) }
+    values.get_cloned(font.name)
+}
+
+priv struct MetricRequest {
+    id: u16
+    name: str
+    path: str
+    program_path: Option<str>
+    encoding_path: Option<str>
+    unicode_path: Option<str>
+    entry: Option<latech.pdf.paint.font_map.MapBinding> = .None
+    mapping: Type1Mapping = Type1Mapping {}
+    program: Option<u64> = .None
+}
+
+@derive(Copy)
+priv enum ResourceUse {
+    UserMap
+    Aggregate
+    Program
+    Encoding(u64)
+    Unicode(u64)
+}
+
+priv struct Request {
+    resource: PdfResource
+    purpose: ResourceUse
+    indices: Vec<u64> = []
+}
+
+/// The host resolves only requested resources. This keeps local and indexed
+/// access distinct and lets the host record each file in its own source map.
+pub struct SourceFontResources {
+    priv requests: Vec<Request> = []
+    priv cursor: u64 = 0
+    priv native: bool
+    priv fonts: Vec<MetricRequest> = []
+    priv maps: latech.pdf.paint.font_map.FontMaps
+    priv program_paths: Map<str, u64> = []
+    priv programs: Vec<latech.core.type1.Type1Font> = []
+    priv size: u64 = 0
+}
+
+pub fn SourceFontResources.new(data: SourceRenderData, options: SourcePaintOptions)
+    -> SourceFontResources fails { Error } {
+    if options.dvips_maps.len() > 16 { fail Error { message: "at most 16 dvips map files may be supplied" } }
+    let pending = SourceFontResources {
+        native: options.backend is .Native, maps: latech.pdf.paint.font_map.FontMaps.new()
+    }
+    for path in options.dvips_maps {
+        pending.requests.push(Request { resource: .Explicit(path.clone()), purpose: .UserMap })
+    }
+    for face in data.faces {
+        let font: view latech.core.tex.TexFontSnapshot = face.snapshot
+        let .Metric { path, .. } = font.source else { continue }
+        if face.type1.is_some() { continue }
+        pending.fonts.push(MetricRequest {
+            id: font.id, name: font.name.clone(), path: path.clone(),
+            program_path: assignment(options.font_map, font, path),
+            encoding_path: assignment(options.encodings, font, path),
+            unicode_path: assignment(options.unicode_map, font, path)
+        })
+    }
+    if pending.requests.is_empty() { after_user_maps(mut pending)? }
+    pending
+}
+
+priv fn after_user_maps(mut pending: SourceFontResources) fails { Error } {
+    for font in pending.fonts {
+        if font.program_path.is_none() && !pending.maps.contains(font.name) {
+            let resource: PdfResource = if pending.native { .Indexed(.PdftexMap) } else { .Indexed(.DvipsMap) }
+            pending.requests.push(Request { resource, purpose: .Aggregate })
+            return
+        }
+    }
+    plan_downloads(mut pending, latech.pdf.paint.font_map.FontMaps.new())?
+}
+
+priv fn plan_downloads(mut pending: SourceFontResources, indexed: latech.pdf.paint.font_map.FontMaps) fails { Error } {
+    let programs: Map<PdfResource, u64> = []
+    for i in 0..pending.fonts.len() {
+        let font: view MetricRequest = pending.fonts[i]
+        let mapped: Option<latech.pdf.paint.font_map.MapBinding> = if font.program_path.is_some() {
+            .None
+        } else if pending.maps.select(font.name)? is .Some(entry) {
+            .Some(entry)
+        } else {
+            indexed.select(font.name)?
+        }
+        let resource: PdfResource = if font.program_path is .Some(path) {
+            .Explicit(path.clone())
+        } else if mapped is .Some(entry) {
+            entry.download(.FontProgram(entry.program.clone()))
+        } else {
+            let aggregate = if pending.native { "pdftex.map" } else { "psfonts.map" }
+            fail Error { message: "source font ${font.id} (${font.name}) has metrics but no explicit visual program binding or matching indexed $aggregate record" }
+        }
+        if programs.get_cloned(resource) is .Some(previous) {
+            pending.requests[previous].indices.push(i)
+        } else {
+            programs.insert(resource.clone(), pending.requests.len())
+            pending.requests.push(Request { resource, purpose: .Program, indices: [i] })
+        }
+        if font.encoding_path is .Some(path) {
+            pending.requests.push(Request { resource: .Explicit(path.clone()), purpose: .Encoding(i) })
+        } else if mapped is .Some(entry) && entry.encoding is .Some(encoding) {
+            pending.requests.push(Request { resource: entry.download(.Encoding(encoding.file.clone())), purpose: .Encoding(i) })
+        }
+        if font.unicode_path is .Some(path) {
+            pending.requests.push(Request { resource: .Explicit(path.clone()), purpose: .Unicode(i) })
+        }
+        pending.fonts[i].mapping.pdftex_unicode = pending.native && mapped.is_some()
+        pending.fonts[i].entry = mapped
+    }
+}
+
+pub fn SourceFontResources.next(pending: SourceFontResources) -> Option<PdfResource> {
+    let request = pending.requests.get_view(pending.cursor)?
+    .Some(request.resource.clone())
+}
+
+priv fn missing(resource: PdfResource) -> Error {
+    let name = resource.filename()
+    match resource {
+        .Explicit(_) => Error { message: "resource \"$name\" was not found" }
+        .LocalOrIndexed(_) => Error { message: "resource \"$name\" was not found in local roots or supplied TeX trees" }
+        .Indexed(_) => Error { message: "resource \"$name\" was not found in supplied TeX trees" }
+    }
+}
+
+priv fn load_program(mut pending: SourceFontResources, source: latech.core.project.BinaryInputSource,
+    indices: [u64]) fails { Error } {
+    let id = pending.program_paths.get_cloned(source.path) ?? {
+        let font = latech.core.type1.Type1Font.parse_pfb(source.data) catch {
+            e => fail Error { message: "${source.path}: ${e.message}" }
+        }
+        if font.program_bytes().len() > 268435456 - pending.size {
+            fail Error { message: "source PDF embedded font programs exceed 256 MiB" }
+        }
+        pending.size += font.program_bytes().len()
+        let index = pending.programs.len()
+        pending.program_paths.insert(source.path.clone(), index)
+        pending.programs.push(font)
+        index
+    }
+    for i in indices {
+        if pending.fonts[i].entry is .Some(entry) { entry.verify_font_name(pending.programs[id].postscript_name())? }
+        pending.fonts[i].program = .Some(id)
+    }
+}
+
+pub fn SourceFontResources.supply(mut pending: SourceFontResources, move loaded: Option<latech.core.project.BinaryInputSource>)
+    fails { Error } {
+    let request = pending.requests.get_cloned(pending.cursor) ?? fail Error { message: "no pending PDF font resource" }
+    if request.purpose is .Aggregate {
+        plan_downloads(mut pending, latech.pdf.paint.font_map.FontMaps.indexed(move loaded)?)?
+    } else {
+        let input = loaded ?? fail missing(request.resource)
+        match request.purpose {
+            .UserMap => {
+                pending.maps.add(move input)?
+                if pending.cursor + 1 == pending.requests.len() { after_user_maps(mut pending)? }
+            }
+            .Program => load_program(mut pending, input, request.indices)?
+            .Encoding(i) => {
+                let text = std.text.from_utf8(input.data) ?? fail Error { message: "font encoding ${input.path} must be UTF-8" }
+                let font: view MetricRequest = pending.fonts[i]
+                let encoding = if font.encoding_path.is_none() && font.entry is .Some(entry) {
+                    entry.parse_encoding(text)?
+                } else {
+                    latech.core.glyph_names.parse_type1_encoding(text) catch {
+                        e => fail Error { message: "${input.path}: ${e.message}" }
+                    }
+                }
+                pending.fonts[i].mapping.encoding = .Some(encoding)
+            }
+            .Unicode(i) => {
+                let text = std.text.from_utf8(input.data) ?? fail Error { message: "Unicode map ${input.path} must be UTF-8" }
+                pending.fonts[i].mapping.overrides = unicode_overrides(text)?
+            }
+            .Aggregate => {}
+        }
+    }
+    pending.cursor += 1
+}
+
+/// Resolve every slot before changing the target job. A rejected map cannot
+/// leave a mixture of bound and unbound faces in the caller's display list.
+pub fn SourceFontResources.bind(move pending: SourceFontResources, mut pages: SourcePdfPages) fails { Error } {
+    if pending.cursor != pending.requests.len() { fail Error { message: "missing requested PDF font resources" } }
+    if pending.size > 268435456 - pages.data.program_bytes { fail Error { message: "source PDF embedded font programs exceed 256 MiB" } }
+    let resolved: Vec<(u64, Type1Binding)> = []
+    for request in pending.fonts {
+        let index = pages.data.index.get_cloned(request.id) ?? fail Error { message: "source font belongs to another job" }
+        let face: view SourceFace = pages.data.faces[index]
+        if face.type1.is_some() || face.snapshot.name != request.name ||
+            !(face.snapshot.source is .Metric { path, .. } && path == request.path) {
+            fail Error { message: "source font belongs to another job or is already bound" }
+        }
+        let id = request.program ?? fail Error { message: "missing visual program for ${request.name}" }
+        let font: view latech.core.type1.Type1Font = pending.programs[id]
+        let encoding: view latech.core.type1.Type1Encoding = if request.mapping.encoding is .Some(e) { e } else { font.encoding() }
+        resolved.push((index, resolve_type1(face, pages.data.programs.len() + id, font, request.mapping, encoding)?))
+    }
+    pages.data.program_bytes += pending.size
+    for program in pending.programs { pages.data.programs.push(program.clone()) }
+    while (try resolved.pop()).ok() is .Some(entry) { pages.data.faces[entry.0].type1 = .Some(entry.1) }
 }

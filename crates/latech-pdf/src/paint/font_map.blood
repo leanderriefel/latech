@@ -1,0 +1,258 @@
+namespace latech.pdf.paint.font_map
+
+// Index the aggregate once. Unsupported PostScript on an unrelated line
+// must not prevent a job from selecting a supported entry.
+@derive(Copy)
+priv struct Record {
+    file: u64
+    line: u64
+    start: u64
+    end: u64
+}
+
+pub struct FontMaps {
+    priv indexed: bool
+    priv files: Vec<latech.core.project.BinaryInputSource> = []
+    priv first: Map<str, Record> = []
+    priv duplicate: Map<str, Record> = []
+    priv records: u64 = 0
+    priv bytes: u64 = 0
+}
+
+pub struct MapEncoding {
+    pub file: str
+    pub name: str
+}
+
+pub struct MapBinding {
+    pub program: str
+    pub encoding: Option<MapEncoding>
+    pub postscript_name: str
+    pub context: str
+    priv indexed: bool
+}
+
+priv fn error(move message: str) -> latech.pdf.Error { latech.pdf.Error { message } }
+
+@derive(Copy)
+priv enum Token { Name([u8]), Code([u8]), Download(bool, [u8]) }
+
+priv fn token(line: [u8], mut at: u64) -> Option<Token> from { line } {
+    while at < line.len() && line[at] <= 32 { at += 1 }
+    if at == line.len() { return .None }
+    if line[at] == '"' {
+        let start = at + 1
+        let end = line.find_byte(start, line.len(), '"')
+        at = if end < line.len() { end + 1 } else { end }
+        return .Some(.Code(line[start..end]))
+    }
+    let download = line[at] == '<'
+    let encoding = false
+    if download {
+        at += 1
+        if at < line.len() && (line[at] == '<' || line[at] == '[') {
+            encoding = line[at] == '['
+            at += 1
+        }
+        while at < line.len() && line[at] <= 32 { at += 1 }
+    }
+    let start = at
+    while at < line.len() && line[at] > 32 { at += 1 }
+    if download { .Some(.Download(encoding, line[start..at])) }
+    else { .Some(.Name(line[start..at])) }
+}
+
+priv fn first_name(raw: [u8]) -> Option<[u8]> {
+    if raw.len() == 0 || raw[0] <= 32 || raw[0] is '*' | '#' | ';' | '%' { return .None }
+    let line = raw[..raw.find_byte(0, raw.len(), 0)]
+    let at: u64 = 0
+    while token(line, mut at) is .Some(field) {
+        if field is .Name(name) { return .Some(name) }
+    }
+    .None
+}
+
+pub fn FontMaps.new() -> FontMaps { FontMaps { indexed: false } }
+
+pub fn FontMaps.indexed(move source: Option<latech.core.project.BinaryInputSource>)
+    -> FontMaps fails { latech.pdf.Error } {
+    let maps = FontMaps { indexed: true }
+    if source is .Some(input) { maps.add(input)? }
+    maps
+}
+
+pub fn FontMaps.add(mut maps: FontMaps, move source: latech.core.project.BinaryInputSource) fails { latech.pdf.Error } {
+    for old in maps.files { if old.path == source.path { return } }
+    let data = source.data.view_of()
+    if maps.files.len() >= 16 || data.len() > 16777216 || data.len() > 67108864 - maps.bytes {
+        fail error("dvips maps exceed 16 files, 16 MiB per file, or 64 MiB total")
+    }
+    let start: u64 = 0
+    let line: u64 = 0
+    let records = maps.records
+    let pending: Vec<(str, Record)> = []
+    while start < data.len() {
+        line += 1
+        let next = data.find_byte(start, data.len(), '\n')
+        let end = if next > start && data[next - 1] == '\r' { next - 1 } else { next }
+        if first_name(data[start..end]) is .Some(raw) {
+            records += 1
+            if records > 262144 { fail error("dvips map record budget of 262144 exceeded") }
+            // Invalid UTF-8 cannot match a TeX font name. Count it toward the
+            // input budget without replacing its bytes with a different name.
+            if (try std.text.from_utf8_slice(raw)) is .Ok(name) {
+                pending.push((name, Record { file: maps.files.len(), line, start, end }))
+            }
+        }
+        start = next + 1
+    }
+    for (name, record) in pending {
+        if !maps.first.contains(name) { maps.first.insert(name.clone(), record) }
+        else if !maps.duplicate.contains(name) { maps.duplicate.insert(name.clone(), record) }
+    }
+    maps.records = records
+    maps.bytes += data.len()
+    maps.files.push(move source)
+}
+
+pub fn FontMaps.contains(maps: FontMaps, name: str) -> bool { maps.first.contains(name) }
+
+priv fn location(maps: FontMaps, entry: Record) -> str { "${maps.files[entry.file].path}:${entry.line}" }
+
+pub fn FontMaps.select(maps: FontMaps, name: str) -> Option<MapBinding> fails { latech.pdf.Error } {
+    let .Some(entry) = maps.first.get_cloned(name) else { return .None }
+    let context = location(maps, entry)
+    if maps.duplicate.get_cloned(name) is .Some(other) {
+        fail error("ambiguous dvips map entry \"$name\": $context and ${location(maps, other)}")
+    }
+    let selected = parse(maps.files[entry.file].data[entry.start..entry.end], context, maps.indexed) catch {
+        e => fail error("dvips map $context (\"$name\"): ${e.message}")
+    }
+    .Some(selected)
+}
+
+priv fn word(bytes: [u8]) -> str fails { latech.pdf.Error } {
+    if bytes.len() == 0 || bytes.len() > 1024 {
+        fail error("map name/filename must be nonempty and within 1024 bytes")
+    }
+    for b in bytes { if b <= 32 { fail error("invalid control character in map name/filename") } }
+    std.text.from_utf8_slice(bytes) ?? fail error("selected map names/filenames must be UTF-8")
+}
+
+priv fn delimiter(b: u8) -> bool { b is '(' | ')' | '<' | '>' | '[' | ']' | '{' | '}' | '/' | '%' }
+
+priv fn simple_name(name: [u8]) -> bool {
+    for b in name { if delimiter(b) { return false } }
+    true
+}
+
+// PostScript numeric and radix tokens do not execute dictionary lookups.
+priv fn executable_name(name: str) -> bool {
+    if !simple_name(name) || name == "ReEncodeFont" || name.is_empty() { return false }
+    let d: [u8] = name
+    let i: u64 = 0
+    while i < d.len() && std.text.is_ascii_digit(d[i]) { i += 1 }
+    if i != 0 && i < d.len() && d[i] == '#' { return false }
+    i = if d[0] is '+' | '-' { 1 } else { 0 }
+    let digits: u64 = 0
+    while i < d.len() && std.text.is_ascii_digit(d[i]) { i += 1; digits += 1 }
+    if i < d.len() && d[i] == '.' {
+        i += 1
+        while i < d.len() && std.text.is_ascii_digit(d[i]) { i += 1; digits += 1 }
+    }
+    if digits == 0 { return true }
+    if i < d.len() && d[i] is 'e' | 'E' {
+        i += 1
+        if i < d.len() && d[i] is '+' | '-' { i += 1 }
+        let exponent = i
+        while i < d.len() && std.text.is_ascii_digit(d[i]) { i += 1 }
+        if i == exponent { return true }
+    }
+    i != d.len()
+}
+
+priv fn ps_space(b: u8) -> bool { b is 0 | 9 | 10 | 12 | 13 | 32 }
+
+priv fn parse(line: [u8], context: str, indexed: bool) -> MapBinding fails { latech.pdf.Error } {
+    if line.len() > 65535 || line.find_byte(0, line.len(), 0) < line.len() {
+        fail error("selected map line exceeds 65535 bytes or contains NUL")
+    }
+    let names: Vec<str> = []
+    let code: Vec<str> = []
+    let vector: Option<str> = .None
+    let program: Option<str> = .None
+    let at: u64 = 0
+    while token(line, mut at) is .Some(field) {
+        match field {
+            .Name(name) => names.push(word(name)?)
+            .Code(text) => {
+                let i: u64 = 0
+                while i < text.len() {
+                    if ps_space(text[i]) { i += 1; continue }
+                    let start = i
+                    while i < text.len() && !ps_space(text[i]) { i += 1 }
+                    code.push(word(text[start..i])?)
+                }
+            }
+            .Download(encoding, raw) => {
+                let file = word(raw)?
+                if encoding || file.ends_with(".enc") {
+                    if vector.is_some() { fail error("multiple encoding downloads are unsupported") }
+                    vector = .Some(file)
+                } else if file.ends_with(".pfb") || file.ends_with(".PFB") {
+                    if program.is_some() { fail error("multiple font program downloads are unsupported") }
+                    program = .Some(file)
+                } else {
+                    fail error("unsupported download \"$file\". Only PFB fonts and literal encoding vectors are supported")
+                }
+            }
+        }
+    }
+    if names.is_empty() || names.len() > 2 {
+        fail error("expected a TFM name and optional PostScript font name. Extra names/options are unsupported")
+    }
+    let postscript_name = names[names.len() - 1].clone()
+    if !simple_name(postscript_name) { fail error("unsupported PostScript font name") }
+    let encoding: Option<MapEncoding> = if code.is_empty() && vector.is_none() {
+        .None
+    } else if code.len() == 2 && code[1] == "ReEncodeFont" && executable_name(code[0]) && vector is .Some(file) {
+        .Some(MapEncoding { file, name: code[0].clone() })
+    } else {
+        fail error("only an exact vector-name ReEncodeFont operation with one downloaded vector is supported. Transforms and other PostScript code are unsupported")
+    }
+    let filename = program ?? fail error("selected map has no downloadable PFB. Printer-resident fonts are unsupported")
+    MapBinding { program: filename, encoding, postscript_name, context: context.clone(), indexed }
+}
+
+pub fn MapBinding.download(binding: MapBinding, move item: latech.pdf.IndexedPdfResource) -> latech.pdf.PdfResource {
+    if binding.indexed { .Indexed(move item) } else { .LocalOrIndexed(move item) }
+}
+
+pub fn MapBinding.verify_font_name(binding: MapBinding, actual: str) fails { latech.pdf.Error } {
+    if actual != binding.postscript_name {
+        fail error("dvips map ${binding.context}: expected /FontName \"${binding.postscript_name}\", program defines \"$actual\"")
+    }
+}
+
+pub fn MapBinding.parse_encoding(binding: MapBinding, source: str) -> latech.core.type1.Type1Encoding
+    fails { latech.pdf.Error } {
+    let encoding = latech.core.glyph_names.parse_type1_encoding(source) catch {
+        e => fail error("dvips map ${binding.context}: ${e.message}")
+    }
+    let .Some(expected) = binding.encoding else { fail error("map has no encoding vector") }
+    let d: [u8] = source
+    let i: u64 = 0
+    while i < d.len() {
+        if ps_space(d[i]) { i += 1; continue }
+        if d[i] != '%' { break }
+        while i < d.len() && !(d[i] is 10 | 12 | 13) { i += 1 }
+    }
+    if i >= d.len() || d[i] != '/' { fail error("map encoding requires a literal name") }
+    let start = i + 1
+    let end = start
+    while end < d.len() && !ps_space(d[end]) && !delimiter(d[end]) { end += 1 }
+    if !d[start..end].eq(expected.name) {
+        fail error("dvips map ${binding.context}: encoding vector does not declare \"${expected.name}\"")
+    }
+    encoding
+}
