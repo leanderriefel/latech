@@ -365,6 +365,7 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
                     let id = plan.form_ids.get_cloned(slot) ?? fail Error { message: "missing PDF form resource" }
                     images.paint_form(id, g.coordinate(pos[0]), g.coordinate(pos[1]), mut content)
                 }
+                .Glyph { font, .. } => fail Error { message: "no explicit PDF font binding for source font $font on page ${i + 1}" }
                 .Special { payload, origin, .. } => {
                     if payload.is_empty() || colors.render(payload, mut content)? { continue }
                     if latech.pdf.dvips.paper_size(payload)? is .None { fail unsupported_special(i, payload) }
