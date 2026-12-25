@@ -9,4 +9,5 @@ Package {
         Dep { name: "latech-pdf" },
     ]
     caps: [.Stdio, .Net, .Scheduler, .Fs, .Clock]
+    test_caps: [.Stdio, .Net, .Scheduler, .Fs, .Clock, .Env]
 }

@@ -111,6 +111,7 @@ priv fn execution_report(root: Uri, context: SourceContext, map: latech.core.sou
     let mode = if context.format.input_mode() == .Unicode { "unicode" } else { "classic-bytes" }
     let result = SourceReport { mode: .String(mode), succeeded: error.is_none() && reports == 0,
         pages, logs: map.log_messages.len(), omitted: map.warnings.len().saturating_sub(64) }
+    if context.format.stored_identity() is .Some(identity) { result.identity = .String(identity) }
     for warning in map.warnings {
         if result.diagnostics.len() == 64 { break }
         let (_, d) = source_diagnostic(root, map, warning, true, true)

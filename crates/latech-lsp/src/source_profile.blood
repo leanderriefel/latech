@@ -302,8 +302,14 @@ priv fn source_diagnostic(root: Uri, map: latech.core.source.SourceMap, error: l
 priv fn load_context(profile: SourceProfile) -> SourceContext needs { std.sys.Fs } fails { PathError } {
     let path = std.path.resolve(profile.format) ?? fail PathError { message: "cannot resolve Blood diagnostic format: ${profile.format}" }
     let meta = std.sys.Fs.lstat(path) ?? fail PathError { message: "cannot inspect Blood diagnostic format: $path" }
-    if !(meta.kind is .File) || meta.len > 256 * 1024 * 1024 {
+    if !(meta.kind is .File) || meta.len > latech.core.tex.MAX_NATIVE_FORMAT_BYTES {
         fail PathError { message: "native diagnostic format must be a regular file no larger than 256 MiB" }
     }
-    fail PathError { message: "Blood snapshot decoding is unavailable in this build. Archived LTFMT v6 files are unsupported." }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, latech.core.tex.MAX_NATIVE_FORMAT_BYTES)
+        ?? fail PathError { message: "cannot read Blood diagnostic format: $path" }
+    if bytes.len() < 8 || !bytes.view_of()[..8].eq(b"LTBLOOD\n") {
+        fail PathError { message: "expected a Blood native snapshot. Archived LTFMT v6 files are unsupported." }
+    }
+    let format = latech.core.tex.TexFormat.from_bytes(bytes.view_of()) catch { error => fail PathError { message: error.message } }
+    SourceContext { format, path, bytes: bytes.len(), revision: profile.revision }
 }

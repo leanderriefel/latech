@@ -237,6 +237,7 @@ priv fn capabilities() -> latech.json.Value {
         ("documentLinkProvider", object([("resolveProvider", .Bool(false))])),
         ("selectionRangeProvider", .Bool(true)),
         ("foldingRangeProvider", .Bool(true)),
+        ("executeCommandProvider", object([("commands", .Array([.String("latech.compile")]))])),
         ("experimental", object([("sourceDiagnostics", object([("maxProfiles", number(1)),
             ("completionNotification", .String("latech/sourceDiagnosticsComplete"))]))])),
         ("semanticTokensProvider", object([("legend", legend), ("full", object([("delta", .Bool(true))]))])),
@@ -267,7 +268,7 @@ priv fn publish_diagnostics(out: latech.lsp.wire.Outbound, compiler: Compiler, s
     schedule_diagnostics(compiler, docs, settings, move items)
 }
 
-priv fn notification(out: latech.lsp.wire.Outbound, worker: Worker, searches: Worker, compiler: Compiler,
+priv fn notification(out: latech.lsp.wire.Outbound, worker: Worker, searches: Worker, commands: Worker, compiler: Compiler,
                      mut settings: SourceSettings, mut folders: Folders, mut docs: Documents, mut project: Project, mut policy: latech.core.lint.LintPolicy,
                      msg: latech.lsp.wire.Notification) needs { std.sys.Fs, std.sys.Clock } fails { ServerError } {
     let uri = match msg.method {
@@ -289,7 +290,7 @@ priv fn notification(out: latech.lsp.wire.Outbound, worker: Worker, searches: Wo
         },
         "workspace/didChangeWorkspaceFolders" => { change_folders(mut folders, msg.params); return },
         "workspace/didChangeWatchedFiles" => {
-            let _ = settings.reload(msg.params)
+            if settings.reload(msg.params) { commands.state.with_mutex { mut s => s.project_revision = settings.revision } }
             clear_compiler(compiler, false)
             worker.state.with_mutex { mut s => s.project_revision += 1 }
             project = Project.refresh(docs)
@@ -311,6 +312,7 @@ priv fn notification(out: latech.lsp.wire.Outbound, worker: Worker, searches: Wo
                     false
                 },
             }
+            if changed { commands.state.with_mutex { mut s => s.project_revision = settings.revision } }
             if changed || lint_changed {
                 clear_compiler(compiler, false)
                 for key in docs.uris() { publish_diagnostics(out, compiler, settings, docs, project, Uri.parse(key) ?? continue, policy)? }
@@ -320,6 +322,7 @@ priv fn notification(out: latech.lsp.wire.Outbound, worker: Worker, searches: Wo
         "$/cancelRequest" => {
             let .Some(value) = msg.params.get("id") else { return }
             let .Some(key) = latech.lsp.wire.RequestId.from_value(value) else { return }
+            for response in move cancel(commands, .Some(key.clone())) { respond(out, move response)? }
             for response in move cancel(searches, .Some(key.clone())) { respond(out, move response)? }
             for response in move cancel(worker, .Some(key)) { respond(out, move response)? }
             return
@@ -344,12 +347,15 @@ priv fn notification(out: latech.lsp.wire.Outbound, worker: Worker, searches: Wo
     }
 }
 
-priv fn request(out: latech.lsp.wire.Outbound, worker: Worker, searches: Worker, folders: Folders, docs: Documents, project: Project, req: latech.lsp.wire.Request) needs { std.sys.Fs } fails { ServerError } {
+priv fn request(out: latech.lsp.wire.Outbound, worker: Worker, searches: Worker, commands: Worker, settings: SourceSettings, folders: Folders, docs: Documents, project: Project, req: latech.lsp.wire.Request) needs { std.sys.Fs } fails { ServerError } {
     if req.method == "workspace/symbol" {
         if workspace_submit(searches, folders, docs, project, req) is .Some(response) { respond(out, move response)? }
         return
     }
-    if req.method == "workspace/executeCommand" { respond(out, execute_command(docs, req))?; return }
+    if req.method == "workspace/executeCommand" {
+        if command_submit(commands, docs, settings, req) is .Some(response) { respond(out, move response)? }
+        return
+    }
     let uri = uri_param(req.params)
     let .Some(raw) = uri else {
         respond(out, error_response(req.id, .InvalidParams, "missing textDocument.uri"))?
@@ -381,25 +387,30 @@ pub fn serve(connection: latech.lsp.wire.Connection) -> latech.lsp.wire.NormalEx
     defer release_compiler(move compiler)
     let (worker, runner) = start_worker(connection.outgoing)
     let (searches, search_runner) = start_worker(connection.outgoing)
+    let (commands, command_runner) = start_worker(connection.outgoing)
+    defer release_runner(move command_runner)
     defer release_runner(move runner)
     defer release_runner(move search_runner)
     let result = scope {
         let queries = fork { run_worker(runner) }
         let workspace = fork { run_worker(search_runner) }
         let jobs = fork { run_compiler(compiler, connection.outgoing) }
-        let reply = try session(connection, worker, searches, compiler)
+        let pdf = fork { run_worker(command_runner) }
+        let reply = try session(connection, worker, searches, commands, compiler)
         clear_compiler(compiler, true)
         stop_worker(move worker)
         stop_worker(move searches)
+        stop_worker(move commands)
         std.tasks.Task.join_ok(move queries)
         std.tasks.Task.join_ok(move workspace)
         std.tasks.Task.join_ok(move jobs)
+        std.tasks.Task.join_ok(move pdf)
         reply
     }
     result?
 }
 
-priv fn session(connection: latech.lsp.wire.Connection, worker: Worker, searches: Worker, compiler: Compiler) -> latech.lsp.wire.NormalExit
+priv fn session(connection: latech.lsp.wire.Connection, worker: Worker, searches: Worker, commands: Worker, compiler: Compiler) -> latech.lsp.wire.NormalExit
     needs { std.sys.Fs, std.sys.Clock } fails { ServerError } {
     let out = connection.outgoing
     let folders = Folders {}
@@ -431,6 +442,7 @@ priv fn session(connection: latech.lsp.wire.Connection, worker: Worker, searches
             .Shutdown => {
                 let .Request(req) = move message else { fail .Lifecycle(.WrongPhase) }
                 clear_compiler(compiler, true)
+                for response in move cancel(commands, .None) { respond(out, move response)? }
                 for response in move cancel(searches, .None) { respond(out, move response)? }
                 for response in move cancel(worker, .None) { respond(out, move response)? }
                 respond(out, latech.lsp.wire.Lifecycle.shutdown_result(move req.id))?
@@ -440,8 +452,8 @@ priv fn session(connection: latech.lsp.wire.Connection, worker: Worker, searches
             .Exit { .. } => fail .Lifecycle(.EarlyExit),
             .Ignore => (),
             .Dispatch => match message {
-                .Request(req) => request(out, worker, searches, folders, docs, project, req)?,
-                .Notification(n) => notification(out, worker, searches, compiler, mut settings, mut folders, mut docs, mut project, mut policy, n)?,
+                .Request(req) => request(out, worker, searches, commands, settings, folders, docs, project, req)?,
+                .Notification(n) => notification(out, worker, searches, commands, compiler, mut settings, mut folders, mut docs, mut project, mut policy, n)?,
                 .Response(_) => (),
             },
         }

@@ -37,10 +37,189 @@ pub fn prepare_compile(docs: Documents, params: latech.json.Value) -> CompileTar
         version: doc.version, generation: doc.generation, output, snapshot_bytes: bytes }
 }
 
-priv fn execute_command(docs: Documents, req: latech.lsp.wire.Request) -> latech.lsp.wire.Response needs { std.sys.Fs } {
+priv struct PdfJob {
+    priv target: CompileTarget
+    priv snapshot: SourceSnapshot
+}
+
+priv struct Compiled {
+    priv pdf: Vec<u8>
+    priv pages: u64
+    priv map: latech.core.source.SourceMap
+    priv outputs: latech.host.ValidatedOutputs
+}
+
+priv fn command_failure(move message: str) -> CommandError { CommandError { code: .InternalError, message } }
+
+priv fn command_submit(worker: Worker, docs: Documents, settings: SourceSettings, req: latech.lsp.wire.Request)
+    -> Option<latech.lsp.wire.Response> needs { std.sys.Fs } {
     let target = prepare_compile(docs, req.params) catch {
-        CommandError { code, message } => return error_response(req.id, code, move message),
+        CommandError { code, message } => return .Some(error_response(req.id, code, move message)),
     }
-    let destination = output_uri(target.output)
-    error_response(req.id, .RequestFailed, "PDF execution unavailable. No output written to $destination")
+    let key = target.uri.as_str().to_owned()
+    let selected: Option<SourceProfile> = if settings.profile is .Some(profile) && key == profile.root_uri {
+        .Some(profile.clone())
+    } else { .None }
+    let .Some(snapshot) = source_snapshot(docs, key, move selected) else {
+        return .Some(error_response(req.id, .InvalidParams, "source document is not open"))
+    }
+    let bytes = target.snapshot_bytes
+    enqueue(worker, req.id, "", 0, bytes, .Compile(PdfJob { target, snapshot }), 8)
+}
+
+priv fn check_command(runner: Runner, serial: u64, publish: bool) fails { CommandError } {
+    let current = runner.state.with_mutex { mut state =>
+        let value = status(state, serial)
+        if value == .Active && publish { state.pending[0].publishing = true }
+        value
+    }
+    match current {
+        .Cancelled => fail CommandError { code: .RequestCanceled, message: "PDF compilation cancelled before publication" },
+        .Stale => fail CommandError { code: .ContentModified, message: "source profile changed before PDF publication" },
+        .Active => (),
+    }
+}
+
+priv fn validate_command_outputs(job: PdfJob, map: latech.core.source.SourceMap, mut history: latech.host.BuildInputs)
+    -> latech.host.ValidatedOutputs needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    if job.snapshot.profile is .Some(profile) {
+        history.protect(profile.format)?
+        for tree in profile.trees { history.protect(std.path.join(tree, "ls-R"))? }
+    }
+    for (path, _) in job.snapshot.overlays {
+        let parent = std.path.parent(path) ?? continue
+        if std.sys.Fs.exists(parent) ?? false { history.protect(path)? }
+    }
+    history.validate_pass(map, job.target.output, .None, [])?
+}
+
+priv fn compile_failure(root: Uri, error: latech.core.project.ProjectError, source: bool) -> CommandError {
+    let location = execution_location(root, error.source_map.view(), error.error.span)
+    let name = if source { "source compile" } else { "compile" }
+    let at = if location is .Some(loc) {
+        let line = loc.range.start.line + 1
+        let character = loc.range.start.character + 1
+        let path = loc.uri.as_str()
+        " at $path:$line:$character"
+    } else { "" }
+    let message = error.error.message
+    command_failure("$name failed$at: $message")
+}
+
+priv fn compile_pdf(job: PdfJob, runner: Runner, serial: u64) -> Compiled
+    needs { std.sys.Fs, std.tasks.Tasks } fails { CommandError } {
+    check_command(runner, serial, false)?
+    if job.snapshot.profile is .Some(profile) {
+        let context = load_context(profile) catch { e => fail command_failure(e.message.clone()) }
+        check_command(runner, serial, false)?
+        return compile_source_pdf(job, context, runner, serial)?
+    }
+    let font = latech.core.font.Font.bundled() catch { e => fail command_failure(e.message.clone()) }
+    let doc = compile_article(job.snapshot, font) catch {
+        latech.core.project.InputError { message } => fail invalid_command(message),
+        latech.core.project.ProjectError { error, source_map } => fail compile_failure(job.target.uri,
+            latech.core.project.ProjectError { error, source_map }, false),
+    }
+    check_command(runner, serial, false)?
+    let history = latech.host.BuildInputs.new(latech.host.LocalFiles.new("."), .None)
+    let outputs = validate_command_outputs(job, doc.source_map, mut history) catch { e => fail invalid_command(e.message) }
+    let pdf = latech.pdf.render(doc, font) catch { e => fail command_failure("PDF rendering failed: ${e.message}") }
+    Compiled { pages: doc.pages.len(), pdf, map: doc.source_map, outputs }
+}
+
+priv fn compile_source_pdf(job: PdfJob, context: SourceContext, runner: Runner, serial: u64)
+    -> Compiled needs { std.sys.Fs, std.tasks.Tasks } fails { CommandError } {
+    let .Some(profile) = job.snapshot.profile else { fail invalid_command("missing source profile") }
+    let files = source_files(job.snapshot) catch { e => fail invalid_command(e.message) }
+    let output = run_source(context, job.snapshot, mut files) catch { e => fail compile_failure(job.target.uri, e, true) }
+    check_command(runner, serial, false)?
+    if output.diagnostics != 0 { fail command_failure("source execution reported ${output.diagnostics} TeX diagnostics") }
+    output.check_backend(profile.backend) catch { e => fail command_failure(e.message.clone()) }
+    if profile.backend is .Dvips { .. } { fail command_failure("dvips source PDF painting is unavailable") }
+    if !profile.font_map.is_empty() || !profile.encodings.is_empty() || !profile.unicode_map.is_empty() {
+        fail command_failure("explicit source font and encoding maps are unavailable")
+    }
+    let painted = output.pages.paint(profile.paper) catch { e => fail command_failure("PDF rendering failed: ${e.message}") }
+    for (origin, notice) in painted.notices {
+        output.map.warnings.push(output.map.error(origin, notice))
+    }
+    let origin = output.map.main_origin()
+    output.map.binary_sources.push(latech.core.source.BinarySource {
+        path: context.path.clone(), byte_len: context.bytes, loaded_from: origin })
+    let history = latech.host.BuildInputs.new(files, .None)
+    let outputs = validate_command_outputs(job, output.map, mut history) catch { e => fail invalid_command(e.message) }
+    Compiled { pages: output.pages.pages().len(), pdf: painted.pdf, map: output.map, outputs }
+}
+
+priv fn compile_notice(job: PdfJob, map: latech.core.source.SourceMap, item: latech.core.source.CompileError, log: bool)
+    -> latech.json.Value {
+    let (uri, diagnostic) = source_diagnostic(job.target.uri, map, item, true, false)
+    if job.snapshot.profile.is_none() { diagnostic.source = .Some("latech compiler") }
+    if log {
+        diagnostic.code = .Some(.String("C0004"))
+        diagnostic.severity = .Some(.Information)
+    }
+    object([("uri", .String(uri.as_str().to_owned())), ("diagnostic", diagnostic.to_json())])
+}
+
+priv fn location_value(root: Uri, map: latech.core.source.SourceMap, origin: latech.core.source.Origin) -> latech.json.Value {
+    if execution_location(root, map, origin.span) is .Some(loc) { loc.to_json() } else { .Null }
+}
+
+priv fn expansion_value(origin: latech.core.source.Origin) -> latech.json.Value {
+    if origin.expansion is .Some(index) { number(index.to_u64()) } else { .Null }
+}
+
+priv fn command_result(job: PdfJob, compiled: Compiled, warnings: [str]) -> latech.json.Value needs { std.sys.Fs } {
+    let root = job.target.uri
+    let map = compiled.map
+    let path = std.path.resolve(job.target.output) ?? job.target.output.clone()
+    let sources: Vec<latech.json.Value> = []
+    for i in 0..map.sources.len() {
+        let file = map.sources[i]
+        let uri = if file.path.starts_with("latech:") { file.path.clone() } else { output_uri(file.path) }
+        let role = if map.stream_sources.contains(i) { "stream" } else if map.generated_sources.contains(i) { "generated" } else { "executed" }
+        sources.push(object([("path", .String(file.path.clone())), ("uri", .String(uri)), ("role", .String(role)),
+            ("managed", .Bool(map.managed_sources.contains(i)))]))
+    }
+    let binary: Vec<latech.json.Value> = []
+    for i in 0..map.binary_sources.len() {
+        let file = map.binary_sources[i]
+        binary.push(object([("path", .String(file.path.clone())), ("uri", .String(output_uri(file.path))),
+            ("byteLength", number(file.byte_len)), ("loadedFrom", location_value(root, map, file.loaded_from)),
+            ("expansion", expansion_value(file.loaded_from)), ("metadataOnly", .Bool(map.metadata_sources.contains(i))),
+            ("managed", .Bool(map.is_managed_binary_source(i)))]))
+    }
+    let generated: Vec<latech.json.Value> = []
+    for file in map.generated_files {
+        generated.push(object([("path", .String(file.path.clone())), ("uri", .String(output_uri(file.path))),
+            ("text", .String(file.text.clone())), ("origin", location_value(root, map, file.origin)),
+            ("expansion", expansion_value(file.origin))]))
+    }
+    let fields = latech.json.Object.from_fields([
+        ("uri", .String(output_uri(path))), ("sourceUri", .String(root.as_str().to_owned())),
+        ("sourceVersion", latech.json.Value.from_i64(job.target.version.to_i64())),
+        ("pages", number(compiled.pages)), ("bytes", number(compiled.pdf.len())),
+        ("warnings", .Array([compile_notice(job, map, item, false) for item in map.warnings])),
+        ("logMessages", .Array([compile_notice(job, map, item.diagnostic, true) for item in map.log_messages])),
+        ("mainSource", number(map.main_source)), ("binaryMain", number(map.binary_main)),
+        ("sources", .Array(sources)), ("binarySources", .Array(binary)), ("generatedFiles", .Array(generated)),
+    ])
+    if !warnings.is_empty() { let _ = fields.insert("publicationWarnings", .Array([.String(w.clone()) for w in warnings])) }
+    .Object(fields)
+}
+
+priv fn execute_command(job: PdfJob, runner: Runner, serial: u64, id: latech.lsp.wire.RequestId)
+    -> latech.lsp.wire.Response needs { std.sys.Fs, std.tasks.Tasks } {
+    let compiled = compile_pdf(job, runner, serial) catch {
+        CommandError { code, message } => return error_response(id, code, move message),
+    }
+    // Cancellation and the irreversible transition to publication share the worker lock.
+    check_command(runner, serial, true) catch {
+        CommandError { code, message } => return error_response(id, code, move message),
+    }
+    let warnings = compiled.outputs.publish(compiled.map, .Some(.First(compiled.pdf.view_of()))) catch {
+        e => return error_response(id, .InternalError, e.message.clone()),
+    }
+    latech.lsp.wire.Response.new_ok(id.clone(), command_result(job, compiled, warnings))
 }

@@ -99,3 +99,93 @@ test "article analysis diagnoses an included file and respects open overlay prec
         assert diagnose_article(job, face).is_empty()
     }
 }
+
+test "Blood snapshots load a stable identity, report source diagnostics and reject archived formats" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/ws")?
+        let init = latech.core.tex.TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \dump")
+        init.enable_format_capture()?
+        init.run_format_initialization()?
+        let fmt = init.capture_format()?
+        let bytes = fmt.to_bytes()?
+        std.sys.Fs.write("/ws/base.fmt", bytes)?
+        let profile = SourceProfile.decode(json_input(r#"{"rootUri":"file:///ws/main.tex","format":"/ws/base.fmt"}"#), 1)?
+        let context = load_context(profile)?
+        let text = r"\shipout\vbox{\hrule width12pt height2pt}\end"
+        let job = test_compile_job(profile.root_uri, text, 0)?
+        job.snapshot.profile = .Some(profile.clone())
+        let result = diagnose_source(job, context)
+        assert result.identity.as_str() is .Some(id) && id.len() == 64
+        assert result.succeeded && result.pages == 1
+        std.sys.write_text("/ws/base.fmt", "LTFMT")?
+        assert (try load_context(profile)) is .Err(e) && e.message.contains("Blood")
+    }
+}
+
+test "PDF command publication rejects stale profiles and cannot be cancelled after its commit point" {
+    let c = latech.lsp.wire.Connection.new(transport_options())?
+    defer latech.lsp.wire.Connection.release(move c)
+    let (worker, runner) = start_worker(c.outgoing)
+    defer release_runner(move runner)
+    defer stop_worker(move worker)
+    let id = latech.lsp.wire.RequestId.Number(10)
+    let pending = Pending { id: id.clone(), serial: 1, uri: "", generation: 0, project_revision: .Some(1),
+        command: true, bytes: 0, work: .None }
+    runner.state.with_mutex { mut state => state.pending.push(move pending); state.project_revision = 2 }
+    assert (try check_command(runner, 1, true)) is .Err(e) && e.code == .ContentModified
+    assert cancel(worker, .Some(id.clone())).len() == 1
+    assert (try check_command(runner, 1, true)) is .Err(e) && e.code == .RequestCanceled
+    let current = Pending { id: id.clone(), serial: 2, uri: "", generation: 0, project_revision: .Some(2),
+        command: true, bytes: 0, work: .None }
+    runner.state.with_mutex { mut state => state.pending.push(move current) }
+    check_command(runner, 2, true)?
+    assert cancel(worker, .Some(id.clone())).is_empty()
+    runner.state.with_mutex { mut state => state.project_revision = 3 }
+    check_command(runner, 2, false)?
+}
+
+test "PDF commands publish article and saved source jobs with source inventories" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-lsp-publish")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("base.fmt")?
+        let uri = output_uri(tmp.join("main.tex")?)
+        let out = tmp.join("out.pdf")?
+        let init = latech.core.tex.TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \dump")
+        init.enable_format_capture()?
+        init.run_format_initialization()?
+        let fmt = init.capture_format()?
+        let saved = fmt.to_bytes()?
+        std.sys.Fs.write(path, saved)?
+        let config = object([("rootUri", .String(uri.clone())), ("format", .String(path.clone()))])
+        let params = object([("command", .String("latech.compile")),
+            ("arguments", .Array([object([("uri", .String(uri.clone())), ("output", .String(out.clone()))])]))])
+        for source in [false, true] {
+            let docs = Documents {}
+            let text = if source { r"\shipout\vbox{\hrule width12pt height2pt}\end" }
+                else { r"\documentclass{article}\begin{document}Hello\end{document}" }
+            let _ = docs.open(open_item(uri, text)?)?
+            let profile: Option<SourceProfile> = if source { .Some(SourceProfile.decode(config, 1)?) } else { .None }
+            let job = PdfJob { target: prepare_compile(docs, params)?, snapshot: source_snapshot(docs, uri, move profile) ?? fail NotFound {} }
+            let c = latech.lsp.wire.Connection.new(transport_options())?
+            defer latech.lsp.wire.Connection.release(move c)
+            let (worker, runner) = start_worker(c.outgoing)
+            defer release_runner(move runner)
+            defer stop_worker(move worker)
+            let id = latech.lsp.wire.RequestId.Number(10)
+            let pending = Pending { id: id.clone(), serial: 1, uri: "", generation: 0, command: true, bytes: 0, work: .None }
+            runner.state.with_mutex { mut state => state.pending.push(move pending) }
+            let reply = execute_command(job, runner, 1, id)
+            let .Ok(result) = reply.result else { fail NotFound {} }
+            assert result.get("pages") is .Some(n) && n.as_u64() == .Some(1)
+            assert result.get("sources") is .Some(rows) && rows.as_array() is .Some(items) && !items.is_empty()
+            let pdf = std.sys.Fs.read(out)?
+            assert pdf[..5].eq(b"%PDF-")
+            assert result.get("bytes") is .Some(n) && n.as_u64() == .Some(pdf.len())
+            if source {
+                assert result.get("binarySources") is .Some(rows) && rows.get_index(0) is .Some(row) && string(row, "path") is .Some(saved_path) && saved_path == path
+            }
+        }
+        assert std.sys.Fs.read(path)? == saved
+    }
+}

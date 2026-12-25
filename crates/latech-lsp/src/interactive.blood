@@ -143,7 +143,7 @@ priv struct Work {
     priv query: Query
 }
 
-priv enum Job { Document(Work), Search(Search) }
+priv enum Job { Document(Work), Search(Search), Compile(PdfJob) }
 
 priv struct Pending {
     priv id: latech.lsp.wire.RequestId
@@ -152,6 +152,7 @@ priv struct Pending {
     priv generation: u64
     priv project_revision: Option<u64> = .None
     priv publishing: bool = false
+    priv command: bool = false
     priv bytes: u64
     priv work: Option<Job>
 }
@@ -201,7 +202,7 @@ priv fn cancel(worker: Worker, id: Option<latech.lsp.wire.RequestId>) -> Vec<lat
         s.pending.retain { job =>
             if job.publishing || (id is .Some(target) && job.id != target) { true }
             else {
-                cancelled.push(error_response(job.id, .RequestCanceled, if job.uri.is_empty() { "Workspace symbol search cancelled" } else { "Document request cancelled" }))
+                cancelled.push(error_response(job.id, .RequestCanceled, if job.command { "PDF compilation cancelled before publication" } else if job.uri.is_empty() { "Workspace symbol search cancelled" } else { "Document request cancelled" }))
                 false
             }
         }
@@ -217,6 +218,8 @@ priv fn submit(worker: Worker, id: latech.lsp.wire.RequestId, uri: str, doc: Doc
 
 priv fn enqueue(worker: Worker, id: latech.lsp.wire.RequestId, uri: str, generation: u64,
                 size: u64, move request_job: Job, limit: u64) -> Option<latech.lsp.wire.Response> {
+    let command = request_job is .Compile(_)
+    let profile = request_job is .Compile(pdf) && pdf.snapshot.profile.is_some()
     let work = Option.Some(move request_job)
     let refusal: Option<latech.lsp.wire.Response> = worker.state.with_mutex { mut s =>
         let bytes = size
@@ -226,13 +229,13 @@ priv fn enqueue(worker: Worker, id: latech.lsp.wire.RequestId, uri: str, generat
             if job.id == id { duplicate = true }
         }
         if duplicate {
-            .Some(error_response(id, .InvalidRequest, "Document request ID already in use"))
+            .Some(error_response(id, .InvalidRequest, if command { "request ID already has an active PDF command" } else { "Document request ID already in use" }))
         } else if s.pending.len() >= limit || bytes > MAX_OPEN_BYTES {
-            .Some(error_response(id, .RequestFailed, if uri.is_empty() { "Workspace symbol queue is full" } else { "Document query queue is full" }))
+            .Some(error_response(id, .RequestFailed, if command { "PDF command queue is full; wait for an outstanding command to finish" } else if uri.is_empty() { "Workspace symbol queue is full" } else { "Document query queue is full" }))
         } else {
             s.serial += 1
-            let project_revision: Option<u64> = if generation == 0 && !uri.is_empty() { .Some(s.project_revision) } else { .None }
-            s.pending.push(Pending { id: id.clone(), serial: s.serial, uri: uri.clone(), generation, project_revision,
+            let project_revision: Option<u64> = if profile || (generation == 0 && !uri.is_empty()) { .Some(s.project_revision) } else { .None }
+            s.pending.push(Pending { id: id.clone(), serial: s.serial, uri: uri.clone(), generation, project_revision, command,
                 bytes: size, work: work.take() })
             .None
         }
@@ -250,6 +253,7 @@ priv enum Status { Active, Stale, Cancelled }
 priv fn status(s: Admission, serial: u64) -> Status {
     if s.pending.is_empty() || s.pending[0].serial != serial { return .Cancelled }
     let job = s.pending[0]
+    if job.publishing { return .Active }
     if job.project_revision is .Some(revision) { return if revision == s.project_revision { .Active } else { .Stale } }
     if job.uri.is_empty() || s.latest.lookup(job.uri) == .Some(job.generation) { .Active } else { .Stale }
 }
@@ -318,8 +322,9 @@ priv fn publish_query(runner: Runner, serial: u64, id: latech.lsp.wire.RequestId
 
 priv fn prepare_job_frame(runner: Runner, serial: u64, id: latech.lsp.wire.RequestId, move job: Job, mut cache: SemanticCache,
                           mut index: WorkspaceIndex, cancelled: () -> bool)
-    -> latech.lsp.wire.PreparedFrame needs { std.sys.Fs } fails { QueryError, ServerError } {
+    -> latech.lsp.wire.PreparedFrame needs { std.sys.Fs, std.tasks.Tasks } fails { QueryError, ServerError } {
     match move job {
+        .Compile(pdf) => prepare_response(runner.out, execute_command(pdf, runner, serial, id))?,
         .Document(work) => prepare_query(runner.out, id, move work, mut cache, cancelled)?,
         .Search(search) => {
             let (symbols, warning) = search_workspace(mut index, move search, cancelled)?
@@ -333,7 +338,7 @@ priv fn prepare_job_frame(runner: Runner, serial: u64, id: latech.lsp.wire.Reque
     }
 }
 
-priv fn run_worker(runner: Runner) needs { std.sys.Fs } {
+priv fn run_worker(runner: Runner) needs { std.sys.Fs, std.tasks.Tasks } {
     let index = WorkspaceIndex {}
     let cache = SemanticCache.new(runner.out.output_limit().max_nodes)
     while (try runner.wake.recv()) is .Ok(_) {
