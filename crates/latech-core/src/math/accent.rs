@@ -1,6 +1,6 @@
 use super::{
-    Atom, Class, CompileError, Limits, MathBox, MathDirection, MathRule, MathStyle, Origin, Parser,
-    RgbColor, SourceRun, Span, StretchRequest,
+    Atom, Class, CompileError, Layout, Limits, MathDirection, MathStyle, Origin, Parser, Part,
+    StretchRequest, nested_from,
 };
 use Mark::*;
 use Side::{Over, Under};
@@ -87,14 +87,14 @@ impl Parser<'_, '_> {
         };
         let Some(font) = self.font else {
             return Ok(Atom {
-                value: MathBox::default(),
+                value: Layout::default(),
                 class: Class::Ord,
                 limits,
                 style: self.style,
             });
         };
         if body_style != self.style {
-            body.mathml = body_style.mathml(&body.mathml);
+            body.markup = self.styled(body_style, body.markup);
         }
         let em = body_style.em();
         let under = side == Under;
@@ -139,27 +139,30 @@ impl Parser<'_, '_> {
         let accent = match (mark, authored) {
             (Cover(..), Some(value)) if value.width > 0.0 && value.width < target => {
                 let scale = target / value.width;
-                value.stretch(scale, 1.0)
+                self.canvas.stretch(value, scale, 1.0)
             }
             (Group | Bracket, Some(value)) if value.width < target => {
+                self.canvas.discard(value);
                 self.capped_line(c, target, em, under, origin)?
             }
             (_, Some(value)) => value,
-            (Line, None) => MathBox::default(),
-            (Brace, None) => Self::brace(target, em, under, origin, self.color),
+            (Line, None) => Layout::default(),
+            (Brace, None) => self.brace(target, em, under, origin),
             (Bracket | Group | Segment, None) => self.capped_line(c, target, em, under, origin)?,
             (Fixed(_) | Dots(_) | Wide(..) | Cover(..), None) => {
-                let mut value = MathBox::default();
+                let mut value = Layout::default();
                 for _ in 0..count {
-                    value.append(self.glyph(c, origin, Class::Ord)?);
+                    let glyph = self.glyph(c, origin, Class::Ord)?;
+                    self.canvas.append(&mut value, glyph);
                 }
-                let id = value
-                    .pieces
+                let id = self
+                    .canvas
+                    .pieces(&value)
                     .first()
                     .ok_or_else(|| self.error(origin, "missing mathematical accent glyph"))?
                     .glyph_id;
                 let bottom = self.glyph_bounds(font, id, origin)?[1] * em;
-                for piece in &mut value.pieces {
+                for piece in self.canvas.pieces_mut(&value) {
                     piece.italic = false;
                     piece.y -= bottom;
                 }
@@ -167,7 +170,7 @@ impl Parser<'_, '_> {
                 value.depth = 0.0;
                 if matches!(mark, Wide(..) | Cover(..)) && value.width > 0.0 {
                     let horizontal = (body.width / value.width).max(1.0);
-                    value = value.stretch(horizontal, 1.0);
+                    value = self.canvas.stretch(value, horizontal, 1.0);
                 }
                 value
             }
@@ -180,43 +183,47 @@ impl Parser<'_, '_> {
         } else {
             body.height + em * 0.08 + accent.depth
         };
-        let symbol = match mark {
-            Cover('˜', _) => "~".into(),
-            Segment => "⊢⊣".into(),
-            _ => std::iter::repeat_n(c, count).collect::<String>(),
-        };
-        let tag = if under { "munder" } else { "mover" };
-        let attr = match mark {
-            Bracket => "",
-            _ if under => " accentunder=\"true\"",
-            _ => " accent=\"true\"",
-        };
-        let stretchy = !matches!(mark, Fixed(_) | Dots(_));
-        let mathml = format!(
-            "<{tag}{attr}>{}<mo stretchy=\"{stretchy}\">{symbol}</mo></{tag}>",
-            body.mathml,
-        );
-        let mut value = MathBox {
+        let start = self.canvas.parts.len();
+        let parts = &mut self.canvas.parts;
+        parts.extend([
+            Part::Raw(match (mark, under) {
+                (Bracket, true) => "<munder>",
+                (Bracket, false) => "<mover>",
+                (_, true) => "<munder accentunder=\"true\">",
+                (_, false) => "<mover accent=\"true\">",
+            }),
+            body.markup,
+            Part::Raw(if matches!(mark, Fixed(_) | Dots(_)) {
+                "<mo stretchy=\"false\">"
+            } else {
+                "<mo stretchy=\"true\">"
+            }),
+        ]);
+        match mark {
+            Cover('˜', _) => parts.push(Part::Character('~')),
+            Segment => parts.push(Part::Raw("⊢⊣")),
+            _ => parts.extend(std::iter::repeat_n(Part::Character(c), count)),
+        }
+        parts.push(Part::Raw(if under {
+            "</mo></munder>"
+        } else {
+            "</mo></mover>"
+        }));
+        let mut value = Layout {
             width,
-            mathml,
-            ..MathBox::default()
+            markup: nested_from(parts, start),
+            ..Layout::default()
         };
-        value.place(body, body_x, 0.0);
+        self.canvas.place(&mut value, body, body_x, 0.0);
         if mark == Line {
-            value.rules.push(MathRule {
-                x: 0.0,
-                y: accent_y,
-                width,
-                height: em * 0.035,
-                color: self.color,
-            });
+            self.rule(&mut value, 0.0, accent_y, width, em * 0.035);
             if under {
                 value.depth = value.depth.max(-accent_y);
             } else {
                 value.height = value.height.max(accent_y + em * 0.035);
             }
         } else {
-            value.place(accent, accent_x, accent_y);
+            self.canvas.place(&mut value, accent, accent_x, accent_y);
         }
         Ok(Atom {
             value,
@@ -227,13 +234,13 @@ impl Parser<'_, '_> {
     }
 
     fn capped_line(
-        &self,
+        &mut self,
         c: char,
         width: f32,
         em: f32,
         under: bool,
         origin: Origin,
-    ) -> Result<MathBox, CompileError> {
+    ) -> Result<Layout, CompileError> {
         let group = matches!(c, '⏠' | '⏡');
         let segment = c == '―';
         let thickness = em * 0.04;
@@ -253,43 +260,23 @@ impl Parser<'_, '_> {
         } else {
             extent
         };
-        let text = c.to_string();
-        let mut value = MathBox {
+        let mut value = Layout {
             width,
             height,
-            sources: vec![SourceRun {
-                output: Span {
-                    start: 0,
-                    end: text.len(),
-                },
-                origin,
-                linear: false,
-            }],
-            text,
-            ..MathBox::default()
+            ..Layout::default()
         };
-        let rule = |x, y, width, height| MathRule {
-            x,
-            y,
-            width,
-            height,
-            color: self.color,
-        };
+        self.run(&mut value, c, origin);
         // Round the ends of a group without increasing the part count for long bases.
         const STEPS: usize = 16;
         let parts = if group { 1 + 2 * STEPS } else { 3 };
-        let remaining = self
+        self.remaining_stretch_parts = self
             .remaining_stretch_parts
-            .get()
             .checked_sub(parts)
             .ok_or_else(|| self.error(origin, "mathematical accent part limit exceeded"))?;
-        self.remaining_stretch_parts.set(remaining);
-        value.rules.reserve_exact(parts);
         if group {
             let radius = (width * 0.45).min(em * 0.4);
-            value
-                .rules
-                .push(rule(radius, center, width - 2.0 * radius, thickness));
+            let bar = width - 2.0 * radius;
+            self.rule(&mut value, radius, center, bar, thickness);
             let step = radius / STEPS as f32;
             let curve = |i| {
                 let t = 1.0 - i as f32 / STEPS as f32;
@@ -301,42 +288,37 @@ impl Parser<'_, '_> {
                 let end = curve(i + 1);
                 let x = i as f32 * step;
                 for x in [x, width - x - step] {
-                    value.rules.push(rule(
+                    self.rule(
+                        &mut value,
                         x,
                         start.min(end),
                         step + thickness * 0.15,
                         thickness + (end - start).abs(),
-                    ));
+                    );
                 }
             }
         } else {
-            value.rules.push(rule(0.0, center, width, thickness));
+            self.rule(&mut value, 0.0, center, width, thickness);
             for x in [0.0, width - thickness] {
-                value.rules.push(rule(x, 0.0, thickness, height));
+                self.rule(&mut value, x, 0.0, thickness, height);
             }
         }
         Ok(value)
     }
 
-    fn brace(width: f32, em: f32, under: bool, origin: Origin, color: Option<RgbColor>) -> MathBox {
+    fn brace(&mut self, width: f32, em: f32, under: bool, origin: Origin) -> Layout {
         // A native thin brace contour, sampled into the same rectangular
         // geometry used by PDF and SVG. This is independent of the regular
         // text font, which lacks the Unicode horizontal-brace glyphs.
         let extent = em * 0.22;
         let thickness = em * 0.028;
         let marker = if under { '}' } else { '{' };
-        let text = marker.to_string();
-        let mut value = MathBox {
+        let mut value = Layout {
             width,
             height: extent + thickness,
-            sources: vec![SourceRun {
-                output: Span { start: 0, end: 1 },
-                origin,
-                linear: false,
-            }],
-            text,
-            ..MathBox::default()
+            ..Layout::default()
         };
+        self.run(&mut value, marker, origin);
         let steps = 96;
         let step = width / steps as f32;
         let curve = |x: f32| {
@@ -354,13 +336,13 @@ impl Parser<'_, '_> {
         for i in 0..steps {
             let y0 = curve(i as f32 / steps as f32) * extent;
             let y1 = curve((i + 1) as f32 / steps as f32) * extent;
-            value.rules.push(MathRule {
-                x: i as f32 * step,
-                y: y0.min(y1),
-                width: step + thickness * 0.15,
-                height: (y1 - y0).abs() + thickness,
-                color,
-            });
+            self.rule(
+                &mut value,
+                i as f32 * step,
+                y0.min(y1),
+                step + thickness * 0.15,
+                (y1 - y0).abs() + thickness,
+            );
         }
         value
     }

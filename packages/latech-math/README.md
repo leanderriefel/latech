@@ -4,7 +4,7 @@ An experimental native Rust renderer delivered as WebAssembly. The package has n
 
 ## Installation and packaging
 
-`@latech/math` is an ES module with no third-party runtime dependencies. It is not yet published to npm; use a local build or packed tarball until the [package release guide](https://github.com/leanderriefel/latech/blob/main/docs/PACKAGES.md#release-blockers-and-operator-steps) is complete. A packed package contains `dist/index.js`, `dist/index.d.ts` and their maps, `latech_wasm.wasm`, `README.md`, and `FONT-LICENSE.txt`.
+`@latech/math` is an ES module with no third-party runtime dependencies. It is not yet published to npm; use a local build or packed tarball until the [package release guide](https://github.com/leanderriefel/latech/blob/main/docs/PACKAGES.md#release-blockers-and-operator-steps) is complete. A packed package contains `dist/index.js`, `dist/index.d.ts` and their maps, `latech_wasm.wasm`, `latech_math.wasm`, `latech_analysis.wasm`, `README.md`, and `FONT-LICENSE.txt`.
 
 Build and serve the local demo from the repository root. Rust's `wasm32-unknown-unknown` target, PowerShell, and TypeScript are required; TypeScript is a build dependency only.
 
@@ -31,7 +31,7 @@ const { svg, mathml, width, height, depth, sourceMap } = math.renderMath("x_1^2"
 math.dispose();
 ```
 
-`renderToString` and `render` default to an SVG visual equation with visually hidden accessible MathML. Options include `displayMode`, `throwOnError` (default `true`), string `macros`, and `output` (`svgAndMathml`, `svg`, or `mathml`). The `htmlAndMathml` and `html` output aliases use the SVG renderer. `throwOnError: false` returns escaped source markup when compilation fails. Malformed API options and resource limits still throw. Unknown options are rejected rather than silently ignored. SVG output uses glyph paths decoded by Rust, so an additional stylesheet or font request is not required. Used glyphs are cached as paths once per expression. This is not a claim of renderer performance parity with KaTeX.
+`renderToString` and `render` default to an SVG visual equation with visually hidden accessible MathML. Options include `displayMode`, `throwOnError` (default `true`), string `macros`, and `output` (`svgAndMathml`, `svg`, or `mathml`). The `htmlAndMathml` and `html` output aliases use the SVG renderer. `throwOnError: false` returns escaped source markup when compilation fails. Malformed API options and resource limits still throw. Unknown options are rejected rather than silently ignored. SVG output uses glyph paths decoded by Rust, so an additional stylesheet or font request is not required. Used glyphs are cached as paths once per expression. Each engine keeps recent `renderToString` results for short expressions, with the same font and options, in two generations of up to two million UTF-16 units each. `dispose()` clears them. This is not a claim of renderer performance parity with KaTeX.
 
 The API is synchronous after its asynchronous initialization. `renderMath` dimensions describe the logical TeX box in ems; `height + depth` is its total height. The SVG's physical size also protects italic overhang and rule edges with a small ink margin, while preserving native glyph scale. For the module-level API, use `await init()` first, then call the same rendering, compilation, analysis, source-format, and font functions (`render`, `renderToString`, `renderMath`, `compilePdf`, `analyze`, `makeSourceFormat`, `loadSourceFormat`, `compileSourcePdf`, `compileSourceDvi`, `rasterizeGlyph`, `rasterizeMath`, or `loadFont`). For independent workers or documents, use separate `createLatechMath()` instances. Pass a `URL`, HTTP URL string, `Response`, `Uint8Array`, `ArrayBuffer`, or precompiled `WebAssembly.Module` to load another WASM location. Node automatically reads `file:` URLs using its standard library. Windows paths should be passed as file URLs or file bytes.
 
@@ -55,6 +55,24 @@ try {
   else throw error;
 } finally {
   engine.dispose();
+}
+```
+
+For a page that only displays formulas, use `createLatechRenderer()` to load
+`latech_math.wasm`. The renderer supports SVG, MathML, rasterization, source
+maps and supplied fonts. Choose `createLatechMath()` for document compilation
+or to combine rendering with source analysis. Bundlers can resolve
+`@latech/math/math-wasm` and pass the URL, bytes or compiled module directly.
+
+```typescript
+import { createLatechRenderer } from "@latech/math";
+
+const renderer = await createLatechRenderer();
+try {
+  const expression = String.raw`\frac{a}{\sqrt{b}}`;
+  renderer.render(expression, document.querySelector("#equation")!);
+} finally {
+  renderer.dispose();
 }
 ```
 
@@ -142,6 +160,21 @@ count you passed, prepend those saved names to the returned array. Otherwise
 the response contains the full array on success. Check the JSON envelope for
 errors. The 32 MiB JSON limit applies to the complete result before the bridge
 omits any names. The original `latech_execute()` always returns full responses.
+
+`latech_execute_math_v2(knownNames)` does the same and moves `svg` and `mathml`
+texts of up to 1 MiB to the end of the binary buffer, SVG first. Each moved text
+leaves its UTF-8 byte length as a number in the JSON. The JSON limit still
+counts the strings.
+
+`latech_render_math_text(font, flags, macroBytes)` needs no JSON request. Write
+an optional JSON object of macros followed by the TeX source to the input buffer
+and pass the length of the macros. `font` is a loaded handle or zero. Add 1 for
+display mode, 2 for SVG and 4 for MathML in `flags`. A return value of 1 leaves
+the SVG in the output buffer and the MathML in the binary buffer. A value of 0
+leaves error JSON in the output buffer. Repeat the request through
+`latech_execute()` when it returns 2. The bridge uses this export for
+`renderToString` and `render`, and falls back to the JSON interfaces with older
+modules.
 
 The bundled Libertinus font is licensed under the SIL Open Font License; see `FONT-LICENSE.txt` in this package, copied from [assets/fonts/OFL.txt](https://github.com/leanderriefel/latech/blob/main/assets/fonts/OFL.txt) in the repository. Keep that license when redistributing the generated WASM or SVGs containing its glyph outlines.
 
@@ -666,12 +699,10 @@ usable. `font.dispose()` releases that font's native bytes and is idempotent;
 `engine.dispose()` releases all handles. The module-level `loadFont` function
 uses the current engine created by `init()`.
 
-The engine validates fonts at upload and parses the retained bytes once per
-render or PDF request. All glyphs in the request share the parsed face. This
-keeps ownership safe without leaks or self-referential allocations; it does
-not promise cached parse setup or a rendering speedup. Glyph contours retain
-the existing per-expression reuse. Coverage and embedding-permission checks
-are the same as the native `Font` API: unsupported/missing glyphs and malformed
+The engine validates each uploaded font and keeps its parsed tables with
+the immutable bytes. Repeated requests share decoded glyphs and bounded
+raster coverage for the same handle. Coverage and embedding-permission checks
+match the native `Font` API: unsupported/missing glyphs and malformed
 outlines fail explicitly. CFF2, variable-font axis selection, shaping, hint
 execution, and OpenType MATH typography remain unsupported.
 

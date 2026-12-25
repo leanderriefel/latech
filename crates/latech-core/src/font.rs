@@ -1,10 +1,14 @@
 //! Bounds-checked OpenType metrics, TrueType/CFF1 outlines and bounded
 //! TrueType variation instancing. Bounded GPOS/GSUB shaping is in shaping.rs.
 
-use std::{ops::Range, sync::OnceLock};
+use std::ops::{Deref, Range};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 
 use crate::cff::Cff;
+use crate::cover_cache::CoverCache;
 use crate::font_math::{MathTable, MathTableError};
+use crate::glyph_cache::GlyphCache;
 use crate::variation::{
     GlyphDeltas, GlyphVariation, VariationAxis, VariationData, VariationInstance, parse_cvt_values,
 };
@@ -49,6 +53,7 @@ pub struct Glyph {
     pub advance: u16,
 }
 
+#[derive(Clone, Copy)]
 enum Cmap<'a> {
     Format4 { data: &'a [u8], segments: usize },
     Format12 { data: &'a [u8], groups: usize },
@@ -102,6 +107,9 @@ struct GlyphShape {
     composite: bool,
 }
 
+/// A parsed face over borrowed font bytes. Clones share what parsing and later
+/// lookups derived, including decoded glyphs.
+#[derive(Clone)]
 pub struct Font<'a> {
     data: &'a [u8],
     cmap: Cmap<'a>,
@@ -114,6 +122,16 @@ pub struct Font<'a> {
     cff: Option<Cff<'a>>,
     vertical_metrics: Option<(&'a [u8], u16)>,
     vertical_metric_values: Option<VerticalMetrics>,
+    units: u16,
+    bbox: [i16; 4],
+    metric_values: FontMetricValues,
+    angle: f32,
+    variation: Option<Arc<VariationData<'a>>>,
+    derived: Arc<Derived>,
+}
+
+/// The parts of a face that do not borrow from its bytes.
+struct Derived {
     gasp_ranges: Vec<GaspRange>,
     advances: Vec<u16>,
     horizontal_left_bearings: Vec<i16>,
@@ -122,18 +140,17 @@ pub struct Font<'a> {
     vertical_top_bearings: Vec<i16>,
     vertical_bottom_bearings: Vec<i32>,
     cvt_values: Option<Vec<i16>>,
-    units: u16,
-    bbox: [i16; 4],
-    metric_values: FontMetricValues,
-    angle: f32,
     name: String,
     ascii: [Glyph; 128],
-    variation: Option<VariationData<'a>>,
+    /// Found characters beyond ASCII, each packed as character, glyph and advance.
+    found: [AtomicU64; 256],
     variation_coordinates: Vec<f32>,
     variation_normalized: Vec<f32>,
     math: OnceLock<Result<Option<Range<usize>>, MathTableError>>,
     kern: OnceLock<Option<crate::shaping::KernData>>,
     gsub: OnceLock<Option<crate::shaping::GsubData>>,
+    glyph_cache: GlyphCache,
+    cover_cache: CoverCache,
 }
 
 pub(crate) fn u16_at(data: &[u8], offset: usize) -> Option<u16> {
@@ -646,6 +663,135 @@ enum VariationRequest<'a> {
     Axes(&'a [(&'a str, f32)]),
 }
 
+/// A face together with the bytes it was parsed from. Borrowing it as a
+/// [`Font`] does not parse again and keeps every glyph decoded so far.
+pub struct OwnedFont<B = Vec<u8>> {
+    data: B,
+    /// Missing for variable fonts, whose variation tables borrow the bytes.
+    parsed: Option<Parsed>,
+}
+
+/// A static face with its slices replaced by their places in the font bytes.
+struct Parsed {
+    face: Font<'static>,
+    cmap: Range<usize>,
+    metrics: Range<usize>,
+    glyf: Range<usize>,
+    loca: Range<usize>,
+    vertical: Range<usize>,
+    cff: Range<usize>,
+}
+
+impl Parsed {
+    /// Nothing for variable fonts.
+    fn of(font: &Font<'_>) -> Option<Self> {
+        font.variation.is_none().then(|| {
+            // An empty table may point outside the font.
+            let place =
+                |part: &[u8]| match part.as_ptr().addr().checked_sub(font.data.as_ptr().addr()) {
+                    Some(start) if !part.is_empty() => start..start + part.len(),
+                    _ => 0..0,
+                };
+            let (cmap, blank) = match font.cmap {
+                Cmap::Format4 { data, segments } => (
+                    data,
+                    Cmap::Format4 {
+                        data: &[],
+                        segments,
+                    },
+                ),
+                Cmap::Format12 { data, groups } => (data, Cmap::Format12 { data: &[], groups }),
+            };
+            let cff = font.cff.as_ref().map_or(&[][..], Cff::data);
+            Parsed {
+                cmap: place(cmap),
+                metrics: place(font.metrics),
+                glyf: place(font.glyf),
+                loca: place(font.loca),
+                vertical: place(font.vertical_metrics.map_or(&[], |(data, _)| data)),
+                cff: place(cff),
+                face: Font {
+                    data: &[],
+                    cmap: blank,
+                    metrics: &[],
+                    glyf: &[],
+                    loca: &[],
+                    cff: font.cff.clone().map(Cff::detach),
+                    vertical_metrics: font.vertical_metrics.map(|(_, count)| (&[][..], count)),
+                    variation: None,
+                    derived: Arc::clone(&font.derived),
+                    metric_count: font.metric_count,
+                    glyph_count: font.glyph_count,
+                    long_loca: font.long_loca,
+                    vertical_metric_values: font.vertical_metric_values,
+                    units: font.units,
+                    bbox: font.bbox,
+                    metric_values: font.metric_values,
+                    angle: font.angle,
+                },
+            }
+        })
+    }
+}
+
+impl OwnedFont {
+    pub fn parse(data: Vec<u8>) -> Result<Self, String> {
+        Self::from_bytes(data)
+    }
+}
+
+impl<B: Deref<Target = [u8]>> OwnedFont<B> {
+    // Reattaching table offsets requires identical bytes on every dereference.
+    pub(crate) fn from_bytes(data: B) -> Result<Self, String> {
+        let parsed = Parsed::of(&Font::parse(&data)?);
+        Ok(Self { data, parsed })
+    }
+
+    /// Copies the bytes of a face but shares what it has derived. A variable
+    /// face comes back at its default instance.
+    pub(crate) fn copy_of(font: &Font<'_>) -> Self
+    where
+        B: for<'b> From<&'b [u8]>,
+    {
+        Self {
+            data: B::from(font.data),
+            parsed: Parsed::of(font),
+        }
+    }
+
+    pub fn font(&self) -> Result<Font<'_>, String> {
+        let data = &*self.data;
+        let Some(parsed) = &self.parsed else {
+            return Font::parse(data);
+        };
+        let part = |place: &Range<usize>| &data[place.clone()];
+        let cmap = part(&parsed.cmap);
+        let face = parsed.face.clone();
+        Ok(Font {
+            data,
+            cmap: match face.cmap {
+                Cmap::Format4 { segments, .. } => Cmap::Format4 {
+                    data: cmap,
+                    segments,
+                },
+                Cmap::Format12 { groups, .. } => Cmap::Format12 { data: cmap, groups },
+            },
+            metrics: part(&parsed.metrics),
+            glyf: part(&parsed.glyf),
+            loca: part(&parsed.loca),
+            cff: face.cff.map(|cff| cff.attach(part(&parsed.cff))),
+            vertical_metrics: face
+                .vertical_metrics
+                .map(|(_, count)| (part(&parsed.vertical), count)),
+            ..face
+        })
+    }
+
+    pub fn data(&self) -> &B {
+        &self.data
+    }
+}
+
 impl<'a> Font<'a> {
     pub fn parse(data: &'a [u8]) -> Result<Self, String> {
         Self::parse_with_request(data, None)
@@ -1073,31 +1219,37 @@ impl<'a> Font<'a> {
             },
             vertical_metrics,
             vertical_metric_values,
-            gasp_ranges,
-            advances: Vec::new(),
-            horizontal_left_bearings: Vec::new(),
-            horizontal_right_bearings: Vec::new(),
-            vertical_advances: Vec::new(),
-            vertical_top_bearings: Vec::new(),
-            vertical_bottom_bearings: Vec::new(),
-            cvt_values,
             units,
             bbox,
             metric_values,
             angle,
-            name: postscript_name(table(data, b"name")?)?,
-            ascii: [Glyph::default(); 128],
-            variation,
-            variation_coordinates,
-            variation_normalized,
-            math: OnceLock::new(),
-            kern: OnceLock::new(),
-            gsub: OnceLock::new(),
+            variation: variation.map(Arc::new),
+            derived: Arc::new(Derived {
+                gasp_ranges,
+                advances: Vec::new(),
+                horizontal_left_bearings: Vec::new(),
+                horizontal_right_bearings: Vec::new(),
+                vertical_advances: Vec::new(),
+                vertical_top_bearings: Vec::new(),
+                vertical_bottom_bearings: Vec::new(),
+                cvt_values,
+                name: postscript_name(table(data, b"name")?)?,
+                ascii: [Glyph::default(); 128],
+                found: [const { AtomicU64::new(0) }; 256],
+                variation_coordinates,
+                variation_normalized,
+                math: OnceLock::new(),
+                kern: OnceLock::new(),
+                gsub: OnceLock::new(),
+                glyph_cache: GlyphCache::default(),
+                cover_cache: CoverCache::default(),
+            }),
         };
         font.cache_advances()?;
         font.cache_vertical_metrics()?;
         for code in 0..128 {
-            font.ascii[code] = font.lookup(char::from(code as u8)).unwrap_or_default();
+            font.derived_mut().ascii[code] =
+                font.lookup(char::from(code as u8)).unwrap_or_default();
         }
         if font.metric_values.x_height.is_none()
             && let Some(glyph) = font.glyph('x')
@@ -1116,6 +1268,18 @@ impl<'a> Font<'a> {
         Ok(font)
     }
 
+    fn derived_mut(&mut self) -> &mut Derived {
+        Arc::get_mut(&mut self.derived).expect("a face under construction is not shared")
+    }
+
+    pub(crate) fn glyph_cache(&self) -> &GlyphCache {
+        &self.derived.glyph_cache
+    }
+
+    pub(crate) fn cover_cache(&self) -> &CoverCache {
+        &self.derived.cover_cache
+    }
+
     fn cache_advances(&mut self) -> Result<(), String> {
         let count = usize::from(self.glyph_count);
         let metric_count = usize::from(self.metric_count);
@@ -1129,7 +1293,7 @@ impl<'a> Font<'a> {
         // The remaining hmtx records store bearings only and reuse the last advance.
         advances.resize(count, advances[metric_count - 1]);
         if self.cff.is_some() {
-            self.advances = advances;
+            self.derived_mut().advances = advances;
             return Ok(());
         }
         let mut left_bearings = Vec::with_capacity(count);
@@ -1147,14 +1311,15 @@ impl<'a> Font<'a> {
             left_bearings.push(left);
             right_bearings.push(i32::from(advance) - i32::from(left) - width);
         }
-        let has_hvar = self.variation.as_ref().is_some_and(VariationData::has_hvar);
+        let has_hvar = self.variation.as_ref().is_some_and(|data| data.has_hvar());
         let variation_non_default = self.variation.is_some()
-            && !VariationData::is_default_normalized(&self.variation_normalized);
+            && !VariationData::is_default_normalized(&self.derived.variation_normalized);
         if variation_non_default
             && has_hvar
             && let Some(variation) = &self.variation
         {
-            let deltas = variation.advance_deltas(&self.variation_normalized, self.glyph_count)?;
+            let deltas =
+                variation.advance_deltas(&self.derived.variation_normalized, self.glyph_count)?;
             for (advance, delta) in advances.iter_mut().zip(deltas) {
                 let varied = (f64::from(*advance) + f64::from(delta)).round();
                 if !varied.is_finite() || !(0.0..=65535.0).contains(&varied) {
@@ -1162,13 +1327,14 @@ impl<'a> Font<'a> {
                 }
                 *advance = varied as u16;
             }
-            if let Some(deltas) = variation
-                .horizontal_left_side_bearing_deltas(&self.variation_normalized, self.glyph_count)?
-            {
+            if let Some(deltas) = variation.horizontal_left_side_bearing_deltas(
+                &self.derived.variation_normalized,
+                self.glyph_count,
+            )? {
                 apply_horizontal_side_bearing_deltas(&mut left_bearings, &deltas, "left")?;
             }
             if let Some(deltas) = variation.horizontal_right_side_bearing_deltas(
-                &self.variation_normalized,
+                &self.derived.variation_normalized,
                 self.glyph_count,
             )? {
                 apply_horizontal_right_side_bearing_deltas(&mut right_bearings, &deltas)?;
@@ -1208,7 +1374,7 @@ impl<'a> Font<'a> {
                     continue;
                 }
                 let (left_delta, right_delta) = variation.phantom_deltas(
-                    &self.variation_normalized,
+                    &self.derived.variation_normalized,
                     u16::try_from(index).expect("glyph index fits u16"),
                     points,
                     composite,
@@ -1243,9 +1409,9 @@ impl<'a> Font<'a> {
                 )?;
             }
         }
-        self.advances = advances;
-        self.horizontal_left_bearings = left_bearings;
-        self.horizontal_right_bearings = right_bearings;
+        self.derived_mut().advances = advances;
+        self.derived_mut().horizontal_left_bearings = left_bearings;
+        self.derived_mut().horizontal_right_bearings = right_bearings;
         Ok(())
     }
 
@@ -1284,21 +1450,20 @@ impl<'a> Font<'a> {
         };
         let count = usize::from(self.glyph_count);
         let metric_count = usize::from(metric_count);
+        // Parsing checked that the table holds every record. The remaining ones
+        // store bearings only and reuse the last advance.
+        let (full, short) = metrics.split_at(metric_count * 4);
+        let (full, short) = (full.as_chunks::<4>().0, short.as_chunks::<2>().0);
         let mut advances = Vec::with_capacity(count);
+        advances.extend(full.iter().map(|&[a, b, _, _]| u16::from_be_bytes([a, b])));
+        advances.resize(count, advances[metric_count - 1]);
         let mut top_bearings = Vec::with_capacity(count);
-        for index in 0..count {
-            let advance_index = index.min(metric_count - 1);
-            let advance = u16_at(metrics, advance_index * 4).ok_or("truncated vertical advance")?;
-            let bearing_offset = if index < metric_count {
-                index * 4 + 2
-            } else {
-                metric_count * 4 + (index - metric_count) * 2
-            };
-            let bearing =
-                u16_at(metrics, bearing_offset).ok_or("truncated vertical bearing")? as i16;
-            advances.push(advance);
-            top_bearings.push(bearing);
-        }
+        top_bearings.extend(full.iter().map(|&[_, _, a, b]| i16::from_be_bytes([a, b])));
+        top_bearings.extend(
+            short[..count - metric_count]
+                .iter()
+                .map(|&bearing| i16::from_be_bytes(bearing)),
+        );
         let cff = self.cff.is_some();
         let mut bottom_bearings = Vec::with_capacity(count);
         if !cff {
@@ -1310,12 +1475,14 @@ impl<'a> Font<'a> {
             }
         }
         let variation_non_default = self.variation.is_some()
-            && !VariationData::is_default_normalized(&self.variation_normalized);
+            && !VariationData::is_default_normalized(&self.derived.variation_normalized);
         if variation_non_default {
             let variation = self.variation.as_ref().expect("variable font");
             if variation.has_vvar() {
-                let deltas = variation
-                    .vertical_advance_deltas(&self.variation_normalized, self.glyph_count)?;
+                let deltas = variation.vertical_advance_deltas(
+                    &self.derived.variation_normalized,
+                    self.glyph_count,
+                )?;
                 for (index, delta) in deltas.into_iter().enumerate() {
                     let varied = round_metric(f64::from(advances[index]) + f64::from(delta));
                     if !varied.is_finite() || varied > f64::from(u16::MAX) {
@@ -1324,13 +1491,13 @@ impl<'a> Font<'a> {
                     advances[index] = varied.max(0.0) as u16;
                 }
                 if let Some(deltas) = variation.vertical_top_side_bearing_deltas(
-                    &self.variation_normalized,
+                    &self.derived.variation_normalized,
                     self.glyph_count,
                 )? {
                     apply_vertical_side_bearing_deltas(&mut top_bearings, &deltas, "top")?;
                 }
                 if let Some(deltas) = variation.vertical_bottom_side_bearing_deltas(
-                    &self.variation_normalized,
+                    &self.derived.variation_normalized,
                     self.glyph_count,
                 )? {
                     if bottom_bearings.is_empty() {
@@ -1350,7 +1517,7 @@ impl<'a> Font<'a> {
                     }
                     let glyph_id = u16::try_from(index).expect("glyph index fits u16");
                     let (top_delta, bottom_delta) = variation.vertical_phantom_deltas(
-                        &self.variation_normalized,
+                        &self.derived.variation_normalized,
                         glyph_id,
                         shape.points,
                         shape.composite,
@@ -1379,9 +1546,9 @@ impl<'a> Font<'a> {
                 }
             }
         }
-        self.vertical_advances = advances;
-        self.vertical_top_bearings = top_bearings;
-        self.vertical_bottom_bearings = bottom_bearings;
+        self.derived_mut().vertical_advances = advances;
+        self.derived_mut().vertical_top_bearings = top_bearings;
+        self.derived_mut().vertical_bottom_bearings = bottom_bearings;
         Ok(())
     }
 
@@ -1448,19 +1615,30 @@ impl<'a> Font<'a> {
     }
 
     pub fn glyph(&self, character: char) -> Option<Glyph> {
-        if (character as usize) < self.ascii.len() {
-            let glyph = self.ascii[character as usize];
-            (glyph.id != 0).then_some(glyph)
-        } else {
-            self.lookup(character)
+        if (character as usize) < self.derived.ascii.len() {
+            let glyph = self.derived.ascii[character as usize];
+            return (glyph.id != 0).then_some(glyph);
         }
+        let code = u64::from(u32::from(character)) << 32;
+        let slot = &self.derived.found[character as usize % 256];
+        let known = slot.load(Relaxed);
+        if known & !0xffff_ffff == code {
+            return Some(Glyph {
+                id: (known >> 16) as u16,
+                advance: known as u16,
+            });
+        }
+        let glyph = self.lookup(character)?;
+        let found = code | u64::from(glyph.id) << 16 | u64::from(glyph.advance);
+        slot.store(found, Relaxed);
+        Some(glyph)
     }
 
     /// Validate and borrow the font's mathematical typesetting data on first use.
     /// Fonts without a supported MATH table return `Ok(None)`. Values use
     /// unadjusted design units.
     pub fn math(&self) -> Result<Option<MathTable<'a>>, MathTableError> {
-        let range = self.math.get_or_init(|| {
+        let range = self.derived.math.get_or_init(|| {
             let Some(range) =
                 optional_table_range(self.data, b"MATH").map_err(MathTableError::new)?
             else {
@@ -1502,13 +1680,16 @@ impl<'a> Font<'a> {
     pub fn glyph_by_id(&self, id: u16) -> Option<Glyph> {
         Some(Glyph {
             id,
-            advance: *self.advances.get(usize::from(id))?,
+            advance: *self.derived.advances.get(usize::from(id))?,
         })
     }
 
     /// Varied vertical advance height for a glyph, when `vhea`/`vmtx` exist.
     pub fn vertical_advance(&self, glyph_id: u16) -> Option<u16> {
-        self.vertical_advances.get(usize::from(glyph_id)).copied()
+        self.derived
+            .vertical_advances
+            .get(usize::from(glyph_id))
+            .copied()
     }
 
     /// Varied horizontal left and right side bearings for a glyph. For
@@ -1518,8 +1699,8 @@ impl<'a> Font<'a> {
     /// base values. CFF1 fonts derive the right bearing from their outline.
     pub fn horizontal_side_bearings(&self, glyph_id: u16) -> Option<(i16, i16)> {
         let index = usize::from(glyph_id);
-        if let Some(&left) = self.horizontal_left_bearings.get(index) {
-            let right = i16::try_from(*self.horizontal_right_bearings.get(index)?).ok()?;
+        if let Some(&left) = self.derived.horizontal_left_bearings.get(index) {
+            let right = i16::try_from(*self.derived.horizontal_right_bearings.get(index)?).ok()?;
             return Some((left, right));
         }
         let (advance, left) = self.glyph_metrics(glyph_id).ok()?;
@@ -1542,12 +1723,12 @@ impl<'a> Font<'a> {
     /// bounding-box height. `VVAR` side-bearing maps adjust these base values.
     pub fn vertical_side_bearings(&self, glyph_id: u16) -> Option<(i16, i16)> {
         let index = usize::from(glyph_id);
-        let top = *self.vertical_top_bearings.get(index)?;
-        let bottom = if let Some(&bottom) = self.vertical_bottom_bearings.get(index) {
+        let top = *self.derived.vertical_top_bearings.get(index)?;
+        let bottom = if let Some(&bottom) = self.derived.vertical_bottom_bearings.get(index) {
             i16::try_from(bottom).ok()?
         } else {
             self.cff.as_ref()?;
-            let advance = *self.vertical_advances.get(index)?;
+            let advance = *self.derived.vertical_advances.get(index)?;
             let outline = self.outline(glyph_id).ok()?;
             let height = if outline.is_empty() {
                 0.0
@@ -1613,13 +1794,15 @@ impl<'a> Font<'a> {
     }
 
     pub(crate) fn kern_data(&self) -> Option<&crate::shaping::KernData> {
-        self.kern
+        self.derived
+            .kern
             .get_or_init(|| crate::shaping::parse_kern(self))
             .as_ref()
     }
 
     pub(crate) fn gsub_data(&self) -> Option<&crate::shaping::GsubData> {
-        self.gsub
+        self.derived
+            .gsub
             .get_or_init(|| crate::shaping::parse_gsub(self))
             .as_ref()
     }
@@ -1722,18 +1905,18 @@ impl<'a> Font<'a> {
     }
     /// Varied gasp ranges, including MVAR gsp0..gsp9 adjustments.
     pub fn gasp_ranges(&self) -> &[GaspRange] {
-        &self.gasp_ranges
+        &self.derived.gasp_ranges
     }
 
     /// Control-value-table entries after selected `cvar` variation deltas.
     pub fn cvt_values(&self) -> Option<&[i16]> {
-        self.cvt_values.as_deref()
+        self.derived.cvt_values.as_deref()
     }
     pub fn italic_angle(&self) -> f32 {
         self.angle
     }
     pub fn postscript_name(&self) -> &str {
-        &self.name
+        &self.derived.name
     }
 
     pub fn is_variable(&self) -> bool {
@@ -1741,21 +1924,19 @@ impl<'a> Font<'a> {
     }
 
     pub fn variation_axes(&self) -> &[VariationAxis] {
-        self.variation.as_ref().map_or(&[], VariationData::axes)
+        self.variation.as_ref().map_or(&[], |data| data.axes())
     }
 
     pub fn named_instances(&self) -> &[VariationInstance] {
-        self.variation
-            .as_ref()
-            .map_or(&[], VariationData::instances)
+        self.variation.as_ref().map_or(&[], |data| data.instances())
     }
 
     pub fn variation_coordinates(&self) -> &[f32] {
-        &self.variation_coordinates
+        &self.derived.variation_coordinates
     }
 
     pub fn normalized_variation(&self) -> &[f32] {
-        &self.variation_normalized
+        &self.derived.variation_normalized
     }
 
     /// Select a design-space location by user-scale axis coordinates.
@@ -1782,7 +1963,7 @@ impl<'a> Font<'a> {
             return Ok(None);
         };
         variation.glyph_deltas(
-            &self.variation_normalized,
+            &self.derived.variation_normalized,
             &GlyphVariation {
                 glyph_id,
                 points,
@@ -1792,5 +1973,51 @@ impl<'a> Font<'a> {
                 contours,
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::BUNDLED_FONT;
+
+    const CFF: &[u8] = include_bytes!("../../../conformance/fixtures/cff/lmroman10-regular.otf");
+
+    #[test]
+    fn owned_faces_match_a_fresh_parse_and_share_glyphs() {
+        for data in [BUNDLED_FONT, CFF] {
+            let fresh = Font::parse(data).unwrap();
+            let copy: OwnedFont = OwnedFont::copy_of(&fresh);
+            for owned in [OwnedFont::parse(data.to_vec()).unwrap(), copy] {
+                assert!(owned.parsed.is_some());
+                let font = owned.font().unwrap();
+                assert_eq!(font.data(), data);
+                assert_eq!(font.postscript_name(), fresh.postscript_name());
+                assert_eq!(font.outline_format(), fresh.outline_format());
+                assert_eq!(font.cff1_info().is_some(), fresh.cff1_info().is_some());
+                if let (Some(info), Some(expected)) = (font.cff1_info(), fresh.cff1_info()) {
+                    assert_eq!(info.data, expected.data);
+                    assert_eq!(info.postscript_name, expected.postscript_name);
+                }
+                for id in 0..fresh.glyph_count() {
+                    assert_eq!(font.glyph_metrics(id), fresh.glyph_metrics(id));
+                    assert_eq!(
+                        font.outline(id).map(|outline| outline.svg_path()),
+                        fresh.outline(id).map(|outline| outline.svg_path())
+                    );
+                }
+                for code in 0..0x3000 {
+                    let glyph = |font: &Font<'_>| {
+                        let glyph = font.glyph(char::from_u32(code)?)?;
+                        Some((glyph.id, glyph.advance))
+                    };
+                    assert_eq!(glyph(&font), glyph(&fresh));
+                    assert_eq!(glyph(&font), glyph(&fresh));
+                }
+                let first = std::ptr::from_ref(font.cached_glyph(1).unwrap().path());
+                let again = owned.font().unwrap();
+                assert!(std::ptr::eq(first, again.cached_glyph(1).unwrap().path()));
+            }
+        }
     }
 }

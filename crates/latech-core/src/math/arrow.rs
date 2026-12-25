@@ -1,6 +1,5 @@
 use super::{
-    Atom, Class, CompileError, Font, MathBox, MathDirection, MathRule, Origin, Parser,
-    StretchRequest,
+    Atom, Class, CompileError, Font, Layout, MathDirection, Origin, Parser, Part, StretchRequest,
 };
 
 pub(super) const COMMANDS: &[(&str, char)] = &[
@@ -35,16 +34,17 @@ impl Parser<'_, '_> {
         let mut lower = self.optional_argument(style, origin, "unclosed lower arrow label")?;
         let mut upper = self.argument_style(style)?;
         let Some(font) = self.font else {
-            return Ok(Atom::new(MathBox::default(), Class::Rel));
+            return Ok(Atom::new(Layout::default(), Class::Rel));
         };
         let em = self.style.em();
         let mut target = 1.75 * em;
         for label in std::iter::once(&mut upper).chain(&mut lower) {
             target = target.max(label.width + 0.6 * em);
-            label.mathml = format!(
-                "<mpadded width=\"+0.6em\" lspace=\"0.3em\">{}</mpadded>",
-                label.mathml
-            );
+            label.markup = self.nest(&[
+                Part::Raw("<mpadded width=\"+0.6em\" lspace=\"0.3em\">"),
+                label.markup,
+                Part::Raw("</mpadded>"),
+            ]);
         }
         let authored = if font.glyph(symbol).is_some() {
             self.font_stretch(StretchRequest {
@@ -66,16 +66,20 @@ impl Parser<'_, '_> {
         };
         if body.width > 0.0 && body.width < target {
             let scale = target / body.width;
-            body = body.stretch(scale, 1.0);
+            body = self.canvas.stretch(body, scale, 1.0);
         }
-        let mut base = MathBox {
+        let markup = self.nest(&[
+            Part::Raw("<mo stretchy=\"true\" minsize=\"3.0em\" lspace=\"0em\" rspace=\"0em\">"),
+            Part::Character(symbol),
+            Part::Raw("</mo>"),
+        ]);
+        let mut base = Layout {
             width: body.width,
-            mathml: format!(
-                "<mo stretchy=\"true\" minsize=\"3.0em\" lspace=\"0em\" rspace=\"0em\">{symbol}</mo>"
-            ),
-            ..Default::default()
+            markup,
+            ..Layout::default()
         };
-        base.place(body, 0.0, self.axis_height() - center);
+        let shift = self.axis_height() - center;
+        self.canvas.place(&mut base, body, 0.0, shift);
         Ok(Atom::new(
             self.scripts(base, Some(upper), lower, true),
             Class::Rel,
@@ -83,22 +87,23 @@ impl Parser<'_, '_> {
     }
 
     fn arrow_glyph(
-        &self,
+        &mut self,
         font: &Font<'_>,
         symbol: char,
         origin: Origin,
         target: f32,
-    ) -> Result<(MathBox, f32), CompileError> {
+    ) -> Result<(Layout, f32), CompileError> {
         let base = match symbol {
             '↠' | '↪' if font.glyph(symbol).is_none() => '→',
             '↞' | '↩' if font.glyph(symbol).is_none() => '←',
             _ => symbol,
         };
         let mut body = self.glyph(base, origin, Class::Rel)?;
-        let [piece] = body.pieces.as_mut_slice() else {
+        let [piece] = self.canvas.pieces(&body) else {
             let center = (body.height - body.depth) / 2.0;
             return Ok((body, center));
         };
+        let mut piece = piece.clone();
         let [left, bottom, right, top] = self.glyph_bounds(font, piece.glyph_id, origin)?;
         let em = self.style.em();
         let center = (top + bottom) * em / 2.0;
@@ -124,16 +129,17 @@ impl Parser<'_, '_> {
         };
         let stem = piece.x + if rightward { left } else { right } * em;
         let thickness = 0.05 * em;
-        body.rules.push(MathRule {
-            x: tail.min(stem) - thickness * 0.25,
-            y: center - thickness / 2.0,
-            width: (stem - tail).abs() + thickness / 2.0,
-            height: thickness,
-            color: self.color,
-        });
+        self.rule(
+            &mut body,
+            tail.min(stem) - thickness * 0.25,
+            center - thickness / 2.0,
+            (stem - tail).abs() + thickness / 2.0,
+            thickness,
+        );
         body.width = width;
+        let mut second = None;
         if base != symbol {
-            body.text = symbol.to_string();
+            self.canvas.runs_mut(&body)[0].character = symbol;
             piece.assembled = true;
             let mut other = piece.clone();
             if matches!(symbol, '↠' | '↞') {
@@ -155,7 +161,11 @@ impl Parser<'_, '_> {
                 other.y = center - thickness / 2.0 - y0 * em * other.y_scale;
                 body.height = body.height.max(center + 0.26 * em);
             }
-            body.pieces.push(other);
+            second = Some(other);
+        }
+        self.canvas.pieces_mut(&body)[0] = piece;
+        if let Some(second) = second {
+            self.canvas.push_piece(&mut body, second);
         }
         Ok((body, center))
     }

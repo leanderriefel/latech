@@ -5,13 +5,14 @@
 //! Composite pixel-grid offset rounding is also deferred with grid fitting.
 
 use crate::font::Font;
+use crate::glyph_raster::{Edge, MAX_EDGES, Patch, RasterBudget, Sweep, Target};
+use crate::math::text::Text;
 use std::fmt::Write;
 
 const MAX_POINTS: usize = 262_144;
 const MAX_CONTOURS: usize = 16_384;
 const MAX_COMPONENTS: usize = 4_096;
 const MAX_DEPTH: usize = 32;
-const MAX_EDGES: usize = 262_144;
 const MAX_PIXELS: usize = 4_194_304;
 const MAX_WORK: usize = 64_000_000;
 const MAX_COORDINATE: f32 = 16_777_216.0;
@@ -742,27 +743,24 @@ impl GlyphOutline {
 
     /// A single nonzero-winding SVG path in font units. The caller flips y.
     pub fn svg_path(&self) -> String {
-        let mut output = String::new();
+        let mut output = Text::with_capacity(0);
         if let Some(commands) = &self.cubics {
             for command in commands {
-                match command {
-                    CubicPathCommand::Move(p) => {
-                        let _ = write!(output, "M{} {}", p[0], p[1]);
+                let (name, points): (char, &[[f64; 2]]) = match command {
+                    CubicPathCommand::Move(p) => ('M', std::slice::from_ref(p)),
+                    CubicPathCommand::Line(p) => ('L', std::slice::from_ref(p)),
+                    CubicPathCommand::Curve(a, b, c) => ('C', &[*a, *b, *c]),
+                    CubicPathCommand::Close => ('Z', &[]),
+                };
+                output.push(name);
+                for (index, value) in points.as_flattened().iter().enumerate() {
+                    if index != 0 {
+                        output.push(' ');
                     }
-                    CubicPathCommand::Line(p) => {
-                        let _ = write!(output, "L{} {}", p[0], p[1]);
-                    }
-                    CubicPathCommand::Curve(a, b, c) => {
-                        let _ = write!(
-                            output,
-                            "C{} {} {} {} {} {}",
-                            a[0], a[1], b[0], b[1], c[0], c[1]
-                        );
-                    }
-                    CubicPathCommand::Close => output.push('Z'),
+                    shortest(&mut output, *value);
                 }
             }
-            return output;
+            return output.finish();
         }
         for contour in &self.contours {
             walk(contour, |segment| match segment {
@@ -793,7 +791,7 @@ impl GlyphOutline {
                 output.push('Z');
             }
         }
-        output
+        output.finish()
     }
 }
 
@@ -984,7 +982,20 @@ fn flatten_cubic_commands(
     GlyphOutline::from_contours(contours, advance)
 }
 
-fn number(output: &mut String, value: f32) {
+/// Appends the same digits as `{}`. Most design coordinates are whole.
+fn shortest(output: &mut Text, value: f64) {
+    let whole = value.abs() as u32;
+    if f64::from(whole) == value.abs() {
+        if value.is_sign_negative() {
+            output.push('-');
+        }
+        output.push_integer(whole as usize);
+    } else {
+        let _ = write!(output, "{value}");
+    }
+}
+
+fn number(output: &mut Text, value: f32) {
     // TrueType stores integral points. Implied on-curve midpoints can add a half unit.
     let half_units = value.abs() * 2.0;
     if half_units <= MAX_COORDINATE * 2.0 && half_units.fract() == 0.0 {
@@ -992,7 +1003,7 @@ fn number(output: &mut String, value: f32) {
         if value.is_sign_negative() {
             output.push('-');
         }
-        let _ = write!(output, "{}", half_units / 2);
+        output.push_integer(half_units as usize / 2);
         if half_units % 2 == 1 {
             output.push_str(".5");
         }
@@ -1000,16 +1011,7 @@ fn number(output: &mut String, value: f32) {
     }
     let start = output.len();
     let _ = write!(output, "{value:.6}");
-    while output.ends_with('0') {
-        output.pop();
-    }
-    if output.ends_with('.') {
-        output.pop();
-    }
-    if &output[start..] == "-0" {
-        output.truncate(start);
-        output.push('0');
-    }
+    output.shorten_decimal(start);
 }
 
 #[derive(Clone, Copy)]
@@ -1109,7 +1111,8 @@ impl Font<'_> {
         let outline = self.outline(glyph_id)?;
         if outline.cubics.is_some() {
             let mut budget = RasterBudget::new(MAX_WORK);
-            let prepared = prepare_outline(
+            let mut edges = Vec::new();
+            let bounds = prepare_outline(
                 &outline,
                 Affine {
                     xx: scale,
@@ -1121,45 +1124,13 @@ impl Font<'_> {
                 },
                 0.0,
                 &mut budget,
+                &mut edges,
             )?;
-            let mut image = prepared.rasterize(options, &mut budget)?;
+            let mut image = rasterize_edges(&edges, bounds, options, &mut budget)?;
             image.advance = outline.advance_width * scale;
             return Ok(image);
         }
         raster(&outline, scale, options)
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Edge {
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-}
-
-const WORK_LIMIT: &str = "native raster work limit exceeded";
-
-pub(crate) struct RasterBudget {
-    remaining: usize,
-}
-
-impl RasterBudget {
-    pub(crate) fn new(work: usize) -> Self {
-        Self { remaining: work }
-    }
-    pub(crate) fn charge(&mut self, work: usize) -> Result<(), String> {
-        if self.spend(work) {
-            Ok(())
-        } else {
-            Err(WORK_LIMIT.into())
-        }
-    }
-    #[inline]
-    fn spend(&mut self, work: usize) -> bool {
-        let remaining = self.remaining.checked_sub(work);
-        self.remaining = remaining.unwrap_or(self.remaining);
-        remaining.is_some()
     }
 }
 
@@ -1183,116 +1154,124 @@ impl Affine {
     }
 }
 
-/// Prepared pixel-space geometry is retained instead of per-glyph bitmaps.
-/// The math painter shares one work budget across preparation and rasterization.
-pub(crate) struct PreparedOutline {
-    edges: Vec<Edge>,
-    bounds: Option<[f32; 4]>,
+/// Collects one glyph's edges behind those of earlier glyphs.
+struct EdgeList<'a> {
+    list: &'a mut Vec<Edge>,
+    limit: usize,
 }
 
-impl PreparedOutline {
-    pub(crate) fn bounds(&self) -> Option<[f32; 4]> {
-        self.bounds
-    }
-    pub(crate) fn edge_count(&self) -> usize {
-        self.edges.len()
-    }
-    pub(crate) fn rasterize(
-        &self,
-        options: RasterOptions,
-        budget: &mut RasterBudget,
-    ) -> Result<RasterGlyph, String> {
-        let (mut result, origin) =
-            raster_target(self.bounds.unwrap_or_default(), 4096, MAX_PIXELS)?;
-        if result.width != 0 && result.height != 0 {
-            outline_coverage(&mut result, &self.edges, options, budget, origin)?;
-        }
-        Ok(result)
+impl<'a> EdgeList<'a> {
+    fn new(list: &'a mut Vec<Edge>) -> Self {
+        let limit = list.len() + MAX_EDGES;
+        Self { list, limit }
     }
 
-    pub(crate) fn rasterize_assembly<'a>(
-        outlines: impl Clone + ExactSizeIterator<Item = &'a Self>,
-        options: RasterOptions,
-        budget: &mut RasterBudget,
+    #[inline]
+    fn push(&mut self, a: GlyphPoint, b: GlyphPoint) -> Result<(), String> {
+        if a.y == b.y {
+            return Ok(());
+        }
+        if self.list.len() >= self.limit {
+            return Err("glyph raster edge limit exceeded".into());
+        }
+        self.list.push(Edge {
+            x0: a.x,
+            y0: a.y,
+            x1: b.x,
+            y1: b.y,
+        });
+        Ok(())
+    }
+}
+
+/// Whole pixels that contain an outline's ink.
+#[derive(Clone, Copy)]
+pub(crate) struct InkBox {
+    pub left: f32,
+    pub top: f32,
+    pub width: usize,
+    pub height: usize,
+}
+
+impl InkBox {
+    pub(crate) fn new(
+        bounds: [f32; 4],
         max_dimension: usize,
         max_pixels: usize,
-    ) -> Result<RasterGlyph, String> {
-        let bounds = outlines
-            .clone()
-            .filter_map(Self::bounds)
-            .reduce(|a, b| {
-                [
-                    a[0].min(b[0]),
-                    a[1].min(b[1]),
-                    a[2].max(b[2]),
-                    a[3].max(b[3]),
-                ]
-            })
-            .unwrap_or_default();
-        let (mut result, origin) = raster_target(bounds, max_dimension, max_pixels)?;
-        if result.width != 0 && result.height != 0 {
-            let edge_count = outlines.clone().map(Self::edge_count).sum();
-            let mut windings = vec![0_i32; outlines.len()];
-            let mut filled = 0;
-            let edges = outlines
-                .enumerate()
-                .flat_map(|(part, outline)| outline.edges.iter().map(move |edge| (edge, part)));
-            coverage::<_, true>(
-                &mut result,
-                edges,
-                edge_count,
-                options,
-                budget,
-                origin,
-                |part, direction| {
-                    // Individual nonzero fills form a union, even with opposite windings.
-                    let winding = &mut windings[part];
-                    let inside = *winding != 0;
-                    *winding += direction;
-                    filled += usize::from(*winding != 0);
-                    filled -= usize::from(inside);
-                    filled != 0
-                },
-            )?;
+    ) -> Result<Self, String> {
+        let left = bounds[0].floor();
+        let top = bounds[1].floor();
+        let width = (bounds[2].ceil() - left) as usize;
+        let height = (bounds[3].ceil() - top) as usize;
+        if width > max_dimension
+            || height > max_dimension
+            || width.checked_mul(height).is_none_or(|n| n > max_pixels)
+        {
+            return Err("glyph raster dimensions exceed the pixel limit".into());
         }
-        Ok(result)
+        Ok(Self {
+            left,
+            top,
+            width,
+            height,
+        })
+    }
+
+    /// The same box under the limits of a single glyph.
+    pub(crate) fn of_glyph(bounds: [f32; 4]) -> Result<Self, String> {
+        Self::new(bounds, 4096, MAX_PIXELS)
     }
 }
 
-fn raster_target(
-    bounds: [f32; 4],
-    max_dimension: usize,
-    max_pixels: usize,
-) -> Result<(RasterGlyph, [f32; 2]), String> {
-    let left = bounds[0].floor();
-    let top = bounds[1].floor();
-    let width = (bounds[2].ceil() - left) as usize;
-    let height = (bounds[3].ceil() - top) as usize;
-    if width > max_dimension
-        || height > max_dimension
-        || width.checked_mul(height).is_none_or(|n| n > max_pixels)
-    {
-        return Err("glyph raster dimensions exceed the pixel limit".into());
+/// Draws a stand-alone image whose pixels keep the ink color at zero alpha.
+fn image(
+    ink: &InkBox,
+    color: [u8; 4],
+    draw: impl FnOnce(Patch<'_>) -> Result<(), String>,
+) -> Result<RasterGlyph, String> {
+    let [red, green, blue, _] = color;
+    let mut rgba = [red, green, blue, 0].repeat(ink.width * ink.height);
+    if !rgba.is_empty() {
+        draw(Patch {
+            target: Target::Rgba(&mut rgba),
+            stride: ink.width,
+            x: 0,
+            y: 0,
+            width: ink.width,
+            height: ink.height,
+            origin: [ink.left, ink.top],
+        })?;
     }
-    Ok((
-        RasterGlyph {
-            width: width as u32,
-            height: height as u32,
-            left: left as i32,
-            top: -(top as i32),
-            advance: 0.0,
-            rgba: Vec::new(),
-        },
-        [left, top],
-    ))
+    Ok(RasterGlyph {
+        width: ink.width as u32,
+        height: ink.height as u32,
+        left: ink.left as i32,
+        top: -(ink.top as i32),
+        advance: 0.0,
+        rgba,
+    })
 }
 
+pub(crate) fn rasterize_edges(
+    edges: &[Edge],
+    bounds: Option<[f32; 4]>,
+    options: RasterOptions,
+    budget: &mut RasterBudget,
+) -> Result<RasterGlyph, String> {
+    let ink = InkBox::of_glyph(bounds.unwrap_or_default())?;
+    image(&ink, options.color, |patch| {
+        Sweep::default().fill(patch, edges, options.color, options.subpixel_rows, budget)
+    })
+}
+
+/// Flattens an outline onto the end of `list` and returns its ink bounds.
 pub(crate) fn prepare_outline(
     outline: &GlyphOutline,
     transform: Affine,
     stroke_radius: f32,
     budget: &mut RasterBudget,
-) -> Result<PreparedOutline, String> {
+    list: &mut Vec<Edge>,
+) -> Result<Option<[f32; 4]>, String> {
     if [
         transform.xx,
         transform.xy,
@@ -1310,9 +1289,9 @@ pub(crate) fn prepare_outline(
     }
     if let Some(commands) = &outline.cubics {
         let flattened = flatten_cubic_commands(commands, outline.advance_width, transform, budget)?;
-        return prepare_outline(&flattened, transform, stroke_radius, budget);
+        return prepare_outline(&flattened, transform, stroke_radius, budget, list);
     }
-    let mut edges = Vec::new();
+    let mut edges = EdgeList::new(list);
     let mut bounds = [
         f32::INFINITY,
         f32::INFINITY,
@@ -1347,7 +1326,7 @@ pub(crate) fn prepare_outline(
                     Segment::Move(_) => budget.charge(1),
                     Segment::Line(a, b) => budget
                         .charge(1)
-                        .and_then(|()| edge(&mut edges, transform.apply(a), transform.apply(b))),
+                        .and_then(|()| edges.push(transform.apply(a), transform.apply(b))),
                     Segment::Quad(a, b, c) => flatten_budget(
                         &mut edges,
                         transform.apply(a),
@@ -1473,14 +1452,11 @@ pub(crate) fn prepare_outline(
             }
         }
     }
-    Ok(PreparedOutline {
-        edges,
-        bounds: bounds[0].is_finite().then_some(bounds),
-    })
+    Ok(bounds[0].is_finite().then_some(bounds))
 }
 
 fn polygon(
-    edges: &mut Vec<Edge>,
+    edges: &mut EdgeList<'_>,
     points: &[GlyphPoint],
     transform: Affine,
     include: &mut impl FnMut(GlyphPoint) -> Result<(), String>,
@@ -1498,9 +1474,9 @@ fn polygon(
         let b = transform.apply(points[(index + 1) % points.len()]);
         include(a)?;
         if area >= 0.0 {
-            edge(edges, a, b)?;
+            edges.push(a, b)?;
         } else {
-            edge(edges, b, a)?;
+            edges.push(b, a)?;
         }
     }
     Ok(())
@@ -1539,7 +1515,7 @@ fn flatten_points(
 }
 
 fn flatten_budget(
-    edges: &mut Vec<Edge>,
+    edges: &mut EdgeList<'_>,
     a: GlyphPoint,
     b: GlyphPoint,
     c: GlyphPoint,
@@ -1550,7 +1526,7 @@ fn flatten_budget(
     let dx = a.x - 2.0 * b.x + c.x;
     let dy = a.y - 2.0 * b.y + c.y;
     if dx * dx + dy * dy <= 0.01 {
-        return edge(edges, a, c);
+        return edges.push(a, c);
     }
     if depth >= 16 {
         return Err("glyph raster quadratic subdivision limit exceeded".into());
@@ -1582,17 +1558,7 @@ fn raster(
     if width > 4096 || height > 4096 || width.checked_mul(height).is_none_or(|n| n > MAX_PIXELS) {
         return Err("glyph raster dimensions exceed the pixel limit".into());
     }
-    let mut result = RasterGlyph {
-        width: width as u32,
-        height: height as u32,
-        left: left as i32,
-        top: top as i32,
-        advance: outline.advance_width * scale,
-        rgba: Vec::new(),
-    };
-    if width == 0 || height == 0 {
-        return Ok(result);
-    }
+    let empty = width == 0 || height == 0;
     let convert = |point: GlyphPoint| {
         GlyphPoint::new(
             point.x * scale - left,
@@ -1600,10 +1566,11 @@ fn raster(
             point.on_curve,
         )
     };
-    let mut edges = Vec::new();
+    let mut list = Vec::new();
+    let mut edges = EdgeList::new(&mut list);
     let mut failure = None;
     let mut budget = RasterBudget::new(MAX_WORK);
-    for contour in &outline.contours {
+    for contour in outline.contours.iter().filter(|_| !empty) {
         walk(contour, |segment| {
             if failure.is_some() {
                 return;
@@ -1612,7 +1579,7 @@ fn raster(
                 Segment::Move(_) => budget.charge(1),
                 Segment::Line(a, b) => budget
                     .charge(1)
-                    .and_then(|()| edge(&mut edges, convert(a), convert(b))),
+                    .and_then(|()| edges.push(convert(a), convert(b))),
                 Segment::Quad(a, b, c) => flatten_budget(
                     &mut edges,
                     convert(a),
@@ -1630,475 +1597,86 @@ fn raster(
     if let Some(failure) = failure {
         return Err(failure);
     }
-    outline_coverage(&mut result, &edges, options, &mut budget, [0.0, 0.0])?;
-    Ok(result)
-}
-
-fn sort_work(len: usize) -> usize {
-    len.saturating_mul(len.max(1).ilog2() as usize + 1)
-}
-
-/// Adds one span and reports whether its pixels fit the work budget.
-#[inline]
-fn add_span(
-    coverage: &mut [[f32; 4]],
-    width: f32,
-    start: f32,
-    x: f32,
-    weight: f32,
-    budget: &mut RasterBudget,
-) -> bool {
-    // Four-pixel blocks only pay off with four-lane registers in the baseline
-    // target, which the portable WebAssembly build does not have.
-    if cfg!(any(
-        target_feature = "sse2",
-        target_feature = "neon",
-        target_feature = "simd128"
-    )) {
-        add_span_blocks(coverage, width, start, x, weight, budget)
-    } else {
-        add_span_pixels(coverage, width, start, x, weight, budget)
-    }
-}
-
-#[inline]
-fn add_span_blocks(
-    coverage: &mut [[f32; 4]],
-    width: f32,
-    start: f32,
-    x: f32,
-    weight: f32,
-    budget: &mut RasterBudget,
-) -> bool {
-    let from = start.max(0.0);
-    let to = x.min(width);
-    if to > from {
-        let first = usize::from(from as u16);
-        // For this positive, bounded endpoint the preceding float belongs
-        // to the last covered pixel, even at an exact integer boundary.
-        let last = usize::from(f32::from_bits(to.to_bits() - 1) as u16);
-        if !budget.spend(last + 1 - first) {
-            return false;
-        }
-        let left = (first as u32 & !3) as f32;
-        let mut lefts = [0.0, 1.0, 2.0, 3.0].map(|x: f32| left + x);
-        for block in &mut coverage[first / 4..=last / 4] {
-            for (pixel, left) in block.iter_mut().zip(&mut lefts) {
-                let right = *left + 1.0;
-                let a = if from > *left { from } else { *left };
-                let b = if to < right { to } else { right };
-                let covered = b - a;
-                *pixel += if covered > 0.0 { covered } else { 0.0 } * weight;
-                *left += 4.0;
-            }
-        }
-    }
-    true
-}
-
-#[inline]
-fn add_span_pixels(
-    coverage: &mut [[f32; 4]],
-    width: f32,
-    start: f32,
-    x: f32,
-    weight: f32,
-    budget: &mut RasterBudget,
-) -> bool {
-    // WebAssembly lowers `f32::max` and `f32::min` to library calls.
-    let from = if start > 0.0 { start } else { 0.0 };
-    let to = if x < width { x } else { width };
-    if to > from {
-        let first = from as i32 as usize;
-        let last = f32::from_bits(to.to_bits() - 1) as i32 as usize;
-        if !budget.spend(last + 1 - first) {
-            return false;
-        }
-        match &mut coverage.as_flattened_mut()[first..=last] {
-            [only] => *only += (to - from) * weight,
-            [left, full @ .., right] => {
-                *left += (first as i32 as f32 + 1.0 - from) * weight;
-                for pixel in full {
-                    *pixel += weight;
-                }
-                *right += (to - last as i32 as f32) * weight;
-            }
-            [] => {}
-        }
-    }
-    true
-}
-
-fn outline_coverage(
-    result: &mut RasterGlyph,
-    edges: &[Edge],
-    options: RasterOptions,
-    budget: &mut RasterBudget,
-    origin: [f32; 2],
-) -> Result<(), String> {
-    let mut winding = 0_i32;
-    coverage::<_, false>(
-        result,
-        edges.iter().map(|edge| (edge, ())),
-        edges.len(),
-        options,
-        budget,
-        origin,
-        |(), direction| {
-            winding += direction;
-            winding != 0
-        },
-    )
-}
-
-#[derive(Clone, Copy)]
-struct RowEdge<Group> {
-    x0: f32,
-    y0: f32,
-    dx: f32,
-    dy: f32,
-    /// Height of the lower endpoint, where the sweep drops the edge.
-    end: f32,
-    x: f32,
-    direction: i32,
-    group: Group,
-}
-
-impl<Group> RowEdge<Group> {
-    fn new(edge: &Edge, group: Group) -> Self {
-        let dy = edge.y1 - edge.y0;
-        Self {
-            x0: edge.x0,
-            y0: edge.y0,
-            dx: edge.x1 - edge.x0,
-            dy,
-            end: if edge.y0 < edge.y1 { edge.y1 } else { edge.y0 },
-            x: 0.0,
-            direction: if edge.y0 < edge.y1 { 1 } else { -1 },
-            group,
-        }
-    }
-
-    fn crossing(&self, y: f32) -> f32 {
-        self.x0 + (y - self.y0) * self.dx / self.dy
-    }
-}
-
-/// Rounds a nonnegative alpha to its nearest level, with ties upward. Adding
-/// 2^23 leaves the level in the low bits without a scalar integer conversion.
-#[inline]
-fn alpha_level(alpha: f32) -> u32 {
-    const UNIT: f32 = 8_388_608.0;
-    let alpha = if alpha < 255.0 { alpha } else { 255.0 };
-    let shifted = alpha + UNIT;
-    // That sum rounds ties to even, so lift the ones that went down.
-    let tie = u32::from(alpha - (shifted - UNIT) >= 0.5);
-    shifted.to_bits() - UNIT.to_bits() + tie
-}
-
-/// Finds the first edge that ended by `y`, or the list length. Edges before
-/// `slot` are known to continue. Short lists are scanned whole, because a fixed
-/// number of steps predicts better than an early exit.
-#[inline]
-fn next_ended<Group>(edges: &[RowEdge<Group>], slot: usize, y: f32) -> usize {
-    if edges.len() <= 8 {
-        let scan = edges.iter().enumerate().rev();
-        scan.fold(
-            edges.len(),
-            |first, (i, item)| {
-                if item.end > y { first } else { i }
-            },
-        )
-    } else {
-        let rest = edges[slot..].iter().position(|item| item.end <= y);
-        rest.map_or(edges.len(), |i| slot + i)
-    }
-}
-
-/// Distinct intervals of one pixel row between vertices and sample heights.
-/// Both inputs ascend, so the merge selects the next cut without branching.
-#[derive(Clone)]
-struct RowCuts<'a> {
-    low: f32,
-    last: f32,
-    samples: &'a [f32],
-    vertices: &'a [(f32, u32)],
-}
-
-impl Iterator for RowCuts<'_> {
-    type Item = (f32, f32);
-
-    #[inline]
-    fn next(&mut self) -> Option<(f32, f32)> {
-        while let Some(&offset) = self.samples.first() {
-            let sample = self.low + offset;
-            let vertex = self.vertices.first().map_or(f32::INFINITY, |v| v.0);
-            let at_vertex = vertex < sample;
-            self.vertices = &self.vertices[usize::from(at_vertex)..];
-            self.samples = &self.samples[usize::from(!at_vertex)..];
-            let above = self.last;
-            self.last = if at_vertex { vertex } else { sample };
-            if self.last != above {
-                return Some((above, self.last));
-            }
-        }
-        None
-    }
-}
-
-fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
-    result: &mut RasterGlyph,
-    edges: impl Iterator<Item = (&'a Edge, Group)>,
-    edge_count: usize,
-    options: RasterOptions,
-    budget: &mut RasterBudget,
-    origin: [f32; 2],
-    mut update_winding: impl FnMut(Group, i32) -> bool,
-) -> Result<(), String> {
-    let width = result.width as usize;
-    let height = result.height as usize;
-    let rows = usize::from(options.subpixel_rows);
-    // Charge both ends as before, even when adjacent edges share a vertex.
-    let endpoints = edge_count * 2;
-    budget.charge(sort_work(endpoints))?;
-    // Every nonhorizontal edge has one start. Keep its index with the
-    // height through sorting so the sweep needs no per-edge binary search.
-    // The endpoint work charge bounds the edge count below u32::MAX.
-    const NO_EDGE: u32 = u32::MAX;
-    let mut critical = Vec::with_capacity(endpoints);
-    let mut pending = Vec::with_capacity(edge_count);
-    for (edge, group) in edges {
-        let index = pending.len() as u32;
-        pending.push((edge, group, NO_EDGE));
-        if edge.y0 < edge.y1 {
-            // Replace a shared end, but keep both starts at a local minimum.
-            if critical.last() == Some(&(edge.y0, NO_EDGE)) {
-                critical.pop();
-            }
-            critical.push((edge.y0, index));
-            critical.push((edge.y1, NO_EDGE));
-        } else {
-            if critical.last().is_none_or(|&(y, _)| y != edge.y0) {
-                critical.push((edge.y0, NO_EDGE));
-            }
-            critical.push((edge.y1, index));
-        }
-    }
-    critical.sort_unstable_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-
-    // Merge starts into one linked list per distinct cut, including ±0.
-    critical.dedup_by(|(y, start), (last, head)| {
-        if *y != *last {
-            return false;
-        }
-        if *start != NO_EDGE {
-            pending[*start as usize].2 = std::mem::replace(head, *start);
-        }
-        true
-    });
-    // Assembly work counts a full row scan plus the edges touching each row.
-    let edge_scans = if ASSEMBLY {
-        Some(height)
-    } else {
-        height
-            .checked_mul(rows + 1)
-            .and_then(|n| n.checked_add(critical.len()))
+    let ink = InkBox {
+        left: 0.0,
+        top: 0.0,
+        width,
+        height,
     };
-    let scan_work = edge_scans
-        .and_then(|n| n.checked_mul(edge_count))
-        .ok_or("glyph raster scan work overflow")?;
-    budget.charge(scan_work)?;
-    result.rgba.resize(width * height * 4, 0);
-    let mut coverage = vec![[0.0_f32; 4]; width.div_ceil(4)];
-    let mut touch_deltas = Vec::new();
-    if ASSEMBLY {
-        touch_deltas.resize(height, 0_isize);
-        for &(edge, _, _) in &pending {
-            let start = edge.y0.min(edge.y1);
-            // Assembly work includes edges that only touch the row boundary.
-            let first = (start.ceil() - origin[1] - 1.0) as usize;
-            let after = (edge.y0.max(edge.y1).floor() - origin[1] + 1.0) as usize;
-            if let Some(count) = touch_deltas.get_mut(first) {
-                *count += 1;
-            }
-            if let Some(count) = touch_deltas.get_mut(after) {
-                *count -= 1;
-            }
-        }
-    }
-    let mut touching = 0;
-    let mut row_edges: Vec<RowEdge<Group>> = Vec::with_capacity(edge_count.min(8));
-    let mut offsets = [0.0; 16];
-    let sample_offsets = &mut offsets[..rows];
-    for (i, y) in sample_offsets.iter_mut().enumerate() {
-        *y = (i + 1) as f32 / rows as f32;
-    }
-    let [red, green, blue, opacity] = options.color;
-    let rgb = u32::from_le_bytes([red, green, blue, 0]);
-    let opacity = f32::from(opacity);
-    let mut vertices = critical.as_slice();
-    let mut changes = vertices;
-    let mut next_change = f32::NEG_INFINITY;
-    let mut crossing_work = 0;
-
-    for (row, pixels) in result.rgba.chunks_exact_mut(width * 4).enumerate() {
-        coverage.fill([0.0; 4]);
-        let low = origin[1] + row as f32;
-        let bottom = low + 1.0;
-        while let Some((&(y, _), rest)) = vertices.split_first()
-            && y <= low
-        {
-            vertices = rest;
-        }
-        let inner = vertices.iter().take_while(|v| v.0 < bottom).count();
-        let cuts = RowCuts {
-            low,
-            last: low,
-            samples: sample_offsets,
-            vertices: &vertices[..inner],
-        };
-        vertices = &vertices[inner..];
-        budget.charge(sort_work(1 + rows + inner))?;
-        if ASSEMBLY {
-            touching += touch_deltas[row];
-            budget.charge(cuts.clone().count().saturating_mul(touching as usize))?;
-        }
-
-        for (above, below) in cuts {
-            let y = (above + below) * 0.5;
-            let weight = (below - above) * rows as f32;
-            // A midpoint can round onto a vertex. Process all starts through
-            // the sampled height, skipping edges whose end was also reached.
-            if next_change <= y {
-                // Contours usually continue past a vertex. Reusing the slot of
-                // the edge that ended keeps the list in crossing order.
-                let mut slot = next_ended(&row_edges, 0, y);
-                while let Some((&(v, mut head), rest)) = changes.split_first()
-                    && v <= y
-                {
-                    while let Some(&(edge, group, next)) = pending.get(head as usize) {
-                        let item = RowEdge::new(edge, group);
-                        if item.end > y {
-                            if let Some(old) = row_edges.get_mut(slot) {
-                                *old = item;
-                                slot = next_ended(&row_edges, slot + 1, y);
-                            } else {
-                                row_edges.push(item);
-                                slot += 1;
-                            }
-                        }
-                        head = next;
-                    }
-                    changes = rest;
-                }
-                if slot < row_edges.len() {
-                    row_edges.retain(|item| item.end > y);
-                }
-                next_change = changes.first().map(|v| v.0).unwrap_or(f32::INFINITY);
-                crossing_work = sort_work(row_edges.len());
-            }
-            let crossings = row_edges.as_mut_slice();
-            budget.charge(crossing_work)?;
-            if !ASSEMBLY
-                && let [a, b] = crossings
-                && a.direction != b.direction
-            {
-                let x = a.crossing(y) - origin[0];
-                let other = b.crossing(y) - origin[0];
-                if !add_span(
-                    &mut coverage,
-                    width as u32 as f32,
-                    x.min(other),
-                    x.max(other),
-                    weight,
-                    budget,
-                ) {
-                    return Err(WORK_LIMIT.into());
-                }
-                continue;
-            }
-
-            for item in crossings.iter_mut() {
-                item.x = item.crossing(y) - origin[0];
-            }
-            // Intersections are finite. Equal x values (including signed
-            // zeros) have no span between them, so ties need no ordering.
-            if crossings.len() <= 8 {
-                for i in 1..crossings.len() {
-                    let mut j = i;
-                    while j > 0 && crossings[j].x < crossings[j - 1].x {
-                        crossings.swap(j - 1, j);
-                        j -= 1;
-                    }
-                }
-            } else {
-                crossings.sort_unstable_by(|a, b| a.x.total_cmp(&b.x));
-            }
-            let mut inside = false;
-            let mut start = 0.0_f32;
-            for item in crossings {
-                if inside
-                    && !add_span(
-                        &mut coverage,
-                        width as u32 as f32,
-                        start,
-                        item.x,
-                        weight,
-                        budget,
-                    )
-                {
-                    return Err(WORK_LIMIT.into());
-                }
-                inside = update_winding(item.group, item.direction);
-                start = item.x;
-            }
-            if inside {
-                return Err("unbalanced glyph raster winding".into());
-            }
-        }
-        if cfg!(any(
-            target_feature = "sse2",
-            target_feature = "neon",
-            target_feature = "simd128"
-        )) {
-            for (pixels, block) in pixels.chunks_mut(16).zip(&coverage) {
-                let mut packed = [[0; 4]; 4];
-                for (pixel, value) in packed.iter_mut().zip(block) {
-                    *pixel = (rgb | alpha_level(value / rows as f32 * opacity) << 24).to_le_bytes();
-                }
-                pixels.copy_from_slice(&packed.as_flattened()[..pixels.len()]);
-            }
-        } else {
-            for (pixel, value) in pixels.chunks_exact_mut(4).zip(coverage.as_flattened()) {
-                pixel[..3].copy_from_slice(&options.color[..3]);
-                let alpha = value / rows as f32 * f32::from(options.color[3]);
-                // Widen before adding half so the f32 just below a tie stays below it.
-                pixel[3] = (f64::from(alpha) + 0.5) as u8;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn edge(edges: &mut Vec<Edge>, a: GlyphPoint, b: GlyphPoint) -> Result<(), String> {
-    if a.y == b.y {
-        return Ok(());
-    }
-    if edges.len() >= MAX_EDGES {
-        return Err("glyph raster edge limit exceeded".into());
-    }
-    edges.push(Edge {
-        x0: a.x,
-        y0: a.y,
-        x1: b.x,
-        y1: b.y,
-    });
-    Ok(())
+    let mut result = image(&ink, options.color, |patch| {
+        Sweep::default().fill(
+            patch,
+            &list,
+            options.color,
+            options.subpixel_rows,
+            &mut budget,
+        )
+    })?;
+    result.left = left as i32;
+    result.top = top as i32;
+    result.advance = outline.advance_width * scale;
+    Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::glyph_raster::WORK_LIMIT;
+
+    struct PreparedOutline {
+        edges: Vec<Edge>,
+        bounds: Option<[f32; 4]>,
+    }
+
+    impl PreparedOutline {
+        fn new(outline: &GlyphOutline, transform: Affine) -> Self {
+            let mut edges = Vec::new();
+            let mut budget = RasterBudget::new(MAX_WORK);
+            let bounds = prepare_outline(outline, transform, 0.0, &mut budget, &mut edges).unwrap();
+            Self { edges, bounds }
+        }
+
+        fn rasterize(
+            &self,
+            options: RasterOptions,
+            budget: &mut RasterBudget,
+        ) -> Result<RasterGlyph, String> {
+            rasterize_edges(&self.edges, self.bounds, options, budget)
+        }
+
+        fn rasterize_assembly<'a>(
+            parts: impl Clone + Iterator<Item = &'a Self>,
+            options: RasterOptions,
+            budget: &mut RasterBudget,
+            max_dimension: usize,
+            max_pixels: usize,
+        ) -> Result<RasterGlyph, String> {
+            let bounds = parts.clone().filter_map(|part| part.bounds);
+            let bounds = bounds.reduce(|a, b| {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]
+            });
+            let ink = InkBox::new(bounds.unwrap(), max_dimension, max_pixels)?;
+            let edges: Vec<_> = parts
+                .clone()
+                .flat_map(|part| &part.edges)
+                .copied()
+                .collect();
+            let mut end = 0;
+            let ends = parts.map(|part| {
+                end += part.edges.len();
+                end
+            });
+            let (color, rows) = (options.color, options.subpixel_rows);
+            image(&ink, color, |patch| {
+                Sweep::default().fill_union(patch, &edges, ends, color, rows, budget)
+            })
+        }
+    }
 
     fn stem(left: f32, right: f32) -> PreparedOutline {
         stem_between(left, right, 0.0, 1.0)
@@ -2121,6 +1699,27 @@ mod tests {
                 },
             ],
             bounds: Some([0.0, start, 2.0, end]),
+        }
+    }
+
+    #[test]
+    fn path_coordinates_match_standard_display() {
+        for value in [
+            0.0,
+            1.0,
+            7.5,
+            0.1,
+            999.0,
+            1e9,
+            1e10,
+            4_294_967_296.0,
+            2.5e-7,
+        ] {
+            for value in [value, -value] {
+                let mut output = Text::with_capacity(0);
+                shortest(&mut output, value);
+                assert_eq!(output.finish(), value.to_string());
+            }
         }
     }
 
@@ -2172,9 +1771,7 @@ mod tests {
                     dx: -0.5,
                     dy: 1.0,
                 };
-                let outline =
-                    prepare_outline(&glyph, transform, 0.0, &mut RasterBudget::new(MAX_WORK))
-                        .unwrap();
+                let outline = PreparedOutline::new(&glyph, transform);
                 for subpixel_rows in [1, 8, 16] {
                     let options = RasterOptions {
                         pixels_per_em: pixels,
@@ -2247,7 +1844,7 @@ mod tests {
             combined
                 .rasterize(options, &mut RasterBudget::new(work - 1))
                 .unwrap_err(),
-            "native raster work limit exceeded"
+            WORK_LIMIT
         );
         let union = PreparedOutline::rasterize_assembly(
             [&bow, &bar].into_iter(),
@@ -2322,10 +1919,7 @@ mod tests {
                 11, 33, 96, 240, 11, 33, 96, 120, 11, 33, 96, 120, 11, 33, 96, 240
             ]
         );
-        assert_eq!(
-            render(work - 1).unwrap_err(),
-            "native raster work limit exceeded"
-        );
+        assert_eq!(render(work - 1).unwrap_err(), WORK_LIMIT);
     }
 
     #[test]
@@ -2344,10 +1938,7 @@ mod tests {
             let work = 12 + 8 + 4 + 4 + pixels;
             let render = |limit| outline.rasterize(options, &mut RasterBudget::new(limit));
             assert_eq!(render(work).unwrap().rgba, [0, 0, 0, alpha, 0, 0, 0, 0]);
-            assert_eq!(
-                render(work - 1).unwrap_err(),
-                "native raster work limit exceeded"
-            );
+            assert_eq!(render(work - 1).unwrap_err(), WORK_LIMIT);
         }
     }
 
@@ -2423,7 +2014,7 @@ mod tests {
         );
         assert_eq!(
             render(&parts, &mut RasterBudget::new(work - 1)).unwrap_err(),
-            "native raster work limit exceeded"
+            WORK_LIMIT
         );
     }
 
@@ -2483,10 +2074,7 @@ mod tests {
             image.rgba.chunks_exact(4).map(|p| p[3]).collect::<Vec<_>>(),
             [180, 60, 120, 180, 60, 120]
         );
-        assert_eq!(
-            render(work - 1).unwrap_err(),
-            "native raster work limit exceeded"
-        );
+        assert_eq!(render(work - 1).unwrap_err(), WORK_LIMIT);
     }
 
     #[test]
@@ -2510,8 +2098,7 @@ mod tests {
                 dx: 0.25,
                 dy: 0.125,
             };
-            let outline =
-                prepare_outline(&arch, transform, 0.0, &mut RasterBudget::new(MAX_WORK)).unwrap();
+            let outline = PreparedOutline::new(&arch, transform);
             for subpixel_rows in [1, 3, 8, 16] {
                 let options = RasterOptions {
                     pixels_per_em: scale,
@@ -2523,44 +2110,6 @@ mod tests {
                     .unwrap();
                 assert_eq!((image.width, image.height), (1, 1));
                 assert_eq!(image.rgba, [7, 30, 120, alpha], "{scale} {subpixel_rows}");
-            }
-        }
-    }
-
-    #[test]
-    fn block_and_pixel_spans_accumulate_identical_coverage_and_work() {
-        // Native tests cover the pixel path that only WebAssembly selects.
-        // The second width also reaches spans crossing many blocks.
-        for width in [13_u8, 41] {
-            let extent = f32::from(width);
-            let mut ends = vec![-1.5, -0.0, 1e-9, extent + 0.5, 4096.0];
-            for pixel in 0..=width {
-                let x = f32::from(pixel);
-                ends.extend([x, x.next_down(), x.next_up(), x + 0.1, x + 0.5]);
-            }
-            let mut blocks = [[0.0; 4]; 11];
-            let mut pixels = blocks;
-            let mut limits = [400, MAX_WORK].map(RasterBudget::new);
-            let mut others = [400, MAX_WORK].map(RasterBudget::new);
-            for &start in &ends {
-                for &end in &ends {
-                    let weight = 0.1 + end.abs().min(extent) / 64.0;
-                    for (a, b) in limits.iter_mut().zip(&mut others) {
-                        assert_eq!(
-                            add_span_blocks(&mut blocks, extent, start, end, weight, a),
-                            add_span_pixels(&mut pixels, extent, start, end, weight, b)
-                        );
-                        assert_eq!(a.remaining, b.remaining);
-                    }
-                    let bits = |coverage: &[[f32; 4]]| -> Vec<u32> {
-                        coverage
-                            .as_flattened()
-                            .iter()
-                            .map(|v| v.to_bits())
-                            .collect()
-                    };
-                    assert_eq!(bits(&blocks), bits(&pixels), "{start} {end}");
-                }
             }
         }
     }
@@ -2621,7 +2170,7 @@ mod tests {
             outline
                 .rasterize(options, &mut RasterBudget::new(work - 1))
                 .unwrap_err(),
-            "native raster work limit exceeded"
+            WORK_LIMIT
         );
     }
 }

@@ -41,6 +41,7 @@ impl<'a> MathTable<'a> {
 
         let mut validator = Validator {
             glyph_count,
+            ascending: Vec::new(),
             tables: BTreeMap::new(),
         };
         validator.claim(table, 10, TableKind::Header)?;
@@ -470,6 +471,7 @@ enum TableKind {
     Assembly,
 }
 
+#[derive(Clone, Copy)]
 struct ClaimedTable {
     end: usize,
     kind: TableKind,
@@ -477,6 +479,9 @@ struct ClaimedTable {
 
 struct Validator {
     glyph_count: u16,
+    /// Claimed tables by start. Those that would not extend the ascending list
+    /// go to the map, and none overlap.
+    ascending: Vec<(usize, ClaimedTable)>,
     tables: BTreeMap<usize, ClaimedTable>,
 }
 
@@ -487,18 +492,36 @@ impl Validator {
         table.bytes(0, length)?;
         let start = table.start;
         let end = start + length;
-        if let Some((&previous, other)) = self.tables.range(..=start).next_back()
-            && other.end > start
+        // Fonts mostly store tables in the order in which this visits them.
+        let last = self.ascending.last();
+        if self.tables.is_empty() && last.is_none_or(|last| last.1.end <= start) {
+            self.ascending.push((start, ClaimedTable { end, kind }));
+            return Ok(true);
+        }
+        let after = self.ascending.partition_point(|table| table.0 <= start);
+        let before = after.checked_sub(1).map(|index| self.ascending[index]);
+        let other = self.tables.range(..=start).next_back();
+        for (previous, other) in before
+            .into_iter()
+            .chain(other.map(|(&at, &table)| (at, table)))
         {
-            if previous == start && other.kind == kind && other.end == end {
-                return Ok(false);
+            if other.end > start {
+                if previous == start && other.kind == kind && other.end == end {
+                    return Ok(false);
+                }
+                return Err(MathTableError("overlapping subtables"));
             }
+        }
+        if self.ascending.get(after).is_some_and(|next| next.0 < end)
+            || self.tables.range(start..end).next().is_some()
+        {
             return Err(MathTableError("overlapping subtables"));
         }
-        if self.tables.range(start..end).next().is_some() {
-            return Err(MathTableError("overlapping subtables"));
+        if after == self.ascending.len() {
+            self.ascending.push((start, ClaimedTable { end, kind }));
+        } else {
+            self.tables.insert(start, ClaimedTable { end, kind });
         }
-        self.tables.insert(start, ClaimedTable { end, kind });
         Ok(true)
     }
 

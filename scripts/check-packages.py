@@ -35,7 +35,7 @@ MATH_NODE_CHECK = r'''
 import assert from "node:assert/strict";
 import { stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { createLatechAnalyzer, createLatechMath, ParseError } from "@latech/math";
+import { createLatechAnalyzer, createLatechMath, createLatechRenderer, ParseError } from "@latech/math";
 
 const wasmUrl = new URL(import.meta.resolve("@latech/math/wasm"));
 assert.equal(wasmUrl.protocol, "file:");
@@ -46,6 +46,9 @@ const engine = await createLatechMath();
 let summary;
 try {
   const rendered = engine.renderMath(String.raw`\frac{a}{b}`);
+  const renderer = await createLatechRenderer();
+  assert.deepEqual(renderer.renderMath(String.raw`\frac{a}{b}`), rendered);
+  renderer.dispose();
   assert.ok(rendered.svg.startsWith("<svg"));
   assert.ok(rendered.mathml.startsWith('<math xmlns="http://www.w3.org/1998/Math/MathML"'));
   assert.ok(rendered.width > 0 && rendered.height > 0);
@@ -128,12 +131,12 @@ PACKAGES = [
         "id": "math",
         "name": "@latech/math",
         "directory": "packages/latech-math",
-        "artifacts": ["dist/index.js", "dist/index.d.ts", "latech_wasm.wasm", "latech_analysis.wasm", "README.md", "FONT-LICENSE.txt"],
+        "artifacts": ["dist/index.js", "dist/index.d.ts", "latech_wasm.wasm", "latech_math.wasm", "latech_analysis.wasm", "README.md", "FONT-LICENSE.txt"],
         "build": "run `./scripts/build-wasm.ps1` from the repository root (Rust wasm32-unknown-unknown target, PowerShell, and TypeScript) or compile the wrapper with `tsc -p packages/latech-math/tsconfig.json`",
-        "required": ["FONT-LICENSE.txt", "dist/index.js", "dist/index.d.ts", "latech_wasm.wasm", "latech_analysis.wasm"],
+        "required": ["FONT-LICENSE.txt", "dist/index.js", "dist/index.d.ts", "latech_wasm.wasm", "latech_math.wasm", "latech_analysis.wasm"],
         "declarationProbe": "export declare function createLatechMath",
         "fontLicense": True,
-        "wasm": ["latech_wasm.wasm", "latech_analysis.wasm"],
+        "wasm": ["latech_wasm.wasm", "latech_math.wasm", "latech_analysis.wasm"],
         "nodeCheck": MATH_NODE_CHECK,
     },
     {

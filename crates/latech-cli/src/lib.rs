@@ -13,10 +13,10 @@ use std::{
 };
 
 use latech_core::{
-    BUNDLED_FONT, CompileError, Font, Lexer, LineIndex, LintPolicy, MathOptions, RasterMathOptions,
-    Severity, SourceMap, TexCodeLimits, TexEngine, TexInteractionMode, TexTokenKind,
-    compile_with_provider, encode_png_rgba, lint, lint_with_provider, parse,
-    render_math_raster_with_font, render_math_with_font,
+    BUNDLED_FONT, CompileError, Font, Lexer, LineIndex, LintPolicy, MathFormat, MathOptions,
+    RasterMathOptions, Severity, SourceMap, TexCodeLimits, TexEngine, TexInteractionMode,
+    TexTokenKind, compile_with_provider, encode_png_rgba, lint, lint_with_provider, parse,
+    render_math_format_with_font, render_math_raster_with_font,
 };
 use latech_host as files;
 mod biber;
@@ -795,7 +795,17 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         if raster_size.is_some() {
             return Err("--size applies to PNG math output".into());
         }
-        let rendered = match render_math_with_font(&source, MathOptions { display_mode }, &font) {
+        let format = if output.extension().is_some_and(|ext| ext == "mathml") {
+            MathFormat::Mathml
+        } else {
+            MathFormat::Svg
+        };
+        let rendered = match render_math_format_with_font(
+            &source,
+            MathOptions { display_mode },
+            &font,
+            format,
+        ) {
             Ok(rendered) => rendered,
             Err(error) => {
                 let map = SourceMap {
@@ -814,10 +824,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
                 return Ok(ExitCode::FAILURE);
             }
         };
-        let body = if output
-            .extension()
-            .is_some_and(|extension| extension == "mathml")
-        {
+        let body = if format == MathFormat::Mathml {
             &rendered.mathml
         } else {
             &rendered.svg

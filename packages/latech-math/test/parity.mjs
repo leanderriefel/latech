@@ -8,7 +8,7 @@ const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const wasmPath = resolve(process.argv[2] ?? resolve(packageRoot, "latech_wasm.wasm"));
 const bridgePath = resolve(process.argv[3] ?? resolve(packageRoot, "dist/index.js"));
 const {
-  createLatechAnalyzer, createLatechMath, init, makeSourceFormat, loadSourceFormat,
+  createLatechAnalyzer, createLatechMath, createLatechRenderer, init, makeSourceFormat, loadSourceFormat,
   compileSourcePdf, compileSourceDvi, ParseError, LatechMath,
 } = await import(pathToFileURL(bridgePath).href);
 
@@ -107,6 +107,7 @@ await check("wasm-loading-modes", async () => {
     ["offset-view", new Uint8Array(padded.buffer, 16, bytes.byteLength)],
     ["arraybuffer", bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)],
     ["response", new Response(bytes, { status: 200 })],
+    ["streamed-response", new Response(bytes, { headers: { "content-type": "application/wasm" } })],
     ["module", await WebAssembly.compile(bytes)],
   ];
   for (const [label, source] of sources) {
@@ -923,6 +924,98 @@ await check("source-input-mode-assertion", async () => {
     };
   } finally {
     engine.dispose();
+  }
+});
+
+await check("math-text-interfaces", async () => {
+  const module = await WebAssembly.compile(await readFile(wasmPath));
+  const variant = (...removed) => {
+    const exports = { ...new WebAssembly.Instance(module, {}).exports };
+    for (const name of removed) delete exports[name];
+    return new LatechMath({ exports });
+  };
+  // The first engine uses the text and detached interfaces, the last full JSON.
+  const engines = [
+    variant(),
+    variant("latech_render_math_text"),
+    variant("latech_render_math_text", "latech_execute_math_v2"),
+    variant("latech_render_math_text", "latech_execute_math_v2", "latech_execute_math_v1"),
+  ];
+  const attempt = (action) => {
+    try {
+      return { value: action() };
+    } catch (error) {
+      return { name: error.constructor.name, code: error.code, message: error.message, inputOffset: error.inputOffset };
+    }
+  };
+  const sources = [
+    "x", String.raw`\frac{\alpha}{\sqrt{x}}`, "\\text{caf\u00e9 \ud835\udc65}", "\ud800", "", String.raw`\frac{1`,
+    String.raw`\half{x}\in\R`, `${"x+".repeat(3000)}x`, "x".repeat(1024 * 1024),
+  ];
+  const macros = { "\\half": String.raw`\frac{1}{2}#1`, "\\R": String.raw`\mathbb{R}` };
+  let compared = 0;
+  try {
+    for (const source of sources) {
+      for (const base of [{}, { displayMode: true }, { macros }, { macros: {} }, { macros: { bad: "x" } }]) {
+        const requests = [
+          ...["svgAndMathml", "svg", "mathml", "html"].flatMap((output) => [
+            (engine) => engine.renderToString(source, { ...base, output }),
+            (engine) => engine.renderToString(source, { ...base, output, throwOnError: false }),
+          ]),
+          (engine) => engine.renderMath(source, base),
+          (engine) => engine.rasterizeMath(source, { ...base, pixelsPerEm: 12 }),
+        ];
+        // Long inputs take the same path with every option.
+        for (const request of source.length > 4096 ? requests.slice(-3) : requests) {
+          const [first, ...others] = engines.map((engine) => attempt(() => request(engine)));
+          for (const other of others) assert.deepEqual(first, other);
+          assert.deepEqual(attempt(() => request(engines[0])), first);
+          compared += 1;
+        }
+      }
+    }
+    engines[0].dispose();
+    assert.throws(() => engines[0].renderToString("x"), /disposed/);
+    return { compared };
+  } finally {
+    for (const engine of engines) engine.dispose();
+  }
+});
+
+await check("math-only-module", async () => {
+  const path = resolve(dirname(wasmPath), "latech_math.wasm");
+  const [full, math] = [await createLatechMath(wasmPath), await createLatechRenderer(path)];
+  try {
+    const attempt = (action) => {
+      try {
+        return { value: action() };
+      } catch (error) {
+        return { name: error.constructor.name, code: error.code, message: error.message };
+      }
+    };
+    const sources = [
+      "x", String.raw`\frac{\alpha}{\sqrt{x}}`, String.raw`\begin{pmatrix}a&b\\c&d\end{pmatrix}`,
+      String.raw`\half{x}\in\R`, String.raw`\def\q#1{#1^2}\q{y}`, String.raw`\frac{1`, String.raw`\nosuchcommand`,
+    ];
+    const macros = { "\\half": String.raw`\frac{1}{2}#1`, "\\R": String.raw`\mathbb{R}` };
+    for (const source of sources) {
+      for (const request of [
+        (engine) => engine.renderToString(source, { macros }),
+        (engine) => engine.renderMath(source, { macros, displayMode: true }),
+        (engine) => engine.rasterizeMath(source, { macros, pixelsPerEm: 12 }),
+      ]) assert.deepEqual(attempt(() => request(math)), attempt(() => request(full)));
+    }
+    assert.deepEqual(math.rasterizeGlyph("g"), full.rasterizeGlyph("g"));
+    assert.equal(math.supportsSourcePdf, false);
+    assert.equal(math.supportsCompilePdfSourceUpload, false);
+    for (const action of [
+      () => math.compilePdf(String.raw`\documentclass{article}\begin{document}x\end{document}`),
+      () => math.analyze("x"),
+    ]) assert.match((await failure(action)).message, /math module does not support operation/);
+    return { compared: sources.length * 3 };
+  } finally {
+    full.dispose();
+    math.dispose();
   }
 });
 

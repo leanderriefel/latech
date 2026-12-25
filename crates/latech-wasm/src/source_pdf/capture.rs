@@ -13,12 +13,14 @@ use latech_core::{TexEngine, TexInputMode};
 
 const MAX_CAPTURE_TOKENS: usize = 512_000_000;
 
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_capture_abi_version() -> u32 {
     1
 }
 
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_capture_interaction_abi_version() -> u32 {

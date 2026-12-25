@@ -40,66 +40,77 @@ const MAX_DVIPS_MAPS: usize = 16;
 const MAX_RESOURCE_BINDINGS: usize = 256;
 const MAX_MANAGED_OUTPUTS: usize = 256;
 
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_abi_version() -> u32 {
     1
 }
 
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_dvi_abi_version() -> u32 {
     1
 }
 
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_format_abi_version() -> u32 {
     1
 }
 
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_max_source_input_len() -> u32 {
     MAX_SOURCE_INPUT as u32
 }
 
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_input_mode_abi_version() -> u32 {
     1
 }
 
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_code_limits_abi_version() -> u32 {
     1
 }
 
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_biber_abi_version() -> u32 {
     1
 }
 
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_interaction_abi_version() -> u32 {
     1
 }
 
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_dvips_maps_abi_version() -> u32 {
     1
 }
 
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_format_upload_abi_version() -> u32 {
     1
 }
 
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_max_source_format_input_len() -> u32 {
@@ -120,6 +131,7 @@ pub(super) struct SourceInput {
 /// Allocate the initialized byte bundle for the pending JSON request. A failed
 /// allocation cancels the request. Execute, reset, another request or another
 /// upload ends the lifetime of the returned memory view.
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_input_begin(length: u32) -> u32 {
@@ -127,6 +139,7 @@ pub extern "C" fn latech_source_input_begin(length: u32) -> u32 {
 }
 
 /// Stage a large format separately from any job sources or resources.
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_format_input_begin(length: u32) -> u32 {
@@ -169,6 +182,7 @@ fn begin_upload(length: usize, kind: UploadKind) -> u32 {
     })
 }
 
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_input_ptr() -> usize {
@@ -183,6 +197,7 @@ pub extern "C" fn latech_source_input_ptr() -> usize {
 }
 
 /// Scalar alternative to writing a linear-memory view.
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_input_byte(index: u32, byte: u32) -> u32 {
@@ -414,6 +429,7 @@ pub(super) fn load_format(state: &mut State, options: &Object, input: Option<Sou
     0
 }
 
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_format_release(id: u32) -> u32 {
@@ -466,7 +482,7 @@ impl FormatReference<'_> {
 
 mod capture;
 pub(super) use capture::capture;
-#[cfg(test)]
+#[cfg(all(test, feature = "engine"))]
 pub(super) use capture::latech_source_capture_interaction_abi_version;
 mod files;
 mod passes;

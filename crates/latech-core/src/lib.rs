@@ -7,12 +7,15 @@ pub mod bibtex;
 mod bundled_font;
 mod cff;
 mod content;
+mod cover_cache;
 mod deflate;
 mod dvi;
 mod font;
 mod font_math;
 mod font_outline;
+mod glyph_cache;
 mod glyph_names;
+mod glyph_raster;
 mod input_journal;
 mod lexer;
 mod lint;
@@ -41,7 +44,8 @@ pub use article::{
 };
 pub use dvi::serialize_dvi;
 pub use font::{
-    Cff1Charset, Cff1FontInfo, Font, FontOutlineFormat, GaspRange, Glyph, VerticalMetrics,
+    Cff1Charset, Cff1FontInfo, Font, FontOutlineFormat, GaspRange, Glyph, OwnedFont,
+    VerticalMetrics,
 };
 pub use font_math::{
     MathConstant, MathConstants, MathDirection, MathGlyphAssembly, MathGlyphConstruction,
@@ -62,7 +66,10 @@ pub use math::RgbColor;
 pub use math_raster::{
     RasterMathOptions, RasterMathOutput, render_math_raster, render_math_raster_with_font,
 };
-pub use math_render::{MathOptions, MathOutput, render_math, render_math_with_font};
+pub use math_render::{
+    MathFormat, MathOptions, MathOutput, render_math, render_math_format_with_font,
+    render_math_with_font,
+};
 pub use pdf_input::annotations::{
     PdfAnnotation, PdfAnnotationAction, PdfAnnotationAdditionalAction,
 };
@@ -104,6 +111,7 @@ pub use syntax::{
     CitationSlotKind, CitationSyntax, Name, NameId, Names, Node, NodeId, NodeKind, PreservedSyntax,
     SymbolKind, SymbolOccurrence, SyntaxSnapshot, SyntaxTree, parse,
 };
+pub use tex::plain_math::bootstrap_names;
 pub use tex::{
     CatCode, DEFAULT_PDF_ORIGIN_SP, HyphenationPoint, MAX_EXECUTION_TOKEN_BUDGET,
     MAX_EXPANSION_DEPTH, MAX_INITIALIZATION_TOKEN_BUDGET, MAX_NATIVE_FORMAT_BYTES,

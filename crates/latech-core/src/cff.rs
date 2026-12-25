@@ -6,6 +6,7 @@
 //! Hints are consumed and bounded, but do not grid-fit the design geometry.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::font::{Cff1Charset, Cff1FontInfo};
 use crate::font_outline::{CubicPathCommand, GlyphOutline};
@@ -56,57 +57,94 @@ fn checked(value: f64) -> Result<f64, String> {
     Ok(value)
 }
 
-struct Index<'a> {
-    items: Vec<&'a [u8]>,
+/// A validated INDEX, located by offsets into the CFF table.
+#[derive(Default)]
+struct Index {
+    count: usize,
+    /// Bytes per stored offset.
+    size: usize,
+    /// Where the offset array starts.
+    offsets: usize,
+    /// What the stored offsets count from.
+    base: usize,
+    /// Length of the longest entry.
+    longest: usize,
 }
 
-impl<'a> Index<'a> {
-    fn empty() -> Self {
-        Self { items: Vec::new() }
-    }
-
-    fn parse(data: &'a [u8], cursor: &mut usize, budget: &mut usize) -> Result<Self, String> {
+impl Index {
+    fn parse(data: &[u8], cursor: &mut usize, budget: &mut usize) -> Result<Self, String> {
         let count = unsigned(data, cursor, 2)?;
         *budget = budget
             .checked_sub(count)
             .ok_or("CFF INDEX entry limit exceeded")?;
         if count == 0 {
-            return Ok(Self::empty());
+            return Ok(Self::default());
         }
         let size = usize::from(byte(data, cursor)?);
-        if !(1..=4).contains(&size) {
-            return Err("invalid CFF INDEX offSize".into());
-        }
-        let start = *cursor + (count + 1) * size;
-        let bytes = data.get(start..).unwrap_or_default();
-        let first = unsigned(data, cursor, size)?;
-        if first == 0 {
-            return Err("invalid CFF INDEX offsets".into());
-        }
-        let mut previous = first;
-        let mut items = Vec::with_capacity(count);
-        for _ in 0..count {
-            let offset = unsigned(data, cursor, size)?;
-            if offset < previous {
-                return Err("invalid CFF INDEX offsets".into());
-            }
-            // Validate every offset before reporting an out-of-table range.
-            if let Some(item) = bytes.get(previous - 1..offset - 1) {
-                items.push(item);
-            }
-            previous = offset;
-        }
+        let stored = &data[*cursor..];
+        let (first, last, longest) = match size {
+            1 => Self::scan::<1>(stored, count),
+            2 => Self::scan::<2>(stored, count),
+            3 => Self::scan::<3>(stored, count),
+            4 => Self::scan::<4>(stored, count),
+            _ => Err("invalid CFF INDEX offSize".into()),
+        }?;
         if first != 1 {
             return Err("CFF INDEX first offset is not one".into());
         }
-        let end = start
-            .checked_add(previous - 1)
-            .ok_or("CFF INDEX range overflow")?;
+        let base = *cursor + (count + 1) * size - 1;
+        let end = base.checked_add(last).ok_or("CFF INDEX range overflow")?;
         if end > data.len() {
             return Err("CFF INDEX outside table".into());
         }
-        *cursor = end;
-        Ok(Self { items })
+        let offsets = std::mem::replace(cursor, end);
+        Ok(Self {
+            count,
+            size,
+            offsets,
+            base,
+            longest,
+        })
+    }
+
+    /// Checks that `count + 1` offsets ascend from a nonzero one. Returns the
+    /// first, the last and the largest step.
+    fn scan<const SIZE: usize>(
+        stored: &[u8],
+        count: usize,
+    ) -> Result<(usize, usize, usize), String> {
+        let (stored, _) = stored.as_chunks::<SIZE>();
+        let stored = &stored[..stored.len().min(count + 1)];
+        let value = |bytes: &[u8; SIZE]| {
+            bytes
+                .iter()
+                .fold(0_u32, |value, &byte| value << 8 | u32::from(byte))
+        };
+        let first = stored.first().map(value).ok_or("truncated CFF data")?;
+        let (mut last, mut longest, mut ascending) = (first, 0, first != 0);
+        for bytes in &stored[1..] {
+            let offset = value(bytes);
+            ascending &= offset >= last;
+            longest = longest.max(offset.wrapping_sub(last));
+            last = offset;
+        }
+        if !ascending {
+            return Err("invalid CFF INDEX offsets".into());
+        }
+        if stored.len() <= count {
+            return Err("truncated CFF data".into());
+        }
+        Ok((first as usize, last as usize, longest as usize))
+    }
+
+    fn get<'a>(&self, data: &'a [u8], item: usize) -> Option<&'a [u8]> {
+        if item >= self.count {
+            return None;
+        }
+        let mut cursor = self.offsets + item * self.size;
+        let start = unsigned(data, &mut cursor, self.size).ok()?;
+        let end = unsigned(data, &mut cursor, self.size).ok()?;
+        data.get(self.base + start..self.base + end)
     }
 }
 
@@ -251,25 +289,22 @@ fn validate_sid(sid: usize, strings: usize) -> Result<(), String> {
 
 // Standard and custom SIDs share the same namespace. Keep the original bytes
 // for PDF CIDSystemInfo strings; they are not Unicode or glyph identifiers.
-fn sid_bytes<'a>(sid: usize, strings: &Index<'a>) -> Result<&'a [u8], String> {
-    if sid < STANDARD_STRINGS.len() {
-        Ok(STANDARD_STRINGS[sid])
-    } else {
-        strings
-            .items
-            .get(sid - STANDARD_STRINGS.len())
-            .copied()
-            .ok_or_else(|| "CFF SID outside String INDEX".into())
-    }
+fn sid_bytes(data: &[u8], sid: usize, strings: &Index) -> Result<Box<[u8]>, String> {
+    STANDARD_STRINGS
+        .get(sid)
+        .copied()
+        .or_else(|| strings.get(data, sid - STANDARD_STRINGS.len()))
+        .map(Box::from)
+        .ok_or_else(|| "CFF SID outside String INDEX".into())
 }
 
-struct Private<'a> {
-    subrs: Index<'a>,
+struct Private {
+    subrs: Index,
     default_width: f64,
     nominal_width: f64,
 }
 
-fn private<'a>(data: &'a [u8], dict: &Dict, budget: &mut usize) -> Result<Private<'a>, String> {
+fn private(data: &[u8], dict: &Dict, budget: &mut usize) -> Result<Private, String> {
     let location = entry(dict, 18, 2)?.ok_or("CFF font lacks its required Private DICT")?;
     let length = integer(location[0])?;
     let start = integer(location[1])?;
@@ -303,7 +338,7 @@ fn private<'a>(data: &'a [u8], dict: &Dict, budget: &mut usize) -> Result<Privat
             .ok_or("CFF local Subrs offset overflow")?;
         Index::parse(data, &mut cursor, budget)?
     } else {
-        Index::empty()
+        Index::default()
     };
     Ok(Private {
         subrs,
@@ -341,6 +376,9 @@ fn charset(
     }
     let mut values = Vec::with_capacity(count);
     values.push(0);
+    let mut seen = [0u64; (u16::MAX as usize + 1) / 64];
+    seen[0] = 1;
+    let mut duplicate = false;
     while values.len() < count {
         let first = unsigned(data, &mut cursor, 2)?;
         let additional = match format {
@@ -352,21 +390,21 @@ fn charset(
         if additional + 1 > count - values.len() || first + additional > u16::MAX as usize {
             return Err("invalid CFF charset range".into());
         }
-        for value in first..=first + additional {
-            if !cid {
-                validate_sid(value, strings)?;
-            }
-            values.push(value as u16);
+        let last = first + additional;
+        if !cid {
+            validate_sid(last, strings)?;
+        }
+        values.extend(first as u16..=last as u16);
+        for (word, seen) in (first / 64..).zip(&mut seen[first / 64..=last / 64]) {
+            let from = first.max(word * 64) % 64;
+            let to = last.min(word * 64 + 63) % 64;
+            let ids = u64::MAX << from & u64::MAX >> (63 - to);
+            duplicate |= *seen & ids != 0;
+            *seen |= ids;
         }
     }
-    let mut seen = [0u64; (u16::MAX as usize + 1) / 64];
-    for &id in &values {
-        let word = &mut seen[usize::from(id / 64)];
-        let bit = 1u64 << (id % 64);
-        if *word & bit != 0 {
-            return Err("duplicate CFF charset identifier".into());
-        }
-        *word |= bit;
+    if duplicate {
+        return Err("duplicate CFF charset identifier".into());
     }
     Ok(values)
 }
@@ -464,17 +502,29 @@ fn fdselect(data: &[u8], start: usize, count: usize, fds: usize) -> Result<Vec<u
     Ok(values)
 }
 
+#[derive(Clone)]
 pub(crate) struct Cff<'a> {
     data: &'a [u8],
-    name: &'a [u8],
-    charstrings: Index<'a>,
-    global: Index<'a>,
-    private: Vec<Private<'a>>,
+    program: Arc<Program>,
+}
+
+/// What parsing learned about a CFF table, without borrowing from it.
+struct Program {
+    name: Box<[u8]>,
+    charstrings: Index,
+    global: Index,
+    private: Vec<Private>,
     fdselect: Vec<u8>,
     charset: Vec<u16>,
     cid: bool,
-    collection: Option<(&'a [u8], &'a [u8], u32)>,
+    collection: Option<Collection>,
     matrix: [f64; 6],
+}
+
+struct Collection {
+    registry: Box<[u8]>,
+    ordering: Box<[u8]>,
+    supplement: u32,
 }
 
 impl<'a> Cff<'a> {
@@ -497,15 +547,14 @@ impl<'a> Cff<'a> {
         let top = Index::parse(data, &mut cursor, &mut budget)?;
         let strings = Index::parse(data, &mut cursor, &mut budget)?;
         let global = Index::parse(data, &mut cursor, &mut budget)?;
-        if names.items.len() != 1
-            || top.items.len() != 1
-            || names.items[0].is_empty()
-            || names.items[0].len() > 127
-        {
+        let (Some(name @ [_, ..]), 1, 1) = (names.get(data, 0), names.count, top.count) else {
+            return Err("OpenType CFF requires exactly one named font".into());
+        };
+        if name.len() > 127 {
             return Err("OpenType CFF requires exactly one named font".into());
         }
-        let top = dictionary(top.items[0])?;
-        validate_top(&top, strings.items.len(), false)?;
+        let top = dictionary(top.get(data, 0).expect("validated INDEX entry"))?;
+        validate_top(&top, strings.count, false)?;
         let matrix = if let Some(values) = entry(&top, 0x0c07, 6)? {
             values.try_into().expect("checked matrix arity")
         } else {
@@ -519,35 +568,36 @@ impl<'a> Cff<'a> {
         }
         let mut cursor = offset(&top, 17)?;
         let charstrings = Index::parse(data, &mut cursor, &mut budget)?;
-        if charstrings.items.len() != usize::from(glyphs) || glyphs == 0 {
+        if charstrings.count != usize::from(glyphs) || glyphs == 0 {
             return Err("CFF CharStrings count differs from maxp glyph count".into());
         }
-        if charstrings.items.iter().any(|value| value.len() > 65_535) {
+        if charstrings.longest > 65_535 {
             return Err("CFF charstring byte limit exceeded".into());
         }
         let cid = top.contains_key(&0x0c1e);
         let mut collection = None;
         let (private, fdselect) = if cid {
             let ros = entry(&top, 0x0c1e, 3)?.expect("present ROS");
-            validate_sid(integer(ros[0])?, strings.items.len())?;
-            validate_sid(integer(ros[1])?, strings.items.len())?;
-            collection = Some((
-                sid_bytes(integer(ros[0])?, &strings)?,
-                sid_bytes(integer(ros[1])?, &strings)?,
-                integer(ros[2])? as u32,
-            ));
+            validate_sid(integer(ros[0])?, strings.count)?;
+            validate_sid(integer(ros[1])?, strings.count)?;
+            collection = Some(Collection {
+                registry: sid_bytes(data, integer(ros[0])?, &strings)?,
+                ordering: sid_bytes(data, integer(ros[1])?, &strings)?,
+                supplement: integer(ros[2])? as u32,
+            });
             if top.contains_key(&16) || top.contains_key(&18) {
                 return Err("CID-keyed CFF has a top-level Encoding or Private dictionary".into());
             }
             let mut cursor = offset(&top, 0x0c24)?;
             let dictionaries = Index::parse(data, &mut cursor, &mut budget)?;
-            if dictionaries.items.is_empty() || dictionaries.items.len() > 256 {
+            if dictionaries.count == 0 || dictionaries.count > 256 {
                 return Err("CFF Font DICT count must be between one and 256".into());
             }
-            let mut private_dicts = Vec::with_capacity(dictionaries.items.len());
-            for bytes in dictionaries.items {
+            let mut private_dicts = Vec::with_capacity(dictionaries.count);
+            for item in 0..dictionaries.count {
+                let bytes = dictionaries.get(data, item).expect("validated INDEX entry");
                 let dict = dictionary(bytes)?;
-                validate_top(&dict, strings.items.len(), true)?;
+                validate_top(&dict, strings.count, true)?;
                 if dict.contains_key(&0x0c07) {
                     return Err("per-FD CFF FontMatrix is unsupported".into());
                 }
@@ -573,49 +623,63 @@ impl<'a> Cff<'a> {
             )
         };
         let charset_start = integer(scalar(&top, 15, 0.0)?)?;
-        let charset = charset(
-            data,
-            charset_start,
-            usize::from(glyphs),
-            strings.items.len(),
-            cid,
-        )?;
+        let charset = charset(data, charset_start, usize::from(glyphs), strings.count, cid)?;
         if !cid {
             encoding(
                 data,
                 integer(scalar(&top, 16, 0.0)?)?,
                 &charset,
-                strings.items.len(),
+                strings.count,
             )?;
         }
         Ok(Self {
             data,
-            name: names.items[0],
-            charstrings,
-            global,
-            private,
-            fdselect,
-            charset,
-            cid,
-            collection,
-            matrix,
+            program: Arc::new(Program {
+                name: name.into(),
+                charstrings,
+                global,
+                private,
+                fdselect,
+                charset,
+                cid,
+                collection,
+                matrix,
+            }),
         })
     }
 
+    /// The program without its table. Only [`Cff::attach`] makes it usable.
+    pub(crate) fn detach(self) -> Cff<'static> {
+        self.attach(&[])
+    }
+
+    /// The program over the table it was parsed from.
+    pub(crate) fn attach(self, data: &[u8]) -> Cff<'_> {
+        Cff {
+            data,
+            program: self.program,
+        }
+    }
+
+    pub(crate) fn data(&self) -> &'a [u8] {
+        self.data
+    }
+
     pub(crate) fn info(&self) -> Cff1FontInfo<'_> {
-        let charset = match self.collection {
-            Some((registry, ordering, supplement)) => Cff1Charset::CidKeyed {
-                registry,
-                ordering,
-                supplement,
-                glyph_cids: &self.charset,
+        let program = &*self.program;
+        let charset = match &program.collection {
+            Some(collection) => Cff1Charset::CidKeyed {
+                registry: &collection.registry,
+                ordering: &collection.ordering,
+                supplement: collection.supplement,
+                glyph_cids: &program.charset,
             },
             None => Cff1Charset::NameKeyed,
         };
         Cff1FontInfo {
             data: self.data,
-            postscript_name: self.name,
-            font_matrix: self.matrix,
+            postscript_name: &program.name,
+            font_matrix: program.matrix,
             charset,
         }
     }
@@ -631,7 +695,7 @@ impl<'a> Cff<'a> {
         // Convert the matrix to OpenType design units before applying it. The
         // common 0.001 matrix with a 1000-unit em is then exactly identity,
         // retaining integral Type 2 coordinates without a floating roundtrip.
-        let matrix = self.matrix.map(|value| value * f64::from(units));
+        let matrix = self.program.matrix.map(|value| value * f64::from(units));
         let transform = |point: &mut [f64; 2]| -> Result<(), String> {
             let [x, y] = *point;
             *point = [
@@ -660,18 +724,18 @@ impl<'a> Cff<'a> {
         composite: bool,
         budget: &mut usize,
     ) -> Result<Vec<CubicPathCommand>, String> {
-        let bytes = *self
+        let program = &*self.program;
+        let bytes = program
             .charstrings
-            .items
-            .get(id)
+            .get(self.data, id)
             .ok_or("CFF glyph identifier outside font")?;
-        let private = &self.private[usize::from(self.fdselect[id])];
+        let private = &program.private[usize::from(program.fdselect[id])];
         let mut exec = Executor::new(private.default_width);
         if exec.run(self, private, bytes, false, 0, budget)? != End::Glyph {
             return Err("CFF charstring lacks endchar".into());
         }
         if let Some([dx, dy, base, accent]) = exec.composite {
-            if !composite || self.cid || !exec.path.commands.is_empty() {
+            if !composite || program.cid || !exec.path.commands.is_empty() {
                 return Err(
                     "nested, CID-keyed or path-bearing CFF endchar composition is invalid".into(),
                 );
@@ -680,7 +744,8 @@ impl<'a> Cff<'a> {
                 let code = integer(code)?;
                 let sid =
                     standard_sid(code).ok_or("undefined CFF composition StandardEncoding code")?;
-                self.charset
+                program
+                    .charset
                     .iter()
                     .position(|value| *value == sid)
                     .ok_or_else(|| "missing CFF composition glyph".into())
@@ -840,7 +905,7 @@ impl Executor {
         }
     }
 
-    fn width(&mut self, optional: bool, private: &Private<'_>) -> Result<(), String> {
+    fn width(&mut self, optional: bool, private: &Private) -> Result<(), String> {
         if !self.width_seen {
             if optional {
                 self.width = checked(private.nominal_width + self.stack.remove_width())?;
@@ -849,7 +914,7 @@ impl Executor {
         }
         Ok(())
     }
-    fn stems(&mut self, private: &Private<'_>, mask: bool) -> Result<(), String> {
+    fn stems(&mut self, private: &Private, mask: bool) -> Result<(), String> {
         self.width(!self.stack.len.is_multiple_of(2), private)?;
         if !self.stack.len.is_multiple_of(2) || (!mask && self.stack.len == 0) {
             return Err("Type 2 stem operator has an invalid operand count".into());
@@ -867,7 +932,7 @@ impl Executor {
     fn run(
         &mut self,
         font: &Cff<'_>,
-        private: &Private<'_>,
+        private: &Private,
         data: &[u8],
         subr: bool,
         depth: usize,
@@ -956,19 +1021,19 @@ impl Executor {
                     let subrs = if op == 10 {
                         &private.subrs
                     } else {
-                        &font.global
+                        &font.program.global
                     };
-                    let bias = if subrs.items.len() < 1240 {
+                    let bias = if subrs.count < 1240 {
                         107i64
-                    } else if subrs.items.len() < 33_900 {
+                    } else if subrs.count < 33_900 {
                         1131
                     } else {
                         32_768
                     };
                     let index = i64::from(index) + bias;
-                    let bytes = *usize::try_from(index)
+                    let bytes = usize::try_from(index)
                         .ok()
-                        .and_then(|index| subrs.items.get(index))
+                        .and_then(|index| subrs.get(font.data, index))
                         .ok_or("Type 2 subroutine identifier outside INDEX")?;
                     if self.run(font, private, bytes, true, depth + 1, budget)? == End::Glyph {
                         if cursor != data.len() {

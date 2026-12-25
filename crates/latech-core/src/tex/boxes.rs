@@ -506,6 +506,18 @@ impl GlueSet {
     }
 }
 
+/// Natural dimensions and glue totals before a box is set to its target.
+struct BoxMeasurements {
+    width: i64,
+    height: i64,
+    depth: i64,
+    stretch: [i64; 4],
+    shrink: [i64; 4],
+    nesting: usize,
+    migrated_nodes: usize,
+    has_boundary: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct TexBox {
     pub(super) nesting: usize,
@@ -524,6 +536,10 @@ pub(crate) struct TexBox {
 
 impl TexBox {
     pub(super) fn empty(kind: BoxKind, width: i64, origin: Origin) -> Self {
+        Self::with_nodes(kind, width, Rc::from([]), origin)
+    }
+
+    fn with_nodes(kind: BoxKind, width: i64, nodes: Rc<[BoxNode]>, origin: Origin) -> Self {
         Self {
             nesting: 1,
             adjusted_marks: false,
@@ -534,7 +550,7 @@ impl TexBox {
             width,
             height: 0,
             depth: 0,
-            nodes: Rc::from([]),
+            nodes,
             glue_set: GlueSet::default(),
             origin,
         }
@@ -3179,16 +3195,13 @@ impl TexEngine<'_> {
         self.layout_box(builder, packing, boxmaxdepth, PackingContext::Box, origin)
     }
 
-    pub(super) fn layout_box(
-        &mut self,
-        mut builder: Builder,
-        packing: Packing,
-        boxmaxdepth: i64,
-        context: PackingContext,
+    fn measure_box_nodes(
+        &self,
+        nodes: &[BoxNode],
+        horizontal: bool,
+        adjusted_marks: bool,
         origin: Origin,
-    ) -> Result<TexBox, CompileError> {
-        let freeze_tail = self.alignment_builder_owns_tail(&builder);
-        let horizontal = builder.kind == BoxKind::Horizontal;
+    ) -> Result<BoxMeasurements, CompileError> {
         let mut width = 0;
         let mut height = 0;
         let mut depth = 0;
@@ -3197,7 +3210,7 @@ impl TexEngine<'_> {
         let mut nesting = 1;
         let mut migrated_nodes = 0;
         let mut has_boundary = false;
-        for node in NoBreakNodes::new(&builder.nodes, horizontal) {
+        for node in NoBreakNodes::new(nodes, horizontal) {
             let node = node.map_err(|(origin, message)| self.source_map.error(origin, message))?;
             match node {
                 BoxNode::Glyph(glyph) => {
@@ -3318,9 +3331,9 @@ impl TexEngine<'_> {
                 | BoxNode::PdfObject { .. }
                 | BoxNode::PdfLink { .. }
                 | BoxNode::Language { .. } => {}
-                BoxNode::Mark { .. } => migrated_nodes += usize::from(builder.adjusted_marks),
+                BoxNode::Mark { .. } => migrated_nodes += usize::from(adjusted_marks),
                 BoxNode::Adjustment { value, .. } | BoxNode::Insertion { value, .. } => {
-                    migrated_nodes += usize::from(builder.adjusted_marks);
+                    migrated_nodes += usize::from(adjusted_marks);
                     nesting = nesting.max(value.nesting + 1);
                     if nesting > MAX_PACKED_BOX_DEPTH {
                         return Err(self
@@ -3333,6 +3346,55 @@ impl TexEngine<'_> {
                 }
             }
         }
+        Ok(BoxMeasurements {
+            width,
+            height,
+            depth,
+            stretch,
+            shrink,
+            nesting,
+            migrated_nodes,
+            has_boundary,
+        })
+    }
+
+    /// Fence sizing and script placement only need the natural hbox extents.
+    /// Share the packer's checks and avoid cloning a list into a temporary box.
+    pub(super) fn math_extents(
+        &mut self,
+        nodes: &[BoxNode],
+        origin: Origin,
+    ) -> Result<(i64, i64), CompileError> {
+        let measured = self.measure_box_nodes(nodes, true, false, origin)?;
+        if measured.has_boundary && self.count_value(super::parameters::TEXXET_STATE) > 0 {
+            // Full packing repairs direction boundaries and emits diagnostics.
+            let packed = self.math_pack(nodes.to_vec(), BoxKind::Horizontal, origin)?;
+            return Ok((packed.height, packed.depth));
+        }
+        self.boxes.last_badness = 0;
+        Ok((measured.height, measured.depth))
+    }
+
+    pub(super) fn layout_box(
+        &mut self,
+        mut builder: Builder,
+        packing: Packing,
+        boxmaxdepth: i64,
+        context: PackingContext,
+        origin: Origin,
+    ) -> Result<TexBox, CompileError> {
+        let freeze_tail = self.alignment_builder_owns_tail(&builder);
+        let horizontal = builder.kind == BoxKind::Horizontal;
+        let BoxMeasurements {
+            mut width,
+            mut height,
+            mut depth,
+            stretch,
+            shrink,
+            nesting,
+            migrated_nodes,
+            has_boundary,
+        } = self.measure_box_nodes(&builder.nodes, horizontal, builder.adjusted_marks, origin)?;
         if !horizontal && depth > boxmaxdepth {
             height = self.packed_sum(height, depth - boxmaxdepth, origin)?;
             depth = boxmaxdepth;
@@ -3517,6 +3579,30 @@ impl TexEngine<'_> {
             origin,
         });
         Ok(())
+    }
+
+    /// Natural horizontal packing for a clean math character. TeX keeps
+    /// the width of the final italic kern but removes it from the list.
+    pub(super) fn pack_math_character(
+        &mut self,
+        glyph: FontGlyph,
+        origin: Origin,
+    ) -> Result<TexBox, CompileError> {
+        let width = self.packed_sum(0, glyph.width, origin)?;
+        let width = self.packed_sum(width, glyph.italic, origin)?;
+        let height = glyph.height.max(0);
+        let depth = glyph.depth.max(0);
+        self.boxes.last_badness = 0;
+        Ok(TexBox {
+            height,
+            depth,
+            ..TexBox::with_nodes(
+                BoxKind::Horizontal,
+                width,
+                Rc::from([BoxNode::Glyph(glyph)]),
+                origin,
+            )
+        })
     }
 
     // WEB hpack and vpackage add scaled integers. A packed extent can

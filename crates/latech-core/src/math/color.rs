@@ -22,8 +22,13 @@ impl RgbColor {
         [red, green, blue, alpha]
     }
 
-    pub(super) fn mathml(self, body: &str) -> String {
-        format!("<mstyle mathcolor=\"{self}\">{body}</mstyle>")
+    pub(crate) fn push_to(self, output: &mut super::text::Text) {
+        output.push('#');
+        for channel in self.0 {
+            for digit in [channel >> 4, channel & 15] {
+                output.push(char::from(b"0123456789abcdef"[usize::from(digit)]));
+            }
+        }
     }
 }
 

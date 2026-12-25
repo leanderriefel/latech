@@ -228,7 +228,8 @@ struct Converted {
     class: Option<MathClass>,
     style_change: Option<MathStyle>,
     fence: Option<(MathFenceSide, MathDelimiter)>,
-    nodes: Vec<BoxNode>,
+    /// Contiguous first-pass material for this noad, before spacing.
+    nodes: std::ops::Range<usize>,
     origin: Origin,
     next_allows_penalty: bool,
 }
@@ -819,7 +820,7 @@ impl TexEngine<'_> {
         origin: Origin,
         depth: usize,
         budget: &mut usize,
-    ) -> Result<Vec<BoxNode>, CompileError> {
+    ) -> Result<BoxNode, CompileError> {
         let default_thickness = self.math_parameter(3, style, 8);
         let thickness_value = thickness.unwrap_or(default_thickness);
         // Saved internal dimensions can be wider than literal scanner values.
@@ -953,11 +954,11 @@ impl TexEngine<'_> {
             BoxKind::Horizontal,
             origin,
         )?;
-        Ok(vec![BoxNode::Box {
+        Ok(BoxNode::Box {
             value: Rc::new(value),
             shift: 0,
             origin,
-        }])
+        })
     }
 
     pub(super) fn source_math_list(
@@ -1088,7 +1089,7 @@ impl TexEngine<'_> {
         self.font_glyph(font, character, origin).map(Some)
     }
 
-    fn math_pack(
+    pub(super) fn math_pack(
         &mut self,
         nodes: Vec<BoxNode>,
         kind: BoxKind,
@@ -1142,6 +1143,9 @@ impl TexEngine<'_> {
         }
         let mut pending: VecDeque<WorkNode> = list.into_iter().map(WorkNode::from).collect();
         let mut components = Vec::new();
+        // Lay out all noads into one buffer. The second pass inserts spacing,
+        // penalties and delimiters between the recorded ranges.
+        let mut nodes = Vec::with_capacity(pending.len());
         let mut converted: Vec<Converted> = Vec::with_capacity(pending.len());
         let mut style = initial_style;
         let mut previous = None;
@@ -1176,7 +1180,7 @@ impl TexEngine<'_> {
                     class: None,
                     style_change: Some(style),
                     fence: None,
-                    nodes: Vec::new(),
+                    nodes: nodes.len()..nodes.len(),
                     origin: at,
                     next_allows_penalty: false,
                 });
@@ -1219,7 +1223,8 @@ impl TexEngine<'_> {
                 )
             });
             let mut fence = None;
-            let (class, nodes, node_origin) = match current.node {
+            let start = nodes.len();
+            let (class, node_origin) = match current.node {
                 MathNode::Choice { .. } => unreachable!("choice spliced before noad conversion"),
                 MathNode::Vcenter {
                     value,
@@ -1236,14 +1241,14 @@ impl TexEngine<'_> {
                         origin,
                     )?;
                     value.depth = self.math_dimension(total - value.height, origin)?;
-                    let mut nodes = vec![BoxNode::Box {
+                    nodes.push(BoxNode::Box {
                         value: Rc::new(value),
                         shift: 0,
                         origin,
-                    }];
+                    });
                     if !superscript.empty() || !subscript.empty() {
-                        self.math_scripts(
-                            &mut nodes,
+                        nodes.push(self.math_script(
+                            &nodes[start..],
                             superscript,
                             subscript,
                             0,
@@ -1251,9 +1256,9 @@ impl TexEngine<'_> {
                             origin,
                             depth,
                             budget,
-                        )?;
+                        )?);
                     }
-                    (Some(MathClass::Ord), nodes, origin)
+                    (Some(MathClass::Ord), origin)
                 }
                 MathNode::Passthrough(
                     node @ BoxNode::Glue {
@@ -1278,9 +1283,13 @@ impl TexEngine<'_> {
                         self.math_work(budget, origin)?;
                         pending.pop_front();
                     }
-                    (None, vec![node], origin)
+                    nodes.push(node);
+                    (None, origin)
                 }
-                MathNode::Passthrough(node, origin) => (None, vec![node], origin),
+                MathNode::Passthrough(node, origin) => {
+                    nodes.push(node);
+                    (None, origin)
+                }
                 MathNode::Fence {
                     side,
                     delimiter,
@@ -1298,7 +1307,7 @@ impl TexEngine<'_> {
                     }
                     has_fences = true;
                     fence = Some((side, delimiter));
-                    (Some(MathClass::Open), Vec::new(), origin)
+                    (Some(MathClass::Open), origin)
                 }
                 MathNode::Accent { .. } => unreachable!("accent noad was converted above"),
                 MathNode::Overline {
@@ -1318,14 +1327,14 @@ impl TexEngine<'_> {
                     )?;
                     let thickness = self.math_parameter(3, style, 8);
                     let value = self.math_overbar(nucleus, 3 * thickness, thickness, origin)?;
-                    let mut nodes = vec![BoxNode::Box {
+                    nodes.push(BoxNode::Box {
                         value: Rc::new(value),
                         shift: 0,
                         origin,
-                    }];
+                    });
                     if !superscript.empty() || !subscript.empty() {
-                        self.math_scripts(
-                            &mut nodes,
+                        nodes.push(self.math_script(
+                            &nodes[start..],
                             superscript,
                             subscript,
                             0,
@@ -1333,9 +1342,9 @@ impl TexEngine<'_> {
                             origin,
                             depth,
                             budget,
-                        )?;
+                        )?);
                     }
-                    (Some(MathClass::Ord), nodes, origin)
+                    (Some(MathClass::Ord), origin)
                 }
                 MathNode::Underline {
                     nucleus,
@@ -1348,14 +1357,14 @@ impl TexEngine<'_> {
                     let nucleus = self.math_clean_box(nucleus, style, origin, depth, budget)?;
                     let thickness = self.math_parameter(3, style, 8);
                     let value = self.math_underbar(nucleus, thickness, origin)?;
-                    let mut nodes = vec![BoxNode::Box {
+                    nodes.push(BoxNode::Box {
                         value: Rc::new(value),
                         shift: 0,
                         origin,
-                    }];
+                    });
                     if !superscript.empty() || !subscript.empty() {
-                        self.math_scripts(
-                            &mut nodes,
+                        nodes.push(self.math_script(
+                            &nodes[start..],
                             superscript,
                             subscript,
                             0,
@@ -1363,9 +1372,9 @@ impl TexEngine<'_> {
                             origin,
                             depth,
                             budget,
-                        )?;
+                        )?);
                     }
-                    (Some(MathClass::Ord), nodes, origin)
+                    (Some(MathClass::Ord), origin)
                 }
                 MathNode::Radical {
                     delimiter,
@@ -1376,14 +1385,14 @@ impl TexEngine<'_> {
                 } => {
                     let value =
                         self.math_radical(delimiter, nucleus, style, origin, depth, budget)?;
-                    let mut nodes = vec![BoxNode::Box {
+                    nodes.push(BoxNode::Box {
                         value: Rc::new(value),
                         shift: 0,
                         origin,
-                    }];
+                    });
                     if !superscript.empty() || !subscript.empty() {
-                        self.math_scripts(
-                            &mut nodes,
+                        nodes.push(self.math_script(
+                            &nodes[start..],
                             superscript,
                             subscript,
                             0,
@@ -1391,9 +1400,9 @@ impl TexEngine<'_> {
                             origin,
                             depth,
                             budget,
-                        )?;
+                        )?);
                     }
-                    (Some(MathClass::Ord), nodes, origin)
+                    (Some(MathClass::Ord), origin)
                 }
                 MathNode::Fraction {
                     numerator,
@@ -1402,9 +1411,8 @@ impl TexEngine<'_> {
                     left,
                     right,
                     origin,
-                } => (
-                    Some(MathClass::Inner),
-                    self.math_fraction(
+                } => {
+                    nodes.push(self.math_fraction(
                         numerator,
                         denominator,
                         thickness,
@@ -1414,24 +1422,23 @@ impl TexEngine<'_> {
                         origin,
                         depth,
                         budget,
-                    )?,
-                    origin,
-                ),
+                    )?);
+                    (Some(MathClass::Inner), origin)
+                }
                 MathNode::Style(next) => {
                     style = next;
                     converted.push(Converted {
                         class: None,
                         style_change: Some(next),
                         fence: None,
-                        nodes: Vec::new(),
+                        nodes: nodes.len()..nodes.len(),
                         origin,
                         next_allows_penalty: false,
                     });
                     continue;
                 }
-                MathNode::Kern { width, mu, origin } => (
-                    None,
-                    vec![BoxNode::Kern {
+                MathNode::Kern { width, mu, origin } => {
+                    nodes.push(BoxNode::Kern {
                         width: if mu {
                             self.math_mu(width, style, origin)?
                         } else {
@@ -1443,60 +1450,57 @@ impl TexEngine<'_> {
                             KernKind::Explicit
                         },
                         origin,
-                    }],
-                    origin,
-                ),
-                MathNode::Glue { spec, mu, origin } => (
-                    None,
-                    vec![BoxNode::glue(
+                    });
+                    (None, origin)
+                }
+                MathNode::Glue { spec, mu, origin } => {
+                    nodes.push(BoxNode::glue(
                         if mu {
                             self.math_glue(spec, style, origin)?
                         } else {
                             spec
                         },
                         origin,
-                    )],
-                    origin,
-                ),
+                    ));
+                    (None, origin)
+                }
                 MathNode::Noad {
-                    class,
+                    class: MathClass::Op,
                     limits,
                     nucleus,
                     superscript,
                     subscript,
                     origin,
                 } => {
-                    if class == MathClass::Op {
-                        let nodes = self.math_operator(
-                            nucleus,
-                            current.components.map(|root| (root, components.as_slice())),
-                            superscript,
-                            subscript,
-                            limits,
-                            style,
-                            origin,
-                            depth,
-                            budget,
-                        )?;
-                        previous = Some(converted.len());
-                        converted.push(Converted {
-                            class: Some(class),
-                            nodes,
-                            style_change: None,
-                            fence: None,
-                            origin,
-                            next_allows_penalty,
-                        });
-                        continue;
-                    }
+                    nodes.extend(self.math_operator(
+                        nucleus,
+                        current.components.map(|root| (root, components.as_slice())),
+                        superscript,
+                        subscript,
+                        limits,
+                        style,
+                        origin,
+                        depth,
+                        budget,
+                    )?);
+                    (Some(MathClass::Op), origin)
+                }
+                MathNode::Noad {
+                    class,
+                    nucleus,
+                    superscript,
+                    subscript,
+                    origin,
+                    ..
+                } => {
                     let mut delta = 0;
-                    let mut nodes = match nucleus {
-                        MathField::Empty => Vec::new(),
-                        MathField::Box { value, shift } => vec![BoxNode::Box {
+                    match nucleus {
+                        MathField::Empty => {}
+                        MathField::Box { value, shift } => nodes.push(BoxNode::Box {
                             value,
                             shift,
                             origin,
-                        }],
+                        }),
                         mut field @ MathField::Character { origin, .. } => {
                             if let Some(mut glyph) = self.math_fetch(&mut field, style)? {
                                 if let Some(root) = current.components {
@@ -1514,10 +1518,6 @@ impl TexEngine<'_> {
                                     delta = 0;
                                 }
                                 let italic_kern = subscript.empty() && delta != 0;
-                                let script = !superscript.empty() || !subscript.empty();
-                                let mut nodes = Vec::with_capacity(
-                                    1 + usize::from(italic_kern) + usize::from(script),
-                                );
                                 nodes.push(BoxNode::Glyph(glyph));
                                 if italic_kern {
                                     nodes.push(BoxNode::Kern {
@@ -1527,9 +1527,6 @@ impl TexEngine<'_> {
                                     });
                                     delta = 0;
                                 }
-                                nodes
-                            } else {
-                                Vec::new()
                             }
                         }
                         MathField::List(list) => {
@@ -1541,7 +1538,7 @@ impl TexEngine<'_> {
                                 depth + 1,
                                 budget,
                             )?;
-                            vec![BoxNode::Box {
+                            nodes.push(BoxNode::Box {
                                 value: Rc::new(self.math_pack(
                                     list,
                                     BoxKind::Horizontal,
@@ -1549,12 +1546,12 @@ impl TexEngine<'_> {
                                 )?),
                                 shift: 0,
                                 origin,
-                            }]
+                            });
                         }
-                    };
+                    }
                     if !superscript.empty() || !subscript.empty() {
-                        self.math_scripts(
-                            &mut nodes,
+                        nodes.push(self.math_script(
+                            &nodes[start..],
                             superscript,
                             subscript,
                             delta,
@@ -1562,9 +1559,9 @@ impl TexEngine<'_> {
                             origin,
                             depth,
                             budget,
-                        )?;
+                        )?);
                     }
-                    (Some(class), nodes, origin)
+                    (Some(class), origin)
                 }
             };
             if class.is_some() {
@@ -1572,7 +1569,7 @@ impl TexEngine<'_> {
             }
             converted.push(Converted {
                 class,
-                nodes,
+                nodes: start..nodes.len(),
                 style_change: None,
                 fence,
                 origin: node_origin,
@@ -1591,18 +1588,18 @@ impl TexEngine<'_> {
             // is measured after its children and scripts are fully converted,
             // exactly as WEB's first-pass check_dimensions hpack does.
             for item in &converted {
-                if let [BoxNode::Rule { height, depth, .. }] = item.nodes.as_slice() {
+                let material = &nodes[item.nodes.clone()];
+                if let [BoxNode::Rule { height, depth, .. }] = material {
                     max_height = max_height.max(height.unwrap_or(0));
                     max_depth = max_depth.max(depth.unwrap_or(0));
                 }
                 if item.class.is_some() && item.fence.is_none() {
-                    for _ in &item.nodes {
+                    for _ in material {
                         self.math_work(budget, item.origin)?;
                     }
-                    let value =
-                        self.math_pack(item.nodes.clone(), BoxKind::Horizontal, item.origin)?;
-                    max_height = max_height.max(value.height);
-                    max_depth = max_depth.max(value.depth);
+                    let (height, depth) = self.math_extents(material, item.origin)?;
+                    max_height = max_height.max(height);
+                    max_depth = max_depth.max(depth);
                 }
             }
         } else if previous.is_some() {
@@ -1610,7 +1607,19 @@ impl TexEngine<'_> {
             // need its dimensions.
             self.boxes.last_badness = 0;
         }
-        let mut output = Vec::new();
+        // A lone item has no neighbor, and adjacent ordinary noads never
+        // insert glue or penalties. Their first-pass list is already final.
+        if !has_fences
+            && nodes.len() <= MAX_NODES
+            && (converted.len() <= 1
+                || converted
+                    .iter()
+                    .all(|item| matches!(item.class, None | Some(MathClass::Ord))))
+        {
+            return Ok(nodes);
+        }
+        let mut output = Vec::with_capacity((nodes.len() + converted.len() / 2).min(MAX_NODES));
+        let mut nodes = nodes.into_iter();
         let mut previous = None;
         let mut style = initial_style;
         for mut item in converted {
@@ -1618,24 +1627,22 @@ impl TexEngine<'_> {
                 style = next;
                 continue;
             }
-            if let Some((side, delimiter)) = item.fence {
+            let fence = if let Some((side, delimiter)) = item.fence {
                 // e-TeX resets the second-pass style at every fence, even
                 // when first-pass glyphs before it used another style.
                 style = initial_style;
                 let target = self.math_fence_target(style, max_height, max_depth, item.origin)?;
-                item.nodes.push(self.math_var_delimiter(
-                    delimiter,
-                    style,
-                    target,
-                    item.origin,
-                    budget,
-                )?);
+                let node =
+                    self.math_var_delimiter(delimiter, style, target, item.origin, budget)?;
                 item.class = Some(if side == MathFenceSide::Left {
                     MathClass::Open
                 } else {
                     MathClass::Close
                 });
-            }
+                Some(node)
+            } else {
+                None
+            };
             if let Some(class) = item.class {
                 if let Some(before) = previous {
                     let code = SPACING[before as usize * 8 + class as usize];
@@ -1671,10 +1678,10 @@ impl TexEngine<'_> {
                     class
                 });
             }
-            if output.is_empty() {
-                output = item.nodes;
+            if let Some(node) = fence {
+                output.push(node);
             } else {
-                output.extend(item.nodes);
+                output.extend(nodes.by_ref().take(item.nodes.len()));
             }
             if penalties && item.next_allows_penalty {
                 let index = match item.class {
@@ -1794,8 +1801,8 @@ impl TexEngine<'_> {
         };
         if !displayed_limits {
             if !superscript.empty() || !subscript.empty() {
-                self.math_scripts(
-                    &mut nodes,
+                nodes.push(self.math_script(
+                    &nodes,
                     superscript,
                     subscript,
                     delta,
@@ -1803,7 +1810,7 @@ impl TexEngine<'_> {
                     origin,
                     depth,
                     budget,
-                )?;
+                )?);
             }
             return Ok(nodes);
         }
@@ -2263,12 +2270,40 @@ impl TexEngine<'_> {
 
     fn math_clean_box(
         &mut self,
-        field: MathField,
+        mut field: MathField,
         style: MathStyle,
         origin: Origin,
         depth: usize,
         budget: &mut usize,
     ) -> Result<TexBox, CompileError> {
+        // A single ordinary character has no neighbor for ligatures, spacing
+        // or class changes. Its terminal italic kern affects only the width.
+        let character = match &mut field {
+            single @ MathField::Character { .. } => Some(single),
+            MathField::List(list) => match list.as_mut_slice() {
+                [
+                    MathNode::Noad {
+                        class: MathClass::Ord,
+                        nucleus: single @ MathField::Character { .. },
+                        superscript: MathField::Empty,
+                        subscript: MathField::Empty,
+                        ..
+                    },
+                ] => Some(single),
+                _ => None,
+            },
+            _ => None,
+        };
+        if depth < MAX_DEPTH
+            && style.0 <= 7
+            && let Some(character) = character
+        {
+            self.math_work(budget, origin)?;
+            let Some(glyph) = self.math_fetch(character, style)? else {
+                return self.math_pack(Vec::new(), BoxKind::Horizontal, origin);
+            };
+            return self.pack_math_character(glyph, origin);
+        }
         let nodes = match field {
             // WEB clean_box jumps directly to `found` for sub_box. The
             // completed field already owns its font/style choices and box
@@ -2317,9 +2352,9 @@ impl TexEngine<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn math_scripts(
+    fn math_script(
         &mut self,
-        nucleus: &mut Vec<BoxNode>,
+        nucleus: &[BoxNode],
         superscript: MathField,
         subscript: MathField,
         delta: i64,
@@ -2327,19 +2362,19 @@ impl TexEngine<'_> {
         origin: Origin,
         depth: usize,
         budget: &mut usize,
-    ) -> Result<(), CompileError> {
+    ) -> Result<BoxNode, CompileError> {
         let (mut up, mut down) = if matches!(nucleus.first(), Some(BoxNode::Glyph(_))) {
             (0, 0)
         } else {
-            let packed = self.math_pack(nucleus.clone(), BoxKind::Horizontal, origin)?;
+            let (height, depth) = self.math_extents(nucleus, origin)?;
             let subsidiary = if style.0 < 4 {
                 MathStyle::SCRIPT
             } else {
                 MathStyle::SCRIPT_SCRIPT
             };
             (
-                packed.height - self.math_parameter(2, subsidiary, 18),
-                packed.depth + self.math_parameter(2, subsidiary, 19),
+                height - self.math_parameter(2, subsidiary, 18),
+                depth + self.math_parameter(2, subsidiary, 19),
             )
         };
         let script_space = self.measurement_value(RegisterKind::Dimen, 42008).width;
@@ -2409,11 +2444,10 @@ impl TexEngine<'_> {
             }
         };
         let shift = self.math_dimension(shift, origin)?;
-        nucleus.push(BoxNode::Box {
+        Ok(BoxNode::Box {
             value: Rc::new(script),
             shift,
             origin,
-        });
-        Ok(())
+        })
     }
 }

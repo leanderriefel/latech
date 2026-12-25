@@ -732,6 +732,8 @@ interface NativeExports {
   latech_input_ptr(): number;
   latech_execute(): number;
   latech_execute_math_v1?(knownNames: number): number;
+  latech_execute_math_v2?(knownNames: number): number;
+  latech_render_math_text?(font: number, flags: number, macroBytes: number): number;
   latech_execute_source_v1?(knownNames: number): number;
   latech_execute_analysis_v1?(): number;
   latech_execute_analysis_v2?(knownCommands: number): number;
@@ -788,6 +790,8 @@ interface SourceInput {
   parts: SourceInputPart[];
 }
 type LoadedFontResult = Omit<LoadedFont, "disposed" | "dispose"> & { id: number };
+/** A number is the byte length of a text at the end of the binary buffer. */
+type DetachedMath = { sourceMap: SourceMap; svg?: string | number; mathml: string | number };
 type Envelope<T> = { ok: true; result: T } | { ok: false; error: EngineError };
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -803,6 +807,7 @@ const MAX_MANAGED_OUTPUTS = 256;
 const MAX_SOURCE_TOKENS = 160_000_000;
 const MAX_FORMAT_TOKENS = 512_000_000;
 const DEFAULT_WASM = new URL("../latech_wasm.wasm", import.meta.url);
+const MATH_WASM = new URL("../latech_math.wasm", import.meta.url);
 const ANALYSIS_WASM = new URL("../latech_analysis.wasm", import.meta.url);
 const exportedFunctions = [
   "latech_abi_version", "latech_max_input_len", "latech_input_begin", "latech_input_ptr",
@@ -1398,6 +1403,47 @@ function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
 }
 
+/** Strings by request, in two generations. A full generation replaces the
+ * older one, so recently used strings stay and size has a fixed bound. */
+class StringCache {
+  static readonly maxKey = 4096;
+  static readonly #maxGeneration = 2 * 1024 * 1024;
+  #recent = new Map<string, string>();
+  #older = new Map<string, string>();
+  #size = 0;
+
+  get(key: string): string | undefined {
+    const recent = this.#recent.get(key);
+    if (recent !== undefined) return recent;
+    const older = this.#older.get(key);
+    if (older !== undefined) this.set(key, older);
+    return older;
+  }
+
+  set(key: string, value: string): void {
+    const size = key.length + value.length;
+    if (key.length > StringCache.maxKey || size > StringCache.#maxGeneration / 8) return;
+    if (this.#size + size > StringCache.#maxGeneration) {
+      this.#older = this.#recent;
+      this.#recent = new Map();
+      this.#size = 0;
+    }
+    this.#recent.set(key, value);
+    this.#size += size;
+  }
+
+  clear(): void {
+    this.#recent.clear();
+    this.#older.clear();
+    this.#size = 0;
+  }
+}
+
+const TEXT_DISPLAY = 1;
+const TEXT_SVG = 2;
+const TEXT_MATHML = 4;
+const loneSurrogate = /\p{Surrogate}/u;
+
 /** One isolated, synchronous native engine. Create another instance for another worker. */
 export class LatechMath {
   private readonly native: NativeExports;
@@ -1411,6 +1457,7 @@ export class LatechMath {
   readonly #analysisNative: AnalysisExports | undefined;
   #analysisTables: AnalysisTables | undefined;
   readonly #analysisNames: NameTable = { epoch: 0, names: [] };
+  readonly #rendered = new StringCache();
   private busy = false;
   private disposed = false;
   private readonly fonts = new WeakMap<LoadedFont, { id: number }>();
@@ -1549,6 +1596,24 @@ export class LatechMath {
       return { result: { ...result, sourceMap }, binary };
     }
     if ((request.operation === "renderMath" || request.operation === "rasterizeMath")
+        && typeof this.native.latech_execute_math_v2 === "function") {
+      const shared = this.native.latech_execute_math_v2(this.#bootstrapNames.length);
+      const { result, binary } = this.#readResponse<T & DetachedMath>();
+      this.#restoreNames(result.sourceMap, shared);
+      let end = binary.length;
+      if (typeof result.mathml === "number") {
+        const start = end - result.mathml;
+        result.mathml = decoder.decode(binary.subarray(start, end));
+        end = start;
+      }
+      if (typeof result.svg === "number") {
+        const start = end - result.svg;
+        result.svg = decoder.decode(binary.subarray(start, end));
+        end = start;
+      }
+      return { result, binary: binary.slice(0, end) };
+    }
+    if ((request.operation === "renderMath" || request.operation === "rasterizeMath")
         && typeof this.native.latech_execute_math_v1 === "function") {
       const shared = this.native.latech_execute_math_v1(this.#bootstrapNames.length);
       const response = this.response<T & { sourceMap: SourceMap }>();
@@ -1596,8 +1661,8 @@ export class LatechMath {
 
   /** Upload a static TrueType/CFF1 font once, outside JSON. Retains an immutable
    * native copy; caller bytes may be changed afterward. At most eight fonts and
-   * 16 MiB of font bytes may be retained by one engine. Parsing is repeated once
-   * per render request, then shared by all glyphs within that expression. */
+   * 16 MiB of font bytes may be retained by one engine. Static fonts are
+   * parsed once here; later requests share the tables and decoded glyphs. */
   loadFont(bytes: Uint8Array): LoadedFont {
     if (!(bytes instanceof Uint8Array)) throw new TypeError("font bytes must be a Uint8Array");
     if (bytes.buffer === this.native.memory.buffer) bytes = bytes.slice();
@@ -1635,6 +1700,31 @@ export class LatechMath {
     return this.request<RenderedMath>({ operation: "renderMath", source, options: this.renderingOptions(checked) }).result;
   }
 
+  /** SVG and MathML without a JSON envelope or source map. Undefined when the
+   * request needs the JSON interface, which reports every limit. */
+  #renderText(source: string, macros: string, font: number, flags: number): { svg: string; mathml: string } | undefined {
+    const { native } = this;
+    if (typeof native.latech_render_math_text !== "function") return undefined;
+    const maxInput = native.latech_max_input_len();
+    // A UTF-16 unit takes at most six bytes in a JSON request.
+    if (6 * (source.length + macros.length) + 256 > maxInput || loneSurrogate.test(source)) return undefined;
+    const text = encoder.encode(source);
+    const definitions = macros && encoder.encode(macros);
+    const length = definitions.length + text.length;
+    if (native.latech_input_begin(length) !== 1) throw new Error("Could not allocate the Latech request buffer");
+    const input = this.bytes(native.latech_input_ptr(), length, maxInput);
+    if (definitions) input.set(definitions);
+    input.set(text, definitions.length);
+    const status = native.latech_render_math_text(font, flags, definitions.length);
+    if (status === 2) return undefined;
+    if (status !== 1) this.response<null>();
+    return {
+      svg: decoder.decode(this.bytes(native.latech_output_ptr(), native.latech_output_len(), MAX_OUTPUT)),
+      mathml: decoder.decode(this.bytes(native.latech_binary_ptr(), native.latech_binary_len(), MAX_OUTPUT)),
+    };
+  }
+
+  /** Repeated short expressions return the string of the first call. */
   renderToString(source: string, options?: RenderOptions): string {
     if (typeof source !== "string") throw new TypeError("source must be a string");
     const checked = objectOptions(options, ["displayMode", "macros", "font", "throwOnError", "output"]);
@@ -1644,15 +1734,29 @@ export class LatechMath {
       throw new TypeError("Unsupported output format");
     }
     const nativeOptions = mathOptions(checked);
-    if (checked.font !== undefined) nativeOptions.font = checked.font as LoadedFont;
-    try {
-      const rendered = this.renderMath(source, nativeOptions);
+    const assemble = (rendered: { svg: string; mathml: string }): string => {
       if (output === "mathml") return rendered.mathml;
       const mathml = output === "svgAndMathml" || output === "htmlAndMathml"
         ? `<span class="latech-mathml" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap">${rendered.mathml}</span>`
         : "";
       const style = nativeOptions.displayMode ? "display:block;text-align:center" : "display:inline-block";
       return `<span class="latech-math${nativeOptions.displayMode ? " latech-display" : ""}" style="${style}">${mathml}<span class="latech-svg"${mathml ? ' aria-hidden="true"' : ""}>${rendered.svg}</span></span>`;
+    };
+    const font = this.fontId(checked.font) ?? 0;
+    const macros = nativeOptions.macros && Object.keys(nativeOptions.macros).length ? JSON.stringify(nativeOptions.macros) : "";
+    const wantsMathml = output !== "svg" && output !== "html";
+    const flags = (nativeOptions.displayMode ? TEXT_DISPLAY : 0) | (output === "mathml" ? 0 : TEXT_SVG) | (wantsMathml ? TEXT_MATHML : 0);
+    try {
+      return this.run(() => {
+        const key = source.length + macros.length <= StringCache.maxKey ? `${flags} ${font} ${macros.length} ${macros}${source}` : undefined;
+        const known = key === undefined ? undefined : this.#rendered.get(key);
+        if (known !== undefined) return known;
+        const rendered = this.#renderText(source, macros, font, flags)
+          ?? this.executeRequest<RenderedMath>({ operation: "renderMath", source, options: this.renderingOptions(checked) }).result;
+        const text = assemble(rendered);
+        if (key !== undefined) this.#rendered.set(key, text);
+        return text;
+      });
     } catch (error) {
       if (!throwOnError && error instanceof ParseError && error.code === "compile") {
         return `<span class="latech-error" role="alert" title="${escapeHtml(error.message)}" style="color:#b91c1c;white-space:pre-wrap">${escapeHtml(source)}</span>`;
@@ -1868,6 +1972,7 @@ export class LatechMath {
   dispose(): void {
     if (this.busy) throw new Error("Cannot dispose an executing Latech instance");
     if (!this.disposed) this.native.latech_reset();
+    this.#rendered.clear();
     this.disposed = true;
   }
 }
@@ -1898,6 +2003,14 @@ async function loadModule(source: unknown): Promise<WebAssembly.Module> {
 /** Load in browsers or Node without wasm-bindgen, bundler plugins, or runtime dependencies. */
 export async function createLatechMath(source: WasmSource = DEFAULT_WASM): Promise<LatechMath> {
   return new LatechMath(await WebAssembly.instantiate(await loadModule(source), {}));
+}
+
+export type LatechRenderer = Pick<LatechMath,
+  "render" | "renderMath" | "renderToString" | "rasterizeMath" | "rasterizeGlyph" | "loadFont" | "dispose">;
+
+/** Load just the renderer and font support for pages that display formulas. */
+export async function createLatechRenderer(source: WasmSource = MATH_WASM): Promise<LatechRenderer> {
+  return createLatechMath(source);
 }
 
 export type LatechAnalyzer = Pick<LatechMath, "analyze" | "dispose">;
