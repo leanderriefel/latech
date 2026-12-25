@@ -23,7 +23,7 @@ CATALOG_START = "<!-- benchmarks-all:start -->"
 CATALOG_END = "<!-- benchmarks-all:end -->"
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 REVISION = re.compile(r"^[0-9a-f]{7,40}$")
-RATIO = re.compile(r"^\d+\.\d{1,2}x$")
+RATIO = re.compile(r"^\d+\.\d{1,3}x$")
 WINS = re.compile(r"^(?:\d+/\d+|\u2014)$")
 REQUIRED = ("area", "benchmark", "before", "after", "ratio", "wins", "source", "href")
 

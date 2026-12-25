@@ -16,7 +16,7 @@ full reports and methodology for the other families are in
 after a verified benchmark batch; `--check` fails when either page is stale.
 
 <!-- benchmarks-all:start -->
-**Updated 2026-12-25** at revision `c9b7e65`. All **80** verified records.
+**Updated 2026-12-25** at revision `c9b7e65`. All **111** verified records.
 
 Ratios above 1.00x mean the result is faster than the baseline; values below 1.00x are kept to record slower results. Records: [benchmarks/verified.json](../benchmarks/verified.json).
 
@@ -102,6 +102,37 @@ Ratios above 1.00x mean the result is faster than the baseline; values below 1.0
 | PDF, fonts and native PGF | research-paper | 1106.4 ms → 1114.0 ms | 0.99x | 8/15 | [PDF/font/PGF report](PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24) |
 | PDF, fonts and native PGF | lost-sample | 1720.8 ms → 1741.4 ms | 0.99x | 4/15 | [PDF/font/PGF report](PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24) |
 | PDF, fonts and native PGF | rain-gauge | 578.9 ms → 594.3 ms | 0.97x | 5/15 | [PDF/font/PGF report](PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24) |
+| Layout and shaping | alignments | 161.01 ms → 160.96 ms | 1.000x | 3/5 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | bigpar | 705.13 ms → 535.17 ms | 1.318x | 7/7 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | book | 202.21 ms → 194.11 ms | 1.042x | 4/5 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | charging-slides | 2051.74 ms → 2121.52 ms | 0.967x | 1/5 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | footnotes | 155.75 ms → 156.69 ms | 0.994x | 1/5 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | lists | 1267.17 ms → 1213.17 ms | 1.045x | 5/5 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | long | 2549.03 ms → 2258.79 ms | 1.128x | 7/7 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | longtab | 2040.21 ms → 1907.11 ms | 1.070x | 4/5 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | longtable | 174.00 ms → 178.24 ms | 0.976x | 3/5 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | main | 154.82 ms → 151.24 ms | 1.024x | 4/5 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | notes | 1905.34 ms → 1790.45 ms | 1.064x | 5/5 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | prose | 1991.95 ms → 1634.89 ms | 1.218x | 7/7 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | research-paper | 1040.75 ms → 1044.93 ms | 0.996x | 0/5 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | src-book | 14.53 ms → 11.96 ms | 1.214x | 5/5 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | src-cells | 77.17 ms → 60.19 ms | 1.282x | 7/7 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | src-hyph | 572.64 ms → 165.73 ms | 3.455x | 7/7 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | src-kern10000 | 335.89 ms → 21.68 ms | 15.489x | 7/7 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | src-kern2000 | 19.57 ms → 7.18 ms | 2.724x | 5/5 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | src-kern5000 | 90.62 ms → 12.74 ms | 7.115x | 5/5 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | src-lig10000 | 330.76 ms → 15.82 ms | 20.909x | 7/7 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | src-lig2000 | 17.34 ms → 6.19 ms | 2.803x | 5/5 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | src-lig5000 | 89.89 ms → 10.49 ms | 8.565x | 5/5 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | src-ordered | 203.53 ms → 146.38 ms | 1.390x | 7/7 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | src-pages | 189.36 ms → 147.88 ms | 1.280x | 7/7 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | src-para | 405.94 ms → 185.88 ms | 2.184x | 7/7 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | src-prose | 1060.00 ms → 270.16 ms | 3.924x | 7/7 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | src-quiet | 286.06 ms → 228.18 ms | 1.254x | 7/7 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | src-unique | 236.21 ms → 206.90 ms | 1.142x | 7/7 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | tables | 1168.75 ms → 1126.53 ms | 1.037x | 4/5 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | thermal-ring | 1151.75 ms → 1109.81 ms | 1.038x | 3/5 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | twocol | 1508.61 ms → 1290.52 ms | 1.169x | 5/5 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
 
 Refresh with `python3 scripts/benchmark_table.py --update`; verify with `python3 scripts/benchmark_table.py --check`.
 <!-- benchmarks-all:end -->

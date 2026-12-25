@@ -33,7 +33,7 @@ remain open.
 ## Verified benchmarks
 
 <!-- benchmarks:start -->
-**Updated 2026-12-25** at revision `c9b7e65`. **29** featured rows from the [full 80-row catalog](docs/BENCHMARKS.md).
+**Updated 2026-12-25** at revision `c9b7e65`. **34** featured rows from the [full 111-row catalog](docs/BENCHMARKS.md).
 
 Ratios above 1.00x mean the result is faster than the baseline; values below 1.00x are kept to record slower results. Records: [benchmarks/verified.json](benchmarks/verified.json).
 
@@ -68,6 +68,11 @@ Ratios above 1.00x mean the result is faster than the baseline; values below 1.0
 | PDF, fonts and native PGF | 24-bit PNG photographs | 446 ms → 272 ms | 1.64x | — | [PDF/font/PGF report](docs/PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24) |
 | PDF, fonts and native PGF | 196-page book | 5807.9 ms → 2608.7 ms | 2.23x | 9/9 | [PDF/font/PGF report](docs/PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24) |
 | PDF, fonts and native PGF | TikZ pictures | 904.4 ms → 718.0 ms | 1.26x | 9/9 | [PDF/font/PGF report](docs/PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24) |
+| Layout and shaping | prose | 1991.95 ms → 1634.89 ms | 1.218x | 7/7 | [Layout measurements](benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | src-kern10000 | 335.89 ms → 21.68 ms | 15.489x | 7/7 | [Layout measurements](benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | src-lig10000 | 330.76 ms → 15.82 ms | 20.909x | 7/7 | [Layout measurements](benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | src-prose | 1060.00 ms → 270.16 ms | 3.924x | 7/7 | [Layout measurements](benchmarks/layout-4f873bc2.tsv) |
+| Layout and shaping | twocol | 1508.61 ms → 1290.52 ms | 1.169x | 5/5 | [Layout measurements](benchmarks/layout-4f873bc2.tsv) |
 
 Refresh with `python3 scripts/benchmark_table.py --update`; verify with `python3 scripts/benchmark_table.py --check`.
 <!-- benchmarks:end -->
