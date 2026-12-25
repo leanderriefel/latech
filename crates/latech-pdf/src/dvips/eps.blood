@@ -1,0 +1,161 @@
+namespace latech.pdf.dvips.eps
+
+priv fn error(move message: str) -> latech.pdf.Error { latech.pdf.Error { message } }
+
+priv const PARAMETERS: [str;14] = [
+    "llx", "lly", "urx", "ury", "rwi", "rhi", "clip",
+    "hsize", "vsize", "hoffset", "voffset", "hscale", "vscale", "angle"
+]
+
+pub struct Inclusion {
+    pub name: str
+    priv arguments: Vec<(str, Option<f64>)> = []
+}
+
+priv fn space(c: u8) -> bool { c is 9 | 10 | 12 | 13 | 32 }
+
+priv fn skip(input: [u8], i: u64) -> u64 {
+    let at = i
+    while at < input.len() && space(input[at]) { at += 1 }
+    at
+}
+
+priv fn key(input: [u8], mut at: u64) -> [u8] from { input } {
+    let start = skip(input,at)
+    at = start
+    while at < input.len() && !space(input[at]) && input[at] != '=' { at += 1 }
+    input[start..at]
+}
+
+priv fn control(c: u32) -> bool { c < 32 || (c >= 127 && c <= 159) }
+
+priv fn preview(b: [u8]) -> str {
+    let name = std.text.from_utf8_lossy(b[..std.num.min(b.len(),64)])
+    let result = "\""
+    for c in name.chars() {
+        match c {
+            0 => result.push("\\0")
+            '"' => result.push("\\\"")
+            '\\' => result.push("\\\\")
+            _ => {
+                if control(c) { result.push("\\u{${std.text.fmt_hex_u64(c.to_u64(),1)}}") }
+                else { result.push_char(c) }
+            }
+        }
+    }
+    result.push("\"")
+    result
+}
+
+priv fn value(input: [u8], mut at: u64, name: [u8]) -> [u8] from { input } fails { latech.pdf.Error } {
+    at = skip(input,at)
+    if at == input.len() || input[at] != '=' {
+        fail error("dvips PSfile parameter ${preview(name)} requires a value")
+    }
+    at = skip(input,at+1)
+    if at < input.len() && input[at] is 34 | 39 {
+        let quote = input[at]
+        at += 1
+        let start = at
+        while at < input.len() && input[at] != quote { at += 1 }
+        if at == input.len() { fail error("unclosed quoted dvips PSfile value for ${preview(name)}") }
+        at += 1
+        if at < input.len() && !space(input[at]) {
+            fail error("dvips PSfile parameters require whitespace after a quoted value")
+        }
+        return input[start..at-1]
+    }
+    let start = at
+    while at < input.len() && !space(input[at]) { at += 1 }
+    input[start..at]
+}
+
+priv fn parameter_number(input: [u8], name: [u8]) -> f64 fails { latech.pdf.Error } {
+    // The driver parses a C float, then prints the promoted value as an
+    // integer within tolerance or to six places with ties rounded to even.
+    if input.len() <= 64 {
+        if (try std.num.parse_f32_bytes(input)) is .Ok(n) && n.abs() <= 1e9 {
+            let v = n.to_f64()
+            let integer = v.round()
+            if (integer-v).abs() < 0.001 { return integer }
+            return (v*1000000.0).round_ties_even()/1000000.0
+        }
+    }
+    fail error("dvips PSfile parameter ${preview(name)} requires a finite number within ±1e9")
+}
+
+pub fn Inclusion.parse(input: [u8]) -> Option<Inclusion> fails { latech.pdf.Error } {
+    let at: u64 = 0
+    let command = key(input,mut at)
+    if !command.eq_ignore_ascii_case(0,command.len(),"psfile") { return .None }
+    let bytes = value(input,mut at,"PSfile")?
+    let name = std.text.from_utf8_slice(bytes) ?? fail error("dvips PSfile name must be UTF-8")
+    let invalid = name.is_empty() || name.len() > 510
+    for ch in name.chars() { if control(ch) { invalid = true } }
+    if invalid { fail error("dvips PSfile name must contain 1..510 non-control bytes") }
+    if name.starts_with("`") { fail error("dvips PSfile shell commands are unsupported") }
+    let result = Inclusion { name }
+    let seen = [false;14]
+    let bounds: [f64;4] = [0.0;4]
+    let needs_bounds = false
+    while skip(input,at) < input.len() {
+        let k = key(input,mut at)
+        let i: u64 = 0
+        while i < PARAMETERS.len() && !k.eq(PARAMETERS[i]) { i += 1 }
+        if i == PARAMETERS.len() { fail error("unsupported dvips PSfile parameter ${preview(k)}") }
+        if seen[i] { fail error("duplicate dvips PSfile parameter ${preview(k)}") }
+        seen[i] = true
+        let number: Option<f64> = .None
+        if i != 6 {
+            let n = parameter_number(value(input,mut at,k)?,k)?
+            if i < 4 { bounds[i] = n }
+            number = .Some(n)
+        }
+        if i <= 6 { needs_bounds = true }
+        result.arguments.push(("@${PARAMETERS[i]}",number))
+    }
+    if needs_bounds && !(seen[0] && seen[1] && seen[2] && seen[3] && bounds[0] < bounds[2] && bounds[1] < bounds[3]) {
+        fail error("dvips PSfile sizing or clipping requires an increasing llx/lly/urx/ury bounding box")
+    }
+    .Some(result)
+}
+
+pub fn Inclusion.has_parameters(i: Inclusion) -> bool { !i.arguments.is_empty() }
+
+/// The host owns the VM and loads the named resource during preflight.
+pub trait Interpreter {
+    fn call(mut vm: Self, name: str, values: [f64]) fails { latech.pdf.Error }
+    fn run_eps(mut vm: Self, source: [u8]) fails { latech.pdf.Error }
+}
+
+pub fn Inclusion.render_eps<V: Interpreter>(i: Inclusion, mut vm: V, source: [u8]) fails { latech.pdf.Error } {
+    Interpreter.call(mut vm,"@beginspecial",[])?
+    for arg in i.arguments {
+        if arg.1 is .Some(value) { Interpreter.call(mut vm,arg.0,[value])? }
+        else { Interpreter.call(mut vm,arg.0,[])? }
+    }
+    Interpreter.call(mut vm,"@setspecial",[])?
+    Interpreter.run_eps(mut vm,source)?
+    Interpreter.call(mut vm,"@endspecial",[])?
+}
+
+pub fn validate(source: [u8]) fails { latech.pdf.Error } {
+    let end: u64 = 0
+    while end < source.len() && source[end] != 10 && source[end] != 13 { end += 1 }
+    let at: u64 = 0
+    while at < end && !space(source[at]) { at += 1 }
+    at = skip(source[..end],at)
+    let invalid = !source.starts_with("%!PS-Adobe-") || !source[at..end].starts_with("EPSF-")
+    for c in source {
+        if (c < 32 || c > 126) && !space(c) { invalid = true; break }
+    }
+    if invalid { fail error("expected a plain ASCII PostScript EPSF resource") }
+    for i in end..source.len() {
+        if source[i] is 10 | 13 {
+            let line = source[i+1..]
+            if line.starts_with("%%BeginBinary:") || line.starts_with("%%BeginData:") {
+                fail error("EPS binary and data sections are unsupported")
+            }
+        }
+    }
+}

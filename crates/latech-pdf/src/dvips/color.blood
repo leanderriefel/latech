@@ -1,0 +1,204 @@
+namespace latech.pdf.dvips.color
+
+// A page inherits programs, including their original expansion traces.
+// The prolog runs those programs later in the page's graphics context.
+pub struct Program {
+    priv literal: Vec<u8>
+    pub code: Vec<u8>
+    pub origin: Option<latech.core.source.Origin>
+}
+
+priv fn leading(bytes: [u8]) -> [u8] {
+    let i: u64 = 0
+    while i < bytes.len() && bytes[i] <= 32 { i += 1 }
+    bytes[i..]
+}
+
+pub fn Program.new(input: [u8], origin: Option<latech.core.source.Origin>) -> Program fails { latech.pdf.Error } {
+    let literal = leading(input)
+    if literal.len() > 65536 { fail error("dvips color program exceeds 64 KiB") }
+    for c in literal {
+        if c is 0 | '\r' | '\n' | '%' {
+            fail error("dvips color programs containing NUL, line breaks or comments require unsupported driver stream/stack semantics")
+        }
+    }
+    let code: Vec<u8> = []
+    if literal.starts_with("\"") {
+        code = literal[1..].to_vec()
+    } else {
+        let i: u64 = 0
+        while i < literal.len() && literal[i] > 32 { i += 1 }
+        let args = leading(literal[i..])
+        if args.is_empty() {
+            code = literal.to_vec()
+        } else {
+            // The driver tests the entire literal against the name buffer.
+            if literal.len() + 10 >= 100 { fail error("dvips TeXcolor special name exceeds its 100-byte driver buffer") }
+            code = args.to_vec()
+            code.push_bytes(b" TeXcolor")
+            code.push_bytes(literal[..i])
+        }
+    }
+    Program { literal: literal.to_vec(), code, origin }
+}
+
+priv fn error(move message: str) -> latech.pdf.Error { latech.pdf.Error { message } }
+
+@derive(Copy)
+priv enum Action { Push, Pop, Reset, Background }
+
+priv fn parse(input: [u8]) -> Option<(Action,[u8])> {
+    let b = leading(input)
+    let end = b.len()
+    while end != 0 && b[end-1] <= 32 { end -= 1 }
+    let payload = b[..end]
+    if payload.starts_with("background") { return .Some((.Background,leading(payload[10..]))) }
+    if !payload.starts_with("color") { return .None }
+    let tail = leading(payload[5..])
+    if tail.starts_with("push") { return .Some((.Push,leading(tail[4..]))) }
+    if tail.starts_with("pop") { return .Some((.Pop,tail)) }
+    .Some((.Reset,tail))
+}
+
+priv struct Page {
+    index: u64
+    entry: Vec<u64>
+    exit: Vec<u64> = []
+    background: Option<u64>
+}
+
+pub struct PageColors {
+    pub background: Option<Program> = .None
+    pub foreground: Option<Program> = .None
+}
+
+pub struct Colors {
+    priv programs: Vec<Program>
+    priv prescan: Vec<u64> = [0]
+    priv runtime: Vec<u64> = [0]
+    priv background: Option<u64> = .None
+    priv pages: Vec<Page> = []
+    priv bytes: u64 = 0
+    pub origin: Option<latech.core.source.Origin> = .None
+}
+
+pub fn Colors.new() -> Colors {
+    Colors { programs: [Program { literal: std.bytes.of_str("Black"), code: std.bytes.of_str("Black"), origin: .None }] }
+}
+
+// Account for the original 64-bit driver layout. Each stack entry is an
+// eight-byte index into the shared table of immutable programs.
+priv fn Colors.charge(mut c: Colors, n: u64) fails { latech.pdf.Error } {
+    c.bytes += n
+    if c.bytes > 16777216 { fail error("dvips color plans exceed 16 MiB cumulative allocation budget") }
+}
+
+priv fn Colors.program(mut c: Colors, input: [u8], origin: latech.core.source.Origin) -> u64 fails { latech.pdf.Error } {
+    let p = Program.new(input,.Some(origin))?
+    c.charge(72 + p.literal.len() + p.code.len())?
+    let id = c.programs.len()
+    c.programs.push(move p)
+    id
+}
+
+pub fn Colors.finish(mut c: Colors) fails { latech.pdf.Error } {
+    let n = c.prescan.len()
+    c.charge(n*8)?
+    let pages = c.pages.len()
+    if pages > 0 { c.pages[pages-1].exit = c.prescan.clone() }
+}
+
+pub fn Colors.visit(mut c: Colors, index: u64) fails { latech.pdf.Error } {
+    if !c.pages.is_empty() {
+        let page = c.pages[c.pages.len()-1]
+        if page.index == index { return }
+        if page.index > index { fail error("dvips color prescan pages are out of order") }
+        c.finish()?
+    }
+    let n = c.prescan.len()
+    c.charge(64 + n*8)?
+    c.pages.push(.{ index, entry: c.prescan.clone(), background: c.background })
+}
+
+pub fn Colors.preflight(mut c: Colors, payload: [u8], origin: latech.core.source.Origin) -> bool fails { latech.pdf.Error } {
+    let .Some((action,b)) = parse(payload) else { return false }
+    if c.origin.is_none() { c.origin = .Some(origin) }
+    match action {
+        .Background => {
+            if b.len() > 120 { fail error("dvips background exceeds 120 bytes") }
+            if !b.is_empty() {
+                let n = c.pages.len()
+                if n == 0 { fail error("dvips background requires a prescan page") }
+                let id = c.program(b,origin)?
+                c.background = .Some(id)
+                c.pages[n-1].background = .Some(id)
+            }
+        }
+        .Pop => { if c.prescan.len() > 1 { let _ = c.prescan.pop() ?? 0 } }
+        .Push => {
+            if c.prescan.len() == 128 { fail error("dvips color stack exceeds 128 entries") }
+            let id = c.program(b,origin)?
+            c.charge(8)?
+            c.prescan.push(id)
+        }
+        .Reset => {
+            let id = c.program(b,origin)?
+            c.prescan = [id]
+        }
+    }
+    true
+}
+
+pub fn Colors.begin_page(mut c: Colors, index: u64) -> PageColors fails { latech.pdf.Error } {
+    let lo: u64 = 0
+    let hi = c.pages.len()
+    while lo < hi {
+        let mid = (lo+hi)/2
+        if c.pages[mid].index <= index { lo = mid+1 } else { hi = mid }
+    }
+    if lo == 0 {
+        c.runtime = [0]
+        return .{}
+    }
+    let p = c.pages[lo-1]
+    let stack = if p.index == index { p.entry.clone() } else { p.exit.clone() }
+    let background = p.background
+    c.charge(stack.len()*8)?
+    c.runtime = stack
+    let result = PageColors {}
+    let id = c.runtime[c.runtime.len()-1]
+    if !c.programs[id].literal.view_of().eq("Black") {
+        result.foreground = .Some(c.programs[id].clone())
+    }
+    if background is .Some(id) && !c.programs[id].literal.view_of().eq("White") {
+        result.background = .Some(c.programs[id].clone())
+    }
+    result
+}
+
+/// None means the payload belongs to another special handler. Some(None)
+/// means the driver recognized it and has no foreground code to execute.
+pub fn Colors.render(mut c: Colors, payload: [u8], origin: latech.core.source.Origin) -> Option<Option<Program>> fails { latech.pdf.Error } {
+    let .Some((action,b)) = parse(payload) else { return .None }
+    let id = match action {
+        .Background => return .Some(.None)
+        .Pop => {
+            if c.runtime.len() <= 1 { return .Some(.None) }
+            let _ = c.runtime.pop() ?? 0
+            c.runtime[c.runtime.len()-1]
+        }
+        .Push => {
+            if c.runtime.len() == 128 { fail error("dvips color stack exceeds 128 entries") }
+            let i = c.program(b,origin)?
+            c.charge(8)?
+            c.runtime.push(i)
+            i
+        }
+        .Reset => {
+            let i = c.program(b,origin)?
+            c.runtime = [i]
+            i
+        }
+    }
+    .Some(.Some(c.programs[id].clone()))
+}

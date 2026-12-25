@@ -1,0 +1,47 @@
+namespace latech.pdf.dvips.eps
+
+priv struct Trace { names: Vec<str> = [], values: Vec<f64> = [] }
+
+impl Interpreter for Trace {
+    fn call(mut vm: Trace, name: str, values: [f64]) fails { latech.pdf.Error } {
+        vm.names.push(name.clone())
+        for n in values { vm.values.push(n) }
+    }
+    fn run_eps(mut vm: Trace, source: [u8]) fails { latech.pdf.Error } {
+        validate(source)?
+        vm.names.push("EPS")
+    }
+}
+
+test "PSfile placement preserves argument order and C float conversion" {
+    let .Some(i) = Inclusion.parse(" pSfIlE = 'foo β.eps' lly=-1.0001 llx=0 urx=480.1 ury=160 rwi=10 clip angle=0.0054321 hsize=800.0001")? else { fail std.NotFound {} }
+    assert i.name == "foo β.eps" && i.has_parameters()
+    let vm = Trace {}
+    i.render_eps(mut vm,"%!PS-Adobe-3.0 EPSF-3.0\r\n0 0 moveto\n")?
+    assert vm.names == ["@beginspecial","@lly","@llx","@urx","@ury","@rwi","@clip","@angle","@hsize","@setspecial","EPS","@endspecial"]
+    assert vm.values == [-1.0,0.0,480.100006,160.0,10.0,0.005432,800.0]
+    let .Some(bare) = Inclusion.parse("PSfile=\"figure.eps\"")? else { fail std.NotFound {} }
+    assert !bare.has_parameters()
+    assert Inclusion.parse("ps: 1 0 moveto")? is .None
+}
+
+test "PSfile rejects invalid names, partial boxes and unsupported syntax" {
+    for s in ["PSfile", "PSfile=\"\"", "PSfile='a\tb'", "PSfile=`cmd", "PSfile='foo'clip",
+              "PSfile=x clip", "PSfile=x rhi=1", "PSfile=x urx=0 llx=0 ury=4 lly=2",
+              "PSfile=x angle=NaN", "PSfile=x angle=-1.01e9", "PSfile=x ANGLE=1",
+              "PSfile=x hsize=2 hsize=1", "PSfile=x angle='1.0"] {
+        assert (try Inclusion.parse(s)).is_err()
+    }
+    assert (try Inclusion.parse(b"PSfile=\xff")).is_err()
+    let .Err(e) = try Inclusion.parse("PSfile=x angle=30 angle=0") else { fail std.NotFound {} }
+    assert e.message == "duplicate dvips PSfile parameter \"angle\""
+}
+
+test "EPSF header and full resource validation catches binary and data sections" {
+    validate("%!PS-Adobe-3.0\tEPSF-3.0\n%%BoundingBox: 0 0 20 30\x0c")?
+    for s in ["", "%!PS-Adobe-3.0\nEPSF-3.0", "%!PS-Adobe-2.0 X EPSF-1.0",
+              "%!PS-Adobe-2.0 EPSF-1.0\n%%BeginData: 3", "%!PS-Adobe-3.0 EPSF-3.0\r%%BeginBinary: 10",
+              "%!PS-Adobe-3.0 EPSF-3.0\né", "%!PS-Adobe-3.0 EPSF-3.0\n\x00"] {
+        assert (try validate(s)).is_err()
+    }
+}
