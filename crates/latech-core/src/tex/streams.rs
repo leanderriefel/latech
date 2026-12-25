@@ -8,6 +8,7 @@ use super::{
     Primitive, TexEngine, TexToken, TexTokenKind,
 };
 use crate::{CompileError, GeneratedFile, InputSnapshot, InputSource, Origin, SourceText, Span};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -121,8 +122,16 @@ struct OutputFile {
     origin: Origin,
 }
 
+#[derive(Clone, Copy)]
+struct LinePosition {
+    source: usize,
+    end: usize,
+    number: i64,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct State {
+    recent_lines: Cell<[Option<LinePosition>; 2]>,
     inputs: [Option<ReadStream>; 16],
     pub(super) read_context: Option<ReadContext>,
     outputs: [Option<usize>; 16],
@@ -278,7 +287,26 @@ impl TexEngine<'_> {
     pub(super) fn line_at_checkpoint(&self, checkpoint: InputLineCheckpoint) -> i64 {
         match checkpoint {
             InputLineCheckpoint::Known(number) => number,
-            InputLineCheckpoint::Physical { source, end } => self.line_from(source, end, (0, 1)),
+            InputLineCheckpoint::Physical { source, end } => {
+                // Packing warnings alternate between the start of the paragraph
+                // and the line where it ended. Keep both positions so a repeated
+                // warning never needs to scan the entire file prefix again.
+                let recent = self.streams.recent_lines.get();
+                let start = recent
+                    .iter()
+                    .flatten()
+                    .filter(|p| p.source == source && p.end <= end)
+                    .max_by_key(|p| p.end)
+                    .map_or((0, 1), |p| (p.end, p.number));
+                let number = self.line_from(source, end, start);
+                let position = LinePosition {
+                    source,
+                    end,
+                    number,
+                };
+                self.streams.recent_lines.set([Some(position), recent[0]]);
+                number
+            }
         }
     }
 
