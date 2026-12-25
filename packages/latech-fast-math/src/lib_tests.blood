@@ -4,3 +4,69 @@ test "symbol lookup" {
     assert lookup(SYMBOLS, "alpha") == "<mi>α</mi>"
     assert lookup(UNICODE, "α") == "<mi>α</mi>"
 }
+
+priv fn assert_body(source: str, expected: str) fails { ParseError } {
+    let actual = render_to_string(source)?
+    assert actual == "<math xmlns=\"http://www.w3.org/1998/Math/MathML\">$expected</math>"
+}
+
+priv fn assert_error(source: str, message: str, position: u64) {
+    let result = try render_to_string(source)
+    assert result is .Err(e) && e.message == message && e.position == position
+}
+
+test "macro arguments, defaults, and scoped redefinitions" {
+    assert_body(r"\def\f#1{#1^2}\f{a+b}", "<mi>a</mi><mo>+</mo><msup><mi>b</mi><mn>2</mn></msup>")?
+    assert_body(r"\def\a{x}{\def\a{y}\a}\a", "<mrow><mi>y</mi></mrow><mi>x</mi>")?
+    assert_body(r"\newcommand{\f}[2][n]{#1+#2}\f{x}\f[m]{a}", "<mi>n</mi><mo>+</mo><mi>x</mi><mi>m</mi><mo>+</mo><mi>a</mi>")?
+    assert_body(r"\def\pair#1,#2;{#2+#1}\pair {a,b},c;", "<mi>c</mi><mo>+</mo><mi>a</mi><mo>,</mo><mi>b</mi>")?
+    assert_body(r"\def\a{x}\edef\b{\a}\def\a{y}\b", "<mi>x</mi>")?
+    assert_body(r"\def\a{x}\let\b=\a\def\a{y}\b", "<mi>x</mi>")?
+}
+
+test "errors use the source positions of definitions and argument tokens" {
+    assert_error(r"\def\foo{\barz}\foo", r"Unsupported command \barz", 9)
+    assert_error(r"\def\a#1{#1}\a{\bad}", r"Unsupported command \bad", 15)
+    assert_error(r"\newcommand{\alpha}{x}", r"Already defined \alpha", 12)
+    assert_error(r"\def\x{\x}\x", "Macro expansion exceeds 4096 calls", 7)
+    assert_error(r"😀\missing", r"Unsupported command \missing", 2)
+    assert_error("x_i_j", "Double subscript", 3)
+    assert_error(r"\sqrt{a", "Expected }", 7)
+}
+
+test "matrices, tables and alignment errors" {
+    assert_body(r"\begin{matrix}1&2\\3&4\end{matrix}",
+        "<mtable scriptlevel=\"0\" displaystyle=\"false\"><mtr><mtd><mn>1</mn></mtd><mtd><mn>2</mn></mtd></mtr><mtr><mtd><mn>3</mn></mtd><mtd><mn>4</mn></mtd></mtr></mtable>")?
+    assert_error(r"\begin{matrix}x\end{x}", r"Expected \end{matrix}, got \end{x}", 15)
+    assert_error(r"\begin{pmatrix}a&b", r"Expected \end{pmatrix}", 18)
+    assert_error(r"\begin{array}{x}a\end{array}", "Unsupported array column \"x\"", 14)
+    assert_error(r"\begin{array}{*{1001}{c}}x\end{array}", "Column number exceeds 1000", 16)
+    assert_error(r"\begin{align}a&=b\end{align}", "{align} can be used only in display mode.", 0)
+}
+
+test "text, spacing and inline escapes" {
+    assert_body(r"\text{A \& B}", "<mtext>A&#160;&amp;&#160;B</mtext>")?
+    assert_body(r"\textbf{a b}", "<mrow><mtext mathvariant=\"bold\">a</mtext><mtext> </mtext><mtext mathvariant=\"bold\">b</mtext></mrow>")?
+    assert_body(r"\text{hi $x^2$}", "<mrow><mtext>hi&#160;</mtext><mstyle scriptlevel=\"0\" displaystyle=\"false\"><msup><mi>x</mi><mn>2</mn></msup></mstyle></mrow>")?
+    assert_body(r"\kern1emx", "<mspace width=\"1em\"></mspace><mi>x</mi>")?
+    assert_body(r"\rule{2pt}{1em}", "<mpadded height=\"0em\" voffset=\"0em\"><mspace mathbackground=\"black\" width=\"0.2em\" height=\"1em\"></mspace></mpadded>")?
+}
+
+test "URLs require a trust decision and are escaped" {
+    assert_body(r"\href{https://example.com}{x}", "<mstyle mathcolor=\"#cc0000\"><mtext>\\href</mtext></mstyle>")?
+    let opts = Options { trust: true }
+    let link = render_to_string(r#"\href{a"b<c>d&e}{x}"#, opts)?
+    assert link.contains("<mi href=\"a&quot;b&lt;c&gt;d&amp;e\">x</mi>")
+    assert render_to_string(r"\url{javascript&colon;x}", opts)?.contains("mathcolor=\"#cc0000\"")
+    assert render_to_string(r"\includegraphics[width=3mu]{x.png}", opts)?.contains("<mglyph alt=\"x\" height=\"0.9em\" width=\"0.1667em\" src=\"x.png\"></mglyph>")
+}
+
+test "source and nesting limits" {
+    let source = ""
+    for _ in 0..16384 { source.push("😀") }
+    source.push("a")
+    assert_error(source, "Expression exceeds 32768 UTF-16 code units", 32768)
+    let group = ""
+    for _ in 0..65 { group.push("{") }
+    assert_error(group, "Expression nesting exceeds 64", 65)
+}

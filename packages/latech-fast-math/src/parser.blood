@@ -1,8 +1,13 @@
 namespace latech.fast_math
 
 pub fn render_to_string(source: str, options: Options = Options {}) -> str fails { ParseError } {
+    render_checked(source, options, false, [])?
+}
+
+priv fn render_checked(source: str, options: Options, callback: bool, decisions: [u8]) -> str fails { ParseError } {
     let (tokens, end) = lex(source, 0)?
-    let p = Parser { tokens, end, options }
+    let tokens = expand(move tokens, end)?
+    let p = Parser { tokens, end, options, callback, decisions: decisions.to_vec() }
     let body = list(mut p, "", 0, "", if options.display_mode { 0 } else { 1 }, false)?
     let display = if options.display_mode { " display=\"block\"" } else { "" }
     "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"$display>$body</math>"
@@ -192,4 +197,10 @@ priv fn scripts(mut p: Parser, move atom: Atom, depth: u64, font: str, style: u6
         } else { "" }
     let base = if atom.base != "" { atom.base } else if atom.xml == "" { EMPTY_ROW } else { atom.xml }
     "<$tag$attr>$base$sub$sup</$tag>"
+}
+
+priv fn flat(mut p: Parser, depth: u64, font: str, style: u64) -> str fails { ParseError } {
+    skip(mut p)
+    if eat(mut p, "{") { list(mut p, "}", depth + 1, font, style, false)? }
+    else { argument(mut p, depth, font, style)? }
 }

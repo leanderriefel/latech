@@ -66,7 +66,22 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
     if name == "relax" { return plain(if simple { EMPTY_ROW.clone() } else { "" }) }
     if simple { fail ParseError { message: "Expected a grouped argument for \\${short_name(name)}", position: pos } }
     let next = depth + 1
+    check_depth(p, depth)?
+    if is_text(name) { return plain(text_argument(mut p, next, text_face(name, ""))?) }
+    if name == "verb" { return plain(verb(mut p, pos)?) }
     match name {
+        "href" | "url" | "htmlClass" | "htmlStyle" | "htmlId" | "htmlData" | "includegraphics" => {
+            return plain(trusted_command(mut p, name, pos, next, font, style)?)
+        }
+        "begin" => return plain(table(mut p, pos, next, font)?)
+        "substack" => return plain(substack(mut p, next, font)?)
+        "notag" | "nonumber" => {
+            p.notag = true
+            return plain("")
+        }
+        "kern" | "mkern" | "mskip" | "hskip" | "hspace" => return plain(space_markup(in_em(read_length(mut p)?, style)))
+        "rule" => return plain(rule(mut p, style)?)
+        "genfrac" => return plain(genfrac(mut p, next, font, style)?)
         "frac" | "tfrac" | "dfrac" | "cfrac" | "binom" | "dbinom" | "tbinom" => {
             let binom = name.ends_with("binom")
             let forced: u64 = if name.starts_with("d") || name == "cfrac" { 0 } else if name.starts_with("t") { 1 } else { 4 }

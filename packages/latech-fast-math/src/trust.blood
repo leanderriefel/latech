@@ -1,0 +1,197 @@
+namespace latech.fast_math
+
+priv fn protocol(value: str) -> str {
+    let url = value.trim()
+    for i in 0..url.len() {
+        let c = url.byte(i)
+        if c == '\\' || c == '/' || c == '#' || c == '?' { break }
+        if c == '&' {
+            let tail = std.text.ascii_lower_str(url[i..].clone())
+            if tail.starts_with("&colon") || tail.starts_with("&#") { return "" }
+        }
+        if c == ':' {
+            if i == 0 || !letter(url.byte(0)) { return "" }
+            for j in 1..i {
+                let b = url.byte(j)
+                if !letter(b) && (b < '0' || b > '9') && b != '+' && b != '.' && b != '-' { return "" }
+            }
+            return std.text.ascii_lower_str(url[..i].clone())
+        }
+    }
+    "_relative"
+}
+
+priv fn normalize_raw(value: str, url: bool) -> str {
+    let out = ""
+    let space_pending = false
+    let control = false
+    let escaped = false
+    for cp in value.chars() {
+        if cp == ' ' || cp == '\n' || cp == '\r' || cp == '\t' {
+            if !(control && !url) { space_pending = true }
+            continue
+        }
+        if space_pending {
+            out.push(" ")
+            space_pending = false
+        }
+        if escaped {
+            if !url || !"#$$%&~_^{}".contains(std.text.from_scalar(cp)) { out.push("\\") }
+            control = !url && cp < 128 && letter(cp.to_u8())
+            escaped = false
+        } else if cp == '\\' {
+            escaped = true
+            continue
+        } else if cp >= 128 || !letter(cp.to_u8()) { control = false }
+        out.push_scalar(cp)
+    }
+    if escaped { out.push("\\") }
+    if space_pending { out.push(" ") }
+    out
+}
+
+priv fn data_context(value: str, pos: u64) -> str fails { ParseError } {
+    let attrs: Map<str, str> = []
+    let parts = value.replace("{,}", "\u{0}").split(",")
+    for entry in parts {
+        let item = entry.replace("\u{0}", ",")
+        let i = item.find("=") ?? fail ParseError { message: "\\htmlData key/value '$item' missing equals sign", position: pos }
+        attrs.insert("data-${item[..i].trim()}", item[i+1..].clone())
+    }
+    std.json.encode(attrs)
+}
+
+priv fn trust_context(name: str, value: str, pos: u64) -> str fails { ParseError } {
+    let command = std.json.encode("\\$name")
+    let field = match name {
+        "htmlClass" => "class"
+        "htmlId" => "id"
+        "htmlStyle" => "style"
+        "htmlData" => "attributes"
+        _ => "url"
+    }
+    let payload = if field == "attributes" { data_context(value, pos)? } else { std.json.encode(value) }
+    let extra = ""
+    if field == "url" && value != "" {
+        let scheme = protocol(value)
+        if scheme.is_empty() { return "" }
+        extra = ",\"protocol\":${std.json.encode(scheme)}"
+    }
+    "{\"command\":$command,\"$field\":$payload$extra}"
+}
+
+// The import-free WASM ABI returns a request to the JS callback. Decisions
+// already supplied by this call are replayed without invoking user code twice.
+priv fn trusted(mut p: Parser, context: str) -> bool fails { ParseError } {
+    if context == "" { return false }
+    if !p.callback { return p.options.trust }
+    if p.decision == p.decisions.len() {
+        fail ParseError { message: context.clone(), position: std.u64.MAX }
+    }
+    p.decision += 1
+    p.decisions[p.decision - 1] == 1
+}
+
+priv fn graphic_size(value: str, pos: u64) -> f64 fails { ParseError } {
+    if (try std.num.parse_f64(value)) is .Ok(n) && n.is_finite() { return n * unit_scale("bp") }
+    let size = length(value, pos) catch {
+        ParseError { message, .. } => {
+            if message.starts_with("Invalid length unit") {
+                let unit = value[value.len()-2..].clone()
+                fail ParseError { message: "Invalid unit: '$unit' in \\includegraphics.", position: pos }
+            }
+            fail ParseError { message: "Invalid size: '$value' in \\includegraphics", position: pos }
+        }
+    }
+    in_em(size, 1)
+}
+
+priv fn graphic(src: str, options: str, start: u64, pos: u64) -> str fails { ParseError } {
+    let width: f64 = 0.0
+    let height: f64 = 0.9
+    let total: f64 = 0.0
+    let alt = ""
+    for item in options.split(",") {
+        let fields = item.split("=")
+        if fields.len() != 2 { continue }
+        let key = fields[0].trim()
+        let value = fields[1].trim()
+        match key {
+            "alt" => alt = value
+            "height" => height = graphic_size(value, pos)?
+            "width" => width = graphic_size(value, pos)?
+            "totalheight" => total = graphic_size(value, pos)?
+            _ => fail ParseError { message: "Invalid key: '$key' in \\includegraphics.", position: start }
+        }
+    }
+    if alt == "" {
+        let path = src.replace("\\", "/").split("/")
+        let file = path[path.len() - 1]
+        let dot = file.rfind(".") ?? 0
+        alt = file[..dot].clone()
+    }
+    let shift = if total > 0.0 { " valign=\"${em(height - total)}\"" } else { "" }
+    let h = em(if total > 0.0 { total } else { height })
+    let w = if width > 0.0 { " width=\"${em(width)}\"" } else { "" }
+    "<mglyph alt=\"${escape(alt)}\"$shift height=\"$h\"$w src=\"${escape(src)}\"></mglyph>"
+}
+
+priv fn single_element(s: str) -> bool {
+    let depth: u64 = 0
+    let count: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) != '<' || i+1 == s.len() { continue }
+        if s.byte(i+1) == '/' {
+            if depth == 0 { return false }
+            depth -= 1
+        } else {
+            if depth == 0 { count += 1 }
+            depth += 1
+        }
+    }
+    count == 1 && depth == 0
+}
+
+priv fn unwrap(s: str) -> str {
+    let a: u64 = 0
+    let b = s.len()
+    while b - a >= 13 && s[a..b].starts_with("<mrow>") && s[a..b].ends_with("</mrow>") && single_element(s[a+6..b-7]) {
+        a += 6
+        b -= 7
+    }
+    s[a..b].clone()
+}
+
+priv fn trusted_command(mut p: Parser, name: str, start: u64, depth: u64, font: str, style: u64) -> str fails { ParseError } {
+    let url = name == "url" || name == "href" || name == "includegraphics"
+    skip(mut p)
+    let options = if name == "includegraphics" && eat(mut p, "[") { normalize_raw(raw(mut p, "]")?, false) } else { "" }
+    skip(mut p)
+    if peek(p) == "" || peek(p) == "}" {
+        if url { fail error(p, "Expected a URL") }
+        fail error(p, "Expected a braced group")
+    }
+    let raw_value = raw_argument(mut p) catch {
+        ParseError { message, position } => fail ParseError { message: if url { "Expected } after a URL" } else { message.clone() }, position }
+    }
+    let value = normalize_raw(raw_value, url)
+    let body = if name == "includegraphics" { graphic(value, options, start, position(p))? }
+        else if name == "url" { "" }
+        else { unwrap(argument(mut p, depth, font, style)?) }
+    let context = trust_context(name, value, start)?
+    if !trusted(mut p, context)? { return "<mstyle mathcolor=\"#cc0000\"><mtext>\\$name</mtext></mstyle>" }
+    let href = escape(value)
+    if name == "url" {
+        if value == "" { return "<mrow href=\"\"></mrow>" }
+        let label = escape(value.replace(" ", " ").replace("'", "’").replace("\u{60}", "‘"))
+        return "<mtext mathvariant=\"monospace\" href=\"$href\">$label</mtext>"
+    }
+    if name == "href" {
+        if single_element(body) {
+            let i = body.find(">") ?? 0
+            return "${body[..i]} href=\"$href\"${body[i..]}"
+        }
+        return "<mrow href=\"$href\">$body</mrow>"
+    }
+    body
+}

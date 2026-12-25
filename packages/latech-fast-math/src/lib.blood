@@ -43,6 +43,11 @@ priv struct Parser {
     options: Options
     fences: u64 = 0
     slots: u64 = 262144
+    tag: str = ""
+    notag: bool = false
+    callback: bool = false
+    decisions: Vec<u8> = []
+    decision: u64 = 0
 }
 
 priv fn letter(b: u8) -> bool {

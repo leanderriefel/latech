@@ -1,0 +1,142 @@
+namespace latech.fast_math
+
+priv fn unit_scale(unit: str) -> f64 {
+    match unit {
+        "pt" => 0.1
+        "bp" | "px" => 803.0 / 8000.0
+        "pc" => 1.2
+        "mm" => 7227.0 / 25400.0
+        "cm" => 7227.0 / 2540.0
+        "in" => 7.227
+        "em" => 1.0
+        "ex" => 0.431
+        "mu" => 1.0 / 18.0
+        "dd" => 1238.0 / 11570.0
+        "cc" => 14856.0 / 11570.0
+        "nd" => 685.0 / 6420.0
+        "nc" => 1370.0 / 1070.0
+        "sp" => 1.0 / 655360.0
+        _ => 0.0
+    }
+}
+
+priv struct Length {
+    value: f64
+    unit: str
+}
+
+priv fn length(text: str, pos: u64) -> Length fails { ParseError } {
+    let literal = text.trim().replace(" ", "").replace("\t", "").replace("\n", "").replace("\r", "")
+    if literal.len() < 3 || !literal.is_char_boundary(literal.len() - 2) {
+        fail ParseError { message: "Expected a length with a unit", position: pos }
+    }
+    let split = literal.len() - 2
+    let unit = literal[split..].clone()
+    let number = literal[..split].clone()
+    let value = std.num.parse_f64(number) ?? fail ParseError { message: "Expected a length with a unit", position: pos }
+    if !value.is_finite() || !letter(unit.byte(0)) || !letter(unit.byte(1)) {
+        fail ParseError { message: "Expected a length with a unit", position: pos }
+    }
+    if unit_scale(unit) == 0.0 {
+        fail ParseError { message: "Invalid length unit ${std.json.encode(unit)}", position: pos }
+    }
+    Length { value, unit }
+}
+
+priv fn read_length(mut p: Parser) -> Length fails { ParseError } {
+    let pos = position(p)
+    skip(mut p)
+    if eat(mut p, "{") {
+        let text = raw(mut p, "}")?
+        if text == "" { return Length { value: 0.0, unit: "pt" } }
+        return length(text, pos)?
+    }
+    let literal = ""
+    if peek(p) == "-" || peek(p) == "+" {
+        literal.push(peek(p))
+        p.at += 1
+        skip(mut p)
+    }
+    while digit(peek(p)) || peek(p) == "." {
+        literal.push(peek(p))
+        p.at += 1
+    }
+    skip(mut p)
+    for _ in 0..2 {
+        if peek(p).len() != 1 || !letter(peek(p).byte(0)) { break }
+        literal.push(peek(p))
+        p.at += 1
+    }
+    skip(mut p)
+    length(literal, pos)?
+}
+
+priv fn in_em(size: Length, style: u64) -> f64 {
+    let mu = size.unit == "mu"
+    let scale: f64 = if style == 2 { if mu { 1.171 } else { 10.0 / 7.0 } }
+        else if style == 3 { if mu { 1.472 } else { 2.0 } } else { 1.0 }
+    size.value * unit_scale(size.unit) * scale
+}
+
+priv fn em(value: f64) -> str {
+    let text = ""
+    std.text.push_f64_trimmed(mut text, value, 4)
+    if text == "-0" { return "0em" }
+    "$text\u{65}m"
+}
+
+priv fn decimal(value: f64) -> str {
+    let text = ""
+    std.text.push_f64_shortest_compact(mut text, value)
+    text
+}
+
+priv fn space_markup(w: f64) -> str {
+    let value = if w >= 0.05555 && w <= 0.05556 { " " }
+        else if w >= 0.1666 && w <= 0.1667 { " " }
+        else if w >= 0.2222 && w <= 0.2223 { " " }
+        else if w >= 0.2777 && w <= 0.2778 { "  " }
+        else if w >= -0.05556 && w <= -0.05555 { " ⁣" }
+        else if w >= -0.1667 && w <= -0.1666 { " ⁣" }
+        else if w >= -0.2223 && w <= -0.2222 { " ⁣" }
+        else if w >= -0.2778 && w <= -0.2777 { " ⁣" }
+        else { "" }
+    if value != "" { "<mtext>$value</mtext>" } else { "<mspace width=\"${em(w)}\"></mspace>" }
+}
+
+priv fn rule(mut p: Parser, style: u64) -> str fails { ParseError } {
+    skip(mut p)
+    let offset = if eat(mut p, "[") {
+        let pos = position(p)
+        in_em(length(raw(mut p, "]")?, pos)?, style)
+    } else { 0.0 }
+    let width = em(in_em(read_length(mut p)?, style))
+    let height = em(in_em(read_length(mut p)?, style))
+    let depth = if offset < 0.0 { " depth=\"${em(-offset)}\"" } else { "" }
+    let shift = em(offset)
+    "<mpadded height=\"$shift\"$depth voffset=\"$shift\"><mspace mathbackground=\"black\" width=\"$width\" height=\"$height\"></mspace></mpadded>"
+}
+
+priv fn gen_delimiter(value: str, left: bool) -> str {
+    if value == "\\{" && left { return "{" }
+    if value == "\\}" && !left { return "}" }
+    if value.starts_with("\\") && lookup(DELIMITERS, value) != "" { return value[1..].clone() }
+    let allowed = if left { "([⟨⌊⌈⟮⎰┌└" } else { ")]⟩⌋⌉⟯⎱┐┘?!" }
+    if value != "" && allowed.contains(value) { value.clone() } else { "" }
+}
+
+priv fn genfrac(mut p: Parser, depth: u64, font: str, style: u64) -> str fails { ParseError } {
+    let left = gen_delimiter(raw_argument(mut p)?, true)
+    let right = gen_delimiter(raw_argument(mut p)?, false)
+    let size = raw_argument(mut p)?
+    let at = position(p)
+    let number = raw_argument(mut p)?
+    let forced = std.num.parse_u64(number) ?? 4
+    let small = std.num.min(if forced < 4 { forced } else { style } + 1, 3)
+    let a = argument(mut p, depth, font, small, true)?
+    let b = argument(mut p, depth, font, small, true)?
+    if size == "" { return fraction(a, b, (left, right), forced, false) }
+    let thickness = length(size, at)?
+    let width = in_em(thickness, forced)
+    fraction(a, b, (left, right), forced, width <= 0.0, em(width))
+}

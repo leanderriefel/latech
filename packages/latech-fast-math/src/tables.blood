@@ -1,0 +1,314 @@
+namespace latech.fast_math
+
+priv const STRUT: str = "<mspace width=\"0\" height=\"0.84em\" depth=\"0.36em\" aria-hidden=\"true\"></mspace>"
+priv const GLUE: str = "<mtd class=\"mtr-glue\"></mtd>"
+
+priv fn environment(mut p: Parser) -> str fails { ParseError } {
+    skip(mut p)
+    if !eat(mut p, "{") { fail error(p, "Expected a braced environment name") }
+    let name = ""
+    while !eat(mut p, "}") {
+        if peek(p) == "" { fail error(p, "Expected } after the environment name") }
+        if peek(p) == "{" || peek(p).starts_with("\\") { fail error(p, "Invalid environment name") }
+        if peek(p) == "%" {
+            skip(mut p)
+            continue
+        }
+        name.push(peek(p))
+        p.at += 1
+    }
+    name
+}
+
+priv fn alignment(code: str) -> str {
+    match code {
+        "l" => "text-align:left"
+        "r" => "text-align:right;text-align:-webkit-right"
+        "c" => "text-align:center;text-align:-webkit-center"
+        _ => ""
+    }
+}
+
+priv fn column_count(mut p: Parser) -> u64 fails { ParseError } {
+    skip(mut p)
+    let pos = position(p)
+    let n = std.num.parse_u64(raw_argument(mut p)?.trim()) ?? 0
+    if n == 0 { fail ParseError { message: "Expected a positive column number", position: pos + 1 } }
+    if n > 1000 { fail ParseError { message: "Column number exceeds 1000", position: pos + 1 } }
+    n
+}
+
+priv fn preamble(mut p: Parser, depth: u64) -> str fails { ParseError } {
+    check_depth(p, depth)?
+    skip(mut p)
+    let group = eat(mut p, "{")
+    let out = ""
+    while true {
+        skip(mut p)
+        if group && eat(mut p, "}") { break }
+        let pos = position(p)
+        let token = peek(p).to_owned()
+        if token == "" { fail error(p, "Expected } after the array column preamble") }
+        p.at += 1
+        if token == "*" {
+            let n = column_count(mut p)?
+            let repeated = preamble(mut p, depth + 1)?
+            if out.len() + n * repeated.len() > 4000 { fail ParseError { message: "Array preamble too long", position: pos } }
+            for _ in 0..n { out.push(repeated) }
+        } else if token == "@" {
+            if !eat(mut p, "{") { fail ParseError { message: "Expected @{} in the array preamble", position: pos } }
+            skip(mut p)
+            if !eat(mut p, "}") { fail ParseError { message: "Only empty @{} is supported", position: pos } }
+            out.push("@")
+        } else if token == "|" || token == ":" || alignment(token) != "" { out.push(token) }
+        else if token != "\\relax" {
+            if !group { fail ParseError { message: "Expected a braced array column preamble", position: pos } }
+            fail ParseError { message: "Unsupported array column ${std.json.encode(token)}", position: pos }
+        }
+        if !group { break }
+    }
+    out
+}
+
+priv fn columns(pattern: str, pos: u64) -> Vec<str> fails { ParseError } {
+    let styles: Vec<str> = []
+    let border = ""
+    let no_padding = false
+    for i in 0..=pattern.len() {
+        let symbol = if i < pattern.len() { pattern[i..i+1].clone() } else { "" }
+        if symbol == "|" || symbol == ":" {
+            if border != "" && (border != "|" || symbol != "|") {
+                fail ParseError { message: "Expected |, ||, or : between columns", position: pos + 1 + i }
+            }
+            border.push(symbol)
+            continue
+        }
+        if symbol == "@" {
+            if no_padding { fail ParseError { message: "Repeated @{} between columns", position: pos + 1 + i } }
+            no_padding = true
+            continue
+        }
+        let rule = match border {
+            "||" => "max(3px,0.24em) double"
+            ":" => "max(1px,0.04em) dashed"
+            _ => "max(1px,0.04em) solid"
+        }
+        let count = styles.len()
+        if count > 0 {
+            if border != "" { styles[count-1].push(";border-right:$rule") }
+            if no_padding { styles[count-1].push(";padding-right:0") }
+        }
+        if symbol == "" { break }
+        if count >= 1000 { fail ParseError { message: "Too many array columns", position: pos } }
+        let css = "${alignment(symbol)};padding:0 0.5em"
+        if count == 0 && border != "" { css.push(";border-left:$rule") }
+        if no_padding { css.push(";padding-left:0") }
+        styles.push(move css)
+        no_padding = false
+        border = ""
+    }
+    styles
+}
+
+priv fn table_delims(name: str) -> (str, str) fails { NotFound } {
+    match name {
+        "matrix" | "smallmatrix" | "array" | "darray" | "subarray" | "aligned" | "align" | "split" |
+        "alignedat" | "alignat" | "gather" | "gathered" | "equation" => ("", "")
+        "cases" | "dcases" => ("{", "")
+        "rcases" | "drcases" => ("", "}")
+        "pmatrix" | "psmallmatrix" => ("(", ")")
+        "bmatrix" | "bsmallmatrix" => ("[", "]")
+        "Bmatrix" | "Bsmallmatrix" => ("{", "}")
+        "vmatrix" | "vsmallmatrix" => ("∣", "∣")
+        "Vmatrix" | "Vsmallmatrix" => ("∥", "∥")
+        _ => fail NotFound {}
+    }
+}
+
+priv fn row_gap(mut p: Parser) -> str fails { ParseError } {
+    let pos = position(p)
+    if !eat(mut p, "[") { return "" }
+    let value = length(raw(mut p, "]")?, pos) ?? fail ParseError { message: "Expected nonnegative row spacing with a unit", position: pos }
+    if value.value < 0.0 { fail ParseError { message: "Expected nonnegative row spacing with a unit", position: pos } }
+    let points = value.value * (if value.unit == "ex" { 4.3 } else { unit_scale(value.unit) * 10.0 })
+    if points > 16383.0 { fail ParseError { message: "Row spacing exceeds TeX's dimension limit", position: pos } }
+    if points == 0.0 { return "" }
+    if value.unit == "em" || value.unit == "ex" { return "${decimal(value.value)}${value.unit}" }
+    "${decimal(points * 96.0 / 72.27)}px"
+}
+
+priv struct Cell {
+    body: str
+    css: str
+    span: u64
+}
+
+priv fn render_cell(cell: Cell, gap: str, raw_gap: bool) -> str {
+    let css = cell.css.clone()
+    if gap != "" {
+        if css != "" { css.push(";") }
+        let bottom = if raw_gap { gap.clone() } else { "calc(0.2155em + $gap)" }
+        css.push("padding-bottom:$bottom")
+    }
+    let span = if cell.span > 1 { " columnspan=\"${cell.span}\"" } else { "" }
+    let style = if css != "" { " style=\"$css\"" } else { "" }
+    "<mtd$span$style>${cell.body}</mtd>"
+}
+
+priv fn table(mut p: Parser, start: u64, depth: u64, font: str) -> str fails { ParseError } {
+    check_depth(p, depth)?
+    let name = environment(mut p)?
+    let star = name.ends_with("*")
+    let kind = if star { name[..name.len()-1].clone() } else { name.clone() }
+    let display = kind == "equation" || kind == "align" || kind == "alignat" || kind == "gather" || kind == "split"
+    let matrix = kind.ends_with("matrix")
+    let unsupported = ParseError { message: "Unsupported environment ${std.json.encode(short_name(name))}", position: start }
+    if star && !matrix && (!display || kind == "split") { fail unsupported }
+    let (left, right) = table_delims(kind) ?? fail unsupported
+    if display && !p.options.display_mode { fail ParseError { message: "{$name} can be used only in display mode.", position: start } }
+    let array = kind == "array" || kind == "darray"
+    let small = kind.ends_with("smallmatrix")
+    let cases = kind.ends_with("cases")
+    let aligned = kind.starts_with("align") || kind == "split"
+    let at = kind.ends_with("at")
+    let subarray = kind == "subarray"
+    let style: u64 = if small || subarray { 2 } else if matrix || kind == "array" || kind == "cases" || kind == "rcases" { 1 } else { 0 }
+    let table_css = if at { " style=\"border-collapse:collapse\"" }
+        else if array { " style=\"border-spacing:0\"" }
+        else if style == 2 { " style=\"border-spacing:0 0.1em\"" } else { "" }
+    let cell_font = if array || subarray { "" } else { font.clone() }
+    let base = ""
+    skip(mut p)
+    if matrix && star {
+        let pos = position(p)
+        let code = if eat(mut p, "[") { raw(mut p, "]")? } else { "c" }
+        base = alignment(code)
+        if base == "" { fail ParseError { message: "Expected [l], [c], or [r] for matrix alignment", position: pos } }
+    } else if (array || kind == "aligned" || kind == "gathered" || kind == "alignedat") && peek(p) == "[" {
+        let pos = position(p)
+        p.at += 1
+        if raw(mut p, "]")? != "c" { fail ParseError { message: "Only centered $name environments are supported", position: pos } }
+    }
+    if small {
+        if base != "" { base.push(";") }
+        base.push("padding:0 0.19em;height:0.7em")
+    }
+    if cases { base = alignment("l") }
+    if subarray { base = alignment(raw_argument(mut p)?) }
+    let pos = position(p)
+    let pattern = if array { preamble(mut p, depth)? } else { "" }
+    let styles = columns(pattern, pos)?
+    let max_columns: u64 = if kind == "split" { 2 } else if subarray || kind == "equation" { 1 }
+        else if at { 2 * column_count(mut p)? } else { 1000 }
+    let width = styles.len()
+    let row_count: u64 = 0
+    let body = ""
+    let notation = ""
+    if pattern.starts_with("|") || pattern.starts_with(":") { notation.push("top ") }
+    if pattern.ends_with("|") || pattern.ends_with(":") { notation.push("bottom ") }
+    let lines = ""
+    let pending = ""
+    let saved_tag = std.mem.replace(mut p.tag, "")
+    let saved_notag = p.notag
+    while true {
+        skip(mut p)
+        while peek(p) == "\\hline" || peek(p) == "\\hdashline" {
+            pending = if peek(p) == "\\hline" { "solid" } else { "dashed" }
+            p.at += 1
+            row_count += 1
+            skip(mut p)
+        }
+        if pending != "" {
+            if body == "" { notation.push("left ") }
+            else if peek(p) == "\\end" { notation.push("right ") }
+            else { lines = " rowlines=\"$pending\"" }
+            pending = ""
+        }
+        let cells: Vec<Cell> = []
+        let col: u64 = 0
+        p.tag = ""
+        p.notag = false
+        while true {
+            let css = if col < styles.len() { styles[col].clone() } else { base.clone() }
+            let span: u64 = 1
+            let cell = ""
+            if (array || matrix) && eat(mut p, "\\multicolumn") {
+                span = column_count(mut p)?
+                let spec_pos = position(p)
+                let spec = columns(preamble(mut p, depth)?, spec_pos)?
+                if spec.len() != 1 { fail error(p, "Expected one column alignment") }
+                css = spec[0].clone()
+                cell = flat(mut p, depth + 1, "", style)?
+                if matrix { cell = "$STRUT<mrow>$cell</mrow>" }
+            } else {
+                cell = list(mut p, "cell", depth, cell_font, style, false)?
+            }
+            if aligned {
+                if col % 2 == 0 {
+                    css = alignment("r")
+                    css.push(if at { ";padding:0" } else { ";padding-inline:0.5em 0" })
+                } else {
+                    css = alignment("l")
+                    css.push(if at { ";padding:0" } else { ";padding-inline:0 0.5em" })
+                    if cell != "" { cell = "$EMPTY_ROW$cell" }
+                }
+            }
+            if col == 0 && (at || array) && (cell != "" || peek(p) != "\\end") { cell = "$STRUT<mrow>$cell</mrow>" }
+            cells.push(Cell { body: cell, css, span })
+            col += span
+            if peek(p) != "&" { break }
+            if col >= max_columns {
+                if subarray { fail error(p, "A subarray row can have only one column") }
+                fail error(p, "Too many columns in $name row")
+            }
+            p.at += 1
+        }
+        let closing = position(p)
+        let done = eat(mut p, "\\end")
+        let gap = if !done && eat(mut p, "\\\\") { row_gap(mut p)? } else { "" }
+        if !done && gap == "" && peek(p) == "\\cr" { p.at += 1 }
+        if !done && p.at == p.tokens.len() { fail error(p, "Expected \\end{$name}") }
+        let tagged = display && kind != "split" && (p.tag != "" || (!star && !p.notag))
+        if !done || col > 1 || cells[0].body != "" || (body == "" && (aligned || kind.starts_with("gather") || display)) || tagged {
+            if at && row_count > 0 { body.push("<mtr style=\"border-top:0.3em solid transparent\">") }
+            else { body.push("<mtr>") }
+            if tagged { body.push(GLUE) }
+            for c in cells { body.push(render_cell(c, gap, array || at || small)) }
+            if tagged { body.push("$GLUE<mtd class=\"mml-eqn-num\"></mtd>") }
+            body.push("</mtr>")
+            row_count += 1
+            width = std.num.max(width, col)
+        }
+        if done {
+            let actual = environment(mut p)?
+            if actual != name {
+                fail ParseError { message: "Expected \\end{$name}, got \\end{${short_name(actual)}}", position: closing }
+            }
+            break
+        }
+    }
+    p.tag = saved_tag
+    p.notag = saved_notag
+    let cost = std.num.max(width, 1) * row_count
+    if cost > p.slots { fail ParseError { message: "Table layout exceeds 262144 slots", position: start } }
+    p.slots -= cost
+    let result = "<mtable${style_attr(style)}$table_css$lines>$body</mtable>"
+    if notation != "" { result = "<menclose notation=\"${notation.trim()}\">$result</menclose>" }
+    if left != "" || right != "" { fenced(left, result, right) } else { result }
+}
+
+priv fn substack(mut p: Parser, depth: u64, font: str) -> str fails { ParseError } {
+    skip(mut p)
+    let group = eat(mut p, "{")
+    let body = ""
+    while true {
+        let cell = if group { list(mut p, "stack", depth, font, 2, false)? } else { argument(mut p, depth, font, 2, true)? }
+        let done = !group || eat(mut p, "}")
+        if !done { p.at += 1 }
+        let gap = if done { "" } else { row_gap(mut p)? }
+        let bottom = if gap == "" { "" } else { " 0 $gap" }
+        if !done || cell != "" { body.push("<mtr><mtd style=\"padding:0$bottom;height:0.7em\">$cell</mtd></mtr>") }
+        if done { break }
+    }
+    "<mtable scriptlevel=\"1\" displaystyle=\"false\" style=\"border-spacing:0 0.1em\">$body</mtable>"
+}

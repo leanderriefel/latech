@@ -1,0 +1,401 @@
+namespace latech.fast_math
+
+// Arguments stay unexpanded until a replacement uses them. Carrying tokens
+// through substitution preserves the position of both #1 and body literals.
+priv struct Macro {
+    name: str
+    scope: u64
+    body: Vec<Token> = []
+    prefix: Vec<Token> = []
+    delimiters: Vec<Vec<Token>> = []
+    optional: bool = false
+    fallback: Vec<Token> = []
+}
+
+priv struct Expansion {
+    definitions: Vec<Macro> = []
+    scope: u64 = 0
+    calls: u64 = 0
+    work: u64 = 0
+    end: u64
+}
+
+priv fn top(stack: Vec<Token>) -> view str {
+    if stack.is_empty() { "" } else { stack[stack.len() - 1].text }
+}
+
+priv fn pop_token(mut stack: Vec<Token>, end: u64) -> Token fails { ParseError } {
+    stack.pop() catch { NotFound {} => fail ParseError { message: "Incomplete macro or argument", position: end } }
+}
+
+priv fn trim_stack(mut stack: Vec<Token>) {
+    while space(top(stack)) { stack.truncate(stack.len() - 1) }
+}
+
+priv fn balanced(mut stack: Vec<Token>, end: u64, close: str) -> Vec<Token> fails { ParseError } {
+    let result: Vec<Token> = []
+    let depth: u64 = 0
+    while true {
+        let t = pop_token(mut stack, end)?
+        if t.text == close && depth == 0 { break }
+        if t.text == "{" { depth += 1 }
+        if t.text == "}" && depth > 0 { depth -= 1 }
+        result.push(move t)
+    }
+    result
+}
+
+priv fn parameter(mut stack: Vec<Token>, end: u64) -> Vec<Token> fails { ParseError } {
+    trim_stack(mut stack)
+    let t = pop_token(mut stack, end)?
+    if t.text == "{" { return balanced(mut stack, end, "}")? }
+    if t.text == "}" { fail ParseError { message: "Expected a macro argument", position: t.pos } }
+    [t]
+}
+
+priv fn starts(stack: Vec<Token>, delim: Vec<Token>) -> bool {
+    if stack.len() < delim.len() { return false }
+    for i in 0..delim.len() {
+        if delim[i].text != stack[stack.len() - 1 - i].text { return false }
+    }
+    true
+}
+
+priv fn delimited(mut stack: Vec<Token>, end: u64, delim: Vec<Token>) -> Vec<Token> fails { ParseError } {
+    if delim.is_empty() { return parameter(mut stack, end)? }
+    let out: Vec<Token> = []
+    let depth: u64 = 0
+    let groups: u64 = 0
+    while depth > 0 || !starts(stack, delim) {
+        let t = pop_token(mut stack, end)?
+        if t.text == "{" {
+            if depth == 0 { groups += 1 }
+            depth += 1
+        } else if t.text == "}" {
+            if depth == 0 { fail ParseError { message: "Expected a macro argument", position: t.pos } }
+            depth -= 1
+        }
+        out.push(move t)
+    }
+    stack.truncate(stack.len() - delim.len())
+    if groups == 1 && out.len() >= 2 && out[0].text == "{" && out[out.len() - 1].text == "}" {
+        return out.slice(1, out.len() - 1)
+    }
+    out
+}
+
+priv fn macro_id(env: Expansion, key: str) -> Option<u64> {
+    let i = env.definitions.len()
+    while i > 0 {
+        i -= 1
+        if env.definitions[i].name == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn is_definition(t: str) -> bool {
+    match t {
+        "\\def" | "\\gdef" | "\\edef" | "\\xdef" | "\\let" | "\\futurelet" |
+        "\\newcommand" | "\\renewcommand" | "\\providecommand" | "\\DeclareMathOperator" => true
+        _ => false
+    }
+}
+
+priv fn known(t: str) -> bool {
+    if !t.starts_with("\\") { return lookup(ASCII, t) != "" }
+    let n: view str = t[1..]
+    if is_definition(t) || lookup(SYMBOLS, n) != "" || lookup(BUILTINS, n) != "" ||
+        lookup(FONTS, n) != "" || lookup(ARROWS, n) != "" || lookup(ACCENTS, n) != "" ||
+        lookup(DECLARATIONS, n) != "" || operator(n).is_some() || style_number(n) < 4 || infix(n) { return true }
+    match n {
+        "frac" | "tfrac" | "dfrac" | "cfrac" | "binom" | "tbinom" | "dbinom" | "genfrac" |
+        "sqrt" | "text" | "textbf" | "textrm" | "textnormal" | "textit" | "texttt" |
+        "left" | "middle" | "right" | "begin" | "end" | "color" | "textcolor" |
+        "tag" | "notag" | "nonumber" | "boxed" | "underline" | "mathop" | "operatorname" |
+        "relax" | "noexpand" | "expandafter" | "href" | "url" | "rule" | "kern" |
+        "limits" | "nolimits" | "displaylimits" | "mathchoice" => true
+        _ => false
+    }
+}
+
+priv fn validate_body(m: Macro) fails { ParseError } {
+    if m.delimiters.is_empty() { return }
+    let i: u64 = 0
+    while i < m.body.len() {
+        if m.body[i].text == "#" {
+            if i + 1 == m.body.len() { fail ParseError { message: "Invalid macro parameter", position: m.body[i].pos } }
+            let t = m.body[i + 1]
+            if t.text != "#" && (!digit(t.text) || t.text == "0" || (t.text.byte(0) - '0').to_u64() > m.delimiters.len()) {
+                fail ParseError { message: "Invalid macro parameter", position: m.body[i].pos }
+            }
+            i += 1
+        }
+        i += 1
+    }
+}
+
+priv fn primitive(mut stack: Vec<Token>, mut m: Macro, end: u64) fails { ParseError } {
+    let tail: Vec<Token> = []
+    let number: u64 = 1
+    while true {
+        let token = pop_token(mut stack, end)?
+        if token.text == "{" {
+            m.body = balanced(mut stack, end, "}")?
+            break
+        }
+        if token.text != "#" {
+            tail.push(move token)
+            continue
+        }
+        let count = pop_token(mut stack, end)?
+        if count.text == "{" {
+            tail.push(count.clone())
+            m.body = balanced(mut stack, end, "}")?
+            m.body.push(move count)
+            break
+        }
+        if number > 9 || count.text != "$number" {
+            fail ParseError { message: "Expected consecutive macro parameters #1 to #9", position: count.pos }
+        }
+        if number == 1 { m.prefix = tail } else { m.delimiters.push(move tail) }
+        tail = []
+        number += 1
+    }
+    if number == 1 { m.prefix = tail } else { m.delimiters.push(move tail) }
+}
+
+priv fn define(mut env: Expansion, mut stack: Vec<Token>, kind: str, global: bool) fails { ParseError } {
+    trim_stack(mut stack)
+    let declare = kind == "\\DeclareMathOperator"
+    let latex = declare || kind == "\\newcommand" || kind == "\\renewcommand" || kind == "\\providecommand"
+    let star = declare && top(stack) == "*"
+    if star {
+        stack.truncate(stack.len() - 1)
+        trim_stack(mut stack)
+    }
+    let target = pop_token(mut stack, env.end)?
+    let name = if latex && target.text == "{" {
+        let tokens = balanced(mut stack, env.end, "}")?
+        if tokens.len() != 1 {
+            let at = if tokens.len() > 1 { tokens[1].pos } else { target.pos }
+            fail ParseError { message: "Expected one macro name", position: at }
+        }
+        tokens[0].clone()
+    } else { target }
+    if name.text == "\\" || "{}$$&#^_".contains(name.text) {
+        fail ParseError { message: "Expected a control word for $kind", position: name.pos }
+    }
+    let level = if global || kind == "\\gdef" || kind == "\\xdef" { 0 } else { env.scope }
+    let m = Macro { name: name.text.clone(), scope: level }
+    if m.name.starts_with("\\") { trim_stack(mut stack) }
+    if kind == "\\let" || kind == "\\futurelet" {
+        if kind == "\\let" && top(stack) == "=" {
+            stack.truncate(stack.len() - 1)
+            trim_stack(mut stack)
+        }
+        let offset: u64 = if kind == "\\let" { 1 } else { 2 }
+        if stack.len() >= offset {
+            let t = stack[stack.len() - offset]
+            if macro_id(env, t.text) is .Some(i) {
+                m = Macro { name: name.text.clone(), scope: level, ..env.definitions[i].clone() }
+            } else {
+                m.body.push(t.clone())
+            }
+            if kind == "\\let" { stack.truncate(stack.len() - 1) }
+        }
+    } else if latex {
+        let exists = macro_id(env, m.name).is_some() || known(m.name)
+        if exists && (kind == "\\newcommand" || declare) {
+            fail ParseError { message: "Already defined ${m.name}", position: name.pos }
+        }
+        if !exists && kind == "\\renewcommand" {
+            fail ParseError { message: "Undefined ${m.name}", position: name.pos }
+        }
+        if !declare && top(stack) == "[" {
+            let opening = pop_token(mut stack, env.end)?
+            let count = balanced(mut stack, env.end, "]")?
+            if count.len() != 1 || !digit(count[0].text) {
+                fail ParseError { message: "Expected a parameter count from 0 to 9", position: opening.pos }
+            }
+            let n = (count[0].text.byte(0) - '0').to_u64()
+            for _ in 0..n { m.delimiters.push([]) }
+            trim_stack(mut stack)
+            if n > 0 && top(stack) == "[" {
+                stack.truncate(stack.len() - 1)
+                m.optional = true
+                m.fallback = balanced(mut stack, env.end, "]")?
+            }
+        }
+        let body = parameter(mut stack, env.end)?
+        if exists && kind == "\\providecommand" { return }
+        if declare {
+            m.body.push(Token { text: "\\operatorname", pos: name.pos })
+            if star { m.body.push(Token { text: "*", pos: name.pos }) }
+            m.body.push(Token { text: "{", pos: name.pos })
+            m.body.append_move(move body)
+            m.body.push(Token { text: "}", pos: name.pos })
+        } else { m.body = body }
+    } else {
+        primitive(mut stack, mut m, env.end)?
+        if kind == "\\edef" || kind == "\\xdef" {
+            let body = std.mem.replace(mut m.body, [])
+            m.body = expand_tokens(mut env, move body, true)?
+        }
+    }
+    validate_body(m)?
+    let key = m.name.clone()
+    env.definitions.retain { prior => prior.name != key || (level != 0 && prior.scope != level) }
+    env.definitions.push(move m)
+}
+
+priv fn charge(mut env: Expansion, count: u64, pos: u64) fails { ParseError } {
+    env.work += count
+    if env.work > 8 * MAX_SOURCE { fail ParseError { message: "Macro work limit exceeded", position: pos } }
+}
+
+priv fn invoke(mut env: Expansion, mut stack: Vec<Token>, m: Macro, pos: u64) fails { ParseError } {
+    env.calls += 1
+    if env.calls > 4096 { fail ParseError { message: "Macro expansion exceeds 4096 calls", position: pos } }
+    if m.name.len() > 1 && m.name.starts_with("\\") && letter(m.name.byte(1)) { trim_stack(mut stack) }
+    if !starts(stack, m.prefix) { fail ParseError { message: "Expected macro parameter prefix", position: pos } }
+    stack.truncate(stack.len() - m.prefix.len())
+    let args: Vec<Vec<Token>> = []
+    for i in 0..m.delimiters.len() {
+        let arg = if i == 0 && m.optional {
+            if top(stack) == "[" {
+                stack.truncate(stack.len() - 1)
+                balanced(mut stack, env.end, "]")?
+            } else { m.fallback.clone() }
+        } else { delimited(mut stack, env.end, m.delimiters[i])? }
+        charge(mut env, arg.len(), pos)?
+        args.push(move arg)
+    }
+    let replaced: Vec<Token> = []
+    let i: u64 = 0
+    while i < m.body.len() {
+        let t = m.body[i]
+        charge(mut env, t.text.len(), t.pos)?
+        if t.text == "#" && i + 1 < m.body.len() && (!args.is_empty() || m.body[i + 1].text == "#") {
+            i += 1
+            let code = m.body[i].text
+            if code == "#" { replaced.push(t.clone()) }
+            else {
+                let idx = (code.byte(0) - '1').to_u64()
+                for a in args[idx] {
+                    charge(mut env, a.text.len(), a.pos)?
+                    replaced.push(a.clone())
+                }
+            }
+        } else { replaced.push(t.clone()) }
+        i += 1
+    }
+    replaced.reverse()
+    stack.append_move(move replaced)
+}
+
+priv fn replacement(env: Expansion, t: Token) -> Option<Macro> {
+    if macro_id(env, t.text) is .Some(i) { return .Some(env.definitions[i].clone()) }
+    if !t.text.starts_with("\\") { return .None }
+    let n: view str = t.text[1..]
+    if lookup(SYMBOLS, n) != "" || n == "quad" || n == "qquad" || n == "thinspace" ||
+       n == ":" || n == ";" || n == "!" || n == ">" || n == "medspace" || n == "negthinspace" ||
+       n == "thickspace" || n == "hspace" || n == "Braket" || n == "Set" || n == "set" { return .None }
+    let body = lookup(BUILTINS, n)
+    if body.is_empty() { return .None }
+    let (tokens, _) = lex(body, 0) ?? return .None
+    for token in mut tokens { token.pos = t.pos }
+    let m = Macro { name: t.text.clone(), scope: 0, body: tokens }
+    for i in 1..=9 {
+        if !body.contains("#$i") { break }
+        m.delimiters.push([])
+    }
+    .Some(m)
+}
+
+priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -> Vec<Token> fails { ParseError } {
+    stack.reverse()
+    let result: Vec<Token> = []
+    let output: u64 = 0
+    let groups: Vec<str> = []
+    while !stack.is_empty() {
+        let t = pop_token(mut stack, env.end)?
+        let s = t.text.clone()
+        if s == "%" {
+            while !stack.is_empty() && top(stack) != "\n" { stack.truncate(stack.len() - 1) }
+            if !stack.is_empty() { stack.truncate(stack.len() - 1) }
+            continue
+        }
+        if replacement(env, t) is .Some(m) {
+            invoke(mut env, mut stack, m, t.pos)?
+            continue
+        }
+        if !eager && (is_definition(s) || s == "\\global" || s == "\\long") {
+            let kind = s.clone()
+            let global = false
+            while kind == "\\global" || kind == "\\long" {
+                global = global || kind == "\\global"
+                trim_stack(mut stack)
+                let op = pop_token(mut stack, env.end)?
+                kind = op.text
+                if !is_definition(kind) || kind.ends_with("command") {
+                    fail ParseError { message: "Invalid token after macro prefix", position: op.pos }
+                }
+            }
+            define(mut env, mut stack, kind, global)?
+            continue
+        }
+        if s == "\\expandafter" {
+            trim_stack(mut stack)
+            let first = pop_token(mut stack, env.end)?
+            trim_stack(mut stack)
+            let second = pop_token(mut stack, env.end)?
+            if replacement(env, second) is .Some(m) {
+                invoke(mut env, mut stack, m, second.pos)?
+            } else if second.text.starts_with("\\") && !known(second.text) {
+                fail ParseError { message: "Undefined control sequence: ${second.text}", position: second.pos }
+            } else { stack.push(move second) }
+            stack.push(move first)
+            continue
+        }
+        if s == "\\noexpand" || s == "\\show" {
+            if stack.is_empty() { continue }
+            let next = pop_token(mut stack, env.end)?
+            if s != "\\show" && (eager || replacement(env, next).is_none()) { result.push(move next) }
+            continue
+        }
+        if eager && s.starts_with("\\") && !known(s) {
+            fail ParseError { message: "Undefined control sequence: $s", position: t.pos }
+        }
+        if !eager && (s == "{" || s == "\\begingroup") {
+            env.scope += 1
+            groups.push(s.clone())
+            if s == "\\begingroup" { continue }
+        }
+        if !eager && (s == "}" || s == "\\endgroup") && env.scope > 0 {
+            env.scope -= 1
+            let level = env.scope
+            env.definitions.retain { d => d.scope <= level }
+            groups.truncate(groups.len() - 1)
+            if s == "\\endgroup" { continue }
+        }
+        for cp in s.chars() { output += if cp > 65535 { 2 } else { 1 } }
+        if output > MAX_SOURCE {
+            fail ParseError { message: "Expanded expression exceeds 32768 UTF-16 code units", position: t.pos }
+        }
+        result.push(move t)
+    }
+    if groups.contains("\\begingroup") { fail ParseError { message: "Expected \\endgroup", position: env.end } }
+    result
+}
+
+priv fn expand(move tokens: Vec<Token>, end: u64) -> Vec<Token> fails { ParseError } {
+    let env = Expansion { end }
+    for t in tokens {
+        if t.text.starts_with("\\") && (is_definition(t.text) || t.text == "\\begingroup" ||
+            t.text == "\\global" || t.text == "\\long" || t.text == "\\noexpand" || t.text == "\\show" ||
+            t.text == "\\expandafter" || lookup(BUILTINS, t.text[1..]) != "") {
+            return expand_tokens(mut env, move tokens, false)?
+        }
+    }
+    tokens
+}
