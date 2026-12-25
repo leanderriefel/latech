@@ -17,6 +17,7 @@ priv enum Slot {
     BoxIndex(u32)
     Count(u32)
     Dimen(u32)
+    Skip(u32)
     Toks(u32)
 }
 

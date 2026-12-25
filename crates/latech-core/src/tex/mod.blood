@@ -89,6 +89,7 @@ pub struct TexEngine<P> {
     priv output_lock: Option<(Option<i64>, latech.core.source.Origin)> = .None
     priv forms: Vec<FormSlot> = []
     priv pdf_budget: latech.core.pdf_input.Budget
+    priv latex: Latex = Latex {}
     priv random: Random = Random {}
     priv state: State = State {}
 }
@@ -324,6 +325,15 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 if open { begin_group(mut e, at, true) } else { end_group(mut e, at, true)? }
                 if !keep_groups { continue }
                 t.kind = .Control(intern(mut e, if open { "begingroup" } else { "endgroup" }))
+            }
+            .Primitive(.Latex(op)) => {
+                execute_latex(mut e, op, at)?
+                continue
+            }
+            .SetIf(id, value) => {
+                let cmd: latech.core.tex.conditionals.Command = if value { .Iftrue } else { .Iffalse }
+                bind(mut e.state, .Control(id), .Primitive(.Conditional(cmd)), false)
+                continue
             }
             .Primitive(.Relax) => continue
             .Primitive(.Par) => {

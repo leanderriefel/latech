@@ -104,7 +104,7 @@ priv fn slot_value<P>(e: TexEngine<P>, key: Slot) -> i64 {
 priv fn numeric_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) -> (i64, bool) fails { latech.core.source.CompileError } {
     if scan_slot(mut e, t)? is .Some(key) {
         if key is .Toks(_) | .EveryJob | .EveryEof | .Output { fail e.source_map.error(t.origin, "expected numeric register") }
-        return (slot_value(e, key), key is .Dimen(_))
+        return (slot_value(e, key), key is .Dimen(_) | .Skip(_))
     }
     let value: i64 = match meaning(e, t.kind) {
         .Character(ch) => ch.to_i64()
@@ -200,7 +200,10 @@ priv fn assign_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, k
         set_list(mut e.state, key, move list, global)
         return
     }
-    let value = if key is .Dimen(_) { dimension(mut e, at)? } else { integer(mut e, at)? }
+    let value = if key is .Dimen(_) | .Skip(_) { dimension(mut e, at)? } else { integer(mut e, at)? }
+    if key is .Skip(_) && (keyword(mut e, "plus")? || keyword(mut e, "minus")?) {
+        fail e.source_map.error(at, "flexible glue register assignments are not supported")
+    }
     if key is .CatCode(_) && (value < 0 || value > 15) { fail e.source_map.error(at, "category code must be 0..15") }
     if key is .MathCode(_) && (value < 0 || value > 32768) { fail e.source_map.error(at, "invalid mathcode") }
     if key is .DelCode(_) && value > 0xffffff { fail e.source_map.error(at, "invalid delcode") }

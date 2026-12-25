@@ -138,7 +138,7 @@ priv fn the_tokens<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at
     let t = required(mut e, at)?
     let (value, dim) = if scan_slot(mut e, t)? is .Some(key) {
         if key is .Toks(_) | .EveryJob | .EveryEof | .Output { return token_list(e.state, key) }
-        (slot_value(e, key), key is .Dimen(_))
+        (slot_value(e, key), key is .Dimen(_) | .Skip(_))
     } else { numeric_value(mut e, t)? }
     if dim {
         let scaled = print_scaled(value)

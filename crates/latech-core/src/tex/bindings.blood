@@ -10,6 +10,7 @@ priv enum Meaning {
     Register(Slot)
     Token(TexTokenKind)
     Character(u32)
+    SetIf(u32, bool)
     Undefined
 }
 
@@ -34,6 +35,7 @@ priv fn meaning<P>(e: TexEngine<P>, kind: TexTokenKind) -> Meaning {
             (e.state.fonts.resident.is_none() && (name is "hbox" | "vbox"))) {
             return .Undefined
         }
+        if e.latex.enabled && latex_command(name) is .Some(cmd) { return .Primitive(.Latex(cmd)) }
         if primitive(name) is .Some(op) {
             if !e.pdftex && (op is .Image(_) | .Runtime(.Pdftexversion | .Pdftexrevision | .Pdftexbanner)) {
                 return .Undefined

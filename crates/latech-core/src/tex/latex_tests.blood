@@ -1,0 +1,69 @@
+namespace latech.core.tex
+
+test "the real hello job runs the exact bundled kernel and article class before document tokens" {
+    let source = provide { std.sys.Host } { std.sys.Fs.read_text("examples/hello.tex")? }
+    let kernel = provide { std.sys.Host } { std.sys.Fs.read_text("assets/latex/latech-kernel.ltx")? }
+    let article = provide { std.sys.Host } { std.sys.Fs.read_text("assets/latex/article.cls")? }
+    let e = TexEngine.new(source)
+    e.enable_latex()?
+    assert (try e.enable_latex()).is_err()
+    let controls: Vec<str> = []
+    let chars = ""
+    while e.next()? is .Some(t) {
+        if t.kind is .Control(id) { controls.push(e.name(id).to_owned()) }
+        if t.kind is .Character(c, _) { chars.push_scalar(c) }
+    }
+    assert e.source_map.sources.len() == 3
+    assert e.source_map.sources[1].text == kernel && e.source_map.sources[1].path == "latech:latech-kernel.ltx"
+    assert e.source_map.sources[2].text == article && e.source_map.sources[2].path == "latech:article.cls"
+    assert controls == ["latech@articleconfig", "latech@classloaded", "begin", "par", "end"]
+    assert chars.starts_with("{10}{letterpaper}{portrait}{document}HellofromLatech.")
+    assert chars.ends_with("{document}")
+    assert category(e, '@') == .Other
+}
+
+test "class options and command arguments run with class source provenance and document hooks" {
+    let e = TexEngine.new(r"\documentclass[landscape,a4paper,12pt]{article}\newcommand{\pair}[2]{#2#1}\AtBeginDocument{\pair{A}{B}}\AtEndDocument{Z}\begin{document}")
+    e.enable_latex()?
+    let chars = ""
+    while e.next()? is .Some(t) {
+        if t.kind is .Character(c, _) { chars.push_scalar(c) }
+        if t.kind is .Control(id) && e.name(id) == "begin" { break }
+    }
+    assert chars == "{12}{a4paper}{landscape}"
+    let at = e.source_map.main_origin()
+    assert (try e.queue_latex_hook("enddocument", at)).is_err()
+    e.queue_latex_hook("begindocument", at)?
+    assert (try e.queue_latex_hook("begindocument", at)).is_err()
+    assert (e.next()? ?? fail NotFound {}).kind == .Character('B', .Letter)
+    assert (e.next()? ?? fail NotFound {}).kind == .Character('A', .Letter)
+    e.queue_latex_hook("enddocument", at)?
+    assert (e.next()? ?? fail NotFound {}).kind == .Character('Z', .Letter)
+    assert (try e.queue_latex_hook("enddocument", at)).is_err()
+}
+
+test "a host class overrides the fallback while the kernel remains pinned" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("latech-kernel.ltx", r"\errmessage{host kernel}")?
+    files.insert("article.cls", r"\ProvidesClass{article}[custom]\def\local@value{Q}\def\valuefromclass{\local@value}\endinput")?
+    let e = TexEngine.with_provider(r"\documentclass{article}\valuefromclass\newif\ifvisible\visibletrue\ifvisible T\else F\fi", "main.tex", move files)
+    e.enable_latex()?
+    assert drain(mut e)? == "QT"
+    assert e.source_map.sources[2].path == "article.cls"
+    assert e.source_map.sources[1].path == "latech:latech-kernel.ltx"
+}
+
+test "package options see CurrentOption in source order and consume class options" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("demo.sty", r"\ProvidesPackage{demo}[v1]\DeclareOption{local}{\typeout{L=\CurrentOption}}\DeclareOption{shared}{\typeout{S=\CurrentOption}}\DeclareOption*{\typeout{D=\CurrentOption}}\ProcessOptions*\relax\endinput")?
+    let e = TexEngine.with_provider(r"\documentclass[shared]{article}\usepackage[local,other]{demo}\begin{document}", "main.tex", move files)
+    e.enable_latex()?
+    while e.next()? is .Some(t) {
+        if t.kind is .Control(id) && e.name(id) == "begin" { break }
+    }
+    e.queue_latex_hook("begindocument", e.source_map.main_origin())?
+    assert e.source_map.warnings.len() == 3
+    assert e.source_map.warnings[0].message.ends_with("S=shared")
+    assert e.source_map.warnings[1].message.ends_with("L=local")
+    assert e.source_map.warnings[2].message.ends_with("D=other")
+}

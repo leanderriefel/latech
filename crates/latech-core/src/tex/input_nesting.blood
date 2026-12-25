@@ -3,7 +3,6 @@ namespace latech.core.tex
 @derive(Copy, Eq)
 priv enum LineState { NewLine, MidLine, SkipBlanks }
 
-@derive(Copy)
 priv struct InputFrame {
     index: u64
     cursor: u64 = 0
@@ -16,6 +15,8 @@ priv struct InputFrame {
     replay_depth: u64 = 0
     eof_hook: bool = false
     forced_end: bool = false
+    restore_at: Option<CatCode> = .None
+    resource: Option<u64> = .None
 }
 
 @derive(Copy)
@@ -179,7 +180,7 @@ priv fn read_raw<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { latech.core
         }
         if e.input.is_empty() { return .None }
         let i = e.input.len() - 1
-        let frame = e.input[i]
+        let frame = e.input[i].clone()
         let .Some(token) = scan_file(mut e, mut frame)? else {
             if !frame.eof_hook && !frame.forced_end {
                 let hook = token_list(e.state, .EveryEof)
@@ -191,6 +192,7 @@ priv fn read_raw<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { latech.core
                     continue
                 }
             }
+            if frame.restore_at is .Some(saved) { set_number(mut e.state, .CatCode('@'), saved.number(), false) }
             e.input.truncate(i)
             continue
         }
@@ -204,9 +206,16 @@ pub fn TexEngine.input_file<P: latech.core.project.InputProvider>(mut e: TexEngi
     if e.input.len() >= MAX_INPUT_DEPTH { fail e.source_map.error(origin, "input nesting depth exceeded") }
     if e.source_map.sources.len() >= MAX_INPUT_FILES { fail e.source_map.error(origin, "input file count exceeded") }
     let parent = if e.input.is_empty() { e.source_map.main_source } else { e.input[e.input.len() - 1].index }
-    let parent_path = e.source_map.sources[parent].path.clone()
-    let snapshot = e.provider.try_load_source(parent_path, name) catch {
-        latech.core.project.InputError { message } => fail e.source_map.error(origin, message)
+    let base = if e.source_map.sources[parent].path.starts_with("latech:") { e.source_map.main_source } else { parent }
+    let parent_path = e.source_map.sources[base].path.clone()
+    let snapshot: Option<latech.core.project.InputSnapshot> = .None
+    if !e.native_bootstrap || name != "latech-kernel.ltx" {
+        snapshot = e.provider.try_load_source(parent_path, name) catch {
+            latech.core.project.InputError { message } => fail e.source_map.error(origin, message)
+        }
+    }
+    if snapshot.is_none() && e.native_bootstrap && builtin_input(name) is .Some(native) {
+        snapshot = .Some(latech.core.project.InputSnapshot { path: native.path, text: latech.core.source.SourceText.utf8(native.text) })
     }
     let .Some(file) = snapshot else { fail e.source_map.error(origin, "input file \"$name\" not found") }
     if file.text.len() > MAX_INPUT_BYTES - e.input_bytes { fail e.source_map.error(origin, "input source byte budget exceeded") }

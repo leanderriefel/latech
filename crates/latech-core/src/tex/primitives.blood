@@ -215,6 +215,7 @@ priv enum Primitive {
     Mark(latech.core.tex.marks.Command)
     Image(latech.core.tex.images.Command)
     Font(latech.core.tex.fonts.Command)
+    Latex(latech.core.tex.latex.Command)
 }
 
 priv fn primitive(name: str) -> Option<Primitive> {
