@@ -94,3 +94,64 @@ test "CFF1 glyphs use outline bounds with the same math geometry in both formats
     assert output.svg.split("<path ").len() == 3 && output.svg.contains("C")
     assert output.height > 0.0 && output.width > 0.0
 }
+
+test "spacing uses the current style and ignores explicit spaces for binary context" {
+    let v = render_math("+\\,a+\\,+b=\\,-c+\\,", MathOptions {})?
+    assert v.mathml.split("0.22222em").len() == 3
+    assert v.mathml.split("0.27778em").len() == 3
+    assert v.mathml.split("0.16667em").len() == 5
+    let small = render_math("\\scriptstyle x\\sin x+1=2", MathOptions {})?
+    assert small.mathml.split("0.11667em").len() == 3
+    assert !small.mathml.contains("0.22222em")
+    let expanded = render_math("\\def\\f#1{\\mathbf{#1}}\\f{x}<\\&>\\Gamma", MathOptions {})?
+    assert expanded.mathml.contains("<mi mathvariant=\"bold\">x</mi>")
+    assert expanded.mathml.contains("<mi mathvariant=\"normal\">Γ</mi>")
+    for s in ["&lt;", "&amp;", "&gt;"] {
+        assert expanded.mathml.contains("<mo lspace=\"0em\" rspace=\"0em\">$s</mo>")
+    }
+}
+
+test "continued fraction alignment validates each option at the offending character" {
+    let font = latech.core.font.Font.bundled()?
+    let v = render_math_with_font("\\cfrac[l]{a}{bbb}", MathOptions {}, font)?
+    assert v.mathml.contains("<mfrac numalign=\"left\">")
+    let cases: Vec<(str, u64)> = [("\\cfrac[x]{a}{b}", 7), ("\\cfrac[]{a}{b}", 7),
+        ("\\cfrac[{l}]{a}{b}", 7), ("\\cfrac[lr]{a}{b}", 8), ("\\cfrac[l{a}{b}", 8)]
+    for item in cases {
+        let result = try render_math_with_font(item.0, MathOptions {}, font)
+        assert result is .Err(e) && e.message.contains("continued-fraction alignment requires") &&
+            e.span == latech.core.source.Span { start: item.1, end: item.1 + 1 }
+    }
+    for source in ["\\cfrac[l", "\\cfrac[", "\\cfrac[ l "] {
+        let result = try render_math_with_font(source, MathOptions {}, font)
+        assert result is .Err(e) && e.message == "unclosed continued-fraction alignment option" &&
+            e.span == latech.core.source.Span { start: 6, end: 7 }
+    }
+}
+
+test "constructed operators retain their semantic character and distinct SVG definitions" {
+    let source = "\\longrightarrow\\ddots\\bigcap\\sqcup"
+    let font = latech.core.font.Font.bundled()?
+    let output = render_math_with_font(source, MathOptions {}, font)?
+    for c in ["⟶", "⋱", "⋂", "⊔"] { assert output.mathml.contains(">$c</mo>") }
+    let svg = render_math_format_with_font(source, MathOptions {}, font, .Svg)?
+    let ml = render_math_format_with_font(source, MathOptions {}, font, .Mathml)?
+    assert svg.mathml.is_empty() && ml.svg.is_empty()
+    assert svg.svg == output.svg && ml.mathml == output.mathml
+}
+
+test "rule-built operators and diagonals retain their source when the font lacks glyphs" {
+    let data = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/cff/lmroman10-regular.otf")? }
+    let font = latech.core.font.Font.parse(data)?
+    assert font.glyph(0x22a9).is_none() && font.glyph(0x22f1).is_none()
+    let source = "\\Vdash\\ddots"
+    let output = render_math_with_font(source, MathOptions {}, font)?
+    assert output.mathml.contains(">⊩</mo>") && output.mathml.contains(">⋱</mo>")
+    assert output.svg.split("<rect ").len() == 4 && output.svg.split("<use ").len() == 4
+    let pair = lay_out_source(source, font, false, "SVG")?
+    let body = pair.0.into_box()
+    assert body.text == "|=..."
+    assert body.sources[0].output == latech.core.source.Span { start: 0, end: 2 }
+    assert body.sources[0].origin.span == latech.core.source.Span { start: 0, end: 6 }
+    for piece in body.pieces { assert piece.origin.span == latech.core.source.Span { start: 6, end: 12 } }
+}

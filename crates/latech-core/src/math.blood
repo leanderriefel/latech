@@ -288,6 +288,8 @@ priv fn glyph(mut p: Parser, raw: u32, at: latech.core.source.Origin, class: Cla
         fail p.map.error(at, "${variant.name()} mathematical alphabet has no native mapping for ${codepoint(raw)}")
     }
     let .Some(base) = p.font.glyph(c) else {
+        let fallback = constructed(mut p, c, at, class)?
+        if fallback.is_some() { return fallback ?? MathBox {} }
         let prefix = if variant == .Normal { "" } else { "${variant.name()} " }
         fail p.map.error(at, "font has no ${prefix}mathematical glyph ${codepoint(c)}")
     }
@@ -874,4 +876,160 @@ priv fn negated(mut p: Parser, at: latech.core.source.Origin) -> Atom fails { la
         _ => fail p.map.error(at, "this negated relation has no supported precomposed glyph")
     }
     symbol(mut p, c, at, .Rel)?
+}
+
+priv fn slash_rule(p: Parser, mut value: MathBox, x: f32, y: f32, width: f32, height: f32) {
+    let t = p.context.style.em() * 0.035
+    for i in 0..64 {
+        rule(p, mut value, x + width * i.to_f32() / 64.0, y + height * i.to_f32() / 64.0,
+            width / 64.0 + t, height / 64.0 + t)
+    }
+    value.height = value.height.max(y + height + t)
+    value.depth = value.depth.max(-y)
+}
+
+priv fn replacement(c: u32) -> Option<(u32, f32)> {
+    match c {
+        0x27f6 => .Some((0x2192, 1.7)), 0x27f5 => .Some((0x2190, 1.7)), 0x27f7 => .Some((0x2194, 1.7))
+        0x27f9 => .Some((0x21d2, 1.7)), 0x27f8 => .Some((0x21d0, 1.7)), 0x27fa => .Some((0x21d4, 1.7))
+        0x27fc => .Some((0x21a6, 1.7)), 0x22c4 => .Some((0x25c7, 0.8)), 0x25ef => .Some((0x25cb, 1.15))
+        0x22c2 => .Some((0x2229, 1.0)), 0x22c3 => .Some((0x222a, 1.0)), 0x22c0 => .Some((0x2227, 1.0))
+        0x22c1 => .Some((0x2228, 1.0)), 0x2a01 => .Some((0x2295, 1.0)), 0x2a02 => .Some((0x2297, 1.0))
+        0x2a04 => .Some((0x228e, 1.0)), 0x2a06 => .Some((0x2294, 1.0)), 0x2a00 => .Some((0x2299, 1.0))
+        0x2a3f => .Some((0x2210, 1.0))
+        _ => .None
+    }
+}
+
+priv fn rule_fence(p: Parser, c: u32, at: latech.core.source.Origin, em: f32) -> MathBox {
+    let fence = c is 0x2308 | 0x2309 | 0x230a | 0x230b
+    let width = em * (if fence { 0.38 } else { 0.7 })
+    let height = em * (if fence { 0.78 } else { 0.58 })
+    let depth = em * (if fence { 0.2 } else { 0.08 })
+    let t = em * 0.04
+    let value = MathBox { width, height, depth }
+    run(mut value, if c is 0x2309 | 0x230b | 0x2290 { ']' } else { '[' }, at)
+    if c is 0x2308 | 0x230a | 0x2293 | 0x2294 | 0x228f { rule(p, mut value, 0.0, -depth, t, height + depth) }
+    if c is 0x2309 | 0x230b | 0x2293 | 0x2294 | 0x2290 { rule(p, mut value, width - t, -depth, t, height + depth) }
+    if c is 0x2308 | 0x2309 | 0x2293 | 0x228f | 0x2290 { rule(p, mut value, 0.0, height - t, width, t) }
+    if c is 0x230a | 0x230b | 0x2294 | 0x228f | 0x2290 { rule(p, mut value, 0.0, -depth, width, t) }
+    value
+}
+
+priv fn constructed(mut p: Parser, c: u32, at: latech.core.source.Origin, class: Class) -> Option<MathBox> fails { latech.core.source.CompileError } {
+    let em = p.context.style.em()
+    let value = if replacement(c) is .Some(pair) {
+        let body = glyph(mut p, pair.0, at, class)?
+        let vertical = if c is 0x22c4 | 0x25ef { pair.1 } else { 1.0 }
+        stretch(mut body, pair.1, vertical, false)
+        body
+    } else {
+        match c {
+            0x2308 | 0x2309 | 0x230a | 0x230b | 0x2293 | 0x2294 | 0x228f | 0x2290 => rule_fence(p, c, at, em)
+            0x2286 | 0x2287 | 0x228a | 0x228b | 0x22b4 | 0x22b5 | 0x2291 | 0x2292 | 0x2243 | 0x224a => {
+                let base: u32 = match c {
+                    0x2286 | 0x228a => 0x2282, 0x2287 | 0x228b => 0x2283, 0x22b4 => 0x25c1, 0x22b5 => 0x25b7
+                    0x2291 => 0x228f, 0x2292 => 0x2290, 0x2243 => 0x223c, _ => 0x2248
+                }
+                let body = glyph(mut p, base, at, class)?
+                let w = body.width
+                let y = -body.depth - em * 0.11
+                rule(p, mut body, w * 0.07, y, w * 0.86, em * 0.035)
+                body.depth = (-y).max(body.depth)
+                if c is 0x228a | 0x228b { slash_rule(p, mut body, w * 0.42, y - em * 0.08, w * 0.22, em * 0.2) }
+                body
+            }
+            0x2250 | 0x2251 | 0x225c => {
+                let body = glyph(mut p, '=', at, class)?
+                let mark = glyph(mut p, if c == 0x225c { 0x25b3 } else { 0x2219 }, at, .Ord)?
+                let scale: f32 = if c == 0x225c { 0.42 } else { 0.5 }
+                stretch(mut mark, scale, scale, true)
+                let width = body.width.max(mark.width)
+                let bx = (width - body.width) / 2.0
+                let x = (width - mark.width) / 2.0
+                let y = body.height + em * 0.06 + mark.depth
+                let result = MathBox { width }
+                if c == 0x2251 { place(mut result, mark.clone(), x, -body.depth - em * 0.1 - mark.height) }
+                place(mut result, move body, bx, 0.0)
+                place(mut result, move mark, x, y)
+                result
+            }
+            0x2272 | 0x2273 | 0x2a85 | 0x2a86 => {
+                let body = glyph(mut p, if c is 0x2272 | 0x2a85 { '<' } else { '>' }, at, .Rel)?
+                let lower = glyph(mut p, if c is 0x2a85 | 0x2a86 { 0x2248 } else { 0x223c }, at, .Rel)?
+                stretch(mut body, 0.9, 0.9, true)
+                stretch(mut lower, 0.9, 0.9, true)
+                let width = body.width.max(lower.width)
+                let bx = (width - body.width) / 2.0
+                let lx = (width - lower.width) / 2.0
+                let ly = -body.depth - em * 0.07 - lower.height
+                let result = MathBox { width }
+                place(mut result, move body, bx, em * 0.1)
+                place(mut result, move lower, lx, ly + em * 0.1)
+                result
+            }
+            0x2299 | 0x228e | 0x222f | 0x2230 => {
+                let base: u32 = match c { 0x2299 => 0x25cb, 0x228e => 0x222a, 0x222f => 0x222c, _ => 0x222d }
+                let top: u32 = match c { 0x2299 => 0x2219, 0x228e => '+', _ => 0x25cb }
+                let body = glyph(mut p, base, at, class)?
+                let mark = glyph(mut p, top, at, .Ord)?
+                let scale: f32 = if c is 0x222f | 0x2230 { 0.48 } else { 0.42 }
+                stretch(mut mark, scale, scale, true)
+                let width = body.width.max(mark.width)
+                let x = (width - mark.width) / 2.0
+                let y = p.axis * em - (mark.height - mark.depth) / 2.0
+                let result = MathBox { width }
+                place(mut result, move body, 0.0, 0.0)
+                place(mut result, move mark, x, y)
+                result
+            }
+            0x22a8 | 0x22a9 | 0x22aa => {
+                let count: u64 = match c { 0x22a8 => 1, 0x22a9 => 2, _ => 3 }
+                let width = em * 0.8
+                let height = em * 0.65
+                let depth = em * 0.15
+                let result = MathBox { width, height, depth, text: "|=" }
+                result.sources.push(latech.core.source.SourceRun {
+                    output: latech.core.source.Span { start: 0, end: 2 }, origin: at, linear: false
+                })
+                for i in 0..count { rule(p, mut result, em * 0.1 * i.to_f32(), -depth, em * 0.04, height + depth) }
+                let x = em * 0.1 * (count - 1).to_f32()
+                let lines: u64 = if c == 0x22a8 { 2 } else { 1 }
+                for i in 0..lines { rule(p, mut result, x, em * (0.2 + i.to_f32() * 0.14), width - x, em * 0.04) }
+                result
+            }
+            0x2247 | 0x2288 | 0x2289 => {
+                let base: u32 = match c { 0x2247 => 0x2245, 0x2288 => 0x2286, _ => 0x2287 }
+                let body = glyph(mut p, base, at, .Rel)?
+                let width = body.width
+                let bottom = -body.depth - em * 0.03
+                let h = body.height + body.depth + em * 0.06
+                slash_rule(p, mut body, width * 0.25, bottom, width * 0.5, h)
+                body
+            }
+            0x21c9 | 0x21c7 | 0x21c4 | 0x21c6 => {
+                let top = glyph(mut p, if c is 0x21c7 | 0x21c6 { 0x2190 } else { 0x2192 }, at, .Rel)?
+                let bottom = glyph(mut p, if c is 0x21c7 | 0x21c4 { 0x2190 } else { 0x2192 }, at, .Rel)?
+                stretch(mut top, 0.85, 0.85, true)
+                stretch(mut bottom, 0.85, 0.85, true)
+                let result = MathBox { width: top.width.max(bottom.width) }
+                place(mut result, move top, 0.0, em * 0.14)
+                place(mut result, move bottom, 0.0, -em * 0.14)
+                result
+            }
+            0x22f1 | 0x22f0 => {
+                let result = MathBox { width: em * 0.8 }
+                for i in 0..3 {
+                    let dot = glyph(mut p, '.', at, .Ord)?
+                    let x = em * (0.06 + 0.25 * i.to_f32())
+                    let y = em * (if c == 0x22f1 { 0.6 - i.to_f32() * 0.3 } else { i.to_f32() * 0.3 })
+                    place(mut result, move dot, x, y)
+                }
+                result
+            }
+            _ => return .None
+        }
+    }
+    value.markup = latech.core.math.markup.token(.Operator, .Normal, c)
+    .Some(value)
 }
