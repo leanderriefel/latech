@@ -163,3 +163,7 @@ pub fn SourceImage.raster_interpolation(source: SourceImage) -> Option<bool> {
     if source is .RasterWithInterpolation { interpolate, .. } { return .Some(interpolate) }
     .None
 }
+
+pub fn PageBox.options() -> [(PageBox, str); 5] {
+    [(.Media, "mediabox"), (.Crop, "cropbox"), (.Bleed, "bleedbox"), (.Trim, "trimbox"), (.Art, "artbox")]
+}

@@ -965,3 +965,25 @@ test "action payload accounting counts each ordered action once including chains
     let oc = latech.core.pdf_input.links.action_dictionary("<</S/SetOCGState /State [/ON 12 0 R /OFF 6 0 R] /PreserveRB false>>", mut b)?
     assert oc.payload_len() == "ON".len() + "12 0 R".len() + "OFF".len() + "6 0 R".len() + 4 + 16
 }
+
+test "Flate header, block, output length and trailer errors follow decoding order" {
+    let b = Budget.new()
+    let d = "<</Filter /FlateDecode>>"
+    assert (try decode_fixture(d, b"\x78", .None, mut b)) is .Err(e) && e.message.contains("truncated zlib stream")
+    assert (try decode_fixture(d, b"\x78\x00", .None, mut b)) is .Err(e) && e.message == "invalid PDF Flate zlib header"
+    assert (try decode_fixture(d, b"\x78\x9c\x07", .None, mut b)) is .Err(e) && e.message.contains("reserved DEFLATE block type")
+    assert (try decode_fixture(d, b"\x78\x9c\x01\x00\x00\x01\x00", .None, mut b)) is .Err(e) && e.message.contains("invalid stored DEFLATE block length")
+    let short: Vec<u8> = b"\x78\x9c\x01\x00\x00\xff\xff"
+    assert (try decode_fixture(d, short, .Some(1), mut b)) is .Err(e) && e.message == "short PDF Flate stream"
+    assert (try decode_fixture(d, short, .Some(0), mut b)) is .Err(e) && e.message.contains("truncated zlib stream")
+    assert b.checkpoint()[2] == 0
+}
+
+test "PDF version formatting and page box selectors preserve their source spellings" {
+    let version = latech.core.pdf_version.PdfVersion.V1_7
+    assert "%PDF-$version" == "%PDF-1.7"
+    let choices = PageBox.options()
+    assert choices[1].0 == .Crop && choices[1].1 == "cropbox" && choices[4].1 == "artbox"
+    assert latech.core.pdf_input.form.decimal(1.0e20).view_of().eq("100000000000000000000")
+    assert latech.core.pdf_input.form.decimal(-1.25e-8).view_of().eq("-0.0000000125")
+}

@@ -29,3 +29,7 @@ pub fn PdfVersion.as_str(v: PdfVersion) -> str {
         .V2_0 => "2.0"
     }
 }
+
+impl std.Show for PdfVersion {
+    fn show(v: Self, mut out: str) { out.push(v.as_str()) }
+}
