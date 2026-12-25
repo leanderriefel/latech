@@ -1,0 +1,28 @@
+namespace latech.pdf.pdfmark.text
+
+test "PDFDocEncoding preserves source bytes and rejects undefined slots" {
+    let s = PdfTextString.new(b"\x18\x80\x93\xa0", "title")?
+    assert s.as_str() == "˘•ﬁ€"
+    assert s.as_bytes().eq(b"\x18\x80\x93\xa0")
+    let .Err(e) = try PdfTextString.new(b"\xad", "/T") else { fail std.NotFound {} }
+    assert e.message == "/T contains undefined PDFDocEncoding byte 0xAD"
+}
+
+test "BOM text converts UTF-8 for PDF 1.7 and checks surrogate pairs" {
+    let s = PdfTextString.new(b"\xef\xbb\xbf\xf0\x9d\x84\x9e", "/P")?
+    assert s.encoded().view_of().eq(b"\xfe\xff\xd8\x34\xdd\x1e")
+    assert decode_text_string(s.encoded(), "/P")? == "𝄞"
+    assert (try decode_text_string(b"\xfe\xff\xd8\x34\x00\x41", "/P")).is_err()
+    assert (try decode_text_string(b"\xfe\xff\x00", "/P")).is_err()
+    assert (try decode_text_string(b"\xef\xbb\xbf\xff", "/P")).is_err()
+}
+
+test "PDF dates accept precise Gregorian prefixes and Adobe timezone spellings" {
+    for s in ["D:2026", "D:20000229", "D:20241231235959Z", "D:20220101000000+10'30'", "D:20240101010203-"] {
+        let d = latech.pdf.pdfmark.date.PdfDate.new(s, "/ModDate")?
+        assert d.as_bytes().eq(s)
+    }
+    for s in ["D:19000229", "D:20250101Z", "D:20240101000000Z00'01", "D:20240101000060", "D:202413"] {
+        assert (try latech.pdf.pdfmark.date.PdfDate.new(s, "/CreationDate")).is_err()
+    }
+}

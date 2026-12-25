@@ -1,0 +1,45 @@
+namespace latech.pdf.pdfmark.date
+
+pub struct PdfDate { priv bytes: Vec<u8> }
+
+pub fn PdfDate.new(bytes: [u8], field: str) -> PdfDate fails { latech.pdf.Error } {
+    if bytes.len() <= 48 && valid(latech.pdf.pdfmark.text.decode_text_string(bytes, field)?) {
+        return PdfDate { bytes: bytes.to_vec() }
+    }
+    fail latech.pdf.Error { message: "$field requires a PDF date string" }
+}
+
+pub fn PdfDate.as_bytes(d: PdfDate) -> [u8] { d.bytes.view_of() }
+
+priv fn pair(b: [u8], i: u64) -> u32 {
+    if !std.text.is_ascii_digit(b[i]) || !std.text.is_ascii_digit(b[i + 1]) { return 100 }
+    (b[i] - '0').to_u32() * 10 + (b[i + 1] - '0').to_u32()
+}
+
+priv fn zone(b: [u8]) -> bool {
+    if !(b[0] is '+' | '-' | 'Z') { return false }
+    if b.len() == 1 { return true }
+    if !(b.len() is 3 | 4 | 6 | 7) || (b.len() > 3 && b[3] != '\'') || (b.len() == 7 && b[6] != '\'') { return false }
+    let h = pair(b, 1)
+    let m = if b.len() >= 6 { pair(b, 4) } else { 0 }
+    h < 24 && m < 60 && (b[0] != 'Z' || (h == 0 && m == 0))
+}
+
+priv fn valid(b: [u8]) -> bool {
+    if !b.starts_with("D:") { return false }
+    let end: u64 = 2
+    while end < b.len() && std.text.is_ascii_digit(b[end]) { end += 1 }
+    if end < 6 || end > 16 || end % 2 != 0 { return false }
+    let y = pair(b, 2) * 100 + pair(b, 4)
+    let fields: [u32; 5] = [1, 1, 0, 0, 0]
+    for i in 0..((end - 6) / 2) { fields[i] = pair(b, 6 + 2 * i) }
+    let days: u32 = match fields[0] {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
+        4 | 6 | 9 | 11 => 30
+        2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29
+        2 => 28
+        _ => 0
+    }
+    fields[1] > 0 && fields[1] <= days && fields[2] < 24 && fields[3] < 60 && fields[4] < 60 &&
+        (end == b.len() || (end == 16 && zone(b[end..])))
+}

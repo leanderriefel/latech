@@ -1,0 +1,74 @@
+namespace latech.pdf.pdfmark.text
+
+pub struct PdfTextString {
+    priv bytes: Vec<u8>
+    priv text: str
+}
+
+pub fn PdfTextString.new(bytes: [u8], field: str) -> PdfTextString fails { latech.pdf.Error } {
+    let text = decode_text_string(bytes, field)?
+    PdfTextString { bytes: bytes.to_vec(), text }
+}
+
+pub fn PdfTextString.as_bytes(s: PdfTextString) -> [u8] { s.bytes.view_of() }
+pub fn PdfTextString.as_str(s: PdfTextString) -> view str { s.text }
+
+pub fn PdfTextString.encoded(s: PdfTextString) -> Vec<u8> {
+    if !s.bytes.view_of().starts_with(b"\xef\xbb\xbf") { return s.bytes.clone() }
+    let b = std.bytes.Bytes.new()
+    b.push_u16_be(0xfeff)
+    for c in s.text.chars() {
+        if c < 65536 { b.push_u16_be(c.to_u16()) }
+        else {
+            b.push_u16_be(0xd800 + ((c - 65536) >> 10).to_u16())
+            b.push_u16_be(0xdc00 + (c & 1023).to_u16())
+        }
+    }
+    b.into_vec()
+}
+
+priv const ACCENTS: [u32; 8] = [728, 711, 710, 729, 733, 731, 730, 732]
+priv const SYMBOLS: [u32; 31] = [
+    8226, 8224, 8225, 8230, 8212, 8211, 402, 8260, 8249, 8250, 8722, 8240,
+    8222, 8220, 8221, 8216, 8217, 8218, 8482, 64257, 64258, 321, 338, 352,
+    376, 381, 305, 322, 339, 353, 382
+]
+
+priv fn word(bytes: [u8], i: u64) -> u32 {
+    bytes[i].to_u32() * 256 + bytes[i + 1].to_u32()
+}
+
+pub fn decode_text_string(bytes: [u8], field: str) -> str fails { latech.pdf.Error } {
+    if bytes.starts_with(b"\xef\xbb\xbf") {
+        return std.text.from_utf8_slice(bytes[3..]) ?? fail latech.pdf.Error { message: "$field contains invalid UTF-8" }
+    }
+    let text = ""
+    if bytes.starts_with(b"\xfe\xff") {
+        if bytes.len() % 2 != 0 { fail latech.pdf.Error { message: "$field contains an incomplete UTF-16BE code unit" } }
+        let i: u64 = 2
+        while i < bytes.len() {
+            let c = word(bytes, i)
+            i += 2
+            if c >= 0xd800 && c <= 0xdfff {
+                if c >= 0xdc00 || i == bytes.len() { fail latech.pdf.Error { message: "$field contains invalid UTF-16BE" } }
+                let lo = word(bytes, i)
+                if lo < 0xdc00 || lo > 0xdfff { fail latech.pdf.Error { message: "$field contains invalid UTF-16BE" } }
+                c = 65536 + (c - 0xd800) * 1024 + (lo - 0xdc00)
+                i += 2
+            }
+            text.push(std.text.from_scalar(c))
+        }
+        return text
+    }
+    for b in bytes {
+        let c = if b >= 24 && b <= 31 { ACCENTS[b - 24] }
+        else if b >= 128 && b <= 158 { SYMBOLS[b - 128] }
+        else if b == 160 { 8364u32 }
+        else if (b < 24 && b != 9 && b != 10 && b != 13) || b == 127 || b == 159 || b == 173 {
+            let hex = std.enc.hex_str_in([b], .Upper)
+            fail latech.pdf.Error { message: "$field contains undefined PDFDocEncoding byte 0x$hex" }
+        } else { b.to_u32() }
+        text.push(std.text.from_scalar(c))
+    }
+    text
+}
