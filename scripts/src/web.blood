@@ -211,6 +211,7 @@ priv fn build(target: str) needs { std.sys.Fs, std.sys.Process }
         blood(["run", "latech.workbench.assets.main"])?
         wasm("latech-math", "packages/latech-math/dist/adapter.wasm")?
         wasm("latech-math-renderer", "packages/latech-math/latech_math.wasm")?
+        wasm("latech-wasm", "packages/latech-math/latech_wasm.wasm")?
         wasm("latech-workbench", "packages/latech-workbench/workbench.wasm")?
     }
     if target != "workbench" {

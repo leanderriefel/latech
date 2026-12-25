@@ -17,7 +17,7 @@ from the checked-out revision before packing.
 
 | Package | Public exports | Required tarball files |
 | --- | --- | --- |
-| `@latech/math` | `.` (`types`, `import`), `./wasm`, `./math-wasm`, `./analysis-wasm`, `./package.json` | `package.json`, `README.md`, `FONT-LICENSE.txt`, `dist/index.js`, `dist/index.d.ts`, `latech_wasm.wasm`, `latech_math.wasm`, `latech_analysis.wasm` (current builds also include declaration/source maps) |
+| `@latech/math` | `.` (`types`, `import`), `./wasm`, `./math-wasm`, `./analysis-wasm`, `./package.json` | `package.json`, `README.md`, `FONT-LICENSE.txt`, `dist/index.js`, `dist/index.d.ts`, `dist/wasm.js`, `dist/adapter.wasm`, `latech_wasm.wasm`, `latech_math.wasm` |
 | `@latech/fast-math` | `.` (`types`, `import`), `./package.json` | `package.json`, `README.md`, `dist/index.js`, `dist/index.d.ts` |
 
 `@latech/math` embeds the Libertinus font in its WASM module. Keep
@@ -36,16 +36,14 @@ Run from the repository root with Blood `0.0.23` installed and the
 blood run latech.scripts.web.main -- build all
 ```
 
-This builds the `packages/latech-math` adapter (`adapter.wasm`, `dist/index.js`,
-`dist/index.d.ts`, `dist/wasm.js`), Workbench, and the Fast Math package
-(`dist/fast-math.wasm`, `dist/index.js`, `dist/index.d.ts`). Use
-`blood run latech.scripts.web.main -- build workbench` or `build fast` for one
-side. The three legacy engine WASM artifacts (`latech_wasm.wasm`,
-`latech_math.wasm`, `latech_analysis.wasm`) are still required for full
-`@latech/math` release verification until the WASM engine port lands. The built
-artifacts are ignored by Git. Rebuild both `dist/` directories and WASM modules
-from the exact release revision; do not reuse a stale WASM artifact from
-another commit.
+This builds the `packages/latech-math` adapter (`dist/adapter.wasm`,
+`dist/index.js`, `dist/index.d.ts`, `dist/wasm.js`), the standalone math
+renderer (`latech_math.wasm`), the full engine bridge (`latech_wasm.wasm`),
+Workbench, and the Fast Math package (`dist/fast-math.wasm`, `dist/index.js`,
+`dist/index.d.ts`). Use `blood run latech.scripts.web.main -- build workbench`
+or `build fast` for one side. The built artifacts are ignored by Git. Rebuild
+both `dist/` directories and WASM modules from the exact release revision; do
+not reuse a stale WASM artifact from another commit.
 
 ## Verify packed tarballs offline
 

@@ -24,7 +24,7 @@ priv struct Spec {
 priv fn spec(id: str) -> Spec {
     let artifacts: Vec<str> = ["dist/index.js", "dist/index.d.ts", "README.md"]
     if id == "math" {
-        for name in ["latech_wasm.wasm", "latech_math.wasm", "latech_analysis.wasm", "FONT-LICENSE.txt",
+        for name in ["latech_wasm.wasm", "latech_math.wasm", "FONT-LICENSE.txt",
             "dist/adapter.wasm", "dist/wasm.js"] { artifacts.push(name.clone()) }
     } else { artifacts.push("dist/fast-math.wasm") }
     Spec { id: id.clone(), name: "@latech/$id", directory: "packages/latech-$id", artifacts,
