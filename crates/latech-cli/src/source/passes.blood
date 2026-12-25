@@ -12,6 +12,7 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
         .Some(latech.host.bibtex.BibliographyLookup.new(options.execution.roots, options.trees.paths)?)
     } else { .None }
     let extra: Vec<latech.core.project.InputSnapshot> = []
+    if options.format is .Some(snapshot) { inputs.protect(snapshot)? }
     for tree in options.trees.paths { inputs.protect(std.path.join(tree, "ls-R"))? }
     let passes = latech.pdf.SourcePasses.new(options.limit) catch { e => fail error(e.message) }
     let files = base.for_pass([])?

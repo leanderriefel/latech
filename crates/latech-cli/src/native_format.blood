@@ -1,6 +1,6 @@
 namespace latech.cli
 
-priv const NATIVE_FORMAT_HELP: str = "\nNative format snapshots:\n  latech make-format <init.tex> [--pdftex-compat] [-o output.ltf] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--input-mode unicode|classic-bytes] [--code-limits native|tex82|etex] [--max-tokens count] [--interaction=nonstopmode|scrollmode]\n  latech migrate-format <saved.ltf> -o <snapshot.ltf>\n  latech upgrade-format <saved.ltf> -o <snapshot.ltf>\n  latech source-dvi <job.tex> --format saved.ltf [source-dvi options]\n  latech source-pdf <job.tex> --format saved.ltf [source-pdf options]\n  latech run-format --format <saved.ltf> <job.tex> [--code-limits native|tex82|etex] [--typeset] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--managed-output path] [--max-tokens count]\n  --texlive-root adds texmf-var then texmf-dist in option order. Both must contain ls-R.\n  --pdftex-compat selects classic-byte input and pdfTeX 1.40.29 compatibility metadata during initialization.\n  --code-limits selects numeric character table and register bounds independently of input mode. Native is the default. tex82 limits both to 255. etex permits registers through 32767 and character codes through 255. Saved formats inherit their limits and reject conflicting overrides.\n  upgrade-format reuses eligible profile 2 state with profile 3 replay behavior.\n  --typeset executes paragraph layout and shipout without painting a PDF.\n  Explicit native snapshots with bounded loading and versioned execution profiles. Rebuild the snapshot when its initialization dependencies change. Saved input mode is inherited; conflicting overrides fail. File providers, search roots and output grants must be supplied again for each job. See docs/NATIVE-FORMAT.md.\n"
+priv const NATIVE_FORMAT_HELP: str = "\nNative format snapshots:\n  latech make-format <init.tex> [--pdftex-compat] [-o output.ltf] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--input-mode unicode|classic-bytes] [--code-limits native|tex82|etex] [--max-tokens count] [--interaction=nonstopmode|scrollmode]\n  latech migrate-format <saved.ltf> -o <snapshot.ltf>\n  latech upgrade-format <saved.ltf> -o <snapshot.ltf>\n  latech source-dvi <job.tex> --format saved.ltf [source-dvi options]\n  latech source-pdf <job.tex> --format saved.ltf [source-pdf options]\n  latech run-format --format <saved.ltf> <job.tex> [--code-limits native|tex82|etex] [--typeset] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--managed-output path] [--max-tokens count]\n  --texlive-root adds texmf-var then texmf-dist in option order. Both must contain ls-R.\n  --pdftex-compat selects classic-byte input and pdfTeX 1.40.29 compatibility metadata during initialization.\n  --code-limits selects numeric character table and register bounds independently of input mode. Native is the default. tex82 limits both to 255. etex permits registers through 32767 and character codes through 255. Saved formats inherit their limits and reject conflicting overrides.\n  Blood snapshots use LTBLOOD version 1. Archived LTFMT snapshots and their migration commands are unsupported.\n  --typeset executes paragraph layout and shipout without painting a PDF.\n  Explicit native snapshots with bounded loading and versioned execution profiles. Rebuild the snapshot when its initialization dependencies change. Saved input mode is inherited; conflicting overrides fail. File providers, search roots and output grants must be supplied again for each job. See docs/NATIVE-FORMAT.md.\n"
 
 priv struct Captured {
     format: latech.core.tex.TexFormat
@@ -117,9 +117,11 @@ priv fn initial_engine<P: latech.core.project.InputProvider>(source: latech.core
     engine
 }
 
-priv fn capture_snapshot<P: latech.core.project.InputProvider>(mut engine: latech.core.tex.TexEngine<P>)
+priv fn capture_snapshot<P: latech.core.project.InputProvider>(mut engine: latech.core.tex.TexEngine<P>,
+    interaction: Option<latech.core.tex.TexInteractionMode>)
     -> Captured needs { std.sys.Stdio } fails { Error } {
     engine.enable_format_capture() catch { e => fail error(e.message) }
+    if interaction is .Some(mode) { engine.enable_error_recovery(mode) catch { e => fail error(e.message) } }
     engine.run_format_initialization() catch {
         failure => {
             report(engine.source_map, .Some(failure))
@@ -139,8 +141,14 @@ priv fn capture_snapshot<P: latech.core.project.InputProvider>(mut engine: latec
 priv fn prepare_files(path: str, options: SourceOptions) -> latech.host.LocalFiles
     needs { std.sys.Fs } fails { latech.core.project.InputError } {
     let files = local_files(path, options.execution)
-    for tree in options.trees.paths {
-        files.add_texmf_tree(latech.host.TexLiveTree.from_directory(tree)?)
+    for i in 0..options.trees.paths.len() {
+        let tree = options.trees.paths[i].clone()
+        let index = if options.trees.installed[i] {
+            latech.host.TexLiveTree.from_installation_tree(tree)?
+        } else {
+            latech.host.TexLiveTree.from_directory(tree)?
+        }
+        files.add_texmf_tree(move index)
     }
     files
 }
@@ -149,6 +157,17 @@ priv fn initialize_source(options: SourceOptions, mut files: latech.host.LocalFi
     -> Option<Captured> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
     fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError } {
     let .Some(init) = options.init else { return .None }
+    let result = capture_file(init, options, .None)?
+    for item in result.map.generated_files {
+        files.manage_initialization_output(item.path)?
+        files.overlay(item.path, item.text)?
+    }
+    .Some(result)
+}
+
+priv fn capture_file(init: str, options: SourceOptions, interaction: Option<latech.core.tex.TexInteractionMode>)
+    -> Captured needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+    fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError } {
     let path = std.path.resolve(init)?
     let source = source_snapshot(path, resolve_mode(options)?)?
     let inputs = prepare_files(path, options)?
@@ -156,13 +175,66 @@ priv fn initialize_source(options: SourceOptions, mut files: latech.host.LocalFi
         let client = provider
         try {
             let engine = initial_engine(source, options, move client)?
-            capture_snapshot(mut engine)?
+            capture_snapshot(mut engine, interaction)?
         }
     }
-    let result = saved?
-    for item in result.map.generated_files {
-        files.manage_initialization_output(item.path)?
-        files.overlay(item.path, item.text)?
+    saved?
+}
+
+priv fn protect_indexes(mut map: latech.core.source.SourceMap, trees: TreePaths) {
+    for root in trees.paths {
+        let origin = map.main_origin()
+        map.binary_sources.push(latech.core.source.BinarySource {
+            path: std.path.join(root, "ls-R"), byte_len: 0, loaded_from: origin
+        })
     }
-    .Some(result)
+}
+
+priv fn make_format(values: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks }
+    fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
+    let options = source_options("make-format", values)?
+    let output = options.output ?? with_extension(options.input, "ltf")
+    validate_layout(mut options.execution)?
+    let saved = capture_file(options.input, options, options.execution.interaction)?
+    let bytes = saved.format.to_bytes() catch { e => fail error(e.message) }
+    let retained: view latech.core.source.SourceMap = saved.format.source_map()
+    let protected = latech.core.source.SourceMap {
+        sources: retained.sources.clone(), binary_sources: retained.binary_sources.clone(), main_source: retained.main_source
+    }
+    let _ = latech.host.validate_outputs(protected, .Some(output.clone()))?
+    protect_indexes(mut saved.map, options.trees)
+    let outputs = latech.host.validate_outputs(saved.map, .Some(output.clone()))?
+    publish(outputs, saved.map, .Some(.Last(bytes)))?
+    report(saved.map, .None)
+    let tokens = saved.format.initialization_token_count()
+    let count = saved.format.source_map().sources.len()
+    let generated = saved.map.generated_files.len()
+    let mode = if saved.format.input_mode() == .Unicode { "Unicode" } else { "ClassicBytes" }
+    std.sys.Stdio.write_out("Saved native format to $output (${bytes.len()} bytes; $tokens initialization tokens, $count source snapshots, $generated generated file(s)); input mode $mode\n")?
+    if saved.diagnostics == 0 { 0 } else { 1 }
+}
+
+priv fn load_format(path: str, options: Execution) -> (latech.core.tex.TexFormat, u64)
+    needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let meta = std.sys.Fs.stat(path)?
+    if meta.kind != .File { fail error("native format input is not a regular file") }
+    if meta.len > latech.core.tex.MAX_NATIVE_FORMAT_BYTES { fail error("native format exceeds 256 MiB") }
+    let bytes = std.sys.Fs.read_regular_bounded(path, latech.core.tex.MAX_NATIVE_FORMAT_BYTES) catch {
+        std.sys.IoError { kind: .Invalid, .. } => fail error("native format exceeds 256 MiB")
+        _ => ?
+    }
+    let format = latech.core.tex.TexFormat.from_bytes(bytes) catch { e => fail error("cannot load Blood native format: ${e.message}") }
+    if options.codes is .Some(limits) && limits != format.code_limits() {
+        fail error("--code-limits conflicts with the native format's saved code limits")
+    }
+    (format, bytes.len())
+}
+
+priv fn reject_legacy_format(command: str, values: [str]) -> u8 fails { Error } {
+    if values.is_empty() { fail error(NATIVE_FORMAT_HELP.clone()) }
+    if values.len() < 2 || values[1] != "-o" { fail error("$command expects -o <snapshot.ltf>") }
+    if values.len() < 3 { fail error("$command requires an output path") }
+    if values.len() > 3 { fail error("$command expects exactly one output path") }
+    fail error("$command is unavailable for Blood snapshots. Rebuild with make-format. Archived LTFMT snapshots are unsupported.")
 }

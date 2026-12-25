@@ -19,6 +19,7 @@ priv struct SourceOptions {
     biber: bool = false
     fresh: bool = false
     verbose: bool = false
+    typeset: bool = false
     paper: latech.pdf.SourcePdfOptions = latech.pdf.SourcePdfOptions {}
 }
 
@@ -49,8 +50,11 @@ priv fn signed(text: str) -> i64 fails { Error } {
 
 priv fn source_options(command: str, values: [str]) -> SourceOptions needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     let build = command == "build"
-    let pdf = command != "source-dvi"
-    let help = if build { BUILD_HELP } else if pdf { PDF_HELP } else { DVI_HELP }
+    let replay = command == "run-format"
+    let make = command == "make-format"
+    let source = !replay && !make
+    let pdf = source && command != "source-dvi"
+    let help = if !source { NATIVE_FORMAT_HELP } else if build { BUILD_HELP } else if pdf { PDF_HELP } else { DVI_HELP }
     let args = Arguments { values }
     let input = if build && (values.is_empty() || values[0].starts_with("-")) { "." } else { require_arg(mut args, help)? }
     let options = SourceOptions { input }
@@ -64,22 +68,23 @@ priv fn source_options(command: str, values: [str]) -> SourceOptions needs { std
     let maps: Vec<str> = []
     while next_arg(mut args) is .Some(option) {
         match option {
+            "--typeset" if replay && !options.typeset => options.typeset = true
             "--fresh" if build && !options.fresh => options.fresh = true
             "--verbose" if build && !options.verbose => options.verbose = true
-            "-o" if options.output.is_none() => options.output = .Some(require_arg(mut args, "-o requires an output path")?)
-            "--init" if options.init.is_none() => options.init = .Some(require_arg(mut args, "--init requires a source path")?)
-            "--format" if options.format.is_none() => options.format = .Some(require_arg(mut args, "--format requires a native snapshot path")?)
-            "--pdftex-compat" if !options.pdftex => options.pdftex = true
-            "--input-mode" if options.mode.is_none() => options.mode = .Some(input_mode(mut args)?)
+            "-o" if !replay && options.output.is_none() => options.output = .Some(require_arg(mut args, "-o requires an output path")?)
+            "--init" if source && options.init.is_none() => options.init = .Some(require_arg(mut args, "--init requires a source path")?)
+            "--format" if source && options.format.is_none() => options.format = .Some(require_arg(mut args, "--format requires a native snapshot path")?)
+            "--pdftex-compat" if !replay && !options.pdftex => options.pdftex = true
+            "--input-mode" if !replay && options.mode.is_none() => options.mode = .Some(input_mode(mut args)?)
             "-I" | "--include-directory" if options.execution.roots.len() < 64 =>
                 include_directory(mut options.execution, require_arg(mut args, "-I requires a directory")?)?
             "--texlive-root" | "--texmf-tree" => tree_option(mut options.trees, option, mut args)?
-            "--managed-output" if options.execution.managed.len() < 256 =>
+            "--managed-output" if replay || (source && options.execution.managed.len() < 256) =>
                 options.execution.managed.push(require_arg(mut args, "--managed-output requires a path")?)
-            "--rerun" if !options.rerun => options.rerun = true
-            "--bibtex" if !options.bibtex => options.bibtex = true
-            "--biber" if !options.biber => options.biber = true
-            "--max-passes" if options.limit.is_none() => {
+            "--rerun" if source && !options.rerun => options.rerun = true
+            "--bibtex" if source && !options.bibtex => options.bibtex = true
+            "--biber" if source && !options.biber => options.biber = true
+            "--max-passes" if source && options.limit.is_none() => {
                 let value = require_arg(mut args, "--max-passes requires a count")?
                 let count = natural(value) ?? 0
                 if count < 2 || count > latech.pdf.MAX_SOURCE_PASSES { fail error("--max-passes requires an integer from 2 through 16") }
@@ -115,6 +120,7 @@ priv fn source_options(command: str, values: [str]) -> SourceOptions needs { std
                 if maps.len() == 16 { fail error("at most 16 dvips map files may be supplied") }
                 maps.push(require_arg(mut args, "--dvips-map requires a map filename")?)
             }
+            _ if replay => fail error("unknown, repeated, or excessive run-format option: ${quote(option)}")
             _ => fail error("unknown, repeated, or excessive $command option: ${quote(option)}\n$help")
         }
     }
@@ -172,14 +178,23 @@ priv fn source_job(command: str, values: [str]) -> u8
     let options = source_options(command, values)?
     if command == "build" { build_options(mut options)? }
     if command == "source-dvi" { fail unavailable(command) }
-    if options.format.is_some() { fail unavailable("--format") }
     validate_layout(mut options.execution)?
     let output = options.output ?? with_extension(options.input, "pdf")
     let path = std.path.resolve(options.input)?
+    let saved: Option<Captured> = if options.format is .Some(snapshot) {
+        let path = std.path.resolve(snapshot)?
+        let (format, _) = load_format(path, options.execution)?
+        if options.mode is .Some(mode) {
+            if mode != format.input_mode() { fail error("--input-mode conflicts with the native format's saved input mode") }
+        }
+        options.mode = .Some(format.input_mode())
+        options.format = .Some(path)
+        .Some(Captured { format, diagnostics: 0, map: latech.core.source.SourceMap.new() })
+    } else { .None }
     let source = source_snapshot(path, resolve_mode(options)?)?
     let files = prepare_files(path, options)?
     let parent = std.path.parent(path) ?? fail error("job input has no parent")
     for managed in options.execution.managed { files.manage_output(std.path.join(parent, managed))? }
-    let captured = initialize_source(options, mut files)?
+    let captured = if saved.is_some() { saved } else { initialize_source(options, mut files)? }
     run_passes(options, source, output, if captured is .Some(init) { .Some(init) } else { .None }, mut files)?
 }

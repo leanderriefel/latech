@@ -1,0 +1,47 @@
+namespace latech.cli
+
+test "Blood snapshots carry code limits and input mode through expansion and source PDF jobs" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-format")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let init = tmp.join("init.tex")?
+        let snapshot = tmp.join("init.ltf")?
+        let job = tmp.join("job.tex")?
+        std.sys.write_text(init, r"\catcode123=1 \catcode125=2 \def\hi{Z}\dump")?
+        std.sys.write_text(job, r"\hi\end")?
+        assert run(["make-format", init.clone(), "--code-limits", "tex82", "--input-mode", "classic-bytes"]) == 0
+        let text = Recording.take()
+        assert text.stdout.starts_with("Saved native format to $snapshot (")
+        assert text.stdout.ends_with("input mode ClassicBytes\n")
+        let bytes = std.sys.Fs.read(snapshot)?
+        assert bytes.len() > 8 && bytes[..8].eq(b"LTBLOOD\n")
+        assert run(["run-format", "--format", snapshot.clone(), job.clone()]) == 0
+        assert Recording.take().stdout.contains("Character('Z', Letter)")
+        assert run(["run-format", "--format", snapshot.clone(), job.clone(), "--code-limits", "etex"]) == 1
+        assert Recording.take().stderr.contains("--code-limits conflicts")
+        assert run(["source-pdf", job.clone(), "--format", snapshot.clone(), "--input-mode", "unicode"]) == 1
+        assert Recording.take().stderr.contains("--input-mode conflicts")
+        std.sys.write_text(job, r"\shipout\hbox{\vrule width1pt height4pt}\end")?
+        assert run(["source-pdf", job.clone(), "--format", snapshot.clone()]) == 0
+        assert std.sys.Fs.exists(tmp.join("job.pdf")?)?
+        assert run(["source-pdf", job.clone(), "--format", snapshot.clone(), "-o", snapshot.clone()]) == 1
+        assert std.sys.Fs.read(snapshot)? == bytes
+        assert run(["make-format", init.clone(), "-o", init]) == 1
+        std.sys.write_text(snapshot, "LTFMT")?
+        assert run(["run-format", "--format", snapshot, job]) == 1
+        assert Recording.take().stderr.contains("cannot load Blood native format")
+    }
+}
+
+test "the PDF demo writes a readable single-page file and reports the chosen path" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-demo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("demo.pdf")?
+        assert run(["demo-pdf", path.clone()]) == 0
+        assert Recording.take().stdout == "Wrote PDF backend demo to $path\n"
+        let bytes = std.sys.Fs.read(path)?
+        let budget = latech.core.pdf_input.Budget.new()
+        assert latech.core.pdf_input.PdfInput.read(bytes, mut budget)?.page_count() == 1
+    }
+}

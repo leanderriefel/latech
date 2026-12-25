@@ -91,7 +91,8 @@ priv fn dispatch(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Std
         "font-metrics" => return font_metrics(args[1..])?
         "glyph" => return glyph(args[1..])?
         "build" | "source-pdf" | "source-dvi" => return source_job(command, args[1..])?
-        "make-format" | "migrate-format" | "upgrade-format" => fail unavailable(command)
+        "make-format" => return make_format(args[1..])?
+        "migrate-format" | "upgrade-format" => return reject_legacy_format(command, args[1..])?
         "bibtex" | "biber" => return bibliography(command, args[1..])?
         _ => fail error("unknown command: $command\n$HELP")
     }
@@ -113,7 +114,12 @@ priv fn dispatch(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Std
         _ => fail unavailable(command)
     }
     if rest.len() > (if iterations > 0 { 1u64 } else { 0u64 }) { fail error("unexpected extra argument; use --help") }
-    if command == "demo-pdf" { fail unavailable(command) }
+    if command == "demo-pdf" {
+        let data = latech.pdf.demo_pdf() catch { e => fail error(e.message) }
+        latech.host.write_output(path, data)?
+        std.sys.Stdio.write_out("Wrote PDF backend demo to $path\n")?
+        return 0
+    }
     let source = std.sys.Fs.read_text(path)?
     if command == "syntax" { return syntax(source)? }
     if iterations > 0 { bench_lex(source, iterations)? } else { tokens(source)? }
@@ -366,6 +372,7 @@ priv fn execute(command: str, path: str, rest: [str]) -> u8
     fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
     let init = command == "initex"
     let format = command == "run-format"
+    if format && path == "--format" { return replay_format(rest)? }
     if format && rest.is_empty() { fail error("run-format expects <init.tex> <job.tex>") }
     let options = execution_options(command, if format { rest[1..] } else { rest })?
     let source = compiler_input(path, "compiler input exceeds 16 MiB")?

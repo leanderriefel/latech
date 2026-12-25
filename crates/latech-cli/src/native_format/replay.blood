@@ -1,0 +1,66 @@
+namespace latech.cli
+
+priv fn replay_format(values: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks }
+    fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
+    if values.is_empty() { fail error(NATIVE_FORMAT_HELP.clone()) }
+    if values[0] == "--help" || values[0] == "-h" {
+        std.sys.Stdio.write_out("$NATIVE_FORMAT_HELP$INTERACTION_HELP")?
+        return 0
+    }
+    if values.len() < 2 { fail error("run-format expects a job source") }
+    let path = std.path.resolve(values[1])?
+    let options = source_options("run-format", values[1..])?
+    let files = prepare_files(path, options)?
+    let parent = std.path.parent(path) ?? fail error("format job input has no parent")
+    for managed in options.execution.managed { files.manage_output(std.path.join(parent, managed))? }
+    let snapshot = std.path.resolve(values[0])?
+    let (format, byte_len) = load_format(snapshot, options.execution)?
+    let source = source_snapshot(path, format.input_mode())?
+    validate_layout(mut options.execution)?
+    let result: Result<Option<Replay>, Error> = files.with_provider { mut provider =>
+        let client = provider
+        let engine = format.start_job_with_source(source.clone(), move client) catch {
+            failure => {
+                report(format.source_map(), .Some(failure))
+                return .Ok(.None)
+            }
+        }
+        try replay_engine(mut engine, options)
+    }
+    let .Some(job) = result? else { return 1 }
+    let origin = job.map.main_origin()
+    job.map.binary_sources.push(latech.core.source.BinarySource { path: snapshot, byte_len, loaded_from: origin })
+    protect_indexes(mut job.map, options.trees)
+    let outputs = latech.host.validate_outputs(job.map, .None)?
+    publish(outputs, job.map, .None)?
+    report(job.map, .None)
+    std.sys.Stdio.eprintln("Expanded saved source-format job (${job.tokens} job raw tokens, ${job.map.generated_files.len()} generated file(s), ${job.pages} shipped semantic page(s)); no PDF serialization")
+    if job.diagnostics == 0 { 0 } else { 1 }
+}
+
+priv struct Replay {
+    map: latech.core.source.SourceMap
+    diagnostics: u64
+    tokens: u64
+    pages: u64
+}
+
+priv fn replay_engine<P: latech.core.project.InputProvider>(mut engine: latech.core.tex.TexEngine<P>, options: SourceOptions)
+    -> Option<Replay> needs { std.sys.Stdio } fails { Error } {
+    if !options.typeset {
+        let .Some(job) = execute_engine(mut engine, false, options.execution)? else { return .None }
+        return .Some(Replay { map: job.map, diagnostics: job.diagnostics, tokens: job.tokens, pages: job.pages.len() })
+    }
+    configure(mut engine, options.execution, false)?
+    if options.execution.interaction is .Some(mode) {
+        engine.enable_error_recovery(mode) catch { e => fail error(e.message) }
+    }
+    let job = latech.pdf.execute_source(mut engine) catch {
+        failure => {
+            report(failure.source_map.view(), .Some(failure.error))
+            return .None
+        }
+    }
+    .Some(Replay { map: job.map, diagnostics: job.diagnostics, tokens: engine.execution_token_count(), pages: job.pages.pages().len() })
+}
