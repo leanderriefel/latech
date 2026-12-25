@@ -65,3 +65,23 @@ test "civil clock rejects invalid dates and formats PDF UTC offsets" {
     assert (try clock.with_seconds_and_offset(60, 0)).is_err()
     assert (try clock.with_seconds_and_offset(59, 1440)).is_err()
 }
+
+test "format jobs resolve unknown extensions through tex and preserve known package filenames" {
+    let init = latech.core.tex.TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \catcode35=6 \dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = init.capture_format()?
+    let files = MemoryFiles.new()
+    files.insert("foo.ltd.tex", r"\message{INPUT-LTD}")?
+    files.insert("foo.ltd", r"\message{INPUT-EXACT}")?
+    files.insert("plain.tex", r"\message{INPUT-PLAIN}")?
+    files.insert("plain", r"\message{INPUT-PLAIN-EXACT}")?
+    files.insert("z.sty.tex", r"\message{SHOULD-NOT-LOAD}")?
+    let job = fmt.start_job_with_provider(r"\input foo.ltd \input plain \end", "job.tex", move files)?
+    while job.next()?.is_some() {}
+    assert job.source_map.warnings.len() == 2
+    assert job.source_map.warnings[0].message == "TeX message: INPUT-LTD"
+    assert job.source_map.warnings[1].message == "TeX message: INPUT-PLAIN"
+    let bad = fmt.start_job_with_provider(r"\input z.sty \end", "job.tex", move job.provider)?
+    assert (try bad.next()) is .Err(err) && err.message.contains("z.sty")
+}

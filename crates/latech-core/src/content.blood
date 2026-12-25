@@ -248,11 +248,9 @@ priv fn escaped(name: str) -> Option<u32> {
     }
 }
 
-/// Decode the already executed token stream. The callback sees only the math
-/// interior and the explicit-group flag. Scale the box after decoding it.
+/// Decode executed tokens, preserving the category codes captured by the engine.
 pub fn decode(tokens: [latech.core.tex.TexToken], font: latech.core.font.Font, map: latech.core.source.SourceMap,
-    initial: Style, parse_math: ([latech.core.tex.TexToken], bool) -> Result<latech.core.math.MathBox, latech.core.source.CompileError>)
-    -> Content fails { latech.core.source.CompileError } {
+    initial: Style) -> Content fails { latech.core.source.CompileError } {
     let content = Content.new()
     let style = initial
     let groups: Vec<Style> = []
@@ -281,10 +279,7 @@ pub fn decode(tokens: [latech.core.tex.TexToken], font: latech.core.font.Font, m
                     cursor += 1
                 }
                 if cursor == tokens.len() { fail map.error(origin, "unclosed inline math") }
-                let math = match parse_math(tokens[start..cursor], explicit) {
-                    .Ok(value) => value
-                    .Err(error) => fail error
-                }
+                let math = latech.core.math.parse(tokens[start..cursor], map, font, explicit)?
                 content.math_box(latech.core.math.MathBox.scaled(move math, style.scale))
                 cursor += 1
                 continue

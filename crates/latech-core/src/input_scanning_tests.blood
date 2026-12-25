@@ -98,3 +98,51 @@ test "repeated macro arguments keep included file bytes and nested expansion tra
         }
     }
 }
+
+test "changed superscripts decode again and consume synthetic endlines" {
+    let e = latech.core.tex.TexEngine.new(r"\catcode33=7 !!5e^41 ^^")
+    let first = e.next()? ?? fail NotFound {}
+    let _ = e.next()?
+    let last = e.next()? ?? fail NotFound {}
+    assert first.kind == .Character('A', .Letter) && first.origin.span == Span { start: 13, end: 20 }
+    assert last.kind == .Character('M', .Letter) && last.origin.span == Span { start: 21, end: 23 }
+}
+
+test "a letter endline joins a control word exactly once" {
+    let e = latech.core.tex.TexEngine.new("\\endlinechar=65 \n\\macro\r\nZ")
+    let first = e.next()? ?? fail NotFound {}
+    assert first.kind is .Control(id) && e.name(id) == "macroA"
+    assert first.origin.span == Span { start: 17, end: 25 }
+    assert e.next()? is .Some(next) && next.kind == .Character('Z', .Letter)
+}
+
+test "final macro argument checks its token limit with the invocation context" {
+    let source = r"\def\f#1{X#1}\f{^^41}"
+    let e = latech.core.tex.TexEngine.new(source)
+    assert e.next()? is .Some(first) && first.kind == .Character('X', .Letter)
+    let before = e.execution_token_count()
+    e.set_execution_token_budget(before)?
+    let .Err(error) = try e.next() else { fail NotFound {} }
+    assert e.execution_token_count() == before + 1
+    assert error.message == "TeX token budget exceeded"
+    assert error.span.start == source.rfind(r"\f")?
+    assert e.source_map.source_slice(error.notes[0].span) == .Some("^^41")
+}
+
+test "splitting arguments preserves alias origins and execution cost" {
+    let cost: Option<u64> = .None
+    for args in [r"{\alias}{Z}", r"{\alias Z}{}", r"{}{\alias Z}"] {
+        let source = "\\def\\f#1#2{#1#2}\\let\\alias=A\\f$args\\relax K"
+        let e = latech.core.tex.TexEngine.new(source)
+        let first = e.next()? ?? fail NotFound {}
+        let second = e.next()? ?? fail NotFound {}
+        let third = e.next()? ?? fail NotFound {}
+        while e.next()?.is_some() {}
+        let trace = e.source_map.expansions.get((first.origin.expansion ?? fail NotFound {}).to_u64()) ?? fail NotFound {}
+        assert trace.call.span.start == source.rfind(r"\f")? && first.origin.span.start == source.rfind(r"\alias")?
+        assert first.kind == .Character('A', .Letter) && second.origin.expansion == first.origin.expansion
+        assert e.source_map.source_slice(second.origin.span) == .Some("Z") && third.origin.expansion.is_none()
+        if cost is .Some(count) { assert e.execution_token_count() == count }
+        cost = .Some(e.execution_token_count())
+    }
+}

@@ -1,0 +1,24 @@
+namespace latech.core.source
+
+test "missing left braces stop token registers and conversion scans at the physical offending token" {
+    for (body, offending) in [
+        (r"\toks0 A", "A"), (r"\toks1=\end", "\\end"), (r"\output A", "A"),
+        (r"\expanded A", "A"), (r"\detokenize A", "A"), (r"\unexpanded A", "A")
+    ] {
+        let source = "\\catcode123=1 \\catcode125=2 \\catcode35=6 $body\n"
+        let engine = latech.core.tex.TexEngine.new_initialization(source)
+        engine.set_input_mode(.ClassicBytes)?
+        let .Err(error) = try engine.next() else { fail NotFound {} }
+        assert error.span.start == source.rfind(offending)?
+        assert engine.source_map.source_slice(error.span) == .Some(offending.clone())
+    }
+}
+
+test "token register and output assignment can copy a prior list without an opening brace" {
+    let source = r"\catcode123=1 \catcode125=2 \toks0={A}\output=\toks0 \message{\the\output}\end"
+    let engine = latech.core.tex.TexEngine.new_initialization(source)
+    engine.set_input_mode(.ClassicBytes)?
+    while engine.next()?.is_some() {}
+    assert engine.source_map.warnings.len() == 1
+    assert engine.source_map.warnings[0].message == "TeX message: A"
+}

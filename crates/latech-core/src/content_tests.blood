@@ -7,18 +7,11 @@ priv fn execute(source: str) -> (Vec<latech.core.tex.TexToken>, latech.core.sour
     (tokens, engine.into_source_map())
 }
 
-priv fn prose(tokens: [latech.core.tex.TexToken], font: latech.core.font.Font, map: latech.core.source.SourceMap)
-    -> Content fails { latech.core.source.CompileError } {
-    decode(tokens, font, map, Style {}, { _, _ =>
-        .Err(map.error(map.main_origin(), "unexpected inline math"))
-    })?
-}
-
 test "executed text retains style changes ligatures Unicode and exact provenance" {
     let f = latech.core.font.Font.bundled()?
     let source = "alpha--beta---γ \x60\x60Hi'' \\textbf{Bold \\emph{and}} plain~word"
     let (tokens, map) = execute(source)?
-    let content = prose(tokens, f, map)?
+    let content = decode(tokens, f, map, Style {})?
     assert content.text == "alpha–beta—γ “Hi” Bold and plain word"
     assert content.sources[0].linear && content.sources[0].output == range(0, 5)
     assert !content.sources[1].linear && content.sources[1].output == range(5, 8)
@@ -31,32 +24,24 @@ test "executed text retains style changes ligatures Unicode and exact provenance
     assert !content.styles[3].style.bold && !content.styles[3].style.italic
 }
 
-namespace latech.core.math
-
-test "math callback receives executed interior group metadata and the returned box inherits the active scale" {
+test "native math preserves explicit groups and inherits the active scale across references" {
     let f = latech.core.font.Font.bundled()?
-    let engine = latech.core.tex.TexEngine.new(r"A \ref{long} {\large$\begingroup x\endgroup$} \eqref{y}.")
-    let tokens: Vec<latech.core.tex.TexToken> = []
-    while engine.next_with_explicit_groups(true)? is .Some(token) { tokens.push(token) }
-    let map = engine.into_source_map()
-    let content = latech.core.content.decode(tokens, f, map, latech.core.content.Style {}, { body, explicit =>
-        assert explicit && body.len() == 3
-        assert body[1].kind == .Character('x', .Letter)
-        let run = latech.core.source.SourceRun { output: latech.core.source.Span { start: 0, end: 1 }, origin: body[1].origin, linear: true }
-        .Ok(latech.core.math.MathBox { text: "x", sources: [run], width: 10.0 })
-    })?
+    let (tokens, map) = execute(r"A \ref{long} {\large$\begingroup x\endgroup$} \eqref{y}.")?
+    let content = decode(tokens, f, map, Style {})?
     assert content.text == "A ? x (?)." && content.refs.len() == 2
-    assert content.math[0].range == latech.core.source.Span { start: 4, end: 5 } && content.math[0].value.width == 12.0
+    assert content.math[0].range == range(4, 5) && content.math[0].value.pieces.len() == 1
+    assert content.math[0].value.pieces[0].size == 1.2
+    assert map.source_slice(content.math[0].value.pieces[0].origin.span) == .Some("x")
     let labels: Map<str, str> = []
     labels.insert("long", "123")
     labels.insert("y", "α")
     content.resolve(labels, map)?
     assert content.text == "A 123 x (α)." && content.refs.is_empty()
-    assert content.math[0].range == latech.core.source.Span { start: 6, end: 7 }
+    assert content.math[0].range == range(6, 7)
     assert content.styles[content.styles.len() - 1].range.end == content.text.len()
     let at = content.text.find("α")?
     let present = for run in content.sources {
-        if run.output == (latech.core.source.Span { start: at, end: at + 2 }) {
+        if run.output == range(at, at + 2) {
             assert map.source_slice(run.origin.span) == .Some("\\eqref")
             break true
         }
@@ -64,12 +49,23 @@ test "math callback receives executed interior group metadata and the returned b
     assert present
 }
 
-namespace latech.core.content
+test "inline fractions retain equation geometry local reading order and source offsets" {
+    let f = latech.core.font.Font.bundled()?
+    let (tokens, map) = execute(r"Before $\frac{α}{b}$ after.")?
+    let content = decode(tokens, f, map, Style {})?
+    assert content.math.len() == 1 && content.math[0].range.start == 7
+    let value: view latech.core.math.MathBox = content.math[0].value
+    assert value.pieces.len() == 2 && value.rules.len() == 1
+    assert value.pieces[0].y > value.pieces[1].y
+    assert map.source_slice(value.pieces[0].origin.span) == .Some("α")
+    assert map.source_slice(value.pieces[1].origin.span) == .Some("b")
+    assert content.text.ends_with(" after.")
+}
 
 test "missing label reports the executed reference origin" {
     let f = latech.core.font.Font.bundled()?
     let (tokens, map) = execute(r"a \ref{ missing }")?
-    let content = prose(tokens, f, map)?
+    let content = decode(tokens, f, map, Style {})?
     let labels: Map<str, str> = []
     let .Err(error) = try content.resolve(labels, map) else { assert false; return }
     assert error.span == range(2, 6) && error.message == "undefined label \"missing\""
@@ -89,10 +85,10 @@ test "inline style and literal reference errors retain the originating byte span
         ("q\\textit{́}", "combining mark U+0301 requires a preceding base")
     ] {
         let (tokens, map) = execute(source)?
-        let .Err(error) = try prose(tokens, f, map) else { assert false; return }
+        let .Err(error) = try decode(tokens, f, map, Style {}) else { assert false; return }
         assert error.message == message && error.span.end <= source.len() && error.span.start < error.span.end
     }
     let (tokens, map) = execute("q́")?
-    let content = prose(tokens, f, map)?
+    let content = decode(tokens, f, map, Style {})?
     assert content.text == "q́" && content.sources.len() == 1
 }

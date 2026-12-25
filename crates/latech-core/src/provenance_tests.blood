@@ -150,3 +150,49 @@ test "metadata and checksum replacement never grants write access to ordinary by
     map.protect_binary_source(8)
     assert !map.is_binary_query(8) && !map.is_managed_binary_source(8)
 }
+
+priv fn saved_format() -> latech.core.tex.TexFormat fails { CompileError } {
+    let init = latech.core.tex.TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \catcode35=6 \def\leaf{X}\def\save{\toks0={\leaf}}\save\dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    init.capture_format()?
+}
+
+test "restored token list retains its call site per invocation" {
+    let fmt = saved_format()?
+    let job = fmt.start_job(r"\the\toks0 \the\toks0 {\def\leaf{Y}\the\toks0 }\the\toks0 \end", "job.tex")?
+    let origins: Vec<Origin> = []
+    while job.next()? is .Some(token) {
+        if token.kind is .Character(_, .Letter) { origins.push(token.origin) }
+    }
+    let map = job.source_map()
+    assert map.expansions.len() == 5 && origins.len() == 4
+    let first = map.expansions.get(1) ?? fail NotFound {}
+    assert first.call.expansion == .Some(0) && job.name(first.name) == "leaf"
+    for i in 0..origins.len() {
+        let trace = map.expansions.get(i + 1) ?? fail NotFound {}
+        assert origins[i].expansion == .Some((i + 1).to_u32())
+        assert trace.call == first.call && trace.name == first.name
+        assert (trace.definition == first.definition) == (i != 2)
+        assert (origins[i].span == origins[0].span) == (i != 2)
+    }
+}
+
+test "tail recursion keeps each parent in diagnostics" {
+    let source = r"\def\walk#1{\ifx#1Z\errmessage{stop}\else\expandafter\walk\fi}\walk AABZ"
+    let job = saved_format()?.start_job(source, "job.tex")?
+    let .Err(error) = try job.next() else { fail NotFound {} }
+    let map = job.source_map()
+    let located = map.locate(error.span) ?? fail NotFound {}
+    assert located.1.start == source.rfind(r"\walk")?
+    assert map.expansions.len() == 5
+    let parent: Option<u32> = .None
+    for i in 1..5 {
+        let trace = map.expansions.get(i) ?? fail NotFound {}
+        assert job.name(trace.name) == "walk" && trace.call.expansion == parent
+        parent = .Some(i.to_u32())
+    }
+    let count: u64 = 0
+    for note in error.notes { if note.message == "while expanding macro \"walk\"" { count += 1 } }
+    assert count == 4
+}
