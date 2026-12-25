@@ -52,7 +52,7 @@ priv fn character_code<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
 priv fn scan_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) -> Option<Slot> fails { latech.core.source.CompileError } {
     let at = t.origin
     let key: Slot = match meaning(e, t.kind) {
-        .Register(slot) => slot
+        .Register(slot) | .Primitive(.Parameter(slot)) => slot
         .Primitive(.Character(.Mathcode)) => .MathCode(byte_code(mut e, at)?)
         .Primitive(.Character(.Delcode)) => .DelCode(byte_code(mut e, at)?)
         .Primitive(.Character(.Lccode)) => .LcCode(character_code(mut e, at)?)
@@ -85,6 +85,10 @@ priv fn scan_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: 
 priv fn slot_value<P>(e: TexEngine<P>, key: Slot) -> i64 {
     match key {
         .Dimen(BOX_MAX_DEPTH) if e.native_bootstrap => number(e.state, key, MAX_DIMENSION)
+        .Count(MAG) => number(e.state, key, 1000)
+        .Count(PDF_MAJOR_VERSION) => number(e.state, key, 1)
+        .Count(PDF_MINOR_VERSION) => number(e.state, key, 4)
+        .Count(PDF_DECIMAL_DIGITS) => number(e.state, key, 3)
         .Count(PDF_COMPRESS_LEVEL) => number(e.state, key, 9)
         .CatCode(ch) => category(e, ch).number()
         .MathCode(ch) => number(e.state, key, initial_mathcode(ch))

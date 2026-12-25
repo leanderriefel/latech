@@ -25,6 +25,11 @@ priv struct Page {
     candidate: Option<(u64, i64)> = .None
     node_work: u64 = 0
     shipout_work: u64 = 0
+    frozen_mag: Option<u32> = .None
+    dvi_mag: Option<u32> = .None
+    header: Option<PdfHeader> = .None
+    pk_resolution: Option<u16> = .None
+    digits: Option<u8> = .None
 }
 
 pub struct ShippedPage {
@@ -36,6 +41,10 @@ pub struct ShippedPage {
     pub voffset_sp: i64
     pub origin: latech.core.source.Origin
     pub pdf_stream_compression: PdfStreamCompression
+    pub pdf_page_dimensions_sp: Option<[i64; 2]> = .None
+    pub pdf_origins_sp: [Option<i64>; 2] = [.None; 2]
+    pub magnification: u32 = 1000
+    pub pdf_precision: Option<u8> = .None
     pub items: Vec<ShippedItem> = []
     priv nodes: u64
 }

@@ -73,6 +73,18 @@ priv fn dimension<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at:
 priv fn dimension_unit<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, coefficient_sp: i64, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
     let amount = coefficient_sp
     let unit = required(mut e, at)?
+    let absolute = unit.kind is .Character('t' | 'T', _)
+    if absolute {
+        unread(mut e, unit)
+        if !keyword(mut e, "true")? { fail e.source_map.error(unit.origin, "unsupported dimension unit") }
+        let mag = prepare_magnification(mut e, at)?
+        amount = amount * 1000 / mag.to_i64()
+        if amount > MAX_TEX_INTEGER * UNITY || amount < -MAX_TEX_INTEGER * UNITY {
+            fail e.source_map.error(at, "dimension too large")
+        }
+        unit = required(mut e, at)?
+        if !(unit.kind is .Character(_, _)) { fail e.source_map.error(unit.origin, "expected a physical dimension unit") }
+    }
     if !(unit.kind is .Character(_, _)) {
         let (scale, dim) = numeric_value(mut e, unit)?
         if !dim || amount < -MAX_TEX_INTEGER || amount > MAX_TEX_INTEGER {
@@ -83,8 +95,8 @@ priv fn dimension_unit<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
         let next = expanded(mut e)? ?? fail e.source_map.error(unit.origin, "missing dimension unit")
         let name = std.text.ascii_lower_str(token_text(e, [unit, next], false))
         let (n, d): (i64, i64) = match name {
-            "em" => (e.em, UNITY)
-            "ex" => (e.ex ?? fail e.source_map.error(at, "font has no known x-height for ex units"), UNITY)
+            "em" if !absolute => (e.em, UNITY)
+            "ex" if !absolute => (e.ex ?? fail e.source_map.error(at, "font has no known x-height for ex units"), UNITY)
             "pt" => (1, 1)
             "sp" => (1, UNITY)
             "pc" => (12, 1)
@@ -121,7 +133,7 @@ pub fn TexEngine.set_measurement_font<P>(mut e: TexEngine<P>, em: i64, ex: i64) 
 pub fn TexEngine.named_measurement_width<P>(e: TexEngine<P>, name: str) -> Option<i64> {
     let id = e.names.lookup(name)?
     let slot: Slot = match meaning(e, .Control(id)) {
-        .Register(key) if key is .Dimen(_) | .Skip(_) => key
+        .Register(key) | .Primitive(.Parameter(key)) if key is .Dimen(_) | .Skip(_) => key
         .Primitive(.Page(.Hsize)) => .Dimen(HSIZE)
         .Primitive(.Page(.Vsize)) => .Dimen(VSIZE)
         .Primitive(.Page(.Maxdepth)) => .Dimen(MAX_DEPTH)

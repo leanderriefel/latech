@@ -110,7 +110,7 @@ priv fn emit_output<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, a
         .Close(index) => { let _ = e.streams.open.remove(index) }
         .Write(index, tokens) => {
             let list = expand_deferred(mut e, tokens, at, "unbalanced write command")?
-            let text = token_text(e, list, true)
+            let text = printed_write(e, token_text(e, list, true), at)?
             write_out(mut e, index, text, at)?
         }
     }
@@ -125,4 +125,21 @@ priv fn immediate<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at:
     let .Primitive(.Stream(op)) = meaning(e, t.kind) else { fail e.source_map.error(t.origin, "expected stream operation") }
     let task = scan_output(mut e, op, at)?
     emit_output(mut e, task, at)?
+}
+
+priv fn printed_write<P>(e: TexEngine<P>, text: str, origin: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let newline = number(e.state, .NewLineChar, 0)
+    let out = ""
+    for ch in text.chars() {
+        if ch <= 255 && ch.to_i64() == newline { out.push("\n") }
+        else if ch <= 31 || ch == 127 {
+            out.push("^^")
+            out.push_scalar(ch ^ 64)
+        } else if ch >= 128 && ch <= 255 && (!e.native_bootstrap || e.mode == .ClassicBytes) {
+            out.push("^^")
+            out.push(std.text.fmt_hex_u64(ch.to_u64(), 2))
+        } else { out.push_scalar(ch) }
+        if out.len() >= 16 * 1024 * 1024 { fail e.source_map.error(origin, "write text budget exceeded") }
+    }
+    out
 }

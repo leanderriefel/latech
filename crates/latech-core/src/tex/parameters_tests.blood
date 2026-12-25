@@ -1,0 +1,49 @@
+namespace latech.core.tex
+
+test "INITEX pdftexconfig settings survive a format and are attached at first shipout" {
+    let source = "\\pdfoutput=1\n\\pdfpageheight=11 true in\n\\pdfpagewidth=8.5 true in\n\\pdfminorversion=7\n\\pdfobjcompresslevel=2\n\\pdfcompresslevel=9\n\\pdfdecimaldigits=3\n\\pdfpkresolution=600\n\\pdfhorigin=1 true in\n\\pdfvorigin=1 true in\n\\catcode123=1 \\catcode125=2 \\dump"
+    let init = TexEngine.new_initialization(source)
+    init.set_input_mode(.ClassicBytes)?
+    init.enable_pdftex_compatibility()?
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let stored = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = stored.start_job(r"\shipout\vbox{\hrule width1pt}\pdfdecimaldigits=1 \pdfpkresolution=800 \pdfobjcompresslevel=0 \shipout\hbox{}\end", "job.tex")?
+    job.run_format_initialization()?
+    assert job.fixed_pdf_version() == .Some(.V1_7)
+    assert job.fixed_pdf_object_compression() == 2 && job.fixed_pdf_pk_resolution() == 600
+    for page in job.shipped_pages() {
+        assert page.pdf_page_dimensions_sp == .Some([40258437, 52099153])
+        assert page.pdf_origins_sp == [.Some(4736286), .Some(4736286)]
+        assert page.pdf_precision == .Some(3) && page.magnification == 1000
+        assert page.pdf_stream_compression.level == 9
+    }
+}
+
+test "scope restoration distinguishes absent page dimensions, explicit zero and true physical units" {
+    let e = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \mag=2000 {\pdfpageheight=20truept \pdfhorigin=0pt \shipout\hbox{}}\shipout\hbox{}\end")
+    e.run_format_initialization()?
+    assert e.shipped_pages()[0].pdf_page_dimensions_sp == .Some([0, 10 * UNITY])
+    assert e.shipped_pages()[0].pdf_origins_sp[0] == .Some(0)
+    assert e.shipped_pages()[1].pdf_page_dimensions_sp.is_none()
+    assert e.shipped_pages()[1].pdf_origins_sp[0].is_none()
+    assert e.shipped_pages()[1].magnification == 2000
+    let changed = TexEngine.new_initialization(r"\dimen1=1truept \mag=1200 \dimen2=2truept")
+    assert (try changed.run_format_initialization()) is .Err(err) && err.message.contains("Incompatible magnification")
+}
+
+test "unsupported PDF versions fail before output and the first header fixes the version" {
+    let bad = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \pdfminorversion=3 \shipout\hbox{}")
+    assert (try bad.run_format_initialization()) is .Err(err) && err.message.contains("unsupported \\pdfminorversion")
+    assert bad.shipped_pages().is_empty()
+    let changed = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \pdfminorversion=5 \shipout\hbox{}\pdfminorversion=6 \shipout\hbox{}")
+    assert (try changed.run_format_initialization()) is .Err(err) && err.message.contains("PDF version cannot be changed")
+    assert changed.shipped_pages().len() == 1
+}
+
+test "scoped newlinechar controls write conversion before the normal terminating newline" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode94=7 \immediate\openout0=test.aux \newlinechar`\^^J \immediate\write0{one^^Jtwo}{\newlinechar=33 \immediate\write0{three!four}}\immediate\write0{!^^J}\end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.source_map.generated_files[0].text == "one\ntwo\nthree\nfour\n!\n\n"
+}

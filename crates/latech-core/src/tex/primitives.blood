@@ -214,6 +214,7 @@ priv enum Primitive {
     Everyjob
     Everyeof
     Output
+    Parameter(Slot)
     Pdfoutput
     Pdfcompresslevel
     Extra(latech.core.tex.primitives.Command)
@@ -263,6 +264,17 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "everyjob" => .Everyjob
         "everyeof" => .Everyeof
         "output" => .Output
+        "newlinechar" => .Parameter(.NewLineChar)
+        "mag" => .Parameter(.Count(MAG))
+        "pdfmajorversion" => .Parameter(.Count(PDF_MAJOR_VERSION))
+        "pdfminorversion" => .Parameter(.Count(PDF_MINOR_VERSION))
+        "pdfobjcompresslevel" => .Parameter(.Count(PDF_OBJ_COMPRESS_LEVEL))
+        "pdfdecimaldigits" => .Parameter(.Count(PDF_DECIMAL_DIGITS))
+        "pdfpkresolution" => .Parameter(.Count(PDF_PK_RESOLUTION))
+        "pdfpagewidth" => .Parameter(.Dimen(PDF_PAGE_WIDTH))
+        "pdfpageheight" => .Parameter(.Dimen(PDF_PAGE_HEIGHT))
+        "pdfhorigin" => .Parameter(.Dimen(PDF_H_ORIGIN))
+        "pdfvorigin" => .Parameter(.Dimen(PDF_V_ORIGIN))
         "pdfoutput" => .Pdfoutput
         "pdfcompresslevel" => .Pdfcompresslevel
         "numexpr" => .Extra(.Numexpr)

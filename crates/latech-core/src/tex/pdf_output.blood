@@ -49,6 +49,7 @@ priv fn fix_output<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails 
             fail e.source_map.error(at, "\\pdfoutput can only be changed before anything is written to the output")
         }
     } else { e.output_lock = .Some((selected, at)) }
+    if (selected ?? 1) > 0 { fix_pdf_header(mut e, at)? }
 }
 
 pub fn TexEngine.fixed_output_mode<P>(e: TexEngine<P>) -> Option<(TexOutputMode, latech.core.source.Origin)> {
@@ -74,3 +75,62 @@ pub fn TexEngine.enable_pdftex_compatibility<P>(mut e: TexEngine<P>) fails { lat
 }
 
 pub fn TexEngine.pdftex_compatibility_enabled<P>(e: TexEngine<P>) -> bool { e.pdftex }
+
+@derive(Copy)
+priv struct PdfHeader {
+    version: Option<latech.core.pdf_version.PdfVersion>
+    object_compression: u8
+}
+
+pub fn TexEngine.fixed_pdf_version<P>(e: TexEngine<P>) -> Option<latech.core.pdf_version.PdfVersion> {
+    let header = e.page.header?
+    header.version
+}
+
+pub fn TexEngine.fixed_pdf_object_compression<P>(e: TexEngine<P>) -> u8 {
+    if e.page.header is .Some(header) { header.object_compression } else { 0 }
+}
+
+pub fn TexEngine.fixed_pdf_pk_resolution<P>(e: TexEngine<P>) -> u16 { e.page.pk_resolution ?? 72 }
+
+priv fn fix_pdf_header<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let major = slot_value(e, .Count(PDF_MAJOR_VERSION))
+    let minor = slot_value(e, .Count(PDF_MINOR_VERSION))
+    let version: Option<latech.core.pdf_version.PdfVersion> = if major == 2 && minor == 0 { .Some(.V2_0) }
+        else if major == 1 && minor >= 4 { latech.core.pdf_version.PdfVersion.from_pdf1_minor(minor) }
+        else { .None }
+    let explicit = assigned_number(e.state, .Count(PDF_MAJOR_VERSION)).is_some() ||
+        assigned_number(e.state, .Count(PDF_MINOR_VERSION)).is_some()
+    if e.page.header is .Some(previous) {
+        if (previous.version.is_none() && explicit) || (previous.version.is_some() && previous.version != version) {
+            fail e.source_map.error(at, "PDF version cannot be changed after data is written to the PDF file")
+        }
+        return
+    }
+    let level = slot_value(e, .Count(PDF_OBJ_COMPRESS_LEVEL))
+    if level <= 0 && !explicit {
+        e.page.header = .Some(PdfHeader { version: .None, object_compression: 0 })
+        return
+    }
+    let selected = version ?? fail e.source_map.error(at,
+        "unsupported \\pdfminorversion $minor with \\pdfmajorversion $major. Native output supports PDF 1.4 through 1.7 or 2.0")
+    let object_compression: u8 = if level <= 0 { 0 } else if selected < .V1_5 {
+        let notice = e.source_map.error(at, "\\pdfobjcompresslevel > 0 requires PDF-1.5 or greater. Object streams disabled now.")
+        e.source_map.warnings.push(notice)
+        0
+    } else { std.num.min(level, 3).to_u8() }
+    e.page.header = .Some(PdfHeader { version, object_compression })
+}
+
+priv fn fix_precision<P>(mut e: TexEngine<P>, pdf: bool) {
+    if e.page.pk_resolution.is_some() { return }
+    let dpi = slot_value(e, .Count(PDF_PK_RESOLUTION))
+    if pdf && dpi == 0 {
+        dpi = 72
+        set_number(mut e.state, .Count(PDF_PK_RESOLUTION), dpi, false)
+    }
+    e.page.pk_resolution = .Some(std.num.max(72, std.num.min(8000, dpi)).to_u16())
+    if assigned_number(e.state, .Count(PDF_DECIMAL_DIGITS)) is .Some(n) {
+        e.page.digits = .Some(std.num.max(0, std.num.min(4, n)).to_u8())
+    }
+}

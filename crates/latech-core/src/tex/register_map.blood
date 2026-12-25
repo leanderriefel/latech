@@ -8,6 +8,7 @@ priv enum Slot {
     LcCode(u32)
     UcCode(u32)
     EndLineChar
+    NewLineChar
     EscapeChar
     GlobalDefs
     Font
@@ -42,12 +43,16 @@ priv struct State {
     groups: Vec<Group> = []
 }
 
-priv fn number(state: State, key: Slot, fallback: i64) -> i64 {
+priv fn assigned_number(state: State, key: Slot) -> Option<i64> {
     for i in 0..state.groups.len() {
         let n = state.groups.len() - 1 - i
-        if state.groups[n].saved.numbers.lookup(key) is .Some(v) { return v }
+        if state.groups[n].saved.numbers.lookup(key) is .Some(v) { return .Some(v) }
     }
-    state.base.numbers.lookup(key) ?? fallback
+    state.base.numbers.lookup(key)
+}
+
+priv fn number(state: State, key: Slot, fallback: i64) -> i64 {
+    assigned_number(state, key) ?? fallback
 }
 
 priv fn set_number(mut state: State, key: Slot, value: i64, global: bool) {

@@ -20,6 +20,7 @@ priv fn slot_code(key: Slot) -> u64 {
         .EveryJob => 0x0a000004
         .EveryEof => 0x0a000005
         .Output => 0x0a000006
+        .NewLineChar => 0x0a000007
     }
 }
 
@@ -39,7 +40,7 @@ priv fn read_slot(mut r: FormatReader) -> Slot fails { FormatError } {
         9 if n <= 32767 => .Toks(n)
         10 => match n {
             0 => .EndLineChar, 1 => .EscapeChar, 2 => .GlobalDefs, 3 => .Font
-            4 => .EveryJob, 5 => .EveryEof, 6 => .Output
+            4 => .EveryJob, 5 => .EveryEof, 6 => .Output, 7 => .NewLineChar
             _ => fail bad_format("unknown Blood snapshot parameter")
         }
         _ => fail bad_format("invalid Blood snapshot register")
