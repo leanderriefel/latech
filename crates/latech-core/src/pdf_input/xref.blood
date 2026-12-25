@@ -1,0 +1,474 @@
+namespace latech.core.pdf_input.xref
+
+@derive(Copy)
+priv enum Row {
+    Free
+    Plain { offset: u64, generation: u16 }
+    Packed { stream: u32, index: u64 }
+}
+
+priv struct Section {
+    offset: u64
+    size: u64
+    reference: Option<latech.core.pdf_input.syntax.SourceRef>
+    trailer: latech.core.pdf_input.syntax.Dictionary
+    rows: Map<u32, Row>
+}
+
+priv struct Companion {
+    reference: latech.core.pdf_input.syntax.SourceRef
+    size: u64
+    stream_entry: Option<Row>
+    table_entry: Option<Row> = .None
+}
+
+priv struct Reader {
+    offsets: Set<u64> = []
+    rows: u64 = 0
+}
+
+@derive(Copy)
+pub struct Range { pub start: u64, pub end: u64 }
+
+pub struct Object {
+    pub value: latech.core.pdf_input.syntax.Value
+    pub stream: Option<Range> = .None
+}
+
+@derive(Copy)
+priv struct Member { number: u32, offset: u64 }
+priv struct ObjectStream { data: Vec<u8>, members: Vec<Member> }
+
+pub struct Objects {
+    priv bytes: Vec<u8>
+    priv index: Map<u32, Row> = []
+    priv objects: Map<latech.core.pdf_input.syntax.SourceRef, Object> = []
+    priv streams: Map<u32, ObjectStream> = []
+    priv content: Map<latech.core.pdf_input.syntax.SourceRef, Vec<u8>> = []
+    priv loading: Vec<latech.core.pdf_input.syntax.SourceRef> = []
+}
+
+pub fn object_error(r: latech.core.pdf_input.syntax.SourceRef, reason: str) -> latech.core.pdf_input.Error {
+    latech.core.pdf_input.Error { message: "PDF object ${r.number} ${r.generation}: $reason" }
+}
+
+priv fn error(message: str) -> latech.core.pdf_input.Error { latech.core.pdf_input.Error { message: message.clone() } }
+
+priv fn start_xref(bytes: [u8]) -> u64 fails { latech.core.pdf_input.Error } {
+    let end = bytes.len()
+    while end > 0 && latech.core.pdf_input.syntax.whitespace(bytes[end - 1]) { end -= 1 }
+    if end < 5 || !bytes[end - 5..end].eq("%%EOF") { fail error("missing final PDF %%EOF") }
+    end -= 5
+    let at = end
+    while at >= 9 && !bytes[at - 9..at].eq("startxref") { at -= 1 }
+    if at < 9 { fail error("missing PDF startxref") }
+    let marker = at - 9
+    let s = latech.core.pdf_input.syntax.Syntax { bytes: bytes[..end], offset: marker }
+    if !s.exact_keyword("startxref") { fail s.error("invalid PDF startxref") }
+    let offset = s.unsigned("PDF startxref offset")?
+    if offset >= marker || offset <= 8 { fail s.error("PDF startxref offset out of range") }
+    if !s.at_end() { fail s.error("unexpected data after PDF startxref offset") }
+    offset
+}
+
+priv fn number(value: u64) -> u32 fails { latech.core.pdf_input.Error } {
+    if value == 0 || value > 4294967295 { fail error("PDF object number out of range") }
+    value.to_u32()
+}
+
+priv fn generation(value: u64) -> u16 fails { latech.core.pdf_input.Error } {
+    if value > 65535 { fail error("PDF generation out of range") }
+    value.to_u16()
+}
+
+priv fn integer(d: latech.core.pdf_input.syntax.Dictionary, key: str) -> u64 fails { latech.core.pdf_input.Error } {
+    if d.get(key) is .Some(.Integer(n)) && n >= 0 { return n.to_u64() }
+    fail error("invalid or missing PDF /$key")
+}
+
+priv fn header(mut s: latech.core.pdf_input.syntax.Syntax) -> latech.core.pdf_input.syntax.SourceRef fails { latech.core.pdf_input.Error } {
+    let n = number(s.unsigned("PDF object number")?)?
+    let g = generation(s.unsigned("PDF object generation")?)?
+    if !s.matches_keyword("obj") { fail s.error("expected PDF obj") }
+    latech.core.pdf_input.syntax.SourceRef { number: n, generation: g }
+}
+
+pub fn stream_range(mut s: latech.core.pdf_input.syntax.Syntax, length: u64) -> Range fails { latech.core.pdf_input.Error } {
+    let first = s.offset
+    if first < s.bytes.len() && s.bytes[first] == '\r' { first += 1 }
+    if first >= s.bytes.len() || s.bytes[first] != '\n' { fail s.error("expected an end-of-line after PDF stream") }
+    first += 1
+    if length > s.bytes.len() - first { fail s.error("PDF stream /Length exceeds source bytes") }
+    let end = first + length
+    s.offset = end
+    if s.offset < s.bytes.len() && s.bytes[s.offset] == '\r' { s.offset += 1 }
+    if s.offset < s.bytes.len() && s.bytes[s.offset] == '\n' { s.offset += 1 }
+    if !s.exact_keyword("endstream") { fail s.error("PDF stream /Length does not reach endstream") }
+    Range { start: first, end }
+}
+
+priv fn Reader.charge(mut reader: Reader, first: u64, count: u64, mut b: latech.core.pdf_input.Budget) fails { latech.core.pdf_input.Error } {
+    if count > 262144 - reader.rows || first > 4294967295 || count > 4294967296 - first {
+        fail error("PDF xref subsection range or entry limit exceeded")
+    }
+    b.retain(count * 20)?
+    reader.rows += count
+}
+
+priv fn plain(n: u32, offset: u64, gen: u16, bytes: [u8]) -> Row fails { latech.core.pdf_input.Error } {
+    if offset <= 8 || offset >= bytes.len() || bytes[offset] < '0' || bytes[offset] > '9' {
+        fail error("PDF xref offset out of range or invalid for object $n")
+    }
+    if n == 0 { fail error("PDF object 0 must be free") }
+    .Plain { offset, generation: gen }
+}
+
+priv fn classic(mut reader: Reader, mut s: latech.core.pdf_input.syntax.Syntax, mut rows: Map<u32, Row>, mut b: latech.core.pdf_input.Budget) -> latech.core.pdf_input.syntax.Dictionary fails { latech.core.pdf_input.Error } {
+    while !s.matches_keyword("trailer") {
+        let first = s.unsigned("PDF xref subsection first object number")?
+        let count = s.unsigned("PDF xref subsection entry count")?
+        reader.charge(first, count, mut b)?
+        for i in first..first + count {
+            let n = i.to_u32()
+            let offset = s.unsigned("PDF xref object offset")?
+            let gen = generation(s.unsigned("PDF xref generation")?)?
+            let tag = s.atom()
+            let row = if tag.eq("n") { plain(n, offset, gen, s.bytes)? }
+                else if tag.eq("f") { Row.Free }
+                else { fail s.error("invalid classic PDF xref entry") }
+            if rows.contains(n) { fail error("duplicate PDF xref entry for object $n") }
+            rows.insert(n, row)
+        }
+    }
+    let .Dict(d) = s.value(mut b)? else { fail s.error("expected a PDF trailer dictionary") }
+    d
+}
+
+priv fn xref_size(d: latech.core.pdf_input.syntax.Dictionary, offset: u64) -> u64 fails { latech.core.pdf_input.Error } {
+    if d.get("Size") is .Some(.Integer(n)) && n > 0 && n <= 4294967296 { return n.to_u64() }
+    fail error("invalid PDF xref /Size at byte $offset")
+}
+
+priv fn direct(v: latech.core.pdf_input.syntax.Value) -> Result<latech.core.pdf_input.syntax.Value, latech.core.pdf_input.Error> {
+    if v is .Ref(_) { return .Err(error("PDF xref stream bootstrap fields must be direct")) }
+    .Ok(v.clone())
+}
+
+priv fn read_field(bytes: [u8], mut at: u64, width: u64) -> u64 {
+    let n: u64 = 0
+    for _ in 0..width {
+        n = (n << 8) | bytes[at].to_u64()
+        at += 1
+    }
+    n
+}
+
+priv fn stream_index(mut reader: Reader, mut s: latech.core.pdf_input.syntax.Syntax, mut rows: Map<u32, Row>,
+    mut b: latech.core.pdf_input.Budget) -> (latech.core.pdf_input.syntax.SourceRef, latech.core.pdf_input.syntax.Dictionary) fails { latech.core.pdf_input.Error } {
+    let start = s.offset
+    let reference = header(mut s)?
+    let .Dict(d) = s.value(mut b)? else { fail s.error("expected a PDF xref stream dictionary") }
+    if !d.is_name("Type", "XRef") || !s.matches_keyword("stream") { fail s.error("expected a PDF xref stream") }
+    let size = xref_size(d, start)?
+    let range = stream_range(mut s, integer(d, "Length")?)?
+    if !s.matches_keyword("endobj") { fail s.error("expected PDF endobj after xref stream") }
+    let .Array(widths) = d.field("W") else { fail s.error("invalid PDF xref /W") }
+    if widths.len() != 3 { fail s.error("PDF xref /W needs three column widths") }
+    let w: [u64; 3] = [0, 0, 0]
+    for i in 0..3 {
+        let n = widths[i].integer() ?? -1
+        if n < 0 || n > 8 { fail s.error("PDF xref field widths must be in 0..=8") }
+        w[i] = n.to_u64()
+    }
+    let row_len = w[0] + w[1] + w[2]
+    if row_len == 0 { fail s.error("PDF xref row cannot be empty") }
+    let ranges: Vec<latech.core.pdf_input.syntax.Value> = match d.field("Index") {
+        .Null => [.Integer(0), .Integer(size.to_i64())]
+        .Array(a) if !a.is_empty() && a.len() % 2 == 0 => a.clone()
+        _ => fail s.error("invalid PDF xref /Index")
+    }
+    let sections: Vec<Range> = []
+    let total: u64 = 0
+    let previous: u64 = 0
+    for i in 0..ranges.len() / 2 {
+        let lo = ranges[2 * i].integer() ?? -1
+        let len = ranges[2 * i + 1].integer() ?? -1
+        if lo < 0 || len < 0 { fail error("expected a nonnegative direct PDF integer") }
+        let first = lo.to_u64()
+        let count = len.to_u64()
+        reader.charge(first, count, mut b)?
+        if first + count > size { fail s.error("PDF xref /Index exceeds /Size") }
+        if first < previous { fail s.error("PDF xref /Index ranges overlap or are out of order") }
+        previous = first + count
+        total += count
+        b.retain(16)?
+        sections.push(Range { start: first, end: previous })
+    }
+    let chain = latech.core.pdf_input.filters.filters(d, { value => direct(value) })?
+    let data = latech.core.pdf_input.filters.decode(s.bytes[range.start..range.end], chain, .Some(total * row_len), mut b,
+        { value, mut _budget => direct(value) }) catch { e => fail object_error(reference, e.message) }
+    let at: u64 = 0
+    for section in sections {
+        for i in section.start..section.end {
+            let n = i.to_u32()
+            let kind: u64 = if w[0] == 0 { 1 } else { read_field(data, mut at, w[0]) }
+            let first = read_field(data, mut at, w[1])
+            let second = read_field(data, mut at, w[2])
+            let row: Row = match kind {
+                0 => {
+                    let _ = generation(second)?
+                    .Free
+                }
+                1 => plain(n, first, generation(second)?, s.bytes)?
+                2 if n != 0 => {
+                    let stream = number(first)?
+                    if second >= 65536 { fail error("PDF xref object stream index out of range") }
+                    .Packed { stream, index: second }
+                }
+                _ => fail s.error("unsupported PDF xref entry type $kind")
+            }
+            rows.insert(n, row)
+        }
+    }
+    (reference, d)
+}
+
+priv fn Reader.section(mut reader: Reader, bytes: [u8], offset: u64, mut b: latech.core.pdf_input.Budget) -> Section fails { latech.core.pdf_input.Error } {
+    if reader.offsets.contains(offset) { fail error("cyclic PDF xref sections at byte $offset") }
+    if reader.offsets.len() == 1024 { fail error("PDF xref section limit exceeded at byte $offset") }
+    b.retain(8)?
+    let _ = reader.offsets.insert(offset)
+    let s = latech.core.pdf_input.syntax.Syntax { bytes, offset }
+    let rows: Map<u32, Row> = []
+    let reference: Option<latech.core.pdf_input.syntax.SourceRef> = .None
+    let trailer = if s.exact_keyword("xref") { classic(mut reader, mut s, mut rows, mut b)? }
+    else {
+        let (r, d) = stream_index(mut reader, mut s, mut rows, mut b)?
+        reference = .Some(r)
+        if !(d.field("XRefStm") is .Null) { fail error("PDF /XRefStm requires a classic xref trailer at byte $offset") }
+        d
+    }
+    if !(trailer.field("Encrypt") is .Null) { fail error("encrypted PDF input is unsupported at byte $offset") }
+    let size = xref_size(trailer, offset)?
+    for n in rows.keys_view() {
+        if n.to_u64() >= size { fail error("invalid PDF xref /Size at byte $offset") }
+    }
+    Section { offset, size, reference, trailer, rows }
+}
+
+priv fn Section.pointer(section: Section, name: str, len: u64) -> Option<u64> fails { latech.core.pdf_input.Error } {
+    match section.trailer.field(name) {
+        .Null => .None
+        .Integer(x) => {
+            if x < 9 || x.to_u64() >= len { fail error("invalid PDF xref /$name offset in the section at byte ${section.offset}") }
+            .Some(x.to_u64())
+        }
+        _ => fail error("invalid PDF xref /$name offset in the section at byte ${section.offset}")
+    }
+}
+
+priv fn check_self(r: latech.core.pdf_input.syntax.SourceRef, at: u64, entry: Option<Row>) fails { latech.core.pdf_input.Error } {
+    if entry is .Some(.Plain { offset, generation }) && at == offset && generation == r.generation { return }
+    fail object_error(r, "PDF xref stream at byte $at does not match its own entry")
+}
+
+priv fn append_older(mut index: Map<u32, Row>, rows: Map<u32, Row>) {
+    rows.for_each { n, row => if !index.contains(n) { index.insert(n, row) } }
+}
+
+pub fn Objects.open(bytes: [u8], mut budget: latech.core.pdf_input.Budget) -> (Objects, latech.core.pdf_input.syntax.SourceRef, latech.core.pdf_version.PdfVersion) fails { latech.core.pdf_input.Error } {
+    if bytes.len() < 8 { fail error("missing PDF header") }
+    if bytes.len() == 8 || !(bytes[8] is '\r' | '\n') || !bytes[..5].eq("%PDF-") {
+        fail error("invalid PDF header at byte 0")
+    }
+    let version = latech.core.pdf_version.PdfVersion.parse(bytes[5..8])?
+    let reader = Reader {}
+    let companions: Map<u64, Companion> = []
+    let index: Map<u32, Row> = []
+    let at = start_xref(bytes)?
+    let root: Option<latech.core.pdf_input.syntax.SourceRef> = .None
+    let newer_size: u64 = 4294967296
+    loop {
+        let section = reader.section(bytes, at, mut budget)?
+        let supplement: Map<u32, Row> = []
+        if section.reference is .Some(r) {
+            check_self(r, at, section.rows.lookup(r.number))?
+        } else if section.pointer("XRefStm", bytes.len())? is .Some(offset) {
+            let companion = if companions.lookup(offset) is .Some(saved) { saved } else {
+                let stream = reader.section(bytes, offset, mut budget)?
+                let .Some(r) = stream.reference else {
+                    fail error("expected a PDF xref stream at byte $offset from /XRefStm at byte $at")
+                }
+                budget.retain(56)?
+                let own = stream.rows.lookup(r.number)
+                supplement = stream.rows
+                Companion { reference: r, size: stream.size, stream_entry: own }
+            }
+            if companion.size > section.size {
+                fail error("PDF xref stream /Size at byte $offset exceeds the table /Size at byte $at")
+            }
+            companion.table_entry = section.rows.lookup(companion.reference.number)
+            companions.insert(offset, companion)
+        }
+        if root.is_none() {
+            let .Ref(r) = section.trailer.field("Root") else {
+                fail error("expected a PDF trailer /Root reference at byte $at")
+            }
+            root = .Some(r)
+        }
+        if section.size > newer_size { fail error("PDF xref /Size decreases after the section at byte $at") }
+        newer_size = section.size
+        let prev = section.pointer("Prev", bytes.len())?
+        append_older(mut index, section.rows)
+        append_older(mut index, supplement)
+        let .Some(older) = prev else { break }
+        at = older
+    }
+    for offset in companions.keys_view() {
+        if companions.lookup(offset) is .Some(c) {
+            let entry = if c.table_entry.is_some() { c.table_entry } else { c.stream_entry }
+            check_self(c.reference, offset, entry)?
+        }
+    }
+    let .Some(r) = root else { fail error("missing PDF trailer /Root reference") }
+    (Objects { bytes: bytes.to_vec(), index }, r, version)
+}
+
+pub fn Objects.bytes(objects: Objects, range: Range) -> [u8] {
+    objects.bytes[range.start..range.end]
+}
+
+pub fn Objects.required(mut objects: Objects, r: latech.core.pdf_input.syntax.SourceRef, mut budget: latech.core.pdf_input.Budget) -> Object fails { latech.core.pdf_input.Error } {
+    let .Some(obj) = objects.get(r, mut budget)? else { fail object_error(r, "missing or free PDF object") }
+    obj
+}
+
+pub fn Objects.target(mut objects: Objects, start: latech.core.pdf_input.syntax.SourceRef, mut budget: latech.core.pdf_input.Budget) -> Option<(latech.core.pdf_input.syntax.SourceRef, Object)> fails { latech.core.pdf_input.Error } {
+    let chain: Vec<latech.core.pdf_input.syntax.SourceRef> = []
+    let r = start
+    loop {
+        if chain.len() == 64 || chain.contains(r) { fail object_error(r, "cyclic or over-deep PDF reference chain") }
+        let .Some(obj) = objects.get(r, mut budget)? else { return .None }
+        let .Ref(next) = obj.value else { return .Some((r, obj)) }
+        chain.push(r)
+        r = next
+    }
+}
+
+pub fn Objects.resolve(mut objects: Objects, value: latech.core.pdf_input.syntax.Value, mut budget: latech.core.pdf_input.Budget) -> latech.core.pdf_input.syntax.Value fails { latech.core.pdf_input.Error } {
+    let .Ref(r) = value else { return value.clone() }
+    let .Some((dest, obj)) = objects.target(r, mut budget)? else { return .Null }
+    if obj.stream.is_some() { fail object_error(dest, "unexpected stream in a PDF value") }
+    obj.value
+}
+
+priv fn Objects.get(mut objects: Objects, r: latech.core.pdf_input.syntax.SourceRef, mut budget: latech.core.pdf_input.Budget) -> Option<Object> fails { latech.core.pdf_input.Error } {
+    if objects.objects.lookup(r) is .Some(obj) { return .Some(obj) }
+    let .Some(row) = objects.index.lookup(r.number) else { return .None }
+    if row is .Free { return .None }
+    if row is .Plain { generation, .. } && generation != r.generation { return .None }
+    if row is .Packed { .. } && r.generation != 0 { return .None }
+    if objects.loading.len() == 64 || objects.loading.contains(r) {
+        fail object_error(r, "cyclic or over-deep PDF stream dependency")
+    }
+    objects.loading.push(r)
+    let result = match row {
+        .Plain { offset, .. } => try objects.plain_object(r, offset, mut budget)
+        .Packed { stream, index } => try objects.packed_object(r, stream, index, mut budget)
+        .Free => return .None
+    }
+    objects.loading.truncate(objects.loading.len() - 1)
+    let obj = match result { .Ok(v) => v, .Err(e) => fail object_error(r, e.message) }
+    budget.retain(72)?
+    objects.objects.insert(r, obj.clone())
+    .Some(obj)
+}
+
+priv fn Objects.plain_object(mut objects: Objects, r: latech.core.pdf_input.syntax.SourceRef, offset: u64, mut b: latech.core.pdf_input.Budget) -> Object fails { latech.core.pdf_input.Error } {
+    let s = latech.core.pdf_input.syntax.Syntax { bytes: objects.bytes.view_of(), offset }
+    if header(mut s)? != r { fail s.error("PDF object header does not match its xref entry") }
+    let value = s.value(mut b)?
+    if !s.matches_keyword("stream") {
+        if !s.matches_keyword("endobj") { fail s.error("expected PDF endobj") }
+        return Object { value }
+    }
+    let cursor = s.offset
+    let .Dict(d) = value else { fail error("PDF stream needs a dictionary") }
+    latech.core.pdf_input.filters.check_local(d)?
+    let .Some(length) = d.get("Length") else { fail error("missing PDF stream /Length") }
+    let n = objects.resolve(length, mut b)?.integer() ?? -1
+    if n < 0 { fail error("invalid PDF stream /Length") }
+    let tail = latech.core.pdf_input.syntax.Syntax { bytes: objects.bytes.view_of(), offset: cursor }
+    let range = stream_range(mut tail, n.to_u64())?
+    if !tail.matches_keyword("endobj") { fail tail.error("expected PDF endobj") }
+    Object { value: .Dict(d), stream: .Some(range) }
+}
+
+pub fn Objects.stream_filters(mut objects: Objects, d: latech.core.pdf_input.syntax.Dictionary, mut b: latech.core.pdf_input.Budget) -> Vec<latech.core.pdf_input.filters.Filter> fails { latech.core.pdf_input.Error } {
+    latech.core.pdf_input.filters.filters(d, { value => try objects.resolve(value, mut b) })?
+}
+
+priv fn Objects.decode(mut objects: Objects, range: Range, d: latech.core.pdf_input.syntax.Dictionary, mut b: latech.core.pdf_input.Budget) -> Vec<u8> fails { latech.core.pdf_input.Error } {
+    let chain = objects.stream_filters(d, mut b)?
+    let data = objects.bytes(range).to_vec()
+    if chain.is_empty() { return data }
+    latech.core.pdf_input.filters.decode(data, chain, .None, mut b, { value, mut budget => try objects.resolve(value, mut budget) })?
+}
+
+pub fn Objects.decode_content(mut objects: Objects, r: latech.core.pdf_input.syntax.SourceRef, obj: Object, mut b: latech.core.pdf_input.Budget) -> Vec<u8> fails { latech.core.pdf_input.Error } {
+    if objects.content.lookup(r) is .Some(data) { return data }
+    let .Some(range) = obj.stream else { fail error("expected PDF page content stream") }
+    let .Dict(dict) = obj.value else { fail error("expected a PDF dictionary") }
+    let data = objects.decode(range, dict, mut b)?
+    b.retain(40)?
+    objects.content.insert(r, data.clone())
+    data
+}
+
+priv fn Objects.packed_object(mut objects: Objects, r: latech.core.pdf_input.syntax.SourceRef, stream: u32, index: u64, mut b: latech.core.pdf_input.Budget) -> Object fails { latech.core.pdf_input.Error } {
+    if !objects.streams.contains(stream) {
+        if !(objects.index.lookup(stream) is .Some(.Plain { generation: 0, .. })) {
+            fail error("missing or non-standalone PDF object stream $stream 0")
+        }
+        let packed = objects.object_stream(latech.core.pdf_input.syntax.SourceRef { number: stream }, mut b)?
+        objects.streams.insert(stream, packed)
+    }
+    let .Some(packed) = objects.streams.get_view(stream) else { fail error("missing PDF object stream payload") }
+    if index >= packed.members.len() || packed.members[index].number != r.number {
+        fail error("PDF object stream $stream index $index does not match xref")
+    }
+    let end = if index + 1 == packed.members.len() { packed.data.len() } else { packed.members[index + 1].offset }
+    let s = latech.core.pdf_input.syntax.Syntax { bytes: packed.data[..end], offset: packed.members[index].offset }
+    let value = s.value(mut b)?
+    if !s.at_end() { fail s.error("trailing data in PDF object stream $stream member") }
+    Object { value }
+}
+
+priv fn Objects.object_stream(mut objects: Objects, r: latech.core.pdf_input.syntax.SourceRef, mut b: latech.core.pdf_input.Budget) -> ObjectStream fails { latech.core.pdf_input.Error } {
+    let obj = objects.required(r, mut b)?
+    let .Dict(d) = obj.value else { fail error("expected a PDF dictionary") }
+    if !d.is_name("Type", "ObjStm") { fail object_error(r, "expected /Type /ObjStm") }
+    let .Some(range) = obj.stream else { fail error("missing PDF object stream payload") }
+    let count = integer(d, "N")?
+    let first = integer(d, "First")?
+    if count == 0 || count > 65536 { fail object_error(r, "PDF object stream member count out of range") }
+    let data = objects.decode(range, d, mut b)?
+    if first > data.len() { fail error("PDF object stream /First out of range") }
+    b.retain(count * 20)?
+    let s = latech.core.pdf_input.syntax.Syntax { bytes: data[..first] }
+    let members: Vec<Member> = []
+    let seen: Set<u32> = []
+    let previous: u64 = 0
+    for i in 0..count {
+        let n = number(s.unsigned("PDF object stream object number")?)?
+        let relative = s.unsigned("PDF object stream object offset")?
+        if relative >= data.len() - first { fail error("PDF object stream member offset out of range") }
+        if (i == 0 && relative != 0) || (i > 0 && relative <= previous) || !seen.insert(n) {
+            fail object_error(r, "duplicate PDF object stream number or unordered member offset")
+        }
+        previous = relative
+        members.push(Member { number: n, offset: first + relative })
+    }
+    if !s.at_end() { fail object_error(r, "extra bytes in PDF object stream header") }
+    ObjectStream { data, members }
+}
