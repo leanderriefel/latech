@@ -7,6 +7,7 @@ priv struct Asset { path: str, build: str = "" }
 priv fn asset(path: str) -> Option<Asset> {
     match path {
         "/workbench/" => .Some(Asset { path: "packages/latech-workbench/index.html" }),
+        "/latech-math/demo/" => .Some(Asset { path: "packages/latech-math/demo/index.html" }),
         "/workbench/styles.css" | "/workbench/app.js" | "/workbench/ui/project.js"
         | "/workbench/ui/editor.js" | "/workbench/ui/icons.js" | "/workbench/ui/panels.js"
         | "/workbench/ui/source-bundle.js" | "/workbench/engine/worker.js"

@@ -9,6 +9,7 @@ test "workbench and math adapter routes keep their package paths and MIME types"
         ("/latech-math/dist/adapter.wasm", "packages/latech-math/dist/adapter.wasm"),
         ("/latech-math/dist/index.js", "packages/latech-math/dist/index.js"),
         ("/latech-math/dist/wasm.js", "packages/latech-math/dist/wasm.js"),
+        ("/latech-math/demo/", "packages/latech-math/demo/index.html"),
         ("/latech-math/latech_analysis.wasm", "packages/latech-math/latech_analysis.wasm"),
         ("/dist/fast-math.wasm", "packages/latech-fast-math/dist/fast-math.wasm"),
     ] {
