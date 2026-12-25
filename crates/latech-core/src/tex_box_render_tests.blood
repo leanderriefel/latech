@@ -1,0 +1,39 @@
+namespace latech.core.tex_box_render
+
+test "packed horizontal boxes preserve source bytes, scaled glyphs, glue and empty object positions" {
+    let font = latech.core.font.Font.bundled()?
+    let engine = latech.core.tex.TexEngine.new(r"\font\big=latech-serif at 14pt {\big\hbox{Ag \hbox{B}}}\hbox{}")
+    engine.configure_resident_font(font, 10 * 65536)?
+    let ids: Vec<u64> = []
+    while engine.next()? is .Some(t) {
+        if t.kind is .Control(name) && engine.name(name) == "latech@boxoutput" {
+            ids.push(engine.take_box_output() ?? fail NotFound {})
+        }
+    }
+    assert ids.len() == 2
+    let count: u64 = 0
+    let value = render(ids[0], engine, font, 10.0, mut count)?
+    assert value.text == "Ag ￼B" && value.pieces.len() == 3 && count == 5
+    assert value.pieces[0].size == 1.4 && value.pieces[2].x > value.pieces[1].x
+    assert value.pieces[2].range.start == 6 && value.pieces[2].range.end == 7
+    assert engine.source_map.source_slice(value.pieces[2].origin.span) == .Some("B")
+    let empty = render(ids[1], engine, font, 10.0, mut count)?
+    assert empty.text.len() == 3 && empty.pieces.is_empty() && empty.sources.len() == 1
+    assert count == 5
+}
+
+test "packed vertical lists position rules, kern and nested glyph baselines in em units" {
+    let font = latech.core.font.Font.bundled()?
+    let engine = latech.core.tex.TexEngine.new(r"\vbox{\hrule width12pt height2pt depth1pt\kern 5pt\hbox{A}}")
+    engine.configure_resident_font(font, 10 * 65536)?
+    while engine.next()? is .Some(_) {}
+    let id = engine.take_box_output() ?? fail NotFound {}
+    let count: u64 = 0
+    let value = render(id, engine, font, 10.0, mut count)?
+    assert value.width == 1.2 && value.rules.len() == 1 && value.rules[0].height == 0.3
+    assert value.pieces.len() == 1 && value.pieces[0].y == 0.0 && count == 4
+    assert (value.height - 0.3 - value.rules[0].y).abs() < 0.0001
+    count = 2_000_000
+    let .Err(error) = try render(id, engine, font, 10.0, mut count) else { assert false; return }
+    assert error.message == "native box painting node budget exceeded" && count == 2_000_000
+}

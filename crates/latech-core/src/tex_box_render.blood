@@ -1,0 +1,106 @@
+namespace latech.core.tex_box_render
+
+// The engine has already set glue, including cumulative scaled-point rounding.
+priv const RUNNING: i64 = -1_073_741_824
+priv const OBJECT: u32 = 0xfffc
+
+priv struct Painter {
+    font: view latech.core.font.Font
+    output: latech.core.math.MathBox
+    unit: f64
+    nodes: u64 = 0
+}
+
+priv fn Painter.invisible(mut p: Painter, c: u32, origin: latech.core.source.Origin) {
+    let start = p.output.text.len()
+    p.output.text.push_scalar(c)
+    latech.core.article_parse.push_run(mut p.output.sources, latech.core.source.SourceRun {
+        output: latech.core.source.Span { start, end: p.output.text.len() }, origin, linear: false
+    })
+}
+
+priv fn Painter.units(p: Painter, sp: i64) -> f32 { (sp.to_f64() * p.unit).to_f32() }
+
+priv fn Painter.glyph<P>(mut p: Painter, engine: latech.core.tex.TexEngine<P>, character: u32, font: u16, origin: latech.core.source.Origin, x: i64, y: i64) fails { latech.core.source.CompileError } {
+    if !engine.validate_resident_paint(font, origin)? { return }
+    let .Some(glyph) = p.font.glyph(character) else {
+        let code = std.text.fmt_hex_u64_upper(character.to_u64(), 4)
+        fail engine.source_map.error(origin, "resident font has no glyph for U+$code")
+    }
+    let size = engine.font_size_sp(font) ?? fail engine.source_map.error(origin, "unknown font in native box")
+    let start = p.output.text.len()
+    p.invisible(character, origin)
+    let piece = latech.core.math.MathPiece {
+        glyph_id: glyph.id, origin, range: latech.core.source.Span { start, end: p.output.text.len() }
+        x: p.units(x), y: p.units(y), size: p.units(size)
+    }
+    p.output.pieces.push(move piece)
+}
+
+priv fn Painter.paint<P>(mut p: Painter, engine: latech.core.tex.TexEngine<P>, id: u64, x: i64, y: i64, nesting: u64, mut total: u64) fails { latech.core.source.CompileError } {
+    let value = engine.packed_box(id) ?? fail engine.source_map.error(engine.source_map.main_origin(), "unknown packed TeX box")
+    if nesting >= 64 { fail engine.source_map.error(value.origin, "native box painting nesting limit exceeded") }
+    let vertical = value.vertical
+    let pen = if vertical { y + value.height } else { x }
+    for node in value.nodes {
+        if p.nodes >= 262_144 || total >= 2_000_000 {
+            fail engine.source_map.error(value.origin, "native box painting node budget exceeded")
+        }
+        p.nodes += 1
+        total += 1
+        let origin = node.origin
+        let width = if node.width == RUNNING { value.width } else { node.width }
+        let height = if node.height == RUNNING { value.height } else { node.height }
+        let depth = if node.depth == RUNNING { value.depth } else { node.depth }
+        let left = if vertical { x } else { pen }
+        let baseline = if vertical { pen - height } else { y }
+        match node.kind {
+            .Character { character, font } => {
+                p.glyph(engine, character, font, origin, left, baseline)?
+            }
+            .Rule => {
+                if width > 0 && height + depth > 0 {
+                    let rule = latech.core.math.MathRule { x: p.units(left), y: p.units(baseline - depth),
+                        width: p.units(width), height: p.units(height + depth) }
+                    p.output.rules.push(rule)
+                }
+                p.invisible(OBJECT, origin)
+            }
+            .Box(child) => {
+                p.invisible(OBJECT, origin)
+                let dx = if vertical { node.shift } else { 0 }
+                let dy = if vertical { 0 } else { node.shift }
+                p.paint(engine, child, left + dx, baseline - dy, nesting + 1, mut total)?
+            }
+            .Glue(_, _) | .Kern => {
+                let c = if !vertical && node.kind is .Glue(_, _) { ' ' } else { OBJECT }
+                p.invisible(c, origin)
+                pen += if vertical { -width } else { width }
+                continue
+            }
+            .Penalty(_) | .Mark(_) => { p.invisible(OBJECT, origin); continue }
+            .Deferred(_) => fail engine.source_map.error(origin,
+                "deferred TeX output requires source-profile shipout; native box painting cannot execute it")
+            .Form(_) => fail engine.source_map.error(origin, "pdfTeX object references require the native source PDF backend")
+            .Special(_) => fail engine.source_map.error(origin,
+                "TeX special backend interpretation is not implemented by native box painting")
+        }
+        pen += if vertical { -(height + depth) } else { width }
+    }
+}
+
+/// Render a packed arena entry without executing any deferred shipout operations.
+pub fn render<P>(id: u64, engine: latech.core.tex.TexEngine<P>, font: latech.core.font.Font, base_size_pt: f64, mut node_work: u64)
+    -> latech.core.math.MathBox fails { latech.core.source.CompileError } {
+    let value = engine.packed_box(id) ?? fail engine.source_map.error(engine.source_map.main_origin(), "unknown packed TeX box")
+    if !base_size_pt.is_finite() || base_size_pt <= 0.0 { fail engine.source_map.error(value.origin, "invalid native box font size") }
+    let unit = 1.0 / (65536.0 * base_size_pt)
+    let output = latech.core.math.MathBox.new()
+    output.width = (value.width.to_f64() * unit).to_f32()
+    output.height = (value.height.to_f64() * unit).to_f32()
+    output.depth = (value.depth.to_f64() * unit).to_f32()
+    let painter = Painter { font, output, unit }
+    painter.paint(engine, id, 0, 0, 0, mut node_work)?
+    if painter.output.text.is_empty() { painter.invisible(OBJECT, value.origin) }
+    painter.output
+}
