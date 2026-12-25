@@ -39,6 +39,10 @@ priv fn group(content: str) -> str {
 }
 
 priv fn stop(s: str, end: str) -> bool {
+    if end == "equation" { return s == "\\end" || s == "&" || s == "\\cr" }
+    if end.starts_with("CD") {
+        return s == "@" || s == "&" || s == "\\\\" || s == "\\cr" || s == "\\end" || s == end[2..]
+    }
     if end == "cell" || end == "stack" {
         return s == "\\\\" || s == "\\cr" || (end == "cell" && (s == "&" || s == "\\end")) || (end == "stack" && s == "}")
     }
@@ -58,16 +62,36 @@ priv fn list(mut p: Parser, end: str, depth: u64, font: str, style: u64, denomin
         skip(mut p)
         let token = peek(p).to_owned()
         if token.is_empty() {
-            if end == "" || end == "cell" { break }
+            if end == "" || end == "cell" || end == "equation" { break }
+            if end.starts_with("CD") { fail error(p, "Expected \\\\ or \\cr or \\end") }
             let expected = if end == "stack" { "}" } else { end.clone() }
             fail error(p, "Expected $expected")
         }
         if stop(token, end) {
-            if end != "cell" && end != "stack" { p.at += 1 }
+            if end != "cell" && end != "stack" && end != "equation" && !end.starts_with("CD") { p.at += 1 }
             break
         }
         if token.starts_with("\\") {
             let name: view str = token[1..]
+            if name == "arraystretch" {
+                body.push(finish_run(mut pending))
+                p.at += 1
+                body.push(scripts(mut p, plain("<mn>1</mn>"), depth, font, style)?)
+                continue
+            }
+            if spacing(name) && name != ">" {
+                body.push(finish_run(mut pending))
+                body.push(math_space(name, style))
+                p.at += 1
+                continue
+            }
+            if name == "bmod" {
+                body.push(finish_run(mut pending))
+                p.at += 1
+                body.push(bmod_prefix())
+                body.push(scripts(mut p, plain("<mtext> </mtext>"), depth, font, style)?)
+                continue
+            }
             if name == "not" {
                 slashes.push("̸")
                 p.at += 1
@@ -77,7 +101,7 @@ priv fn list(mut p: Parser, end: str, depth: u64, font: str, style: u64, denomin
                 body.push(finish_run(mut pending))
                 if denominator { fail error(p, "Only one infix fraction is allowed per list") }
                 p.at += 1
-                let thickness = if name == "above" { in_em(read_length(mut p)?, 1) } else { 0.0 }
+                let thickness = if name == "above" { in_em(read_length(mut p, false, true)?, 1) } else { 0.0 }
                 skip(mut p)
                 if script_token(peek(p)) { fail error(p, "Expected a denominator before the script") }
                 let den = list(mut p, end, depth + 1, font, std.num.min(style + 1, 3), true)?
@@ -110,7 +134,12 @@ priv fn list(mut p: Parser, end: str, depth: u64, font: str, style: u64, denomin
                 break
             }
         }
-        let atom = if script_token(token) { plain(EMPTY_ROW.clone()) }
+        let atom = if script_token(token) && slashes != "" {
+                body.push(finish_run(mut pending))
+                for _ in 1..slashes.len()/2 { body.push("<mi mathvariant=\"normal\"≯</mi>") }
+                slashes = ""
+                plain("<mi mathvariant=\"normal\"≯</mi>")
+            } else if script_token(token) { plain(EMPTY_ROW.clone()) }
             else { read_atom(mut p, depth, font, style, true, false)? }
         skip(mut p)
         let next = peek(p).to_owned()
@@ -119,9 +148,15 @@ priv fn list(mut p: Parser, end: str, depth: u64, font: str, style: u64, denomin
         }
         let scripted = script_token(next) || (next.len() > 1 && (lookup(SUBS, next) != "" || lookup(SUPS, next) != ""))
         if slashes != "" && !scripted {
+            body.push(finish_run(mut pending))
             atom.xml = overlay(atom.xml, slashes)
             slashes = ""
         }
+        if atom.xml == "<mi mathvariant=\"normal\"≯</mi>" && !scripted {
+            slashes.push("̸")
+            continue
+        }
+        if token == "\\text" && p.expanded && pending.kind == .Text { body.push(finish_run(mut pending)) }
         if slashes == "" && atom.limits == .None && token != "\\hbox" {
             if add_fragment(mut body, mut pending, atom.xml, p.expanded, token == ".", scripted) {
                 if !scripted { continue }
@@ -140,12 +175,52 @@ priv fn list(mut p: Parser, end: str, depth: u64, font: str, style: u64, denomin
     body
 }
 
-priv fn argument(mut p: Parser, depth: u64, font: str, style: u64, simple: bool = false) -> str fails { ParseError } {
+priv fn argument(mut p: Parser, depth: u64, font: str, style: u64, simple: bool = false, mode: str = "") -> str fails { ParseError } {
     check_depth(p, depth)?
     skip(mut p)
     if peek(p) == "" || peek(p) == "}" || script_token(peek(p)) { fail error(p, "Expected a math argument") }
     if eat(mut p, "\\not") { return "<mi mathvariant=\"normal\"≯</mi>" }
+    let direct = mode == "direct" || mode == "^" || mode == "_"
+    let protected = simple || mode == "protected"
+    if peek(p).starts_with("\\") {
+        let token = peek(p).to_owned()
+        let name: view str = token[1..]
+        if token == "\\relax" && !protected {
+            if mode == "^" || mode == "_" { fail error(p, "Expected group after '$mode'") }
+            fail error(p, "Got group of unknown type: 'internal'")
+        }
+        if direct && lookup(TEXT_GLYPHS, name) != "" { fail error(p, "Expected a grouped argument for $token") }
+        if mode == "protected" && (name == "@binrel" || name == "@char") { fail error(p, "Expected a grouped argument for $token") }
+        let declared = style_number(name)
+        let size = lookup(SIZES, name)
+        if declared != 4 || size != "" {
+            if direct { fail error(p, "Expected a grouped argument for a declaration") }
+            p.at += 1
+            let attr = if declared == 4 { " mathsize=\"$size\"" } else { style_attr(declared) }
+            return "<mstyle$attr></mstyle>"
+        }
+        if protected && (name == "nonumber" || name == "notag") {
+            p.at += 1
+            return EMPTY_ROW.clone()
+        }
+        if !protected && (name == "nonumber" || name == "notag" || name == "enskip" ||
+            name == "negmedspace" || name == "@char" || name == "dotsi") {
+            let control = if name == "dotsi" { "\\@dotsispacing" } else { token }
+            fail error(p, "Got function '$control' with no arguments as argument")
+        }
+        if protected && (name == "dots" || name == "cdots") {
+            p.at += 1
+            return row(dots(mut p, name))
+        }
+        if simple && infix(name) {
+            p.at += 1
+            let pair = if name == "choose" { ("(", ")") } else { ("", "") }
+            return row(fraction(EMPTY_ROW, EMPTY_ROW, pair, 4, name != "over"))
+        }
+    }
+    if protected { p.protected += 1 }
     let a = read_atom(mut p, depth, font, style, false, simple)?
+    if protected { p.protected -= 1 }
     if a.base != "" { a.base } else { a.xml }
 }
 
@@ -155,7 +230,7 @@ priv fn read_atom(mut p: Parser, depth: u64, font: str, style: u64, in_list: boo
     p.at += 1
     if token == "{" {
         let inner = list(mut p, "}", depth + 1, font, style, false)?
-        if p.expanded && inner == "<mo>,</mo>" { return plain(row(SEPARATOR)) }
+        if p.expanded && in_list && inner == "<mo>,</mo>" { return plain(row(SEPARATOR)) }
         return plain(group(inner))
     }
     if token == "\\" { fail ParseError { message: "Expected a control sequence", position: pos } }
@@ -215,8 +290,8 @@ priv fn scripts(mut p: Parser, move atom: Atom, depth: u64, font: str, style: u6
             if s == "_" && sub != "" { fail error(p, "Double subscript") }
             if s != "_" && sup != "" { fail error(p, "Double superscript") }
             p.at += 1
-            if s == "_" { sub = argument(mut p, depth + 1, font, small)? }
-            else if s == "^" { sup = argument(mut p, depth + 1, font, small)? }
+            if s == "_" { sub = argument(mut p, depth + 1, font, small, false, "_")? }
+            else if s == "^" { sup = argument(mut p, depth + 1, font, small, false, "^")? }
             else {
                 let primes = PRIME
                 skip(mut p)
@@ -250,7 +325,9 @@ priv fn scripts(mut p: Parser, move atom: Atom, depth: u64, font: str, style: u6
         } else { break }
     }
     if sub == "" && sup == "" { return atom.xml }
-    let fixed = place == .Fixed || (place == .Movable && style == 0)
+    let both = sub != "" && sup != ""
+    let fixed = (place == .Fixed || (place == .Movable && style == 0)) &&
+        !(both && style != 0 && ((atom.xml.starts_with("<mo>") && atom.xml.ends_with("</mo>")) || atom.base != "" && atom.limits == .Side))
     let tag = if fixed {
         if sup == "" { "munder" } else if sub == "" { "mover" } else { "munderover" }
     } else {

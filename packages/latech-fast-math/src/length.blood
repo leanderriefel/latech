@@ -43,13 +43,13 @@ priv fn length(text: str, pos: u64) -> Length fails { ParseError } {
     Length { value, unit }
 }
 
-priv fn read_length(mut p: Parser) -> Length fails { ParseError } {
+priv fn read_length(mut p: Parser, text_mode: bool = false, size_errors: bool = false) -> Length fails { ParseError } {
     let pos = position(p)
     skip(mut p)
     if eat(mut p, "{") {
-        let text = raw(mut p, "}")?
-        if text == "" { return Length { value: 0.0, unit: "pt" } }
-        return length(text, pos)?
+        if p.tokens[p.at-1].substituted { fail ParseError { message: "Invalid size: '{'", position: p.tokens[p.at-1].pos } }
+        let text = expanded_raw(mut p, "}", text_mode, false) ?? fail error(p, if size_errors { "Expected } after a size" } else { "Expected } after a length" })
+        return braced_size(text, if size_errors { position(p) } else { pos }, size_errors)?
     }
     let literal = ""
     if peek(p) == "-" || peek(p) == "+" {
@@ -108,9 +108,11 @@ priv fn rule(mut p: Parser, style: u64) -> str fails { ParseError } {
     skip(mut p)
     let offset = if eat(mut p, "[") {
         let pos = position(p)
-        in_em(length(raw(mut p, "]")?, pos)?, style)
+        in_em(braced_size(expanded_raw(mut p, "]", false, false)?, pos)?, style)
     } else { 0.0 }
+    let grouped = peek(p) == "{"
     let width = em(in_em(read_length(mut p)?, style))
+    if !grouped && peek(p) == "{" { fail error(p, "Invalid size: '{'") }
     let height = em(in_em(read_length(mut p)?, style))
     let depth = if offset < 0.0 { " depth=\"${em(-offset)}\"" } else { "" }
     let shift = em(offset)
@@ -126,17 +128,101 @@ priv fn gen_delimiter(value: str, left: bool) -> str {
 }
 
 priv fn genfrac(mut p: Parser, depth: u64, font: str, style: u64) -> str fails { ParseError } {
-    let left = gen_delimiter(raw_argument(mut p)?, true)
-    let right = gen_delimiter(raw_argument(mut p)?, false)
-    let size = raw_argument(mut p)?
-    let at = position(p)
-    let number = raw_argument(mut p)?
-    let forced = std.num.parse_u64(number) ?? 4
+    let left = genfrac_fence(mut p, true)?
+    let right = genfrac_fence(mut p, false)?
+    skip(mut p)
+    let grouped = peek(p) == "{"
+    let blank = grouped && p.at + 1 < p.tokens.len() && p.tokens[p.at+1].text == "}"
+    let thickness = read_length(mut p, false, true)?
+    if !grouped && peek(p) == "{" {
+        let _ = raw_argument(mut p)?
+        fail error(p, "Expected }")
+    }
+    let combined = !grouped && !eat(mut p, "\\relax")
+    let forced = genfrac_style(mut p, depth)?
+    if combined && peek(p) == "{" { let _ = raw_argument(mut p)? }
     let small = std.num.min(if forced < 4 { forced } else { style } + 1, 3)
     let a = argument(mut p, depth, font, small, true)?
     let b = argument(mut p, depth, font, small, true)?
-    if size == "" { return fraction(a, b, (left, right), forced, false) }
-    let thickness = length(size, at)?
+    if blank { return fraction(a, b, (left, right), forced, false) }
     let width = in_em(thickness, forced)
     fraction(a, b, (left, right), forced, width <= 0.0, em(width))
+}
+
+priv fn genfrac_fence(mut p: Parser, left: bool) -> str fails { ParseError } {
+    let value = raw_argument(mut p)?.replace("\\relax", "").trim()
+    if value == "\\sqrt" || value == "\\frac" {
+        let end = position(p)
+        fail ParseError { message: "Expected a math argument", position: if end == 0 { 0 } else { end-1 } }
+    }
+    gen_delimiter(value, left)
+}
+
+priv fn genfrac_style(mut p: Parser, depth: u64) -> u64 fails { ParseError } {
+    skip(mut p)
+    let at = position(p)
+    let i = p.at
+    if peek(p) == "{" { i += 1 }
+    let _ = text_argument(mut p, depth + 1, "")?
+    while i < p.at && p.tokens[i].text == "\\relax" {
+        i += 1
+        while i < p.at && space(p.tokens[i].text) { i += 1 }
+    }
+    if i == p.at { return 4 }
+    let first = p.tokens[i].text
+    if digit(first) { return (first.byte(0) - '0').to_u64() }
+    if first.starts_with("\\") && lookup(TEXT_CONTROLS, first[1..]) != "" { return 4 }
+    if first == "{" || first == "~" || first.starts_with("\\") || space(first) {
+        fail ParseError { message: "Expected a textord in \\genfrac style", position: at }
+    }
+    4
+}
+
+priv fn linebreak(mut p: Parser, style: u64) -> str fails { ParseError } {
+    let attr = ""
+    if eat(mut p, "[") {
+        let pos = position(p)
+        let literal = raw(mut p, "]") ?? fail error(p, "Expected ] after a line break size")
+        let size = length(literal, pos) catch {
+            ParseError { message, position } => {
+                if message.starts_with("Invalid length unit") {
+                    let unit = literal.trim()
+                    fail ParseError { message: "Invalid unit: '${unit[unit.len()-2..]}'", position }
+                }
+                fail ParseError { message: "Invalid size: '$literal'", position }
+            }
+        }
+        attr = " height=\"${em(in_em(size, style))}\""
+    }
+    "<mspace linebreak=\"newline\"$attr></mspace>"
+}
+
+
+priv const ZERO_RULE: str = "<mpadded height=\"0em\" voffset=\"0em\"><mspace mathbackground=\"black\" width=\"0em\" height=\"0em\"></mspace></mpadded>"
+
+priv fn spacing(name: str) -> bool {
+    match name {
+        "quad" | "qquad" | "enskip" | ":" | ">" | ";" | "!" | "medspace" | "thickspace" |
+        "thinspace" | "negthinspace" | "negmedspace" | "negthickspace" => true
+        _ => false
+    }
+}
+
+priv fn math_space(name: str, style: u64) -> str {
+    let width: f64 = match name {
+        "quad" => 1.0
+        "qquad" => 2.0
+        "enskip" => 0.5
+        _ => 0.0
+    }
+    if width > 0.0 { return space_markup(in_em(Length { value: width, unit: "em" }, style)) }
+    let mu: f64 = match name {
+        ":" | ">" | "medspace" => 4.0
+        ";" | "thickspace" => 5.0
+        "!" | "negthinspace" => -3.0
+        "negmedspace" => -4.0
+        "negthickspace" => -5.0
+        _ => 3.0
+    }
+    space_markup(in_em(Length { value: mu, unit: "mu" }, style))
 }

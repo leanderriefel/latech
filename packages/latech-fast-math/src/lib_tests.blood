@@ -86,3 +86,56 @@ test "unicode accents, operators and text boxes" {
     assert_body(r"\hphantom{x+y}", "<mpadded height=\"0\" depth=\"0\"><mphantom aria-hidden=\"true\"><mi>x</mi><mo>+</mo><mi>y</mi></mphantom></mpadded>")?
     assert_body(r"\not=", "<mo>≠</mo>")?
 }
+
+test "protected arguments, frozen aliases and conditional expansion" {
+    assert_body(r"\def\f{abc}\frac\f2", "<mfrac><mrow><mi>a</mi><mi>b</mi><mi>c</mi></mrow><mn>2</mn></mfrac>")?
+    assert_body(r"\let\a=\alpha\def\alpha{x}\a", "<mi>α</mi>")?
+    assert_body(r"\def\f#1{\@ifstar{#1}{no}}\f{a}*", "<mi>a</mi>")?
+    assert_body(r"\@ifnextchar x{a}{b}x", "<mi>a</mi><mi>x</mi>")?
+    assert_body(r"\def\f{x}\verb|abc% xyz|", "<mtext mathvariant=\"monospace\">abc% xyz</mtext>")?
+    assert_error(r"\edef\a{\noexpand\b}\def\b{x}\a", r"Undefined control sequence: \b", 17)
+    assert_error(r"\begin{matrix}\def\xx{a}\xx&\xx\end{matrix}", r"Unsupported command \xx", 28)
+}
+
+test "text declarations and scoped spacing" {
+    assert_body(r"\emph{a \emph{b} c}", "<mrow><mtext mathvariant=\"italic\">a</mtext><mtext>&#160;b&#160;</mtext><mtext mathvariant=\"italic\">c</mtext></mrow>")?
+    assert_body(r"\text{a \color{red}b c}", "<mrow><mtext>a&#160;</mtext><mstyle mathcolor=\"red\"><mtext>b&#160;c</mtext></mstyle></mrow>")?
+    assert_body(r"\text{a\hspace{.1667em} b}", "<mrow><mtext>a</mtext><mtext> </mtext><mtext>&#160;b</mtext></mrow>")?
+    assert_error(r"\verb|abc", r"\verb ended by end of line instead of matching delimiter", 0)
+    assert_error(r"\text{a \color{bad!}b}", "Invalid color \"bad!\"", 15)
+}
+
+test "commutative diagrams and direction errors" {
+    let opts = Options { display_mode: true }
+    let xml = render_to_string(r"\begin{CD}A @>{f}>> B\\@VVV @VVV\\C @>>> D\end{CD}", opts)?
+    assert xml.contains("<munderover><mo stretchy=\"true\" minsize=\"3.0em\">→</mo>")
+    assert xml.contains("<mo fence=\"false\" stretchy=\"true\" minsize=\"1.8em\" maxsize=\"1.8em\">↓</mo>")
+    assert xml.ends_with("<mtd><mi>D</mi></mtd></mtr><mtr></mtr></mtable></math>")
+    let invalid = try render_to_string(r"\begin{CD}A @>{f}> B\end{CD}", opts)
+    assert invalid is .Err(e) && e.message == "Missing a > character to complete a CD arrow." && e.position == 20
+    assert_error(r"\begin{CD}A\end{CD}", "{CD} can be used only in display mode.", 0)
+}
+
+test "embedded TeX in sizes and URL comments" {
+    assert_body("\\kern{1%c\nem}x", "<mspace width=\"1em\"></mspace><mi>x</mi>")?
+    assert_body(r"\kern{1\,em}x", "<mtext> </mtext><mi>x</mi>")?
+    assert_error(r"\genfrac{(}{)}{1zz}{0}{a}{b}", "Invalid unit: 'zz'", 19)
+    let opts = Options { trust: true }
+    assert render_to_string(r"\url{a%20b}", opts)?.contains("href=\"a%20b\"")
+    assert render_to_string("\\frac{\\url{a%c\nb}}{2}", opts)?.contains("href=\"ab\"")
+}
+
+test "macro work accounts for discarded arguments" {
+    let source = r"\def\drop#1{}\def\copied#1{\drop{#1}}\def\unit{\copied{"
+    for _ in 0..1000 { source.push("x") }
+    source.push("}}")
+    for _ in 0..64 { source.push(r"\unit") }
+    source.push(r"\copied{")
+    for _ in 0..1233 { source.push("x") }
+    let suffix = "}"
+    for _ in 0..100 { suffix.push(r"\R ") }
+    let result = render_to_string("$source$suffix")?
+    assert result.contains("mathvariant=\"double-struck\"")
+    source.push("x")
+    assert_error("$source$suffix", "Macro work limit exceeded", 2917)
+}

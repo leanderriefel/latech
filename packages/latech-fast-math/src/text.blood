@@ -4,7 +4,8 @@ priv fn text_face(name: str, parent: str) -> str {
     if name == "textnormal" { return "" }
     if name == "texttt" || parent == "monospace" { return "monospace" }
     let bold = name == "textbf" || (name != "textmd" && parent.contains("bold"))
-    let italic = name == "textit" || name == "emph" || (name != "textup" && parent.contains("italic"))
+    let italic = if name == "emph" { !parent.contains("italic") }
+        else { name == "textit" || (name != "textup" && parent.contains("italic")) }
     let sans = name == "textsf" || (name != "textrm" && parent.contains("sans-serif"))
     if sans {
         if bold && italic { return "sans-serif-bold-italic" }
@@ -26,6 +27,7 @@ priv fn is_text(name: str) -> bool {
 priv fn flush_text(mut parts: Vec<str>, mut run: str, face: str) {
     if run.is_empty() { return }
     let text = std.mem.replace(mut run, "")
+    if face != "monospace" && text.contains("--") { text = text.replace("---", "—").replace("--", "–") }
     if face == "" {
         parts.push("<mtext>$text</mtext>")
         return
@@ -45,19 +47,21 @@ priv fn flush_text(mut parts: Vec<str>, mut run: str, face: str) {
     if spaces != "" { parts.push("<mtext>$spaces</mtext>") }
 }
 
-priv fn text_argument(mut p: Parser, depth: u64, face: str) -> str fails { ParseError } {
+priv fn text_argument(mut p: Parser, depth: u64, face: str, rest: bool = false, wrap: bool = true) -> str fails { ParseError } {
     check_depth(p, depth)?
-    skip(mut p)
-    let braced = eat(mut p, "{")
+    if !rest { skip(mut p) }
+    let braced = rest || eat(mut p, "{")
+    let assigned = !rest && braced && p.tokens[p.at-1].assigned
     let parts: Vec<str> = []
     let run = ""
+    let fragment_only = false
     while true {
         if braced && eat(mut p, "}") { break }
         let pos = position(p)
         let s = peek(p).to_owned()
         if s == "" || s == "}" {
             if braced { fail error(p, "Expected }") }
-            fail error(p, "Expected a text argument")
+            fail error(p, "Expected a text group")
         }
         p.at += 1
         if s == "%" {
@@ -73,7 +77,10 @@ priv fn text_argument(mut p: Parser, depth: u64, face: str) -> str fails { Parse
         } else if s == "{" {
             p.at -= 1
             let inner = text_argument(mut p, depth + 1, face)?
-            if face == "" && inner.starts_with("<mtext>") && inner.ends_with("</mtext>") && !inner.contains("><mtext>") {
+            if inner == "<mtext></mtext>" || inner == EMPTY_ROW {
+                flush_text(mut parts, mut run, face)
+                parts.push(EMPTY_ROW.clone())
+            } else if face == "" && inner.starts_with("<mtext>") && inner.ends_with("</mtext>") && !inner.contains("><mtext>") {
                 run.push(inner[7..inner.len() - 8])
             } else {
                 flush_text(mut parts, mut run, face)
@@ -81,7 +88,12 @@ priv fn text_argument(mut p: Parser, depth: u64, face: str) -> str fails { Parse
             }
         } else if s == "$$" || s == "\\(" {
             let close = if s == "$$" { "$$" } else { "\\)" }
-            let body = list(mut p, close, depth + 1, "", 1, false)?
+            let body = list(mut p, close, depth + 1, "", 1, false) catch {
+                ParseError { message, position } => {
+                    if message == "Unexpected }" { fail ParseError { message: "Expected $close", position: position + 1 } }
+                    fail ParseError { message, position }
+                }
+            }
             flush_text(mut parts, mut run, face)
             parts.push("<mstyle scriptlevel=\"0\" displaystyle=\"false\">$body</mstyle>")
         } else if s.starts_with("\\") {
@@ -91,45 +103,95 @@ priv fn text_argument(mut p: Parser, depth: u64, face: str) -> str fails { Parse
             }
             let glyph = lookup(TEXT_CONTROLS, name)
             if name == "relax" || name == "nonumber" || name == "notag" {
-                if !braced { break }
+                if !braced { return EMPTY_ROW.clone() }
                 continue
             }
-            if name == "TextOrMath" || name == "html@mathml" || (is_text(name) && text_face(name, face) == face) {
+            let declaration = lookup(DECLARATIONS, name)
+            let size = lookup(SIZES, name)
+            let style = style_number(name)
+            if declaration != "" || size != "" || style != 4 || name == "color" {
+                flush_text(mut parts, mut run, face)
+                if declaration != "" {
+                    let child = if declaration == "normal" { "" } else { declaration }
+                    if !braced { return EMPTY_ROW.clone() }
+                    parts.push(text_argument(mut p, depth + 1, child, true)?)
+                } else {
+                    let attr = if name == "color" { " mathcolor=\"${read_color(mut p)?}\"" }
+                        else if size != "" { " mathsize=\"$size\"" } else { style_attr(style) }
+                    let body = if braced { text_argument(mut p, depth + 1, face, true, false)? } else { "" }
+                    parts.push("<mstyle$attr>$body</mstyle>")
+                }
+                break
+            }
+            if name == ")" || name == "]" { fail ParseError { message: "Unexpected $s", position: pos } }
+            if name == "message" || name == "errmessage" {
+                let _ = raw_argument(mut p)?
+            } else if name == "char" || name == "@char" {
+                run.push(codepoint(mut p, name == "@char", face, true)?)
+            } else if name == "hbox" {
+                flush_text(mut parts, mut run, face)
+                parts.push(row(text_argument(mut p, depth + 1, face, false, false)?))
+            } else if name == "TextOrMath" || name == "html@mathml" || (is_text(name) && text_face(name, face) == face) {
                 if name == "html@mathml" { let _ = raw_argument(mut p)? }
                 let inner = text_argument(mut p, depth + 1, face)?
                 if name == "TextOrMath" { let _ = raw_argument(mut p)? }
-                if face == "" && inner.starts_with("<mtext>") && inner.ends_with("</mtext>") {
+                if inner == "<mtext></mtext>" {
+                    flush_text(mut parts, mut run, face)
+                    parts.push(EMPTY_ROW.clone())
+                } else if name != "TextOrMath" && face == "" && inner.starts_with("<mtext>") && inner.ends_with("</mtext>") {
                     run.push(inner[7..inner.len()-8])
                 } else {
                     flush_text(mut parts, mut run, face)
                     parts.push(move inner)
                 }
-            } else if glyph != "" && name != "textellipsis" {
+            } else if glyph != "" && name != "textellipsis" && name != "dots" {
                 run.push(glyph)
             } else {
                 flush_text(mut parts, mut run, face)
                 if is_text(name) {
                     let child = text_face(name, face)
                     parts.push(text_argument(mut p, depth + 1, child)?)
-                } else if name == "textellipsis" {
+                } else if name == "textellipsis" || name == "dots" || name == "dotso" || name == "dotsc" || name == "ldots" {
+                    fragment_only = name == "textellipsis"
                     parts.push("<mo>…</mo>")
+                } else if name == "dotsb" || name == "dotsm" {
+                    fail ParseError { message: "Unsupported text command \\@cdots", position: pos }
+                } else if name == "vdots" {
+                    parts.push(text_vdots())
+                } else if name == "boxed" {
+                    let body = flat(mut p, depth + 1, "", 0)?
+                    parts.push("<menclose notation=\"box\"><mstyle scriptlevel=\"0\" displaystyle=\"false\"><mstyle scriptlevel=\"0\" displaystyle=\"true\">$body</mstyle></mstyle></menclose>")
+                    if peek(p) == " " { skip(mut p) }
+                } else if name == "sout" || name == "underline" || name == "smash" ||
+                        name == "phantom" || name == "vphantom" || name == "hphantom" ||
+                        name == "mathllap" || name == "mathclap" || name == "mathrlap" || name == "pmb" {
+                    parts.push(text_padding(mut p, name, depth + 1, face)?)
                 } else if name == "textcolor" {
                     let color = read_color(mut p)?
                     let value = text_argument(mut p, depth + 1, face)?
                     parts.push("<mstyle mathcolor=\"$color\">$value</mstyle>")
                 } else if is_text_box(name) {
-                    parts.push(text_box(mut p, name, depth + 1)?)
+                    parts.push(text_box(mut p, name, depth + 1, face, true)?)
                 } else if name == "\\" {
-                    parts.push("<mspace linebreak=\"newline\"></mspace>")
+                    parts.push(linebreak(mut p, 1)?)
                 } else if name == "," || name == "thinspace" {
                     parts.push("<mtext> </mtext>")
-                } else if name == "quad" || name == "qquad" || name == ";" || name == ":" ||
-                    name == "!" || name == "enspace" || name == "verb" || name == "rule" || name == "kern" ||
-                    name == "hspace" || name == "boxed" || name == "url" || name.starts_with("html") || name == "href" {
+                } else if name == "negthickspace" {
+                    parts.push("<mspace width=\"-0.277em\"></mspace>")
+                } else if name == "url" || name == "href" || name == "htmlClass" || name == "htmlStyle" ||
+                        name == "htmlId" || name == "htmlData" {
+                    parts.push(trusted_command(mut p, name, pos, depth + 1, face, 1, true)?)
+                } else if name == "quad" || name == "qquad" || name == ";" || name == ":" || name == ">" ||
+                    name == "!" || name == "enspace" || name == "verb" || (braced && (name == "rule" || name == "kern")) ||
+                    name == "enskip" || name == "negmedspace" || name == "@hspace" || name == "@hspacer" ||
+                    name == "hspace" {
                     let a = command(mut p, name, pos, depth, "", 1, false)?
                     parts.push(a.xml)
                 } else if lookup(TEXT_GLYPHS, name) != "" {
-                    let arg = text_argument(mut p, depth + 1, face)?
+                    if peek(p) == "" || peek(p) == "}" || (peek(p).starts_with("\\") && lookup(SIZES, peek(p)[1..]) != "") {
+                        fail error(p, "Expected a text argument")
+                    }
+                    let arg = if eat(mut p, " ") { "<mtext>&#160;</mtext>" } else { text_argument(mut p, depth + 1, face)? }
                     let accent = lookup(TEXT_GLYPHS, name)
                     parts.push("<mover accent=\"true\">$arg<mo>$accent</mo></mover>")
                 } else {
@@ -144,7 +206,10 @@ priv fn text_argument(mut p: Parser, depth: u64, face: str) -> str fails { Parse
         } else if s == "…" || s == "ℎ" {
             flush_text(mut parts, mut run, face)
             parts.push(if s == "…" { "<mo>…</mo>" } else { "<mi>h</mi>" })
-        } else if s == "-" && face != "monospace" && eat(mut p, "-") {
+        } else if s == "⋮" {
+            flush_text(mut parts, mut run, face)
+            parts.push(text_vdots())
+        } else if s == "-" && braced && face != "monospace" && eat(mut p, "-") {
             run.push(if eat(mut p, "-") { "—" } else { "–" })
         } else if s == "'" {
             run.push(if eat(mut p, "'") { if face == "monospace" { "''" } else { "”" } } else { "’" })
@@ -152,20 +217,87 @@ priv fn text_argument(mut p: Parser, depth: u64, face: str) -> str fails { Parse
             run.push(if eat(mut p, "\u{60}") { if face == "monospace" { "\u{60}\u{60}" } else { "“" } } else { "‘" })
         } else if s == "<" { run.push("&lt;") }
         else if s == ">" { run.push("&gt;") }
+        else if s.len() > 1 || s.byte(0) == 127 { run.push(text_character(s, pos)?) }
         else { run.push(s) }
         if !braced { break }
     }
     flush_text(mut parts, mut run, face)
-    if parts.is_empty() { return if face == "" { "<mtext></mtext>" } else { EMPTY_ROW.clone() } }
-    text_parts(parts, true)
+    if parts.is_empty() {
+        if !wrap { return "" }
+        if assigned { return EMPTY_ROW.clone() }
+        return if face == "" { "<mtext></mtext>" } else { EMPTY_ROW.clone() }
+    }
+    if parts.len() == 1 && parts[0] == EMPTY_ROW && face == "" && wrap { return "<mtext></mtext>" }
+    text_parts(parts, wrap && !fragment_only)
 }
 
 priv fn verb(mut p: Parser, start: u64) -> str fails { ParseError } {
     let star = eat(mut p, "*")
     let delim = peek(p).to_owned()
-    if delim.is_empty() { fail ParseError { message: "Expected a verb delimiter", position: start } }
+    let error = ParseError { message: "\\verb ended by end of line instead of matching delimiter", position: start }
+    if delim.is_empty() { fail error }
     p.at += 1
-    let mut_text = raw(mut p, delim)?
-    let text = escape(mut_text).replace(" ", if star { "␣" } else { " " })
+    let literal = ""
+    while !eat(mut p, delim) {
+        if peek(p) == "" || peek(p) == "\n" || peek(p) == "\r" { fail error }
+        literal.push(peek(p))
+        p.at += 1
+    }
+    let text = escape(literal).replace(" ", if star { "␣" } else { " " })
     "<mtext mathvariant=\"monospace\">$text</mtext>"
+}
+
+priv fn text_vdots() -> str {
+    lookup(SYMBOLS, "vdots").replace("<mi mathvariant=\"normal\">⋮</mi>", "<mtext>⋮</mtext>")
+}
+
+priv fn text_character(s: str, pos: u64) -> str fails { ParseError } {
+    let point = std.text.scalar_at(s, 0)
+    if point == 127 || point == 0x2028 || point == 0x2029 || combining(s) || (point >= 0xe000 && point <= 0xf8ff) {
+        fail ParseError { message: "Unexpected character ${std.json.encode(s)}", position: pos }
+    }
+    if "∫∬∭∮∯∰∏∐∑⋀⋁⋂⋃⨀⨁⨂⨄⨆".contains(s) {
+        fail ParseError { message: "Can't use function '$s' in text mode", position: pos }
+    }
+    if "ℬℰℱℋℐℒℳℛℭℌℨ≠∉≘≙≚≛≝≞≟⟂‼∌⌜⌝⌞⌟∷∹≔≕⩴⟦⟧⦃⦄↤⦵".contains(s) {
+        fail ParseError { message: "Unsupported text character ${std.json.encode(s)}", position: pos }
+    }
+    match s {
+        "·" => "⋅"
+        "ℂ" => "C"
+        "ℍ" => "H"
+        "ℕ" => "N"
+        "ℙ" => "P"
+        "ℚ" => "Q"
+        "ℝ" => "R"
+        "ℤ" => "Z"
+        _ => s.clone()
+    }
+}
+
+priv fn text_padding(mut p: Parser, name: str, depth: u64, face: str) -> str fails { ParseError } {
+    let size = if name == "smash" && eat(mut p, "[") { raw(mut p, "]")? } else { "tb" }
+    let phantom = name == "phantom" || name == "vphantom" || name == "hphantom"
+    let arg = text_argument(mut p, depth, face, false, !phantom && name != "pmb")?
+    if arg == "<mtext></mtext>" { arg = EMPTY_ROW.clone() }
+    if phantom {
+        let body = "<mphantom>$arg</mphantom>"
+        if name == "phantom" { return body }
+        let attr = if name == "vphantom" { "width=\"0px\"" } else { "height=\"0px\" depth=\"0px\"" }
+        return "<mpadded $attr>$body</mpadded>"
+    }
+    match name {
+        "sout" => "<menclose notation=\"horizontalstrike\">$arg</menclose>"
+        "underline" => "<munder accentunder=\"true\">$arg<mo stretchy=\"true\">‾</mo></munder>"
+        "smash" => {
+            let top = if size.contains("t") { " height=\"0\"" } else { "" }
+            let bottom = if size.contains("b") { " depth=\"0\"" } else { "" }
+            "<mpadded$top$bottom>$arg</mpadded>"
+        }
+        "pmb" => "<mstyle style=\"text-shadow: 0.02em 0.01em 0.04px\">$arg</mstyle>"
+        _ => {
+            let offset = if name == "mathllap" { " lspace=\"-1width\"" } else if name == "mathclap" { " lspace=\"-0.5width\"" } else { "" }
+            "<mpadded$offset width=\"0px\">$arg</mpadded>"
+        }
+    }
 }

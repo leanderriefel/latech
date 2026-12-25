@@ -162,24 +162,31 @@ priv fn unwrap(s: str) -> str {
     s[a..b].clone()
 }
 
-priv fn trusted_command(mut p: Parser, name: str, start: u64, depth: u64, font: str, style: u64) -> str fails { ParseError } {
+priv fn trusted_command(mut p: Parser, name: str, start: u64, depth: u64, font: str, style: u64, text_mode: bool = false) -> str fails { ParseError } {
     let url = name == "url" || name == "href" || name == "includegraphics"
-    skip(mut p)
+    let literal = url && !text_mode && p.protected == 0
+    if literal { spaces(mut p) } else { skip(mut p) }
     let options = if name == "includegraphics" && eat(mut p, "[") { normalize_raw(raw(mut p, "]")?, false) } else { "" }
-    skip(mut p)
+    if literal { spaces(mut p) } else { skip(mut p) }
     if peek(p) == "" || peek(p) == "}" {
+        if url && p.expanded && name == "includegraphics" { fail error(p, "Incomplete macro or argument") }
         if url { fail error(p, "Expected a URL") }
         fail error(p, "Expected a braced group")
     }
-    let raw_value = raw_argument(mut p) catch {
-        ParseError { message, position } => fail ParseError { message: if url { "Expected } after a URL" } else { message.clone() }, position }
-    }
+    let raw_value = if url {
+        let close = if eat(mut p, "{") { "}" } else { "" }
+        expanded_raw(mut p, close, text_mode, literal) ?? fail error(p, "Expected } after a URL")
+    } else { raw_argument(mut p)? }
     let value = normalize_raw(raw_value, url)
     let body = if name == "includegraphics" { graphic(value, options, start, position(p))? }
         else if name == "url" { "" }
+        else if text_mode { text_argument(mut p, depth, font)? }
         else { unwrap(argument(mut p, depth, font, style)?) }
     let context = trust_context(name, value, start)?
     if !trusted(mut p, context)? { return "<mstyle mathcolor=\"#cc0000\"><mtext>\\$name</mtext></mstyle>" }
+    if text_mode && name != "url" && name != "includegraphics" {
+        return if body == "<mtext></mtext>" { EMPTY_ROW.clone() } else { body }
+    }
     let href = escape(value)
     if name == "url" {
         if value == "" { return "<mrow href=\"\"></mrow>" }

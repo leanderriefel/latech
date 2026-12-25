@@ -39,7 +39,9 @@ priv fn read_color(mut p: Parser) -> str fails { ParseError } {
     skip(mut p)
     if peek(p) == "" || peek(p) == "}" { fail error(p, "Expected a braced color") }
     let pos = if peek(p) == "{" && p.at + 1 < p.tokens.len() { p.tokens[p.at+1].pos } else { position(p) }
-    let value = raw_argument(mut p)?
+    let value = if eat(mut p, "{") {
+        expanded_raw(mut p, "}", false, false) ?? fail error(p, "Expected } after a color")
+    } else { raw_argument(mut p)? }
     let hash = value.starts_with("#")
     let letters = !value.is_empty()
     let hex = true
@@ -61,6 +63,15 @@ priv fn label(s: str) -> str {
 }
 
 priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style: u64, simple: bool) -> Atom fails { ParseError } {
+    if name == "\\" { return plain(linebreak(mut p, style)?) }
+    if name == "verb" { return plain(verb(mut p, pos)?) }
+    if name == "bmod" { return plain(row(bmod())) }
+    if name == "plim" || name == "varlimsup" || name == "varliminf" || name == "varinjlim" || name == "varprojlim" {
+        return limit_op(name)
+    }
+    if spacing(name) || (style > 1 && name == ",") {
+        return plain(math_space(name, style))
+    }
     let xml = lookup(SYMBOLS, name)
     if xml != "" { return plain(variant(xml, font)) }
     if operator(name) is .Some(op) { return op.clone() }
@@ -69,7 +80,6 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
     let next = depth + 1
     check_depth(p, depth)?
     if is_text(name) { return plain(text_argument(mut p, next, text_face(name, ""))?) }
-    if name == "verb" { return plain(verb(mut p, pos)?) }
     if is_text_box(name) { return plain(text_box(mut p, name, next)?) }
     match name {
         "bra" | "ket" | "braket" | "Bra" | "Ket" | "Braket" | "Set" | "set" => {
@@ -96,7 +106,33 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
             p.notag = true
             return plain("")
         }
-        "kern" | "mkern" | "mskip" | "hskip" | "hspace" => return plain(space_markup(in_em(read_length(mut p)?, style)))
+        "kern" | "mkern" | "mskip" | "hskip" => return plain(space_markup(in_em(read_length(mut p)?, style)))
+        "hspace" | "@hspace" | "@hspacer" => {
+            skip(mut p)
+            let starred = name == "@hspacer" || (name == "hspace" && eat(mut p, "*"))
+            let prefix = if starred { ZERO_RULE.clone() } else { "" }
+            if name != "hspace" && peek(p) == "" { fail error(p, "Incomplete macro or argument") }
+            if peek(p) != "{" { fail error(p, "Expected a length with a unit") }
+            if p.at + 1 < p.tokens.len() && p.tokens[p.at+1].text == "}" {
+                fail ParseError { message: "Expected a length with a unit", position: pos }
+            }
+            p.at += 1
+            let i = p.at
+            let nesting: u64 = 0
+            while i < p.tokens.len() {
+                if p.tokens[i].text == "{" { nesting += 1 }
+                else if p.tokens[i].text == "}" {
+                    if nesting == 0 { break }
+                    nesting -= 1
+                }
+                i += 1
+            }
+            if i == p.tokens.len() { fail ParseError { message: "Incomplete macro or argument", position: p.end } }
+            p.tokens[i].text = "\\relax"
+            let w = read_length(mut p)?
+            if p.at == i { p.at += 1 }
+            return plain("$prefix${space_markup(in_em(w, style))}")
+        }
         "rule" => return plain(rule(mut p, style)?)
         "genfrac" => return plain(genfrac(mut p, next, font, style)?)
         "frac" | "tfrac" | "dfrac" | "cfrac" | "binom" | "dbinom" | "tbinom" => {
@@ -111,10 +147,10 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
             skip(mut p)
             if eat(mut p, "[") {
                 let index = row(list(mut p, "]", next, font, 3, false)?)
-                let body = argument(mut p, next, font, style)?
+                let body = argument(mut p, next, font, style, true)?
                 return plain("<mroot>$body$index</mroot>")
             }
-            let body = argument(mut p, next, font, style)?
+            let body = argument(mut p, next, font, style, false, "direct")?
             return plain("<msqrt>$body</msqrt>")
         }
         "left" => {
@@ -129,6 +165,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
         "middle" => {
             if p.fences == 0 { fail ParseError { message: "\\middle without preceding \\left", position: pos } }
             let delim = delimit(mut p)?
+            if delim == "∣" { delim = "|" }
             return plain("<mo fence=\"true\" lspace=\"0.05em\" rspace=\"0.05em\">$delim</mo>")
         }
         "limits" | "nolimits" | "displaylimits" => fail ParseError { message: "\\$name requires an operator", position: pos }
@@ -143,6 +180,9 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
         }
         "mathord" | "mathinner" | "mathbin" | "mathrel" | "mathopen" | "mathclose" | "mathpunct" => {
             let body = flat(mut p, next, font, style)?
+            if p.expanded && body == "<mo>,</mo>" && name != "mathord" && name != "mathinner" {
+                return plain(math_class(name, "<mo separator=\"true\">,</mo>"))
+            }
             return plain(math_class(name, body))
         }
         "@binrel" => {
@@ -156,10 +196,16 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
         "dots" | "dotsb" | "dotsm" | "dotsi" | "dotso" | "dotsc" | "dotsx" | "cdots" => return plain(dots(mut p, name))
         "overset" | "underset" | "stackrel" => return plain(stack_markup(mut p, name, next, font, style)?)
         "TextOrMath" | "html@mathml" => {
-            if name == "TextOrMath" { let _ = raw_argument(mut p)? }
+            if name == "TextOrMath" {
+                skip(mut p)
+                if peek(p) == "" { fail error(p, "Incomplete macro or argument") }
+                let _ = raw_argument(mut p)?
+                skip(mut p)
+                if peek(p) == "" { fail error(p, "Incomplete macro or argument") }
+            }
             else { let _ = flat(mut p, next, font, style)? }
             let value = flat(mut p, next, font, style)?
-            if name == "html@mathml" && !single_element(value) { return plain(row(value)) }
+            if name == "html@mathml" && !single_element(value) && !value.ends_with(APPLY) { return plain(row(value)) }
             return plain(move value)
         }
         "message" | "errmessage" => {
@@ -171,29 +217,26 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
         }
         "textcolor" => {
             let color = read_color(mut p)?
-            let body = argument(mut p, next, font, style)?
+            let body = argument(mut p, next, font, style, false, "protected")?
             return plain("<mstyle mathcolor=\"$color\">$body</mstyle>")
         }
         "boxed" => {
-            let body = argument(mut p, next, font, 0)?
+            let body = argument(mut p, next, font, 0, false, "protected")?
             return plain("<menclose notation=\"box\"><mstyle scriptlevel=\"0\" displaystyle=\"true\">$body</mstyle></menclose>")
         }
         "mathchoice" => {
             let choice = ""
+            skip(mut p)
             for i in 0..4 {
-                skip(mut p)
+                if peek(p) == "\\relax" { fail error(p, "Got group of unknown type: 'internal'") }
+                if peek(p) == "" || space(peek(p)) || peek(p) == "\\sqrt" { fail error(p, "Expected a group for \\mathchoice") }
                 let value = if eat(mut p, "{") { list(mut p, "}", next, font, i, false)? }
                     else { argument(mut p, next, font, i)? }
                 if i == style { choice = value }
             }
+            if script_token(peek(p)) && !single_element(choice) { choice = row(choice) }
             return plain(move choice)
         }
-        "quad" => return plain("<mspace width=\"1em\"></mspace>")
-        "qquad" => return plain("<mspace width=\"2em\"></mspace>")
-        ":" | ">" | "medspace" => return plain("<mtext> </mtext>")
-        ";" | "thickspace" => return plain("<mtext>  </mtext>")
-        "!" | "negthinspace" => return plain("<mtext> ⁣</mtext>")
-        "thinspace" => return plain("<mtext> </mtext>")
         _ => ()
     }
     let face = lookup(FONTS, name)
@@ -207,11 +250,13 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
     let accent = lookup(ACCENTS, name)
     let glyph = lookup(TEXT_GLYPHS, name)
     if glyph != "" {
+        if (space(peek(p)) && !letter(name.byte(0))) || peek(p) == "\\sqrt" { fail error(p, "Expected a math argument") }
         let body = argument(mut p, next, font, style)?
+        if body == "<mtext></mtext>" { body = EMPTY_ROW.clone() }
         return plain("<mover accent=\"true\">$body<mo>$glyph</mo></mover>")
     }
     if accent != "" {
-        let body = argument(mut p, next, font, style)?
+        let body = argument(mut p, next, font, style, false, "protected")?
         return plain("<mover accent=\"true\">$body$accent</mover>")
     }
     let fixed = lookup(FIXED_FIELDS, name)
@@ -229,7 +274,8 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
     let mark = lookup(MARKS, name)
     if mark != "" {
         let arg = argument(mut p, next, font, 0, true)?
-        let body = "<mstyle scriptlevel=\"0\" displaystyle=\"true\">$arg</mstyle><mo stretchy=\"true\">$mark</mo>"
+        let content = if arg.ends_with(APPLY) { arg } else { "<mstyle scriptlevel=\"0\" displaystyle=\"true\">$arg</mstyle>" }
+        let body = "$content<mo stretchy=\"true\">$mark</mo>"
         let output = if name.starts_with("over") { "<mover accent=\"true\">$body</mover>" }
             else { "<munder accentunder=\"true\">$body</munder>" }
         return Atom { xml: output, limits: .Fixed, mark }

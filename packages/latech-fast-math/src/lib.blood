@@ -34,6 +34,10 @@ priv const APPLY: str = "<mo lspace=\"0\" rspace=\"0.166667em\">⁡</mo>"
 priv struct Token {
     text: str
     pos: u64
+    frozen: bool = false
+    assigned: bool = false
+    substituted: bool = false
+    sentinel: bool = false
 }
 
 priv struct Parser {
@@ -47,6 +51,7 @@ priv struct Parser {
     notag: bool = false
     callback: bool = false
     expanded: bool = false
+    protected: u64 = 0
     decisions: Vec<u8> = []
     decision: u64 = 0
 }

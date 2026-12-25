@@ -32,7 +32,8 @@ priv fn alignment(code: str) -> str {
 priv fn column_count(mut p: Parser) -> u64 fails { ParseError } {
     skip(mut p)
     let pos = position(p)
-    let n = std.num.parse_u64(raw_argument(mut p)?.trim()) ?? 0
+    let raw = raw_argument(mut p)?.trim()
+    let n = if raw.starts_with("+") { 0 } else { std.num.parse_u64(raw) ?? 0 }
     if n == 0 { fail ParseError { message: "Expected a positive column number", position: pos + 1 } }
     if n > 1000 { fail ParseError { message: "Column number exceeds 1000", position: pos + 1 } }
     n
@@ -158,6 +159,10 @@ priv fn render_cell(cell: Cell, gap: str, raw_gap: bool) -> str {
 priv fn table(mut p: Parser, start: u64, depth: u64, font: str) -> str fails { ParseError } {
     check_depth(p, depth)?
     let name = environment(mut p)?
+    if name == "CD" {
+        if !p.options.display_mode { fail ParseError { message: "{CD} can be used only in display mode.", position: start } }
+        return diagram(mut p, start, depth)?
+    }
     let star = name.ends_with("*")
     let kind = if star { name[..name.len()-1].clone() } else { name.clone() }
     let display = kind == "equation" || kind == "align" || kind == "alignat" || kind == "gather" || kind == "split"
@@ -196,9 +201,12 @@ priv fn table(mut p: Parser, start: u64, depth: u64, font: str) -> str fails { P
     if cases { base = alignment("l") }
     if subarray {
         let pos = position(p)
+        let grouped = peek(p) == "{"
         let code = raw_argument(mut p)?
         if code.len() > 1 { fail ParseError { message: "{subarray} can contain only one column", position: pos } }
-        if code != "l" && code != "c" { fail ParseError { message: "Unknown column alignment: $code", position: pos + 1 } }
+        if code != "" && code != "l" && code != "c" {
+            fail ParseError { message: "Unknown column alignment: $code", position: if grouped { pos + 1 } else { pos } }
+        }
         base = alignment(code)
     }
     let pos = position(p)
@@ -247,7 +255,7 @@ priv fn table(mut p: Parser, start: u64, depth: u64, font: str) -> str fails { P
                 cell = flat(mut p, depth + 1, "", style)?
                 if matrix { cell = "$STRUT<mrow>$cell</mrow>" }
             } else {
-                cell = list(mut p, "cell", depth, cell_font, style, false)?
+                cell = list(mut p, if kind == "equation" { "equation" } else { "cell" }, depth, cell_font, style, false)?
             }
             if aligned {
                 if col % 2 == 0 {
@@ -308,7 +316,8 @@ priv fn substack(mut p: Parser, depth: u64, font: str) -> str fails { ParseError
     let group = eat(mut p, "{")
     let body = ""
     while true {
-        let cell = if group { list(mut p, "stack", depth, font, 2, false)? } else { argument(mut p, depth, font, 2, true)? }
+        let cell = if group { list(mut p, "stack", depth, font, 2, false)? } else if eat(mut p, "\\relax") { "" }
+            else { argument(mut p, depth, font, 2, true)? }
         let done = !group || eat(mut p, "}")
         if !done { p.at += 1 }
         let gap = if done { "" } else { row_gap(mut p)? }

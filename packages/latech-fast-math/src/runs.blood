@@ -66,7 +66,8 @@ priv fn add_fragment(mut body: str, mut r: Run, xml: str, expanded: bool, dot: b
     let next = fragment(xml, expanded, r.decimal)
     let merge = match r.kind {
         .Number => next.kind == .Number || (next.kind == .Punctuation && !script)
-        .Text => next.kind == .Text && next.open == r.open && !script
+        .Text => next.kind == .Text && !script && (next.open == r.open ||
+            (r.open.starts_with("<mtext mathvariant=\"monospace\"") && next.open.starts_with("<mtext mathvariant=\"monospace\"")))
         .Punctuation => next.kind == .Number && !dot
         .Empty => false
     }
@@ -90,8 +91,15 @@ priv fn add_fragment(mut body: str, mut r: Run, xml: str, expanded: bool, dot: b
 priv fn text_parts(parts: Vec<str>, wrap: bool) -> str {
     let body = ""
     let pending = Run {}
-    for part in parts {
-        if !add_fragment(mut body, mut pending, part, false, false, false) { body.push(part) }
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part.starts_with("<mrow>") {
+            body.push(finish_run(mut pending))
+            body.push(part)
+        } else if part == "<mtext> </mtext>" && (pending.open == "<mtext>" ||
+            (i+1 < parts.len() && parts[i+1].starts_with("<mtext>") && parts[i+1] != part)) {
+            let _ = add_fragment(mut body, mut pending, "<mtext>&#160;</mtext>", false, false, false)
+        } else if !add_fragment(mut body, mut pending, part, false, false, false) { body.push(part) }
     }
     body.push(finish_run(mut pending))
     if wrap && parts.len() > 1 && !single_element(body) { row(body) } else { body }

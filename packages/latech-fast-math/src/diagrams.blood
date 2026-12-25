@@ -1,0 +1,90 @@
+namespace latech.fast_math
+
+priv fn diagram_label(mut p: Parser, direction: str, depth: u64) -> str fails { ParseError } {
+    let value = list(mut p, "CD$direction", depth, "", 0, false)?
+    if !eat(mut p, direction) {
+        let end = p.at
+        while end > 0 && space(p.tokens[end - 1].text) { end -= 1 }
+        let pos = if end < p.at && peek(p) != "@" { p.tokens[end].pos } else { position(p) }
+        fail ParseError { message: "Missing a $direction character to complete a CD arrow.", position: pos }
+    }
+    value
+}
+
+priv fn vertical_arrow(s: str) -> str {
+    "<mo fence=\"false\" stretchy=\"true\" minsize=\"1.8em\" maxsize=\"1.8em\">$s</mo>"
+}
+
+priv fn vertical_label(s: str, left: bool) -> str {
+    let offset = if left { " lspace=\"-1width\"" } else { "" }
+    "<mstyle scriptlevel=\"1\" displaystyle=\"false\"><mpadded width=\"0\"$offset voffset=\"0.7em\"><mrow>$s</mrow></mpadded></mstyle>"
+}
+
+priv fn diagram_arrow(mut p: Parser, pos: u64, depth: u64) -> str fails { ParseError } {
+    skip(mut p)
+    let direction = peek(p).to_owned()
+    if direction == "" || !"<>AV=|.".contains(direction) {
+        let at = if stop(direction, "cell") || direction == "" { pos } else { position(p) }
+        fail ParseError { message: "Expected one of \"<>AV=|.\" after @", position: at }
+    }
+    p.at += 1
+    if direction == "=" {
+        return "<mover><mo stretchy=\"true\" minsize=\"3.0em\">=</mo><mpadded width=\"+0.6em\" lspace=\"0.3em\"></mpadded></mover>"
+    }
+    if direction == "|" { return vertical_arrow("∥") }
+    if direction == "." { return "<mi mathvariant=\"normal\"> </mi>" }
+    let first = diagram_label(mut p, direction, depth)?
+    let second = diagram_label(mut p, direction, depth)?
+    if direction == ">" || direction == "<" {
+        let glyph = if direction == ">" { "→" } else { "←" }
+        return "<munderover><mo stretchy=\"true\" minsize=\"3.0em\">$glyph</mo>${label(row(second))}${label(row(first))}</munderover>"
+    }
+    let arrow = vertical_arrow(if direction == "A" { "↑" } else { "↓" })
+    "${vertical_label(first, true)}$arrow${vertical_label(second, false)}"
+}
+
+// Even rows hold objects and horizontal arrows. On intervening rows the
+// vertical arrows occupy the object columns and the spaces between are cells.
+priv fn diagram(mut p: Parser, start: u64, depth: u64) -> str fails { ParseError } {
+    let body = ""
+    let height: u64 = 0
+    let width: u64 = 1
+    while true {
+        skip(mut p)
+        if peek(p) == "\\end" { break }
+        let objects = height % 2 == 0
+        let columns: u64 = 0
+        body.push("<mtr>")
+        while true {
+            let item = list(mut p, "CD", depth, "", 0, false)?
+            let pos = position(p)
+            let connector = eat(mut p, "@")
+            if objects || (columns > 0 && connector) {
+                body.push("<mtd>$item</mtd>")
+                columns += 1
+            }
+            if !connector { break }
+            let arrow = diagram_arrow(mut p, pos, depth)?
+            body.push("<mtd>$arrow</mtd>")
+            columns += 1
+        }
+        if columns > 1000 { fail ParseError { message: "Too many columns in CD row", position: start } }
+        width = std.num.max(width, columns)
+        height += 1
+        body.push("</mtr>")
+        if peek(p) == "\\end" { break }
+        if !eat(mut p, "\\\\") && !eat(mut p, "\\cr") && !eat(mut p, "&") {
+            fail error(p, "Expected \\\\ or \\cr or \\end")
+        }
+    }
+    let close = position(p)
+    p.at += 1
+    let actual = environment(mut p)?
+    if actual != "CD" {
+        fail ParseError { message: "Expected \\end{CD}, got \\end{${short_name(actual)}}", position: close }
+    }
+    let cost = width * (height + 1)
+    if cost > p.slots { fail ParseError { message: "Table layout exceeds 262144 slots", position: start } }
+    p.slots -= cost
+    "<mtable scriptlevel=\"0\" displaystyle=\"true\" rowspacing=\"0.25em\" columnspacing=\"0.5em\">$body<mtr></mtr></mtable>"
+}
