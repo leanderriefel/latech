@@ -94,6 +94,77 @@ pub fn execute_source<P: latech.core.project.InputProvider>(mut engine: latech.c
     let output_mode = engine.fixed_output_mode()
     pages.dvi = output_mode is .Some(lock) && lock.0 == .Dvi
     pages.forms = engine.take_shipped_forms()
+    pages.data = prepare_render_data(pages, engine) catch {
+        error => fail latech.core.project.ProjectError { error, source_map: Box.new(engine.take_source_map()) }
+    }
     pages.settings.final_compression = engine.pdf_stream_compression().level
     SourceExecution { pages, output_mode, map: engine.take_source_map(), diagnostics }
+}
+
+@derive(Copy, Eq, Hash)
+pub struct NeededGlyph {
+    pub character: u32
+    pub expansion: i16
+}
+
+priv struct SourceFace {
+    snapshot: latech.core.tex.TexFontSnapshot
+    needed: Set<NeededGlyph> = []
+    glyphs: Map<u32, u16> = []
+    unicode: Map<u32, u32> = []
+}
+
+pub struct SourceRenderData {
+    priv faces: Vec<SourceFace> = []
+    priv index: Map<u16, u64> = []
+}
+
+pub fn SourceExecution.render_data(job: SourceExecution) -> view SourceRenderData { job.pages.data }
+
+pub fn SourceRenderData.font(data: SourceRenderData, id: u16) -> Option<view latech.core.tex.TexFontSnapshot> {
+    let i = data.index.get_cloned(id)?
+    .Some(data.faces[i].snapshot)
+}
+
+pub fn SourceRenderData.needed(data: SourceRenderData, id: u16) -> Option<[NeededGlyph]> {
+    let i = data.index.get_cloned(id)?
+    .Some(data.faces[i].needed.items_view())
+}
+
+priv fn SourceFace.include<P>(mut face: SourceFace, engine: latech.core.tex.TexEngine<P>, character: u32, expansion: i16) {
+    let key = NeededGlyph { character, expansion }
+    if face.needed.contains(key) { return }
+    face.needed.insert(key)
+    let id = face.snapshot.id
+    if engine.font_glyph_id(id, character) is .Some(glyph) { face.glyphs.insert(character, glyph) }
+    if engine.font_unicode_scalar(id, character) is .Some(scalar) { face.unicode.insert(character, scalar) }
+}
+
+/// Capture the glyph and Unicode identities before the caller reuses the engine.
+/// Only referenced forms contribute font programs and component text.
+pub fn prepare_render_data<P>(pages: SourcePdfPages, engine: latech.core.tex.TexEngine<P>) -> SourceRenderData
+    fails { latech.core.source.CompileError } {
+    let data = SourceRenderData {}
+    if pages.pages().is_empty() { return data }
+    let plan = surfaces(pages.pages(), pages.forms(), 3) catch {
+        e => fail engine.source_map().error(engine.source_map().main_origin(), e.message)
+    }
+    for surface in plan.list {
+        for item in surface_items(surface, pages.pages(), pages.forms()) {
+            if item is .Glyph { font, character, expansion, components, origin, .. } {
+                let index = data.index.get_cloned(font) ?? {
+                    let snapshot = engine.font_snapshot(font) ?? fail engine.source_map().error(origin, "shipout references unknown font ID $font")
+                    let i = data.faces.len()
+                    data.faces.push(SourceFace { snapshot })
+                    data.index.insert(font, i)
+                    i
+                }
+                data.faces[index].include(engine, character, expansion)
+                if components is .Some(parts) {
+                    for part in parts { data.faces[index].include(engine, part.character, 0) }
+                }
+            }
+        }
+    }
+    data
 }

@@ -452,10 +452,12 @@ pub fn font_descriptor(font: latech.core.font.Font, name: str, file_id: u32, cff
     body
 }
 
+priv const EMBEDDED_FONT_OBJECTS: u32 = 6
+
 pub fn Pdf.embed_font(mut doc: Pdf, font: latech.core.font.Font, codes: GlyphCodes) -> u32 fails { Error } {
     if !codes.font_data.eq(font.data()) { fail Error { message: "PDF paint font differs from the document layout font" } }
     let first = doc.next_id()?
-    if first > std.u32.MAX - 6 { fail Error { message: "too many PDF objects" } }
+    if first > std.u32.MAX - EMBEDDED_FONT_OBJECTS { fail Error { message: "too many PDF objects" } }
     if font.outline_format() is .Cff1 {
         latech.pdf.cff.write_font(mut doc, font, codes.entries(), first)?
     } else {

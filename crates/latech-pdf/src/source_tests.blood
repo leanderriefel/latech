@@ -59,3 +59,86 @@ test "output lock rejects mismatched backends at the shipout origin" {
     let native = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=1 \shipout\hbox{}\end")?
     assert (try native.check_backend(dvips)) is .Err(e) && e.message == r"positive \pdfoutput requires the native PDF backend"
 }
+
+test "shipped SFNT glyphs keep source identity, actual advances and exact PDF baselines" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("face.ttf", latech.core.bundled_font.bytes()?)?
+    let text = r"\catcode123=1 \catcode125=2 \font\face=face.ttf at 12pt \face\shipout\hbox{\kern3pt AA\kern2pt B}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(text, "doc.tex", move files)
+    let job = execute_source(mut engine)?
+    let items = job.pages.display_list(0)
+    assert items.len() == 3
+    let .Glyph { font, character, x_sp, baseline_sp, advance_sp, origin, .. } = items[0] else { fail NotFound {} }
+    assert job.map.source_slice(origin.span) == .Some("A")
+    assert character == 'A' && x_sp == 196608 && baseline_sp == job.pages.pages()[0].height_sp
+    let snapshot = job.render_data().font(font) ?? fail NotFound {}
+    assert snapshot.size_sp == 786432 && snapshot.identifier == "face"
+    let needed = job.render_data().needed(font) ?? fail NotFound {}
+    assert needed.len() == 2 && needed[0].expansion == 0
+    let bytes = job.pages.render(.{})?
+    let data = bytes.view_of()
+    verify_xref(data, 11)
+    let doc = pdf.parse_doc(data)?
+    assert pdf.collect_pages_strict(data, mut doc)?.len() == 1
+    assert data.find(0, data.len(), "/Font << /F3 3 0 R >>") < data.len()
+    assert data.find(0, data.len(), "<0001> <0041>\n<0002> <0042>") < data.len()
+    let g = Geometry.for_page(.{}, .None, [0; 3], [.None; 2], [0; 2], 1000, .None)?
+    let y = g.coordinate(g.position(0, baseline_sp)?[1])
+    let prefix = "BT /F3 11.9551681196 Tf 1 0 0 1"
+    let a = data.find(0, data.len(), "$prefix 74.9887962864 $y Tm <0001> Tj ET")
+    let next = g.coordinate(g.position(x_sp + advance_sp, baseline_sp)?[0])
+    let b = data.find(a, data.len(), "$prefix $next $y Tm <0001> Tj ET")
+    let last = g.coordinate(g.position(x_sp + advance_sp * 2 + 131072, baseline_sp)?[0])
+    let c = data.find(b, data.len(), "$prefix $last $y Tm <0002> Tj ET")
+    assert a < b && b < c && c < data.len()
+}
+
+test "a form has its own CFF font resource and the enclosing page only references the form" {
+    let bytes = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/cff/lmroman10-regular.otf")? }
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("face.otf", bytes)?
+    let text = r"\catcode123=1 \catcode125=2 \font\face=face.otf at 10pt \face\setbox0=\hbox{AB}\pdfxform0 \shipout\hbox{\pdfrefxform1}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(text, "doc.tex", move files)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    let job = execute_source(mut engine)?
+    let rendered = job.pages.render(.{})?
+    let data = rendered.view_of()
+    verify_xref(data, 12)
+    let doc = pdf.parse_doc(data)?
+    assert pdf.collect_pages_strict(data, mut doc)?.len() == 1
+    assert data.find(0, data.len(), "/CIDFontType0") < data.len()
+    assert data.find(0, data.len(), "/Resources << /XObject << /Fm11 11 0 R >> >>") < data.len()
+    assert data.find(0, data.len(), "/Resources << /Font << /F3 3 0 R >> >>") < data.len()
+}
+
+test "font-local metric bytes stay unresolved until an explicit visual binding is supplied" {
+    let bytes: Vec<u8> = []
+    let sizes: [u16; 12] = [14, 2, 65, 65, 2, 1, 1, 1, 0, 0, 0, 0]
+    let words: [u32; 8] = [5, 10 << 20, 1 << 24, 0, 1 << 19, 0, 0, 0]
+    for v in sizes { bytes.push_u16_be(v) }
+    for v in words { bytes.push_u32_be(v) }
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", bytes)?
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(r"\catcode123=1 \catcode125=2 \font\test=single \test\shipout\hbox{AA}\end", "doc.tex", move files)
+    let job = execute_source(mut engine)?
+    assert job.pages.display_list(0).len() == 2
+    assert (try job.pages.render(.{})) is .Err(e) && e.message.contains("no explicit PDF font binding") && e.message.contains("single")
+}
+
+test "ligature ownership and horizontal expansion survive separate absolute glyph placements" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("face.ttf", latech.core.bundled_font.bytes()?)?
+    let text = r"\catcode123=1 \catcode125=2 \font\face=face.ttf at 12pt \face\shipout\hbox{AAB}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(text, "doc.tex", move files)
+    let job = execute_source(mut engine)?
+    let .Glyph { font, character, x_sp, baseline_sp, advance_sp, origin, size_sp, .. } = job.pages.display_list(0)[0] else { fail NotFound {} }
+    let parts: Vec<latech.core.tex.ShippedGlyphComponent> = [.{ character: 'A', origin }, .{ character: 'B', origin }]
+    job.pages.shipped[0].items[0] = .Glyph { font, character, x_sp, baseline_sp, size_sp, advance_sp, origin, expansion: 25, components: .Some(parts) }
+    let bytes = job.pages.render(.{})?
+    let data = bytes.view_of()
+    assert data.find(0, data.len(), "/ActualText <FEFF00410042> >> BDC\nBT /F3 11.9551681196 Tf 1.025 0 0 1 ") < data.len()
+    assert data.find(0, data.len(), "/ActualText <FEFF0041> >> BDC") < data.len()
+    job.pages.shipped[0].items[0] = .Glyph { font, character, x_sp, baseline_sp, size_sp, advance_sp, origin, expansion: -1000, components: .None }
+    assert (try job.pages.render(.{})) is .Err(e) && e.message.contains("invalid horizontal font expansion")
+}
