@@ -193,6 +193,7 @@ function storageStatus(saved) {
 
 function storeProject() {
   clearTimeout(storageTimer);
+  storageTimer = undefined;
   const saved = saveProject(project);
   if (saved) {
     unsaved = false;
@@ -209,8 +210,6 @@ function protectEdits(event) {
 }
 
 function saveSoon() {
-  unsaved = true;
-  window.addEventListener("beforeunload", protectEdits);
   clearTimeout(storageTimer);
   byId("storage-status").textContent = "Saving…";
   storageTimer = setTimeout(storeProject, 240);
@@ -256,7 +255,7 @@ function openFile(path, focus) {
     if (!project.tabs.includes(path)) project.tabs.push(path);
     renderActiveFile();
     scheduleAnalysis();
-    storeProject();
+    saveSoon();
   }
   if (focus) editor.focus();
 }
@@ -270,7 +269,7 @@ function closeTab(path) {
   } else {
     renderTabs();
     editor.focus();
-    storeProject();
+    saveSoon();
   }
 }
 
@@ -518,6 +517,8 @@ function renderBuild() {
 function sourceChanged(delay = 0) {
   revision++;
   compilerDiagnostics = [];
+  unsaved = true;
+  window.addEventListener("beforeunload", protectEdits);
   saveSoon();
   scheduleAnalysis(delay);
   renderBuild();
@@ -781,6 +782,7 @@ async function switchProject(id, selected) {
   projectFeedback.textContent = "Opening project…";
   try {
     if (unsaved && !storeProject()) throw new Error("Could not save your edits. Free browser storage before switching projects.");
+    if (storageTimer) storeProject();
     const next = selected ? await readProjectFolder(selected, project.profile, controller.signal) : await openProject(id);
     if (controller.signal.aborted || !projectsDialog.open || !saveProject(next, Boolean(selected))) {
       if (selected) await forgetFolder(next.id, next.figures.size);
@@ -1057,7 +1059,7 @@ document.addEventListener("keydown", event => {
   }
 });
 window.addEventListener("pagehide", event => {
-  if (unsaved) storeProject();
+  if (unsaved || storageTimer) storeProject();
   if (!event.persisted) {
     if (pdf) URL.revokeObjectURL(pdf.url);
     engine?.dispose();
