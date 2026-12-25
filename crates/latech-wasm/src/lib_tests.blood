@@ -51,3 +51,34 @@ test "byte writes require an initialized slice and an in-bounds byte value" {
     assert put_byte(mut data, 0, 256) == 0
     assert data == [0, 255]
 }
+
+test "v1 export capabilities and buffer limits match the public wire contract" {
+    assert abi_version() == 1 && projection_version() == 1 && font_version() == 1
+    assert compile_font_version() == 1 && compile_source_version() == 1
+    assert source_version() == 1 && source_capture_version() == 1 && source_format_version() == 1
+    assert source_biber_version() == 1 && source_code_limits_version() == 1 && source_input_mode_version() == 1
+    assert source_capture_interaction_version() == 1 && source_interaction_version() == 1 && format_upload_version() == 1
+    assert max_input_len() == 1048576 && max_font_bytes() == 16777216
+    assert max_source_input() == 67108864 && max_format_input() == 100663296
+}
+
+test "undersized dispatch leaves caller bytes, prior binary and staged snapshot untouched for retry" {
+    let state = State {}
+    let bytes = saved_fixture()?.format.to_bytes()?
+    let size = bytes.len()
+    let load = "{\"operation\":\"loadSourceFormat\",\"format\":{\"path\":\"init.ltf\",\"offset\":0,\"byteLength\":$size}}"
+    assert prepare_upload(mut state, size.to_u32(), .Job) == 1
+    state.engine.data = move bytes
+    state.binary = [1, 2, 3]
+    let tiny: [u8; 3] = [91, 92, 93]
+    let n = dispatch_into(mut state, load, mut tiny)
+    assert n > 3 && tiny == [91, 92, 93] && state.binary == [1, 2, 3]
+    assert state.engine.upload == .Job && state.engine.data.len() == size
+    assert state.engine.last_format == 0 && state.engine.saved.is_none()
+    let out = Vec.filled<u8>(n.to_u64(), 0)
+    assert dispatch_into(mut state, load, mut out) == n
+    assert state.engine.saved.is_some() && state.engine.last_format == 1
+    assert state.engine.upload == .None && state.binary.is_empty()
+    let wire = latech.json.parse(out, latech.json.Limits {})?
+    assert wire.get("result").get()?.get("id").get()?.as_u64() == .Some(1)
+}

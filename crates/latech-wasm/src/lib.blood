@@ -179,6 +179,12 @@ pub fn max_input_len() -> u32 { MAX_INPUT.to_u32() }
 pub fn dispatch(input: [u8], mut out: [u8]) -> u32 needs { Storage } {
     let handle = instance()
     let state = std.hot.box_take<State>(handle)
+    let required = dispatch_into(mut state, input, mut out)
+    std.hot.box_put(handle, move state)
+    required
+}
+
+priv fn dispatch_into(mut state: State, input: [u8], mut out: [u8]) -> u32 {
     let response = respond(state.engine, input)
     let required = response.json.len().to_u32()
     if required <= out.len() {
@@ -187,7 +193,6 @@ pub fn dispatch(input: [u8], mut out: [u8]) -> u32 needs { Storage } {
         retain_format(mut state.engine, response.retain)
         state.binary = response.binary
     }
-    std.hot.box_put(handle, move state)
     required
 }
 
