@@ -1111,7 +1111,7 @@ impl TexEngine<'_> {
                 paragraph: false,
                 adjusted_marks: false,
                 nodes,
-                word: Vec::new(),
+                word: Default::default(),
                 word_left_boundary: true,
                 language: 0,
                 prevdepth: -65_536_000,

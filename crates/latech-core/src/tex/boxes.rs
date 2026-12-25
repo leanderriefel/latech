@@ -47,7 +47,7 @@ const MAX_BOX_DEPTH: usize = 32;
 // Repacking existing registers can produce deeper trees without nesting scanners.
 // Keep native format graphs at 32 because their decoder recurses through each node.
 pub(super) const MAX_PACKED_BOX_DEPTH: usize = 40;
-const MAX_LIST_NODES: usize = 131_072;
+pub(super) const MAX_LIST_NODES: usize = 131_072;
 pub(super) const MAX_NODE_WORK: usize = 2_000_000;
 const IGNORE_DEPTH: i64 = -1_000 * UNITY;
 
@@ -582,7 +582,7 @@ pub(super) struct Builder {
     pub(super) paragraph: bool,
     pub(super) adjusted_marks: bool,
     pub(super) nodes: Vec<BoxNode>,
-    pub(super) word: Vec<FontGlyph>,
+    pub(super) word: super::text_runs::TextWord,
     pub(super) word_left_boundary: bool,
     pub(super) language: u8,
     pub(super) prevdepth: i64,
@@ -603,7 +603,7 @@ pub(super) fn clear_word_buffer<T>(buffer: &mut Vec<T>) {
 
 #[derive(Clone)]
 pub(super) struct State {
-    shaping: super::fonts::WordScratch,
+    pub(super) shaping: super::fonts::WordScratch,
     pub(super) registers: HashMap<u16, Rc<TexBox>>,
     next: u16,
     pub(super) last_badness: i64,
@@ -616,7 +616,9 @@ pub(super) struct State {
     pub(super) node_work: usize,
     scanner_depth: usize,
     pub(super) closed_insertion: Option<super::insertions::GroupSettings>,
-    sfcodes: HashMap<char, i64>,
+    sfcodes: super::text_runs::SpaceFactors,
+    /// Shared by discretionaries without material.
+    pub(super) empty_nodes: Rc<[BoxNode]>,
 }
 
 impl Default for State {
@@ -634,7 +636,8 @@ impl Default for State {
             node_work: 0,
             scanner_depth: 0,
             closed_insertion: None,
-            sfcodes: HashMap::new(),
+            sfcodes: Default::default(),
+            empty_nodes: Rc::from([]),
         }
     }
 }
@@ -658,7 +661,26 @@ impl State {
             scanner_depth: 0,
             closed_insertion: None,
             sfcodes: self.sfcodes.clone(),
+            empty_nodes: Rc::from([]),
         }
+    }
+
+    /// The active builder and the space factors its text folds.
+    pub(super) fn text_builder(&mut self) -> (&mut Builder, &super::text_runs::SpaceFactors) {
+        let builder = self.active.last_mut().expect("active glyph builder");
+        (builder, &self.sfcodes)
+    }
+
+    /// Charge `count` nodes to the active list, unless one of them would
+    /// exceed a budget and needs a diagnostic.
+    pub(super) fn reserve_nodes(&mut self, count: usize) -> bool {
+        let builder = self.active.last_mut().expect("active glyph builder");
+        let allowed = builder.nodes.len() + count <= MAX_LIST_NODES
+            && self.node_work + count <= MAX_NODE_WORK;
+        if allowed {
+            self.node_work += count;
+        }
+        allowed
     }
 
     pub(super) fn format_boundary_error(&self) -> Option<&'static str> {
@@ -989,7 +1011,7 @@ impl TexEngine<'_> {
         self.boxes
             .active
             .last()
-            .is_some_and(|builder| !builder.word.is_empty())
+            .is_some_and(|builder| !builder.word.characters.is_empty())
     }
     pub(super) fn delete_last_node(
         &mut self,
@@ -1186,36 +1208,28 @@ impl TexEngine<'_> {
     ) -> Result<(), CompileError> {
         let factor = self.sfcode(character);
         let builder = self.boxes.active.last_mut().expect("active glyph builder");
-        if factor != 0 {
-            builder.spacefactor = if factor > 1_000 && builder.spacefactor < 1_000 {
-                1_000
-            } else {
-                factor
-            };
-        }
-        let Some(glyph) = self.box_font_glyph(character, origin)? else {
+        builder.spacefactor = next_space_factor(builder.spacefactor, factor);
+        let Some(font) = self.box_character_font(character, origin)? else {
             return self.flush_box_word_boundary(origin, false);
         };
-        if self
-            .boxes
-            .active
-            .last()
-            .and_then(|builder| builder.word.last())
-            .is_some_and(|previous| previous.font != glyph.font)
-        {
+        let word = &self.boxes.active.last().expect("active glyph builder").word;
+        if !word.characters.is_empty() && word.font != font {
             self.flush_box_word(origin)?;
         }
         let builder = self.boxes.active.last_mut().expect("active glyph builder");
-        if builder.word.len() >= MAX_LIST_NODES {
+        let word = &mut builder.word;
+        if word.characters.len() >= MAX_LIST_NODES {
             return Err(self
                 .source_map
                 .error(origin, "box word glyph budget exceeded"));
         }
-        builder.word.try_reserve(1).map_err(|_| {
+        word.characters.try_reserve(1).map_err(|_| {
             self.source_map
                 .error(origin, "could not allocate box word glyphs")
         })?;
-        builder.word.push(glyph);
+        word.font = font;
+        word.characters
+            .push(super::text_runs::TextChar { character, origin });
         Ok(())
     }
 
@@ -1232,7 +1246,7 @@ impl TexEngine<'_> {
         };
         let left_boundary = builder.word_left_boundary;
         builder.word_left_boundary = true;
-        if builder.word.is_empty() {
+        if builder.word.characters.is_empty() {
             return Ok(());
         }
         let word = std::mem::take(&mut builder.word);
@@ -1243,24 +1257,18 @@ impl TexEngine<'_> {
     #[inline(never)]
     fn finish_box_word(
         &mut self,
-        mut word: Vec<FontGlyph>,
+        mut word: super::text_runs::TextWord,
         origin: Origin,
         left_boundary: bool,
         right_boundary: bool,
     ) -> Result<(), CompileError> {
-        let mut scratch = std::mem::take(&mut self.boxes.shaping);
-        self.box_shape_word(&mut word, &mut scratch, left_boundary, right_boundary)?;
-        clear_word_buffer(&mut word);
+        self.append_shaped_word(&word, origin, left_boundary, right_boundary)?;
+        clear_word_buffer(&mut word.characters);
         self.boxes
             .active
             .last_mut()
             .expect("active glyph builder")
             .word = word;
-        for node in scratch.output.drain(..) {
-            self.append_box_node_raw(node, origin)?;
-        }
-        scratch.clear();
-        self.boxes.shaping = scratch;
         Ok(())
     }
 
@@ -1349,14 +1357,13 @@ impl TexEngine<'_> {
     pub(super) fn sfcode(&self, character: char) -> i64 {
         self.boxes
             .sfcodes
-            .get(&character)
-            .copied()
+            .get(character)
             .unwrap_or_else(|| default_sfcode(character, self.runtime.native_bootstrap))
     }
 
     pub(super) fn restore_sfcode(&mut self, character: char, value: i64) {
         if value == default_sfcode(character, self.runtime.native_bootstrap) {
-            self.boxes.sfcodes.remove(&character);
+            self.boxes.sfcodes.remove(character);
         } else {
             self.boxes.sfcodes.insert(character, value);
         }
@@ -2265,7 +2272,7 @@ impl TexEngine<'_> {
                 paragraph: false,
                 adjusted_marks: false,
                 nodes,
-                word: Vec::new(),
+                word: Default::default(),
                 word_left_boundary: true,
                 language: 0,
                 prevdepth: IGNORE_DEPTH,
@@ -2312,7 +2319,7 @@ impl TexEngine<'_> {
                 paragraph: false,
                 adjusted_marks: false,
                 nodes: Vec::new(),
-                word: Vec::new(),
+                word: Default::default(),
                 word_left_boundary: true,
                 language: 0,
                 prevdepth: IGNORE_DEPTH,
@@ -2395,7 +2402,7 @@ impl TexEngine<'_> {
                 paragraph: false,
                 adjusted_marks,
                 nodes: Vec::new(),
-                word: Vec::new(),
+                word: Default::default(),
                 word_left_boundary: true,
                 language: 0,
                 prevdepth: IGNORE_DEPTH,
@@ -2437,6 +2444,7 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<Origin, CompileError> {
         loop {
+            self.run_text()?;
             let token = self
                 .next()?
                 .ok_or_else(|| self.source_map.error(origin, "unclosed box body"))?;
@@ -2532,7 +2540,7 @@ impl TexEngine<'_> {
             paragraph: false,
             adjusted_marks: false,
             nodes: Vec::new(),
-            word: Vec::new(),
+            word: Default::default(),
             word_left_boundary: true,
             language: 0,
             prevdepth: IGNORE_DEPTH,
@@ -3526,7 +3534,7 @@ impl TexEngine<'_> {
     }
 }
 
-fn default_sfcode(character: char, native_bootstrap: bool) -> i64 {
+pub(super) fn default_sfcode(character: char, native_bootstrap: bool) -> i64 {
     match character {
         'A'..='Z' => 999,
         // INITEX initializes every other byte to 1000. Punctuation spacing
@@ -3538,6 +3546,18 @@ fn default_sfcode(character: char, native_bootstrap: bool) -> i64 {
         ',' => 1_250,
         ')' | ']' | '\'' => 0,
         _ => 1_000,
+    }
+}
+
+/// WEB `adjust_space_factor`.
+#[inline]
+pub(super) fn next_space_factor(current: i64, factor: i64) -> i64 {
+    if factor == 0 {
+        current
+    } else if factor > 1_000 && current < 1_000 {
+        1_000
+    } else {
+        factor
     }
 }
 
@@ -4773,7 +4793,7 @@ pub(super) mod format {
             }
             if !(10..=MAX_REGISTER + 1).contains(&self.next)
                 || self.registers.len() > usize::from(MAX_REGISTER) + 1
-                || self.sfcodes.len() > MAX_SFCODES
+                || self.sfcodes.codes().len() > MAX_SFCODES
             {
                 return Err("native format contains invalid box register state".into());
             }
@@ -4796,9 +4816,9 @@ pub(super) mod format {
             }
             let mut sfcodes = Vec::new();
             sfcodes
-                .try_reserve_exact(self.sfcodes.len())
+                .try_reserve_exact(self.sfcodes.codes().len())
                 .map_err(|_| "could not allocate sorted format spacefactor codes")?;
-            sfcodes.extend(self.sfcodes.iter());
+            sfcodes.extend(self.sfcodes.codes().iter());
             sfcodes.sort_unstable_by_key(|&(character, _)| *character);
             encoder.usize(sfcodes.len())?;
             for (&character, &value) in sfcodes {
@@ -4876,7 +4896,8 @@ pub(super) mod format {
                 node_work: 0,
                 scanner_depth: 0,
                 closed_insertion: None,
-                sfcodes,
+                sfcodes: sfcodes.into(),
+                empty_nodes: Rc::from([]),
             })
         }
     }

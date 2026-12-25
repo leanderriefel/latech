@@ -202,6 +202,7 @@ pub(super) struct State {
     resident: Option<usize>,
     pub(super) initialized: bool,
     output: VecDeque<(u16, bool)>,
+    pub(super) shapes: super::text_runs::ShapeCache,
 }
 impl Default for State {
     fn default() -> Self {
@@ -229,6 +230,7 @@ impl Default for State {
             resident: None,
             initialized: false,
             output: VecDeque::new(),
+            shapes: Default::default(),
         }
     }
 }
@@ -497,6 +499,7 @@ impl State {
             resident,
             initialized,
             output: VecDeque::new(),
+            shapes: Default::default(),
         })
     }
 
@@ -521,6 +524,7 @@ impl State {
             resident: self.resident,
             initialized: self.initialized,
             output: VecDeque::new(),
+            shapes: Default::default(),
         }
     }
 
@@ -1543,6 +1547,22 @@ impl TexEngine<'_> {
             .copied()
             .unwrap_or(0)
     }
+    /// The font that typesets `character`, after reporting a missing one.
+    pub(super) fn box_character_font(
+        &mut self,
+        character: char,
+        origin: Origin,
+    ) -> Result<Option<u16>, CompileError> {
+        let id = self.fonts.current;
+        if let Some(metrics) = self.fonts.text_metrics(id)
+            && u8::try_from(character as u32).is_ok_and(|code| metrics.has_glyph(code))
+        {
+            return Ok(Some(id));
+        }
+        Ok(self
+            .box_font_glyph(character, origin)?
+            .map(|glyph| glyph.font))
+    }
     pub(super) fn box_font_glyph(
         &mut self,
         character: char,
@@ -1842,6 +1862,7 @@ impl Slot {
 #[derive(Default)]
 pub(super) struct WordScratch {
     pending: Vec<Slot>,
+    pub(super) glyphs: Vec<FontGlyph>,
     pub(super) output: Vec<super::boxes::BoxNode>,
 }
 
@@ -1855,7 +1876,16 @@ impl WordScratch {
     pub(super) fn clear(&mut self) {
         use super::boxes::clear_word_buffer;
         clear_word_buffer(&mut self.pending);
+        clear_word_buffer(&mut self.glyphs);
         clear_word_buffer(&mut self.output);
+    }
+}
+
+impl State {
+    /// Metrics of a font whose characters are TFM codes.
+    #[inline]
+    pub(super) fn text_metrics(&self, font: u16) -> Option<&ScaledTfm> {
+        self.fonts[usize::from(font)].scaled.as_deref()
     }
 }
 
@@ -1872,7 +1902,9 @@ impl TexEngine<'_> {
         let Some(first) = word.first() else {
             return Ok(());
         };
-        let WordScratch { pending, output } = scratch;
+        let WordScratch {
+            pending, output, ..
+        } = scratch;
         let font = &self.fonts.fonts[usize::from(first.font)];
         let automatic_disc = self.in_source_paragraph();
         let hyphen = u8::try_from(font.hyphenchar).ok().map(char::from);

@@ -209,7 +209,7 @@ impl TexEngine<'_> {
             return Ok(());
         }
         let value = self.source_language(i64::from(language));
-        if !builder.word.is_empty() {
+        if !builder.word.characters.is_empty() {
             self.flush_box_word(origin)?;
         }
         // Avoid resetting an empty word's pending noboundary state: WEB emits
@@ -534,7 +534,7 @@ impl TexEngine<'_> {
             paragraph: true,
             adjusted_marks: false,
             nodes: Vec::new(),
-            word: Vec::new(),
+            word: Default::default(),
             word_left_boundary: true,
             language: language.language,
             prevdepth: IGNORE_DEPTH,
@@ -866,7 +866,7 @@ impl TexEngine<'_> {
             paragraph: true,
             adjusted_marks: false,
             nodes: Vec::new(),
-            word: Vec::new(),
+            word: Default::default(),
             word_left_boundary: true,
             language: language.language,
             prevdepth: IGNORE_DEPTH,
@@ -1355,7 +1355,7 @@ impl TexEngine<'_> {
                     paragraph: true,
                     adjusted_marks: true,
                     nodes: content,
-                    word: Vec::new(),
+                    word: Default::default(),
                     word_left_boundary: true,
                     language: 0,
                     prevdepth: IGNORE_DEPTH,
