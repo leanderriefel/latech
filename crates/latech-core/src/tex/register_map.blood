@@ -3,6 +3,10 @@ namespace latech.core.tex
 @derive(Copy, Eq, Hash)
 priv enum Slot {
     CatCode(u32)
+    MathCode(u32)
+    DelCode(u32)
+    LcCode(u32)
+    UcCode(u32)
     EndLineChar
     EscapeChar
     GlobalDefs

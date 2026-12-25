@@ -78,6 +78,8 @@ priv fn dimension<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at:
         let next = expanded(mut e)? ?? fail e.source_map.error(unit.origin, "missing dimension unit")
         let name = std.text.ascii_lower_str(token_text(e, [unit, next], false))
         let (n, d): (i64, i64) = match name {
+            "em" => (e.em, UNITY)
+            "ex" => (e.ex ?? fail e.source_map.error(at, "font has no known x-height for ex units"), UNITY)
             "pt" => (1, 1)
             "sp" => (1, UNITY)
             "pc" => (12, 1)
@@ -89,9 +91,24 @@ priv fn dimension<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at:
             "cc" => (14856, 1157)
             _ => fail e.source_map.error(unit.origin, "unsupported dimension unit $name")
         }
+        if (name == "em" || name == "ex") && (amount > MAX_TEX_INTEGER || amount < -MAX_TEX_INTEGER) {
+            fail e.source_map.error(at, "dimension too large")
+        }
         amount = amount * n / d
         optional_space(mut e)?
     }
     if amount < -MAX_DIMENSION || amount > MAX_DIMENSION { fail e.source_map.error(at, "dimension too large") }
     sign * amount
+}
+
+pub fn TexEngine.set_measurement_font_optional<P>(mut e: TexEngine<P>, em: i64, ex: Option<i64>) fails { latech.core.source.CompileError } {
+    if em < 0 || em > MAX_DIMENSION || (ex is .Some(x) && (x < 0 || x > MAX_DIMENSION)) {
+        fail e.source_map.error(e.source_map.main_origin(), "font dimensions are outside TeX's scaled-point range")
+    }
+    e.em = em
+    e.ex = ex
+}
+
+pub fn TexEngine.set_measurement_font<P>(mut e: TexEngine<P>, em: i64, ex: i64) fails { latech.core.source.CompileError } {
+    e.set_measurement_font_optional(em, .Some(ex))?
 }

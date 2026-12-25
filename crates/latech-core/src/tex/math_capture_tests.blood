@@ -1,0 +1,47 @@
+namespace latech.core.tex
+
+test "plain math uses the same names, categories and byte origins as execution" {
+    let source = r"\frac{α_1}{\sqrt{x}}+y^2"
+    let plain = latech.core.tex.plain_math.tokenize(source) ?? fail NotFound {}
+    let engine = TexEngine.new(source)
+    let i: u64 = 0
+    while engine.next_with_explicit_groups(true)? is .Some(t) {
+        assert plain.tokens[i] == t
+        if t.kind is .Control(id) { assert plain.source_map.names.get(id.to_u64()) is .Some(s) && s == engine.name(id) }
+        i += 1
+    }
+    assert plain.tokens.len() == i
+    assert plain.source_map.names.starts_with(bootstrap_names())
+    assert latech.core.tex.plain_math.tokenize(r"\def\foo{X}\foo").is_none()
+    assert latech.core.tex.plain_math.tokenize(r"\begingroup x\endgroup").is_none()
+}
+
+test "capture validates scoped assignments before their group restores" {
+    let engine = TexEngine.new(r"\begingroup\mathcode120=32768 \text{x}x\endgroup")
+    let capture = NativeMathCapture.bare()
+    let positions: Vec<u64> = []
+    while engine.next_with_explicit_groups(true)? is .Some(t) {
+        if (try capture.validate(engine, t)) is .Err(err) {
+            assert err.message.contains("math-active")
+            positions.push(err.span.start)
+        }
+    }
+    assert capture.has_explicit_groups()
+    assert positions.len() == 1
+    assert positions[0] == 38
+}
+
+test "measurement units come from the selected font and missing ex fails at use" {
+    let engine = TexEngine.new(r"\dimen3=2em \the\dimen3")
+    engine.set_measurement_font_optional(12 * UNITY, .None)?
+    assert drain(mut engine)? == "24.0pt"
+    let missing = TexEngine.new(r"\dimen0=2ex")
+    missing.set_measurement_font_optional(12 * UNITY, .None)?
+    assert (try missing.next()) is .Err(err) && err.message.contains("x-height")
+}
+
+test "case conversion applies mappings without changing token categories" {
+    let engine = TexEngine.new(r"\lccode65=33 \lowercase{A}")
+    let token = engine.next()? ?? fail NotFound {}
+    assert token.kind == .Character('!', .Letter)
+}

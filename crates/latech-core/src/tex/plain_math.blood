@@ -1,0 +1,55 @@
+namespace latech.core.tex
+
+priv fn install_math_names<P>(mut e: TexEngine<P>) {
+    for name in latech.core.math.command_names() {
+        let id = intern(mut e, name)
+        if primitive(name).is_none() {
+            bind(mut e.state, .Control(id), .Token(.Control(id)), true)
+        }
+    }
+    bind(mut e.state, .Active('~'), .Token(.Active('~')), true)
+}
+
+pub fn bootstrap_names() -> latech.core.source.ControlNames {
+    let e = TexEngine.new("")
+    e.source_map.names
+}
+
+priv fn plain_tokens(source: str) -> Option<latech.core.tex.plain_math.PlainMath> fails { latech.core.source.CompileError } {
+    let e = TexEngine.new(source)
+    let tokens: Vec<TexToken> = []
+    let depth: u64 = 0
+    while read_raw(mut e)? is .Some(t) {
+        if tokens.len() >= 262_144 { return .None }
+        match t.kind {
+            .Control(id) => {
+                let name = e.name(id)
+                if name.starts_with("if") || primitive(name).is_some() { return .None }
+            }
+            .Character(_, .BeginGroup) => {
+                depth += 1
+                if depth > MAX_EXPANSION_DEPTH { return .None }
+            }
+            .Character(_, .EndGroup) => {
+                if depth == 0 { return .None }
+                depth -= 1
+            }
+            .Active(ch) if ch != '~' => return .None
+            _ => ()
+        }
+        tokens.push(t)
+    }
+    if depth != 0 { return .None }
+    .Some(latech.core.tex.plain_math.PlainMath { tokens, source_map: e.into_source_map() })
+}
+
+namespace latech.core.tex.plain_math
+
+pub struct PlainMath {
+    pub tokens: Vec<latech.core.tex.TexToken>
+    pub source_map: latech.core.source.SourceMap
+}
+
+pub fn tokenize(source: str) -> Option<PlainMath> {
+    latech.core.tex.plain_tokens(source) ?? .None
+}

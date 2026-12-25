@@ -91,6 +91,20 @@ pub enum Command {
     Fi
 }
 
+namespace latech.core.tex.characters
+
+@derive(Copy, Eq)
+pub enum Command {
+    Mathcode
+    Delcode
+    Lccode
+    Uccode
+    Lowercase
+    Uppercase
+    Mathchar
+    Mathchardef
+}
+
 namespace latech.core.tex
 
 @derive(Copy, Eq)
@@ -128,6 +142,7 @@ priv enum Primitive {
     Stream(latech.core.tex.streams.Command)
     Dimension(latech.core.tex.dimensions.Command)
     Conditional(latech.core.tex.conditionals.Command)
+    Character(latech.core.tex.characters.Command)
 }
 
 priv fn primitive(name: str) -> Option<Primitive> {
@@ -216,6 +231,14 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "or" => .Conditional(.Or)
         "else" => .Conditional(.Else)
         "fi" => .Conditional(.Fi)
+        "mathcode" => .Character(.Mathcode)
+        "delcode" => .Character(.Delcode)
+        "lccode" => .Character(.Lccode)
+        "uccode" => .Character(.Uccode)
+        "lowercase" => .Character(.Lowercase)
+        "uppercase" => .Character(.Uppercase)
+        "mathchar" => .Character(.Mathchar)
+        "mathchardef" => .Character(.Mathchardef)
         _ => return .None
     }
     .Some(op)

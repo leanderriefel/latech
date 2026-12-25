@@ -70,6 +70,8 @@ pub struct TexEngine<P> {
     priv after_assignment: Option<TexToken> = .None
     priv conditionals: Vec<Conditional> = []
     priv streams: Streams = Streams {}
+    priv em: i64 = 655_361
+    priv ex: Option<i64> = .Some(282_168)
     priv random: Random = Random {}
     priv state: State = State {}
 }
@@ -103,12 +105,17 @@ priv fn start_engine<P: latech.core.project.InputProvider>(move source: latech.c
     let input_bytes = source.text.len()
     let span = latech.core.source.Span { start: 0, end: input_bytes }
     let index = source_map.push_source(source.path, source.text, span, .None)
-    TexEngine {
+    let e = TexEngine {
         definition_index: latech.core.source.DefinitionIndex.new(),
         provider: files, clock, source_map, mode, input_bytes, input: [InputFrame { index }]
         initialization: init, native_bootstrap: !init
         budget: if init { MAX_INITIALIZATION_TOKEN_BUDGET } else { MAX_TOKEN_BUDGET }
     }
+    if init {
+        e.em = 0
+        e.ex = .Some(0)
+    } else { install_math_names(mut e) }
+    e
 }
 
 priv fn validate_input<P>(e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
@@ -223,6 +230,12 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
                 bind(mut e.state, key, value, force)
             }
             .Primitive(op) if op is .Advance | .Multiply | .Divide => arithmetic(mut e, op, at, force)?
+            .Primitive(.Character(.Mathchardef)) => {
+                let (key, _) = target(mut e, at)?
+                optional_equals(mut e)?
+                let code = math_character(mut e, at)?
+                bind(mut e.state, key, .Token(.MathCharacter(code)), force)
+            }
             .Primitive(.Runtime(.Setrandomseed)) => {
                 optional_equals(mut e)?
                 let seed = integer(mut e, at)?
@@ -284,6 +297,12 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
             }
             .Primitive(.Extra(.Ignorespaces)) => {
                 if next_nonspace(mut e)? is .Some(next) { unread(mut e, next) }
+                continue
+            }
+            .Primitive(.Character(.Mathchar)) => t.kind = .MathCharacter(math_character(mut e, at)?)
+            .Primitive(.Character(.Lowercase | .Uppercase)) => {
+                let upper = meaning(e, t.kind) == .Primitive(.Character(.Uppercase))
+                convert_case(mut e, at, upper)?
                 continue
             }
             .Primitive(.Extra(.Char)) => t.kind = .Character(character_code(mut e, at)?, .Other)

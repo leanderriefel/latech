@@ -49,3 +49,147 @@ priv fn category<P>(e: TexEngine<P>, ch: u32) -> CatCode {
     if assigned >= 0 { return CATEGORIES[assigned.to_u64()] }
     default_cat(ch, e.native_bootstrap, e.mode)
 }
+
+priv fn math_character<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> u16 fails { latech.core.source.CompileError } {
+    let code = integer(mut e, at)?
+    if code < 0 || code > 32767 { fail e.source_map.error(at, "invalid math character") }
+    code.to_u16()
+}
+
+priv fn byte_code<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> u32 fails { latech.core.source.CompileError } {
+    let value = character_code(mut e, at)?
+    if value > 255 { fail e.source_map.error(at, "expected a byte character code") }
+    value
+}
+
+priv fn initial_mathcode(ch: u32) -> i64 {
+    let offset: i64 = if ch < 128 && std.text.is_ascii_alpha(ch.to_u8()) {
+        0x7100
+    } else if ch >= '0' && ch <= '9' { 0x7000 } else { 0 }
+    ch.to_i64() + offset
+}
+
+priv fn convert_case<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, upper: bool) fails { latech.core.source.CompileError } {
+    let list = group_tokens(mut e, at, false)?
+    for token in mut list {
+        let c = match token.kind {
+            .Character(ch, _) | .Active(ch) => ch
+            _ => continue
+        }
+        let code = slot_value(e, if upper { .UcCode(c) } else { .LcCode(c) })
+        if code == 0 { continue }
+        token.kind = if token.kind is .Character(_, cat) { .Character(code.to_u32(), cat) } else { .Active(code.to_u32()) }
+    }
+    replay_tokens(mut e, move list, at, false, false)?
+}
+
+@derive(Copy)
+priv enum MathOperand {
+    None, Delimiter, Group, Operator, Environment, Color, Bracket, OptionalBody, ColorModel
+    Dimension(u64, bool)
+    Literal(u64, bool)
+}
+
+pub struct NativeMathCapture {
+    priv inline_mode: bool = false
+    priv close: str = ""
+    priv explicit: bool = false
+    priv environment: str = ""
+    priv pending: MathOperand = .None
+}
+
+pub fn NativeMathCapture.bare() -> NativeMathCapture { NativeMathCapture {} }
+pub fn NativeMathCapture.inline() -> NativeMathCapture { NativeMathCapture { inline_mode: true } }
+pub fn NativeMathCapture.keeps_explicit_groups(c: NativeMathCapture) -> bool { !c.inline_mode || !c.close.is_empty() }
+pub fn NativeMathCapture.has_explicit_groups(c: NativeMathCapture) -> bool { c.explicit }
+
+priv fn math_operand(mut capture: NativeMathCapture, t: TexToken) -> bool {
+    let op = capture.pending
+    capture.pending = .None
+    match op {
+        .None => return false
+        .Literal(level, env) => {
+            let depth = level
+            match t.kind {
+                .Character(_, .BeginGroup) => depth += 1
+                .Character(_, .EndGroup) => depth -= 1
+                .Character(ch, .Letter | .Other) if env && capture.environment.len() < 1024 => capture.environment.push_scalar(ch)
+                .Space if env && capture.environment.len() < 1024 => capture.environment.push(" ")
+                _ => ()
+            }
+            if depth > 0 { capture.pending = .Literal(depth, env) }
+            else if env && capture.environment.trim_view() == "array" { capture.pending = .Group }
+        }
+        .Dimension(letters, started) => {
+            if !started && t.kind == .Space { capture.pending = .Dimension(letters, false) }
+            else if t.kind is .Character(ch, .Letter | .Other) {
+                if ch < 128 && std.text.is_ascii_alpha(ch.to_u8()) {
+                    if letters == 0 { capture.pending = .Dimension(1, true) }
+                } else if letters == 0 && ((ch >= '0' && ch <= '9') || (ch is '+' | '-' | '.')) {
+                    capture.pending = .Dimension(0, true)
+                } else { return false }
+            } else { return false }
+        }
+        .OptionalBody | .ColorModel => {
+            if t.kind != .Character(']', .Other) { capture.pending = op }
+            else if op is .ColorModel { capture.pending = .Group }
+        }
+        _ if t.kind == .Space => capture.pending = op
+        .Operator if t.kind == .Character('*', .Other) => capture.pending = .Group
+        .Bracket | .Color if t.kind == .Character('[', .Other) => {
+            capture.pending = if op is .Color { .ColorModel } else { .OptionalBody }
+        }
+        .Group | .Operator | .Environment | .Color => {
+            if !(t.kind is .Character(_, .BeginGroup)) { return false }
+            capture.environment.clear()
+            capture.pending = .Literal(1, op is .Environment)
+        }
+        _ => return false
+    }
+    true
+}
+
+pub fn NativeMathCapture.validate<P>(mut c: NativeMathCapture, engine: TexEngine<P>, token: TexToken) fails { latech.core.source.CompileError } {
+    let name: view str = if token.kind is .Control(id) { engine.name(id) } else { "" }
+    let dollar = token.kind == .Character('$', .MathShift)
+    if c.inline_mode && c.close.is_empty() {
+        c.close = if dollar { "$$" } else if name == "(" { ")" } else if name == "[" { "]" } else { "" }
+        return
+    }
+    if name is "begingroup" | "endgroup" {
+        c.explicit = true
+        return
+    }
+    let delimiter = c.pending is .Delimiter
+    if math_operand(mut c, token) { return }
+    if c.inline_mode && ((dollar && c.close == "$$") || name == c.close) {
+        c.close = ""
+        return
+    }
+    if token.kind is .MathCharacter(_) {
+        fail engine.source_map.error(token.origin, "encoded TeX math character requires class/family/slot font rendering, which is not implemented")
+    }
+    if token.kind is .Character(ch, cat) && ch <= 255 {
+        if delimiter {
+            let initial: i64 = if ch == '.' { 0 } else { -1 }
+            if slot_value(engine, .DelCode(ch)) != initial {
+                fail engine.source_map.error(token.origin, "modified \\delcode requires encoded TeX delimiter font rendering")
+            }
+        } else if (cat is .Letter | .Other) && slot_value(engine, .MathCode(ch)) != initial_mathcode(ch) {
+            let feature = if slot_value(engine, .MathCode(ch)) == 0x8000 { "math-active character execution" } else { "encoded TeX math font rendering" }
+            fail engine.source_map.error(token.origin, "modified \\mathcode requires $feature")
+        }
+    }
+    if delimiter { return }
+    c.pending = match name {
+        "left" | "right" | "middle" | "big" | "Big" | "bigg" | "Bigg" | "bigl" | "Bigl" |
+        "biggl" | "Biggl" | "bigr" | "Bigr" | "biggr" | "Biggr" | "bigm" | "Bigm" | "biggm" | "Biggm" => .Delimiter
+        "color" | "textcolor" => .Color
+        "text" | "mbox" | "hspace" | "end" => .Group
+        "operatorname" => .Operator
+        "begin" => .Environment
+        "kern" | "mkern" | "mskip" => .Dimension(0, false)
+        "\\" | "cr" | "smash" => .Bracket
+        _ => .None
+    }
+}
