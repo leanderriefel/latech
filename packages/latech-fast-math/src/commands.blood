@@ -232,23 +232,28 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
             return plain("<menclose notation=\"box\"><mstyle scriptlevel=\"0\" displaystyle=\"true\">$body</mstyle></menclose>")
         }
         "mathchoice" => {
+            p.style_sensitive = p.at
             let choice = ""
+            let internal = p.end
             skip(mut p)
             for i in 0..4 {
                 while eat(mut p, "%") {
                     while p.at < p.tokens.len() && !eat(mut p, "\n") { p.at += 1 }
                 }
                 if peek(p) == "\\relax" {
-                    if i == style { fail error(p, "Got group of unknown type: 'internal'") }
+                    if i == style { internal = position(p) }
                     p.at += 1
                     spaces(mut p)
                     continue
                 }
-                if peek(p) == "" || space(peek(p)) || peek(p) == "\\sqrt" { fail error(p, "Expected a group for \\mathchoice") }
+                if peek(p) == "" || space(peek(p)) || peek(p) == "\\sqrt" || script_token(peek(p)) {
+                    fail error(p, "Expected a group for \\mathchoice")
+                }
                 let value = if eat(mut p, "{") { list(mut p, "}", next, font, i, false)? }
                     else { argument(mut p, next, font, i)? }
                 if i == style { choice = value }
             }
+            if internal != p.end { fail ParseError { message: "Got group of unknown type: 'internal'", position: internal } }
             if choice == "" || (script_token(peek(p)) && !single_element(choice)) { choice = row(choice) }
             return plain(move choice)
         }
@@ -293,7 +298,9 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
         let body = "$content<mo stretchy=\"true\">$mark</mo>"
         let output = if name.starts_with("over") { "<mover accent=\"true\">$body</mover>" }
             else { "<munder accentunder=\"true\">$body</munder>" }
-        return Atom { xml: output, limits: .Fixed, mark }
+        let limits = if name == "underbracket" { Limits.Under }
+            else if name == "overbracket" { Limits.Over } else { Limits.Fixed }
+        return Atom { xml: output, limits, mark }
     }
     let arrow = lookup(ARROWS, name)
     if arrow != "" {

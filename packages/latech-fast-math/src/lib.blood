@@ -39,6 +39,8 @@ priv struct Token {
     substituted: bool = false
     sentinel: bool = false
     expansion: u64 = 0
+    stretch: f64 = 1.0
+    unpaired: u32 = 0
 }
 
 priv struct Parser {
@@ -53,6 +55,8 @@ priv struct Parser {
     callback: bool = false
     expanded: bool = false
     spacing_style: u64 = 4
+    numerators: Map<u64, bool> = []
+    style_sensitive: u64 = 0
     protected: u64 = 0
     decisions: Vec<u8> = []
     decision: u64 = 0
@@ -87,6 +91,7 @@ priv fn lex(s: str, origin: u64) -> (Vec<Token>, u64) fails { ParseError } {
             }
         }
         let text = s[start..i].clone()
+        if text == "\\\n" || text == "\\\t" || text == "\\\r" { text = "\\ " }
         tokens.push(Token { text, pos })
         pos += if first == '\\' && i > start + 1 && s.byte(start + 1) >= 128 {
             if i - start == 5 { 3 } else { 2 }
@@ -189,13 +194,14 @@ priv fn variant(markup: str, font: str) -> str {
 }
 
 @derive(Copy, Eq)
-priv enum Limits { None, Side, Movable, Fixed }
+priv enum Limits { None, Side, Movable, Fixed, Over, Under }
 
 priv struct Atom {
     xml: str
     base: str = ""
     limits: Limits = .None
     mark: str = ""
+    custom: bool = false
 }
 
 priv fn plain(move xml: str) -> Atom { Atom { xml } }

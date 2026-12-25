@@ -24,10 +24,18 @@ function allocate(size) {
 
 export function renderToString(source, options) {
   if (typeof source !== "string") throw new TypeError("Expected a TeX expression string");
-  const input = encoder.encode(source);
+  // TextEncoder replaces lone surrogates. Pass those strings losslessly to
+  // Blood so it can diagnose the original code unit at its source position.
+  const utf16 = /[\uD800-\uDFFF]/u.test(source);
+  const input = utf16 ? new Uint8Array(source.length * 2) : encoder.encode(source);
+  if (utf16) {
+    const view = new DataView(input.buffer);
+    for (let i = 0; i < source.length; i++) view.setUint16(2 * i, source.charCodeAt(i), true);
+  }
   const trust = options?.trust;
   const callback = typeof trust === "function";
-  const flags = Number(options?.displayMode === true) | (trust === true ? 2 : 0) | (callback ? 4 : 0);
+  const flags = Number(options?.displayMode === true) | (trust === true ? 2 : 0) |
+    (callback ? 4 : 0) | (utf16 ? 8 : 0);
   const decisions = [];
   const size = Math.max(input.length, 1);
   const ptr = allocate(size);

@@ -32,7 +32,12 @@ for (const [group, items] of Object.entries({
   for (const item of items) corpus.push({ group, ...item });
 }
 
-const latech = await readFile(new URL("../dist/index.js", import.meta.url));
+// A module loaded from a blob URL has no sibling directory for the WASM file.
+const loader = await readFile(new URL("../dist/index.js", import.meta.url), "utf8");
+const wasm = await readFile(new URL("../dist/fast-math.wasm", import.meta.url));
+const wasmPath = '"./fast-math.wasm"';
+if (!loader.includes(wasmPath)) throw new Error("Missing Fast Math WASM path in loader");
+const latech = Buffer.from(loader.replace(wasmPath, `"data:application/wasm;base64,${wasm.toString("base64")}"`));
 const katex = await readFile(join(baseline, "dist/katex.mjs"));
 const script = await readFile(new URL("./measure.js", import.meta.url), "utf8");
 const hash = (data) => createHash("sha256").update(data).digest("hex");

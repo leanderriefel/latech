@@ -4,15 +4,86 @@ namespace latech.fast_math
 /// the return value gives the required capacity for a retry.
 @export("latech_render")
 pub fn render_bytes(input: [u8], flags: u32, decisions: [u8], mut output: [u8]) -> u32 {
-    let source = std.text.from_utf8_slice(input) ?? return 0
+    let invalid: Vec<(u64, u32)> = []
+    let source = if (flags & 8) != 0 {
+        if input.len() % 2 != 0 { return 0 }
+        decode_utf16(input, mut invalid)
+    } else { std.text.from_utf8_slice(input) ?? return 0 }
     let opts = Options { display_mode: (flags & 1) != 0, trust: (flags & 2) != 0 }
-    let result = render_checked(source, opts, (flags & 4) != 0, decisions) catch {
+    let result = render_checked(source, opts, (flags & 4) != 0, decisions, invalid) catch {
         ParseError { message, position } => if position == std.u64.MAX {
             "{\"trust\":$message}"
         } else {
-            "{\"message\":${std.json.encode(message)},\"position\":$position}"
+            "{\"message\":${encoded_message(message, position, invalid)},\"position\":$position}"
         }
     }
     if result.len() <= output.len() { let _ = std.slice.copy_bytes(mut output, result) }
     result.len().to_u32()
+}
+
+priv fn utf16_unit(input: [u8], i: u64) -> u32 {
+    input[i].to_u32() + 256 * input[i+1].to_u32()
+}
+
+priv fn decode_utf16(input: [u8], mut invalid: Vec<(u64, u32)>) -> str {
+    let source = ""
+    let i: u64 = 0
+    while i < input.len() && i/2 <= MAX_SOURCE {
+        let cp = utf16_unit(input, i)
+        if cp >= 0xd800 && cp <= 0xdbff && i+3 < input.len() {
+            let low = utf16_unit(input, i+2)
+            if low >= 0xdc00 && low <= 0xdfff {
+                cp = 0x10000 + (cp-0xd800)*1024 + (low-0xdc00)
+                i += 2
+            }
+        }
+        if cp >= 0xd800 && cp <= 0xdfff {
+            invalid.push((i/2, cp))
+            cp = 0xfffd
+        }
+        source.push_scalar(cp)
+        i += 2
+    }
+    source
+}
+
+priv fn mark_surrogates(mut tokens: Vec<Token>, invalid: [(u64, u32)]) {
+    if invalid.is_empty() { return }
+    let i: u64 = 0
+    for t in mut tokens {
+        let at = if t.text.starts_with("\\") { t.pos+1 } else { t.pos }
+        if invalid[i].0 == at {
+            t.unpaired = invalid[i].1
+            i += 1
+            if i == invalid.len() { break }
+        }
+    }
+}
+
+priv fn unit_escape(unit: u32) -> str {
+    let bytes = [(unit / 256).to_u8(), (unit % 256).to_u8()]
+    "\\u${std.enc.hex_str(bytes)}"
+}
+
+// The browser API names a bad control symbol or delimiter by its first
+// UTF-16 code unit. Encode it directly as a JSON escape if it is a surrogate.
+priv fn encoded_message(message: str, position: u64, invalid: [(u64, u32)]) -> str {
+    let delimiter = message.starts_with("Invalid delimiter ")
+    if delimiter || message.starts_with("Unsupported command \\") || message.starts_with("Expected a grouped argument for \\") {
+        let cut = message.floor_char_boundary(message.len()-1)
+        let cp = std.text.scalar_at(message, cut)
+        let unit: u32 = 0
+        if cp >= 0x10000 { unit = 0xd800 + (cp-0x10000)/1024 }
+        if cp == 0xfffd {
+            let at = if delimiter { position } else { position+1 }
+            for item in invalid {
+                if item.0 == at { unit = item.1; break }
+            }
+        }
+        if unit != 0 {
+            let prefix = std.json.encode(message[..cut].clone())
+            return "${prefix[..prefix.len()-1]}${unit_escape(unit)}\""
+        }
+    }
+    std.json.encode(message)
 }

@@ -63,6 +63,7 @@ priv fn text_argument(mut p: Parser, depth: u64, face: str, rest: bool = false, 
             if braced { fail error(p, "Expected }") }
             fail error(p, "Expected a text group")
         }
+        if p.tokens[p.at].unpaired != 0 && !s.starts_with("\\") { fail error(p, "Invalid text character") }
         p.at += 1
         if s == "%" {
             while p.at < p.tokens.len() && peek(p) != "\n" { p.at += 1 }

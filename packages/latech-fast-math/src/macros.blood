@@ -33,10 +33,23 @@ priv fn trim_stack(mut stack: Vec<Token>) {
     while space(top(stack)) { stack.truncate(stack.len() - 1) }
 }
 
+priv fn skip_argument_gap(mut stack: Vec<Token>) {
+    trim_stack(mut stack)
+    while top(stack) == "%" {
+        while !stack.is_empty() && top(stack) != "\n" { stack.truncate(stack.len()-1) }
+        trim_stack(mut stack)
+    }
+}
+
 priv fn balanced(mut stack: Vec<Token>, end: u64, close: str) -> Vec<Token> fails { ParseError } {
+    let (tokens, _) = balanced_with_close(mut stack, end, close)?
+    tokens
+}
+
+priv fn balanced_with_close(mut stack: Vec<Token>, end: u64, close: str) -> (Vec<Token>, u64) fails { ParseError } {
     let result: Vec<Token> = []
     let depth: u64 = 0
-    while true {
+    while !stack.is_empty() {
         let t = pop_token(mut stack, end)?
         if t.text == "%" {
             while !stack.is_empty() && top(stack) != "\n" { stack.truncate(stack.len() - 1) }
@@ -47,18 +60,27 @@ priv fn balanced(mut stack: Vec<Token>, end: u64, close: str) -> Vec<Token> fail
             }
             continue
         }
-        if t.text == close && depth == 0 { break }
-        if t.text == "{" { depth += 1 }
-        if t.text == "}" && depth > 0 { depth -= 1 }
+        if t.text == close && depth == 0 { return (result, t.pos) }
+        if t.text == "{" {
+            depth += 1
+            if depth > MAX_DEPTH { fail ParseError { message: "Macro argument nesting exceeds 64", position: t.pos } }
+        }
+        if t.text == "}" {
+            if depth == 0 { fail ParseError { message: "Missing macro delimiter", position: t.pos } }
+            depth -= 1
+        }
         result.push(move t)
     }
-    result
+    fail ParseError { message: "Incomplete macro or argument", position: end }
 }
 
 priv fn parameter(mut stack: Vec<Token>, end: u64) -> Vec<Token> fails { ParseError } {
-    trim_stack(mut stack)
+    skip_argument_gap(mut stack)
     let t = pop_token(mut stack, end)?
-    if t.text == "{" { return balanced(mut stack, end, "}")? }
+    if t.text == "{" {
+        if top(stack) == "%" { skip_argument_gap(mut stack) }
+        return balanced(mut stack, end, "}")?
+    }
     if t.text == "}" { fail ParseError { message: "Expected a macro argument", position: t.pos } }
     [t]
 }
@@ -81,8 +103,9 @@ priv fn delimited(mut stack: Vec<Token>, end: u64, delim: Vec<Token>) -> Vec<Tok
         if t.text == "{" {
             if depth == 0 { groups += 1 }
             depth += 1
+            if depth > MAX_DEPTH { fail ParseError { message: "Macro argument nesting exceeds 64", position: t.pos } }
         } else if t.text == "}" {
-            if depth == 0 { fail ParseError { message: "Expected a macro argument", position: t.pos } }
+            if depth == 0 { fail ParseError { message: "Missing macro delimiter", position: t.pos } }
             depth -= 1
         }
         out.push(move t)
@@ -176,7 +199,7 @@ priv fn primitive(mut stack: Vec<Token>, mut m: Macro, end: u64) fails { ParseEr
 }
 
 priv fn define(mut env: Expansion, mut stack: Vec<Token>, kind: str, global: bool) fails { ParseError } {
-    trim_stack(mut stack)
+    skip_argument_gap(mut stack)
     let declare = kind == "\\DeclareMathOperator"
     let latex = declare || kind == "\\newcommand" || kind == "\\renewcommand" || kind == "\\providecommand"
     let star = declare && top(stack) == "*"
@@ -291,14 +314,23 @@ priv fn invoke(mut env: Expansion, mut stack: Vec<Token>, m: Macro, pos: u64) fa
     stack.truncate(stack.len() - m.prefix.len())
     let args: Vec<Vec<Token>> = []
     for i in 0..m.delimiters.len() {
-        let grouped = top(stack) == "{" || !m.delimiters[i].is_empty()
+        if m.delimiters[i].is_empty() { skip_argument_gap(mut stack) }
         let arg = if i == 0 && m.optional {
             if top(stack) == "[" {
                 stack.truncate(stack.len() - 1)
-                balanced(mut stack, env.end, "]")?
+                delimited(mut stack, env.end, [Token { text: "]", pos }])?
             } else { m.fallback.clone() }
-        } else { delimited(mut stack, env.end, m.delimiters[i])? }
-        if grouped { charge_argument(mut env, arg, pos)? }
+        } else if top(stack) == "{" && m.delimiters[i].is_empty() {
+            stack.truncate(stack.len()-1)
+            if top(stack) == "%" { skip_argument_gap(mut stack) }
+            let (body, close) = balanced_with_close(mut stack, env.end, "}")?
+            charge_argument(mut env, body, close)?
+            body
+        } else {
+            let body = delimited(mut stack, env.end, m.delimiters[i])?
+            if !m.delimiters[i].is_empty() { charge_argument(mut env, body, pos)? }
+            body
+        }
         args.push(move arg)
     }
     let replaced: Vec<Token> = []
@@ -537,24 +569,34 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
         if eager && s.starts_with("\\") && !known(s) {
             fail ParseError { message: "Undefined control sequence: $s", position: t.pos }
         }
+        if !eager && s == "\\begin" && macro_id(env, "\\arraystretch") is .Some(i) {
+            charge(mut env, env.definitions[i].body.len(), t.pos)?
+            t.stretch = array_stretch(env.definitions[i], t.pos)?
+        }
         if !eager && (s == "{" || s == "\\begingroup" || s == "\\begin") {
             env.scope += 1
             groups.push(s.clone())
             openings.push(result.len())
-            if s == "\\begingroup" { continue }
+            if s == "\\begingroup" { t.text = "{" }
         }
         let in_cell = !groups.is_empty() && groups[groups.len()-1] == "\\begin"
+        if !eager && s == "}" && env.scope == 0 && !env.definitions.is_empty() {
+            fail ParseError { message: "Unexpected }", position: t.pos }
+        }
         if in_cell && (s == "&" || s == "\\\\" || s == "\\cr") {
             let level = env.scope
             env.definitions.retain { d => d.scope < level }
         }
         if !eager && (s == "}" || s == "\\endgroup" || (in_cell && s == "\\end")) && env.scope > 0 {
+            if s == "}" && groups[groups.len()-1] == "\\begingroup" {
+                fail ParseError { message: "Unexpected }", position: t.pos }
+            }
             env.scope -= 1
             let level = env.scope
             env.definitions.retain { d => d.scope <= level }
             groups.truncate(groups.len() - 1)
             openings.truncate(openings.len() - 1)
-            if s == "\\endgroup" { continue }
+            if s == "\\endgroup" { t.text = "}" }
         }
         if !eager && s.starts_with("\\") && html_braces == 0 { protect_arguments(mut env, mut stack, s, t.pos)? }
         for cp in s.chars() { output += if cp > 65535 { 2 } else { 1 } }
@@ -563,7 +605,24 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
         }
         result.push(move t)
     }
-    if groups.contains("\\begingroup") { fail ParseError { message: "Expected \\endgroup", position: env.end } }
+    for i in 0..groups.len() {
+        if groups[i] != "\\begingroup" { continue }
+        let fences: u64 = 0
+        for j in openings[i]..result.len() {
+            if result[j].text == "\\left" { fences += 1 }
+            if result[j].text == "\\right" {
+                if fences == 0 { fail ParseError { message: "Unexpected \\right", position: result[j].pos } }
+                fences -= 1
+            }
+        }
+        fail ParseError { message: "Expected \\endgroup", position: env.end }
+    }
+    if !env.definitions.is_empty() && !openings.is_empty() && env.shifted == 0 {
+        let open = openings[openings.len()-1]
+        if open < result.len() && result[open].text == "{" && !result[open].sentinel {
+            fail ParseError { message: "Expected }", position: env.end }
+        }
+    }
     for _ in 0..std.num.min(groups.len(), env.shifted) { result.push(Token { text: "}", pos: env.end }) }
     env.shifted = saved_shifts
     result
@@ -638,9 +697,13 @@ priv fn protected_arity(control: str) -> u64 {
 priv fn protect_arguments(mut env: Expansion, mut stack: Vec<Token>, control: str, origin: u64) fails { ParseError } {
     let count = protected_arity(control)
     let i = stack.len()
+    let expanded = !env.definitions.is_empty()
     for arg in 0..count {
         while i > 0 && space(stack[i-1].text) { i -= 1 }
-        if i == 0 { break }
+        if i == 0 {
+            if expanded && arg > 0 { fail ParseError { message: "Incomplete macro or argument", position: env.end } }
+            break
+        }
         i -= 1
         let t = stack[i].text.clone()
         if t == "{" {
@@ -657,6 +720,9 @@ priv fn protect_arguments(mut env: Expansion, mut stack: Vec<Token>, control: st
             continue
         }
         let pos = stack[i].pos
+        if (control == "\\frac" || control == "\\binom") && (is_definition(t) || t == "\\begingroup") {
+            fail ParseError { message: "Expected a grouped argument for $t", position: pos }
+        }
         let boundary = t == "\\noexpand" || t == "\\expandafter" || t == "\\show"
         if boundary && (control == "\\boxed" || control == "\\substack") {
             fail ParseError { message: "Unexpected argument boundary control after $control", position: pos }
@@ -676,7 +742,9 @@ priv fn protect_arguments(mut env: Expansion, mut stack: Vec<Token>, control: st
                 }
             }
         }
-        if boundary || macro_id(env, t).is_some() || t == "\\nonumber" || t == "\\notag" {
+        let builtin = t.starts_with("\\") && lookup(BUILTINS, t[1..]).starts_with("\\mathrm{")
+        if boundary || builtin || macro_id(env, t).is_some() || t == "\\nonumber" || t == "\\notag" {
+            expanded = true
             if control == "\\url" && !boundary {
                 while i > 0 && space(stack[i-1].text) {
                     i -= 1

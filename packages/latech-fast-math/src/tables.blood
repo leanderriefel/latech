@@ -156,8 +156,24 @@ priv fn render_cell(cell: Cell, gap: str, raw_gap: bool) -> str {
     "<mtd$span$style>${cell.body}</mtd>"
 }
 
+priv fn array_stretch(m: Macro, pos: u64) -> f64 fails { ParseError } {
+    let invalid = ParseError { message: "Expected a positive decimal \\arraystretch up to 1000", position: pos }
+    if !m.prefix.is_empty() || !m.delimiters.is_empty() { fail invalid }
+    let raw = ""
+    for t in m.body { raw.push(t.text) }
+    let value = raw.trim()
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if !decimal_digit(b) && b != '.' && !(i == 0 && b == '+') { fail invalid }
+    }
+    let stretch = std.num.parse_f64(value) ?? fail invalid
+    if stretch <= 0.0 || stretch > 1000.0 { fail invalid }
+    stretch
+}
+
 priv fn table(mut p: Parser, start: u64, depth: u64, font: str) -> str fails { ParseError } {
     check_depth(p, depth)?
+    let stretch = p.tokens[p.at-1].stretch
     let name = environment(mut p)?
     if name == "CD" {
         if !p.options.display_mode { fail ParseError { message: "{CD} can be used only in display mode.", position: start } }
@@ -198,6 +214,14 @@ priv fn table(mut p: Parser, start: u64, depth: u64, font: str) -> str fails { P
         if base != "" { base.push(";") }
         base.push("padding:0 0.19em;height:0.7em")
     }
+    let stretched = (array || matrix) && stretch != 1.0
+    let strut = if stretched {
+        "<mspace width=\"0\" height=\"${decimal(0.84 * stretch)}em\" depth=\"${decimal(0.36 * stretch)}em\" aria-hidden=\"true\"></mspace>"
+    } else { STRUT.clone() }
+    if matrix && stretched {
+        if base != "" { base.push(";") }
+        base.push("padding-block:0")
+    }
     if cases { base = alignment("l") }
     if subarray {
         let pos = position(p)
@@ -216,6 +240,7 @@ priv fn table(mut p: Parser, start: u64, depth: u64, font: str) -> str fails { P
         else if at { 2 * column_count(mut p)? } else { 1000 }
     let width = styles.len()
     let row_count: u64 = 0
+    let multicolumn = false
     let body = ""
     let notation = ""
     if pattern.starts_with("|") || pattern.starts_with(":") { notation.push("top ") }
@@ -247,13 +272,14 @@ priv fn table(mut p: Parser, start: u64, depth: u64, font: str) -> str fails { P
             let span: u64 = 1
             let cell = ""
             if (array || matrix) && eat(mut p, "\\multicolumn") {
+                multicolumn = true
                 span = column_count(mut p)?
                 let spec_pos = position(p)
                 let spec = columns(preamble(mut p, depth)?, spec_pos)?
                 if spec.len() != 1 { fail error(p, "Expected one column alignment") }
                 css = spec[0].clone()
                 cell = flat(mut p, depth + 1, "", style)?
-                if matrix { cell = "$STRUT<mrow>$cell</mrow>" }
+                if matrix && !stretched { cell = "$STRUT<mrow>$cell</mrow>" }
             } else {
                 cell = list(mut p, if kind == "equation" { "equation" } else { "cell" }, depth, cell_font, style, false)?
             }
@@ -267,7 +293,7 @@ priv fn table(mut p: Parser, start: u64, depth: u64, font: str) -> str fails { P
                     if cell != "" { cell = "$EMPTY_ROW$cell" }
                 }
             }
-            if col == 0 && (at || array) && (cell != "" || peek(p) != "\\end") { cell = "$STRUT<mrow>$cell</mrow>" }
+            if col == 0 && (at || array || stretched) && (cell != "" || peek(p) != "\\end") { cell = "$strut<mrow>$cell</mrow>" }
             cells.push(Cell { body: cell, css, span })
             col += span
             if peek(p) != "&" { break }
@@ -287,7 +313,7 @@ priv fn table(mut p: Parser, start: u64, depth: u64, font: str) -> str fails { P
             if at && row_count > 0 { body.push("<mtr style=\"border-top:0.3em solid transparent\">") }
             else { body.push("<mtr>") }
             if tagged { body.push(GLUE) }
-            for c in cells { body.push(render_cell(c, gap, array || at || small)) }
+            for c in cells { body.push(render_cell(c, gap, array || at || small || stretched)) }
             if tagged { body.push("$GLUE<mtd class=\"mml-eqn-num\"></mtd>") }
             body.push("</mtr>")
             row_count += 1
@@ -307,7 +333,7 @@ priv fn table(mut p: Parser, start: u64, depth: u64, font: str) -> str fails { P
     if cost > p.slots { fail ParseError { message: "Table layout exceeds 262144 slots", position: start } }
     p.slots -= cost
     let result = "<mtable${style_attr(style)}$table_css$lines>$body</mtable>"
-    if notation != "" { result = "<menclose notation=\"${notation.trim()}\">$result</menclose>" }
+    if notation != "" && !multicolumn { result = "<menclose notation=\"${notation.trim()}\">$result</menclose>" }
     if left != "" || right != "" { fenced(left, result, right) } else { result }
 }
 

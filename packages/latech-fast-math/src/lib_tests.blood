@@ -154,7 +154,7 @@ test "expanded arguments preserve control boundaries and literal HTML attributes
     assert_body(r"\def\a#1{\show #1}\text{a \a x b} y", "<mtext>a&#160;&#160;b</mtext><mi>y</mi>")?
     assert_body(r"\text{a{-}{-}b}", "<mtext>a--b</mtext>")?
     assert_error(r"\hat\show x}", "Expected 'EOF', got '}'", 11)
-    let request = try render_checked(r"\def\a{x}\htmlClass{\def\b{y}\a}{z}", Options {}, true, [])
+    let request = try render_checked(r"\def\a{x}\htmlClass{\def\b{y}\a}{z}", Options {}, true, [], [])
     assert request is .Err(e) && e.position == std.u64.MAX &&
         e.message == r#"{"command":"\\htmlClass","class":"\\def\\b{y}x"}"#
 }
@@ -172,4 +172,41 @@ test "wide math ranges, marked aliases and set delimiters" {
     let body = render_to_string(r"\Set{a\over b}")?
     assert body.contains("<mfrac><mrow><mtext> </mtext><mi>a</mi></mrow><mrow><mi>b</mi><mtext> </mtext></mrow></mfrac>")
     assert_error(r"\Set\sqrt{x}", "Expected a math argument", 4)
+}
+
+test "comments before macro arguments, optional groups and work boundaries" {
+    assert_body("\\def\\a#1{#1^2}\\a%c\r\n{x}", "<msup><mi>x</mi><mn>2</mn></msup>")?
+    assert_body(r"\newcommand{\pair}[2][n]{#1+#2}\pair[{ab}]{x}", "<mi>a</mi><mi>b</mi><mo>+</mo><mi>x</mi>")?
+    assert_error(r"\def\pair#1;{#1}\pair}", "Missing macro delimiter", 21)
+    let name = "\\"
+    for _ in 0..57 { name.push("f") }
+    assert_error("\\def\\g{yy}\\def$name#1{$name{#1}}$name{x}", "Macro work limit exceeded", 136)
+}
+
+test "infix fractions restyle operators while explicit limits remain fixed" {
+    let opts = Options { display_mode: true }
+    let xml = render_to_string(r"\sum_i+x\over b", opts)?
+    assert xml.contains("<mfrac><mrow><msub>")
+    assert render_to_string(r"\sum\limits_i\over b", opts)?.contains("<mfrac><mrow><munder>")
+    assert render_to_string(r"\sum_i{x\over b}", opts)?.contains("<munder>")
+    assert render_to_string(r"\underbracket{x}_i^2")?.contains("<msubsup><munder")
+    assert_error(r"\left(a^\begingroup\right)", r"Unexpected \right", 19)
+}
+
+test "array stretch is scoped to the table and applies to its row struts" {
+    let xml = render_to_string(r"{\renewcommand{\arraystretch}{1.5}\begin{pmatrix}a\end{pmatrix}}\begin{matrix}b\end{matrix}")?
+    assert xml.contains("<mtd style=\"padding-block:0\"><mspace width=\"0\" height=\"1.26em\" depth=\"0.54em\"")
+    assert xml.contains("<mtr><mtd><mi>b</mi></mtd></mtr>")
+    assert_error(r"\def\arraystretch{0}\begin{matrix}a\end{matrix}", r"Expected a positive decimal \arraystretch up to 1000", 20)
+}
+
+test "UTF-16 input preserves malformed units separately from replacement characters" {
+    let invalid: Vec<(u64, u32)> = []
+    let value = decode_utf16([0x3d, 0xd8, 0x00, 0xde, 0x00, 0xd8, 0xfd, 0xff], mut invalid)
+    assert value == "😀��" && invalid.len() == 1
+    assert invalid[0].0 == 2 && invalid[0].1 == 0xd800
+    let bad = try render_checked(value, Options {}, false, [], invalid)
+    assert bad is .Err(e) && e.message == r#"Unexpected character "\ud800""# && e.position == 2
+    assert_body("�", "<mtext>�</mtext>")?
+    assert_error("x\\\t_", "Expected a math argument", 4)
 }

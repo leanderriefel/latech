@@ -39,7 +39,7 @@ priv fn operator_name(mut p: Parser, depth: u64, style: u64) -> Atom fails { Par
         let atom = read_atom(mut p, depth, "normal", style, false, false)?
         atom.xml
     }
-    named(operator_label(value.replace("<mtext></mtext>", EMPTY_ROW)), limits)
+    Atom { custom: true, ..named(operator_label(value.replace("<mtext></mtext>", EMPTY_ROW)), limits) }
 }
 
 priv fn is_character(body: str) -> bool {

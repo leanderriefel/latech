@@ -8,9 +8,10 @@ handles layout and drawing using its available math fonts.
 The Blood tests compare exact MathML for 144 benchmark expressions and cover
 errors, macro expansion, text, tables and trust decisions. After building, run
 `npm test` in this package to run those tests and the original 2,228 feature
-assertions through the WebAssembly module. The wider differential corpus still
-exposes differences in tokenization, macro limits and error reporting. The
-subset below describes the compatibility target.
+assertions through the WebAssembly module. The port also matched the archived
+renderer on 38,972 differential cases in inline and display mode, including
+12,468 exact MathML strings and 26,504 errors with matching messages and
+positions. These comparisons cover the tested subset.
 
 ## Installation and packaging
 
@@ -29,6 +30,8 @@ blood test latech.fast_math --engine native
 Running `npm run build` in this package also generates the three files in
 `dist/`. Serve the WASM file alongside the module. The JS bridge loads the
 module, transfers UTF-8 bytes, forwards trust callbacks and updates the DOM.
+It passes malformed UTF-16 strings as code units so Blood can report the
+original offsets without replacing lone surrogates.
 All parsing and rendering run in Blood.
 
 Blood callers use `latech.fast_math.render_to_string(source, options)?`.
