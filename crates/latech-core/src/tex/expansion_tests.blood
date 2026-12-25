@@ -34,3 +34,27 @@ test "register allocation can compare mathchardef limits and expose a skip regis
     let job = TexEngine.new_initialization(source)
     assert drain(mut job)? == "2.5pt:\\skip10"
 }
+
+test "protected macros in expanded take arguments after the expanded list closes" {
+    let source = r"\protected\long\def\apply#1#2{#1#2}\def\value{A}\def\use#1{\expanded{#1}}\use{\apply{\value}}{B}"
+    let e = TexEngine.new(source)
+    assert drain(mut e)? == "AB"
+}
+
+test "expanded lists protect direct calls while explicit and nested scans can still expand them" {
+    let source = r"\protected\def\one{1}\edef\first{\one:\number\one}\def\one{2}\first\def\value{A}\edef\second{\expanded{\unexpanded{\value}}}\def\value{B}\second"
+    let e = TexEngine.new(source)
+    assert drain(mut e)? == "2:1A"
+}
+
+test "unexpanded and the copy literal parameter tokens into an expanded definition" {
+    let e = TexEngine.new(r"\toks1={#1}\edef\copy{\unexpanded{#2}\the\toks1}\copy")
+    assert drain(mut e)? == "#2#1"
+}
+
+test "roman numeral conversion scans full numbers, expands away zero and bounds output" {
+    let e = TexEngine.new(r"\romannumeral1994:\romannumeral-5:\romannumeral0\relax Y")
+    assert drain(mut e)? == "mcmxciv::Y"
+    let huge = TexEngine.new(r"\romannumeral2147483647")
+    assert (try huge.next()) is .Err(err) && err.message.contains("Roman numeral exceeds token budget")
+}

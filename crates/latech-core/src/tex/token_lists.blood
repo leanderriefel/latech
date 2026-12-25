@@ -90,7 +90,25 @@ priv fn set_list(mut state: State, key: Slot, move value: Vec<TexToken>, global:
     }
 }
 
+priv fn collecting_tokens<P>(e: TexEngine<P>) -> bool {
+    e.literal_depth != 0 && e.expansion_depth == e.literal_depth
+}
+
 priv fn collect_list<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, expand: bool) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+    collect_body(mut e, at, expand, false)?
+}
+
+priv fn collect_body<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, expand: bool, definition: bool) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+    // Only the scanner collecting this list suppresses protected macros. A
+    // nested numeric scan or explicit expandafter still performs expansion.
+    let previous = e.literal_depth
+    let defining = e.defining_tokens
+    e.literal_depth = if expand { e.expansion_depth + 1 } else { 0 }
+    e.defining_tokens = definition
+    defer {
+        e.literal_depth = previous
+        e.defining_tokens = defining
+    }
     let tokens: Vec<TexToken> = []
     let depth: u64 = 0
     loop {

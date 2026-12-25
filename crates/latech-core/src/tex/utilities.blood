@@ -9,8 +9,6 @@ priv fn utility_string<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
     let first = required(mut e, at)?
     while meaning(e, first.kind) == .Primitive(.Relax) { first = required(mut e, at)? }
     if !(first.kind is .Character(_, .BeginGroup)) { insert_left_brace(mut e, first)? }
-    e.literal_depth += 1
-    defer { e.literal_depth -= 1 }
     let tokens = collect_list(mut e, at, true)?
     let text = ""
     for t in tokens {

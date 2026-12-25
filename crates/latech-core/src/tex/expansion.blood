@@ -35,9 +35,7 @@ priv fn define<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: la
         } else if count == 0 { m.prefix.push(t.kind) }
         else { m.delimiters[count - 1].push(t.kind) }
     }
-    if expand { e.literal_depth += 1 }
-    m.body = collect_list(mut e, at, expand)?
-    if expand { e.literal_depth -= 1 }
+    m.body = collect_body(mut e, at, expand, true)?
     if brace is .Some(open) { m.body.push(open) }
     if invalid_macro_parameter(m) is .Some((origin, message)) {
         fail e.source_map.error(origin, message)
@@ -192,7 +190,7 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
     let at = t.origin
     let action = meaning(e, t.kind)
     if action is .Macro(id) {
-        if e.literal_depth > 0 && e.state.definitions[id].protected { return false }
+        if collecting_tokens(e) && e.state.definitions[id].protected { return false }
         expand_macro(mut e, t, id)?
         return true
     }
@@ -210,8 +208,7 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
         .Utility(cmd) => expand_utility(mut e, cmd, at)?
         .The => {
             let tokens = the_tokens(mut e, at)?
-            let freeze = e.literal_depth > 0
-            replay_tokens(mut e, move tokens, at, freeze, false)?
+            replay_literal(mut e, move tokens, at)?
             return true
         }
         .Number => {
@@ -240,11 +237,18 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
             let text = token_text(e, list, true)
             replay_tokens(mut e, string_tokens(text, at), at, false, false)?
         }
-        .Expansion(.Expanded) | .Expansion(.Unexpanded) => {
-            let list = group_tokens(mut e, at, op == .Expansion(.Expanded))?
-            let freeze = e.literal_depth > 0
-            replay_tokens(mut e, move list, at, freeze, false)?
-            return true
+        .Expansion(.Expanded) => {
+            let list = group_tokens(mut e, at, true)?
+            replay_tokens(mut e, move list, at, false, false)?
+        }
+        .Expansion(.Unexpanded) => {
+            let list = group_tokens(mut e, at, false)?
+            replay_literal(mut e, move list, at)?
+        }
+        .Extra(.Romannumeral) => {
+            let n = integer(mut e, at)?
+            let text = roman_numeral(e, n, at)?
+            replay_tokens(mut e, string_tokens(text, at), at, false, false)?
         }
         .Expansion(.Meaning) => {
             let item = read_raw(mut e)? ?? fail e.source_map.error(at, "missing token after meaning")
@@ -397,4 +401,35 @@ priv fn token_meaning<P>(e: TexEngine<P>, token: TexToken) -> str fails { latech
         .Token(.Control(id)) => if e.name(id) == " " { "$escape " } else { "native command $escape${e.name(id)}" }
         .SetIf(_, _) => "native command ${token_text(e, [token], false)}"
     }
+}
+
+priv fn replay_literal<P>(mut e: TexEngine<P>, move tokens: Vec<TexToken>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let frozen = collecting_tokens(e)
+    if frozen && e.defining_tokens && (tokens.any { t => t.kind is .Character(_, .Parameter) }) {
+        // The macro body parser treats a pair of parameter tokens as one literal.
+        let escaped: Vec<TexToken> = []
+        for t in tokens {
+            if t.kind is .Character(_, .Parameter) { escaped.push(t) }
+            escaped.push(t)
+        }
+        replay_tokens(mut e, move escaped, at, true, false)?
+    } else { replay_tokens(mut e, move tokens, at, frozen, false)? }
+}
+
+priv fn roman_numeral<P>(e: TexEngine<P>, n: i64, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    if n <= 0 { return "" }
+    if n / 1000 > MAX_TOKEN_BUDGET.to_i64() { fail e.source_map.error(at, "Roman numeral exceeds token budget") }
+    let remaining = n
+    let text = ""
+    let parts: [(i64, str); 13] = [
+        (1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"),
+        (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")
+    ]
+    for (number, part) in parts {
+        while remaining >= number {
+            text.push(part)
+            remaining -= number
+        }
+    }
+    text
 }
