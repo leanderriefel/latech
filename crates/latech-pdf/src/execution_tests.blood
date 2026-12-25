@@ -145,3 +145,28 @@ test "native shipout paints colors in order and reports ignored papersize once w
     let invalid = execute_source(mut bad)?
     assert (try invalid.pages.render(.{})) is .Err(e) && e.message == "unsupported source-page special on page 1: color push hsb 1 1 1: source-page HSB colors are unsupported"
 }
+
+test "DVI export uses captured TFM metrics and leaves opaque specials intact" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", metric_file())?
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=0 \font\a=single at 10pt \shipout\hbox{\a A\special{unparsed driverscript}B}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(source, "doc.tex", move files)
+    let job = execute_source(mut engine)?
+    let bytes = job.render_dvi()?
+    let data = bytes.view_of()
+    assert data[0] == 247 && data[1] == 2 && data.load_u32_be(10) == 1000
+    assert data.find(0, data.len(), "unparsed driverscript") < data.len()
+    let first = data.find(0, data.len(), "single")
+    assert first < data.len() && data.find(first + 1, data.len(), "single") < data.len()
+    assert job.render_dvi()? == bytes
+    assert (try job.pages.render(.{})) is .Err(e) && e.message.contains("nonpositive")
+}
+
+test "DVI diagnostics preserve PDF lock, empty job and shipped form provenance" {
+    let empty = form_job(r"\end")?
+    assert (try empty.render_dvi()) is .Err(e) && e.message.contains("no shipped pages")
+    let locked = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=1 \shipout\hbox{}\end")?
+    assert (try locked.render_dvi()) is .Err(e) && e.message.contains("positive") && locked.map.locate(e.span).is_some()
+    let forms = form_job(r"\catcode123=1 \catcode125=2 \setbox0=\hbox{}\pdfxform0 \shipout\hbox{\pdfrefxform1}\end")?
+    assert (try forms.render_dvi()) is .Err(e) && e.message.contains("shipped PDF forms") && e.span == forms.pages.forms()[0].origin.span
+}

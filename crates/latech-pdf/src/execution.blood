@@ -174,3 +174,20 @@ pub fn prepare_render_data<P>(pages: SourcePdfPages, engine: latech.core.tex.Tex
     }
     data
 }
+
+/// Captured metrics allow export even after the caller has reused the engine.
+pub fn SourceExecution.render_dvi(job: SourceExecution) -> Vec<u8> fails { latech.core.source.CompileError } {
+    if job.output_mode is .Some(mode) && mode.0 == .Pdf {
+        fail job.map.error(mode.1, "positive \\pdfoutput requires the native PDF backend")
+    }
+    if job.pages.pages().is_empty() {
+        fail job.map.error(job.map.main_origin(), "source execution produced no shipped pages")
+    }
+    for form in job.pages.forms() {
+        fail job.map.error(form.origin, "classic DVI cannot encode shipped PDF forms")
+    }
+    let data = job.render_data()
+    latech.core.dvi.serialize_dvi(job.pages.pages(), { id =>
+        if data.font(id) is .Some(snapshot) { .Some(snapshot.to_owned()) } else { .None }
+    }) catch { error => fail job.map.error(error.origin, error.message) }
+}
