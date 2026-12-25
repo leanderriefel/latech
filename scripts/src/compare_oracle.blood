@@ -1,0 +1,112 @@
+namespace latech.scripts.showcase
+
+@derive(std.Json)
+priv struct RGB {
+    width: u64
+    height: u64
+    sha256: str
+}
+
+@derive(std.Json)
+priv struct Font { name: str, embedded: bool }
+
+@derive(std.Json)
+priv struct ObservedPage {
+    boxes: Map<str, Vec<f64>>
+    rotation: u64
+    links: Vec<std.json.Value>
+    fonts: Vec<Font>
+    rgb: Map<str, RGB>
+}
+
+@derive(std.Json)
+priv struct Fingerprint {
+    page_count: u64
+    layout_sha256: str
+    outlines: Vec<std.json.Value>
+    pages: Vec<ObservedPage>
+}
+
+priv fn destination(value: std.json.Value) -> bool {
+    value.is_object() && value.get_view("xref").is_none() && value.get_view("id").is_none()
+}
+
+priv fn check_oracle(data: [u8], pages: u64) -> std.json.Value fails { Error, std.json.Bad } {
+    let record = std.json.decode_bytes<Fingerprint>(data)?
+    if record.page_count != pages || record.pages.len() != pages || !hash_ok(record.layout_sha256) {
+        fail Error { reason: "incomplete recorded PDF fingerprint" }
+    }
+    for outline in record.outlines {
+        if !outline.is_array() || outline.len() != 4
+            || (outline.at(0) ?? std.json.Value.Null).as_u64().is_none()
+            || !(outline.at(1) ?? std.json.Value.Null).is_str()
+            || (outline.at(2) ?? std.json.Value.Null).as_i64().is_none()
+            || !destination(outline.at(3) ?? std.json.Value.Null) {
+            fail Error { reason: "invalid recorded outline" }
+        }
+    }
+    for page in record.pages {
+        if page.rotation >= 360 || page.rotation % 90 != 0 { fail Error { reason: "invalid rotation" } }
+        for name in ["mediabox", "cropbox", "bleedbox", "trimbox", "artbox"] {
+            let .Some(box) = page.boxes.get_view(name) else { fail Error { reason: "missing $name" } }
+            if box.len() != 4 { fail Error { reason: "invalid $name" } }
+        }
+        for dpi in ["72", "144"] {
+            let .Some(raster) = page.rgb.get_view(dpi) else { fail Error { reason: "missing $dpi dpi raster" } }
+            if !hash_ok(raster.sha256) || raster.width == 0 || raster.height == 0 {
+                fail Error { reason: "invalid $dpi dpi raster" }
+            }
+        }
+        for link in page.links {
+            if !destination(link) {
+                fail Error { reason: "invalid recorded link destination" }
+            }
+        }
+    }
+    std.json.Value.parse_bytes(data)?
+}
+
+priv fn check_resources(resources: Map<str, str>) fails { Error } {
+    if resources.is_empty() { fail Error { reason: "no recorded reference resources" } }
+    for name in resources.keys_view() {
+        if !latech.scripts.archive.safe_name(name) ||
+            !(name == "texmf.cnf" || name.starts_with("texmf-var/") || name.starts_with("texmf-dist/"))
+            || !hash_ok(resources.get(name) ?? "") {
+            fail Error { reason: "invalid recorded reference resource $name" }
+        }
+    }
+}
+
+priv fn inspect_output(path: str, hash: str, pages: u64)
+    needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let data = std.sys.Fs.read(path)?
+    if latech.scripts.archive.digest(data) != hash { fail Error { reason: "changed PDF $path" } }
+    let doc = pdf.parse_doc(data) catch { e => fail Error { reason: "cannot parse $path: $e" } }
+    let info = pdf.check_doc(data, mut doc) catch { e => fail Error { reason: "invalid $path: $e" } }
+    if info.pages != pages { fail Error { reason: "page count mismatch in $path" } }
+}
+
+// The original oracle ignores serialized object order.
+priv fn same_output(a: std.json.Value, b: std.json.Value) -> bool {
+    if a.len() != b.len() { return false }
+    match a {
+        .Object { keys, values } => {
+            if !b.is_object() { return false }
+            for i in 0..keys.len() {
+                let .Some(other) = b.get_view(keys.get(i)) else { return false }
+                if !same_output(values.get(i), other) { return false }
+            }
+            true
+        },
+        .List { items } => {
+            if !b.is_array() { return false }
+            for i in 0..items.len() {
+                let .Some(other) = b.at_view(i) else { return false }
+                if !same_output(items.get(i), other) { return false }
+            }
+            true
+        },
+        .Number { .. } => a == b || (a.as_f64().is_some() && a.as_f64() == b.as_f64()),
+        _ => a == b,
+    }
+}

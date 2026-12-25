@@ -181,16 +181,12 @@ priv fn check_files(dir: str, report: Report) needs { std.sys.Fs } fails { Error
         for engine in engines() {
             let row = item.engines.get(engine)?
             let stem = "$dir/${p.id}/$engine"
-            let data = std.sys.Fs.read("$stem.pdf")?
             let png = std.sys.Fs.read("$stem.png")?
-            if latech.scripts.archive.digest(data) != row.pdf_sha256
-                || latech.scripts.archive.digest(png) != (row.preview_sha256 ?? "")
+            if latech.scripts.archive.digest(png) != (row.preview_sha256 ?? "")
                 || !png.view_of().starts_with(b"\x89PNG\r\n\x1a\n") {
                 fail Error { reason: "changed artifact $stem" }
             }
-            let doc = pdf.parse_doc(data) catch { e => fail Error { reason: "cannot parse $stem.pdf: $e" } }
-            let info = pdf.check_doc(data, mut doc) catch { e => fail Error { reason: "invalid $stem.pdf: $e" } }
-            if info.pages != row.pdf.pages { fail Error { reason: "page count mismatch in $stem.pdf" } }
+            inspect_output("$stem.pdf", row.pdf_sha256, row.pdf.pages)?
         }
     }
 }

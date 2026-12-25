@@ -1,0 +1,62 @@
+namespace latech.scripts.showcase
+
+test "paired medians use ratios within rounds, exclude ties from wins and refuse missing pairs" {
+    let result = paired([2.0, 4.0], [2.0, 12.0])?
+    assert result.median_pdflatex_over_latech == 2.0
+    assert result.latech_wins == 1 && result.ties == 1
+    assert (try paired([2.0], [2.0])).is_err()
+    assert (try paired([2.0, 4.0], [2.0])).is_err()
+    assert (try paired([2.0, 0.0], [2.0, 1.0])).is_err()
+}
+
+test "all benchmark plans retain the expected paper, book and gallery schedules" {
+    let tools = std.json.decode<Map<str, str>>(r#"{"latech":"cli","pdflatex":"tex","bibtex":"bib","tree":"tree"}"#)?
+    for id in ["main", "footnotes", "alignments", "book", "longtable", "research-paper", "rain-gauge",
+        "charging-curve", "charging-slides", "lost-sample", "thermal-ring"] {
+        let p = project(id)?
+        let bib = id == "research-paper" || id == "thermal-ring"
+        let warm = schedule(p, tools, "pdflatex", true)?
+        let timed = schedule(p, tools, "pdflatex", false)?
+        assert warm[0].contains("-recorder") && !timed[0].contains("-recorder")
+        assert timed[0].contains("-no-shell-escape")
+        if bib {
+            assert timed.len() == 5 && timed[1] == timed[3] && timed[1][0] == "bib"
+        } else {
+            assert timed.len() == 2
+        }
+        let native = schedule(p, tools, "latech", false)?
+        assert native.len() == 1 && native[0][2] == p.files[0] && native[0][4] == "tree"
+    }
+    assert project("book")?.pages == 13 && project("charging-slides")?.pages == 5
+    assert (try project("../main")).is_err()
+}
+
+test "comparison rejects cold measurements, wrong bibliography schedules and escaped reference paths" {
+    let p = project("research-paper")?
+    let log = "Preparing LaTeX from source\nRunning BibTeX in memory\nBuilt (3 passes)."
+    check_console(p, true, log)?
+    assert (try check_console(p, false, log)).is_err()
+    assert (try check_console(p, false, "Built (3 passes).")).is_err()
+    assert (try check_console(p, false, "Running BibTeX in memory\nBuilt (2 passes).")).is_err()
+    let resources: Map<str, str> = []
+    assert (try check_resources(resources)).is_err()
+    resources.insert("texmf-dist/tex/foo.cls", latech.scripts.archive.digest(b"ok"))
+    check_resources(resources)?
+    resources.insert("texmf-var/../local.tex", latech.scripts.archive.digest(b"bad"))
+    assert (try check_resources(resources)).is_err()
+}
+
+test "recorded fingerprints require both RGB resolutions, equivalent observations and normalized destinations" {
+    let hash = latech.scripts.archive.digest(b"samples")
+    let raw = r#"{"page_count":1,"layout_sha256":"HASH","outlines":[[1,"Start",1,{"page":0}]],"pages":[{"boxes":{"mediabox":[0,0,10,10],"cropbox":[0,0,10,10],"bleedbox":[0,0,10,10],"trimbox":[0,0,10,10],"artbox":[0,0,10,10]},"rotation":0,"links":[{"page":1,"kind":1}],"fonts":[{"name":"foo","embedded":true}],"rgb":{"72":{"width":10,"height":10,"sha256":"HASH"},"144":{"width":20,"height":20,"sha256":"HASH"}}}]}"#.replace("HASH", hash)
+    let baseline = check_oracle(raw, 1)?
+    let reordered = raw.replace("\"page\":1,\"kind\":1", "\"kind\":1,\"page\":1.0")
+    assert same_output(baseline, check_oracle(reordered, 1)?)
+    assert !same_output(baseline, check_oracle(raw.replace("true", "false"), 1)?)
+    for changed in [raw.replace("144", "200"), raw.replace("kind", "id"), raw.replace("\"page\":0", "\"xref\":0")] {
+        let invalid: Option<std.json.Value> = try check_oracle(changed, 1)
+        assert invalid.is_none()
+    }
+    let incomplete: Option<std.json.Value> = try check_oracle(raw, 2)
+    assert incomplete.is_none()
+}

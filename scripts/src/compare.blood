@@ -1,0 +1,250 @@
+namespace latech.scripts.showcase
+
+// The comparison archive is evidence from a previous measurement. Replay never
+// executes tools or resolves file names from the report outside the archive.
+@derive(std.Json)
+priv struct Timing {
+    engine: str
+    ms: f64
+    commands: Vec<Vec<str>>
+    exit: i64
+}
+
+@derive(std.Json)
+priv struct Measurement {
+    engine: str
+    ms: f64
+    commands: Vec<Vec<str>>
+    exit: i64
+    round: u64
+    warmup: bool
+    pdf_sha256: str
+    resources: Option<Map<str, str>>
+}
+
+@derive(std.Json, Copy)
+priv struct Paired {
+    median_pdflatex_over_latech: f64
+    latech_wins: u64
+    ties: u64
+}
+
+@derive(std.Json, Copy)
+priv struct Timings { latech: Summary, pdflatex: Summary }
+
+@derive(std.Json)
+priv struct Comparison {
+    pages: u64
+    passes: u64
+    sources: Map<str, str>
+    runs: Vec<Measurement>
+    summary_ms: Timings
+    paired: Paired
+    error: Option<str>
+}
+
+@derive(std.Json)
+priv struct Benchmark {
+    platform: str
+    cpu: str
+    cores: u64
+    python: str
+    pymupdf: str
+    tex_version: str
+    tools: Map<str, str>
+    sha256: Map<str, str>
+    pairs: u64
+    cases: Map<str, Comparison>
+}
+
+priv fn project(name: str) -> Project fails { Error } {
+    for p in gallery() { if p.id == name { return p.clone() } }
+    let pages: u64 = match name {
+        "main" | "footnotes" => 1,
+        "alignments" | "rain-gauge" | "research-paper" => 2,
+        "book" => 13,
+        "longtable" => 4,
+        _ => fail Error { reason: "unknown project $name" },
+    }
+    let files: Vec<str> = match name {
+        "research-paper" => ["main.tex", "sections/method.tex", "sections/results.tex", "figures/lines.tex", "refs.bib"],
+        "rain-gauge" => ["main.tex"],
+        _ => ["$name.tex"],
+    }
+    Project { id: name.clone(), title: name.clone(), files, pages, passes: if name == "research-paper" { 3 } else { 2 } }
+}
+
+priv fn has_bibliography(p: Project) -> bool {
+    for path in p.files { if path.ends_with(".bib") { return true } }
+    false
+}
+
+priv fn main_stem(p: Project) -> str {
+    let path = p.files[0].clone()
+    path[..path.len() - 4].clone()
+}
+
+priv fn schedule(p: Project, tools: Map<str, str>, engine: str, warmup: bool)
+    -> Vec<Vec<str>> fails { NotFound } {
+    let file = p.files[0].clone()
+    if engine == "latech" {
+        return [[tools.get("latech")?, "build", file, "--texlive-root", tools.get("tree")?]]
+    }
+    let latex: Vec<str> = [tools.get("pdflatex")?]
+    if warmup { latex.push("-recorder") }
+    latex.push("-no-shell-escape")
+    latex.push("-interaction=nonstopmode")
+    latex.push("-halt-on-error")
+    latex.push(file)
+    let commands: Vec<Vec<str>> = []
+    for i in 0..p.passes {
+        commands.push(latex.clone())
+        if has_bibliography(p) && i + 1 < p.passes {
+            commands.push([tools.get("bibtex")?, main_stem(p)])
+        }
+    }
+    commands
+}
+
+priv fn check_console(p: Project, warmup: bool, log: str) fails { Error } {
+    if !warmup && log.contains("Preparing LaTeX from") { fail Error { reason: "format cache missed for ${p.id}" } }
+    if !log.contains("${p.passes} passes).") || log.contains("Running BibTeX in memory") != has_bibliography(p) {
+        fail Error { reason: "different pass schedule for ${p.id}" }
+    }
+}
+
+priv fn validate_measurement(p: Project, path: str, row: Measurement, tools: Map<str, str>)
+    -> std.json.Value needs { std.sys.Fs } fails { Error, NotFound, std.sys.IoError, std.json.Bad } {
+    let timing = std.json.decode_bytes<Timing>(std.sys.Fs.read("$path/timing.json")?)?
+    if row.exit != 0 || timing.exit != 0 || timing.ms != row.ms || row.ms <= 0.0 || !row.ms.is_finite()
+        || row.engine != timing.engine || row.commands != timing.commands
+        || row.commands != schedule(p, tools, row.engine, row.warmup)? {
+        fail Error { reason: "unexpected commands or timing in $path" }
+    }
+    let log = std.sys.Fs.read("$path/console.txt")?
+    if row.engine == "latech" { check_console(p, row.warmup, std.text.from_utf8_lossy(log))? }
+    if row.engine == "pdflatex" && row.warmup {
+        let .Some(resources) = row.resources else { fail Error { reason: "missing recorded resources in $path" } }
+        check_resources(resources)?
+    } else if row.resources.is_some() {
+        fail Error { reason: "unexpected recorded resources in $path" }
+    }
+    inspect_output("$path/${main_stem(p)}.pdf", row.pdf_sha256, p.pages)?
+    check_oracle(std.sys.Fs.read("$path/output.json")?, p.pages)?
+}
+
+priv fn paired(native: Vec<f64>, reference: Vec<f64>) -> Paired fails { Error } {
+    if native.len() != reference.len() || native.len() < 2 || native.len() % 2 != 0 {
+        fail Error { reason: "expected a positive even number of complete pairs" }
+    }
+    let ratios: Vec<f64> = []
+    let wins: u64 = 0
+    let ties: u64 = 0
+    for i in 0..native.len() {
+        if native[i] <= 0.0 || reference[i] <= 0.0 { fail Error { reason: "invalid timing in pair $i" } }
+        let ratio = reference[i] / native[i]
+        ratios.push(ratio)
+        if ratio > 1.0 { wins += 1 }
+        if ratio == 1.0 { ties += 1 }
+    }
+    Paired { median_pdflatex_over_latech: summarize(ratios)?.median, latech_wins: wins, ties }
+}
+
+priv fn correct(summary: Summary, samples: Vec<f64>) -> bool fails { Error } {
+    let actual = summarize(samples)?
+    summary.median == actual.median && summary.minimum == actual.minimum && summary.maximum == actual.maximum
+}
+
+priv fn check_sources(p: Project, source_dir: str, hashes: Map<str, str>)
+    needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if hashes.len() != p.files.len() { fail Error { reason: "unexpected input set for ${p.id}" } }
+    for file in p.files {
+        let path = "$source_dir/$file"
+        if latech.scripts.archive.digest(std.sys.Fs.read(path)?) != (hashes.get(file) ?? "") {
+            fail Error { reason: "changed input $path" }
+        }
+    }
+}
+
+priv fn check_recording(p: Project, root: str, record: Comparison, report: Benchmark)
+    needs { std.sys.Fs } fails { Error, NotFound, std.sys.IoError, std.json.Bad } {
+    if record.error.is_some() || record.pages != p.pages || record.passes != p.passes
+        || record.runs.len() % 2 != 0 || record.runs.len() / 2 != report.pairs + 1 {
+        fail Error { reason: "incomplete comparison for ${p.id}" }
+    }
+    let base = if p.files[0] == "${p.id}.tex" { "examples/source-latex" } else { "examples/${p.id}" }
+    check_sources(p, base, record.sources)?
+    let native: Vec<f64> = []
+    let reference: Vec<f64> = []
+    let expected: Option<std.json.Value> = .None
+    for i in 0..record.runs.len() {
+        let row = record.runs[i]
+        let round = i / 2
+        let engine = if i % 2 == round % 2 { "pdflatex" } else { "latech" }
+        let path = "$root/${p.id}-$round-$engine"
+        if row.round != round || row.warmup != (round == 0) || row.engine != engine {
+            fail Error { reason: "unexpected run order at $path" }
+        }
+        check_sources(p, path, record.sources)?
+        let actual = validate_measurement(p, path, row, report.tools)?
+        if expected is .Some(baseline) {
+            if !same_output(baseline, actual) { fail Error { reason: "unequal recorded PDF output in $path" } }
+        } else {
+            expected = .Some(move actual)
+        }
+        if round > 0 {
+            if engine == "latech" { native.push(row.ms) } else { reference.push(row.ms) }
+        }
+    }
+    let result = paired(native, reference)?
+    if !correct(record.summary_ms.latech, native)? || !correct(record.summary_ms.pdflatex, reference)?
+        || result.median_pdflatex_over_latech != record.paired.median_pdflatex_over_latech
+        || result.latech_wins != record.paired.latech_wins || result.ties != record.paired.ties {
+        fail Error { reason: "incorrect timing summary for ${p.id}" }
+    }
+}
+
+priv fn replay(root: str) needs { std.sys.Fs, std.sys.Stdio }
+    fails { Error, NotFound, std.sys.IoError, std.json.Bad } {
+    let report = std.json.decode_bytes<Benchmark>(std.sys.Fs.read("$root/results.json")?)?
+    if report.pairs < 2 || report.pairs % 2 != 0 || report.cases.is_empty() {
+        fail Error { reason: "expected a positive even pair count and at least one project" }
+    }
+    for tool in ["latech", "kpsewhich", "bibtex", "pdflatex", "pdftotext", "tree"] {
+        if (report.tools.get(tool) ?? "").is_empty() || (tool != "tree" && !hash_ok(report.sha256.get(tool) ?? "")) {
+            fail Error { reason: "incomplete provenance for $tool" }
+        }
+    }
+    for name in report.cases.keys_view() {
+        let record = report.cases.get(name)?
+        check_recording(project(name)?, root, record, report)?
+        std.sys.Stdio.write_out("$name ${std.json.encode(record.summary_ms)}\n")?
+    }
+}
+
+@derive(cli.Command)
+@cli.Command(name: "compare-engines", about: "Verify recorded pairs and PDF fingerprints offline. No engines run and no pixels are regenerated.")
+priv struct ReplayArgs {
+    @cli.Command(help: "Comparison directory with results.json and all per-run files") from_run: str
+}
+
+pub fn compare_main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = cli.parse<ReplayArgs>(std.os.args()) catch { usage => { return cli.report(usage) } }
+    let reason = try {
+        replay(args.from_run)?
+        return 0
+    } catch {
+        Error { reason } => reason.clone(),
+        std.sys.IoError { path, kind } => "$path: $kind",
+        std.json.Bad { .. } => "invalid or incomplete comparison JSON",
+        NotFound {} => "missing observation",
+    }
+    std.sys.Stdio.eprintln("compare-engines: $reason")
+    1
+}
+
+namespace latech.scripts.compare
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    latech.scripts.showcase.compare_main()
+}
