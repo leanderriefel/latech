@@ -4,3 +4,297 @@ namespace latech.pdf
 pub struct Error {
     pub message: str
 }
+
+/// An unset version may increase to fit imported resources.
+@derive(Copy)
+pub struct PdfSettings {
+    pub version: Option<latech.core.pdf_version.PdfVersion> = .None
+    pub object_compression: u8 = 0
+    pub final_compression: i64 = 0
+    pub trailer_id: Option<[u8; 16]> = .None
+    pub suppress_id: bool = false
+}
+
+@derive(Copy)
+priv enum Location {
+    Free
+    File(u64)
+    Packed(u64)
+}
+
+priv struct PackedObject {
+    number: u32
+    body: std.bytes.Bytes
+    compression: i64
+}
+
+pub struct Pdf {
+    priv version: latech.core.pdf_version.PdfVersion
+    priv settings: PdfSettings
+    priv bytes: std.bytes.Bytes
+    priv locations: Vec<Location>
+    priv packed: Vec<PackedObject> = []
+    priv memo: latech.core.stream_memo.Memo
+}
+
+pub fn Pdf.new(settings: PdfSettings) -> Pdf fails { Error } {
+    let version = settings.version ?? .V1_7
+    if settings.object_compression > 3 { fail Error { message: "invalid PDF object compression level" } }
+    validate_level(settings.final_compression)?
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    let result = Pdf { version, settings, bytes, locations: [.Free], memo: latech.core.stream_memo.Memo.new() }
+    if settings.object_compression > 0 { result.require_version(.V1_5, "object compression")? }
+    result
+}
+
+pub fn Pdf.require_version(mut doc: Pdf, version: latech.core.pdf_version.PdfVersion, feature: str) fails { Error } {
+    if version <= doc.version { return }
+    if doc.settings.version is .Some(_) {
+        fail Error { message: "$feature requires PDF ${version.as_str()}. \\pdfminorversion selected PDF ${doc.version.as_str()}" }
+    }
+    doc.version = version
+}
+
+pub fn Pdf.version(doc: Pdf) -> latech.core.pdf_version.PdfVersion { doc.version }
+pub fn Pdf.output(doc: Pdf) -> [u8] { doc.bytes.view_of() }
+pub fn Pdf.retain_compressed_streams(mut doc: Pdf, limit: u64) { doc.memo.retain_compressed_streams(limit) }
+
+pub fn Pdf.next_id(doc: Pdf) -> u32 fails { Error } {
+    if doc.locations.len() >= std.u32.MAX.to_u64() { fail Error { message: "too many PDF objects" } }
+    doc.locations.len().to_u32()
+}
+
+priv fn Pdf.register(mut doc: Pdf, number: u32, location: Location) fails { Error } {
+    if number != doc.next_id()? { fail Error { message: "PDF objects must be sequential" } }
+    doc.locations.push(location)
+}
+
+priv fn Pdf.begin(mut doc: Pdf, number: u32) fails { Error } {
+    let offset = doc.bytes.len()
+    doc.register(number, .File(offset))?
+    doc.bytes.push_u64(number.to_u64())
+    doc.bytes.push_str(" 0 obj\n")
+}
+
+pub fn Pdf.object(mut doc: Pdf, number: u32, body: [u8]) fails { Error } {
+    let compression = doc.settings.final_compression
+    doc.write_object(number, body, 1, compression)?
+}
+
+pub fn Pdf.write_object(mut doc: Pdf, number: u32, body: [u8], level: u8, compression: i64) fails { Error } {
+    if level == 0 || level > 3 { fail Error { message: "invalid PDF object compression level" } }
+    if doc.settings.object_compression >= level {
+        let index = doc.packed.len()
+        doc.register(number, .Packed(index))?
+        let data = std.bytes.Bytes.new()
+        data.push_bytes(body)
+        if body.len() == 0 || body[body.len() - 1] != '\n' { data.push_byte('\n') }
+        doc.packed.push(PackedObject { number, body: data, compression })
+        return
+    }
+    doc.begin(number)?
+    doc.bytes.push_bytes(body)
+    if body.len() == 0 || body[body.len() - 1] != '\n' { doc.bytes.push_byte('\n') }
+    doc.bytes.push_str("endobj\n")
+}
+
+pub fn Pdf.stream(mut doc: Pdf, number: u32, data: [u8], length1: Option<u64>) fails { Error } {
+    doc.stream_with_entries(number, data, length1, "")?
+}
+
+pub fn Pdf.stream_with_entries(mut doc: Pdf, number: u32, data: [u8], length1: Option<u64>,
+    entries: [u8]) fails { Error } {
+    doc.write_stream(number, data, length1, entries, false)?
+}
+
+priv fn validate_level(level: i64) fails { Error } {
+    if level > 9 {
+        fail Error { message: "invalid \\pdfcompresslevel $level. PDF stream compression supports levels 1 through 9" }
+    }
+}
+
+pub fn Pdf.generated_stream(mut doc: Pdf, number: u32, data: [u8], length1: Option<u64>,
+    entries: [u8], compression: i64) fails { Error } {
+    validate_level(compression)?
+    if compression <= 0 {
+        doc.stream_with_entries(number, data, length1, entries)?
+        return
+    }
+    let level = compression.to_u8()
+    let encoded = doc.memo.compress(data, level) { latech.core.deflate.encode_zlib_level(data, level) }
+    doc.write_stream(number, encoded, length1, entries, true)?
+}
+
+priv fn Pdf.write_stream(mut doc: Pdf, number: u32, data: [u8], length1: Option<u64>,
+    entries: [u8], compressed: bool) fails { Error } {
+    doc.begin(number)?
+    doc.bytes.push_str("<< /Length ${data.len()}")
+    if length1 is .Some(n) { doc.bytes.push_str(" /Length1 $n") }
+    doc.bytes.push_bytes(entries)
+    if compressed { doc.bytes.push_str(" /Filter /FlateDecode") }
+    doc.bytes.push_str(" >>\nstream\n")
+    doc.bytes.push_bytes(data)
+    doc.bytes.push_str("\nendstream\nendobj\n")
+}
+
+priv fn insert_entries(mut bytes: std.bytes.Bytes, end: u64, suffix: [u8], entries: [u8]) fails { Error } {
+    if end < suffix.len() || !bytes.view_range(end - suffix.len(), end).eq(suffix) {
+        fail Error { message: "PDF object is not a direct dictionary object" }
+    }
+    let at = end - suffix.len()
+    let size = bytes.len()
+    bytes.resize(size + entries.len(), 0)
+    bytes.copy_within(at + entries.len(), at, size - at)
+    let target = bytes.slice_mut(at, at + entries.len())
+    for i in 0..entries.len() { target[i] = entries[i] }
+}
+
+pub fn Pdf.extend_object(mut doc: Pdf, number: u32, entries: [u8]) fails { Error } {
+    if entries.is_empty() { return }
+    if number.to_u64() >= doc.locations.len() { fail Error { message: "PDF object $number does not exist" } }
+    match doc.locations[number] {
+        .Free => fail Error { message: "PDF object $number is free and cannot be extended" }
+        .Packed(index) => {
+            let end = doc.packed[index].body.len()
+            insert_entries(mut doc.packed[index].body, end, " >>\n", entries)?
+        }
+        .File(_) => {
+            let end = for i in (number.to_u64() + 1)..doc.locations.len() {
+                if doc.locations[i] is .File(at) { break at }
+            } else { doc.bytes.len() }
+            insert_entries(mut doc.bytes, end, " >>\nendobj\n", entries)?
+            for i in (number.to_u64() + 1)..doc.locations.len() {
+                if doc.locations[i] is .File(at) { doc.locations[i] = .File(at + entries.len()) }
+            }
+        }
+    }
+}
+
+// FNV-1a 128 uses the multiplier 2^88 + 315 and little-endian output.
+@overflow(wrap)
+priv fn file_identifier(data: [u8]) -> [u8; 16] {
+    let low: u64 = 0x62b821756295c58d
+    let high: u64 = 0x6c62272e07bb0142
+    for byte in data {
+        low ^= byte.to_u64()
+        let bottom = (low & 0xffffffff) * 315
+        let top = (low >> 32) * 315 + (bottom >> 32)
+        high = high * 315 + (low << 24) + (top >> 32)
+        low *= 315
+    }
+    let id: [u8; 16] = [0; 16]
+    for i in 0..8 {
+        id[i] = (low >> (i * 8)).to_u8()
+        id[i + 8] = (high >> (i * 8)).to_u8()
+    }
+    id
+}
+
+priv fn Pdf.trailer(doc: Pdf, count: u64, info: Option<u32>) -> str {
+    let text = " /Size $count /Root 1 0 R"
+    if info is .Some(id) { text.push(" /Info $id 0 R") }
+    if !doc.settings.suppress_id {
+        let id = doc.settings.trailer_id
+        if id is .None && doc.version == .V2_0 { id = .Some(file_identifier(doc.bytes)) }
+        if id is .Some(value) {
+            let hex = std.enc.hex_str_in(value, .Upper)
+            text.push(" /ID [<$hex><$hex>]")
+        }
+    }
+    text
+}
+
+priv fn Pdf.classic(mut doc: Pdf, info: Option<u32>) fails { Error } {
+    let start = doc.bytes.len()
+    if start > 9999999999 { fail Error { message: "PDF exceeds classic xref offset range" } }
+    let count = doc.locations.len()
+    let trailer = doc.trailer(count, info)
+    doc.bytes.push_str("xref\n0 $count\n0000000000 65535 f \n")
+    for i in 1..count {
+        let .File(at) = doc.locations[i] else { fail Error { message: "invalid classic xref entry" } }
+        let row = b"0000000000 00000 n \n"
+        let n = at
+        for digit in 0..10 {
+            row[9 - digit] = '0' + (n % 10).to_u8()
+            n /= 10
+        }
+        doc.bytes.push_bytes(row)
+    }
+    doc.bytes.push_str("trailer\n<<$trailer >>\nstartxref\n$start\n%%EOF\n")
+}
+
+priv const OBJECTS_PER_STREAM: u64 = 100
+
+priv fn Pdf.object_streams(mut doc: Pdf, info: Option<u32>) fails { Error } {
+    let first_stream = doc.locations.len()
+    let packed = std.mem.take(mut doc.packed)
+    let data = std.bytes.Bytes.new()
+    let level = doc.settings.final_compression
+    let index: u64 = 0
+    while index < packed.len() {
+        let remaining = packed.len() - index
+        let count = if remaining < OBJECTS_PER_STREAM { remaining } else { OBJECTS_PER_STREAM }
+        let relative: u64 = 0
+        data.clear()
+        for i in index..(index + count) {
+            data.push_str("${packed[i].number} $relative ")
+            relative += packed[i].body.len()
+        }
+        let first = data.len()
+        for i in index..(index + count) { data.push_bytes(packed[i].body) }
+        index += count
+        let compression = if count == OBJECTS_PER_STREAM { packed[index - 1].compression } else { level }
+        let id = doc.next_id()?
+        doc.generated_stream(id, data, .None, " /Type /ObjStm /N $count /First $first", compression)?
+    }
+    let start = doc.bytes.len()
+    let xref = doc.next_id()?
+    let count = doc.locations.len() + 1
+    let entries = " /Type /XRef /W [1 8 2]${doc.trailer(count, info)}"
+    data.clear()
+    for i in 0..count {
+        let location: Location = if i == count - 1 { .File(start) } else { doc.locations[i] }
+        let (kind, field, slot): (u8, u64, u16) = match location {
+            .Free => (0, 0, std.u16.MAX)
+            .File(at) => (1, at, 0)
+            .Packed(n) => (2, first_stream + n / OBJECTS_PER_STREAM, (n % OBJECTS_PER_STREAM).to_u16())
+        }
+        data.push_byte(kind)
+        data.push_u64_be(field)
+        data.push_u16_be(slot)
+    }
+    doc.generated_stream(xref, data, .None, entries, level)?
+    doc.bytes.push_str("startxref\n$start\n%%EOF\n")
+}
+
+pub fn Pdf.finish_with_info(move doc: Pdf, info: Option<u32>) -> Vec<u8> fails { Error } {
+    if doc.locations.len() <= 1 { fail Error { message: "missing PDF catalog" } }
+    if info is .Some(id) && (id == 0 || id.to_u64() >= doc.locations.len()) {
+        fail Error { message: "invalid PDF info reference" }
+    }
+    let version = doc.version.as_str()
+    let header = doc.bytes.slice_mut(5, 8)
+    header[0] = version.byte(0)
+    header[2] = version.byte(2)
+    if doc.packed.is_empty() { doc.classic(info)? } else { doc.object_streams(info)? }
+    doc.bytes.into_vec()
+}
+
+pub fn Pdf.finish(move doc: Pdf) -> Vec<u8> fails { Error } { doc.finish_with_info(.None)? }
+
+pub fn pdf_name(name: [u8]) -> str {
+    if name.is_empty() { return "LatechFont" }
+    let out = std.bytes.Bytes.new()
+    let delimiters: [u8] = "#%()/<>[]{}"
+    for byte in name {
+        if byte >= '!' && byte <= '~' && delimiters.find_byte(0, delimiters.len(), byte) == delimiters.len() {
+            out.push_byte(byte)
+        } else {
+            out.push_byte('#')
+            out.push_byte(std.enc.hex_digit_upper((byte >> 4).to_u64()))
+            out.push_byte(std.enc.hex_digit_upper((byte & 15).to_u64()))
+        }
+    }
+    out.into_str() ?? "LatechFont"
+}

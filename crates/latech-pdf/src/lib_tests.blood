@@ -1,0 +1,121 @@
+namespace latech.pdf
+
+priv fn verify_xref(data: [u8], count: u64) {
+    let start = data.find(0, data.len(), "xref\n0 ")
+    assert start < data.len()
+    let prefix = "xref\n0 $count\n0000000000 65535 f \n"
+    assert data[start..start + prefix.len()].eq(prefix)
+    for i in 1..count {
+        let row = start + prefix.len() + (i - 1) * 20
+        let offset: u64 = 0
+        for digit in data[row..row + 10] {
+            assert digit >= '0' && digit <= '9'
+            offset = offset * 10 + (digit - '0').to_u64()
+        }
+        let header = "$i 0 obj\n"
+        assert data[offset..offset + header.len()].eq(header)
+        assert data[row + 10..row + 20].eq(" 00000 n \n")
+    }
+    let footer = "startxref\n$start\n%%EOF\n"
+    assert data[data.len() - footer.len()..].eq(footer)
+}
+
+test "one shipped rule matches native source coordinates and all xref offsets" {
+    let bytes = render_rules([[21 * 65536, 0, 2 * 65536, 3 * 65536]], .{}, .Some(3), .{})?
+    let data = bytes.view_of()
+    verify_xref(data, 5)
+    let doc = pdf.parse_doc(data)?
+    let summary = pdf.check_doc(data, mut doc)?
+    assert summary.pages == 1 && summary.objects == 4 && summary.streams == 1
+    assert pdf.collect_pages_strict(data, mut doc)?.len() == 1
+    assert data.find(0, data.len(), "/MediaBox [0 0 595.276 841.89]") < data.len()
+    assert data.find(0, data.len(), "stream\n92.922 766.901 1.993 2.989 re f\n\nendstream") < data.len()
+}
+
+test "host rules retain ten decimals and native hairlines survive zero quantization" {
+    let native = Geometry.for_page(.{}, .None, [0; 3], [.None; 2], [0; 2], 1000, .Some(3))?
+    let content = std.bytes.Bytes.new()
+    native.write_rule(mut content, 0, 0, 131072, 1)?
+    assert content.to_str()? == "q\n1 0 0 1 72 769.89 cm\n[] 0 d 0 J 0 w 0 0 m 1.993 0 l S\nQ\n"
+    content.clear()
+    native.write_rule(mut content, 0, 0, 1, 131072)?
+    assert content.to_str()?.contains("0 w 0 0 m 0 1.993 l S")
+    let host = Geometry.for_page(.{}, .None, [0; 3], [.None; 2], [0; 2], 1000, .None)?
+    content.clear()
+    host.write_rule(mut content, 1376256, 0, 131072, 196608)?
+    assert content.to_str()? == "92.9215484657 766.9009616039 1.9925280199 2.9887920299 re f\n"
+}
+
+test "magnification, automatic extents and explicit paper overrides remain distinct" {
+    let options = SourcePdfOptions { page_width_sp: .Some(6578176), offset_x_sp: 0, offset_y_sp: 0 }
+    let g = Geometry.for_page(options, .Some([0, 0]), [0, 6578176, 6578176],
+        [.Some(6578176), .None], [0, 6578176], 1500, .Some(3))?
+    assert g.paper(g.width) == "100" && g.paper(g.height) == "600"
+    let pos = g.position(0, 0)?
+    assert pos[0] == 150.0 && pos[1] == 450.0
+    assert (try g.position(std.i64.MAX, 0)) is .Err(_)
+    let out = std.bytes.Bytes.new()
+    assert (try g.write_rule(mut out, 0, std.i64.MAX, 10, 1)) is .Err(_)
+    assert (try g.write_rule(mut out, 0, 0, 0, 1)) is .Err(_)
+    assert out.len() == 0
+    assert (try Geometry.new([14401.0, 1.0], [0, 0], 1000, .None)) is .Err(_)
+    assert (try Geometry.new([0.1, 1.0], [0, 0], 1000, .Some(0))) is .Err(_)
+}
+
+test "catalog extensions shift all following direct objects and preserve binary streams" {
+    let doc = Pdf.new(.{ version: .Some(.V1_4) })?
+    doc.page_tree([3, 5], "")?
+    let g = Geometry.new([300.0, 400.0], [0, 0], 1000, .Some(2))?
+    doc.page(3, g, "", "", "1 2 3 4 re f\n", 0)?
+    doc.page(5, g, "", "", "", 0)?
+    doc.stream_with_entries(7, b"\0\xff\xfe", .Some(55), " /Filter /DCTDecode")?
+    doc.object(8, "<< /Title (Sample) >>\n")?
+    assert (try doc.extend_object(7, " /X 1")) is .Err(_)
+    doc.extend_object(1, " /PageMode /UseOutlines")?
+    doc.extend_object(3, " /Rotate 90")?
+    let bytes = doc.finish_with_info(.Some(8))?
+    let data = bytes.view_of()
+    verify_xref(data, 9)
+    assert data[..8].eq("%PDF-1.4")
+    assert data.find(0, data.len(), "/Length 3 /Length1 55 /Filter /DCTDecode >>\nstream\n") < data.len()
+    assert data.find(0, data.len(), b"\0\xff\xfe\nendstream") < data.len()
+    assert data.find(0, data.len(), "/Info 8 0 R") < data.len()
+    let parsed = pdf.parse_doc(data)?
+    assert pdf.collect_pages_strict(data, mut parsed)?.len() == 2
+}
+
+test "packed object batches, xref streams and generated stream compression round trip" {
+    for compression in [0i64, 6] {
+        let doc = Pdf.new(.{ object_compression: 1, final_compression: compression })?
+        doc.page_tree([3], "")?
+        let g = Geometry.new([300.0, 400.0], [0, 0], 1000, .Some(3))?
+        doc.page(3, g, "", "", "1 2 3 4 re f\n", compression)?
+        for i in 5u32..105 { doc.object(i, "<< /Index $i >>\n")? }
+        doc.extend_object(1, " /PageMode /UseOutlines")?
+        let bytes = doc.finish()?
+        let data = bytes.view_of()
+        let parsed = pdf.parse_doc(data)?
+        let summary = pdf.check_doc(data, mut parsed)?
+        assert summary.pages == 1 && summary.compressed_objects == 103
+        assert data.find(0, data.len(), "/Type /ObjStm /N 100 ") < data.len()
+        assert data.find(0, data.len(), "/Type /ObjStm /N 3 ") < data.len()
+        assert data.find(0, data.len(), "/Type /XRef /W [1 8 2]") < data.len()
+    }
+}
+
+test "version checks, object numbering, trailer identifiers and PDF names" {
+    assert (try Pdf.new(.{ version: .Some(.V1_4), object_compression: 1 })) is .Err(_)
+    assert (try Pdf.new(.{ final_compression: 10 })) is .Err(_)
+    let doc = Pdf.new(.{ version: .Some(.V1_3) })?
+    assert (try doc.require_version(.V1_4, "transparency")) is .Err(e) && e.message.contains("requires PDF 1.4")
+    assert (try doc.object(2, "<< >>\n")) is .Err(_)
+    let next = std.u32.MAX
+    assert (try allocate_id(mut next)) is .Err(_)
+    assert std.enc.hex_str(file_identifier("hello")) == "b3319d594b3181704fd98342d5efe1e3"
+    let bytes = render_rules([[0, 0, 2, 3]], .{}, .None, .{ version: .Some(.V2_0) })?
+    assert bytes[..8].eq("%PDF-2.0")
+    let start = bytes.view_of().find(0, bytes.len(), "xref\n0 ")
+    let id = std.enc.hex_str_in(file_identifier(bytes[..start]), .Upper)
+    assert bytes.view_of().find(start, bytes.len(), "/ID [<$id><$id>]") < bytes.len()
+    assert pdf_name(b"A #/\xff{}") == "A#20#23#2F#FF#7B#7D"
+}

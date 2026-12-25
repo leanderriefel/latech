@@ -1,0 +1,178 @@
+namespace latech.pdf
+
+pub const SP_TO_BP: f64 = 7200.0 / (7227.0 * 65536.0)
+
+@derive(Copy)
+pub struct SourcePdfOptions {
+    pub page_width_sp: Option<i64> = .None
+    pub page_height_sp: Option<i64> = .None
+    pub offset_x_sp: i64 = 4736287
+    pub offset_y_sp: i64 = 4736287
+}
+
+pub fn SourcePdfOptions.configured_size_sp(options: SourcePdfOptions) -> [i64; 2] {
+    [options.page_width_sp ?? 39158276, options.page_height_sp ?? 55380990]
+}
+
+@derive(Copy)
+pub struct Geometry {
+    pub width: f64
+    pub height: f64
+    priv x_offset: i64
+    priv y_offset: i64
+    priv sp_to_bp: f64
+    priv digits: Option<u8>
+}
+
+pub fn Geometry.new(paper: [f64; 2], offset: [i64; 2], magnification: u32,
+    digits: Option<u8>) -> Geometry fails { Error } {
+    for axis in paper {
+        if !(axis > 0.0 && axis <= 14400.0) {
+            fail Error { message: "source PDF paper must be within 0..14400 big points" }
+        }
+    }
+    if magnification == 0 || magnification > 32768 { fail Error { message: "invalid magnification" } }
+    if digits is .Some(d) && d > 4 { fail Error { message: "invalid PDF decimal precision" } }
+    let g = Geometry { width: paper[0], height: paper[1], x_offset: offset[0], y_offset: offset[1],
+        sp_to_bp: SP_TO_BP * (magnification.to_f64() / 1000.0), digits }
+    if digits is .Some(_) && (g.paper(g.width) == "0" || g.paper(g.height) == "0") {
+        fail Error { message: "PDF page dimension rounds to zero at the selected \\pdfdecimaldigits" }
+    }
+    let _ = g.position(0, 0)?
+    g
+}
+
+priv fn page_dimension(parameter: i64, extent: i64, offset: i64) -> i64 fails { Error } {
+    if parameter != 0 { return parameter }
+    let margin = offset.checked_mul(2) ?? fail Error { message: "source PDF automatic paper size overflow" }
+    extent.checked_add(margin) ?? fail Error { message: "source PDF automatic paper size overflow" }
+}
+
+pub fn Geometry.for_page(options: SourcePdfOptions, dimensions: Option<[i64; 2]>, extent: [i64; 3],
+    origins: [Option<i64>; 2], offsets: [i64; 2], magnification: u32, digits: Option<u8>) -> Geometry fails { Error } {
+    let x = (origins[0] ?? options.offset_x_sp).checked_add(offsets[0]) ?? fail Error { message: "source PDF hoffset overflow" }
+    let y = (origins[1] ?? options.offset_y_sp).checked_add(offsets[1]) ?? fail Error { message: "source PDF voffset overflow" }
+    let size = options.configured_size_sp()
+    let width = size[0].to_f64() * SP_TO_BP
+    let height = size[1].to_f64() * SP_TO_BP
+    if dimensions is .Some(paper) {
+        let factor = SP_TO_BP * (magnification.to_f64() / 1000.0)
+        if options.page_width_sp is .None { width = page_dimension(paper[0], extent[0], x)?.to_f64() * factor }
+        if options.page_height_sp is .None {
+            let total = extent[1].checked_add(extent[2]) ?? fail Error { message: "source PDF page height overflow" }
+            height = page_dimension(paper[1], total, y)?.to_f64() * factor
+        }
+    }
+    Geometry.new([width, height], [x, y], magnification, digits)?
+}
+
+pub fn Geometry.length(g: Geometry, sp: i64) -> f64 { sp.to_f64() * g.sp_to_bp }
+
+pub fn Geometry.position(g: Geometry, x: i64, y: i64) -> [f64; 2] fails { Error } {
+    let left = g.x_offset.checked_add(x) ?? fail Error { message: "source PDF x coordinate overflow" }
+    let top = g.y_offset.checked_add(y) ?? fail Error { message: "source PDF y coordinate overflow" }
+    let xb = g.length(left)
+    let yb = g.height - g.length(top)
+    if xb.abs() > 28800.0 || yb.abs() > 28800.0 {
+        fail Error { message: "source PDF coordinate exceeds PDF geometry limits" }
+    }
+    [xb, yb]
+}
+
+priv fn from_sp(value: f64, digits: u8) -> str {
+    let scales: [i64; 5] = [1, 10, 100, 1000, 10000]
+    let scale = scales[digits]
+    let units = (value.abs().round().to_i64() * 100 * scale + 3289088) / 6578176
+    let text = if value < 0.0 && units > 0 { "-" } else { "" }
+    text.push("${units / scale}")
+    let remainder = units % scale
+    if remainder != 0 {
+        let padded = "${remainder + scale}"
+        let end = padded.len()
+        while padded.byte(end - 1) == '0' { end -= 1 }
+        text.push(".")
+        text.push(padded[1..end])
+    }
+    text
+}
+
+pub fn Geometry.coordinate(g: Geometry, value: f64) -> str {
+    if g.digits is .Some(digits) { return from_sp(value / g.sp_to_bp, digits) }
+    std.text.fmt_f64_fixed_ties_even(value, 10)
+}
+
+pub fn Geometry.paper(g: Geometry, value: f64) -> str {
+    if g.digits is .Some(digits) { return from_sp((value * 1000.0 / SP_TO_BP).round() / 1000.0, digits) }
+    std.text.fmt_f64_fixed_ties_even(value, 10)
+}
+
+pub fn Geometry.write_rule(g: Geometry, mut content: std.bytes.Bytes, x_sp: i64, y_sp: i64,
+    width_sp: i64, height_sp: i64) fails { Error } {
+    let bottom = y_sp.checked_add(height_sp) ?? fail Error { message: "source rule coordinate overflow" }
+    let position = g.position(x_sp, bottom)?
+    let w = g.length(width_sp)
+    let h = g.length(height_sp)
+    if w <= 0.0 || h <= 0.0 || w > 28800.0 || h > 28800.0 {
+        fail Error { message: "invalid source rule dimensions" }
+    }
+    let width = g.coordinate(w)
+    let height = g.coordinate(h)
+    let x = g.coordinate(position[0])
+    let y = g.coordinate(position[1])
+    // A stroke still paints a device hairline when the selected precision rounds its width to zero.
+    if g.digits is .Some(_) && height_sp <= 65782 {
+        let center = g.coordinate(position[1] + g.length((height_sp + 1) / 2))
+        content.push_str("q\n1 0 0 1 $x $center cm\n[] 0 d 0 J $height w 0 0 m $width 0 l S\nQ\n")
+    } else if g.digits is .Some(_) && width_sp <= 65782 {
+        let center = g.coordinate(position[0] + g.length((width_sp + 1) / 2))
+        content.push_str("q\n1 0 0 1 $center $y cm\n[] 0 d 0 J $width w 0 0 m 0 $height l S\nQ\n")
+    } else {
+        content.push_str("$x $y $width $height re f\n")
+    }
+}
+
+pub fn allocate_id(mut next: u32) -> u32 fails { Error } {
+    let id = next
+    next = next.checked_add(1) ?? fail Error { message: "source PDF object numbering overflow" }
+    id
+}
+
+pub fn Pdf.page_tree(mut doc: Pdf, page_ids: [u32], entries: [u8]) fails { Error } {
+    if page_ids.is_empty() { fail Error { message: "source PDF requires at least one shipped page" } }
+    if page_ids.len() > 10000 { fail Error { message: "source PDF exceeds the 10000-page limit" } }
+    let tree = std.bytes.Bytes.new()
+    tree.push_str("<< /Type /Pages /Count ${page_ids.len()} /Kids [")
+    for id in page_ids { tree.push_str(" $id 0 R") }
+    tree.push_str(" ]")
+    tree.push_bytes(entries)
+    tree.push_str(" >>\n")
+    doc.object(1, "<< /Type /Catalog /Pages 2 0 R >>\n")?
+    doc.object(2, tree)?
+}
+
+pub fn Pdf.page(mut doc: Pdf, page_id: u32, g: Geometry, attributes: [u8], resources: [u8],
+    content: [u8], compression: i64) fails { Error } {
+    if content.len() > 268435456 { fail Error { message: "source PDF content exceeds 256 MiB" } }
+    let stream_id = page_id.checked_add(1) ?? fail Error { message: "source PDF object numbering overflow" }
+    let body = std.bytes.Bytes.new()
+    body.push_str("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${g.paper(g.width)} ${g.paper(g.height)}]")
+    body.push_bytes(attributes)
+    body.push_str(" /Resources <<")
+    body.push_bytes(resources)
+    body.push_str(" >> /Contents $stream_id 0 R >>\n")
+    doc.write_object(page_id, body, 1, compression)?
+    doc.generated_stream(stream_id, content, .None, "", compression)?
+}
+
+/// Each row gives the top-left x, y, width and height in scaled points.
+pub fn render_rules(rules: [[i64; 4]], options: SourcePdfOptions, digits: Option<u8>,
+    settings: PdfSettings) -> Vec<u8> fails { Error } {
+    if rules.len() > 2000000 { fail Error { message: "source PDF exceeds the 2000000-item limit" } }
+    let g = Geometry.for_page(options, .None, [0; 3], [.None; 2], [0; 2], 1000, digits)?
+    let doc = Pdf.new(settings)?
+    doc.page_tree([3], "")?
+    let content = std.bytes.Bytes.new()
+    for rule in rules { g.write_rule(mut content, rule[0], rule[1], rule[2], rule[3])? }
+    doc.page(3, g, "", "", content, settings.final_compression)?
+    doc.finish()?
+}
