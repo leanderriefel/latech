@@ -1,0 +1,81 @@
+namespace latech.scripts.conformance
+
+// Gallery evidence uses the same resolved page dictionaries and outline tree
+// as the document matrix. Keep the extra publication checks here.
+pub struct GalleryPdfError { pub reason: str }
+
+priv fn viewer_commands(data: [u8], mut doc: pdf.Doc, pages: Vec<pdf.PageInfo>) -> u64
+    fails { pdf.Error, Problem } {
+    let ignored: u64 = 0
+    let .Some((num, _)) = doc.root_ref else { fail Problem { message: "missing document catalog" } }
+    let root = pdf.get_obj(data, mut doc, num)?
+    if pdf_get(data, mut doc, root, "Names")? is .Some(names)
+        && pdf_get(data, mut doc, names, "EmbeddedFiles")?.is_some() {
+        fail Problem { message: "unexpected embedded file in gallery PDF" }
+    }
+    for page in pages {
+        let node = pdf.get_obj(data, mut doc, page.obj_num)?
+        let .Some(annots) = pdf_get(data, mut doc, node, "Annots")? else { continue }
+        for item in pdf_items(doc, annots)? {
+            let entry = pdf.resolve_obj(data, mut doc, item)?
+            if pdf_get(data, mut doc, entry, "Subtype")? is .Some(subtype)
+                && pdf.obj_is_name(data, doc.arena, doc.objstm_pool, subtype, "FileAttachment") {
+                fail Problem { message: "unexpected attachment in gallery PDF" }
+            }
+            if pdf_get(data, mut doc, entry, "A")? is .Some(action)
+                && pdf_get(data, mut doc, action, "S")? is .Some(kind) {
+                for name in ["Launch", "GoToR"] {
+                    if pdf.obj_is_name(data, doc.arena, doc.objstm_pool, kind, name) {
+                        fail Problem { message: "external file link in gallery PDF" }
+                    }
+                }
+                // Beamer adds viewer controls to each slide. These annotations
+                // have no destination in the recorded reader link list.
+                if pdf.obj_is_name(data, doc.arena, doc.objstm_pool, kind, "Named")
+                    && pdf_get(data, mut doc, entry, "Subtype")? is .Some(subtype)
+                    && pdf.obj_is_name(data, doc.arena, doc.objstm_pool, subtype, "Link")
+                    && pdf_get(data, mut doc, action, "N")? is .Some(command) {
+                    for name in ["GoToPage", "GoBack", "GoForward", "Find"] {
+                        if pdf.obj_is_name(data, doc.arena, doc.objstm_pool, command, name) { ignored += 1 }
+                    }
+                }
+            }
+        }
+    }
+    ignored
+}
+
+priv fn gallery_geometry(data: [u8], sizes: Vec<Vec<f64>>, links: u64, bookmarks: u64)
+    fails { Problem, pdf.Error } {
+    let doc = pdf.parse_doc(data)?
+    let _ = pdf.check_doc(data, mut doc)?
+    let pages = pdf.collect_pages_strict(data, mut doc)?
+    let actual = page_measurements(data, mut doc, pages)?
+    let destinations = actual.total_links - viewer_commands(data, mut doc, pages)?
+    if actual.sizes.len() != sizes.len() || actual.bookmarks != bookmarks || destinations != links {
+        fail Problem { message: "observed ${pages.len()} pages, $destinations links, ${actual.bookmarks} bookmarks. Expected ${sizes.len()}, $links, $bookmarks" }
+    }
+    for i in 0..sizes.len() {
+        // MuPDF reports page bounds at single precision.
+        if sizes[i].len() != 2 || (actual.sizes[i][0] - sizes[i][0]).abs() > 0.001
+            || (actual.sizes[i][1] - sizes[i][1]).abs() > 0.001 {
+            fail Problem { message: "page ${i + 1} dimensions differ from the recorded PDF" }
+        }
+    }
+}
+
+priv fn has_local_path(data: [u8]) -> bool fails { Problem } {
+    let pattern = compile_pattern(r#"(?i)(?:[A-Z]:[\\/](?:Users|Coding)[\\/]|/home/|/Users/|file://)"#)?
+    pattern.is_match_bytes_at(data, 0)
+}
+
+pub fn check_gallery_pdf(data: [u8], sizes: Vec<Vec<f64>>, links: u64, bookmarks: u64)
+    fails { GalleryPdfError } {
+    try {
+        if has_local_path(data)? { fail Problem { message: "local path in gallery PDF" } }
+        gallery_geometry(data, sizes, links, bookmarks)?
+    } catch {
+        Problem { message } => fail GalleryPdfError { reason: message.clone() },
+        e => fail GalleryPdfError { reason: "invalid gallery PDF: $e" },
+    }
+}

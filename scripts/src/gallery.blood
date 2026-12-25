@@ -125,12 +125,20 @@ priv fn markdown(report: Report) -> str fails { Error, NotFound } {
 priv struct Args {
     @cli.Command(help: "Also require the compiler to match the measured revision") check: bool
     @cli.Command(help: "Verify the historical snapshot without claiming compiler parity") artifacts_only: bool
+    @cli.Command(help: "Check a private run directory, including logs, copied sources, first use and byte-stable PDFs") verify_run: Option<str>
     @cli.Command(default: "docs/showcase", help: "Directory containing the published gallery") directory: str
 }
 
 priv fn run(args: Args) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { Error, NotFound, std.sys.IoError, std.Malformed, std.json.Bad } {
-    if args.check == args.artifacts_only { fail Error { reason: "select --check or --artifacts-only" } }
+    if args.verify_run is .Some(root) {
+        if args.check || args.artifacts_only { fail Error { reason: "select only one verification mode" } }
+        let report = std.json.decode_bytes<Report>(std.sys.Fs.read("$root/results.json")?)?
+        validate(report)?
+        check_run(root, report)?
+        return
+    }
+    if args.check == args.artifacts_only { fail Error { reason: "select --check, --artifacts-only or --verify-run" } }
     let dir = args.directory.clone()
     let report = std.json.decode_bytes<Report>(std.sys.Fs.read("$dir/results.json")?)?
     validate(report)?

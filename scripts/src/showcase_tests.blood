@@ -33,3 +33,27 @@ test "gallery refuses partial rounds and erroneous median timings" {
         assert short.is_none()
     }
 }
+
+test "private showcase runs reject unsettled references and missing tool provenance" {
+    for warning in ["There were undefined references", "There were undefined citations",
+        "Rerun to get cross-references right", "Label(s) may have changed"] {
+        assert (try settled("Log\n$warning.\n", "round")).is_err()
+    }
+    settled("Output written on main.pdf", "round")?
+    provide { std.sys.Host } {
+        let report = published()?
+        report.tools_sha256.insert("pdflatex", "bad")
+        let invalid: Option<()> = try validate(report)
+        assert invalid.is_none()
+    }
+}
+
+namespace latech.scripts.conformance
+
+test "gallery PDF screening detects local paths even amid arbitrary binary bytes" {
+    assert has_local_path(b"\x00\xff/home/user/project/tex")?
+    assert has_local_path(b"file://path")?
+    assert has_local_path(b"X:\\CODING\\folder")?
+    assert has_local_path(b"/Users/name")?
+    assert !has_local_path(b"regular internal link /D (figure.1)")?
+}

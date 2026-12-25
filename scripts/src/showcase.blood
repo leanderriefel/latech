@@ -77,6 +77,7 @@ priv struct Report {
     date: str
     machine: Machine
     versions: Map<str, str>
+    tools_sha256: Map<str, str>
     pymupdf: str
     rounds: u64
     cases: Map<str, Case>
@@ -157,6 +158,12 @@ priv fn validate(report: Report) needs { std.sys.Fs } fails { Error, std.sys.IoE
         fail Error { reason: "expected the full commit hash of the measured compiler" }
     }
     if report.cases.len() != 4 || report.rounds < 5 { fail Error { reason: "incomplete showcase run" } }
+    for engine in ["latech", "pdflatex", "xelatex", "lualatex", "bibtex"] {
+        if !hash_ok(report.tools_sha256.get(engine) ?? "")
+            || (engine != "latech" && (report.versions.get(engine) ?? "").is_empty()) {
+            fail Error { reason: "missing provenance for $engine" }
+        }
+    }
     if report.first_use is .Some(setup) && (setup.project != "charging-curve" || setup.ms <= 0.0) {
         fail Error { reason: "invalid first-use measurement" }
     }
@@ -186,7 +193,17 @@ priv fn check_files(dir: str, report: Report) needs { std.sys.Fs } fails { Error
                 || !png.view_of().starts_with(b"\x89PNG\r\n\x1a\n") {
                 fail Error { reason: "changed artifact $stem" }
             }
-            inspect_output("$stem.pdf", row.pdf_sha256, row.pdf.pages)?
+            gallery_file("$stem.pdf", row)?
         }
+    }
+}
+
+priv fn gallery_file(path: str, row: Run) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let data = std.sys.Fs.read(path)?
+    if latech.scripts.archive.digest(data) != row.pdf_sha256 { fail Error { reason: "changed PDF $path" } }
+    let sizes: Vec<Vec<f64>> = []
+    for page in row.pdf.page_details { sizes.push(page.size_pt.clone()) }
+    latech.scripts.conformance.check_gallery_pdf(data, sizes, row.pdf.links, row.pdf.bookmarks) catch {
+        e => fail Error { reason: "$path: ${e.reason}" }
     }
 }

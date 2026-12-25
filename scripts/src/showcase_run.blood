@@ -1,0 +1,58 @@
+namespace latech.scripts.showcase
+
+priv fn settled(log: str, dir: str) fails { Error } {
+    for warning in ["There were undefined references", "There were undefined citations",
+        "Rerun to get cross-references right", "Label(s) may have changed"] {
+        if log.contains(warning) { fail Error { reason: "unsettled references in $dir: $warning" } }
+    }
+}
+
+priv fn check_attempt(dir: str, p: Project, record: Case, engine: str, warmup: bool, setup: bool)
+    needs { std.sys.Fs } fails { Error, std.sys.IoError, NotFound } {
+    check_sources(p, dir, record.inputs)?
+    let log = std.text.from_utf8_lossy(std.sys.Fs.read("$dir/console.txt")?)
+    if engine == "latech" {
+        check_console(p, warmup, log)?
+        if setup && !log.contains("Preparing LaTeX from") {
+            fail Error { reason: "no format preparation in the empty-cache run" }
+        }
+    } else {
+        settled(std.text.from_utf8_lossy(std.sys.Fs.read("$dir/main.log")?), dir)?
+    }
+    let row = record.engines.get(engine)?
+    let path = "$dir/main.pdf"
+    if warmup && !setup {
+        gallery_file(path, row)?
+    } else if latech.scripts.archive.digest(std.sys.Fs.read(path)?) != row.pdf_sha256 {
+        // A byte mismatch could be just a timestamp. Without a rasterizer we
+        // cannot establish that such a file still has the recorded appearance.
+        fail Error { reason: "PDF differs from warmup in $dir. This run needs fresh pixel and text comparisons." }
+    }
+}
+
+priv fn check_run(dir: str, report: Report) needs { std.sys.Fs, std.sys.Stdio }
+    fails { Error, std.sys.IoError, NotFound } {
+    let count: u64 = 0
+    let ids = engines()
+    for p in gallery() {
+        let item = report.cases.get(p.id)?
+        let n = item.engines.get("latech")?.samples_ms.len()
+        for round in 0..n + 1 {
+            for j in 0..ids.len() {
+                let engine = ids[(round + j) % ids.len()]
+                check_attempt("$dir/${p.id}/$round/$engine", p, item, engine, round == 0, false)?
+                count += 1
+            }
+        }
+    }
+    let .Some(setup) = report.first_use else { fail Error { reason: "missing first-use measurement" } }
+    let p = project(setup.project)?
+    check_attempt("$dir/setup", p, report.cases.get(p.id)?, "latech", true, true)?
+    for entry in std.sys.Fs.list("$dir/empty-cache")? {
+        if entry.kind is .File && entry.name.starts_with("pdflatex-") && entry.name.ends_with(".cache") {
+            std.sys.Stdio.write_out("Verified $count archived builds and first use at ${report.revision}. Every repeated PDF matched its warmup byte for byte.\n")?
+            return
+        }
+    }
+    fail Error { reason: "empty-cache run produced no reusable format" }
+}
