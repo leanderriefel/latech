@@ -1,0 +1,138 @@
+namespace latech.core.biblatex
+
+pub const MAX_BCF_BYTES: u64 = 16 * 1024 * 1024
+
+pub struct Node {
+    pub name: str
+    pub local: str
+    pub attrs: Map<str, str> = Map.new()
+    pub text: str = ""
+    pub children: Vec<Node> = []
+    pub span: latech.core.source.Span
+}
+
+pub fn Node.attr(node: Node, name: str) -> str { node.attrs.get(name) ?? "" }
+
+pub fn Node.child(node: Node, name: str) -> Option<view Node> from { node } {
+    for i in 0..node.children.len() {
+        if node.children[i].local == name { return node.children.get_view(i) }
+    }
+    .None
+}
+
+@derive(Show)
+pub struct XmlError {
+    pub span: latech.core.source.Span
+    pub message: str
+}
+
+priv fn invalid_xml(start: u64, end: u64, message: str) -> XmlError {
+    XmlError { span: latech.core.source.Span { start, end }, message: message.clone() }
+}
+
+priv fn xml_error(error: xml.Error, size: u64) -> XmlError {
+    let (at, message) = match error {
+        .Malformed { at, fault } => (at, match fault {
+            .MissingName | .BadName => "expected XML name"
+            .MissingEquals => "expected '='"
+            .MissingQuote => "XML attribute value must be quoted"
+            _ => "invalid XML markup"
+        })
+        .TooManyAttributes { at, .. } => (at, "too many XML attributes")
+        .TooLarge { at, .. } => (at, "XML token limit exceeded")
+        .Truncated(at) => (at, "unclosed XML start tag")
+        .WrongState(at) => (at, "invalid XML scanner state")
+    }
+    invalid_xml(at, std.num.min(at+1, size), message)
+}
+
+priv fn decode_entities(raw: [u8], base: u64) -> str fails { XmlError } {
+    let out = ""
+    let i: u64 = 0
+    while i < raw.len() {
+        let start = raw.find_byte(i, raw.len(), '&')
+        out.push(std.text.from_utf8_lossy(raw[i..start]))
+        if start == raw.len() { break }
+        let end = raw.find_byte(start+1, raw.len(), ';')
+        if end == raw.len() { fail invalid_xml(base+start, base+start+1, "unterminated XML entity") }
+        let entity = std.text.from_utf8_lossy(raw[start..end+1])
+        let decoded = xml.decode(entity.replace("&#X", "&#x"))
+        if decoded.starts_with("&") && decoded.len() > 1 {
+            let message = if entity.starts_with("&#x") || entity.starts_with("&#X") { "invalid hexadecimal XML character reference" }
+                else if entity.starts_with("&#") { "invalid decimal XML character reference" }
+                else { "unknown XML entity $entity" }
+            fail invalid_xml(base+start, base+end+1, message)
+        }
+        out.push(decoded)
+        i = end+1
+    }
+    out
+}
+
+pub fn parse_xml(input: [u8], label: str) -> Node fails { XmlError } {
+    if input.len() > MAX_BCF_BYTES { fail invalid_xml(0, input.len(), "BCF control file exceeds $MAX_BCF_BYTES bytes") }
+    let bytes = if input.starts_with(b"\xef\xbb\xbf") { input[3..] } else { input }
+    std.bytes.validate_utf8(bytes) catch { std.Malformed { at } => fail invalid_xml(at, std.num.min(at+1, bytes.len()), "$label is not UTF-8 XML") }
+    let scanner = xml.Scanner.with_options(xml.Options { max_attributes: 256, reject_duplicate_attrs: false })
+    scanner.try_push(bytes) catch { error => fail xml_error(error, bytes.len()) }
+    scanner.finish()
+    let stack: Vec<Node> = []
+    let root: Option<Node> = .None
+    let count: u64 = 0
+    loop {
+        let step = scanner.next() catch { error => fail xml_error(error, bytes.len()) }
+        let .Token(token) = step else { break }
+        let span = latech.core.source.Span { start: token.start, end: token.end }
+        let node: Node = match token.kind {
+            .Comment | .Pi | .Declaration => continue
+            .Text | .Cdata => {
+                let content = token.content(bytes)
+                let text = if token.kind == .Cdata { std.text.from_utf8_lossy(content) } else { decode_entities(content, token.body_start)? }
+                if !stack.is_empty() {
+                    let i = stack.len()-1
+                    stack[i].text.push(text)
+                } else if !text.trim().is_empty() {
+                    fail XmlError { span, message: "text outside the XML root element" }
+                }
+                continue
+            }
+            .StartTag | .EmptyTag => {
+                if token.kind == .StartTag && stack.len() >= 128 { fail XmlError { span, message: "XML nesting depth exceeded" } }
+                count += 1
+                if count > 200000 { fail XmlError { span, message: "XML node limit exceeded" } }
+                let node = Node { name: std.text.from_utf8_lossy(token.qualified(bytes)), local: std.text.from_utf8_lossy(token.local(bytes)), span }
+                let attrs = token.attrs(bytes)
+                while attrs.next(bytes) is .Some(attr) {
+                    let name = std.text.from_utf8_lossy(attr.qualified(bytes))
+                    let value = decode_entities(attr.raw_value(bytes), attr.value_start)?
+                    if !node.attrs.contains(name) { node.attrs.insert(name, value) }
+                }
+                if token.kind == .StartTag {
+                    stack.push(node)
+                    continue
+                }
+                node
+            }
+            .EndTag => {
+                let name = std.text.from_utf8_lossy(token.qualified(bytes))
+                let node = stack.pop() catch { NotFound { .. } => fail XmlError { span, message: "unexpected closing XML tag $name" } }
+                if node.name != name { fail XmlError { span, message: "mismatched XML tags ${node.name} and $name" } }
+                node.span.end = token.end
+                node
+            }
+        }
+        if !stack.is_empty() {
+            let i = stack.len()-1
+            stack[i].children.push(node)
+        } else if root.is_some() {
+            fail XmlError { span, message: "multiple XML root elements" }
+        } else { root = .Some(node) }
+        continue
+    }
+    if !stack.is_empty() {
+        let i = stack.len()-1
+        fail invalid_xml(stack[i].span.start, bytes.len(), "unclosed XML element ${stack[i].name}")
+    }
+    let .Some(node) = root else { fail invalid_xml(0, std.num.min(bytes.len(), 1), "XML document has no root element") }
+    node
+}

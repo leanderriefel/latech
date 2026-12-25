@@ -1,0 +1,34 @@
+namespace latech.core.biblatex
+
+test "field captures and fixed comparisons" {
+    let captures: Vec<str> = ["Smith", "2020"]
+    assert expand_field_captures(r"Author $1 ($2), $3", captures) == "Author Smith (2020), "
+    assert expand_field_captures(r"\$1 $1", captures) == r"\$1 Smith"
+    assert split_fixed_list("a, b ,c,,").len() == 3 && fixed_equal("Str", "str", true)
+    assert !fixed_equal("Str", "str", false)
+}
+
+test "Unicode zero-width substitutions and capture case controls" {
+    assert Regex.compile("x*", false)?.replace_all("é𝛼", "Y")? == "YéY𝛼Y"
+    assert Regex.compile("^(.+), (.+)$", false)?.replace_all("Author, Alice", r"$2 $1")? == "Alice Author"
+    assert Regex.compile(r"\A\d*(.+)", false)?.replace_all("12ABC", r"\L$1")? == "abc"
+    assert Regex.compile(r"(\w+)", false)?.replace_all("hello", r"\u$1")? == "Hello"
+    assert Regex.compile(r"\p{Lu}+", false)?.replace_all("ABC def É", "X")? == "X def X"
+    assert Regex.compile("(a|b)+", false)?.replace_all("abba", r"[$0:$1]")? == "[abba:a]"
+    assert Regex.compile("foo", true)?.replace_all("FOO foo", "bar")? == "bar bar"
+}
+
+test "lookahead and references use ordered backtracking" {
+    assert Regex.compile(r"foo(?=bar)", false)?.replace_all("foobar foobaz", "X")? == "Xbar foobaz"
+    assert Regex.compile(r"(\w+)\s+\1", false)?.replace_all("echo echo rest", r"$1")? == "echo rest"
+    assert Regex.compile(r"(a)(b)\g{-1}", false)?.replace_all("abb", "X")? == "X"
+    assert (try Regex.compile("(?|a)", false)).is_err()
+    assert (try Regex.compile(r"\p{Greek}", false)).is_err()
+}
+
+test "named replacements and rejected expressions" {
+    let binding = Regex.compile(r"(?'word'\w+)\s+(?'num'\d+)", false)?
+    assert binding.replace_all("Foo 42", r"$+{num}/$+{word}")? == "42/Foo"
+    let rejected: Vec<str> = [r"(?|a)", r"(?{1})", r"(??{1})", r"(?<=a*)", r"(?<=a{300})", r"\G", r"\g{99}", "[z-a]", "(", r"(?<name>a)(?<name>b)"]
+    for pattern in rejected { assert (try Regex.compile(pattern, false)).is_err() }
+}

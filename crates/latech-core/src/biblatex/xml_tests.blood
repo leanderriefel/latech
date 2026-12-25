@@ -1,0 +1,25 @@
+namespace latech.core.biblatex
+
+test "qualified XML tags, entities, CDATA and byte offsets" {
+    let source = "<?xml version='1.0'?><bcf:controlfile a='A &amp; B'><item>é&#X41;<![CDATA[&]]></item></bcf:controlfile>"
+    let root = parse_xml(source, "m.bcf")?
+    assert root.local == "controlfile" && root.attr("a") == "A & B"
+    assert root.children[0].text == "éA&"
+    assert source[root.children[0].span.start..root.children[0].span.end] == "<item>é&#X41;<![CDATA[&]]></item>"
+}
+
+test "BCF XML rejects bad roots, bad entities and excess nesting" {
+    let bad: Vec<str> = ["<a><b></a>", "<a/> <b/>", "<a>&xyz;</a>", "<a>", "raw"]
+    for input in bad { assert (try parse_xml(input, "bad")).is_err() }
+    let deep = ""
+    for _ in 0..129 { deep.push("<a>") }
+    assert (try parse_xml(deep, "bad")) is .Err(err) && err.message == "XML nesting depth exceeded"
+}
+
+test "BibLaTeX protected names and Unicode initials" {
+    let pieces = split_name_pieces("M{\\\"u}ller, Hans and de la Cruz, Juan-Paul and {Bureau and Office} AND others")
+    assert pieces.len() == 4 && pieces[2] == "{Bureau and Office}"
+    assert parse_name_piece(pieces[1]) is .Some(n) && n.family == "Cruz" && n.prefix == "de\\bibnamedelima la" && n.giveni == "J\\bibinitperiod\\bibinitdelim P\\bibinitperiod"
+    assert parse_name_piece("Émile Zola") is .Some(n) && n.giveni == "É\\bibinitperiod" && n.hash.len() == 32
+    assert category(0x20ac) == "Sc" && category(0x4e00) == "Lo" && category(0x0378) == "Cn"
+}

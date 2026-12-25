@@ -1,0 +1,167 @@
+namespace latech.core.biblatex
+
+pub struct Name {
+    pub family: str
+    pub given: str
+    pub prefix: str
+    pub suffix: str
+    pub familyi: str
+    pub giveni: str
+    pub prefixi: str
+    pub suffixi: str
+    pub hash: str
+}
+
+pub struct NameList {
+    pub names: Vec<Name>
+    pub more: bool
+    pub hash: str
+}
+
+@overflow(wrap)
+priv fn fnv(seed: u64, bytes: [u8]) -> u64 {
+    let h = seed
+    for b in bytes { h = (h ^ b.to_u64()) * 0x100000001b3 }
+    h
+}
+
+pub fn hash_hex(bytes: [u8]) -> str {
+    let first = fnv(0xcbf29ce484222325, bytes)
+    let second = fnv(0x84222325cbf29ce4, bytes).rotate_left(17) ^ fnv(0x9e3779b97f4a7c15, bytes)
+    let out = std.text.fmt_hex_u64(first, 16)
+    out.push_hex_u64(second, 16)
+    out
+}
+
+pub fn finalize_name_list(move names: Vec<Name>, more: bool) -> NameList {
+    let key = ""
+    for n in names { key.push("${n.family}\u{1f}${n.given}\u{1f}${n.prefix}\u{1f}${n.suffix}\u{1e}") }
+    if more { key.push("others") }
+    NameList { names, more, hash: hash_hex(key) }
+}
+
+pub fn first_letter(text: str) -> Option<u32> {
+    let i: u64 = 0
+    while i < text.len() {
+        let d = text.decode_char(i)
+        i += d.len
+        if d.c == '\\' {
+            if i < text.len() && std.text.is_ascii_alpha(text.byte(i)) {
+                while i < text.len() && std.text.is_ascii_alpha(text.byte(i)) { i += 1 }
+            } else if i < text.len() { i += text.decode_char(i).len }
+        } else if alphabetic(d.c) { return .Some(d.c) }
+    }
+    .None
+}
+
+priv fn lower_initial(token: str) -> bool {
+    if first_letter(token) is .Some(c) { category(c) == "Ll" } else { false }
+}
+
+priv fn words(text: str, dashes: bool) -> Vec<latech.core.source.Span> {
+    let result: Vec<latech.core.source.Span> = []
+    let depth: u64 = 0
+    let start: u64 = 0
+    let at: u64 = 0
+    for c in text.chars() {
+        let end = at + text.decode_char(at).len
+        if c == '{' { depth += 1 }
+        else if c == '}' && depth > 0 { depth -= 1 }
+        else if depth == 0 && (unicode_space(c) || (dashes && (c == '-' || (c >= 0x2010 && c <= 0x2014)))) {
+            if start < at { result.push(latech.core.source.Span { start, end: at }) }
+            start = end
+        }
+        at = end
+    }
+    if start < at { result.push(latech.core.source.Span { start, end: at }) }
+    result
+}
+
+pub fn split_name_pieces(raw: str) -> Vec<str> {
+    let result: Vec<str> = []
+    let start: u64 = 0
+    for span in words(raw, false) {
+        if raw[span.start..span.end].eq_ignore_ascii_case("and") {
+            let item = raw[start..span.start].trim()
+            if !item.is_empty() { result.push(item) }
+            start = span.end
+        }
+    }
+    let tail = raw[start..].trim()
+    if !tail.is_empty() { result.push(tail) }
+    result
+}
+
+priv fn name_parts(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let depth: u64 = 0
+    let start: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == '{' { depth += 1 }
+        else if b == '}' && depth > 0 { depth -= 1 }
+        else if b == ',' && depth == 0 {
+            out.push(text[start..i].trim())
+            start = i+1
+        }
+    }
+    out.push(text[start..].trim())
+    out
+}
+
+priv fn clean_part(text: str) -> str {
+    let parts: Vec<str> = [text[s.start..s.end].clone() for s in words(text, false)]
+    std.text.join(parts, r"\bibnamedelima ")
+}
+
+priv fn initials(raw: str) -> str {
+    let out = ""
+    for span in words(raw, true) {
+        if first_letter(raw[span.start..span.end]) is .Some(c) {
+            if !out.is_empty() { out.push(r"\bibinitdelim ") }
+            out.push_scalar(c)
+            out.push(r"\bibinitperiod")
+        }
+    }
+    out
+}
+
+pub fn parse_name_piece(piece: str) -> Option<Name> {
+    let parts = name_parts(piece)
+    let tokens: Vec<str> = [parts[0][s.start..s.end].clone() for s in words(parts[0], false)]
+    let given_raw = ""
+    let suffix_raw = ""
+    let first = tokens.len()
+    let last: u64 = 0
+    if parts.len() > 1 {
+        given_raw = parts[std.num.min(parts.len()-1, 2)].clone()
+        if parts.len() > 2 { suffix_raw = parts[1].clone() }
+        first = 0
+        while last+1 < tokens.len() && lower_initial(tokens[last]) { last += 1 }
+    } else if !tokens.is_empty() {
+        first -= 1
+        for i in 0..tokens.len()-1 {
+            if lower_initial(tokens[i]) {
+                first = std.num.min(first, i)
+                last = i+1
+            }
+        }
+        last = std.num.max(last, first)
+        given_raw = std.text.join(tokens.slice(0, first), " ")
+    }
+    let family_raw = std.text.join(tokens.slice(last, tokens.len()), " ")
+    let prefix_raw = std.text.join(tokens.slice(first, last), " ")
+    let family = clean_part(family_raw)
+    let given = clean_part(given_raw)
+    let prefix = clean_part(prefix_raw)
+    let suffix = clean_part(suffix_raw)
+    if family.is_empty() && given.is_empty() && prefix.is_empty() { return .None }
+    let hash = hash_hex("$family\u{1f}$given\u{1f}$prefix\u{1f}$suffix\u{1f}")
+    .Some(Name {
+        family, given, prefix, suffix, hash
+        familyi: initials(family_raw)
+        giveni: initials(given_raw)
+        prefixi: initials(prefix_raw)
+        suffixi: initials(suffix_raw)
+    })
+}
