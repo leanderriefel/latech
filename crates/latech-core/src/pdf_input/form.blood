@@ -1,0 +1,331 @@
+namespace latech.core.pdf_input
+
+@derive(Copy, Eq, Hash)
+pub struct ImportSlot { priv position: u64 }
+
+pub fn ImportSlot.index(slot: ImportSlot) -> u64 { slot.position }
+
+@derive(Copy, Eq, Hash)
+pub struct ImportObjectKey { priv snapshot: u64, priv reference: latech.core.pdf_input.syntax.SourceRef }
+
+pub enum EncodedBody { Plain, Stream(Vec<u8>) }
+
+pub struct ImportObjectView {
+    priv slot: ImportSlot
+    priv key: Option<ImportObjectKey>
+    priv body: latech.core.pdf_input.form.Template
+    priv targets: Vec<ImportSlot>
+    priv stream: Option<Vec<u8>>
+}
+
+pub fn ImportObjectView.slot(obj: ImportObjectView) -> ImportSlot { obj.slot }
+pub fn ImportObjectView.source_identity(obj: ImportObjectView) -> Option<ImportObjectKey> { obj.key }
+
+pub fn ImportObjectView.encode(obj: ImportObjectView, destinations: [u32], mut output: std.bytes.Bytes) -> EncodedBody fails { Error } {
+    let start: u64 = 0
+    for i in 0..obj.targets.len() {
+        let index = obj.targets[i].index()
+        if index >= destinations.len() || destinations[index] == 0 {
+            fail Error { message: "missing destination ID for imported PDF object" }
+        }
+        let at = obj.body.marks[i].at
+        output.push_bytes(obj.body.bytes.view_of()[start..at])
+        output.push_u64(destinations[index].to_u64())
+        output.push_str(" 0 R")
+        start = at
+    }
+    output.push_bytes(obj.body.bytes.view_of()[start..])
+    if obj.stream is .Some(data) { return .Stream(data.clone()) }
+    output.push_byte('\n')
+    .Plain
+}
+
+pub struct PdfPageImage {
+    priv snapshot: u64
+    priv request: PageRequest
+    priv version: latech.core.pdf_version.PdfVersion
+    priv geometry: PageGeometry
+    priv group: Option<ImportSlot>
+    priv objects: Vec<ImportObjectView>
+}
+
+pub fn PdfPageImage.geometry(image: PdfPageImage) -> PageGeometry { image.geometry.clone() }
+pub fn PdfPageImage.version(image: PdfPageImage) -> latech.core.pdf_version.PdfVersion { image.version }
+pub fn PdfPageImage.requires_pdf_2_0(image: PdfPageImage) -> bool { image.version is .V2_0 }
+pub fn PdfPageImage.form_slot(_image: PdfPageImage) -> ImportSlot { ImportSlot { position: 0 } }
+pub fn PdfPageImage.source_group_slot(image: PdfPageImage) -> Option<ImportSlot> { image.group }
+pub fn PdfPageImage.objects(image: PdfPageImage) -> [ImportObjectView] { image.objects.view_of() }
+
+pub fn PdfInput.checkpoint_request(input: PdfInput, image: PdfPageImage) -> Option<PageRequest> {
+    if input.snapshot == image.snapshot && input.plans.contains(image.request) { .Some(image.request) } else { .None }
+}
+
+pub fn PdfInput.page(mut input: PdfInput, request: PageRequest, mut budget: Budget) -> PdfPageImage fails { InputError } {
+    if input.plans.lookup(request) is .Some(saved) { return saved }
+    let number = request.number
+    if number == 0 || number > input.page_count() {
+        fail .Page { number, reason: "PDF contains only ${input.page_count()} pages" }
+    }
+    let record = input.pages[number.to_u64() - 1].clone()
+    let image = freeze(input.snapshot, input.version, record, request, mut input.objects, mut budget) catch {
+        e => fail .Page { number, reason: latech.core.pdf_input.xref.object_error(record.reference, e.message).message }
+    }
+    budget.retain(16) catch { e => fail .Page { number, reason: e.message } }
+    input.plans.insert(request, image.clone())
+    image
+}
+
+priv struct Plan {
+    snapshot: u64
+    first_source: u64
+    pending: Vec<latech.core.pdf_input.syntax.SourceRef> = []
+    slots: Map<latech.core.pdf_input.syntax.SourceRef, ImportSlot> = []
+    frozen: Vec<ImportObjectView> = []
+}
+
+priv fn Plan.slot(mut plan: Plan, r: latech.core.pdf_input.syntax.SourceRef, mut budget: Budget) -> ImportSlot fails { Error } {
+    if plan.slots.lookup(r) is .Some(saved) { return saved }
+    let position = plan.first_source + plan.pending.len()
+    if position == 65536 { fail Error { message: "PDF page import object count exceeded" } }
+    budget.retain(24)?
+    plan.pending.push(r)
+    let slot = ImportSlot { position }
+    plan.slots.insert(r, slot)
+    slot
+}
+
+priv fn Plan.visit(mut plan: Plan, v: latech.core.pdf_input.syntax.Value, mut b: Budget) fails { Error } {
+    b.retain(24)?
+    match v {
+        .Ref(r) => { let _ = plan.slot(r, mut b)? }
+        .Array(items) => { for item in items { plan.visit(item, mut b)? } }
+        .Dict(d) => plan.dictionary(d, false, mut b)?
+        _ => ()
+    }
+}
+
+priv fn Plan.dictionary(mut plan: Plan, d: latech.core.pdf_input.syntax.Dictionary, stream: bool, mut b: Budget) fails { Error } {
+    if d.get("Type") is .Some(.Name(name)) {
+        let kind = std.text.from_utf8_lossy(name)
+        if kind is "Catalog" | "Pages" | "Page" | "Annot" | "Action" | "Filespec" | "EmbeddedFile" | "ObjStm" | "XRef" | "OCG" | "OCMD" {
+            fail Error { message: "unsupported PDF paint object /Type /$kind" }
+        }
+    }
+    if stream {
+        if d.is_name("Subtype", "PS") { fail Error { message: "PDF PostScript XObjects are unsupported" } }
+        for key in ["Ref", "OC", "OPI", "Alternates"] {
+            if !(d.field(key) is .Null) { fail Error { message: "unsupported PDF paint stream feature /$key" } }
+        }
+    }
+    for entry in d.entries {
+        if stream && entry.key.view_of().eq("Length") { continue }
+        b.retain(16)?
+        plan.visit(entry.value, mut b)?
+    }
+}
+
+priv fn Plan.push(mut plan: Plan, source: Option<latech.core.pdf_input.syntax.SourceRef>, move body: latech.core.pdf_input.form.Template,
+    move stream: Option<Vec<u8>>, mut b: Budget) fails { Error } {
+    let targets: Vec<ImportSlot> = []
+    for mark in body.marks {
+        if mark.reference is .Some(r) { targets.push(plan.slot(r, mut b)?) }
+        else { targets.push(ImportSlot { position: 1 }) }
+    }
+    let extra: u64 = if stream is .Some(data) { data.len() } else { 1 }
+    b.retain(72)?
+    b.expand(body.bound + extra)?
+    let slot = ImportSlot { position: plan.frozen.len() }
+    let key: Option<ImportObjectKey> = if source is .Some(r) {
+        .Some(ImportObjectKey { snapshot: plan.snapshot, reference: r })
+    } else { .None }
+    plan.frozen.push(ImportObjectView { slot, key, body, targets, stream })
+}
+
+priv fn Plan.source(mut plan: Plan, r: latech.core.pdf_input.syntax.SourceRef, mut objects: latech.core.pdf_input.xref.Objects, mut b: Budget) fails { Error } {
+    let obj = objects.required(r, mut b)?
+    let body = latech.core.pdf_input.form.Template.new()
+    let stream: Option<Vec<u8>> = .None
+    if obj.stream is .Some(range) {
+        let .Dict(d) = obj.value else { fail Error { message: "expected a PDF dictionary" } }
+        let _ = objects.stream_filters(d, mut b)?
+        plan.dictionary(d, true, mut b)?
+        for entry in d.entries {
+            if !entry.key.view_of().eq("Length") { body.entry(entry.key, entry.value) }
+        }
+        stream = .Some(objects.bytes(range).to_vec())
+    } else {
+        plan.visit(obj.value, mut b)?
+        body.value(obj.value)
+    }
+    plan.push(.Some(r), move body, move stream, mut b)?
+}
+
+priv fn freeze(snapshot: u64, version: latech.core.pdf_version.PdfVersion, record: latech.core.pdf_input.page.PageRecord, request: PageRequest,
+    mut objects: latech.core.pdf_input.xref.Objects, mut b: Budget) -> PdfPageImage fails { Error } {
+    let geometry = record.geometry(request.page_box, mut objects, mut b)?
+    let resources = record.resource_value(mut objects, mut b)?
+    let group = record.group(resources, mut objects, mut b)?
+    let content = record.content(mut objects, mut b)?
+    let plan = Plan { snapshot, first_source: if group is .Dict(_) { 2 } else { 1 } }
+    let group_slot: Option<ImportSlot> = match group {
+        .Ref(r) => .Some(plan.slot(r, mut b)?)
+        .Dict(_) => .Some(ImportSlot { position: 1 })
+        _ => .None
+    }
+
+    // Visit resources before sorting form keys to keep import slots stable.
+    plan.visit(resources, mut b)?
+    let bbox = latech.core.pdf_input.form.numbers(geometry.bounds)
+    plan.visit(bbox, mut b)?
+    let matrix: latech.core.pdf_input.syntax.Value = if geometry.matrix is .Some(m) { latech.core.pdf_input.form.numbers(m) } else { .Null }
+    if !(matrix is .Null) { plan.visit(matrix, mut b)? }
+    if !(content.filter is .Null) { plan.visit(content.filter, mut b)? }
+    if !(content.parameters is .Null) { plan.visit(content.parameters, mut b)? }
+    let body = latech.core.pdf_input.form.Template.new()
+    body.entry("BBox", bbox)
+    if !(content.parameters is .Null) { body.entry("DecodeParms", content.parameters) }
+    if !(content.filter is .Null) { body.entry("Filter", content.filter) }
+    body.entry("FormType", .Integer(1))
+    if group_slot.is_some() {
+        body.key("Group")
+        if group is .Ref(r) { body.reference(.Some(r)) } else { body.reference(.None) }
+    } else if request.attributes.transparency {
+        let entries: Vec<latech.core.pdf_input.syntax.Entry> = [
+            latech.core.pdf_input.syntax.Entry { key: b"I", value: .Bool(false) },
+            latech.core.pdf_input.syntax.Entry { key: b"K", value: .Bool(false) },
+            latech.core.pdf_input.syntax.Entry { key: b"S", value: .Name(b"Transparency") }
+        ]
+        body.entry("Group", .Dict(latech.core.pdf_input.syntax.Dictionary { entries }))
+    }
+    if request.attributes.interpolate is .Some(flag) { body.entry("Interpolate", .Bool(flag)) }
+    if !(matrix is .Null) { body.entry("Matrix", matrix) }
+    body.entry("Resources", resources)
+    body.entry("Subtype", .Name(b"Form"))
+    body.entry("Type", .Name(b"XObject"))
+    let stream = Option.Some(content.bytes)
+    plan.push(.None, move body, move stream, mut b)?
+    if group is .Dict(d) {
+        plan.dictionary(d, false, mut b)?
+        let plain = latech.core.pdf_input.form.Template.new()
+        plain.value(group)
+        let empty: Option<Vec<u8>> = .None
+        plan.push(.None, move plain, move empty, mut b)?
+    }
+    let i: u64 = 0
+    while i < plan.pending.len() {
+        let r = plan.pending[i]
+        plan.source(r, mut objects, mut b) catch { e => fail latech.core.pdf_input.xref.object_error(r, e.message) }
+        i += 1
+    }
+    PdfPageImage { snapshot, version, request, geometry, group: group_slot, objects: plan.frozen }
+}
+
+namespace latech.core.pdf_input.form
+
+@derive(Copy)
+pub struct Mark {
+    pub at: u64
+    pub reference: Option<latech.core.pdf_input.syntax.SourceRef>
+}
+
+/// Each mark records where the writer must insert an indirect reference.
+pub struct Template {
+    pub bytes: std.bytes.Bytes
+    pub marks: Vec<Mark> = []
+    pub bound: u64 = 0
+}
+
+pub fn Template.new() -> Template { Template { bytes: std.bytes.Bytes.new() } }
+
+pub fn Template.reference(mut t: Template, reference: Option<latech.core.pdf_input.syntax.SourceRef>) {
+    t.marks.push(Mark { at: t.bytes.len(), reference })
+    t.bound += 14
+}
+
+priv fn hex_byte(mut out: std.bytes.Bytes, b: u8) {
+    let table = "0123456789ABCDEF"
+    out.push_byte(table.byte((b >> 4).to_u64()))
+    out.push_byte(table.byte((b & 15).to_u64()))
+}
+
+priv fn name(mut out: std.bytes.Bytes, bytes: [u8]) {
+    out.push_byte('/')
+    for b in bytes {
+        if b < 33 || b > 126 || b == '#' || latech.core.pdf_input.syntax.separator(b) {
+            out.push_byte('#')
+            hex_byte(mut out, b)
+        } else { out.push_byte(b) }
+    }
+}
+
+pub fn Template.key(mut t: Template, key: [u8]) {
+    t.bound += 3 + key.len() * 3
+    t.bytes.push_byte(' ')
+    name(mut t.bytes, key)
+    t.bytes.push_byte(' ')
+}
+
+pub fn Template.entry(mut t: Template, key: [u8], v: latech.core.pdf_input.syntax.Value) {
+    t.key(key)
+    t.value(v)
+}
+
+pub fn Template.value(mut t: Template, v: latech.core.pdf_input.syntax.Value) {
+    match v {
+        .Null => {
+            t.bound += 4
+            t.bytes.push_str("null")
+        }
+        .Bool(flag) => {
+            t.bound += 5
+            t.bytes.push_str(if flag { "true" } else { "false" })
+        }
+        .Integer(n) => {
+            t.bound += 20
+            t.bytes.push_i64(n)
+        }
+        .Real(bytes) => {
+            t.bound += bytes.len()
+            t.bytes.push_bytes(bytes)
+        }
+        .Name(bytes) => {
+            t.bound += 1 + bytes.len() * 3
+            name(mut t.bytes, bytes)
+        }
+        .String(bytes) => {
+            t.bound += 2 + bytes.len() * 2
+            t.bytes.push_byte('<')
+            for b in bytes { hex_byte(mut t.bytes, b) }
+            t.bytes.push_byte('>')
+        }
+        .Array(items) => {
+            t.bound += 2 + items.len()
+            t.bytes.push_byte('[')
+            for i in 0..items.len() {
+                if i != 0 { t.bytes.push_byte(' ') }
+                t.value(items[i])
+            }
+            t.bytes.push_byte(']')
+        }
+        .Dict(d) => {
+            t.bound += 5
+            t.bytes.push_str("<<")
+            for entry in d.entries { t.entry(entry.key, entry.value) }
+            t.bytes.push_str(" >>")
+        }
+        .Ref(r) => t.reference(.Some(r))
+    }
+}
+
+pub fn numbers(coords: [f64]) -> latech.core.pdf_input.syntax.Value {
+    let values: Vec<latech.core.pdf_input.syntax.Value> = []
+    for x in coords {
+        if x == 0.0 { values.push(.Integer(0)) }
+        else {
+            let text = ""
+            std.text.push_f64_shortest_compact(mut text, x)
+            values.push(.Real(std.bytes.of_str(text)))
+        }
+    }
+    .Array(values)
+}

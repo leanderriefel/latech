@@ -283,3 +283,117 @@ test "PDF page tree rejects incorrect parent, leaf count, rotation, cycles and c
         assert (try PdfInput.read(classic(bodies), mut b)) is .Err(e) && e.message().contains(pair.2)
     }
 }
+
+priv fn encode_image(image: PdfPageImage, start: u32) -> Vec<str> fails { Error } {
+    let ids: Vec<u32> = []
+    for i in 0..image.objects().len() { ids.push(start + i.to_u32()) }
+    let encoded: Vec<str> = []
+    for obj in image.objects() {
+        let out = std.bytes.Bytes.new()
+        assert obj.slot().index() == encoded.len()
+        let stream = obj.encode(ids, mut out)?
+        out.push_byte('|')
+        if stream is .Stream(data) { out.push_bytes(data) }
+        encoded.push(out.into_str_lossy())
+    }
+    encoded
+}
+
+test "PDF classic and packed page imports preserve resource identity, escapes, streams and slots" {
+    let fixtures: Vec<Vec<u8>> = [std.bytes.of_str(classic(pages())), packed(pages(), "")]
+    let expected: Vec<str> = [
+        " /BBox [0 0 90 60] /FormType 1 /Group 21 0 R /Resources 22 0 R /Subtype /Form /Type /XObject|/X Do",
+        "<< /CS /DeviceRGB /I true /K false /S /Transparency >>\n|",
+        "<< /Font << /A 23 0 R /B 23 0 R >> /XObject << /X 24 0 R >> >>\n|",
+        "<< /Name /A#20b /Note <782979> /Type /Font /Widths [1 2.50 -3 null true] >>\n|",
+        " /BBox [0 0 9 9] /Group 21 0 R /Resources << /Font << /A 23 0 R >> /XObject << /Self 24 0 R >> >> /Subtype /Form /Type /XObject|q 1 0 0 rg Q"
+    ]
+    for pdf in fixtures {
+        let b = Budget {}
+        let input = PdfInput.read(pdf, mut b)?
+        let image = input.page(PageRequest { number: 1 }, mut b)?
+        assert image.form_slot().index() == 0 && image.source_group_slot() is .Some(g) && g.index() == 1
+        assert encode_image(image, 20)? == expected
+        assert encode_image(image, 40)?[0].contains("/Group 41 0 R /Resources 42 0 R")
+        let out = std.bytes.Bytes.new()
+        let empty: Vec<u32> = []
+        assert (try image.objects()[0].encode(empty, mut out)) is .Err(e) && e.message == "missing destination ID for imported PDF object"
+        let before = b.checkpoint()
+        let cached = input.page(PageRequest { number: 1 }, mut b)?
+        assert b.checkpoint() == before && encode_image(cached, 20)? == expected
+        assert input.checkpoint_request(cached) is .Some(request) && request.number == 1
+        let fork = input.clone()
+        let second = input.page(PageRequest { number: 2 }, mut b)?
+        let other = fork.page(PageRequest { number: 2 }, mut b)?
+        assert encode_image(second, 20)? == encode_image(other, 20)?
+        let encoded = encode_image(second, 20)?
+        assert encoded[0].contains("/Matrix [0 -1 1 0 0 85]") && encoded[0].ends_with("|/X Do\n/X Do")
+        assert second.geometry().natural_sp()[0] == 2960179
+        let shared: u64 = 0
+        for obj in second.objects() {
+            if obj.source_identity() is .Some(key) {
+                for first in image.objects() { if first.source_identity() == .Some(key) { shared += 1 } }
+            }
+        }
+        assert shared == 4
+        let separate = PdfInput.read(pdf, mut b)?
+        let fresh = separate.page(PageRequest { number: 1 }, mut b)?
+        assert fresh.objects()[1].source_identity() != image.objects()[1].source_identity()
+        assert (try input.page(PageRequest { number: 3 }, mut b)) is .Err(e) && e.message().contains("PDF object 99 0: missing or free PDF object")
+    }
+}
+
+test "PDF requested boxes clip to media and catalog versions raise output requirements" {
+    let b = Budget {}
+    let data = classic([
+        "<</Type/Catalog/Version/2.0/Pages 2 0 R>>",
+        "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[80 40 0 0]/Rotate -90>>",
+        "<</Type/Page/Parent 2 0 R/ArtBox[-2 2 90 22]>>"
+    ])
+    let input = PdfInput.read(data, mut b)?
+    let req = PageRequest { number: 1, page_box: .Art, attributes: ImageAttributes { transparency: true, interpolate: .Some(false) } }
+    let image = input.page(req, mut b)?
+    assert image.requires_pdf_2_0() && image.version() is .V2_0
+    let body = encode_image(image, 20)?
+    assert body[0].contains("/BBox [0 2 80 22]") && body[0].contains("/Matrix [0 1 -1 0 22 2]")
+    assert body[0].contains("/Group << /I false /K false /S /Transparency >> /Interpolate false")
+    assert (try input.page(PageRequest { number: 2 }, mut b)) is .Err(e) && e.message() == "page 2: PDF contains only 1 pages"
+}
+
+priv fn content_fixture() -> Vec<u8> {
+    let source = std.bytes.Bytes.new()
+    source.push_str("%PDF-1.5\n")
+    let rows = ""
+    let heads: Vec<str> = [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Count 2/Kids [3 0 R 4 0 R]/MediaBox [0 0 9 9]>>",
+        "<</Type/Page/Parent 2 0 R/Contents 5 0 R>>",
+        "<</Type/Page/Parent 2 0 R/Contents [5 0 R 5 0 R]>>"
+    ]
+    for i in 0..heads.len() {
+        rows.push("${source.len()} 0 n\n")
+        source.push_str("${i + 1} 0 obj\n${heads[i]}\nendobj\n")
+    }
+    let encoded = std.compress.deflate.deflate_zlib("0 0 9 9 re f")
+    rows.push("${source.len()} 0 n\n")
+    source.push_str("5 0 obj\n<</Filter/FlateDecode/Length ${encoded.len()}>>\nstream\n")
+    source.push_bytes(encoded)
+    source.push_str("\nendstream\nendobj\n")
+    let at = source.len()
+    source.push_str("xref\n1 5\n${rows}trailer\n<</Size 6 /Root 1 0 R>>\nstartxref\n$at\n%%EOF\n")
+    source.into_vec()
+}
+
+test "PDF contents validated alone can still be joined without another decode charge" {
+    for number in 1..3 {
+        let b = Budget {}
+        let input = PdfInput.read(content_fixture(), mut b)?
+        let image = input.page(PageRequest { number: number.to_u32() }, mut b)?
+        let next = input.page(PageRequest { number: (3 - number).to_u32() }, mut b)?
+        let single = if number == 1 { image.clone() } else { next.clone() }
+        let joined = if number == 1 { next } else { image }
+        assert encode_image(single, 1)?[0].contains("/Filter /FlateDecode")
+        assert encode_image(joined, 1)?[0].ends_with("|0 0 9 9 re f\n0 0 9 9 re f")
+        assert b.checkpoint()[2] == 12
+    }
+}

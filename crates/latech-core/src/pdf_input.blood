@@ -138,6 +138,7 @@ pub struct PdfInput {
     priv version: latech.core.pdf_version.PdfVersion
     priv objects: latech.core.pdf_input.xref.Objects
     priv pages: Vec<latech.core.pdf_input.page.PageRecord>
+    priv plans: Map<PageRequest, PdfPageImage> = []
 }
 
 pub fn PdfInput.read(bytes: [u8], mut budget: Budget) -> PdfInput fails { InputError } {
