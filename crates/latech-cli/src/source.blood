@@ -3,3 +3,184 @@ namespace latech.cli
 priv const PDF_HELP: str = "Usage: latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [--pdftex-compat] [--input-mode unicode|classic-bytes] [--code-limits native|tex82|etex] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--font-map tex-name=font.pfb] [--dvips-map file.map] [--encoding tex-name=font.enc] [--unicode-map tex-name=glyphlist.txt] [--backend dvips] [--ps-header name=path] [--eps name=path] [--managed-output path] [--rerun] [--max-passes count] [--bibtex] [--biber] [--max-tokens count] [--paper-sp width height] [--offset-sp x y]\n--rerun repeats TeX in memory until generated files stabilize. --max-passes (2 through 16, default 6), --bibtex (native BibTeX on the job AUX) and --biber (native BibLaTeX/Biber on the job BCF) each imply --rerun. Grant replaceable auxiliary inputs with --managed-output. Only a stable, error-free job publishes files.\n--format restores a compatible native snapshot and inherits its input mode. Use either --format or --init. Input defaults to Unicode scalars. --pdftex-compat selects classic-byte input and pdfTeX compatibility metadata for fresh source jobs and --init. classic-bytes passes physical bytes through TeX catcodes, including non-UTF-8 input. Supply search roots and output grants for each job.\n--code-limits selects numeric bounds independently of input mode. Fresh jobs default to native. tex82 limits character codes and registers to 255. etex keeps the character limit and permits registers through 32767. --format inherits the saved limits and rejects conflicts.\n--texlive-root adds texmf-var then texmf-dist in option order. Both need ls-R. For text and images, the first file in ls-R wins within tex/latex or tex/generic. Use at most 16 distinct trees across both options.\n--texmf-tree parses directory/ls-R once for init and job. Local and -I roots precede ordered trees for TeX source and metrics. Database names match exactly. For --texmf-tree, equal-tier collisions require disambiguation.\nFont bindings use --font-map first, then matching --dvips-map records, then the indexed pdftex.map (native) or psfonts.map (dvips). Supply both the tree with the generated map (usually texmf-var) and the tree with the fonts and encodings (usually texmf-dist). Supported map records specify PFB programs and literal ReEncodeFont vectors. Unmapped metric fonts can use .vf files from local roots or indexed fonts/vf directories. Bind their physical fonts by name.\nThe native backend also accepts --font-map tex-name=font.600pk. For unmapped fonts it looks for name.<dpi>pk or name.pk in local roots and indexed fonts/pk directories. It uses \\pdfpkresolution from the first PDF page or immediate form, clamped to 72..8000 dpi, scaled by the font size divided by its design size. Latech never generates missing bitmaps.\nThe optional dvips backend loads exact --ps-header grants before looking up .pro files under the indexed dvips subtree. --eps grants a named ASCII vector EPS file to a dvips PSfile special. A bare PSfile can include the final staged contents of a file granted with --managed-output. Unimplemented operations fail before PDF or AUX publication. See docs/SOURCE-PDF.md.\n"
 
 priv const DVI_HELP: str = "Usage: latech source-dvi <job.tex> [-o output.dvi] [--init init.tex | --format saved.ltf] [--pdftex-compat] [--input-mode unicode|classic-bytes] [--code-limits native|tex82|etex] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--managed-output path] [--rerun] [--max-passes count] [--bibtex] [--biber] [--max-tokens count]\nWrite classic DVI beside the input by default. DVI retains TeX font references and raw specials. Supply the font metrics through local directories or indexed trees. Positive \\pdfoutput requires source-pdf.\n--format inherits the saved input mode. Fresh jobs and --init default to Unicode. --pdftex-compat selects classic bytes and pdfTeX compatibility metadata.\n--code-limits selects numeric bounds independently of input mode. Fresh jobs default to native. tex82 limits character codes and registers to 255. etex keeps the character limit and permits registers through 32767. --format inherits the saved limits and rejects conflicts.\n--texlive-root adds texmf-var then texmf-dist. For installed text and images, the first file in ls-R wins within tex/latex or tex/generic. Each --texmf-tree needs an ls-R index and rejects ambiguous matches. Local and -I directories take precedence.\n--managed-output grants permission to replace a job auxiliary input. --rerun repeats TeX until generated files stabilize. --max-passes (2 through 16, default 6), --bibtex and --biber imply --rerun. Reruns publish only after an error-free, stable pass.\n"
+
+priv struct SourceOptions {
+    execution: Execution = Execution {}
+    trees: TreePaths = TreePaths {}
+    input: str
+    output: Option<str> = .None
+    init: Option<str> = .None
+    format: Option<str> = .None
+    mode: Option<latech.core.tex.TexInputMode> = .None
+    pdftex: bool = false
+    rerun: bool = false
+    limit: Option<u64> = .None
+    bibtex: bool = false
+    biber: bool = false
+    fresh: bool = false
+    verbose: bool = false
+    paper: latech.pdf.SourcePdfOptions = latech.pdf.SourcePdfOptions {}
+}
+
+priv fn input_mode(mut args: Arguments) -> latech.core.tex.TexInputMode fails { Error } {
+    match (next_arg(mut args) ?? "") {
+        "unicode" => .Unicode
+        "classic-bytes" => .ClassicBytes
+        _ => fail error("--input-mode requires unicode or classic-bytes")
+    }
+}
+
+priv fn resolve_mode(options: SourceOptions) -> latech.core.tex.TexInputMode fails { Error } {
+    if options.pdftex {
+        if options.format.is_some() { fail error("select --pdftex-compat at format capture, not with --format") }
+        if options.mode is .Some(.Unicode) { fail error("--pdftex-compat conflicts with --input-mode unicode") }
+        return .ClassicBytes
+    }
+    options.mode ?? .Unicode
+}
+
+priv fn signed(text: str) -> i64 fails { Error } {
+    if text.is_empty() { fail error("cannot parse integer from empty string") }
+    std.num.parse_i64(text) catch {
+        std.Malformed {} => fail error("invalid digit found in string")
+        std.Overflow {} => fail error("number too large to fit in target type")
+    }
+}
+
+priv fn source_options(command: str, values: [str]) -> SourceOptions needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let build = command == "build"
+    let pdf = command != "source-dvi"
+    let help = if build { BUILD_HELP } else if pdf { PDF_HELP } else { DVI_HELP }
+    let args = Arguments { values }
+    let input = if build && (values.is_empty() || values[0].starts_with("-")) { "." } else { require_arg(mut args, help)? }
+    let options = SourceOptions { input }
+    let offset = false
+    let dvips = false
+    let headers: Map<str, str> = []
+    let eps: Map<str, str> = []
+    let fonts: Map<str, str> = []
+    let encodings: Map<str, str> = []
+    let unicode: Map<str, str> = []
+    let maps: Vec<str> = []
+    while next_arg(mut args) is .Some(option) {
+        match option {
+            "--fresh" if build && !options.fresh => options.fresh = true
+            "--verbose" if build && !options.verbose => options.verbose = true
+            "-o" if options.output.is_none() => options.output = .Some(require_arg(mut args, "-o requires an output path")?)
+            "--init" if options.init.is_none() => options.init = .Some(require_arg(mut args, "--init requires a source path")?)
+            "--format" if options.format.is_none() => options.format = .Some(require_arg(mut args, "--format requires a native snapshot path")?)
+            "--pdftex-compat" if !options.pdftex => options.pdftex = true
+            "--input-mode" if options.mode.is_none() => options.mode = .Some(input_mode(mut args)?)
+            "-I" | "--include-directory" if options.execution.roots.len() < 64 =>
+                include_directory(mut options.execution, require_arg(mut args, "-I requires a directory")?)?
+            "--texlive-root" | "--texmf-tree" => tree_option(mut options.trees, option, mut args)?
+            "--managed-output" if options.execution.managed.len() < 256 =>
+                options.execution.managed.push(require_arg(mut args, "--managed-output requires a path")?)
+            "--rerun" if !options.rerun => options.rerun = true
+            "--bibtex" if !options.bibtex => options.bibtex = true
+            "--biber" if !options.biber => options.biber = true
+            "--max-passes" if options.limit.is_none() => {
+                let value = require_arg(mut args, "--max-passes requires a count")?
+                let count = natural(value) ?? 0
+                if count < 2 || count > latech.pdf.MAX_SOURCE_PASSES { fail error("--max-passes requires an integer from 2 through 16") }
+                options.limit = .Some(count)
+            }
+            "--code-limits" if !build => code_limits(mut options.execution, mut args)?
+            "--max-tokens" if options.execution.tokens.is_none() =>
+                options.execution.tokens = .Some(natural(require_arg(mut args, "--max-tokens requires a count")?)?)
+            _ if option == "--interaction" || option.starts_with("--interaction=") => interaction(mut options.execution, option, mut args)?
+            "--paper-sp" if pdf && options.paper.page_width_sp.is_none() => {
+                let width = require_arg(mut args, "--paper-sp requires width and height")?
+                let height = require_arg(mut args, "--paper-sp requires width and height")?
+                options.paper.page_width_sp = .Some(signed(width)?)
+                options.paper.page_height_sp = .Some(signed(height)?)
+            }
+            "--offset-sp" if pdf && !offset => {
+                let x = require_arg(mut args, "--offset-sp requires x and y")?
+                let y = require_arg(mut args, "--offset-sp requires x and y")?
+                options.paper.offset_x_sp = signed(x)?
+                options.paper.offset_y_sp = signed(y)?
+                offset = true
+            }
+            "--backend" if pdf && !dvips => {
+                if next_arg(mut args) != .Some("dvips") { fail error("--backend supports only the explicit bounded dvips backend") }
+                dvips = true
+            }
+            "--font-map" if pdf => mapping(mut fonts, require_arg(mut args, "--font-map requires a mapping")?)?
+            "--encoding" if pdf => mapping(mut encodings, require_arg(mut args, "--encoding requires a mapping")?)?
+            "--unicode-map" if pdf => mapping(mut unicode, require_arg(mut args, "--unicode-map requires a mapping")?)?
+            "--ps-header" if pdf => mapping(mut headers, require_arg(mut args, "--ps-header requires name=path")?)?
+            "--eps" if pdf => mapping(mut eps, require_arg(mut args, "--eps requires name=path")?)?
+            "--dvips-map" if pdf => {
+                if maps.len() == 16 { fail error("at most 16 dvips map files may be supplied") }
+                maps.push(require_arg(mut args, "--dvips-map requires a map filename")?)
+            }
+            _ => fail error("unknown, repeated, or excessive $command option: ${quote(option)}\n$help")
+        }
+    }
+    if options.init.is_some() && options.format.is_some() { fail error("--init and --format are mutually exclusive") }
+    if options.bibtex && options.biber { fail error("--bibtex and --biber are mutually exclusive") }
+    let _ = resolve_mode(options)?
+    if !dvips && !headers.is_empty() { fail error("--ps-header requires --backend dvips") }
+    if !dvips && !eps.is_empty() { fail error("--eps requires --backend dvips") }
+    if dvips { fail unavailable("the dvips backend") }
+    if !fonts.is_empty() || !encodings.is_empty() || !unicode.is_empty() || !maps.is_empty() {
+        fail unavailable("source PDF font mappings")
+    }
+    options
+}
+
+priv fn mapping(mut assignments: Map<str, str>, value: str) fails { Error } {
+    let at = value.find("=") ?? fail error("mapping requires name=path")
+    if at == 0 || at + 1 == value.len() || assignments.len() == 256 {
+        fail error("mapping names/paths must be nonempty; at most 256 mappings are allowed")
+    }
+    let key: view str = value[..at]
+    if assignments.contains(key) { fail error("duplicate mapping for ${quote(key)}") }
+    assignments.insert(key.to_owned(), value[at + 1..].clone())
+}
+
+priv fn execute_pass<P: latech.core.project.InputProvider>(options: SourceOptions, source: latech.core.project.InputSnapshot,
+    captured: Option<view Captured>, move provider: P) -> Option<latech.pdf.SourceExecution> needs { std.sys.Stdio } fails { Error } {
+    let engine = if captured is .Some(init) {
+        let job = init.format.start_job_with_source(source.clone(), move provider) catch {
+            failure => {
+                report(init.format.source_map(), .Some(failure))
+                return .None
+            }
+        }
+        configure(mut job, options.execution, false)?
+        job
+    } else {
+        initial_engine(source, options, move provider)?
+    }
+    if options.execution.interaction is .Some(mode) {
+        engine.enable_error_recovery(mode) catch { e => fail error(e.message) }
+    }
+    let job = latech.pdf.execute_source(mut engine) catch {
+        failure => {
+            report(failure.source_map.view(), .Some(failure.error))
+            return .None
+        }
+    }
+    .Some(job)
+}
+
+priv fn source_job(command: str, values: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks }
+    fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
+    let options = source_options(command, values)?
+    if command == "build" { build_options(mut options)? }
+    if command == "source-dvi" { fail unavailable(command) }
+    if options.format.is_some() { fail unavailable("--format") }
+    if options.bibtex || options.biber { fail unavailable("source bibliography passes") }
+    validate_layout(mut options.execution)?
+    let output = options.output ?? with_extension(options.input, "pdf")
+    let path = std.path.resolve(options.input)?
+    let source = source_snapshot(path, resolve_mode(options)?)?
+    let files = prepare_files(path, options)?
+    let parent = std.path.parent(path) ?? fail error("job input has no parent")
+    for managed in options.execution.managed { files.manage_output(std.path.join(parent, managed))? }
+    let captured = initialize_source(options, mut files)?
+    run_passes(options, source, output, if captured is .Some(init) { .Some(init) } else { .None }, mut files)?
+}

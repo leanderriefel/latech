@@ -90,7 +90,8 @@ priv fn dispatch(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Std
         "type1-glyph" => return type1_glyph(args[1..])?
         "font-metrics" => return font_metrics(args[1..])?
         "glyph" => return glyph(args[1..])?
-        "build" | "source-pdf" | "source-dvi" | "make-format" | "migrate-format" | "upgrade-format" => fail unavailable(command)
+        "build" | "source-pdf" | "source-dvi" => return source_job(command, args[1..])?
+        "make-format" | "migrate-format" | "upgrade-format" => fail unavailable(command)
         "bibtex" | "biber" => return bibliography(command, args[1..])?
         _ => fail error("unknown command: $command\n$HELP")
     }

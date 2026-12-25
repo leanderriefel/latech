@@ -1,0 +1,50 @@
+namespace latech.cli
+
+test "source preparation rejects conflicting initialization modes and invalid pass counts" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        assert run(["source-pdf", "job.tex", "--init", "i.tex", "--format", "f.ltf"]) == 1
+        assert Recording.take().stderr == "latech: --init and --format are mutually exclusive\n"
+        assert run(["source-dvi", "job.tex", "--input-mode", "unicode", "--pdftex-compat"]) == 1
+        assert Recording.take().stderr == "latech: --pdftex-compat conflicts with --input-mode unicode\n"
+        assert run(["source-pdf", "job.tex", "--max-passes", "1"]) == 1
+        assert Recording.take().stderr == "latech: --max-passes requires an integer from 2 through 16\n"
+        assert run(["source-pdf", "job.tex", "--bibtex", "--biber"]) == 1
+        assert Recording.take().stderr == "latech: --bibtex and --biber are mutually exclusive\n"
+        assert run(["source-pdf", "job.tex", "--eps", "art=fig.eps"]) == 1
+        assert Recording.take().stderr == "latech: --eps requires --backend dvips\n"
+    }
+}
+
+test "source PDF jobs re-read generated auxiliaries and preserve the previous result on failure" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-source")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("job.tex")?
+        let pdf = tmp.join("job.pdf")?
+        let aux = tmp.join("job.aux")?
+        let init = tmp.join("init.tex")?
+        std.sys.write_text(init, r"\catcode123=1 \catcode125=2 \def\page{\shipout\hbox{\vrule width 1pt height 4pt}}\dump")?
+        let text = """
+\\immediate\\openout1=job.aux
+\\immediate\\write1{seen}
+\\immediate\\closeout1
+\\page\\page\\end
+"""
+        std.sys.write_text(path, text)?
+        assert run(["source-pdf", path.clone(), "--init", init.clone(), "--rerun", "--offset-sp", "-10", "0"]) == 0
+        let log = Recording.take()
+        assert log.stdout.starts_with("Auxiliary files stable after 2 passes.\nCompiled 2 executed source page(s) to $pdf (")
+        assert log.stderr.is_empty()
+        assert std.sys.Fs.read_text(aux)? == "seen\n"
+        let data = std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded(pdf, 65536)?)
+        let budget = latech.core.pdf_input.Budget.new()
+        assert latech.core.pdf_input.PdfInput.read(data, mut budget)?.page_count() == 2
+        assert run(["source-pdf", path.clone(), "--init", init, "-o", path.clone()]) == 1
+        assert Recording.take().stderr.contains("primary output path refers to an input dependency")
+        assert std.sys.Fs.read_text(path)? == text
+        std.sys.write_text(path, "\\end")?
+        assert run(["source-pdf", path]) == 1
+        assert Recording.take().stderr.contains("source execution produced no shipped pages")
+        assert std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded(pdf, 65536)?) == data
+    }
+}

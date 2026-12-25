@@ -6,5 +6,6 @@ Package {
     deps: [
         Dep { name: "latech-core" }
         Dep { name: "latech-host" }
+        Dep { name: "latech-pdf" }
     ]
 }

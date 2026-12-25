@@ -1,0 +1,78 @@
+namespace latech.cli
+
+priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnapshot, output: str,
+    captured: Option<view Captured>, mut base: latech.host.LocalFiles) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+    fails { Error, std.sys.IoError, latech.core.project.InputError, latech.host.PublicationError } {
+    let multiple = options.rerun || options.limit.is_some()
+    let inputs = latech.host.BuildInputs.new(base, .None)
+    for tree in options.trees.paths { inputs.protect(std.path.join(tree, "ls-R"))? }
+    let passes = latech.pdf.SourcePasses.new(options.limit) catch { e => fail error(e.message) }
+    let files = base.for_pass([])?
+    let number: u64 = 0
+    loop {
+        number += 1
+        let result = files.with_provider { mut provider =>
+            let client = provider
+            try execute_pass(options, source, captured, move client)
+        }
+        let .Some(job) = result? else { return 1 }
+        if captured is .Some(init) {
+            job.diagnostics += init.diagnostics
+            if number == 1 { report(init.map, .None) }
+        }
+        if multiple {
+            if job.diagnostics != 0 {
+                report(job.map, .None)
+                fail error("pass $number reported TeX errors, preserving previous outputs")
+            }
+            job.map.generated_files = passes.effective(job.map.generated_files, same_path)
+            let stable = passes.stable(number, job.map.generated_files, same_path) catch { e => fail error(e.message) }
+            if !stable {
+                let next = base.for_pass(job.map.generated_files)?
+                let phase: Option<latech.host.Initialization> = if captured is .Some(init) {
+                    let first = combine_initialization(mut job.map, init.map)
+                    .Some(latech.host.Initialization { map: init.map, first_output: first })
+                } else { .None }
+                let _ = inputs.validate_pass(job.map, output, phase, [])?
+                inputs.start_pass(next)
+                if phase is .Some(init) { job.map.generated_files.truncate(init.first_output) }
+                passes.retain(move job.map.generated_files)
+                files = next
+                continue
+            }
+        }
+        job.check_backend(.Native) catch {
+            failure => {
+                report(job.map, .Some(failure))
+                return 1
+            }
+        }
+        let result_pdf = job.pages.paint(options.paper) catch {
+            e => {
+                report(job.map, .None)
+                fail error(e.message)
+            }
+        }
+        for item in result_pdf.notices {
+            let warning = job.map.error(item.0, item.1)
+            job.map.warnings.push(warning)
+        }
+        report(job.map, .None)
+        let phase: Option<latech.host.Initialization> = if captured is .Some(init) {
+            let first = combine_initialization(mut job.map, init.map)
+            .Some(latech.host.Initialization { map: init.map, first_output: first })
+        } else { .None }
+        let outputs = inputs.validate_pass(job.map, output, phase, [])?
+        publish(outputs, job.map, .Some(.Last(result_pdf.pdf)))?
+        if multiple {
+            let unit = if number == 1 { "pass" } else { "passes" }
+            std.sys.Stdio.write_out("Auxiliary files stable after $number $unit.\n")?
+        }
+        let count = job.pages.pages().len()
+        let bytes = result_pdf.pdf.len()
+        let generated = job.map.generated_files.len()
+        std.sys.Stdio.write_out("Compiled $count executed source page(s) to $output ($bytes bytes; 0 mapped font instance(s), 0 paragraph(s), 0 line(s), $generated generated file(s))\n")?
+        return if job.diagnostics == 0 { 0 } else { 1 }
+    }
+}

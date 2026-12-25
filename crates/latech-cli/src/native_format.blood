@@ -94,3 +94,75 @@ priv fn run_source_format(path: str, source: str, job_path: str, options: Execut
     std.sys.Stdio.eprintln("Expanded source-format job (${init.format.initialization_token_count()} initialization raw tokens, ${job.tokens} job raw tokens, ${map.generated_files.len()} generated file(s), ${pages.len()} shipped semantic page(s)); in-memory format, no PDF serialization")
     if init.diagnostics + job.diagnostics == 0 { 0 } else { 1 }
 }
+
+priv fn source_snapshot(path: str, mode: latech.core.tex.TexInputMode) -> latech.core.project.InputSnapshot
+    needs { std.sys.Fs } fails { Error, std.sys.IoError, std.Malformed } {
+    let text = if mode == .Unicode {
+        latech.core.source.SourceText.utf8(compiler_input(path, "source input exceeds 16 MiB: $path")?)
+    } else {
+        let bytes = std.sys.Fs.read_regular_bounded(path, latech.core.source.MAX_SOURCE_TEXT_BYTES + 1)?
+        latech.core.source.SourceText.from_bytes(bytes) catch { e => fail error(e.message) }
+    }
+    latech.core.project.InputSnapshot { path: path.clone(), text }
+}
+
+priv fn initial_engine<P: latech.core.project.InputProvider>(source: latech.core.project.InputSnapshot,
+    options: SourceOptions, move provider: P) -> latech.core.tex.TexEngine<P> fails { Error } {
+    let mode = resolve_mode(options)?
+    let engine = latech.core.tex.TexEngine.initialization_with_source(source.clone(), mode, move provider) catch { e => fail error(e.message) }
+    configure(mut engine, options.execution, true)?
+    if options.pdftex {
+        engine.enable_pdftex_compatibility() catch { e => fail error(e.message) }
+    }
+    engine
+}
+
+priv fn capture_snapshot<P: latech.core.project.InputProvider>(mut engine: latech.core.tex.TexEngine<P>)
+    -> Captured needs { std.sys.Stdio } fails { Error } {
+    engine.enable_format_capture() catch { e => fail error(e.message) }
+    engine.run_format_initialization() catch {
+        failure => {
+            report(engine.source_map, .Some(failure))
+            fail error("source format initialization failed")
+        }
+    }
+    let format = engine.capture_format() catch {
+        failure => {
+            report(engine.source_map, .Some(failure))
+            fail error("source format capture failed")
+        }
+    }
+    let diagnostics = engine.diagnostic_count()
+    Captured { format, diagnostics, map: engine.take_source_map() }
+}
+
+priv fn prepare_files(path: str, options: SourceOptions) -> latech.host.LocalFiles
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let files = local_files(path, options.execution)
+    for tree in options.trees.paths {
+        files.add_texmf_tree(latech.host.TexLiveTree.from_directory(tree)?)
+    }
+    files
+}
+
+priv fn initialize_source(options: SourceOptions, mut files: latech.host.LocalFiles)
+    -> Option<Captured> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+    fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError } {
+    let .Some(init) = options.init else { return .None }
+    let path = std.path.resolve(init)?
+    let source = source_snapshot(path, resolve_mode(options)?)?
+    let inputs = prepare_files(path, options)?
+    let saved: Result<Captured, Error> = inputs.with_provider { mut provider =>
+        let client = provider
+        try {
+            let engine = initial_engine(source, options, move client)?
+            capture_snapshot(mut engine)?
+        }
+    }
+    let result = saved?
+    for item in result.map.generated_files {
+        files.manage_initialization_output(item.path)?
+        files.overlay(item.path, item.text)?
+    }
+    .Some(result)
+}

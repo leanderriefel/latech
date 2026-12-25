@@ -1,3 +1,52 @@
 namespace latech.cli
 
 priv const BUILD_HELP: str = "Usage: latech build [paper.tex | directory] [-o paper.pdf] [--texlive-root directory] [--format saved.ltf]\n       [--fresh] [--verbose] [--max-passes count] [--bibtex] [--biber] [-I directory]\n\nCompile a LaTeX project to PDF. A directory selects main.tex or its single\ntop-level .tex file. Without a path, use the current directory.\nAutomatic builds use TeX Live source files and resolve references, BibTeX and\nBibLaTeX/Biber in memory. Existing intermediate files stay on disk unchanged.\nAn existing BBL is used as supplied. --bibtex or --biber explicitly rebuilds and\nwrites it.\n--fresh rebuilds the private format. --verbose includes engine messages.\n--max-tokens changes the per-pass document budget (default 160000000).\nSet LATECH_TIMINGS=1 to print setup, pass and output timings to stderr.\nSet LATECH_TEXLIVE_ROOT for an installation outside PATH. Use source-pdf\nfor explicit initialization and publication of all generated files.\n"
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.stat(path)).ok() is .Some(item) && item.kind == .File
+}
+
+priv fn project(path: str) -> str needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if !((try std.sys.Fs.stat(path)).ok() is .Some(item) && item.kind == .Dir) { return path.clone() }
+    let main_file = std.path.join(path, "main.tex")
+    if is_file(main_file) { return main_file }
+    let candidate: Option<str> = .None
+    for entry in std.sys.Fs.list(path)? {
+        let file = std.path.join(path, entry.name)
+        if extension(file).eq_ignore_ascii_case("tex") && is_file(file) {
+            if candidate.is_some() {
+                fail error("multiple .tex files in '$path'. Run latech build with the main file path")
+            }
+            candidate = .Some(file)
+        }
+    }
+    candidate ?? fail error("no .tex file found in $path")
+}
+
+priv fn build_options(mut options: SourceOptions) needs { std.sys.Fs, std.sys.Env } fails { Error, std.sys.IoError } {
+    options.input = project(options.input)?
+    if options.output is .Some(path) && !extension(path).eq_ignore_ascii_case("pdf") {
+        fail error("build expects a .pdf output path")
+    }
+    if !is_file(options.input) { fail error("cannot open document ${options.input}") }
+    if options.init.is_some() {
+        fail error("use source-pdf --init for a custom initializer, or build --format for a saved format")
+    }
+    if options.trees.paths.is_empty() && std.sys.Env.var("LATECH_TEXLIVE_ROOT") is .Some(root) && !root.is_empty() {
+        let values = [root]
+        let args = Arguments { values }
+        tree_option(mut options.trees, "--texlive-root", mut args)?
+    }
+    if options.format.is_some() {
+        if options.fresh { fail error("--fresh rebuilds the stock format and cannot be used with --format") }
+        fail unavailable("build --format")
+    }
+    options.pdftex = true
+    let _ = resolve_mode(options)?
+    for tree in options.trees.paths {
+        if is_file(std.path.join(tree, "tex/latex/tex-ini-files/pdflatex.ini")) {
+            fail unavailable("stock LaTeX builds")
+        }
+    }
+    fail error("could not find pdflatex.ini. Set LATECH_TEXLIVE_ROOT or pass --texlive-root with the directory containing texmf-var and texmf-dist")
+}
