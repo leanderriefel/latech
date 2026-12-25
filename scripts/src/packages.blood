@@ -1,0 +1,345 @@
+namespace latech.scripts.packages
+
+@derive(cli.Command)
+@cli.Command(name: "check-packages", about: "Pack and verify the npm packages offline in fresh consumer directories.")
+priv struct Args {
+    @cli.Command(default: "both", help: "both, math or fast-math") only: str
+    @cli.Command(default: "node") node: str
+    @cli.Command(default: "npm") npm: str
+    @cli.Command(default: "120", help: "Timeout in seconds per command") timeout: str
+    @cli.Command(help: "Empty directory for archives, unpacked consumers and report.json") artifacts: Option<str>
+    @cli.Command(help: "Fail if any publication blockers remain") strict_release: bool
+}
+
+priv struct Error { reason: str }
+
+priv struct Spec {
+    id: str
+    name: str
+    directory: str
+    artifacts: Vec<str>
+    api: str
+}
+
+priv fn spec(id: str) -> Spec {
+    let artifacts: Vec<str> = ["dist/index.js", "dist/index.d.ts", "README.md"]
+    if id == "math" {
+        for name in ["latech_wasm.wasm", "latech_math.wasm", "latech_analysis.wasm", "FONT-LICENSE.txt",
+            "dist/adapter.wasm", "dist/wasm.js"] { artifacts.push(name.clone()) }
+    } else { artifacts.push("dist/fast-math.wasm") }
+    Spec { id: id.clone(), name: "@latech/$id", directory: "packages/latech-$id", artifacts,
+        api: if id == "math" { "createLatechMath" } else { "renderToString" } }
+}
+
+@derive(std.Json)
+priv struct Check {
+    id: str
+    status: str
+    @std.Json(omit_empty) detail: Option<std.json.Value> = .None
+    @std.Json(omit_empty) reason: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct Entry {
+    @std.Json(rename: "package") name: str
+    status: str = "ERROR"
+    checks: Vec<Check> = []
+    @std.Json(rename: "releaseBlockers") blockers: Vec<str> = []
+    @std.Json(omit_empty) reason: Option<str> = .None
+    @std.Json(omit_empty) tarball: Option<str> = .None
+    @std.Json(omit_empty) size: Option<u64> = .None
+    @std.Json(omit_empty) sha256: Option<str> = .None
+    @std.Json(omit_empty) files: Option<Vec<str>> = .None
+    @std.Json(rename: "importProbe", omit_empty: true) probe: Option<std.json.Value> = .None
+}
+
+@derive(std.Json)
+priv struct Report {
+    version: u64 = 1
+    passed: bool = true
+    @std.Json(rename: "strictRelease") strict: bool
+    packages: Vec<Entry> = []
+    @std.Json(rename: "releaseBlockers") blockers: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct Contents {
+    files: Vec<str>
+    @std.Json(rename: "exportTargets") targets: Vec<str>
+    @std.Json(rename: "releaseBlockers") blockers: Vec<str>
+}
+
+priv fn field(value: std.json.Value, key: str) -> str {
+    let .Some(s) = value.get_view(key) else { return "" }
+    s.as_str() ?? ""
+}
+
+priv fn collect_targets(value: std.json.Value, mut targets: Vec<str>) {
+    match value {
+        .Str(path) => {
+            if path.starts_with("./") && !targets.contains(path) { targets.push(path.clone()) }
+        },
+        .Object { values, .. } | .List(values) => {
+            for i in 0..values.len() { collect_targets(values.get(i), mut targets) }
+        },
+        _ => (),
+    }
+}
+
+priv fn text_file(files: Map<str, Vec<u8>>, name: str) -> str fails { Error } {
+    let .Some(bytes) = files.get_view(name) else { fail Error { reason: "missing $name" } }
+    std.bytes.to_str(bytes.view_of()) catch { std.Malformed { .. } => fail Error { reason: "invalid UTF-8 in $name" } }
+}
+
+priv fn inspect(s: Spec, files: Map<str, Vec<u8>>, version: str) -> Contents fails { Error, std.json.Bad } {
+    let names: Vec<str> = []
+    let license = false
+    for name in files.keys_view() {
+        let root = name.split("/")[0].clone()
+        if root == "src" || root == "demo" || root == "bench" || root == "node_modules"
+            || name == "tsconfig.json" || name == ".gitignore" {
+            fail Error { reason: "non-runtime file in tarball: $name" }
+        }
+        for file in ["LICENSE", "LICENSE.md", "LICENSE.txt", "LICENCE", "LICENCE.md", "LICENCE.txt", "COPYING", "COPYING.md"] {
+            if name == file { license = true }
+        }
+        names.push(name.clone())
+    }
+    names.sort()
+    for name in s.artifacts {
+        let .Some(data) = files.get_view(name) else { fail Error { reason: "tarball is missing $name" } }
+        if name.ends_with(".wasm") && !data.view_of().starts_with(b"\0asm") {
+            fail Error { reason: "invalid WebAssembly module $name" }
+        }
+    }
+    let manifest = std.json.Value.parse(text_file(files, "package.json")?)?
+    if field(manifest, "name") != s.name || field(manifest, "version") != version || version.is_empty() {
+        fail Error { reason: "packed name or version differs from the source package" }
+    }
+    if field(manifest, "type") != "module" || field(manifest, "types") != "./dist/index.d.ts" {
+        fail Error { reason: "expected a module with declarations in dist/index.d.ts" }
+    }
+    let exports = manifest.get("exports") ?? std.json.Value.Null
+    let root = exports.get(".") ?? std.json.Value.Null
+    if field(root, "import") != "./dist/index.js" || field(root, "types") != "./dist/index.d.ts" {
+        fail Error { reason: "bad import or types in root export" }
+    }
+    let targets: Vec<str> = []
+    collect_targets(exports, mut targets)
+    targets.sort()
+    for target in targets {
+        if !files.contains(target[2..]) { fail Error { reason: "missing export target $target" } }
+    }
+    let decl = text_file(files, "dist/index.d.ts")?
+    if !decl.contains("export declare function ${s.api}") && !decl.contains("export function ${s.api}") {
+        fail Error { reason: "declarations do not expose ${s.api}" }
+    }
+    let readme = text_file(files, "README.md")?
+    if readme.contains("](../") || readme.contains("href=\"../") || readme.contains("href='../") {
+        fail Error { reason: "README links escape the package root" }
+    }
+    if s.id == "math" {
+        let note = text_file(files, "FONT-LICENSE.txt")?
+        let words = std.text.join(note.split_whitespace(), " ")
+        if !note.contains("Libertinus") || !words.ascii_lower_str().contains("sil open font license") {
+            fail Error { reason: "missing Libertinus SIL OFL notice" }
+        }
+    }
+    let blockers: Vec<str> = []
+    if (manifest.get("private") ?? std.json.Value.Null).as_bool() ?? false {
+        blockers.push("package.json still sets \"private\": true, so npm publish refuses to publish")
+    }
+    if field(manifest, "license").is_empty() {
+        blockers.push("package.json has no \"license\" field because no code license has been selected")
+    }
+    if !license {
+        let extra = if s.id == "math" { " (FONT-LICENSE.txt covers only the bundled font)" } else { "" }
+        blockers.push("tarball contains no code LICENSE file$extra")
+    }
+    if field(manifest.get("repository") ?? std.json.Value.Null, "url").is_empty() {
+        blockers.push("package.json has no repository metadata")
+    }
+    if field(manifest.get("publishConfig") ?? std.json.Value.Null, "access") != "public" {
+        blockers.push("package.json does not request public access in publishConfig")
+    }
+    Contents { files: names, targets, blockers }
+}
+
+priv fn executable(name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let .Some(path) = std.sys.which(name, .AllowScripts) else { fail Error { reason: "executable not found: $name" } }
+    std.path.normalize(std.path.join(std.path.resolve(".")?, path))
+}
+
+priv fn run(cmd: std.sys.Command) -> str needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let output = std.sys.Process.run_status(cmd)?
+    if output.timed_out { fail Error { reason: "${cmd.program} timed out" } }
+    if !(output.status is .Code(0)) {
+        let message = if output.stderr.is_empty() { output.stdout.trim() } else { output.stderr.trim() }
+        fail Error { reason: "${cmd.program} failed: $message" }
+    }
+    output.stdout
+}
+
+priv fn environment(npm: bool) -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for pair in std.sys.Env.vars() {
+        let key = pair.0.ascii_lower_str()
+        if key == "node_path" || key == "node_options" || key == "no_color" { continue }
+        if npm && (key == "ci" || key == "no_update_notifier" || key.starts_with("npm_config_")) { continue }
+        env.push("${pair.0}=${pair.1}")
+    }
+    env.push("NO_COLOR=1")
+    if npm {
+        for item in ["CI=1", "NO_UPDATE_NOTIFIER=1", "npm_config_audit=false", "npm_config_fund=false",
+            "npm_config_loglevel=error", "npm_config_offline=true", "npm_config_update_notifier=false"] {
+            env.push(item.clone())
+        }
+    }
+    env
+}
+
+priv struct Tools { npm: str, node: str, root: str, timeout_ns: u64 }
+
+priv fn pack(s: Spec, tools: Tools) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Error, std.sys.IoError } {
+    let dir = std.path.join(tools.root, "${s.id}/pack")
+    std.sys.Fs.make_dir_all(dir)?
+    let cmd = std.sys.command(tools.npm)
+    cmd.cwd = std.path.resolve(s.directory)?
+    cmd.timeout_ns = tools.timeout_ns
+    cmd.env = .Some(environment(true))
+    cmd.args = ["pack", "--ignore-scripts", "--offline", "--json", "--pack-destination", dir.clone()]
+    if std.os.windows() && (tools.npm.ends_with(".cmd") || tools.npm.ends_with(".bat")) {
+        let args: Vec<str> = ["/d", "/c", tools.npm.clone()]
+        args.append_move(std.mem.take(mut cmd.args))
+        cmd.args = args
+        cmd.program = "cmd.exe"
+    }
+    let _ = run(cmd)?
+    let archives: Vec<str> = []
+    for file in std.sys.Fs.list(dir)? {
+        if file.kind is .File && file.name.ends_with(".tgz") { archives.push(std.path.join(dir, file.name)) }
+    }
+    if archives.len() != 1 { fail Error { reason: "expected exactly one package archive" } }
+    archives[0].clone()
+}
+
+priv fn passed(mut entry: Entry, id: str, move detail: std.json.Value) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    entry.checks.push(Check { id: id.clone(), status: "PASS", detail: .Some(detail) })
+    std.sys.Stdio.write_out("PASS  ${entry.name} $id\n")?
+}
+
+priv fn verify(s: Spec, tools: Tools, mut entry: Entry)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
+    fails { Error, std.sys.IoError, std.json.Bad, latech.scripts.archive.Invalid } {
+    let missing: Vec<str> = []
+    for name in s.artifacts {
+        let path = std.path.join(s.directory, name)
+        if !std.sys.Fs.exists(path)? || !(std.sys.Fs.stat(path)?.kind is .File) { missing.push(name.clone()) }
+    }
+    if !missing.is_empty() {
+        let list = std.text.join(missing, ", ")
+        let mode = if s.id == "math" { "workbench" } else { "fast" }
+        fail Error { reason: "${s.name} is missing build or package files: $list. Run blood run latech.scripts.web.main -- build $mode and check the package's WASM outputs." }
+    }
+    let artifacts = std.json.object()
+    artifacts.push("present", std.json.Value.parse(std.json.encode(s.artifacts))?)
+    passed(mut entry, "build-artifacts", artifacts.finish())?
+    let path = pack(s, tools)?
+    passed(mut entry, "npm-pack", .Str(path.clone()))?
+    let bytes = std.sys.Fs.read(path)?
+    let files = latech.scripts.archive.unpack_tar(bytes, true)?
+    let source = std.json.Value.parse_bytes(std.sys.Fs.read(std.path.join(s.directory, "package.json"))?)?
+    let contents = inspect(s, files, field(source, "version"))?
+    passed(mut entry, "tarball-contents", std.json.Value.parse(std.json.encode(contents))?)?
+    entry.blockers = contents.blockers
+    entry.tarball = .Some(std.path.relative(tools.root, path))
+    entry.size = .Some(bytes.len())
+    entry.sha256 = .Some(latech.scripts.archive.digest(bytes))
+    entry.files = .Some(contents.files)
+    let observation = probe(s, tools, files)?
+    passed(mut entry, "fresh-node-import", observation.clone())?
+    entry.probe = .Some(observation)
+    entry.status = "PASS"
+}
+
+priv fn verify_package(s: Spec, tools: Tools) -> Entry
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let entry = Entry { name: s.name.clone() }
+    let reason = try {
+        verify(s, tools, mut entry)?
+        return entry
+    } catch {
+        Error { reason } | latech.scripts.archive.Invalid { reason } => "CheckError: $reason",
+        std.sys.IoError { path, kind } => "OSError: $path: $kind",
+        std.json.Bad { .. } => "ValueError: invalid JSON",
+    }
+    let id = match entry.checks.len() {
+        0 => "build-artifacts", 1 => "npm-pack", 2 => "tarball-contents", _ => "fresh-node-import",
+    }
+    std.sys.Stdio.eprintln("FAIL  ${s.name} $id: $reason")
+    entry.checks.push(Check { id, status: "FAIL", reason: .Some(reason.clone()) })
+    entry.reason = .Some(reason)
+    entry
+}
+
+priv fn check_packages(args: Args, root: str) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    if args.only != "both" && args.only != "math" && args.only != "fast-math" {
+        fail Error { reason: "--only must be both, math or fast-math" }
+    }
+    let seconds = std.num.parse_f64(args.timeout) ?? 0.0
+    if !seconds.is_finite() || seconds <= 0.0 { fail Error { reason: "timeout must be positive" } }
+    let timeout_ns = std.num.max(1, (seconds * 1_000_000_000.0).to_u64())
+    let tools = Tools { node: executable(args.node)?, npm: executable(args.npm)?, root: root.clone(), timeout_ns }
+    if !std.sys.Fs.list(root)?.is_empty() { fail Error { reason: "artifacts directory must be empty: $root" } }
+    let report = Report { strict: args.strict_release }
+    let count: u64 = 0
+    for id in ["math", "fast-math"] {
+        if args.only == "both" || args.only == id {
+            let entry = verify_package(spec(id), tools)
+            if entry.status == "PASS" { count += 1 } else { report.passed = false }
+            for blocker in entry.blockers {
+                let text = "${entry.name}: $blocker"
+                std.sys.Stdio.write_out("BLOCKER $text\n")?
+                report.blockers.push(move text)
+            }
+            report.packages.push(move entry)
+        }
+    }
+    std.sys.Stdio.write_out("$count/${report.packages.len()} package checks passed\n")?
+    if !report.blockers.is_empty() {
+        std.sys.Stdio.write_out("${report.blockers.len()} release blocker(s) remain. Inspect BLOCKER lines above.\n")?
+    }
+    if args.artifacts.is_some() {
+        std.sys.Fs.write_atomic(std.path.join(root, "report.json"), "${std.json.encode_pretty(report)}\n")?
+        std.sys.Stdio.write_out("artifacts: $root\n")?
+    }
+    if args.strict_release && !report.blockers.is_empty() { fail Error { reason: "Strict release readiness failed because release blockers remain." } }
+    if report.passed { 0 } else { 1 }
+}
+
+priv fn execute(args: Args) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    if args.artifacts is .Some(path) {
+        std.sys.Fs.make_dir_all(path)?
+        return check_packages(args, std.path.resolve(path)?)?
+    }
+    let tmp = std.r#test.TempDir.with_prefix("latech-packages-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    check_packages(args, std.path.resolve(tmp.path())?)?
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let args = cli.parse<Args>(std.os.args()) catch { usage => { return cli.report(usage) } }
+    execute(args) catch {
+        Error { reason } => {
+            std.sys.Stdio.eprintln("ERROR: $reason")
+            1
+        },
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("ERROR: $path: $kind")
+            1
+        },
+    }
+}

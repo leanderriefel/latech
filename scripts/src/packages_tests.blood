@@ -1,0 +1,66 @@
+namespace latech.scripts.packages
+
+priv fn fast_package() -> Map<str, Vec<u8>> {
+    let files: Map<str, Vec<u8>> = []
+    files.insert("dist/index.js", b"export function renderToString(){}")
+    files.insert("dist/index.d.ts", b"export declare function renderToString(): string")
+    files.insert("dist/fast-math.wasm", b"\0asm\x01\0\0\0")
+    files.insert("README.md", b"# Package")
+    files.insert("package.json", std.bytes.of_str(r#"{"name":"@latech/fast-math","version":"0.1.0","private":true,"type":"module","types":"./dist/index.d.ts","exports":{".":{"import":"./dist/index.js","types":"./dist/index.d.ts"},"./package.json":"./package.json"},"repository":{"url":"https://example.com"},"publishConfig":{"access":"public"}}"#))
+    files
+}
+
+test "npm archive inspection reports publication blockers separately" {
+    let contents = inspect(spec("fast-math"), fast_package(), "0.1.0")?
+    assert contents.files.len() == 5 && contents.targets.len() == 3
+    assert contents.blockers.len() == 3
+    assert contents.blockers[0].contains("private") && contents.blockers[2].contains("LICENSE")
+    let entry = Entry { name: "@latech/fast-math", blockers: contents.blockers }
+    let encoded = std.json.encode(entry)
+    assert encoded.contains("\"package\":") && encoded.contains("\"releaseBlockers\":")
+    assert !encoded.contains("importProbe") && !encoded.contains("\"tarball\":")
+}
+
+test "npm archive checks reject missing exports, forbidden files, README escapes and malformed WASM" {
+    let s = spec("fast-math")
+    for path in ["src/private.js", "demo/test.html", "node_modules/x", ".gitignore", "tsconfig.json"] {
+        let files = fast_package()
+        files.insert(path.clone(), [])
+        let invalid: Option<Contents> = try inspect(s, files, "0.1.0")
+        assert invalid.is_none()
+    }
+    let files = fast_package()
+    let missing: Option<Contents> = try inspect(s, files, "0.1.1")
+    assert missing.is_none()
+    files.insert("README.md", b"[bad](../outside)")
+    let escaping: Option<Contents> = try inspect(s, files, "0.1.0")
+    assert escaping.is_none()
+    files.insert("README.md", b"Read me")
+    files.insert("dist/fast-math.wasm", b"bad")
+    let bad_wasm: Option<Contents> = try inspect(s, files, "0.1.0")
+    assert bad_wasm.is_none()
+    let bad_export = fast_package()
+    let manifest = text_file(bad_export, "package.json")?.replace("./package.json", "./absent.js")
+    bad_export.insert("package.json", std.bytes.of_str(manifest))
+    let absent: Option<Contents> = try inspect(s, bad_export, "0.1.0")
+    assert absent.is_none()
+}
+
+test "npm unpack refuses paths outside the package root and duplicate paths" {
+    for name in ["other/main.js", "package/../main.js", "/package/a", "package//a", "package/a"] {
+        let writer = tar.Writer.with_options(tar.Options.raw())
+        let bytes: Vec<u8> = []
+        writer.write_entry(tar.Header.file(name, 0), b"", mut bytes)?
+        writer.write_entry(tar.Header.file("package/a", 0), b"", mut bytes)?
+        writer.finish(mut bytes)?
+        assert (try latech.scripts.archive.unpack_tar(std.compress.gzip.compress(bytes), true)).is_err()
+    }
+}
+
+test "fresh imports must produce observed API behavior before a pass can be reported" {
+    let invalid = std.json.Value.parse(r#"{"summary":{"package":"@latech/fast-math","errorPosition":6}}"#)?
+    assert (try validate_probe(spec("fast-math"), invalid)).is_err()
+    assert (try validate_probe(spec("math"), invalid)).is_err()
+    let sample = std.json.Value.parse(r#"{"summary":{"package":"@latech/math","wasmBytes":1000001,"diagnostics":2,"symbols":1,"pdfBytes":1001,"dviBytes":1},"protocol":"file:","svg":"<svg>","mathml":"<math xmlns=\"http://www.w3.org/1998/Math/MathML\">","width":1,"height":2,"sameRenderer":true,"sameAnalysis":true,"frac":true,"pages":1,"bytes":true,"magic":"%PDF","code":"compile","inputSpan":{"start":5,"end":6},"dviPages":1}"#)?
+    assert field(validate_probe(spec("math"), sample)?, "package") == "@latech/math"
+}

@@ -1,0 +1,97 @@
+namespace latech.scripts.packages
+
+// Node must resolve the public package exports from a fresh consumer. It sends
+// observations back to Blood so the report and acceptance rules stay here.
+priv const FAST_PROBE: str = r#"import { render, renderToString, ParseError } from '@latech/fast-math';
+const inline = renderToString(String.raw`\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}`);
+const display = renderToString('x^2', {displayMode:true});
+let position;
+try { renderToString(String.raw`\frac{`); } catch (e) { if (e instanceof ParseError) position=e.position; }
+console.log(JSON.stringify({inline, display, render:typeof render,
+  summary:{package:'@latech/fast-math', inlineBytes:inline.length, displayBytes:display.length, errorPosition:position}}));"#
+
+priv const MATH_PROBE: str = r#"import { createLatechAnalyzer, createLatechMath, createLatechRenderer, ParseError } from '@latech/math';
+import { isDeepStrictEqual } from 'node:util';
+import { stat } from 'node:fs/promises';
+const url = new URL(import.meta.resolve('@latech/math/wasm'));
+const engine = await createLatechMath(), renderer = await createLatechRenderer(), analyzer = await createLatechAnalyzer();
+const formula=String.raw`\frac{a}{b}`, source=String.raw`\section{Title}\label{intro}\label{intro}\ref{other}`;
+const r=engine.renderMath(formula), a=engine.analyze(source);
+const doc=engine.compilePdf(String.raw`\documentclass{article}\begin{document}Hello from Latech.\end{document}`);
+let code, inputSpan;
+try { engine.renderMath(String.raw`\frac{`); } catch (e) { if (e instanceof ParseError) ({code,inputSpan}=e); }
+const snapshot=engine.makeSourceFormat({source:String.raw`\catcode123=1 \catcode125=2 \dump`});
+const fmt=engine.loadSourceFormat(snapshot);
+const dvi=fmt.compileSourceDvi({source:String.raw`\shipout\vbox{\hrule width 20pt height 2pt}\end`});
+console.log(JSON.stringify({protocol:url.protocol, svg:r.svg, mathml:r.mathml, width:r.width, height:r.height,
+  sameRenderer:isDeepStrictEqual(r,renderer.renderMath(formula)),sameAnalysis:isDeepStrictEqual(a,analyzer.analyze(source)),
+  frac:a.mathCommands.includes('frac'),pages:doc.pageCount,bytes:doc.pdf instanceof Uint8Array,
+  magic:String.fromCharCode(...doc.pdf.subarray(0,4)),code,inputSpan,dviPages:dvi.pageCount,
+  summary:{package:'@latech/math',wasmBytes:(await stat(url)).size,svgBytes:r.svg.length,mathmlBytes:r.mathml.length,
+    diagnostics:a.diagnostics.length,symbols:a.symbols.length,mathCommands:a.mathCommands.length,
+    pdfBytes:doc.pdf.length,formatBytes:snapshot.bytes.length,dviBytes:dvi.dvi.length}}));
+fmt.dispose(); analyzer.dispose(); renderer.dispose(); engine.dispose();"#
+
+priv fn number(value: std.json.Value, key: str) -> f64 {
+    let .Some(item) = value.get_view(key) else { return -1.0 }
+    item.as_f64() ?? -1.0
+}
+
+priv fn flag(value: std.json.Value, key: str) -> bool {
+    let .Some(item) = value.get_view(key) else { return false }
+    item.as_bool() ?? false
+}
+
+priv fn validate_probe(s: Spec, obs: std.json.Value) -> std.json.Value fails { Error } {
+    let summary = obs.get("summary") ?? std.json.Value.Null
+    if field(summary, "package") != s.name { fail Error { reason: "wrong package in fresh Node probe" } }
+    let mathml = "<math xmlns=\"http://www.w3.org/1998/Math/MathML\""
+    if s.id == "fast-math" {
+        let inline = field(obs, "inline")
+        let display = field(obs, "display")
+        if !inline.starts_with("$mathml>") || !inline.contains("<mfrac>")
+            || !display.starts_with("$mathml display=\"block\">") || !display.contains("<msup><mi>x</mi><mn>2</mn></msup>")
+            || field(obs, "render") != "function" || number(summary, "errorPosition") != 6.0 {
+            fail Error { reason: "Fast Math failed the rendering or parse error probe" }
+        }
+    } else {
+        let span = obs.get("inputSpan") ?? std.json.Value.Null
+        if field(obs, "protocol") != "file:" || number(summary, "wasmBytes") <= 1_000_000.0
+            || !field(obs, "svg").starts_with("<svg") || !field(obs, "mathml").starts_with(mathml)
+            || number(obs, "width") <= 0.0 || number(obs, "height") <= 0.0 || !flag(obs, "sameRenderer")
+            || !flag(obs, "sameAnalysis") || number(summary, "diagnostics") != 2.0
+            || number(summary, "symbols") <= 0.0 || !flag(obs, "frac")
+            || number(obs, "pages") != 1.0 || !flag(obs, "bytes") || field(obs, "magic") != "%PDF"
+            || number(summary, "pdfBytes") <= 1000.0 || field(obs, "code") != "compile"
+            || number(span, "start") != 5.0 || number(span, "end") != 6.0
+            || number(obs, "dviPages") != 1.0 || number(summary, "dviBytes") <= 0.0 {
+            fail Error { reason: "Math failed the renderer, analysis, PDF, DVI or parse error probe" }
+        }
+    }
+    summary
+}
+
+priv fn probe(s: Spec, tools: Tools, files: Map<str, Vec<u8>>) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Error, std.sys.IoError, std.json.Bad } {
+    let dir = std.path.join(tools.root, "${s.id}/consumer")
+    let dest = std.path.join(dir, "node_modules/${s.name}")
+    std.sys.Fs.create_dir(dir)?
+    for name in files.keys_view() {
+        let path = std.path.join(dest, name)
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        let .Some(data) = files.get_view(name) else { fail Error { reason: "missing file $name" } }
+        let fd = std.sys.Fs.open(path, .CreateNew)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, data.view_of())?
+    }
+    let script = if s.id == "math" { MATH_PROBE } else { FAST_PROBE }
+    std.sys.write_text(std.path.join(dir, "check.mjs"), script)?
+    let cmd = std.sys.command(tools.node)
+    cmd.cwd = dir
+    cmd.args = ["check.mjs"]
+    cmd.timeout_ns = tools.timeout_ns
+    cmd.env = .Some(environment(false))
+    let lines = run(cmd)?.trim().lines()
+    if lines.is_empty() { fail Error { reason: "empty Node probe output" } }
+    validate_probe(s, std.json.Value.parse(lines[lines.len() - 1])?)?
+}
