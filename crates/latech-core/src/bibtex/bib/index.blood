@@ -1,0 +1,91 @@
+namespace latech.core.bibtex
+
+@derive(Copy, Eq, Show)
+pub struct IndexedEntry {
+    pub key_span: latech.core.source.Span
+    pub kind_span: latech.core.source.Span
+}
+
+pub struct EntryIndex {
+    pub entries: Vec<IndexedEntry> = []
+    pub diagnostics: Vec<Diagnostic> = []
+    pub complete: bool = true
+}
+
+pub fn index_entries(path: str, bytes: [u8]) -> EntryIndex {
+    let names: Vec<str> = []
+    let (index, _) = EntryIndex.with_literal_fields(path, bytes, names)
+    index
+}
+
+pub fn EntryIndex.with_literal_fields(path: str, bytes: [u8], names: [str]) -> (EntryIndex, Vec<Vec<Option<latech.core.source.Span>>>) {
+    let s = Scanner { path, bytes }
+    let index = EntryIndex {}
+    let fields: Vec<Vec<Option<latech.core.source.Span>>> = []
+    if bytes.len() > MAX_INPUT_BYTES {
+        let error = Failure.limit(s.location(latech.core.source.Span { start: 0, end: 0 }), "bibliography input exceeds 16 MiB")
+        error.report(mut index.diagnostics)
+    } else {
+        let replay = bytes.len()
+        while s.next_record() {
+            if (try s.index_record(mut index.entries, names, mut fields)) is .Err(error) {
+                let stop = error.kind != .Input
+                error.report(mut index.diagnostics)
+                if stop || index.diagnostics.len() > MAX_DIAGNOSTICS { break }
+                if (try s.recover(mut replay)) is .Err(limit) {
+                    limit.report(mut index.diagnostics)
+                    break
+                }
+            }
+        }
+    }
+    index.complete = index.diagnostics.is_empty()
+    (index, fields)
+}
+
+priv fn Scanner.index_record(mut s: Scanner, mut entries: Vec<IndexedEntry>, names: [str], mut fields: Vec<Vec<Option<latech.core.source.Span>>>) fails { Failure } {
+    let record = s.record()?
+    let close = record.close
+    if record.kind == .Comment { return }
+    if record.kind == .String {
+        let _ = s.identifier("=", "BIB string name")?
+        s.expect('=', "expected '=' before BIB value")?
+    }
+    if record.kind != .Entry {
+        let _ = s.index_value(close)?
+        s.expect(close, "expected closing delimiter in BIB command")?
+        return
+    }
+    let key = s.key(close)?
+    if key.start == key.end { fail Failure.syntax(s.location(key), "expected BIB entry key") }
+    s.skip_white()
+    let started = s.offset < s.bytes.len() && (s.bytes[s.offset] == ',' || s.bytes[s.offset] == close)
+    let row = entries.len()
+    if started {
+        if row == MAX_CITATIONS { fail Failure.limit(s.location(key), "bibliography entry index limit exceeded") }
+        entries.push(IndexedEntry { key_span: key, kind_span: record.name })
+        fields.push(Vec.filled(names.len(), .None))
+    }
+    let values: Vec<Option<latech.core.source.Span>> = Vec.filled(names.len(), .None)
+    let seen = Vec.filled(names.len(), false)
+    while s.next_field(close)? is .Some(field) {
+        let value = s.index_value(close)?
+        for i in 0..names.len() {
+            if s.bytes.eq_ignore_ascii_case(field.start, field.end, names[i]) {
+                values[i] = if seen[i] { .None } else { value }
+                seen[i] = true
+            }
+        }
+    }
+    if started { fields[row] = values }
+}
+
+priv fn Scanner.index_value(mut s: Scanner, close: u8) -> Option<latech.core.source.Span> fails { Failure } {
+    let first = s.atom(close)?
+    let result: Option<latech.core.source.Span> = if first.literal { .Some(first.span) } else { .None }
+    while s.another()? {
+        let _ = s.atom(close)?
+        result = .None
+    }
+    result
+}

@@ -1,0 +1,87 @@
+namespace latech.core.bibtex
+
+pub const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024
+priv const MAX_JOB_INPUT_BYTES: u64 = 64 * 1024 * 1024
+priv const MAX_INPUT_FILES: u64 = 4096
+priv const MAX_DIAGNOSTICS: u64 = 1024
+priv const MAX_CITATIONS: u64 = 100000
+
+pub struct InputFile {
+    pub path: str
+    pub bytes: Vec<u8>
+    pub logical_name: Option<Vec<u8>> = .None
+}
+
+pub fn InputFile.new(path: str, bytes: [u8]) -> InputFile {
+    InputFile { path: path.clone(), bytes: bytes.to_vec() }
+}
+
+pub fn InputFile.with_name(move file: InputFile, name: [u8]) -> InputFile {
+    file.logical_name = .Some(name.to_vec())
+    file
+}
+
+pub fn InputFile.name(file: InputFile) -> [u8] {
+    if file.logical_name is .Some(name) { return name.view_of() }
+    file.path
+}
+
+@derive(Eq, Show)
+pub struct Location {
+    pub path: str
+    pub span: latech.core.source.Span
+}
+
+pub fn InputFile.location(file: InputFile, start: u64, end: u64) -> Location {
+    Location { path: file.path.clone(), span: latech.core.source.Span { start, end } }
+}
+
+@derive(Eq, Show)
+pub struct Reference {
+    pub name: Vec<u8>
+    pub location: Location
+}
+
+@derive(Eq, Show)
+pub struct Diagnostic {
+    pub severity: latech.core.lint.Severity
+    pub location: Location
+    pub message: str
+}
+
+pub fn Diagnostic.as_lint(d: Diagnostic) -> latech.core.lint.Diagnostic {
+    latech.core.lint.Diagnostic { span: d.location.span, severity: d.severity, code: "bibtex", message: d.message.clone() }
+}
+
+pub struct Outcome<T> {
+    pub data: Option<T>
+    pub diagnostics: Vec<Diagnostic>
+}
+
+@derive(Copy, Eq)
+priv enum FailureKind { Input, Host, Limit }
+
+pub struct Failure {
+    location: Location
+    message: str
+    kind: FailureKind = .Input
+    classic: Option<str> = .None
+}
+
+pub fn Failure.limit(move location: Location, message: str) -> Failure {
+    Failure { location, message: message.clone(), kind: .Limit }
+}
+
+pub fn Failure.syntax(move location: Location, message: str) -> Failure {
+    Failure { location, message: message.clone() }
+}
+
+pub fn Failure.report(move f: Failure, mut items: Vec<Diagnostic>) {
+    if items.len() > MAX_DIAGNOSTICS { return }
+    let message = if items.len() == MAX_DIAGNOSTICS { "bibliography diagnostic limit exceeded" } else { f.message }
+    items.push(Diagnostic { severity: .Error, location: f.location, message })
+}
+
+priv fn horizontal_space(b: u8) -> bool { b == ' ' || b == '\t' }
+priv fn white(b: u8) -> bool { horizontal_space(b) || b == '\r' || b == '\n' }
+priv fn show(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }

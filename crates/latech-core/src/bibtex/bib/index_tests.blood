@@ -1,0 +1,40 @@
+namespace latech.core.bibtex
+
+test "index keeps raw spellings, repeats, delimiters, invalid bytes and literal previews" {
+    let source: Vec<u8> = b"@comment{note}\n@String{pre={a}}\r@Preamble{pre # \"!\"}\n@Book(K)ey,Title=\"b{eta}\",Year=2020)\n@article{K)ey,title={a} # {b},year=pre}\n@misc{\xff,title={a},TITLE={b}}"
+    let names: Vec<str> = ["title", "year"]
+    let (index, fields) = EntryIndex.with_literal_fields("refs.bib", source, names)
+    assert index.complete && index.entries.len() == 3 && index.diagnostics.is_empty()
+    let kind = index.entries[0].kind_span
+    assert source[kind.start..kind.end].eq("Book")
+    for i in 0..2 {
+        let key = index.entries[i].key_span
+        assert source[key.start..key.end].eq("K)ey")
+    }
+    assert source[index.entries[2].key_span.start] == 255
+    assert fields[0][0] is .Some(title) && source[title.start..title.end].eq("b{eta}")
+    assert fields[0][1] is .Some(year) && source[year.start..year.end].eq("2020")
+    assert fields[1][0].is_none() && fields[1][1].is_none() && fields[2][0].is_none()
+}
+
+test "index recovery never treats a record inside a completed literal as a new entry" {
+    let source = "@book{bad,title={\n@article{inside}\n},note=\"missing\r\n \t@Book{ok,title={ok}}"
+    let names: Vec<str> = ["title"]
+    let (index, fields) = EntryIndex.with_literal_fields("refs.bib", source, names)
+    assert !index.complete && index.entries.len() == 2 && index.diagnostics.len() == 1
+    assert index.diagnostics[0].message == "unexpected end of BIB file in delimited value"
+    assert index.diagnostics[0].location.span.start == source.len()
+    assert fields[0][0].is_none()
+    assert fields[1][0] is .Some(title) && source[title.start..title.end] == "ok"
+}
+
+test "index limits bound recovery and error floods" {
+    let input = ""
+    for _ in 0..1200 { input.push("@1\n") }
+    let index = index_entries("bad", input)
+    assert !index.complete && index.diagnostics.len() == 1025
+    assert index.diagnostics[1024].message == "bibliography diagnostic limit exceeded"
+    let replay = index_entries("bad", "@b{a,t={\n@b{b,t={\n@b{c,t={\n@b{d,t={\n@b{z}\n")
+    assert !replay.complete
+    assert replay.diagnostics[replay.diagnostics.len()-1].message == "bibliography index recovery limit exceeded"
+}

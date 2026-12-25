@@ -1,0 +1,186 @@
+namespace latech.core.bibtex
+
+@derive(Copy)
+pub struct Scanner {
+    path: view str
+    bytes: [u8]
+    offset: u64 = 0
+    recovery: u64 = 0
+}
+
+@derive(Copy, Eq)
+priv enum RecordType { Comment, String, Preamble, Entry }
+
+@derive(Copy)
+priv struct Record {
+    kind: RecordType
+    name: latech.core.source.Span
+    close: u8
+}
+
+@derive(Copy)
+priv struct Atom {
+    span: latech.core.source.Span
+    literal: bool
+}
+
+pub fn Scanner.location(s: Scanner, span: latech.core.source.Span) -> Location {
+    Location { path: s.path.to_owned(), span }
+}
+
+pub fn Scanner.error(s: Scanner, message: str) -> Failure {
+    Failure.syntax(s.location(latech.core.source.Span { start: s.offset, end: std.num.min(s.offset + 1, s.bytes.len()) }), message)
+}
+
+pub fn Scanner.next_record(mut s: Scanner) -> bool {
+    let at = s.bytes.find_byte(s.offset, s.bytes.len(), '@')
+    if at == s.bytes.len() { return false }
+    s.offset = at + 1
+    s.recovery = s.offset
+    true
+}
+
+pub fn Scanner.recover(mut s: Scanner, mut replay: u64) fails { Failure } {
+    let line = false
+    for at in s.recovery..s.offset {
+        let b = s.bytes[at]
+        if line && b == '@' {
+            let count = s.offset - at
+            if count > replay {
+                s.offset = at
+                let error = s.error("bibliography index recovery limit exceeded")
+                error.kind = .Limit
+                fail error
+            }
+            replay -= count
+            s.offset = at
+            return
+        }
+        line = b == '\r' || b == '\n' || (line && horizontal_space(b))
+    }
+}
+
+pub fn Scanner.skip_white(mut s: Scanner) {
+    while s.offset < s.bytes.len() && white(s.bytes[s.offset]) { s.offset += 1 }
+}
+
+pub fn Scanner.consume(mut s: Scanner, b: u8) -> bool {
+    if s.offset == s.bytes.len() || s.bytes[s.offset] != b { return false }
+    s.offset += 1
+    true
+}
+
+pub fn Scanner.expect(mut s: Scanner, b: u8, message: str) fails { Failure } {
+    s.skip_white()
+    if !s.consume(b) { fail s.error(message) }
+}
+
+priv fn identifier_byte(b: u8) -> bool {
+    match b {
+        '"' | '#' | '%' | '\'' | '(' | ')' | ',' | '=' | '{' | '}' => false
+        _ => b > ' '
+    }
+}
+
+pub fn Scanner.identifier(mut s: Scanner, delimiters: [u8], kind: str) -> latech.core.source.Span fails { Failure } {
+    s.skip_white()
+    let start = s.offset
+    if start == s.bytes.len() || !identifier_byte(s.bytes[start]) || std.text.is_ascii_digit(s.bytes[start]) {
+        fail s.error("expected $kind")
+    }
+    while s.offset < s.bytes.len() && identifier_byte(s.bytes[s.offset]) { s.offset += 1 }
+    if s.offset < s.bytes.len() && !white(s.bytes[s.offset]) && delimiters.find_byte(0, delimiters.len(), s.bytes[s.offset]) == delimiters.len() {
+        fail s.error("unexpected byte after $kind")
+    }
+    latech.core.source.Span { start, end: s.offset }
+}
+
+pub fn Scanner.record(mut s: Scanner) -> Record fails { Failure } {
+    let name = s.identifier("{(", "BIB record type")?
+    if s.bytes.eq_ignore_ascii_case(name.start, name.end, "comment") {
+        return Record { kind: .Comment, name, close: 0 }
+    }
+    let kind: RecordType = if s.bytes.eq_ignore_ascii_case(name.start, name.end, "string") {
+        .String
+    } else if s.bytes.eq_ignore_ascii_case(name.start, name.end, "preamble") {
+        .Preamble
+    } else { .Entry }
+    s.skip_white()
+    let close: u8 = if s.consume('{') { '}' } else if s.consume('(') { ')' } else {
+        fail s.error("expected '{' or '(' after BIB record type")
+    }
+    Record { kind, name, close }
+}
+
+pub fn Scanner.key(mut s: Scanner, close: u8) -> latech.core.source.Span fails { Failure } {
+    s.skip_white()
+    let start = s.offset
+    if start == s.bytes.len() { fail s.error("expected BIB entry key") }
+    while s.offset < s.bytes.len() {
+        let b = s.bytes[s.offset]
+        // A parenthesized entry can contain ')' in its key.
+        if white(b) || b == ',' || (close == '}' && b == '}') { break }
+        s.offset += 1
+    }
+    latech.core.source.Span { start, end: s.offset }
+}
+
+pub fn Scanner.next_field(mut s: Scanner, close: u8) -> Option<latech.core.source.Span> fails { Failure } {
+    s.skip_white()
+    if s.consume(close) { return .None }
+    s.expect(',', "expected ',' or closing delimiter in BIB entry")?
+    s.skip_white()
+    if s.consume(close) { return .None }
+    let name = s.identifier("=", "BIB field name")?
+    s.expect('=', "expected '=' before BIB value")?
+    .Some(name)
+}
+
+pub fn Scanner.delimited(mut s: Scanner, close: u8) -> latech.core.source.Span fails { Failure } {
+    s.offset += 1
+    let start = s.offset
+    let depth: u64 = 0
+    while s.offset < s.bytes.len() {
+        let b = s.bytes[s.offset]
+        if depth == 0 && b == close {
+            let end = s.offset
+            s.offset += 1
+            return latech.core.source.Span { start, end }
+        }
+        if b == '{' { depth += 1 }
+        if b == '}' {
+            if depth == 0 {
+                let error = s.error("unbalanced braces in quoted BIB value")
+                error.classic = .Some("Unbalanced braces")
+                fail error
+            }
+            depth -= 1
+        }
+        s.offset += 1
+    }
+    fail s.error("unexpected end of BIB file in delimited value")
+}
+
+pub fn Scanner.atom(mut s: Scanner, close: u8) -> Atom fails { Failure } {
+    s.skip_white()
+    let start = s.offset
+    if start == s.bytes.len() { fail s.error("expected BIB value") }
+    let b = s.bytes[start]
+    let span = if b == '{' || b == '"' {
+        s.delimited(if b == '{' { '}' } else { '"' })?
+    } else if std.text.is_ascii_digit(b) {
+        while s.offset < s.bytes.len() && std.text.is_ascii_digit(s.bytes[s.offset]) { s.offset += 1 }
+        latech.core.source.Span { start, end: s.offset }
+    } else {
+        let delimiters: [u8; 3] = [',', close, '#']
+        return Atom { span: s.identifier(delimiters, "BIB value part")?, literal: false }
+    }
+    s.recovery = span.end
+    Atom { span, literal: true }
+}
+
+pub fn Scanner.another(mut s: Scanner) -> bool fails { Failure } {
+    s.skip_white()
+    if s.offset == s.bytes.len() { fail s.error("unexpected end of BIB file after value") }
+    s.consume('#')
+}
