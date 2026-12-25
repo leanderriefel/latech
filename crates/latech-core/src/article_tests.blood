@@ -1,0 +1,93 @@
+namespace latech.core.article
+
+priv fn article_content(source: str, font: latech.core.font.Font)
+    -> (latech.core.content.Content, latech.core.source.SourceMap) fails { latech.core.source.CompileError } {
+    let e = latech.core.tex.TexEngine.new(source)
+    let tokens: Vec<latech.core.tex.TexToken> = []
+    while e.next_with_explicit_groups(true)? is .Some(t) { tokens.push(t) }
+    let map = e.into_source_map()
+    let content = latech.core.content.decode(tokens, font, map, latech.core.content.Style {})?
+    (content, map)
+}
+
+priv fn article_lines(source: str, config: latech.core.article_parse.Config, font: latech.core.font.Font)
+    -> Vec<Line> fails { latech.core.source.CompileError } {
+    let (content, map) = article_content(source, font)?
+    paragraph(content, config, 612.0, 10.0, font, map)?
+}
+
+test "article positions bundled kerning pairs and centers on shaped widths" {
+    let f = latech.core.font.Font.bundled()?
+    let lines = article_lines("AVAV", latech.core.article_parse.Config {}, f)?
+    let line: view Line = lines[0]
+    assert line.text == "AVAV" && line.positioned && line.runs.len() == 4
+    let expected: [f32; 4] = [0.0, 583.0, 1123.0, 1706.0]
+    for i in 0..4 {
+        let run = line.runs[i]
+        assert run.glyph_id == .None && run.range == span(i, i + 1)
+        assert (run.x - expected[i] * 0.01).abs() < 0.0001
+    }
+    let centered = article_lines("AV", latech.core.article_parse.Config { align: .Center }, f)?
+    assert (centered[0].x - (72.0 + (468.0 - 12.35) / 2.0)).abs() < 0.0001
+}
+
+test "article spaces reset shaping and styles retain positioned glyphs" {
+    let f = latech.core.font.Font.bundled()?
+    let lines = article_lines("A V", latech.core.article_parse.Config {}, f)?
+    assert lines[0].text == "A V" && !lines[0].positioned && lines[0].runs.is_empty()
+    let styled = article_lines(r"\textbf{{AV}}", latech.core.article_parse.Config {}, f)?
+    assert styled[0].positioned && styled[0].runs.len() == 2
+    assert styled[0].runs[0].bold && styled[0].runs[1].bold && (styled[0].runs[1].x - 5.83).abs() < 0.0001
+}
+
+test "line source clipping widens linear spans only at scalar boundaries" {
+    let f = latech.core.font.Font.bundled()?
+    let (content, map) = article_content("one γδ--a", f)?
+    let line = display_line(content, span(4, content.text.len()), 0.0, 0.0, 10.0, f, map)?
+    assert line.text == "γδ–a"
+    assert line.origin_at(0) == .Some(latech.core.source.Origin { span: span(4, 6) })
+    assert line.origin_at(1) == .None && line.origin_at(2) == .Some(latech.core.source.Origin { span: span(6, 8) })
+    assert line.origin_at(4) == .Some(latech.core.source.Origin { span: span(8, 10) }) && line.origin_at(7) == .Some(latech.core.source.Origin { span: span(10, 11) })
+    assert line.origin_at(8) == .None && line.origin_at(std.u64.MAX) == .None
+}
+
+test "layout paginates without duplicate empty pages and preserves math geometry" {
+    let f = latech.core.font.Font.bundled()?
+    let (first, map) = article_content(r"x $\frac{a}{b}$ y", f)?
+    let (second, _) = article_content("second", f)?
+    let config = latech.core.article_parse.Config {}
+    let blocks: Vec<latech.core.article_parse.Block> = [
+        .PageBreak, .Paragraph(move first, config), .PageBreak, .PageBreak, .Paragraph(move second, config)
+    ]
+    let doc = layout(blocks, Document.new(f, 10.0, 612.0, 792.0, move map), f)?
+    assert doc.matches_paint_font(f) && doc.pages.len() == 2
+    let line: view Line = doc.pages[0].lines[0]
+    assert line.rules.len() == 1 && line.positioned && line.x == 87.0
+    assert line.height >= 9.0 && line.depth >= 2.5 && line.runs[1].y > line.runs[2].y
+    assert doc.pages[1].lines[0].text == "second"
+}
+
+test "table columns align to common baselines between horizontal and vertical rules" {
+    let f = latech.core.font.Font.bundled()?
+    let (a, map) = article_content("a", f)?
+    let (b, _) = article_content("b", f)?
+    let table = latech.core.article_parse.Table {
+        cells: [[move a, move b]], columns: ['l', 'r'], vertical: [0, 1, 2], rules: [0, 1],
+        origin: map.main_origin(), config: latech.core.article_parse.Config {}
+    }
+    let blocks: Vec<latech.core.article_parse.Block> = [.Table(move table)]
+    let doc = layout(blocks, Document.new(f, 10.0, 612.0, 792.0, move map), f)?
+    let page: view Page = doc.pages[0]
+    assert page.rules.len() == 5 && page.lines.len() == 2
+    assert page.lines[0].y == page.lines[1].y && page.lines[0].x < page.lines[1].x
+    assert page.rules[0].height == 18.0 && page.rules[3].width == 44.0 && page.rules[4].y == page.rules[0].y
+}
+
+test "oversized words report the first byte and at most 48 scalar values" {
+    let f = latech.core.font.Font.bundled()?
+    let (content, map) = article_content("a αααααααααααααααααααααααααααααααααααααααααααααααααααα", f)?
+    let result = try paragraph(content, latech.core.article_parse.Config {}, 190.0, 10.0, f, map)
+    let .Err(error) = result else { assert false; return }
+    assert error.span == span(2, 3)
+    assert error.message == "word or mathematical box exceeds line width: \"αααααααααααααααααααααααααααααααααααααααααααααααα\""
+}

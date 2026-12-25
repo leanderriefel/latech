@@ -1,0 +1,56 @@
+namespace latech.core.article_parse
+
+@derive(Copy, Eq)
+pub enum Align { Justify, Left, Center, Right }
+
+@derive(Copy)
+pub struct Config {
+    pub factor: f32 = 1.0
+    pub indent: f32 = 1.5
+    pub left: f32 = 0.0
+    pub right: f32 = 0.0
+    pub before: f32 = 0.0
+    pub after: f32 = 0.5
+    pub align: Align = .Justify
+    pub keep: bool = false
+}
+
+pub struct Table {
+    pub cells: Vec<Vec<latech.core.content.Content>> = []
+    pub columns: Vec<u32> = []
+    pub rules: Vec<u64> = []
+    pub vertical: Vec<u64> = []
+    pub origin: latech.core.source.Origin
+    pub config: Config
+}
+
+pub enum Block {
+    Paragraph(latech.core.content.Content, Config)
+    Table(Table)
+    PageBreak
+    Gap(f32)
+}
+
+pub fn push_run(mut runs: Vec<latech.core.source.SourceRun>, run: latech.core.source.SourceRun) {
+    latech.core.content.push_run(mut runs, run)
+}
+
+pub fn copy_runs(runs: [latech.core.source.SourceRun], range: latech.core.source.Span, output_start: u64,
+    mut cursor: u64) -> Vec<latech.core.source.SourceRun> {
+    while cursor < runs.len() && runs[cursor].output.end <= range.start { cursor += 1 }
+    let result: Vec<latech.core.source.SourceRun> = []
+    for i in cursor..runs.len() {
+        let run = runs[i]
+        if run.output.start >= range.end { break }
+        let start = std.num.max(run.output.start, range.start)
+        let end = std.num.min(run.output.end, range.end)
+        if run.linear {
+            run.origin.span.start += start - run.output.start
+            run.origin.span.end = run.origin.span.start + (end - start)
+        }
+        run.output.start = output_start + (start - range.start)
+        run.output.end = output_start + (end - range.start)
+        push_run(mut result, run)
+    }
+    result
+}

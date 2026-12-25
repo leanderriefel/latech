@@ -1,0 +1,430 @@
+namespace latech.core.article
+
+/// Positioned glyph IDs refer to the font program used for measurement.
+pub struct Document {
+    priv paint_face: Vec<u8>
+    pub pages: Vec<Page> = []
+    pub font_size: f32
+    pub page_width: f32
+    pub page_height: f32
+    pub source_map: latech.core.source.SourceMap
+}
+
+pub fn Document.new(font: latech.core.font.Font, font_size: f32, page_width: f32, page_height: f32,
+    move source_map: latech.core.source.SourceMap) -> Document {
+    Document { paint_face: font.data().to_vec(), pages: [Page {}], font_size, page_width, page_height, source_map }
+}
+
+pub fn Document.matches_paint_font(doc: Document, font: latech.core.font.Font) -> bool {
+    doc.paint_face.view_of().eq(font.data())
+}
+
+pub struct Page {
+    pub lines: Vec<Line> = []
+    pub rules: Vec<Rule> = []
+}
+
+@derive(Copy)
+pub struct Rule {
+    pub x: f32
+    pub y: f32
+    pub width: f32
+    pub height: f32
+    pub color: Option<latech.core.math.color.RgbColor> = .None
+}
+
+@derive(Copy)
+pub struct TextRun {
+    pub range: latech.core.source.Span
+    pub glyph_id: Option<u16> = .None
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub size: f32
+    pub bold: bool = false
+    pub italic: bool = false
+    pub x_scale: f32 = 1.0
+    pub y_scale: f32 = 1.0
+    pub color: Option<latech.core.math.color.RgbColor> = .None
+}
+
+pub struct Line {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub text: str = ""
+    pub extra_space: f32 = 0.0
+    pub sources: Vec<latech.core.source.SourceRun> = []
+    pub positioned: bool = false
+    pub runs: Vec<TextRun> = []
+    pub rules: Vec<Rule> = []
+    pub height: f32 = 0.0
+    pub depth: f32 = 0.0
+}
+
+priv fn span(start: u64, end: u64) -> latech.core.source.Span { latech.core.source.Span { start, end } }
+
+priv fn source_index(runs: [latech.core.source.SourceRun], at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = runs.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if runs[mid].output.end <= at { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+pub fn Line.origin_at(line: Line, offset: u64) -> Option<latech.core.source.Origin> {
+    if offset >= line.text.len() || !line.text.is_char_boundary(offset) { return .None }
+    let run = line.sources.get_cloned(source_index(line.sources, offset))?
+    let origin = run.origin_at(offset)?
+    if run.linear { origin.span.end = origin.span.start + std.text.decode_char(line.text, offset).len }
+    .Some(origin)
+}
+
+priv fn origin_at(content: latech.core.content.Content, at: u64, map: latech.core.source.SourceMap) -> latech.core.source.Origin {
+    let run = content.sources.get_cloned(source_index(content.sources, at)) ?? return map.main_origin()
+    run.origin_at(at) ?? run.origin
+}
+
+priv fn math_index(content: latech.core.content.Content, offset: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = content.math.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if content.math[mid].range.end <= offset { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn text_chunk(content: latech.core.content.Content, start: u64, limit: u64) -> (latech.core.content.Style, u64) {
+    let lo: u64 = 0
+    let hi = content.styles.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if content.styles[mid].range.end <= start { lo = mid + 1 } else { hi = mid }
+    }
+    let stop = limit
+    let m = math_index(content, start)
+    if m < content.math.len() { stop = std.num.min(stop, content.math[m].range.start) }
+    if lo < content.styles.len() {
+        let run = content.styles[lo]
+        if run.range.start <= start { return (run.style, std.num.min(stop, run.range.end)) }
+        stop = std.num.min(stop, run.range.start)
+    }
+    (latech.core.content.Style {}, stop)
+}
+
+priv fn shape(content: latech.core.content.Content, start: u64, end: u64, font: latech.core.font.Font,
+    map: latech.core.source.SourceMap) -> latech.core.shaping.ShapedText fails { latech.core.source.CompileError } {
+    font.shape_text(content.text[start..end]) catch {
+        error => fail map.error(origin_at(content, start, map), error.message)
+    }
+}
+
+priv fn width(content: latech.core.content.Content, range: latech.core.source.Span, size: f32,
+    font: latech.core.font.Font, map: latech.core.source.SourceMap) -> f32 fails { latech.core.source.CompileError } {
+    let x: f32 = 0.0
+    let at = range.start
+    while at < range.end {
+        let m = math_index(content, at)
+        if m < content.math.len() && content.math[m].range.start == at {
+            x += content.math[m].value.width * size
+            at = content.math[m].range.end
+            continue
+        }
+        let (style, end) = text_chunk(content, at, range.end)
+        let text = shape(content, at, end, font, map)?
+        x += text.width.to_f32() * (size * style.scale / font.units_per_em().to_f32())
+        at = end
+    }
+    x
+}
+
+priv fn display_math(mut line: Line, value: latech.core.math.MathBox, offset: u64, pen: f32, size: f32) {
+    for piece in value.pieces {
+        line.runs.push(TextRun {
+            glyph_id: .Some(piece.glyph_id), range: span(offset + piece.range.start, offset + piece.range.end),
+            x: pen + piece.x * size, y: piece.y * size, size: piece.size * size,
+            bold: piece.bold, italic: piece.italic, x_scale: piece.x_scale, y_scale: piece.y_scale, color: piece.color
+        })
+    }
+    for rule in value.rules {
+        line.rules.push(Rule {
+            x: pen + rule.x * size, y: rule.y * size, width: rule.width * size,
+            height: (size * rule.height).max(0.02), color: rule.color
+        })
+    }
+    line.height = line.height.max(value.height * size)
+    line.depth = line.depth.max(value.depth * size)
+}
+
+priv fn display_line(content: latech.core.content.Content, range: latech.core.source.Span, x: f32, extra: f32,
+    size: f32, font: latech.core.font.Font, map: latech.core.source.SourceMap) -> Line fails { latech.core.source.CompileError } {
+    let source_cursor = source_index(content.sources, range.start)
+    let sources = latech.core.article_parse.copy_runs(content.sources, range, 0, mut source_cursor)
+    let plain = content.math.is_empty() && content.styles.len() == 1 && content.styles[0].style == latech.core.content.Style {}
+    let line = Line { x, text: content.text[range.start..range.end].clone(), extra_space: extra, sources,
+        positioned: !plain, height: size * 0.9, depth: size * 0.25 }
+    let at = range.start
+    let pen: f32 = 0.0
+    while at < range.end {
+        let m = math_index(content, at)
+        if m < content.math.len() && content.math[m].range.start == at {
+            display_math(mut line, content.math[m].value, at - range.start, pen, size)
+            pen += content.math[m].value.width * size
+            at = content.math[m].range.end
+            continue
+        }
+        let (style, end) = text_chunk(content, at, range.end)
+        let text = shape(content, at, end, font, map)?
+        let run_size = size * style.scale
+        let scale = run_size / font.units_per_em().to_f32()
+        let spaces: u64 = 0
+        if text.adjusted {
+            line.positioned = true
+            let units: i64 = 0
+            for glyph in text.glyphs {
+                let start = at + glyph.byte_start
+                line.runs.push(TextRun {
+                    glyph_id: glyph.glyph_id, range: span(start - range.start, start + glyph.byte_len - range.start),
+                    x: pen + (units + glyph.x_offset).to_f32() * scale + spaces.to_f32() * extra,
+                    y: glyph.y_offset.to_f32() * scale, size: run_size, bold: style.bold, italic: style.italic
+                })
+                units += glyph.advance
+                if glyph.byte_len == 1 && content.text.byte(start) == ' ' { spaces += 1 }
+            }
+        } else {
+            for i in at..end { if content.text.byte(i) == ' ' { spaces += 1 } }
+            line.runs.push(TextRun {
+                range: span(at - range.start, end - range.start), x: pen,
+                size: run_size, bold: style.bold, italic: style.italic
+            })
+        }
+        pen += text.width.to_f32() * scale + spaces.to_f32() * extra
+        line.height = line.height.max(run_size * 0.9)
+        line.depth = line.depth.max(run_size * 0.25)
+        at = end
+    }
+    if !line.positioned { line.runs.clear() }
+    line
+}
+
+@derive(Copy)
+priv struct Word { range: latech.core.source.Span, width: f32 }
+
+priv fn paragraph(content: latech.core.content.Content, config: latech.core.article_parse.Config, page_width: f32, base: f32,
+    font: latech.core.font.Font, map: latech.core.source.SourceMap) -> Vec<Line> fails { latech.core.source.CompileError } {
+    let size = base * config.factor
+    let left = 72.0 + config.left * base
+    let available = page_width - 144.0 - (config.left + config.right) * base
+    if available <= 0.0 {
+        let origin = if content.sources.is_empty() { map.main_origin() } else { content.sources[0].origin }
+        fail map.error(origin, "paragraph indentation exceeds the page")
+    }
+    // A math object stays on one line even when its reading text contains spaces.
+    let words: Vec<Word> = []
+    let at: u64 = 0
+    let begin: u64 = 0
+    let m: u64 = 0
+    while at <= content.text.len() {
+        if m < content.math.len() && content.math[m].range.start == at {
+            at = content.math[m].range.end
+            m += 1
+            continue
+        }
+        if at == content.text.len() || content.text.byte(at) == ' ' {
+            if at > begin {
+                let range = span(begin, at)
+                words.push(Word { range, width: width(content, range, size, font, map)? })
+            }
+            begin = at + 1
+        }
+        at += 1
+    }
+    let space = font.glyph(' ') ?? fail map.error(map.main_origin(), "font has no space glyph")
+    let natural = space.advance.to_f32() * size / font.units_per_em().to_f32()
+    let lines: Vec<Line> = []
+    let start: u64 = 0
+    while start < words.len() {
+        let indent = if lines.is_empty() { config.indent * base } else { 0.0 }
+        let end = start
+        let used: f32 = 0.0
+        while end < words.len() {
+            let gap = if end > start {
+                width(content, span(words[end - 1].range.end, words[end].range.start), size, font, map)?
+            } else { 0.0 }
+            let next = words[end].width + gap
+            if used + next > available - indent + 0.0001 { break }
+            used += next
+            end += 1
+        }
+        if end == start {
+            let word = words[start].range
+            let stop = word.start
+            for _ in 0..48 {
+                if stop == word.end { break }
+                stop += std.text.decode_char(content.text, stop).len
+            }
+            let quoted = std.json.encode(content.text[word.start..stop].clone())
+            fail map.error(origin_at(content, word.start, map), "word or mathematical box exceeds line width: $quoted")
+        }
+        let range = span(words[start].range.start, words[end - 1].range.end)
+        let spaces = end - start - 1
+        let extra: f32 = 0.0
+        if config.align == .Justify && end < words.len() && spaces > 0 {
+            let value = (available - indent - used) / spaces.to_f32()
+            if value <= natural * 2.0 { extra = value.max(0.0) }
+        }
+        let x = match config.align {
+            .Center => left + (available - used) / 2.0
+            .Right => left + available - used
+            _ => left + indent
+        }
+        let line = display_line(content, range, x, extra, size, font, map)?
+        if !line.positioned && line.runs.is_empty() && config.factor != 1.0 {
+            line.runs.push(TextRun { range: span(0, line.text.len()), size })
+        }
+        lines.push(move line)
+        start = end
+    }
+    lines
+}
+
+@derive(Copy)
+priv struct Layout { y: f32, top: f32, bottom: f32, ceiling: f32 }
+
+priv fn new_page(mut flow: Layout, mut doc: Document) {
+    let last = doc.pages.len() - 1
+    if !doc.pages[last].lines.is_empty() || !doc.pages[last].rules.is_empty() { doc.pages.push(Page {}) }
+    flow.y = flow.top
+    flow.ceiling = doc.page_height - 72.0
+}
+
+priv fn place_paragraph(mut flow: Layout, mut doc: Document, content: latech.core.content.Content,
+    config: latech.core.article_parse.Config, font: latech.core.font.Font) fails { latech.core.source.CompileError } {
+    let base = doc.font_size
+    let lines = paragraph(content, config, doc.page_width, base, font, doc.source_map)?
+    for line in lines {
+        if line.height + line.depth > doc.page_height - 144.0 {
+            let origin = if line.sources.is_empty() { doc.source_map.main_origin() } else { line.sources[0].origin }
+            fail doc.source_map.error(origin, "line or mathematical box exceeds the printable page height")
+        }
+    }
+    flow.y -= config.before * base
+    let max_y = doc.page_height - 72.0
+    if !lines.is_empty() {
+        let height = lines[0].height
+        if flow.y + height > max_y { flow.y = max_y - height }
+        let need = lines[0].depth + if config.keep { base * 3.0 } else if lines.len() > 1 { base * 1.35 } else { 0.0 }
+        if flow.y - need < flow.bottom {
+            new_page(mut flow, mut doc)
+            flow.y = (max_y - height).min(flow.top)
+        }
+    }
+    for line in move lines {
+        if flow.y + line.height > max_y { flow.y = max_y - line.height }
+        flow.y = flow.y.min(flow.ceiling - line.height)
+        if flow.y - line.depth < flow.bottom {
+            new_page(mut flow, mut doc)
+            flow.y = flow.y.min(flow.ceiling - line.height)
+        }
+        line.y = flow.y
+        flow.ceiling = flow.y - line.depth - base * 0.15
+        flow.y -= (base * 1.35).max(line.height + line.depth + 0.15 * base)
+        let page = doc.pages.len() - 1
+        doc.pages[page].lines.push(move line)
+    }
+    flow.y -= config.after * base
+}
+
+priv fn place_table(mut flow: Layout, mut doc: Document, table: latech.core.article_parse.Table,
+    font: latech.core.font.Font) fails { latech.core.source.CompileError } {
+    let base = doc.font_size
+    let padding = base * 0.6
+    let widths: Vec<f32> = []
+    for _ in table.columns { widths.push(base) }
+    let math_height: f32 = 0.9
+    let math_depth: f32 = 0.25
+    for row in table.cells {
+        if row.len() != widths.len() { fail doc.source_map.error(table.origin, "incorrect tabular column count") }
+        for i in 0..row.len() {
+            let cell: view latech.core.content.Content = row[i]
+            let used = width(cell, span(0, cell.text.len()), base, font, doc.source_map)?
+            widths[i] = widths[i].max(used)
+            for item in cell.math {
+                math_height = math_height.max(item.value.height)
+                math_depth = math_depth.max(item.value.depth)
+            }
+        }
+    }
+    let offsets: Vec<f32> = [0.0]
+    let total: f32 = 0.0
+    for value in widths { total += value; offsets.push(total) }
+    total += padding * 2.0 * widths.len().to_f32()
+    let available = doc.page_width - 144.0 - (table.config.left + table.config.right) * base
+    if total > available { fail doc.source_map.error(table.origin, "table exceeds the available page width") }
+    let row_height = (base * 1.8).max((math_height + math_depth + 0.6) * base)
+    let height = row_height * table.cells.len().to_f32() + base * 0.5
+    if height > flow.top - flow.bottom { fail doc.source_map.error(table.origin, "table is taller than a page; split it explicitly") }
+    if flow.y - height < flow.bottom { new_page(mut flow, mut doc) }
+    let page = doc.pages.len() - 1
+    let left = 72.0 + table.config.left * base + (available - total) / 2.0
+    let top = flow.y + base
+    let bottom = top - row_height * table.cells.len().to_f32()
+    flow.y = top - (math_height + 0.3) * base
+    for index in table.vertical {
+        if index >= offsets.len() { fail doc.source_map.error(table.origin, "vertical rule outside table") }
+        let x = left + offsets[index] + padding * 2.0 * index.to_f32()
+        doc.pages[page].rules.push(Rule { x, y: bottom, width: 0.4, height: top - bottom })
+    }
+    for index in table.rules {
+        doc.pages[page].rules.push(Rule { x: left, y: top - index.to_f32() * row_height, width: total, height: 0.4 })
+    }
+    for row in table.cells {
+        let x = left
+        for i in 0..row.len() {
+            let cell: view latech.core.content.Content = row[i]
+            if !cell.text.is_empty() {
+                let range = span(0, cell.text.len())
+                let used = width(cell, range, base, font, doc.source_map)?
+                let offset = match table.columns[i] {
+                    'c' => (widths[i] - used) / 2.0
+                    'r' => widths[i] - used
+                    _ => 0.0
+                }
+                let line = display_line(cell, range, x + padding + offset, 0.0, base, font, doc.source_map)?
+                line.y = flow.y
+                doc.pages[page].lines.push(move line)
+            }
+            x += widths[i] + padding * 2.0
+        }
+        flow.y -= row_height
+    }
+    flow.y -= base
+    flow.ceiling = bottom - base * 0.15
+}
+
+priv fn place_blocks(mut doc: Document, blocks: [latech.core.article_parse.Block],
+    font: latech.core.font.Font) fails { latech.core.source.CompileError } {
+    let scale = doc.font_size / font.units_per_em().to_f32()
+    let bbox = font.bbox()
+    let ceiling = doc.page_height - 72.0
+    let top = ceiling - std.num.max(font.ascender(), bbox[3]).to_f32() * scale
+    let bottom = 72.0 - std.num.min(font.descender(), bbox[1]).to_f32() * scale
+    let flow = Layout { y: top, top, bottom, ceiling }
+    for block in blocks {
+        match block {
+            .PageBreak => new_page(mut flow, mut doc)
+            .Gap(em) => flow.y -= em * doc.font_size
+            .Paragraph(content, config) => place_paragraph(mut flow, mut doc, content, config, font)?
+            .Table(table) => place_table(mut flow, mut doc, table, font)?
+        }
+    }
+}
+
+pub fn layout(blocks: [latech.core.article_parse.Block], move doc: Document, font: latech.core.font.Font)
+    -> Document fails { latech.core.project.ProjectError } {
+    place_blocks(mut doc, blocks, font) catch {
+        error => fail latech.core.project.ProjectError { error, source_map: Box.new(move doc.source_map) }
+    }
+    doc
+}
