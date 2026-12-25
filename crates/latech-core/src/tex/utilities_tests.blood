@@ -1,0 +1,61 @@
+namespace latech.core.tex
+
+test "file sizes use exact byte lengths and distinguish missing files from empty files" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("doc/chapter.tex", "é\n")?
+    files.insert_binary("doc/empty.bin", [])?
+    files.insert_binary("doc/raw data.bin", [0, 0xff, 1, 0xfe])?
+    let source = "\\def\\path{chapter}\\pdffilesize{\"\\path\"}:\\filesize{empty.bin}:\\pdffilesize{absent}:\\filesize{raw data.bin}:\\pdffilesize{chapter}"
+    let job = TexEngine.with_provider(source, "doc/main.tex", move files)
+    assert drain(mut job)? == "3:0::4:3"
+    assert job.source_map.metadata_sources == [0, 1, 2]
+    assert job.source_map.binary_sources[0].path == "doc/chapter.tex"
+    assert job.source_map.binary_sources[0].loaded_from.span.start > 0
+}
+
+test "expanded file size sees captured root bytes and each current staged output length" {
+    let source = r"\filesize{main}:\immediate\openout0=test.aux \filesize{test.aux}:\immediate\write0{abc}\pdffilesize{test.aux}:\immediate\closeout0\relax\filesize{test.aux}"
+    let job = TexEngine.new(source)
+    let size = source.len()
+    assert drain(mut job)? == "$size:0:4:4"
+    assert job.source_map.binary_sources.len() == 1
+    assert job.source_map.binary_sources[0].path == "main.tex"
+}
+
+test "metadata dependencies survive snapshots and cannot be mistaken for loaded resources" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("café.tex", "original")?
+    let source = r"\catcode123=1 \catcode125=2 \edef\length{\pdffilesize{café}}\dump"
+    let job = TexEngine.initialization_with_provider(source, "init.tex", move files)
+    job.set_input_mode(.ClassicBytes)?
+    job.enable_format_capture()?
+    job.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(job.capture_format()?.to_bytes()?)?
+    assert fmt.source_map().is_binary_query(0)
+    assert fmt.source_map().binary_sources[0].path == "café.tex"
+    let restored = fmt.start_job(r"\length\end", "job.tex")?
+    assert drain(mut restored)? == "8"
+}
+
+test "binary metadata queries protect ordinary inputs and allow managed output refresh" {
+    for managed in [false, true] {
+        let files = latech.core.project.MemoryFiles.new()
+        files.insert("doc.aux", "prior")?
+        if managed { files.manage_output("doc.aux")? }
+        let source = r"\catcode123=1 \catcode125=2 \message{\pdffilesize{doc.aux}}\immediate\openout1=doc.aux \immediate\write1{new}\message{\filesize{doc.aux}}\end"
+        let job = TexEngine.initialization_with_provider(source, "job.tex", move files)
+        if managed {
+            job.run_format_initialization()?
+            assert job.source_map.is_managed_binary_source(0)
+            assert job.source_map.warnings[0].message == "TeX message: 5"
+            assert job.source_map.warnings[1].message == "TeX message: 4"
+        } else {
+            assert (try job.run_format_initialization()) is .Err(err) && err.message.contains("overwrite a compiler input")
+        }
+    }
+}
+
+test "strcmp expands both braced strings and reports TeX's three comparison values" {
+    let job = TexEngine.new(r"\def\item{b}\pdfstrcmp{a}{\item}:\strcmp\relax{\item}{b}:\ifnum\pdfstrcmp{bb}{b}>0 Y\fi")
+    assert drain(mut job)? == "-1:0:Y"
+}

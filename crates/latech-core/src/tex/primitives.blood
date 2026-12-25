@@ -230,6 +230,7 @@ priv enum Primitive {
     Parameter(Slot)
     Pdfoutput
     Pdfcompresslevel
+    Utility(latech.core.tex.utilities.Command)
     Extra(latech.core.tex.primitives.Command)
     Expansion(latech.core.tex.expansion.Command)
     Runtime(latech.core.tex.runtime.Command)
@@ -296,6 +297,8 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "pdfvorigin" => .Parameter(.Dimen(PDF_V_ORIGIN))
         "pdfoutput" => .Pdfoutput
         "pdfcompresslevel" => .Pdfcompresslevel
+        "pdffilesize" | "filesize" => .Utility(.Filesize)
+        "pdfstrcmp" | "strcmp" => .Utility(.Strcmp)
         "numexpr" => .Extra(.Numexpr)
         "romannumeral" => .Extra(.Romannumeral)
         "string" => .Extra(.String)

@@ -53,9 +53,17 @@ priv fn open_out<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, inde
     }
     for i in 0..e.source_map.binary_sources.len() {
         let source_path = e.source_map.binary_sources[i].path.clone()
-        if e.provider.same_output_identity(path, source_path) {
-            fail e.source_map.error(origin, "output \"$path\" would overwrite a compiler input")
+        if !e.provider.same_output_identity(path, source_path) { continue }
+        if i >= e.source_map.binary_main && !e.native_bootstrap && e.source_map.is_binary_query(i) {
+            let managed = e.provider.managed_output(path) catch {
+                latech.core.project.InputError { message } => fail e.source_map.error(origin, message)
+            }
+            if managed {
+                e.source_map.manage_binary_query(i)
+                continue
+            }
         }
+        fail e.source_map.error(origin, "output \"$path\" would overwrite a compiler input")
     }
     let _ = e.streams.open.remove(index)
     for i in 0..e.source_map.generated_files.len() {

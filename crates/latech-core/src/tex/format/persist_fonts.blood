@@ -51,7 +51,12 @@ priv fn decode_faces(mut r: FormatReader, map: latech.core.source.SourceMap) -> 
             e.state.fonts.resident = .Some(i)
         }
         if path is .Some(name) {
-            if !(map.binary_sources.any { f => f.path == name && f.byte_len == n }) { fail bad_format("untracked font resource") }
+            let found = false
+            for j in 0..map.binary_sources.len() {
+                let file: view latech.core.source.BinarySource = map.binary_sources[j]
+                if file.path == name && file.byte_len == n && !map.is_binary_query(j) { found = true }
+            }
+            if !found { fail bad_format("untracked font resource") }
         } else if !resident { fail bad_format("missing font source path") }
         let bytes = r.input.take(n) ?? fail bad_format("missing font payload")
         let face = match tag {

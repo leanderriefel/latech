@@ -207,6 +207,7 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
             replay_tokens(mut e, move tokens, at, false, false)?
             return true
         }
+        .Utility(cmd) => expand_utility(mut e, cmd, at)?
         .The => {
             let tokens = the_tokens(mut e, at)?
             let freeze = e.literal_depth > 0

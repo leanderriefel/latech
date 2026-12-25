@@ -214,7 +214,7 @@ priv fn load_face<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, nam
         .Metric(f)
     }
     e.input_bytes += n
-    e.source_map.binary_sources.push(latech.core.source.BinarySource { path: binary.path.clone(), byte_len: n, loaded_from: at })
+    track_binary(mut e, binary.path, n, false, at)?
     e.state.fonts.by_name.insert(binary.path.clone(), index)
     e.state.fonts.by_name.insert(name.clone(), index)
     e.state.fonts.faces.push(FontFace { face, path: .Some(binary.path), metric_bytes })

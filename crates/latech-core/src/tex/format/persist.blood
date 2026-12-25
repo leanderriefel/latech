@@ -4,7 +4,7 @@ namespace latech.core.tex
 priv fn encode_format(mut w: FormatWriter, fmt: TexFormat) fails { FormatError } {
     if !fmt.state.groups.is_empty() || fmt.map.main_source != 0 || fmt.map.main_reserve != 0 ||
         !fmt.map.pseudo_sources.is_empty() ||
-        !fmt.map.metadata_sources.is_empty() || !fmt.map.checksum_sources.is_empty() {
+        !fmt.map.checksum_sources.is_empty() {
         fail bad_format("unsupported source state in Blood snapshot")
     }
     put_flag(mut w, fmt.mode == .ClassicBytes)?
@@ -41,9 +41,16 @@ priv fn encode_format(mut w: FormatWriter, fmt: TexFormat) fails { FormatError }
         if tag != 0 { put_origin(mut w, file.included_from ?? fail bad_format("missing input origin"))? }
     }
     put_word(mut w, fmt.map.binary_sources.len())?
-    for file in fmt.map.binary_sources {
+    for i in 0..fmt.map.binary_sources.len() {
+        let file: view latech.core.source.BinarySource = fmt.map.binary_sources[i]
         put_blob(mut w, file.path)?
-        put_word(mut w, file.byte_len)?
+        if fmt.map.metadata_sources.contains(i) {
+            // Metadata queries can refer to files larger than the input byte budget.
+            put_word(mut w, 0xffffffff)?
+            put_word(mut w, file.byte_len & 0xffffffff)?
+            put_word(mut w, file.byte_len >> 32)?
+            put_flag(mut w, fmt.map.managed_metadata_sources.contains(i))?
+        } else { put_word(mut w, file.byte_len)? }
         put_origin(mut w, file.loaded_from)?
     }
     put_origin(mut w, fmt.dump)?
@@ -128,12 +135,19 @@ priv fn decode_format(mut r: FormatReader) -> TexFormat fails { FormatError } {
             map.sources[i].included_from = .Some(from)
         } else if i > 0 { fail bad_format("missing source inclusion origin") }
     }
-    let binaries = read_count(mut r, MAX_INPUT_FILES, 256)?
-    for _ in 0..binaries {
+    let binaries = read_count(mut r, MAX_BINARY_INPUT_FILES, 256)?
+    for i in 0..binaries {
         let path = read_text(mut r)?
         let byte_len = read_word(mut r)?
-        if byte_len > input_bytes - total { fail bad_format("binary input length exceeds snapshot input budget") }
-        total += byte_len
+        if byte_len == 0xffffffff {
+            let low = read_word(mut r)?
+            byte_len = low | (read_word(mut r)? << 32)
+            map.metadata_sources.push(i)
+            if read_flag(mut r)? { map.managed_metadata_sources.push(i) }
+        } else {
+            if byte_len > input_bytes - total { fail bad_format("binary input length exceeds snapshot input budget") }
+            total += byte_len
+        }
         map.binary_sources.push(latech.core.source.BinarySource { path, byte_len, loaded_from: read_origin(mut r)? })
     }
     if total != input_bytes { fail bad_format("Blood snapshot input length mismatch") }

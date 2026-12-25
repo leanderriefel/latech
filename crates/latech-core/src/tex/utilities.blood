@@ -1,0 +1,102 @@
+namespace latech.core.tex.utilities
+
+@derive(Copy, Eq)
+pub enum Command { Filesize, Strcmp }
+
+namespace latech.core.tex
+
+priv fn utility_string<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let first = required(mut e, at)?
+    while meaning(e, first.kind) == .Primitive(.Relax) { first = required(mut e, at)? }
+    if !(first.kind is .Character(_, .BeginGroup)) { insert_left_brace(mut e, first)? }
+    e.literal_depth += 1
+    defer { e.literal_depth -= 1 }
+    let tokens = collect_list(mut e, at, true)?
+    let text = ""
+    for t in tokens {
+        if t.kind is .Character(ch, .Parameter) { text.push_scalar(ch) }
+        append_token_text(mut text, e, t.kind, true)
+        if text.len() > 1024 * 1024 { fail e.source_map.error(at, "utility string exceeds 1 MiB") }
+    }
+    text
+}
+
+priv fn metadata_name<P>(e: TexEngine<P>, text: str, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let bytes: Vec<u8> = []
+    let name = ""
+    for c in text.chars() {
+        if c == '"' { continue }
+        if e.mode == .ClassicBytes {
+            if c > 255 { fail e.source_map.error(at, "classic byte filename contains a non-byte character") }
+            bytes.push(c.to_u8())
+        } else { name.push_scalar(c) }
+    }
+    if e.mode == .ClassicBytes {
+        name = bytes.to_str() ?? fail e.source_map.error(at, "classic byte filename is not valid UTF-8 for this host")
+    }
+    if name.len() > 4096 || name.contains("\0") {
+        fail e.source_map.error(at, "file metadata name must contain no NUL and be at most 4096 bytes")
+    }
+    name
+}
+
+priv fn track_binary<P>(mut e: TexEngine<P>, path: str, size: u64, query: bool, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let count = e.source_map.binary_sources.len()
+    for i in 0..count {
+        if e.source_map.binary_sources[i].path != path { continue }
+        if !query && e.source_map.is_binary_query(i) {
+            e.source_map.protect_binary_source(i)
+            e.source_map.binary_sources[i].byte_len = size
+            e.source_map.binary_sources[i].loaded_from = at
+        }
+        return
+    }
+    if count >= MAX_BINARY_INPUT_FILES { fail e.source_map.error(at, "binary input file count exceeded") }
+    if query { e.source_map.metadata_sources.push(count) }
+    e.source_map.binary_sources.push(latech.core.source.BinarySource { path: path.clone(), byte_len: size, loaded_from: at })
+}
+
+priv fn file_size<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, name: str, at: latech.core.source.Origin) -> Option<u64> fails { latech.core.source.CompileError } {
+    let root = e.source_map.sources[e.source_map.main_source].path.clone()
+    for candidate in latech.core.project.tex_input_candidates(name) {
+        if (try e.provider.output_path(root, candidate)) is .Ok(path) {
+            for i in 0..e.source_map.generated_files.len() {
+                let staged = e.source_map.generated_files[i].path.clone()
+                if e.provider.same_output_identity(path, staged) { return .Some(e.source_map.generated_files[i].text.len()) }
+            }
+            for offset in 0..e.source_map.sources.len() {
+                let i = e.source_map.sources.len() - offset - 1
+                if e.source_map.sources[i].path == path {
+                    let span = e.source_map.sources[i].span
+                    let size = span.end - span.start
+                    track_binary(mut e, path, size, true, at)?
+                    return .Some(size)
+                }
+            }
+        }
+        let info = e.provider.file_size(root, candidate) catch {
+            latech.core.project.InputError { message } => fail e.source_map.error(at, message)
+        }
+        if info is .Some(file) {
+            track_binary(mut e, file.path, file.byte_len, true, at)?
+            return .Some(file.byte_len)
+        }
+    }
+    .None
+}
+
+priv fn expand_utility<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, cmd: latech.core.tex.utilities.Command, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let first = utility_string(mut e, at)?
+    let text = match cmd {
+        .Strcmp => {
+            let second = utility_string(mut e, at)?
+            if first == second { "0" } else if first < second { "-1" } else { "1" }
+        }
+        .Filesize => {
+            let name = metadata_name(e, first, at)?
+            let .Some(n) = file_size(mut e, name, at)? else { return }
+            "$n"
+        }
+    }
+    replay_tokens(mut e, string_tokens(text, at), at, false, false)?
+}
