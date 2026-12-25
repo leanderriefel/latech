@@ -1,0 +1,331 @@
+namespace latech.wasm
+
+priv const TOKENS: [str; 12] = [
+    "Text", "Whitespace", "Comment", "Command", "OpenBrace", "CloseBrace",
+    "MathShift", "Alignment", "Parameter", "Superscript", "Subscript", "Active"
+]
+priv const SYMBOLS: [str; 7] = [
+    "MacroDefinition", "MacroReference", "EnvironmentDefinition", "EnvironmentReference",
+    "LabelDefinition", "LabelReference", "Section"
+]
+priv const NODES: [str; 21] = [
+    "Document", "Group", "MacroBody", "OptionalArgument", "Command", "InlineMath",
+    "DisplayMath", "Comment", "Verbatim", "Token(Text)", "Token(Whitespace)",
+    "Token(Comment)", "Token(Command)", "Token(OpenBrace)", "Token(CloseBrace)",
+    "Token(MathShift)", "Token(Alignment)", "Token(Parameter)", "Token(Superscript)",
+    "Token(Subscript)", "Token(Active)"
+]
+
+priv fn token_id(kind: latech.core.lexer.TokenKind) -> u32 {
+    match kind {
+        .Text => 0, .Whitespace => 1, .Comment => 2, .Command => 3, .OpenBrace => 4, .CloseBrace => 5,
+        .MathShift => 6, .Alignment => 7, .Parameter => 8, .Superscript => 9, .Subscript => 10, .Active => 11
+    }
+}
+
+priv fn symbol_id(kind: latech.core.syntax.SymbolKind) -> u32 {
+    match kind {
+        .MacroDefinition => 0, .MacroReference => 1, .EnvironmentDefinition => 2, .EnvironmentReference => 3,
+        .LabelDefinition => 4, .LabelReference => 5, .Section => 6
+    }
+}
+
+priv fn node_name(node: latech.core.syntax.Node) -> str {
+    if node.environment().is_some() { "Environment" } else { NODES[node.label].clone() }
+}
+
+priv fn write_node(mut out: std.json.Writer, tree: latech.core.syntax.SyntaxTree, id: u64) {
+    let node = tree.nodes[id]
+    out.begin_object()
+    out.field_str("kind", node_name(node))
+    if tree.environment(node) is .Some(name) { out.field_str("name", name) }
+    write_span(mut out, "span", node.span())
+    out.field("parent", node.parent())
+    out.key("children")
+    out.begin_array()
+    let child = id + 1
+    while child < node.after() {
+        out.u64(child)
+        child = tree.nodes[child].after()
+    }
+    out.end_array()
+    write_span(mut out, "tokenRange", node.token_range())
+    out.end_object()
+}
+
+priv fn policy(object: latech.json.Object) -> latech.core.lint.LintPolicy fails { Error } {
+    let lint = latech.core.lint.LintPolicy.new()
+    if object.get("lint") is .Some(value) {
+        let rules = value.as_object() ?? fail Error { code: "options", message: "lint must be an object" }
+        for item in rules.iter() {
+            let level = item.value.as_str() ?? fail Error { code: "options", message: "lint level must be a string" }
+            lint.set(item.name, level) catch { latech.core.lint.PolicyError { message } => fail Error { code: "options", message } }
+        }
+    }
+    lint
+}
+
+pub fn analyze(object: latech.json.Object) -> Response fails { Error } {
+    let .Some(.String(source)) = object.get("source") else { fail Error { code: "request", message: "source must be a string" } }
+    analyze_source(source, object)?
+}
+
+priv fn analyze_source(source: str, object: latech.json.Object) -> Response fails { Error } {
+    known_fields(object, ["operation", "source", "lint", "includeNodes", "includeTokens", "includeSymbols"])?
+    let lint = policy(object)?
+    let nodes = flag(object, "includeNodes", true)?
+    let tokens = flag(object, "includeTokens", false)?
+    let symbols = flag(object, "includeSymbols", true)?
+    let tree = latech.core.syntax.parse(source)
+    let index = latech.core.source.LineIndex.new(source)
+    let out = success()
+    out.field_str("mode", "raw-source")
+    out.field_u64("root", tree.root)
+    out.field("mathCommands", latech.core.math.command_names())
+    out.key("nodes")
+    out.begin_array()
+    if nodes {
+        for id in 0..tree.nodes.len() {
+            write_node(mut out, tree, id)
+            check_size(out)?
+        }
+    }
+    out.end_array()
+    if tokens {
+        out.key("tokens")
+        out.begin_array()
+        for token in tree.tokens {
+            out.begin_object()
+            out.field_str("kind", TOKENS[token_id(token.kind)])
+            write_span(mut out, "span", token.span)
+            out.end_object()
+            check_size(out)?
+        }
+        out.end_array()
+    }
+    out.key("symbols")
+    out.begin_array()
+    if symbols {
+        for symbol in tree.symbols {
+            out.begin_object()
+            out.field_str("kind", SYMBOLS[symbol_id(symbol.kind)])
+            out.field_str("name", symbol.name)
+            write_span(mut out, "span", symbol.span)
+            write_range(mut out, index, symbol.span)
+            out.field_u64("scope", symbol.scope)
+            out.field("target", symbol.target)
+            out.field_u64("level", symbol.level.to_u64())
+            if !nodes { out.field_str("scopeKind", node_name(tree.nodes[symbol.scope])) }
+            out.end_object()
+            check_size(out)?
+        }
+    }
+    out.end_array()
+    out.key("diagnostics")
+    out.begin_array()
+    for item in tree.diagnostics {
+        let .Some(level) = lint.severity(item) else { continue }
+        out.begin_object()
+        out.field_str("code", item.code)
+        out.field_str("message", item.message)
+        out.field_str("severity", if level == .Error { "error" } else { "warning" })
+        write_span(mut out, "span", item.span)
+        write_range(mut out, index, item.span)
+        out.end_object()
+        check_size(out)?
+    }
+    out.end_array()
+    finish(move out)?
+}
+
+priv struct Analyzer {
+    priv input: Vec<u8> = []
+    priv words: Vec<u8> = []
+    priv nodes: Vec<u8> = []
+    priv snapshot: Option<latech.core.syntax.SyntaxSnapshot> = .None
+    priv epoch: u32 = 0
+    priv generation: u32 = 0
+}
+
+priv fn clear_analysis(mut analyzer: Analyzer) {
+    analyzer.words.clear()
+    analyzer.nodes.clear()
+    if analyzer.snapshot is .Some(snapshot) && snapshot.tree().nodes.len() > 262144 {
+        analyzer.snapshot = .None
+    }
+}
+
+priv fn packed_policy(flags: u32) -> Option<latech.core.lint.LintPolicy> {
+    let levels = (flags & 0x7fffffff) >> 2
+    let lint = latech.core.lint.LintPolicy.new()
+    for code in latech.core.lint.CODES {
+        let level = match levels & 3 { 1 => "off", 2 => "warning", 3 => "error", _ => "" }
+        if !level.is_empty() {
+            lint.set(code, level) catch { latech.core.lint.PolicyError { .. } => return .None }
+        }
+        levels >>= 2
+    }
+    if levels == 0 { .Some(lint) } else { .None }
+}
+
+priv fn escaped_length(source: str) -> u64 {
+    let size = source.len()
+    for i in 0..source.len() {
+        let b = source.byte(i)
+        if b is '"' | '\\' | '\n' | '\r' | '\t' | 8 | 12 { size += 1 }
+        else if b < 32 { size += 5 }
+    }
+    size
+}
+
+priv fn packed_location(mut words: Vec<u8>, index: latech.core.source.LineIndex, span: latech.core.source.Span) {
+    words.push_u32_le(span.start.to_u32())
+    words.push_u32_le(span.end.to_u32())
+    if range(index, span) is .Some(points) {
+        for point in points {
+            words.push_u32_le(point.line)
+            words.push_u32_le(point.character)
+        }
+    } else {
+        for _ in 0..4 { words.push_u32_le(std.u32.MAX) }
+    }
+}
+
+priv struct Strings {
+    priv blob: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv units: Vec<u32> = []
+}
+
+priv fn append_string(mut strings: Strings, value: str) -> u32 {
+    let id = strings.units.len().to_u32()
+    strings.blob.push_str(value)
+    let count: u32 = 0
+    for cp in value.chars() { count += if cp > 65535 { 2 } else { 1 } }
+    strings.units.push(count)
+    id
+}
+
+// Conservative JSON size bounds match the v3 fallback contract. Large responses
+// return zero so the host can retry via JSON and enforce its exact byte limit.
+priv fn pack(mut analyzer: Analyzer, tree: latech.core.syntax.SyntaxTree, source: str,
+    flags: u32, lint: latech.core.lint.LintPolicy, first: u64) -> Option<Vec<u8>> {
+    let nodes = if flags & 2 == 0 { tree.nodes.len() } else { 0 }
+    let tokens = if flags & 1 != 0 { tree.tokens.len() } else { 0 }
+    let symbols = if flags & 0x80000000 == 0 { tree.symbols.len() } else { 0 }
+    let cost: u64 = 65536 + 160 * nodes + 72 * tokens + 320 * symbols
+    if nodes != 0 { cost += 6 * source.len() }
+    if cost >= MAX_OUTPUT { return .None }
+    let strings = Strings {}
+    if nodes != 0 || symbols != 0 {
+        for name in tree.names().iter()[first..] { let _ = append_string(mut strings, name) }
+    }
+    let names = strings.units.len()
+    for node in tree.nodes[..nodes] {
+        for word in [node.label, node.start, node.end, node.parent, node.first_token, node.end_token, node.after] {
+            analyzer.nodes.push_u32_le(word)
+        }
+    }
+    let words = Vec.filled<u8>(36, 0)
+    let end: u64 = 0
+    for token in tree.tokens[..tokens] {
+        if token.span.start != end { return .None }
+        end = token.span.end
+        words.push_u32_le((end.to_u32() << 4) | token_id(token.kind))
+    }
+    let index = latech.core.source.LineIndex.new(source)
+    let diagnostics: u64 = 0
+    for item in tree.diagnostics {
+        let .Some(level) = lint.severity(item) else { continue }
+        cost += 320 + 6 * item.message.len()
+        if cost >= MAX_OUTPUT { return .None }
+        diagnostics += 1
+        packed_location(mut words, index, item.span)
+        words.push_u32_le(if level == .Error { 1 } else { 0 })
+        words.push_u32_le(append_string(mut strings, item.code))
+        words.push_u32_le(append_string(mut strings, item.message))
+    }
+    for symbol in tree.symbols[..symbols] {
+        cost += 6 * symbol.name.len()
+        if cost >= MAX_OUTPUT { return .None }
+        packed_location(mut words, index, symbol.span)
+        words.push_u32_le(symbol_id(symbol.kind))
+        words.push_u32_le(symbol.name_id)
+        words.push_u32_le(symbol.scope.to_u32())
+        words.push_u32_le(if symbol.target is .Some(target) { target.to_u32() } else { std.u32.MAX })
+        words.push_u32_le(symbol.level.to_u32())
+        words.push_u32_le(tree.nodes[symbol.scope].label)
+    }
+    let header: [u64; 9] = [tree.root, nodes, tokens, diagnostics, symbols, strings.units.len(),
+        analyzer.epoch.to_u64(), first, names]
+    for i in 0..header.len() { words.put_u32_le(i * 4, header[i].to_u32()) }
+    for length in strings.units { words.push_u32_le(length) }
+    analyzer.words = move words
+    .Some(strings.blob.into_vec())
+}
+
+priv fn packed(mut analyzer: Analyzer, mut output: Vec<u8>, length: u32, flags: u32,
+    request_bytes: u32, known_epoch: u32, count: u32) -> u32 {
+    if length > analyzer.input.len() { return 0 }
+    let source = analyzer.input[..length].to_str() ?? return 0
+    if request_bytes.to_u64() + escaped_length(source) > MAX_INPUT { return 2 }
+    let lint = packed_policy(flags) ?? return 0
+    let fresh = analyzer.snapshot.is_none()
+    let snapshot = analyzer.snapshot.take() ?? latech.core.syntax.SyntaxSnapshot.new(source)
+    if !fresh { let _ = snapshot.reparse(source) }
+    if fresh || analyzer.generation != snapshot.names().generation() {
+        analyzer.generation = snapshot.names().generation()
+        analyzer.epoch = if analyzer.epoch == std.u32.MAX { 1 } else { analyzer.epoch + 1 }
+    }
+    let first = if known_epoch == analyzer.epoch { std.num.min(count.to_u64(), snapshot.names().len()) } else { 0 }
+    let .Some(blob) = pack(mut analyzer, snapshot.tree(), source, flags, lint, first) else {
+        analyzer.nodes = []
+        analyzer.words = []
+        return 0
+    }
+    output = move blob
+    analyzer.snapshot = .Some(move snapshot)
+    1
+}
+
+@export("latech_analysis_input")
+pub fn analysis_input(length: u32) -> std.ffi.CSize needs { Storage } {
+    if length > MAX_INPUT { return std.ffi.CSize.from_u64(0) }
+    with_state { mut state =>
+        let size = std.num.max(length.to_u64(), 1)
+        if state.analyzer.input.len() < size { state.analyzer.input = Vec.filled<u8>(size, 0) }
+    }
+    pointer { state => state.analyzer.input.view_of() }
+}
+
+@export("latech_execute_analysis_v3")
+pub fn execute_analysis(length: u32, flags: u32, request_bytes: u32, epoch: u32, count: u32) -> u32 needs { Storage } {
+    with_state { mut state =>
+        begin(mut state)
+        packed(mut state.analyzer, mut state.output, length, flags, request_bytes, epoch, count)
+    }
+}
+
+@export("latech_analysis_words_ptr")
+pub fn analysis_words_ptr() -> std.ffi.CSize needs { Storage } { pointer { state => state.analyzer.words.view_of() } }
+
+@export("latech_analysis_words_len")
+pub fn analysis_words_len() -> u32 needs { Storage } {
+    with_state { mut state => (state.analyzer.words.len() / 4).to_u32() }
+}
+
+@export("latech_analysis_nodes_ptr")
+pub fn analysis_nodes_ptr() -> std.ffi.CSize needs { Storage } { pointer { state => state.analyzer.nodes.view_of() } }
+
+@export("latech_analysis_tables")
+pub fn analysis_tables() -> u32 needs { Storage } {
+    with_state { mut state =>
+        begin(mut state)
+        let out = success()
+        out.field("mathCommands", latech.core.math.command_names())
+        out.field_array("nodes") { mut items => for name in NODES { items.str(name) } }
+        out.field_array("tokens") { mut items => for name in TOKENS { items.str(name) } }
+        out.field_array("symbols") { mut items => for name in SYMBOLS { items.str(name) } }
+        let response = finish(move out) catch { Error { code, message } => failure(code, message) }
+        publish(mut state, move response)
+    }
+}

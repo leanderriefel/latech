@@ -1,0 +1,28 @@
+namespace latech.wasm
+
+test "v1 decimal scaling retains subnormals, integer prefixes and signed underflow" {
+    assert latech.wasm.wire_number.parse_validated("5e-324").unwrap_or(1.0).to_bits() == 1
+    assert latech.wasm.wire_number.parse_validated("-2e-99999999999999").unwrap_or(1.0).to_bits() == 0x8000000000000000
+    assert latech.wasm.wire_number.parse_validated("-0e+99999999999999").unwrap_or(1.0).to_bits() == 0x8000000000000000
+    assert latech.wasm.wire_number.parse_validated("184467440737095516150e-1").unwrap_or(0.0) == std.u64.MAX.to_f64()
+    assert latech.wasm.wire_number.parse_validated("1e308").unwrap_or(0.0) == 1e308
+    for invalid in ["", "1.0x", "1.", "2e308", "1e999999999999", "1e-"] {
+        assert latech.wasm.wire_number.parse_validated(invalid).is_none()
+    }
+}
+
+test "v1 number checks ignore strings and catch overflow before duplicate key replacement" {
+    assert latech.wasm.wire_number.overflow(r#"{"x":1e309,"x":1}"#) == .Some(5)
+    assert latech.wasm.wire_number.overflow(r#"{"x":"1e309\"0.0","x":1}"#) == .None
+}
+
+test "UTF-16 ranges honor scalar boundaries, CRLF and long lines" {
+    let source = "é😀\r\nß\n😀😀x\r"
+    for _ in 0..300 { source.push("é😀 plain ") }
+    let index = latech.core.source.LineIndex.new(source)
+    let .Some(endpoints) = range(index, latech.core.source.Span { start: 6, end: source.len() }) else { assert false; return }
+    assert endpoints[0].line == 0 && endpoints[0].character == 3
+    assert endpoints[1].line == 3 && endpoints[1].character == 3000
+    assert range(index, latech.core.source.Span { start: 1, end: 6 }).is_none()
+    assert range(index, latech.core.source.Span { start: 0, end: source.len() + 1 }).is_none()
+}

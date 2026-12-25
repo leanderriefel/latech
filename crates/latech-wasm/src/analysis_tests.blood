@@ -1,0 +1,35 @@
+namespace latech.wasm
+
+test "packed editor rows share the wire labels, names and locations across edits" {
+    let a = Analyzer { input: std.bytes.of_str("😀\\ref{bad}") }
+    let output: Vec<u8> = []
+    assert packed(mut a, mut output, 13, 1, 40, 0, 0) == 1
+    let words = a.words.view_of()
+    let count = words.load_u32_le(4).to_u64()
+    let tokens = words.load_u32_le(8).to_u64()
+    let epoch = words.load_u32_le(24)
+    let names = words.load_u32_le(32)
+    assert a.nodes.len() == 28 * count
+    assert a.nodes.view_of().load_u32_le(8) == 13
+    assert a.nodes.view_of().load_u32_le(24) == count
+    assert words.load_u32_le(12) == 1 && words.load_u32_le(16) > 0
+    assert words.load_u32_le(36 + 4 * tokens) == 9
+    assert words.load_u32_le(48 + 4 * tokens) == 7
+    assert output.view_of().to_str()?.contains("bad")
+    clear_analysis(mut a)
+    a.input = std.bytes.of_str("😀😀\\ref{bad}")
+    assert packed(mut a, mut output, 17, 0x80000002, 40, epoch, names) == 1
+    assert a.nodes.is_empty()
+    assert a.words.view_of().load_u32_le(16) == 0
+    assert a.words.view_of().load_u32_le(32) == 0
+    assert a.words.view_of().load_u32_le(48) == 9
+}
+
+test "packed requests charge JSON escapes and reject unknown flag bits" {
+    let a = Analyzer { input: std.bytes.of_str("\n") }
+    let out: Vec<u8> = []
+    assert packed(mut a, mut out, 1, 0, 1048575, 0, 0) == 2
+    assert packed(mut a, mut out, 1, 0x40000000, 0, 0, 0) == 0
+    assert packed(mut a, mut out, 2, 0, 0, 0, 0) == 0
+    assert packed(mut a, mut out, 1, 0, 1048574, 0, 0) == 1
+}

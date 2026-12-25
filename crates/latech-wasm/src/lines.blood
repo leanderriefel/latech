@@ -1,0 +1,31 @@
+namespace latech.wasm
+
+pub fn range(index: latech.core.source.LineIndex, span: latech.core.source.Span) -> Option<[latech.core.source.Position; 2]> {
+    .Some([index.position(span.start)?, index.position(span.end)?])
+}
+
+priv fn write_point(mut out: std.json.Writer, key: str, point: latech.core.source.Position) {
+    out.key(key)
+    out.begin_object()
+    out.field_u64("line", point.line.to_u64())
+    out.field_u64("character", point.character.to_u64())
+    out.end_object()
+}
+
+priv fn write_range(mut out: std.json.Writer, index: latech.core.source.LineIndex, span: latech.core.source.Span) {
+    out.key("range")
+    if range(index, span) is .Some(ends) {
+        out.begin_object()
+        write_point(mut out, "start", ends[0])
+        write_point(mut out, "end", ends[1])
+        out.end_object()
+    } else { out.null() }
+}
+
+priv fn write_span(mut out: std.json.Writer, key: str, span: latech.core.source.Span) {
+    out.key(key)
+    out.begin_object()
+    out.field_u64("start", span.start)
+    out.field_u64("end", span.end)
+    out.end_object()
+}

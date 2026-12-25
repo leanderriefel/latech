@@ -1,1 +1,226 @@
 namespace latech.wasm
+
+pub const MAX_INPUT: u64 = 1_048_576
+pub const MAX_OUTPUT: u64 = 33_554_432
+
+pub struct Error {
+    pub code: str
+    pub message: str
+}
+
+pub struct Response {
+    pub json: Vec<u8>
+    pub binary: Vec<u8> = []
+    pub ok: bool = true
+}
+
+priv fn failure(code: str, message: str) -> Response {
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field_bool("ok", false)
+    out.key("error")
+    out.begin_object()
+    out.field_str("code", code)
+    out.field_str("message", message)
+    out.key("notes")
+    out.begin_array()
+    out.end_array()
+    out.end_object()
+    out.end_object()
+    Response { json: out.finish_bytes().into_vec(), ok: false }
+}
+
+priv fn success() -> std.json.Writer {
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field_bool("ok", true)
+    out.key("result")
+    out.begin_object()
+    out
+}
+
+priv fn check_size(out: std.json.Writer) fails { Error } {
+    if out.len() > MAX_OUTPUT {
+        fail Error { code: "outputLimit", message: "Output exceeds the 32 MiB bridge limit" }
+    }
+}
+
+priv fn finish(move out: std.json.Writer) -> Response fails { Error } {
+    out.end_object()
+    out.end_object()
+    check_size(out)?
+    Response { json: out.finish_bytes().into_vec() }
+}
+
+pub fn parse_request(input: [u8]) -> latech.json.Value fails { Error } {
+    if input.len() > MAX_INPUT { fail Error { code: "inputLimit", message: "Request exceeds the 1 MiB bridge limit" } }
+    std.bytes.validate_utf8(input) catch {
+        std.Malformed { at } => fail Error { code: "utf8", message: "Invalid UTF-8 at byte $at" }
+    }
+    let value = latech.json.parse(input, latech.json.Limits {
+        max_input_bytes: MAX_INPUT, max_depth: 127, max_nodes: MAX_INPUT,
+        max_string_bytes: MAX_INPUT, max_object_members: MAX_INPUT,
+        max_array_elements: MAX_INPUT, max_allocation_bytes: 128 * MAX_INPUT
+    }) catch { error => fail Error { code: "json", message: error.message() } }
+    if latech.wasm.wire_number.overflow(input) is .Some(at) {
+        fail Error { code: "json", message: "number out of range at byte $at" }
+    }
+    value
+}
+
+priv fn known_fields(object: latech.json.Object, allowed: [str]) fails { Error } {
+    for field in object.iter() {
+        let found = for key in allowed { if key == field.name { break true } } else { false }
+        if !found { fail Error { code: "options", message: "Unsupported field ${std.json.encode(field.name)}" } }
+    }
+}
+
+priv fn flag(object: latech.json.Object, key: str, fallback: bool) -> bool fails { Error } {
+    let .Some(value) = object.get(key) else { return fallback }
+    value.as_bool() ?? fail Error { code: "options", message: "$key must be a boolean" }
+}
+
+priv fn request(input: [u8]) -> Response fails { Error } {
+    let value = parse_request(input)?
+    let object = value.as_object() ?? fail Error { code: "request", message: "Request must be an object" }
+    let operation = value.get("operation") ?? fail Error { code: "request", message: "operation must be a string" }
+    let name = operation.as_str() ?? fail Error { code: "request", message: "operation must be a string" }
+    if name == "analyze" { return analyze(object)? }
+    fail Error { code: "operation", message: "Unsupported operation ${std.json.encode(name)}" }
+}
+
+pub fn run(input: [u8]) -> Response {
+    request(input) catch { Error { code, message } => failure(code, message) }
+}
+
+priv struct State {
+    priv analyzer: Analyzer = Analyzer {}
+    priv input: Vec<u8> = []
+    priv ready: bool = false
+    priv output: Vec<u8> = []
+    priv binary: Vec<u8> = []
+}
+
+priv fn begin(mut state: State) {
+    clear_analysis(mut state.analyzer)
+    state.ready = false
+    state.input = []
+    state.output = []
+    state.binary = []
+}
+
+priv fn publish(mut state: State, move response: Response) -> u32 {
+    let status: u32 = if response.ok { 1 } else { 0 }
+    state.output = response.json
+    state.binary = response.binary
+    status
+}
+
+// The v1 host supplies no context argument. Only the opaque std.hot handle lives in
+// thread-local storage. The Blood state owns every buffer across synchronous calls.
+priv extern service Storage {
+    fn get_handle() -> u64 = "latech_get_handle"
+    fn set_handle(handle: u64) = "latech_set_handle"
+    fn address(@ptr bytes: [u8]) -> std.ffi.CSize = "latech_address"
+}
+
+priv fn instance() -> u64 needs { Storage } {
+    let handle = Storage.get_handle()
+    if handle == 0 {
+        handle = std.hot.box_new(State {})
+        Storage.set_handle(handle)
+    }
+    handle
+}
+
+priv fn with_state<T>(body: (mut State) -> T) -> T needs { Storage } {
+    std.hot.with_box_mut<State, T>(instance(), body)
+}
+
+priv fn pointer(get: (State) -> [u8]) -> std.ffi.CSize needs { Storage } {
+    let handle = instance()
+    let state = std.hot.box_take<State>(handle)
+    let bytes = get(state)
+    let ptr = if bytes.is_empty() { std.ffi.CSize.from_u64(0) } else { Storage.address(bytes) }
+    std.hot.box_put(handle, move state)
+    ptr
+}
+
+priv fn put_byte(mut bytes: [u8], index: u32, byte: u32) -> u32 {
+    if index >= bytes.len() || byte > 255 { return 0 }
+    bytes[index] = byte.to_u8()
+    1
+}
+
+@export("latech_abi_version")
+pub fn abi_version() -> u32 { 1 }
+
+@export("latech_analysis_projection_abi_version")
+pub fn projection_version() -> u32 { 1 }
+
+@export("latech_max_input_len")
+pub fn max_input_len() -> u32 { MAX_INPUT.to_u32() }
+
+@export("latech_dispatch")
+pub fn dispatch(input: [u8], mut out: [u8]) -> u32 needs { Storage } {
+    let response = run(input)
+    let required = response.json.len().to_u32()
+    if required > out.len() { return required }
+    let _ = std.slice.copy_bytes(mut out, response.json)
+    with_state { mut state => begin(mut state) }
+    required
+}
+
+@export("latech_input_begin")
+pub fn input_begin(length: u32) -> u32 needs { Storage } {
+    with_state { mut state =>
+        begin(mut state)
+        if length > MAX_INPUT { return publish(mut state, failure("inputLimit", "Request exceeds the 1 MiB bridge limit")) }
+        state.input = Vec.filled<u8>(length.to_u64(), 0)
+        state.ready = true
+        1
+    }
+}
+
+@export("latech_input_ptr")
+pub fn input_ptr() -> std.ffi.CSize needs { Storage } { pointer { state => state.input.view_of() } }
+
+@export("latech_input_byte")
+pub fn input_byte(index: u32, byte: u32) -> u32 needs { Storage } {
+    with_state { mut state =>
+        if !state.ready { return 0 }
+        put_byte(mut state.input, index, byte)
+    }
+}
+
+@export("latech_execute")
+pub fn execute() -> u32 needs { Storage } {
+    with_state { mut state =>
+        if !state.ready { return publish(mut state, failure("protocol", "Call latech_input_begin before execute")) }
+        state.ready = false
+        let result = run(state.input)
+        publish(mut state, move result)
+    }
+}
+
+@export("latech_output_ptr")
+pub fn output_ptr() -> std.ffi.CSize needs { Storage } { pointer { state => state.output.view_of() } }
+
+@export("latech_output_len")
+pub fn output_len() -> u32 needs { Storage } { with_state { mut state => state.output.len().to_u32() } }
+
+@export("latech_binary_ptr")
+pub fn binary_ptr() -> std.ffi.CSize needs { Storage } { pointer { state => state.binary.view_of() } }
+
+@export("latech_binary_len")
+pub fn binary_len() -> u32 needs { Storage } { with_state { mut state => state.binary.len().to_u32() } }
+
+@export("latech_output_byte")
+pub fn output_byte(index: u32) -> i32 needs { Storage } {
+    with_state { mut state => if index < state.output.len() { state.output[index].to_i32() } else { -1 } }
+}
+
+@export("latech_reset")
+pub fn reset() needs { Storage } {
+    with_state { mut state => state = State {} }
+}

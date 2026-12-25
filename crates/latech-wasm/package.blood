@@ -2,4 +2,36 @@ Package {
     name: "latech-wasm"
     version: "0.1.0"
     caps: []
+    deps: [
+        Dep { name: "latech-core" }
+        Dep { name: "latech-json" }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "latech_abi_version",
+            "latech_address",
+            "latech_analysis_input",
+            "latech_analysis_nodes_ptr",
+            "latech_analysis_projection_abi_version",
+            "latech_analysis_tables",
+            "latech_analysis_words_len",
+            "latech_analysis_words_ptr",
+            "latech_binary_len",
+            "latech_binary_ptr",
+            "latech_dispatch",
+            "latech_execute",
+            "latech_execute_analysis_v3",
+            "latech_get_handle",
+            "latech_input_begin",
+            "latech_input_byte",
+            "latech_input_ptr",
+            "latech_max_input_len",
+            "latech_output_byte",
+            "latech_output_len",
+            "latech_output_ptr",
+            "latech_reset",
+            "latech_set_handle",
+        ]
+        common: Link { c_sources: ["src/storage.c"] }
+    }
 }

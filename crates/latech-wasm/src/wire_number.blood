@@ -1,0 +1,88 @@
+namespace latech.wasm.wire_number
+
+pub fn as_f64(value: latech.json.Value) -> Option<f64> {
+    parse_validated(value.as_number()?.as_str())
+}
+
+// The v1 bridge rounded the retained u64 prefix and its decimal scale separately.
+// Rounding the full number at once changes raster settings near f32 boundaries.
+pub fn parse_validated(text: str) -> Option<f64> {
+    let negative = text.starts_with("-")
+    let at: u64 = if negative { 1 } else { 0 }
+    let prefix: u64 = 0
+    let scale: i64 = 0
+    for part in 0..2 {
+        if part == 1 {
+            if at == text.len() || text.byte(at) != '.' { break }
+            at += 1
+        }
+        let start = at
+        let truncated = false
+        while at < text.len() && digit(text.byte(at)) {
+            let d = (text.byte(at) - '0').to_u64()
+            at += 1
+            if !truncated && prefix <= (std.u64.MAX - d) / 10 {
+                prefix = prefix * 10 + d
+                if part == 1 { scale -= 1 }
+            } else {
+                truncated = true
+                if part == 0 { scale += 1 }
+            }
+        }
+        if at == start { return .None }
+    }
+    if at < text.len() && text.byte(at) is 'e' | 'E' {
+        at += 1
+        let minus = at < text.len() && text.byte(at) == '-'
+        if at < text.len() && text.byte(at) is '+' | '-' { at += 1 }
+        let start = at
+        let exponent: i64 = 0
+        while at < text.len() && digit(text.byte(at)) {
+            if exponent <= 2147483647 { exponent = exponent * 10 + (text.byte(at) - '0').to_i64() }
+            at += 1
+        }
+        if at == start { return .None }
+        scale += if minus { -exponent } else { exponent }
+    }
+    if at != text.len() { return .None }
+    let value = prefix.to_f64()
+    if prefix != 0 {
+        if scale > 308 { return .None }
+        while scale < -308 && value != 0.0 {
+            value /= 1e308
+            scale += 308
+        }
+        if scale >= -308 && scale != 0 {
+            let magnitude = if scale < 0 { -scale } else { scale }
+            let power = std.num.parse_f64("1e$magnitude") ?? return .None
+            value = if scale < 0 { value / power } else { value * power }
+        }
+    }
+    if !value.is_finite() { return .None }
+    .Some(if negative { -value } else { value })
+}
+
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Check the original lexemes, including values hidden by duplicate object keys.
+/// Input has already passed the JSON parser, so every quoted string terminates.
+pub fn overflow(input: [u8]) -> Option<u64> {
+    let at: u64 = 0
+    while at < input.len() {
+        let c = input[at]
+        if c == '"' {
+            at += 1
+            while at < input.len() && input[at] != '"' {
+                at += if input[at] == '\\' { 2 } else { 1 }
+            }
+            at += 1
+        } else if c == '-' || digit(c) {
+            let start = at
+            at += 1
+            while at < input.len() && (digit(input[at]) || input[at] is '-' | '+' | '.' | 'e' | 'E') { at += 1 }
+            let token = input[start..at].to_str() ?? return .Some(start)
+            if parse_validated(token).is_none() { return .Some(start) }
+        } else { at += 1 }
+    }
+    .None
+}

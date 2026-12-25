@@ -1,0 +1,53 @@
+namespace latech.wasm
+
+priv fn assert_error(input: [u8], code: str) fails { latech.json.JsonError } {
+    let response = run(input)
+    assert !response.ok && response.binary.is_empty()
+    let parsed = latech.json.parse(response.json, latech.json.Limits {})?
+    assert parsed.get("ok") is .Some(.Bool(false))
+    let .Some(error) = parsed.get("error") else { assert false; return }
+    assert error.get("code") is .Some(.String(actual)) && actual == code
+    assert error.get("notes") is .Some(.Array(empty)) && empty.is_empty()
+}
+
+test "reject invalid UTF-8, malformed envelopes and oversized requests" {
+    assert_error([255], "utf8")?
+    assert_error("{", "json")?
+    assert_error("[]", "request")?
+    assert_error("{}", "request")?
+    assert_error(r#"{"operation":1}"#, "request")?
+    assert_error(r#"{"operation":"analyze","source":false}"#, "request")?
+    assert_error(r#"{"operation":"analyze","source":"","includeNodes":null}"#, "options")?
+    assert_error(r#"{"operation":"analyze","source":"","extra":true}"#, "options")?
+    assert_error(r#"{"operation":"analyze","source":"","lint":{"L0011":"invalid"}}"#, "options")?
+    assert_error(r#"{"operation":"analyze","source":1e999,"source":""}"#, "json")?
+    assert_error(Vec.filled<u8>(MAX_INPUT + 1, ' '), "inputLimit")?
+}
+
+test "projected analysis keeps diagnostics, lint policy and UTF-16 ranges" {
+    let response = run(r#"{"operation":"analyze","source":"😀\\ref{bad}","includeNodes":false,"includeTokens":true,"lint":{"L0011":"error"}}"#)
+    assert response.ok
+    let value = latech.json.parse(response.json, latech.json.Limits {})?
+    let result = value.get("result").get()?
+    assert result.get("nodes") is .Some(.Array(empty)) && empty.is_empty()
+    assert result.get("tokens").get()?.get_index(0).get()?.get("kind") is .Some(.String("Text"))
+    let diagnostic = result.get("diagnostics").get()?.get_index(0).get()?
+    assert diagnostic.get("severity") is .Some(.String("error"))
+    assert diagnostic.get("span").get()?.get("start").get()?.as_u64() == .Some(9)
+    assert diagnostic.get("range").get()?.get("start").get()?.get("character").get()?.as_u64() == .Some(7)
+    assert result.get("symbols").get()?.get_index(0).get()?.get("scopeKind").is_some()
+    let hidden = run(r#"{"operation":"analyze","source":"\\ref{bad}","includeSymbols":false}"#)
+    let plain = latech.json.parse(hidden.json, latech.json.Limits {})?
+    let projected = plain.get("result").get()?
+    assert projected.get("symbols") is .Some(.Array(empty)) && empty.is_empty()
+    assert projected.get("tokens").is_none()
+    assert projected.get("diagnostics").get()?.get_index(0).is_some()
+}
+
+test "byte writes require an initialized slice and an in-bounds byte value" {
+    let data: [u8; 2] = [0, 0]
+    assert put_byte(mut data, 1, 255) == 1
+    assert put_byte(mut data, 2, 1) == 0
+    assert put_byte(mut data, 0, 256) == 0
+    assert data == [0, 255]
+}
