@@ -1052,3 +1052,56 @@ test "shared resources charge every newly requested page exactly through its las
         assert (try prior.page(request, mut small)) is .Err(e) && e.message() == "page ${request.number}: PDF object ${request.number + 2} 0: PDF object output budget exceeded"
     }
 }
+
+priv fn hybrid_revision(index: str, bad_self: bool) -> Vec<u8> {
+    let source = std.bytes.Bytes.new()
+    source.push_str("%PDF-1.5\n")
+    let rows = std.bytes.Bytes.new()
+    let bodies: [str; 3] = [
+        "<</Type /Catalog /Pages 2 0 R>>",
+        "<</Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 40 60]>>",
+        "<</Type /Page /Parent 2 0 R>>"
+    ]
+    for i in 0..3 {
+        rows.push_byte(1)
+        rows.push_u24_be(source.len().to_u32())
+        rows.push_byte(0)
+        source.push_str("${i + 1} 0 obj\n${bodies[i]}\nendobj\n")
+    }
+    let stream = source.len()
+    source.push_str("4 0 obj\n<</Type /XRef /Size 5 /Index [$index] /W [1 3 1] /Length 15>>\nstream\n")
+    source.push_bytes(rows.view_of())
+    source.push_str("\nendstream\nendobj\n")
+    let old = source.len()
+    let own = if bad_self { 9 } else { stream }
+    source.push_str("xref\n4 1\n$own 0 n\ntrailer\n<</Size 5 /Root 1 0 R /XRefStm $stream>>\nstartxref\n$old\n%%EOF\n")
+    let page = source.len()
+    source.push_str("3 0 obj\n<</Type /Page /Parent 2 0 R /Rotate 90>>\nendobj\n")
+    let latest = source.len()
+    source.push_str("xref\n3 2\n$page 0 n\n0 1 f\ntrailer\n<</Size 5 /Root 1 0 R /Prev $old /XRefStm $stream>>\nstartxref\n$latest\n%%EOF\n")
+    source.into_vec()
+}
+
+test "incremental hybrid xrefs reuse a companion while its oldest table validates the stream row" {
+    let b = Budget.new()
+    let input = PdfInput.read(hybrid_revision("1 3", false), mut b)?
+    let page = input.page(PageRequest { number: 1 }, mut b)?
+    assert page.geometry().natural_sp() == [3946906, 2631270]
+    assert (try PdfInput.read(hybrid_revision("1 3", true), mut b)) is .Err(e) && e.message().contains("does not match its own entry")
+    assert (try PdfInput.read(hybrid_revision("1 2 2 1", false), mut b)) is .Err(e) && e.message().contains("/Index ranges overlap or are out of order")
+}
+
+test "action and structure destination errors retain their field-specific diagnostics" {
+    let b = Budget.new()
+    let cases: Vec<(str, str)> = [
+        ("<</S /Named /N /Find /Bad true>>", "unsupported PDF link action dictionary"),
+        ("<</S /SetOCGState /State [/ON 2 0 R] /PreserveRB 1>>", "PDF SetOCGState action /PreserveRB requires a boolean"),
+        ("<</S /SetOCGState /State [/ON 2 0 R 3]>>", "PDF SetOCGState action /State entries require /ON, /OFF or /Toggle names and indirect OCG references"),
+        ("<</S /GoToR /D (target)>>", "PDF GoToR action requires a non-empty file string /F"),
+        ("<</S /GoToR /F () /D (target)>>", "unsupported or invalid PDF GoToR action dictionary entry /F"),
+        ("<</S /Launch /F (manual.pdf) /Win <</O /Bogus>>>>", "unsupported or invalid PDF Launch /Win entry /O /Bogus"),
+        ("<</S /Thread /F () /D (article)>>", "PDF Thread action /F requires a non-empty file string")
+    ]
+    for pair in cases { assert (try latech.core.pdf_input.links.action_dictionary(pair.0, mut b)) is .Err(e) && e.message == pair.1 }
+    assert (try latech.core.pdf_input.objects.PdfObject.parse("[1 /Fit]")?.structure_destination()) is .Err(e) && e.message == "PDF structure destination object requires a structure element reference"
+}

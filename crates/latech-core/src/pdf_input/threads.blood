@@ -57,6 +57,7 @@ pub fn parse(d: latech.core.pdf_input.syntax.Dictionary) -> PdfThreadAction fail
     if d.get("F") is .Some(v) {
         file = match v {
             .String(name) if !name.is_empty() => .Some(.Direct(name.clone()))
+            .String(_) => fail error("PDF Thread action /F requires a non-empty file string")
             .Ref(_) => .Some(.Object(latech.core.pdf_input.catalog.source_reference(v, "PDF Thread action /F reference")?))
             _ => fail error("PDF Thread action /F requires a non-empty file string or FileSpec reference")
         }

@@ -111,7 +111,10 @@ priv fn action_at(d: latech.core.pdf_input.syntax.Dictionary, depth: u64) -> Pdf
     let kind = if d.get("S") is .Some(.Name(name)) { std.text.from_utf8_lossy(name) } else { "" }
     for e in d.entries {
         let key = std.text.from_utf8_lossy(e.key)
-        if !allowed(kind, key) { fail invalid(kind, key) }
+        if !allowed(kind, key) {
+            if kind == "Named" { fail error("unsupported PDF link action dictionary") }
+            fail invalid(kind, key)
+        }
     }
     let structure: Option<PdfActionStructureDestination> = .None
     let target: PdfLinkTarget = match kind {
@@ -248,9 +251,16 @@ priv fn ocg_state(d: latech.core.pdf_input.syntax.Dictionary) -> PdfSetOcgStateA
             i += 1
         }
         if groups.is_empty() { fail error("PDF SetOCGState action /State sequence requires at least one OCG reference") }
+        if i < items.len() && !(items[i] is .Name(_)) {
+            fail error("PDF SetOCGState action /State entries require /ON, /OFF or /Toggle names and indirect OCG references")
+        }
         changes.push(PdfOcgStateChange { operation, groups })
     }
-    let preserve_rb = optional_bool(d, "SetOCGState", "PreserveRB")?
+    let preserve_rb: Option<bool> = match d.get("PreserveRB") {
+        .None => .None
+        .Some(.Bool(value)) => .Some(value)
+        _ => fail error("PDF SetOCGState action /PreserveRB requires a boolean")
+    }
     PdfSetOcgStateAction { changes, preserve_rb }
 }
 
@@ -280,11 +290,15 @@ priv fn local_target(d: latech.core.pdf_input.syntax.Dictionary, mut structure: 
 }
 
 priv fn remote_file(d: latech.core.pdf_input.syntax.Dictionary, kind: str) -> PdfRemoteFile fails { latech.core.pdf_input.Error } {
-    let v = d.field("F")
+    let .Some(v) = d.get("F") else {
+        if kind == "GoToR" { fail error("PDF GoToR action requires a non-empty file string /F") }
+        fail error("PDF Launch action requires a non-empty file string or FileSpec reference /F")
+    }
     match v {
         .String(name) if !name.is_empty() => .Direct(name.clone())
         .Ref(_) => .Object(latech.core.pdf_input.catalog.source_reference(v, "PDF $kind action /F reference")?)
-        _ => fail error("PDF $kind action requires a non-empty file string or FileSpec reference /F")
+        _ if kind == "GoToR" => fail invalid(kind, "F")
+        _ => fail error("PDF Launch action requires a non-empty file string or FileSpec reference /F")
     }
 }
 
@@ -338,7 +352,9 @@ priv fn launch(d: latech.core.pdf_input.syntax.Dictionary) -> PdfLaunchTarget fa
             else if key == "P" && e.value is .String(arg) { options.parameter = .Some(arg.clone()) }
             else if key == "O" && w.is_name("O", "Open") { options.operation = .Some(.Open) }
             else if key == "O" && w.is_name("O", "Print") { options.operation = .Some(.Print) }
-            else { fail error("unsupported or invalid PDF Launch /Win dictionary entry /$key") }
+            else if key == "O" && e.value is .Name(name) {
+                fail error("unsupported or invalid PDF Launch /Win entry /O /${std.text.from_utf8_lossy(name)}")
+            } else { fail error("unsupported or invalid PDF Launch /Win dictionary entry /$key") }
         }
         win = .Some(options)
     }

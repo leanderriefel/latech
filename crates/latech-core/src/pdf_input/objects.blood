@@ -242,6 +242,9 @@ pub fn PdfObject.remote_destination(obj: PdfObject) -> RemoteDestinationObject f
 
 pub fn PdfObject.structure_destination(obj: PdfObject) -> latech.core.pdf_input.catalog.SourceStructureDestination fails { latech.core.pdf_input.Error } {
     let .Array(items) = obj.value else { fail error("PDF structure destination object requires an array") }
+    if !items.is_empty() && !(items[0] is .Ref(_)) {
+        fail error("PDF structure destination object requires a structure element reference")
+    }
     latech.core.pdf_input.catalog.source_structure_destination(items, "PDF structure destination object")?
 }
 
