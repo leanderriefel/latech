@@ -145,6 +145,16 @@ impl PrefixInputs {
     pub fn replay(&self, provider: &mut dyn InputProvider) -> bool {
         replay(&self.0, provider)
     }
+
+    /// For hosts that check the clock separately with [`crate::TexPreamble::with_job_clock`].
+    pub fn replay_files(&self, provider: &mut dyn InputProvider) -> bool {
+        self.0.iter().all(|request| {
+            matches!(request.probe, Probe::Clock(_))
+                || request
+                    .probe
+                    .matches(provider, &request.parent, &request.name)
+        })
+    }
 }
 
 impl RemainingInputs {

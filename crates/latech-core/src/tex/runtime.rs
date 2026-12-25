@@ -807,6 +807,35 @@ impl TexEngine<'_> {
         self.runtime.stored_date.as_deref()
     }
 
+    pub(super) fn refresh_clock_registers(
+        &mut self,
+        previous: crate::JobClock,
+        clock: crate::JobClock,
+    ) -> Option<()> {
+        if self.runtime.creation_date != previous.pdf_date() {
+            return None;
+        }
+        let values = [clock.year(), clock.month(), clock.day(), clock.time()];
+        let observed = self.clock_mask();
+        for (i, ((index, old), new)) in self
+            .runtime
+            .job_clock_values()
+            .into_iter()
+            .zip(values)
+            .enumerate()
+        {
+            if old != new {
+                if observed & (1 << i) != 0 || self.count_value(index) != old {
+                    return None;
+                }
+                self.counts.insert(index, new);
+            }
+        }
+        self.runtime.clock_values = values;
+        self.runtime.creation_date = clock.pdf_date();
+        Some(())
+    }
+
     pub fn set_job_clock(&mut self, clock: crate::JobClock) {
         self.runtime.stored_date = None;
         self.runtime.clock_values = [clock.year(), clock.month(), clock.day(), clock.time()];

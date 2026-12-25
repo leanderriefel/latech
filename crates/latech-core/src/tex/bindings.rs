@@ -96,6 +96,13 @@ impl Bindings {
                 }
             }
         }
+        self.encode_active(encoder)
+    }
+
+    fn encode_active(
+        &self,
+        encoder: &mut super::format_io::Encoder,
+    ) -> super::format_io::Result<()> {
         let mut active: Vec<_> = self.unicode_active.iter().map(|(&ch, m)| (ch, m)).collect();
         if let Some(table) = &self.ascii_active {
             for (index, entry) in table.iter().enumerate() {
@@ -165,17 +172,40 @@ impl Bindings {
         Ok(bindings)
     }
 
-    // Only for comparing two disposable startups. Identical immutable pages
-    // inherited from the format cannot distinguish the two continuations.
-    pub(super) fn omit_shared_pages(&mut self, other: &mut Self) {
-        for (left, right) in self.controls.iter_mut().zip(&mut other.controls) {
-            if let (Some(a), Some(b)) = (&*left, &*right)
-                && Rc::ptr_eq(a, b)
+    /// Encode only what differs from the bindings this copy started with.
+    pub(super) fn encode_changes(
+        &self,
+        base: &Self,
+        encoder: &mut super::format_io::Encoder,
+    ) -> super::format_io::Result<()> {
+        let same = |a: &Meaning, b: &Meaning| match (a, b) {
+            (Meaning::Macro(a), Meaning::Macro(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        };
+        for index in 0..self.controls.len().max(base.controls.len()) {
+            let page = self.controls.get(index).and_then(Option::as_ref);
+            let old = base.controls.get(index).and_then(Option::as_ref);
+            if let (Some(page), Some(old)) = (page, old)
+                && Rc::ptr_eq(page, old)
             {
-                *left = None;
-                *right = None;
+                continue;
+            }
+            for slot in 0..PAGE_LEN {
+                let meaning = page.and_then(|page| page[slot].as_ref());
+                match (meaning, old.and_then(|old| old[slot].as_ref())) {
+                    (None, None) => continue,
+                    (Some(a), Some(b)) if same(a, b) => continue,
+                    _ => {}
+                }
+                encoder.u32(((index << PAGE_BITS) | slot) as u32)?;
+                encoder.bool(meaning.is_some())?;
+                if let Some(meaning) = meaning {
+                    encoder.meaning(meaning)?;
+                }
             }
         }
+        encoder.u32(u32::MAX)?;
+        self.encode_active(encoder)
     }
 
     fn update_watch_mask(&self) {

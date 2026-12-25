@@ -8,6 +8,8 @@ the worker and reject outstanding requests.
 | --- | --- | --- |
 | `probe` | None | Backend status and the capabilities `supportsSourcePdf`, `supportsSourceFormatHandles`, and `supportsSourceFormatCapture`. |
 | `analyze` | `source`, optional `path` and `includeNodes` | Raw source analysis with symbols, syntax nodes, and editor diagnostics. This operation scans the active buffer using ordinary LaTeX categories. Set `includeNodes` to `false` to leave out the syntax nodes and receive the kind of each symbol's enclosing node as `scopeKind`. |
+| `diagnose` | `source`, optional `path` | Editor diagnostics and path. When there are unresolved labels, also returns label references with byte offsets and a summary of label definitions and literal inputs. |
+| `references` | `files`, up to 64 project paths and their text | A `summaries` object keyed by path. Each summary contains `labels` and `inputs`. Files that exceed the individual analyzer input limit or fail to parse are omitted. |
 | `compile` | `source`, optional `path` and `files` | `pdf` as a transferred `Uint8Array`, page dimensions and count, compiler diagnostics, and the native `sourceMap` from the compatibility compiler. |
 | `compile-source` | The adapter's `SourcePdfRequest` with an explicit saved Latech format and its virtual project resources | Transferred PDF, page metadata, input mode, diagnostics, native source map, and the format path and render backend in `profile`. |
 | `make-source-format` | The adapter's `SourceFormatRequest` with initialization source and virtual dependencies | `CompiledSourceFormat` with transferred `.ltf` bytes, path, input mode, token count, and source map. |
@@ -16,8 +18,9 @@ the worker and reject outstanding requests.
 Build the adapter from the repository with `scripts/build-wasm.ps1`. Serve its
 `dist/index.js`, `latech_wasm.wasm` and `latech_analysis.wasm` under
 `/latech-math/` when the workbench is mounted under `/workbench/`. Analysis runs
-in the small `latech_analysis.wasm`, so diagnostics do not wait for the engine
-to load. If that module is missing, the engine analyzes the source. The worker fetches and instantiates the WASM
+in the small `latech_analysis.wasm`. The Workbench uses a separate client for
+editor checks so a running build can keep using its own worker. If the analysis
+module is missing, the engine analyzes the source. Each worker fetches and instantiates the WASM
 once and reuses the successful instance. The worker retries a failed WASM
 fetch or instantiation on the next job and replaces an instance after an
 unexpected execution failure.

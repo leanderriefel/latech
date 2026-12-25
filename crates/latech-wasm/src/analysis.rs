@@ -41,6 +41,8 @@ const MAX_RETAINED_NODES: usize = 1 << 18;
 const FLAG_TOKENS: u32 = 1;
 const FLAG_OMIT_NODES: u32 = 2;
 const LINT_SHIFT: u32 = 2;
+const FLAG_OMIT_SYMBOLS: u32 = 1 << 31;
+const _: () = assert!(LINT_SHIFT as usize + 2 * LintPolicy::CODES.len() <= 31);
 
 const UNAVAILABLE: u32 = 0;
 const PACKED: u32 = 1;
@@ -153,6 +155,8 @@ pub extern "C" fn latech_analysis_input(length: u32) -> usize {
 /// the equivalent JSON request with an empty source, for its input limit.
 /// Flag 1 returns tokens and flag 2 leaves out nodes. Each following pair of
 /// bits overrides one rule of `LintPolicy::CODES`: off, warning or error.
+/// Bit 31 leaves out symbols. Older v3 modules reject it as an unknown rule
+/// and request the JSON fallback.
 /// Returns 1 for a packed result and 2 when the request exceeds its limit.
 /// The last two arguments describe the host's table of names.
 /// Zero asks the host to repeat the request through the JSON ABI, which owns
@@ -256,7 +260,7 @@ fn execute(
     if exceeds_input_limit(source, request_bytes) {
         return INPUT_LIMIT;
     }
-    let Some(lint) = lint_policy(flags >> LINT_SHIFT) else {
+    let Some(lint) = lint_policy((flags & !FLAG_OMIT_SYMBOLS) >> LINT_SHIFT) else {
         return UNAVAILABLE;
     };
     let fresh = analyzer.snapshot.is_none();
@@ -365,8 +369,17 @@ impl Packer<'_> {
             // Every environment node has its name in the source.
             self.charge(NODE_BYTES * tree.nodes.len() + STRING_BYTE * source.len())?;
         }
-        for name in tree.names().iter().skip(header.first_name) {
-            self.strings.insert(name);
+        let symbols = if flags & FLAG_OMIT_SYMBOLS == 0 {
+            &tree.symbols[..]
+        } else {
+            &[]
+        };
+        // The next request can collect any names omitted here by sending
+        // the size of the table it actually received.
+        if header.nodes != 0 || !symbols.is_empty() {
+            for name in tree.names().iter().skip(header.first_name) {
+                self.strings.insert(name);
+            }
         }
         header.names = self.strings.units.len();
         if flags & FLAG_TOKENS != 0 {
@@ -382,7 +395,7 @@ impl Packer<'_> {
                 self.words.push((end as u32) << 4 | token.kind as u32);
             }
         }
-        let mut lines = Lines::new(source);
+        let mut lines = None;
         for diagnostic in &tree.diagnostics {
             let Some(severity) = lint.severity(diagnostic) else {
                 continue;
@@ -390,8 +403,10 @@ impl Packer<'_> {
             header.diagnostics += 1;
             self.charge(LOCATED_BYTES + STRING_BYTE * diagnostic.message.len())?;
             self.reserve(9)?;
-            let [start, end, line, character, end_line, end_character] =
-                location(&mut lines, diagnostic.span);
+            let [start, end, line, character, end_line, end_character] = location(
+                lines.get_or_insert_with(|| Lines::new(source)),
+                diagnostic.span,
+            );
             self.words.extend_from_slice(&[
                 start,
                 end,
@@ -404,13 +419,13 @@ impl Packer<'_> {
                 self.strings.insert(&diagnostic.message),
             ]);
         }
-        header.symbols = tree.symbols.len();
-        self.reserve(12 * tree.symbols.len())?;
-        for symbol in &tree.symbols {
+        header.symbols = symbols.len();
+        self.reserve(12 * symbols.len())?;
+        for symbol in symbols {
             self.charge(LOCATED_BYTES + STRING_BYTE * symbol.name.len())?;
             let scope = tree.nodes.get(symbol.scope)?;
             let [start, end, line, character, end_line, end_character] =
-                location(&mut lines, symbol.span);
+                location(lines.get_or_insert_with(|| Lines::new(source)), symbol.span);
             self.words.extend_from_slice(&[
                 start,
                 end,

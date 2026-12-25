@@ -262,7 +262,9 @@ impl Default for State {
 }
 
 impl State {
-    pub(super) fn encode_format(&self, e: &mut Encoder) -> FormatResult<()> {
+    /// With a base, parameters still shared with it take one byte. They hold
+    /// the integer arrays of the LaTeX kernel, which run to megabytes.
+    pub(super) fn encode_format(&self, base: Option<&Self>, e: &mut Encoder) -> FormatResult<()> {
         if !self.output.is_empty() {
             return Err("cannot encode a format with unconsumed native font output".into());
         }
@@ -292,15 +294,23 @@ impl State {
             }
         }
         e.usize(self.fonts.len())?;
-        for font in &self.fonts {
+        for (index, font) in self.fonts.iter().enumerate() {
             e.usize(font.face)?;
             e.string(&font.name)?;
             e.string(&font.identifier)?;
             e.i64(font.size)?;
             e.i64(font.design_size)?;
-            e.usize(font.parameters.len())?;
-            for &value in font.parameters.iter() {
-                e.i64(value)?;
+            let same = base
+                .and_then(|base| base.fonts.get(index))
+                .is_some_and(|old| Rc::ptr_eq(&old.parameters, &font.parameters));
+            if base.is_some() {
+                e.bool(same)?;
+            }
+            if !same {
+                e.usize(font.parameters.len())?;
+                for &value in font.parameters.iter() {
+                    e.i64(value)?;
+                }
             }
             e.i64(font.hyphenchar)?;
             e.i64(font.skewchar)?;

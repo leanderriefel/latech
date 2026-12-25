@@ -1,6 +1,6 @@
 // This colors visible source. The raw analyzer and execution tokenizer live in Rust.
 const visibleToken = /(\\(?:[a-zA-Z@]+|[^\n])|%[^\n]*|\$\$?|[{}])/;
-const blockLines = 16;
+const coloredLimit = 100_000;
 const directives = new Set(["\\documentclass", "\\usepackage", "\\begin", "\\end", "\\input", "\\include"]);
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -12,10 +12,9 @@ function colorClass(token) {
   return "group";
 }
 
-function sourceBlock(text, lines, colored) {
+function sourceRow(text, colored) {
   const element = document.createElement("span");
-  element.className = "source-block";
-  element.style.setProperty("--lines", lines);
+  element.className = "source-row";
   // Captured tokens occupy odd slots. Even slots hold the uncolored text between them.
   const parts = colored ? text.split(visibleToken) : [text];
   for (let index = 0; index < parts.length; index++) {
@@ -29,59 +28,28 @@ function sourceBlock(text, lines, colored) {
       element.append(token);
     }
   }
-  return {text, lines, element};
+  return {text, colored, element};
 }
 
-// Blocks hold whole lines, and no token crosses a line break. An edit can therefore
-// replace only the blocks it touches while the browser keeps the layout of the others.
-function displaySource(view, text, shown) {
-  const colored = text.length <= 100_000;
-  if (shown.colored !== colored) {
-    view.replaceChildren();
-    shown = {colored, blocks: []};
-  }
-  const {blocks} = shown;
-  let first = 0;
-  let start = 0;
-  while (first < blocks.length && text.startsWith(blocks[first].text, start)) {
-    const next = start + blocks[first].text.length;
-    if (next < text.length && text[next - 1] !== "\n") break;
-    start = next;
-    first++;
-  }
-  let last = blocks.length;
-  let end = text.length;
-  while (last > first && text.endsWith(blocks[last - 1].text, end)) {
-    const next = end - blocks[last - 1].text.length;
-    if (next < start || (next > start && text[next - 1] !== "\n")) break;
-    end = next;
-    last--;
-  }
-  const changed = [];
-  while (start < end) {
-    let next = start;
-    let lines = 0;
-    while (lines < blockLines && next < end) {
-      next = text.indexOf("\n", next) + 1 || end;
-      lines++;
+// Only the lines near the viewport exist in the page. No token crosses a line break, so
+// each row colors on its own and rows whose text is still visible keep their layout.
+function showRows(view, rows, lines, colored) {
+  const next = [];
+  let kept = 0;
+  for (const text of lines) {
+    let match = kept;
+    while (match < rows.length && (rows[match].text !== text || rows[match].colored !== colored)) match++;
+    if (match < rows.length) {
+      while (kept < match) rows[kept++].element.remove();
+      next.push(rows[kept++]);
+    } else {
+      const row = sourceRow(text, colored);
+      view.insertBefore(row.element, rows[kept]?.element ?? null);
+      next.push(row);
     }
-    changed.push(sourceBlock(text.slice(start, next), lines, colored));
-    start = next;
   }
-  for (const {element} of blocks.slice(first, last)) element.remove();
-  const fragment = document.createDocumentFragment();
-  for (const {element} of changed) fragment.append(element);
-  view.insertBefore(fragment, blocks[last]?.element ?? null);
-  return {colored, blocks: [...blocks.slice(0, first), ...changed, ...blocks.slice(last)]};
-}
-
-// The browser skips layout and paint for blocks outside the visible lines.
-function showLines(blocks, first, last) {
-  let line = 0;
-  for (const {lines, element} of blocks) {
-    element.classList.toggle("source-block-visible", line < last && line + lines > first);
-    line += lines;
-  }
+  while (kept < rows.length) rows[kept++].element.remove();
+  return next;
 }
 
 function findLine(starts, offset) {
@@ -106,17 +74,17 @@ export function attachEditor(onChange) {
   let path;
   let starts = [0];
   let animation = 0;
-  let needsHighlight = true;
-  let highlighted = {colored: true, blocks: []};
-  let gutterRange = "";
+  let text = "";
+  let rows = [];
+  let shownText;
+  let shownRange = "";
 
   function indexSource() {
     starts = [0];
-    const text = source.value;
+    text = source.value;
     for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) {
       starts.push(index + 1);
     }
-    needsHighlight = true;
   }
 
   function render() {
@@ -126,18 +94,19 @@ export function attachEditor(onChange) {
     const line = findLine(starts, offset);
     const first = Math.max(0, Math.floor(source.scrollTop / height) - 2);
     const last = Math.min(starts.length, first + Math.ceil(source.clientHeight / height) + 6);
-    if (needsHighlight) {
-      highlighted = displaySource(highlight, source.value, highlighted);
-      needsHighlight = false;
-    }
-    showLines(highlighted.blocks, first, last);
     const range = first + ":" + last;
-    if (range !== gutterRange) {
-      gutter.textContent = Array.from({length: last - first}, (_, index) => first + index + 1).join("\n");
-      gutterRange = range;
+    if (range !== shownRange || text !== shownText) {
+      const end = last < starts.length ? starts[last] - 1 : text.length;
+      rows = showRows(highlight, rows, text.slice(starts[first], end).split("\n"), text.length <= coloredLimit);
+      shownText = text;
     }
-    highlight.style.transform = "translate(" + -source.scrollLeft + "px," + -source.scrollTop + "px)";
-    gutter.style.transform = "translateY(" + (first * height - source.scrollTop) + "px)";
+    if (range !== shownRange) {
+      gutter.textContent = Array.from({length: last - first}, (_, index) => first + index + 1).join("\n");
+      shownRange = range;
+    }
+    const top = first * height - source.scrollTop;
+    highlight.style.transform = "translate(" + -source.scrollLeft + "px," + top + "px)";
+    gutter.style.transform = "translateY(" + top + "px)";
     activeLine.style.setProperty("--active-y", (parseFloat(paddingTop) + line * height - source.scrollTop) + "px");
     caret.textContent = "Ln " + (line + 1) + ", Col " + (offset - starts[line] + 1);
   }
@@ -211,7 +180,7 @@ export function attachEditor(onChange) {
 
   source.addEventListener("input", () => {
     indexSource();
-    onChange(source.value);
+    onChange(text);
     sync();
   });
   for (const event of ["scroll", "select", "click", "keyup", "focus"]) source.addEventListener(event, sync);

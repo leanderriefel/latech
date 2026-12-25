@@ -12,9 +12,11 @@ const VERSION: u32 = 5;
 const PROFILE: u32 = 1;
 const LIMIT: usize = 96 * 1024 * 1024;
 
+#[derive(Clone, Copy)]
 pub(super) struct Capture<'a> {
     pub format: &'a TexFormat,
     pub prefix: usize,
+    pub changes: bool,
 }
 
 pub(super) struct Restore<'a> {
@@ -81,6 +83,18 @@ impl TexPreamble {
     /// Save a portable subset of the captured job. The host must bind these
     /// bytes to the exact format, options, path and ordered input observations.
     pub fn checkpoint_bytes(&self, format: &TexFormat) -> Result<Vec<u8>, String> {
+        let mut bytes = self.encode(format, false)?;
+        let length = bytes.len() as u64;
+        bytes[48..56].copy_from_slice(&length.to_le_bytes());
+        let hash = envelope::checksum(
+            &bytes[..envelope::CHECKSUM_OFFSET],
+            &bytes[envelope::HEADER_BYTES..],
+        );
+        bytes[envelope::CHECKSUM_OFFSET..envelope::HEADER_BYTES].copy_from_slice(&hash);
+        Ok(bytes)
+    }
+
+    fn encode(&self, format: &TexFormat, changes: bool) -> Result<Vec<u8>, String> {
         let s = &self.0;
         if !s.checkpoint_ready()
             || s.source_index != format.source_map.sources.len()
@@ -98,7 +112,9 @@ impl TexPreamble {
         w.u64(0)?;
         w.u32(0)?;
         w.raw(&[0; 16])?;
-        w.string(&format.checkpoint_identity()?)?;
+        if !changes {
+            w.string(&format.checkpoint_identity()?)?;
+        }
         s.runtime.write_clock(&mut w, s)?;
         w.usize(s.token_budget)?;
         w.usize(s.cursor)?;
@@ -150,7 +166,14 @@ impl TexPreamble {
             initialization_tokens: s.raw_tokens,
             input_bytes: s.input_bytes,
         };
-        tables.encode_state(&mut w, Some(Capture { format, prefix }))?;
+        tables.encode_state(
+            &mut w,
+            Some(Capture {
+                format,
+                prefix,
+                changes,
+            }),
+        )?;
         w.usize(s.frames.len())?;
         for frame in &s.frames {
             let InputFrame::BackedUp { token, frozen } = frame else {
@@ -221,15 +244,51 @@ impl TexPreamble {
         for n in s.pdf_input_budget.checkpoint() {
             w.usize(n)?;
         }
-        let mut bytes = w.finish();
-        let length = bytes.len() as u64;
-        bytes[48..56].copy_from_slice(&length.to_le_bytes());
-        let hash = envelope::checksum(
-            &bytes[..envelope::CHECKSUM_OFFSET],
-            &bytes[envelope::HEADER_BYTES..],
-        );
-        bytes[envelope::CHECKSUM_OFFSET..envelope::HEADER_BYTES].copy_from_slice(&hash);
-        Ok(bytes)
+        Ok(w.finish())
+    }
+
+    /// Reuse an in-memory point of this format at another job clock. The host
+    /// checks the edited source and file reads separately. Failure leaves the
+    /// point untouched and lets the host try an earlier one.
+    pub fn with_job_clock(
+        &self,
+        format: &TexFormat,
+        source: &InputSnapshot,
+        old: JobClock,
+        current: JobClock,
+    ) -> Option<Self> {
+        let mut copy = PreamblePoint(&self.0).capture_in_body()?;
+        let job = &mut copy.0;
+        job.refresh_clock_registers(old, current)?;
+        if !job.read_creation_date() || old == current {
+            return Some(copy);
+        }
+        let previous = job.unobserved_startup_date()?.to_owned();
+        if previous != old.pdf_date() {
+            return None;
+        }
+        let time = old.time() != current.time()
+            && matches!(job.bindings.time_watch(), TimeWatch::Watching(..));
+        format
+            .check_startup(source, old, current, time, job.token_budget)
+            .ok()?;
+        if time {
+            let seed = match job.bindings.time_watch() {
+                TimeWatch::Watching(_, Seed::Derived(id)) => {
+                    job.refresh_random_seed(id, old, current)?;
+                    Seed::Derived(id)
+                }
+                TimeWatch::Watching(_, Seed::Absent) => Seed::Absent,
+                _ => return None,
+            };
+            let ids = refresh_time(job, old, current).ok()?;
+            job.bindings.set_time_watch(TimeWatch::Watching(ids, seed));
+        }
+        let date = current.pdf_date();
+        let id = refresh_date(job, &previous, &date)?;
+        job.bindings.watch(id);
+        job.runtime.stored_date = Some(date);
+        Some(copy)
     }
 
     /// Restore only after replaying this prefix's journal against a fresh
@@ -469,22 +528,7 @@ impl TexPreamble {
                     .ok_or("changed creation date")?
             };
             if previous != current {
-                let normalize = |at| {
-                    startup(
-                        format,
-                        source,
-                        at,
-                        clock,
-                        observed.refresh_time,
-                        token_budget,
-                    )
-                };
-                let mut before = normalize(old)?;
-                let mut after = normalize(clock)?;
-                before.0.bindings.omit_shared_pages(&mut after.0.bindings);
-                if before.checkpoint_bytes(format)? != after.checkpoint_bytes(format)? {
-                    return Err("changed startup state".into());
-                }
+                format.check_startup(source, old, clock, observed.refresh_time, token_budget)?;
             }
             if observed.refresh_time {
                 let ids = refresh_time(&mut s, old, clock)?;
@@ -597,7 +641,7 @@ impl TexEngine<'_> {
         let Meaning::Macro(mut definition) = self.bindings.remove(&key)? else {
             return None;
         };
-        let value = Rc::get_mut(&mut definition)?;
+        let value = Rc::make_mut(&mut definition);
         if value.params != 0
             || !value.prefix.is_empty()
             || value.body.len() != previous.len()
@@ -605,7 +649,7 @@ impl TexEngine<'_> {
         {
             return None;
         }
-        for (item, (old, new)) in Rc::get_mut(&mut value.body)?
+        for (item, (old, new)) in Rc::make_mut(&mut value.body)
             .iter_mut()
             .zip(previous.chars().zip(current.chars()))
         {
@@ -648,6 +692,24 @@ impl InputProvider for NoStartupInputs {
     fn same_output_identity(&self, _: &str, _: &str) -> bool {
         self.0.set(true);
         false
+    }
+}
+
+impl TexFormat {
+    fn check_startup(
+        &self,
+        source: &InputSnapshot,
+        old: JobClock,
+        current: JobClock,
+        time: bool,
+        budget: usize,
+    ) -> Result<(), String> {
+        // Both probes start from this format. Only their changes can differ.
+        let changes = |at| startup(self, source, at, current, time, budget)?.encode(self, true);
+        if changes(old)? != changes(current)? {
+            return Err("changed startup state".into());
+        }
+        Ok(())
     }
 }
 

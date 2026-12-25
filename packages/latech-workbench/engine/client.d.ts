@@ -52,6 +52,16 @@ export type AnalysisResult = Omit<Analysis, "diagnostics"> & LocatedResult;
 export interface SymbolAnalysisResult extends Omit<AnalysisResult, "nodes" | "symbols"> {
   symbols: (SymbolOccurrence & { scopeKind: SyntaxNode["kind"] | undefined })[];
 }
+export interface ReferenceSummary {
+  labels: string[];
+  inputs: string[];
+}
+
+export type Diagnosis = LocatedResult & (
+  | { references?: undefined; summary?: undefined }
+  | { references: { name: string; start: number }[]; summary: ReferenceSummary }
+);
+
 export type CompileResult = CompiledPdf & LocatedResult;
 export type MathResult = RenderedMath & LocatedResult;
 
@@ -81,6 +91,11 @@ export class EngineRequestError extends Error {
 }
 
 export interface EngineClient {
+  request(type: "diagnose", input: EditorInput): Promise<Diagnosis>;
+  request(type: "references", input: { files: Readonly<Record<string, string>> }): Promise<{
+    summaries: Record<string, ReferenceSummary>;
+    backend: EngineBackend;
+  }>;
   request(type: "probe"): Promise<EngineProbe>;
   request(type: "analyze", input: EditorInput & { includeNodes: false }): Promise<SymbolAnalysisResult>;
   request(type: "analyze", input: EditorInput & { includeNodes?: true }): Promise<AnalysisResult>;

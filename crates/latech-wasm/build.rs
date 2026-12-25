@@ -10,5 +10,8 @@ fn main() {
     let is = |name, value| var(name).is_ok_and(|actual| actual == value);
     if is("CARGO_CFG_TARGET_ARCH", "wasm32") && is("DEBUG", "false") {
         println!("cargo::rustc-link-arg-cdylib=--strip-all");
+        // Relocations reserve five bytes per address. The final addresses
+        // usually take fewer, and stripped builds have no debug offsets to fix.
+        println!("cargo::rustc-link-arg-cdylib=--compress-relocations");
     }
 }

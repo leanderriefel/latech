@@ -147,6 +147,17 @@ await check("analysis-only-module", async () => {
         assert.deepEqual(analyzer.analyze(source, options), engine.analyze(source, options));
       }
     }
+    for (const api of [analyzer, engine]) {
+      const source = "\\begin{test}😀\r\n\\label{a}\\ref{missing}\\end{test}";
+      const compact = api.analyze(source, { includeNodes: false, includeSymbols: false });
+      const tokens = api.analyze(source, { includeTokens: true, includeSymbols: false });
+      const complete = api.analyze(source);
+      assert.deepEqual(compact, { ...complete, symbols: [], nodes: [] });
+      assert.deepEqual(tokens, { ...api.analyze(source, { includeTokens: true }), symbols: [] });
+      assert.ok(complete.symbols.some(s => s.name === "missing"));
+      assert.ok(compact.diagnostics.some(d => d.code === "L0011"));
+      assert.throws(() => api.analyze(source, { includeSymbols: 0 }), TypeError);
+    }
     for (const [source, code] of [["$x$\ud800", "json"], ["a".repeat(1_048_576), undefined]]) {
       const [actual, expected] = await Promise.all([analyzer, engine].map((it) => failure(() => it.analyze(source))));
       assert.equal(actual.message, expected.message);

@@ -3099,6 +3099,32 @@ end\n";
             );
             fresh.push(cold);
         }
+        let clock = |minute: u32| {
+            [(
+                "clock",
+                record([
+                    ("year", 2026u32.into()),
+                    ("month", 12u32.into()),
+                    ("day", 25u32.into()),
+                    ("time", minute.into()),
+                ])
+                .unwrap(),
+            )]
+        };
+        let timed = document(r"\page{\number\time}\message{\pdfcreationdate}\end");
+        let observed = format!(r"\edef\old{{\the\time}}{timed}");
+        for (source, hits) in [(&timed, 1), (&observed, 0)] {
+            forget();
+            let cold = job(source, DEFS, chapter, &clock(42));
+            assert!(cold.0, "{}", cold.1);
+            forget();
+            assert!(job(source, DEFS, chapter, &clock(41)).0);
+            resumed();
+            let warm = job(source, DEFS, chapter, &clock(42));
+            assert_eq!(resumed(), hits);
+            assert_eq!(warm, cold);
+        }
+
         // Edits in any order end where a fresh job does, also after errors.
         forget();
         for ((source, defs, chapter, options, _), cold) in cases.iter().zip(&fresh).rev() {

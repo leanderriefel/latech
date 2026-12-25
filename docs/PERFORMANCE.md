@@ -356,6 +356,72 @@ limit also matched. The KaTeX 0.19.1 comparison matched 56,662 expression/mode
 pairs and 6,367 rejections, and all 2,228 feature assertions passed. The module
 SHA-256 changed from `d7807ac48b312870…` to `8b7132cdba34d153…`.
 
+## Retained source jobs with a changing clock on 2026-12-25
+
+The fixed clock in the December 24 measurements let the compiler reuse
+saved state. Advancing the clock by a second between edits used to discard
+that work. The compiler now compares the changes that TeX startup makes to
+the loaded format at both times. It refreshes unobserved values on a copy
+of the saved state. A read of a changed clock value, a changed input or a
+different startup result can force an earlier restart.
+
+Node 26.15.1 ran the release builds of `2d59d6a` and `6dba534` on a shared
+eight-CPU host. Each case used three warm-up pairs followed by nine pairs
+in alternating order. Times in milliseconds include the bridge and output
+copy. Both arms retained the same stock pdfLaTeX format and received the
+same edited article, input files, fonts and clock on each call.
+
+| Edit | Before, median (range) | After, median (range) | Median paired | Wins |
+| --- | ---: | ---: | ---: | ---: |
+| One page, fixed clock | 16.7 (15.2–18.3) | 16.2 (15.3–18.8) | 0.98× | 3/9 |
+| One page, new second | 116.8 (104.2–137.3) | 22.6 (21.1–26.9) | 4.94× | 9/9 |
+| One page, new minute | 102.5 (97.4–121.0) | 26.3 (20.5–135.9) | 3.84× | 8/9 |
+| 34 pages, near the start, new second | 343.2 (319.4–383.3) | 245.0 (224.9–270.7) | 1.41× | 9/9 |
+| 34 pages, middle, new second | 345.2 (327.3–394.2) | 143.4 (137.0–170.2) | 2.41× | 9/9 |
+| 34 pages, end, new second | 362.4 (323.3–443.2) | 34.8 (31.7–46.1) | 10.20× | 9/9 |
+| Same end edit with reruns | 641.9 (581.9–684.1) | 46.2 (44.1–51.7) | 13.90× | 9/9 |
+| Preamble edit, new second | 105.3 (97.5–118.1) | 107.6 (103.3–140.4) | 0.96× | 3/9 |
+
+PDF or DVI bytes and job metadata matched across 264 calls. Another 120
+random edits matched, including errors. One regression found during testing
+involved a preamble that asked for the main file's size. An edit that
+changes the size now invalidates that point even if all the text it read
+is unchanged. After all 11 cases the WASM heaps measured 151.6 and 107.8 MiB.
+
+Headless Chromium 159 also matched all 80 PDF results and their metadata.
+With a new second between edits, the short job fell from 107.8 to 23.4 ms
+and the 34-page end edit from 375.9 to 35.7 ms. Both won seven of seven
+pairs. Native restoration of a persisted preamble also checks format startup.
+In a separate test of that step alone, the median fell from 67.0 to 33.8 ms
+in seven pairs. The checkpoint payload after the producer header, generated
+auxiliary file, token counts and origins matched.
+
+With the same module changes, diagnostics-only callers can also pass
+`includeSymbols: false`. With nodes omitted on both sides, the median time
+for an edit in `amsldoc` fell from 0.435 to 0.250 ms in 13 alternating pairs.
+All 1,972 calls over six inputs returned matching diagnostics. Compressing
+address relocations in stripped builds brought the full module from
+8,264,131 to 8,007,394 bytes and the analyzer from 438,950 to 421,503 bytes.
+
+Cold startup showed no consistent improvement. In nine fresh Node pairs,
+importing the full module and analyzing the first 20,000 characters of
+`amsldoc` took 78.9 and 86.0 ms. A repeat with 25 pairs measured 77.4 and
+78.2 ms. With gzip the full module shrank by only 11,329 bytes. Pacing
+the server at 20 Mbit/s with 20 ms per request gave 1,282 and 1,278 ms
+for the full module and 152 and 148 ms for the analyzer in Chromium.
+
+The Workbench comparison used the baseline WASM and adapter on both
+sides to isolate editor changes. Checking 400 included files took eight
+worker requests instead of 401. In five alternating Chromium pairs, the
+median time after dispatch fell from 195.2 to 71.8 ms. A diagnostic during
+a PDF build took 20.2 ms, down from 284.9 ms. Keystroke to paint in a
+94 KiB file fell from 20.2 to 4.1 ms with the frame rate cap disabled.
+All three won every pair. Opening a 434 KiB file was mixed at 109.3 and
+103.7 ms. The two versions agreed on the PDF, saved project, diagnostic
+text and editor state. All 35 screenshots in a separate session matched.
+With the other Workbench changes in place, batching tab saves reduced the
+median switch time in a 1,025-file project from 27.4 to 5.8 ms in five pairs.
+
 ## WASM analysis, incremental source jobs and an analysis-only module on 2026-12-24
 
 An analysis now builds its syntax tree in one pass over interned names. It

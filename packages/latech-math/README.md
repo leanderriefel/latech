@@ -84,12 +84,16 @@ twentieth of the engine's size and gives the same `analyze` results:
 import { createLatechAnalyzer } from "@latech/math";
 
 const analyzer = await createLatechAnalyzer();
-const { diagnostics } = analyzer.analyze(source, { includeNodes: false });
+const { diagnostics } = analyzer.analyze(source, { includeNodes: false, includeSymbols: false });
 analyzer.dispose();
 ```
 
 Bundlers can find the module as `@latech/math/analysis-wasm`. Pass its URL,
 bytes or compiled module to load it from another place.
+
+For diagnostics alone, set both `includeNodes` and `includeSymbols` to `false`.
+This leaves both arrays empty and keeps the same lint checks, including references
+to missing labels. Both options default to `true`.
 
 The optional `lint` object applies to one `analyze` call. The example reports
 duplicate labels as errors and hides unresolved references. Each
@@ -521,6 +525,12 @@ if it starts with the same source bytes and all files that TeX read or looked
 for before that place give the same answers. Its result is the same as that of
 a full job. Jobs with an `interaction` mode always start from the format. The
 saved states and up to 16 MiB of compressed streams are released with the handle.
+
+The clock can advance between edits. When a saved state depends on a changed
+clock value, the engine tries an earlier point or restarts from the format.
+For an unused LaTeX startup timestamp, it checks that the two format startups
+agree after updating the clock constants. A resumed build still uses the new
+job time for the document and its PDF metadata.
 
 The token budget defaults to 2,000,000 per TeX pass. For larger projects,
 set `maxTokens` up to 160,000,000 to match the native `latech build` budget.

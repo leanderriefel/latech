@@ -99,6 +99,7 @@ Write here.
 const storagePrefix = "latech.workbench.v1";
 const folderPrefix = "folder-";
 const maxProjectFiles = 1025;
+const readBatch = 64;
 export const sourceExtensions = /\.(?:tex|sty|cls|bib|ltx|def|cfg|clo|bst|txt|fd|dtx|ins)$/i;
 const figureExtensions = /\.(?:png|jpe?g|pdf)$/i;
 
@@ -115,27 +116,6 @@ export function fileName(path) {
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
-export function referenceSummary(source, {symbols, nodes}) {
-  const labels = [];
-  const inputs = [];
-  let lines;
-  for (const symbol of symbols) {
-    const scope = symbol.scopeKind ?? nodes?.[symbol.scope]?.kind;
-    if (scope !== "Document" && scope !== "Environment") continue;
-    if (symbol.kind === "MacroReference" && /^\\(?:if\w*|includeonly|endinput)$/.test(symbol.name)) {
-      return {source, labels: [], inputs: []};
-    }
-    if (symbol.kind === "LabelDefinition" && !symbol.name.includes("\\")) labels.push(symbol.name);
-    if (symbol.kind !== "MacroReference" || !symbol.range || symbol.target !== null ||
-        (symbol.name !== "\\input" && symbol.name !== "\\include")) continue;
-    lines ??= source.split(/\r\n?|\n/);
-    const {line, character} = symbol.range.end;
-    const match = /^\s*\{([a-zA-Z0-9._/-]+)\}/.exec(lines[line]?.slice(character));
-    if (match) inputs.push(match[1].replace(/^\.\//, ""));
-  }
-  return {source, labels, inputs};
-}
-
 export function includedPath(files, parent, input) {
   const directory = parent.slice(0, parent.lastIndexOf("/") + 1);
   const paths = new Set([input, directory + input, input + ".tex", directory + input + ".tex"]);
@@ -143,15 +123,30 @@ export function includedPath(files, parent, input) {
   if (matches.length === 1) return matches[0];
 }
 
-export function checkPathAvailable(files, path, current) {
-  for (const existing of files.keys()) {
-    if (existing === current) continue;
-    if (existing === path) throw new Error("A file already uses this path.");
-    if ((existing[path.length] === "/" && existing.startsWith(path)) ||
-        (path[existing.length] === "/" && path.startsWith(existing))) {
-      throw new Error("A file and a folder cannot use the same path.");
-    }
+// The index rejects a file that would replace a folder, in either insertion order.
+export function projectPaths(...groups) {
+  const files = new Set();
+  const folders = new Set();
+  function parents(path) {
+    const found = [];
+    for (let end = path.lastIndexOf("/"); end > 0; end = path.lastIndexOf("/", end - 1)) found.push(path.slice(0, end));
+    return found;
   }
+  function insert(path, above) {
+    files.add(path);
+    for (const folder of above) folders.add(folder);
+  }
+  for (const group of groups) for (const path of group) insert(path, parents(path));
+  return {
+    add(path) {
+      if (files.has(path)) throw new Error("A file already uses this path.");
+      const above = parents(path);
+      if (folders.has(path) || above.some(folder => files.has(folder))) {
+        throw new Error("A file and a folder cannot use the same path.");
+      }
+      insert(path, above);
+    },
+  };
 }
 
 function stored(key) {
@@ -193,8 +188,9 @@ function findRoot(files) {
   const candidates = [];
   for (const [path, text] of files) {
     if (!/\.(?:tex|ltx)$/i.test(path)) continue;
-    const source = text.replace(/%.*/g, "");
     const main = /^main\.(tex|ltx)$/i.test(fileName(path));
+    const candidate = main ? /\\(?:documentclass|begin|input|include)/ : /\\(?:documentclass|begin)/;
+    const source = candidate.test(text) ? text.replace(/%.*/g, "") : "";
     const document = /\\documentclass\b|\\begin\s*\{document\}/.test(source) ||
       (main && /\\(?:input|include)\b/.test(source));
     candidates.push({path, document, main, depth: path.split("/").length});
@@ -208,12 +204,13 @@ export async function readProjectFolder(selected, profile, signal) {
   const folder = selected[0].webkitRelativePath.split("/")[0];
   if (!folder) throw new Error("This browser did not provide a folder path.");
   const inputs = new Map();
+  const paths = projectPaths();
   for (const file of selected) {
     if (!file.webkitRelativePath.startsWith(folder + "/")) throw new Error("Choose one project folder.");
     if (!sourceExtensions.test(file.name) && !figureExtensions.test(file.name)) continue;
     const path = canonicalPath(file.webkitRelativePath.slice(folder.length + 1));
     if (path.split("/").some(part => part.startsWith("."))) continue;
-    checkPathAvailable(inputs, path);
+    paths.add(path);
     inputs.set(path, file);
     if (inputs.size > maxProjectFiles + 1) throw new Error("A project can contain up to 1,025 files.");
   }
@@ -221,30 +218,31 @@ export async function readProjectFolder(selected, profile, signal) {
   const figures = new Map();
   const decoder = new TextDecoder("utf-8", {fatal: true});
   let bytes = 0;
-  function read(file) {
-    signal.throwIfAborted();
-    bytes += file.size;
+  // Bound outstanding reads while preserving the original file order.
+  async function read(entries, store) {
+    for (const [, file] of entries) bytes += file.size;
     if (bytes > MAX_SOURCE_BYTES) throw new Error("Project files exceed the 64 MiB job limit.");
-    return file.arrayBuffer();
+    for (let start = 0; start < entries.length; start += readBatch) {
+      signal.throwIfAborted();
+      const batch = entries.slice(start, start + readBatch);
+      const contents = await Promise.all(batch.map(([, file]) => file.arrayBuffer()));
+      batch.forEach(([path], index) => store(path, contents[index]));
+    }
   }
-  for (const [path, file] of inputs) {
-    if (figureExtensions.test(path)) continue;
-    const data = await read(file);
+  await read([...inputs].filter(([path]) => !figureExtensions.test(path)), (path, data) => {
     try {
       files.set(path, decoder.decode(data));
     } catch {
       throw new Error(path + " could not be read as UTF-8 text.");
     }
-  }
+  });
   const root = findRoot(files);
   const output = root.replace(/\.[^.]+$/, ".pdf");
   for (const path of inputs.keys()) {
     if (path.replace(/\.pdf$/i, ".pdf") === output) inputs.delete(path);
   }
   if (inputs.size > maxProjectFiles) throw new Error("A project can contain up to 1,025 files.");
-  for (const [path, file] of inputs) {
-    if (!files.has(path)) figures.set(path, new Uint8Array(await read(file)));
-  }
+  await read([...inputs].filter(([path]) => !files.has(path)), (path, data) => figures.set(path, new Uint8Array(data)));
   signal.throwIfAborted();
   const names = new Set(savedFolders().map(entry => entry.name));
   let name = folder;
@@ -292,12 +290,12 @@ export async function openProject(id = stored("active")) {
   }
   const files = new Map();
   if (saved && Array.isArray(saved.files)) {
+    const paths = projectPaths(figures.keys());
     for (const entry of saved.files) {
       if (!Array.isArray(entry) || typeof entry[0] !== "string" || typeof entry[1] !== "string") continue;
       try {
         const path = canonicalPath(entry[0]);
-        checkPathAvailable(files, path);
-        checkPathAvailable(figures, path);
+        paths.add(path);
         files.set(path, entry[1]);
       } catch {
         // A stale or corrupted entry must not prevent the project from opening.
