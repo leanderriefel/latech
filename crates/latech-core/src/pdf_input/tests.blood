@@ -432,6 +432,8 @@ test "archived latech-pdf fixture version17.pdf imports as a form" {
     let out = std.bytes.Bytes.new()
     assert image.objects()[0].encode([30, 31, 32], mut out)? is .Stream(bytes) && bytes.len() == 78
     assert out.to_str()?.contains("/F1 31 0 R")
+    let asset: SourceImage = .Pdf(move image)
+    assert asset.raster_interpolation().is_none()
 }
 
 test "PDF object relocation leaves stream and string payloads opaque" {
@@ -446,10 +448,10 @@ test "PDF object relocation leaves stream and string payloads opaque" {
     assert (try latech.core.pdf_input.objects.PdfObject.parse("<</Length 4>>stream\nabc\n\nz")).is_err()
     assert (try latech.core.pdf_input.objects.PdfObject.stream("/Length 1", "abc")).is_err()
     let b = Budget.new()
-    let xml = latech.core.pdf_input.objects.PdfObject.stream_with_budget("/Type/Metadata /Subtype/XML", "payload", 6, mut b)?
+    let xml = latech.core.pdf_input.objects.PdfObject.stream_with_budget("/Type/Metadata /Subtype/XML", "payload", latech.core.tex.PdfStreamCompression { level: 6 }, mut b)?
     xml.check_metadata()?
     assert latech.core.pdf_input.objects.PdfObject.parse(xml.encode({ id => .Ok(id) })?)?.is_stream()
-    assert (try latech.core.pdf_input.objects.PdfObject.stream_with_budget("/Filter/A", "payload", 6, mut b)).is_err()
+    assert (try latech.core.pdf_input.objects.PdfObject.stream_with_budget("/Filter/A", "payload", latech.core.tex.PdfStreamCompression { level: 6 }, mut b)).is_err()
 }
 
 test "PDF info preserves explicit strings, trapped state and version-specific defaults" {
@@ -690,4 +692,15 @@ test "PDF archived XFA packet rejection vectors" {
     for pair in cases {
         assert (try latech.core.pdf_input.objects.PdfObject.parse(pair.0)?.acro_form_xfa()) is .Err(e) && e.message.contains(pair.1)
     }
+}
+
+test "source raster interpolation distinguishes explicit false from absent" {
+    let image: latech.core.raster.RasterImage = .Png(latech.core.raster_png.PngImage {
+        width: 1, height: 1, bits_per_component: 8, color: .Gray, samples: [80],
+        transparency: .Opaque, srgb_intent: .None, icc_profile: .None, pixel_dimensions: .None
+    })
+    let original: SourceImage = .Raster(image.clone())
+    let nearest: SourceImage = .RasterWithInterpolation { image, interpolate: false }
+    assert original.raster_interpolation().is_none()
+    assert nearest.raster_interpolation() is .Some(false)
 }

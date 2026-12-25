@@ -150,3 +150,16 @@ pub fn PdfInput.read(bytes: [u8], mut budget: Budget) -> PdfInput fails { InputE
 }
 
 pub fn PdfInput.page_count(input: PdfInput) -> u32 { input.pages.len().to_u32() }
+
+/// A source asset keeps its source identity when the writer assigns object numbers.
+pub enum SourceImage {
+    Raster(latech.core.raster.RasterImage)
+    RasterWithInterpolation { image: latech.core.raster.RasterImage, interpolate: bool }
+    Pdf(PdfPageImage)
+    Form(latech.core.tex.ShippedForm)
+}
+
+pub fn SourceImage.raster_interpolation(source: SourceImage) -> Option<bool> {
+    if source is .RasterWithInterpolation { interpolate, .. } { return .Some(interpolate) }
+    .None
+}
