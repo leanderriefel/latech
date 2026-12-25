@@ -140,6 +140,10 @@ pub fn allocate_id(mut next: u32) -> u32 fails { Error } {
 pub fn Pdf.page_tree(mut doc: Pdf, page_ids: [u32], entries: [u8]) fails { Error } {
     if page_ids.is_empty() { fail Error { message: "source PDF requires at least one shipped page" } }
     if page_ids.len() > 10000 { fail Error { message: "source PDF exceeds the 10000-page limit" } }
+    write_page_tree(mut doc, page_ids, entries)?
+}
+
+priv fn write_page_tree(mut doc: Pdf, page_ids: [u32], entries: [u8]) fails { Error } {
     let tree = std.bytes.Bytes.new()
     tree.push_str("<< /Type /Pages /Count ${page_ids.len()} /Kids [")
     for id in page_ids { tree.push_str(" $id 0 R") }

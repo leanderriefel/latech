@@ -1,0 +1,75 @@
+namespace latech.pdf
+
+test "article layout math and styled runs paint at the core positions with valid page objects" {
+    let font = latech.core.font.Font.bundled()?
+    let engine = latech.core.tex.TexEngine.new(r"\textbf{AV} $\frac{a}{b}$ y")
+    let tokens: Vec<latech.core.tex.TexToken> = []
+    while engine.next_with_explicit_groups(true)? is .Some(t) { tokens.push(t) }
+    let map = engine.into_source_map()
+    let content = latech.core.content.decode(tokens, font, map, .{})?
+    let second = latech.core.content.Content.new()
+    second.text = "plain text"
+    let blocks: Vec<latech.core.article_parse.Block> = [.Paragraph(move content, .{}), .PageBreak, .Paragraph(move second, .{})]
+    let base = latech.core.article.Document.new(font, 10.0, 612.0, 792.0, move map)
+    let doc = latech.core.article.layout(blocks, move base, font)?
+    let bytes = render(doc, font)?
+    let data = bytes.view_of()
+    verify_xref(data, 13)
+    let parsed = pdf.parse_doc(data)?
+    assert pdf.collect_pages_strict(data, mut parsed)?.len() == 2
+    assert data.find(0, data.len(), "/MediaBox [0 0 612.00000 792.00000]") < data.len()
+    let line: view latech.core.article.Line = doc.pages[0].lines[0]
+    let bar = line.rules[0]
+    let operand = "${fixed(line.x + bar.x)} ${fixed(line.y + bar.y)} ${fixed(bar.width)} ${fixed(bar.height)} re f"
+    assert data.find(0, data.len(), operand) < data.len()
+    assert data.find(0, data.len(), "0.25000 w BT /F1 10.00000 Tf 2 Tr") < data.len()
+    assert data.find(0, data.len(), "92.83000 ${fixed(line.y)} Tm") < data.len()
+}
+
+test "article mixed plain and positioned runs preserve spacing, slant, fill, stroke and rules" {
+    let font = latech.core.font.Font.bundled()?
+    let doc = latech.core.article.Document.new(font, 10.0, 300.0, 200.0, latech.core.source.SourceMap.new())
+    let color = latech.core.math.color.RgbColor.new([255, 0, 128])
+    doc.pages[0].rules.push(.{ x: 1.0, y: 2.0, width: 3.0, height: 4.0, color: .Some(color) })
+    doc.pages[0].lines.push(.{ text: "A B", x: 12.0, y: 130.0, extra_space: 2.5 })
+    let run = latech.core.article.TextRun { range: .{ start: 0, end: 1 }, size: 12.0, x: 3.0, y: -2.0,
+        bold: true, italic: true, x_scale: 1.5, y_scale: 0.8, color: .Some(color) }
+    doc.pages[0].lines.push(.{ text: "A", x: 20.0, y: 100.0, runs: [run] })
+    let bytes = render(doc, font)?
+    let data = bytes.view_of()
+    assert data.find(0, data.len(), "1.00000000 0.00000000 0.50196078 rg 1.00000 2.00000 3.00000 4.00000 re f\nQ") < data.len()
+    assert data.find(0, data.len(), "[<00020001> -250.00000000 <0003>] TJ ET") < data.len()
+    assert data.find(0, data.len(), "0.50196078 RG 0.30000 w BT /F1 12.00000 Tf 2 Tr 1.50000 0 0.30000 0.80000 23.00000 98.00000 Tm [<0002>] TJ ET Q") < data.len()
+}
+
+test "assembled math and ligatures own their logical text once" {
+    let font = latech.core.font.Font.bundled()?
+    let doc = latech.core.article.Document.new(font, 10.0, 612.0, 792.0, latech.core.source.SourceMap.new())
+    let a = font.glyph('A') ?? fail NotFound {}
+    let b = font.glyph('B') ?? fail NotFound {}
+    let first = latech.core.article.TextRun { range: .{ start: 0, end: 1 }, size: 10.0, glyph_id: .Some(a.id) }
+    let second = latech.core.article.TextRun { range: first.range, size: 10.0, glyph_id: .Some(b.id), y: 4.0 }
+    let ligature = latech.core.article.TextRun { range: .{ start: 1, end: 3 }, size: 10.0, glyph_id: .Some(a.id), x: 10.0 }
+    doc.pages[0].lines.push(.{ text: "Xfi", x: 100.0, y: 300.0, runs: [first, second, ligature] })
+    let bytes = render(doc, font)?
+    let data = bytes.view_of()
+    assert data.find(0, data.len(), "/ActualText <FEFF0058> >> BDC") < data.len()
+    assert data.find(0, data.len(), "/ActualText <FEFF00660069> >> BDC") < data.len()
+    assert data.find(0, data.len(), "2 beginbfchar\n<0002> <0058>\n<0003> <00660069>") < data.len()
+    doc.pages[0].lines[0].runs.push(ligature)
+    assert (try render(doc, font)) is .Err(e) && e.message == "invalid positioned text run"
+}
+
+test "article rejects incompatible paint faces, split UTF8 spans and invalid geometry" {
+    let font = latech.core.font.Font.bundled()?
+    let bytes = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/cff/lmroman10-regular.otf")? }
+    let other = latech.core.font.Font.from_bytes(move bytes)?
+    let doc = latech.core.article.Document.new(font, 10.0, 612.0, 792.0, latech.core.source.SourceMap.new())
+    assert (try render(doc, other)) is .Err(e) && e.message.contains("differs")
+    doc.pages[0].lines.push(.{ text: "é", runs: [.{ range: .{ start: 0, end: 1 }, size: 10.0 }] })
+    assert (try render(doc, font)) is .Err(e) && e.message.contains("invalid positioned")
+    doc.pages[0].rules.push(.{ x: 0.0, y: 1.0, width: -1.0, height: 1.0 })
+    assert (try render(doc, font)) is .Err(e) && e.message.contains("invalid drawing rule")
+    doc.page_width = 14401.0
+    assert (try render(doc, font)) is .Err(e) && e.message.contains("page dimensions")
+}

@@ -379,20 +379,10 @@ pub fn GlyphCodes.collect(font: latech.core.font.Font, keys: [GlyphKey]) -> Glyp
 }
 
 pub fn text_keys(font: latech.core.font.Font, text: str) -> Vec<GlyphKey> fails { Error } {
-    let seen: Set<u32> = []
-    let keys: Vec<GlyphKey> = []
-    for scalar in text.chars() {
-        let ch: u32 = scalar
-        if seen.contains(ch) { continue }
-        seen.insert(ch)
-        let .Some(glyph) = font.glyph(ch) else {
-            let hex = std.bytes.Bytes.new()
-            hex.push_hex(ch.to_u64(), 4, .Upper)
-            fail Error { message: "font has no glyph for U+${hex.to_str() ?? ""}" }
-        }
-        keys.push(GlyphKey { text: .Char(ch), glyph_id: glyph.id })
-    }
-    keys
+    let keys: Set<GlyphKey> = []
+    let plain: Set<u32> = []
+    add_plain_keys(mut keys, mut plain, text, font)?
+    keys.items()
 }
 
 pub fn hex_u16(mut out: std.bytes.Bytes, value: u16) {
@@ -501,22 +491,213 @@ pub fn Pdf.embed_font(mut doc: Pdf, font: latech.core.font.Font, codes: GlyphCod
 
 pub fn GlyphCodes.show(codes: GlyphCodes, mut out: std.bytes.Bytes, text: str, size: f64, extra_space: f64) fails { Error } {
     if !(size >= 0.01 && size <= 14400.0) || !extra_space.is_finite() { fail Error { message: "invalid text metrics" } }
+    show_text(codes, mut out, text, size, extra_space, .None, false, codes.actual_text)?
+}
+
+priv fn show_text(codes: GlyphCodes, mut out: std.bytes.Bytes, text: str, size: f64, extra_space: f64,
+    positioned: Option<u16>, force_array: bool, actual: bool) fails { Error } {
     let spaced = extra_space != 0.0 && text.contains(" ")
     let shift = if spaced { std.text.fmt_f64_fixed_ties_even(-extra_space * 1000.0 / size, 8) } else { "" }
     let start: u64 = 0
     while start < text.len() {
-        let end = if codes.actual_text { text.floor_char_boundary(std.num.min(start + 8192, text.len())) } else { text.len() }
+        let end = if actual { text.floor_char_boundary(std.num.min(start + 8192, text.len())) } else { text.len() }
         let part: view str = text[start..end]
-        if codes.actual_text { begin_actual_text(mut out, part); out.push_byte(' ') }
-        let array = spaced || codes.actual_text
+        if actual { begin_actual_text(mut out, part); out.push_byte(' ') }
+        let array = force_array || spaced || actual
         out.push_str(if array { "[<" } else { "<" })
         for ch in part.chars() {
-            let code = codes.plain.get_cloned(ch) ?? fail Error { message: "text contains an unregistered glyph" }
+            let code = positioned ?? (codes.plain.get_cloned(ch) ?? fail Error { message: "text contains an unregistered glyph" })
             hex_u16(mut out, code)
             if ch == ' ' && spaced { out.push_str("> $shift <") }
         }
         out.push_str(if array { ">] TJ " } else { "> Tj " })
-        if codes.actual_text { out.push_str("EMC ") }
+        if actual { out.push_str("EMC ") }
         start = end
     }
+}
+
+priv fn check_rule(rule: latech.core.article.Rule) fails { Error } {
+    for value in [rule.x, rule.y, rule.width, rule.height] {
+        if !value.is_finite() || value.abs() > 28800.0 { fail Error { message: "invalid drawing rule" } }
+    }
+    if rule.width < 0.0 || rule.height < 0.0 { fail Error { message: "invalid drawing rule" } }
+}
+
+priv fn check_document(document: latech.core.article.Document) fails { Error } {
+    for dim in [document.page_width, document.page_height] {
+        if !(dim > 0.0 && dim <= 14400.0) { fail Error { message: "page dimensions must be finite and within 0..14400 points" } }
+    }
+    if !(document.font_size >= 0.01 && document.font_size <= 14400.0) {
+        fail Error { message: "font size must be finite and within 0.01..14400 points" }
+    }
+    for page in document.pages {
+        for rule in page.rules { check_rule(rule)? }
+        for line in page.lines {
+            if !line.x.is_finite() || !line.y.is_finite() || !line.extra_space.is_finite() ||
+                line.extra_space < 0.0 || line.extra_space > document.page_width ||
+                line.x.abs() > 28800.0 || line.y.abs() > 28800.0 {
+                fail Error { message: "line geometry must be finite and within PDF page limits" }
+            }
+            let ligatures: Set<latech.core.source.Span> = []
+            for run in line.runs {
+                let text = run.range.slice(line.text) ?? fail Error { message: "invalid positioned text run" }
+                if run.glyph_id.is_some() {
+                    if text.is_empty() || (std.text.decode_char(text, 0).len != text.len() && !ligatures.insert(run.range)) {
+                        fail Error { message: "invalid positioned text run" }
+                    }
+                }
+                if !run.x.is_finite() || !run.y.is_finite() || !(run.size >= 0.01 && run.size <= 14400.0) ||
+                    !(run.x_scale > 0.0 && run.x_scale <= 1000.0 && run.y_scale > 0.0 && run.y_scale <= 1000.0) {
+                    fail Error { message: "invalid positioned text run" }
+                }
+            }
+            for rule in line.rules { check_rule(rule)? }
+        }
+    }
+}
+
+priv fn cluster_end(runs: [latech.core.article.TextRun], start: u64) -> u64 {
+    let end = start + 1
+    if runs[start].glyph_id.is_some() {
+        while end < runs.len() && runs[end].glyph_id.is_some() && runs[end].range == runs[start].range { end += 1 }
+    }
+    end
+}
+
+priv fn cluster_key(line: latech.core.article.Line, range: latech.core.source.Span, first: bool, glyph_id: u16) -> GlyphKey {
+    if !first { return GlyphKey { text: .Absent, glyph_id } }
+    let ch = std.text.decode_char(line.text, range.start)
+    if range.start + ch.len == range.end { return GlyphKey { text: .Char(ch.c), glyph_id } }
+    GlyphKey { text: .Ligature(line.text[range.start..range.end].clone()), glyph_id }
+}
+
+priv fn add_plain_keys(mut keys: Set<GlyphKey>, mut plain: Set<u32>, text: str, font: latech.core.font.Font)
+    fails { Error } {
+    for ch in text.chars() {
+        let scalar: u32 = ch
+        if !plain.insert(scalar) { continue }
+        let glyph = font.glyph(scalar) ?? {
+            let code = std.bytes.Bytes.new()
+            code.push_hex(scalar.to_u64(), 4, .Upper)
+            fail Error { message: "font has no glyph for U+${code.into_str() ?? ""}" }
+        }
+        keys.insert(GlyphKey { text: .Char(scalar), glyph_id: glyph.id })
+        if keys.len() > 65534 { fail Error { message: "document uses more than 65534 distinct glyph codes" } }
+    }
+}
+
+priv fn document_keys(document: latech.core.article.Document, font: latech.core.font.Font) -> Vec<GlyphKey>
+    fails { Error } {
+    let keys: Set<GlyphKey> = []
+    let plain: Set<u32> = []
+    for page in document.pages {
+        for line in page.lines {
+            if !line.positioned && line.runs.is_empty() {
+                add_plain_keys(mut keys, mut plain, line.text, font)?
+                continue
+            }
+            let at: u64 = 0
+            while at < line.runs.len() {
+                let end = cluster_end(line.runs, at)
+                let span = line.runs[at].range
+                let text: view str = line.text[span.start..span.end]
+                for i in at..end {
+                    if line.runs[i].glyph_id is .Some(id) {
+                        keys.insert(cluster_key(line, span, i == at, id))
+                        if keys.len() > 65534 { fail Error { message: "document uses more than 65534 distinct glyph codes" } }
+                    } else { add_plain_keys(mut keys, mut plain, text, font)? }
+                }
+                at = end
+            }
+        }
+    }
+    keys.items()
+}
+
+priv fn fixed(value: f32) -> str { std.text.fmt_f64_fixed_ties_even(value.to_f64(), 5) }
+
+priv fn article_color(mut out: std.bytes.Bytes, color: latech.core.math.color.RgbColor, stroke: bool) {
+    let rgb = ""
+    for c in color.channels() {
+        rgb.push(std.text.fmt_f64_fixed_ties_even(c.to_f64() / 255.0, 8))
+        rgb.push(" ")
+    }
+    out.push_str("${rgb}rg ")
+    if stroke { out.push_str("${rgb}RG ") }
+}
+
+priv fn article_rule(mut out: std.bytes.Bytes, rule: latech.core.article.Rule, x: f32, y: f32) {
+    if rule.color is .Some(color) { out.push_str("q "); article_color(mut out, color, false) }
+    out.push_str("${fixed(x)} ${fixed(y)} ${fixed(rule.width)} ${fixed(rule.height)} re f\n")
+    if rule.color.is_some() { out.push_str("Q\n") }
+}
+
+priv fn positioned_line(mut out: std.bytes.Bytes, line: latech.core.article.Line, codes: GlyphCodes) fails { Error } {
+    let at: u64 = 0
+    while at < line.runs.len() {
+        let end = cluster_end(line.runs, at)
+        let first = line.runs[at]
+        let text: view str = line.text[first.range.start..first.range.end]
+        let ligature = first.glyph_id.is_some() && std.text.decode_char(text, 0).len != text.len()
+        let scope = end - at > 1 || (ligature && codes.actual_text)
+        if scope { begin_actual_text(mut out, text); out.push_byte('\n') }
+        for i in at..end {
+            let run = line.runs[i]
+            out.push_str("q ")
+            if run.color is .Some(color) { article_color(mut out, color, run.bold) }
+            let mode = if run.bold { "2" } else { "0" }
+            let skew: f32 = if run.italic { 0.2 * run.x_scale } else { 0.0 }
+            out.push_str("${fixed(run.size * 0.025)} w BT /F1 ${fixed(run.size)} Tf $mode Tr ")
+            out.push_str("${fixed(run.x_scale)} 0 ${fixed(skew)} ${fixed(run.y_scale)} ${fixed(line.x + run.x)} ${fixed(line.y + run.y)} Tm ")
+            let positioned: Option<u16> = if run.glyph_id is .Some(id) {
+                .Some(codes.code(cluster_key(line, run.range, i == at, id)) ?? fail Error { message: "missing positioned PDF glyph" })
+            } else { .None }
+            if ligature {
+                out.push_str("[<")
+                hex_u16(mut out, positioned ?? fail Error { message: "missing PDF ligature" })
+                out.push_str(">] TJ ")
+            } else {
+                show_text(codes, mut out, text, run.size.to_f64(), line.extra_space.to_f64(), positioned, true, codes.actual_text && !scope)?
+            }
+            out.push_str("ET Q\n")
+        }
+        if scope { out.push_str("EMC\n") }
+        at = end
+    }
+}
+
+pub fn render(document: latech.core.article.Document, font: latech.core.font.Font) -> Vec<u8> fails { Error } {
+    if !document.matches_paint_font(font) { fail Error { message: "PDF paint font differs from the document layout font" } }
+    check_document(document)?
+    let codes = GlyphCodes.collect(font, document_keys(document, font)?)?
+    if document.pages.len() > (std.u32.MAX.to_u64() - 8) / 2 {
+        fail Error { message: "too many pages for PDF object numbering" }
+    }
+    let doc = Pdf.new(.{})?
+    let ids: Vec<u32> = []
+    for i in 0..document.pages.len() { ids.push(3 + EMBEDDED_FONT_OBJECTS + 2 * i.to_u32()) }
+    write_page_tree(mut doc, ids, "")?
+    let first = doc.embed_font(font, codes)?
+    let width = fixed(document.page_width)
+    let height = fixed(document.page_height)
+    let content = std.bytes.Bytes.new()
+    for i in 0..document.pages.len() {
+        let id = ids[i]
+        doc.object(id, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $width $height] /Resources << /Font << /F1 $first 0 R >> >> /Contents ${id + 1} 0 R >>\n")?
+        let page: view latech.core.article.Page = document.pages[i]
+        content.clear()
+        for rule in page.rules { article_rule(mut content, rule, rule.x, rule.y) }
+        for line in page.lines {
+            if line.positioned || !line.runs.is_empty() {
+                positioned_line(mut content, line, codes)?
+                for rule in line.rules { article_rule(mut content, rule, line.x + rule.x, line.y + rule.y) }
+            } else {
+                content.push_str("BT /F1 ${fixed(document.font_size)} Tf 1 0 0 1 ${fixed(line.x)} ${fixed(line.y)} Tm ")
+                show_text(codes, mut content, line.text, document.font_size.to_f64(), line.extra_space.to_f64(), .None, false, codes.actual_text)?
+                content.push_str("ET\n")
+            }
+        }
+        doc.stream(id + 1, content, .None)?
+    }
+    doc.finish()?
 }
