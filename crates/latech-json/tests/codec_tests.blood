@@ -254,3 +254,20 @@ test "member mutation scopes access to the borrowed value" {
     let e = JsonError { kind: .InvalidUnicodeEscape, offset: 7 }
     assert "$e" == "invalid JSON Unicode escape at byte 7"
 }
+
+test "large escaped strings allocate for decoded bytes within the charged budget" {
+    let encoded = r#"\u0061"#.repeat(4096)
+    let input = "\"$encoded\""
+    let text = "a".repeat(4096)
+    let plain = "\"$text\""
+    let limit = Limits { max_string_bytes: 4096, max_allocation_bytes: 4096 }
+    let initial = std.perf.heap_bytes()
+    let reference = parse(plain, limit)?
+    let budget = std.perf.heap_bytes() - initial
+    let before = std.perf.heap_bytes()
+    let value = parse(input, limit)?
+    let bytes = std.perf.heap_bytes() - before
+    assert value == reference && value.as_str() is .Some(s) && s == text
+    assert bytes <= budget
+    assert rejected(input, Limits { max_allocation_bytes: 4095 }, .AllocationLimit, 0)
+}

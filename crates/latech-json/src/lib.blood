@@ -423,13 +423,13 @@ priv fn Parser.string(mut p: Parser) -> str fails { JsonError } {
     let at = start + 1
     let decoded: u64 = 0
     let remaining = p.limits.max_string_bytes - p.strings
-    loop {
+    let end = loop {
         let stop = std.json.find_escape(p.input, at)
         if stop == p.input.len() { fail JsonError { kind: .UnexpectedEnd, offset: stop } }
         if p.input[stop] < ' ' { fail JsonError { kind: .UnescapedControl, offset: stop } }
         decoded += stop - at
         if decoded > remaining { fail JsonError { kind: .StringLimit, offset: start } }
-        if p.input[stop] == '"' { break }
+        if p.input[stop] == '"' { break stop }
         let .Some(esc) = std.json.decode_escape_at(p.input, stop, .Reject) else {
             fail invalid_escape(p.input, stop)
         }
@@ -439,8 +439,27 @@ priv fn Parser.string(mut p: Parser) -> str fails { JsonError } {
     }
     p.charge(decoded)?
     p.strings += decoded
-    std.json.get_str(p.input, mut p.at) catch {
-        std.json.Bad { .. } => fail JsonError { kind: .InvalidEscape, offset: start },
+    if at == start + 1 {
+        return std.json.get_str(p.input, mut p.at) catch {
+            std.json.Bad { .. } => fail JsonError { kind: .InvalidEscape, offset: start },
+        }
+    }
+    // get_str reserves the raw escape length. Only the decoded bytes were charged.
+    let out = std.bytes.Bytes.with_capacity(decoded)
+    at = start + 1
+    while at < end {
+        let stop = std.json.find_escape(p.input, at)
+        out.push_bytes(p.input[at..stop])
+        if stop == end { break }
+        let .Some(esc) = std.json.decode_escape_at(p.input, stop, .Reject) else {
+            fail invalid_escape(p.input, stop)
+        }
+        let _ = out.push_scalar(esc.cp)
+        at = esc.next
+    }
+    p.at = end + 1
+    std.bytes.Bytes.into_str(move out) catch {
+        std.Malformed { .. } => fail JsonError { kind: .InvalidUtf8, offset: start },
     }
 }
 
