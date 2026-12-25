@@ -1,0 +1,224 @@
+namespace latech.scripts.conformance
+
+priv const LOG_LIMIT: u64 = 33554432
+
+priv fn native_env(cwd: str) -> Vec<str> needs { std.sys.Env } {
+    let patch: Map<str, str> = []
+    for key in ["MKTEXPK", "MKTEXTFM", "MKTEXMF"] { patch.insert(key.clone(), "0") }
+    patch.insert("TEXMFOUTPUT", cwd.clone())
+    environment(patch, [])
+}
+
+priv fn execute_native(item: Case, args: Conformance, binary: str, dir: str, timeout: f64, mut result: Outcome)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    if !item.adapted {
+        result.status = "UNADAPTED"
+        result.reason = .Some("catalog entry has no execution adapter")
+        return
+    }
+    if item.profile is .Some(profile) && profile.starts_with("l3build-") {
+        result.status = "SKIP"
+        result.reason = .Some("the $profile runtime adapter has not been ported to Blood")
+        return
+    }
+    let spec = std.json.decode<Contract>(item.spec) catch {
+        std.json.Bad { .. } => fail Problem { message: "invalid native execution contract" }
+    }
+    let cwd = std.path.join(dir, "native")
+    std.sys.Fs.create_dir(dir)?
+    let argv = native_command(spec, item.catalog, args, binary, cwd)?
+    let stdout_path = std.path.join(dir, "native.stdout.log")
+    let stderr_path = std.path.join(dir, "native.stderr.log")
+    let started_utc = std.time.format_rfc3339(std.sys.Clock.wall())
+    let run = run_logged(argv, cwd, .Some(native_env(cwd)), timeout, stdout_path, stderr_path, LOG_LIMIT)?
+    let record = ProcessLog {
+        argv, cwd: cwd.clone(), started_utc, stdout_path: stdout_path.clone(), stderr_path: stderr_path.clone(),
+        pid: run.pid, exit: run.exit, timed_out: run.timed_out, log_limit: run.log_limit, wall_ms: run.elapsed_ms
+    }
+    std.sys.write_text(std.path.join(dir, "native.process.json"), std.json.encode(record))?
+    result.process = .Some(record)
+    if run.timed_out || run.log_limit {
+        result.status = if run.timed_out { "TIMEOUT" } else { "LIMIT" }
+        result.reason = .Some("owned process stopped after resource bound")
+        return
+    }
+    let stdout = std.sys.Fs.read_regular_bounded(stdout_path, LOG_LIMIT)?.into_str_lossy()
+    let stderr = std.sys.Fs.read_regular_bounded(stderr_path, LOG_LIMIT)?.into_str_lossy()
+    classification(spec, run.exit, stdout, stderr, cwd, args.reference, mut result)?
+}
+
+priv fn final_status(status: str, strict: bool) -> bool {
+    match status {
+        "PASS" | "REJECTED" => true,
+        "UNSUPPORTED" | "SKIP" | "UNADAPTED" => !strict,
+        _ => false
+    }
+}
+
+priv fn save_report(dir: str, mut report: std.json.Writer) needs { std.sys.Fs } fails { std.sys.IoError } {
+    report.end_object()
+    report.newline()
+    std.sys.Fs.write_atomic(std.path.join(dir, "report.json"), report.view_of())?
+}
+
+priv fn progress_report(scope: Scope, run_id: str, dir: str, completed: u64, error: Option<str>)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("version", 1)
+    w.field_bool("complete", false)
+    w.field_str("runId", run_id)
+    w.field_str("suite", scope.suite)
+    w.field("scope", scope)
+    if error is .Some(message) { w.field_str("error", message) }
+    else {
+        w.field_u64("casesCompleted", completed)
+        w.field_str("resultsLog", "results.jsonl")
+    }
+    save_report(dir, mut w)?
+}
+
+priv fn execute_suite(args: Conformance, binary: str, timeout: f64, run_id: str, dir: str, mut scope: Scope) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let selected = load_selection(mut scope)?
+    let log = std.sys.Fs.open(std.path.join(dir, "results.jsonl"), .CreateNew)?
+    defer std.sys.Fs.close_quiet(move log)
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("version", 1)
+    w.field_bool("complete", true)
+    w.field_str("runId", run_id)
+    w.field_str("suite", args.suite)
+    w.field_bool("referenceEnabled", args.reference)
+    w.field_str("binary", binary)
+    w.field("scope", scope)
+    w.key("cases")
+    w.begin_array()
+    let count: u64 = 0
+    let counts: Map<str, u64> = []
+    let success = true
+    for item in selected {
+        let result = Outcome {}
+        try {
+            execute_native(item, args, binary, std.path.join(dir, item.id), timeout, mut result)?
+        } catch {
+            Problem { message } => result.reason = .Some(message.clone()),
+            std.sys.IoError { path, kind } => result.reason = .Some("$path: $kind")
+        }
+        let line = serialize(item, result)
+        w.raw(line) catch { std.json.Bad { .. } => fail Problem { message: "cannot serialize case ${item.id}" } }
+        std.sys.Fs.write_all(log, "$line\n")?
+        let n = counts.lookup(result.status) ?? 0
+        counts.insert(result.status.clone(), n + 1)
+        if !final_status(result.status, args.strict) { success = false }
+        if !args.quiet { std.sys.Stdio.write_out("${result.status} ${item.id}\n")? }
+        count += 1
+        if count == 1 || count % 100 == 0 { progress_report(scope, run_id, dir, count, .None)? }
+    }
+    w.end_array()
+    let compatibility = counts.lookup("PASS") ?? 0
+    let robustness = counts.lookup("REJECTED") ?? 0
+    w.field("counts", counts)
+    w.field_u64("compatibilityPassed", compatibility)
+    w.field_u64("robustnessPassed", robustness)
+    save_report(dir, mut w)?
+    let summary = scope_summary(scope)
+    summary.push("$count selected; compatibility passed $compatibility; rejection contracts passed $robustness\n")
+    let labels: Vec<str> = []
+    counts.for_each { key, n => labels.push("$key=$n") }
+    labels.sort()
+    summary.push("${std.text.join(labels, ", ")}\nArtifacts: $dir\n")
+    std.sys.write_text(std.path.join(dir, "summary.txt"), summary)?
+    std.sys.Stdio.write_out(summary)?
+    if success { 0 } else { 1 }
+}
+
+priv fn run_suite(args: Conformance) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let timeout = std.num.parse_f64(args.timeout) ?? 0.0
+    if !valid_timeout(timeout) || args.limit == .Some(0) {
+        fail Problem { message: "timeout must be finite and positive, and limit must be positive" }
+    }
+    if args.reference_bin.is_some() && !args.reference { fail Problem { message: "--reference-bin requires --reference" } }
+    if args.suite != "full" && args.suite != "upstream" && args.suite != "smoke" { fail Problem { message: "unknown suite: ${args.suite}" } }
+    if args.filter.is_some() && !args.case_ids.is_empty() { fail Problem { message: "choose --filter or --case" } }
+    let binary = std.path.resolve(args.binary ?? "target/debug/latech${std.os.EXE_SUFFIX}")?
+    if !std.sys.Fs.exists(binary)? || !(std.sys.Fs.stat(binary)?.kind is .File) {
+        fail Problem { message: "compiler binary is missing: $binary" }
+    }
+    let run_id = args.run_id ?? "${std.sys.Clock.wall().ns}-${std.sys.Process.pid()}"
+    if !safe_id(run_id) { fail Problem { message: "invalid run id" } }
+    let base = std.path.resolve("target/conformance/runs")?
+    std.sys.Fs.make_dir_all(base)?
+    let dir = std.path.join(base, run_id)
+    std.sys.Fs.create_dir(dir)?
+    let scope = Scope {
+        manifest_path: std.path.resolve(args.manifest)?, catalog_path: std.path.resolve(args.catalog)?,
+        catalog_present: std.sys.Fs.exists(args.catalog)?, catalog_required: args.suite != "smoke",
+        suite: args.suite.clone(), filter: args.filter.clone() ?? "", case_ids: args.case_ids.clone(), limit: args.limit
+    }
+    let message = try {
+        return execute_suite(args, binary, timeout, run_id, dir, mut scope)?
+    } catch {
+        Problem { message } => message.clone(),
+        std.sys.IoError { path, kind } => "$path: $kind"
+    }
+    progress_report(scope, run_id, dir, 0, .Some(message.clone()))?
+    std.sys.write_text(std.path.join(dir, "summary.txt"), "${scope_summary(scope)}ERROR: $message\nArtifacts: $dir\n")?
+    fail Problem { message }
+}
+
+@derive(cli.Command)
+priv struct CheckKernel {
+    texmf_root: str
+    binary: Option<str>
+    reference_bin: Option<str>
+    @cli.Command(default: "150")
+    timeout: str
+    run_id: Option<str>
+}
+
+priv fn kernel_args(argv: Vec<str>) -> Conformance needs { std.sys.Fs } fails { cli.Usage, Problem, std.sys.IoError } {
+    let args = cli.parse<CheckKernel>(argv)?
+    let include_dir: Vec<str> = []
+    for suffix in [
+        "tex/latex/base", "tex/latex/l3kernel", "tex/latex/firstaid",
+        "fonts/tfm/public/cm", "fonts/tfm/public/latex-fonts", "tex/generic/hyphen",
+        "tex/generic/unicode-data", "tex/generic/iftex", "tex/latex/amsmath",
+        "tex/latex/graphics", "tex/latex/l3packages/xparse", "tex/latex/l3backend"
+    ] {
+        let dir = std.path.join(args.texmf_root, suffix)
+        if !std.sys.Fs.exists(dir)? || !(std.sys.Fs.stat(dir)?.kind is .Dir) {
+            fail Problem { message: "missing explicit kernel input root: $dir" }
+        }
+        include_dir.push(std.path.resolve(dir)?)
+    }
+    Conformance {
+        suite: "full", filter: .Some("kernel-"), case_ids: [], limit: .None, timeout: args.timeout,
+        strict: true, quiet: false, reference: args.reference_bin.is_some(), reference_bin: args.reference_bin,
+        texmf_root: .None, renderer: .None, include_dir, binary: .Some(args.binary ?? "target/release/latech${std.os.EXE_SUFFIX}"),
+        manifest: "conformance/kernel.json", catalog: "conformance/upstream.json", run_id: args.run_id
+    }
+}
+
+pub fn start(kernel: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    try {
+        let argv = std.os.args()
+        let args = if kernel { kernel_args(argv)? } else { cli.parse<Conformance>(argv)? }
+        run_suite(args)?
+    } catch {
+        Problem { message } => { std.sys.Stdio.eprintln("conformance: $message"); 2 },
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("conformance: $path: $kind"); 2 },
+        usage => cli.report(usage)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { start(false) }
+}
+
+namespace latech.scripts.check_kernel
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { latech.scripts.conformance.start(true) }
+}

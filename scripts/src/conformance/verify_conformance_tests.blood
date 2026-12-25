@@ -1,0 +1,171 @@
+namespace latech.scripts.conformance
+
+priv fn selection(suite: str, catalog: bool) -> Scope {
+    Scope {
+        manifest_path: "cases.json", catalog_path: "upstream.json", catalog_present: catalog,
+        catalog_required: suite != "smoke", suite: suite.clone(), filter: "", case_ids: [], limit: .None
+    }
+}
+
+test "full inventory, suite and filtered counts stay distinct across limits" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("cases.json", r#"{"version":1,"cases":[{"id":"local-keep"},{"id":"local-drop"}]}"#)?
+        std.sys.write_text("upstream.json", r#"{"version":1,"cases":[{"id":"upstream-keep"},{"id":"upstream-drop"}]}"#)?
+        let scope = selection("full", true)
+        scope.filter = "keep"
+        scope.limit = .Some(1)
+        let selected = load_selection(mut scope)?
+        assert selected.len() == 1 && selected[0].id == "local-keep"
+        assert scope.inventory == .Some(Totals { local: 2, upstream: 2, total: 4 })
+        assert scope.suite_eligible == scope.inventory
+        assert scope.filtered == .Some(Totals { local: 1, upstream: 1, total: 2 })
+        assert scope.selected == .Some(Totals { local: 1, total: 1 })
+        assert !scope.entire_suite_selected && !scope.all_inventory_selected
+        assert scope_summary(scope).contains("Inventory: 2 local + 2 upstream (4 total)")
+    }
+}
+
+test "smoke is offline, full and upstream require a catalog even for a local filter" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("cases.json", r#"{"version":1,"cases":[{"id":"only","suite":["smoke"]}]}"#)?
+        let smoke = selection("smoke", false)
+        assert load_selection(mut smoke)?.len() == 1
+        assert !smoke.all_inventory_selected && smoke.entire_suite_selected
+        for suite in ["full", "upstream"] {
+            let scope = selection(suite, false)
+            let message = try {
+                let _ = load_selection(mut scope)?
+                ""
+            } catch { Problem { message } => message.clone(), _ => ? }
+            assert message.contains("requires an upstream catalog")
+            assert scope.inventory == .Some(Totals { local: 1, total: 1 })
+            assert scope.selected.is_none()
+        }
+    }
+}
+
+test "catalog identity and provenance cannot be changed by an adapter" {
+    for field in ["id", "catalogEntry", "adapted", "sha256", "path", "expectedfile"] {
+        let json = "{\"version\":1,\"cases\":[{\"id\":\"u\",\"adapter\":{\"$field\":\"replacement\"}}]}"
+        let doc = std.json.Doc.parse(json)?
+        let seen: Set<str> = []
+        let inventory: Vec<Case> = []
+        assert (try append_cases(doc.root(), true, mut seen, mut inventory)).is_err()
+    }
+    let valid = std.json.Doc.parse(r#"{"version":1,"cases":[{"id":"u","path":"p","sha256":"abc","adapter":{"profile":"source-initex","expect":{"messages":["ok"]}}},{"id":"unadapted"}]}"#)?
+    let seen: Set<str> = []
+    let inventory: Vec<Case> = []
+    append_cases(valid.root(), true, mut seen, mut inventory)?
+    assert inventory[0].catalog && inventory[0].adapted && !inventory[1].adapted
+    assert std.json.decode<Contract>(inventory[0].spec)?.sha256 == .Some("abc")
+}
+
+test "case identity, purpose, exact selection and artifact paths fail closed" {
+    for bad in [
+        r#"{"version":1,"cases":[{"id":".."}]}"#,
+        r#"{"version":1,"cases":[{"id":"x"},{"id":"x"}]}"#,
+        r#"{"version":1,"cases":[{"id":"x","purpose":"reject "}]}"#
+    ] {
+        let doc = std.json.Doc.parse(bad)?
+        let seen: Set<str> = []
+        let inventory: Vec<Case> = []
+        assert (try append_cases(doc.root(), false, mut seen, mut inventory)).is_err()
+    }
+    let scope = selection("smoke", false)
+    scope.case_ids = ["unknown"]
+    assert (try select_cases(mut scope, [])).is_err()
+    for path in ["../escape", "/absolute", "C:\\other", "x/../../file", "x\0"] { assert !safe_relative(path) }
+}
+
+test "TRIP event selection preserves multiline errors, terminal and log channels" {
+    let stderr = "job.tex:1:1: warning: TeX message: one\njob.tex:1:2: note: macro \"x\" defined here\njob.tex:2:1: warning: TeX diagnostic (log): \n### line\njob.tex:3:1: error: TeX diagnostic: ! Bad.\nl.3 x\n\njob.tex:4:1: warning: TeX diagnostic (terminal): terminal only\nExpanded saved source-format job (ignored)\n"
+    assert transcript(stderr, .Log) == "one\n\n### line\n! Bad.\nl.3 x\n\n"
+    assert transcript(stderr, .Terminal) == "one\n! Bad.\nl.3 x\n\nterminal only\n"
+    assert transcript(stderr, .Events) == "one\n\n### line"
+}
+
+test "multiline TeX diagnostics preserve whitespace and require a semantic body" {
+    let spec = Transcript { path: "expected", start: .Some("START"), end: .Some("END") }
+    let lines = "> \\foo=macro:\n->error: warning: note: .\nl.7 \\show\\foo\n              \n\n"
+    let stderr = "job.tex:1:1: warning: TeX write (log): START\njob.tex:7:1: warning: TeX diagnostic: ${lines}job.tex:2:1: note: macro defined here\njob.tex:8:1: warning: TeX message: END\n"
+    let observed = body(transcript(stderr, .Events), spec)?
+    assert observed == body("START\n${lines}END\n", spec)?
+    assert observed.contains("              ")
+    for invalid in ["START\n\n   \nEND\n", "START\nEND", "START\nmissing end", "missing start\nEND"] {
+        assert (try body(invalid, spec)).is_err()
+    }
+}
+
+test "residual document tokens never become semantic passes" {
+    let allowed = "Space 1..2 expansion=None\nControl(\"par\") 2..3 expansion=None\nCharacter('{', BeginGroup) 3..4 expansion=None\nControl(\"alias\") 4..5 expansion=Some(12) paragraph_end=true\n"
+    assert residual_tokens(allowed).is_empty()
+    let residual = "Character('A', Letter) 4..5 expansion=None\nControl(\"unknown\") 5..6 expansion=None\nControl(\"par\") 6..7 expansion=None paragraph_end=false\nControl(\"paragraph_end=true\") 7..8 expansion=None paragraph_end=false\n"
+    assert residual_tokens("$allowed$residual").len() == 4
+    let pages = semantic_pages("Shipped source page 2: 251sp wide, 33sp high, -1sp deep, 4 top-level nodes\n")
+    assert pages == [SemanticPage { width_sp: 251, height_sp: 33, depth_sp: -1, nodes: 4 }]
+}
+
+test "raw scanner success, rejection and missing capabilities are not compatibility passes" {
+    provide { std.sys.MemFs } {
+        let item = std.json.decode<Contract>(r#"{"profile":"source-initex","path":"test.tex"}"#)?
+        let result = Outcome {}
+        let failed = try {
+            classification(item, 0, "Scanned files", "", ".", false, mut result)?
+            false
+        } catch { Problem { .. } => true, _ => ? }
+        assert failed
+        classification(item, 1, "", "unsupported command", ".", false, mut result)?
+        assert result.status == "UNSUPPORTED"
+        let reject = std.json.decode<Contract>(r#"{"profile":"native-pdf","path":"test.tex","purpose":"reject","expect":{"exit":"nonzero","patterns":["unknown command|undefined control sequence"]}}"#)?
+        let verdict = Outcome {}
+        classification(reject, 1, "", "undefined control sequence", ".", false, mut verdict)?
+        assert verdict.status == "REJECTED"
+        assert !final_status("UNADAPTED", true) && !final_status("SKIP", true)
+        assert !final_status("TIMEOUT", false) && !final_status("LIMIT", false)
+    }
+}
+
+test "source expectations include exact file bytes, patterns and messages" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.write_text("/work/scope.aux", "scope=40\n")?
+        let item = std.json.decode<Contract>(r#"{"profile":"source-initex","path":"test.tex","expect":{"messages":["LOCAL=42"],"patterns":["SIZE=[1-9][0-9]*"],"files":{"scope.aux":"scope=40\n"}}}"#)?
+        let pass = Outcome {}
+        classification(item, 0, "LOCAL=42", "SIZE=201", "/work", false, mut pass)?
+        assert pass.status == "PASS"
+        let mismatch = Outcome {}
+        std.sys.write_text("/work/scope.aux", "scope=41\n")?
+        classification(item, 0, "", "SIZE=0", "/work", false, mut mismatch)?
+        assert mismatch.status == "FAIL" && mismatch.errors.len() == 3
+        assert (try matches_pattern("bad", ".*")).is_err()
+    }
+}
+
+test "positioned and grouped two-byte glyphs preserve same-baseline text" {
+    let cmap: Map<u64, str> = []
+    cmap_entries("3 beginbfchar\n<0001> <0020>\n<0002> <0048>\n<0003> <0069>\nendbfchar", mut cmap)?
+    let positioned = "BT 1 0 0 1 72 700 Tm [<0002>] TJ ET BT 1 0 0 1 78 700 Tm [<0003>] TJ ET BT 1 0 0 1 84 688 Tm <0002000300010002> Tj ET"
+    assert native_pdf_text(positioned, cmap)? == "Hi Hi H"
+    assert (try native_pdf_text("BT <00FF> Tj ET", cmap)).is_err()
+    assert (try native_pdf_text("BT <0> Tj ET", cmap)).is_err()
+    assert (try native_pdf("%PDF-1.7\n%%EOF")).is_err()
+}
+
+test "native PDF verifies xref identities, UTF-16 mappings, streams and painted rules" {
+    let cmap = "begincmap\n1 beginbfchar\n<0001><D83DDE00>\nendbfchar\nendcmap"
+    let content = "BT 1 0 0 1 72 700 Tm <0001> Tj ET 0 0 1 2 re f"
+    let pdf = "%PDF-1.7\n"
+    let rows = "xref\n0 4\n0000000000 65535 f \n"
+    let id: u64 = 1
+    for obj in ["<< /Type /Page /Contents 2 0 R >>", "<< /Length ${content.len()} >>\nstream\n$content\nendstream", "<< /Length ${cmap.len()} >>\nstream\n$cmap\nendstream"] {
+        std.text.push_u64_pad_start(mut rows, pdf.len(), 10, std.text.Char('0'))
+        rows.push(" 00000 n \n")
+        pdf.push("$id 0 obj\n$obj\nendobj\n")
+        id += 1
+    }
+    let at = pdf.len()
+    pdf.push("${rows}trailer\n<< >>\nstartxref\n$at\n%%EOF\n")
+    let info = native_pdf(pdf)?
+    assert info.text == "😀" && info.rules == 1 && info.pages == 1
+    assert (try native_pdf(pdf.replace("1 0 obj", "4 0 obj"))).is_err()
+}

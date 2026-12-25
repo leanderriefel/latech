@@ -1,0 +1,223 @@
+namespace latech.scripts.conformance
+
+@derive(cli.Command)
+priv struct Conformance {
+    @cli.Command(default: "smoke")
+    suite: str
+    filter: Option<str>
+    @cli.Command(long: "case")
+    case_ids: Vec<str>
+    limit: Option<u64>
+    @cli.Command(default: "30")
+    timeout: str
+    strict: bool
+    quiet: bool
+    reference: bool
+    reference_bin: Option<str>
+    texmf_root: Option<str>
+    renderer: Option<str>
+    include_dir: Vec<str>
+    binary: Option<str>
+    @cli.Command(default: "conformance/cases.json")
+    manifest: str
+    @cli.Command(default: "conformance/upstream.json")
+    catalog: str
+    run_id: Option<str>
+}
+
+@derive(Copy, Eq, std.Json)
+priv struct Totals { local: u64 = 0, upstream: u64 = 0, total: u64 = 0 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Scope {
+    manifest_path: str
+    catalog_path: str
+    catalog_present: bool
+    catalog_required: bool
+    suite: str
+    filter: str
+    case_ids: Vec<str>
+    limit: Option<u64>
+    inventory: Option<Totals> = .None
+    suite_eligible: Option<Totals> = .None
+    filtered: Option<Totals> = .None
+    selected: Option<Totals> = .None
+    all_inventory_selected: bool = false
+    entire_suite_selected: bool = false
+}
+
+priv struct Case {
+    id: str
+    profile: Option<str>
+    upstream: Option<str>
+    catalog: bool
+    adapted: bool
+    smoke: bool
+    spec: str
+}
+
+priv fn safe_id(s: str) -> bool {
+    if s.is_empty() || s == "." || s == ".." { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !(std.text.is_ascii_alnum(c) || c == '_' || c == '-' || c == '.') { return false }
+    }
+    true
+}
+
+priv fn safe_relative(path: str) -> bool {
+    if path.is_empty() || std.path.is_abs(path) || path.contains("\\") || path.contains(":") ||
+        path.contains("\0") || path.contains("\r") || path.contains("\n") { return false }
+    !path.split("/").contains("..")
+}
+
+priv fn within(root: str, relative: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if !safe_relative(relative) { fail Problem { message: "expected a contained relative path: $relative" } }
+    let base = std.path.resolve(root)?
+    let result = std.path.resolve(std.path.join(base, relative))?
+    if !under(result, base) { fail Problem { message: "path escapes its workspace: $relative" } }
+    result
+}
+
+priv fn json_doc(bytes: [u8], path: str) -> std.json.Doc from { bytes } fails { Problem } {
+    std.json.Doc.parse_bytes(bytes) catch { std.json.Bad { .. } => fail Problem { message: "invalid JSON: $path" } }
+}
+
+priv fn string_value(node: std.json.DocNode, key: str) -> Option<str> {
+    let .Some(child) = node.get(key) else { return .None }
+    child.as_str()
+}
+
+priv fn flatten_adapter(node: std.json.DocNode, adapter: std.json.DocNode) -> str fails { Problem } {
+    let allowed: Vec<str> = ["profile", "workspace", "init", "expect", "reference", "purpose",
+        "managed_outputs", "include_dirs", "max_tokens", "extra_files", "l3build"]
+    let w = std.json.Writer.new()
+    w.begin_object()
+    let fields = adapter.fields()
+    while fields.next(adapter) is .Some(field) {
+        let key = field.key_str()
+        if !allowed.contains(key) {
+            fail Problem { message: "adapter cannot replace catalog identity or provenance fields: ['$key']" }
+        }
+        w.field(key, field.value.to_value())
+    }
+    let original = node.fields()
+    while original.next(node) is .Some(field) {
+        let key = field.key_str()
+        if key != "adapter" && adapter.get(key).is_none() { w.field(key, field.value.to_value()) }
+    }
+    w.end_object()
+    w.finish()
+}
+
+priv fn append_cases(root: std.json.DocNode, catalog: bool, mut seen: Set<str>, mut inventory: Vec<Case>)
+    fails { Problem } {
+    let label = if catalog { "upstream catalog" } else { "manifest" }
+    if !(root.get("version") is .Some(v) && v.as_u64() == .Some(1)) {
+        fail Problem { message: "$label requires version:1 and a cases array" }
+    }
+    let .Some(cases) = root.get("cases") else { fail Problem { message: "$label requires version:1 and a cases array" } }
+    if !cases.is_array() { fail Problem { message: "$label requires version:1 and a cases array" } }
+    let it = cases.elems()
+    while it.next(cases) is .Some(item) {
+        if !item.is_object() { fail Problem { message: "each case must be an object" } }
+        let id = string_value(item, "id") ?? ""
+        if !safe_id(id) { fail Problem { message: "invalid case id: '$id'" } }
+        if !seen.insert(id.clone()) { fail Problem { message: "duplicate case id: $id" } }
+        let purpose = string_value(item, "purpose") ?? "compatibility"
+        let profile = string_value(item, "profile")
+        if profile.is_none() { profile = string_value(item, "targetprofile") }
+        let adapted = !catalog
+        let spec = ""
+        if catalog && item.get("adapter") is .Some(adapter) && adapter.is_object() {
+            adapted = true
+            if adapter.get("profile").is_some() { profile = string_value(adapter, "profile") }
+            purpose = string_value(adapter, "purpose") ?? purpose
+            spec = flatten_adapter(item, adapter)?
+        } else if !catalog { spec = item.encode() }
+        if purpose != "compatibility" && purpose != "reject" && purpose != "unsupported" {
+            fail Problem { message: "unknown case purpose for $id: '$purpose'" }
+        }
+        let smoke = false
+        if !catalog && item.get("suite") is .Some(suite) && suite.is_array() {
+            let suites = suite.elems()
+            while suites.next(suite) is .Some(tag) {
+                if tag.as_str() == .Some("smoke") { smoke = true }
+            }
+        }
+        inventory.push(Case { id, profile, upstream: string_value(item, "upstream"), catalog, adapted, smoke, spec })
+    }
+}
+
+priv fn totals(cases: Vec<Case>) -> Totals {
+    let upstream: u64 = 0
+    for item in cases { if item.catalog { upstream += 1 } }
+    Totals { local: cases.len() - upstream, upstream, total: cases.len() }
+}
+
+priv fn select_cases(mut scope: Scope, move inventory: Vec<Case>) -> Vec<Case> fails { Problem } {
+    let all = totals(inventory)
+    scope.inventory = .Some(all)
+    if scope.catalog_required && !scope.catalog_present {
+        fail Problem { message: "suite '${scope.suite}' requires an upstream catalog file: ${scope.catalog_path}" }
+    }
+    let eligible: Vec<Case> = []
+    for item in move inventory {
+        if scope.suite == "full" || (scope.suite == "upstream" && item.catalog) || (scope.suite == "smoke" && item.smoke) {
+            eligible.push(item)
+        }
+    }
+    let suite = totals(eligible)
+    scope.suite_eligible = .Some(suite)
+    let selected: Vec<Case> = []
+    let missing: Set<str> = []
+    for id in scope.case_ids { let _ = missing.insert(id.clone()) }
+    for item in move eligible {
+        if (scope.case_ids.is_empty() && item.id.contains(scope.filter)) || missing.remove(item.id) {
+            selected.push(item)
+        }
+    }
+    if !missing.is_empty() {
+        let unknown = std.text.join(missing.items(), "', '")
+        fail Problem { message: "exact case IDs are outside the selected suite: ['$unknown']" }
+    }
+    scope.filtered = .Some(totals(selected))
+    if scope.limit is .Some(n) && n < selected.len() { selected.truncate(n) }
+    scope.selected = .Some(totals(selected))
+    scope.all_inventory_selected = scope.catalog_present && all.total == selected.len()
+    scope.entire_suite_selected = suite.total == selected.len()
+    if selected.is_empty() { fail Problem { message: "selection contains no cases" } }
+    selected
+}
+
+priv fn load_selection(mut scope: Scope) -> Vec<Case> needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let inventory: Vec<Case> = []
+    let seen: Set<str> = []
+    let bytes = std.sys.Fs.read_regular_bounded(scope.manifest_path, 67108864)?
+    let manifest = json_doc(bytes, scope.manifest_path)?
+    append_cases(manifest.root(), false, mut seen, mut inventory)?
+    if scope.catalog_present {
+        let data = std.sys.Fs.read_regular_bounded(scope.catalog_path, 67108864)?
+        let catalog = json_doc(data, scope.catalog_path)?
+        append_cases(catalog.root(), true, mut seen, mut inventory)?
+    }
+    select_cases(mut scope, move inventory)?
+}
+
+priv fn count_label(value: Option<Totals>) -> str {
+    let .Some(n) = value else { return "not selected" }
+    "${n.local} local + ${n.upstream} upstream (${n.total} total)"
+}
+
+priv fn scope_summary(scope: Scope) -> str {
+    let choice = if scope.case_ids.is_empty() { "filter='${scope.filter}'" } else { "cases=['${std.text.join(scope.case_ids, "', '")}']" }
+    let limit = if scope.limit is .Some(n) { "$n" } else { "None" }
+    let presence = if scope.catalog_present { "present" } else { "absent" }
+    let required = if scope.catalog_required { "required" } else { "optional for smoke" }
+    let summary = "Inventory: ${count_label(scope.inventory)}\n"
+    summary.push("Suite-eligible: ${count_label(scope.suite_eligible)}; after filter: ${count_label(scope.filtered)}; selected: ${count_label(scope.selected)}\n")
+    summary.push("Selection: suite=${scope.suite}; $choice; limit=$limit\n")
+    summary.push("Catalog: $presence, $required: ${scope.catalog_path}\n")
+    summary
+}

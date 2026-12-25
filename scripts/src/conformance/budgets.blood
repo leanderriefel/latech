@@ -319,11 +319,15 @@ priv fn measure(plan: Plan, job: Job, dir: str, mut sample: Sample, mut history:
         .None
     }
     let result = run_logged(sample.command, dir, .Some(job_environment(report)), plan.timeout,
-                            std.path.join(dir, "stdout.log"), std.path.join(dir, "stderr.log"))?
+                            std.path.join(dir, "stdout.log"), std.path.join(dir, "stderr.log"), 16777216)?
     if host_os() == "win32" { sample.pid = .Some(result.pid) }
     else if report.is_some() { sample.process_pid = .Some(result.pid) }
     else { sample.time_pid = .Some(result.pid) }
     sample.exit = .Some(result.exit)
+    if result.log_limit {
+        sample.errors.push("process output exceeded 16 MiB")
+        return false
+    }
     if result.timed_out {
         sample.errors.push("command timed out after ${plan.timeout} seconds")
         return false

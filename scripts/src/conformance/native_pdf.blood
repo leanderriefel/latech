@@ -1,0 +1,197 @@
+namespace latech.scripts.conformance
+
+@derive(std.Json)
+priv struct PdfExpectation {
+    pages: Option<u64>
+    embedded_font: Option<bool>
+    rules: Option<u64>
+    sha256: Option<str>
+    text: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct PdfObservation { pages: u64, text: str, embedded_font: bool, rules: u64, bytes: u64, sha256: str }
+
+priv fn normalize_text(s: str) -> str { std.text.join(s.split_whitespace(), " ") }
+
+priv fn check_pdf(spec: PdfExpectation, observed: PdfObservation, mut errors: Vec<str>) fails { Problem } {
+    if spec.text.is_empty() { fail Problem { message: "native-pdf compatibility contracts require expected PDF text" } }
+    if spec.pages is .Some(n) && observed.pages != n { errors.push("PDF pages: expected $n, got ${observed.pages}") }
+    if spec.rules is .Some(n) && observed.rules != n { errors.push("PDF rules: expected $n, got ${observed.rules}") }
+    if spec.embedded_font is .Some(yes) && observed.embedded_font != yes {
+        errors.push("PDF embedded_font: expected $yes, got ${observed.embedded_font}")
+    }
+    if spec.sha256 is .Some(hash) && observed.sha256 != hash { errors.push("PDF sha256: expected $hash, got ${observed.sha256}") }
+    for fragment in spec.text {
+        if fragment.trim().is_empty() { fail Problem { message: "PDF text expectations must be nonempty strings" } }
+        if !observed.text.contains(normalize_text(fragment)) { errors.push("missing PDF text: $fragment") }
+    }
+}
+
+priv fn pdf_number(text: str) -> u64 fails { Problem } {
+    if !digits(text) { fail Problem { message: "invalid PDF integer" } }
+    std.num.parse_u64(text) catch { _ => fail Problem { message: "invalid PDF integer" } }
+}
+
+priv fn xref_offsets(data: [u8]) -> Map<u64, (u64, u64)> fails { Problem } {
+    let trimmed = data.trim_ascii_end()
+    if !data.starts_with("%PDF-") || !trimmed.ends_with("%%EOF") { fail Problem { message: "invalid PDF header or EOF" } }
+    let .Some(marker) = trimmed.rfind("startxref") else { fail Problem { message: "missing PDF xref pointer" } }
+    let pointer = trimmed[marker + 9..trimmed.len() - 5].trim_ascii()
+    let xref = pdf_number(std.text.from_utf8_slice(pointer) ?? "")?
+    if xref >= marker { fail Problem { message: "PDF xref pointer is outside the file" } }
+    let text = std.text.from_utf8_slice(data[xref..marker]) catch { std.Malformed {} => fail Problem { message: "invalid PDF xref" } }
+    let lines = text.lines_views()
+    if lines.len() < 2 || lines[0] != "xref" || !lines[1].starts_with("0 ") {
+        fail Problem { message: "native PDF extractor requires one classic xref section" }
+    }
+    let count = pdf_number(lines[1][2..])?
+    if count == 0 || count > lines.len() - 2 || count > 2000000 {
+        fail Problem { message: "native PDF xref entry count exceeds the available rows" }
+    }
+    let offsets: Vec<(u64, u64)> = []
+    for i in 0..count {
+        let line = lines[i + 2]
+        if (line.len() != 18 && !(line.len() == 19 && line.ends_with(" "))) ||
+            !line.is_ascii() || line.byte(10) != ' ' || line.byte(16) != ' ' ||
+            !digits(line[11..16]) || (line.byte(17) != 'n' && line.byte(17) != 'f') {
+            fail Problem { message: "malformed native PDF xref row" }
+        }
+        let offset = pdf_number(line[0..10])?
+        if line.byte(17) == 'n' {
+            if offset >= xref || !data[offset..xref].starts_with("$i 0 obj") {
+                fail Problem { message: "native PDF xref row does not identify its declared object" }
+            }
+            offsets.push((offset, i))
+        }
+    }
+    offsets.sort_by { a, b => a.0.cmp(b.0) }
+    let objects: Map<u64, (u64, u64)> = []
+    for j in 0..offsets.len() {
+        let (start, id) = offsets[j]
+        let end = if j + 1 == offsets.len() { xref } else { offsets[j + 1].0 }
+        if end == start { fail Problem { message: "native PDF xref rows alias the same object" } }
+        objects.insert(id, (start, end))
+    }
+    objects
+}
+
+priv fn pdf_stream(obj: [u8]) -> str fails { Problem } {
+    let start = obj.find(0, obj.len(), "stream")
+    let header = normalize_text(std.text.from_utf8_slice(obj[0..start]) ?? "")
+    let .Ok(pair) = try header.split_once("/Length ") else { fail Problem { message: "missing direct PDF stream length" } }
+    let length = pdf_number(pair.after.split_whitespace().get_cloned(0) ?? "")?
+    if header.contains("/Filter") || start == obj.len() {
+        fail Problem { message: "native PDF extractor requires a direct-length uncompressed stream" }
+    }
+    let at = start + 6
+    if at < obj.len() && obj[at] == '\r' { at += 1 }
+    if at >= obj.len() || obj[at] != '\n' || length > obj.len() - at - 1 {
+        fail Problem { message: "truncated PDF stream" }
+    }
+    std.text.from_utf8_slice(obj[at + 1..at + 1 + length]) catch { std.Malformed {} => fail Problem { message: "invalid PDF text stream" } }
+}
+
+priv fn cid_value(text: str) -> u64 fails { Problem } {
+    if !text.is_ascii() || text.is_empty() { fail Problem { message: "invalid CID" } }
+    std.num.parse_u64_radix(text, 16) catch { _ => fail Problem { message: "invalid CID" } }
+}
+
+priv fn cmap_entries(text: str, mut cmap: Map<u64, str>) fails { Problem } {
+    let parts = text.split("beginbfchar")
+    for i in 1..parts.len() {
+        let .Ok(block) = try parts[i].split_once("endbfchar") else { fail Problem { message: "unfinished ToUnicode block" } }
+        let pairs = block.before.replace("><", "> <").split_whitespace()
+        if pairs.len() % 2 != 0 { fail Problem { message: "unpaired ToUnicode entries" } }
+        for j in 0..(pairs.len() / 2) {
+            let from = pairs[j * 2]
+            let target = pairs[j * 2 + 1]
+            if !from.starts_with("<") || !from.ends_with(">") || !target.starts_with("<") || !target.ends_with(">") {
+                fail Problem { message: "invalid ToUnicode entry" }
+            }
+            let cid = cid_value(from[1..from.len() - 1])?
+            let raw = std.enc.hex_decode_vec(target[1..target.len() - 1]) catch {
+                std.Malformed {} => fail Problem { message: "invalid ToUnicode hex" }
+            }
+            if raw.len() % 2 != 0 { fail Problem { message: "invalid ToUnicode code unit" } }
+            let units: Vec<u16> = []
+            for n in 0..(raw.len() / 2) { units.push(std.bytes.load_u16_be(raw, n * 2)) }
+            let value = std.utf16.utf16_to_utf8_strict(units) catch { std.Malformed {} => fail Problem { message: "invalid ToUnicode surrogate" } }
+            cmap.insert(cid, value)
+        }
+    }
+}
+
+priv fn native_pdf_text(text: str, cmap: Map<u64, str>) -> str fails { Problem } {
+    let result = ""
+    let baseline: Option<f64> = .None
+    let at: u64 = 0
+    while (try text.find_from("BT", at)) is .Ok(begin) {
+        let end = text.find_from("ET", begin + 2) catch { NotFound {} => fail Problem { message: "unterminated PDF text object" } }
+        let block: view str = text[begin + 2..end]
+        let words = block.split_whitespace()
+        let y: Option<f64> = .None
+        for i in 6..words.len() {
+            if words[i] == "Tm" {
+                y = .Some(std.num.parse_f64(words[i - 1]) catch { std.Malformed {} => fail Problem { message: "invalid PDF matrix" } })
+                break
+            }
+        }
+        if at != 0 && !(baseline is .Some(old) && y is .Some(current) && (current - old).abs() <= 0.01) { result.push(" ") }
+        baseline = y
+        let pos: u64 = 0
+        while (try block.find_from("<", pos)) is .Ok(open) {
+            let close = block.find_from(">", open + 1) catch { NotFound {} => fail Problem { message: "unterminated CID string" } }
+            let hex: view str = block[open + 1..close]
+            if !hex.is_ascii() || hex.len() % 4 != 0 { fail Problem { message: "invalid two-byte CID text" } }
+            for i in 0..(hex.len() / 4) {
+                let cid = cid_value(hex[i * 4..i * 4 + 4])?
+                let .Some(value) = cmap.get_view(cid) else { fail Problem { message: "CID $cid has no ToUnicode entry" } }
+                if result.len() + value.len() > 33554432 { fail Problem { message: "native PDF text exceeds 32 MiB" } }
+                result.push(value)
+            }
+            pos = close + 1
+        }
+        at = end + 2
+    }
+    result
+}
+
+priv fn native_pdf(data: [u8]) -> PdfObservation fails { Problem } {
+    let objects = xref_offsets(data)?
+    let cmap: Map<u64, str> = []
+    let contents: Vec<u64> = []
+    let embedded = false
+    for (start, end) in objects.values_view() {
+        let obj = data[start..end]
+        let stream = obj.find(0, obj.len(), "stream")
+        let header = normalize_text(std.text.from_utf8_lossy(obj[0..stream]))
+        if header.contains("/FontFile2") { embedded = true }
+        if obj.find(0, obj.len(), "begincmap") != obj.len() { cmap_entries(pdf_stream(obj)?, mut cmap)? }
+        let compact = header.replace("/Type /", "/Type/")
+        if compact.contains("/Type/Page ") || compact.contains("/Type/Page/") || compact.contains("/Type/Page>") {
+            let .Ok(rest) = try header.split_once("/Contents ") else { fail Problem { message: "page has no direct contents reference" } }
+            let fields = rest.after.split_whitespace()
+            if fields.len() < 3 || fields[1] != "0" || !fields[2].starts_with("R") { fail Problem { message: "page has no direct contents reference" } }
+            contents.push(pdf_number(fields[0])?)
+        }
+    }
+    if cmap.is_empty() { fail Problem { message: "native PDF has no readable ToUnicode map" } }
+    let rules: u64 = 0
+    let text = ""
+    let consumed: u64 = 0
+    for id in contents {
+        let .Some(span) = objects.lookup(id) else { fail Problem { message: "missing page content" } }
+        consumed += span.1 - span.0
+        if consumed > 134217728 { fail Problem { message: "page streams exceed 128 MiB" } }
+        let stream = pdf_stream(data[span.0..span.1])?
+        let words = stream.split_whitespace()
+        for i in 1..words.len() { if words[i - 1] == "re" && words[i] == "f" { rules += 1 } }
+        let page = native_pdf_text(stream, cmap)?
+        if text.len() + page.len() > 33554432 { fail Problem { message: "native PDF text exceeds 32 MiB" } }
+        text.push(" ")
+        text.push(page)
+    }
+    PdfObservation { pages: contents.len(), text: normalize_text(text), embedded_font: embedded, rules,
+                     bytes: data.len(), sha256: std.enc.hex_32(std.crypto.sha256(data)) }
+}

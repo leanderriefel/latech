@@ -1,0 +1,306 @@
+namespace latech.scripts.conformance
+
+@derive(std.Json)
+priv struct Expected {
+    exit: std.json.Value = .Null
+    messages: Vec<str> = []
+    patterns: Vec<str> = []
+    files: Map<str, std.json.Value> = []
+    transcript: Option<Transcript>
+    semantic_pages: Option<Vec<SemanticPage>>
+    pdf: Option<PdfExpectation>
+    render: Option<std.json.Value>
+}
+
+@derive(std.Json)
+priv struct Contract {
+    profile: str
+    path: str
+    workspace: Option<str>
+    init: Option<str>
+    managed_outputs: Vec<str> = []
+    include_dirs: Vec<str> = []
+    max_tokens: Option<u64>
+    extra_files: Map<str, str> = []
+    purpose: str = "compatibility"
+    expect: Option<Expected>
+    reference: Option<std.json.Value>
+    sha256: Option<str>
+    expectedfile: Option<str>
+    @std.Json(rename: "expectedSha256")
+    expected_hash: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ProcessLog {
+    argv: Vec<str>
+    cwd: str
+    started_utc: str
+    stdout_path: str
+    stderr_path: str
+    pid: u32
+    exit: i64
+    timed_out: bool
+    log_limit: bool
+    stopped: bool = true
+    owned_tree_stopped: bool = true
+    wall_ms: u64
+}
+
+@derive(std.Json)
+priv struct FileEvidence { bytes: Option<u64>, sha256: Option<str> }
+
+@derive(std.Json)
+priv struct TranscriptEvidence { actual: Vec<str>, expected: Vec<str> }
+
+priv struct Observations {
+    files: Map<str, FileEvidence> = []
+    transcript: Option<TranscriptEvidence> = .None
+    residual: Option<Vec<str>> = .None
+    pages: Option<Vec<SemanticPage>> = .None
+    pdf: Option<PdfObservation> = .None
+}
+
+priv struct Outcome {
+    status: str = "ERROR"
+    reason: Option<str> = .None
+    expected: Option<bool> = .None
+    process: Option<ProcessLog> = .None
+    observations: Option<Observations> = .None
+    errors: Vec<str> = []
+}
+
+priv fn serialize(item: Case, result: Outcome) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("id", item.id)
+    w.field("profile", item.profile)
+    w.field("upstream", item.upstream)
+    w.field_bool("compatibilityPass", result.status == "PASS")
+    w.field_bool("robustnessPassed", result.status == "REJECTED")
+    w.field_str("status", result.status)
+    w.field_opt("expected", result.expected)
+    w.field_opt("reason", result.reason)
+    w.field_opt("process", result.process)
+    if !result.errors.is_empty() || result.status == "FAIL" { w.field("contractErrors", result.errors) }
+    if result.observations is .Some(obs) {
+        w.key("observations")
+        w.begin_object()
+        w.field("files", obs.files)
+        w.field_opt("transcript", obs.transcript)
+        w.field_opt("residualTokens", obs.residual)
+        w.field_opt("semantic_pages", obs.pages)
+        w.field_opt("pdf", obs.pdf)
+        w.end_object()
+    }
+    w.end_object()
+    w.finish()
+}
+
+priv fn stage_workspace(c: Contract, catalog: bool, dest: str) -> (str, str)
+    needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let source = within(".", c.path)?
+    let workspace = within(".", c.workspace ?? (std.path.parent(c.path) ?? "."))?
+    if !under(source, workspace) || !(std.sys.Fs.stat(source)?.kind is .File) || under(dest, workspace) {
+        fail Problem { message: "case source must be an existing file within a separate workspace" }
+    }
+    if catalog {
+        let .Some(hash) = c.sha256 else { fail Problem { message: "adapted upstream case requires a pinned source sha256" } }
+        if sha(source)? != hash { fail Problem { message: "upstream source hash differs from its pinned catalog" } }
+        if c.expectedfile is .Some(path) && c.expected_hash is .Some(expected) && sha(within(".", path)?)? != expected {
+            fail Problem { message: "upstream expected transcript hash differs from its pinned catalog" }
+        }
+    }
+    copy_tree(workspace, dest, [], 0)?
+    for original in c.extra_files.keys_view() {
+        let name = c.extra_files.lookup(original) ?? ""
+        let extra = within(".", original)?
+        let target = within(dest, name)?
+        if std.sys.Fs.exists(target)? { fail Problem { message: "extra staged input would overwrite workspace contents: $name" } }
+        let parent = std.path.parent(target) catch { NotFound {} => fail Problem { message: "missing target parent" } }
+        std.sys.Fs.make_dir_all(parent)?
+        let _ = std.sys.Fs.copy_file(extra, target)?
+    }
+    (std.path.join(dest, std.path.relative(workspace, source)), workspace)
+}
+
+priv fn native_command(c: Contract, catalog: bool, args: Conformance, binary: str, dest: str) -> Vec<str>
+    needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let (source, workspace) = stage_workspace(c, catalog, dest)?
+    let command: Vec<str> = match c.profile {
+        "native-pdf" => [binary.clone(), "compile", source.clone(), "-o", std.path.join(dest, "result.pdf")],
+        "source-initex" => [binary.clone(), "initex", source.clone()],
+        "source-format" => {
+            let init = within(".", c.init ?? "")?
+            if !under(init, workspace) { fail Problem { message: "format initialization must be inside the copied workspace" } }
+            let staged = std.path.join(dest, std.path.relative(workspace, init))
+            let run: Vec<str> = [binary.clone(), "run-format", staged, source.clone()]
+            let parent = std.path.parent(source) ?? dest.clone()
+            for name in c.managed_outputs {
+                let _ = within(parent, name)?
+                run.push("--managed-output")
+                run.push(name.clone())
+            }
+            run
+        }
+        _ => fail Problem { message: "adapter has no recognized execution profile" }
+    }
+    for path in c.include_dirs {
+        command.push("-I")
+        command.push(within(".", path)?)
+    }
+    for path in args.include_dir {
+        command.push("-I")
+        command.push(std.path.resolve(path)?)
+    }
+    if c.profile != "native-pdf" && c.max_tokens is .Some(limit) && limit != 0 {
+        command.push("--max-tokens")
+        command.push("$limit")
+    }
+    command
+}
+
+priv fn file_matches(content: std.json.Value, data: [u8], hash: str) -> bool
+    needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if content.as_str() is .Some(text) { return data.eq(text) }
+    let valid = false
+    if content.get_view("hex") is .Some(hex) {
+        let text = std.text.join((hex.as_str() ?? "").split_whitespace(), "")
+        let bytes = std.enc.hex_decode_vec(text) catch { std.Malformed {} => fail Problem { message: "invalid file hex" } }
+        if !data.eq(bytes) { return false }
+        valid = hex.is_str()
+    }
+    if content.get_view("sha256") is .Some(digest) {
+        if digest.as_str() != .Some(hash.clone()) { return false }
+        valid = true
+    }
+    if content.get_view("same_as") is .Some(file) {
+        let other = within(".", file.as_str() ?? "")?
+        if !data.eq(std.sys.Fs.read_regular_bounded(other, 67108864)?) { return false }
+        valid = true
+    }
+    if !valid { fail Problem { message: "file expectation requires UTF-8 text or {hex,sha256,same_as}" } }
+    true
+}
+
+priv fn check_files(expected: Expected, workspace: str, mut obs: Observations, mut errors: Vec<str>)
+    needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    for name in expected.files.keys_view() {
+        let path = within(workspace, name)?
+        let evidence = FileEvidence { bytes: .None, sha256: .None }
+        let same = false
+        if std.sys.Fs.exists(path)? && expected.files.get_view(name) is .Some(value) {
+            let data = std.sys.Fs.read_regular_bounded(path, 67108864)?
+            let hash = std.enc.hex_32(std.crypto.sha256(data))
+            same = file_matches(value, data, hash)?
+            evidence = FileEvidence { bytes: .Some(data.len()), sha256: .Some(hash) }
+        }
+        obs.files.insert(name.clone(), evidence)
+        if !same { errors.push("generated file bytes differ: $name") }
+    }
+}
+
+priv fn check_expected(c: Contract, expected: Expected, exit: i64, stdout: str, stderr: str, workspace: str,
+                       mut obs: Observations, mut errors: Vec<str>)
+    needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let nonzero = expected.exit.as_str() == .Some("nonzero")
+    if !nonzero && !expected.exit.is_null() && expected.exit.as_u64() != .Some(0) {
+        fail Problem { message: "expected exit must be 0 or 'nonzero'" }
+    }
+    if (exit != 0) != nonzero {
+        let label = if nonzero { "nonzero" } else { "0" }
+        errors.push("expected exit $label, got $exit")
+    }
+    let text = "$stdout\n$stderr"
+    for message in expected.messages {
+        if message.trim().is_empty() { fail Problem { message: "semantic messages must be nonempty strings" } }
+        if !text.contains(message) { errors.push("missing message: $message") }
+    }
+    for pattern in expected.patterns {
+        if !matches_pattern(text, pattern)? { errors.push("missing pattern: $pattern") }
+    }
+    if expected.transcript is .Some(spec) {
+        let wanted = read_text(within(".", spec.path)?, 33554432)?
+        let actual = body(transcript(stderr, .Events), spec)?
+        let reference = body(wanted, spec)?
+        if actual != reference { errors.push("native TeX event transcript differs from pinned expected transcript") }
+        obs.transcript = .Some(TranscriptEvidence { actual, expected: reference })
+    }
+    check_files(expected, workspace, mut obs, mut errors)?
+    if c.profile == "source-format" && exit == 0 {
+        let pages = semantic_pages(stderr)
+        if expected.semantic_pages is .Some(want) && pages != want {
+            errors.push("semantic pages differ: expected ${std.json.encode(want)}, got ${std.json.encode(pages)}")
+        }
+        obs.pages = .Some(pages)
+    }
+    if c.profile == "native-pdf" && exit == 0 {
+        let .Some(spec) = expected.pdf else { fail Problem { message: "native-pdf compatibility contracts require expected PDF text" } }
+        let pdf = std.sys.Fs.read_regular_bounded(std.path.join(workspace, "result.pdf"), 134217728)?
+        let info = native_pdf(pdf)?
+        check_pdf(spec, info, mut errors)?
+        obs.pdf = .Some(info)
+    }
+}
+
+priv fn classification(c: Contract, exit: i64, stdout: str, stderr: str, workspace: str, reference: bool, mut result: Outcome)
+    needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let expected = c.expect ?? Expected { transcript: .None, semantic_pages: .None, pdf: .None, render: .None }
+    if c.purpose == "compatibility" && exit != 0 {
+        let diagnostic = stderr.ascii_lower_str()
+        for gap in ["unsupported", "not implemented", "not yet implemented", "unavailable", "source-profile pdf serialization"] {
+            if diagnostic.contains(gap) {
+                result.status = "UNSUPPORTED"
+                result.expected = .Some(false)
+                result.reason = .Some("engine reported an execution capability gap")
+                return
+            }
+        }
+        if expected.transcript.is_none() {
+            result.status = "FAIL"
+            result.reason = .Some("a compatibility contract requires successful execution or a complete intentional-diagnostic transcript")
+            return
+        }
+    }
+    let obs = Observations {}
+    if c.profile == "source-format" && exit == 0 {
+        let residual = residual_tokens(stdout)
+        let unsupported = !residual.is_empty() && c.purpose != "reject"
+        obs.residual = .Some(residual)
+        if unsupported {
+            result.observations = .Some(obs)
+            result.status = "UNSUPPORTED"
+            result.expected = .Some(c.purpose == "unsupported")
+            result.reason = .Some("source-format left unexecuted document tokens")
+            return
+        }
+    }
+    check_expected(c, expected, exit, stdout, stderr, workspace, mut obs, mut result.errors)?
+    result.observations = .Some(obs)
+    if c.purpose == "unsupported" {
+        if exit != 0 {
+            result.status = "UNSUPPORTED"
+            result.expected = .Some(result.errors.is_empty())
+            result.reason = .Some("declared compatibility gap")
+        } else {
+            result.status = "FAIL"
+            result.reason = .Some("expected unsupported feature unexpectedly appeared to succeed; add a positive semantic contract")
+        }
+    } else if c.purpose == "reject" {
+        if exit == 0 || !result.errors.is_empty() {
+            result.status = "FAIL"
+            result.reason = .Some("rejection contract failed")
+        } else { result.status = "REJECTED" }
+    } else if !result.errors.is_empty() { result.status = "FAIL" }
+    else if c.profile != "native-pdf" && expected.messages.is_empty() && expected.patterns.is_empty() &&
+        expected.files.is_empty() && expected.transcript.is_none() && (expected.semantic_pages ?? []).is_empty() {
+        fail Problem { message: "source compatibility requires semantic observations; exit zero alone is insufficient" }
+    } else if reference && c.reference.is_some() {
+        result.status = "SKIP"
+        result.reason = .Some("external TeX execution is disabled in the Blood migration")
+    } else if expected.render.is_some() {
+        result.status = "SKIP"
+        result.reason = .Some("the Blood raster oracle is unavailable")
+    } else { result.status = "PASS" }
+}

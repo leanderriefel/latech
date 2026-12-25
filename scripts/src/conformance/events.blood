@@ -1,0 +1,163 @@
+namespace latech.scripts.conformance
+
+priv fn digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() { if !std.text.is_ascii_digit(s.byte(i)) { return false } }
+    true
+}
+
+priv fn diagnostic_line(line: str) -> str {
+    let .Ok(pair) = try line.split_once(": ") else { return line.clone() }
+    let .Ok(column) = try pair.before.rsplit_once(":") else { return line.clone() }
+    let .Ok(row) = try column.before.rsplit_once(":") else { return line.clone() }
+    if digits(column.after) && digits(row.after) && !row.before.is_empty() { pair.after.clone() } else { line.clone() }
+}
+
+@derive(Copy, Eq)
+priv enum Channel { Events, Log, Terminal }
+
+priv fn transcript(stderr: str, channel: Channel) -> str {
+    let lines: Vec<str> = []
+    let active = false
+    for line in stderr.lines() {
+        let diagnostic = diagnostic_line(line)
+        if diagnostic.starts_with("error:") || diagnostic.starts_with("warning:") || diagnostic.starts_with("note:") {
+            active = false
+            let .Ok(message) = try diagnostic.split_once(": ") else { continue }
+            let .Ok(event) = try message.after.split_once(": ") else { continue }
+            let label = event.before
+            if !label.starts_with("TeX ") || message.before == "note" { continue }
+            active = match channel {
+                .Log => !label.ends_with(" (terminal)"),
+                .Terminal => !label.ends_with(" (log)"),
+                .Events => {
+                    let name = label.strip_suffix(" (log)") ?? label.clone()
+                    message.before == "warning" && (name == "TeX message" || name == "TeX write" || name == "TeX diagnostic")
+                }
+            }
+            if active { lines.push(event.after.clone()) }
+        } else if line.starts_with("Shipped source page") || line.starts_with("Initialization execution") ||
+            line.starts_with("Expanded source-format") || line.starts_with("Executed initialization") ||
+            (channel != .Events && (line.starts_with("Expanded ") || line.starts_with("Executed ") ||
+                line.starts_with("Saved native format") || line.starts_with("latech: "))) {
+            active = false
+        } else if active { lines.push(line.clone()) }
+    }
+    let result = std.text.join(lines, "\n")
+    if !lines.is_empty() && channel != .Events { result.push("\n") }
+    result
+}
+
+@derive(std.Json)
+priv struct Transcript {
+    path: str
+    channel: str = "tex-events"
+    start: Option<str>
+    end: Option<str>
+    ignore_lines: Vec<str> = []
+}
+
+priv fn body(text: str, contract: Transcript) -> Vec<str> fails { Problem } {
+    if contract.channel != "tex-events" { fail Problem { message: "transcript channel must be tex-events" } }
+    if !contract.ignore_lines.is_empty() { fail Problem { message: "transcript ignore_lines requires the regex package" } }
+    let started = contract.start.is_none()
+    let ended = contract.end.is_none()
+    let result: Vec<str> = []
+    let content = false
+    for line in text.lines() {
+        if !started {
+            if contract.start is .Some(marker) && line == marker { started = true }
+            continue
+        }
+        if contract.end is .Some(marker) && line == marker {
+            ended = true
+            break
+        }
+        if !line.trim().is_empty() { content = true }
+        result.push(line.clone())
+    }
+    if !started { fail Problem { message: "transcript start marker is missing" } }
+    if !ended { fail Problem { message: "transcript end marker is missing" } }
+    if !content { fail Problem { message: "transcript contract requires a nonempty semantic body" } }
+    result
+}
+
+priv fn trace_metadata(line: str) -> Option<str> {
+    let tokens = line.split(" ")
+    for i in 1..tokens.len() {
+        if !tokens[i].starts_with("expansion=") { continue }
+        let .Ok(span) = try tokens[i - 1].split_once("..") else { continue }
+        if digits(span.before) && digits(span.after) {
+            let at = line.find(" ${tokens[i - 1]} expansion=") ?? line.len()
+            if at < line.len() { return .Some(line[at + 1..].clone()) }
+        }
+    }
+    .None
+}
+
+priv fn residual_tokens(stdout: str) -> Vec<str> {
+    let result: Vec<str> = []
+    for line in stdout.lines() {
+        let .Some(metadata) = trace_metadata(line) else { continue }
+        if line.starts_with("Space ") { continue }
+        let token = line[0..line.len() - metadata.len() - 1]
+        if token.starts_with("Character('") && (token.ends_with("', BeginGroup)") || token.ends_with("', EndGroup)")) { continue }
+        if (token.starts_with("Control(\"") && token.ends_with("\")")) ||
+           (token.starts_with("Active('") && token.ends_with("')")) {
+            let parts = metadata.split(" ")
+            if parts.len() >= 3 && parts[2] == "paragraph_end=true" { continue }
+            if token == "Control(\"par\")" && (parts.len() < 3 || parts[2] != "paragraph_end=false") { continue }
+        }
+        result.push(line.clone())
+    }
+    result
+}
+
+@derive(std.Json, Eq, Copy)
+priv struct SemanticPage { width_sp: i64, height_sp: i64, depth_sp: i64, nodes: u64 }
+
+priv fn semantic_pages(stderr: str) -> Vec<SemanticPage> {
+    let pages: Vec<SemanticPage> = []
+    for line in stderr.lines() {
+        let .Ok(start) = try line.split_once("Shipped source page ") else { continue }
+        let p = start.after.split_whitespace()
+        if p.len() < 10 || p[2] != "wide," || p[4] != "high," || p[6] != "deep," ||
+            p[8] != "top-level" || p[9] != "nodes" || !digits(p[0].strip_suffix(":") ?? "") { continue }
+        let page: Option<SemanticPage> = try {
+            .Some(SemanticPage {
+                width_sp: std.num.parse_i64(p[1].strip_suffix("sp")?)?,
+                height_sp: std.num.parse_i64(p[3].strip_suffix("sp")?)?,
+                depth_sp: std.num.parse_i64(p[5].strip_suffix("sp")?)?,
+                nodes: std.num.parse_u64(p[7])?
+            })
+        } catch { NotFound {} | std.Malformed {} | std.Overflow {} => .None }
+        if page is .Some(value) { pages.push(value) }
+    }
+    pages
+}
+
+priv fn matches_pattern(text: str, pattern: str) -> bool fails { Problem } {
+    let result = false
+    for part in pattern.split("|") {
+        if part.is_empty() || part == ".*" { fail Problem { message: "semantic patterns must not match empty input" } }
+        let positive = part.ends_with("[1-9][0-9]*")
+        let prefix = part.strip_suffix("[1-9][0-9]*") ?? part.clone()
+        for meta in ["(", ")", "[", "]", "{", "}", "^", "$$", "\\", "+", "*", "?", "."] {
+            if prefix.contains(meta) { fail Problem { message: "pattern requires the regex package: $pattern" } }
+        }
+        if !positive { result = result || text.contains(prefix) }
+        else {
+            let at: u64 = 0
+            while at < text.len() {
+                let .Ok(found) = try text.find_from(prefix, at) else { break }
+                let next = found + prefix.len()
+                if next < text.len() && text.byte(next) >= '1' && text.byte(next) <= '9' {
+                    result = true
+                    break
+                }
+                at = found + std.text.decode_char(text, found).len
+            }
+        }
+    }
+    result
+}
