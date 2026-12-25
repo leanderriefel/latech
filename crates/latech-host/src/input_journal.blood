@@ -1,0 +1,174 @@
+namespace latech.host
+
+@derive(Copy)
+priv enum Operation { Output, Managed, ManagedPath, Text, Source, ReadStream, Binary, Bytes, Size }
+
+priv struct Request {
+    operation: Operation
+    parent: str
+    name: str
+}
+
+priv enum Answer {
+    Output(str)
+    Managed(bool)
+    ManagedPath(Option<str>)
+    Text(Option<latech.core.project.InputSource>)
+    Source(Option<latech.core.project.InputSnapshot>)
+    Binary(Option<latech.core.project.BinaryInputSource>)
+    Size(Option<latech.core.project.BinaryFileInfo>)
+}
+
+priv fn resolve_request(mut files: LocalFiles, request: Request) -> Answer
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    match request.operation {
+        .Output => .Output(files.output_path(request.parent, request.name)?)
+        .Managed => .Managed(files.managed_output(request.name)?)
+        .ManagedPath => .ManagedPath(files.managed_output_path(request.parent, request.name)?)
+        .Text => .Text(files.try_load(request.parent, request.name)?)
+        .Source => .Source(files.try_load_source(request.parent, request.name)?)
+        .ReadStream => .Source(files.try_load_read_stream(request.parent, request.name)?)
+        .Binary => .Binary(files.try_load_binary(request.parent, request.name)?)
+        .Bytes => .Binary(files.try_load_file_bytes(request.parent, request.name)?)
+        .Size => .Size(files.file_size(request.parent, request.name)?)
+    }
+}
+
+/// A scoped client for the pure core trait. The worker keeps all filesystem authority.
+@derive(Copy)
+pub struct Provider {
+    priv exchange: view Mutex<Option<latech.core.project.JobClock>>
+    priv requests: view std.sync.Channel<Request>
+    priv replies: view std.sync.Channel<Result<Answer, latech.core.project.InputError>>
+}
+
+pub fn LocalFiles.with_provider<R>(mut files: LocalFiles, run: (mut Provider) -> R from {}) -> R
+    needs { std.sys.Fs, std.tasks.Tasks } {
+    let requests = std.sync.Channel.new<Request>(1)
+    let replies = std.sync.Channel.new<Result<Answer, latech.core.project.InputError>>(1)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move replies)
+    let clock = files.clock
+    let state = Mutex.new(std.mem.replace(mut files, LocalFiles.new(".")))
+    let exchange = Mutex.new(clock)
+    let result = scope {
+        let worker = fork {
+            state.with { mut local =>
+                while (try requests.recv()).ok() is .Some(request) {
+                    let answer = try resolve_request(mut local, request)
+                    if replies.send(answer).is_err() { break }
+                }
+            }
+            replies.close()
+        }
+        let client = Provider { requests, replies, exchange }
+        let value = run(mut client)
+        requests.close()
+        replies.close()
+        std.tasks.Task.join_ok(move worker)
+        value
+    }
+    let _ = Mutex.into_inner(move exchange)
+    files = Mutex.into_inner(move state)
+    result
+}
+
+priv fn query(provider: Provider, operation: Operation, parent: str, name: str) -> Answer fails { latech.core.project.InputError } {
+    let reply: Result<Answer, latech.core.project.InputError> = provider.exchange.with { _ =>
+        let request = Request { operation, parent: parent.clone(), name: name.clone() }
+        if provider.requests.send(request).is_err() {
+            .Err(input_error("local input worker stopped"))
+        } else {
+            provider.replies.recv() ?? .Err(input_error("local input worker stopped"))
+        }
+    }
+    reply?
+}
+
+impl latech.core.project.InputProvider for Provider {
+    fn job_clock(mut files: Self) -> Option<latech.core.project.JobClock> { files.exchange.with { mut time => time } }
+
+    fn same_output_identity(mut files: Self, left: str, right: str) -> bool { same_identity(left, right) }
+
+    fn load(mut files: Self, parent: str, name: str) -> latech.core.project.InputSource fails { latech.core.project.InputError } {
+        let quoted = std.json.encode(name)
+        files.try_load(parent, name)? ?? fail input_error("input file $quoted not found relative to $parent")
+    }
+
+    fn load_binary(mut files: Self, parent: str, name: str) -> latech.core.project.BinaryInputSource fails { latech.core.project.InputError } {
+        let quoted = std.json.encode(name)
+        files.try_load_binary(parent, name)? ?? fail input_error("binary input $quoted not found relative to $parent")
+    }
+
+    fn output_path(mut files: Self, parent: str, name: str) -> str fails { latech.core.project.InputError } {
+        let .Output(answer) = query(files, .Output, parent, name)? else { fail input_error("invalid input worker reply") }
+        answer
+    }
+
+    fn managed_output(mut files: Self, name: str) -> bool fails { latech.core.project.InputError } {
+        let .Managed(answer) = query(files, .Managed, "", name)? else { fail input_error("invalid input worker reply") }
+        answer
+    }
+
+    fn managed_output_path(mut files: Self, parent: str, name: str) -> Option<str> fails { latech.core.project.InputError } {
+        let .ManagedPath(answer) = query(files, .ManagedPath, parent, name)? else { fail input_error("invalid input worker reply") }
+        answer
+    }
+
+    fn try_load(mut files: Self, parent: str, name: str) -> Option<latech.core.project.InputSource> fails { latech.core.project.InputError } {
+        let .Text(answer) = query(files, .Text, parent, name)? else { fail input_error("invalid input worker reply") }
+        answer
+    }
+
+    fn try_load_source(mut files: Self, parent: str, name: str) -> Option<latech.core.project.InputSnapshot> fails { latech.core.project.InputError } {
+        let .Source(answer) = query(files, .Source, parent, name)? else { fail input_error("invalid input worker reply") }
+        answer
+    }
+
+    fn try_load_read_stream(mut files: Self, parent: str, name: str) -> Option<latech.core.project.InputSnapshot> fails { latech.core.project.InputError } {
+        let .Source(answer) = query(files, .ReadStream, parent, name)? else { fail input_error("invalid input worker reply") }
+        answer
+    }
+
+    fn try_load_binary(mut files: Self, parent: str, name: str) -> Option<latech.core.project.BinaryInputSource> fails { latech.core.project.InputError } {
+        let .Binary(answer) = query(files, .Binary, parent, name)? else { fail input_error("invalid input worker reply") }
+        answer
+    }
+
+    fn try_load_file_bytes(mut files: Self, parent: str, name: str) -> Option<latech.core.project.BinaryInputSource> fails { latech.core.project.InputError } {
+        let .Binary(answer) = query(files, .Bytes, parent, name)? else { fail input_error("invalid input worker reply") }
+        answer
+    }
+
+    fn file_size(mut files: Self, parent: str, name: str) -> Option<latech.core.project.BinaryFileInfo> fails { latech.core.project.InputError } {
+        let .Size(answer) = query(files, .Size, parent, name)? else { fail input_error("invalid input worker reply") }
+        answer
+    }
+}
+
+priv fn replay(mut files: LocalFiles, run: (mut Provider) -> bool from {}) -> bool
+    needs { std.sys.Fs, std.tasks.Tasks } {
+    let cache = files.cache.clone()
+    let binary_cache = files.binary_cache.clone()
+    let remaining = files.remaining
+    if files.with_provider(run) { return true }
+    files.cache = cache
+    files.binary_cache = binary_cache
+    files.remaining = remaining
+    false
+}
+
+pub fn LocalFiles.matches_prefix(mut files: LocalFiles, prefix: latech.core.input_journal.PrefixInputs) -> bool
+    needs { std.sys.Fs, std.tasks.Tasks } {
+    if !files.cache.is_empty() || !files.binary_cache.is_empty() { return false }
+    replay(mut files) { mut provider => prefix.replay(mut provider) }
+}
+
+pub fn LocalFiles.matches_remaining(mut files: LocalFiles, rest: latech.core.input_journal.RemainingInputs) -> bool
+    needs { std.sys.Fs, std.tasks.Tasks } {
+    replay(mut files) { mut provider => rest.replay(mut provider) }
+}
+
+pub fn Provider.record(provider: Provider) -> latech.core.input_journal.Recording<Provider> {
+    latech.core.input_journal.InputJournal.record(Provider { requests: provider.requests, replies: provider.replies, exchange: provider.exchange })
+}

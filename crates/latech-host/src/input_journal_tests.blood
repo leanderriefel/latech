@@ -1,0 +1,65 @@
+namespace latech.host
+
+priv fn record_inputs(mut provider: Provider, main: str) -> (Option<latech.core.input_journal.PrefixInputs>, Option<latech.core.input_journal.RemainingInputs>) {
+    let inputs = provider.record()
+    assert (try inputs.try_load_source(main, "part")).ok() is .Some(.Some(_))
+    assert (try inputs.load_binary(main, "image.bin")).is_ok()
+    let prefix = inputs.journal.checkpoint()
+    assert (try inputs.try_load_source(main, "body")).ok() is .Some(.Some(_))
+    assert (try inputs.try_load_read_stream(main, "missing")).ok() is .Some(.None)
+    assert (try inputs.file_size(main, "missing")).ok() is .Some(.None)
+    (prefix, inputs.journal.remaining())
+}
+
+test "prefix commits both caches and failed replay leaves the budget and prefix intact" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-replay")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let main = tmp.join("main.tex")?
+        let image = tmp.join("image.bin")?
+        std.sys.write_text(tmp.join("part.tex")?, "part")?
+        std.sys.write_text(tmp.join("body.tex")?, "body")?
+        std.sys.Fs.write(image, [255, 0])?
+        let files = LocalFiles.for_lint(tmp.path())
+        let pair = files.with_provider { mut provider => record_inputs(mut provider, main) }
+        let .Some(prefix) = pair.0 else {
+            assert false
+            return
+        }
+        let .Some(rest) = pair.1 else {
+            assert false
+            return
+        }
+        assert !files.matches_prefix(prefix)
+        let fresh = LocalFiles.for_lint(tmp.path())
+        assert fresh.matches_prefix(prefix)
+        assert fresh.cached_binary(image) is .Some(data) && data.len() == 2
+        let remaining = fresh.remaining
+        std.sys.write_text(tmp.join("missing.tex")?, "new")?
+        assert !fresh.matches_remaining(rest)
+        assert fresh.remaining == remaining && fresh.cache.len() == 1
+        std.sys.Fs.remove(tmp.join("missing.tex")?)?
+        assert fresh.matches_remaining(rest)
+        assert fresh.remaining == remaining - 4
+        std.sys.Fs.write(image, [1])?
+        let changed = LocalFiles.for_lint(tmp.path())
+        assert !changed.matches_prefix(prefix)
+        assert changed.remaining == LINT_LIMIT && changed.cache.is_empty() && changed.binary_cache.is_empty()
+    }
+}
+
+test "host provider passes disk and overlay inputs to core lint" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-lint")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let main = tmp.join("main.tex")?
+        let part = tmp.join("part.tex")?
+        std.sys.write_text(part, r"\label{wrong}")?
+        let files = LocalFiles.for_lint(tmp.path())
+        files.overlay(part, r"\label{right}")?
+        let diagnostics = files.with_provider { mut provider =>
+            latech.core.lint.lint_with_provider(main, r"\input{part}\ref{right}", mut provider)
+        }
+        assert diagnostics.is_empty()
+    }
+}
