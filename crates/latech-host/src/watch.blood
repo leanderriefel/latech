@@ -1,0 +1,69 @@
+namespace latech.host
+
+@derive(Copy, Eq, Show)
+pub enum Presence { Present, Missing, NotADirectory }
+
+pub struct Watched { pub paths: Map<str, Presence> = [] }
+
+priv const MAX_PATHS: u64 = 65_536
+
+pub fn LocalFiles.start_watching(mut files: LocalFiles) {
+    files.watch = .Some(Watched {})
+}
+
+pub fn LocalFiles.finish_watching(mut files: LocalFiles) -> Option<Watched> {
+    std.mem.take(mut files.watch)
+}
+
+pub fn LocalFiles.join_watched(mut files: LocalFiles, other: Option<Watched>) {
+    if files.watch.is_none() { return }
+    let .Some(record) = other else {
+        files.watch = .None
+        return
+    }
+    record.paths.for_each { path, presence => note(mut files.watch, path, presence) }
+}
+
+priv fn note(mut watch: Option<Watched>, path: str, now: Presence) {
+    let .Some(record) = std.mem.take(mut watch) else { return }
+    if record.paths.lookup(path) is .Some(before) {
+        if before != now { return }
+    } else {
+        if record.paths.len() >= MAX_PATHS { return }
+        record.paths.insert(path.clone(), now)
+    }
+    watch = .Some(record)
+}
+
+priv fn record_error(mut watch: Option<Watched>, path: str, kind: std.sys.IoKind) {
+    match kind {
+        .NotFound => note(mut watch, path, .Missing)
+        .NotDir => note(mut watch, path, .NotADirectory)
+        _ => watch = .None
+    }
+}
+
+priv fn inspect(mut watch: Option<Watched>, path: str, local: bool) -> Option<std.sys.Stat>
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let meta = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind, .. } => {
+            record_error(mut watch, path, kind)
+            if missing(kind, path) || (local && kind is .NotDir) { return .None }
+            fail input_error("cannot inspect $path: $kind")
+        }
+    }
+    note(mut watch, path, .Present)
+    .Some(meta)
+}
+
+priv fn read_bounded(mut watch: Option<Watched>, path: str, limit: u64) -> Vec<u8>
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, limit) catch {
+        std.sys.IoError { kind, .. } => {
+            record_error(mut watch, path, kind)
+            fail input_error("cannot read $path: $kind")
+        }
+    }
+    note(mut watch, path, .Present)
+    std.bytes.Bytes.into_vec(move bytes)
+}

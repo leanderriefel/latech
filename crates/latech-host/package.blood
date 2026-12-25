@@ -1,4 +1,10 @@
 Package {
     name: "latech-host"
     version: "0.1.0"
+    caps: []
+    test_caps: [.Fs, .Env, .Scheduler]
+    deps: [
+        Dep { name: "latech-core" },
+        Dep { name: "latech-pdf" },
+    ]
 }

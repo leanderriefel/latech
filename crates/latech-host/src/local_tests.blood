@@ -1,0 +1,141 @@
+namespace latech.host
+
+test "parent directory shadows roots, overlays shadow cached bytes and streams preserve raw input" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-host")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let main = tmp.join("chapter/main.tex")?
+        let part = tmp.join("chapter/part")?
+        std.sys.Fs.make_dir_all(tmp.join("chapter")?)?
+        std.sys.write_text(tmp.join("part.tex")?, "root")?
+        std.sys.write_text(part, "child")?
+        let files = LocalFiles.new(tmp.path())
+        assert files.load(main, "part")?.text == "child"
+        assert files.load_binary(main, "part")?.data.view_of().eq("child")
+        files.overlay(part, "overlay")?
+        assert files.load(main, "part")?.text == "overlay"
+        assert files.load_binary(main, "part")?.data.view_of().eq("overlay")
+        assert files.file_size(main, "part")? is .Some(info) && info.byte_len == 7
+        assert files.for_root_with_overlays(tmp.path()).is_overlay(part)
+        let bytes: Vec<u8> = [255, 0, 7]
+        std.sys.Fs.write(tmp.join("raw.tex")?, bytes)?
+        assert files.try_load_source(main, "raw")? is .Some(raw) && raw.text.as_bytes().eq(bytes)
+        assert (try files.try_load(main, "raw")).is_err()
+        std.sys.write_text(tmp.join("image.png.tex")?, "wrong")?
+        std.sys.Fs.write(tmp.join("image.png")?, bytes)?
+        assert files.try_load_read_stream(main, "image.png")? is .Some(raw) && raw.text.as_bytes().eq(bytes)
+        assert files.try_load(main, "missing")?.is_none()
+    }
+}
+
+test "managed output resolves new leaf through symlinked parent and rejects final links" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-host")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let main = tmp.join("main.tex")?
+        let dir = tmp.join("dir")?
+        let out = tmp.join("dir/main.aux")?
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.symlink(dir, tmp.join("alias")?)?
+        let files = LocalFiles.new(tmp.path())
+        files.manage_output(tmp.join("alias/main.aux")?)?
+        assert files.managed_output(out)?
+        assert files.managed_output_path(main, "dir/main.aux")? is .Some(name) && name == out
+        files.overlay(out, "staged")?
+        assert files.load(main, "alias/main.aux")?.text == "staged"
+        std.sys.Fs.symlink(out, tmp.join("danger")?)?
+        assert (try files.output_path(main, "danger")).is_err()
+        assert (try files.manage_output(tmp.join("danger")?)).is_err()
+        assert (try files.output_path(main, "")).is_err()
+        assert (try files.output_path(main, "a\0b")).is_err()
+    }
+}
+
+test "private previous streams are replaceable only inside a PDF-only pass" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-host")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let files = LocalFiles.new(tmp.path())
+        let out = tmp.join("part.toc")?
+        let generated = latech.core.source.GeneratedFile { path: out.clone(), text: "chapter", origin: latech.core.source.SourceMap.new().main_origin() }
+        let pass = files.for_pass([generated.clone()])?
+        assert !pass.managed_output(out)?
+        files.keep_intermediates_in_memory()
+        let next = files.for_pass([generated.clone()])?
+        assert next.managed_output(out)?
+        assert next.managed_output(tmp.join("part.aux")?)?
+        assert next.managed_output_path(tmp.join("job.tex")?, "part.toc")?.is_none()
+        files.overlay(out, "from caller")?
+        let private_pass = files.for_pass([generated])?
+        assert !private_pass.managed_output(out)?
+    }
+}
+
+test "watch merges observations and fails closed on contradictions" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-host")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let main = tmp.join("main.tex")?
+        let path = tmp.join("file")?
+        let files = LocalFiles.new(tmp.path())
+        assert files.finish_watching().is_none()
+        files.start_watching()
+        assert files.file_size(main, "file")?.is_none()
+        let seen = files.finish_watching()
+        assert seen is .Some(record) && record.paths.lookup(path) is .Some(.Missing)
+        std.sys.write_text(path, "new")?
+        files.start_watching()
+        assert files.load(main, "file")?.text == "new"
+        assert (try files.file_size(main, "file/child")).is_err()
+        let found = files.finish_watching()
+        let child = tmp.join("file/child")?
+        assert found is .Some(record) && record.paths.lookup(child) is .Some(.NotADirectory)
+        files.start_watching()
+        files.join_watched(seen)
+        files.join_watched(found)
+        assert files.finish_watching().is_none()
+    }
+}
+
+test "lint containment and charged bytes, source and binary read limits" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-host")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.join("root")?
+        std.sys.Fs.make_dir_all(dir)?
+        let main = tmp.join("root/main.tex")?
+        let path = tmp.join("root/part.tex")?
+        std.sys.write_text(path, "data")?
+        std.sys.write_text(tmp.join("outside.tex")?, "secret")?
+        std.sys.Fs.symlink(tmp.join("outside.tex")?, tmp.join("root/exit.tex")?)?
+        let files = LocalFiles.for_lint(dir)
+        assert (try files.load(main, "exit")).is_err()
+        files.remaining = 4
+        assert files.load(main, "part")?.text == "data"
+        assert files.load(main, "part")?.text == "data" && files.remaining == 0
+        std.sys.write_text(tmp.join("root/next.tex")?, "1")?
+        assert (try files.load(main, "next")).is_err()
+        let fd = std.sys.Fs.open(path, .WriteOnly)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.truncate(fd, MAX_BINARY_INPUT_BYTES + 1)?
+        let fresh = LocalFiles.new(dir)
+        assert (try fresh.load(main, "part")).is_err()
+        assert (try fresh.load_binary(main, "part.tex")).is_err()
+        assert fresh.file_size(main, "part.tex")? is .Some(info) && info.byte_len == MAX_BINARY_INPUT_BYTES + 1
+    }
+}
+
+test "null device probes preserve the host-specific identity" {
+    assert null_device_for("C:\\foo\\NuL:", true)
+    assert !null_device_for("\\\\?\\NUL", true)
+    assert !null_device_for("NUL.txt", true)
+    assert reserved_device("lpt³.log") && reserved_device("aux.txt") && !reserved_device("normal")
+    provide { std.sys.Host } {
+        let files = LocalFiles.new(".")
+        let name = if std.os.target() is .Windows { "NUL" } else { "/dev/null" }
+        assert files.load("main.tex", name)?.text == ""
+        assert files.load_binary("main.tex", name)?.path.starts_with("latech:device/")
+        assert files.file_size("main.tex", name)? is .Some(info) && info.byte_len == 0
+        assert (try files.output_path("main.tex", name)).is_err()
+    }
+}

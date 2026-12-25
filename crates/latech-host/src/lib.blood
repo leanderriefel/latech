@@ -1,1 +1,391 @@
 namespace latech.host
+
+pub const MAX_BINARY_INPUT_BYTES: u64 = 16 * 1024 * 1024
+priv const LINT_LIMIT: u64 = 8 * 1024 * 1024
+
+priv fn input_error(message: str) -> latech.core.project.InputError {
+    latech.core.project.InputError { message: message.clone() }
+}
+
+priv fn missing(kind: std.sys.IoKind, path: str) -> bool {
+    if kind is .NotFound { return true }
+    if std.os.target() is .Windows && kind is .Other { code } {
+        return code == 123 || (code == 1 && path.replace("\\", "/").eq_ignore_ascii_case("//?/NUL"))
+    }
+    false
+}
+
+priv fn same_identity(left: str, right: str) -> bool {
+    if std.os.target() is .Windows { left.eq_ignore_ascii_case(right) } else { left == right }
+}
+
+priv fn under(path: str, root: str) -> bool {
+    same_identity(path, root) || std.path.is_under_in(std.path.host_flavor(), path, root)
+}
+
+priv fn directory(path: str) -> str {
+    let dir = std.path.parent_in(std.path.host_flavor(), path) ?? "."
+    if dir.is_empty() { "." } else { dir }
+}
+
+priv fn lookup_path(base: str, name: str) -> str {
+    if std.os.target() is .Windows {
+        if base.starts_with("\\\\?\\UNC\\") {
+            return std.path.join_in(.Windows, std.text.concat("\\\\", base[8..]), name)
+        }
+        if base.starts_with("\\\\?\\") && base.len() >= 7 && base.byte(5) == ':' {
+            return std.path.join_in(.Windows, base[4..].clone(), name)
+        }
+    }
+    std.path.join_in(std.path.host_flavor(), base, name)
+}
+
+priv fn null_device_for(name: str, windows: bool) -> bool {
+    if !windows { return name == "/dev/null" }
+    let path = name.replace("\\", "/")
+    if path.starts_with("//?/") { return false }
+    let leaf = std.path.file_name(path) ?? return false
+    leaf.eq_ignore_ascii_case("NUL") || leaf.eq_ignore_ascii_case("NUL:")
+}
+
+priv fn reserved_device(name: str) -> bool {
+    let dot = name.find(".") ?? name.len()
+    let stem = name[..dot].trim().ascii_upper_str()
+    if stem is "AUX" | "CON" | "NUL" | "PRN" | "CONIN$$" | "CONOUT$$" { return true }
+    (stem.starts_with("COM") || stem.starts_with("LPT")) &&
+        (stem[3..] is "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+}
+
+priv fn null_input(mut watch: Option<Watched>, name: str) -> Option<latech.core.project.BinaryInputSource>
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let windows = std.os.target() is .Windows
+    if !null_device_for(name, windows) { return .None }
+    let device = if windows { "\\\\.\\NUL" } else { "/dev/null" }
+    let data = std.sys.Fs.read(device) catch {
+        std.sys.IoError { kind, .. } => {
+            record_error(mut watch, device, kind)
+            fail input_error("cannot read null device: $kind")
+        }
+    }
+    note(mut watch, device, .Present)
+    let path = if windows { "latech:device/windows/null" } else { "latech:device/unix/null" }
+    .Some(latech.core.project.BinaryInputSource { path, data })
+}
+
+priv fn identity(path: str) -> str needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    std.path.resolve(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => {
+            let cwd = std.path.resolve(".") ?? fail input_error("cannot resolve working directory")
+            let clean = std.path.normalize_in(std.path.host_flavor(), lookup_path(cwd, path))
+            std.path.resolve(clean) ?? fail input_error("cannot resolve $path")
+        }
+        std.sys.IoError { kind, .. } => fail input_error("cannot resolve $path: $kind")
+    }
+}
+
+priv fn stream_destination(path: str) -> str needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    if path.is_empty() || path.contains("\0") { fail input_error("output filename must be nonempty and contain no NUL") }
+    if null_device_for(path, std.os.target() is .Windows) { fail input_error("output to a host null device is unsupported") }
+    let flavor = std.path.host_flavor()
+    if std.path.is_sep_in(flavor, path.byte(path.len() - 1)) { fail input_error("output path does not name a file") }
+    let name = std.path.file_name_in(flavor, path) ?? fail input_error("output path has no filename: $path")
+    if std.os.target() is .Windows && (reserved_device(name) || name.contains(":")) {
+        fail input_error("output requires an ordinary file name")
+    }
+    let resolved = lookup_path(identity(directory(path))?, name)
+    let meta = std.sys.Fs.lstat(resolved) catch {
+        std.sys.IoError { kind, .. } => {
+            if missing(kind, resolved) { return resolved }
+            fail input_error("cannot inspect output $path: $kind")
+        }
+    }
+    if meta.kind is .Symlink { fail input_error("output path is a symbolic link: $path") }
+    resolved
+}
+
+priv fn contains_path(items: Set<str>, path: str) -> bool {
+    if items.contains(path) { return true }
+    if std.os.target() is .Windows {
+        for key in items.items_view() { if same_identity(key, path) { return true } }
+    }
+    false
+}
+
+priv fn chapter_aux(root: Option<str>, path: str) -> bool {
+    root is .Some(base) && under(path, base) && std.path.extension_view_in(std.path.host_flavor(), path) is .Some("aux")
+}
+
+pub struct LocalFiles {
+    priv roots: Vec<str>
+    priv lint_root: Option<str> = .None
+    priv remaining: u64 = LINT_LIMIT
+    priv overlays: Map<str, latech.core.source.SourceText> = []
+    priv cache: Map<str, latech.core.source.SourceText> = []
+    priv binary_cache: Map<str, Vec<u8>> = []
+    priv managed: Set<str> = []
+    priv initialization: Set<str> = []
+    priv intermediate_root: Option<str> = .None
+    priv previous: Set<str> = []
+    priv watch: Option<Watched> = .None
+    priv clock: Option<latech.core.project.JobClock> = .None
+}
+
+pub fn LocalFiles.new(root: str) -> LocalFiles { LocalFiles { roots: [root.clone()] } }
+
+pub fn LocalFiles.for_lint(root: str) -> LocalFiles {
+    LocalFiles { roots: [root.clone()], lint_root: .Some(root.clone()) }
+}
+
+pub fn LocalFiles.for_root_with_overlays(files: LocalFiles, root: str) -> LocalFiles {
+    LocalFiles { roots: [root.clone()], lint_root: files.lint_root.clone(), remaining: files.remaining,
+        overlays: files.overlays.clone() }
+}
+
+pub fn LocalFiles.add_root(mut files: LocalFiles, root: str) { files.roots.push(root.clone()) }
+
+pub fn LocalFiles.keep_intermediates_in_memory(mut files: LocalFiles) {
+    files.intermediate_root = files.roots.get_cloned(0)
+}
+
+pub fn LocalFiles.set_job_clock(mut files: LocalFiles, clock: latech.core.project.JobClock) { files.clock = .Some(clock) }
+pub fn LocalFiles.job_clock(files: LocalFiles) -> Option<latech.core.project.JobClock> { files.clock }
+
+pub fn LocalFiles.manage_output(mut files: LocalFiles, path: str) needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let _ = files.managed.insert(stream_destination(path)?)
+}
+
+pub fn LocalFiles.manage_initialization_output(mut files: LocalFiles, path: str) needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let _ = files.initialization.insert(stream_destination(path)?)
+}
+
+priv fn overlay_name(files: LocalFiles, path: str) -> Option<str> {
+    if files.overlays.contains(path) { return .Some(path.clone()) }
+    if std.os.target() is .Windows {
+        for key in files.overlays.keys_view() { if same_identity(key, path) { return .Some(key.clone()) } }
+    }
+    .None
+}
+
+pub fn LocalFiles.overlay_source_text(mut files: LocalFiles, path: str, move text: latech.core.source.SourceText)
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    if text.len() > latech.core.source.MAX_SOURCE_TEXT_BYTES { fail input_error("input file exceeds 16 MiB") }
+    let resolved = identity(path)?
+    let key = overlay_name(files, resolved) ?? resolved.clone()
+    let _ = files.previous.remove(key)
+    files.overlays.insert(key, text)
+}
+
+pub fn LocalFiles.overlay(mut files: LocalFiles, path: str, text: str) needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    files.overlay_source_text(path, latech.core.source.SourceText.utf8(text))?
+}
+
+pub fn LocalFiles.is_overlay(files: LocalFiles, path: str) -> bool { files.overlays.contains(path) }
+
+pub fn LocalFiles.for_pass(files: LocalFiles, outputs: [latech.core.source.GeneratedFile]) -> LocalFiles
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let next = LocalFiles {
+        roots: files.roots.clone(), lint_root: files.lint_root.clone(), remaining: files.remaining,
+        overlays: files.overlays.clone(), managed: files.managed.clone(), initialization: files.initialization.clone(),
+        intermediate_root: files.intermediate_root.clone(), clock: files.clock
+    }
+    for file in outputs {
+        let path = identity(file.path)?
+        next.overlay(path, file.text)?
+        if files.intermediate_root is .Some(root) && under(path, root) && overlay_name(files, path).is_none() {
+            if (try std.sys.Fs.lstat(path)) is .Err(std.sys.IoError { kind: .NotFound, .. }) {
+                let _ = next.previous.insert(path)
+            }
+        }
+    }
+    next
+}
+
+pub fn LocalFiles.output_path(files: LocalFiles, root: str, requested: str) -> str
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    if requested.is_empty() || requested.contains("\0") { fail input_error("output filename must be nonempty and contain no NUL") }
+    let path = stream_destination(lookup_path(directory(root), requested))?
+    overlay_name(files, path) ?? path.clone()
+}
+
+pub fn LocalFiles.managed_output(files: LocalFiles, path: str) -> bool needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let dest = stream_destination(path)?
+    chapter_aux(files.intermediate_root, dest) || contains_path(files.managed, dest) ||
+        contains_path(files.initialization, dest) || contains_path(files.previous, dest)
+}
+
+pub fn LocalFiles.managed_output_path(files: LocalFiles, root: str, requested: str) -> Option<str>
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    if files.managed.is_empty() { return .None }
+    let path = files.output_path(root, requested)?
+    if contains_path(files.managed, path) { .Some(path) } else { .None }
+}
+
+pub fn LocalFiles.same_output_identity(_files: LocalFiles, left: str, right: str) -> bool { same_identity(left, right) }
+
+pub fn LocalFiles.cached_binary(files: LocalFiles, path: str) -> Option<Vec<u8>> { files.binary_cache.lookup(path) }
+
+priv fn search_bases(files: LocalFiles, parent: str) -> Vec<str> {
+    let bases: Vec<str> = [directory(parent)]
+    for root in files.roots { if !bases.contains(root) { bases.push(root.clone()) } }
+    bases
+}
+
+priv fn resolve_input(mut files: LocalFiles, candidate: str, local: bool) -> Option<str>
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let path = std.path.resolve(candidate) catch {
+        std.sys.IoError { kind, .. } => {
+            record_error(mut files.watch, candidate, kind)
+            if local && kind is .NotDir { return .None }
+            if kind is .NotFound && files.lint_root.is_none() { return .Some(identity(candidate)?) }
+            if missing(kind, candidate) { return .None }
+            fail input_error("cannot resolve $candidate: $kind")
+        }
+    }
+    if files.watch.is_some() && candidate != path {
+        let _ = inspect(mut files.watch, candidate, local)?
+    }
+    .Some(path)
+}
+
+priv fn text_at(mut files: LocalFiles, path: str, raw: bool) -> Option<latech.core.project.InputSnapshot>
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    if files.lint_root is .Some(root) && !under(path, root) { fail input_error("lint input outside project root") }
+    if overlay_name(files, path) is .Some(key) {
+        if files.overlays.get_view(key) is .Some(text) {
+            if !raw && !text.is_utf8() { fail input_error("cannot read $path: stream did not contain valid UTF-8") }
+            return .Some(latech.core.project.InputSnapshot { path: key, text: text.to_owned() })
+        }
+    }
+    let .Some(meta) = inspect(mut files.watch, path, false)? else { return .None }
+    if !(meta.kind is .File) { fail input_error("input is not a regular file: $path") }
+    if files.cache.get_view(path) is .Some(text) {
+        if !raw && !text.is_utf8() { fail input_error("cannot read $path: stream did not contain valid UTF-8") }
+        return .Some(latech.core.project.InputSnapshot { path: path.clone(), text: text.to_owned() })
+    }
+    if meta.len > latech.core.source.MAX_SOURCE_TEXT_BYTES { fail input_error("input file exceeds 16 MiB") }
+    let lint = files.lint_root.is_some()
+    if lint && meta.len > files.remaining { fail input_error("lint input exceeds remaining source budget") }
+    let bytes = read_bounded(mut files.watch, path, if lint { files.remaining } else { latech.core.source.MAX_SOURCE_TEXT_BYTES })?
+    if (!raw || lint) && !bytes.view_of().is_valid_utf8() { fail input_error("cannot read $path: stream did not contain valid UTF-8") }
+    let text = latech.core.source.SourceText.from_bytes(bytes) catch { latech.core.source.SourceError { message } => fail input_error(message) }
+    if lint { files.remaining -= bytes.len() }
+    files.cache.insert(path.clone(), text.clone())
+    .Some(latech.core.project.InputSnapshot { path: path.clone(), text })
+}
+
+priv fn lookup_source(mut files: LocalFiles, parent: str, requested: str, raw: bool, stream: bool)
+    -> Option<latech.core.project.InputSnapshot> needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    if std.os.target() is .Windows && files.lint_root.is_some() {
+        for part in requested.replace("\\", "/").split_views("/") {
+            if reserved_device(part) { fail input_error("reserved device name in lint input") }
+        }
+    }
+    if null_input(mut files.watch, requested)? is .Some(device) {
+        let text = latech.core.source.SourceText.from_bytes(device.data) catch { latech.core.source.SourceError { message } => fail input_error(message) }
+        return .Some(latech.core.project.InputSnapshot { path: device.path.clone(), text })
+    }
+    let ext = (std.path.extension_in(std.path.host_flavor(), requested) ?? "").ascii_lower_str()
+    let image = stream && (ext is "png" | "pdf" | "jpg" | "jpeg")
+    let names: Vec<str> = if image { [requested.clone()] } else { latech.core.project.tex_input_candidates(requested) }
+    for base in search_bases(files, parent) {
+        for name in names {
+            let path = resolve_input(mut files, lookup_path(base, name), false)? ?? continue
+            if text_at(mut files, path, raw)? is .Some(source) { return .Some(source) }
+        }
+    }
+    .None
+}
+
+pub fn LocalFiles.try_load_source(mut files: LocalFiles, parent: str, requested: str) -> Option<latech.core.project.InputSnapshot>
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    lookup_source(mut files, parent, requested, true, false)?
+}
+
+pub fn LocalFiles.try_load_read_stream(mut files: LocalFiles, parent: str, requested: str) -> Option<latech.core.project.InputSnapshot>
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    lookup_source(mut files, parent, requested, true, true)?
+}
+
+pub fn LocalFiles.try_load(mut files: LocalFiles, parent: str, requested: str) -> Option<latech.core.project.InputSource>
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let .Some(src) = lookup_source(mut files, parent, requested, false, false)? else { return .None }
+    .Some(latech.core.project.InputSource { path: src.path.clone(), text: src.text.display_text().to_owned() })
+}
+
+pub fn LocalFiles.load(mut files: LocalFiles, parent: str, requested: str) -> latech.core.project.InputSource
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let quoted = std.json.encode(requested)
+    files.try_load(parent, requested)? ?? fail input_error("input file $quoted not found relative to $parent")
+}
+
+@derive(Copy, Eq)
+priv enum BinaryLookup { Resource, File, LocalFile, Size }
+
+priv struct BinaryMatch {
+    path: str
+    byte_len: u64
+    data: Vec<u8> = []
+}
+
+priv fn binary_at(mut files: LocalFiles, path: str, kind: BinaryLookup, limit: u64) -> Option<BinaryMatch>
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    if overlay_name(files, path) is .Some(key) {
+        if files.overlays.get_view(key) is .Some(text) {
+            if kind is .Size { return .Some(BinaryMatch { path: key, byte_len: text.len() }) }
+            if text.len() > limit { fail input_error("resource $path exceeds $limit bytes") }
+            return .Some(BinaryMatch { path: key, byte_len: text.len(), data: text.as_bytes().to_vec() })
+        }
+    }
+    let .Some(meta) = inspect(mut files.watch, path, kind is .LocalFile)? else { return .None }
+    if meta.kind is .Dir && (kind is .File | .LocalFile) { return .None }
+    if !(meta.kind is .File) { fail input_error("binary input is not a regular file: $path") }
+    if kind is .Size { return .Some(BinaryMatch { path: path.clone(), byte_len: meta.len }) }
+    if files.binary_cache.get_view(path) is .Some(data) {
+        if data.len() > limit { fail input_error("resource $path exceeds $limit bytes") }
+        return .Some(BinaryMatch { path: path.clone(), byte_len: data.len(), data: data.to_owned() })
+    }
+    if meta.len > MAX_BINARY_INPUT_BYTES { fail input_error("binary input exceeds 16 MiB") }
+    if meta.len > limit { fail input_error("resource $path exceeds $limit bytes") }
+    let data = read_bounded(mut files.watch, path, std.num.min(limit, MAX_BINARY_INPUT_BYTES))?
+    files.binary_cache.insert(path.clone(), data.clone())
+    .Some(BinaryMatch { path: path.clone(), byte_len: data.len(), data })
+}
+
+priv fn lookup_binary(mut files: LocalFiles, parent: str, requested: str, kind: BinaryLookup, limit: u64)
+    -> Option<BinaryMatch> needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    if null_input(mut files.watch, requested)? is .Some(device) {
+        return .Some(BinaryMatch { path: device.path.clone(), byte_len: device.data.len(), data: device.data.clone() })
+    }
+    for base in search_bases(files, parent) {
+        let path = resolve_input(mut files, lookup_path(base, requested), kind is .LocalFile)? ?? continue
+        if binary_at(mut files, path, kind, limit)? is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+
+priv fn source_bytes(move found: Option<BinaryMatch>) -> Option<latech.core.project.BinaryInputSource> {
+    let .Some(file) = found else { return .None }
+    .Some(latech.core.project.BinaryInputSource { path: file.path, data: file.data })
+}
+
+pub fn LocalFiles.try_load_binary(mut files: LocalFiles, parent: str, requested: str) -> Option<latech.core.project.BinaryInputSource>
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    source_bytes(lookup_binary(mut files, parent, requested, .Resource, MAX_BINARY_INPUT_BYTES)?)
+}
+
+pub fn LocalFiles.load_binary(mut files: LocalFiles, parent: str, requested: str) -> latech.core.project.BinaryInputSource
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let quoted = std.json.encode(requested)
+    files.try_load_binary(parent, requested)? ?? fail input_error("binary input $quoted not found relative to $parent")
+}
+
+pub fn LocalFiles.try_load_file_bytes(mut files: LocalFiles, parent: str, requested: str) -> Option<latech.core.project.BinaryInputSource>
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    source_bytes(lookup_binary(mut files, parent, requested, .File, MAX_BINARY_INPUT_BYTES)?)
+}
+
+pub fn LocalFiles.file_size(mut files: LocalFiles, parent: str, requested: str) -> Option<latech.core.project.BinaryFileInfo>
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let .Some(file) = lookup_binary(mut files, parent, requested, .Size, std.u64.MAX)? else { return .None }
+    .Some(latech.core.project.BinaryFileInfo { path: file.path, byte_len: file.byte_len })
+}
