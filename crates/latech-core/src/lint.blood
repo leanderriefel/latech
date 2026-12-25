@@ -1,0 +1,12 @@
+namespace latech.core.lint
+
+@derive(Copy, Eq, Show)
+pub enum Severity { Error, Warning }
+
+@derive(Eq, Show)
+pub struct Diagnostic {
+    pub span: latech.core.source.Span
+    pub severity: Severity
+    pub code: str
+    pub message: str
+}

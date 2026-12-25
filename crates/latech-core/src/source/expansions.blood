@@ -1,0 +1,176 @@
+namespace latech.core.source
+
+pub const MAX_FORMAT_TRACE_ENTRIES: u64 = 1_000_000
+pub const MAX_TRACE_BYTES: u64 = MAX_FORMAT_TRACE_ENTRIES * 56
+priv const PARENT_MASK: u32 = 0xffffff
+priv const WIDE: u32 = 255
+priv const BLOCK: u64 = 64
+priv const REUSE_BLOCK: u64 = (MAX_FORMAT_TRACE_ENTRIES + BLOCK - 1) / BLOCK
+priv const SITES: u64 = 4096
+priv const DISTANCE_MASK: u64 = 0x7fff << 31
+
+@derive(Copy, Eq)
+priv struct PackedOrigin {
+    start: u32
+    tag: u32
+}
+
+@derive(Copy)
+priv struct WideEnd {
+    id: u32
+    end: u32
+}
+
+priv fn pack_origin(origin: Origin) -> PackedOrigin fails { SourceError } {
+    let span = origin.span
+    if span.start > std.u32.MAX || span.end > std.u32.MAX {
+        fail SourceError { message: "expansion span exceeds 32 bits" }
+    }
+    if span.end < span.start { fail SourceError { message: "reversed expansion span" } }
+    let width = std.num.min((span.end - span.start).to_u32(), WIDE)
+    let parent: u32 = 0
+    if origin.expansion is .Some(id) {
+        if id >= PARENT_MASK { fail SourceError { message: "expansion provenance parent ID is too large" } }
+        parent = id + 1
+    }
+    PackedOrigin { start: span.start.to_u32(), tag: parent | (width << 24) }
+}
+
+priv fn unpack_origin(row: PackedOrigin, id: u32, ends: [WideEnd]) -> Origin {
+    let width = row.tag >> 24
+    let start = row.start.to_u64()
+    let end = start + width.to_u64()
+    if width == WIDE {
+        let lo: u64 = 0
+        let hi = ends.len()
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if ends[mid].id < id { lo = mid + 1 } else { hi = mid }
+        }
+        end = ends[lo].end.to_u64()
+    }
+    let parent = row.tag & PARENT_MASK
+    Origin { span: Span { start, end }, expansion: if parent == 0 { .None } else { .Some(parent - 1) } }
+}
+
+priv fn compact_row(index: u64, call: PackedOrigin, definition: u32) -> Option<u64> {
+    let parent = (call.tag & PARENT_MASK).to_u64()
+    if parent > index { return .None }
+    let distance = if parent == 0 { 0 } else { index - parent + 1 }
+    let width = call.tag >> 24
+    if call.start >= 1 << 25 || width >= 64 || distance >= 1 << 15 || definition >= 1 << 18 {
+        return .None
+    }
+    .Some(call.start.to_u64() | (width.to_u64() << 25) | (distance << 31) | (definition.to_u64() << 46))
+}
+
+priv fn unpack_compact(index: u64, row: u64) -> Origin {
+    let start = row & 0x1ffffff
+    let end = start + ((row >> 25) & 63)
+    let distance = (row & DISTANCE_MASK) >> 31
+    Origin {
+        span: Span { start, end }
+        expansion: if distance == 0 { .None } else { .Some((index - distance).to_u32()) }
+    }
+}
+
+@derive(Copy)
+priv struct TraceBlock {
+    full_before: u32
+    repeated_before: u32
+    full_mask: u64 = 0
+}
+
+@derive(Copy, Eq)
+priv struct Definition {
+    origin: PackedOrigin
+    name: u32
+}
+
+/// Two masks per 64 rows select compact, full or repeated calls and rank each row.
+pub struct ExpansionTraces {
+    priv compact: Vec<u64> = []
+    priv frozen: u64 = 0
+    priv full: Vec<PackedOrigin> = []
+    priv full_ids: Vec<u8> = []
+    priv blocks: Vec<TraceBlock> = []
+    priv definitions: Vec<Definition> = []
+    priv call_ends: Vec<WideEnd> = []
+    priv definition_ends: Vec<WideEnd> = []
+    priv repeated: Vec<u8> = []
+    priv masks: Vec<u64> = []
+}
+
+pub fn ExpansionTraces.new() -> ExpansionTraces { ExpansionTraces {} }
+
+pub fn ExpansionTraces.with_capacity(count: u64) -> ExpansionTraces fails { SourceError } {
+    if count > MAX_TRACE_BYTES / 8 { fail SourceError { message: "could not allocate expansion provenance" } }
+    ExpansionTraces { compact: Vec.with_capacity(count), blocks: Vec.with_capacity((count + BLOCK - 1) / BLOCK) }
+}
+
+pub fn ExpansionTraces.len(rows: ExpansionTraces) -> u64 {
+    rows.compact.len() + rows.full.len() + rows.repeated.len() / 3
+}
+
+pub fn ExpansionTraces.is_empty(rows: ExpansionTraces) -> bool { rows.len() == 0 }
+
+pub fn ExpansionTraces.freeze_format(mut rows: ExpansionTraces) { rows.frozen = rows.compact.len() }
+
+priv fn read24(bytes: [u8], index: u64) -> u32 {
+    let at = index * 3
+    bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8) | (bytes[at + 2].to_u32() << 16)
+}
+
+priv fn write24(mut bytes: Vec<u8>, value: u32) {
+    bytes.push(value.to_u8())
+    bytes.push((value >> 8).to_u8())
+    bytes.push((value >> 16).to_u8())
+}
+
+pub fn ExpansionTraces.get(rows: ExpansionTraces, index: u64) -> Option<ExpansionTrace> {
+    if index >= rows.len() { return .None }
+    let block = index / BLOCK
+    let header = rows.blocks[block]
+    let bit: u64 = 1 << (index % BLOCK)
+    let full = header.full_before.to_u64() + (header.full_mask & (bit - 1)).popcount()
+    let (call, id) = if header.full_mask & bit != 0 {
+        (unpack_origin(rows.full[full], index.to_u32(), rows.call_ends), read24(rows.full_ids, full))
+    } else {
+        let mask: u64 = if block < REUSE_BLOCK { 0 } else { rows.masks[block - REUSE_BLOCK] }
+        let repeated = header.repeated_before.to_u64() + (mask & (bit - 1)).popcount()
+        let compact = index - full - repeated
+        let row = if mask & bit == 0 {
+            rows.compact[compact]
+        } else {
+            let bits = read24(rows.repeated, repeated).to_u64()
+            let anchor = rows.compact[compact - 1 - (bits >> 12)]
+            (anchor & ~DISTANCE_MASK) | ((bits & 4095) << 31)
+        }
+        (unpack_compact(index, row), (row >> 46).to_u32())
+    }
+    let def = rows.definitions[id]
+    .Some(ExpansionTrace {
+        call
+        definition: unpack_origin(def.origin, id, rows.definition_ends)
+        name: def.name
+    })
+}
+
+pub fn ExpansionTraces.shift(mut rows: ExpansionTraces, after: u64, by: u64) {
+    if by == 0 { return }
+    for i in rows.frozen..rows.compact.len() {
+        if rows.compact[i] & 0x1ffffff >= after && rows.compact[i] & 0x1ffffff >= by { rows.compact[i] -= by }
+    }
+    for call in mut rows.full {
+        if call.start >= after && call.start >= by { call.start -= by.to_u32() }
+    }
+    for def in mut rows.definitions {
+        if def.origin.start >= after && def.origin.start >= by { def.origin.start -= by.to_u32() }
+    }
+    for item in mut rows.call_ends {
+        if item.end >= after && item.end >= by { item.end -= by.to_u32() }
+    }
+    for item in mut rows.definition_ends {
+        if item.end >= after && item.end >= by { item.end -= by.to_u32() }
+    }
+}

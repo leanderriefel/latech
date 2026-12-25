@@ -1,0 +1,21 @@
+namespace latech.core.source
+
+/// Stable IDs include private frozen controls. Cloning keeps every existing ID.
+pub struct ControlNames {
+    priv names: Vec<str> = []
+}
+
+pub fn ControlNames.new() -> ControlNames { ControlNames {} }
+pub fn ControlNames.len(names: ControlNames) -> u64 { names.names.len() }
+pub fn ControlNames.is_empty(names: ControlNames) -> bool { names.names.is_empty() }
+pub fn ControlNames.get(names: ControlNames, id: u64) -> Option<view str> { names.names.get_view(id) }
+pub fn ControlNames.iter(names: ControlNames) -> [str] { names.names.view_of() }
+pub fn ControlNames.push(mut names: ControlNames, name: str) { names.names.push(name.clone()) }
+
+pub fn ControlNames.starts_with(names: ControlNames, prefix: ControlNames) -> bool {
+    if prefix.len() > names.len() { return false }
+    for i in 0..prefix.len() {
+        if names.names[i] != prefix.names[i] { return false }
+    }
+    true
+}

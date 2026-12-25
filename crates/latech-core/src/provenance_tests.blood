@@ -1,0 +1,152 @@
+namespace latech.core.source
+
+priv fn at(start: u64, end: u64) -> Origin { Origin { span: Span { start, end } } }
+
+test "control name IDs stay stable in divergent snapshots" {
+    let names = ControlNames.new()
+    for i in 0..259 { names.push("name$i") }
+    let fork = names.clone()
+    fork.push("fork")
+    assert fork.starts_with(names)
+    names.push("base")
+    assert !fork.starts_with(names)
+    assert fork.get(259) is .Some(name) && name == "fork"
+    assert names.get(260).is_none()
+    assert names.iter()[258] == "name258"
+}
+
+test "packed expansion budget is atomic on both a new and an interned definition" {
+    let rows = ExpansionTraces.new()
+    let lookup = DefinitionIndex.new()
+    let trace = ExpansionTrace { call: at(0, 1), definition: at(0, 1), name: 7 }
+    let result = try rows.push(trace, mut lookup, 43)
+    assert result is .Err(e) && e.message == "expansion provenance storage limit exceeded (43 bytes)"
+    assert rows.is_empty()
+    assert rows.push(trace, mut lookup, 44)? == 0
+    assert (try rows.push(trace, mut lookup, 51)).is_err()
+    assert rows.len() == 1 && rows.get(0) == .Some(trace)
+    assert rows.push(trace, mut lookup, 52)? == 1
+    assert rows.get(2).is_none()
+}
+
+test "packed provenance rejects illegal spans and parent IDs" {
+    let rows = ExpansionTraces.new()
+    let lookup = DefinitionIndex.new()
+    let trace = ExpansionTrace { call: at(2, 1), definition: at(0, 1), name: 7 }
+    assert (try rows.push(trace, mut lookup, MAX_TRACE_BYTES)) is .Err(a) && a.message == "reversed expansion span"
+    trace.call = at(1, 0x100000000)
+    assert (try rows.push(trace, mut lookup, MAX_TRACE_BYTES)) is .Err(b) && b.message == "expansion span exceeds 32 bits"
+    trace.call = at(1, 2)
+    trace.call.expansion = .Some(0xffffff)
+    assert (try rows.push(trace, mut lookup, MAX_TRACE_BYTES)) is .Err(c) && c.message == "expansion provenance parent ID is too large"
+    assert rows.len() == 0
+}
+
+test "full and compact expansion rows preserve wide definitions across blocks and shifts" {
+    let rows = ExpansionTraces.with_capacity(128)?
+    let lookup = DefinitionIndex.new()
+    let expected: Vec<ExpansionTrace> = []
+    for i in 0..260 {
+        let start = if i % 4 == 0 { 0x2000000 + i } else { 2000 + i }
+        let call = at(start, start + (if i % 2 == 0 { 301 } else { 7 }))
+        if i > 0 { call.expansion = .Some((i - 1).to_u32()) }
+        let trace = ExpansionTrace { call, definition: at(20, 300 + i % 2), name: (i % 3).to_u32() }
+        assert rows.push(trace, mut lookup, MAX_TRACE_BYTES)? == i
+        expected.push(trace)
+    }
+    for i in 0..expected.len() { assert rows.get(i) == .Some(expected[i]) }
+    rows.shift(500, 1400)
+    for i in 0..expected.len() {
+        let trace = expected[i]
+        trace.call.span.start -= 1400
+        trace.call.span.end -= 1400
+        assert rows.get(i) == .Some(trace)
+    }
+}
+
+test "source lookup separates physical bytes, Unicode display, gaps and EOF" {
+    let map = SourceMap.new()
+    let main = at(0, 3)
+    let secondary = at(5, 9)
+    map.main_reserve = 1
+    assert map.push_source("a.tex", SourceText.utf8("aé"), main.span, .None) == 0
+    assert map.next_base() == 5
+    let bytes: Vec<u8> = b"\xffx\xc3\xa9"
+    assert map.push_source("b.tex", SourceText.from_bytes(bytes)?, secondary.span, .Some(main)) == 1
+    assert map.source_bytes(at(2, 3).span) is .Some(part) && part[0] == 0xa9
+    assert map.source_slice(at(2, 3).span).is_none()
+    assert map.source_slice(at(7, 9).span) == .Some("é")
+    assert map.source_slice(at(5, 6).span).is_none()
+    assert map.locate_display(at(5, 6).span) is .Some(hit) && hit.1 == at(0, 4).span && hit.0.path == "b.tex"
+    assert map.locate_display(at(8, 8).span) is .Some(raw) && raw.1 == at(5, 7).span
+    assert map.locate_display(at(2, 2).span) is .Some(utf8) && utf8.1 == at(1, 3).span
+    assert map.locate(at(4, 4).span).is_none()
+    assert map.locate(at(2, 5).span).is_none()
+    assert map.locate(at(9, 8).span).is_none()
+    assert map.locate(at(9, 9).span) is .Some(eof) && eof.1 == at(4, 4).span
+    assert map.source_text(1) is .Some(raw_text) && raw_text.as_bytes().eq(bytes)
+}
+
+test "macro expansion and scantokens diagnostics point to outer call and bound notes" {
+    let map = SourceMap.new()
+    let lookup = DefinitionIndex.new()
+    let root = at(0, 4)
+    let pseudo = at(5, 9)
+    let _ = map.push_source("main", SourceText.utf8("call"), root.span, .None)
+    map.pseudo_sources.push(map.push_source("scan", SourceText.utf8("walk"), pseudo.span, .Some(root)))
+    map.names.push("walk")
+    let call = pseudo
+    for _ in 0..4 {
+        let trace = ExpansionTrace { call, definition: root, name: 0 }
+        call.expansion = .Some(map.expansions.push(trace, mut lookup, MAX_TRACE_BYTES)?)
+    }
+    let error = map.error(call, "stop")
+    assert error.span == root.span && error.notes.len() == 10
+    assert error.notes[2].message == "while expanding macro \"walk\""
+    assert error.notes[9].message == r"while scanning input produced by \scantokens"
+    for _ in 0..40 {
+        let trace = ExpansionTrace { call, definition: root, name: 0 }
+        call.expansion = .Some(map.expansions.push(trace, mut lookup, MAX_TRACE_BYTES)?)
+    }
+    let bounded = map.error(call, "stop")
+    assert bounded.span == root.span && bounded.notes.len() == 33
+}
+
+test "reserve release relocates included files, generated inputs, diagnostics and trace notes" {
+    let map = SourceMap.new()
+    let _ = map.push_source("main", SourceText.utf8("abc"), at(0, 3).span, .None)
+    map.main_reserve = 100
+    let first = at(104, 109)
+    let _ = map.push_source("second", SourceText.utf8("hello"), first.span, .Some(map.main_origin()))
+    map.generated_files.push(GeneratedFile { path: "aux", text: "value", origin: first })
+    assert map.snapshot_generated_file(0, first) == "value"
+    assert map.replace_main(SourceText.utf8("abcd")).is_some()
+    assert map.main_reserve == 99
+    map.warnings.push(CompileError { span: first.span, message: "one", notes: [TraceNote { span: first.span, message: "origin" }] })
+    map.push_log_message(CompileError { span: first.span, message: "two" })
+    map.recovered_errors.push(RecoveredTexError { after_notices: 2, diagnostic: CompileError { span: first.span, message: "three" } })
+    map.warnings.push(CompileError { span: first.span, message: "four" })
+    let shift = map.release_reserve()
+    assert shift.by == 99 && map.release_reserve().by == 0
+    assert map.sources[1].span == at(5, 10).span
+    assert map.sources[2].included_from == .Some(at(5, 10))
+    assert map.source_slice(at(11, 16).span) == .Some("value")
+    let messages = map.execution_diagnostics()
+    assert messages.len() == 4 && messages[1].1.message == "two"
+    assert messages[2].0 == .Error && messages[2].1.message == "three"
+    assert messages[0].1.notes[0].span == at(5, 10).span
+    for item in messages { assert item.1.span == at(5, 10).span }
+}
+
+test "metadata and checksum replacement never grants write access to ordinary byte inputs" {
+    let map = SourceMap.new()
+    map.metadata_sources.push(8)
+    map.manage_binary_query(8)
+    assert map.is_managed_binary_source(8)
+    map.mark_checksum_source(8)
+    assert map.is_binary_query(8) && !map.is_managed_binary_source(8)
+    map.manage_binary_query(8)
+    assert map.is_managed_binary_source(8)
+    map.protect_binary_source(8)
+    assert !map.is_binary_query(8) && !map.is_managed_binary_source(8)
+}

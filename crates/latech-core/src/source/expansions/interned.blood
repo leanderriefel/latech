@@ -1,0 +1,141 @@
+namespace latech.core.source
+
+pub struct DefinitionIndex {
+    priv slots: Vec<u32> = []
+    priv sites: Vec<u32> = []
+}
+
+pub fn DefinitionIndex.new() -> DefinitionIndex { DefinitionIndex {} }
+
+priv fn slots_for(count: u64) -> u64 {
+    if count == 0 { return 0 }
+    let size: u64 = 2
+    while size * 3 < count * 4 { size *= 2 }
+    size
+}
+
+pub fn ExpansionTraces.decode_budget(count: u64) -> u64 {
+    if count == 0 { return 0 }
+    if count > MAX_TRACE_BYTES / 39 { return MAX_TRACE_BYTES }
+    std.num.min(MAX_TRACE_BYTES, count * 39 + ((count + 63) / 64) * 16 + slots_for(count) * 4 + 40)
+}
+
+@overflow(wrap)
+priv fn definition_hash(origin: Origin, name: u32) -> u64 {
+    let h = origin.span.start ^ (origin.span.end << 32)
+    h ^= name.to_u64() * 0x9e3779b97f4a7c15
+    h ^= (origin.expansion ?? std.u32.MAX).to_u64() * 0xbf58476d1ce4e5b9
+    h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9
+    h = (h ^ (h >> 27)) * 0x94d049bb133111eb
+    h ^ (h >> 31)
+}
+
+priv fn definition_slot(rows: ExpansionTraces, slots: [u32], origin: Origin, name: u32) -> u64 {
+    let mask = slots.len() - 1
+    let at = definition_hash(origin, name) & mask
+    while slots[at] != 0 {
+        let id = slots[at] - 1
+        let def = rows.definitions[id]
+        if def.name == name && unpack_origin(def.origin, id, rows.definition_ends) == origin { break }
+        at = (at + 1) & mask
+    }
+    at
+}
+
+priv fn rebuild_index(rows: ExpansionTraces, mut lookup: DefinitionIndex, size: u64) {
+    lookup.slots = Vec.filled(size, 0)
+    for i in 0..rows.definitions.len() {
+        let def = rows.definitions[i]
+        let origin = unpack_origin(def.origin, i.to_u32(), rows.definition_ends)
+        let at = definition_slot(rows, lookup.slots, origin, def.name)
+        lookup.slots[at] = i.to_u32() + 1
+    }
+}
+
+@overflow(wrap)
+priv fn site_slot(call: PackedOrigin, name: u32) -> u64 {
+    let hash = (call.start ^ name.rotate_left(11)) * 0x9e3779b1
+    (hash >> 20).to_u64()
+}
+
+priv fn repeat_bits(rows: ExpansionTraces, lookup: DefinitionIndex, site: u64, row: u64) -> Option<u32> {
+    let anchor = lookup.sites.get_cloned(site)?.to_u64()
+    if anchor <= rows.frozen || anchor > rows.compact.len() { return .None }
+    let back = rows.compact.len() - anchor
+    let parent = (row & DISTANCE_MASK) >> 31
+    if back > 4095 || parent > 4095 || (rows.compact[anchor - 1] ^ row) & ~DISTANCE_MASK != 0 {
+        return .None
+    }
+    .Some(((back << 12) | parent).to_u32())
+}
+
+priv fn limit_error(budget: u64) -> SourceError {
+    SourceError { message: "expansion provenance storage limit exceeded ($budget bytes)" }
+}
+
+pub fn ExpansionTraces.push(mut rows: ExpansionTraces, trace: ExpansionTrace, mut lookup: DefinitionIndex, budget: u64) -> u32 fails { SourceError } {
+    let call = pack_origin(trace.call)?
+    let origin = pack_origin(trace.definition)?
+    let index = rows.len()
+    if index >= PARENT_MASK { fail limit_error(budget) }
+    if lookup.slots.is_empty() && !rows.definitions.is_empty() {
+        rebuild_index(rows, mut lookup, slots_for(rows.definitions.len()))
+    }
+    let slot: u64 = if lookup.slots.is_empty() { 0 } else {
+        definition_slot(rows, lookup.slots, trace.definition, trace.name)
+    }
+    let stored = lookup.slots.get_cloned(slot) ?? 0
+    let id = if stored == 0 { rows.definitions.len().to_u32() } else { stored - 1 }
+    let compact = compact_row(index, call, id)
+    let site = site_slot(call, trace.name)
+    let repeated: Option<u32> = if compact is .Some(row) { repeat_bits(rows, lookup, site, row) } else { .None }
+    let blocks = index / BLOCK + 1
+    let definitions = rows.definitions.len() + (if stored == 0 { 1 } else { 0 })
+    let slots = slots_for(definitions)
+    let bytes = rows.compact.len() * 8 + rows.full.len() * 11 + rows.repeated.len()
+        + blocks * 16 + definitions * 12 + (rows.call_ends.len() + rows.definition_ends.len()) * 8
+        + slots * 4
+    bytes += if repeated.is_some() { 3 } else if compact.is_some() { 8 } else { 11 }
+    if call.tag >> 24 == WIDE { bytes += 8 }
+    if stored == 0 && origin.tag >> 24 == WIDE { bytes += 8 }
+    if blocks > REUSE_BLOCK { bytes += (blocks - REUSE_BLOCK) * 8 + SITES * 4 }
+    if bytes > budget { fail limit_error(budget) }
+
+    if stored == 0 {
+        let vacant = slot
+        if slots > lookup.slots.len() {
+            rebuild_index(rows, mut lookup, slots)
+            vacant = definition_slot(rows, lookup.slots, trace.definition, trace.name)
+        }
+        lookup.slots[vacant] = id + 1
+        rows.definitions.push(Definition { origin, name: trace.name })
+        if origin.tag >> 24 == WIDE {
+            rows.definition_ends.push(WideEnd { id, end: trace.definition.span.end.to_u32() })
+        }
+    }
+    if index % BLOCK == 0 {
+        rows.blocks.push(TraceBlock {
+            full_before: rows.full.len().to_u32()
+            repeated_before: (rows.repeated.len() / 3).to_u32()
+        })
+        if blocks > REUSE_BLOCK {
+            if lookup.sites.is_empty() { lookup.sites = Vec.filled(SITES, 0) }
+            rows.masks.push(0)
+        }
+    }
+    if repeated is .Some(bits) {
+        rows.masks[blocks - REUSE_BLOCK - 1] |= 1 << (index % BLOCK)
+        write24(mut rows.repeated, bits)
+    } else if compact is .Some(row) {
+        rows.compact.push(row)
+        if !lookup.sites.is_empty() { lookup.sites[site] = rows.compact.len().to_u32() }
+    } else {
+        if call.tag >> 24 == WIDE {
+            rows.call_ends.push(WideEnd { id: index.to_u32(), end: trace.call.span.end.to_u32() })
+        }
+        rows.blocks[blocks - 1].full_mask |= 1 << (index % BLOCK)
+        rows.full.push(call)
+        write24(mut rows.full_ids, id)
+    }
+    index.to_u32()
+}
