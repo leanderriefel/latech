@@ -1,0 +1,89 @@
+namespace latech.lsp.wire
+
+priv fn encoded(move msg: Message) -> str fails { EncodeError, std.Malformed } {
+    let bytes = encode(move msg, latech.json.OutputLimit {})?
+    bytes.to_str()?
+}
+
+test "requests retain signed or string ids and omit absent params" {
+    let request = decode(r#"{"method":"initialize","jsonrpc":"2.0","id":-2147483648,"extension":42}"#, DecodeOptions {})?
+    assert request is .Request(r) && r.id == .Number(std.i32.MIN) && r.params.is_null()
+    assert encoded(move request)? == r#"{"id":-2147483648,"jsonrpc":"2.0","method":"initialize"}"#
+    let notification = decode(r#"{"jsonrpc":"2.0","method":"x","params":null}"#, DecodeOptions { allow_null_params: true })?
+    assert encoded(move notification)? == r#"{"jsonrpc":"2.0","method":"x"}"#
+    let duplicate = decode(r#"{"jsonrpc":"2.0","method":"x","id":1,"\u0069d":"1","params":[-0,1e2]}"#, DecodeOptions {})?
+    assert duplicate is .Request(r) && r.id == .String("1")
+    assert encoded(move duplicate)? == r#"{"id":"1","jsonrpc":"2.0","method":"x","params":[-0,1e2]}"#
+}
+
+test "invalid request id lexemes are never rounded" {
+    for id in ["null", "true", "[]", "{}", "0.0", "0e1", "2147483648", "-2147483649"] {
+        let input = "{\"jsonrpc\":\"2.0\",\"method\":\"x\",\"id\":$id}"
+        assert (try decode(input, DecodeOptions {})) is .Err(e) && e.kind is .Id && e.id.is_none() && e.respond
+    }
+    let input = r#"{"jsonrpc":"2.0","method":"é","id":"😀"}"#
+    assert (try decode(input, DecodeOptions { max_id_bytes: 3 })) is .Err(e) && e.kind is .Id && e.id.is_none()
+    assert (try decode(input, DecodeOptions { max_method_bytes: 1 })) is .Err(e) && e.kind is .Method && e.id == .Some(.String("😀"))
+    assert (try decode(input, DecodeOptions { max_method_bytes: 2, max_id_bytes: 4 })).is_ok()
+}
+
+test "invalid requests recover ids and avoid notification or response loops" {
+    let cases: Vec<(str, ProtocolErrorKind, bool)> = [
+        (r#"{"id":1,"method":"x"}"#, .Version, true),
+        (r#"{"jsonrpc":"2.0","id":1,"method":3}"#, .Method, true),
+        (r#"{"jsonrpc":"2.0","id":1,"method":"x","params":true}"#, .Params, true),
+        (r#"{"jsonrpc":"2.0","id":1,"method":"x","result":false}"#, .Envelope, true),
+        (r#"{"jsonrpc":"2.0","id":1}"#, .Response, true),
+        (r#"{"jsonrpc":"2.0","id":1,"result":0,"error":null}"#, .Response, false),
+        (r#"{"jsonrpc":"2.0","id":1,"params":[],"error":{}}"#, .Envelope, false),
+        (r#"{"id":1,"result":0}"#, .Version, false),
+        (r#"{"jsonrpc":"2.0","id":1,"error":null}"#, .ErrorObject, false),
+        (r#"{"jsonrpc":"2.0","id":1,"error":{"code":1.0,"message":"oops"}}"#, .ErrorObject, false),
+        (r#"{"jsonrpc":"2.0","id":1,"error":{"code":1}}"#, .ErrorObject, false),
+    ]
+    for item in cases {
+        let result = try decode(item.0, DecodeOptions {})
+        assert result is .Err(e) && e.kind == item.1 && e.id == .Some(.Number(1)) && e.respond == item.2
+    }
+    for input in [r#"{"jsonrpc":"2.0","method":"x","params":null}"#, r#"{"jsonrpc":"2.0","method":"x","params":1}"#] {
+        assert (try decode(input, DecodeOptions {})) is .Err(e) && e.kind is .Params && !e.respond
+    }
+    for input in [r#"{"jsonrpc":"2.0","result":0}"#, r#"{"jsonrpc":"2.0","id":null,"result":0}"#] {
+        assert (try decode(input, DecodeOptions {})) is .Err(e) && e.kind is .Id && !e.respond
+    }
+    for input in ["[]", "null", "0"] {
+        assert (try decode(input, DecodeOptions {})) is .Err(e) && e.kind is .Envelope && e.respond
+    }
+}
+
+test "JSON parse errors and quota errors produce different wire codes" {
+    let result = try decode("{", DecodeOptions {})
+    let .Err(error) = move result else { fail NotFound {} }
+    let .Some(reply) = ProtocolError.into_response(move error) else { fail NotFound {} }
+    assert encoded(.Response(reply))? == r#"{"error":{"code":-32700,"message":"invalid LSP JSON-RPC message: Json(JsonError { kind: UnexpectedEnd, offset: 1 })"},"id":null,"jsonrpc":"2.0"}"#
+    let limited = try decode("{}", DecodeOptions { json: latech.json.Limits { max_nodes: 0 } })
+    let .Err(limit) = move limited else { fail NotFound {} }
+    assert ProtocolError.into_response(move limit) is .Some(r) && r.result is .Err(e) && e.code == -32600
+    let no_memory = ProtocolError { kind: .Json(latech.json.JsonError { kind: .AllocationFailed }) }
+    assert ProtocolError.into_response(move no_memory) is .Some(r) && r.result is .Err(e) && e.code == -32603
+    assert ProtocolError.into_response(ProtocolError { kind: .Id, respond: false }).is_none()
+}
+
+test "response outcomes round trip including explicit null error data" {
+    for input in [
+        r#"{"id":"abc","jsonrpc":"2.0","result":null}"#,
+        r#"{"id":0,"jsonrpc":"2.0","result":{"items":[{},true,42]}}"#,
+        r#"{"error":{"code":-32600,"data":null,"message":"oops"},"id":null,"jsonrpc":"2.0"}"#,
+        r#"{"error":{"code":42,"message":"oops"},"id":1,"jsonrpc":"2.0"}"#,
+    ] {
+        let msg = decode(input, DecodeOptions {})?
+        assert msg is .Response(_)
+        assert encoded(move msg)? == input
+    }
+    let bad = Response { id: .None, result: .Ok(.Null) }
+    assert (try encode(.Response(bad), latech.json.OutputLimit {})) is .Err(.NullSuccessId)
+    let scalar = Notification { method: "x", params: .Bool(true) }
+    assert (try encode(.Notification(scalar), latech.json.OutputLimit {})) is .Err(.Params)
+    let small = latech.json.OutputLimit { max_bytes: 1 }
+    assert (try encode(.Notification(Notification { method: "x" }), small)) is .Err(.Json(e)) && e.kind is .OutputLimit
+}

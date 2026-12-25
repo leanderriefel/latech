@@ -1,0 +1,53 @@
+namespace latech.lsp.wire
+
+priv fn request(move method: str) -> Message { .Request(Request { id: .Number(7), method }) }
+priv fn notice(move method: str) -> Message { .Notification(Notification { method }) }
+
+priv fn refused(action: LifecycleAction, code: i32, text: str) -> bool {
+    action is .Reply(r) && r.id == .Some(.Number(7)) && r.result is .Err(e) && e.code == code && e.message == text
+}
+
+test "initialize and shutdown transitions wait for output admission" {
+    let l = Lifecycle.new()
+    assert l.phase() == .BeforeInitialize
+    assert (try l.initialize_response_sent()) is .Err(.WrongPhase)
+    assert (try l.shutdown_response_sent()) is .Err(.WrongPhase)
+    assert l.on_message(notice("initialized")) is .Ignore
+    assert refused(l.on_message(request("x")), -32002, "server initialization has not completed")
+    assert l.on_message(request("initialize")) is .Initialize
+    assert l.phase() == .Initializing
+    assert l.on_message(.Response(Response.new_ok(.Number(1), .Null))) is .Dispatch
+    assert l.on_message(notice("initialized")) is .Ignore
+    assert l.phase() == .Initializing
+    l.initialize_response_sent()?
+    assert l.phase() == .AwaitInitialized
+    assert refused(l.on_message(request("shutdown")), -32002, "server initialization has not completed")
+    assert l.on_message(notice("initialized")) is .Ignore
+    assert l.phase() == .Running
+    assert l.on_message(notice("initialized")) is .Ignore
+    assert l.on_message(request("x")) is .Dispatch
+    assert l.on_message(notice("x")) is .Dispatch
+    assert refused(l.on_message(request("initialize")), -32600, "initialize may only be requested once")
+    let bad = Message.Request(Request { method: "shutdown", id: .Number(7), params: .Array([]) })
+    assert refused(l.on_message(bad), -32602, "shutdown has no parameters")
+    assert l.on_message(.Notification(Notification { method: "exit", params: .Array([]) })) is .Dispatch
+    assert l.on_message(request("shutdown")) is .Shutdown
+    assert l.phase() == .ShuttingDown
+    assert refused(l.on_message(request("x")), -32600, "server has shut down; send exit")
+    assert encoded(.Response(Lifecycle.shutdown_result(.Number(7))))? == r#"{"id":7,"jsonrpc":"2.0","result":null}"#
+    l.shutdown_response_sent()?
+    assert l.phase() == .AwaitExit
+    assert (try l.on_eof()) is .Err(.UnexpectedEof)
+    assert l.on_message(notice("exit")) is .Exit { code: 0, normal: .Some(_) }
+    assert l.phase() == .Exited
+    assert l.on_message(request("x")) is .Ignore
+    l.on_eof()?
+}
+
+test "early exit cannot yield a normal termination token" {
+    let l = Lifecycle.new()
+    assert (try l.on_eof()) is .Err(.UnexpectedEof)
+    assert l.on_message(notice("exit")) is .Exit { code: 1, normal: .None }
+    assert (try l.on_eof()) is .Err(.EarlyExit)
+    assert l.on_message(notice("exit")) is .Ignore
+}

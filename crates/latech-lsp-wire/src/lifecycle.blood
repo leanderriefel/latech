@@ -1,0 +1,114 @@
+namespace latech.lsp.wire
+
+@derive(Copy, Eq)
+pub enum Phase {
+    BeforeInitialize
+    Initializing
+    AwaitInitialized
+    Running
+    ShuttingDown
+    AwaitExit
+    Exited
+}
+
+@derive(Copy)
+pub struct NormalExit {
+    priv token: ()
+}
+
+@derive(Copy, Eq, Show)
+pub enum LifecycleError {
+    WrongPhase
+    UnexpectedEof
+    EarlyExit
+}
+
+pub enum LifecycleAction {
+    Initialize
+    Dispatch
+    Ignore
+    Reply(Response)
+    Shutdown
+    Exit { code: i32, normal: Option<NormalExit> }
+}
+
+@derive(Copy)
+pub struct Lifecycle {
+    priv state: Phase = .BeforeInitialize
+    priv normal: bool = false
+}
+
+pub fn Lifecycle.new() -> Lifecycle { Lifecycle {} }
+pub fn Lifecycle.phase(l: Lifecycle) -> Phase { l.state }
+
+priv fn is_exit(msg: Message) -> bool {
+    msg is .Notification(n) && n.method == "exit" && n.params.is_null()
+}
+
+/// Advance only once the initialize response is in the output queue.
+pub fn Lifecycle.initialize_response_sent(mut l: Lifecycle) fails { LifecycleError } {
+    if l.state != .Initializing { fail .WrongPhase }
+    l.state = .AwaitInitialized
+}
+
+/// Advance after cleanup and admission of the shutdown response.
+pub fn Lifecycle.shutdown_response_sent(mut l: Lifecycle) fails { LifecycleError } {
+    if l.state != .ShuttingDown { fail .WrongPhase }
+    l.state = .AwaitExit
+}
+
+pub fn Lifecycle.shutdown_result(move id: RequestId) -> Response {
+    Response.new_ok(move id, .Null)
+}
+
+priv fn reply(id: RequestId, code: ErrorCode, move message: str) -> LifecycleAction {
+    .Reply(Response.new_err(id.clone(), code.as_i32(), move message))
+}
+
+pub fn Lifecycle.on_message(mut l: Lifecycle, msg: Message) -> LifecycleAction {
+    if l.state == .Exited { return .Ignore }
+    if is_exit(msg) {
+        l.normal = l.state == .AwaitExit
+        l.state = .Exited
+        if l.normal { return .Exit { code: 0, normal: .Some(NormalExit { token: () }) } }
+        return .Exit { code: 1, normal: .None }
+    }
+    match msg {
+        .Request(r) => match l.state {
+            .BeforeInitialize if r.method == "initialize" => {
+                l.state = .Initializing
+                .Initialize
+            },
+            .BeforeInitialize | .Initializing | .AwaitInitialized =>
+                reply(r.id, .ServerNotInitialized, "server initialization has not completed"),
+            .ShuttingDown | .AwaitExit =>
+                reply(r.id, .InvalidRequest, "server has shut down; send exit"),
+            .Running if r.method == "initialize" =>
+                reply(r.id, .InvalidRequest, "initialize may only be requested once"),
+            .Running if r.method == "shutdown" => {
+                if !r.params.is_null() { return reply(r.id, .InvalidParams, "shutdown has no parameters") }
+                l.state = .ShuttingDown
+                .Shutdown
+            },
+            .Running => .Dispatch,
+            .Exited => .Ignore,
+        },
+        .Notification(n) => {
+            if l.state == .AwaitInitialized && n.method == "initialized" {
+                l.state = .Running
+                .Ignore
+            } else if l.state == .Running && n.method != "initialized" {
+                .Dispatch
+            } else {
+                .Ignore
+            }
+        },
+        .Response(_) => .Dispatch,
+    }
+}
+
+pub fn Lifecycle.on_eof(l: Lifecycle) fails { LifecycleError } {
+    if l.normal { return }
+    if l.state == .Exited { fail .EarlyExit }
+    fail .UnexpectedEof
+}

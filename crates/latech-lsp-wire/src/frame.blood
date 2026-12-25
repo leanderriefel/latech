@@ -1,0 +1,215 @@
+namespace latech.lsp.wire
+
+pub const MAX_HEADER_LINE: u64 = 8192
+
+@derive(Copy, Eq)
+pub struct FrameLimits {
+    pub max_header_bytes: u64 = 32_768
+    pub max_header_line_bytes: u64 = MAX_HEADER_LINE
+    pub max_headers: u64 = 64
+    pub max_body_bytes: u64 = 16_777_216
+}
+
+@derive(Copy, Eq, Show)
+pub enum FrameErrorKind {
+    Io(std.sys.IoKind)
+    InvalidLimit
+    HeaderLimit
+    LineLimit
+    HeaderCount
+    InvalidHeader
+    MissingLength
+    DuplicateLength
+    InvalidLength
+    BodyLimit
+    DuplicateContentType
+    UnsupportedContentType
+    UnsupportedCharset
+    TruncatedHeader
+    TruncatedBody
+    AllocationFailed
+    Terminated
+}
+
+@derive(Copy, Eq)
+pub struct FrameError {
+    pub kind: FrameErrorKind
+}
+
+pub struct FrameReader {
+    priv limits: FrameLimits
+    priv buffer: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv at: u64 = 0
+    priv terminated: bool = false
+}
+
+pub fn FrameReader.new(limits: FrameLimits) -> FrameReader fails { FrameError } {
+    if limits.max_header_line_bytes > MAX_HEADER_LINE || limits.max_header_line_bytes < 2 || limits.max_header_bytes < 2 {
+        fail FrameError { kind: .InvalidLimit }
+    }
+    FrameReader { limits }
+}
+
+priv fn equal(bytes: [u8], name: str) -> bool {
+    bytes.eq_ignore_ascii_case(0, bytes.len(), name)
+}
+
+priv fn check_content_type(value: [u8]) fails { FrameError } {
+    let end = value.len()
+    let semi = value.find_byte(0, end, ';')
+    let media = value[..semi].trim_ascii()
+    if !equal(media, "application/vscode-jsonrpc") && !equal(media, "application/json") {
+        fail FrameError { kind: .UnsupportedContentType }
+    }
+    if semi == end { return }
+    let next = value.find_byte(semi + 1, end, ';')
+    let eq = value.find_byte(semi + 1, next, '=')
+    if eq == next || !equal(value[semi + 1..eq].trim_ascii(), "charset") {
+        fail FrameError { kind: .UnsupportedContentType }
+    }
+    let param = value[eq + 1..next].trim_ascii()
+    let n = param.len()
+    let charset = if n >= 2 && param[0] == '"' && param[n - 1] == '"' { param[1..n - 1] } else { param }
+    if !equal(charset, "utf-8") && !equal(charset, "utf8") {
+        fail FrameError { kind: .UnsupportedCharset }
+    }
+    if next < end { fail FrameError { kind: .UnsupportedContentType } }
+}
+
+priv fn token(c: u8) -> bool {
+    if std.text.is_ascii_alpha(c) || std.text.is_ascii_digit(c) { return true }
+    let rest: [u8] = "!#$$%&'*+-.^_\x60|~"
+    rest.find_byte(0, rest.len(), c) < rest.len()
+}
+
+priv fn content_length(value: [u8], max_bytes: u64) -> u64 fails { FrameError } {
+    if value.is_empty() { fail FrameError { kind: .InvalidLength } }
+    let number: u64 = 0
+    for b in value {
+        if !std.text.is_ascii_digit(b) { fail FrameError { kind: .InvalidLength } }
+        let digit = (b - '0').to_u64()
+        if number > (std.u64.MAX - digit) / 10 { fail FrameError { kind: .InvalidLength } }
+        number = number * 10 + digit
+    }
+    if number > max_bytes { fail FrameError { kind: .BodyLimit } }
+    number
+}
+
+@derive(Copy)
+priv struct Headers {
+    length: Option<u64> = .None
+    content_type: bool = false
+    count: u64 = 0
+}
+
+priv fn Headers.add(mut h: Headers, text: [u8], limits: FrameLimits) fails { FrameError } {
+    if h.count >= limits.max_headers { fail FrameError { kind: .HeaderCount } }
+    h.count += 1
+    let sep = text.find_byte(0, text.len(), ':')
+    if sep == 0 || sep == text.len() { fail FrameError { kind: .InvalidHeader } }
+    let name = text[..sep]
+    for b in name { if !token(b) { fail FrameError { kind: .InvalidHeader } } }
+    let value = text[sep + 1..].trim_ascii()
+    if equal(name, "Content-Length") {
+        if h.length.is_some() { fail FrameError { kind: .DuplicateLength } }
+        h.length = .Some(content_length(value, limits.max_body_bytes)?)
+    } else if equal(name, "Content-Type") {
+        if h.content_type { fail FrameError { kind: .DuplicateContentType } }
+        h.content_type = true
+        check_content_type(value)?
+    }
+}
+
+priv fn FrameReader.refill(mut r: FrameReader, read: (mut std.bytes.Bytes, u64) -> Result<u64, std.sys.IoKind>) -> bool fails { FrameError } {
+    if r.at < r.buffer.len() { return true }
+    r.at = 0
+    loop {
+        r.buffer.clear()
+        match read(mut r.buffer, MAX_HEADER_LINE) {
+            .Ok(n) => {
+                if n != r.buffer.len() || n > MAX_HEADER_LINE { fail FrameError { kind: .Io(.Invalid) } }
+                return n != 0
+            },
+            .Err(.Other(code)) if code == std.os.EINTR => continue,
+            .Err(kind) => fail FrameError { kind: .Io(kind) },
+        }
+    }
+}
+
+/// The callback appends at most its byte allowance and returns the count, or zero at EOF.
+pub fn FrameReader.read_with(mut r: FrameReader, read: (mut std.bytes.Bytes, u64) -> Result<u64, std.sys.IoKind>) -> Option<Vec<u8>> fails { FrameError } {
+    if r.terminated { fail FrameError { kind: .Terminated } }
+    r.terminated = true
+    let headers = Headers {}
+    let line: [u8; 8192] = [0; 8192]
+    let total: u64 = 0
+    loop {
+        let used: u64 = 0
+        loop {
+            if total >= r.limits.max_header_bytes { fail FrameError { kind: .HeaderLimit } }
+            if used >= r.limits.max_header_line_bytes { fail FrameError { kind: .LineLimit } }
+            if !r.refill(read)? {
+                if total == 0 { return .None }
+                fail FrameError { kind: .TruncatedHeader }
+            }
+            let c = r.buffer.view_of()[r.at]
+            r.at += 1
+            total += 1
+            line[used] = c
+            used += 1
+            if c == '\n' {
+                if used < 2 || line[used - 2] != '\r' { fail FrameError { kind: .InvalidHeader } }
+                break
+            }
+            if (c != '\r' && c != '\t' && (c < ' ' || c > 0x7e)) || (used >= 2 && line[used - 2] == '\r') {
+                fail FrameError { kind: .InvalidHeader }
+            }
+        }
+        if used == 2 { break }
+        headers.add(line[..used - 2], r.limits)?
+    }
+    let .Some(length) = headers.length else { fail FrameError { kind: .MissingLength } }
+    if length > std.i64.MAX.to_u64() { fail FrameError { kind: .AllocationFailed } }
+    let body = std.bytes.Bytes.with_capacity(length)
+    while body.len() < length {
+        if !r.refill(read)? { fail FrameError { kind: .TruncatedBody } }
+        let take = std.num.min(length - body.len(), r.buffer.len() - r.at)
+        body.push_bytes(r.buffer.view_range(r.at, r.at + take))
+        r.at += take
+    }
+    r.terminated = false
+    .Some(std.bytes.Bytes.into_vec(move body))
+}
+
+pub fn FrameReader.read_frame(mut r: FrameReader) -> Option<Vec<u8>> needs { std.sys.Stdio } fails { FrameError } {
+    r.read_with({ mut buf, n =>
+        try { .Ok(std.sys.Stdio.read_in_max(mut buf, n)?) } catch { std.sys.IoError { kind, .. } => .Err(kind) }
+    })?
+}
+
+@derive(Copy)
+pub struct FrameWriter {
+    priv max_body_bytes: u64
+    priv terminated: bool = false
+}
+
+pub fn FrameWriter.new(max_body_bytes: u64) -> FrameWriter { FrameWriter { max_body_bytes } }
+
+/// The sink writes a whole slice before returning. Flush runs once per complete frame.
+pub fn FrameWriter.write_with(mut w: FrameWriter, body: [u8], write: [u8] -> Result<(), std.sys.IoKind>,
+    flush: () -> Result<(), std.sys.IoKind>) fails { FrameError } {
+    if w.terminated { fail FrameError { kind: .Terminated } }
+    if body.len() > w.max_body_bytes { fail FrameError { kind: .BodyLimit } }
+    w.terminated = true
+    let header = "Content-Length: ${body.len()}\r\n\r\n"
+    if write(header) is .Err(kind) { fail FrameError { kind: .Io(kind) } }
+    if !body.is_empty() && write(body) is .Err(kind) { fail FrameError { kind: .Io(kind) } }
+    if flush() is .Err(kind) { fail FrameError { kind: .Io(kind) } }
+    w.terminated = false
+}
+
+pub fn FrameWriter.write_frame(mut w: FrameWriter, body: [u8]) needs { std.sys.Stdio } fails { FrameError } {
+    w.write_with(body, { bytes =>
+        try { std.sys.Stdio.write_out(bytes)?; .Ok(()) } catch { std.sys.IoError { kind, .. } => .Err(kind) }
+    }, { => .Ok(()) })?
+}

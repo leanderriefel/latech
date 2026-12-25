@@ -1,0 +1,114 @@
+namespace latech.lsp.wire
+
+priv fn read_chunked(mut reader: FrameReader, input: [u8], mut at: u64, chunk: u64) -> Option<Vec<u8>> fails { FrameError } {
+    reader.read_with({ mut buf, n =>
+        let count = std.num.min(input.len() - at, std.num.min(chunk, n))
+        buf.push_bytes(input[at..at + count])
+        at += count
+        .Ok(count)
+    })?
+}
+
+priv fn check_frame_error(input: [u8], limits: FrameLimits, kind: FrameErrorKind) -> bool fails { FrameError } {
+    let reader = FrameReader.new(limits)?
+    let at: u64 = 0
+    let first = try read_chunked(mut reader, input, mut at, 3)
+    let second = try read_chunked(mut reader, input, mut at, 3)
+    (first is .Err(e) && e.kind == kind) && (second is .Err(e) && e.kind is .Terminated)
+}
+
+test "read ahead, short reads and EOF preserve frame boundaries" {
+    let stream = "Content-Length: 4\r\n\r\n😀content-length:\t00 \t\r\n\r\nX-Extension: ok\r\nContent-Length: 2\r\n\r\n{}"
+    let chunks: Vec<u64> = [1, 2, 3, 5, 23, 8192]
+    for chunk in chunks {
+        let r = FrameReader.new(FrameLimits {})?
+        let pos: u64 = 0
+        assert read_chunked(mut r, stream, mut pos, chunk)? is .Some(b) && b.view_of().eq("😀")
+        assert read_chunked(mut r, stream, mut pos, chunk)? is .Some(b) && b.is_empty()
+        assert read_chunked(mut r, stream, mut pos, chunk)? is .Some(b) && b.view_of().eq("{}")
+        assert read_chunked(mut r, stream, mut pos, chunk)?.is_none()
+        assert (try read_chunked(mut r, stream, mut pos, chunk)) is .Err(e) && e.kind is .Terminated
+    }
+}
+
+test "header, line, count and body limits include both CRLFs" {
+    let stream = "Content-Length: 2\r\n\r\n{}"
+    let limits = FrameLimits { max_header_line_bytes: 19, max_header_bytes: 21, max_headers: 1, max_body_bytes: 2 }
+    let reader = FrameReader.new(limits)?
+    let at: u64 = 0
+    assert read_chunked(mut reader, stream, mut at, 1)? is .Some(body) && body.len() == 2
+    assert check_frame_error(stream, FrameLimits { max_header_line_bytes: 18 }, .LineLimit)?
+    assert check_frame_error(stream, FrameLimits { max_header_bytes: 20 }, .HeaderLimit)?
+    assert check_frame_error(stream, FrameLimits { max_header_bytes: 18, max_header_line_bytes: 18 }, .HeaderLimit)?
+    assert check_frame_error(stream, FrameLimits { max_headers: 0 }, .HeaderCount)?
+    assert check_frame_error(stream, FrameLimits { max_body_bytes: 1 }, .BodyLimit)?
+    for invalid in [FrameLimits { max_header_bytes: 1 }, FrameLimits { max_header_line_bytes: 1 }, FrameLimits { max_header_line_bytes: 8193 }] {
+        assert (try FrameReader.new(invalid)) is .Err(e) && e.kind is .InvalidLimit
+    }
+    let overlong = "X: ".repeat(2731)
+    assert check_frame_error(overlong, FrameLimits {}, .LineLimit)?
+}
+
+test "malformed and truncated frames poison the reader" {
+    let cases: Vec<(str, FrameErrorKind)> = [
+        ("\r\n", .MissingLength), ("X: 2\r\n\r\n", .MissingLength),
+        ("Content-Length: 1\n\nx", .InvalidHeader), ("a:b\rX", .InvalidHeader),
+        ("Bad Header: no\r\n", .InvalidHeader), (":x\r\n", .InvalidHeader),
+        ("Missing colon\r\n", .InvalidHeader), ("X: é\r\n", .InvalidHeader),
+        ("X: \x7f", .InvalidHeader), ("X: \x01", .InvalidHeader),
+        ("Content-Length: 0\r\nContent-Length: 0\r\n\r\n", .DuplicateLength),
+        ("Content-Length:\r\n", .InvalidLength), ("Content-Length: +1\r\n", .InvalidLength),
+        ("Content-Length: 2 3\r\n", .InvalidLength), ("Content-Length: 18446744073709551616\r\n", .InvalidLength),
+        ("Content-Length: 999999999\r\n", .BodyLimit),
+        ("Content-Length: 2\r\n", .TruncatedHeader), ("Content-Length: 2\r\n\r\n{", .TruncatedBody),
+    ]
+    for item in cases { assert check_frame_error(item.0, FrameLimits {}, item.1)? }
+    assert check_frame_error("Content-Length: 18446744073709551615\r\n\r\n", FrameLimits { max_body_bytes: std.u64.MAX }, .AllocationFailed)?
+}
+
+test "content type and charset follow the supported LSP spellings" {
+    for value in ["application/json", "APPLICATION/VSCODE-JSONRPC; Charset = \"UTF-8\"", "application/json;charset=utf8"] {
+        let reader = FrameReader.new(FrameLimits {})?
+        let at: u64 = 0
+        let stream = "Content-Type: $value\r\nContent-Length: 0\r\n\r\n"
+        assert read_chunked(mut reader, stream, mut at, 10)? is .Some(b) && b.is_empty()
+    }
+    let cases: Vec<(str, FrameErrorKind)> = [
+        ("text/plain", .UnsupportedContentType), ("application/json;", .UnsupportedContentType),
+        ("application/json;other=utf-8", .UnsupportedContentType), ("application/json;charset", .UnsupportedContentType),
+        ("application/json;charset=utf8;charset=utf8", .UnsupportedContentType),
+        ("application/json;charset=\"utf-16\"", .UnsupportedCharset), ("application/json;charset=", .UnsupportedCharset),
+        ("application/json;charset=latin1;extra", .UnsupportedCharset),
+        ("application/json\r\nContent-Type: application/json", .DuplicateContentType),
+    ]
+    for item in cases {
+        let value = item.0
+        assert check_frame_error("Content-Type: $value\r\n", FrameLimits {}, item.1)?
+    }
+}
+
+test "reader retries interruptions and preserves terminal IO errors" {
+    let r = FrameReader.new(FrameLimits {})?
+    let count: u64 = 0
+    let result = try r.read_with({ mut buf, _ =>
+        count += 1
+        if count == 1 { .Err(.Other(std.os.EINTR)) }
+        else if count == 2 { buf.push_str("Content-Length: 3\r\n\r\nA"); .Ok(buf.len()) }
+        else { .Err(.BrokenPipe) }
+    })
+    assert result is .Err(e) && e.kind is .Io(.BrokenPipe)
+    assert count == 3
+}
+
+test "writer uses UTF-8 byte length, flushes and only poisons on IO failure" {
+    let writer = FrameWriter.new(4)
+    let output = std.bytes.Bytes.new()
+    let flushes: u64 = 0
+    assert (try writer.write_with("12345", { _ => .Ok(()) }, { => .Ok(()) })) is .Err(e) && e.kind is .BodyLimit
+    writer.write_with("😀", { bytes => output.push_bytes(bytes); .Ok(()) }, { => flushes += 1; .Ok(()) })?
+    writer.write_with("", { bytes => output.push_bytes(bytes); .Ok(()) }, { => flushes += 1; .Ok(()) })?
+    assert output.to_str()? == "Content-Length: 4\r\n\r\n😀Content-Length: 0\r\n\r\n"
+    assert flushes == 2
+    assert (try writer.write_with("x", { _ => .Ok(()) }, { => .Err(.BrokenPipe) })) is .Err(e) && e.kind is .Io(.BrokenPipe)
+    assert (try writer.write_with("", { _ => .Ok(()) }, { => .Ok(()) })) is .Err(e) && e.kind is .Terminated
+}

@@ -1,0 +1,273 @@
+namespace latech.lsp.wire
+
+@derive(Eq, Hash)
+pub enum RequestId {
+    Number(i32)
+    String(str)
+}
+
+pub fn RequestId.from_value(v: latech.json.Value) -> Option<RequestId> {
+    match v {
+        .Number(n) => .Some(.Number(n.as_i32()?)),
+        .String(text) => .Some(.String(text.clone())),
+        _ => .None,
+    }
+}
+
+pub fn RequestId.into_value(move id: RequestId) -> latech.json.Value {
+    match move id {
+        .Number(n) => latech.json.Value.from_i64(n.to_i64()),
+        .String(text) => .String(text),
+    }
+}
+
+@derive(Eq)
+pub struct Request {
+    pub id: RequestId
+    pub method: str
+    pub params: latech.json.Value = .Null
+}
+
+@derive(Eq)
+pub struct Notification {
+    pub method: str
+    pub params: latech.json.Value = .Null
+}
+
+@derive(Eq)
+pub struct ResponseError {
+    pub code: i32
+    pub message: str
+    pub data: Option<latech.json.Value> = .None
+}
+
+@derive(Eq)
+pub struct Response {
+    pub id: Option<RequestId>
+    pub result: Result<latech.json.Value, ResponseError>
+}
+
+pub fn Response.new_ok(move id: RequestId, move result: latech.json.Value) -> Response {
+    Response { id: .Some(id), result: .Ok(result) }
+}
+
+pub fn Response.new_err(move id: RequestId, code: i32, move message: str) -> Response {
+    Response.error(.Some(id), code, move message)
+}
+
+pub fn Response.error(move id: Option<RequestId>, code: i32, move message: str) -> Response {
+    Response { id, result: .Err(ResponseError { code, message }) }
+}
+
+@derive(Eq)
+pub enum Message {
+    Request(Request)
+    Response(Response)
+    Notification(Notification)
+}
+
+@derive(Copy, Eq)
+pub enum ErrorCode {
+    ParseError
+    InvalidRequest
+    MethodNotFound
+    InvalidParams
+    InternalError
+    ServerNotInitialized
+    RequestCanceled
+    ContentModified
+    RequestFailed
+}
+
+pub fn ErrorCode.as_i32(code: ErrorCode) -> i32 {
+    match code {
+        .ParseError => -32700,
+        .InvalidRequest => -32600,
+        .MethodNotFound => -32601,
+        .InvalidParams => -32602,
+        .InternalError => -32603,
+        .ServerNotInitialized => -32002,
+        .RequestCanceled => -32800,
+        .ContentModified => -32801,
+        .RequestFailed => -32803,
+    }
+}
+
+@derive(Eq)
+pub struct DecodeOptions {
+    pub json: latech.json.Limits = latech.json.Limits {}
+    pub max_id_bytes: u64 = 4096
+    pub max_method_bytes: u64 = 4096
+    pub allow_null_params: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum ProtocolErrorKind {
+    Json(latech.json.JsonError)
+    Envelope
+    Version
+    Id
+    Method
+    Params
+    Response
+    ErrorObject
+}
+
+@derive(Eq)
+pub struct ProtocolError {
+    pub kind: ProtocolErrorKind
+    pub id: Option<RequestId> = .None
+    pub respond: bool = true
+}
+
+priv fn json_detail(e: latech.json.JsonError) -> str {
+    let name = std.text.show(e.kind)
+    let kind = try { name.rsplit_once(".")?.after } catch { NotFound { .. } => name.clone() }
+    "Json(JsonError { kind: $kind, offset: ${e.offset} })"
+}
+
+impl std.Show for ProtocolError {
+    fn show(e: Self, mut out: str) {
+        let detail = match e.kind {
+            .Json(error) => json_detail(error),
+            .Envelope => "Envelope",
+            .Version => "Version",
+            .Id => "Id",
+            .Method => "Method",
+            .Params => "Params",
+            .Response => "Response",
+            .ErrorObject => "ErrorObject",
+        }
+        out.push("invalid LSP JSON-RPC message: $detail")
+    }
+}
+
+pub fn ProtocolError.into_response(move e: ProtocolError) -> Option<Response> {
+    if !e.respond { return .None }
+    let code: ErrorCode = match e.kind {
+        .Json(error) if error.is_limit() => .InvalidRequest,
+        .Json(error) if error.kind is .AllocationFailed => .InternalError,
+        .Json(_) => .ParseError,
+        _ => .InvalidRequest,
+    }
+    let message = std.text.show(e)
+    .Some(Response.error(move e.id, code.as_i32(), move message))
+}
+
+priv fn structured(value: latech.json.Value, allow_null: bool) -> bool {
+    (value is .Array(_) | .Object(_)) || (allow_null && value.is_null())
+}
+
+priv fn recover_id(obj: latech.json.Object, max_bytes: u64) -> Option<RequestId> {
+    let v = obj.get("id")?
+    if v is .String(text) && text.len() > max_bytes { return .None }
+    RequestId.from_value(v)
+}
+
+priv fn invalid(kind: ProtocolErrorKind, id: Option<RequestId>, respond: bool) -> ProtocolError {
+    ProtocolError { kind, id: id.clone(), respond }
+}
+
+priv fn response_error(move v: latech.json.Value) -> Option<ResponseError> {
+    let .Object(obj) = move v else { return .None }
+    let code = obj.get("code")?.as_i32()?
+    let .String(message) = obj.remove("message")? else { return .None }
+    .Some(ResponseError { code, message, data: obj.remove("data") })
+}
+
+pub fn decode(bytes: [u8], options: DecodeOptions) -> Message fails { ProtocolError } {
+    let value = latech.json.parse(bytes, options.json) catch {
+        error => fail ProtocolError { kind: .Json(error) },
+    }
+    let .Object(obj) = move value else { fail ProtocolError { kind: .Envelope } }
+    let id = recover_id(obj, options.max_id_bytes)
+    let has_id = obj.contains_key("id")
+    let has_method = obj.contains_key("method")
+    let has_result = obj.contains_key("result")
+    let has_error = obj.contains_key("error")
+    let response_fields = has_result || has_error
+    let version = obj.get("jsonrpc") is .Some(.String(text)) && text == "2.0"
+    let notification = !has_id && version && !response_fields && (obj.get("method") is .Some(.String(_)))
+    let respond = !notification && !(!has_method && response_fields)
+    if !version { fail invalid(.Version, id, respond) }
+    if has_method {
+        if response_fields { fail invalid(.Envelope, id, respond) }
+        let .Some(.String(method)) = obj.remove("method") else { fail invalid(.Method, id, respond) }
+        if method.len() > options.max_method_bytes { fail invalid(.Method, id, respond) }
+        let supplied = obj.remove("params")
+        if supplied is .Some(params) && !structured(params, options.allow_null_params) {
+            fail invalid(.Params, id, respond)
+        }
+        if has_id && id.is_none() { fail invalid(.Id, id, respond) }
+        let params = supplied ?? latech.json.Value.Null
+        return match move id {
+            .Some(key) => .Request(Request { id: key, method, params }),
+            .None => .Notification(Notification { method, params }),
+        }
+    }
+    if obj.contains_key("params") { fail invalid(.Envelope, id, respond) }
+    if !has_id || (id.is_none() && !(obj.get("id") is .Some(.Null))) { fail invalid(.Id, id, respond) }
+    if has_result == has_error { fail invalid(.Response, id, respond) }
+    if has_result && id.is_none() { fail invalid(.Id, id, respond) }
+    if obj.remove("error") is .Some(error) {
+        let .Some(detail) = response_error(move error) else { fail invalid(.ErrorObject, id, respond) }
+        return .Response(Response { id, result: .Err(detail) })
+    }
+    let .Some(result) = obj.remove("result") else { fail invalid(.Response, id, respond) }
+    .Response(Response { id, result: .Ok(result) })
+}
+
+@derive(Copy, Eq)
+pub enum EncodeError {
+    Json(latech.json.JsonError)
+    Params
+    NullSuccessId
+}
+
+impl std.Show for EncodeError {
+    fn show(e: Self, mut out: str) {
+        let detail = match e {
+            .Json(error) => json_detail(error),
+            .Params => "Params",
+            .NullSuccessId => "NullSuccessId",
+        }
+        out.push("could not encode LSP message: $detail")
+    }
+}
+
+priv fn add_method(mut fields: latech.json.Object, move method: str, move params: latech.json.Value) fails { EncodeError } {
+    if !structured(params, true) { fail .Params }
+    let _ = fields.insert("method", .String(method))
+    if !params.is_null() { let _ = fields.insert("params", move params) }
+}
+
+pub fn encode(move message: Message, limit: latech.json.OutputLimit) -> Vec<u8> fails { EncodeError } {
+    let fields = latech.json.Object.new()
+    let _ = fields.insert("jsonrpc", .String("2.0"))
+    match move message {
+        .Request(r) => {
+            let _ = fields.insert("id", RequestId.into_value(move r.id))
+            add_method(mut fields, move r.method, move r.params)?
+        },
+        .Notification(n) => add_method(mut fields, move n.method, move n.params)?,
+        .Response(r) => {
+            let id = match move r.id {
+                .Some(key) => RequestId.into_value(move key),
+                .None => latech.json.Value.Null,
+            }
+            if id.is_null() && (r.result is .Ok(_)) { fail .NullSuccessId }
+            let _ = fields.insert("id", move id)
+            match move r.result {
+                .Ok(value) => { let _ = fields.insert("result", move value) },
+                .Err(e) => {
+                    let obj = latech.json.Object.new()
+                    let _ = obj.insert("code", latech.json.Value.from_i64(e.code.to_i64()))
+                    let _ = obj.insert("message", .String(e.message))
+                    if e.data is .Some(data) { let _ = obj.insert("data", move data) }
+                    let _ = fields.insert("error", .Object(obj))
+                },
+            }
+        },
+    }
+    latech.json.serialize(.Object(fields), limit) catch { error => fail .Json(error) }
+}
