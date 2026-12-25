@@ -1,0 +1,77 @@
+namespace latech.scripts.benchmarks
+
+priv fn snapshot() -> Catalog needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    std.json.decode_bytes<Catalog>(std.sys.Fs.read("benchmarks/verified.json")?)?
+}
+
+test "published records preserve losses, provenance and both generated tables" {
+    provide { std.sys.Host } {
+        let data = snapshot()?
+        validate(data, ".")?
+        assert data.rows.len() >= 50
+        assert data.ratio_meaning.contains("above 1.00x")
+        let loss = false
+        let unfeatured = false
+        for row in data.rows {
+            assert row.baseline != row.result
+            if row.ratio.starts_with("0.") { loss = true }
+            if !row.featured { unfeatured = true }
+        }
+        assert loss && unfeatured
+        for path in ["README.md", "docs/BENCHMARKS.md"] {
+            let previous = std.sys.Fs.read_text(path)?.replace("\r\n", "\n")
+            assert render(data, previous, path != "README.md")? == previous.replace(LEGACY, REFRESH)
+        }
+    }
+}
+
+test "refresh preserves surrounding text, rewrites relative links and is idempotent" {
+    provide { std.sys.Host } {
+        let data = snapshot()?
+        let before = "intro\n<!-- benchmarks-all:start -->\nold\n<!-- benchmarks-all:end -->\noutro\n"
+        let after = render(data, before, true)?
+        assert after.starts_with("intro\n<!-- benchmarks-all:start -->\n")
+        assert after.ends_with("<!-- benchmarks-all:end -->\noutro\n")
+        assert !after.contains("\nold\n")
+        assert after.contains("../benchmarks/verified.json")
+        assert after.contains("| Area | Benchmark |")
+        assert render(data, after, true)? == after
+        assert (try render(data, "", false)).is_err()
+        assert (try render(data, "$before$before", true)).is_err()
+        assert (try render(data, "<!-- benchmarks:end --><!-- benchmarks:start -->", false)).is_err()
+    }
+}
+
+test "reject missing fields, duplicate pairs and unsafe or missing evidence" {
+    provide { std.sys.Host } {
+        assert (try std.json.decode<Catalog>("{}")).is_err()
+        let data = snapshot()?
+        let duplicate = data.rows[0].clone()
+        data.rows.push(move duplicate)
+        let rejected: Option<()> = try validate(data, ".")
+        assert rejected.is_none()
+        for bad in ["../outside", "docs/../README.md", "/etc/hosts", "C:\\file", "missing.bench"] {
+            let result: Option<()> = try check_link(bad, ".")
+            assert result.is_none()
+        }
+        check_link("https://example.com/", ".")?
+        assert resolve_href("docs/other#abc", true) == "other#abc"
+    }
+}
+
+test "benchmark validation checks dates, ratios, wins and feature selection" {
+    assert valid_date("2026-03-01") && !valid_date("26-3-1")
+    assert valid_ratio("0.001x") && valid_ratio("2.0x")
+    for bad in ["fast", "1.x", "0.0012x", "1.2", ".1x", "-1.0x"] { assert !valid_ratio(bad) }
+    assert valid_wins("—") && valid_wins("0/3") && !valid_wins("1/") && !valid_wins("x/y")
+    provide { std.sys.Host } {
+        let data = snapshot()?
+        for row in mut data.rows { row.featured = false }
+        let rejected: Option<()> = try validate(data, ".")
+        assert rejected.is_none()
+        data.rows[0].featured = true
+        data.rows[0].ratio = "fast"
+        let rejected: Option<()> = try validate(data, ".")
+        assert rejected.is_none()
+    }
+}
