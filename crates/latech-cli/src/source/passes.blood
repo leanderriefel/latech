@@ -24,11 +24,9 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
     loop {
         number += 1
         let started = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }
-        let result = files.with_provider { mut provider =>
-            let client = provider
-            try execute_pass(options, source, captured, move client)
-        }
-        let .Some(job) = result? else { return 1 }
+        let record = number == 1 && options.build && captured.is_some() && options.execution.interaction.is_none()
+        let .Some(pass) = run_pass(options, source, captured, mut files, record)? else { return 1 }
+        let job = pass.job
         if options.started.is_some() { std.sys.Stdio.eprintln("Pass $number execution in ${phase_time(started)} ms") }
         if captured is .Some(init) {
             job.diagnostics += init.diagnostics
@@ -65,9 +63,16 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
                 let _ = inputs.validate_pass(job.map, output, phase, extra)?
                 inputs.start_pass(next)
                 if phase is .Some(init) { job.map.generated_files.truncate(init.first_output) }
-                passes.retain(move job.map.generated_files)
                 files = next
-                continue
+                let check = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }
+                if !repeats_pass(pass.observed, job.map.generated_files, mut files) {
+                    passes.retain(move job.map.generated_files)
+                    continue
+                }
+                number += 1
+                if options.started.is_some() {
+                    std.sys.Stdio.eprintln("Pass $number repeats pass ${number - 1}, inputs validated in ${phase_time(check)} ms")
+                }
             }
         }
         let render = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }

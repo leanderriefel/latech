@@ -1,0 +1,26 @@
+namespace latech.cli
+
+/// A replay candidate and its provider transcript are valid for one build and one job clock.
+priv struct Pass {
+    job: latech.pdf.SourceExecution
+    observed: Option<latech.core.input_journal.RemainingInputs>
+}
+
+priv fn run_pass(options: SourceOptions, source: latech.core.project.InputSnapshot, captured: Option<view Captured>,
+    mut files: latech.host.LocalFiles, record: bool) -> Option<Pass>
+    needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Error } {
+    let result: Result<Option<Pass>, Error> = files.with_provider { mut provider =>
+        let client = provider.record()
+        if !record { let _ = client.journal.finish() }
+        try execute_pass(options, source, captured, move client)
+    }
+    result?
+}
+
+/// A negative preflight is sufficient to rerun. A positive one still requires every host answer.
+priv fn repeats_pass(observed: Option<latech.core.input_journal.RemainingInputs>,
+    generated: [latech.core.source.GeneratedFile], mut next: latech.host.LocalFiles) -> bool
+    needs { std.sys.Fs, std.tasks.Tasks } {
+    let .Some(inputs) = observed else { return false }
+    inputs.may_match(generated) && next.matches_remaining(inputs)
+}

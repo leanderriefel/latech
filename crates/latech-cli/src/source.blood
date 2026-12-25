@@ -150,8 +150,9 @@ priv fn mapping(mut assignments: Map<str, str>, value: str) fails { Error } {
     assignments.insert(key.to_owned(), value[at + 1..].clone())
 }
 
-priv fn execute_pass<P: latech.core.project.InputProvider>(options: SourceOptions, source: latech.core.project.InputSnapshot,
-    captured: Option<view Captured>, move provider: P) -> Option<latech.pdf.SourceExecution> needs { std.sys.Stdio } fails { Error } {
+priv fn execute_pass(options: SourceOptions, source: latech.core.project.InputSnapshot,
+    captured: Option<view Captured>, move provider: latech.core.input_journal.Recording<latech.host.Provider>) -> Option<Pass>
+    needs { std.sys.Stdio } fails { Error } {
     let engine = if captured is .Some(init) {
         let job = init.format.start_job_with_source(source.clone(), move provider) catch {
             failure => {
@@ -173,7 +174,7 @@ priv fn execute_pass<P: latech.core.project.InputProvider>(options: SourceOption
             return .None
         }
     }
-    .Some(job)
+    .Some(Pass { job, observed: engine.provider.journal.remaining() })
 }
 
 priv fn source_job(command: str, values: [str]) -> u8

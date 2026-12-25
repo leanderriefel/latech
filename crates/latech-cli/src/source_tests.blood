@@ -148,3 +148,41 @@ test "directory builds choose a unique TeX entry and saved formats preserve old 
         assert Recording.take().stderr.contains("multiple .tex files")
     }
 }
+
+test "the identical second pass shortcut replays every request and declines changed AUX content" {
+    let env = std.sys.EnvMap.from([("LATECH_TIMINGS", "1")])?
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-repeat")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let init = tmp.join("driver.ini")?
+        let fmt = tmp.join("driver.ltf")?
+        let path = tmp.join("paper.tex")?
+        let aux = tmp.join("paper.aux")?
+        let pdf = tmp.join("paper.pdf")?
+        std.sys.write_text(init, r"\catcode123=1 \catcode125=2 \dump")?
+        assert run(["make-format", init]) == 0
+        let _ = Recording.take()
+        let text = """
+\\immediate\\openout1=paper.aux
+\\immediate\\write1{\\string\\message{Warning: staged}}
+\\immediate\\closeout1
+\\shipout\\hbox{\\vrule width1pt height4pt}
+\\end
+"""
+        std.sys.write_text(path, text)?
+        assert run(["build", path.clone(), "--format", fmt.clone()]) == 0
+        let repeated = Recording.take()
+        assert repeated.stderr.contains("Pass 2 repeats pass 1, inputs validated in ")
+        assert !std.sys.Fs.exists(aux)?
+        let expected = std.sys.Fs.read(pdf)?
+        std.sys.write_text(path, "\\input paper.aux\n$text")?
+        std.sys.write_text(aux, r"\message{Warning: stale}")?
+        assert run(["build", path, "--format", fmt]) == 0
+        let changed = Recording.take()
+        assert changed.stderr.contains("Pass 2 execution in ")
+        assert changed.stderr.contains("Warning: staged")
+        assert !changed.stderr.contains("Warning: stale")
+        assert std.sys.Fs.read_text(aux)? == r"\message{Warning: stale}"
+        assert std.sys.Fs.read(pdf)? == expected
+    }
+}
