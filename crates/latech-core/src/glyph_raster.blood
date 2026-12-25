@@ -1,0 +1,196 @@
+namespace latech.core.glyph_raster
+
+pub const MAX_EDGES: u64 = 262144
+pub const WORK_LIMIT: str = "native raster work limit exceeded"
+
+@derive(Copy)
+pub struct Edge { pub x0: f32, pub y0: f32, pub x1: f32, pub y1: f32 }
+@derive(Copy)
+pub struct RasterBudget { pub remaining: u64 }
+pub fn RasterBudget.new(work: u64) -> RasterBudget { RasterBudget { remaining: work } }
+pub fn RasterBudget.spend(mut b: RasterBudget, work: u64) -> bool {
+    if work > b.remaining { return false }
+    b.remaining -= work
+    true
+}
+pub fn RasterBudget.charge(mut b: RasterBudget, work: u64) fails { latech.core.font_outline.Error } {
+    if !b.spend(work) { fail latech.core.font_outline.Error { message: WORK_LIMIT } }
+}
+
+pub fn composite(mut pixel: [u8], color: [u8; 4]) requires pixel.len() >= 4 {
+    let a = color[3].to_u32()
+    if a == 0 { return }
+    let incoming = a * 255
+    let previous = pixel[3].to_u32() * (255 - a)
+    let total = incoming + previous
+    for i in 0..3 {
+        pixel[i] = ((color[i].to_u32() * incoming + pixel[i].to_u32() * previous + total / 2) / total).to_u8()
+    }
+    pixel[3] = ((total + 127) / 255).to_u8()
+}
+pub fn composite_alpha(mut row: [u8], alpha: [u8], color: [u8; 4]) requires row.len() / 4 >= alpha.len() {
+    for i in 0..alpha.len() { composite(mut row[4 * i..4 * i + 4], [color[0], color[1], color[2], alpha[i]]) }
+}
+
+@derive(Copy)
+priv struct Point { x: f32, y: f32 }
+@derive(Copy)
+priv struct Device { scale: f32, left: f32, top: f32 }
+priv fn Device.apply(m: Device, p: latech.core.font_outline.GlyphPoint) -> Point {
+    Point { x: p.x * m.scale - m.left, y: m.top - p.y * m.scale }
+}
+priv fn mid(a: Point, b: Point) -> Point { Point { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 } }
+priv fn edge(mut edges: Vec<Edge>, a: Point, b: Point) fails { latech.core.font_outline.Error } {
+    if a.y == b.y { return }
+    if edges.len() >= MAX_EDGES { fail latech.core.font_outline.Error { message: "glyph raster edge limit exceeded" } }
+    edges.push(Edge { x0: a.x, y0: a.y, x1: b.x, y1: b.y })
+}
+priv fn flat(a: Point, b: Point, c: Point) -> bool {
+    let x = a.x - 2.0 * b.x + c.x
+    let y = a.y - 2.0 * b.y + c.y
+    x * x + y * y <= 0.01
+}
+priv fn curve(mut edges: Vec<Edge>, a: Point, b: Point, c: Point, last: Option<Point>, depth: u64, mut budget: RasterBudget) fails { latech.core.font_outline.Error } {
+    budget.charge(1)?
+    if depth > 16 { fail latech.core.font_outline.Error { message: "glyph raster subdivision limit exceeded" } }
+    let ab = mid(a, b)
+    let bc = mid(b, c)
+    let abc = mid(ab, bc)
+    if last is .Some(d) {
+        if flat(a, b, c) && flat(b, c, d) {
+            edge(mut edges, a, d)?
+            return
+        }
+        let cd = mid(c, d)
+        let bcd = mid(bc, cd)
+        let p = mid(abc, bcd)
+        curve(mut edges, a, ab, abc, .Some(p), depth + 1, mut budget)?
+        curve(mut edges, p, bcd, cd, .Some(d), depth + 1, mut budget)?
+    } else if flat(a, b, c) { edge(mut edges, a, c)? }
+    else {
+        curve(mut edges, a, ab, abc, .None, depth + 1, mut budget)?
+        curve(mut edges, abc, bc, c, .None, depth + 1, mut budget)?
+    }
+}
+
+@derive(Copy)
+priv struct Crossing { x: f32, turn: i32 }
+pub fn sort_work(len: u64) -> u64 {
+    let cost = len
+    let n = len
+    while n > 1 {
+        n >>= 1
+        if std.u64.MAX - cost < len { return std.u64.MAX }
+        cost += len
+    }
+    cost
+}
+
+// Cut each subrow at vertices as well. A thin curve can lie entirely between sample heights.
+priv fn fill(edges: [Edge], width: u64, height: u64, rows: u64, color: [u8; 4], mut budget: RasterBudget) -> Vec<u8> fails { latech.core.font_outline.Error } {
+    let pixels = Vec.with_capacity<u8>(4 * width * height)
+    let coverage = Vec.filled<f32>(width, 0.0)
+    let cuts: Vec<f32> = []
+    let order: Vec<Crossing> = []
+    for row in 0..height {
+        let low = row.to_f32()
+        cuts.clear()
+        for i in 1..=rows { cuts.push(low + i.to_f32() / rows.to_f32()) }
+        budget.charge(edges.len())?
+        for e in edges {
+            if e.y0 > low && e.y0 < low + 1.0 { cuts.push(e.y0) }
+            if e.y1 > low && e.y1 < low + 1.0 { cuts.push(e.y1) }
+        }
+        cuts.sort()
+        let prev = low
+        for high in cuts {
+            if high == prev { continue }
+            let y = (prev + high) * 0.5
+            let weight = (high - prev) * rows.to_f32()
+            prev = high
+            order.clear()
+            budget.charge(edges.len())?
+            for e in edges {
+                if (y >= e.y0) == (y >= e.y1) { continue }
+                let x = e.x0 + (y - e.y0) * (e.x1 - e.x0) / (e.y1 - e.y0)
+                order.push(Crossing { x, turn: if e.y0 < e.y1 { 1 } else { -1 } })
+            }
+            budget.charge(sort_work(order.len()))?
+            order.sort_by { a, b => a.x.cmp(b.x) }
+            let winding: i32 = 0
+            let start: f32 = 0.0
+            for crossing in order {
+                if winding == 0 { start = std.num.max(0.0, crossing.x) }
+                winding += crossing.turn
+                if winding != 0 { continue }
+                let end = std.num.min(crossing.x, width.to_f32())
+                if end <= start { continue }
+                let first = start.to_u64()
+                let after = end.ceil().to_u64()
+                budget.charge(after - first)?
+                for i in first..after {
+                    let x = i.to_f32()
+                    coverage[i] += (std.num.min(end, x + 1.0) - std.num.max(x, start)) * weight
+                }
+            }
+            if winding != 0 { fail latech.core.font_outline.Error { message: "unbalanced glyph raster winding" } }
+        }
+        for value in mut coverage {
+            pixels.push(color[0])
+            pixels.push(color[1])
+            pixels.push(color[2])
+            pixels.push((value / rows.to_f32() * color[3].to_f32()).round().to_u8())
+            value = 0.0
+        }
+    }
+    pixels
+}
+
+pub fn raster(g: latech.core.font_outline.GlyphOutline, units: u16, options: latech.core.font_outline.RasterOptions) -> latech.core.font_outline.RasterGlyph fails { latech.core.font_outline.Error } {
+    if units == 0 || !(options.pixels_per_em >= 0.25 && options.pixels_per_em <= 4096.0) {
+        fail latech.core.font_outline.Error { message: "raster pixels per em must be finite and between 0.25 and 4096" }
+    }
+    let rows = options.subpixel_rows.to_u64()
+    if rows < 1 || rows > 16 { fail latech.core.font_outline.Error { message: "raster subpixel rows must be between 1 and 16" } }
+    let scale = options.pixels_per_em / units.to_f32()
+    let left = (g.bounds[0] * scale).floor()
+    let top = (g.bounds[3] * scale).ceil()
+    let width = ((g.bounds[2] * scale).ceil() - left).to_u64()
+    let height = (top - (g.bounds[1] * scale).floor()).to_u64()
+    if width > 4096 || height > 4096 || width * height > 4194304 {
+        fail latech.core.font_outline.Error { message: "glyph raster dimensions exceed the pixel limit" }
+    }
+    let map = Device { scale, left, top }
+    let budget = RasterBudget.new(64000000)
+    let edges: Vec<Edge> = []
+    let start = Point { x: 0.0, y: 0.0 }
+    let current = start
+    for op in g.segments() {
+        match op {
+            .Move(a) => {
+                start = map.apply(a)
+                current = start
+            },
+            .Line(a, b) => {
+                current = map.apply(b)
+                edge(mut edges, map.apply(a), current)?
+            },
+            .Quad(a, b, c) => {
+                current = map.apply(c)
+                curve(mut edges, map.apply(a), map.apply(b), current, .None, 0, mut budget)?
+            },
+            .Cubic(a, b, c, d) => {
+                current = map.apply(d)
+                curve(mut edges, map.apply(a), map.apply(b), map.apply(c), .Some(current), 0, mut budget)?
+            },
+            .Close => edge(mut edges, current, start)?
+        }
+    }
+    let rgba = fill(edges, width, height, rows, options.color, mut budget)?
+    latech.core.font_outline.RasterGlyph { width: width.to_u32(), height: height.to_u32(), left: left.to_i32(), top: top.to_i32(), advance: g.advance_width * scale, rgba }
+}
+
+namespace latech.core.font
+pub fn Font.rasterize(f: Font, glyph_id: u16, options: latech.core.font_outline.RasterOptions) -> latech.core.font_outline.RasterGlyph fails { latech.core.font_outline.Error } {
+    latech.core.glyph_raster.raster(f.outline(glyph_id)?, f.units_per_em(), options)?
+}

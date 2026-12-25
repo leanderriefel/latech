@@ -1,0 +1,322 @@
+namespace latech.core.font_outline
+
+pub struct Error { pub message: str }
+@derive(Copy)
+pub struct GlyphPoint { pub x: f32, pub y: f32, pub on_curve: bool = true }
+pub struct GlyphContour { pub points: Vec<GlyphPoint> }
+@derive(Copy)
+pub enum CubicPathCommand { Move([f64; 2]), Line([f64; 2]), Curve([f64; 2], [f64; 2], [f64; 2]), Close }
+@derive(Copy)
+pub enum Segment {
+    Move(GlyphPoint), Line(GlyphPoint, GlyphPoint), Quad(GlyphPoint, GlyphPoint, GlyphPoint)
+    Cubic(GlyphPoint, GlyphPoint, GlyphPoint, GlyphPoint), Close
+}
+pub struct GlyphOutline {
+    pub contours: Vec<GlyphContour>, pub bounds: [f32; 4], pub advance_width: f32
+    priv phantom: Vec<GlyphPoint>, priv cubics: Vec<CubicPathCommand>
+}
+@derive(Copy)
+pub struct RasterOptions {
+    pub pixels_per_em: f32 = 32.0, pub color: [u8; 4] = [0, 0, 0, 255], pub subpixel_rows: u8 = 8
+}
+pub struct RasterGlyph {
+    pub width: u32, pub height: u32, pub left: i32, pub top: i32, pub advance: f32, pub rgba: Vec<u8>
+}
+pub fn GlyphPoint.midpoint(a: GlyphPoint, b: GlyphPoint) -> GlyphPoint {
+    GlyphPoint { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 }
+}
+
+priv struct Decoder { stack: Vec<u16>, points: u64, components: u64 }
+priv fn byte(d: [u8], mut at: u64) -> u8 fails { Error } {
+    if at >= d.len() { fail Error { message: "truncated TrueType glyph" } }
+    at += 1
+    d[at - 1]
+}
+priv fn word(d: [u8], mut at: u64) -> u16 fails { Error } {
+    if at + 2 > d.len() { fail Error { message: "truncated TrueType glyph" } }
+    at += 2
+    d.load_u16_be(at - 2)
+}
+priv fn delta(d: [u8], mut at: u64, flag: u8, short: u8, same: u8) -> i32 fails { Error } {
+    if (flag & short) != 0 {
+        let v = byte(d, mut at)?.to_i32()
+        return if (flag & same) != 0 { v } else { -v }
+    }
+    if (flag & same) != 0 { return 0 }
+    word(d, mut at)?.to_i16().to_i32()
+}
+priv fn simple(d: [u8], n: u64, mut state: Decoder) -> Vec<GlyphContour> fails { Error } {
+    if n > 16384 { fail Error { message: "TrueType contour limit exceeded" } }
+    let at = 10 + 2 * n
+    if n == 0 && at == d.len() { return [] }
+    let size = word(d, mut at)?.to_u64()
+    at += size
+    if at > d.len() { fail Error { message: "truncated TrueType instructions" } }
+    if n == 0 { return [] }
+    let count = d.load_u16_be(8 + 2 * n).to_u64() + 1
+    state.points += count
+    if state.points > 262144 { fail Error { message: "TrueType point limit exceeded" } }
+    let flags = Vec.with_capacity<u8>(count)
+    while flags.len() < count {
+        let flag = byte(d, mut at)?
+        let repeat: u64 = if (flag & 8) != 0 { 1 + byte(d, mut at)?.to_u64() } else { 1 }
+        if flag >= 128 || flags.len() + repeat > count { fail Error { message: "invalid TrueType point flags" } }
+        for _ in 0..repeat { flags.push(flag) }
+    }
+    let points = Vec.with_capacity<GlyphPoint>(count)
+    let x: i32 = 0
+    let y: i32 = 0
+    for flag in flags {
+        x += delta(d, mut at, flag, 2, 16)?
+        if x < -32768 || x > 32767 { fail Error { message: "glyph x outside FWORD range" } }
+        points.push(GlyphPoint { x: x.to_f32(), y: 0.0, on_curve: (flag & 1) != 0 })
+    }
+    for i in 0..count {
+        y += delta(d, mut at, flags[i], 4, 32)?
+        if y < -32768 || y > 32767 { fail Error { message: "glyph y outside FWORD range" } }
+        points[i].y = y.to_f32()
+    }
+    let contours = Vec.with_capacity<GlyphContour>(n)
+    let start: u64 = 0
+    for i in 0..n {
+        let end = d.load_u16_be(10 + 2 * i).to_u64() + 1
+        if end <= start || end > count { fail Error { message: "invalid TrueType contour endpoints" } }
+        contours.push(GlyphContour { points: points.slice(start, end) })
+        start = end
+    }
+    contours
+}
+
+priv fn argument(d: [u8], mut at: u64, flags: u16) -> i32 fails { Error } {
+    if (flags & 1) != 0 {
+        let n = word(d, mut at)?
+        return if (flags & 2) != 0 { n.to_i16().to_i32() } else { n.to_i32() }
+    }
+    let b = byte(d, mut at)?
+    if (flags & 2) != 0 { b.to_i8().to_i32() } else { b.to_i32() }
+}
+priv fn transform(p: GlyphPoint, m: [f32; 4]) -> GlyphPoint {
+    GlyphPoint { x: m[0] * p.x + m[2] * p.y, y: m[1] * p.x + m[3] * p.y, on_curve: p.on_curve }
+}
+priv fn point(g: GlyphOutline, index: u64) -> GlyphPoint fails { Error } {
+    let i = index
+    for c in g.contours {
+        if i < c.points.len() { return c.points[i] }
+        i -= c.points.len()
+    }
+    if i >= g.phantom.len() { fail Error { message: "TrueType attachment point outside glyph" } }
+    g.phantom[i]
+}
+priv fn composite(f: latech.core.font.Font, d: [u8], mut state: Decoder, mut g: GlyphOutline) fails { Error } {
+    let at: u64 = 10
+    loop {
+        state.components += 1
+        if state.components > 4096 { fail Error { message: "TrueType component limit exceeded" } }
+        let flags = word(d, mut at)?
+        let id = word(d, mut at)?
+        let a = argument(d, mut at, flags)?
+        let b = argument(d, mut at, flags)?
+        let m: [f32; 4] = [1.0, 0.0, 0.0, 1.0]
+        if (flags & 200) != 0 {
+            m[0] = word(d, mut at)?.to_i16().to_f32() / 16384.0
+            if (flags & 128) != 0 {
+                m[1] = word(d, mut at)?.to_i16().to_f32() / 16384.0
+                m[2] = word(d, mut at)?.to_i16().to_f32() / 16384.0
+            }
+            m[3] = if (flags & 8) != 0 { m[0] } else { word(d, mut at)?.to_i16().to_f32() / 16384.0 }
+        }
+        let child = decode(f, id, mut state)?
+        let offset = GlyphPoint { x: a.to_f32(), y: b.to_f32() }
+        if (flags & 2) == 0 {
+            let from = point(g, a.to_u64())?
+            let to = transform(point(child, b.to_u64())?, m)
+            offset.x = from.x - to.x
+            offset.y = from.y - to.y
+        } else if (flags & 0x1800) == 0x0800 { offset = transform(offset, m) }
+        if (flags & 512) != 0 { g.phantom = child.phantom.clone() }
+        if g.contours.len() + child.contours.len() > 16384 { fail Error { message: "TrueType contour limit exceeded" } }
+        for c in mut child.contours {
+            for p in mut c.points {
+                p = transform(p, m)
+                p.x += offset.x
+                p.y += offset.y
+            }
+        }
+        g.contours.append_move(move child.contours)
+        if (flags & 32) == 0 { break }
+    }
+}
+priv fn decode(f: latech.core.font.Font, id: u16, mut state: Decoder) -> GlyphOutline fails { Error } {
+    if state.stack.len() >= 32 || state.stack.contains(id) { fail Error { message: "cyclic or excessive TrueType composite nesting" } }
+    state.stack.push(id)
+    let .Some(d) = f.glyph_data(id) else { fail Error { message: "glyph identifier outside font" } }
+    let .Some(glyph) = f.glyph_by_id(id) else { fail Error { message: "glyph identifier outside font" } }
+    let .Some((bearing, _)) = f.horizontal_side_bearings(id) else { fail Error { message: "invalid glyph bearings" } }
+    let x: f32 = if d.is_empty() { 0.0 } else { d.load_u16_be(2).to_i16().to_f32() }
+    let y: f32 = if d.is_empty() { 0.0 } else { d.load_u16_be(8).to_i16().to_f32() }
+    if !d.is_empty() && (x > d.load_u16_be(6).to_i16().to_f32() || y < d.load_u16_be(4).to_i16().to_f32()) { fail Error { message: "invalid TrueType glyph bounds" } }
+    let left = x - bearing.to_f32()
+    let advance = glyph.advance.to_f32()
+    let phantom: Vec<GlyphPoint> = [GlyphPoint { x: left, y: 0.0 }, GlyphPoint { x: left + advance, y: 0.0 }]
+    if f.vertical_side_bearings(id) is .Some((top, _)) && f.vertical_advance(id) is .Some(h) {
+        phantom.push(GlyphPoint { x: 0.0, y: y + top.to_f32() })
+        phantom.push(GlyphPoint { x: 0.0, y: y + top.to_f32() - h.to_f32() })
+    }
+    let g = GlyphOutline { contours: [], bounds: [0.0; 4], advance_width: advance, phantom, cubics: [] }
+    if !d.is_empty() {
+        let n = d.load_u16_be(0).to_i16()
+        if n < 0 { composite(f, d, mut state, mut g)? }
+        else { g.contours = simple(d, n.to_u64(), mut state)? }
+    }
+    state.stack.truncate(state.stack.len() - 1)
+    g
+}
+
+priv fn include_point(mut bounds: [f32; 4], p: GlyphPoint) {
+    bounds[0] = std.num.min(bounds[0], p.x)
+    bounds[1] = std.num.min(bounds[1], p.y)
+    bounds[2] = std.num.max(bounds[2], p.x)
+    bounds[3] = std.num.max(bounds[3], p.y)
+}
+pub fn outline(f: latech.core.font.Font, id: u16) -> GlyphOutline fails { Error } {
+    let state = Decoder { stack: [], components: 0, points: 0 }
+    let g = decode(f, id, mut state)?
+    let origin = g.phantom[0].x
+    let bounds: [f32; 4] = [16777216.0, 16777216.0, -16777216.0, -16777216.0]
+    for c in mut g.contours {
+        for p in mut c.points {
+            p.x -= origin
+            if !(p.x.abs() <= 16777216.0 && p.y.abs() <= 16777216.0) { fail Error { message: "TrueType transformed coordinate limit exceeded" } }
+            include_point(mut bounds, p)
+        }
+    }
+    if !g.contours.is_empty() { g.bounds = bounds }
+    g
+}
+
+pub fn GlyphOutline.is_empty(g: GlyphOutline) -> bool { g.contours.is_empty() && g.cubics.is_empty() }
+pub fn GlyphOutline.point_count(g: GlyphOutline) -> u64 {
+    let count: u64 = 0
+    for c in g.contours { count += c.points.len() }
+    for op in g.cubics { count += match op { .Curve(_, _, _) => 3, .Close => 0, _ => 1 } }
+    count
+}
+priv fn pt(p: [f64; 2]) -> GlyphPoint { GlyphPoint { x: p[0].to_f32(), y: p[1].to_f32() } }
+pub fn GlyphOutline.from_cubic_commands(move commands: Vec<CubicPathCommand>, advance: f32) -> GlyphOutline fails { Error } {
+    let bounds: [f32; 4] = [16777216.0, 16777216.0, -16777216.0, -16777216.0]
+    for op in commands {
+        match op {
+            .Move(a) | .Line(a) => include_point(mut bounds, pt(a)),
+            .Curve(a, b, c) => {
+                include_point(mut bounds, pt(a))
+                include_point(mut bounds, pt(b))
+                include_point(mut bounds, pt(c))
+            },
+            .Close => ()
+        }
+    }
+    if bounds[0] > bounds[2] { bounds = [0.0; 4] }
+    for x in bounds { if !(x.abs() <= 16777216.0) { fail Error { message: "cubic coordinate limit exceeded" } } }
+    GlyphOutline { contours: [], bounds, advance_width: advance, phantom: [], cubics: commands }
+}
+pub fn GlyphOutline.cubic_commands(g: GlyphOutline) -> Option<[CubicPathCommand]> {
+    if g.cubics.is_empty() { .None } else { .Some(g.cubics.view_of()) }
+}
+pub fn GlyphOutline.segments(g: GlyphOutline) -> Vec<Segment> {
+    let out: Vec<Segment> = []
+    for c in g.contours {
+        let points = c.points.view_of()
+        if points.is_empty() { continue }
+        let first = points[0]
+        let last = points[points.len() - 1]
+        let start = if first.on_curve { first } else if last.on_curve { last } else { last.midpoint(first) }
+        let i: u64 = if first.on_curve { 1 } else { 0 }
+        let end = if !first.on_curve && last.on_curve { points.len() - 1 } else { points.len() }
+        let current = start
+        out.push(.Move(start))
+        while i < end {
+            let p = points[i]
+            if p.on_curve {
+                out.push(.Line(current, p))
+                current = p
+                i += 1
+            } else {
+                let next = if i + 1 < end { points[i + 1] } else { start }
+                let target = if next.on_curve { next } else { p.midpoint(next) }
+                out.push(.Quad(current, p, target))
+                current = target
+                i += if next.on_curve { 2 } else { 1 }
+            }
+        }
+        if current.x != start.x || current.y != start.y { out.push(.Line(current, start)) }
+        out.push(.Close)
+    }
+    let current = GlyphPoint { x: 0.0, y: 0.0 }
+    for op in g.cubics {
+        match op {
+            .Move(p) => {
+                current = pt(p)
+                out.push(.Move(current))
+            },
+            .Line(p) => {
+                out.push(.Line(current, pt(p)))
+                current = pt(p)
+            },
+            .Curve(a, b, c) => {
+                out.push(.Cubic(current, pt(a), pt(b), pt(c)))
+                current = pt(c)
+            },
+            .Close => out.push(.Close)
+        }
+    }
+    out
+}
+priv fn number(x: f32) -> str {
+    if x == x.trunc() { return std.text.show(x.to_i64()) }
+    std.text.show(x)
+}
+priv fn pair(p: GlyphPoint) -> str { "${number(p.x)} ${number(p.y)}" }
+pub fn GlyphOutline.svg_path(g: GlyphOutline) -> str {
+    let path: str = ""
+    for op in g.segments() {
+        match op {
+            .Move(p) => path.push("M${pair(p)}"),
+            .Line(_, p) => path.push("L${pair(p)}"),
+            .Quad(_, c, p) => path.push("Q${pair(c)} ${pair(p)}"),
+            .Cubic(_, a, b, p) => path.push("C${pair(a)} ${pair(b)} ${pair(p)}"),
+            .Close => path.push("Z")
+        }
+    }
+    path
+}
+pub fn GlyphOutline.ink_bounds(g: GlyphOutline) -> Option<[f32; 4]> {
+    if g.is_empty() { return .None }
+    let bounds: [f32; 4] = [16777216.0, 16777216.0, -16777216.0, -16777216.0]
+    for op in g.segments() {
+        match op {
+            .Move(p) | .Line(_, p) => include_point(mut bounds, p),
+            .Quad(a, b, c) => {
+                include_point(mut bounds, c)
+                for axis in 0..2 {
+                    let (u, v, w) = if axis == 0 { (a.x, b.x, c.x) } else { (a.y, b.y, c.y) }
+                    let denom = u - 2.0 * v + w
+                    if denom == 0.0 { continue }
+                    let t = (u - v) / denom
+                    if t > 0.0 && t < 1.0 {
+                        let s = 1.0 - t
+                        include_point(mut bounds, GlyphPoint { x: s*s*a.x + 2.0*s*t*b.x + t*t*c.x, y: s*s*a.y + 2.0*s*t*b.y + t*t*c.y })
+                    }
+                }
+            },
+            .Cubic(_, _, _, _) => return .Some(g.bounds),
+            .Close => ()
+        }
+    }
+    .Some(bounds)
+}
+
+namespace latech.core.font
+
+pub fn Font.outline(f: Font, glyph_id: u16) -> latech.core.font_outline.GlyphOutline fails { latech.core.font_outline.Error } {
+    latech.core.font_outline.outline(f, glyph_id)?
+}

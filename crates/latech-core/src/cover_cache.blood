@@ -1,0 +1,46 @@
+namespace latech.core.cover_cache
+
+@derive(Copy, Eq, Hash)
+pub struct CoverKey { priv hash: u64, priv glyph: u64, priv transform: [u32; 5] }
+pub fn CoverKey.new(id: u16, bold: bool, rows: u8, opacity: u8, matrix: [f32; 5]) -> CoverKey {
+    let glyph = id.to_u64() | (rows.to_u64() << 24) | (opacity.to_u64() << 32)
+    if bold { glyph |= 65536 }
+    let hash = glyph
+    let transform: [u32; 5] = [0; 5]
+    for i in 0..5 {
+        transform[i] = matrix[i].to_bits()
+        let mixed = (hash ^ transform[i].to_u64()).wrapping_mul(0x9e3779b97f4a7c15)
+        hash = mixed ^ (mixed >> 32)
+    }
+    CoverKey { hash, glyph, transform }
+}
+pub struct Cover {
+    pub ink: [f32; 4], pub edges: u64, pub prepare: u64, pub sweep: u64, pub alpha: Vec<u8>
+}
+@derive(Copy)
+pub enum Lookup { Known(view Cover), Again, New }
+pub struct CoverCache {
+    priv recent: Map<CoverKey, Cover>, priv older: Map<CoverKey, Cover>, priv bytes: u64, priv seen: Vec<u32>
+}
+pub fn CoverCache.new() -> CoverCache { CoverCache { recent: [], older: [], bytes: 0, seen: [] } }
+pub fn CoverCache.keep(mut c: CoverCache, key: CoverKey, move cover: Cover) {
+    if cover.alpha.len() > 65536 { return }
+    if c.bytes >= 4194304 {
+        c.older = std.mem.take(mut c.recent)
+        c.bytes = 0
+    }
+    c.bytes += cover.alpha.len() + 192
+    c.recent.insert(key, cover)
+}
+pub fn CoverCache.look_up(mut c: CoverCache, key: CoverKey) -> Lookup from { c } {
+    if !c.recent.contains(key) {
+        if c.older.remove(key) is .Some(cover) { c.keep(key, move cover) }
+    }
+    if c.recent.get_view(key) is .Some(g) { return .Known(g) }
+    if c.seen.is_empty() { c.seen = Vec.filled<u32>(8192, 0) }
+    let mark = (key.hash >> 32).to_u32() | 1
+    let i = key.hash % 8192
+    let old = c.seen[i]
+    c.seen[i] = mark
+    if old == mark { .Again } else { .New }
+}

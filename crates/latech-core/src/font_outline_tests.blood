@@ -1,0 +1,51 @@
+namespace latech.core.font_outline
+
+test "fractional composite accent and bowl pixels match the archived renderer" {
+    let f = latech.core.font.Font.bundled()?
+    let .Some(glyph) = f.glyph(0xe9) else { fail NotFound {} }
+    let cases: [(u8, [u8; 6]); 3] = [(1, [6, 163, 3, 109, 96, 54]), (8, [15, 152, 7, 111, 94, 54]), (16, [15, 152, 7, 111, 94, 55])]
+    let offsets: [u64; 6] = [5, 6, 7, 17, 18, 24]
+    for (rows, expected) in cases {
+        let im = f.rasterize(glyph.id, RasterOptions { pixels_per_em: 9.25, subpixel_rows: rows })?
+        assert im.width == 4 && im.height == 8 && im.left == 0 && im.top == 7
+        for i in 0..6 { assert im.rgba[4 * offsets[i] + 3] == expected[i] }
+    }
+    assert (try f.rasterize(glyph.id, RasterOptions { subpixel_rows: 0 })).is_err()
+    assert (try f.rasterize(glyph.id, RasterOptions { subpixel_rows: 17 })).is_err()
+    assert (try f.outline(f.glyph_count())).is_err()
+}
+test "every bundled glyph decodes into finite bounded geometry" {
+    let f = latech.core.font.Font.bundled()?
+    let inked: u64 = 0
+    for i in 0..f.glyph_count().to_u64() {
+        let g = f.outline(i.to_u16())?
+        if g.is_empty() { continue }
+        inked += 1
+        assert g.point_count() > 0
+        assert g.bounds[0] <= g.bounds[2] && g.bounds[1] <= g.bounds[3]
+    }
+    assert inked > 2000
+    let .Some(a) = f.glyph('a') else { fail NotFound {} }
+    let path = f.outline(a.id)?.svg_path()
+    assert path.starts_with("M") && path.ends_with("Z") && path.contains("Q")
+}
+test "glyph cache signs stable paths and counts each glyph once" {
+    let font = latech.core.font.Font.bundled()?
+    let .Some(a) = font.glyph('A') else { fail NotFound {} }
+    let cache = latech.core.glyph_cache.GlyphCache.new(move font)
+    let seed = latech.core.glyph_cache.SIGNATURE_SEED
+    let h = cache.cached_glyph(a.id)?.sign(seed)
+    assert h != seed
+    assert cache.cached_glyph(a.id)?.sign(seed) == h
+    assert cache.len() == 1
+}
+test "coverage cache distinguishes transforms, repeats and retained work charges" {
+    let c = latech.core.cover_cache.CoverCache.new()
+    let k = latech.core.cover_cache.CoverKey.new(0, false, 8, 255, [1.0; 5])
+    assert c.look_up(k) is .New
+    assert c.look_up(k) is .Again
+    let cover = latech.core.cover_cache.Cover { ink: [0.0; 4], edges: 1, prepare: 2, sweep: 3, alpha: [7] }
+    c.keep(k, move cover)
+    assert c.look_up(k) is .Known(g) && g.sweep == 3 && g.alpha[0] == 7
+    assert c.look_up(latech.core.cover_cache.CoverKey.new(0, false, 8, 255, [2.0; 5])) is .New
+}

@@ -1,0 +1,44 @@
+namespace latech.core.glyph_cache
+
+pub const SIGNATURE_SEED: u64 = 0xcbf29ce484222325
+pub struct CachedGlyph {
+    pub id: u16, pub outline: latech.core.font_outline.GlyphOutline, pub points: u64, pub empty: bool
+    pub path: str, pub ink: Option<[f32; 4]>
+}
+pub fn CachedGlyph.sign(g: CachedGlyph, signature: u64) -> u64 {
+    let h = signature
+    let bytes: [u8; 2] = [g.id.to_u8(), (g.id >> 8).to_u8()]
+    for b in bytes { h = (h ^ b.to_u64()).wrapping_mul(1099511628211) }
+    for i in 0..g.path.len() { h = (h ^ g.path.byte(i).to_u64()).wrapping_mul(1099511628211) }
+    h
+}
+/// Own the face with the cache so glyph identifiers never cross font boundaries.
+pub struct GlyphCache {
+    priv face: latech.core.font.Font, priv entries: Map<u16, CachedGlyph>
+    priv points: u64, priv transient: Option<CachedGlyph>
+}
+pub fn GlyphCache.new(move face: latech.core.font.Font) -> GlyphCache {
+    GlyphCache { face, entries: [], points: 0, transient: .None }
+}
+pub fn GlyphCache.font(c: GlyphCache) -> view latech.core.font.Font { c.face }
+pub fn GlyphCache.len(c: GlyphCache) -> u64 { c.entries.len() }
+pub fn GlyphCache.cached_glyph(mut c: GlyphCache, id: u16) -> view CachedGlyph from { c } fails { latech.core.font_outline.Error } {
+    if !c.entries.contains(id) {
+        let outline = c.face.outline(id)?
+        let points = outline.point_count()
+        let charge = std.num.max(points, 256)
+        let empty = outline.is_empty()
+        let path = outline.svg_path()
+        let ink = outline.ink_bounds()
+        let g = CachedGlyph { id, outline, points, empty, path, ink }
+        if charge + c.points > 2097152 {
+            c.transient = .Some(g)
+            let .Some(temp) = c.transient else { fail latech.core.font_outline.Error { message: "missing transient glyph" } }
+            return temp
+        }
+        c.entries.insert(id, g)
+        c.points += charge
+    }
+    let .Some(found) = c.entries.get_view(id) else { fail latech.core.font_outline.Error { message: "missing cached glyph" } }
+    found
+}
