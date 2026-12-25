@@ -1,0 +1,28 @@
+namespace latech.scripts.conformance
+
+test "offline corpus lock requires exact GitHub pins and contained sparse paths" {
+    let source = r#"{"version":1,"upstreams":[{"id":"latex3","revision":"1234567890123456789012345678901234567890","remote":"https://github.com/latex3/latex3.git","sparse":["l3kernel"]}]}"#
+    let verified = checked_lock(source, ["latex3"])?
+    assert verified.len() == 1 && verified[0].sparse == ["l3kernel"]
+    assert (try checked_lock(source, ["missing"])).is_err()
+    for (old, new) in [("github.com", "other.example"), ("l3kernel", "../outside"), ("l3kernel", "--help"), ("1234567890", "01234X"), ("latex3", "-latex3")] {
+        assert (try checked_lock(source.replace(old, new), [])).is_err()
+    }
+}
+
+test "catalog metadata checks pinned bytes and refuses escaped paths" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("target/conformance/upstream/fake")?
+        let path = "target/conformance/upstream/fake/test.lvt"
+        std.sys.write_text(path, "input")?
+        let digest = std.enc.hex_32(std.crypto.sha256("input"))
+        let source = "{\"path\":\"$path\",\"sha256\":\"$digest\"}"
+        let known: Map<str, str> = []
+        let doc = json_doc(source, "fixture")?
+        verify_catalog_paths(doc.root(), mut known, 0)?
+        assert known.lookup(path) == .Some(digest)
+        let bad = source.replace("fake/", "../outside/")
+        let invalid = json_doc(bad, "escape")?
+        assert try { verify_catalog_paths(invalid.root(), mut known, 0)?; false } catch { Problem { .. } => true, _ => ? }
+    }
+}
