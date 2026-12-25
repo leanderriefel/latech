@@ -57,7 +57,7 @@ priv fn completion_item(label: str, kind: u64, detail: str, range: Range, docume
     .Object(fields)
 }
 
-priv fn completion_list(mut entries: Map<str, latech.json.Value>, list: bool, max: u64) -> latech.json.Value {
+priv fn completion_list(mut entries: Map<str, latech.json.Value>, list: bool, max: u64, incomplete: bool = false) -> latech.json.Value {
     let keys = entries.keys_view().to_vec()
     keys.sort()
     let rows: Vec<latech.json.Value> = []
@@ -65,8 +65,8 @@ priv fn completion_list(mut entries: Map<str, latech.json.Value>, list: bool, ma
         if rows.len() == max { break }
         if entries.remove(key) is .Some(row) { rows.push(move row) }
     }
-    if list || keys.len() > max {
-        object([("isIncomplete", .Bool(keys.len() > max)), ("items", .Array(rows))])
+    if list || incomplete || keys.len() > max {
+        object([("isIncomplete", .Bool(incomplete || keys.len() > max)), ("items", .Array(rows))])
     } else { .Array(rows) }
 }
 
@@ -90,11 +90,16 @@ priv fn label_items(p: Project, docs: Documents, uri: str, slot: Slot, range: Ra
     completion_list(mut found, false, 256)
 }
 
-priv fn completion(p: Project, docs: Documents, uri: str, doc: Document, offset: u64) -> latech.json.Value {
+priv fn completion_suppressed(doc: Document, offset: u64) -> bool {
     for node in doc.syntax.nodes {
         if node.start > offset { break }
-        if node.kind() is .Comment | .Verbatim && offset < node.end { return .Array([]) }
+        if node.kind() is .Comment | .Verbatim && offset < node.end { return true }
     }
+    false
+}
+
+priv fn completion(p: Project, docs: Documents, uri: str, doc: Document, offset: u64) -> latech.json.Value {
+    if completion_suppressed(doc, offset) { return .Array([]) }
     let items: Map<str, latech.json.Value> = []
     let members = component_files(p, uri)
     for t in doc.syntax.tokens {

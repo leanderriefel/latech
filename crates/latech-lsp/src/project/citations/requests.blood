@@ -1,36 +1,58 @@
 namespace latech.lsp
 
+// An unfinished citation can consume the rest of the paragraph. Limit an edit
+// there to a literal prefix immediately before whitespace on the opening line.
+priv fn citation_prefix(text: str, start: u64, slot: latech.core.source.Span, at: u64) -> Option<latech.core.source.Span> {
+    if at == text.len() || text[at..].trim_start_view().len() == text.len() - at { return .None }
+    if text[start..at].contains("\n") || text[start..at].contains("\r") { return .None }
+    let prefix = text[slot.start..at].trim_start_view()
+    for c in prefix.chars() {
+        if !std.text.is_alphanumeric(c) && !(c is '-' | '_' | '.' | ':' | '/' | '+') { return .None }
+    }
+    .Some(latech.core.source.Span { start: at - prefix.len(), end: at })
+}
+
 priv fn citation_completion(p: Project, catalog: Catalog, doc: Document, call: latech.core.syntax.CitationCall, at: u64) -> Option<latech.json.Value> {
+    if completion_suppressed(doc, at) || (!call.closed && at == call.argument.end && at != doc.text.len()) { return .None }
     let used: Set<str> = []
     let active: Option<latech.core.source.Span> = .None
     for slot in call.slots {
+        if !call.closed && at > slot.span.end && !(slot.kind is .Key(_)) { return .None }
         if slot.span.start <= at && at <= slot.span.end {
             active = match slot.kind {
                 .Key(span) if span.start <= at && at <= span.end => .Some(span),
                 .Empty => .Some(latech.core.source.Span { start: at, end: at }),
+                .Dynamic if !call.closed => citation_prefix(doc.text, call.argument.start, slot.span, at),
                 _ => return .None,
             }
         } else if slot.kind is .Key(span) {
             let defs = definitions(p, catalog, doc.text[span.start..span.end].clone())
             if defs.len() == 1 { let _ = used.insert(defs[0].entry.key.clone()) }
         }
+        if !call.closed && slot.kind == .Dynamic { break }
     }
     let edit = active?
     let range = doc.range(edit)?
     let prefix = doc.text[edit.start..at].clone()
-    let lower = prefix.ascii_lower_str()
     let candidates: Set<str> = []
+    let examined: u64 = 0
     for key in catalog.inline.keys_view() {
-        if key.starts_with(prefix) { let _ = candidates.insert(key.clone()) }
-        if candidates.len() >= 1024 { break }
+        if !key.starts_with(prefix) { continue }
+        examined += 1
+        if examined > 1024 { break }
+        let _ = candidates.insert(key.clone())
     }
     for file in catalog.databases.keys_view() {
+        if examined > 1024 { break }
         let .Some(db) = p.databases.get_view(file) else { continue }
         let classic = catalog.databases.lookup(file) ?? false
         for row in db.entries.view_of() {
-            if candidates.len() >= 1024 { break }
-            let matches = if classic { row.key.ascii_lower_str().starts_with(lower) } else { row.key.starts_with(prefix) }
-            if matches { let _ = candidates.insert(row.key.clone()) }
+            if row.key.len() < prefix.len() || !row.key.is_char_boundary(prefix.len()) { continue }
+            let head = row.key[..prefix.len()]
+            if !(if classic { head.eq_ignore_ascii_case(prefix) } else { head == prefix }) { continue }
+            examined += 1
+            if examined > 1024 { break }
+            let _ = candidates.insert(row.key.clone())
         }
     }
     let entries: Map<str, latech.json.Value> = []
@@ -41,7 +63,7 @@ priv fn citation_completion(p: Project, catalog: Catalog, doc: Document, call: l
         let entry = rows[0].entry
         entries.insert(entry.key.clone(), completion_item(entry.key, 18, summary(entry, " · "), range, ""))
     }
-    .Some(completion_list(mut entries, true, 256))
+    .Some(completion_list(mut entries, true, 256, examined > 1024))
 }
 
 priv fn citation_references(p: Project, docs: Documents, catalog: Catalog, key: str, target: Binding, include: bool)

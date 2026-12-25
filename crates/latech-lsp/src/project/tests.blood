@@ -144,3 +144,40 @@ test "one scope applies exact spelling to inline and BibLaTeX entries while fold
         assert citation_issues(Project.refresh(docs), docs, main, docs.get(main) ?? fail NotFound {}).is_empty()
     }
 }
+
+test "unfinished citation edits keep prose and do not consume later commas as sibling keys" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ws")?
+        let uri = "file:///ws/main.tex"
+        let docs = Documents {}
+        let _ = docs.open(open_item("file:///ws/works.bib", "@book{Alpha,}\n@book{Alps,}")?)?
+        let source = "\\bibliography{works}\n😀 \\cite{Al ordinary prose,Alpha"
+        let _ = docs.open(open_item(uri, source)?)?
+        let p = Project.refresh(docs)
+        let reply = query(p, docs, uri, "completion", 1, 11)
+        assert reply.get("isIncomplete") is .Some(.Bool(false))
+        let items = reply.get("items") ?? fail NotFound {}
+        let rows = items.as_array() ?? fail NotFound {}
+        assert rows.len() == 2 && string(rows[0], "label") == .Some("Alpha")
+        let edit = rows[0].get("textEdit") ?? fail NotFound {}
+        assert edit.get("range") is .Some(r) && Range.decode(r) is .Some(range) &&
+            range.start == pos(1, 9) && range.end == pos(1, 11)
+        for offset in [20u32, 32u32] {
+            let other = query(p, docs, uri, "completion", 1, offset)
+            assert other.as_array() is .Some(items) && items.is_empty()
+        }
+    }
+}
+
+test "citation candidate quota reports incomplete even when duplicate keys collapse" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ws")?
+        let uri = "file:///ws/main.tex"
+        let docs = Documents {}
+        let _ = docs.open(open_item("file:///ws/works.bib", "@book{Alpha,}\n".repeat(1025))?)?
+        let _ = docs.open(open_item(uri, "\\bibliography{works}\n\\cite{AL}")?)?
+        let result = query(Project.refresh(docs), docs, uri, "completion", 1, 8)
+        assert result.get("isIncomplete") is .Some(.Bool(true))
+        assert result.get("items") is .Some(value) && value.as_array() is .Some(rows) && rows.is_empty()
+    }
+}
