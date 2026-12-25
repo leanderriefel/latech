@@ -1,0 +1,76 @@
+namespace latech.core.syntax
+
+priv fn citations(source: str) -> CitationSyntax { parse(source).citation_syntax(source) }
+
+test "citation arguments follow notes and trivia and stop at their own group" {
+    let source = "😀 \\citep* [see {x,y}][p. 7] % before\r\n { alpha_1, ,{x,y},β}\\nocite{*,tail}\\cite{open"
+    let index = citations(source)
+    let commands = ["\\citep", "\\nocite", "\\cite"]
+    let arguments = [" alpha_1, ,{x,y},β", "*,tail", "open"]
+    let raw = [" alpha_1", " ", "{x,y}", "β", "*", "tail", "open"]
+    let keys = ["alpha_1", "", "", "β", "", "tail", "open"]
+    assert index.citations.len() == 3 && !index.uncertain
+    let at: u64 = 0
+    for i in 0..index.citations.len() {
+        let call: view CitationCall = index.citations[i]
+        assert text(source, call.command) == commands[i]
+        assert text(source, call.argument) == arguments[i] && call.closed == (i != 2)
+        for slot in call.slots.view_of() {
+            assert text(source, slot.span) == raw[at]
+            if at == 1 { assert slot.kind == .Empty }
+            else if at == 2 { assert slot.kind == .Dynamic }
+            else if at == 4 { assert slot.kind == .All }
+            else { assert slot.kind is .Key(key) && text(source, key) == keys[at] }
+            at += 1
+        }
+    }
+    assert at == raw.len()
+}
+
+test "local bibliography options filenames and labelled items retain byte ranges" {
+    let source = r"\addbibresource[location=local,datatype={bibtex},type=file,glob=false,bibencoding=UTF8,label={a}]{a file.bib}\begin{document}\bibliography{ old , β_2}\begin{thebibliography}{99}\bibitem[See {X}]{key}\end{thebibliography}\end{document}\cite{after}"
+    let index = citations(source)
+    assert !index.uncertain && index.citations.is_empty()
+    assert index.bibliographies.len() == 3 && index.bibitems.len() == 1
+    let first = index.bibliographies[0]
+    assert first.kind == .BibLaTeX && text(source, first.span) == "a file.bib"
+    assert first.options is .Some(opts) && text(source, opts).starts_with("location=local,")
+    assert index.bibliographies[1].kind == .BibTeX && text(source, index.bibliographies[1].span) == "old"
+    assert text(source, index.bibliographies[2].span) == "β_2"
+    assert text(source, index.bibitems[0].key) == "key"
+    assert index.bibitems[0].label is .Some(label) && text(source, label) == "See {X}"
+}
+
+test "unknown resources definitions and wrong scopes stay uncertain" {
+    for source in [
+        r"\addbibresource[location=remote]{x}", r"\addbibresource{https://x}", r"\bibliography{\file}",
+        r"\addsectionbib{a}", r"\defbibentryset{a}{b}", r"\renewcommand{\bibitem}{x}", r"\bibliography{open",
+        r"\begin{document}\addbibresource{x}\end{document}", r"\bibitem{key}", r"\iftrue\bibliography{maybe}\fi",
+        r"\begin{thebibliography}{99}\bibitem{a,b}\end{thebibliography}", r"\catcode\cite{hidden}"
+    ] {
+        let index = citations(source)
+        assert index.uncertain && index.bibliographies.is_empty() && index.bibitems.is_empty() && index.citations.is_empty()
+    }
+}
+
+test "verbatim opaque macro and conditional operands do not add citation calls" {
+    let source = "\\verb|\\cite{a}|\\def\\m{\\cite{b}}\\m{\\cite{c}}\\newif\\ifcustom\\ifcustom\\cite{d}\\fi\\ifx\\fi\\cite\\cite{e}\\fi\\string\\cite{f}\\section{\\cite{g}}\\emph{\\cite{h}}\\endinput\\cite{i}\n\\cite{j}"
+    let index = citations(source)
+    assert !index.uncertain && index.citations.len() == 3
+    for i in 0..3 {
+        assert text(source, index.citations[i].argument) == ["g", "h", "i"][i]
+    }
+    assert citations(r"\let\cite=\relax\cite{x}").citations.is_empty()
+}
+
+test "citation slots distinguish contiguous special characters from dynamic keys" {
+    let source = "\\cite{a_b,c&d,e$$f,g^h,x^^41,k k,*,%here\n z,}"
+    let index = citations(source)
+    let slots = index.citations[0].slots
+    assert slots.len() == 9
+    for i in 0..4 { assert slots[i].kind is .Key(_) }
+    assert slots[4].kind == .Dynamic && slots[5].kind == .Dynamic
+    assert slots[6].kind is .Key(key) && text(source, key) == "*"
+    assert slots[7].kind is .Key(key) && text(source, key) == "z"
+    assert slots[8].kind == .Empty
+}

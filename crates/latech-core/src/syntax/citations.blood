@@ -1,0 +1,398 @@
+namespace latech.core.syntax
+
+/// Byte ranges reference the source passed to SyntaxTree.citation_syntax.
+@derive(Eq, Show)
+pub struct CitationSyntax {
+    pub bibliographies: Vec<BibliographyResource> = []
+    pub bibitems: Vec<BibItem> = []
+    pub citations: Vec<CitationCall> = []
+    pub uncertain: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum BibliographyKind { BibTeX, BibLaTeX }
+
+@derive(Copy, Eq, Show)
+pub struct BibliographyResource {
+    pub kind: BibliographyKind
+    pub span: latech.core.source.Span
+    pub options: Option<latech.core.source.Span> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub struct BibItem {
+    pub key: latech.core.source.Span
+    pub label: Option<latech.core.source.Span>
+}
+
+@derive(Eq, Show)
+pub struct CitationCall {
+    pub command: latech.core.source.Span
+    pub argument: latech.core.source.Span
+    pub closed: bool
+    pub slots: Vec<CitationSlot>
+}
+
+@derive(Copy, Eq, Show)
+pub struct CitationSlot {
+    pub span: latech.core.source.Span
+    pub kind: CitationSlotKind = .Empty
+}
+
+@derive(Copy, Eq, Show)
+pub enum CitationSlotKind { Key(latech.core.source.Span), Empty, All, Dynamic }
+
+@derive(Copy, Eq)
+priv enum Context { File, Environment, Bibliography, Text }
+
+@derive(Copy, Eq)
+priv enum Pending { None, Opaque, Text }
+
+@derive(Copy)
+priv struct CitationScope {
+    next: u64
+    after: u64
+    end: u64
+    context: Context
+    pending: Pending = .None
+}
+
+@derive(Copy, Eq)
+priv enum Role { Cite, NoCite, Bibliography, Resource, Item }
+
+@derive(Copy)
+priv struct CiteCommand {
+    role: Role
+    star: bool = false
+    notes: u64 = 0
+}
+
+priv fn cite_command(command: str) -> Option<CiteCommand> {
+    match command {
+        "\\cite" | "\\citet" | "\\citep" | "\\citealt" | "\\citealp" | "\\citeauthor" |
+        "\\Citet" | "\\Citep" | "\\Citealt" | "\\Citealp" | "\\Citeauthor" |
+        "\\parencite" | "\\Parencite" | "\\autocite" | "\\Autocite" => .Some(CiteCommand { role: .Cite, star: true, notes: 2 })
+        "\\citefullauthor" | "\\citeyear" | "\\citeyearpar" | "\\citetalias" | "\\citepalias" |
+        "\\Cite" | "\\textcite" | "\\Textcite" | "\\footcite" | "\\footcitetext" |
+        "\\smartcite" | "\\Smartcite" => .Some(CiteCommand { role: .Cite, notes: 2 })
+        "\\citenum" => .Some(CiteCommand { role: .Cite })
+        "\\nocite" => .Some(CiteCommand { role: .NoCite })
+        "\\bibliography" => .Some(CiteCommand { role: .Bibliography })
+        "\\addbibresource" => .Some(CiteCommand { role: .Resource, notes: 1 })
+        "\\bibitem" => .Some(CiteCommand { role: .Item, notes: 1 })
+        _ => .None
+    }
+}
+
+priv fn unsupported_resource(command: str) -> bool {
+    command is "\\addglobalbib" | "\\addsectionbib" | "\\defbibentryset"
+}
+
+priv fn text_argument(command: str) -> bool {
+    section_level(command) >= 2 || command is "\\citetext" | "\\emph" | "\\textbf" | "\\textit" |
+        "\\textmd" | "\\textnormal" | "\\textrm" | "\\textsc" | "\\textsf" | "\\textsl" | "\\textup" |
+        "\\mbox" | "\\footnote" | "\\footnotetext" | "\\caption" | "\\title"
+}
+
+priv fn local_options(options: str) -> bool {
+    if options.trim_view().is_empty() { return true }
+    for field in options.split(",") {
+        let eq = field.find("=") ?? return false
+        let name = field[..eq].trim_view()
+        let raw = field[eq + 1..].trim_view()
+        let value = if raw.starts_with("{") && raw.ends_with("}") {
+            raw[1..raw.len() - 1].trim()
+        } else { raw.to_owned() }
+        let valid = match name {
+            "location" => value == "local"
+            "datatype" => value == "bibtex"
+            "type" => value == "file"
+            "glob" => value == "false"
+            "bibencoding" => value.eq_ignore_ascii_case("utf8")
+            "label" => !value.is_empty() && !value.contains("\\") && !value.contains("#") &&
+                !value.contains("%") && !value.contains("{") && !value.contains("}")
+            _ => false
+        }
+        if !valid { return false }
+    }
+    true
+}
+
+@derive(Copy)
+priv struct CiteArgument {
+    start: u64
+    end: u64
+    span: latech.core.source.Span
+    closed: bool
+}
+
+priv fn CiteArgument.after(arg: CiteArgument) -> u64 { if arg.closed { arg.end + 1 } else { arg.end } }
+
+priv fn token_text(tree: SyntaxTree, source: str, i: u64) -> view str from { source } {
+    if i < tree.tokens.len() { text(source, tree.tokens[i].span) } else { source[..0] }
+}
+
+priv fn skip_trivia(tree: SyntaxTree, from: u64, limit: u64) -> u64 {
+    let i = from
+    while i < limit && tree.tokens[i].kind is .Comment | .Whitespace { i += 1 }
+    i
+}
+
+priv fn cite_argument(tree: SyntaxTree, source: str, opening: u64, limit: u64, bracket: bool) -> CiteArgument {
+    let start = opening + 1
+    let end = start
+    let depth: u64 = 0
+    let closed = false
+    while end < limit {
+        let token = tree.tokens[end]
+        if token.kind == .OpenBrace { depth += 1 }
+        else if token.kind == .CloseBrace {
+            if depth == 0 { closed = !bracket; break }
+            depth -= 1
+        } else if bracket && depth == 0 && token.kind == .Text && text(source, token.span) == "]" {
+            closed = true
+            break
+        }
+        end += 1
+    }
+    let range = span(tree.tokens[opening].span.end, tree.tokens[end - 1].span.end)
+    CiteArgument { start, end, closed, span: range }
+}
+
+priv fn literal_part(mut slot: CitationSlot, start: u64, end: u64) {
+    if start == end { return }
+    if slot.kind == .Empty { slot.kind = .Key(span(start, end)) }
+    else if slot.kind is .Key(key) && key.end == start { slot.kind = .Key(span(key.start, end)) }
+    else { slot.kind = .Dynamic }
+}
+
+priv fn key_slots(tree: SyntaxTree, source: str, arg: CiteArgument, list: bool) -> Vec<CitationSlot> {
+    let slots: Vec<CitationSlot> = []
+    let slot = CitationSlot { span: arg.span }
+    let depth: u64 = 0
+    for i in arg.start..arg.end {
+        let token = tree.tokens[i]
+        let range = token.span
+        if token.kind == .OpenBrace { depth += 1; slot.kind = .Dynamic }
+        else if token.kind == .CloseBrace { depth -= 1 }
+        else if depth > 0 || token.kind is .Comment | .Whitespace { continue }
+        else if token.kind == .Text {
+            let start = range.start
+            for comma in range.start..range.end {
+                if source.byte(comma) != ',' { continue }
+                literal_part(mut slot, start, comma)
+                if list {
+                    slot.span.end = comma
+                    slots.push(slot)
+                    slot = CitationSlot { span: span(comma + 1, arg.span.end) }
+                } else { slot.kind = .Dynamic }
+                start = comma + 1
+            }
+            literal_part(mut slot, start, range.end)
+        } else if token.kind is .Subscript | .Alignment | .MathShift ||
+            (token.kind == .Superscript && (range.end == source.len() || source.byte(range.end) != '^')) {
+            literal_part(mut slot, range.start, range.end)
+        } else { slot.kind = .Dynamic }
+    }
+    slots.push(slot)
+    slots
+}
+
+priv fn filename(raw: str) -> bool {
+    !raw.contains("\0") && !raw.contains("\"") && !raw.contains("://")
+}
+
+priv fn collect_citation(mut result: CitationSyntax, tree: SyntaxTree, source: str, scope: CitationScope,
+    cmd: CiteCommand, at: u64, from: u64, end: u64) -> Option<u64> {
+    let defines = !(cmd.role is .Cite | .NoCite)
+    if cmd.role == .Bibliography && scope.context == .Text ||
+        cmd.role == .Resource && scope.context != .File || cmd.role == .Item && scope.context != .Bibliography {
+        result.uncertain = true
+        return .None
+    }
+    let next = from
+    if cmd.star && token_text(tree, source, next) == "*" { next = skip_trivia(tree, next + 1, end) }
+    let options: Option<latech.core.source.Span> = .None
+    for _ in 0..cmd.notes {
+        if next >= end || token_text(tree, source, next) != "[" { break }
+        let note = cite_argument(tree, source, next, end, true)
+        if !note.closed {
+            if defines { result.uncertain = true }
+            return .Some(note.after())
+        }
+        options = .Some(note.span)
+        next = skip_trivia(tree, note.after(), end)
+    }
+    if next >= end || tree.tokens[next].kind != .OpenBrace {
+        if defines { result.uncertain = true }
+        return .None
+    }
+    let child = scope.next
+    while child < scope.after && tree.nodes[child].first_token < next { child = tree.nodes[child].after() }
+    let limit = end
+    if child < scope.after && tree.nodes[child].first_token == next && tree.nodes[child].kind() == .Group {
+        limit = std.num.min(limit, tree.nodes[child].end_token.to_u64())
+    }
+    let arg = cite_argument(tree, source, next, limit, false)
+    if !defines {
+        let slots = key_slots(tree, source, arg, true)
+        if cmd.role == .NoCite {
+            for i in 0..slots.len() {
+                if slots[i].kind is .Key(key) && text(source, key) == "*" { slots[i].kind = .All }
+            }
+        }
+        result.citations.push(CitationCall { command: tree.tokens[at].span, argument: arg.span, closed: arg.closed, slots })
+    } else if !arg.closed { result.uncertain = true }
+    else if cmd.role == .Bibliography {
+        for slot in key_slots(tree, source, arg, true) {
+            if slot.kind is .Key(key) && filename(text(source, key)) {
+                result.bibliographies.push(BibliographyResource { kind: .BibTeX, span: key })
+            } else { result.uncertain = true }
+        }
+    } else if cmd.role == .Resource {
+        let name = text(source, arg.span)
+        if (options is .Some(opts) && !local_options(text(source, opts))) ||
+            name.is_empty() || name.starts_with(" ") || name.ends_with(" ") || !filename(name) ||
+            name.contains("\\") || name.contains("%") || name.contains("\t") || name.contains("\r") || name.contains("\n") {
+            result.uncertain = true
+        } else { result.bibliographies.push(BibliographyResource { kind: .BibLaTeX, span: arg.span, options }) }
+    } else {
+        let slots = key_slots(tree, source, arg, false)
+        if slots[0].kind is .Key(key) { result.bibitems.push(BibItem { key, label: options }) }
+        else { result.uncertain = true }
+    }
+    .Some(arg.after())
+}
+
+priv fn citation_scope(tree: SyntaxTree, id: u64, context: Context) -> CitationScope {
+    let node = tree.nodes[id]
+    let next = id + 1
+    if tree.environment(node) is .Some(name) && name == "document" {
+        while next < node.after() {
+            let child = tree.nodes[next]
+            next = child.after()
+            if child.kind() == .Group { break }
+        }
+    }
+    CitationScope { next, after: node.after(), end: node.end_token.to_u64(), context }
+}
+
+priv fn definition(command: str) -> bool {
+    command is "\\def" | "\\edef" | "\\gdef" | "\\xdef" | "\\let" | "\\futurelet" ||
+        (declaration(command) is .Some(kind) && kind is .Command | .DocumentCommand | .MathOperator)
+}
+
+priv fn unexpanded_target(tree: SyntaxTree, source: str, name: str, first: u64, end: u64) -> Option<u64> {
+    let next = first
+    if definition(name) {
+        if name.ends_with("command") || name.ends_with("Command") {
+            if token_text(tree, source, next) == "*" { next = skip_trivia(tree, next + 1, end) }
+            if token_text(tree, source, next) == "{" { next = skip_trivia(tree, next + 1, end) }
+        }
+    } else if !(name is "\\string" | "\\meaning" | "\\show" | "\\noexpand" | "\\newif") {
+        return .None
+    }
+    if next < end { .Some(next) } else { .None }
+}
+
+priv fn conditional(command: str) -> bool {
+    known_condition(command) && !(command is "\\ifprimitive" | "\\ifpdfprimitive" | "\\ifpdf" | "\\ifpdftex" |
+        "\\ifxetex" | "\\ifluatex" | "\\ifPDFTeX" | "\\ifXeTeX" | "\\ifLuaTeX")
+}
+
+pub fn SyntaxTree.citation_syntax(tree: SyntaxTree, source: str) -> CitationSyntax {
+    let result = CitationSyntax {}
+    let indexed = for symbol in tree.symbols {
+        if cite_command(symbol.name).is_some() || unsupported_resource(symbol.name) { break true }
+    } else { false }
+    if !indexed { return result }
+    let stack: Vec<CitationScope> = [citation_scope(tree, tree.root, .File)]
+    let consumed: u64 = 0
+    let limit = tree.tokens.len()
+    let conditionals: u64 = 0
+    let custom: Set<str> = []
+    let redefined: Set<str> = []
+    while !stack.is_empty() {
+        let top = stack.len() - 1
+        let id = stack[top].next
+        if id >= stack[top].after { stack.truncate(top); continue }
+        let node = tree.nodes[id]
+        stack[top].next = node.after()
+        let at = node.first_token.to_u64()
+        if at >= limit { break }
+        if at < consumed { continue }
+        let end = std.num.min(stack[top].end, limit)
+        if node.kind() == .Environment {
+            stack[top].pending = .None
+            let name = tree.environment(node) ?? continue
+            if name is "filecontents" | "filecontents*" | "VerbatimOut" | "SaveVerbatim" { continue }
+            let context: Context = if name == "thebibliography" { .Bibliography } else { .Environment }
+            stack.push(citation_scope(tree, id, context))
+        } else if node.kind() == .Group && stack[top].pending != .Opaque {
+            stack[top].pending = .None
+            stack.push(citation_scope(tree, id, .Text))
+        } else if node.kind() == .Command {
+            let token = tree.tokens[at]
+            let name = text(source, token.span)
+            stack[top].pending = if name is "\\makeatletter" | "\\makeatother" && !redefined.contains(name) { .None }
+                else if text_argument(name) { .Text } else { .Opaque }
+            let next = skip_trivia(tree, at + 1, end)
+            if conditional(name) || custom.contains(name) {
+                conditionals += 1
+                if name is "\\if" | "\\ifcat" | "\\ifx" | "\\ifdefined" {
+                    consumed = next + 1
+                    if name != "\\ifdefined" && consumed < end { consumed = skip_trivia(tree, consumed, end) + 1 }
+                }
+                continue
+            }
+            if unexpanded_target(tree, source, name, next, end) is .Some(target) {
+                consumed = target + 1
+                if tree.tokens[target].kind == .Command {
+                    let target_name = token_text(tree, source, target)
+                    if name == "\\newif" { let _ = custom.insert(target_name.to_owned()) }
+                    else if definition(name) {
+                        let role = cite_command(target_name)
+                        if role.is_some() || target_name is "\\makeatletter" | "\\makeatother" {
+                            let _ = redefined.insert(target_name.to_owned())
+                        }
+                        if role is .Some(command) && !(command.role is .Cite | .NoCite) { result.uncertain = true }
+                    }
+                }
+                if name is "\\def" | "\\edef" | "\\gdef" | "\\xdef" {
+                    while consumed < end && tree.tokens[consumed].kind != .OpenBrace { consumed += 1 }
+                } else if name == "\\let" {
+                    let value = skip_trivia(tree, consumed, end)
+                    consumed = if token_text(tree, source, value) == "=" { skip_trivia(tree, value + 1, end) + 1 } else { value + 1 }
+                }
+                continue
+            }
+            if name == "\\fi" {
+                if conditionals > 0 { conditionals -= 1 }
+            } else if name == "\\catcode" {
+                result.uncertain = true
+                break
+            } else if name == "\\endinput" && conditionals == 0 && limit == tree.tokens.len() {
+                let stop = latech.core.lexer.comment_end(source, token.span.end)
+                limit = at + 1
+                while limit < tree.tokens.len() && tree.tokens[limit].span.start < stop { limit += 1 }
+            } else if name == "\\end" && conditionals == 0 && token_text(tree, source, next) == "{" &&
+                token_text(tree, source, next + 1) == "document" && token_text(tree, source, next + 2) == "}" {
+                break
+            } else if unsupported_resource(name) { result.uncertain = true }
+            else if cite_command(name) is .Some(cmd) {
+                if conditionals > 0 || redefined.contains(name) {
+                    if !(cmd.role is .Cite | .NoCite) { result.uncertain = true }
+                } else if collect_citation(mut result, tree, source, stack[top], cmd, at, next, end) is .Some(after) {
+                    consumed = after
+                    stack[top].pending = .None
+                }
+            }
+        } else if node.kind() == .Token(.Text) && stack[top].pending != .None && token_text(tree, source, at) == "[" {
+            consumed = cite_argument(tree, source, at, end, true).after()
+        } else if !(node.kind() is .Comment | .Token(.Whitespace) | .OptionalArgument | .MacroBody | .Group) &&
+            !(node.kind() == .Token(.Text) && token_text(tree, source, at) == "*") {
+            stack[top].pending = .None
+        }
+    }
+    result
+}
