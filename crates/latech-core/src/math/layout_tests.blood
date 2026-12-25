@@ -1,0 +1,39 @@
+namespace latech.core.math
+
+test "math decimal formatting and XML escaping match the native writers" {
+    assert latech.core.math.text.decimal(0.015625) == "0.01562"
+    assert latech.core.math.text.decimal(0.046875) == "0.04688"
+    assert latech.core.math.text.scale(-0.0) == "-0.00000000"
+    assert escape_xml("é&<>\"'𝑥") == "é&amp;&lt;&gt;&quot;&apos;𝑥"
+    assert latech.core.math.markup.token(.Operator, .Bold, '<') == "<mo mathvariant=\"bold\" lspace=\"0em\" rspace=\"0em\">&lt;</mo>"
+    assert latech.core.math.markup.styled(.Script, "x") == "<mstyle displaystyle=\"false\" scriptlevel=\"1\">x</mstyle>"
+    assert Variant.DoubleStruck.character('R') == 0x211d
+    assert Variant.Script.character('g') == 0x210a
+}
+
+test "opaque math colors use xcolor names and explicit byte or fractional channels" {
+    assert latech.core.math.color.parse("", "GREEN")?.hex() == "#00ff00"
+    assert latech.core.math.color.parse("", "#aBc")?.hex() == "#aabbcc"
+    assert latech.core.math.color.parse("HTML", "E4f01b")?.hex() == "#e4f01b"
+    assert latech.core.math.color.parse("gray", "0.5")?.hex() == "#808080"
+    assert latech.core.math.color.parse("rgb", "0, 0.5, 1")?.hex() == "#0080ff"
+    assert latech.core.math.color.parse("RGB", "1, 128, 255")?.hex() == "#0180ff"
+    assert (try latech.core.math.color.parse("", "#1234")) is .Err(.Opacity)
+    assert (try latech.core.math.color.parse("HTML", "abc")) is .Err(.Invalid)
+    assert (try latech.core.math.color.parse("RGB", "1,2,256")) is .Err(.Invalid)
+}
+
+test "math box placement preserves UTF-8 output ranges and physical origins" {
+    let source = latech.core.source.Origin { span: latech.core.source.Span { start: 5, end: 9 } }
+    let base = MathBox { width: 0.5 }
+    run(mut base, 0x3b1, source)
+    let script = MathBox { width: 0.25, height: 0.5 }
+    run(mut script, '2', source)
+    script.pieces.push(MathPiece { glyph_id: 1, range: script.sources[0].output, origin: source, size: 0.7 })
+    place(mut base, move script, 0.5, 0.25)
+    let result = MathBox.scaled(move base, 2.0)
+    assert result.text == "α2"
+    assert result.pieces[0].range == latech.core.source.Span { start: 2, end: 3 }
+    assert result.pieces[0].origin == source
+    assert result.pieces[0].x == 1.0 && result.height == 1.5
+}

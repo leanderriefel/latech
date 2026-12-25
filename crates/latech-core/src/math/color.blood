@@ -1,0 +1,106 @@
+namespace latech.core.math.color
+
+@derive(Copy, Eq, Show)
+pub struct RgbColor { priv values: [u8; 3] }
+
+pub fn RgbColor.new(channels: [u8; 3]) -> RgbColor { RgbColor { values: channels } }
+pub fn RgbColor.channels(color: RgbColor) -> [u8; 3] { color.values }
+pub fn RgbColor.rgba(color: RgbColor, alpha: u8) -> [u8; 4] {
+    [color.values[0], color.values[1], color.values[2], alpha]
+}
+pub fn RgbColor.hex(color: RgbColor) -> str {
+    let out = "#"
+    for channel in color.values { out.push_hex_u64(channel.to_u64(), 2) }
+    out
+}
+
+priv fn named(spec: str) -> Option<[u8; 3]> {
+    let value: [u8; 3] = match std.text.ascii_lower_str(spec) {
+        "black" => [0, 0, 0]
+        "blue" => [0, 0, 255]
+        "brown" => [191, 128, 64]
+        "cyan" => [0, 255, 255]
+        "darkgray" => [64, 64, 64]
+        "gray" => [128, 128, 128]
+        "green" => [0, 255, 0]
+        "lightgray" => [191, 191, 191]
+        "lime" => [191, 255, 0]
+        "magenta" => [255, 0, 255]
+        "olive" => [128, 128, 0]
+        "orange" => [255, 128, 0]
+        "pink" => [255, 191, 191]
+        "purple" => [191, 0, 64]
+        "red" => [255, 0, 0]
+        "teal" => [0, 128, 128]
+        "violet" => [128, 0, 128]
+        "white" => [255, 255, 255]
+        "yellow" => [255, 255, 0]
+        _ => return .None
+    }
+    .Some(value)
+}
+
+priv fn hex_value(spec: str) -> Option<u32> {
+    if spec.len() > 8 { return .None }
+    let value: u32 = 0
+    for i in 0..spec.len() {
+        let c = std.text.ascii_lower(spec.byte(i))
+        value <<= 4
+        if c >= '0' && c <= '9' { value += (c - '0').to_u32() }
+        else if c >= 'a' && c <= 'f' { value += (c - 'a').to_u32() + 10 }
+        else { return .None }
+    }
+    .Some(value)
+}
+
+priv fn hex(spec: str, short: bool) -> Option<[u8; 3]> {
+    let v = hex_value(spec)?
+    if short && spec.len() == 3 {
+        return .Some([(v >> 8).to_u8() * 17, ((v >> 4) & 15).to_u8() * 17, (v & 15).to_u8() * 17])
+    }
+    if spec.len() != 6 { return .None }
+    .Some([(v >> 16).to_u8(), (v >> 8).to_u8(), v.to_u8()])
+}
+
+priv fn unit(s: str) -> Option<u8> {
+    let x = std.num.parse_f64(s) ?? return .None
+    if !(x >= 0.0 && x <= 1.0) { return .None }
+    .Some((x * 255.0).round().to_u8())
+}
+
+priv fn channels(spec: str, bytes: bool) -> Option<[u8; 3]> {
+    let parts = spec.split(",")
+    if parts.len() != 3 { return .None }
+    let rgb: [u8; 3] = [0, 0, 0]
+    for i in 0..3 {
+        let s = parts[i].trim_view()
+        rgb[i] = if bytes { std.num.parse_u8(s) ?? return .None } else { unit(s)? }
+    }
+    .Some(rgb)
+}
+
+@derive(Copy)
+pub enum Error { Opacity, Invalid }
+
+pub fn parse(model: str, spec: str) -> RgbColor fails { Error } {
+    let rgb: Option<[u8; 3]> = match model {
+        "" => {
+            if spec.starts_with("#") {
+                let digits: view str = spec[1..]
+                if (digits.len() is 4 | 8) && hex_value(digits).is_some() { fail .Opacity }
+                hex(digits, true)
+            } else if hex(spec, false) is .Some(value) { .Some(value) }
+            else { named(spec) }
+        }
+        "named" => named(spec)
+        "HTML" => hex(spec, false)
+        "RGB" => channels(spec, true)
+        "rgb" => channels(spec, false)
+        "gray" => {
+            let v = unit(spec) ?? fail .Invalid
+            .Some([v, v, v])
+        }
+        _ => .None
+    }
+    RgbColor.new(rgb ?? fail .Invalid)
+}

@@ -1,0 +1,128 @@
+namespace latech.core.math
+
+pub struct MathPiece {
+    pub glyph_id: u16
+    pub range: latech.core.source.Span
+    pub origin: latech.core.source.Origin
+    pub x: f32 = 0.0, pub y: f32 = 0.0, pub size: f32
+    pub italic: bool = false, pub bold: bool = false, pub assembled: bool = false
+    pub x_scale: f32 = 1.0, pub y_scale: f32 = 1.0
+    pub color: Option<latech.core.math.color.RgbColor> = .None
+}
+
+@derive(Copy)
+pub struct MathRule {
+    pub x: f32, pub y: f32, pub width: f32, pub height: f32
+    pub color: Option<latech.core.math.color.RgbColor> = .None
+}
+
+/// Local UTF-8 ranges move with the ink when boxes are reordered for reading.
+pub struct MathBox {
+    pub text: str = ""
+    pub sources: Vec<latech.core.source.SourceRun> = []
+    pub pieces: Vec<MathPiece> = []
+    pub rules: Vec<MathRule> = []
+    pub width: f32 = 0.0, pub height: f32 = 0.0, pub depth: f32 = 0.0
+    priv markup: str = ""
+}
+
+priv fn run(mut value: MathBox, c: u32, origin: latech.core.source.Origin) {
+    let start = value.text.len()
+    value.text.push_scalar(c)
+    value.sources.push(latech.core.source.SourceRun {
+        output: latech.core.source.Span { start, end: value.text.len() }, origin, linear: false
+    })
+}
+
+priv fn place(mut parent: MathBox, move child: MathBox, x: f32, y: f32) {
+    let offset = parent.text.len()
+    let item = child
+    for piece in mut item.pieces {
+        piece.x += x
+        piece.y += y
+        piece.range.start += offset
+        piece.range.end += offset
+    }
+    for source in mut item.sources {
+        source.output.start += offset
+        source.output.end += offset
+    }
+    for rule in mut item.rules {
+        rule.x += x
+        rule.y += y
+    }
+    parent.height = parent.height.max(y + item.height)
+    parent.depth = parent.depth.max(item.depth - y)
+    parent.text.push(item.text)
+    parent.sources.append_move(move item.sources)
+    parent.pieces.append_move(move item.pieces)
+    parent.rules.append_move(move item.rules)
+}
+
+priv fn append(mut parent: MathBox, move child: MathBox) {
+    let x = parent.width
+    parent.width += child.width
+    place(mut parent, move child, x, 0.0)
+}
+
+priv fn stretch(mut value: MathBox, x: f32, y: f32, uniform: bool) {
+    value.width *= x
+    value.height *= y
+    value.depth *= y
+    for piece in mut value.pieces {
+        piece.x *= x
+        piece.y *= y
+        if uniform { piece.size *= x }
+        else {
+            piece.x_scale *= x
+            piece.y_scale *= y
+        }
+    }
+    for rule in mut value.rules {
+        rule.x *= x
+        rule.y *= y
+        rule.width *= x
+        rule.height *= y
+    }
+}
+
+pub fn MathBox.scaled(move value: MathBox, scale: f32) -> MathBox {
+    let result = value
+    stretch(mut result, scale, scale, true)
+    result
+}
+
+pub struct Expression { priv root: MathBox }
+pub fn Expression.width(value: Expression) -> f32 { value.root.width }
+pub fn Expression.height(value: Expression) -> f32 { value.root.height }
+pub fn Expression.depth(value: Expression) -> f32 { value.root.depth }
+pub fn Expression.pieces(value: Expression) -> [MathPiece] { value.root.pieces.view_of() }
+pub fn Expression.rules(value: Expression) -> [MathRule] { value.root.rules.view_of() }
+pub fn Expression.first_origin(value: Expression) -> Option<latech.core.source.Origin> {
+    if value.root.sources.is_empty() { .None } else { .Some(value.root.sources[0].origin) }
+}
+pub fn Expression.mathml(value: Expression, display: bool, escaped_source: str) -> str {
+    latech.core.math.markup.document(value.root.markup, display, escaped_source)
+}
+pub fn Expression.into_box(move value: Expression) -> MathBox {
+    let root = value.root
+    root.markup = ""
+    root
+}
+
+namespace latech.core.math.layout
+
+pub fn spacing(left: latech.core.math.Class, right: latech.core.math.Class, style: latech.core.math.MathStyle) -> f32 {
+    let thin = style.em() * (1.0 / 6.0)
+    if ((left is .Ord | .Close | .Inner) && right == .Op) ||
+        (left == .Op && (right is .Ord | .Op | .Inner)) { return thin }
+    if style is .Script | .ScriptScript { return 0.0 }
+    let before = left is .Ord | .Op | .Close | .Inner
+    let after = right is .Ord | .Op | .Open | .Inner
+    if (before && right == .Bin) || (left == .Bin && after) { return 2.0 / 9.0 }
+    if (before && right == .Rel) || (left == .Rel && after) { return 5.0 / 18.0 }
+    if (left == .Punct && right != .Bin && right != .Space) ||
+        ((left is .Ord | .Close) && right == .Inner) ||
+        (left == .Inner && (right is .Ord | .Open | .Punct | .Inner)) { return thin }
+    0.0
+}

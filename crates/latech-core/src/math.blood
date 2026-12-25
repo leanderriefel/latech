@@ -43,3 +43,72 @@ pub fn is_explicit_group(token: latech.core.tex.TexToken, map: latech.core.sourc
     let .Some(name) = token_name(token, map) else { return false }
     name == "begingroup" || name == "endgroup"
 }
+
+pub fn escape_xml(text: str) -> str {
+    let output = std.text.with_capacity(text.len())
+    for c in text.chars() { latech.core.math.text.push_xml_char(mut output, c) }
+    output
+}
+
+@derive(Copy, Eq, Show)
+pub enum Variant { Normal, Roman, Italic, Bold, BoldItalic, DoubleStruck, Script, Fraktur, Sans, Mono }
+
+pub fn Variant.name(v: Variant) -> str {
+    match v {
+        .Normal => ""
+        .Roman => "normal"
+        .Italic => "italic"
+        .Bold => "bold"
+        .BoldItalic => "bold-italic"
+        .DoubleStruck => "double-struck"
+        .Script => "script"
+        .Fraktur => "fraktur"
+        .Sans => "sans-serif"
+        .Mono => "monospace"
+    }
+}
+
+pub fn Variant.character(v: Variant, c: u32) -> u32 {
+    match (v, c) {
+        (.DoubleStruck, 'C') => return 0x2102
+        (.DoubleStruck, 'H') => return 0x210d
+        (.DoubleStruck, 'N') => return 0x2115
+        (.DoubleStruck, 'P') => return 0x2119
+        (.DoubleStruck, 'Q') => return 0x211a
+        (.DoubleStruck, 'R') => return 0x211d
+        (.DoubleStruck, 'Z') => return 0x2124
+        (.DoubleStruck, 0x03c0) => return 0x213c
+        (.DoubleStruck, 0x03b3) => return 0x213d
+        (.DoubleStruck, 0x0393) => return 0x213e
+        (.DoubleStruck, 0x03a0) => return 0x213f
+        (.Script, 'B') => return 0x212c
+        (.Script, 'E') => return 0x2130
+        (.Script, 'F') => return 0x2131
+        (.Script, 'H') => return 0x210b
+        (.Script, 'I') => return 0x2110
+        (.Script, 'L') => return 0x2112
+        (.Script, 'M') => return 0x2133
+        (.Script, 'R') => return 0x211b
+        (.Script, 'e') => return 0x212f
+        (.Script, 'g') => return 0x210a
+        (.Script, 'o') => return 0x2134
+        (.Fraktur, 'C') => return 0x212d
+        (.Fraktur, 'H') => return 0x210c
+        (.Fraktur, 'I') => return 0x2111
+        (.Fraktur, 'R') => return 0x211c
+        (.Fraktur, 'Z') => return 0x2128
+        _ => {}
+    }
+    let bases: (u32, u32, u32) = match v {
+        .DoubleStruck => (0x1d538, 0x1d552, 0x1d7d8)
+        .Script => (0x1d49c, 0x1d4b6, 0)
+        .Fraktur => (0x1d504, 0x1d51e, 0)
+        .Sans => (0x1d5a0, 0x1d5ba, 0x1d7e2)
+        .Mono => (0x1d670, 0x1d68a, 0x1d7f6)
+        _ => return c
+    }
+    if c >= 'A' && c <= 'Z' { return bases.0 + c - 'A' }
+    if c >= 'a' && c <= 'z' { return bases.1 + c - 'a' }
+    if c >= '0' && c <= '9' && bases.2 != 0 { return bases.2 + c - '0' }
+    c
+}

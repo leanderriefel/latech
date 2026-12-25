@@ -1,0 +1,15 @@
+namespace latech.core.math.text
+
+pub fn decimal(x: f32) -> str { std.text.fmt_f32_fixed_ties_even(x, 5) }
+pub fn scale(x: f32) -> str { std.text.fmt_f32_fixed_ties_even(x, 8) }
+
+pub fn push_xml_char(mut output: str, c: u32) {
+    match c {
+        '&' => output.push("&amp;")
+        '<' => output.push("&lt;")
+        '>' => output.push("&gt;")
+        '"' => output.push("&quot;")
+        '\'' => output.push("&apos;")
+        _ => output.push_char(std.text.Char(c))
+    }
+}

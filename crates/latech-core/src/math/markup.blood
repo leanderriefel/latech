@@ -1,0 +1,37 @@
+namespace latech.core.math.markup
+
+@derive(Copy, Eq)
+pub enum Tag { Number, Identifier, UprightIdentifier, Operator }
+
+pub fn token(tag: Tag, variant: latech.core.math.Variant, c: u32) -> str {
+    let name = match tag { .Number => "mn", .Operator => "mo", _ => "mi" }
+    let out = "<$name"
+    if variant != .Normal { out.push(" mathvariant=\"${variant.name()}\"") }
+    else if tag == .UprightIdentifier { out.push(" mathvariant=\"normal\"") }
+    if tag == .Operator { out.push(" lspace=\"0em\" rspace=\"0em\"") }
+    out.push(">")
+    latech.core.math.text.push_xml_char(mut out, c)
+    out.push("</$name>")
+    out
+}
+
+pub fn styled(style: latech.core.math.MathStyle, body: str) -> str {
+    let display = style == .Display
+    let level: u32 = match style { .Script => 1, .ScriptScript => 2, _ => 0 }
+    "<mstyle displaystyle=\"$display\" scriptlevel=\"$level\">$body</mstyle>"
+}
+
+pub fn colored(color: latech.core.math.color.RgbColor, body: str) -> str {
+    "<mstyle mathcolor=\"${color.hex()}\">$body</mstyle>"
+}
+
+pub fn fixed_limits(body: str) -> str {
+    body.replace("movablelimits=\"true\"", "movablelimits=\"false\"")
+}
+
+pub fn space(width: f32) -> str { "<mspace width=\"${latech.core.math.text.decimal(width)}em\"/>" }
+
+pub fn document(body: str, display: bool, escaped_source: str) -> str {
+    let mode = if display { "block" } else { "inline" }
+    "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"$mode\"><semantics>$body<annotation encoding=\"application/x-tex\">$escaped_source</annotation></semantics></math>"
+}
