@@ -77,3 +77,41 @@ test "PDF image attributes and destination names decode escaped bytes" {
     assert destination_name("a\\050b\\051", mut b)?.view_of().eq("a(b)")
     assert (try destination_name("", mut b)).is_err()
 }
+
+priv fn decode_fixture(dict: str, data: [u8], expected: Option<u64>, mut b: Budget) -> Vec<u8> fails { Error } {
+    let .Dict(d) = parse_value(dict)? else { fail Error { message: "expected test dictionary" } }
+    let filters = latech.core.pdf_input.filters.filters(d, { v => .Ok(v.clone()) })?
+    latech.core.pdf_input.filters.decode(data, filters, expected, mut b, { v, mut _budget => .Ok(v.clone()) })?
+}
+
+test "PDF Flate validates predictor rows, exact sizes, checksum and trailing bytes" {
+    let b = Budget {}
+    let dict = "<</Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 3>>>>"
+    let plain = "<</Filter/FlateDecode>>"
+    let bytes: Vec<u8> = [0, 1, 2, 3, 1, 4, 1, 1, 2, 3, 3, 3, 3, 7, 2, 2, 4, 1, 1, 1]
+    let encoded = std.compress.deflate.deflate_zlib(bytes)
+    let target: Vec<u8> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 11, 12, 13]
+    assert decode_fixture(dict, encoded, .Some(15), mut b)? == target
+    assert b.checkpoint()[2] == 20
+    assert (try decode_fixture(dict, encoded, .Some(14), mut b)) is .Err(e) && e.message == "PDF xref length does not match the PNG predictor columns"
+    assert (try decode_fixture(plain, encoded, .Some(19), mut b)) is .Err(e) && e.message == "PDF decoded stream byte budget exceeded"
+    assert (try decode_fixture(plain, encoded, .Some(21), mut b)) is .Err(e) && e.message == "short PDF Flate stream"
+    let broken = encoded.clone()
+    let last = broken.len() - 1
+    broken[last] ^= 1
+    assert (try decode_fixture(plain, broken, .None, mut b)) is .Err(e) && e.message == "PDF Flate zlib Adler-32 mismatch"
+    encoded.push(0)
+    assert (try decode_fixture(plain, encoded, .None, mut b)) is .Err(e) && e.message.contains("trailing bytes")
+}
+
+test "PDF structural filters reject opaque, external and malformed streams" {
+    let b = Budget {}
+    for key in ["ASCIIHexDecode", "ASCII85Decode", "LZWDecode", "RunLengthDecode", "DCTDecode"] {
+        assert (try decode_fixture("<</Filter/$key>>", "", .None, mut b)) is .Err(e) && e.message.contains("structural filter")
+    }
+    assert (try decode_fixture("<</F (file)>>", "", .None, mut b)) is .Err(e) && e.message == "external PDF streams are unsupported"
+    assert (try decode_fixture("<</Filter [/FlateDecode] /DecodeParms <<>>>>", "", .None, mut b)) is .Err(e) && e.message.contains("do not match")
+    let compressed = std.compress.deflate.deflate_zlib("abc")
+    b.restore_checkpoint([0, 0, MAX_JOB_DECODED_BYTES - 2, 0])?
+    assert (try decode_fixture("<</Filter/FlateDecode>>", compressed, .None, mut b)) is .Err(e) && e.message == "PDF decoded stream byte budget exceeded"
+}
