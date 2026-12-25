@@ -2809,6 +2809,15 @@ in one process and keeps intermediates in memory. pdfLaTeX launches per pass
 and writes sidecars. The paper runs BibTeX between each pair of successive
 TeX passes on both sides. All other examples run two TeX passes.
 
+For a split installation, point `TEXMFCNF` at the configuration for the
+indexed TeX Live tree and pass `--texlive-bin /usr/bin` to select the
+directory containing `kpsewhich`, `pdflatex` and `bibtex`. The runner checks
+the recorded reference inputs against the tree and turns off
+`LATECH_BUILD_CACHE`. To select projects, append `--projects` and their
+names, for example `--projects rain-gauge charging-curve charging-slides`.
+The `paired` entry in `results.json` counts Latech wins and ties and reports
+the median of the per-pair pdfLaTeX time divided by the Latech time.
+
 The [output check](../scripts/compare_oracle.py) runs outside the timer.
 Every measured PDF must match the initial reference on exact `pdftotext
 -layout` output, page boxes, rotation, normalized font names and embedding

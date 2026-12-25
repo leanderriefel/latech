@@ -16,6 +16,7 @@ from pathlib import Path
 import pymupdf
 
 from compare_oracle import fingerprint
+from showcase import CASES as GALLERY
 
 ROOT = Path(__file__).resolve().parents[1]
 # Warm formats, clean project directories, and the same pass schedules on both sides.
@@ -27,6 +28,11 @@ EXAMPLES = {
     "longtable": (4, 2),
     "research-paper": (2, 3),
 }
+PROJECTS = {
+    **EXAMPLES,
+    "rain-gauge": (2, 2),
+    **{name: (pages, passes) for name, (_, pages, passes, _) in GALLERY.items()},
+}
 
 
 def digest(path):
@@ -34,6 +40,10 @@ def digest(path):
 
 
 def sources(name):
+    if name in GALLERY:
+        return ROOT / "examples" / name, [Path(p) for p in GALLERY[name][0]]
+    if name == "rain-gauge":
+        return ROOT / "examples" / name, [Path("main.tex")]
     if name == "research-paper":
         base = ROOT / "examples/research-paper"
         return base, [Path("main.tex"), Path("sections/method.tex"),
@@ -73,7 +83,7 @@ def run(directory, files, engine, tools, passes, pages, warmup):
         (directory / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(base / path, directory / path)
     main = paths[0]
-    bib = Path("refs.bib") in paths
+    bib = any(path.suffix == ".bib" for path in paths)
     if engine == "latech":
         commands = [[tools["latech"], "build", main.name, "--texlive-root", tools["tree"]]]
     else:
@@ -122,7 +132,7 @@ def run(directory, files, engine, tools, passes, pages, warmup):
 
 
 def measure(name, directory, tools, pairs, record):
-    pages, passes = EXAMPLES[name]
+    pages, passes = PROJECTS[name]
     base, paths = sources(name)
     record.update(pages=pages, passes=passes, sources={p.as_posix(): digest(base / p) for p in paths},
                   runs=[])
@@ -144,24 +154,37 @@ def measure(name, directory, tools, pairs, record):
         engine: dict(median=statistics.median(times), minimum=min(times), maximum=max(times))
         for engine, times in samples.items()
     }
+    paired = [ref / native for native, ref in zip(samples["latech"], samples["pdflatex"], strict=True)]
+    record["paired"] = {
+        "median_pdflatex_over_latech": statistics.median(paired),
+        "latech_wins": sum(ratio > 1 for ratio in paired),
+        "ties": paired.count(1),
+    }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, required=True, help="release Latech executable")
     parser.add_argument("--output", type=Path, required=True, help="new directory for PDFs and results")
+    parser.add_argument("--texlive-bin", type=Path,
+                        help="directory with kpsewhich, pdflatex and bibtex for a split installation")
+    parser.add_argument("--projects", nargs="+", choices=PROJECTS, default=list(EXAMPLES),
+                        help="measure selected projects instead of the six standard examples")
     parser.add_argument("--pairs", type=int, default=6)
     args = parser.parse_args()
     if args.pairs < 2 or args.pairs % 2:
         parser.error("--pairs must be a positive even number")
-    tools = {"latech": str(args.cli.resolve(strict=True)), "tree": command("kpsewhich", "-var-value=TEXMFROOT")}
-    for exe in ("bibtex", "pdflatex", "pdftotext"):
-        tools[exe] = shutil.which(exe)
+    tools = {"latech": str(args.cli.resolve(strict=True))}
+    bindir = args.texlive_bin.resolve() if args.texlive_bin else None
+    for exe in ("kpsewhich", "bibtex", "pdflatex", "pdftotext"):
+        search = str(bindir) if bindir and exe != "pdftotext" else None
+        tools[exe] = shutil.which(exe, path=search)
         if not tools[exe]:
-            parser.error(f"{exe} not on PATH")
-    for exe in ("bibtex", "pdflatex"):
-        if not Path(tools[exe]).resolve().is_relative_to(Path(tools["tree"]).resolve()):
-            parser.error(f"{exe} and kpsewhich must use the same TeX Live installation")
+            parser.error(f"{exe} not found in {search or 'PATH'}")
+    tools["tree"] = command(tools["kpsewhich"], "-var-value=TEXMFROOT")
+    for exe in ("kpsewhich", "bibtex", "pdflatex"):
+        if not Path(tools[exe]).resolve().is_relative_to(bindir or Path(tools["tree"]).resolve()):
+            parser.error(f"{exe} outside TeX Live installation. For split installations use --texlive-bin")
     cases = {}
     report = {
         "platform": platform.platform(), "cpu": platform.processor(), "cores": os.cpu_count(),
@@ -177,8 +200,9 @@ def main():
     private.mkdir()
     for variable in ("TEXMFVAR", "TEXMFHOME", "TEXMFCONFIG"):
         os.environ[variable] = private.as_posix()
+    os.environ.pop("LATECH_BUILD_CACHE", None)
     failed = False
-    for name in EXAMPLES:
+    for name in dict.fromkeys(args.projects):
         cases[name] = record = {}
         try:
             measure(name, out, tools, args.pairs, record)
