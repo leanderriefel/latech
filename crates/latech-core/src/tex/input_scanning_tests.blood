@@ -51,3 +51,18 @@ test "raw classic bytes bypass the display snapshot" {
     assert token.kind == .Character(255, .Other)
     assert engine.source_map.locate_display(token.origin.span) is .Some(pair) && pair.1.end == 4
 }
+
+test "control words stop before invalid lookahead and keep decoded call ranges" {
+    let e = TexEngine.new(r"\def\café{Q}\caf^^e9^^7f")
+    let t = e.next()? ?? fail NotFound {}
+    let result = try e.next()
+    let .Err(err) = result else { fail NotFound {} }
+    let id = t.origin.expansion ?? fail NotFound {}
+    let trace = e.source_map.expansions.get(id.to_u64()) ?? fail NotFound {}
+    assert e.source_map.source_slice(t.origin.span) == .Some("Q")
+    assert e.source_map.source_slice(trace.call.span) == .Some(r"\caf^^e9")
+    assert e.source_map.source_slice(trace.definition.span) == .Some(r"\café")
+    assert err.message == "invalid TeX character"
+    assert e.source_map.source_slice(err.span) == .Some("^^7f")
+    assert err.notes.is_empty()
+}

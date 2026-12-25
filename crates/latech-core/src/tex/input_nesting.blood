@@ -124,7 +124,7 @@ priv fn scan_file<P>(mut e: TexEngine<P>, mut frame: InputFrame) -> Option<TexTo
         let cat = category(e, item.ch)
         match cat {
             .Ignored => continue
-            .Invalid => fail e.source_map.error(origin, "invalid input character")
+            .Invalid => fail e.source_map.error(origin, "invalid TeX character")
             .Comment | .EndOfLine => {
                 frame.cursor = frame.next
                 frame.prepared = false
