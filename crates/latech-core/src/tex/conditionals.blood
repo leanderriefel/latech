@@ -24,6 +24,7 @@ priv fn conditional_code(op: Primitive) -> i64 {
         .Box(.Ifhbox) => 11
         .Box(.Ifvbox) => 12
         .Conditional(.Ifx) => 13
+        .Stream(.Ifeof) => 14
         .Conditional(.Iftrue) => 15
         .Conditional(.Iffalse) => 16
         .Conditional(.Ifcase) => 17
@@ -193,6 +194,7 @@ priv fn conditional<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
         .Conditional(.Ifodd) => integer(mut e, at)? % 2 != 0
         .Conditional(.Ifnum | .Ifpdfabsnum | .Ifpdfabsdim) | .Dimension(.Ifdim) => compare_operands(mut e, op, at)?
         .Conditional(.Ifx) => ifx_equal(mut e, at)?
+        .Stream(.Ifeof) => stream_eof(mut e, at)?
         .Conditional(.If | .Ifcat) => {
             let a = expanded(mut e)? ?? fail e.source_map.error(at, "missing first conditional token")
             let frozen = e.frozen

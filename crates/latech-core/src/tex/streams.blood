@@ -2,6 +2,7 @@ namespace latech.core.tex
 
 priv struct Streams {
     open: Map<i64, u64> = []
+    inputs: Map<i64, ReadStream> = []
     bytes: u64 = 0
 }
 
@@ -125,7 +126,12 @@ priv fn immediate<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at:
         register_form(mut e, t.origin, true)?
         return
     }
-    let .Primitive(.Stream(op)) = meaning(e, t.kind) else { fail e.source_map.error(t.origin, "expected stream operation") }
+    let current = meaning(e, t.kind)
+    if !(current is .Primitive(.Stream(.Openout | .Closeout | .Write))) {
+        unread(mut e, t)
+        return
+    }
+    let .Primitive(.Stream(op)) = current else { return }
     let task = scan_output(mut e, op, at)?
     emit_output(mut e, task, at)?
 }
@@ -145,4 +151,141 @@ priv fn printed_write<P>(e: TexEngine<P>, text: str, origin: latech.core.source.
         if out.len() >= 16 * 1024 * 1024 { fail e.source_map.error(origin, "write text budget exceeded") }
     }
     out
+}
+
+@derive(Copy)
+priv struct ReadStream {
+    source: u64
+    cursor: u64 = 0
+    eof: bool = false
+    staged: Option<u64> = .None
+}
+
+priv fn stream_index<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
+    let n = integer(mut e, at)?
+    if n >= 0 && n < 16 { return n }
+    if e.native_bootstrap || !recovery_active(e) { fail e.source_map.error(at, "file stream number must be 0..15") }
+    report_error(mut e, at, "Bad number ($n)")?
+    0
+}
+
+priv fn stream_eof<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> bool fails { latech.core.source.CompileError } {
+    let n = if e.native_bootstrap { integer(mut e, at)? } else { stream_index(mut e, at)? }
+    if e.streams.inputs.lookup(n) is .Some(stream) { stream.eof } else { true }
+}
+
+priv fn stream_source<P>(mut e: TexEngine<P>, move file: latech.core.project.InputSnapshot, at: latech.core.source.Origin) -> u64 fails { latech.core.source.CompileError } {
+    let source = record_input(mut e, move file, at)?
+    e.source_map.stream_sources.push(source)
+    source
+}
+
+priv fn open_input_stream<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, close: bool) fails { latech.core.source.CompileError } {
+    let index = stream_index(mut e, at)?
+    let _ = e.streams.inputs.remove(index)
+    if close { return }
+    optional_equals(mut e)?
+    let name = filename(mut e, at)?
+    let staged = staged_index(mut e, name)
+    let file = if staged is .Some(i) {
+        staged_snapshot(e, i, at, false)?
+    } else {
+        let root = e.source_map.sources[e.source_map.main_source].path.clone()
+        let snapshot = e.provider.try_load_read_stream(root, name) catch {
+            latech.core.project.InputError { message } => fail e.source_map.error(at, message)
+        }
+        let .Some(snapshot) = snapshot else { return }
+        snapshot
+    }
+    let source = stream_source(mut e, move file, at)?
+    e.streams.inputs.insert(index, ReadStream { source, staged })
+}
+
+priv fn assign_read_stream<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, raw: bool, global: bool) fails { latech.core.source.CompileError } {
+    let index = integer(mut e, at)?
+    if !keyword(mut e, "to")? {
+        if !recovery_active(e) { fail e.source_map.error(at, "expected to after read stream number") }
+        report_error(mut e, at, "Missing ``to'' inserted")?
+    }
+    let (key, definition) = target(mut e, at)?
+    if index < 0 || index >= 16 { fail e.source_map.error(at, "terminal reads are unavailable; open a file stream 0..15") }
+    let stream = e.streams.inputs.lookup(index) ?? fail e.source_map.error(at, "terminal read from a closed file stream is unavailable")
+    if stream.eof { fail e.source_map.error(at, "terminal read after file EOF is unavailable") }
+    if stream.staged is .Some(i) && e.source_map.sources[stream.source].text != e.source_map.generated_files[i].text {
+        let file = staged_snapshot(e, i, at, false)?
+        stream.source = stream_source(mut e, move file, at)?
+    }
+    let body = read_stream_tokens(mut e, mut stream, at, raw)?
+    e.streams.inputs.insert(index, stream)
+    let id = e.state.definitions.len()
+    e.state.definitions.push(Macro { definition, body, long: false, protected: false })
+    bind(mut e.state, key, .Macro(id), global)
+}
+
+// The normal scanner handles a single physical line at a time. Stop it at
+// that boundary so only an unfinished \read group can consume another line.
+priv fn read_stream_tokens<P>(mut e: TexEngine<P>, mut stream: ReadStream, at: latech.core.source.Origin, raw: bool) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+    let span = e.source_map.sources[stream.source].span
+    let body: Vec<TexToken> = []
+    let depth: u64 = 0
+    let discarded = false
+    let consumed: u64 = 0
+    let available = e.budget - e.tokens
+    loop {
+        let bytes = e.source_map.source_bytes(span) ?? fail e.source_map.error(at, "missing stream source")
+        let start = std.num.min(stream.cursor, bytes.len())
+        if e.mode == .Unicode && !e.source_map.sources[stream.source].text.is_char_boundary(start) {
+            fail e.source_map.error(at, "a rewritten stream left the read position inside a UTF-8 character")
+        }
+        let endline = number(e.state, .EndLineChar, 13)
+        let frame = InputFrame { index: stream.source, cursor: start }
+        stream.eof = !prepare_line(mut frame, bytes, endline)
+        if stream.eof {
+            frame = InputFrame { index: stream.source, cursor: start, prepared: true, end: start,
+                raw_end: start, next: start, endline }
+            if depth > 0 && recovery_active(e) {
+                report_error(mut e, at, "File ended within \\read")?
+                depth = 0
+            }
+        }
+        stream.cursor = frame.next
+        frame.forced_end = true
+        loop {
+            let item: TexToken = if raw {
+                if !frame.prepared { break }
+                let physical_bytes = e.source_map.source_bytes(span) ?? fail e.source_map.error(at, "missing stream source")
+                let .Some(c) = physical(e, frame, physical_bytes, frame.cursor) else { break }
+                advance(mut frame, c)
+                let origin = latech.core.source.Origin { span: latech.core.source.Span { start: span.start + c.start, end: span.start + c.end } }
+                TexToken { kind: if c.ch == ' ' { .Space } else { .Character(c.ch, .Other) }, origin }
+            } else {
+                let .Some(t) = scan_file(mut e, mut frame)? else { break }
+                t
+            }
+            if consumed >= MAX_WHATSIT_TOKENS || consumed >= available {
+                fail e.source_map.error(at, "read token budget exceeded")
+            }
+            charge(mut e, item)?
+            consumed += 1
+            if discarded { continue }
+            match item.kind {
+                .Character(_, .BeginGroup) => depth += 1
+                .Character(_, .EndGroup) if depth == 0 => {
+                    discarded = true
+                    continue
+                }
+                .Character(_, .EndGroup) => depth -= 1
+                // The macro expander represents a literal parameter by a doubled token.
+                .Character(_, .Parameter) => body.push(item)
+                _ => ()
+            }
+            body.push(item)
+        }
+        if raw || depth == 0 { return body }
+        if stream.eof {
+            let error = e.source_map.error(at, "unclosed group at EOF in read stream")
+            error.notes.push(latech.core.source.TraceNote { span: latech.core.source.Span { start: span.end, end: span.end }, message: "read stream ended here" })
+            fail error
+        }
+    }
 }

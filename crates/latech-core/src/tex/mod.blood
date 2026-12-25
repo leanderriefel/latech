@@ -253,6 +253,8 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
                 bind(mut e.state, key, value, force)
             }
             .Primitive(op) if op is .Advance | .Multiply | .Divide => arithmetic(mut e, op, at, force)?
+            .Primitive(.Stream(.Openin | .Closein)) => open_input_stream(mut e, at, m == .Primitive(.Stream(.Closein)))?
+            .Primitive(.Stream(.Read | .Readline)) => assign_read_stream(mut e, at, m == .Primitive(.Stream(.Readline)), force)?
             .Primitive(.Font(.Font)) => define_font(mut e, at, force)?
             .Primitive(.Font(.Nullfont)) => select_font(mut e, 0, force, at)?
             .Token(.Font(id)) => select_font(mut e, id, force, at)?
@@ -379,7 +381,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 immediate(mut e, at)?
                 continue
             }
-            .Primitive(.Stream(op)) => {
+            .Primitive(.Stream(op)) if op is .Openout | .Closeout | .Write => {
                 let write = scan_output(mut e, op, at)?
                 append_node(mut e, Node { kind: .Deferred(write), origin: at })?
                 continue

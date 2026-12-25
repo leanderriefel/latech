@@ -62,6 +62,12 @@ namespace latech.core.tex.streams
 
 @derive(Copy, Eq)
 pub enum Command {
+    Openin
+    Closein
+    Read
+    Readline
+    Ifeof
+    Inputlineno
     Immediate
     Openout
     Closeout
@@ -320,6 +326,12 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "eTeXversion" => .Runtime(.Etexversion)
         "eTeXrevision" => .Runtime(.Etexrevision)
         "immediate" => .Stream(.Immediate)
+        "openin" => .Stream(.Openin)
+        "closein" => .Stream(.Closein)
+        "read" => .Stream(.Read)
+        "readline" => .Stream(.Readline)
+        "ifeof" => .Stream(.Ifeof)
+        "inputlineno" => .Stream(.Inputlineno)
         "openout" => .Stream(.Openout)
         "closeout" => .Stream(.Closeout)
         "write" => .Stream(.Write)

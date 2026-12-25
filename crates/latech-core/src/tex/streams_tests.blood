@@ -1,0 +1,63 @@
+namespace latech.core.tex
+
+test "latex bootstrap checks a staged file through openin, ifeof and a read macro" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode94=7 \chardef\check=0 \newlinechar`\^^J \def\today{2025/12/25}\immediate\openout15=texsys.aux \immediate\write15{\today^^J}\immediate\closeout15 \endlinechar=-1 \openin\check ./texsys.aux \ifeof\check X\else\read\check to \line\ifx\line\today A\fi\fi\closein\check\ifeof\check B\fi\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "AB"
+    assert job.source_map.stream_sources == [1]
+    assert job.source_map.sources[1].text == "2025/12/25\n\n"
+    assert job.source_map.generated_files[0].text == "2025/12/25\n\n"
+}
+
+test "read follows TeX input suffix rules, groups across CRLF lines and exposes EOF only after reading past the end" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("stream.ltd.tex", "{a\r\nb}#\nC}discard")?
+    files.insert("stream.sty.tex", "wrong")?
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \openin0=stream.ltd \read0 to\first\read0 to\second\ifeof0 X\else\first\second\fi\read0 to\last\ifeof0 A\fi\openin0=stream.sty \ifeof0 B\fi\end"
+    let job = TexEngine.initialization_with_provider(source, "job.tex", move files)
+    assert drain(mut job)? == "{ab}#CAB"
+    assert job.source_map.sources[1].path == "stream.ltd.tex"
+}
+
+test "readline preserves literal classic byte tokens and raw spans in a stored format" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_bytes("part.tex", b"\xff%\\x  \r\n")?
+    let init = TexEngine.initialization_with_provider(r"\endlinechar=-1 \openin0=part \readline0 to\saved\closein0 \dump", "init.tex", move files)
+    init.set_input_mode(.ClassicBytes)?
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let stored = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    assert stored.source_map().stream_sources == [1]
+    let job = stored.start_job(r"\saved\end", "job.tex")?
+    let first = job.next()? ?? fail NotFound {}
+    assert first.kind == .Character(255, .Other)
+    let bytes = job.source_map.source_bytes(first.origin.span) ?? fail NotFound {}
+    assert bytes.eq(b"\xff")
+    assert drain(mut job)? == "%\\x"
+}
+
+test "an open read handle observes appended data but preserves previous source spans" {
+    let source = r"\catcode123=1 \catcode125=2 \immediate\openout0=live.aux \immediate\write0{one}\openin3=live.aux \read3 to\one\immediate\write0{two}\read3 to\two\one\two\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "onetwo"
+    assert job.source_map.stream_sources == [1, 2]
+    assert job.source_map.sources[1].text == "one\n" && job.source_map.sources[2].text == "one\ntwo\n"
+}
+
+test "closed streams and unclosed grouped reads fail explicitly with a physical EOF note" {
+    let closed = TexEngine.new_initialization(r"\read0 to\line")
+    assert (try drain(mut closed)) is .Err(err) && err.message.contains("closed file stream")
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("bad.tex", "{left")?
+    let job = TexEngine.with_provider(r"\openin0=bad \read0 to\line", "job.tex", move files)
+    let .Err(err) = try drain(mut job) else { fail NotFound {} }
+    assert err.message == "unclosed group at EOF in read stream"
+    assert err.notes[0].span.start == job.source_map.sources[1].span.end
+}
+
+test "physical input line numbers resume after included files" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("two.tex", "\n\\the\\inputlineno")?
+    let job = TexEngine.with_provider("\\the\\inputlineno\n\\input two \n\\the\\inputlineno", "job.tex", move files)
+    assert drain(mut job)? == "123"
+}
