@@ -240,3 +240,179 @@ priv fn paint_math(input: latech.math.renderer.Expression, display: bool, raster
     latech.math.renderer.source_map(mut out, result.source_map, input) catch { error => fail math_error(error) }
     finish(move out)?
 }
+
+@export("latech_compile_pdf_font_abi_version")
+pub fn compile_font_version() -> u32 { 1 }
+
+@export("latech_compile_pdf_source_abi_version")
+pub fn compile_source_version() -> u32 { 1 }
+
+priv fn article_files(engine: Engine, options: latech.json.Object, source: str, path: str) -> latech.core.project.MemoryFiles fails { Error } {
+    let files = latech.core.project.MemoryFiles.new()
+    if options.get("clock") is .Some(value) { files.set_job_clock(job_clock(value)?) }
+    let count: u64 = 0
+    if options.get("files") is .Some(value) {
+        let inputs = value.as_object() ?? fail option_error("files must be an object of UTF-8 file contents")
+        count = inputs.len()
+        if count > 1024 { fail option_error("files exceeds the 1024 file limit") }
+        for item in inputs.iter() {
+            let text = item.value.as_str() ?? fail option_error("File ${item.name} must be a string")
+            files.insert(item.name, text.to_owned()) catch { error => fail files_error(error.message) }
+        }
+    }
+    if options.get("binaryFiles") is .Some(value) {
+        let inputs = value.as_object() ?? fail option_error("binaryFiles must be an object")
+        if count + inputs.len() > 1024 { fail option_error("files and binaryFiles exceed the combined 1024 file limit") }
+        let remaining = if engine.upload == .Job { MAX_SOURCE_INPUT } else { MAX_INPUT }
+        for item in inputs.iter() {
+            if engine.upload == .Job {
+                let range = item.value.as_object() ?? fail option_error("binaryFiles must be an object of byte ranges")
+                known_fields(range, ["offset", "byteLength"])?
+                let span = uploaded_range(range, item.name, engine.data.len(), mut remaining)?
+                files.insert_binary(item.name, engine.data[span.start..span.end]) catch { error => fail files_error(error.message) }
+            } else {
+                let bytes = item.value.as_array() ?? fail option_error("binaryFiles must be an object of byte arrays")
+                if bytes.len() > remaining { fail Error { code: "inputLimit", message: "Binary files exceed the 1 MiB decoded input limit" } }
+                remaining -= bytes.len()
+                let data: Vec<u8> = Vec.with_capacity(bytes.len())
+                for i in 0..bytes.len() {
+                    let byte = bytes[i].as_u64() ?? 256
+                    if byte > 255 { fail option_error("Binary file ${item.name} must contain integer bytes in 0..255") }
+                    data.push(byte.to_u8())
+                }
+                files.insert_binary(item.name, data) catch { error => fail files_error(error.message) }
+            }
+        }
+    }
+    files.insert(path, source) catch { error => fail files_error(error.message) }
+    files
+}
+
+priv fn compile_article(engine: Engine, options: latech.json.Object) -> Response fails { Error } {
+    known_fields(options, ["operation", "source", "path", "files", "binaryFiles", "clock", "includeLayout", "font"])?
+    let .Some(.String(text)) = options.get("source") else { fail Error { code: "request", message: "source must be a string" } }
+    let source = text.clone()
+    let layout = flag(options, "includeLayout", false)?
+    let path = path_field(options, "path", "main.tex")?
+    let files = article_files(engine, options, source, path)?
+    if font_id(options)? is .Some(id) {
+        let font = engine.fonts.get_view(id) ?? fail font_error()
+        return article_response(source, path, move files, font, layout)?
+    }
+    article_response(source, path, move files, bundled()?, layout)?
+}
+
+priv fn article_response(source: str, path: str, move files: latech.core.project.MemoryFiles,
+    font: latech.core.font.Font, layout: bool) -> Response fails { Error } {
+    let doc = latech.core.article.compile_with_provider(source, path, font, move files) catch {
+        error => return compile_failure(error.source_map.view(), error.error, true)?
+    }
+    let supplied: Map<str, bool> = []
+    let managed: Set<str> = []
+    if output_error(supplied, managed, doc.source_map) is .Some(error) {
+        return compile_failure(doc.source_map, error, true)?
+    }
+    let pdf = latech.pdf.render(doc, font) catch { error => fail Error { code: "pdf", message: error.message } }
+    let out = success()
+    out.field_u64("pageCount", doc.pages.len())
+    out.field_f64("pageWidth", doc.page_width.to_f64())
+    out.field_f64("pageHeight", doc.page_height.to_f64())
+    out.field_f64("fontSize", doc.font_size.to_f64())
+    source_map(mut out, doc.source_map, true, true)?
+    if layout {
+        out.key("pages")
+        out.begin_array()
+        for page in doc.pages {
+            out.begin_object()
+            out.key("lines")
+            out.begin_array()
+            for line in page.lines {
+                write_line(mut out, line, doc.source_map, font)?
+            }
+            out.end_array()
+            write_rules(mut out, page.rules)?
+            out.end_object()
+            check_size(out)?
+        }
+        out.end_array()
+    }
+    binary_response(move out, move pdf)?
+}
+
+priv fn write_color(mut out: std.json.Writer, color: Option<latech.core.math.color.RgbColor>) {
+    if color is .Some(rgb) {
+        out.key("color")
+        out.begin_array()
+        for channel in rgb.channels() { out.u64(channel.to_u64()) }
+        out.end_array()
+    }
+}
+
+priv fn write_rules(mut out: std.json.Writer, rules: [latech.core.article.Rule]) fails { Error } {
+    out.key("rules")
+    out.begin_array()
+    for rule in rules {
+        out.begin_object()
+        out.field_f64("x", rule.x.to_f64())
+        out.field_f64("y", rule.y.to_f64())
+        out.field_f64("width", rule.width.to_f64())
+        out.field_f64("height", rule.height.to_f64())
+        write_color(mut out, rule.color)
+        out.end_object()
+        check_size(out)?
+    }
+    out.end_array()
+}
+
+priv fn write_line(mut out: std.json.Writer, line: latech.core.article.Line,
+    map: latech.core.source.SourceMap, font: latech.core.font.Font) fails { Error } {
+    out.begin_object()
+    out.field_f64("x", line.x.to_f64())
+    out.field_f64("y", line.y.to_f64())
+    out.field_str("text", line.text)
+    out.field_f64("height", line.height.to_f64())
+    out.field_f64("depth", line.depth.to_f64())
+    out.field_f64("extraSpace", line.extra_space.to_f64())
+    out.field_bool("positioned", line.positioned)
+    out.key("sources")
+    out.begin_array()
+    for run in line.sources {
+        out.begin_object()
+        write_span(mut out, "output", run.output)
+        out.key("origin")
+        origin(mut out, map, run.origin.span, run.origin.expansion)
+        out.field_bool("linear", run.linear)
+        out.end_object()
+        check_size(out)?
+    }
+    out.end_array()
+    out.key("runs")
+    out.begin_array()
+    for run in line.runs {
+        out.begin_object()
+        write_span(mut out, "range", run.range)
+        out.field_f64("x", run.x.to_f64())
+        out.field_f64("y", run.y.to_f64())
+        out.field_f64("size", run.size.to_f64())
+        out.field_bool("bold", run.bold)
+        out.field_bool("italic", run.italic)
+        out.field_f64("xScale", run.x_scale.to_f64())
+        out.field_f64("yScale", run.y_scale.to_f64())
+        write_color(mut out, run.color)
+        if run.glyph_id is .Some(id) {
+            let matches = false
+            if run.range.slice(line.text) is .Some(text) {
+                for cp in text.chars() {
+                    matches = font.glyph(cp) is .Some(glyph) && glyph.id == id
+                    break
+                }
+            }
+            if !matches { out.field_u64("glyphId", id.to_u64()) }
+        }
+        out.end_object()
+        check_size(out)?
+    }
+    out.end_array()
+    write_rules(mut out, line.rules)?
+    out.end_object()
+}

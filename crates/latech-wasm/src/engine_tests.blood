@@ -41,3 +41,42 @@ test "render and rasterize math with the same macro source map" {
     assert pixels.binary.len() == w * h * 4
     assert body.get("sourceMap").get()?.get("macroDefinitions").get()?.get_index(0).is_some()
 }
+
+test "compilePdf emits a readable PDF, projected layout and macro provenance across virtual files" {
+    let request = r#"{"operation":"compilePdf","path":"docs/main.tex","source":"\\documentclass{article}\\def\\greet{Hello}\\begin{document}\\input{part}\\newpage Next.\\end{document}","files":{"docs/part.tex":"\\greet\\begin{equation}\\frac{a}{b}\\end{equation}"},"includeLayout":true}"#
+    let response = run(request)
+    assert response.ok
+    let budget = latech.core.pdf_input.Budget.new()
+    let pdf = latech.core.pdf_input.PdfInput.read(response.binary, mut budget)?
+    assert pdf.page_count() == 2
+    let wire = latech.json.parse(response.json, latech.json.Limits {})?
+    let body = wire.get("result").get()?
+    assert body.get("pageCount").get()?.as_u64() == .Some(2)
+    let lines = body.get("pages").get()?.get_index(0).get()?.get("lines").get()?
+    assert lines.get_index(0).get()?.get("text").get()?.as_str() == .Some("Hello")
+    assert lines.get_index(1).get()?.get("rules").get()?.get_index(0).is_some()
+    let map = body.get("sourceMap").get()?
+    let sources = map.get("sources").get()?.as_array().get()?
+    let included = false
+    for i in 0..sources.len() {
+        if sources[i].get("path").get()?.as_str() == .Some("docs/part.tex") {
+            included = !sources[i].get("includedFrom").get()?.is_null()
+        }
+    }
+    assert included
+    assert map.get("expansions").get()?.get_index(0).is_some()
+    let no_layout = run(r#"{"operation":"compilePdf","source":"\\documentclass{article}\\begin{document}Result.\\end{document}"}"#)
+    let plain = latech.json.parse(no_layout.json, latech.json.Limits {})?
+    assert plain.get("result").get()?.get("pages").is_none()
+}
+
+test "article errors include the failing file and range and never return partial PDF bytes" {
+    let failed = run(r#"{"operation":"compilePdf","path":"docs/main.tex","source":"\\documentclass{article}\\begin{document}\\input{part}\\end{document}","files":{"docs/part.tex":"\\notdefined"}}"#)
+    assert !failed.ok && failed.binary.is_empty()
+    let wire = latech.json.parse(failed.json, latech.json.Limits {})?
+    let error = wire.get("error").get()?
+    assert error.get("path").get()?.as_str() == .Some("docs/part.tex")
+    assert error.get("range").get()?.get("start").get()?.get("line").get()?.as_u64() == .Some(0)
+    assert_error(r#"{"operation":"compilePdf","source":"x","binaryFiles":{"font":[300]}}"#, "options")?
+    assert_error(r#"{"operation":"compilePdf","source":"x","font":81}"#, "fontHandle")?
+}

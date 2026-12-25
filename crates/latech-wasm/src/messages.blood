@@ -13,11 +13,11 @@ priv fn location(mut out: std.json.Writer, map: latech.core.source.SourceMap, sp
     }
 }
 
-priv fn origin(mut out: std.json.Writer, map: latech.core.source.SourceMap, span: latech.core.source.Span) {
+priv fn origin(mut out: std.json.Writer, map: latech.core.source.SourceMap, span: latech.core.source.Span,
+    expansion: Option<u32> = .None) {
     out.begin_object()
     location(mut out, map, span)
-    out.key("expansion")
-    out.null()
+    out.field("expansion", expansion)
     out.end_object()
 }
 
@@ -55,7 +55,7 @@ priv fn execution_message(mut out: std.json.Writer, mut indexes: RangeIndexes, m
     check_size(out)?
 }
 
-priv fn compile_failure(map: latech.core.source.SourceMap, diagnostic: latech.core.source.CompileError) -> Response fails { Error } {
+priv fn compile_failure(map: latech.core.source.SourceMap, diagnostic: latech.core.source.CompileError, expansions: bool = false) -> Response fails { Error } {
     let indexes = RangeIndexes {}
     let out = std.json.Writer.new()
     out.begin_object()
@@ -64,22 +64,42 @@ priv fn compile_failure(map: latech.core.source.SourceMap, diagnostic: latech.co
     out.begin_object()
     out.field_str("code", "compile")
     execution_message(mut out, mut indexes, map, diagnostic)?
-    source_map(mut out, map, false)?
+    source_map(mut out, map, false, expansions)?
     let response = finish(move out)?
     response.ok = false
     response
 }
 
-priv fn source_map(mut out: std.json.Writer, map: latech.core.source.SourceMap, include_outputs: bool = true) fails { Error } {
+priv fn source_map(mut out: std.json.Writer, map: latech.core.source.SourceMap, include_outputs: bool = true, expansions: bool = false) fails { Error } {
     out.key("sourceMap")
     out.begin_object()
     out.field_u64("mainSource", map.main_source)
     out.field_u64("binaryMain", map.binary_main)
-    for key in ["names", "expansions"] {
-        out.key(key)
-        out.begin_array()
-        out.end_array()
+    out.key("names")
+    out.begin_array()
+    if expansions {
+        for name in map.names.iter() {
+            out.str(name)
+            check_size(out)?
+        }
     }
+    out.end_array()
+    out.key("expansions")
+    out.begin_array()
+    if expansions {
+        for i in 0..map.expansions.len() {
+            let trace = map.expansions.get(i) ?? fail Error { code: "compile", message: "Invalid expansion trace" }
+            out.begin_object()
+            out.key("call")
+            origin(mut out, map, trace.call.span, trace.call.expansion)
+            out.key("definition")
+            origin(mut out, map, trace.definition.span, trace.definition.expansion)
+            out.field_u64("name", trace.name.to_u64())
+            out.end_object()
+            check_size(out)?
+        }
+    }
+    out.end_array()
     out.key("sources")
     out.begin_array()
     for i in 0..map.sources.len() {
@@ -92,7 +112,7 @@ priv fn source_map(mut out: std.json.Writer, map: latech.core.source.SourceMap, 
         out.field_str("role", role)
         out.field_bool("managed", map.managed_sources.contains(i))
         out.key("includedFrom")
-        if map.sources[i].included_from is .Some(point) { origin(mut out, map, point.span) } else { out.null() }
+        if map.sources[i].included_from is .Some(point) { origin(mut out, map, point.span, if expansions { point.expansion } else { .None }) } else { out.null() }
         out.end_object()
         check_size(out)?
     }
@@ -104,7 +124,7 @@ priv fn source_map(mut out: std.json.Writer, map: latech.core.source.SourceMap, 
         out.field_str("path", map.binary_sources[i].path)
         out.field_u64("byteLength", map.binary_sources[i].byte_len)
         out.key("loadedFrom")
-        origin(mut out, map, map.binary_sources[i].loaded_from.span)
+        origin(mut out, map, map.binary_sources[i].loaded_from.span, if expansions { map.binary_sources[i].loaded_from.expansion } else { .None })
         out.field_bool("metadataOnly", map.metadata_sources.contains(i))
         out.field_bool("managed", map.is_managed_binary_source(i))
         out.end_object()
@@ -119,7 +139,7 @@ priv fn source_map(mut out: std.json.Writer, map: latech.core.source.SourceMap, 
         out.field_str("path", map.generated_files[i].path)
         out.field_str("text", map.generated_files[i].text)
         out.key("origin")
-        origin(mut out, map, map.generated_files[i].origin.span)
+        origin(mut out, map, map.generated_files[i].origin.span, if expansions { map.generated_files[i].origin.expansion } else { .None })
         out.end_object()
         check_size(out)?
     }

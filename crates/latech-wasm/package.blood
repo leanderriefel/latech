@@ -21,6 +21,8 @@ Package {
             "latech_analysis_words_ptr",
             "latech_binary_len",
             "latech_binary_ptr",
+            "latech_compile_pdf_font_abi_version",
+            "latech_compile_pdf_source_abi_version",
             "latech_dispatch",
             "latech_execute",
             "latech_execute_analysis_v1",
