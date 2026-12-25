@@ -1,0 +1,105 @@
+namespace latech.cli
+
+priv const FONT_BYTES: u64 = 64 * 1024 * 1024
+
+priv struct FontOptions {
+    path: Option<str> = .None
+    instance: Option<str> = .None
+    variations: Vec<(str, f32)> = []
+}
+
+priv fn variation(text: str) -> (str, f32) fails { Error } {
+    let split = text.find("=") ?? fail error("--variation expects <axis>=<value>")
+    let tag: view str = text[..split]
+    if tag.is_empty() || tag.len() > 4 || !tag.is_ascii() {
+        fail error("--variation axis must be a nonempty ASCII tag of at most four bytes")
+    }
+    let value = std.num.parse_f32(text[split + 1..]) ?? fail error("--variation value must be a finite number")
+    if !value.is_finite() { fail error("--variation value must be a finite number") }
+    (tag.to_owned(), value)
+}
+
+priv fn font_option(mut font: FontOptions, option: str, mut args: Arguments) -> bool fails { Error } {
+    match option {
+        "--font" if font.path.is_none() => font.path = .Some(require_arg(mut args, "--font expects a .ttf or .otf path")?)
+        "--instance" if font.instance.is_none() => font.instance = .Some(require_arg(mut args, "--instance expects a named variation instance")?)
+        "--variation" => font.variations.push(variation(require_arg(mut args, "--variation expects <axis>=<value>")?)?)
+        _ => return false
+    }
+    true
+}
+
+priv fn read_font(path: str, type1: bool, mut map: latech.core.source.SourceMap) -> Vec<u8>
+    needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let absolute = std.path.resolve(path)?
+    let metadata = std.sys.Fs.stat(absolute)?
+    if type1 && metadata.kind != .File { fail error("Type 1 input must be a regular PFB file") }
+    if type1 && metadata.len > FONT_BYTES { fail error("Type 1 input exceeds the 64 MiB font budget") }
+    if metadata.kind != .File || metadata.len > FONT_BYTES {
+        fail error("font must be a regular file within the 64 MiB font budget")
+    }
+    let bytes = std.sys.Fs.read_regular_bounded(absolute, FONT_BYTES) catch {
+        std.sys.IoError { kind: .Invalid, .. } => {
+            if type1 { fail error("Type 1 input grew beyond the 64 MiB font budget") }
+            fail error("font grew beyond the 64 MiB font budget")
+        }
+        _ => ?
+    }
+    map.binary_sources.push(latech.core.source.BinarySource {
+        path: absolute, byte_len: bytes.len(),
+        loaded_from: latech.core.source.Origin { span: latech.core.source.Span { start: 0, end: 0 } }
+    })
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+priv fn selected_font(options: FontOptions, mut map: latech.core.source.SourceMap, output: Option<str>) -> latech.core.font.Font
+    needs { std.sys.Fs } fails { Error, std.sys.IoError, latech.core.project.InputError } {
+    let data = if options.path is .Some(path) {
+        read_font(path, false, mut map)?
+    } else {
+        latech.core.bundled_font.bytes() ?? fail error("invalid bundled font")
+    }
+    if output.is_some() { let _ = latech.host.validate_outputs(map, output)? }
+    if options.instance.is_some() && !options.variations.is_empty() {
+        fail error("--instance and --variation cannot be combined")
+    }
+    try {
+        let font = latech.core.font.Font.parse(data)?
+        if options.instance is .Some(name) { font.with_named_instance(name)? }
+        else if !options.variations.is_empty() { font.with_variation(options.variations)? }
+        else { font }
+    } catch { failure => fail error(failure.message) }
+}
+
+priv fn extension(path: str) -> str { std.path.extension_in(std.path.host_flavor(), path) ?? "" }
+
+priv fn with_extension(path: str, ext: str) -> str {
+    std.path.with_extension_in(std.path.host_flavor(), path, ext) ?? path.clone()
+}
+
+priv fn pixels(text: str) -> f32 fails { Error } {
+    if text.is_empty() { fail error("cannot parse float from empty string") }
+    std.num.parse_f32(text) ?? fail error("invalid float literal")
+}
+
+priv fn number(value: f64) -> str {
+    let text = ""
+    text.push_f64_shortest_compact(value)
+    text
+}
+
+priv fn fixed(value: f64) -> str { std.text.fmt_f64_fixed_ties_even(value, 3) }
+
+priv fn png(width: u32, height: u32, data: [u8]) -> Vec<u8> fails { Error } {
+    latech.core.raster_png.encode_png_rgba(width, height, data) catch {
+        failure => match failure {
+            .Invalid(message) | .ChunkCrc(message) | .UnsupportedChunk(message) | .Unsupported(message) | .Limit(message) => fail error(message.clone())
+        }
+    }
+}
+
+priv fn write_graphic(map: latech.core.source.SourceMap, output: str, bytes: [u8])
+    needs { std.sys.Fs, std.sys.Stdio } fails { latech.core.project.InputError, latech.host.PublicationError } {
+    let validated = latech.host.validate_outputs(map, .Some(output.clone()))?
+    publish(validated, map, .Some(.First(bytes)))?
+}

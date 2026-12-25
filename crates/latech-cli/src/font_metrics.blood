@@ -1,0 +1,45 @@
+namespace latech.cli
+
+priv fn font_metrics(values: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Stdio } fails { Error, std.sys.IoError, latech.core.project.InputError } {
+    let args = Arguments { values }
+    let options = FontOptions {}
+    while next_arg(mut args) is .Some(option) {
+        if !font_option(mut options, option, mut args)? {
+            fail error("font-metrics accepts [--font <font.ttf|font.otf>] [--variation <axis>=<value>]... [--instance <name>]")
+        }
+    }
+    let map = latech.core.source.SourceMap.new()
+    let font = selected_font(options, mut map, .None)?
+    let text = "Font: ${font.postscript_name()}\nUnitsPerEm: ${font.units_per_em()}\nVariation:"
+    if !font.is_variable() { text.push(" none") }
+    let axes = font.variation_axes()
+    let coordinates = font.variation_coordinates()
+    for i in 0..axes.len() {
+        let coordinate = ""
+        coordinate.push_f32_shortest(coordinates[i])
+        if coordinate.ends_with(".0") { coordinate = coordinate[..coordinate.len() - 2].clone() }
+        text.push(" ${axes[i].tag}=$coordinate")
+    }
+    text.push("\nAscender: ${font.ascender()}\nDescender: ${font.descender()}\nLineGap: ${font.line_gap()}\n")
+    text.push("ClippingAscent: ${font.clipping_ascent()}\nClippingDescent: ${font.clipping_descent()}\n")
+    text.push("CaretSlopeRise: ${font.caret_slope_rise()}\nCaretSlopeRun: ${font.caret_slope_run()}\nCaretOffset: ${font.caret_offset()}\n")
+    let x = if font.x_height() is .Some(h) { "$h" } else { "none" }
+    text.push("CapHeight: ${font.cap_height()}\nXHeight: $x\n")
+    text.push("SubscriptXSize: ${font.subscript_x_size()}\nSubscriptYSize: ${font.subscript_y_size()}\n")
+    text.push("SubscriptXOffset: ${font.subscript_x_offset()}\nSubscriptYOffset: ${font.subscript_y_offset()}\n")
+    text.push("SuperscriptXSize: ${font.superscript_x_size()}\nSuperscriptYSize: ${font.superscript_y_size()}\n")
+    text.push("SuperscriptXOffset: ${font.superscript_x_offset()}\nSuperscriptYOffset: ${font.superscript_y_offset()}\n")
+    text.push("StrikeoutSize: ${font.strikeout_size()}\nStrikeoutPosition: ${font.strikeout_position()}\n")
+    text.push("UnderlineThickness: ${font.underline_thickness()}\nUnderlinePosition: ${font.underline_position()}\n")
+    if font.vertical_metrics() is .Some(v) {
+        text.push("VerticalAscender: ${v.ascender}\nVerticalDescender: ${v.descender}\nVerticalLineGap: ${v.line_gap}\n")
+        text.push("VerticalCaretSlopeRise: ${v.caret_slope_rise}\nVerticalCaretSlopeRun: ${v.caret_slope_run}\nVerticalCaretOffset: ${v.caret_offset}\n")
+    }
+    let ranges = font.gasp_ranges()
+    for i in 0..ranges.len() {
+        text.push("GaspRange${i}MaxPPEM: ${ranges[i].max_ppem}\nGaspRange${i}Behavior: ${ranges[i].behavior}\n")
+    }
+    std.sys.Stdio.write_out(text)?
+    0
+}

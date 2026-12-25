@@ -87,8 +87,11 @@ priv fn dispatch(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Std
         "expand" | "initex" | "run-format" | "math" => {
             if args.len() < 2 { fail error("missing file path; use --help") }
         }
+        "type1-glyph" => return type1_glyph(args[1..])?
+        "font-metrics" => return font_metrics(args[1..])?
+        "glyph" => return glyph(args[1..])?
         "build" | "source-pdf" | "source-dvi" | "make-format" | "migrate-format" | "upgrade-format" |
-        "bibtex" | "biber" | "glyph" | "type1-glyph" | "font-metrics" => fail unavailable(command)
+        "bibtex" | "biber" => fail unavailable(command)
         _ => fail error("unknown command: $command\n$HELP")
     }
     let path = args[1]
@@ -96,6 +99,7 @@ priv fn dispatch(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Std
     let iterations: u64 = 0
     match command {
         "expand" | "initex" | "run-format" => return execute(command, path, rest)?
+        "math" => return math(path, rest)?
         "check" => return check_file(path, lint_options(rest)?)?
         "bench-lex" => {
             if rest.is_empty() { fail error("missing iteration count") }
@@ -230,14 +234,14 @@ priv struct Arguments {
     index: u64 = 0
 }
 
-priv fn Arguments.next(mut args: Arguments) -> Option<str> {
+priv fn next_arg(mut args: Arguments) -> Option<str> {
     if args.index == args.values.len() { return .None }
     args.index += 1
     .Some(args.values[args.index - 1].clone())
 }
 
-priv fn Arguments.require(mut args: Arguments, message: str) -> str fails { Error } {
-    args.next() ?? fail error(message.clone())
+priv fn require_arg(mut args: Arguments, message: str) -> str fails { Error } {
+    next_arg(mut args) ?? fail error(message.clone())
 }
 
 priv struct Execution {
@@ -252,7 +256,7 @@ priv struct Execution {
 
 priv fn code_limits(mut options: Execution, mut args: Arguments) fails { Error } {
     if options.codes.is_some() { fail error("--code-limits may be given once") }
-    options.codes = .Some(match (args.next() ?? "") {
+    options.codes = .Some(match (next_arg(mut args) ?? "") {
         "native" => .Native
         "tex82" => .Tex82
         "etex" => .Etex
@@ -262,7 +266,7 @@ priv fn code_limits(mut options: Execution, mut args: Arguments) fails { Error }
 
 priv fn interaction(mut options: Execution, option: str, mut args: Arguments) fails { Error } {
     if options.interaction.is_some() { fail error("--interaction may be given once") }
-    let mode = if option == "--interaction" { args.require("--interaction requires a mode")? } else { option[14..].clone() }
+    let mode = if option == "--interaction" { require_arg(mut args, "--interaction requires a mode")? } else { option[14..].clone() }
     options.interaction = .Some(match mode {
         "nonstopmode" => .Nonstop
         "scrollmode" => .Scroll
@@ -282,16 +286,16 @@ priv const EXECUTION_USAGE: str = "expected -I <directory>, -o <output.pdf>, --f
 priv fn execution_options(command: str, values: [str]) -> Execution needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     let args = Arguments { values }
     let options = Execution {}
-    while args.next() is .Some(option) {
+    while next_arg(mut args) is .Some(option) {
         match option {
-            "-I" | "--include-directory" => include_directory(mut options, args.require("missing input directory after -I")?)?
+            "-I" | "--include-directory" => include_directory(mut options, require_arg(mut args, "missing input directory after -I")?)?
             "--managed-output" if command == "run-format" => {
                 if options.managed.len() >= 256 { fail error("at most 256 managed output paths may be supplied") }
-                options.managed.push(args.require("missing path after --managed-output")?)
+                options.managed.push(require_arg(mut args, "missing path after --managed-output")?)
             }
             "--latex" if command == "expand" && !options.latex => options.latex = true
             "--code-limits" if command == "initex" || command == "run-format" => code_limits(mut options, mut args)?
-            "--max-tokens" if options.tokens.is_none() => options.tokens = .Some(natural(args.require("missing count after --max-tokens")?)?)
+            "--max-tokens" if options.tokens.is_none() => options.tokens = .Some(natural(require_arg(mut args, "missing count after --max-tokens")?)?)
             _ if option == "--interaction" || option.starts_with("--interaction=") => interaction(mut options, option, mut args)?
             _ => fail error(EXECUTION_USAGE.clone())
         }
@@ -434,4 +438,68 @@ priv fn execute_engine<P: latech.core.project.InputProvider>(mut engine: latech.
     let diagnostics = engine.source_map.recovered_errors.len()
     let pages = engine.take_shipped_pages()
     .Some(Job { tokens, diagnostics, pages, map: engine.take_source_map() })
+}
+
+priv fn elapsed(start: u64) -> str needs { std.sys.Clock } {
+    fixed((std.sys.Clock.now() - start).to_f64() / 1000000.0)
+}
+
+priv fn math(path: str, values: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock }
+    fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
+    let args = Arguments { values }
+    let selection = FontOptions {}
+    let display = false
+    let size: Option<f32> = .None
+    let destination: Option<str> = .None
+    while next_arg(mut args) is .Some(option) {
+        if font_option(mut selection, option, mut args)? { continue }
+        match option {
+            "--display" if !display => display = true
+            "--size" if size.is_none() => size = .Some(pixels(require_arg(mut args, "missing raster size")?)?)
+            "-o" if destination.is_none() => destination = .Some(require_arg(mut args, "missing output path after -o")?)
+            _ => fail error("math accepts -o <output.svg|mathml|png>, --font <font.ttf|font.otf>, --variation <axis>=<value>, --instance <name>, --display, and --size <pixels-per-em> for PNG")
+        }
+    }
+    let output = destination ?? with_extension(path, "svg")
+    let start = std.sys.Clock.now()
+    let source = compiler_input(path, "compiler input exceeds 16 MiB")?
+    let absolute = std.path.resolve(path)?
+    if (try std.path.resolve(output)).ok() is .Some(actual) && same_path(actual, absolute) {
+        fail error("output path refers to the input file")
+    }
+    let map = latech.core.source.SourceMap.new()
+    let span = latech.core.source.Span { start: 0, end: source.len() }
+    map.sources.push(latech.core.source.SourceFile { path: absolute, text: source, span })
+    let font = selected_font(selection, mut map, .None)?
+    let ext = extension(output)
+    if ext == "png" {
+        let options = latech.core.math_raster.RasterMathOptions { display_mode: display, pixels_per_em: size ?? 64.0 }
+        let rendered = latech.core.math_raster.render_math_raster_with_font(map.sources[0].text, options, font) catch {
+            e => {
+                std.sys.Stdio.eprintln("math raster: ${e.message} (${e.span.start}..${e.span.end})")
+                return 1
+            }
+        }
+        let data = png(rendered.width, rendered.height, rendered.rgba)?
+        write_graphic(map, output, data)?
+        std.sys.Stdio.write_out("Rasterized math to $output (${rendered.width}x${rendered.height} pixels; baseline ${fixed(rendered.baseline.to_f64())}px; ${elapsed(start)} ms total)\n")?
+        return 0
+    }
+    if size.is_some() { fail error("--size applies to PNG math output") }
+    let format: latech.core.math_render.MathFormat = if ext == "mathml" { .Mathml } else { .Svg }
+    let options = latech.core.math_render.MathOptions { display_mode: display }
+    let rendered = latech.core.math_render.render_math_format_with_font(map.sources[0].text, options, font, format) catch {
+        failure => {
+            map.sources[0].path = path.clone()
+            report(map, .Some(failure))
+            return 1
+        }
+    }
+    let body: view str = if format == .Mathml { rendered.mathml } else { rendered.svg }
+    write_graphic(map, output, body)?
+    let width = fixed(rendered.width.to_f64())
+    let height = fixed(rendered.height.to_f64())
+    let depth = fixed(rendered.depth.to_f64())
+    std.sys.Stdio.write_out("Rendered math to $output ($width em wide, $height em high, $depth em deep; ${elapsed(start)} ms total)\n")?
+    0
 }

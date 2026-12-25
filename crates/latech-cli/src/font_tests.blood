@@ -1,0 +1,55 @@
+namespace latech.cli
+
+test "metrics print the bundled face and reject conflicting or malformed variation options" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        assert run(["font-metrics"]) == 0
+        let text = Recording.take().stdout
+        assert text.starts_with("Font: LibertinusSerif-Regular\nUnitsPerEm: 1000\nVariation: none\n")
+        assert text.contains("CapHeight: 658\nXHeight: 429\n")
+        assert text.ends_with("GaspRange0MaxPPEM: 65535\nGaspRange0Behavior: 15\n")
+        assert run(["font-metrics", "--instance", "Bold", "--variation", "wght=700"]) == 1
+        assert Recording.take().stderr == "latech: --instance and --variation cannot be combined\n"
+        assert run(["font-metrics", "--variation", "abcde=0"]) == 1
+        assert Recording.take().stderr.contains("nonempty ASCII tag")
+        assert run(["font-metrics", "--variation", "wght=NaN"]) == 1
+        assert Recording.take().stderr.contains("finite number")
+    }
+}
+
+test "glyph writes the selected outline and protects the font before parsing it" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-glyph")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("glyph.SVG")?
+        assert run(["glyph", "A", "-o", path.clone()]) == 0
+        let svg = std.sys.Fs.read_text(path)?
+        assert svg.contains("LibertinusSerif-Regular U+0041; unhinted design outline")
+        assert svg.contains("scale(0.032 -0.032)")
+        assert run(["glyph", "B", "--font", path.clone(), "-o", path.clone()]) == 1
+        assert Recording.take().stderr.contains("primary output path refers to an input dependency")
+        assert std.sys.Fs.read_text(path)? == svg
+        assert run(["glyph", "ab"]) == 1
+        assert Recording.take().stderr == "latech: glyph expects exactly one Unicode scalar\n"
+    }
+}
+
+test "PNG math is decodable and a failed SVG render preserves the previous document" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-math")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("expression.tex")?
+        let raster = tmp.join("expression.png")?
+        let svg = tmp.join("expression.svg")?
+        std.sys.write_text(path, r"\frac{a}{b}+x^2")?
+        assert run(["math", path.clone(), "-o", raster.clone()]) == 0
+        let image = latech.core.raster_png.decode_png(std.sys.Fs.read(raster)?)?
+        assert image.width > 0 && image.height > 0
+        assert run(["math", path.clone()]) == 0
+        let previous = std.sys.Fs.read_text(svg)?
+        assert previous.contains("<svg") && previous.contains("<path")
+        std.sys.write_text(path, r"\unknown")?
+        assert run(["math", path.clone()]) == 1
+        assert Recording.take().stderr.contains("$path:1:1: error:")
+        assert std.sys.Fs.read_text(svg)? == previous
+    }
+}

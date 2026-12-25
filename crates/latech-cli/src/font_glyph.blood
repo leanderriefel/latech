@@ -1,0 +1,89 @@
+namespace latech.cli
+
+priv struct Graphic {
+    data: Vec<u8>
+    details: str
+}
+
+priv fn raster_graphic(image: latech.core.font_outline.RasterGlyph, type1: bool) -> Graphic fails { Error } {
+    let data = if image.width == 0 || image.height == 0 {
+        png(1, 1, [0, 0, 0, 0])?
+    } else { png(image.width, image.height, image.rgba)? }
+    let advance = fixed(image.advance.to_f64())
+    let details = if type1 {
+        "${image.width}x${image.height} ink pixels; bearing [${image.left}, ${image.top}]px; advance ${advance}px"
+    } else {
+        "${image.width}x${image.height} pixels; advance ${advance}px; native unhinted RGBA"
+    }
+    Graphic { data, details }
+}
+
+priv fn svg_bytes(bounds: [f64; 4], title: str, transform: str, path: str) -> Vec<u8> {
+    let width = number(bounds[2] - bounds[0])
+    let height = number(bounds[3] - bounds[1])
+    let x = number(bounds[0])
+    let y = number(bounds[1])
+    std.bytes.of_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$width\" height=\"$height\" viewBox=\"$x $y $width $height\"><title>$title</title><path fill=\"black\" fill-rule=\"nonzero\" transform=\"$transform\" d=\"$path\"/></svg>\n")
+}
+
+priv fn outline_graphic(font: latech.core.font.Font, glyph: latech.core.font.Glyph, cp: u32, size: f32)
+    -> Graphic fails { Error } {
+    let outline = font.outline(glyph.id) catch { e => fail error(e.message) }
+    let scale = size.to_f64() / font.units_per_em().to_f64()
+    let b = outline.bounds
+    let bounds: [f64; 4] = if outline.is_empty() {
+        [0.0, 0.0, 1.0, 1.0]
+    } else {
+        [(b[0].to_f64() * scale).floor() - 1.0, (-b[3].to_f64() * scale).floor() - 1.0,
+         (b[2].to_f64() * scale).ceil() + 1.0, (-b[1].to_f64() * scale).ceil() + 1.0]
+    }
+    let width = bounds[2] - bounds[0]
+    let height = bounds[3] - bounds[1]
+    if !width.is_finite() || !height.is_finite() || width > 16384.0 || height > 16384.0 {
+        fail error("glyph SVG canvas exceeds the 16384 pixel dimension budget")
+    }
+    let title = "${font.postscript_name()} U+"
+    title.push_hex_u64_upper(cp.to_u64(), 4)
+    title.push("; unhinted design outline")
+    let data = svg_bytes(bounds, title, "scale(${number(scale)} ${number(-scale)})", outline.svg_path())
+    let details = "${number(width)}x${number(height)} canvas; exact design paths; advance ${fixed(glyph.advance.to_f64() * scale)}px"
+    Graphic { data, details }
+}
+
+priv fn glyph(values: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio }
+    fails { Error, std.sys.IoError, latech.core.project.InputError, latech.host.PublicationError } {
+    let args = Arguments { values }
+    let character = require_arg(mut args, "missing glyph character")?
+    if character.is_empty() { fail error("glyph character must not be empty") }
+    let chars = character.chars()
+    let cp = chars.next() ?? fail error("glyph character must not be empty")
+    if chars.next().is_some() { fail error("glyph expects exactly one Unicode scalar") }
+    let selection = FontOptions {}
+    let size: Option<f32> = .None
+    let path: Option<str> = .None
+    while next_arg(mut args) is .Some(option) {
+        if font_option(mut selection, option, mut args)? { continue }
+        match option {
+            "--size" if size.is_none() => size = .Some(pixels(require_arg(mut args, "missing glyph size")?)?)
+            "-o" if path.is_none() => path = .Some(require_arg(mut args, "missing glyph output path")?)
+            _ => fail error("glyph accepts --font <font.ttf|font.otf>, --size <pixels-per-em>, --variation <axis>=<value>, --instance <name>, and -o <output.png|output.svg>, each once (--variation is repeatable)")
+        }
+    }
+    let options = latech.core.font_outline.RasterOptions { pixels_per_em: size ?? 32.0 }
+    let em = options.pixels_per_em
+    if !em.is_finite() || em < 0.25 || em > 4096.0 { fail error("glyph size must be finite and between 0.25 and 4096 pixels per em") }
+    let output = path ?? "glyph.png"
+    let ext = extension(output)
+    let svg = ext.eq_ignore_ascii_case("svg")
+    if !svg && !ext.eq_ignore_ascii_case("png") { fail error("glyph output must have a .png or .svg extension") }
+    let map = latech.core.source.SourceMap.new()
+    let font = selected_font(selection, mut map, .Some(output.clone()))?
+    let glyph = font.glyph(cp) ?? fail error("font has no glyph for that character")
+    let graphic = if svg { outline_graphic(font, glyph, cp, em)? } else {
+        let image = font.rasterize(glyph.id, options) catch { e => fail error(e.message) }
+        raster_graphic(image, false)?
+    }
+    write_graphic(map, output, graphic.data)?
+    std.sys.Stdio.write_out("Rasterized $character from ${font.postscript_name()} to $output (${graphic.details})\n")?
+    0
+}

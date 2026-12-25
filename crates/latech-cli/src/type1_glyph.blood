@@ -1,0 +1,98 @@
+namespace latech.cli
+
+priv fn xml_text(value: str) -> str {
+    let output = ""
+    for cp in value.chars() {
+        match cp {
+            '&' => output.push("&amp;")
+            '<' => output.push("&lt;")
+            '>' => output.push("&gt;")
+            '"' => output.push("&quot;")
+            '\'' => output.push("&apos;")
+            _ if cp < 32 && cp != '\n' && cp != '\r' && cp != '\t' => output.push_scalar(65533)
+            _ => output.push_scalar(cp)
+        }
+    }
+    output
+}
+
+priv fn type1_bounds(outline: latech.core.type1.Type1Outline, matrix: [f64; 6]) -> [f64; 4] fails { Error } {
+    if outline.commands.is_empty() { return [0.0, 0.0, 1.0, 1.0] }
+    let b = outline.bounds
+    let bounds: [f64; 4] = [16777216.0, 16777216.0, -16777216.0, -16777216.0]
+    for i in 0..4 {
+        let u = b[i & 2]
+        let v = b[1 + (i & 1) * 2]
+        let x = matrix[0] * u + matrix[2] * v + matrix[4]
+        let y = matrix[1] * u + matrix[3] * v + matrix[5]
+        if !x.is_finite() || !y.is_finite() || x.abs() > 16777216.0 || y.abs() > 16777216.0 {
+            fail error("Type 1 SVG coordinate budget exceeded")
+        }
+        bounds[0] = bounds[0].min(x)
+        bounds[1] = bounds[1].min(y)
+        bounds[2] = bounds[2].max(x)
+        bounds[3] = bounds[3].max(y)
+    }
+    [bounds[0].floor() - 1.0, bounds[1].floor() - 1.0, bounds[2].ceil() + 1.0, bounds[3].ceil() + 1.0]
+}
+
+priv fn type1_graphic(font: str, name: str, program: latech.core.type1.Type1Program, size: f64)
+    -> Graphic fails { Error } {
+    let outline = program.outline(name) catch { e => fail error(e.message) }
+    if outline.paint_type != 0 { fail error("Type 1 stroked PaintType 2 SVG painting is unsupported") }
+    let m = program.font_matrix()
+    let matrix: [f64; 6] = [m[0] * size, -m[1] * size, m[2] * size, -m[3] * size, m[4] * size, -m[5] * size]
+    let transform = "matrix("
+    for i in 0..6 {
+        if !matrix[i].is_finite() { fail error("Type 1 SVG transform exceeds finite numeric range") }
+        if i != 0 { transform.push(" ") }
+        transform.push_f64_shortest_compact(matrix[i])
+    }
+    transform.push(")")
+    let bounds = type1_bounds(outline, matrix)?
+    let width = bounds[2] - bounds[0]
+    let height = bounds[3] - bounds[1]
+    if width > 16384.0 || height > 16384.0 { fail error("Type 1 SVG canvas exceeds the 16384 pixel dimension budget") }
+    let title = xml_text("$font — $name; unhinted Type 1 design outline")
+    let data = svg_bytes(bounds, title, transform, outline.svg_path())
+    if data.len() > FONT_BYTES { fail error("Type 1 SVG exceeds the 64 MiB output budget") }
+    let dx = fixed(size * (m[0] * outline.advance[0] + m[2] * outline.advance[1]))
+    let dy = fixed(size * (m[1] * outline.advance[0] + m[3] * outline.advance[1]))
+    Graphic { data, details: "${number(width)}x${number(height)} canvas; advance [$dx, $dy]px; exact cubic design paths" }
+}
+
+priv fn type1_glyph(values: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio }
+    fails { Error, std.sys.IoError, latech.core.project.InputError, latech.host.PublicationError } {
+    let args = Arguments { values }
+    let input = require_arg(mut args, "type1-glyph expects <font.pfb> <glyph-name>")?
+    let name = require_arg(mut args, "type1-glyph expects a PostScript glyph name")?
+    if name.is_empty() { fail error("Type 1 glyph name must not be empty") }
+    let path: Option<str> = .None
+    let size: Option<f32> = .None
+    while next_arg(mut args) is .Some(option) {
+        match option {
+            "-o" if path.is_none() => path = .Some(require_arg(mut args, "-o expects an output.png or output.svg path")?)
+            "--size" if size.is_none() => size = .Some(pixels(require_arg(mut args, "--size expects pixels per em")?)?)
+            _ => fail error("type1-glyph accepts -o <output.png|output.svg> and --size <pixels-per-em>, each once")
+        }
+    }
+    let em = size ?? 128.0
+    if !em.is_finite() || em < 0.25 || em > 4096.0 { fail error("--size must be finite and between 0.25 and 4096 pixels per em") }
+    let output = path ?? "type1-glyph.png"
+    let ext = extension(output)
+    let svg = ext.eq_ignore_ascii_case("svg")
+    if !svg && !ext.eq_ignore_ascii_case("png") { fail error("type1-glyph output extension must be .png or .svg") }
+    let map = latech.core.source.SourceMap.new()
+    let data = read_font(input, true, mut map)?
+    let _ = latech.host.validate_outputs(map, .Some(output.clone()))?
+    let font = latech.core.type1.Type1Font.parse_pfb(data) catch { e => fail error(e.message) }
+    let program = font.decode_program() catch { e => fail error(e.message) }
+    let graphic = if svg { type1_graphic(font.postscript_name(), name, program, em.to_f64())? } else {
+        let options = latech.core.font_outline.RasterOptions { pixels_per_em: em }
+        let image = program.rasterize(name, options) catch { e => fail error(e.message) }
+        raster_graphic(image, true)?
+    }
+    write_graphic(map, output, graphic.data)?
+    std.sys.Stdio.write_out("Rendered Type 1 glyph ${quote(name)} from ${quote(font.postscript_name())} to $output (${graphic.details}; native unhinted)\n")?
+    0
+}
