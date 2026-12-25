@@ -1,0 +1,27 @@
+namespace latech.alloc_observer
+
+test "request accounting includes zero byte allocations and saturates differences" {
+    let counter = Counter.new()
+    let start = counter.snapshot()
+    counter.record(24)
+    counter.record(0)
+    counter.record(96)
+    let total = counter.snapshot()
+    assert total == Counts { allocation_requests: 3, requested_bytes: 120 }
+    assert total.since(start) == total
+    assert start.since(total) == Counts {}
+}
+
+test "reports use the allocation budget tool's two lines" {
+    let total = Counts { allocation_requests: 1234, requested_bytes: 567890 }
+    assert total.report() == "allocation_requests=1234\nrequested_bytes=567890\n"
+}
+
+test "measure the calling thread over a real heap allocation" {
+    let start = snapshot()
+    let bytes = Vec.filled<u8>(4096, 42)
+    let delta = snapshot().since(start)
+    assert bytes[4095] == 42
+    assert delta.allocation_requests > 0
+    assert delta.requested_bytes >= 4096
+}

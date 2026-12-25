@@ -1,1 +1,39 @@
-namespace latech.alloc.observer
+namespace latech.alloc_observer
+
+@derive(Copy, Eq)
+pub struct Counts {
+    pub allocation_requests: u64 = 0
+    pub requested_bytes: u64 = 0
+}
+
+pub fn Counts.since(now: Counts, baseline: Counts) -> Counts {
+    Counts {
+        allocation_requests: now.allocation_requests.saturating_sub(baseline.allocation_requests)
+        requested_bytes: now.requested_bytes.saturating_sub(baseline.requested_bytes)
+    }
+}
+
+pub fn Counts.report(counts: Counts) -> str {
+    "allocation_requests=${counts.allocation_requests}\nrequested_bytes=${counts.requested_bytes}\n"
+}
+
+/// Blood accounts for cumulative allocations on the calling thread, excluding worker threads.
+pub fn snapshot() -> Counts {
+    Counts { allocation_requests: std.perf.heap_allocs(), requested_bytes: std.perf.heap_bytes() }
+}
+
+pub struct Counter {
+    priv requests: Atomic<u64>
+    priv bytes: Atomic<u64>
+}
+
+pub fn Counter.new() -> Counter { Counter { requests: Atomic.new(0), bytes: Atomic.new(0) } }
+
+pub fn Counter.record(counter: Counter, bytes: u64) {
+    let _ = counter.requests.fetch_add(1, .Relaxed)
+    let _ = counter.bytes.fetch_add(bytes, .Relaxed)
+}
+
+pub fn Counter.snapshot(counter: Counter) -> Counts {
+    Counts { allocation_requests: counter.requests.load(.Relaxed), requested_bytes: counter.bytes.load(.Relaxed) }
+}
