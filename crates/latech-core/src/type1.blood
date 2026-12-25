@@ -15,6 +15,7 @@ pub fn Type1Encoding.custom_glyph_name(e: Type1Encoding, code: u8) -> Option<str
 
 pub struct Error { pub message: str }
 pub struct Type1Font {
+    priv name_span: [u64;2] = [0;2], priv encoding_span: [u64;2] = [0;2], priv unique_span: [u64;2] = [0;2]
     priv program: Vec<u8>, priv lengths: [u64; 3], priv name: str
     priv bbox: [f64; 4], priv matrix: [f64; 6], priv enc: Type1Encoding
     priv paint: u8, priv italic: Option<f64>, priv fixed: Option<bool>
@@ -81,7 +82,7 @@ priv fn token(d: [u8], mut at: u64) -> str fails { Error } {
 priv fn closing(t: str) -> str {
     match t { "[" => "]", "{" => "}", "<<" => ">>", _ => "" }
 }
-priv fn tokens(d: [u8]) -> Vec<str> fails { Error } {
+priv fn tokens(d: [u8], mut offsets: Vec<u64>) -> Vec<str> fails { Error } {
     let at: u64 = 0
     let words: Vec<str> = []
     let nesting: Vec<str> = []
@@ -94,6 +95,7 @@ priv fn tokens(d: [u8]) -> Vec<str> fails { Error } {
             if (nesting.pop() ?? "") != t { fail malformed("delimiter") }
         }
         if nesting.len() > 64 || words.len() >= 262144 { fail malformed("token or nesting limit") }
+        offsets.push(at)
         words.push(t)
     }
     if !nesting.is_empty() { fail malformed("unclosed delimiter") }
@@ -150,7 +152,8 @@ priv fn parse_encoding(t: [str]) -> Type1Encoding fails { Error } {
 priv fn metadata(mut f: Type1Font) fails { Error } {
     let clear = f.program[..f.lengths[0]]
     if !std.bytes.starts_with(clear, "%!") || !whitespace(clear[clear.len() - 1]) { fail malformed("clear text") }
-    let t = tokens(clear)?
+    let spans: Vec<u64> = []
+    let t = tokens(clear,mut spans)?
     if t.len() < 2 || t[t.len()-2] != "currentfile" || t[t.len()-1] != "eexec" { fail malformed("eexec marker") }
     let fields: Set<str> = []
     let depth: u64 = 0
@@ -174,6 +177,9 @@ priv fn metadata(mut f: Type1Font) fails { Error } {
                 depth -= 1
             } else if key == "eexec" { fail malformed("premature eexec") }
             else if depth == 1 && key == "/FontInfo" { info = true }
+            else if depth == 1 && key == "/UniqueID" && i+1 < t.len() && t[i+1] == "def" {
+                f.unique_span = [spans[i-1]-key.len(),spans[i+1]]
+            }
             else if (depth == 1 && (key == "/FontName" || key == "/FontType" || key == "/FontBBox" || key == "/FontMatrix" || key == "/PaintType" || key == "/Encoding"))
                 || (depth == 2 && info && (key == "/ItalicAngle" || key == "/isFixedPitch")) {
                 if fields.contains(key) { fail malformed("duplicate $key") }
@@ -182,7 +188,10 @@ priv fn metadata(mut f: Type1Font) fails { Error } {
                 let last = end
                 while last > i && (t[last-1] == "readonly" || t[last-1] == "noaccess" || t[last-1] == "executeonly") { last -= 1 }
                 let a = t[i..last]
-                if key == "/Encoding" { f.enc = parse_encoding(a)? }
+                if key == "/Encoding" {
+                    f.enc = parse_encoding(a)?
+                    f.encoding_span = [spans[i-1]-key.len(),spans[end]]
+                }
                 else if key == "/FontBBox" || key == "/FontMatrix" {
                     let bbox = key == "/FontBBox"
                     let n: u64 = if bbox { 4 } else { 6 }
@@ -193,7 +202,10 @@ priv fn metadata(mut f: Type1Font) fails { Error } {
                     }
                 } else {
                     if a.len() != 1 { fail malformed("computed metadata") }
-                    if key == "/FontName" { f.name = literal(a[0])? }
+                    if key == "/FontName" {
+                        f.name = literal(a[0])?
+                        f.name_span = [spans[i]-f.name.len(),spans[i]]
+                    }
                     if key == "/FontType" && int(a[0])? != 1 { fail malformed("FontType") }
                     if key == "/PaintType" {
                         let paint = int(a[0])?
@@ -250,7 +262,8 @@ pub fn Type1Font.parse_pfb(d: [u8]) -> Type1Font fails { Error } {
     if !ended || at != d.len() || lengths[0] == 0 || lengths[1] < 4 || lengths[2] == 0 { fail malformed("incomplete PFB") }
     at = lengths[0] + lengths[1]
     while at < program.len() && (program[at] == 48 || whitespace(program[at])) { at += 1 }
-    let trailer = tokens(program[at..program.len()])?
+    let spans: Vec<u64> = []
+    let trailer = tokens(program[at..program.len()],mut spans)?
     if trailer.is_empty() || trailer[0] != "cleartomark" { fail malformed("missing cleartomark") }
     let f = Type1Font {
         program, lengths, name: "", bbox: [0.0; 4], matrix: [0.0; 6], enc: .Unknown("missing /Encoding declaration")

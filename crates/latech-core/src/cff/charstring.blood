@@ -2,6 +2,7 @@ namespace latech.core.cff
 
 pub struct Error { pub message: str }
 pub struct Path {
+    pub called: Set<u64> = []
     pub commands: Vec<latech.core.font_outline.CubicPathCommand>
     pub advance: f64 = 0.0, pub sidebearing: f64 = 0.0, pub vertical_bearing: f64 = 0.0, pub vertical_advance: f64 = 0.0
     pub composite: Option<[f64; 5]> = .None
@@ -248,6 +249,7 @@ priv fn run(mut s: Machine, d: [u8], local: [Vec<u8>], global: [Vec<u8>], depth:
             let bias: i64 = if s.type1 { 0 } else if subrs.len() < 1240 { 107 } else if subrs.len() < 33900 { 1131 } else { 32768 }
             let i = integer(pop(mut s)?)? + bias
             if i < 0 || i.to_u64() >= subrs.len() { fail Error { message: "invalid charstring subroutine index" } }
+            if s.type1 { let _ = s.path.called.insert(i.to_u64()) }
             if run(mut s, subrs[i.to_u64()], local, global, depth + 1)? { return true }
             continue
         }

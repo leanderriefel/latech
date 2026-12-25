@@ -49,3 +49,39 @@ test "Type 1 seac uses StandardEncoding components and translates the accent ori
     assert decode_bytes([139,139,13,14],4330,-1)? == [139,139,13,14]
     assert (try decode_bytes([0,1,2],4330,4)).is_err()
 }
+
+priv fn segment(mut d: Vec<u8>, kind: u8, data: [u8]) {
+    d.push(128)
+    d.push(kind)
+    d.push_u32_le(data.len().to_u32())
+    d.push_bytes(data)
+}
+test "Type 1 subset keeps executed subroutines, font metadata and exact glyph geometry on reopening" {
+    let d = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let f = Type1Font.parse_pfb(d)?
+    let p = f.decode_program()?
+    let used = p.usage()
+    let a = p.outline_used("A",mut used)?
+    let g = p.outline_used("g",mut used)?
+    let s = p.subset(f,used)?
+    assert s.bytes.len() < f.program_bytes().len()/2
+    assert s.postscript_name.ends_with("+CMR10") && s.postscript_name.len() == 12
+    let pfb: Vec<u8> = []
+    segment(mut pfb,1,s.bytes[..s.clear_len])
+    segment(mut pfb,2,s.bytes[s.clear_len..s.bytes.len()])
+    segment(mut pfb,1,"00000000\ncleartomark\n")
+    pfb.push_bytes([128,3])
+    let smaller = Type1Font.parse_pfb(pfb)?
+    assert smaller.postscript_name() == s.postscript_name
+    assert smaller.encoding().glyph_name(65) == .Some("A")
+    assert smaller.encoding().glyph_name(66) == .Some(".notdef")
+    let reopened = smaller.decode_program()?
+    assert reopened.glyph_names() == [".notdef","A","g"]
+    assert reopened.outline("A")?.svg_path() == a.svg_path()
+    assert reopened.outline("g")?.svg_path() == g.svg_path()
+    assert reopened.rasterize("g",latech.core.font_outline.RasterOptions {})?.rgba == p.rasterize("g",latech.core.font_outline.RasterOptions {})?.rgba
+    let reversed = p.usage()
+    let _ = p.outline_used("g",mut reversed)?
+    let _ = p.outline_used("A",mut reversed)?
+    assert p.subset(f,reversed)?.bytes == s.bytes
+}

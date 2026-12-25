@@ -29,6 +29,16 @@ namespace latech.core.type1
 pub struct Type1Program {
     priv glyphs: Map<str, Vec<u8>>, priv subrs: Vec<Vec<u8>>, priv matrix: [f64; 6]
     priv enc: Type1Encoding, priv paint: u8
+    priv layout: Layout = Layout {}
+}
+pub struct Type1Usage { priv glyphs: Set<str>, priv subrs: Set<u64> }
+pub struct Type1Subset { pub bytes: Vec<u8>, pub clear_len: u64, pub postscript_name: str }
+@derive(Copy)
+priv struct Subr { index: u64, start: u64, end: u64, size: [u64;2], payload: [u64;2] }
+priv struct Layout {
+    font: str = "", data: Vec<u8> = [], len_iv: i64 = 4
+    glyph_count: [u64;2] = [0;2], subr_count: [u64;2] = [0;2], unique_id: [u64;2] = [0;2]
+    glyphs: Vec<(str,u64,u64)> = [], subrs: Vec<Subr> = []
 }
 pub struct Type1Outline {
     pub commands: Vec<latech.core.font_outline.CubicPathCommand>
@@ -75,15 +85,21 @@ priv fn count(d: [u8], mut at: u64) -> u64 fails { Error } {
     n.to_u64()
 }
 priv struct Aliases { read: Set<str>, define: Set<str>, put: Set<str> }
-priv fn binary(d: [u8], mut at: u64, iv: i64, aliases: Aliases) -> Vec<u8> fails { Error } {
-    let n = count(d, mut at)?
+priv fn located_count(d: [u8], mut at: u64) -> (u64,[u64;2]) fails { Error } {
+    let t = required(d,mut at)?
+    let n = int(t)?
+    if n < 0 || n > 65536 { fail malformed("dictionary count or binary length") }
+    (n.to_u64(),[at-t.len(),at])
+}
+priv fn binary(d: [u8], mut at: u64, iv: i64, aliases: Aliases) -> (Vec<u8>,[u64;2],[u64;2]) fails { Error } {
+    let (n,size) = located_count(d, mut at)?
     let name = required(d, mut at)?
     if !aliases.read.contains(name) || at >= d.len() || !whitespace(d[at]) { fail malformed("binary reader $name") }
     at += 1
     let start = at
     at += n
     if n == 0 || at > d.len() { fail malformed("binary string length") }
-    decode_bytes(d[start..at], 4330, iv)?
+    (decode_bytes(d[start..at], 4330, iv)?,size,[start,at])
 }
 priv fn finish(d: [u8], mut at: u64, name: str, aliases: Set<str>, op: str) fails { Error } {
     if name == op || aliases.contains(name) { return }
@@ -93,8 +109,9 @@ priv fn finish(d: [u8], mut at: u64, name: str, aliases: Set<str>, op: str) fail
 
 pub fn Type1Font.decode_program(f: Type1Font) -> Type1Program fails { Error } {
     let start = f.lengths[0]
-    let d = decode_bytes(f.program[start..start + f.lengths[1]], 55665, 4)?
-    let at: u64 = 0
+    let d = decode_bytes(f.program[start..start + f.lengths[1]], 55665, 0)?
+    let at: u64 = 4
+    let layout = Layout { font: f.name.clone() }
     let iv: i64 = 4
     let private_dict = false
     let saw_subrs = false
@@ -112,13 +129,19 @@ pub fn Type1Font.decode_program(f: Type1Font) -> Type1Program fails { Error } {
             private_dict = true
             continue
         }
-        if key == "/lenIV" && private_dict {
+        if key == "hires" || (private_dict && key == "FontDirectory") { fail malformed("synthetic or hybrid program") }
+        if key == "/UniqueID" && private_dict {
+            let probe = at
+            let _ = required(d,mut probe)?
+            if required(d,mut probe)? == "def" { layout.unique_id = [at-key.len(),probe] }
+        } else if key == "/lenIV" && private_dict {
             iv = int(required(d, mut at)?)?
             if saw_subrs || iv < -1 || iv > 255 || required(d, mut at)? != "def" { fail malformed("lenIV declaration") }
         } else if key == "/Subrs" && private_dict {
             if saw_subrs { fail malformed("duplicate Subrs") }
             saw_subrs = true
-            let n = count(d, mut at)?
+            let (n,span) = located_count(d, mut at)?
+            layout.subr_count = span
             if required(d, mut at)? != "array" { fail malformed("Subrs array") }
             subrs = Vec.filled<Vec<u8>>(n, [])
             let assigned = Vec.filled<bool>(n, false)
@@ -128,15 +151,19 @@ pub fn Type1Font.decode_program(f: Type1Font) -> Type1Program fails { Error } {
                     finish(d, mut at, t, aliases.define, "def")?
                     break
                 }
+                let first = at-t.len()
                 let index = count(d, mut at)?
                 if index >= n || assigned[index] { fail malformed("subroutine index") }
                 assigned[index] = true
-                subrs[index] = binary(d, mut at, iv, aliases)?
+                let (data,size,payload) = binary(d, mut at, iv, aliases)?
+                subrs[index] = data
                 let op = required(d, mut at)?
                 finish(d, mut at, op, aliases.put, "put")?
+                layout.subrs.push(Subr { index,start:first,end:at,size,payload })
             }
         } else if key == "/CharStrings" && private_dict {
-            let capacity = count(d, mut at)?
+            let (capacity,span) = located_count(d, mut at)?
+            layout.glyph_count = span
             if required(d, mut at)? != "dict" { fail malformed("CharStrings dictionary") }
             let t = required(d, mut at)?
             if t == "dup" { t = required(d, mut at)? }
@@ -144,15 +171,28 @@ pub fn Type1Font.decode_program(f: Type1Font) -> Type1Program fails { Error } {
             loop {
                 let word = required(d, mut at)?
                 if word == "end" { break }
+                let first = at-word.len()
                 let name = literal(word)?
                 if glyphs.contains(name) || glyphs.len() >= capacity { fail malformed("duplicate or excessive glyph definition") }
-                let bytes = binary(d, mut at, iv, aliases)?
+                let (bytes,_,_) = binary(d, mut at, iv, aliases)?
                 let op = required(d, mut at)?
                 finish(d, mut at, op, aliases.define, "def")?
+                layout.glyphs.push((name.clone(),first,at))
                 glyphs.insert(name, bytes)
             }
             if !glyphs.contains(".notdef") { fail malformed("missing .notdef") }
-            return Type1Program { glyphs, subrs, matrix: f.matrix, enc: f.enc.clone(), paint: f.paint }
+            for _ in 0..262144 {
+                let t = required(d,mut at)?
+                if t == "closefile" {
+                    d.truncate(at)
+                    layout.data = d
+                    layout.len_iv = iv
+                    return Type1Program { glyphs, subrs, matrix: f.matrix, enc: f.enc.clone(), paint: f.paint, layout }
+                }
+                if t == "/CharStrings" || t == "/Subrs" { fail malformed("duplicate private section") }
+                if !closing(t).is_empty() { let _ = group(d,mut at,t)? }
+            }
+            fail malformed("missing closefile")
         } else if key.starts_with("/") && key.len() > 1 {
             let probe = at
             if token(d, mut probe)? != "{" { continue }
@@ -179,15 +219,17 @@ priv fn component(code: f64) -> str fails { Error } {
     let .Some(s) = latech.core.type1_program.standard_name(code.to_u8()) else { fail malformed("undefined seac character") }
     s
 }
-priv fn path(p: Type1Program, name: str, depth: u64, mut budget: u64) -> latech.core.cff.Path fails { Error } {
+priv fn path(p: Type1Program, name: str, depth: u64, mut budget: u64, mut usage: Type1Usage) -> latech.core.cff.Path fails { Error } {
     if depth > 16 || budget == 0 { fail malformed("seac recursion") }
     budget -= 1
     let .Some(d) = p.glyphs.get_view(name) else { fail Error { message: "missing Type 1 glyph $name" } }
     let g = latech.core.cff.interpret(d.view_of(), p.subrs, [], true) catch { e => fail Error { message: "$name ${e.message}" } }
+    let _ = usage.glyphs.insert(name.clone())
+    usage.subrs.append(std.mem.take(mut g.called))
     if g.composite is .Some(a) {
         if !g.commands.is_empty() { fail malformed("seac after path") }
-        let base = path(p, component(a[3])?, depth + 1, mut budget)?
-        let accent = path(p, component(a[4])?, depth + 1, mut budget)?
+        let base = path(p, component(a[3])?, depth + 1, mut budget,mut usage)?
+        let accent = path(p, component(a[4])?, depth + 1, mut budget,mut usage)?
         if base.commands.len() + accent.commands.len() > 262144 { fail malformed("seac command limit") }
         accent.transform([1.0, 0.0, 0.0, 1.0, g.sidebearing + a[1] - a[0], a[2]])
         g.commands = base.commands
@@ -202,9 +244,16 @@ priv fn include(mut bounds: [f64; 4], point: [f64; 2]) fails { Error } {
         bounds[i+2] = std.num.max(bounds[i+2], point[i])
     }
 }
+pub fn Type1Program.usage(p: Type1Program) -> Type1Usage {
+    Type1Usage { glyphs: [],subrs: [] }
+}
 pub fn Type1Program.outline(p: Type1Program, name: str) -> Type1Outline fails { Error } {
+    let usage = p.usage()
+    p.outline_used(name,mut usage)?
+}
+pub fn Type1Program.outline_used(p: Type1Program, name: str, mut usage: Type1Usage) -> Type1Outline fails { Error } {
     let budget: u64 = 64
-    let g = path(p, name, 0, mut budget)?
+    let g = path(p, name, 0, mut budget,mut usage)?
     let bounds: [f64; 4] = [16777216.0,16777216.0,-16777216.0,-16777216.0]
     for op in g.commands {
         match op {
@@ -243,7 +292,8 @@ pub fn Type1Outline.svg_path(g: Type1Outline) -> str {
 pub fn Type1Program.rasterize(p: Type1Program, name: str, options: latech.core.font_outline.RasterOptions) -> latech.core.font_outline.RasterGlyph fails { Error } {
     if p.paint != 0 { fail Error { message: "stroked Type 1 rasterization is unsupported" } }
     let budget: u64 = 64
-    let g = path(p, name, 0, mut budget)?
+    let usage = p.usage()
+    let g = path(p, name, 0, mut budget,mut usage)?
     let m = p.matrix
     for i in 0..6 { m[i] *= 1000.0 }
     let width = m[0] * g.advance + m[2] * g.vertical_advance
@@ -253,4 +303,110 @@ pub fn Type1Program.rasterize(p: Type1Program, name: str, options: latech.core.f
     let image = latech.core.glyph_raster.raster(outline, 1000, options) catch { e => fail Error { message: e.message } }
     image.advance = (width * options.pixels_per_em.to_f64() / 1000.0).to_f32()
     image
+}
+
+priv struct Rewrite { span: [u64;2], data: Vec<u8> = [] }
+priv fn edit(span: [u64;2], text: str) -> Rewrite {
+    let d: [u8] = text
+    Rewrite { span,data:d.to_vec() }
+}
+priv fn rewrite(d: [u8], move edits: Vec<Rewrite>) -> Vec<u8> fails { Error } {
+    edits.sort_by { a,b => a.span[0].cmp(b.span[0]) }
+    let out: Vec<u8> = []
+    let pos: u64 = 0
+    for op in edits {
+        let start = op.span[0]
+        let end = op.span[1]
+        if start < pos || end < start || end > d.len() { fail malformed("subset rewrite bounds") }
+        out.push_bytes(d[pos..start])
+        out.push_bytes(op.data)
+        pos = end
+    }
+    out.push_bytes(d[pos..d.len()])
+    out
+}
+priv fn encode_bytes(mut out: Vec<u8>, plain: [u8], seed: u16) {
+    let state = seed
+    for b in plain {
+        let encoded = b ^ (state >> 8).to_u8()
+        out.push(encoded)
+        state = state.wrapping_add(encoded.to_u16()).wrapping_mul(52845).wrapping_add(22719)
+    }
+}
+priv fn tag_part(hash: u64, text: [u8]) -> u64 {
+    let h = hash
+    for b in text { h = (h ^ b.to_u64()).wrapping_mul(0x100000001b3) }
+    (h ^ 47).wrapping_mul(0x100000001b3)
+}
+priv fn subset_name(hash: u64, name: str) -> str {
+    let h = hash ^ (hash >> 32)
+    let letters: Vec<u8> = []
+    for _ in 0..6 {
+        letters.push(65+(h%26).to_u8())
+        h /= 26
+    }
+    "${std.text.from_utf8_lossy(letters)}+$name"
+}
+priv fn subset_clear(f: Type1Font, name: str, kept: Set<str>) -> Vec<u8> fails { Error } {
+    let edits: Vec<Rewrite> = [edit(f.name_span,name)]
+    if f.unique_span[1] > 0 { edits.push(Rewrite { span:f.unique_span }) }
+    if f.enc is .Custom(names) {
+        let encoding: str = "/Encoding 256 array\n0 1 255 { 1 index exch /.notdef put } for\n"
+        for i in 0..names.len() {
+            if names[i] != ".notdef" && kept.contains(names[i]) { encoding.push("dup $i /${names[i]} put\n") }
+        }
+        encoding.push("readonly def")
+        edits.push(edit(f.encoding_span,encoding))
+    }
+    rewrite(f.program[..f.lengths[0]],move edits)?
+}
+
+// Preserve the original charstring bytes. Nonexecuted slots preceding an
+// executed subroutine retain their index and hold a single return instruction.
+pub fn Type1Program.subset(p: Type1Program, font: Type1Font, usage: Type1Usage) -> Type1Subset fails { Error } {
+    if p.layout.font != font.name || p.layout.data.is_empty() || p.matrix != font.matrix || p.paint != font.paint {
+        fail malformed("subset font identity")
+    }
+    let kept = usage.clone()
+    if !kept.glyphs.contains(".notdef") { let _ = p.outline_used(".notdef",mut kept)? }
+    let hash = tag_part(0xcbf29ce484222325,font.name)
+    let edits: Vec<Rewrite> = []
+    let n: u64 = 0
+    for (name,start,end) in p.layout.glyphs {
+        if kept.glyphs.contains(name) {
+            hash = tag_part(hash,name)
+            n += 1
+        } else { edits.push(Rewrite { span:[start,end] }) }
+    }
+    if n != kept.glyphs.len() { fail malformed("subset usage from unrelated font") }
+    edits.push(edit(p.layout.glyph_count,std.text.show(n)))
+    if p.layout.unique_id[1] != 0 { edits.push(Rewrite { span:p.layout.unique_id }) }
+    if p.layout.subr_count[1] != 0 {
+        let count: u64 = 0
+        for sub in p.layout.subrs {
+            if sub.index < 4 || kept.subrs.contains(sub.index) { count = std.num.max(count,sub.index+1) }
+        }
+        edits.push(edit(p.layout.subr_count,std.text.show(count)))
+        let stub: Vec<u8> = []
+        if p.layout.len_iv < 0 { stub.push(11) }
+        else {
+            let code = Vec.filled<u8>(p.layout.len_iv.to_u64(),0)
+            code.push(11)
+            encode_bytes(mut stub,code,4330)
+        }
+        for sub in p.layout.subrs {
+            if sub.index >= count { edits.push(Rewrite { span:[sub.start,sub.end] }) }
+            else if sub.index >= 4 && !kept.subrs.contains(sub.index) {
+                edits.push(edit(sub.size,std.text.show(stub.len())))
+                edits.push(Rewrite { span:sub.payload,data:stub.view_of().to_vec() })
+            }
+        }
+    }
+    let postscript_name = subset_name(hash,font.name)
+    let bytes = subset_clear(font,postscript_name,kept.glyphs)?
+    let clear_len = bytes.len()
+    let private_data = rewrite(p.layout.data,move edits)?
+    private_data.push(10)
+    encode_bytes(mut bytes,private_data,55665)
+    Type1Subset { bytes,clear_len,postscript_name }
 }
