@@ -1,0 +1,272 @@
+namespace latech.core.article
+
+// These fixtures exercise font parsing and the complete article path, including
+// the conversion from design units and remapping a shaped cluster to line text.
+priv fn words(values: [u16]) -> Vec<u8> {
+    let result: Vec<u8> = []
+    for value in values { result.push_u16_be(value) }
+    result
+}
+
+priv fn fixture(advances: [u16], mapping: [(u16, u16, u16)], move shaping: Vec<(str, Vec<u8>)>)
+    -> latech.core.font.Font fails { latech.core.font.Error } {
+    let count = advances.len().to_u16()
+    let head = Vec.filled<u8>(54, 0)
+    head.put_u16_be(18, 1000)
+    head.put_u16_be(40, 600)
+    head.put_u16_be(42, 700)
+    let hhea = Vec.filled<u8>(36, 0)
+    hhea.put_u16_be(4, 800)
+    hhea.put_u16_be(6, 65336)
+    hhea.put_u16_be(34, count)
+    let metrics: Vec<u8> = []
+    for advance in advances { metrics.push_u16_be(advance); metrics.push_u16_be(0) }
+    let groups = mapping.len().to_u16() + 1
+    let cmap = words([0,1,3,10,0,12, 12,0,0,16+12*groups,0,0,0,groups, 0,32,0,32,0,1])
+    for (first, last, glyph) in mapping { cmap.push_bytes(words([0,first,0,last,0,glyph])) }
+    let tables: Vec<(str,Vec<u8>)> = [
+        ("head", head), ("hhea", hhea), ("hmtx", metrics), ("cmap", cmap),
+        ("name", words([0,1,18,3,1,1033,6,8,0,84,101,115,116])), ("maxp", words([1,0,count])),
+        ("OS/2", Vec.filled<u8>(78, 0)), ("post", Vec.filled<u8>(12, 0)),
+        ("glyf", []), ("loca", Vec.filled<u8>(2 * advances.len() + 2, 0))
+    ]
+    tables.append_move(move shaping)
+    let raw = Vec.filled<u8>(12 + 16 * tables.len(), 0)
+    raw.put_u32_be(0, 65536)
+    raw.put_u16_be(4, tables.len().to_u16())
+    let cursor: u64 = 12
+    for (name, table) in tables {
+        let tag: [u8] = name
+        raw.put_u32_be(cursor, tag.load_u32_be(0))
+        raw.put_u32_be(cursor + 8, raw.len().to_u32())
+        raw.put_u32_be(cursor + 12, table.len().to_u32())
+        raw.push_bytes(table)
+        cursor += 16
+    }
+    latech.core.font.Font.from_bytes(move raw)?
+}
+
+priv fn lookup(kind: u16, flags: u16, subtable: [u16]) -> Vec<u8> {
+    let bytes = words([kind, flags, 1, 8])
+    bytes.push_bytes(words(subtable))
+    bytes
+}
+
+// The default script enables one feature. Nested lookups remain in the list
+// but only top-level lookups are selected by the feature.
+priv fn feature(name: str, selected: [u16], move lookups: Vec<Vec<u8>>) -> Vec<u8> {
+    let start = 42 + 2 * selected.len()
+    let bytes = words([1,0,10,30,start.to_u16(), 1,0x4446,0x4c54,8, 4,0, 0,65535,1,0, 1])
+    bytes.push_bytes(name)
+    bytes.push_bytes(words([8, 0, selected.len().to_u16()]))
+    bytes.push_bytes(words(selected))
+    bytes.push_u16_be(lookups.len().to_u16())
+    for _ in lookups { bytes.push_u16_be(0) }
+    for i in 0..lookups.len() {
+        bytes.put_u16_be(start + 2 + i * 2, (bytes.len() - start).to_u16())
+        bytes.push_bytes(lookups[i])
+    }
+    bytes
+}
+
+priv fn matches_runs(font: latech.core.font.Font, body: str, expected: [(Option<u16>,u64,u64,i64,i64)]) -> bool fails { latech.core.source.CompileError } {
+    let doc = compile(article_source(body), font)?
+    if doc.pages.len() != 1 || doc.pages[0].lines.len() != 1 { return false }
+    let line: view Line = doc.pages[0].lines[0]
+    if line.positioned == expected.is_empty() || line.runs.len() != expected.len() { return false }
+    let scale = doc.font_size / 1000.0
+    for i in 0..expected.len() {
+        let (glyph, from, to, x, y) = expected[i]
+        let run = line.runs[i]
+        if run.glyph_id != glyph || run.range != span(from, to) { return false }
+        if (run.x - x.to_f32() * scale).abs() >= 0.001 || (run.y - y.to_f32() * scale).abs() >= 0.001 { return false }
+    }
+    true
+}
+
+test "article GSUB substitutions preserve split spans, ligatures and nested context lookups" {
+    let gsub = feature("ccmp", [0,1,2,4,6,7], [
+        lookup(1,0,[1,6,1, 1,1,2]),
+        lookup(2,0,[1,14,1,8, 2,5,6, 1,1,4]),
+        lookup(3,0,[1,14,1,8, 2,8,9, 1,1,7]),
+        lookup(1,0,[1,6,1, 1,1,3]),
+        lookup(5,0,[1,22,1,8, 1,4, 2,1,5,0,3, 1,1,3]),
+        lookup(1,0,[1,6,1, 1,1,5]),
+        lookup(6,0,[3,1,20,1,26,1,32,1,0,5, 1,1,9, 1,1,5, 1,1,26]),
+        lookup(4,0,[1,18,1,8, 1,4, 27,2,26, 1,1,25])
+    ])
+    let f = fixture([500,250,600,700,800,500,400,650,450,550,600,610,620,630,640,650,660,670,680,690,700,710,720,730,740,350,360,370],
+        [(65,89,2)], [("GSUB",gsub)])?
+    assert matches_runs(f, "A", [(.Some(3),0,1,0,0)])?
+    assert matches_runs(f, "C", [(.Some(5),0,1,0,0),(.Some(6),0,1,500,0)])?
+    assert matches_runs(f, "F", [(.Some(8),0,1,0,0)])?
+    assert matches_runs(f, "XY", [(.Some(27),0,2,0,0)])?
+    assert matches_runs(f, "AC", [(.Some(4),0,1,0,0),(.Some(5),1,2,800,0),(.Some(6),1,2,1300,0)])?
+    assert matches_runs(f, "BD", [(.Some(4),0,1,0,0),(.None,1,2,800,0)])?
+    assert matches_runs(f, "ABD", [(.Some(3),0,1,0,0),(.Some(4),1,2,700,0),(.None,2,3,1500,0)])?
+    assert matches_runs(f, "HDY", [(.None,0,1,0,0),(.Some(6),1,2,550,0),(.None,2,3,950,0)])?
+    assert matches_runs(f, "H D Y", [])?
+}
+
+test "article GSUB reverse chaining uses the substituted lookahead and respects context" {
+    let gsub = feature("rclt", [0,1,2,3,4], [
+        lookup(8,0,[1,16,1,22,1,28,1,5, 1,1,3, 1,1,2, 1,1,4]),
+        lookup(8,0,[1,12,0,0,1,10, 1,1,8]),
+        lookup(8,0,[1,16,1,22,1,28,1,2, 1,1,5, 1,1,4, 1,1,6]),
+        words([8,0,2,10,28, 1,12,0,0,1,10,1,1,11, 1,14,0,1,20,1,7, 1,1,9, 1,1,10]),
+        lookup(7,0,[1,8,0,8, 1,14,0,1,20,1,6, 1,1,20, 1,1,21])
+    ])
+    let f = fixture([500,250,500,510,520,530,540,550,560,570,580,590,600,610,620,630,640,650,660,670,680,690,700,710],
+        [(65,86,2)], [("GSUB",gsub)])?
+    assert matches_runs(f, "ABC", [(.None,0,1,0,0),(.Some(5),1,2,500,0),(.None,2,3,1030,0)])?
+    assert matches_runs(f, "AB", [])? && matches_runs(f, "BC", [])?
+    assert matches_runs(f, "GG", [(.Some(10),0,1,0,0),(.Some(10),1,2,580,0)])?
+    assert matches_runs(f, "CDE", [(.None,0,1,0,0),(.Some(2),1,2,520,0),(.None,2,3,1020,0)])?
+    assert matches_runs(f, "HJ", [(.Some(7),0,1,0,0),(.Some(10),1,2,550,0)])?
+    assert matches_runs(f, "ST", [(.Some(6),0,1,0,0),(.None,1,2,540,0)])?
+}
+
+priv fn mark_lookup(kind: u16, flags: u16, marks: [(u16,u16,u16)], bases: [(u16,u16,u16)]) -> Vec<u8> {
+    let m = marks.len().to_u16()
+    let b = bases.len().to_u16()
+    let mark_start = 20 + 2 * (m + b)
+    let base_start = mark_start + 2 + 10 * m
+    let d = words([kind,flags,1,8, 1,12,16+2*m,1,mark_start,base_start, 1,m])
+    for mark in marks { d.push_u16_be(mark.0) }
+    d.push_bytes(words([1,b]))
+    for base in bases { d.push_u16_be(base.0) }
+    d.push_u16_be(m)
+    for i in 0..m { d.push_bytes(words([0,2+4*m+6*i])) }
+    for (_,x,y) in marks { d.push_bytes(words([1,x,y])) }
+    d.push_u16_be(b)
+    for i in 0..b { d.push_u16_be(2+2*b+6*i) }
+    for (_,x,y) in bases { d.push_bytes(words([1,x,y])) }
+    d
+}
+
+test "article cursive chains retain vertical offsets, right-to-left anchors and adjusted advances" {
+    let gdef = words([1,0,12,0,0,0, 2,2,2,10,1,11,11,3])
+    let gpos = feature("mark", [0,1,2,3], [
+        lookup(3,0,[1,26,5, 40,46, 52,58, 64,70, 76,0, 0,82, 1,5,2,3,4,5,6,
+            1,100,50, 1,430,180, 1,90,110, 1,410,60, 1,70,20, 1,390,130, 1,60,90, 1,350,40]),
+        lookup(3,1,[1,14,2, 22,28, 34,40, 1,2,7,8, 1,120,200, 1,420,60, 1,80,40, 1,390,160]),
+        lookup(9,8,[1,3,0,8, 1,14,2, 22,28, 34,0, 1,2,9,10, 1,110,30, 1,430,150, 1,60,150]),
+        mark_lookup(4,0,[(11,0,0)],[(2,250,500),(3,250,500),(9,250,500)])
+    ])
+    let f = fixture([500,250,500,510,520,530,540,580,590,600,610,0],
+        [(65,69,2),(85,88,7),(769,769,11)], [("GDEF",gdef),("GPOS",gpos)])?
+    assert matches_runs(f, "ABC", [(.None,0,1,0,0),(.None,1,2,340,70),(.None,2,3,680,110)])?
+    assert matches_runs(f, "ABDE", [(.None,0,1,0,0),(.None,1,2,340,70),(.None,2,3,690,40),(.None,3,4,1220,0)])?
+    assert matches_runs(f, "EA", [(.None,0,1,0,0),(.None,1,2,250,-10)])?
+    assert matches_runs(f, "DE", [])? && matches_runs(f, "A", [])?
+    assert matches_runs(f, "UV", [(.None,0,1,0,-20),(.None,1,2,340,0)])?
+    assert matches_runs(f, "VU", [(.None,0,1,0,40),(.None,1,2,270,0)])?
+    assert matches_runs(f, "WX", [(.None,0,1,0,0),(.None,1,2,370,0)])?
+    assert matches_runs(f, "ẂX", [(.None,0,1,0,0),(.None,1,3,250,500),(.None,3,4,370,0)])?
+    assert matches_runs(f, "AB́", [(.None,0,1,0,0),(.None,1,2,340,70),(.None,2,4,590,570)])?
+    assert matches_runs(f, "EB́", [(.None,0,1,0,0),(.None,1,2,260,-70),(.None,2,4,510,430)])?
+    assert matches_runs(f, "BÁ", [(.None,0,1,0,0),(.None,1,2,310,10),(.None,2,4,560,510)])?
+    assert matches_runs(f, "AB CD", [(.None,0,1,0,0),(.None,1,2,340,70),(.None,2,3,850,0),
+        (.None,3,4,1100,0),(.None,4,5,1430,40)])?
+    let doc = compile(article_source(r"\begin{center}\textbf{ABC}\end{center}"), f)?
+    let line: view Line = doc.pages[0].lines[0]
+    assert (line.x - (doc.page_width - 1.2 * doc.font_size) / 2.0).abs() < 0.001
+    for run in line.runs { assert run.bold }
+}
+
+test "article GDEF lookup flags filter marks and keep attachment diagnostics on their base" {
+    let gdef = words([1,2,14,0,0,54,72,
+        2,6, 2,7,1, 8,8,4, 9,9,2, 10,11,1, 12,12,2, 13,18,3,
+        1,13,6, 1,2,3,1,2,3, 1,2,0,12,0,20, 1,2,13,16, 1,2,14,15])
+    let gsub = feature("liga", [0,1,2], [
+        lookup(4,8,[1,18,1,8, 1,4, 9,2,3, 1,1,2]),
+        lookup(1,8,[1,6,65531, 1,1,18]),
+        lookup(1,256,[1,6,2, 1,1,13])
+    ])
+    let marks: Vec<(u16,u16,u16)> = [(13,0,0),(14,10,0),(15,20,0),(16,30,0),(17,40,0),(18,50,0)]
+    let filtered = mark_lookup(4,16,marks,[(6,250,620)])
+    filtered.put_u16_be(6,10)
+    filtered.insert(8,0)?
+    filtered.insert(9,1)?
+    let gpos = feature("mark", [0,1,2], [
+        mark_lookup(4,0,marks,[(2,300,700),(3,280,650),(9,450,720)]),
+        filtered, mark_lookup(4,768,marks,[(7,200,600)])
+    ])
+    let f = fixture([500,250,600,550,620,580,640,560,500,900,400,450,700,0,0,0,0,0,0],
+        [(66,66,6),(67,67,8),(68,68,7),(88,89,2),(768,768,14),(769,769,13),(770,771,17),(807,807,15)],
+        [("GDEF",gdef),("GSUB",gsub),("GPOS",gpos)])?
+    assert matches_runs(f, "XY", [(.Some(9),0,2,0,0)])?
+    assert matches_runs(f, "X̀Y", [(.Some(9),0,4,0,0),(.None,1,3,440,720)])?
+    assert matches_runs(f, "X́Y", [(.Some(9),0,4,0,0),(.Some(15),1,3,430,720)])?
+    assert matches_runs(f, "X̃Y", [(.Some(9),0,4,0,0),(.None,1,3,400,720)])?
+    assert matches_runs(f, "B̧D", [(.None,0,1,0,0),(.None,1,3,230,620),(.None,3,4,640,0)])?
+    for (body, mark, base) in [("B̂","U+0302","U+0042"),("D̂","U+0302","U+0044"),("C̀","U+0300","U+0043")] {
+        let .Err(error) = try compile(article_source(body), f) else { fail NotFound {} }
+        assert error.message.contains("combining mark $mark has no GPOS mark attachment for base $base")
+    }
+}
+
+// OpenType mark-to-ligature format 1 with two mark classes per component.
+// A missing class anchor has a zero offset in the component record.
+priv fn ligature_anchors(glyph: u16, extension: bool, anchors: [(u16,u16)]) -> Vec<u8> {
+    let d = if extension { words([9,0,1,8,1,5,0,8]) } else { words([5,0,1,8]) }
+    d.push_bytes(words([1,12,20,2,26,48, 1,2,7,8, 1,1,glyph,
+        2,0,10,1,16, 1,50,20, 1,70,30, 1,4]))
+    let offset = 2 + 2 * anchors.len().to_u16()
+    d.push_u16_be(anchors.len().to_u16() / 2)
+    for (x,y) in anchors {
+        if x == 0 && y == 0 { d.push_u16_be(0) } else { d.push_u16_be(offset); offset += 6 }
+    }
+    for (x,y) in anchors { if x != 0 || y != 0 { d.push_bytes(words([1,x,y])) } }
+    d
+}
+
+test "article marks retain their ligature component, skipped source range and stacked anchors" {
+    let gdef = words([1,0,12,0,0,0, 2,3,2,6,1,7,8,3,9,12,2])
+    let gsub = feature("liga", [0,1], [
+        lookup(4,8,[1,38,1,8, 3,8,16,24, 9,3,2,3, 11,3,2,4, 10,2,3, 1,1,2]),
+        lookup(4,8,[1,18,1,8,1,4,12,2,6,1,1,5])
+    ])
+    let gpos = feature("mark", [0,1,2,3,4,5], [
+        mark_lookup(4,0,[(7,50,20),(8,70,30)],[(2,200,500),(3,210,510),(4,220,520),(5,230,530),(6,240,540)]),
+        ligature_anchors(9,false,[(100,500),(130,530),(420,520),(450,550),(700,540),(730,570)]),
+        ligature_anchors(10,false,[(90,480),(120,510),(310,500),(340,530)]),
+        ligature_anchors(11,true,[(150,600),(0,0),(500,610),(530,640),(810,620),(0,0)]),
+        ligature_anchors(12,true,[(110,550),(140,580),(430,560),(0,0)]),
+        mark_lookup(6,0,[(7,40,60),(8,60,80)],[(7,60,200),(8,90,220)])
+    ])
+    let f = fixture([500,250,400,300,320,450,460,0,0,1100,700,1200,900],
+        [(97,98,5),(102,102,2),(105,105,3),(108,108,4),(769,769,7),(776,776,8)],
+        [("GDEF",gdef),("GSUB",gsub),("GPOS",gpos)])?
+    assert matches_runs(f, "ffi", [(.Some(9),0,3,0,0)])?
+    assert matches_runs(f, "f́fi", [(.Some(9),0,5,0,0),(.None,1,3,50,480)])?
+    assert matches_runs(f, "f̈fi", [(.Some(9),0,5,0,0),(.None,1,3,60,500)])?
+    assert matches_runs(f, "ff́i", [(.Some(9),0,5,0,0),(.None,2,4,370,500)])?
+    assert matches_runs(f, "ffí", [(.Some(9),0,3,0,0),(.None,3,5,650,520)])?
+    assert matches_runs(f, "ffï", [(.Some(9),0,3,0,0),(.None,3,5,660,540)])?
+    assert matches_runs(f, "f́i", [(.Some(10),0,4,0,0),(.None,1,3,40,460)])?
+    assert matches_runs(f, "fí", [(.Some(10),0,2,0,0),(.None,2,4,260,480)])?
+    assert matches_runs(f, "f́̈fi", [(.Some(9),0,7,0,0),(.None,1,3,50,480),(.None,3,5,50,600)])?
+    assert matches_runs(f, "ffí̈", [(.Some(9),0,3,0,0),(.None,3,5,650,520),(.None,5,7,650,640)])?
+    assert matches_runs(f, "ffĺ", [(.Some(11),0,3,0,0),(.None,3,5,760,600)])?
+    assert matches_runs(f, "ab̈", [(.Some(12),0,2,0,0),(.None,2,4,900,0)])?
+    assert matches_runs(f, "áb", [(.Some(12),0,4,0,0),(.None,1,3,60,530)])?
+    assert matches_runs(f, "f́fl", [(.Some(11),0,5,0,0),(.None,1,3,100,580)])?
+    assert matches_runs(f, "ffí ab́", [(.Some(9),0,3,0,0),(.None,3,5,650,520),(.None,5,6,1100,0),
+        (.Some(12),6,8,1350,0),(.None,8,10,1730,540)])?
+}
+
+namespace latech.core.variation
+
+test "article paint identity includes HVAR coordinates even when the font program is shared" {
+    let regular = latech.core.font.Font.from_bytes(font_bytes(true, false))?
+    let bold = regular.with_named_instance("TestVariable-Bold")?
+    let same_weight = regular.with_variation([("wght", 700.0)])?
+    assert regular.data().eq(bold.data())
+    let a = regular.glyph('A') ?? fail NotFound {}
+    let b = bold.glyph('A') ?? fail NotFound {}
+    assert a.id == b.id && a.advance != b.advance
+    let doc = latech.core.article.Document.new(bold, 10.0, 612.0, 792.0, latech.core.source.SourceMap.new())
+    assert doc.matches_paint_font(bold) && doc.matches_paint_font(same_weight)
+    assert !doc.matches_paint_font(regular)
+}

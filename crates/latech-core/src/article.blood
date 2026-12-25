@@ -1,8 +1,9 @@
 namespace latech.core.article
 
-/// Positioned glyph IDs refer to the font program used for measurement.
+/// Positioned glyph IDs and metrics refer to the font instance used for measurement.
 pub struct Document {
     priv paint_face: Vec<u8>
+    priv paint_coordinates: Vec<f32>
     pub pages: Vec<Page> = []
     pub font_size: f32
     pub page_width: f32
@@ -12,11 +13,14 @@ pub struct Document {
 
 pub fn Document.new(font: latech.core.font.Font, font_size: f32, page_width: f32, page_height: f32,
     move source_map: latech.core.source.SourceMap) -> Document {
-    Document { paint_face: font.data().to_vec(), pages: [Page {}], font_size, page_width, page_height, source_map }
+    Document {
+        paint_face: font.data().to_vec(), paint_coordinates: font.variation_coordinates().to_vec(),
+        pages: [Page {}], font_size, page_width, page_height, source_map
+    }
 }
 
 pub fn Document.matches_paint_font(doc: Document, font: latech.core.font.Font) -> bool {
-    doc.paint_face.view_of().eq(font.data())
+    doc.paint_coordinates.view_of().eq(font.variation_coordinates()) && doc.paint_face.view_of().eq(font.data())
 }
 
 pub struct Page {
