@@ -78,29 +78,14 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
         let render = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }
         for notice in notices { std.sys.Stdio.eprintln(notice) }
         bibliography_messages([], messages)?
-        job.check_backend(.Native) catch {
-            failure => {
-                source_messages(options, job.map, .Some(failure), .Some(files))
-                return 1
-            }
-        }
-        let result_pdf = job.pages.paint(options.paper) catch {
-            e => {
-                source_messages(options, job.map, .None, .Some(files))
-                fail error(e.message)
-            }
-        }
-        for item in result_pdf.notices {
-            let warning = job.map.error(item.0, item.1)
-            job.map.warnings.push(warning)
-        }
+        let .Some((data, font_summary)) = render_job(options, mut job, files)? else { return 1 }
         source_messages(options, job.map, .None, .Some(files))
         let phase: Option<latech.host.Initialization> = if captured is .Some(init) {
             let first = combine_initialization(mut job.map, init.map)
             .Some(latech.host.Initialization { map: init.map, first_output: first })
         } else { .None }
         let outputs = inputs.validate_pass(job.map, output, phase, extra)?
-        publish(outputs, job.map, .Some(.Last(result_pdf.pdf)))?
+        publish(outputs, job.map, .Some(.Last(data)))?
         if options.started is .Some(start) {
             std.sys.Stdio.eprintln("Render and publish in ${phase_time(render)} ms, build total ${phase_time(start)} ms")
         }
@@ -116,9 +101,9 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
             std.sys.Stdio.write_out("Auxiliary files stable after $number $unit.\n")?
         }
         let count = job.pages.pages().len()
-        let bytes = result_pdf.pdf.len()
+        let bytes = data.len()
         let generated = job.map.generated_files.len()
-        std.sys.Stdio.write_out("Compiled $count executed source page(s) to $output ($bytes bytes; ${mapped_fonts(job)} mapped font instance(s), 0 paragraph(s), 0 line(s), $generated generated file(s))\n")?
+        std.sys.Stdio.write_out("Compiled $count executed source page(s) to $output ($bytes bytes; ${font_summary}0 paragraph(s), 0 line(s), $generated generated file(s))\n")?
         return if job.diagnostics == 0 { 0 } else { 1 }
     }
 }

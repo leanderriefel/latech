@@ -23,6 +23,7 @@ priv struct SourceOptions {
     fresh: bool = false
     verbose: bool = false
     typeset: bool = false
+    dvi: bool = false
     paper: latech.pdf.SourcePdfOptions = latech.pdf.SourcePdfOptions {}
 }
 
@@ -186,9 +187,9 @@ priv fn source_job(command: str, values: [str]) -> u8
     let options = source_options(command, values)?
     options.started = started
     if command == "build" { build_options(mut options)? }
-    if command == "source-dvi" { fail unavailable(command) }
+    options.dvi = command == "source-dvi"
     validate_layout(mut options.execution)?
-    let output = options.output ?? with_extension(options.input, "pdf")
+    let output = options.output ?? with_extension(options.input, if options.dvi { "dvi" } else { "pdf" })
     let path = std.path.resolve(options.input)?
     let saved: Option<Captured> = if options.format is .Some(snapshot) {
         let path = std.path.resolve(snapshot)?
@@ -241,4 +242,34 @@ priv fn compact_message(message: str) -> str {
         return missing.strip_prefix("! ") ?? missing.to_owned()
     }
     body.strip_prefix("LaTeX Warning: ") ?? body
+}
+
+priv fn render_job(options: SourceOptions, mut job: latech.pdf.SourceExecution, files: latech.host.LocalFiles)
+    -> Option<(Vec<u8>, str)> needs { std.sys.Stdio } fails { Error } {
+    if options.dvi {
+        let data = job.render_dvi() catch {
+            failure => {
+                source_messages(options, job.map, .Some(failure), .Some(files))
+                return .None
+            }
+        }
+        return .Some((data, ""))
+    }
+    job.check_backend(.Native) catch {
+        failure => {
+            source_messages(options, job.map, .Some(failure), .Some(files))
+            return .None
+        }
+    }
+    let painted = job.pages.paint(options.paper) catch {
+        e => {
+            source_messages(options, job.map, .None, .Some(files))
+            fail error(e.message)
+        }
+    }
+    for item in painted.notices {
+        let warning = job.map.error(item.0, item.1)
+        job.map.warnings.push(warning)
+    }
+    .Some((painted.pdf, "${mapped_fonts(job)} mapped font instance(s), "))
 }

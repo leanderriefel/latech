@@ -186,3 +186,24 @@ test "the identical second pass shortcut replays every request and declines chan
         assert std.sys.Fs.read(pdf)? == expected
     }
 }
+
+test "classic source DVI serializes shipped rules and refuses positive PDF output before publication" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-dvi")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("root.tex")?
+        let dvi = tmp.join("root.dvi")?
+        let page = r"\catcode123=1 \catcode125=2 \shipout\hbox{\vrule width 1pt height 4pt}\end"
+        std.sys.write_text(path, page)?
+        assert run(["source-dvi", path.clone()]) == 0
+        let log = Recording.take()
+        assert log.stdout.starts_with("Compiled 1 executed source page(s) to $dvi (")
+        assert !log.stdout.contains("mapped font")
+        let bytes = std.sys.Fs.read(dvi)?
+        assert bytes[0] == 247 && bytes[1] == 2 && bytes[bytes.len()-1] == 223
+        std.sys.write_text(path, "\\pdfoutput=1 $page")?
+        assert run(["source-dvi", path, "--pdftex-compat"]) == 1
+        assert Recording.take().stderr.contains("positive \\pdfoutput requires the native PDF backend")
+        assert std.sys.Fs.read(dvi)? == bytes
+    }
+}
