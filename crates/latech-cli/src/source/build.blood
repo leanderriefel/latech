@@ -32,21 +32,61 @@ priv fn build_options(mut options: SourceOptions) needs { std.sys.Fs, std.sys.En
     if options.init.is_some() {
         fail error("use source-pdf --init for a custom initializer, or build --format for a saved format")
     }
-    if options.trees.paths.is_empty() && std.sys.Env.var("LATECH_TEXLIVE_ROOT") is .Some(root) && !root.is_empty() {
-        let values = [root]
-        let args = Arguments { values }
-        tree_option(mut options.trees, "--texlive-root", mut args)?
-    }
+    options.rerun = true
+    if !options.verbose { options.relative = (try std.path.resolve(".")).ok() }
+    if options.execution.tokens.is_none() { options.execution.tokens = .Some(160000000) }
+    discover_installation(mut options.trees)?
     if options.format.is_some() {
         if options.fresh { fail error("--fresh rebuilds the stock format and cannot be used with --format") }
-        fail unavailable("build --format")
+        return
     }
     options.pdftex = true
     let _ = resolve_mode(options)?
     for tree in options.trees.paths {
-        if is_file(std.path.join(tree, "tex/latex/tex-ini-files/pdflatex.ini")) {
-            fail unavailable("stock LaTeX builds")
+        let path = std.path.join(tree, DRIVER)
+        if !is_file(path) { continue }
+        let driver = std.path.resolve(path)?
+        if !options.trees.paths.any({ root => std.path.is_under_in(std.path.host_flavor(), driver, root) }) {
+            fail error("pdflatex.ini resolves outside the selected TeX trees")
         }
+        options.init = .Some(driver)
+        return
     }
     fail error("could not find pdflatex.ini. Set LATECH_TEXLIVE_ROOT or pass --texlive-root with the directory containing texmf-var and texmf-dist")
+}
+
+priv const DRIVER: str = "tex/latex/tex-ini-files/pdflatex.ini"
+
+priv fn add_installation(mut paths: TreePaths, root: str) needs { std.sys.Fs } fails { Error } {
+    let values = [root.clone()]
+    let args = Arguments { values }
+    tree_option(mut paths, "--texlive-root", mut args)?
+}
+
+priv fn discover_installation(mut paths: TreePaths) needs { std.sys.Fs, std.sys.Env } fails { Error } {
+    if !paths.paths.is_empty() { return }
+    if std.sys.Env.var("LATECH_TEXLIVE_ROOT") is .Some(root) && !root.is_empty() {
+        add_installation(mut paths, root)?
+        return
+    }
+    let path = std.sys.Env.var("PATH") ?? return
+    for entry in path.split(if std.os.target() is .Windows { ";" } else { ":" }) {
+        if !std.path.is_abs(entry) { continue }
+        let dir = std.path.resolve(entry) ?? continue
+        let bin = std.path.parent(dir) ?? continue
+        if (std.path.file_name_in(std.path.host_flavor(), bin) ?? "") != "bin" { continue }
+        let root = std.path.parent(bin) ?? continue
+        if is_file(std.path.join(root, "texmf-dist/$DRIVER")) && is_file(std.path.join(root, "texmf-var/ls-R")) &&
+            is_file(std.path.join(root, "texmf-dist/ls-R")) {
+            add_installation(mut paths, root)?
+            return
+        }
+    }
+}
+
+priv fn build_clock() -> latech.core.project.JobClock needs { std.sys.Clock } fails { latech.core.project.InputError } {
+    let now = std.time.utc(std.sys.Clock.wall())
+    let minutes = now.time.hour.to_i64() * 60 + now.time.minute.to_i64()
+    let clock = latech.core.project.JobClock.new(now.date.year.to_i64(), now.date.month.to_i64(), now.date.day.to_i64(), minutes)?
+    clock.with_seconds_and_offset(now.time.second.to_i64(), 0)?
 }

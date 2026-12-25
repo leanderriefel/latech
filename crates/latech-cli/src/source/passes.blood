@@ -2,7 +2,7 @@ namespace latech.cli
 
 priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnapshot, output: str,
     captured: Option<view Captured>, mut base: latech.host.LocalFiles) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
     fails { Error, std.sys.IoError, latech.core.project.InputError, latech.host.PublicationError } {
     let bibliography = options.bibtex || options.biber
     let multiple = options.rerun || options.limit.is_some() || bibliography
@@ -11,34 +11,52 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
     let lookup: Option<latech.host.bibtex.BibliographyLookup> = if bibliography {
         .Some(latech.host.bibtex.BibliographyLookup.new(options.execution.roots, options.trees.paths)?)
     } else { .None }
+    let supplied = false
     let extra: Vec<latech.core.project.InputSnapshot> = []
+    let notices: Vec<str> = []
+    let messages: Vec<Vec<u8>> = []
     if options.format is .Some(snapshot) { inputs.protect(snapshot)? }
     for tree in options.trees.paths { inputs.protect(std.path.join(tree, "ls-R"))? }
     let passes = latech.pdf.SourcePasses.new(options.limit) catch { e => fail error(e.message) }
     let files = base.for_pass([])?
+    if options.started is .Some(start) { std.sys.Stdio.eprintln("Build setup in ${phase_time(start)} ms") }
     let number: u64 = 0
     loop {
         number += 1
+        let started = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }
         let result = files.with_provider { mut provider =>
             let client = provider
             try execute_pass(options, source, captured, move client)
         }
         let .Some(job) = result? else { return 1 }
+        if options.started.is_some() { std.sys.Stdio.eprintln("Pass $number execution in ${phase_time(started)} ms") }
         if captured is .Some(init) {
             job.diagnostics += init.diagnostics
             if number == 1 { report(init.map, .None) }
         }
         if multiple {
             if job.diagnostics != 0 {
-                report(job.map, .None)
+                source_messages(options, job.map, .None, .Some(files))
                 fail error("pass $number reported TeX errors, preserving previous outputs")
             }
             job.map.generated_files = passes.effective(job.map.generated_files, same_path)
             let stable = passes.stable(number, job.map.generated_files, same_path) catch { e => fail error(e.message) }
             if !stable || (bibliography && job.map.generated_files.is_empty()) {
                 let next = base.for_pass(job.map.generated_files)?
-                if lookup is .Some(search) {
-                    extra = stage_bibliography(options.biber, source.path, job.map.generated_files, search, mut next, mut inputs)?
+                let backend: Option<bool> = if bibliography { .Some(options.biber) } else if options.build && !supplied {
+                    auto_backend(source.path, job.map.generated_files, next, options.execution.roots)?
+                } else { .None }
+                if backend is .Some(biber) {
+                    if lookup.is_none() {
+                        supplied = supplied_bibliography(source.path, biber, mut inputs)?
+                        if !supplied {
+                            lookup = .Some(latech.host.bibtex.BibliographyLookup.new(options.execution.roots, options.trees.paths)?)
+                        }
+                    }
+                    if lookup is .Some(search) {
+                        extra = stage_bibliography(biber, source.path, job.map.generated_files, search, mut next, mut inputs,
+                            options, mut notices, mut messages)?
+                    }
                 }
                 let phase: Option<latech.host.Initialization> = if captured is .Some(init) {
                     let first = combine_initialization(mut job.map, init.map)
@@ -52,15 +70,18 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
                 continue
             }
         }
+        let render = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }
+        for notice in notices { std.sys.Stdio.eprintln(notice) }
+        bibliography_messages([], messages)?
         job.check_backend(.Native) catch {
             failure => {
-                report(job.map, .Some(failure))
+                source_messages(options, job.map, .Some(failure), .Some(files))
                 return 1
             }
         }
         let result_pdf = job.pages.paint(options.paper) catch {
             e => {
-                report(job.map, .None)
+                source_messages(options, job.map, .None, .Some(files))
                 fail error(e.message)
             }
         }
@@ -68,13 +89,23 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
             let warning = job.map.error(item.0, item.1)
             job.map.warnings.push(warning)
         }
-        report(job.map, .None)
+        source_messages(options, job.map, .None, .Some(files))
         let phase: Option<latech.host.Initialization> = if captured is .Some(init) {
             let first = combine_initialization(mut job.map, init.map)
             .Some(latech.host.Initialization { map: init.map, first_output: first })
         } else { .None }
         let outputs = inputs.validate_pass(job.map, output, phase, extra)?
         publish(outputs, job.map, .Some(.Last(result_pdf.pdf)))?
+        if options.started is .Some(start) {
+            std.sys.Stdio.eprintln("Render and publish in ${phase_time(render)} ms, build total ${phase_time(start)} ms")
+        }
+        if options.build && !options.verbose {
+            let pages = job.pages.pages().len()
+            let page_unit = if pages == 1 { "page" } else { "pages" }
+            let pass_unit = if number == 1 { "pass" } else { "passes" }
+            std.sys.Stdio.write_out("Wrote $output ($pages $page_unit, $number $pass_unit).\n")?
+            return if job.diagnostics == 0 { 0 } else { 1 }
+        }
         if multiple {
             let unit = if number == 1 { "pass" } else { "passes" }
             std.sys.Stdio.write_out("Auxiliary files stable after $number $unit.\n")?
@@ -88,7 +119,8 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
 }
 
 priv fn stage_bibliography(biber: bool, path: str, generated: [latech.core.source.GeneratedFile],
-    lookup: latech.host.bibtex.BibliographyLookup, mut files: latech.host.LocalFiles, mut inputs: latech.host.BuildInputs)
+    lookup: latech.host.bibtex.BibliographyLookup, mut files: latech.host.LocalFiles, mut inputs: latech.host.BuildInputs,
+    options: SourceOptions, mut notices: Vec<str>, mut messages: Vec<Vec<u8>>)
     -> Vec<latech.core.project.InputSnapshot> needs { std.sys.Fs, std.sys.Stdio }
     fails { Error, std.sys.IoError, latech.core.project.InputError } {
     let control = with_extension(path, if biber { "bcf" } else { "aux" })
@@ -101,7 +133,27 @@ priv fn stage_bibliography(biber: bool, path: str, generated: [latech.core.sourc
     } else {
         latech.host.bibtex.prepare_bibliography(control, lookup, files, 2)?
     }
-    bibliography_messages(prepared.diagnostics, prepared.messages)?
+    let automatic = !options.bibtex && !options.biber
+    notices.clear()
+    messages.clear()
+    let label = if biber { "Biber" } else { "BibTeX" }
+    for item in prepared.diagnostics {
+        let span = item.location.span
+        let file = item.location.path
+        let severity = if item.severity == .Error { "error" } else { "warning" }
+        let notice = if automatic && !prepared.inputs.contains(file) {
+            let name = std.path.file_name_in(std.path.host_flavor(), file) ?? file.clone()
+            "$label $severity (in-memory $name): ${item.message}"
+        } else {
+            "$file:${span.start}..${span.end}: $severity: ${item.message}"
+        }
+        if options.build && prepared.status == .Success && item.severity == .Warning { notices.push(notice) }
+        else { std.sys.Stdio.eprintln(notice) }
+    }
+    if options.verbose {
+        if options.build && prepared.status == .Success { messages = prepared.messages }
+        else { bibliography_messages([], prepared.messages)? }
+    }
     if prepared.status != .Success { fail error("bibliography processing failed") }
     for input in prepared.inputs.items_view() { inputs.protect(input)? }
     let bbl = prepared.bbl ?? fail error("bibliography produced no BBL")
@@ -111,7 +163,8 @@ priv fn stage_bibliography(biber: bool, path: str, generated: [latech.core.sourc
         let bytes: [u8] = if extension == "bbl" { bbl.view_of() } else { prepared.log.view_of() }
         let text = latech.core.source.SourceText.from_bytes(bytes) catch { e => fail error(e.message) }
         files.overlay_source_text(dest, text.clone())?
-        outputs.push(latech.core.project.InputSnapshot { path: dest, text })
+        if automatic { inputs.protect(dest)? }
+        else { outputs.push(latech.core.project.InputSnapshot { path: dest, text }) }
     }
     outputs
 }
@@ -129,4 +182,41 @@ priv fn mapped_fonts(job: latech.pdf.SourceExecution) -> u64 {
         }
     }
     ids.len()
+}
+
+priv fn auto_backend(path: str, generated: [latech.core.source.GeneratedFile], files: latech.host.LocalFiles, roots: [str])
+    -> Option<bool> needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let bcf = with_extension(path, "bcf")
+    if generated.any({ file => same_path(file.path, bcf) }) && latech.host.biblatex.biber_requested(bcf, files) {
+        return .Some(true)
+    }
+    let aux = with_extension(path, "aux")
+    if generated.any({ file => same_path(file.path, aux) }) && latech.host.bibtex.bibliography_requested(aux, files, roots)? {
+        return .Some(false)
+    }
+    .None
+}
+
+priv fn supplied_bibliography(path: str, biber: bool, mut inputs: latech.host.BuildInputs) -> bool
+    needs { std.sys.Fs, std.sys.Stdio } fails { Error, latech.core.project.InputError } {
+    let bbl = with_extension(path, "bbl")
+    let info = try std.sys.Fs.stat(bbl)
+    if info is .Ok(meta) {
+        if meta.kind != .File { fail error("expected a bibliography file at $bbl") }
+        inputs.protect(bbl)?
+        let flag = if biber { "--biber" } else { "--bibtex" }
+        let filename = std.path.file_name_in(std.path.host_flavor(), bbl) ?? ""
+        std.sys.Stdio.eprintln("Using existing bibliography $filename. Use $flag to regenerate it.")
+        return true
+    }
+    if info is .Err(e) && e.kind != .NotFound { fail error("cannot inspect $bbl: ${io_message(e.kind)}") }
+    let label = if biber { "Biber" } else { "BibTeX" }
+    let input = with_extension(path, if biber { "bcf" } else { "aux" })
+    let filename = std.path.file_name_in(std.path.host_flavor(), input) ?? ""
+    std.sys.Stdio.eprintln("Running $label in memory for $filename.")
+    false
+}
+
+priv fn phase_time(start: u64) -> str needs { std.sys.Clock } {
+    std.text.fmt_f64_fixed_ties_even((std.sys.Clock.now() - start).to_f64() / 1000000.0, 2)
 }

@@ -1,6 +1,7 @@
 namespace latech.cli
 
 priv struct TreePaths {
+    cache: Option<str> = .None
     paths: Vec<str> = []
     installed: Vec<bool> = []
 }
@@ -36,4 +37,21 @@ priv fn tree_option(mut trees: TreePaths, option: str, mut args: Arguments) need
         }
         insert_tree(mut trees, move dir, true)?
     }
+}
+
+priv fn cache_root() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("LATECH_CACHE_DIR") is .Some(explicit) {
+        return if std.path.is_abs(explicit) { .Some(explicit) } else { .None }
+    }
+    if std.os.target() is .Windows {
+        let local = std.sys.Env.var("LOCALAPPDATA") ?? return .None
+        if !std.path.is_abs(local) { return .None }
+        return .Some(std.path.join(local, "Latech/Cache"))
+    }
+    if !(std.os.target() is .MacOs) && std.sys.Env.var("XDG_CACHE_HOME") is .Some(xdg) && std.path.is_abs(xdg) {
+        return .Some(std.path.join(xdg, "latech"))
+    }
+    let home = std.sys.Env.var("HOME") ?? return .None
+    if !std.path.is_abs(home) { return .None }
+    .Some(std.path.join(home, if std.os.target() is .MacOs { "Library/Caches/latech" } else { ".cache/latech" }))
 }

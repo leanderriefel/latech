@@ -63,14 +63,38 @@ priv fn expanded_line<P>(engine: latech.core.tex.TexEngine<P>, token: latech.cor
 }
 
 priv fn report(map: latech.core.source.SourceMap, fatal: Option<view latech.core.source.CompileError>) needs { std.sys.Stdio } {
+    messages(map, fatal, .None, .None)
+}
+
+priv fn source_messages(options: SourceOptions, map: latech.core.source.SourceMap, fatal: Option<view latech.core.source.CompileError>,
+    files: Option<view latech.host.LocalFiles>) needs { std.sys.Stdio } {
+    if options.verbose { report(map, fatal) }
+    else { messages(map, fatal, .Some(options.relative.clone() ?? ""), files) }
+}
+
+priv fn messages(map: latech.core.source.SourceMap, fatal: Option<view latech.core.source.CompileError>,
+    relative: Option<str>, files: Option<view latech.host.LocalFiles>) needs { std.sys.Stdio } {
     let events = map.execution_diagnostics()
     if fatal is .Some(item) { events.push((.Error, item)) }
     let indexes: Vec<(u64, latech.core.source.LineIndex)> = []
     let size: u64 = 0
+    let missing = false
     for event in events {
         let item = event.1
-        for i in 0..=item.notes.len() {
-            let label = if i > 0 { "note" } else if event.0 == .Error { "error" } else { "warning" }
+        let is_error = event.0 == .Error
+        if relative.is_some() {
+            if is_error && missing && item.message.starts_with("terminal reads are unavailable") { continue }
+            if !is_error {
+                if hidden_notice(item.message) { continue }
+                if item.message.contains("! LaTeX Error: File ") && item.message.contains("not found.") {
+                    is_error = true
+                    missing = true
+                }
+            }
+        }
+        let notes = if relative.is_some() { 0u64 } else { item.notes.len() }
+        for i in 0..=notes {
+            let label = if i > 0 { "note" } else if is_error { "error" } else { "warning" }
             let message: view str = if i == 0 { item.message } else { item.notes[i - 1].message }
             let span = if i == 0 { item.span } else { item.notes[i - 1].span }
             let location = ""
@@ -92,9 +116,22 @@ priv fn report(map: latech.core.source.SourceMap, fatal: Option<view latech.core
                     }
                     pos
                 }
-                if at is .Some(pos) { location = "${file.path}:${pos.line + 1}:${pos.character + 1}: " }
+                if at is .Some(pos) {
+                    let path = file.path.clone()
+                    if relative is .Some(root) {
+                        let memory = (files is .Some(local_files) && local_files.is_overlay(path)) ||
+                            map.generated_sources.any({ id => map.sources[id].span.start == key })
+                        if !root.is_empty() && path.len() > root.len() && path.starts_with(root) &&
+                            (path.byte(root.len()) == '/' || path.byte(root.len()) == '\\') {
+                            path = path[root.len() + 1..].clone()
+                        }
+                        if memory { path = "[in memory] $path" }
+                    }
+                    location = "$path:${pos.line + 1}:${pos.character + 1}: "
+                }
             }
-            std.sys.Stdio.eprintln("$location$label: $message")
+            if relative.is_some() { std.sys.Stdio.eprintln("$location$label: ${compact_message(message)}") }
+            else { std.sys.Stdio.eprintln("$location$label: $message") }
         }
     }
 }

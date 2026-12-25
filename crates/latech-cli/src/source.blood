@@ -17,6 +17,9 @@ priv struct SourceOptions {
     limit: Option<u64> = .None
     bibtex: bool = false
     biber: bool = false
+    build: bool = false
+    relative: Option<str> = .None
+    started: Option<u64> = .None
     fresh: bool = false
     verbose: bool = false
     typeset: bool = false
@@ -48,7 +51,7 @@ priv fn signed(text: str) -> i64 fails { Error } {
     }
 }
 
-priv fn source_options(command: str, values: [str]) -> SourceOptions needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+priv fn source_options(command: str, values: [str]) -> SourceOptions needs { std.sys.Fs, std.sys.Env } fails { Error, std.sys.IoError } {
     let build = command == "build"
     let replay = command == "run-format"
     let make = command == "make-format"
@@ -57,7 +60,8 @@ priv fn source_options(command: str, values: [str]) -> SourceOptions needs { std
     let help = if !source { NATIVE_FORMAT_HELP } else if build { BUILD_HELP } else if pdf { PDF_HELP } else { DVI_HELP }
     let args = Arguments { values }
     let input = if build && (values.is_empty() || values[0].starts_with("-")) { "." } else { require_arg(mut args, help)? }
-    let options = SourceOptions { input }
+    let options = SourceOptions { input, build, verbose: !build }
+    options.trees.cache = cache_root()
     let offset = false
     let dvips = false
     let headers: Map<str, str> = []
@@ -165,7 +169,7 @@ priv fn execute_pass<P: latech.core.project.InputProvider>(options: SourceOption
     }
     let job = latech.pdf.execute_source(mut engine) catch {
         failure => {
-            report(failure.source_map.view(), .Some(failure.error))
+            source_messages(options, failure.source_map.view(), .Some(failure.error), .None)
             return .None
         }
     }
@@ -173,9 +177,13 @@ priv fn execute_pass<P: latech.core.project.InputProvider>(options: SourceOption
 }
 
 priv fn source_job(command: str, values: [str]) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
     fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
+    let started: Option<u64> = if command == "build" && std.sys.Env.var("LATECH_TIMINGS") == .Some("1") {
+        .Some(std.sys.Clock.now())
+    } else { .None }
     let options = source_options(command, values)?
+    options.started = started
     if command == "build" { build_options(mut options)? }
     if command == "source-dvi" { fail unavailable(command) }
     validate_layout(mut options.execution)?
@@ -194,7 +202,42 @@ priv fn source_job(command: str, values: [str]) -> u8
     let source = source_snapshot(path, resolve_mode(options)?)?
     let files = prepare_files(path, options)?
     let parent = std.path.parent(path) ?? fail error("job input has no parent")
+    if options.build {
+        files.keep_intermediates_in_memory()
+        files.set_job_clock(build_clock()?)
+        for ext in ["aux", "toc", "lof", "lot", "out", "nav", "snm"] {
+            files.manage_output(with_extension(path, ext))?
+        }
+    }
     for managed in options.execution.managed { files.manage_output(std.path.join(parent, managed))? }
     let captured = if saved.is_some() { saved } else { initialize_source(options, mut files)? }
     run_passes(options, source, output, if captured is .Some(init) { .Some(init) } else { .None }, mut files)?
+}
+
+priv fn hidden_notice(message: str) -> bool {
+    for stem in ["TeX input:", "TeX input (log):", "TeX shipout:", "TeX shipout (log):", "TeX openout:", "TeX openout (log):"] {
+        if message.starts_with(stem) { return true }
+    }
+    if message.starts_with("TeX diagnostic (log):") && message[21..].trim() == "[]" { return true }
+    if !message.starts_with("TeX write") && !message.starts_with("TeX message") { return false }
+    for key in ["Warning:", "warning:", "Error:", "error:", "WARNING", "ERROR", "Missing character", "Overfull", "Underfull"] {
+        if message.contains(key) { return false }
+    }
+    true
+}
+
+priv fn compact_message(message: str) -> str {
+    let body = message.clone()
+    for prefix in ["TeX write: ", "TeX write (log): ", "TeX message: ", "TeX message (log): ", "TeX diagnostic: ", "TeX diagnostic (log): "] {
+        if message.starts_with(prefix) {
+            body = message[prefix.len()..].clone()
+            break
+        }
+    }
+    body = body.trim().clone()
+    if (try body.find("\n\nType X to quit or <RETURN> to proceed")) is .Ok(index) {
+        let missing: view str = body[..index]
+        return missing.strip_prefix("! ") ?? missing.to_owned()
+    }
+    body.strip_prefix("LaTeX Warning: ") ?? body
 }

@@ -141,9 +141,14 @@ priv fn capture_snapshot<P: latech.core.project.InputProvider>(mut engine: latec
 priv fn prepare_files(path: str, options: SourceOptions) -> latech.host.LocalFiles
     needs { std.sys.Fs } fails { latech.core.project.InputError } {
     let files = local_files(path, options.execution)
+    let digest = std.hash.Blake3.new()
+    digest.update(latech.core.tex.TexFormat.producer_id())
     for i in 0..options.trees.paths.len() {
         let tree = options.trees.paths[i].clone()
-        let index = if options.trees.installed[i] {
+        let index = if options.trees.cache is .Some(cache) {
+            digest.update(std.path.join(tree, "ls-R"))
+            latech.host.TexLiveTree.from_cached_directory(tree, options.trees.installed[i], cache, mut digest)?
+        } else if options.trees.installed[i] {
             latech.host.TexLiveTree.from_installation_tree(tree)?
         } else {
             latech.host.TexLiveTree.from_directory(tree)?
@@ -157,6 +162,20 @@ priv fn initialize_source(options: SourceOptions, mut files: latech.host.LocalFi
     -> Option<Captured> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
     fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError } {
     let .Some(init) = options.init else { return .None }
+    if options.build {
+        if options.verbose { std.sys.Stdio.eprintln("Preparing LaTeX from $init …") }
+        else { std.sys.Stdio.eprintln("Preparing LaTeX from TeX Live. This can take a minute.") }
+        let stock = SourceOptions {
+            input: init.clone(), pdftex: true, trees: options.trees.clone(),
+            execution: Execution { tokens: .Some(640000000), width: options.execution.width }
+        }
+        let saved = capture_file(init, stock, .None)?
+        if saved.diagnostics != 0 {
+            report(saved.map, .None)
+            fail error("LaTeX initialization failed")
+        }
+        return .Some(Captured { format: saved.format, map: latech.core.source.SourceMap.new(), diagnostics: 0 })
+    }
     let result = capture_file(init, options, .None)?
     for item in result.map.generated_files {
         files.manage_initialization_output(item.path)?

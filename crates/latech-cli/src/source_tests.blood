@@ -83,3 +83,68 @@ test "BibTeX feeds the next pass and commits its BBL and log only together with 
         assert std.sys.Fs.read_text(bbl)? == "\\message{Staged BBL found}\n"
     }
 }
+
+test "cold build selects main.tex, leaves intermediates untouched and keeps the selected tree private" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-build")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project_dir = tmp.join("project")?
+        let tree = tmp.join("texmf")?
+        std.sys.Fs.make_dir_all(project_dir)?
+        std.sys.Fs.make_dir_all(tmp.join("texmf/tex/latex/tex-ini-files")?)?
+        std.sys.write_text(tmp.join("texmf/ls-R")?, "% ls-R -- filename database for kpathsea; do not change this line.\n.:\n\n./tex/latex/tex-ini-files:\npdflatex.ini\n")?
+        std.sys.write_text(tmp.join("texmf/tex/latex/tex-ini-files/pdflatex.ini")?, r"\catcode123=1 \catcode125=2 \pdfoutput=1 \dump")?
+        let aux = tmp.join("project/main.aux")?
+        let path = tmp.join("project/main.tex")?
+        std.sys.write_text(aux, "previous")?
+        std.sys.write_text(tmp.join("project/unused.tex")?, "invalid")?
+        std.sys.write_text(path, """
+\\immediate\\openout1=main.aux
+\\immediate\\write1{seen}
+\\immediate\\closeout1
+\\message{hidden}
+\\message{LaTeX Warning: compact text}
+\\shipout\\hbox{\\vrule width1pt height4pt}
+\\end
+""")?
+        assert run(["build", project_dir.clone(), "--texmf-tree", tree.clone(), "--fresh"]) == 0
+        let log = Recording.take()
+        assert log.stdout.ends_with("main.pdf (1 page, 2 passes).\n")
+        assert log.stderr.contains(": warning: compact text") && !log.stderr.contains("hidden")
+        assert std.sys.Fs.read_text(aux)? == "previous"
+        assert std.sys.Fs.exists(tmp.join("project/main.pdf")?)?
+        assert run(["build", project_dir, "--texmf-tree", tree, "-o", "bad.txt"]) == 1
+        assert Recording.take().stderr == "latech: build expects a .pdf output path\n"
+    }
+}
+
+test "directory builds choose a unique TeX entry and saved formats preserve old auxiliaries" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-project")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let init = tmp.join("driver.ini")?
+        let fmt = tmp.join("driver.ltf")?
+        let path = tmp.join("paper.TEX")?
+        let input = tmp.path().clone()
+        let aux = tmp.join("paper.aux")?
+        std.sys.write_text(init, r"\catcode123=1 \catcode125=2 \dump")?
+        assert run(["make-format", init]) == 0
+        let _ = Recording.take()
+        std.sys.write_text(aux, "previous")?
+        std.sys.write_text(path, """
+\\immediate\\openout1=paper.aux
+\\immediate\\write1{new}
+\\immediate\\closeout1
+\\shipout\\hbox{\\vrule width1pt height4pt}
+\\end
+""")?
+        assert run(["build", input.clone(), "--format", fmt.clone()]) == 0
+        assert Recording.take().stdout.ends_with("paper.pdf (1 page, 2 passes).\n")
+        assert std.sys.Fs.read_text(aux)? == "previous"
+        assert run(["build", input.clone(), "--format", fmt.clone(), "--fresh"]) == 1
+        assert Recording.take().stderr.contains("--fresh rebuilds the stock format")
+        std.sys.write_text(tmp.join("second.tex")?, "ambiguous")?
+        assert run(["build", input, "--format", fmt]) == 1
+        assert Recording.take().stderr.contains("multiple .tex files")
+    }
+}
