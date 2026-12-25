@@ -1,0 +1,396 @@
+namespace latech.pdf.pdfmark
+
+pub fn error(move message: str) -> latech.pdf.Error { latech.pdf.Error { message } }
+
+/// A snapshot of the supported PostScript operands. References stay symbolic
+/// until the writer knows every page, annotation and named object number.
+pub enum Operand {
+    Null
+    Bool(bool)
+    Int(i32)
+    Real(f64)
+    Name(str)
+    String(Vec<u8>)
+    Ref(str)
+    Source(u32)
+    Page(u64)
+    Array(Vec<Operand>)
+    Dict(Fields)
+}
+
+pub struct Fields { pub pairs: Vec<(str, Operand)> = [] }
+
+pub fn Fields.get(d: Fields, key: str) -> Option<view Operand> from { d } {
+    for pair in d.pairs { if pair.0 == key { return .Some(pair.1) } }
+    .None
+}
+
+pub fn Fields.has(d: Fields, key: str) -> bool { d.get(key).is_some() }
+
+pub fn Fields.require(d: Fields, key: str) -> view Operand from { d } fails { latech.pdf.Error } {
+    d.get(key) ?? fail error("pdfmark requires /$key")
+}
+
+pub fn Fields.is_name(d: Fields, key: str, name: str) -> bool {
+    d.get(key) is .Some(.Name(n)) && n == name
+}
+
+pub fn Fields.set(mut d: Fields, key: str, move value: Operand) {
+    for p in mut d.pairs { if p.0 == key { p.1 = value; return } }
+    d.pairs.push((key.clone(), value))
+}
+
+pub fn Fields.take(mut d: Fields, key: str) -> Option<Operand> {
+    for i in 0..d.pairs.len() {
+        if d.pairs[i].0 == key {
+            let item = d.pairs.remove(i) ?? return .None
+            return .Some(item.1)
+        }
+    }
+    .None
+}
+
+pub fn Fields.check(d: Fields, keys: [str], context: str) fails { latech.pdf.Error } {
+    for p in d.pairs {
+        if !contains(keys, p.0) { fail error("unsupported $context key /${p.0}") }
+    }
+}
+
+pub fn Fields.sort(mut d: Fields) { d.pairs.sort_by { a, b => a.0.cmp(b.0) } }
+
+pub fn Operand.name(v: Operand) -> str fails { latech.pdf.Error } {
+    if v is .Name(n) { return n.clone() }
+    fail error("pdfmark requires a literal name")
+}
+
+pub fn Operand.string(v: Operand) -> [u8] fails { latech.pdf.Error } {
+    if v is .String(bytes) { return bytes.view_of() }
+    fail error("pdfmark requires a byte string")
+}
+
+pub fn Operand.number(v: Operand) -> f64 fails { latech.pdf.Error } {
+    match v {
+        .Int(n) => n.to_f64()
+        .Real(n) => n
+        _ => fail error("PostScript typecheck: number required")
+    }
+}
+
+pub fn Operand.array(v: Operand) -> [Operand] fails { latech.pdf.Error } {
+    if v is .Array(items) { return items.view_of() }
+    fail error("pdfmark requires a literal array")
+}
+
+pub fn page_name(name: str) -> bool {
+    if !name.starts_with("Page") || name.len() == 4 { return false }
+    for i in 4..name.len() { if !std.text.is_ascii_digit(name.byte(i)) { return false } }
+    true
+}
+
+pub fn Operand.reference(v: Operand) -> str fails { latech.pdf.Error } {
+    let .Ref(n) = v else { fail error("pdfmark requires a {name} object reference") }
+    if n is "Catalog" | "DocInfo" | "ThisPage" | "PrevPage" | "NextPage" || page_name(n) {
+        fail error("reserved pdfmark object name {$n}")
+    }
+    n.clone()
+}
+
+pub fn Operand.page(v: Operand) -> u64 fails { latech.pdf.Error } {
+    if v is .Int(n) && n >= 1 && n <= 10000 { return n.to_u64() - 1 }
+    fail error("pdfmark /Page requires an integer in 1..10000")
+}
+
+pub fn Operand.destination(v: Operand) -> Vec<u8> fails { latech.pdf.Error } {
+    let bytes = if v is .Name(n) { std.bytes.of_str(n) } else { v.string()?.to_vec() }
+    if bytes.is_empty() || bytes.len() > 127 { fail error("pdfmark /Dest name must contain 1..127 bytes") }
+    bytes
+}
+
+pub fn Operand.nonnegative(v: Operand, key: str) -> u32 fails { latech.pdf.Error } {
+    if v is .Int(n) && n >= 0 { return n.to_u32() }
+    fail error("pdfmark /$key requires a nonnegative integer")
+}
+
+pub fn Operand.numbers(v: Operand, n: u64) -> Vec<f64> fails { latech.pdf.Error } {
+    let a = v.array()?
+    if a.len() != n { fail error("pdfmark array must contain exactly $n numbers") }
+    let out: Vec<f64> = []
+    for item in a { out.push(item.number()?) }
+    out
+}
+
+pub fn fixed(n: f64) -> str { std.text.fmt_f64_fixed_ties_even(n, 10) }
+pub fn hex(bytes: [u8]) -> str { "<${std.enc.hex_str_in(bytes, .Upper)}>" }
+
+pub fn numbers(items: [f64]) -> str {
+    let s = "["
+    for n in items { s.push(" ${fixed(n)}") }
+    s.push(" ]")
+    s
+}
+
+pub struct References {
+    pub pages: Vec<u32> = []
+    pub articles: Vec<(u32, u64)> = []
+    pub titles: Map<str, u64> = []
+    pub names: Map<str, u32> = []
+    pub source: latech.pdf.source_objects.ObjectIds
+}
+
+pub fn References.new(pages: [u32], ids: latech.pdf.source_objects.ObjectIds) -> References {
+    References { pages: pages.to_vec(), source: ids.clone() }
+}
+
+pub fn References.page(r: References, i: u64) -> u32 fails { latech.pdf.Error } {
+    r.pages.get_cloned(i) ?? fail error("pdfmark references missing page ${i + 1}")
+}
+
+pub fn References.named(r: References, n: str) -> u32 fails { latech.pdf.Error } {
+    r.names.get_cloned(n) ?? fail error("undefined pdfmark structure object $n")
+}
+
+pub fn Fields.entries(d: Fields, r: References) -> str fails { latech.pdf.Error } {
+    let s = ""
+    for p in d.pairs { s.push(" /${latech.pdf.pdf_name(p.0)} ${p.1.encode(r)?}") }
+    s
+}
+
+pub fn Operand.encode(v: Operand, r: References) -> str fails { latech.pdf.Error } {
+    match v {
+        .Null => "null"
+        .Bool(b) => "$b"
+        .Int(i) => "$i"
+        .Real(n) => fixed(n)
+        .String(b) => hex(b)
+        .Name(n) => "/${latech.pdf.pdf_name(n)}"
+        .Ref(n) => "${r.named(n)?} 0 R"
+        .Source(id) => "${r.source.resolve(id)?} 0 R"
+        .Page(i) => "${r.page(i)?} 0 R"
+        .Array(a) => {
+            let s = "["
+            for item in a { s.push(" ${item.encode(r)?}") }
+            s.push(" ]")
+            s
+        }
+        .Dict(d) => "<<${d.entries(r)?} >>"
+    }
+}
+
+pub enum View { Fit, Xyz([Option<f64>; 3]), Start(latech.core.pdf_input.catalog.StartView) }
+
+pub fn View.parse(items: [Operand]) -> View fails { latech.pdf.Error } {
+    if items.len() == 1 && items[0].name()? == "Fit" { return .Fit }
+    if items.len() == 4 && items[0].name()? == "XYZ" {
+        let coords: [Option<f64>; 3] = [.None; 3]
+        for i in 0..3 {
+            if items[i+1] is .Null { continue }
+            let n = items[i+1].number()?
+            if !n.is_finite() || n.abs() > 28800.0 { fail error("pdfmark number exceeds PDF geometry bounds") }
+            if i == 2 && n < 0.0 { fail error("pdfmark /XYZ zoom must be nonnegative") }
+            coords[i] = .Some(n)
+        }
+        return .Xyz(coords)
+    }
+    fail error("unsupported pdfmark /View: expected /Fit or /XYZ")
+}
+
+pub fn View.write_on(v: View, id: u32) -> str {
+    let s = "[$id 0 R "
+    match v {
+        .Fit => s.push("/Fit")
+        .Start(x) => s.push(std.text.from_utf8_lossy(x.encoded()))
+        .Xyz(x) => {
+            s.push("/XYZ")
+            for c in x { if c is .Some(n) { s.push(" ${fixed(n)}") } else { s.push(" null") } }
+        }
+    }
+    s.push("]")
+    s
+}
+
+pub struct Destination { pub index: u64, pub target: View }
+
+pub fn Destination.write(d: Destination, r: References) -> str fails { latech.pdf.Error } {
+    d.target.write_on(r.page(d.index)?)
+}
+
+pub fn contains(keys: [str], key: str) -> bool {
+    for k in keys { if k == key { return true } }
+    false
+}
+
+pub struct Annotation {
+    pub page: u64
+    pub name: Option<str> = .None
+    pub fields: Fields
+    pub entries: Option<latech.core.pdf_input.objects.PdfEntries> = .None
+}
+
+pub struct PageMarks {
+    pub coverage: latech.pdf.pdfmark.structure.Coverage = .{}
+    pub properties: Fields = .{}
+    pub tabs: bool = false
+}
+
+pub struct MarkWriter {
+    pub structure: latech.pdf.pdfmark.structure.StructureTree
+    pub pages: Vec<PageMarks> = []
+    pub catalog: Fields = .{}
+    pub outlines: Vec<latech.pdf.pdfmark.outline.Outline> = []
+    pub annotations: Vec<Annotation> = []
+    pub beads: Vec<latech.pdf.pdfmark.threads.Bead> = []
+    pub info: Fields = .{}
+    pub destinations: Map<Vec<u8>, Destination> = []
+    pub document_uuid: Option<str> = .None
+}
+
+pub fn MarkWriter.new() -> MarkWriter { MarkWriter { structure: latech.pdf.pdfmark.structure.StructureTree.new() } }
+
+pub fn MarkWriter.page(mut w: MarkWriter, i: u64) fails { latech.pdf.Error } {
+    if i >= 10000 { fail error("source PDF exceeds the 10000-page limit") }
+    if w.pages.len() > i { return }
+    w.pages.reserve(i + 1 - w.pages.len())
+    while w.pages.len() <= i { w.pages.push(.{}) }
+}
+
+pub fn MarkWriter.destination(mut w: MarkWriter, move key: Vec<u8>, move dest: Destination) fails { latech.pdf.Error } {
+    if w.destinations.len() >= 4095 { fail error("PDF /Dests exceeds the 4095-name limit") }
+    if w.destinations.contains(key) { fail error("duplicate pdfmark /DEST name") }
+    w.destinations.insert(key, dest)
+}
+
+pub fn MarkWriter.annotate(mut w: MarkWriter, move a: Annotation) fails { latech.pdf.Error } {
+    w.page(a.page)?
+    if a.name is .Some(n) {
+        w.structure.define(n, .Annotation)?
+        let i = w.structure.objects.len()-1
+        w.structure.objects[i].fields = a.fields.clone()
+        w.structure.objects[i].page = a.page
+    }
+    w.annotations.push(a)
+}
+
+/// Pass the first free number after source objects and all page streams.
+/// Reserve one properties object for each page that uses optional content.
+pub fn MarkWriter.resources(w: MarkWriter, page: u64, mut next: u32) -> str fails { latech.pdf.Error } {
+    if page >= w.pages.len() || w.pages[page].properties.pairs.is_empty() { return "" }
+    " /Properties ${latech.pdf.allocate_id(mut next)?} 0 R"
+}
+
+priv fn MarkWriter.allocate_annotations(w: MarkWriter, mut refs: References, mut next: u32, mut doc: latech.pdf.Pdf) fails { latech.pdf.Error } {
+    let groups: Vec<(Vec<u32>, Vec<u32>)> = Vec.filled(w.pages.len(), ([], []))
+    for a in w.annotations {
+        let id = latech.pdf.allocate_id(mut next)?
+        if a.name is .Some(n) { refs.names.insert(n.clone(), id) }
+        if a.fields.is_name("Subtype", "Link") { groups[a.page].1.push(id) }
+        else { groups[a.page].0.push(id) }
+        if a.fields.get("AP") is .Some(.Dict(d)) {
+            for pair in d.pairs { latech.pdf.pdfmark.structure.postscript_forms.appearance(w.structure, pair.1)? }
+        }
+    }
+    for i in 0..groups.len() {
+        let (ordinary, links) = groups[i]
+        let count = ordinary.len()+links.len()
+        if count > 8191 { fail error("PDF /Annots exceeds the 8191-link page limit") }
+        let s = ""
+        if w.pages[i].coverage.parents is .Some(k) {
+            s.push(" /StructParents $k")
+            if w.pages[i].tabs { s.push(" /Tabs /S") }
+        }
+        if count > 0 {
+            s.push(" /Annots [")
+            for id in ordinary { s.push(" $id 0 R") }
+            for id in links { s.push(" $id 0 R") }
+            s.push(" ]")
+        }
+        doc.extend_object(refs.page(i)?, s)?
+    }
+}
+
+priv fn MarkWriter.write_destinations(w: MarkWriter, mut doc: latech.pdf.Pdf, refs: References, mut catalog: str) fails { latech.pdf.Error } {
+    if w.destinations.is_empty() { return }
+    let names = w.destinations.keys()
+    names.sort_by { a, b => std.bytes.cmp(a, b) }
+    let body = "<< /Names ["
+    for name in names {
+        let dest = w.destinations.get_view(name) ?? fail error("missing PDF destination")
+        body.push(" ${hex(name)} ${dest.write(refs)?}")
+    }
+    body.push(" ] >>")
+    let id = doc.next_id()?
+    doc.object(id, body)?
+    catalog.push(" /Names << /Dests $id 0 R >>")
+}
+
+pub fn MarkWriter.write(mut w: MarkWriter, mut doc: latech.pdf.Pdf, pages: [u32],
+    source: latech.pdf.source_objects.ObjectIds) -> Option<u32> fails { latech.pdf.Error } {
+    if w.pages.len() > pages.len() { fail error("pdfmark references missing page ${w.pages.len()}") }
+    if !pages.is_empty() { w.page(pages.len()-1)? }
+    let refs = References.new(pages, source)
+    let roots: Vec<str> = []
+    let coverage: Vec<latech.pdf.pdfmark.structure.Coverage> = []
+    let next = doc.next_id()?
+    for p in w.pages {
+        coverage.push(p.coverage.clone())
+        if !p.properties.pairs.is_empty() {
+            let _ = latech.pdf.allocate_id(mut next)?
+            latech.pdf.pdfmark.structure.collect(p.properties, mut roots)
+        }
+    }
+    let hierarchy = latech.pdf.pdfmark.catalog.validate(w.catalog, w.structure, coverage, mut doc)?
+    latech.pdf.pdfmark.structure.collect(w.catalog, mut roots)
+    for outline in w.outlines {
+        if outline.fields.get("SE") is .Some(.Ref(n)) {
+            if !w.catalog.has("StructTreeRoot") { fail error("pdfmark /OUT /SE requires a catalog /StructTreeRoot") }
+            if !hierarchy.contains(n) { fail error("pdfmark /OUT /SE target $n must reference a linked /StructElem") }
+            doc.require_version(.V1_6, "PDF outline /SE")?
+        }
+        latech.pdf.pdfmark.structure.collect(outline.fields, mut roots)
+    }
+    for a in w.annotations { latech.pdf.pdfmark.structure.collect(a.fields, mut roots) }
+    w.allocate_annotations(mut refs, mut next, mut doc)?
+    w.structure.allocate(mut roots, mut refs, mut next)?
+    if w.catalog.get("OCProperties") is .Some(v) { latech.pdf.pdfmark.oc.validate(w.structure, v, refs, mut doc)? }
+    for p in w.pages {
+        if p.properties.pairs.is_empty() { continue }
+        for item in p.properties.pairs { latech.pdf.pdfmark.oc.property(w.structure, item.1, refs, mut doc)? }
+        let id = doc.next_id()?
+        doc.object(id, "<<${p.properties.entries(refs)?} >>")?
+    }
+    for a in w.annotations {
+        let body = std.bytes.Bytes.new()
+        body.push_str("<< /Type /Annot")
+        if a.entries is .Some(entries) { source.append(mut body, entries)? }
+        body.push_str(a.fields.entries(refs)?)
+        body.push_str(" >>")
+        let id = doc.next_id()?
+        doc.object(id, body)?
+    }
+    w.structure.write(mut doc, refs)?
+    let catalog = ""
+    if w.document_uuid is .Some(uuid) && !w.catalog.has("Metadata") {
+        let id = latech.pdf.pdfmark.catalog.write_xmp(uuid, mut doc)?
+        catalog.push(" /Metadata $id 0 R")
+    }
+    w.write_destinations(mut doc, refs, mut catalog)?
+    if !w.beads.is_empty() {
+        if latech.pdf.pdfmark.threads.write(w.beads, mut doc, mut refs)? is .Some(id) { catalog.push(" /Threads $id 0 R") }
+    }
+    if !w.outlines.is_empty() {
+        let root = latech.pdf.pdfmark.outline.write(w.outlines, mut doc, refs)?
+        catalog.push(" /Outlines $root 0 R")
+    }
+    catalog.push(w.catalog.entries(refs)?)
+    doc.extend_object(1, catalog)?
+    if w.info.pairs.is_empty() { return .None }
+    w.info.sort()
+    let id = doc.next_id()?
+    doc.write_object(id, "<<${w.info.entries(refs)?} >>", 3, 0)?
+    .Some(id)
+}
+
+pub fn MarkWriter.finish(move w: MarkWriter, move doc: latech.pdf.Pdf, pages: [u32],
+    source: latech.pdf.source_objects.ObjectIds) -> Vec<u8> fails { latech.pdf.Error } {
+    let info = w.write(mut doc, pages, source)?
+    doc.finish_with_info(info)?
+}

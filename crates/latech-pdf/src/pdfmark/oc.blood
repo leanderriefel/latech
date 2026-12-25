@@ -1,0 +1,49 @@
+namespace latech.pdf.pdfmark.oc
+
+priv fn groups(tree: latech.pdf.pdfmark.structure.StructureTree, v: latech.pdf.pdfmark.Operand, context: str) -> Set<str> fails { latech.pdf.Error } {
+    let ids: Set<str> = []
+    let label = if v is .Ref(n) { "$context array $n" } else { context.clone() }
+    for value in tree.list(v, context)? {
+        let n = value.reference()?
+        let d = tree.dictionary(n) catch { e => fail latech.pdf.pdfmark.error("$context OCG reference $n: ${e.message}") }
+        if !d.is_name("Type", "OCG") { fail latech.pdf.pdfmark.error("$context OCG reference $n must be a /Type /OCG dictionary") }
+        if !ids.insert(n.clone()) { fail latech.pdf.pdfmark.error("$label repeats OCG reference $n") }
+    }
+    ids
+}
+
+priv fn configuration(t: latech.pdf.pdfmark.structure.StructureTree, v: latech.pdf.pdfmark.Operand, context: str, members: Set<str>) fails { latech.pdf.Error } {
+    let d = t.resolve(v)?
+    for k in ["ON", "OFF", "Locked"] {
+        if d.get(k) is .Some(list) {
+            let g = groups(t, list, "$context /$k")?
+            for n in g.items_view() { if !members.contains(n) { fail latech.pdf.pdfmark.error("$context /$k references OCG $n not listed in /OCGs") } }
+        }
+    }
+}
+
+pub fn validate(tree: latech.pdf.pdfmark.structure.StructureTree, value: latech.pdf.pdfmark.Operand, refs: latech.pdf.pdfmark.References, mut doc: latech.pdf.Pdf) fails { latech.pdf.Error } {
+    doc.require_version(.V1_5, "pdfmark /OCProperties")?
+    let d = tree.resolve(value)?
+    let context = if value is .Ref(n) { "pdfmark /OCProperties reference $n" } else { "pdfmark /OCProperties" }
+    let members = groups(tree, d.require("OCGs")?, "$context /OCGs")?
+    configuration(tree, d.require("D")?, "$context /D", members)?
+    if d.get("Configs") is .Some(items) {
+        let a = items.array()?
+        for i in 0..a.len() { configuration(tree, a[i], "$context /Configs[$i]", members)? }
+    }
+    let encoded = "<<${d.entries(refs)?} >>"
+    let o = latech.core.pdf_input.objects.PdfObject.parse(encoded) catch { e => fail latech.pdf.pdfmark.error(e.message) }
+    let _ = o.oc_properties() catch { e => fail latech.pdf.pdfmark.error(e.message) }
+}
+
+pub fn property(tree: latech.pdf.pdfmark.structure.StructureTree, v: latech.pdf.pdfmark.Operand, refs: latech.pdf.pdfmark.References, mut doc: latech.pdf.Pdf) fails { latech.pdf.Error } {
+    doc.require_version(.V1_5, "pdfmark /OC marked content")?
+    let d = tree.resolve(v)?
+    if !d.is_name("Type", "OCMD") && !d.is_name("Type", "OCG") { fail latech.pdf.pdfmark.error("pdfmark /OC property requires an /OCG or /OCMD dictionary") }
+    if d.has("VE") { doc.require_version(.V1_6, "pdfmark /OCMD /VE")? }
+    let encoded = "<<${d.entries(refs)?} >>"
+    let o = latech.core.pdf_input.objects.PdfObject.parse(encoded) catch { e => fail latech.pdf.pdfmark.error(e.message) }
+    if d.is_name("Type", "OCG") { o.ocg() catch { e => fail latech.pdf.pdfmark.error(e.message) } }
+    else { let _ = o.ocmd() catch { e => fail latech.pdf.pdfmark.error(e.message) } }
+}

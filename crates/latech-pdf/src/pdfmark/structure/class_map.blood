@@ -1,0 +1,11 @@
+namespace latech.pdf.pdfmark.structure.class_map
+
+pub fn validate(d: latech.pdf.pdfmark.Fields, classes: latech.pdf.pdfmark.Operand, element: str) fails { latech.pdf.Error } {
+    if classes is .Array(items) {
+        for v in items { check(d, v.name()?, element)? }
+    } else { check(d, classes.name()?, element)? }
+}
+
+priv fn check(d: latech.pdf.pdfmark.Fields, name: str, element: str) fails { latech.pdf.Error } {
+    if !d.has(name) { fail latech.pdf.pdfmark.error("structure element $element references undefined /ClassMap class /$name") }
+}

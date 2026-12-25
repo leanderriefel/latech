@@ -1,0 +1,83 @@
+namespace latech.pdf.pdfmark
+
+priv fn empty_document(level: u8) -> latech.pdf.Pdf fails { latech.pdf.Error } {
+    let doc = latech.pdf.Pdf.new(.{ object_compression: level })?
+    doc.page_tree([3,5], "")?
+    let g = latech.pdf.Geometry.new([200.0,100.0], [0,0], 1000, .None)?
+    for id in [3u32,5] { doc.page(id, g, "", "", "", 0)? }
+    doc
+}
+
+priv fn bookmark(title: str, count: i32) -> latech.pdf.pdfmark.outline.Outline {
+    let fields = Fields {}
+    fields.set("Title", .String(std.bytes.of_str(title)))
+    fields.set("Dest", .String(b"x"))
+    .{ fields, count }
+}
+
+test "pdfmark resolves later pages, nested bookmarks and threads in both xref modes" {
+    for level in [0u8, 3] {
+        let w = MarkWriter.new()
+        w.info.set("Title", .String(b"Document"))
+        w.destination(b"x", .{ index: 1, target: .Fit })?
+        w.destination(b"a", .{ index: 0, target: .Xyz([.None, .Some(0.5), .None]) })?
+        w.outlines.push(bookmark("Parent", 2))
+        w.outlines.push(bookmark("Closed", -1))
+        w.outlines.push(bookmark("Hidden", 0))
+        w.outlines.push(bookmark("Visible", 0))
+        for i in 0..2 {
+            let metadata = Fields {}
+            metadata.set("Title", .String(b"A"))
+            if i == 1 { metadata.set("Author", .String(b"B")) }
+            w.beads.push(.{ page: i, rect: [1.0,2.0,3.0,4.0], metadata })
+        }
+        let doc = empty_document(level)?
+        let bytes = w.finish(move doc, [3,5], latech.pdf.source_objects.ObjectIds.new())?
+        let parsed = pdf.parse_doc(bytes)?
+        let summary = pdf.check_doc(bytes, mut parsed)?
+        assert summary.pages == 2
+        assert pdf.collect_pages_strict(bytes, mut parsed)?.len() == 2
+        if level == 0 {
+            let s = std.text.from_utf8_lossy(bytes)
+            assert s.contains("/Names [ <61> [3 0 R /XYZ null 0.5000000000 null] <78> [5 0 R /Fit]")
+            assert s.contains("/Type /Outlines /Count 3")
+            assert s.contains("/Count -1")
+            assert s.contains("/I << /Author <42> /Title <41> >>")
+            assert s.contains("/V 11 0 R /N 11 0 R /P 3 0 R")
+            assert s.contains("/Info ")
+        }
+    }
+}
+
+test "invalid preorder and duplicate destinations fail explicitly" {
+    let w = MarkWriter.new()
+    w.destination(b"x", .{ index: 0, target: .Fit })?
+    assert (try w.destination(b"x", .{ index: 0, target: .Fit })) is .Err(_)
+    w.outlines.push(bookmark("Missing child", 1))
+    let doc = empty_document(0)?
+    let .Err(e) = try w.finish(move doc, [3,5], latech.pdf.source_objects.ObjectIds.new()) else { fail std.NotFound {} }
+    assert e.message == "pdfmark /OUT /Count expects more child bookmarks"
+}
+
+test "language subtags and page label bounds are checked before emission" {
+    for tag in ["zh-Hant-HK", "x-latex", "de-CH-1901", "i-klingon"] { assert latech.pdf.pdfmark.catalog.language(tag)? == tag }
+    for tag in ["a", "en-x", "en-a-foo-A-bar", "de-1901-1901"] { assert (try latech.pdf.pdfmark.catalog.language(tag)).is_err() }
+    let tree = latech.pdf.pdfmark.structure.StructureTree.new()
+    let node = Fields {}
+    node.set("Nums", .Array([.Int(0), .Dict(.{}), .Int(2), .Dict(.{})]))
+    let v = Operand.Dict(node)
+    latech.pdf.pdfmark.structure.number_tree.validate_page_labels(tree, v, 3)?
+    assert (try latech.pdf.pdfmark.structure.number_tree.validate_page_labels(tree, v, 2)).is_err()
+}
+
+test "named arrays retain gaps and support forward references" {
+    let t = latech.pdf.pdfmark.structure.StructureTree.new()
+    t.define("fields", .Array)?
+    t.put_interval("fields", 1, [.Ref("later")])?
+    assert (try t.list(.Ref("fields"), "fields")).is_err()
+    t.put_interval("fields", 0, [.Ref("first")])?
+    t.append("fields", "last")?
+    assert t.list(.Ref("fields"), "fields")?.len() == 3
+    assert (try t.append("unknown", "item")).is_err()
+    assert (try t.put_interval("fields", 65536, [.Ref("extra")])).is_err()
+}

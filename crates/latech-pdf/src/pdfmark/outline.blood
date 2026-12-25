@@ -1,0 +1,65 @@
+namespace latech.pdf.pdfmark.outline
+
+pub struct Outline {
+    pub count: i32 = 0
+    pub validate_count: bool = true
+    pub fields: latech.pdf.pdfmark.Fields
+}
+
+@derive(Copy)
+priv struct Node {
+    parent: u64 = 0
+    prev: u64 = 0
+    next: u64 = 0
+    first: u64 = 0
+    last: u64 = 0
+    remaining: u64 = 0
+    visible: i64 = 0
+}
+
+priv fn hierarchy(entries: [Outline]) -> Vec<Node> fails { latech.pdf.Error } {
+    let nodes: Vec<Node> = [Node {}]
+    let parent: u64 = 0
+    for entry in entries {
+        let index = nodes.len()
+        let prev = nodes[parent].last
+        if prev == 0 { nodes[parent].first = index } else { nodes[prev].next = index }
+        nodes[parent].last = index
+        if parent != 0 { nodes[parent].remaining -= 1 }
+        let count = entry.count.to_i64()
+        let remaining = (if count < 0 { -count } else { count }).to_u64()
+        nodes.push(Node { parent, prev, remaining })
+        if count != 0 { parent = index }
+        while parent != 0 && nodes[parent].remaining == 0 { parent = nodes[parent].parent }
+    }
+    let i = entries.len()
+    while i > 0 {
+        if entries[i-1].validate_count && nodes[i].remaining != 0 { fail latech.pdf.pdfmark.error("pdfmark /OUT /Count expects more child bookmarks") }
+        if entries[i-1].count < 0 { nodes[i].visible = -nodes[i].visible }
+        let p = nodes[i].parent
+        let n = nodes[i].visible
+        nodes[p].visible += 1 + std.num.max(0i64, n)
+        i -= 1
+    }
+    nodes
+}
+
+pub fn write(entries: [Outline], mut doc: latech.pdf.Pdf, refs: latech.pdf.pdfmark.References) -> u32 fails { latech.pdf.Error } {
+    let nodes = hierarchy(entries)?
+    let root = doc.next_id()?
+    let next = root
+    let ids: Vec<u32> = []
+    for _ in nodes { ids.push(latech.pdf.allocate_id(mut next)?) }
+    for i in 0..nodes.len() {
+        let n = nodes[i]
+        let s = if i == 0 { "<< /Type /Outlines" }
+        else { "<< /Parent ${ids[n.parent]} 0 R${entries[i-1].fields.entries(refs)?}" }
+        if n.visible != 0 { s.push(" /Count ${n.visible}") }
+        for (k, j) in [("First", n.first), ("Last", n.last), ("Prev", n.prev), ("Next", n.next)] {
+            if j != 0 { s.push(" /$k ${ids[j]} 0 R") }
+        }
+        s.push(" >>")
+        doc.object(ids[i], s)?
+    }
+    root
+}

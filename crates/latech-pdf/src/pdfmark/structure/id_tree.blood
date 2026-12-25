@@ -1,0 +1,52 @@
+namespace latech.pdf.pdfmark.structure.id_tree
+
+priv fn limits(d: latech.pdf.pdfmark.Fields) -> (str, str) fails { latech.pdf.Error } {
+    let a = d.require("Limits")?.array()?
+    if a.len() != 2 { fail latech.pdf.pdfmark.error("pdfmark /IDTree /Limits requires two strings") }
+    (latech.pdf.pdfmark.hex(a[0].string()?), latech.pdf.pdfmark.hex(a[1].string()?))
+}
+
+pub fn validate(t: latech.pdf.pdfmark.structure.StructureTree, root: str, move identifiers: Map<str, str>) fails { latech.pdf.Error } {
+    let seen: Set<str> = []
+    let pending: Vec<str> = [root.clone()]
+    let _ = seen.insert(root.clone())
+    while !pending.is_empty() {
+        let name = pending.pop() ?? break
+        let d = t.dictionary(name)?
+        if name == root && d.has("Limits") { fail latech.pdf.pdfmark.error("pdfmark /IDTree root cannot have /Limits") }
+        if d.has("Names") == d.has("Kids") { fail latech.pdf.pdfmark.error("pdfmark /IDTree reference $name must be a name tree node") }
+        let first = ""
+        let last = ""
+        let kind = if d.has("Names") { "Names" } else { "Kids" }
+        let values = d.require(kind)?.array()?
+        if kind == "Names" {
+            if values.len()%2 != 0 { fail latech.pdf.pdfmark.error("pdfmark /Names requires key and value pairs") }
+            for i in 0..(values.len()/2) {
+                let key = latech.pdf.pdfmark.hex(values[2*i].string()?)
+                let n = values[2*i+1].reference()?
+                if !(identifiers.remove(key) is .Some(owner) && owner == n) { fail latech.pdf.pdfmark.error("pdfmark /IDTree /Names entry for $n must match its /ID on a linked /StructElem") }
+                if i == 0 { first = key.clone() }
+                last = key
+            }
+        } else {
+            for kid in values {
+                let n = kid.reference()?
+                if !seen.insert(n.clone()) { fail latech.pdf.pdfmark.error("cycle or repeated /IDTree /Kids reference to $n") }
+                let child = t.dictionary(n)?
+                if !child.has("Limits") { fail latech.pdf.pdfmark.error("pdfmark /IDTree child $n requires /Limits") }
+                let range = limits(child)?
+                if first.is_empty() { first = range.0.clone() }
+                else if last >= range.0 { fail latech.pdf.pdfmark.error("pdfmark /IDTree /Kids ranges for $name must be ascending and disjoint") }
+                last = range.1
+                pending.push(n)
+            }
+        }
+        if d.has("Limits") {
+            let bounds = limits(d)?
+            if bounds.0 != first || bounds.1 != last { fail latech.pdf.pdfmark.error("pdfmark /IDTree /Limits for $name disagree with /$kind") }
+        }
+    }
+    let missing = identifiers.values()
+    missing.sort()
+    if !missing.is_empty() { fail latech.pdf.pdfmark.error("structure element ${missing[0]} has no /IDTree entry") }
+}

@@ -1,0 +1,38 @@
+namespace latech.pdf.pdfmark.structure.roles
+
+priv fn standard(role: str, modern: bool) -> bool {
+    if modern {
+        if role is "Art" | "BibEntry" | "BlockQuote" | "Code" | "Index" | "Note" | "Private" | "Quote" | "Reference" | "TOC" | "TOCI" { return false }
+        if role is "Artifact" | "Aside" | "DocumentFragment" | "Em" | "FENote" | "Strong" | "Sub" | "Title" { return true }
+        if role.len() >= 2 && role.byte(0) == 'H' && role.byte(1) != '0' {
+            for i in 1..role.len() { if !std.text.is_ascii_digit(role.byte(i)) { return false } }
+            return true
+        }
+    }
+    role is "Document" | "Part" | "Art" | "Sect" | "Div" | "BlockQuote" | "Caption" | "TOC" | "TOCI" |
+        "Index" | "NonStruct" | "Private" | "H" | "H1" | "H2" | "H3" | "H4" | "H5" | "H6" | "P" | "L" |
+        "LI" | "Lbl" | "LBody" | "Table" | "TR" | "TH" | "TD" | "THead" | "TBody" | "TFoot" | "Span" |
+        "Quote" | "Note" | "Reference" | "BibEntry" | "Code" | "Link" | "Annot" | "Ruby" | "RB" | "RT" |
+        "RP" | "Warichu" | "WT" | "WP" | "Figure" | "Formula" | "Form"
+}
+
+pub fn resolve(r: latech.pdf.pdfmark.structure.namespaces.Registry, ns: str, role: str) -> (str, bool) fails { latech.pdf.Error } {
+    let key = (ns.clone(), role.clone())
+    let visited: Set<(str, str)> = []
+    let domains: Set<str> = []
+    while r.mappings.get_cloned(key) is .Some(next) {
+        let kind = if key.0.is_empty() { "RoleMap" } else { "RoleMapNS" }
+        if !visited.insert(key.clone()) { fail latech.pdf.pdfmark.error("cycle in pdfmark /$kind at /${key.1}") }
+        if !key.0.is_empty() {
+            let id = r.names.get_cloned(key.0) ?? latech.pdf.pdfmark.structure.namespaces.PDF17_NAMESPACE
+            if (r.names.get_cloned(next.0) ?? latech.pdf.pdfmark.structure.namespaces.PDF17_NAMESPACE) == id { fail latech.pdf.pdfmark.error("pdfmark /RoleMapNS /${key.1} maps within its namespace") }
+            if !domains.insert(id) { fail latech.pdf.pdfmark.error("unsupported pdfmark /RoleMapNS chain revisits the namespace of /${key.1}") }
+        }
+        key = next.clone()
+    }
+    let id = r.names.get_cloned(key.0) ?? latech.pdf.pdfmark.structure.namespaces.PDF17_NAMESPACE
+    let modern = id == latech.pdf.pdfmark.structure.namespaces.PDF20_NAMESPACE
+    if (modern || id == latech.pdf.pdfmark.structure.namespaces.PDF17_NAMESPACE) && standard(key.1, modern) { return (key.1, modern) }
+    if id == latech.pdf.pdfmark.structure.namespaces.MATHML_NAMESPACE { fail latech.pdf.pdfmark.error("unsupported MathML structure role /${key.1}") }
+    fail latech.pdf.pdfmark.error("unsupported pdfmark /StructElem role /${key.1} without a standard /RoleMap target")
+}

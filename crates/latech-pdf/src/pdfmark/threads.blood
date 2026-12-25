@@ -1,0 +1,71 @@
+namespace latech.pdf.pdfmark.threads
+
+pub struct Bead {
+    pub page: u64
+    pub rect: [f64; 4]
+    pub metadata: latech.pdf.pdfmark.Fields
+}
+
+priv struct Article {
+    id: u32
+    info: latech.pdf.pdfmark.Fields
+    beads: Vec<(u32, u64)> = []
+}
+
+pub fn write(beads: [Bead], mut doc: latech.pdf.Pdf, mut refs: latech.pdf.pdfmark.References) -> Option<u32> fails { latech.pdf.Error } {
+    if beads.is_empty() { return .None }
+    let next = doc.next_id()?
+    let indices: Map<str, u64> = []
+    let articles: Vec<Article> = []
+    let slots: Vec<(u64, u64)> = []
+    let pages: Map<u64, str> = []
+    for i in 0..beads.len() {
+        let b = beads[i]
+        let key = latech.pdf.pdfmark.hex(b.metadata.require("Title")?.string()?)
+        let index = indices.get_cloned(key) ?? {
+            let at = articles.len()
+            let id = latech.pdf.allocate_id(mut next)?
+            indices.insert(key.clone(), at)
+            refs.articles.push((id, 0))
+            refs.titles.insert(key, at)
+            articles.push(Article { id, info: .{} })
+            at
+        }
+        for pair in b.metadata.pairs { articles[index].info.set(pair.0, pair.1.clone()) }
+        let id = latech.pdf.allocate_id(mut next)?
+        let _ = latech.pdf.allocate_id(mut next)?
+        slots.push((index, articles[index].beads.len()))
+        articles[index].beads.push((id, i))
+        refs.articles[index].1 += 1
+        let list = pages.remove(b.page) ?? " /B ["
+        list.push(" $id 0 R")
+        pages.insert(b.page, list)
+    }
+    for page in pages.keys_view() {
+        let s = pages.get_cloned(page) ?? ""
+        doc.extend_object(refs.page(page)?, "$s ]")?
+    }
+    for (index, j) in slots {
+        let a = articles[index]
+        let count = a.beads.len()
+        let (id, i) = a.beads[j]
+        let s = "<<"
+        if j == 0 {
+            let info = a.info.clone()
+            info.sort()
+            doc.object(a.id, "<< /I <<${info.entries(refs)?} >> /F $id 0 R >>")?
+            s.push(" /T ${a.id} 0 R")
+        }
+        let prior = a.beads[(j+count-1)%count].0
+        let following = a.beads[(j+1)%count].0
+        let page = refs.page(beads[i].page)?
+        s.push(" /V $prior 0 R /N $following 0 R /P $page 0 R /R ${id+1} 0 R >>")
+        doc.object(id, s)?
+        doc.object(id+1, latech.pdf.pdfmark.numbers(beads[i].rect))?
+    }
+    let array = "["
+    for a in articles { array.push(" ${a.id} 0 R") }
+    array.push(" ]")
+    doc.object(next, array)?
+    .Some(next)
+}

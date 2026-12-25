@@ -1,0 +1,88 @@
+namespace latech.pdf.pdfmark.catalog
+
+priv fn letters(s: str) -> bool {
+    for i in 0..s.len() { if !std.text.is_ascii_alpha(s.byte(i)) { return false } }
+    true
+}
+
+priv fn valid(tag: str) -> bool {
+    let lower = std.text.ascii_lower_str(tag)
+    if lower is "en-gb-oed" | "i-ami" | "i-bnn" | "i-default" | "i-enochian" | "i-hak" | "i-klingon" |
+        "i-lux" | "i-mingo" | "i-navajo" | "i-pwn" | "i-tao" | "i-tay" | "i-tsu" | "sgn-be-fr" | "sgn-be-nl" |
+        "sgn-ch-de" | "art-lojban" | "cel-gaulish" | "no-bok" | "no-nyn" | "zh-guoyu" | "zh-hakka" | "zh-min" |
+        "zh-min-nan" | "zh-xiang" { return true }
+    let parts = lower.split("-")
+    for s in parts {
+        if s.is_empty() || s.len() > 8 { return false }
+        for j in 0..s.len() {
+            if !std.text.is_ascii_alpha(s.byte(j)) && !std.text.is_ascii_digit(s.byte(j)) { return false }
+        }
+    }
+    if parts[0] == "x" { return parts.len() > 1 }
+    if parts[0].len() < 2 || !letters(parts[0]) { return false }
+    let i: u64 = 1
+    if parts[0].len() <= 3 {
+        while i <= 3 && i < parts.len() && parts[i].len() == 3 && letters(parts[i]) { i += 1 }
+    }
+    if i < parts.len() && parts[i].len() == 4 && letters(parts[i]) { i += 1 }
+    if i < parts.len() && ((parts[i].len() == 2 && letters(parts[i])) ||
+        (parts[i].len() == 3 && (std.num.parse_u64(parts[i]) ?? 1000) < 1000)) { i += 1 }
+    let seen: Set<str> = []
+    while i < parts.len() && (parts[i].len() >= 5 || (parts[i].len() == 4 && std.text.is_ascii_digit(parts[i].byte(0)))) {
+        if !seen.insert(parts[i].clone()) { return false }
+        i += 1
+    }
+    while i < parts.len() {
+        if parts[i] == "x" { return i+1 < parts.len() }
+        if parts[i].len() != 1 || !seen.insert(parts[i].clone()) { return false }
+        i += 1
+        if i >= parts.len() || parts[i].len() < 2 { return false }
+        while i < parts.len() && parts[i].len() >= 2 { i += 1 }
+    }
+    true
+}
+
+pub fn language(bytes: [u8]) -> str fails { latech.pdf.Error } {
+    let tag = latech.pdf.pdfmark.text.decode_text_string(bytes, "pdfmark catalog /Lang")?
+    if !tag.is_empty() && !valid(tag) { fail latech.pdf.pdfmark.error("pdfmark catalog /Lang requires a well-formed language tag") }
+    tag
+}
+
+pub fn validate(d: latech.pdf.pdfmark.Fields, tree: latech.pdf.pdfmark.structure.StructureTree, coverage: [latech.pdf.pdfmark.structure.Coverage], mut doc: latech.pdf.Pdf) -> Set<str> fails { latech.pdf.Error } {
+    if d.get("Metadata") is .Some(v) {
+        let n = v.reference()?
+        let o = tree.object(n)?
+        if o.kind != .Stream { fail latech.pdf.pdfmark.error("catalog /Metadata must reference a /stream object") }
+        if !o.fields.is_name("Type", "Metadata") { fail latech.pdf.pdfmark.error("catalog /Metadata stream $n requires /Type /Metadata /Subtype /XML") }
+        if o.data.is_empty() { fail latech.pdf.pdfmark.error("catalog /Metadata stream $n has no data") }
+    }
+    if d.get("MarkInfo") is .Some(v) {
+        let info = tree.resolve(v)?
+        if !(info.get("Marked") is .Some(.Bool(_))) { fail latech.pdf.pdfmark.error("catalog /MarkInfo must reference a /Marked dictionary") }
+        if info.get("Marked") is .Some(.Bool(true)) {
+            fail latech.pdf.pdfmark.error("unsupported /Marked true: native pdfmark cannot verify Tagged PDF conformance for this structure tree")
+        }
+    }
+    if d.get("AF") is .Some(v) {
+        latech.pdf.pdfmark.structure.associated_files.validate(tree, v)?
+        doc.require_version(.V2_0, "pdfmark associated files")?
+    }
+    if d.get("PageLabels") is .Some(v) { latech.pdf.pdfmark.structure.number_tree.validate_page_labels(tree, v, coverage.len())? }
+    if d.get("AcroForm") is .Some(v) { latech.pdf.pdfmark.structure.postscript_forms.validate(tree, v)? }
+    if d.get("StructTreeRoot") is .Some(v) {
+        let n = v.reference()?
+        if tree.dictionary(n)?.has("Namespaces") { doc.require_version(.V2_0, "pdfmark structure")? }
+        return tree.validate(n, coverage)?
+    }
+    for page in coverage { if page.parents.is_some() { fail latech.pdf.pdfmark.error("linked pdfmark structure requires a catalog /StructTreeRoot") } }
+    []
+}
+
+pub fn write_xmp(uuid: str, mut doc: latech.pdf.Pdf) -> u32 fails { latech.pdf.Error } {
+    let id = doc.next_id()?
+    let s = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n"
+    s.push("<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n")
+    s.push("<rdf:Description rdf:about=\"\" xmlns:xmpMM=\"http://ns.adobe.com/xap/1.0/mm/\" xmpMM:DocumentID=\"uuid:$uuid\"/>\n</rdf:RDF>\n</x:xmpmeta>\n")
+    doc.stream_with_entries(id, s, .None, " /Type /Metadata /Subtype /XML")?
+    id
+}

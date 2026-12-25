@@ -1,0 +1,297 @@
+namespace latech.pdf.pdfmark.structure
+
+@derive(Copy, Eq)
+pub enum Kind { Dictionary, Stream, Array, Annotation }
+
+pub struct Object {
+    pub name: str
+    pub kind: Kind
+    pub fields: latech.pdf.pdfmark.Fields = .{}
+    pub defined: bool = false
+    pub checked: bool = false
+    pub data: Vec<u8> = []
+    pub slots: Vec<latech.pdf.pdfmark.Operand> = []
+    pub page: u64 = 0
+}
+
+pub struct StructureTree {
+    pub objects: Vec<Object> = []
+    priv indices: Map<str, u64> = []
+}
+
+pub fn StructureTree.define(mut t: StructureTree, name: str, kind: Kind) fails { latech.pdf.Error } {
+    if t.indices.contains(name) { fail latech.pdf.pdfmark.error("duplicate /_objdef for $name") }
+    t.indices.insert(name.clone(), t.objects.len())
+    t.objects.push(Object { name: name.clone(), kind })
+}
+
+pub fn StructureTree.find(t: StructureTree, name: str) -> Option<view Object> from { t } {
+    let i = t.indices.get_cloned(name)?
+    t.objects.get_view(i)
+}
+
+pub fn StructureTree.object(t: StructureTree, name: str) -> view Object from { t } fails { latech.pdf.Error } {
+    t.find(name) ?? fail latech.pdf.pdfmark.error("undefined pdfmark structure object $name")
+}
+
+pub fn StructureTree.dictionary(t: StructureTree, name: str) -> view latech.pdf.pdfmark.Fields from { t } fails { latech.pdf.Error } {
+    let o = t.object(name)?
+    if o.kind != .Dictionary { fail latech.pdf.pdfmark.error("pdfmark structure reference $name must be a /dict object") }
+    if !o.defined { fail latech.pdf.pdfmark.error("pdfmark structure object $name has no /PUT body") }
+    o.fields
+}
+
+pub fn StructureTree.resolve(t: StructureTree, value: latech.pdf.pdfmark.Operand) -> view latech.pdf.pdfmark.Fields from { t, value } fails { latech.pdf.Error } {
+    if value is .Dict(d) { return d }
+    t.dictionary(value.reference()?)?
+}
+
+pub fn StructureTree.list(t: StructureTree, value: latech.pdf.pdfmark.Operand, context: str) -> [latech.pdf.pdfmark.Operand] from { t, value } fails { latech.pdf.Error } {
+    if value is .Array(items) { return items.view_of() }
+    let n = value.reference()?
+    let o = t.object(n) catch { e => fail latech.pdf.pdfmark.error("$context reference $n: ${e.message}") }
+    if o.kind != .Array { fail latech.pdf.pdfmark.error("$context reference $n must be an array of field references") }
+    for item in o.slots { if item is .Null { fail latech.pdf.pdfmark.error("$context array $n has an empty slot") } }
+    o.slots.view_of()
+}
+
+priv fn target(t: StructureTree, name: str, op: str) -> u64 fails { latech.pdf.Error } {
+    t.indices.get_cloned(name) ?? fail latech.pdf.pdfmark.error("/$op for $name precedes its /_objdef")
+}
+
+pub fn StructureTree.put(mut t: StructureTree, name: str, move fields: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    let i = target(t, name, "PUT")?
+    if t.objects[i].defined { fail latech.pdf.pdfmark.error("duplicate /PUT for structure object $name") }
+    if t.objects[i].kind == .Stream {
+        latech.pdf.pdfmark.structure.associated_files.check_stream(fields)?
+    } else if t.objects[i].kind != .Dictionary {
+        fail latech.pdf.pdfmark.error("dictionary /PUT for $name requires a /dict object")
+    }
+    t.objects[i].fields = fields
+    t.objects[i].defined = true
+}
+
+pub fn StructureTree.data(mut t: StructureTree, name: str, data: [u8]) fails { latech.pdf.Error } {
+    let i = target(t, name, "PUT")?
+    if t.objects[i].kind != .Stream { fail latech.pdf.pdfmark.error("byte-string /PUT for $name requires a /stream object") }
+    if t.objects[i].fields.is_name("Type", "EmbeddedFile") { fail latech.pdf.pdfmark.error("byte-string /PUT is unsupported for embedded file $name") }
+    for b in data { t.objects[i].data.push(b) }
+}
+
+pub fn StructureTree.put_interval(mut t: StructureTree, name: str, index: u64, items: [latech.pdf.pdfmark.Operand]) fails { latech.pdf.Error } {
+    if index > 65536 || items.len() > 65536 - index { fail latech.pdf.pdfmark.error("pdfmark /PUTINTERVAL exceeds 65536 named array entries") }
+    let i = target(t, name, "PUTINTERVAL")?
+    if t.objects[i].kind != .Array { fail latech.pdf.pdfmark.error("/PUTINTERVAL for $name requires an /array object") }
+    for item in items { let _ = item.reference()? }
+    if items.is_empty() { return }
+    while t.objects[i].slots.len() < index + items.len() { t.objects[i].slots.push(.Null) }
+    for j in 0..items.len() { t.objects[i].slots[index+j] = items[j].clone() }
+}
+
+pub fn StructureTree.append(mut t: StructureTree, name: str, reference: str) fails { latech.pdf.Error } {
+    let i = target(t, name, "APPEND")?
+    if t.objects[i].kind != .Array { fail latech.pdf.pdfmark.error("/APPEND for $name requires an /array object") }
+    if t.objects[i].slots.len() >= 65536 { fail latech.pdf.pdfmark.error("pdfmark /APPEND exceeds 65536 named array entries") }
+    t.objects[i].slots.push(.Ref(reference.clone()))
+}
+
+pub fn references(v: latech.pdf.pdfmark.Operand, mut out: Vec<str>) {
+    match v {
+        .Ref(n) => out.push(n.clone())
+        .Array(items) => { for item in items { references(item, mut out) } }
+        .Dict(d) => collect(d, mut out)
+        _ => ()
+    }
+}
+
+pub fn collect(d: latech.pdf.pdfmark.Fields, mut out: Vec<str>) {
+    for pair in d.pairs { references(pair.1, mut out) }
+}
+
+pub fn StructureTree.allocate(t: StructureTree, mut pending: Vec<str>, mut r: latech.pdf.pdfmark.References, mut next: u32) fails { latech.pdf.Error } {
+    let seen: Set<str> = []
+    while !pending.is_empty() {
+        let n = pending.pop() ?? break
+        if !seen.insert(n.clone()) { continue }
+        let o = t.object(n)?
+        if o.kind == .Dictionary && !o.defined { fail latech.pdf.pdfmark.error("pdfmark structure object $n has no /PUT body") }
+        collect(o.fields, mut pending)
+        for item in o.slots {
+            if item is .Null { fail latech.pdf.pdfmark.error("pdfmark array $n has an empty slot") }
+            references(item, mut pending)
+        }
+    }
+    for o in t.objects {
+        if seen.contains(o.name) && o.kind != .Annotation { r.names.insert(o.name.clone(), latech.pdf.allocate_id(mut next)?) }
+    }
+}
+
+pub fn StructureTree.write(t: StructureTree, mut doc: latech.pdf.Pdf, r: latech.pdf.pdfmark.References) fails { latech.pdf.Error } {
+    for o in t.objects {
+        let .Some(id) = r.names.get_cloned(o.name) else { continue }
+        match o.kind {
+            .Annotation => ()
+            .Stream => doc.stream_with_entries(id, o.data, .None, object_entries(o.fields, r)?)?
+            .Dictionary => doc.object(id, "<<${object_entries(o.fields, r)?} >>")?
+            .Array => {
+                let body = "["
+                for item in o.slots { body.push(" ${item.encode(r)?}") }
+                body.push(" ]")
+                doc.object(id, body)?
+            }
+        }
+    }
+}
+
+pub fn StructureTree.attach(mut t: StructureTree, name: str, input: latech.pdf.pdfmark.structure.associated_files.AttachmentInput) fails { latech.pdf.Error } {
+    let i = target(t, name, "PUT")?
+    if t.objects[i].kind != .Stream { fail latech.pdf.pdfmark.error("file /PUT for $name requires a /stream object") }
+    let .Some(.Dict(params)) = t.objects[i].fields.get("Params") else { fail latech.pdf.pdfmark.error("file /PUT for $name requires /EmbeddedFile stream attributes") }
+    if t.objects[i].checked { fail latech.pdf.pdfmark.error("duplicate file /PUT for embedded file $name") }
+    if params.require("Size")?.nonnegative("Size")? != input.bytes.len() { fail latech.pdf.pdfmark.error("embedded file $name /Size does not match the checked TeX input") }
+    if !params.require("CheckSum")?.string()?.eq(input.checksum) { fail latech.pdf.pdfmark.error("embedded file $name /CheckSum does not match the checked TeX input") }
+    t.objects[i].data = input.bytes.clone()
+    t.objects[i].checked = true
+}
+
+pub struct Coverage {
+    pub parents: Option<u32> = .None
+    pub mcids: Map<u32, bool> = []
+    pub overlapping_paint: bool = false
+    pub unowned_paint: bool = false
+}
+
+priv struct Owners {
+    content: Map<(u64, u32), str> = []
+    annotations: Map<u32, str> = []
+}
+
+priv fn parent_owners(entries: [latech.pdf.pdfmark.Operand], pages: [Coverage]) -> Owners fails { latech.pdf.Error } {
+    let keys: Map<u32, u64> = []
+    for i in 0..pages.len() {
+        if pages[i].parents is .Some(key) {
+            if keys.contains(key) { fail latech.pdf.pdfmark.error("two pages share /StructParents $key") }
+            keys.insert(key, i)
+        } else {
+            for artifact in pages[i].mcids.values_view() {
+                if !artifact { fail latech.pdf.pdfmark.error("page ${i + 1} has /MCIDs but no /StructParents") }
+            }
+        }
+    }
+    let result = Owners {}
+    for i in 0..(entries.len()/2) {
+        let key = entries[2*i].nonnegative("Nums key")?
+        let value = entries[2*i+1]
+        if value is .Ref(n) { result.annotations.insert(key, n.clone()); continue }
+        let slots = value.array() ?? fail latech.pdf.pdfmark.error("pdfmark /ParentTree /Nums entries require page or annotation owners")
+        let page = keys.remove(key) ?? fail latech.pdf.pdfmark.error("no page has /StructParents $key")
+        for j in 0..slots.len() {
+            let entry = pages[page].mcids.get_cloned(j.to_u32())
+            if slots[j] is .Ref(n) && entry is .Some(false) {
+                result.content.insert((page, j.to_u32()), n.clone())
+            } else if !(slots[j] is .Null) && entry is .Some(true) {
+                fail latech.pdf.pdfmark.error("/ParentTree assigns an /Artifact to a structure element on page ${page+1} at /MCID $j")
+            } else if !(slots[j] is .Null) || entry is .Some(false) {
+                fail latech.pdf.pdfmark.error("/ParentTree disagrees with page ${page+1} at /MCID $j")
+            }
+        }
+        for id in pages[page].mcids.keys_view() {
+            if id >= slots.len() && pages[page].mcids.get_cloned(id) is .Some(false) {
+                fail latech.pdf.pdfmark.error("/ParentTree misses page ${page+1} /MCID $id")
+            }
+        }
+    }
+    if !keys.is_empty() { fail latech.pdf.pdfmark.error("a page /StructParents key is missing from /ParentTree") }
+    result
+}
+
+priv fn children(d: latech.pdf.pdfmark.Fields) -> Vec<latech.pdf.pdfmark.Operand> {
+    let .Some(v) = d.get("K") else { return [] }
+    if v is .Array(a) { return a.clone() }
+    [v.to_owned()]
+}
+
+pub fn StructureTree.validate(t: StructureTree, name: str, coverage: [Coverage]) -> Set<str> fails { latech.pdf.Error } {
+    let root = t.dictionary(name)?
+    if !root.is_name("Type", "StructTreeRoot") { fail latech.pdf.pdfmark.error("catalog /StructTreeRoot must reference a structure tree root") }
+    let pt = t.dictionary(root.require("ParentTree")?.reference()?)?
+    if pt.has("Limits") || !pt.has("Nums") { fail latech.pdf.pdfmark.error("/ParentTree must reference a number tree with /Nums") }
+    latech.pdf.pdfmark.structure.number_tree.check(pt)?
+    let roles = latech.pdf.pdfmark.structure.namespaces.link(t, root)?
+    for pair in roles.mappings.keys_view() { let _ = latech.pdf.pdfmark.structure.roles.resolve(roles, pair.0, pair.1)? }
+    let owners = parent_owners(pt.require("Nums")?.array()?, coverage)?
+    if owners.content.is_empty() && owners.annotations.is_empty() { fail latech.pdf.pdfmark.error("pdfmark structure tree has no marked content or annotations") }
+    let identifiers: Map<str, str> = []
+    let seen: Set<str> = []
+    let annotations: Set<str> = []
+    let pending: Vec<(str, str)> = []
+    let top = children(root)
+    for kid in top { pending.push((name.clone(), kid.reference()?)) }
+    let modern = false
+    let document = false
+    while !pending.is_empty() {
+        let item = pending.pop() ?? break
+        let owner = item.0
+        let n = item.1
+        if !seen.insert(n.clone()) { fail latech.pdf.pdfmark.error("cycle or repeated /K reference to $n") }
+        let d = t.dictionary(n)?
+        if owner != name && d.is_name("Type", "OBJR") {
+            let a = d.require("Obj")?.reference()?
+            let obj = t.object(a)?
+            if obj.kind != .Annotation { fail latech.pdf.pdfmark.error("/OBJR $n /Obj $a must reference a named annotation") }
+            let .Page(page) = d.require("Pg")? else { fail latech.pdf.pdfmark.error("/OBJR requires a page reference") }
+            if page != obj.page { fail latech.pdf.pdfmark.error("/OBJR $n names page ${page+1} but annotation $a belongs to page ${obj.page+1}") }
+            if !annotations.insert(a.clone()) { fail latech.pdf.pdfmark.error("repeated /OBJR for annotation $a") }
+            let parent = obj.fields.require("StructParent") ?? fail latech.pdf.pdfmark.error("annotation $a has no /StructParent for its /OBJR")
+            let key = parent.nonnegative("StructParent")?
+            if !(owners.annotations.remove(key) is .Some(v) && v == owner) {
+                fail latech.pdf.pdfmark.error("annotation $a /StructParent $key must map to its owner $owner in /ParentTree")
+            }
+            continue
+        }
+        if !d.is_name("Type", "StructElem") { fail latech.pdf.pdfmark.error("structure /K reference $n must be a /StructElem or an /OBJR child of one") }
+        let parent = d.require("P")?.reference()?
+        if parent != owner { fail latech.pdf.pdfmark.error("structure element $n has /P $parent, expected $owner") }
+        let ns = if d.get("NS") is .Some(v) { v.reference()? } else { "" }
+        if !ns.is_empty() && !roles.registered.contains(ns) { fail latech.pdf.pdfmark.error("structure element $n: /NS $ns is missing from /StructTreeRoot /Namespaces") }
+        let role = latech.pdf.pdfmark.structure.roles.resolve(roles, ns, d.require("S")?.name()?) catch { e => fail latech.pdf.pdfmark.error("structure element $n: ${e.message}") }
+        modern = modern || role.1
+        document = document || (owner == name && role.0 == "Document")
+        if d.get("ID") is .Some(id) {
+            if !root.has("IDTree") { fail latech.pdf.pdfmark.error("structure element $n has /ID without an /IDTree") }
+            let key = latech.pdf.pdfmark.hex(id.string()?)
+            if identifiers.get_view(key) is .Some(other) { fail latech.pdf.pdfmark.error("structure elements $n and $other share an /ID") }
+            identifiers.insert(key, n.clone())
+        }
+        if d.get("C") is .Some(c) {
+            let classes = root.require("ClassMap") ?? fail latech.pdf.pdfmark.error("structure element $n has /C without a /ClassMap")
+            latech.pdf.pdfmark.structure.class_map.validate(t.resolve(classes)?, c, n)?
+        }
+        for kid in children(d) {
+            if kid is .Dict(k) && k.is_name("Type", "MCR") {
+                let .Page(page) = k.require("Pg")? else { fail latech.pdf.pdfmark.error("/MCR requires a page reference") }
+                let id = k.require("MCID")?.nonnegative("MCID")?
+                if !(owners.content.remove((page, id)) is .Some(link) && link == n) {
+                    fail latech.pdf.pdfmark.error("element $n has an unmatched or repeated /MCR for page ${page+1} /MCID $id")
+                }
+            } else { pending.push((n.clone(), kid.reference()?)) }
+        }
+    }
+    if !owners.content.is_empty() { fail latech.pdf.pdfmark.error("/ParentTree contains marked content without a matching /MCR") }
+    if !owners.annotations.is_empty() { fail latech.pdf.pdfmark.error("/ParentTree contains an annotation entry without a matching /OBJR") }
+    if modern && (top.len() != 1 || !document) { fail latech.pdf.pdfmark.error("PDF 2.0 structure roles require a single /Document element under /StructTreeRoot") }
+    if root.get("IDTree") is .Some(v) { latech.pdf.pdfmark.structure.id_tree.validate(t, v.reference()?, move identifiers)? }
+    for i in 0..coverage.len() {
+        if coverage[i].overlapping_paint { fail latech.pdf.pdfmark.error("unsupported paint inside a nested /Artifact or MCID within a linked MCID on page ${i+1}") }
+    }
+    seen
+}
+
+pub fn StructureTree.new() -> StructureTree { StructureTree {} }
+
+priv fn object_entries(fields: latech.pdf.pdfmark.Fields, r: latech.pdf.pdfmark.References) -> str fails { latech.pdf.Error } {
+    if fields.is_name("Type", "XObject") || fields.is_name("Type", "Font") || (fields.has("Fields") && !fields.has("S")) {
+        return latech.pdf.pdfmark.forms.entries(fields, r)?
+    }
+    fields.entries(r)?
+}

@@ -1,0 +1,51 @@
+namespace latech.pdf.pdfmark.structure.postscript_forms
+
+pub fn validate_resources(t: latech.pdf.pdfmark.structure.StructureTree, d: latech.pdf.pdfmark.Fields, context: str) fails { latech.pdf.Error } {
+    if d.get("Font") is .Some(.Dict(fonts)) {
+        for p in fonts.pairs {
+            let n = p.1.reference()?
+            let font = t.dictionary(n) catch { e => fail latech.pdf.pdfmark.error("$context /Font reference $n: ${e.message}") }
+            if !font.is_name("Type", "Font") { fail latech.pdf.pdfmark.error("$context /Font reference $n must be a /Type /Font dictionary") }
+        }
+    }
+}
+
+pub fn appearance(t: latech.pdf.pdfmark.structure.StructureTree, value: latech.pdf.pdfmark.Operand) fails { latech.pdf.Error } {
+    if value is .Dict(states) {
+        for p in states.pairs { stream(t, p.1.reference()?)? }
+    } else { stream(t, value.reference()?)? }
+}
+
+priv fn stream(t: latech.pdf.pdfmark.structure.StructureTree, n: str) fails { latech.pdf.Error } {
+    let o = t.object(n) catch { e => fail latech.pdf.pdfmark.error("pdfmark widget appearance reference $n: ${e.message}") }
+    if o.kind == .Stream && !o.defined { fail latech.pdf.pdfmark.error("pdfmark form XObject $n requires /Type /XObject /Subtype /Form /BBox attributes") }
+    if o.kind != .Stream || !o.fields.is_name("Subtype", "Form") { fail latech.pdf.pdfmark.error("pdfmark widget appearance reference $n must be a Form XObject stream") }
+    if o.data.is_empty() { fail latech.pdf.pdfmark.error("pdfmark form XObject $n has no data") }
+    if o.fields.get("Resources") is .Some(.Dict(d)) { validate_resources(t, d, "pdfmark form XObject $n /Resources")? }
+}
+
+pub fn validate(t: latech.pdf.pdfmark.structure.StructureTree, value: latech.pdf.pdfmark.Operand) fails { latech.pdf.Error } {
+    let context = if value is .Ref(n) { "pdfmark /AcroForm reference $n" } else { "pdfmark /AcroForm" }
+    let d = t.resolve(value) catch { e => fail latech.pdf.pdfmark.error("$context: ${e.message}") }
+    if !d.has("Fields") { fail latech.pdf.pdfmark.error("$context must be an AcroForm dictionary") }
+    let fields: Set<str> = []
+    for key in ["Fields", "CO"] {
+        let .Some(v) = d.get(key) else { continue }
+        let items = t.list(v, "$context /$key")?
+        let label = if v is .Ref(n) { "$context /$key array $n" } else { "$context /$key" }
+        if items.is_empty() || items.len() > latech.pdf.pdfmark.forms.MAX_ACRO_FORM_FIELDS { fail latech.pdf.pdfmark.error("$label requires 1..=4096 field references") }
+        let seen: Set<str> = []
+        for item in items {
+            let n = item.reference()?
+            if !seen.insert(n.clone()) { fail latech.pdf.pdfmark.error("$label repeats field reference $n") }
+            if key == "CO" {
+                if !fields.contains(n) { fail latech.pdf.pdfmark.error("$context /CO field reference $n is not in the /Fields tree") }
+            } else {
+                let o = t.object(n) catch { e => fail latech.pdf.pdfmark.error("$context /Fields reference $n: ${e.message}") }
+                if o.kind != .Annotation || !o.fields.is_name("Subtype", "Widget") { fail latech.pdf.pdfmark.error("$context /Fields reference $n must be a named /Subtype /Widget annotation") }
+                let _ = fields.insert(n.clone())
+            }
+        }
+    }
+    if d.get("DR") is .Some(.Dict(res)) { validate_resources(t, res, "$context /DR")? }
+}

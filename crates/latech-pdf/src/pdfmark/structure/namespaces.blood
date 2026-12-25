@@ -1,0 +1,52 @@
+namespace latech.pdf.pdfmark.structure.namespaces
+
+pub const PDF17_NAMESPACE: str = "http://iso.org/pdf/ssn"
+pub const PDF20_NAMESPACE: str = "http://iso.org/pdf2/ssn"
+pub const MATHML_NAMESPACE: str = "http://www.w3.org/1998/Math/MathML"
+
+pub struct Registry {
+    pub registered: Set<str> = []
+    pub names: Map<str, str> = []
+    pub mappings: Map<(str, str), (str, str)> = []
+}
+
+pub fn link(t: latech.pdf.pdfmark.structure.StructureTree, root: latech.pdf.pdfmark.Fields) -> Registry fails { latech.pdf.Error } {
+    let r = Registry {}
+    let pending: Vec<str> = []
+    if root.get("RoleMap") is .Some(m) {
+        let map = t.resolve(m)?
+        for p in map.pairs {
+            let name = p.1.name() ?? fail latech.pdf.pdfmark.error("pdfmark /RoleMap values must be literal names")
+            r.mappings.insert(("", p.0.clone()), ("", name))
+        }
+    }
+    if root.get("Namespaces") is .Some(v) {
+        for x in t.list(v, "/Namespaces")? {
+            let n = x.reference()?
+            if r.registered.insert(n.clone()) { pending.push(n) }
+        }
+    }
+    let count: u64 = 0
+    while !pending.is_empty() {
+        let n = pending.pop() ?? break
+        if r.names.contains(n) { continue }
+        let d = t.dictionary(n)?
+        if !d.is_name("Type", "Namespace") { fail latech.pdf.pdfmark.error("/Namespaces or /RoleMapNS reference $n must be a namespace dictionary") }
+        let tag = latech.pdf.pdfmark.text.decode_text_string(d.require("NS")?.string()?, "pdfmark namespace /NS")?
+        r.names.insert(n.clone(), tag)
+        if d.get("RoleMapNS") is .Some(m) {
+            let map = t.resolve(m)?
+            count += map.pairs.len()
+            if count > 65536 { fail latech.pdf.pdfmark.error("pdfmark namespace role mappings exceed 65536 entries after binding") }
+            for p in map.pairs {
+                let key = (n.clone(), p.0.clone())
+                if p.1 is .Array(a) && a.len() == 2 {
+                    let ns = a[1].reference()?
+                    pending.push(ns.clone())
+                    r.mappings.insert(key, (ns, a[0].name()?))
+                } else { r.mappings.insert(key, ("\0", p.1.name()?)) }
+            }
+        }
+    }
+    r
+}

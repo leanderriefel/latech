@@ -1,0 +1,56 @@
+namespace latech.pdf.pdfmark.structure.associated_files
+
+pub fn check_stream(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    if d.is_name("Type", "XObject") && d.is_name("Subtype", "Form") {
+        d.check(["Type", "Subtype", "BBox", "Matrix", "FormType", "Resources"], "/PUT pdfmark dictionary")?
+        let _ = d.require("BBox")?.numbers(4)?
+        if d.get("Matrix") is .Some(m) { let _ = m.numbers(6)? }
+        return
+    }
+    if d.is_name("Type", "EmbeddedFile") {
+        d.check(["Type", "Subtype", "Params"], "/PUT pdfmark dictionary")?
+        return
+    }
+    if !d.is_name("Type", "Metadata") { fail latech.pdf.pdfmark.error("unsupported /PUT pdfmark stream attributes: expected /Type /Metadata") }
+    d.check(["Type", "Subtype"], "/PUT pdfmark dictionary")?
+    if !d.is_name("Subtype", "XML") { fail latech.pdf.pdfmark.error("unsupported /PUT pdfmark metadata /Subtype: expected /XML") }
+}
+
+pub struct AttachmentInput { pub bytes: Vec<u8>, pub checksum: [u8; 16] }
+pub struct AttachmentInputs { priv files: Map<str, Option<AttachmentInput>> = [] }
+
+pub fn AttachmentInputs.new() -> AttachmentInputs { AttachmentInputs {} }
+
+pub fn AttachmentInputs.add(mut inputs: AttachmentInputs, path: str, move input: AttachmentInput) {
+    let start: u64 = 0
+    for i in 0..path.len() { if path.byte(i) is '/' | '\\' { start = i + 1 } }
+    let n = path[start..].clone()
+    if inputs.files.contains(n) { inputs.files.insert(n, .None) }
+    else { inputs.files.insert(n, .Some(input)) }
+}
+
+pub fn AttachmentInputs.get(inputs: AttachmentInputs, name: str) -> view AttachmentInput from { inputs } fails { latech.pdf.Error } {
+    let .Some(v) = inputs.files.get_view(name) else { fail latech.pdf.pdfmark.error("pdfmark attachment \"$name\" was not checksummed by this TeX job") }
+    let .Some(file) = v else { fail latech.pdf.pdfmark.error("pdfmark attachment \"$name\" matches multiple checked inputs") }
+    if file.bytes.len() > 4194304 { fail latech.pdf.pdfmark.error("pdfmark attachment \"$name\" exceeds 4 MiB") }
+    file
+}
+
+pub fn validate(t: latech.pdf.pdfmark.structure.StructureTree, v: latech.pdf.pdfmark.Operand) fails { latech.pdf.Error } {
+    let obj = t.object(v.reference()?)?
+    if obj.kind != .Array { fail latech.pdf.pdfmark.error("catalog /AF must reference a named array") }
+    if obj.slots.is_empty() { fail latech.pdf.pdfmark.error("catalog /AF array must contain a file specification") }
+    let seen: Set<str> = []
+    for item in obj.slots {
+        let n = item.reference() ?? fail latech.pdf.pdfmark.error("catalog /AF array contains an unset entry")
+        let d = t.dictionary(n)?
+        if !d.is_name("Type", "Filespec") { fail latech.pdf.pdfmark.error("catalog /AF entry $n must reference a /Filespec") }
+        if !seen.insert(n.clone()) { fail latech.pdf.pdfmark.error("catalog /AF repeats file specification $n") }
+        let .Some(.Dict(ef)) = d.get("EF") else { fail latech.pdf.pdfmark.error("file specification $n requires /EF") }
+        let file = ef.require("F")?.reference()?
+        let stream = t.object(file)?
+        if stream.kind != .Stream || !stream.fields.is_name("Type", "EmbeddedFile") || !stream.checked {
+            fail latech.pdf.pdfmark.error("catalog /AF file specification $n requires a complete embedded file stream $file")
+        }
+    }
+}
