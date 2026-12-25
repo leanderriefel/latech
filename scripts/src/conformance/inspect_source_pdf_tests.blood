@@ -1,0 +1,48 @@
+namespace latech.scripts.conformance
+
+priv fn source_fixture(content: str) -> str {
+    pdf_fixture([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        "<< /Length ${content.len()} >>\nstream\n$content\nendstream",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+cmr10 /Encoding << /Differences [65 /A /B] >> >>"
+    ])
+}
+
+test "source PDF resolves Type1 Differences and single-byte glyphs" {
+    let file = source_fixture("/Span << /ActualText () >> BDC BT /F1 9.9626400996 Tf 1 0 0 1 0 0 Tm <41> Tj 1 0 0 1 1 0 Tm (B) Tj ET EMC 0 0 1 2 re f")
+    let page = source_placements(file, 0, 0)?
+    assert page.len() == 1 && page[0].len() == 3
+    assert page[0][0] == Placement { kind: "glyph", x_sp: 0, y_sp: 0, font: .Some("CMR10"), glyph: .Some("A"), size_sp: .Some(655360) }
+    assert page[0][1].glyph == .Some("B") && page[0][1].x_sp == 65782
+    assert page[0][2].kind == "rule" && page[0][2].height_sp == .Some(131564)
+    let (report, code) = geometry_report(page, page)?
+    assert code == 0 && report.contains("\"mismatchCount\": 0")
+    let shifted = source_placements(file, 1, 0)?
+    let (difference, mismatch) = geometry_report(shifted, page)?
+    assert mismatch == 1 && difference.contains("\"mismatchCount\": 3")
+}
+
+test "source geometry refuses transformed text, displacement and incomplete painting" {
+    for content in [
+        "BT /F1 10 Tf 2 0 0 1 0 0 Tm <41> Tj ET", "BT /F1 10 Tf <41> Tj ET",
+        "BT /F1 10 Tf 1 0 0 1 0 0 Tm <4142> Tj ET", "0 0 2 3 re", "f", "0 0 2 3 re q f",
+        "/Span BMC", "EMC", "BT BT", "1 0 0 1 10 0 cm", "BT /F1 10 Tf 1 0 0 1 0 0 Tm <41> Tj <42> Tj ET"
+    ] {
+        let pages: Option<Vec<Vec<Placement>>> = try source_placements(source_fixture(content), 0, 0)
+        assert pages.is_none()
+    }
+}
+
+test "PFB parsing observes the first segment length and literal encoding" {
+    let segment = "/Encoding 256 array\ndup 65 /A put\ndup 66 /B put\n"
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes([128, 1])
+    bytes.push_u32_le(segment.len().to_u32())
+    bytes.push_bytes(segment)
+    bytes.push_bytes("dup 65 /bad put")
+    let glyphs = pfb_encoding(bytes)?
+    assert glyphs.len() == 2 && glyphs.lookup(65) == .Some("A")
+    assert (try pfb_encoding(bytes.view_of()[0..10])).is_err()
+}

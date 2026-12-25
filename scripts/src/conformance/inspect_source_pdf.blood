@@ -1,0 +1,399 @@
+namespace latech.scripts.conformance
+
+@derive(cli.Command)
+priv struct InspectSourcePdf {
+    @cli.Command(positional: true)
+    native: str
+    @cli.Command(positional: true)
+    reference_dvi: str
+    @cli.Command(default: "D:/texlive/2026/texmf-dist/fonts/tfm/public/cm")
+    tfm_root: str
+    @cli.Command(default: "D:/texlive/2026/texmf-dist/fonts/type1/public/amsfonts/cm")
+    pfb_root: str
+    @cli.Command(default: "4736287")
+    origin_sp: i64
+    @cli.Command(default: "55380990")
+    paper_height_sp: i64
+}
+
+@derive(std.Json, Eq)
+priv struct Placement {
+    kind: str
+    x_sp: i64
+    y_sp: i64
+    font: Option<str> = .None
+    glyph: Option<str> = .None
+    size_sp: Option<i64> = .None
+    width_sp: Option<i64> = .None
+    height_sp: Option<i64> = .None
+}
+
+priv struct Type1Face {
+    name: str
+    encoding: Map<u64, str> = []
+}
+
+priv fn pfb_encoding(data: [u8]) -> Map<u64, str> fails { Problem } {
+    if data.len() < 6 || data[0] != 128 || data[1] != 1 { fail Problem { message: "unsupported reference PFB" } }
+    let size = data.load_u32_le(2).to_u64()
+    if size > data.len() - 6 { fail Problem { message: "truncated reference PFB" } }
+    let text = std.text.from_utf8_lossy(data[6..6 + size])
+    let matcher = compile_pattern(r#"dup\s+(\d+)\s+/(\S+)\s+put"#)?
+    let glyphs: Map<u64, str> = []
+    let pos: u64 = 0
+    while matcher.captures_at(text, pos) is .Some(m) {
+        let .Some((_, end)) = m.group(0) else { break }
+        let code = pdf_number(m.text(text, 1) ?? "")?
+        let glyph = m.text(text, 2) ?? ""
+        if !glyph.is_ascii() || code > 255 { fail Problem { message: "invalid PFB encoding entry" } }
+        glyphs.insert(code, glyph)
+        pos = end
+    }
+    if glyphs.is_empty() { fail Problem { message: "reference PFB lacks an explicit literal encoding" } }
+    glyphs
+}
+
+priv fn reference_placements(args: InspectSourcePdf) -> Vec<Vec<Placement>>
+    needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let dvi = latech.scripts.inspect_dvi.load(args.reference_dvi, args.tfm_root) catch {
+        latech.scripts.inspect_dvi.Invalid { message } => fail Problem { message: message.clone() },
+        _ => ?
+    }
+    if dvi.mag != 1000 { fail Problem { message: "unsupported PDF comparison magnification: ${dvi.mag}" } }
+    let cache: Map<str, Map<u64, str>> = []
+    let result: Vec<Vec<Placement>> = []
+    for page in dvi.pages {
+        let items: Vec<Placement> = []
+        for op in page.ops {
+            match op.paint {
+                .Special(_) => fail Problem { message: "DVI special requires a separate semantic oracle" },
+                .Rule { width, height } => items.push(Placement {
+                    kind: "rule", x_sp: op.x, y_sp: op.y, width_sp: .Some(width), height_sp: .Some(height)
+                }),
+                .Glyph { font, size, code, .. } => {
+                    if !cache.contains(font) {
+                        if cache.len() >= 256 { fail Problem { message: "too many distinct PFB files" } }
+                        let path = std.path.join(args.pfb_root, "$font.pfb")
+                        cache.insert(font.clone(), pfb_encoding(std.sys.Fs.read_regular_bounded(path, 16777216)?)?)
+                    }
+                    let .Some(glyphs) = cache.get_view(font) else { fail Problem { message: "missing encoding" } }
+                    let .Some(glyph) = glyphs.lookup(code) else { fail Problem { message: "unresolved reference character: $font, $code" } }
+                    items.push(Placement {
+                        kind: "glyph", x_sp: op.x, y_sp: op.y, font: .Some(font.upper()), glyph: .Some(glyph), size_sp: .Some(size.to_i64())
+                    })
+                }
+            }
+        }
+        result.push(items)
+    }
+    result
+}
+
+priv fn pdf_name(data: [u8], doc: pdf.Doc, id: pdf.ObjId) -> str fails { Problem } {
+    let .Name(span) = pdf.arena_get(doc.arena, id) else { fail Problem { message: "missing PDF name" } }
+    pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool, span)
+}
+
+priv fn type1_face(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Type1Face fails { pdf.Error, Problem } {
+    let .Some(subtype) = pdf_get(data, mut doc, id, "Subtype")? else { fail Problem { message: "missing font subtype" } }
+    if pdf_name(data, doc, subtype)? != "Type1" { fail Problem { message: "expected explicitly encoded Type1 source fonts" } }
+    let .Some(base) = pdf_get(data, mut doc, id, "BaseFont")? else { fail Problem { message: "missing font name" } }
+    let raw = pdf_name(data, doc, base)?
+    let name = if regex.is_match(compile_pattern(r#"^[A-Z]{6}\+"#)?, raw) { raw[7..].upper() } else { raw.upper() }
+    let face = Type1Face { name }
+    let .Some(encoding) = pdf_get(data, mut doc, id, "Encoding")? else { fail Problem { message: "missing Type1 encoding" } }
+    let .Some(diff) = pdf_get(data, mut doc, encoding, "Differences")? else { fail Problem { message: "missing Type1 encoding differences" } }
+    let code: u64 = 0
+    for entry in pdf_items(doc, diff)? {
+        if pdf.arena_get(doc.arena, entry) is .Int(value) && value >= 0 && value <= 255 { code = value.to_u64() }
+        else {
+            if code > 255 { fail Problem { message: "invalid Type1 glyph code" } }
+            face.encoding.insert(code, pdf_name(data, doc, entry)?)
+            code += 1
+        }
+    }
+    face
+}
+
+
+priv fn content_token(data: [u8], mut at: u64) -> str fails { Problem, pdf.Error } {
+    while at < data.len() {
+        let c = data[at]
+        if c == '%' {
+            while at < data.len() && data[at] != '\n' && data[at] != '\r' { at += 1 }
+        } else if c == 0 || std.text.is_ascii_space(c) { at += 1 }
+        else { break }
+    }
+    if at == data.len() { return "" }
+    let start = at
+    let c = data[at]
+    at += 1
+    if (c == '<' || c == '>') && at < data.len() && c == data[at] {
+        at += 1
+        return if c == '<' { "<<" } else { ">>" }
+    }
+    if c == '(' || c == '<' {
+        let depth: u64 = 1
+        while at < data.len() && depth > 0 {
+            let b = data[at]
+            at += 1
+            if c == '<' {
+                if b == '>' { depth -= 1 }
+            } else if b == '\\' && at < data.len() { at += 1 }
+            else if b == '(' { depth += 1 }
+            else if b == ')' { depth -= 1 }
+        }
+        let lexer = pdf.Lexer.new(start, at)
+        let arena = pdf.ObjArena.new()
+        let id = pdf.parse_value(data, [], .Main, mut lexer, mut arena, 0)?
+        let .Str(span) = pdf.arena_get(arena, id) else { fail Problem { message: "invalid PDF text operand" } }
+        if span.len != 1 { return "<string>" }
+        let bytes = std.bytes.Bytes.new()
+        pdf.push_span(mut bytes, data, arena.pool(), [], span)
+        return "<${bytes.byte(0)}>"
+    }
+    while at < data.len() {
+        let b = data[at]
+        if b == 0 || std.text.is_ascii_space(b) || b == '/' || b == '<' || b == '>' || b == '(' || b == ')' || b == '%' { break }
+        at += 1
+    }
+    std.text.from_utf8_slice(data[start..at]) catch { std.Malformed {} => fail Problem { message: "invalid PDF token" } }
+}
+
+priv fn pdf_scalar(token: str) -> f64 fails { Problem } {
+    let value = std.num.parse_f64(token) catch { std.Malformed {} => fail Problem { message: "invalid PDF number: $token" } }
+    if !value.is_finite() || value.abs() > 1000000000.0 { fail Problem { message: "out-of-range PDF number" } }
+    value
+}
+
+priv fn bp_to_sp(value: f64) -> i64 {
+    (value / (7200.0 / (7227.0 * 65536.0))).round_ties_even().to_i64()
+}
+
+priv fn positioned_page(data: [u8], fonts: Map<str, Type1Face>, origin: i64, height: i64) -> Vec<Placement>
+    fails { Problem, pdf.Error } {
+    let items: Vec<Placement> = []
+    let operands: Vec<str> = []
+    let active = false
+    let marked: u64 = 0
+    let dictionary: u64 = 0
+    let pending: Option<Placement> = .None
+    let position: Option<(i64, i64)> = .None
+    let name = ""
+    let size: i64 = 0
+    let at: u64 = 0
+    while at < data.len() {
+        let token = content_token(data, mut at)?
+        if token.is_empty() { break }
+        if pending.is_some() && token != "f" { fail Problem { message: "PDF rectangle is not immediately filled" } }
+        if token == "<<" { dictionary += 1; continue }
+        if dictionary != 0 {
+            if token == ">>" {
+                dictionary -= 1
+                if dictionary == 0 { operands.push("dict") }
+            }
+            continue
+        }
+        if token.starts_with("/") || token.starts_with("<") || (try std.num.parse_f64(token)).is_ok() {
+            if operands.len() >= 6 { fail Problem { message: "too many PDF operands" } }
+            operands.push(token)
+            continue
+        }
+        let n: u64 = match token {
+            "BT" | "ET" | "EMC" | "f" => 0,
+            "Tj" | "BMC" => 1,
+            "Tf" | "BDC" => 2,
+            "re" => 4,
+            "Tm" => 6,
+            _ => fail Problem { message: "unsupported PDF operation for geometry inspection: $token" }
+        }
+        if operands.len() != n { fail Problem { message: "invalid operand count for $token" } }
+        match token {
+            "BT" => {
+                if active { fail Problem { message: "nested PDF text object" } }
+                active = true
+                position = .None
+            },
+            "ET" => {
+                if !active { fail Problem { message: "unmatched PDF text-object end" } }
+                active = false
+            },
+            "BMC" | "BDC" => marked += 1,
+            "EMC" => {
+                if marked == 0 { fail Problem { message: "PDF marked-content underflow" } }
+                marked -= 1
+            },
+            "Tf" => {
+                name = operands[0].strip_prefix("/") ?? ""
+                size = bp_to_sp(pdf_scalar(operands[1])?)
+            },
+            "Tm" => {
+                if !active { fail Problem { message: "PDF text matrix outside a text object" } }
+                if pdf_scalar(operands[0])? != 1.0 || pdf_scalar(operands[1])? != 0.0 ||
+                    pdf_scalar(operands[2])? != 0.0 || pdf_scalar(operands[3])? != 1.0 {
+                    fail Problem { message: "transformed PDF text requires a separate oracle" }
+                }
+                position = .Some((bp_to_sp(pdf_scalar(operands[4])?) - origin, height - bp_to_sp(pdf_scalar(operands[5])?) - origin))
+            },
+            "Tj" => {
+                let .Some((x, y)) = position else { fail Problem { message: "expected one explicitly positioned glyph per PDF Tj" } }
+                let .Some(face) = fonts.get_view(name) else { fail Problem { message: "unknown PDF font: $name" } }
+                let raw: view str = operands[0]
+                if !active || !raw.starts_with("<") || !raw.ends_with(">") { fail Problem { message: "invalid PDF glyph" } }
+                let code = pdf_number(raw[1..raw.len() - 1])?
+                let .Some(glyph) = face.encoding.lookup(code) else { fail Problem { message: "unresolved Type1 glyph $code" } }
+                items.push(Placement { kind: "glyph", x_sp: x, y_sp: y, font: .Some(face.name.clone()), glyph: .Some(glyph), size_sp: .Some(size) })
+                position = .None
+            },
+            "re" => pending = .Some(Placement {
+                kind: "rule", x_sp: bp_to_sp(pdf_scalar(operands[0])?) - origin, y_sp: height - bp_to_sp(pdf_scalar(operands[1])?) - origin,
+                width_sp: .Some(bp_to_sp(pdf_scalar(operands[2])?)), height_sp: .Some(bp_to_sp(pdf_scalar(operands[3])?))
+            }),
+            "f" => {
+                let .Some(rule) = pending else { fail Problem { message: "PDF fill without a supported rectangle" } }
+                items.push(rule.clone())
+                pending = .None
+            },
+            _ => fail Problem { message: "unsupported PDF operation" }
+        }
+        operands.clear()
+        if items.len() > 1048576 { fail Problem { message: "source PDF drawing limit exceeded" } }
+    }
+    if active || marked != 0 || pending.is_some() || !operands.is_empty() || dictionary != 0 {
+        fail Problem { message: "unfinished PDF painting/text/marked-content sequence" }
+    }
+    items
+}
+
+priv fn source_placements(data: [u8], origin: i64, height: i64) -> Vec<Vec<Placement>> fails { Problem, pdf.Error } {
+    if origin < -2147483648 || origin > 2147483647 || height < -2147483648 || height > 2147483647 {
+        fail Problem { message: "origin and paper height must be signed 32-bit scaled points" }
+    }
+    let doc = pdf.parse_doc(data)?
+    let pages = pdf.collect_pages_strict(data, mut doc)?
+    let result: Vec<Vec<Placement>> = []
+    let available: u64 = 134217728
+    let total: u64 = 0
+    for page in pages {
+        let node = pdf.get_obj(data, mut doc, page.obj_num)?
+        if (page.inh_rotate ?? 0) != 0 || (pdf_get(data, mut doc, node, "UserUnit")? is .Some(unit) && pdf_value(data, doc, unit)? != 1.0) {
+            fail Problem { message: "rotated/scaled PDF pages require a separate oracle" }
+        }
+        let faces = page_fonts(data, mut doc, page)?
+        let fonts: Map<str, Type1Face> = []
+        for key in faces.keys_view() {
+            if faces.lookup(key) is .Some(id) { fonts.insert(key.clone(), type1_face(data, mut doc, id)?) }
+        }
+        let body = std.bytes.Bytes.new()
+        if pdf_get(data, mut doc, node, "Contents")? is .Some(contents) {
+            let streams: Vec<pdf.ObjId> = if pdf.arena_get(doc.arena, contents) is .Array { .. } { pdf_items(doc, contents)? } else { [contents] }
+            for item in streams {
+                let id = pdf.resolve_obj(data, mut doc, item)?
+                let .Stream { dict, data_src: .Main, data_start, data_len } = pdf.arena_get(doc.arena, id) else {
+                    fail Problem { message: "missing PDF page contents stream" }
+                }
+                let raw = data[data_start..data_start + data_len]
+                let decoded = pdf.decode_stream_with_dict(data, doc.arena, doc.objstm_pool, dict, raw, available)?
+                if decoded.len() >= available { fail Problem { message: "PDF content exceeds 128 MiB" } }
+                body.push_bytes(decoded.view_of())
+                body.push_byte('\n')
+                available -= decoded.len() + 1
+            }
+        }
+        let items = positioned_page(body, fonts, origin, height)?
+        total += items.len()
+        if total > 1048576 { fail Problem { message: "source PDF drawing limit exceeded" } }
+        result.push(items)
+    }
+    result
+}
+
+priv fn geometry_report(actual: Vec<Vec<Placement>>, expected: Vec<Vec<Placement>>) -> (str, u8) fails { std.json.Bad } {
+    let mismatches = std.json.Writer.new()
+    mismatches.begin_array()
+    let count: u64 = 0
+    let glyphs: u64 = 0
+    let rules: u64 = 0
+    if actual.len() != expected.len() {
+        mismatches.begin_object()
+        mismatches.field_str("kind", "page-count")
+        mismatches.field_u64("native", actual.len())
+        mismatches.field_u64("reference", expected.len())
+        mismatches.end_object()
+        count += 1
+    }
+    for p in 0..expected.len() {
+        let reference: view Vec<Placement> = expected[p]
+        for op in reference.view_of() {
+            if op.kind == "glyph" { glyphs += 1 } else { rules += 1 }
+        }
+        if p >= actual.len() { continue }
+        let native: view Vec<Placement> = actual[p]
+        if native.len() != reference.len() {
+            mismatches.begin_object()
+            mismatches.field_u64("page", p + 1)
+            mismatches.field_str("kind", "item-count")
+            mismatches.field_u64("native", native.len())
+            mismatches.field_u64("reference", reference.len())
+            mismatches.end_object()
+            count += 1
+        }
+        for i in 0..std.num.min(native.len(), reference.len()) {
+            if native[i] == reference[i] { continue }
+            let a = std.json.Value.parse(std.json.encode(native[i]))?
+            let b = std.json.Value.parse(std.json.encode(reference[i]))?
+            let keys: Vec<str> = ["kind", "x_sp", "y_sp"]
+            if reference[i].kind == "glyph" { keys.append_cloned(["font", "glyph", "size_sp"]) }
+            else { keys.append_cloned(["width_sp", "height_sp"]) }
+            mismatches.begin_object()
+            mismatches.field_u64("page", p + 1)
+            mismatches.field_u64("index", i)
+            mismatches.key("different")
+            mismatches.begin_object()
+            for key in keys {
+                let left = a.get(key) ?? .Null
+                let right = b.get(key) ?? .Null
+                if left != right { let pair: Vec<std.json.Value> = [left, right]; mismatches.field(key, pair) }
+            }
+            mismatches.end_object()
+            mismatches.end_object()
+            count += 1
+        }
+    }
+    mismatches.end_array()
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field_str("scope", "glyph/rule geometry only")
+    out.field_u64("pages", expected.len())
+    out.field_u64("glyphs", glyphs)
+    out.field_u64("rules", rules)
+    out.field_u64("mismatchCount", count)
+    out.field_raw("mismatches", mismatches.finish())?
+    out.end_object()
+    (std.json.format_pretty(out.finish())?, if count == 0 { 0 } else { 1 })
+}
+
+pub fn inspect_geometry() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    let args = cli.parse<InspectSourcePdf>(std.os.args()) catch { usage => return cli.report(usage) }
+    let (report, code): (str, u8) = try {
+        let data = std.sys.Fs.read_regular_bounded(args.native, 134217728)?
+        let native = source_placements(data, args.origin_sp, args.paper_height_sp) catch {
+            Problem { message } => fail Problem { message: message.clone() },
+            error => fail Problem { message: pdf.format_pdf_error(error) }
+        }
+        let reference = reference_placements(args)?
+        geometry_report(native, reference)?
+    } catch {
+        Problem { message } => ("{\"scope\":\"glyph/rule geometry only\",\"error\":${std.json.encode(message)}}", 2),
+        std.sys.IoError { path, kind } => ("{\"scope\":\"glyph/rule geometry only\",\"error\":${std.json.encode("$path: $kind")}}", 2),
+        _ => ?
+    }
+    std.sys.Stdio.write_out("$report\n")?
+    code
+}
+
+namespace latech.scripts.inspect_source_pdf
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    latech.scripts.conformance.inspect_geometry()?
+}

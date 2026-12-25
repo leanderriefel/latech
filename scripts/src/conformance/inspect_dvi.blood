@@ -10,7 +10,7 @@ priv struct Args {
 }
 
 @derive(Show)
-priv struct Invalid { message: str }
+pub struct Invalid { pub message: str }
 @derive(Eq, Ord)
 priv struct Font { checksum: u64, size: u64, design: u64, name: str }
 priv struct Face { font: Font, widths: Map<u64, i64> }
@@ -18,15 +18,15 @@ priv struct Face { font: Font, widths: Map<u64, i64> }
 priv struct Registers { h: i64 = 0, v: i64 = 0, w: i64 = 0, x: i64 = 0, y: i64 = 0, z: i64 = 0 }
 
 @derive(Eq)
-priv enum Paint {
+pub enum Paint {
     Glyph { font: str, size: u64, code: u64, advance: i64 }
     Rule { width: i64, height: i64 }
     Special(str)
 }
 @derive(Eq)
-priv struct Operation { x: i64, y: i64, paint: Paint }
-priv struct Page { counts: Vec<i64>, ops: Vec<Operation> }
-priv struct Document { mag: u64, height: u64, width: u64, fonts: Vec<Font>, pages: Vec<Page> }
+pub struct Operation { pub x: i64, pub y: i64, pub paint: Paint }
+pub struct Page { counts: Vec<i64>, pub ops: Vec<Operation> }
+pub struct Document { pub mag: u64, height: u64, width: u64, fonts: Vec<Font>, pub pages: Vec<Page> }
 
 priv fn number(mut r: std.bytes.Reader, n: u64) -> u64 fails { Invalid } {
     let .Some(raw) = r.take(n) else {
@@ -390,7 +390,7 @@ priv fn compare(a: Document, b: Document) -> (str, u8) fails { std.json.Bad } {
     (std.json.format_pretty(out.finish())?, if mismatch { 1 } else { 0 })
 }
 
-priv fn load(path: str, root: str) -> Document needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+pub fn load(path: str, root: str) -> Document needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
     let data = std.sys.Fs.read_regular_bounded(path, 67108864)?
     decode(data, root)?
 }
