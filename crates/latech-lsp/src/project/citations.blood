@@ -100,7 +100,7 @@ priv fn citation_issues(p: Project, docs: Documents, uri: str, doc: Document) ->
     let catalog = build_catalog(p, docs, uri)
     let index = latech.core.source.LineIndex.new(doc.text)
     if catalog.truncated {
-        issues.push(citation_issue(Range { start: pos(0,0), end: pos(0,0) }, "BIB005", .Warning, "Bibliography scope reached the editor declaration limit"))
+        issues.push(citation_issue(Range { start: latech.core.source.Position { line: 0, character: 0 }, end: latech.core.source.Position { line: 0, character: 0 } }, "BIB005", .Warning, "Bibliography scope reached the editor declaration limit"))
     }
     for resource in syntax.bibliographies.view_of() {
         if issues.len() >= 128 { return issues }
