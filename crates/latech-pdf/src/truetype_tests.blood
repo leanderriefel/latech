@@ -47,3 +47,87 @@ test "a no-subsetting license preserves the complete original program and GIDs" 
     assert p.glyph_id(a.id) is .Some(id) && id == a.id
     assert (try Program.for_document(f, [f.glyph_count()])) is .Err(_)
 }
+
+priv fn word_bytes(words: [u16]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for value in words { out.push_u16_be(value) }
+    out
+}
+
+// Synthetic four-glyph font. One variation tuple deforms a rectangle, the other
+// moves the two components of a composite. HVAR gives each its own advance.
+priv fn variable_fixture(no_subset: bool) -> Vec<u8> fails { NotFound } {
+    let head = Vec.filled<u8>(54, 0)
+    head.put_u16_be(18, 1000)
+    head.put_u16_be(40, 550)
+    head.put_u16_be(42, 700)
+    let hhea = Vec.filled<u8>(36, 0)
+    hhea.put_u16_be(4, 800)
+    hhea.put_u16_be(6, 65336)
+    hhea.put_u16_be(34, 4)
+    let maxp = Vec.filled<u8>(32, 0)
+    maxp.put_u32_be(0, 65536)
+    maxp.put_u16_be(4, 4)
+    maxp.put_u16_be(14, 1)
+    let os = Vec.filled<u8>(78, 0)
+    if no_subset { os.put_u16_be(8, 0x100) }
+    let names = word_bytes([0, 3, 42, 3, 1, 1033, 6, 8, 0, 3, 1, 1033, 256, 12, 8, 3, 1, 1033, 257, 8, 20])
+    for c in "TestWeightBold".chars() { names.push_u16_be(c.to_u16()) }
+    let axes = word_bytes([1, 0, 16, 2, 1, 20, 1, 8])
+    axes.push_bytes("wght")
+    axes.push_bytes(word_bytes([100, 0, 400, 0, 900, 0, 0, 256, 257, 0, 700, 0]))
+    let gvar = word_bytes([1, 0, 1, 1, 0, 40, 4, 1, 0, 42, 0, 0, 0, 0, 0, 18, 0, 36, 0, 36, 16384, 32769, 8, 6, 0])
+    gvar.push_bytes([2, 1, 0, 2, 1, 10, 50, 1, 236, 40])
+    gvar.push_bytes(word_bytes([32769, 8, 6, 0]))
+    gvar.push_bytes([2, 1, 0, 1, 1, 10, 226, 1, 20, 40])
+    let tables: Vec<Table> = [
+        .{ tag: "head", bytes: head }, .{ tag: "hhea", bytes: hhea }, .{ tag: "maxp", bytes: maxp },
+        .{ tag: "OS/2", bytes: os }, .{ tag: "post", bytes: Vec.filled<u8>(32, 0) },
+        .{ tag: "name", bytes: names }, .{ tag: "fvar", bytes: axes }, .{ tag: "gvar", bytes: gvar },
+        .{ tag: "hmtx", bytes: word_bytes([500, 0, 600, 100, 600, 100, 400, 0]) },
+        .{ tag: "HVAR", bytes: word_bytes([1, 0, 0, 20, 0, 0, 0, 0, 0, 0, 1, 0, 12, 1, 0, 22, 1, 1, 0, 16384, 16384, 4, 1, 1, 0, 0, 65436, 65486, 0]) },
+        .{ tag: "cmap", bytes: word_bytes([0, 1, 3, 10, 0, 12, 12, 0, 0, 28, 0, 0, 0, 1, 0, 65, 0, 66, 0, 1]) },
+        .{ tag: "loca", bytes: word_bytes([0, 0, 17, 28, 28]) },
+        .{ tag: "glyf", bytes: word_bytes([1, 100, 0, 500, 700, 3, 0, 257, 257, 100, 400, 0, 65136, 0, 0, 700, 0,
+            65535, 100, 0, 550, 700, 34, 1, 0, 2, 1, 12800]) }
+    ]
+    sfnt(move tables, std.u64.MAX) ?? fail NotFound {}
+}
+
+test "variable static subset flattens composites and rebuilds metrics, bounds, names and checksums" {
+    let font = latech.core.font.Font.from_bytes(variable_fixture(false)?)?
+    let bold = font.with_named_instance("Bold")?
+    let subset = Program.for_document(bold, [2, 1, 1])?
+    let d = subset.data.view_of()
+    for tag in ["fvar", "gvar", "HVAR", "cvar", "fpgm", "prep", "cvt "] { assert (try find_table(d, tag)) is .Err(_) }
+    assert checksum(d) == 0xb1b0afba
+    let metrics = find_table(d, "hmtx")?
+    assert d.load_u16_be(metrics) == 500 && d.load_u16_be(metrics + 4) == 540 && d.load_u16_be(metrics + 8) == 570
+    let start = find_table(d, "glyf")?
+    assert d.load_u16_be(start) == 1
+    let bounds: [i16; 4] = [106, -12, 530, 724]
+    for i in 0..4 { assert d.load_u16_be(start + 2 + i * 2).to_i16() == bounds[i] }
+    let partial = Program.for_document(bold, [2])?
+    assert partial.glyph_id(1).is_none() && partial.glyph_id(2) == .Some(1)
+    let p = partial.data.view_of()
+    assert p.load_u16_be(find_table(p, "glyf")?) == 2
+    assert p.load_u16_be(find_table(p, "maxp")? + 4) == 2
+    assert subset.name != Program.for_document(font, [1, 2])?.name
+    let restricted = latech.core.font.Font.from_bytes(variable_fixture(true)?)?
+    assert (try Program.for_document(restricted, [1])) is .Err(e) && e.message.contains("forbids subsetting")
+}
+
+test "PDF glyph widths and descriptors use the same variable instance as the layout" {
+    let font = latech.core.font.Font.from_bytes(variable_fixture(false)?)?
+    let bold = font.with_named_instance("Bold")?
+    let doc = latech.core.article.Document.new(bold, 12.0, 300.0, 100.0, latech.core.source.SourceMap.new())
+    doc.pages[0].lines.push(.{ text: "A", x: 10.0, y: 30.0 })
+    assert (try latech.pdf.render(doc, font)) is .Err(e) && e.message.contains("differs")
+    let bytes = latech.pdf.render(doc, bold)?
+    let d = bytes.view_of()
+    assert d.find(0, d.len(), "/FontBBox [106.00000 -12.00000 530.00000 724.00000]") < d.len()
+    assert d.find(0, d.len(), "/W [ 1 [ 540.00000000 ] ]") < d.len()
+    let pdf_doc = latech.pdf.Pdf.new(.{})?
+    let codes = latech.pdf.GlyphCodes.collect(bold, latech.pdf.text_keys(bold, "A")?)?
+    assert (try pdf_doc.embed_font(font, codes)) is .Err(e) && e.message.contains("differs")
+}

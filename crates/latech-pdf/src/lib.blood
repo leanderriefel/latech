@@ -327,6 +327,7 @@ pub struct CodedGlyph {
 
 pub struct GlyphCodes {
     priv font_data: [u8]
+    priv coordinates: [f32]
     priv keys: Vec<GlyphKey>
     priv entries: Vec<CodedGlyph>
     priv codes: Map<GlyphKey, u16>
@@ -375,7 +376,7 @@ pub fn GlyphCodes.collect(font: latech.core.font.Font, keys: [GlyphKey]) -> Glyp
         entries.push(CodedGlyph { code, glyph_id: id, advance: glyph.advance })
         codes.insert(key.clone(), code)
     }
-    GlyphCodes { font_data: font.data(), keys: ordered, entries, codes, plain, actual_text }
+    GlyphCodes { font_data: font.data(), coordinates: font.variation_coordinates(), keys: ordered, entries, codes, plain, actual_text }
 }
 
 pub fn text_keys(font: latech.core.font.Font, text: str) -> Vec<GlyphKey> fails { Error } {
@@ -432,12 +433,15 @@ pub fn GlyphCodes.unicode_cmap(codes: GlyphCodes) -> Vec<u8> {
 }
 
 pub fn font_descriptor(font: latech.core.font.Font, name: str, file_id: u32, cff: bool) -> str fails { Error } {
+    font_descriptor_at(font, name, file_id, cff, font.bbox())?
+}
+
+priv fn font_descriptor_at(font: latech.core.font.Font, name: str, file_id: u32, cff: bool, bbox: [i16; 4]) -> str fails { Error } {
     let italic = font.italic_angle().to_f64()
     if !italic.is_finite() { fail Error { message: "font has a nonfinite italic angle" } }
     let flags: u32 = if cff { 4 } else { 32 }
     if italic != 0.0 { flags |= 64 }
     let units = font.units_per_em().to_f64()
-    let bbox = font.bbox()
     let body = "<< /Type /FontDescriptor /FontName /$name /Flags $flags /FontBBox ["
     for i in 0..4 {
         if i != 0 { body.push(" ") }
@@ -455,7 +459,13 @@ pub fn font_descriptor(font: latech.core.font.Font, name: str, file_id: u32, cff
 priv const EMBEDDED_FONT_OBJECTS: u32 = 6
 
 pub fn Pdf.embed_font(mut doc: Pdf, font: latech.core.font.Font, codes: GlyphCodes) -> u32 fails { Error } {
-    if !codes.font_data.eq(font.data()) { fail Error { message: "PDF paint font differs from the document layout font" } }
+    let coords = font.variation_coordinates()
+    if !codes.font_data.eq(font.data()) || codes.coordinates.len() != coords.len() {
+        fail Error { message: "PDF paint font differs from the document layout font" }
+    }
+    for i in 0..coords.len() {
+        if codes.coordinates[i] != coords[i] { fail Error { message: "PDF paint font differs from the document layout font" } }
+    }
     let first = doc.next_id()?
     if first > std.u32.MAX - EMBEDDED_FONT_OBJECTS { fail Error { message: "too many PDF objects" } }
     if font.outline_format() is .Cff1 {
@@ -481,7 +491,7 @@ pub fn Pdf.embed_font(mut doc: Pdf, font: latech.core.font.Font, codes: GlyphCod
         }
         body.push(" ] >>\n")
         doc.object(first + 1, body)?
-        doc.object(first + 2, font_descriptor(font, name, first + 3, false)?)?
+        doc.object(first + 2, font_descriptor_at(font, name, first + 3, false, embedded.bbox ?? font.bbox())?)?
         doc.stream(first + 3, embedded.data, .Some(embedded.data.len()))?
         doc.stream(first + 4, map, .None)?
     }
