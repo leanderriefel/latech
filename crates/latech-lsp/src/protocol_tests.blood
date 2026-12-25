@@ -1,0 +1,35 @@
+namespace latech.lsp
+
+priv fn json_input(raw: str) -> latech.json.Value {
+    latech.json.parse(raw, latech.json.Limits {}) ?? latech.json.Value.Null
+}
+
+test "positional protocol fields and exact signed document versions" {
+    let doc = decode_open(json_input(r#"[["file:///a.tex","latex",-7,"xyz"]]"#))?
+    assert doc.uri.as_str() == "file:///a.tex"
+    assert doc.text == "xyz" && doc.version == -7
+    let edit = decode_change(json_input(r#"[["x",0],[[[[0,0],[1,1]],2,"a"]]]"#))?
+    assert edit.content_changes.len() == 1
+    assert edit.content_changes[0].range is .Some(range) && range.end.character == 1
+    for v in ["-0", "1.0", "1e2", "2147483648", "-2147483649", "null"] {
+        assert (try decode_change(json_input("[[\"x\",$v],[]]"))).is_err()
+    }
+    assert (try decode_close(json_input(r#"[["x","extra"]]"#))).is_err()
+    assert decode_close(json_input(r#"{"textDocument":{"uri":"x","extra":3}}"#))?.as_str() == "x"
+    assert (try decode_change(json_input(r#"[["x",2],[[null,-1,"a"]]]"#))).is_err()
+}
+
+test "diagnostics emit sorted fields with optional related information and signed versions" {
+    let range = Range.decode(json_input("[[0,4],[4294967295,0]]")) ?? fail NotFound {}
+    let p = PublishDiagnosticsParams {
+        uri: Uri.parse("file:///a%20b/main.tex")?,
+        version: .Some(-3),
+        diagnostics: [Diagnostic { range, severity: .Some(.Error), code: .Some(.Number(-7)),
+            source: .Some("latech 😀"), message: "tab\tnew\nline", related_information: .Some([]) }],
+    }
+    let bytes = latech.json.serialize(p.to_json(), latech.json.OutputLimit {})?
+    assert bytes.to_str()? == r#"{"diagnostics":[{"code":-7,"message":"tab\tnew\nline","range":{"end":{"character":0,"line":4294967295},"start":{"character":4,"line":0}},"relatedInformation":[],"severity":1,"source":"latech 😀"}],"uri":"file:///a%20b/main.tex","version":-3}"#
+    assert (try latech.json.serialize(p.to_json(), latech.json.OutputLimit { max_bytes: bytes.len() - 1 })).is_err()
+    let close = PublishDiagnosticsParams { uri: Uri.parse("x")?, diagnostics: [] }
+    assert latech.json.serialize(close.to_json(), latech.json.OutputLimit {})?.to_str()? == r#"{"diagnostics":[],"uri":"x"}"#
+}

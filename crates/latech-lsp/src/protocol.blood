@@ -1,0 +1,147 @@
+namespace latech.lsp
+
+@derive(Copy, Eq, Show)
+pub struct Range {
+    pub start: latech.core.source.Position
+    pub end: latech.core.source.Position
+}
+
+pub struct Location {
+    pub uri: Uri
+    pub range: Range
+}
+
+@derive(Copy, Eq, Show)
+pub enum DiagnosticSeverity { Error, Warning, Information }
+
+pub struct DiagnosticRelatedInformation {
+    pub location: Location
+    pub message: str
+}
+
+pub struct Diagnostic {
+    pub range: Range
+    pub severity: Option<DiagnosticSeverity> = .None
+    pub code: Option<latech.lsp.wire.RequestId> = .None
+    pub source: Option<str> = .None
+    pub message: str
+    pub related_information: Option<Vec<DiagnosticRelatedInformation>> = .None
+}
+
+pub struct PublishDiagnosticsParams {
+    pub uri: Uri
+    pub diagnostics: Vec<Diagnostic>
+    pub version: Option<i32> = .None
+}
+
+pub struct TextDocumentItem {
+    pub uri: Uri
+    pub language_id: str
+    pub version: i32
+    pub text: str
+}
+
+pub struct TextDocumentContentChangeEvent {
+    pub range: Option<Range> = .None
+    pub range_length: Option<u32> = .None
+    pub text: str
+}
+
+pub struct DidChangeTextDocumentParams {
+    pub uri: Uri
+    pub version: i32
+    pub content_changes: Vec<TextDocumentContentChangeEvent>
+}
+
+@derive(Eq, Show)
+pub struct ParamError {
+    pub field: str
+    pub expected: str
+}
+
+pub fn decode_position(value: latech.json.Value) -> Option<latech.core.source.Position> {
+    if value.as_array() is .Some(items) && items.len() != 2 { return .None }
+    .Some(latech.core.source.Position {
+        line: field(value, "line", 0)?.as_u32()?,
+        character: field(value, "character", 1)?.as_u32()?,
+    })
+}
+
+pub fn Range.decode(value: latech.json.Value) -> Option<Range> {
+    if value.as_array() is .Some(items) && items.len() != 2 { return .None }
+    .Some(Range {
+        start: decode_position(field(value, "start", 0)?)?,
+        end: decode_position(field(value, "end", 1)?)?,
+    })
+}
+
+priv fn shape(value: latech.json.Value, count: u64, context: str) fails { ParamError } {
+    if value is .Object(_) { return }
+    if value.as_array() is .Some(items) {
+        if items.len() != count { fail ParamError { field: context.clone(), expected: "the exact number of positional fields" } }
+        return
+    }
+    fail ParamError { field: context.clone(), expected: "an object or positional array" }
+}
+
+priv fn required(value: latech.json.Value, key: str, index: u64) -> view latech.json.Value from { value } fails { ParamError } {
+    field(value, key, index) ?? fail ParamError { field: key.clone(), expected: "a required field" }
+}
+
+priv fn text_field(value: latech.json.Value, key: str, index: u64) -> str fails { ParamError } {
+    let text = required(value, key, index)?.as_str() ?? fail ParamError { field: key.clone(), expected: "a string" }
+    text.to_owned()
+}
+
+priv fn document_field(params: latech.json.Value, count: u64) -> view latech.json.Value fails { ParamError } {
+    let doc = required(params, "textDocument", 0)?
+    shape(doc, count, "textDocument")?
+    doc
+}
+
+priv fn uri_field(doc: latech.json.Value) -> Uri fails { ParamError } {
+    let raw = text_field(doc, "uri", 0)?
+    Uri.parse(raw) ?? fail ParamError { field: "textDocument.uri", expected: "a valid URI reference" }
+}
+
+priv fn version_field(doc: latech.json.Value, index: u64) -> i32 fails { ParamError } {
+    let v = required(doc, "version", index)?
+    if v.as_number() is .Some(n) && n.as_str() != "-0" && n.as_i32() is .Some(version) { return version }
+    fail ParamError { field: "textDocument.version", expected: "a signed 32-bit integer" }
+}
+
+pub fn decode_open(params: latech.json.Value) -> TextDocumentItem fails { ParamError } {
+    shape(params, 1, "didOpen parameters")?
+    let doc = document_field(params, 4)?
+    TextDocumentItem { uri: uri_field(doc)?, language_id: text_field(doc, "languageId", 1)?,
+        version: version_field(doc, 2)?, text: text_field(doc, "text", 3)? }
+}
+
+pub fn decode_close(params: latech.json.Value) -> Uri fails { ParamError } {
+    shape(params, 1, "didClose parameters")?
+    uri_field(document_field(params, 1)?)?
+}
+
+priv fn decode_edit(item: latech.json.Value) -> TextDocumentContentChangeEvent fails { ParamError } {
+    shape(item, 3, "contentChanges entry")?
+    let range: Option<Range> = .None
+    let range_length: Option<u32> = .None
+    if field(item, "range", 0) is .Some(v) && !v.is_null() {
+        range = .Some(Range.decode(v) ?? fail ParamError { field: "contentChanges.range", expected: "a range" })
+    }
+    if field(item, "rangeLength", 1) is .Some(v) && !v.is_null() {
+        range_length = .Some(v.as_u32() ?? fail ParamError {
+            field: "contentChanges.rangeLength", expected: "an unsigned 32-bit integer" })
+    }
+    TextDocumentContentChangeEvent { range, range_length, text: text_field(item, "text", 2)? }
+}
+
+pub fn decode_change(params: latech.json.Value) -> DidChangeTextDocumentParams fails { ParamError } {
+    shape(params, 2, "didChange parameters")?
+    let doc = document_field(params, 2)?
+    let uri = uri_field(doc)?
+    let version = version_field(doc, 1)?
+    let items = required(params, "contentChanges", 1)?.as_array()
+        ?? fail ParamError { field: "contentChanges", expected: "an array" }
+    DidChangeTextDocumentParams { uri, version, content_changes: [decode_edit(item)? for item in items.view_of()] }
+}

@@ -1,0 +1,58 @@
+namespace latech.lsp
+
+priv fn object(move fields: Vec<(str, latech.json.Value)>) -> latech.json.Value {
+    latech.json.Value.object(move fields)
+}
+
+priv fn number(value: u64) -> latech.json.Value { latech.json.Value.from_u64(value) }
+
+priv fn field(value: latech.json.Value, key: str, index: u64) -> Option<view latech.json.Value> from { value } {
+    if value is .Array(_) { value.get_index(index) } else { value.get(key) }
+}
+
+priv fn string(value: latech.json.Value, key: str) -> Option<view str> from { value } {
+    value.get(key)?.as_str()
+}
+
+pub fn position_json(pos: latech.core.source.Position) -> latech.json.Value {
+    object([("character", number(pos.character.to_u64())), ("line", number(pos.line.to_u64()))])
+}
+
+pub fn Range.to_json(r: Range) -> latech.json.Value {
+    object([("end", position_json(r.end)), ("start", position_json(r.start))])
+}
+
+pub fn Location.to_json(loc: Location) -> latech.json.Value {
+    location_json(loc.uri.as_str(), loc.range)
+}
+
+priv fn location_json(uri: str, range: Range) -> latech.json.Value {
+    object([("range", range.to_json()), ("uri", .String(uri.clone()))])
+}
+
+pub fn Diagnostic.to_json(d: Diagnostic) -> latech.json.Value {
+    let o = latech.json.Object.new()
+    if d.code is .Some(code) { let _ = o.insert("code", latech.lsp.wire.RequestId.into_value(code.clone())) }
+    let _ = o.insert("message", .String(d.message.clone()))
+    let _ = o.insert("range", d.range.to_json())
+    if d.related_information is .Some(info) {
+        let _ = o.insert("relatedInformation", .Array([
+            object([("location", item.location.to_json()), ("message", .String(item.message.clone()))])
+            for item in info
+        ]))
+    }
+    if d.severity is .Some(level) {
+        let _ = o.insert("severity", number(match level { .Error => 1, .Warning => 2, .Information => 3 }))
+    }
+    if d.source is .Some(source) { let _ = o.insert("source", .String(source.clone())) }
+    .Object(o)
+}
+
+pub fn PublishDiagnosticsParams.to_json(p: PublishDiagnosticsParams) -> latech.json.Value {
+    let fields = latech.json.Object.from_fields([
+        ("diagnostics", .Array([item.to_json() for item in p.diagnostics])),
+        ("uri", .String(p.uri.as_str().to_owned())),
+    ])
+    if p.version is .Some(v) { let _ = fields.insert("version", latech.json.Value.from_i64(v.to_i64())) }
+    .Object(fields)
+}
