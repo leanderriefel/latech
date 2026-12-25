@@ -1,0 +1,58 @@
+namespace latech.core.pdf_input
+
+pub const BANNER: str = "This is Latech 0.1.0 (pdfTeX compatibility target 1.40.29)"
+
+pub struct PdfInfo {
+    priv fields: Vec<(Vec<u8>, Vec<u8>)> = []
+    priv state: Option<str> = .None
+}
+
+pub fn PdfInfo.new() -> PdfInfo { PdfInfo {} }
+
+pub fn PdfInfo.append(mut info: PdfInfo, text: [u8], mut b: Budget) fails { Error } {
+    let s = latech.core.pdf_input.syntax.Syntax { bytes: text }
+    let fields = s.attribute_entries(mut b)?
+    for entry in fields.entries {
+        if entry.key.is_empty() || entry.key.len() > 127 { fail Error { message: "information key requires 1..127 bytes" } }
+        if entry.key.view_of().eq("Trapped") {
+            if entry.value is .Name(name) {
+                let state = std.text.from_utf8_lossy(name)
+                if state is "True" | "False" | "Unknown" {
+                    info.state = .Some(state)
+                    continue
+                }
+            }
+            fail Error { message: "/Trapped requires /True, /False or /Unknown" }
+        }
+        let .String(data) = entry.value else {
+            fail Error { message: "/${std.text.from_utf8_lossy(entry.key)} requires a PDF string" }
+        }
+        let updated = for item in mut info.fields {
+            if item.0 == entry.key {
+                item.1 = data.clone()
+                break true
+            }
+        } else { false }
+        if updated { continue }
+        if info.fields.len() == 4095 { fail Error { message: "PDF information dictionary exceeds 4095 entries" } }
+        info.fields.push((entry.key.clone(), data.clone()))
+    }
+    info.fields.sort_by { a, b => std.bytes.cmp(a.0, b.0) }
+}
+
+pub fn PdfInfo.strings(info: PdfInfo) -> [(Vec<u8>, Vec<u8>)] { info.fields.view_of() }
+pub fn PdfInfo.trapped(info: PdfInfo) -> str { info.state.clone() ?? "False" }
+
+pub fn PdfInfo.defaults(info: PdfInfo, version: latech.core.pdf_version.PdfVersion) -> Vec<(str, str)> {
+    let banner = if version is .V2_0 { "PTEX_Fullbanner" } else { "PTEX.Fullbanner" }
+    let defaults: Vec<(str, str)> = [("Creator", "TeX"), ("Producer", "Latech-0.1.0"), (banner, BANNER)]
+    let result: Vec<(str, str)> = []
+    for pair in defaults {
+        let present = false
+        for item in info.fields {
+            if item.0.view_of().eq(pair.0) { present = true }
+        }
+        if !present { result.push(pair.clone()) }
+    }
+    result
+}

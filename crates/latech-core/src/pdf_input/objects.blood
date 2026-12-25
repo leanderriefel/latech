@@ -1,0 +1,220 @@
+namespace latech.core.pdf_input.objects
+
+priv fn error(message: str) -> latech.core.pdf_input.Error { latech.core.pdf_input.Error { message: message.clone() } }
+
+priv struct Encoding {
+    body: latech.core.pdf_input.form.Template
+    references: Vec<u32>
+}
+
+priv fn Encoding.new(move body: latech.core.pdf_input.form.Template, mut budget: latech.core.pdf_input.Budget) -> Encoding fails { latech.core.pdf_input.Error } {
+    budget.expand(body.bound)?
+    let references: Vec<u32> = []
+    for mark in body.marks {
+        let .Some(r) = mark.reference else { fail error("unexpected PDF form group reference") }
+        if r.generation != 0 {
+            fail error("PDF object reference ${r.number} ${r.generation} R requires generation zero")
+        }
+        budget.retain(4)?
+        references.push(r.number)
+    }
+    Encoding { body, references }
+}
+
+priv fn Encoding.encode(e: Encoding, resolve: u32 -> Result<u32, latech.core.pdf_input.Error>) -> Vec<u8> fails { latech.core.pdf_input.Error } {
+    let out = std.bytes.Bytes.new()
+    let start: u64 = 0
+    for i in 0..e.references.len() {
+        let n = e.references[i]
+        let dest = match resolve(n) { .Ok(id) => id, .Err(reason) => fail reason }
+        if dest == 0 { fail error("invalid destination for PDF object $n") }
+        let at = e.body.marks[i].at
+        out.push_bytes(e.body.bytes.view_of()[start..at])
+        out.push_u64(dest.to_u64())
+        out.push_str(" 0 R")
+        start = at
+    }
+    out.push_bytes(e.body.bytes.view_of()[start..])
+    out.into_vec()
+}
+
+pub struct PdfObject {
+    priv value: latech.core.pdf_input.syntax.Value
+    priv stream: bool
+    priv empty: bool
+    priv encoding: Encoding
+}
+
+pub fn PdfObject.parse(bytes: [u8]) -> PdfObject fails { latech.core.pdf_input.Error } {
+    let budget = latech.core.pdf_input.Budget.new()
+    PdfObject.parse_with_budget(bytes, mut budget)?
+}
+
+pub fn PdfObject.parse_with_budget(bytes: [u8], mut budget: latech.core.pdf_input.Budget) -> PdfObject fails { latech.core.pdf_input.Error } {
+    let s = budget.object_syntax(bytes)?
+    let value = s.value(mut budget)?
+    if s.at_end() {
+        if value is .Ref(_) { fail s.error("an indirect reference cannot be the entire PDF object body") }
+        let body = latech.core.pdf_input.form.Template.new()
+        body.value(value)
+        let encoding = Encoding.new(move body, mut budget)?
+        return PdfObject { value, stream: false, empty: false, encoding }
+    }
+    if !s.exact_keyword("stream") { fail s.error("unexpected data after PDF value") }
+    let .Dict(d) = value else { fail s.error("PDF stream requires a dictionary") }
+    let length = d.field("Length").integer() ?? -1
+    if length < 0 { fail s.error("PDF stream requires a direct nonnegative /Length") }
+    let range = latech.core.pdf_input.xref.stream_range(mut s, length.to_u64())?
+    if !s.at_end() { fail s.error("unexpected data after PDF stream") }
+    from_stream(d, bytes[range.start..range.end], length == 0, mut budget)?
+}
+
+priv fn from_stream(d: latech.core.pdf_input.syntax.Dictionary, bytes: [u8], empty: bool, mut budget: latech.core.pdf_input.Budget) -> PdfObject fails { latech.core.pdf_input.Error } {
+    budget.retain(bytes.len())?
+    let body = latech.core.pdf_input.form.Template.new()
+    body.value(.Dict(d.clone()))
+    body.bytes.push_str("\nstream\n")
+    body.bytes.push_bytes(bytes)
+    body.bytes.push_str("\nendstream")
+    body.bound += 18 + bytes.len()
+    let encoding = Encoding.new(move body, mut budget)?
+    PdfObject { value: .Dict(d.clone()), stream: true, empty, encoding }
+}
+
+pub fn PdfObject.stream(attributes: [u8], data: [u8]) -> PdfObject fails { latech.core.pdf_input.Error } {
+    let budget = latech.core.pdf_input.Budget.new()
+    PdfObject.stream_with_budget(attributes, data, 0, mut budget)?
+}
+
+pub fn PdfObject.stream_with_budget(attributes: [u8], data: [u8], level: i64, mut budget: latech.core.pdf_input.Budget) -> PdfObject fails { latech.core.pdf_input.Error } {
+    let s = budget.object_syntax(attributes)?
+    let d = s.attribute_entries(mut budget)?
+    if d.get("Length").is_some() { fail error("PDF stream /Length is generated automatically") }
+    budget.decoded(data.len())?
+    if level > 9 { fail error("invalid \\pdfcompresslevel $level. PDF stream compression supports levels 1 through 9") }
+    let compressed: Vec<u8> = []
+    if level > 0 {
+        if d.get("Filter").is_some() || d.get("DecodeParms").is_some() {
+            fail error("PDF stream compression conflicts with explicit /Filter or /DecodeParms")
+        }
+        compressed = std.compress.deflate.deflate_zlib_level(data, level.to_u8())
+        budget.retain(57)?
+        d.entries.push(latech.core.pdf_input.syntax.Entry { key: b"Filter", value: .Name(b"FlateDecode") })
+    }
+    let bytes = if level > 0 { compressed.view_of() } else { data }
+    budget.retain(46)?
+    d.entries.push(latech.core.pdf_input.syntax.Entry { key: b"Length", value: .Integer(bytes.len().to_i64()) })
+    d.entries.sort_by { a, b => std.bytes.cmp(a.key, b.key) }
+    from_stream(d, bytes, data.is_empty(), mut budget)?
+}
+
+pub fn PdfObject.is_stream(obj: PdfObject) -> bool { obj.stream }
+pub fn PdfObject.references(obj: PdfObject) -> [u32] { obj.encoding.references.view_of() }
+pub fn PdfObject.encode(obj: PdfObject, resolve: u32 -> Result<u32, latech.core.pdf_input.Error>) -> Vec<u8> fails { latech.core.pdf_input.Error } {
+    obj.encoding.encode(resolve)?
+}
+
+pub fn PdfObject.dictionary(obj: PdfObject, context: str) -> latech.core.pdf_input.syntax.Dictionary fails { latech.core.pdf_input.Error } {
+    if !obj.stream && obj.value is .Dict(d) { return d.clone() }
+    fail error("$context requires a dictionary")
+}
+
+pub fn PdfObject.check_metadata(obj: PdfObject) fails { latech.core.pdf_input.Error } {
+    if !obj.stream { fail error("must reference a stream") }
+    if !(obj.value is .Dict(d) && d.is_name("Type", "Metadata") && d.is_name("Subtype", "XML")) {
+        fail error("requires /Type /Metadata and /Subtype /XML")
+    }
+    if obj.empty { fail error("has no data") }
+}
+
+pub fn PdfObject.is_structure_element(obj: PdfObject) -> bool {
+    !obj.stream && obj.value is .Dict(d) && d.is_name("Type", "StructElem") &&
+        d.get("S") is .Some(.Name(_)) && d.get("P") is .Some(.Ref(_))
+}
+
+pub fn PdfObject.javascript(obj: PdfObject) fails { latech.core.pdf_input.Error } {
+    if !obj.stream && !(obj.value is .String(_)) { fail error("PDF JavaScript object requires a string or stream") }
+}
+
+pub fn PdfObject.version_requirement(obj: PdfObject) -> Option<(latech.core.pdf_version.PdfVersion, str)> {
+    if !obj.stream && obj.value is .Dict(d) {
+        if d.is_name("Type", "OCMD") && d.get("VE").is_some() { return .Some((.V1_6, "PDF optional content /VE")) }
+        if d.get("Fields").is_some() && d.get("XFA").is_some() { return .Some((.V1_5, "PDF AcroForm /XFA")) }
+    }
+    .None
+}
+
+pub fn PdfObject.minimum_version(obj: PdfObject) -> Option<latech.core.pdf_version.PdfVersion> {
+    if obj.version_requirement() is .Some(pair) { .Some(pair.0) } else { .None }
+}
+
+pub fn PdfObject.filespec_name(obj: PdfObject) -> Vec<u8> fails { latech.core.pdf_input.Error } {
+    let d = obj.dictionary("PDF FileSpec object")?
+    if d.get("Type").is_some() && !d.is_name("Type", "Filespec") { fail error("PDF FileSpec object /Type requires /Filespec") }
+    if d.get("F") is .Some(.String(name)) && !name.is_empty() { return name.clone() }
+    fail error("PDF FileSpec object requires a non-empty file string /F")
+}
+
+pub struct PdfEntries {
+    priv dictionary: latech.core.pdf_input.syntax.Dictionary
+    priv encoding: Encoding
+    priv origin: Option<latech.core.source.Origin>
+    priv ordered: bool
+}
+
+pub fn PdfEntries.parse(bytes: [u8]) -> PdfEntries fails { latech.core.pdf_input.Error } {
+    let budget = latech.core.pdf_input.Budget.new()
+    PdfEntries.parse_with_budget(bytes, mut budget, .None)?
+}
+
+pub fn PdfEntries.parse_with_budget(bytes: [u8], mut b: latech.core.pdf_input.Budget, origin: Option<latech.core.source.Origin>) -> PdfEntries fails { latech.core.pdf_input.Error } {
+    let s = b.object_syntax(bytes)?
+    let d = s.attribute_entries(mut b)?
+    PdfEntries.from_dictionary(d, origin, mut b)?
+}
+
+pub fn PdfEntries.from_dictionary(d: latech.core.pdf_input.syntax.Dictionary, origin: Option<latech.core.source.Origin>, mut b: latech.core.pdf_input.Budget) -> PdfEntries fails { latech.core.pdf_input.Error } {
+    let body = latech.core.pdf_input.form.Template.new()
+    for entry in d.entries { body.entry(entry.key, entry.value) }
+    let encoding = Encoding.new(move body, mut b)?
+    PdfEntries { dictionary: d.clone(), encoding, origin, ordered: false }
+}
+
+pub fn PdfEntries.from_ordered_entries(entries: [latech.core.pdf_input.syntax.Entry], origin: Option<latech.core.source.Origin>, mut b: latech.core.pdf_input.Budget) -> PdfEntries fails { latech.core.pdf_input.Error } {
+    let body = latech.core.pdf_input.form.Template.new()
+    let latest: Map<Vec<u8>, u64> = []
+    for i in 0..entries.len() {
+        body.entry(entries[i].key, entries[i].value)
+        latest.insert(entries[i].key.clone(), i)
+    }
+    let d = latech.core.pdf_input.syntax.Dictionary {}
+    latest.for_each { _key, i => d.entries.push(entries[i].clone()) }
+    d.entries.sort_by { a, b => std.bytes.cmp(a.key, b.key) }
+    let encoding = Encoding.new(move body, mut b)?
+    PdfEntries { dictionary: d, encoding, origin, ordered: true }
+}
+
+pub fn PdfEntries.origin(e: PdfEntries) -> Option<latech.core.source.Origin> { e.origin }
+pub fn PdfEntries.references(e: PdfEntries) -> [u32] { e.encoding.references.view_of() }
+pub fn PdfEntries.contains(e: PdfEntries, key: [u8]) -> bool { e.dictionary.get(key).is_some() }
+pub fn PdfEntries.encoded_size_bound(e: PdfEntries) -> u64 { e.encoding.body.bound }
+
+pub fn PdfEntries.keys(e: PdfEntries) -> Vec<Vec<u8>> {
+    let keys: Vec<Vec<u8>> = []
+    for entry in e.dictionary.entries { keys.push(entry.key.clone()) }
+    keys
+}
+
+pub fn PdfEntries.indirect_reference(e: PdfEntries, key: [u8]) -> Option<u32> {
+    if e.dictionary.get(key) is .Some(.Ref(r)) { .Some(r.number) } else { .None }
+}
+
+pub fn PdfEntries.same_fields(e: PdfEntries, other: PdfEntries) -> bool {
+    e.ordered == other.ordered && e.encoding.references == other.encoding.references &&
+        e.encoding.body.bytes.view_of().eq(other.encoding.body.bytes.view_of()) &&
+        e.encoding.body.marks == other.encoding.body.marks
+}
+
+pub fn PdfEntries.encode(e: PdfEntries, resolve: u32 -> Result<u32, latech.core.pdf_input.Error>) -> Vec<u8> fails { latech.core.pdf_input.Error } {
+    e.encoding.encode(resolve)?
+}

@@ -222,7 +222,7 @@ priv fn freeze(snapshot: u64, version: latech.core.pdf_version.PdfVersion, recor
 
 namespace latech.core.pdf_input.form
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Mark {
     pub at: u64
     pub reference: Option<latech.core.pdf_input.syntax.SourceRef>

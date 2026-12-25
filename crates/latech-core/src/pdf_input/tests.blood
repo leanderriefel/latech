@@ -397,3 +397,69 @@ test "PDF contents validated alone can still be joined without another decode ch
         assert b.checkpoint()[2] == 12
     }
 }
+
+test "archived latech-pdf fixture grouped.pdf imports as a form" {
+    let data: Vec<u8> = b"%PDF-1.4\n%\x00\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 80] /Resources << /ProcSet [/PDF /Text] /Font << /F1 5 0 R >> >> /Group << /Type /Group /S /Transparency /CS /DeviceRGB /I true >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 79 >>\nstream\n0.15 0.65 0.25 rg 10 10 100 70 re f\nBT /F1 12 Tf 15 60 Td (Grouped page) Tj ET\nendstream\nendobj\n5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000012 00000 n \n0000000061 00000 n \n0000000118 00000 n \n0000000331 00000 n \n0000000459 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n529\n%%EOF\n"
+    let budget = Budget.new()
+    let input = PdfInput.read(data, mut budget)?
+    let image = input.page(PageRequest { number: 1 }, mut budget)?
+    assert input.page_count() == 1 && image.version().as_str() == "1.4"
+    assert image.objects().len() == 3
+    let out = std.bytes.Bytes.new()
+    assert image.objects()[0].encode([30, 31, 32], mut out)? is .Stream(bytes) && bytes.len() == 79
+    assert out.to_str()?.contains("/Group 31 0 R")
+}
+
+test "archived latech-pdf fixture pageboxes.pdf imports as a form" {
+    let data: Vec<u8> = b"%PDF-1.4\n%\x00\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /CropBox [20 10 280 190] /BleedBox [10 5 290 195] /TrimBox [30 20 270 180] /ArtBox [40 30 260 170] /Resources << >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 137 >>\nstream\n1 0 0 rg 0 0 300 200 re f\n0 1 0 rg 10 5 280 190 re f\n0 0 1 rg 20 10 260 180 re f\n1 1 0 rg 30 20 240 160 re f\n0 0 0 rg 40 30 220 140 re f\nendstream\nendobj\nxref\n0 5\n0000000000 65535 f \n0000000012 00000 n \n0000000061 00000 n \n0000000118 00000 n \n0000000321 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n508\n%%EOF\n"
+    let budget = Budget.new()
+    let input = PdfInput.read(data, mut budget)?
+    let image = input.page(PageRequest { number: 1 }, mut budget)?
+    assert input.page_count() == 1 && image.version().as_str() == "1.4"
+    assert image.objects().len() == 1
+    let out = std.bytes.Bytes.new()
+    assert image.objects()[0].encode([30, 31, 32], mut out)? is .Stream(bytes) && bytes.len() == 137
+    assert out.to_str()?.contains("/BBox [20 10 280 190]")
+}
+
+test "archived latech-pdf fixture version17.pdf imports as a form" {
+    let data: Vec<u8> = b"%PDF-1.7\n%\x00\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 80] /Resources << /ProcSet [/PDF /Text] /Font << /F1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 78 >>\nstream\n0.15 0.35 0.75 rg 10 10 100 70 re f\nBT /F1 12 Tf 15 60 Td (Version 1.7) Tj ET\nendstream\nendobj\n5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000012 00000 n \n0000000061 00000 n \n0000000118 00000 n \n0000000265 00000 n \n0000000392 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n462\n%%EOF\n"
+    let budget = Budget.new()
+    let input = PdfInput.read(data, mut budget)?
+    let image = input.page(PageRequest { number: 1 }, mut budget)?
+    assert input.page_count() == 1 && image.version().as_str() == "1.7"
+    assert image.objects().len() == 2
+    let out = std.bytes.Bytes.new()
+    assert image.objects()[0].encode([30, 31, 32], mut out)? is .Stream(bytes) && bytes.len() == 78
+    assert out.to_str()?.contains("/F1 31 0 R")
+}
+
+test "PDF object relocation leaves stream and string payloads opaque" {
+    let source = "<</X 7 0 R /Label (7 0 R) /Length 5>>\nstream\n7 0 R\nendstream"
+    let obj = latech.core.pdf_input.objects.PdfObject.parse(source)?
+    assert obj.is_stream() && obj.references().len() == 1 && obj.references()[0] == 7
+    let encoded = obj.encode({ id => .Ok(id + 10) })?
+    assert encoded.view_of().eq("<< /Label <3720302052> /Length 5 /X 17 0 R >>\nstream\n7 0 R\nendstream")
+    assert (try obj.encode({ _id => .Ok(0) })) is .Err(e) && e.message == "invalid destination for PDF object 7"
+    assert (try latech.core.pdf_input.objects.PdfObject.parse("<</X 1 1 R>>")) is .Err(e) && e.message.contains("generation zero")
+    assert (try latech.core.pdf_input.objects.PdfObject.parse("1 0 R")) is .Err(e) && e.message.contains("entire PDF object body")
+    assert (try latech.core.pdf_input.objects.PdfObject.parse("<</Length 4>>stream\nabc\n\nz")).is_err()
+    assert (try latech.core.pdf_input.objects.PdfObject.stream("/Length 1", "abc")).is_err()
+    let b = Budget.new()
+    let xml = latech.core.pdf_input.objects.PdfObject.stream_with_budget("/Type/Metadata /Subtype/XML", "payload", 6, mut b)?
+    xml.check_metadata()?
+    assert latech.core.pdf_input.objects.PdfObject.parse(xml.encode({ id => .Ok(id) })?)?.is_stream()
+    assert (try latech.core.pdf_input.objects.PdfObject.stream_with_budget("/Filter/A", "payload", 6, mut b)).is_err()
+}
+
+test "PDF info preserves explicit strings, trapped state and version-specific defaults" {
+    let info = PdfInfo.new()
+    let b = Budget.new()
+    info.append("/Creator (Latech) /Title (A) /Trapped /Unknown", mut b)?
+    info.append("/Title <42>", mut b)?
+    assert info.strings().len() == 2 && info.strings()[1].1.view_of().eq("B") && info.trapped() == "Unknown"
+    assert info.defaults(.V1_7)[1].0 == "PTEX.Fullbanner"
+    assert info.defaults(.V2_0)[1].0 == "PTEX_Fullbanner"
+    assert (try info.append("/Title 42", mut b)) is .Err(e) && e.message == "/Title requires a PDF string"
+    assert (try info.append("/Trapped false", mut b)).is_err()
+}

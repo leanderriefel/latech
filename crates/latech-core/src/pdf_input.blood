@@ -30,6 +30,8 @@ pub struct Budget {
     priv expanded: u64 = 0
 }
 
+pub fn Budget.new() -> Budget { Budget {} }
+
 pub fn Budget.object_syntax(mut b: Budget, bytes: [u8]) -> latech.core.pdf_input.syntax.Syntax fails { Error } {
     if bytes.len() > MAX_JOB_STRUCTURE_BYTES - b.object_input {
         fail Error { message: "PDF object input byte budget exceeded" }
