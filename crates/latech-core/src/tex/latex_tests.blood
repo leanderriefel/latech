@@ -92,3 +92,31 @@ test "optional macro arguments retain catcodes and braces shield closing bracket
     e.enable_latex()?
     assert drain(mut e)? == "XY{]}Z"
 }
+
+test "the article frontend reads named dimensions and detects pending callback boundaries" {
+    let e = TexEngine.new(r"\documentclass[landscape,a4paper]{article}\afterassignment QX")
+    e.enable_latex()?
+    let token = loop {
+        let t = e.next()? ?? fail NotFound {}
+        if t.kind == .Character('X', .Letter) { break t }
+    }
+    assert e.named_measurement_width("paperheight") == .Some(210 * UNITY * 7227 / 2540)
+    assert e.named_measurement_width("paperwidth") == .Some(297 * UNITY * 7227 / 2540)
+    assert e.named_measurement_width("author").is_none()
+    let .Err(err) = try e.check_native_callback_boundary(token.origin, "paragraph entry") else { fail NotFound {} }
+    assert err.message.contains("paragraph entry")
+    assert err.notes.len() == 1 && e.source_map.source_slice(err.notes[0].span) == .Some("Q")
+}
+
+test "globaldefs makes frontend font changes survive a scope" {
+    let e = TexEngine.new(r"{\globaldefs=1 X}Y")
+    let font = latech.core.font.Font.bundled()?
+    e.configure_resident_font(font, 10 * UNITY)?
+    assert !e.globalize_frontend_font()
+    let _ = e.next()?
+    e.select_measurement_font(12 * UNITY, .None)?
+    assert (e.next()? ?? fail NotFound {}).kind == .Character('X', .Letter)
+    assert e.globalize_frontend_font()
+    let _ = e.next()?
+    assert e.selected_font_size() == 12 * UNITY
+}

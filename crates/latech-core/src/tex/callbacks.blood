@@ -1,0 +1,8 @@
+namespace latech.core.tex
+
+pub fn TexEngine.check_native_callback_boundary<P>(e: TexEngine<P>, origin: latech.core.source.Origin, helper: str) fails { latech.core.source.CompileError } {
+    let .Some(token) = e.after_assignment else { return }
+    let error = e.source_map.error(origin, "\\afterassignment timing through native helper $helper is not implemented")
+    error.notes.push(latech.core.source.TraceNote { span: token.origin.span, message: "pending afterassignment token captured here" })
+    fail error
+}

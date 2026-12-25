@@ -117,3 +117,26 @@ pub fn TexEngine.set_measurement_font_optional<P>(mut e: TexEngine<P>, em: i64, 
 pub fn TexEngine.set_measurement_font<P>(mut e: TexEngine<P>, em: i64, ex: i64) fails { latech.core.source.CompileError } {
     e.set_measurement_font_optional(em, .Some(ex))?
 }
+
+pub fn TexEngine.named_measurement_width<P>(e: TexEngine<P>, name: str) -> Option<i64> {
+    let id = e.names.lookup(name)?
+    let slot: Slot = match meaning(e, .Control(id)) {
+        .Register(key) if key is .Dimen(_) | .Skip(_) => key
+        .Primitive(.Page(.Hsize)) => .Dimen(HSIZE)
+        .Primitive(.Page(.Vsize)) => .Dimen(VSIZE)
+        .Primitive(.Page(.Maxdepth)) => .Dimen(MAX_DEPTH)
+        .Primitive(.Page(.Topskip)) => .Dimen(TOP_SKIP)
+        .Primitive(.Page(.Hoffset)) => .Dimen(H_OFFSET)
+        .Primitive(.Page(.Voffset)) => .Dimen(V_OFFSET)
+        .Primitive(.Dimension(.Boxmaxdepth)) => .Dimen(BOX_MAX_DEPTH)
+        _ => return .None
+    }
+    .Some(slot_value(e, slot))
+}
+
+pub fn TexEngine.globalize_frontend_font<P>(mut e: TexEngine<P>) -> bool {
+    if number(e.state, .GlobalDefs, 0) <= 0 { return false }
+    let id = e.selected_font_identity()
+    set_number(mut e.state, .Font, id.to_i64(), true)
+    true
+}
