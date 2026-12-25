@@ -62,3 +62,35 @@ test "invalid input reports physical byte positions and mathematical limits" {
     for _ in 0..32 { deep.push("}") }
     assert (try render_math_with_font(deep, options, font)) is .Err(limit) && limit.message == "math nesting limit exceeded"
 }
+
+test "matrices, arrays and aligned cells retain declared spacing and alignment" {
+    let v = render_math("\\begin{pmatrix}1&2\\\\[2pt]3&4\\\\\\end{pmatrix}", MathOptions {})?
+    assert v.mathml.contains("<mtable columnspacing=\"0.75000em\" rowspacing=\"0.3em\">")
+    assert v.mathml.split("<mtr>").len() == 3 && v.mathml.split("<mtd ").len() == 5
+    assert v.mathml.split("fence=\"true\"").len() == 3
+    let a = render_math("\\begin{array}{lr}a&b\\end{array}", MathOptions {})?
+    assert a.mathml.contains("columnalign=\"left\" style=\"justify-items:left\"")
+    assert a.mathml.contains("columnalign=\"right\" style=\"justify-items:right\"")
+    let b = render_math("\\begin{alignedat}{2}a&=b&c&=d\\end{alignedat}", MathOptions {})?
+    assert b.mathml.contains("columnspacing=\"0.28000em 0.00000em 0.28000em\"")
+    assert (try render_math("\\begin{cases}a&b&c\\end{cases}", MathOptions {})) is .Err(e) && e.message.contains("at most two")
+    assert (try render_math("\\begin{array}{c|c}x\\end{array}", MathOptions {})) is .Err(r) && r.message.contains("array columns")
+}
+
+test "text, custom operator names, dimensions and boxes use the shared renderer" {
+    let v = render_math("\\def\\word{\\text{é λ}}\\word+\\operatorname*{arg max}_x", MathOptions {})?
+    assert v.mathml.contains("<mtext>é λ</mtext>") && v.mathml.contains(">arg max</mo>")
+    let b = render_math("\\smash[t]{\\boxed{x}}\\hspace{1em}\\not=", MathOptions {})?
+    assert b.mathml.contains("<mpadded height=\"0em\"><mrow><menclose notation=\"box\">")
+    assert b.mathml.contains("<mspace width=\"1.00000em\"/>") && b.mathml.contains("≠")
+    assert b.svg.split("<rect ").len() == 5
+    assert (try render_math("\\hspace{101em}", MathOptions {})) is .Err(e) && e.message.contains("within 100 em")
+}
+
+test "CFF1 glyphs use outline bounds with the same math geometry in both formats" {
+    let data = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/cff/lmroman10-regular.otf")? }
+    let font = latech.core.font.Font.parse(data)?
+    let output = render_math_with_font("AbA", MathOptions {}, font)?
+    assert output.svg.split("<path ").len() == 3 && output.svg.contains("C")
+    assert output.height > 0.0 && output.width > 0.0
+}

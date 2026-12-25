@@ -28,7 +28,7 @@ priv fn delimiter_box(mut p: Parser, delim: Option<(u32, latech.core.source.Orig
     let em = p.context.style.em()
     let axis = p.axis * em
     let extent = ((height - axis).max(depth + axis) * 2.0 + em * 0.12).max(em)
-    let value = glyph(p, c, pair.1, class_of(c))?
+    let value = glyph(mut p, c, pair.1, class_of(c))?
     let old = (value.height + value.depth).max(0.1)
     stretch(mut value, 1.0, (extent / old).max(1.0), false)
     let y = axis - (value.height - value.depth) / 2.0

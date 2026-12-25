@@ -205,3 +205,240 @@ priv fn scripts(move base: MathBox, move upper: Option<MathBox>, move lower: Opt
     if has_lower { place(mut value, move l, lx, ly) }
     value
 }
+
+priv enum Columns { Matrix(u32), Array(Vec<u32>), Aligned, AlignedAt(u64), Cases, Single }
+
+priv struct Environment {
+    priv columns: Columns, priv style: MathStyle
+    priv left: Option<u32> = .None, priv right: Option<u32> = .None
+}
+
+priv fn environment_spec(mut p: Parser, name: str, at: latech.core.source.Origin) -> Environment fails { latech.core.source.CompileError } {
+    skip_spaces(mut p)
+    if (name is "aligned" | "alignedat" | "gathered" | "array" | "darray") && peek(p, '[') {
+        fail p.map.error(at, "optional math-environment vertical positioning is unsupported")
+    }
+    match name {
+        "aligned" => Environment { columns: .Aligned, style: .Display }
+        "alignedat" => {
+            let count = plain_argument(mut p, at)?.trim()
+            let n = std.num.parse_u64(count) ?? 0
+            if n == 0 || n > 64 || count.starts_with("+") {
+                fail p.map.error(at, "alignedat expects a column pair count from 1 to 64")
+            }
+            Environment { columns: .AlignedAt(2 * n), style: .Display }
+        }
+        "gathered" => Environment { columns: .Single, style: .Display }
+        "substack" => Environment { columns: .Single, style: .Script }
+        "cases" | "dcases" | "rcases" | "drcases" => {
+            let right = name.ends_with("rcases")
+            Environment { columns: .Cases, style: if name.starts_with("d") { .Display } else { .Text },
+                left: if right { .None } else { .Some('{') }, right: if right { .Some('}') } else { .None } }
+        }
+        "array" | "darray" => {
+            let spec = plain_argument(mut p, at)?
+            let cols: Vec<u32> = []
+            for c in spec.chars() {
+                if std.text.is_whitespace(c) { continue }
+                if !(c is 'l' | 'c' | 'r') {
+                    fail p.map.error(at, "native math array columns support l, c and r; rules, inserts and paragraph columns are unsupported")
+                }
+                cols.push(match c { 'l' => 'l', 'r' => 'r', _ => 'c' })
+                if cols.len() > 128 { fail p.map.error(at, "math array column limit exceeded") }
+            }
+            if cols.is_empty() { fail p.map.error(at, "math array requires at least one column") }
+            Environment { columns: .Array(cols), style: if name == "darray" { .Display } else { .Text } }
+        }
+        _ => {
+            let unsupported = "unsupported mathematical environment \"$name\""
+            let matrix = name.strip_suffix("*") ?? name.clone()
+            let stem = matrix.strip_suffix("matrix") ?? fail p.map.error(at, unsupported)
+            let prefix = stem.strip_suffix("small") ?? stem.clone()
+            let fences: (Option<u32>, Option<u32>) = match prefix {
+                "" => (.None, .None)
+                "p" => (.Some('('), .Some(')'))
+                "b" => (.Some('['), .Some(']'))
+                "B" => (.Some('{'), .Some('}'))
+                "v" => (.Some('|'), .Some('|'))
+                "V" => (.Some(0x2016), .Some(0x2016))
+                _ => fail p.map.error(at, unsupported)
+            }
+            let align: u32 = 'c'
+            if name.ends_with("*") && peek(p, '[') {
+                p.cursor += 1
+                skip_spaces(mut p)
+                let .Some(t) = take_token(mut p) else { fail p.map.error(at, "missing matrix alignment") }
+                let invalid = "matrix alignment requires [l], [c] or [r]"
+                let .Character(c, .Letter | .Other) = t.kind else { fail p.map.error(t.origin, invalid) }
+                align = c
+                skip_spaces(mut p)
+                if !(c is 'l' | 'c' | 'r') || !peek(p, ']') { fail p.map.error(t.origin, invalid) }
+                p.cursor += 1
+            }
+            Environment { columns: .Matrix(align), left: fences.0, right: fences.1,
+                style: if stem.ends_with("small") { .Script } else { .Text } }
+        }
+    }
+}
+
+priv fn row_gap(mut p: Parser, at: latech.core.source.Origin) -> f32 fails { latech.core.source.CompileError } {
+    skip_spaces(mut p)
+    if peek(p, '*') { fail p.map.error(at, "starred mathematical row breaks are unsupported") }
+    if !peek(p, '[') { return 0.0 }
+    p.cursor += 1
+    let text = ""
+    while take_token(mut p) is .Some(t) {
+        match t.kind {
+            .Character(']', .Other) => {
+                let gap = dimension(p, text, at)?
+                if gap < 0.0 { fail p.map.error(at, "negative mathematical row spacing is unsupported") }
+                return gap
+            }
+            .Character(c, .Letter | .Other) => text.push_scalar(c)
+            .Space => text.push(" ")
+            _ => fail p.map.error(t.origin, "invalid mathematical row spacing")
+        }
+        if text.len() > 64 { fail p.map.error(at, "mathematical row spacing length limit exceeded") }
+    }
+    fail p.map.error(at, "unclosed mathematical row spacing")
+}
+
+priv fn column_gap(spec: Environment, index: u64) -> f32 {
+    match spec.columns {
+        .Aligned | .AlignedAt(_) if index % 2 == 1 => 0.28
+        .Aligned => 1.5
+        .AlignedAt(_) => 0.0
+        .Array(_) => 1.0
+        _ => if spec.style == .Script { 0.3 } else { 0.75 }
+    }
+}
+
+priv fn alignment(columns: Columns, index: u64) -> u32 {
+    match columns {
+        .Matrix(c) => c
+        .Array(cols) => cols[index]
+        .Aligned | .AlignedAt(_) => if index % 2 == 0 { 'r' } else { 'l' }
+        .Cases => 'l'
+        .Single => 'c'
+    }
+}
+
+priv struct Row { priv cells: Vec<MathBox> = [], priv gap: f32 = 0.0, priv offset: f32 = 0.0 }
+
+priv fn environment(mut p: Parser, name: str, at: latech.core.source.Origin, substack: bool) -> MathBox fails { latech.core.source.CompileError } {
+    let outer = p.context.style
+    let spec = environment_spec(mut p, name, at)?
+    p.context.style = spec.style
+    let rows: Vec<Row> = []
+    let row = Row {}
+    let count: u64 = 0
+    let columns: u64 = if spec.columns is .Array(cols) { cols.len() } else { 1 }
+    let unclosed = "unclosed mathematical environment"
+    loop {
+        skip_spaces(mut p)
+        let .Some(start) = current(p) else { fail p.map.error(at, unclosed) }
+        let stop: Stop = if substack { .Substack(at) } else { .Cell(at) }
+        row.cells.push(sequence(mut p, stop)?)
+        count += 1
+        let n = row.cells.len()
+        if count > 4096 || n > 128 || rows.len() >= 256 { fail p.map.error(at, "mathematical table size limit exceeded") }
+        columns = std.num.max(columns, n)
+        let .Some(t) = take_token(mut p) else { fail p.map.error(at, unclosed) }
+        if t.kind is .Character(_, .AlignmentTab) {
+            match spec.columns {
+                .Single => fail p.map.error(t.origin, "this math environment has one column")
+                .Array(cols) if n == cols.len() => fail p.map.error(t.origin, "math array row has more cells than declared columns")
+                .AlignedAt(limit) if n == limit => fail p.map.error(t.origin, "alignedat row exceeds its declared column pair count")
+                .Cases if n == 2 => fail p.map.error(t.origin, "cases supports at most two columns")
+                _ => {}
+            }
+            continue
+        }
+        let command = latech.core.math.commands.find(name_of(p, t))
+        if (substack && (t.kind is .Character(_, .EndGroup))) || (!substack && (command is .EnvironmentEnd)) {
+            if !substack {
+                let close = plain_argument(mut p, t.origin)?
+                if close != name {
+                    fail p.map.error(t.origin, "mismatched mathematical environment: expected \"$name\", got \"$close\"")
+                }
+            }
+            if !(n == 1 && row.cells[0].sources.is_empty() && !rows.is_empty() && start.origin == t.origin) {
+                rows.push(row)
+            }
+            break
+        }
+        if !(command is .RowEnd) { fail p.map.error(t.origin, "expected a mathematical row or cell separator") }
+        row.gap = row_gap(mut p, t.origin)?
+        rows.push(row)
+        row = Row {}
+    }
+    let value = table_layout(move rows, columns, spec, outer, p.axis)
+    if spec.left.is_some() || spec.right.is_some() {
+        let left: Option<(u32, latech.core.source.Origin)> = if spec.left is .Some(c) { .Some((c, at)) } else { .None }
+        let right: Option<(u32, latech.core.source.Origin)> = if spec.right is .Some(c) { .Some((c, at)) } else { .None }
+        return fenced(mut p, move value, left, right)?
+    }
+    value
+}
+
+priv fn table_layout(move input: Vec<Row>, columns: u64, spec: Environment, outer: MathStyle, axis: f32) -> MathBox {
+    let rows = input
+    let em = spec.style.em()
+    let compact = spec.style == .Script
+    let array = spec.columns is .Array(_)
+    let widths = Vec.filled<f32>(columns, 0.0)
+    let top: f32 = 0.0
+    let n = rows.len()
+    for i in 0..n {
+        let h = em * (if compact { 0.55 } else { 0.72 })
+        let d = em * 0.2
+        for j in 0..rows[i].cells.len() {
+            let cell = rows[i].cells[j]
+            widths[j] = widths[j].max(cell.width)
+            h = h.max(cell.height)
+            d = d.max(cell.depth)
+        }
+        rows[i].offset = top + h
+        top += h + d
+        if i + 1 < n { top += em * (if compact { 0.12 } else { 0.3 }) + rows[i].gap }
+    }
+    let pad: f32 = if array { em * 0.5 } else { 0.0 }
+    let width = pad
+    let positions: Vec<f32> = []
+    for j in 0..columns {
+        if j != 0 { width += em * column_gap(spec, j) }
+        positions.push(width)
+        width += widths[j]
+    }
+    width += pad
+    let baseline = top / 2.0 + axis * em
+    let aligned = spec.columns is .Aligned | .AlignedAt(_)
+    let first = column_gap(spec, 1)
+    let gap = latech.core.math.text.decimal(if aligned { first } else { em * first })
+    let markup = "<mtable columnspacing=\"${gap}em"
+    if aligned {
+        for j in 2..columns { markup.push(" ${latech.core.math.text.decimal(column_gap(spec, j))}em") }
+    }
+    markup.push(if compact { "\" rowspacing=\"0.12em\">" } else { "\" rowspacing=\"0.3em\">" })
+    let value = MathBox { width, height: baseline, depth: (top - baseline).max(0.0) }
+    for row in move rows {
+        markup.push("<mtr>")
+        let j: u64 = 0
+        let y = baseline - row.offset
+        for cell in move row.cells {
+            let rest = widths[j] - cell.width
+            let align = alignment(spec.columns, j)
+            let label = match align { 'r' => "right", 'l' => "left", _ => "center" }
+            let dx: f32 = match align { 'r' => rest, 'l' => 0.0, _ => rest / 2.0 }
+            markup.push("<mtd columnalign=\"$label\" style=\"justify-items:$label\">${cell.markup}</mtd>")
+            place(mut value, move cell, positions[j] + dx, y)
+            j += 1
+        }
+        markup.push("</mtr>")
+    }
+    markup.push("</mtable>")
+    value.markup = if spec.style != outer || compact || array || (spec.columns is .Cases) {
+        latech.core.math.markup.styled(spec.style, markup)
+    } else { markup }
+    value
+}

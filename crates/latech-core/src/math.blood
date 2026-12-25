@@ -132,6 +132,7 @@ priv struct Parser {
     priv tokens: [latech.core.tex.TexToken], priv map: view latech.core.source.SourceMap, priv font: view latech.core.font.Font
     priv math: Option<latech.core.font_math.MathTable>, priv axis: f32, priv context: Context
     priv cursor: u64 = 0, priv depth: u64 = 0, priv remaining: u64 = MAX_STRETCH_PARTS
+    priv cff_points: u64 = 0, priv cff_bounds: Map<u16, [f32; 4]> = []
     priv groups: Vec<Group> = [], priv discard: bool = false
 }
 
@@ -216,11 +217,26 @@ pub fn glyph_bounds(font: latech.core.font.Font, id: u16) -> Option<[f32; 4]> {
     .Some(b)
 }
 
-priv fn bounds(p: Parser, id: u16, origin: latech.core.source.Origin) -> [f32; 4] fails { latech.core.source.CompileError } {
+priv fn bounds(mut p: Parser, id: u16, origin: latech.core.source.Origin) -> [f32; 4] fails { latech.core.source.CompileError } {
+    if p.font.outline_format() == .Cff1 {
+        if p.cff_bounds.lookup(id) is .Some(b) { return b }
+        let outline = p.font.outline(id) catch {
+            e => fail p.map.error(origin, "CFF mathematical glyph outline: ${e.message}")
+        }
+        p.cff_points += outline.point_count()
+        if p.cff_points > 2 * 1024 * 1024 { fail p.map.error(origin, "math CFF bounds outline point limit exceeded") }
+        let b: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        if !outline.is_empty() {
+            b = outline.ink_bounds() ?? fail p.map.error(origin, "invalid CFF mathematical glyph bounds")
+            for v in mut b { v /= p.font.units_per_em().to_f32() }
+        }
+        p.cff_bounds.insert(id, b)
+        return b
+    }
     glyph_bounds(p.font, id) ?? fail p.map.error(origin, "invalid TrueType mathematical glyph bounds")
 }
 
-priv fn display_glyph(p: Parser, glyph: latech.core.font.Glyph, at: latech.core.source.Origin) -> latech.core.font.Glyph fails { latech.core.source.CompileError } {
+priv fn display_glyph(mut p: Parser, glyph: latech.core.font.Glyph, at: latech.core.source.Origin) -> latech.core.font.Glyph fails { latech.core.source.CompileError } {
     let .Some(math) = p.math else { return glyph }
     let .Some(construction) = math.variants().construction(glyph.id, .Vertical) else { return glyph }
     let minimum = math.constants().display_operator_min_height()
@@ -235,7 +251,7 @@ priv fn display_glyph(p: Parser, glyph: latech.core.font.Glyph, at: latech.core.
     }
     if best.glyph_id == glyph.id { return glyph }
     let extent = if base is .Some(n) { n.to_f32() } else {
-        let b = bounds(p, glyph.id, at)?
+        let b = bounds(mut p, glyph.id, at)?
         (b[3] - b[1]) * p.font.units_per_em().to_f32()
     }
     if extent >= std.num.min(minimum, best.advance).to_f32() { return glyph }
@@ -258,7 +274,7 @@ priv fn rule(p: Parser, mut value: MathBox, x: f32, y: f32, width: f32, height: 
     if !p.discard { value.rules.push(MathRule { x, y, width, height, color: p.context.color }) }
 }
 
-priv fn glyph(p: Parser, raw: u32, at: latech.core.source.Origin, class: Class) -> MathBox fails { latech.core.source.CompileError } {
+priv fn glyph(mut p: Parser, raw: u32, at: latech.core.source.Origin, class: Class) -> MathBox fails { latech.core.source.CompileError } {
     if p.discard { return MathBox {} }
     if raw < 32 || (raw >= 127 && raw <= 159) || (raw >= 0x300 && raw <= 0x36f) ||
         (raw >= 0x590 && raw <= 0x8ff) || std.text.Char.check(raw).is_none() {
@@ -275,8 +291,8 @@ priv fn glyph(p: Parser, raw: u32, at: latech.core.source.Origin, class: Class) 
         let prefix = if variant == .Normal { "" } else { "${variant.name()} " }
         fail p.map.error(at, "font has no ${prefix}mathematical glyph ${codepoint(c)}")
     }
-    let selected = if class == .Op && p.context.style == .Display { display_glyph(p, base, at)? } else { base }
-    let b = bounds(p, selected.id, at)?
+    let selected = if class == .Op && p.context.style == .Display { display_glyph(mut p, base, at)? } else { base }
+    let b = bounds(mut p, selected.id, at)?
     let em = p.context.style.em()
     let italic = match variant {
         .Italic | .BoldItalic => alphabetic
@@ -299,9 +315,9 @@ priv fn glyph(p: Parser, raw: u32, at: latech.core.source.Origin, class: Class) 
     value
 }
 
-priv fn symbol(p: Parser, raw: u32, at: latech.core.source.Origin, class: Class) -> Atom fails { latech.core.source.CompileError } {
+priv fn symbol(mut p: Parser, raw: u32, at: latech.core.source.Origin, class: Class) -> Atom fails { latech.core.source.CompileError } {
     let c = if raw == '-' { 0x2212 } else { raw }
-    let value = glyph(p, c, at, class)?
+    let value = glyph(mut p, c, at, class)?
     if class != .Op { return Atom { value, class } }
     let integral = c >= 0x222b && c <= 0x2230
     if p.context.style == .Display && p.math.is_none() {
@@ -309,7 +325,7 @@ priv fn symbol(p: Parser, raw: u32, at: latech.core.source.Origin, class: Class)
         stretch(mut value, scale, scale, true)
     }
     let center = if p.math.is_some() && value.pieces.len() == 1 {
-        let b = bounds(p, value.pieces[0].glyph_id, at)?
+        let b = bounds(mut p, value.pieces[0].glyph_id, at)?
         (b[3] + b[1]) * value.pieces[0].size / 2.0
     } else { (value.height - value.depth) / 2.0 }
     let shift = p.axis * p.context.style.em() - center
@@ -332,10 +348,10 @@ priv fn operator_atom(move value: MathBox, text: str, limits: bool) -> Atom {
     Atom { value: body, class: .Op, limits: if limits { .Display } else { .Never } }
 }
 
-priv fn operator(p: Parser, name: str, at: latech.core.source.Origin, limits: bool) -> Atom fails { latech.core.source.CompileError } {
+priv fn operator(mut p: Parser, name: str, at: latech.core.source.Origin, limits: bool) -> Atom fails { latech.core.source.CompileError } {
     let value = MathBox {}
     for c in name.chars() {
-        let item = if c == ' ' { space(p, p.context.style.em() / 6.0, at) } else { glyph(p, c, at, .Op)? }
+        let item = if c == ' ' { space(p, p.context.style.em() / 6.0, at) } else { glyph(mut p, c, at, .Op)? }
         if !item.pieces.is_empty() { item.pieces[0].italic = false }
         append(mut value, move item)
     }
@@ -375,7 +391,7 @@ priv fn adjacent(mut p: Parser, floor: u64) -> Option<latech.core.tex.TexToken> 
 }
 
 priv fn number(mut p: Parser, head: u32, at: latech.core.source.Origin, floor: u64) -> Atom fails { latech.core.source.CompileError } {
-    let value = glyph(p, head, at, .Ord)?
+    let value = glyph(mut p, head, at, .Ord)?
     let text = std.text.from_scalar(head)
     let dot = head == '.'
     while adjacent(mut p, floor)? is .Some(t) {
@@ -383,7 +399,7 @@ priv fn number(mut p: Parser, head: u32, at: latech.core.source.Origin, floor: u
         if !digit(c) && (dot || c != '.') { break }
         if c == '.' { dot = true }
         p.cursor += 1
-        let part = glyph(p, c, t.origin, .Ord)?
+        let part = glyph(mut p, c, t.origin, .Ord)?
         append(mut value, move part)
         text.push_scalar(c)
     }
@@ -425,7 +441,7 @@ priv fn atom(mut p: Parser, floor: Option<u64>) -> Atom fails { latech.core.sour
         .Character(c, .Letter | .Other) => {
             if floor is .Some(start) && (digit(c) || (c == '.' && decimal_tail(p))) {
                 number(mut p, c, t.origin, start)?
-            } else { symbol(p, c, t.origin, class_of(c))? }
+            } else { symbol(mut p, c, t.origin, class_of(c))? }
         }
         .Control(_) => {
             let name = name_of(p, t)
@@ -484,7 +500,7 @@ priv fn scripted(mut p: Parser, t: latech.core.tex.TexToken, floor: u64, initial
             while adjacent(mut p, floor)? is .Some(prime) {
                 if !peek(p, '\'') { break }
                 p.cursor += 1
-                let item = glyph(p, 0x2032, prime.origin, .Ord)?
+                let item = glyph(mut p, 0x2032, prime.origin, .Ord)?
                 primes.markup.push(item.markup)
                 append(mut primes, move item)
             }
@@ -697,7 +713,7 @@ priv fn radical(mut p: Parser, at: latech.core.source.Origin) -> Atom fails { la
     let style = p.context.style
     let body = argument(mut p, style)?
     let em = style.em()
-    let root = glyph(p, 0x221a, at, .Ord)?
+    let root = glyph(mut p, 0x221a, at, .Ord)?
     if !root.pieces.is_empty() { root.pieces[0].italic = false }
     let bar = body.height + em * 0.09
     let bottom = -body.depth - em * 0.03
@@ -726,12 +742,12 @@ priv fn command(mut p: Parser, name: str, at: latech.core.source.Origin) -> Atom
     let style = p.context.style
     match latech.core.math.commands.find(name) {
         .Symbol(c, class) => {
-            let item = symbol(p, c, at, class)?
+            let item = symbol(mut p, c, at, class)?
             if name == "intop" { item.limits = .Display }
             if name == "smallint" && style == .Display { stretch(mut item.value, 1.0 / 1.65, 1.0 / 1.65, true) }
             return item
         }
-        .Operator(text, limits) => return operator(p, text, at, limits)?
+        .Operator(text, limits) => return operator(mut p, text, at, limits)?
         _ => {}
     }
     match name {
@@ -742,6 +758,41 @@ priv fn command(mut p: Parser, name: str, at: latech.core.source.Origin) -> Atom
         "big" | "Big" | "bigg" | "Bigg" | "bigl" | "Bigl" | "biggl" | "Biggl" |
         "bigr" | "Bigr" | "biggr" | "Biggr" | "bigm" | "Bigm" | "biggm" | "Biggm" => big_delimiter(mut p, name, at)?
         "right" | "middle" => fail p.map.error(at, "\\$name delimiter has no matching left")
+        "text" | "mbox" => Atom { value: text_argument(mut p, at)? }
+        "operatorname" => {
+            skip_spaces(mut p)
+            let starred = peek(p, '*')
+            if starred { p.cursor += 1 }
+            let value = text_argument(mut p, at)?
+            let text = escape_xml(value.text.replace(" ", " "))
+            operator_atom(move value, text, starred)
+        }
+        "smash" => smash(mut p, at)?
+        "boxed" => boxed(mut p, .Display)?
+        "fbox" => boxed(mut p, style)?
+        "not" => negated(mut p, at)?
+        "hspace" | "kern" | "mkern" | "mskip" => {
+            let text = if name == "hspace" { plain_argument(mut p, at)? } else { dimension_tokens(mut p, at)? }
+            let width = dimension(p, text, at)?
+            skip_spaces(mut p)
+            if name == "mskip" && (word_ahead(p, "plus") || word_ahead(p, "minus")) {
+                fail p.map.error(at, "stretchable mathematical glue is unsupported")
+            }
+            Atom { value: space(p, width, at), class: .Space }
+        }
+        "begin" => {
+            let environment_name = plain_argument(mut p, at)?
+            Atom { value: environment(mut p, environment_name, at, false)?, class: .Inner }
+        }
+        "substack" => {
+            skip_spaces(mut p)
+            let .Some(open) = take_token(mut p) else { fail p.map.error(at, "missing substack argument") }
+            if !(open.kind is .Character(_, .BeginGroup)) {
+                fail p.map.error(open.origin, "substack requires a braced argument")
+            }
+            p.context.style = .Script
+            Atom { value: environment(mut p, "substack", at, true)? }
+        }
         "textcolor" => {
             let paint = color_argument(mut p, at)?
             p.context.color = .Some(paint)
@@ -805,4 +856,20 @@ priv fn command(mut p: Parser, name: str, at: latech.core.source.Origin) -> Atom
         "limits" | "nolimits" | "displaylimits" => fail p.map.error(at, "math limits modifier requires an operator")
         _ => fail p.map.error(at, "unsupported mathematical command \\$name")
     }
+}
+
+priv fn negated(mut p: Parser, at: latech.core.source.Origin) -> Atom fails { latech.core.source.CompileError } {
+    skip_spaces(mut p)
+    let .Some(t) = take_token(mut p) else { fail p.map.error(at, "missing negated relation") }
+    let raw: u32 = if t.kind is .Character(c, .Other) { c }
+        else if latech.core.math.commands.find(name_of(p, t)) is .Symbol(c, _) { c } else { 0 }
+    let c: u32 = match raw {
+        '=' => 0x2260, '<' => 0x226e, '>' => 0x226f, 0x2264 => 0x2270, 0x2265 => 0x2271
+        0x2208 => 0x2209, 0x220b => 0x220c, 0x2282 => 0x2284, 0x2283 => 0x2285
+        0x2286 => 0x2288, 0x2287 => 0x2289, 0x2223 => 0x2224, 0x2225 => 0x2226
+        0x2261 => 0x2262, 0x223c => 0x2241, 0x2248 => 0x2249, 0x2245 => 0x2247
+        0x2192 => 0x219b, 0x2190 => 0x219a
+        _ => fail p.map.error(at, "this negated relation has no supported precomposed glyph")
+    }
+    symbol(mut p, c, at, .Rel)?
 }

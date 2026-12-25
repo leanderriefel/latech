@@ -13,3 +13,155 @@ pub fn push_xml_char(mut output: str, c: u32) {
         _ => output.push_char(std.text.Char(c))
     }
 }
+
+namespace latech.core.math
+
+priv fn text_argument(mut p: Parser, at: latech.core.source.Origin) -> MathBox fails { latech.core.source.CompileError } {
+    p.context.variant = if p.context.variant is .Bold | .BoldItalic { .Bold } else { .Roman }
+    skip_spaces(mut p)
+    let .Some(open) = take_token(mut p) else { fail p.map.error(at, "missing mathematical text argument") }
+    if !(open.kind is .Character(_, .BeginGroup)) { fail p.map.error(open.origin, "math text requires a braced argument") }
+    let depth: u64 = 1
+    let value = MathBox {}
+    while take_token(mut p) is .Some(t) {
+        let c: u32 = match t.kind {
+            .Character(_, .BeginGroup) => {
+                depth += 1
+                if depth > MAX_MATH_NESTING { fail p.map.error(t.origin, "math text nesting limit exceeded") }
+                continue
+            }
+            .Character(_, .EndGroup) => {
+                depth -= 1
+                if depth == 0 {
+                    let text = escape_xml(value.text.replace(" ", " "))
+                    value.markup = "<mtext>$text</mtext>"
+                    return value
+                }
+                continue
+            }
+            .Space => 0xa0
+            .Character(v, .Letter | .Other) => v
+            .Control(_) => {
+                let name = name_of(p, t)
+                match name {
+                    "%" | "$$" | "#" | "&" | "_" | "{" | "}" => name.byte(0).to_u32()
+                    " " => 0xa0
+                    "textbackslash" => '\\'
+                    "begingroup" | "endgroup" => continue
+                    _ => fail p.map.error(t.origin, "unsupported command in mathematical text")
+                }
+            }
+            _ => fail p.map.error(t.origin, "unsupported token in mathematical text")
+        }
+        let item = glyph(mut p, c, t.origin, .Ord)?
+        if !item.pieces.is_empty() { item.pieces[0].italic = false }
+        append(mut value, move item)
+    }
+    fail p.map.error(at, "unclosed mathematical text argument")
+}
+
+priv fn plain_argument(mut p: Parser, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    skip_spaces(mut p)
+    let .Some(open) = take_token(mut p) else { fail p.map.error(at, "missing braced mathematical argument") }
+    if !(open.kind is .Character(_, .BeginGroup)) { fail p.map.error(open.origin, "expected braced mathematical argument") }
+    let value = ""
+    while take_token(mut p) is .Some(t) {
+        match t.kind {
+            .Character(_, .EndGroup) => return value
+            .Character(c, .Letter | .Other) => value.push_scalar(c)
+            .Space => value.push(" ")
+            _ => fail p.map.error(t.origin, "this mathematical argument must contain plain characters")
+        }
+        if value.len() > 1024 { fail p.map.error(at, "mathematical argument length limit exceeded") }
+    }
+    fail p.map.error(at, "unclosed braced mathematical argument")
+}
+
+priv fn dimension_tokens(mut p: Parser, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    skip_spaces(mut p)
+    let value = ""
+    let letters: u64 = 0
+    while current(p) is .Some(t) {
+        let .Character(c, .Letter | .Other) = t.kind else { break }
+        if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') { letters += 1 }
+        else if (!(c is '+' | '-' | '.') && !digit(c)) || letters != 0 { break }
+        value.push_scalar(c)
+        p.cursor += 1
+        if letters == 2 { return value }
+        if value.len() > 64 { fail p.map.error(at, "mathematical dimension length limit exceeded") }
+    }
+    value
+}
+
+priv fn word_ahead(p: Parser, word: str) -> bool {
+    if p.cursor + word.len() > p.tokens.len() { return false }
+    for i in 0..word.len() {
+        if p.tokens[p.cursor + i].kind != .Character(word.byte(i).to_u32(), .Letter) { return false }
+    }
+    true
+}
+
+priv fn dimension(p: Parser, text: str, at: latech.core.source.Origin) -> f32 fails { latech.core.source.CompileError } {
+    let dim = text.trim()
+    if dim.len() < 3 { fail p.map.error(at, "math dimensions require em, ex, mu, or pt units") }
+    let split = dim.len() - 2
+    if !dim.is_char_boundary(split) { fail p.map.error(at, "invalid mathematical dimension") }
+    let amount = std.num.parse_f32(dim[..split].trim()) ?? fail p.map.error(at, "invalid mathematical dimension")
+    let unit: f32 = match dim[split..] {
+        "em" => 1.0, "ex" => 0.45, "mu" => 1.0 / 18.0, "pt" => 0.1
+        _ => fail p.map.error(at, "unsupported mathematical dimension unit")
+    }
+    let width = amount * unit * p.context.style.em()
+    if !(width.abs() <= 100.0) { fail p.map.error(at, "math dimension must be finite and within 100 em") }
+    width
+}
+
+priv fn smash(mut p: Parser, at: latech.core.source.Origin) -> Atom fails { latech.core.source.CompileError } {
+    skip_spaces(mut p)
+    let top = !peek(p, '[')
+    let bottom = top
+    if !top {
+        p.cursor += 1
+        loop {
+            let .Some(t) = take_token(mut p) else { fail p.map.error(at, "unclosed smash option") }
+            match t.kind {
+                .Character(']', .Other) => break
+                .Character('t', .Letter | .Other) => top = true
+                .Character('b', .Letter | .Other) => bottom = true
+                .Space => {}
+                _ => fail p.map.error(t.origin, "smash option supports only t and b")
+            }
+        }
+    }
+    let style = p.context.style
+    let value = argument(mut p, style)?
+    let attr = ""
+    if top {
+        value.height = 0.0
+        attr.push(" height=\"0em\"")
+    }
+    if bottom {
+        value.depth = 0.0
+        attr.push(" depth=\"0em\"")
+    }
+    value.markup = "<mpadded$attr>${value.markup}</mpadded>"
+    Atom { value }
+}
+
+priv fn boxed(mut p: Parser, style: MathStyle) -> Atom fails { latech.core.source.CompileError } {
+    let body = argument(mut p, style)?
+    if style != p.context.style { body.markup = latech.core.math.markup.styled(style, body.markup) }
+    let em = p.context.style.em()
+    let pad = em * 0.18
+    let width = body.width + pad * 2.0
+    let height = body.height + pad
+    let depth = body.depth + pad
+    let value = MathBox { width, height, depth, markup: "<menclose notation=\"box\">${body.markup}</menclose>" }
+    place(mut value, move body, pad, 0.0)
+    let t = em * 0.035
+    rule(p, mut value, 0.0, height - t, width, t)
+    rule(p, mut value, 0.0, -depth, width, t)
+    rule(p, mut value, 0.0, -depth, t, height + depth)
+    rule(p, mut value, width - t, -depth, t, height + depth)
+    Atom { value }
+}
