@@ -1,0 +1,4 @@
+Package {
+    name: "latech-host"
+    version: "0.1.0"
+}

@@ -1,0 +1,4 @@
+Package {
+    name: "latech-scripts"
+    version: "0.1.0"
+}

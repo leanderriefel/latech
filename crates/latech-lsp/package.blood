@@ -1,0 +1,4 @@
+Package {
+    name: "latech-lsp"
+    version: "0.1.0"
+}

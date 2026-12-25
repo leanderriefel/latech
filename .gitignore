@@ -3,3 +3,5 @@
 *.pdf
 !/docs/showcase/*/*.pdf
 __pycache__/
+
+.blood/

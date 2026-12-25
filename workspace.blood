@@ -1,0 +1,18 @@
+Workspace {
+    members: [
+        "crates/latech-json",
+        "crates/latech-lsp-wire",
+        "crates/latech-core",
+        "crates/latech-pdf",
+        "crates/latech-host",
+        "crates/latech-cli",
+        "crates/latech-lsp",
+        "crates/latech-wasm",
+        "crates/latech-alloc-observer",
+        "packages/latech-fast-math",
+        "packages/latech-math",
+        "packages/latech-workbench",
+        "scripts",
+    ]
+    toolchain: "0.0.23"
+}
