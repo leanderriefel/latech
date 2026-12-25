@@ -1,0 +1,85 @@
+namespace latech.core.pdf_input.annotations
+
+pub enum PdfAnnotationAction { Direct(latech.core.pdf_input.links.PdfAction), Object(u32) }
+
+pub struct PdfAnnotationAdditionalAction {
+    pub event: Vec<u8>
+    pub action: PdfAnnotationAction
+}
+
+pub struct PdfAnnotation {
+    pub source_id: u32
+    pub subtype: Vec<u8>
+    pub entries: latech.core.pdf_input.objects.PdfEntries
+    pub action: Option<PdfAnnotationAction>
+    pub actions: Vec<PdfAnnotationAction>
+    pub additional_actions: Vec<PdfAnnotationAdditionalAction>
+    pub additional_action_groups: Vec<Vec<PdfAnnotationAdditionalAction>>
+}
+
+priv fn error(message: str) -> latech.core.pdf_input.Error { latech.core.pdf_input.Error { message: message.clone() } }
+
+priv fn binding(v: latech.core.pdf_input.syntax.Value, context: str) -> PdfAnnotationAction fails { latech.core.pdf_input.Error } {
+    match v {
+        .Dict(d) => .Direct(latech.core.pdf_input.links.action_target(d)?)
+        .Ref(_) => .Object(latech.core.pdf_input.catalog.source_reference(v, "$context reference")?)
+        _ => fail error("$context requires an action dictionary or indirect reference")
+    }
+}
+
+pub fn parse_additional_actions(v: latech.core.pdf_input.syntax.Value) -> Vec<PdfAnnotationAdditionalAction> fails { latech.core.pdf_input.Error } {
+    let .Dict(d) = v else { fail error("PDF annotation /AA requires a dictionary") }
+    if d.entries.is_empty() || d.entries.len() > 32 { fail error("PDF annotation /AA requires 1..=32 additional actions") }
+    let actions: Vec<PdfAnnotationAdditionalAction> = []
+    for e in d.entries {
+        let key = std.text.from_utf8_lossy(e.key)
+        if !(key is "D" | "E" | "U" | "X" | "PO" | "PC" | "PV" | "PI" | "K" | "F" | "V" | "C" | "Fo" | "Bl") {
+            fail error("unsupported PDF annotation /AA event /$key")
+        }
+        let action = binding(e.value, "PDF annotation /AA action")?
+        actions.push(PdfAnnotationAdditionalAction { event: e.key.clone(), action })
+    }
+    actions
+}
+
+pub fn PdfAnnotation.parse(bytes: [u8], source_id: u32, mut budget: latech.core.pdf_input.Budget,
+    origin: Option<latech.core.source.Origin>) -> PdfAnnotation fails { latech.core.pdf_input.Error } {
+    let s = latech.core.pdf_input.syntax.Syntax { bytes }
+    let ordered = s.attribute_entries_ordered(mut budget)?
+    let name: Option<Vec<u8>> = .None
+    let actions: Vec<PdfAnnotationAction> = []
+    let additional_actions: Vec<PdfAnnotationAdditionalAction> = []
+    let additional_action_groups: Vec<Vec<PdfAnnotationAdditionalAction>> = []
+    let fields: Vec<latech.core.pdf_input.syntax.Entry> = []
+    for e in ordered {
+        match std.text.from_utf8_lossy(e.key) {
+            "Type" => {
+                if !(e.value is .Name(kind) && kind.view_of().eq("Annot")) { fail error("PDF annotation /Type requires /Annot") }
+            }
+            "Subtype" => {
+                let .Name(subtype) = e.value else { fail error("PDF annotation /Subtype requires a name") }
+                if subtype.is_empty() { fail error("PDF annotation requires a non-empty /Subtype name") }
+                name = .Some(subtype.clone())
+            }
+            "Rect" => {
+                if !latech.core.pdf_input.syntax.numeric_array(e.value, 4) { fail error("PDF annotation /Rect requires an array of four numbers") }
+            }
+            "A" => {
+                actions.push(binding(e.value, "PDF annotation /A")?)
+                continue
+            }
+            "AA" => {
+                let group = parse_additional_actions(e.value)?
+                for item in group { additional_actions.push(item.clone()) }
+                additional_action_groups.push(group)
+                continue
+            }
+            _ => ()
+        }
+        fields.push(e.clone())
+    }
+    let .Some(subtype) = name else { fail error("PDF annotation dictionary requires /Subtype") }
+    let entries = latech.core.pdf_input.objects.PdfEntries.from_ordered_entries(fields, origin, mut budget)?
+    let action: Option<PdfAnnotationAction> = if actions.is_empty() { .None } else { actions.get_cloned(actions.len() - 1) }
+    PdfAnnotation { source_id, subtype, entries, action, actions, additional_actions, additional_action_groups }
+}

@@ -322,10 +322,36 @@ pub fn numbers(coords: [f64]) -> latech.core.pdf_input.syntax.Value {
     for x in coords {
         if x == 0.0 { values.push(.Integer(0)) }
         else {
-            let text = ""
-            std.text.push_f64_shortest_compact(mut text, x)
-            values.push(.Real(std.bytes.of_str(text)))
+            values.push(.Real(decimal(x)))
         }
     }
     .Array(values)
+}
+
+/// PDF real numbers use decimal notation even when the shortest float spelling uses an exponent.
+pub fn decimal(x: f64) -> Vec<u8> {
+    if x == 0.0 { return b"0" }
+    let text = ""
+    std.text.push_f64_shortest_compact(mut text, x)
+    let parts = text.split("e")
+    if parts.len() != 2 { return std.bytes.of_str(text) }
+    let exponent = std.num.parse_i64(parts[1]) ?? 0
+    let mantissa = parts[0].replace("-", "")
+    let whole = mantissa.find(".") ?? mantissa.len()
+    let digits = mantissa.replace(".", "")
+    let point = whole.to_i64() + exponent
+    let out = if x < 0.0 { "-" } else { "" }
+    if point <= 0 {
+        out.push("0.")
+        for _ in 0..(-point).to_u64() { out.push("0") }
+        out.push(digits)
+    } else if point.to_u64() >= digits.len() {
+        out.push(digits)
+        for _ in digits.len()..point.to_u64() { out.push("0") }
+    } else {
+        out.push(digits[..point.to_u64()])
+        out.push(".")
+        out.push(digits[point.to_u64()..])
+    }
+    std.bytes.of_str(out)
 }

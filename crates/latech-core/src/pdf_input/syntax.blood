@@ -337,3 +337,10 @@ priv fn Syntax.string(mut s: Syntax, mut budget: latech.core.pdf_input.Budget, h
     if hexadecimal { fail s.error("unterminated PDF hexadecimal string") }
     fail s.error("unterminated PDF literal string")
 }
+
+pub fn numeric_array(v: Value, count: u64) -> bool {
+    let .Array(items) = v else { return false }
+    if items.len() != count { return false }
+    for item in items { if !(item.numeric() is .Some(x) && x.is_finite()) { return false } }
+    true
+}

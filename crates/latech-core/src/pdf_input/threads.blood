@@ -1,0 +1,73 @@
+namespace latech.core.pdf_input.threads
+
+@derive(Eq, Hash)
+pub enum PdfThreadKey { Named(Vec<u8>), Numeric(u32) }
+pub enum PdfThreadDestination { Named(Vec<u8>), Numeric(u32), Object(u32) }
+
+pub struct PdfThreadAction {
+    pub destination: PdfThreadDestination
+    pub file: Option<latech.core.pdf_input.links.PdfRemoteFile>
+    pub bead: Option<u32>
+}
+
+pub struct PdfThreadBead {
+    pub key: PdfThreadKey
+    pub attributes: Option<latech.core.pdf_input.objects.PdfEntries>
+}
+
+pub fn PdfThreadKey.payload_len(k: PdfThreadKey) -> u64 {
+    match k { .Named(name) => name.len(), .Numeric(n) => "num$n".len() }
+}
+
+pub fn PdfThreadBead.payload_len(bead: PdfThreadBead) -> u64 {
+    let extra: u64 = if bead.attributes is .Some(attrs) { attrs.encoded_size_bound() } else { 0 }
+    bead.key.payload_len() + extra
+}
+
+pub fn PdfThreadAction.payload_len(action: PdfThreadAction) -> u64 {
+    let size = match action.destination {
+        .Named(name) => name.len()
+        .Numeric(n) => "num$n".len()
+        .Object(n) => "$n 0 R".len()
+    }
+    if action.bead is .Some(id) { size += " /B $id 0 R".len() }
+    if action.file is .Some(.Direct(file)) { size += file.len() }
+    if action.file is .Some(.Object(id)) { size += "$id 0 R".len() }
+    size
+}
+
+priv fn error(message: str) -> latech.core.pdf_input.Error { latech.core.pdf_input.Error { message: message.clone() } }
+
+pub fn parse(d: latech.core.pdf_input.syntax.Dictionary) -> PdfThreadAction fails { latech.core.pdf_input.Error } {
+    let .Some(target) = d.get("D") else { fail error("PDF Thread action requires /D") }
+    let destination: PdfThreadDestination = match target {
+        .String(name) if !name.is_empty() => .Named(name.clone())
+        .String(_) => fail error("PDF Thread action /D requires a non-empty string")
+        .Ref(_) => .Object(latech.core.pdf_input.catalog.source_reference(target, "PDF Thread action /D reference")?)
+        .Integer(n) => {
+            if n < 1 || n > 268435455 { fail error("PDF Thread action /D numeric identifier must be in 1..=268435455") }
+            .Numeric(n.to_u32())
+        }
+        _ => fail error("PDF Thread action /D requires a non-empty string or indirect thread reference")
+    }
+    let file: Option<latech.core.pdf_input.links.PdfRemoteFile> = .None
+    if d.get("F") is .Some(v) {
+        file = match v {
+            .String(name) if !name.is_empty() => .Some(.Direct(name.clone()))
+            .Ref(_) => .Some(.Object(latech.core.pdf_input.catalog.source_reference(v, "PDF Thread action /F reference")?))
+            _ => fail error("PDF Thread action /F requires a non-empty file string or FileSpec reference")
+        }
+    }
+    let bead: Option<u32> = .None
+    if d.get("B") is .Some(v) {
+        if !(v is .Ref(_)) { fail error("PDF Thread action /B requires an indirect bead reference") }
+        bead = .Some(latech.core.pdf_input.catalog.source_reference(v, "PDF Thread action /B reference")?)
+    }
+    if destination is .Numeric(_) && file.is_none() {
+        fail error("PDF Thread action /D requires a non-empty string or indirect thread reference")
+    }
+    if destination is .Object(_) && file.is_some() {
+        fail error("PDF Thread action /F cannot use an indirect local thread reference")
+    }
+    PdfThreadAction { destination, file, bead }
+}

@@ -218,3 +218,56 @@ pub fn PdfEntries.same_fields(e: PdfEntries, other: PdfEntries) -> bool {
 pub fn PdfEntries.encode(e: PdfEntries, resolve: u32 -> Result<u32, latech.core.pdf_input.Error>) -> Vec<u8> fails { latech.core.pdf_input.Error } {
     e.encoding.encode(resolve)?
 }
+
+pub enum DestinationObject { Named(Vec<u8>), Page { source: u32, view: latech.core.pdf_input.catalog.StartView } }
+pub enum RemoteDestinationObject { Named(Vec<u8>), Page { index: u32, view: latech.core.pdf_input.catalog.StartView } }
+
+pub fn PdfObject.destination(obj: PdfObject) -> DestinationObject fails { latech.core.pdf_input.Error } {
+    let field = "PDF destination object"
+    if obj.value is .String(bytes) && !bytes.is_empty() { return .Named(bytes.clone()) }
+    let .Array(items) = obj.value else { fail error("$field requires a non-empty string or page destination array") }
+    if items.is_empty() { fail error("$field requires a page reference and view") }
+    if !(items[0] is .Ref(_)) { fail error("$field requires a page reference") }
+    let source = latech.core.pdf_input.catalog.source_reference(items[0], "$field page reference")?
+    .Page { source, view: latech.core.pdf_input.catalog.StartView.from_values(items[1..], field)? }
+}
+
+pub fn PdfObject.remote_destination(obj: PdfObject) -> RemoteDestinationObject fails { latech.core.pdf_input.Error } {
+    let field = "PDF remote destination object"
+    if obj.value is .String(bytes) && !bytes.is_empty() { return .Named(bytes.clone()) }
+    let .Array(items) = obj.value else { fail error("$field requires a non-empty string or page destination array") }
+    if items.is_empty() { fail error("$field requires a page index and view") }
+    let .Integer(n) = items[0] else { fail error("$field requires an integer page index") }
+    if n < 0 || n > 4294967295 { fail error("$field page index must be nonnegative") }
+    .Page { index: n.to_u32(), view: latech.core.pdf_input.catalog.StartView.from_values(items[1..], field)? }
+}
+
+pub fn PdfObject.structure_destination(obj: PdfObject) -> latech.core.pdf_input.catalog.SourceStructureDestination fails { latech.core.pdf_input.Error } {
+    let .Array(items) = obj.value else { fail error("PDF structure destination object requires an array") }
+    latech.core.pdf_input.catalog.source_structure_destination(items, "PDF structure destination object")?
+}
+
+pub fn PdfObject.thread(obj: PdfObject) fails { latech.core.pdf_input.Error } {
+    let d = obj.dictionary("PDF thread object")?
+    if d.get("Type").is_some() && !d.is_name("Type", "Thread") { fail error("PDF thread object /Type requires /Thread") }
+    if !(d.field("F") is .Ref(_)) { fail error("PDF thread object requires a first bead /F reference") }
+}
+
+pub fn PdfObject.bead(obj: PdfObject) fails { latech.core.pdf_input.Error } {
+    let d = obj.dictionary("PDF bead object")?
+    if d.get("Type").is_some() && !d.is_name("Type", "Bead") { fail error("PDF bead object /Type requires /Bead") }
+    for key in ["V", "N", "P"] {
+        if !(d.get(key) is .Some(.Ref(_))) { fail error("PDF bead object requires a generation-zero /$key reference") }
+    }
+    let rect = d.field("R")
+    if rect is .Ref(_) { return }
+    if !latech.core.pdf_input.syntax.numeric_array(rect, 4) { fail error("PDF bead object requires a four-number /R array or reference") }
+}
+
+pub fn PdfObject.action(obj: PdfObject) -> latech.core.pdf_input.links.PdfAction fails { latech.core.pdf_input.Error } {
+    latech.core.pdf_input.links.action_target(obj.dictionary("PDF indirect action object")?)?
+}
+
+pub fn PdfObject.submit_form_url(obj: PdfObject) -> Vec<u8> fails { latech.core.pdf_input.Error } {
+    latech.core.pdf_input.links.parse_submit_form_file_spec(obj.dictionary("PDF SubmitForm URL file specification object")?)?
+}

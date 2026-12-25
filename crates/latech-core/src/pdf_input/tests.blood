@@ -463,3 +463,116 @@ test "PDF info preserves explicit strings, trapped state and version-specific de
     assert (try info.append("/Title 42", mut b)) is .Err(e) && e.message == "/Title requires a PDF string"
     assert (try info.append("/Trapped false", mut b)).is_err()
 }
+
+test "PDF archived annotation rejection vectors" {
+    let cases: Vec<(str, str)> = [
+        ("/Contents (x)", "requires /Subtype"),
+        ("/Type /Widget /Subtype /Text", "/Type requires /Annot"),
+        ("/Subtype /Text /Rect [0 0 1]", "PDF annotation /Rect requires an array of four numbers"),
+        ("/Subtype /Text /Rect [0 0 1 (x)]", "PDF annotation /Rect requires an array of four numbers"),
+        ("/Subtype /Text /Subtype /", "non-empty /Subtype name"),
+        ("/Subtype /Text /A 1 1 R", "requires generation zero"),
+        ("/Subtype /Text /AA << /Bogus << /S /ResetForm >> >>", "/AA event /Bogus"),
+        ("/Subtype /Text /A << /S /ResetForm /Fields [(x)] >>", "/Fields entries require indirect field references"),
+        ("/Subtype /Text /A << /S /ResetForm /Flags 2 >>", "/Flags requires 0 or 1"),
+    ]
+    for pair in cases {
+        let b = Budget.new()
+        assert (try latech.core.pdf_input.annotations.PdfAnnotation.parse(pair.0, 1, mut b, .None)) is .Err(e) && e.message.contains(pair.1)
+    }
+}
+
+test "PDF archived form submission rejection vectors" {
+    let cases: Vec<(str, str)> = [
+        ("<< /S /SubmitForm >>", "PDF SubmitForm action requires a URL file specification dictionary or indirect reference /F"),
+        ("<< /S /SubmitForm /F (https://example.com) >>", "PDF SubmitForm action /F requires a URL file specification dictionary or indirect reference"),
+        ("<< /S /SubmitForm /F << /FS /URL >> >>", "PDF SubmitForm /F URL file specification requires a non-empty string /F"),
+        ("<< /S /SubmitForm /F << /F (x) >> >>", "PDF SubmitForm /F file specification requires /FS /URL"),
+        ("<< /S /SubmitForm /F << /FS /URL /F () >> >>", "PDF SubmitForm /F URL file specification requires a non-empty string /F"),
+        ("<< /S /SubmitForm /F << /FS /URL /F (x) /Type /Wrong >> >>", "PDF SubmitForm /F URL file specification /Type requires /Filespec"),
+        ("<< /S /SubmitForm /F << /FS /URL /F (x) /Bogus 1 >> >>", "unsupported or invalid PDF SubmitForm /F URL file specification entry /Bogus"),
+        ("<< /S /SubmitForm /F << /FS /URL /F (x) >> /Flags -1 >>", "PDF SubmitForm action /Flags requires a nonnegative 32-bit integer"),
+        ("<< /S /SubmitForm /F << /FS /URL /F (x) >> /Flags 4294967296 >>", "PDF SubmitForm action /Flags requires a nonnegative 32-bit integer"),
+        ("<< /S /SubmitForm /F << /FS /URL /F (x) >> /Fields [] >>", "PDF SubmitForm action /Fields requires an array of 1..=1024 field references"),
+        ("<< /S /SubmitForm /F << /FS /URL /F (x) >> /Fields [(x)] >>", "PDF SubmitForm action /Fields entries require indirect field references"),
+        ("<< /S /SubmitForm /F << /FS /URL /F (x) >> /Fields [1 1 R] >>", "PDF SubmitForm action /Fields reference requires generation zero"),
+        ("<< /S /SubmitForm /F 1 1 R >>", "PDF SubmitForm action /F reference requires generation zero"),
+    ]
+    for pair in cases {
+        let b = Budget.new()
+        assert (try latech.core.pdf_input.links.action_dictionary(pair.0, mut b)) is .Err(e) && e.message.contains(pair.1)
+    }
+}
+
+test "PDF archived thread rejection vectors" {
+    let cases: Vec<(str, str)> = [
+        ("<< /S /Thread >>", "PDF Thread action requires /D"),
+        ("<< /S /Thread /D () >>", "PDF Thread action /D requires a non-empty string"),
+        ("<< /S /Thread /D 0 /F (remote.pdf) >>", "PDF Thread action /D numeric identifier must be in 1..=268435455"),
+        ("<< /S /Thread /D 268435456 /F (remote.pdf) >>", "PDF Thread action /D numeric identifier must be in 1..=268435455"),
+        ("<< /S /Thread /D 7 >>", "PDF Thread action /D requires a non-empty string or indirect thread reference"),
+        ("<< /S /Thread /D 7 0 R /F (remote.pdf) >>", "PDF Thread action /F cannot use an indirect local thread reference"),
+        ("<< /S /Thread /D (alpha) /F () >>", "PDF Thread action /F requires a non-empty file string"),
+        ("<< /S /Thread /D (alpha) /F 7 1 R >>", "PDF Thread action /F reference requires generation zero"),
+        ("<< /S /Thread /D (alpha) /B (bead) >>", "PDF Thread action /B requires an indirect bead reference"),
+        ("<< /S /Thread /D (alpha) /B 7 1 R >>", "PDF Thread action /B reference requires generation zero"),
+        ("<< /S /Thread /D (alpha) /Bogus 1 >>", "unsupported or invalid PDF Thread action dictionary entry /Bogus"),
+        ("<< /S /Thread /D (alpha) /D (beta) >>", "duplicate PDF dictionary key"),
+    ]
+    for pair in cases {
+        let b = Budget.new()
+        assert (try latech.core.pdf_input.links.action_dictionary(pair.0, mut b)) is .Err(e) && e.message.contains(pair.1)
+    }
+}
+
+test "PDF start views validate zoom and nullable coordinates and keep decimal form" {
+    let empty: Vec<Option<f64>> = []
+    assert latech.core.pdf_input.catalog.StartView.from_pdf_view("Fit", empty)?.encoded().eq("/Fit")
+    assert latech.core.pdf_input.catalog.StartView.from_pdf_view("XYZ", [.Some(10.0), .Some(20.5), .None])?.encoded().eq("/XYZ 10 20.5 null")
+    assert latech.core.pdf_input.catalog.StartView.from_pdf_view("FitH", [.Some(0.0000001)])?.encoded().eq("/FitH 0.0000001")
+    assert (try latech.core.pdf_input.catalog.StartView.from_pdf_view("FitH", empty)).is_err()
+    assert (try latech.core.pdf_input.catalog.StartView.from_pdf_view("XYZ", [.None, .None, .Some(-1.0)])).is_err()
+    assert (try latech.core.pdf_input.catalog.StartView.from_pdf_view("FitR", [.Some(1.0), .Some(2.0), .Some(3.0), .None])).is_err()
+    assert latech.core.pdf_input.objects.PdfObject.parse("[5 0 R /FitH]")?.destination()? is .Page { source: 5, .. }
+    assert latech.core.pdf_input.objects.PdfObject.parse("[3 /Fit]")?.remote_destination()? is .Page { index: 3, .. }
+}
+
+test "PDF annotations preserve repeated attributes, action order, and separate additional actions" {
+    let b = Budget.new()
+    let source = "/Subtype /Text /Rect [1 2 30 40] /Contents (a) /Contents (b) /X 1 /X 2 /Subtype /Square /A << /S /URI /URI (https://a.example/) >> /A << /S /ResetForm /Flags 1 >> /AA << /U << /S /ResetForm >> >> /AA << /D << /S /JavaScript /JS (x) >> >>"
+    let a = latech.core.pdf_input.annotations.PdfAnnotation.parse(source, 1, mut b, .None)?
+    assert a.subtype.view_of().eq("Square") && a.actions.len() == 2 && a.additional_action_groups.len() == 2
+    assert a.actions[0] is .Direct(action) && action.target is .Uri(_)
+    assert a.action is .Some(.Direct(action)) && action.target is .ResetForm(reset) && reset.flags is .Some(1)
+    assert a.additional_actions[0].event.view_of().eq("U") && a.additional_actions[1].event.view_of().eq("D")
+    let bytes = a.entries.encode({ n => .Ok(n) })?
+    assert bytes.view_of().eq(" /Subtype /Text /Rect [1 2 30 40] /Contents <61> /Contents <62> /X 1 /X 2 /Subtype /Square")
+    assert latech.core.pdf_input.annotations.PdfAnnotation.parse("/Subtype /Link /A 7 0 R", 3, mut b, .None)?.action is .Some(.Object(7))
+}
+
+test "PDF typed actions preserve form fields, next actions, local beads and remote thread indexes" {
+    let b = Budget.new()
+    let action = latech.core.pdf_input.links.action_dictionary("<</S/SubmitForm/F <</Type/Filespec/FS/URL/F (https://example.com/submit)>> /Fields [12 0 R] /Flags 514 /Next <</S/ResetForm>>>>", mut b)?
+    assert action.target is .SubmitForm(submit) && submit.file is .Direct(url) && url.view_of().eq("https://example.com/submit") && submit.fields[0] == 12 && submit.flags is .Some(514)
+    assert action.next.len() == 1 && action.next[0] is .Inline(next) && next.target is .ResetForm(_)
+    let thread = latech.core.pdf_input.objects.PdfObject.parse("<</S/Thread/D 7 0 R /B 9 0 R /Next [<</S/Thread /F (remote.pdf) /D 12>> 11 0 R]>>")?.action()?
+    assert thread.target is .Thread(t) && t.destination is .Object(7) && t.bead is .Some(9)
+    assert thread.next[0] is .Inline(n) && n.target is .Thread(t) && t.destination is .Numeric(12)
+    assert thread.next[1] is .Object(11)
+    latech.core.pdf_input.objects.PdfObject.parse("<</Type/Thread/F 9 0 R>>")?.thread()?
+    latech.core.pdf_input.objects.PdfObject.parse("<</Type/Bead/V 4 0 R/N 5 0 R/P 6 0 R/R [0 0 2 3]>>")?.bead()?
+}
+
+test "PDF chained actions enforce depth, permitted URI schemes, and typed remote views" {
+    let b = Budget.new()
+    let source = "<</S/URI/URI(https://example.com)>>"
+    for _ in 0..16 { source = "<</S/Named/N/GoBack/Next $source>>" }
+    assert (try latech.core.pdf_input.links.action_dictionary(source, mut b)) is .Err(e) && e.message.contains("depth exceeds 16")
+    assert (try latech.core.pdf_input.links.action_dictionary("<</S/URI/URI(file://private)>>", mut b)).is_err()
+    let remote = latech.core.pdf_input.links.action_dictionary("<</S/GoToR /F (remote.pdf)/D [2 /FitV null]/NewWindow true>>", mut b)?
+    assert remote.target is .GoToRemote(t) && t.destination is .Page { index: 2, .. } && t.new_window is .Some(true)
+    let goto = latech.core.pdf_input.links.action_dictionary("<</S/GoTo /D [2 0 R /Fit] /SD 8 0 R>>", mut b)?
+    assert goto.target is .GoToSourcePage { source: 2, .. } && goto.structure is .Some(.Object(8))
+    assert latech.core.pdf_input.links.action_dictionary("<</S/Launch /F(foo)/Win<</O/Print>>>>", mut b)?.target is .Launch(_)
+    assert latech.core.pdf_input.links.action_dictionary("<</S/SetOCGState /State [/ON 2 0 R /Toggle 3 0 R]>>", mut b)?.target is .SetOcgState(state) && state.changes.len() == 2
+}

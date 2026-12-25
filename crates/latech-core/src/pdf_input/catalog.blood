@@ -1,0 +1,79 @@
+namespace latech.core.pdf_input.catalog
+
+priv fn error(message: str) -> latech.core.pdf_input.Error { latech.core.pdf_input.Error { message: message.clone() } }
+
+pub struct StartView { priv bytes: Vec<u8> }
+pub struct SourceStructureDestination { pub source: u32, pub view: StartView }
+
+pub fn StartView.encoded(v: StartView) -> [u8] { v.bytes.view_of() }
+
+priv fn operand_count(kind: str) -> u64 fails { latech.core.pdf_input.Error } {
+    match kind {
+        "Fit" | "FitB" => 0
+        "FitH" | "FitV" | "FitBH" | "FitBV" => 1
+        "XYZ" => 3
+        "FitR" => 4
+        _ => fail error("unsupported PDF opening view /$kind")
+    }
+}
+
+pub fn StartView.parse(bytes: [u8], mut b: latech.core.pdf_input.Budget) -> StartView fails { latech.core.pdf_input.Error } {
+    let s = latech.core.pdf_input.syntax.Syntax { bytes }
+    let kind = s.value(mut b)?
+    let .Name(name) = kind else { fail error("expected a PDF view name") }
+    let count = operand_count(std.text.from_utf8_lossy(name))?
+    let values: Vec<latech.core.pdf_input.syntax.Value> = [.Name(name)]
+    while !s.at_end() {
+        if values.len() == count + 1 { fail s.error("unexpected text after PDF opening view") }
+        values.push(s.value(mut b)?)
+    }
+    if values.len() > 1 && values.len() != count + 1 { fail s.error("PDF opening view has the wrong number of operands") }
+    StartView.from_values(values, "PDF opening view")?
+}
+
+pub fn StartView.from_pdf_view(kind: str, operands: [Option<f64>]) -> StartView fails { latech.core.pdf_input.Error } {
+    if operand_count(kind)? != operands.len() { fail error("PDF opening view has the wrong number of operands") }
+    let values: Vec<latech.core.pdf_input.syntax.Value> = [.Name(std.bytes.of_str(kind))]
+    for i in 0..operands.len() {
+        if operands[i] is .Some(n) {
+            if !n.is_finite() || n.abs() > 3.4028234663852886e38 || (kind == "XYZ" && i == 2 && n < 0.0) {
+                fail error("invalid PDF opening view coordinate or zoom")
+            }
+            values.push(.Real(latech.core.pdf_input.form.decimal(n)))
+        } else { values.push(.Null) }
+    }
+    StartView.from_values(values, "PDF view")?
+}
+
+pub fn StartView.from_values(values: [latech.core.pdf_input.syntax.Value], field: str) -> StartView fails { latech.core.pdf_input.Error } {
+    if values.is_empty() { fail error("$field requires a PDF view") }
+    let .Name(bytes) = values[0] else { fail error("$field requires a PDF view name") }
+    let kind = std.text.from_utf8_lossy(bytes)
+    let count = operand_count(kind)?
+    if values.len() != 1 && values.len() != count + 1 { fail error("$field has the wrong number of view operands") }
+    let t = latech.core.pdf_input.form.Template.new()
+    t.value(values[0])
+    for i in 1..values.len() {
+        let v = values[i].clone()
+        let valid = if v is .Null { kind != "FitR" } else {
+            v.numeric() is .Some(n) && n.abs() <= 3.4028234663852886e38 && (kind != "XYZ" || i != 3 || n >= 0.0)
+        }
+        if !valid { fail error("invalid PDF opening view coordinate or zoom") }
+        t.bytes.push_byte(' ')
+        t.value(v)
+    }
+    StartView { bytes: t.bytes.into_vec() }
+}
+
+pub fn source_reference(v: latech.core.pdf_input.syntax.Value, field: str) -> u32 fails { latech.core.pdf_input.Error } {
+    let .Ref(r) = v else { fail error("$field requires an indirect reference") }
+    if r.generation != 0 { fail error("$field requires generation zero") }
+    if r.number == 0 { fail error("$field must be positive") }
+    r.number
+}
+
+pub fn source_structure_destination(items: [latech.core.pdf_input.syntax.Value], field: str) -> SourceStructureDestination fails { latech.core.pdf_input.Error } {
+    if items.is_empty() { fail error("$field requires a structure element and view") }
+    let source = source_reference(items[0], field)?
+    SourceStructureDestination { source, view: StartView.from_values(items[1..], field)? }
+}

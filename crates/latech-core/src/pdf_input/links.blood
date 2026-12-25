@@ -1,0 +1,346 @@
+namespace latech.core.pdf_input.links
+
+pub struct PdfUriTarget { pub uri: Vec<u8>, pub is_map: bool }
+pub enum PdfRemoteFile { Direct(Vec<u8>), Object(u32) }
+pub enum PdfRemoteDestination { Named(Vec<u8>), Page { index: u32, view: latech.core.pdf_input.catalog.StartView }, Object(u32) }
+pub struct PdfRemoteStructureDestination { pub id: Vec<u8>, pub view: latech.core.pdf_input.catalog.StartView }
+
+pub struct PdfRemoteTarget {
+    pub file: PdfRemoteFile
+    pub destination: PdfRemoteDestination
+    pub new_window: Option<bool>
+    pub structure: Option<PdfRemoteStructureDestination>
+}
+
+@derive(Copy, Eq)
+pub enum PdfLaunchOperation { Open, Print }
+pub struct PdfLaunchWin { pub file: Option<Vec<u8>> = .None, pub parameter: Option<Vec<u8>> = .None, pub operation: Option<PdfLaunchOperation> = .None }
+pub struct PdfLaunchTarget { pub file: PdfRemoteFile, pub new_window: Option<bool>, pub win: Option<PdfLaunchWin> }
+
+pub enum PdfJavaScriptSource { String(Vec<u8>), Object(u32) }
+pub struct PdfJavaScriptAction { pub script: PdfJavaScriptSource }
+@derive(Copy, Eq)
+pub enum PdfOcgStateOperation { On, Off, Toggle }
+pub struct PdfOcgStateChange { pub operation: PdfOcgStateOperation, pub groups: Vec<u32> }
+pub struct PdfSetOcgStateAction { pub changes: Vec<PdfOcgStateChange>, pub preserve_rb: Option<bool> }
+pub struct PdfResetFormAction { pub fields: Vec<u32>, pub flags: Option<u32> }
+pub enum PdfSubmitFormFile { Direct(Vec<u8>), Object(u32) }
+pub struct PdfSubmitFormAction { pub file: PdfSubmitFormFile, pub fields: Vec<u32>, pub flags: Option<u32> }
+
+@derive(Copy, Eq)
+pub enum PdfViewerAction { GoToPage, GoBack, Find, GoForward }
+
+pub fn PdfViewerAction.name(a: PdfViewerAction) -> str {
+    match a { .GoToPage => "GoToPage", .GoBack => "GoBack", .Find => "Find", .GoForward => "GoForward" }
+}
+
+pub fn PdfOcgStateOperation.name(op: PdfOcgStateOperation) -> str {
+    match op { .On => "ON", .Off => "OFF", .Toggle => "Toggle" }
+}
+
+pub fn PdfLaunchOperation.name(op: PdfLaunchOperation) -> str {
+    if op is .Open { "Open" } else { "Print" }
+}
+
+@derive(Eq, Hash)
+pub enum PdfDestinationKey { Named(Vec<u8>), Numeric(u32) }
+
+pub struct PdfPageDestination { pub index: u32, pub view: latech.core.pdf_input.catalog.StartView }
+
+pub enum PdfLinkTarget {
+    NoAction
+    GoTo(Vec<u8>)
+    GoToNumber(u32)
+    GoToPage(PdfPageDestination)
+    GoToSourcePage { source: u32, view: latech.core.pdf_input.catalog.StartView }
+    GoToDestinationObject(u32)
+    GoToRemote(PdfRemoteTarget)
+    ActionObject(u32)
+    Uri(PdfUriTarget)
+    Launch(PdfLaunchTarget)
+    JavaScript(PdfJavaScriptAction)
+    SetOcgState(PdfSetOcgStateAction)
+    ResetForm(PdfResetFormAction)
+    SubmitForm(PdfSubmitFormAction)
+    Thread(latech.core.pdf_input.threads.PdfThreadAction)
+    Viewer(PdfViewerAction)
+}
+
+pub enum PdfActionStep { Inline(PdfAction), Object(u32) }
+pub enum PdfActionStructureDestination { Inline { source: u32, view: latech.core.pdf_input.catalog.StartView }, Object(u32) }
+pub struct PdfAction {
+    pub target: PdfLinkTarget
+    pub structure: Option<PdfActionStructureDestination> = .None
+    pub next: Vec<PdfActionStep> = []
+}
+
+priv fn error(message: str) -> latech.core.pdf_input.Error { latech.core.pdf_input.Error { message: message.clone() } }
+
+pub fn action_dictionary(bytes: [u8], mut budget: latech.core.pdf_input.Budget) -> PdfAction fails { latech.core.pdf_input.Error } {
+    let s = latech.core.pdf_input.syntax.Syntax { bytes }
+    let v = s.value(mut budget)?
+    if !s.at_end() { fail error("unexpected text after PDF action dictionary") }
+    let .Dict(d) = v else { fail error("PDF user action requires a dictionary") }
+    action_target(d)?
+}
+
+pub fn action_target(d: latech.core.pdf_input.syntax.Dictionary) -> PdfAction fails { latech.core.pdf_input.Error } { action_at(d, 0)? }
+
+priv fn allowed(kind: str, key: str) -> bool {
+    if key is "Type" | "S" | "Next" { return true }
+    match kind {
+        "URI" => key is "URI" | "IsMap"
+        "GoTo" => key is "D" | "SD"
+        "GoToR" => key is "F" | "D" | "NewWindow" | "SD"
+        "Thread" => key is "D" | "F" | "B"
+        "Launch" => key is "F" | "NewWindow" | "Win"
+        "Named" => key == "N"
+        "JavaScript" => key == "JS"
+        "SetOCGState" => key is "State" | "PreserveRB"
+        "ResetForm" => key is "Fields" | "Flags"
+        "SubmitForm" => key is "F" | "Fields" | "Flags"
+        _ => true
+    }
+}
+
+priv fn invalid(kind: str, key: str) -> latech.core.pdf_input.Error { error("unsupported or invalid PDF $kind action dictionary entry /$key") }
+
+priv fn action_at(d: latech.core.pdf_input.syntax.Dictionary, depth: u64) -> PdfAction fails { latech.core.pdf_input.Error } {
+    if depth >= 16 { fail error("PDF action chain depth exceeds 16 actions") }
+    if d.get("Type").is_some() && !d.is_name("Type", "Action") { fail error("PDF link action /Type requires /Action") }
+    let kind = if d.get("S") is .Some(.Name(name)) { std.text.from_utf8_lossy(name) } else { "" }
+    for e in d.entries {
+        let key = std.text.from_utf8_lossy(e.key)
+        if !allowed(kind, key) { fail invalid(kind, key) }
+    }
+    let structure: Option<PdfActionStructureDestination> = .None
+    let target: PdfLinkTarget = match kind {
+        "Thread" => .Thread(latech.core.pdf_input.threads.parse(d)?)
+        "URI" => .Uri(uri(d)?)
+        "Named" => {
+            if !(d.field("N") is .Name(_)) { fail error("expected /N name in named PDF link action") }
+            let viewers: [PdfViewerAction; 4] = [.GoToPage, .GoBack, .Find, .GoForward]
+            let viewer = for item in viewers {
+                if d.is_name("N", item.name()) { break item }
+            } else { fail error("unsupported named PDF viewer action") }
+            .Viewer(viewer)
+        }
+        "JavaScript" => {
+            let .Some(v) = d.get("JS") else { fail error("PDF JavaScript action requires /JS") }
+            let script: PdfJavaScriptSource = match v {
+                .String(bytes) => .String(bytes.clone())
+                .Ref(_) => .Object(latech.core.pdf_input.catalog.source_reference(v, "PDF JavaScript action /JS reference")?)
+                _ => fail error("PDF JavaScript action /JS requires a string or indirect reference")
+            }
+            .JavaScript(PdfJavaScriptAction { script })
+        }
+        "SubmitForm" | "ResetForm" => form_action(d, kind)?
+        "SetOCGState" => .SetOcgState(ocg_state(d)?)
+        "GoTo" => local_target(d, mut structure)?
+        "GoToR" => .GoToRemote(remote(d)?)
+        "Launch" => .Launch(launch(d)?)
+        _ => fail error("unsupported PDF link action (expected /URI, /GoTo, /GoToR, /Launch, /Named, /JavaScript, /SetOCGState, /ResetForm, /SubmitForm or /Thread)")
+    }
+    let next = if d.get("Next") is .Some(v) { parse_next_actions(v, depth)? } else { [] }
+    PdfAction { target, structure, next }
+}
+
+pub fn parse_next_actions(v: latech.core.pdf_input.syntax.Value, depth: u64) -> Vec<PdfActionStep> fails { latech.core.pdf_input.Error } {
+    let items: Vec<latech.core.pdf_input.syntax.Value> = match v {
+        .Array(a) => {
+            if a.is_empty() || a.len() > 64 { fail error("PDF action /Next array must contain 1..=64 actions") }
+            a.clone()
+        }
+        .Ref(_) | .Dict(_) => [v.clone()]
+        _ => fail error("PDF action /Next requires an action dictionary, action array or indirect action reference")
+    }
+    let steps: Vec<PdfActionStep> = []
+    for item in items {
+        match item {
+            .Dict(d) => steps.push(.Inline(action_at(d, depth + 1)?))
+            .Ref(_) => steps.push(.Object(latech.core.pdf_input.catalog.source_reference(item, "PDF action /Next reference")?))
+            _ => fail error("PDF action /Next array entries require action dictionaries or indirect action references")
+        }
+    }
+    steps
+}
+
+priv fn uri(d: latech.core.pdf_input.syntax.Dictionary) -> PdfUriTarget fails { latech.core.pdf_input.Error } {
+    let .String(bytes) = d.field("URI") else { fail error("missing /URI string in PDF link action") }
+    let link = std.text.ascii_lower_str(std.text.from_utf8_lossy(bytes))
+    let valid = false
+    for scheme in ["https://", "http://", "mailto:"] {
+        if link.starts_with(scheme) && link.len() > scheme.len() { valid = true }
+    }
+    for b in bytes { if b < 33 || b > 126 { valid = false } }
+    if !valid { fail error("PDF link URI must be an ASCII http, https, or mailto URI") }
+    let flag = optional_bool(d, "URI", "IsMap")? ?? false
+    PdfUriTarget { uri: bytes, is_map: flag }
+}
+
+priv fn optional_bool(d: latech.core.pdf_input.syntax.Dictionary, kind: str, key: str) -> Option<bool> fails { latech.core.pdf_input.Error } {
+    let .Some(v) = d.get(key) else { return .None }
+    let .Bool(flag) = v else { fail invalid(kind, key) }
+    .Some(flag)
+}
+
+priv fn form_action(d: latech.core.pdf_input.syntax.Dictionary, kind: str) -> PdfLinkTarget fails { latech.core.pdf_input.Error } {
+    let fields: Vec<u32> = []
+    if d.get("Fields") is .Some(v) {
+        let .Array(items) = v else { fail error("PDF $kind action /Fields requires an array") }
+        if items.is_empty() || items.len() > 1024 { fail error("PDF $kind action /Fields requires an array of 1..=1024 field references") }
+        for item in items {
+            if !(item is .Ref(_)) { fail error("PDF $kind action /Fields entries require indirect field references") }
+            fields.push(latech.core.pdf_input.catalog.source_reference(item, "PDF $kind action /Fields reference")?)
+        }
+    }
+    let flags: Option<u32> = .None
+    if d.get("Flags") is .Some(v) {
+        let n = v.integer() ?? -1
+        if kind == "ResetForm" && !(n is 0 | 1) { fail error("PDF ResetForm action /Flags requires 0 or 1") }
+        if n < 0 || n > 4294967295 { fail error("PDF SubmitForm action /Flags requires a nonnegative 32-bit integer") }
+        flags = .Some(n.to_u32())
+    }
+    if kind == "ResetForm" { return .ResetForm(PdfResetFormAction { fields, flags }) }
+    let .Some(v) = d.get("F") else {
+        fail error("PDF SubmitForm action requires a URL file specification dictionary or indirect reference /F")
+    }
+    let file: PdfSubmitFormFile = match v {
+        .Ref(_) => .Object(latech.core.pdf_input.catalog.source_reference(v, "PDF SubmitForm action /F reference")?)
+        .Dict(spec) => .Direct(parse_submit_form_file_spec(spec)?)
+        _ => fail error("PDF SubmitForm action /F requires a URL file specification dictionary or indirect reference")
+    }
+    .SubmitForm(PdfSubmitFormAction { file, fields, flags })
+}
+
+pub fn parse_submit_form_file_spec(d: latech.core.pdf_input.syntax.Dictionary) -> Vec<u8> fails { latech.core.pdf_input.Error } {
+    for entry in d.entries {
+        let key = std.text.from_utf8_lossy(entry.key)
+        if !(key is "Type" | "F" | "FS") { fail error("unsupported or invalid PDF SubmitForm /F URL file specification entry /$key") }
+    }
+    if d.get("Type").is_some() && !d.is_name("Type", "Filespec") { fail error("PDF SubmitForm /F URL file specification /Type requires /Filespec") }
+    if !d.is_name("FS", "URL") { fail error("PDF SubmitForm /F file specification requires /FS /URL") }
+    if d.get("F") is .Some(value) {
+        let .String(name) = value else { fail error("PDF SubmitForm /F URL file specification /F requires a string") }
+        if !name.is_empty() { return name.clone() }
+    }
+    fail error("PDF SubmitForm /F URL file specification requires a non-empty string /F")
+}
+
+priv fn ocg_state(d: latech.core.pdf_input.syntax.Dictionary) -> PdfSetOcgStateAction fails { latech.core.pdf_input.Error } {
+    let .Some(v) = d.get("State") else { fail error("PDF SetOCGState action requires /State") }
+    let .Array(items) = v else { fail error("PDF SetOCGState action /State requires an array") }
+    if items.is_empty() { fail error("PDF SetOCGState action /State requires at least one state sequence") }
+    let changes: Vec<PdfOcgStateChange> = []
+    let i: u64 = 0
+    while i < items.len() {
+        let .Name(name) = items[i] else { fail error("PDF SetOCGState action /State sequences require /ON, /OFF or /Toggle names") }
+        let operation: PdfOcgStateOperation = match std.text.from_utf8_lossy(name) {
+            "ON" => .On
+            "OFF" => .Off
+            "Toggle" => .Toggle
+            key => fail error("unsupported PDF SetOCGState action /State operation /$key")
+        }
+        i += 1
+        let groups: Vec<u32> = []
+        while i < items.len() && items[i] is .Ref(_) {
+            groups.push(latech.core.pdf_input.catalog.source_reference(items[i], "PDF SetOCGState action /State OCG reference")?)
+            i += 1
+        }
+        if groups.is_empty() { fail error("PDF SetOCGState action /State sequence requires at least one OCG reference") }
+        changes.push(PdfOcgStateChange { operation, groups })
+    }
+    let preserve_rb = optional_bool(d, "SetOCGState", "PreserveRB")?
+    PdfSetOcgStateAction { changes, preserve_rb }
+}
+
+priv fn local_target(d: latech.core.pdf_input.syntax.Dictionary, mut structure: Option<PdfActionStructureDestination>) -> PdfLinkTarget fails { latech.core.pdf_input.Error } {
+    if d.get("SD") is .Some(sd) {
+        structure = match sd {
+            .Ref(_) => .Some(.Object(latech.core.pdf_input.catalog.source_reference(sd, "PDF GoTo action /SD reference")?))
+            .Array(a) => {
+                let dest = latech.core.pdf_input.catalog.source_structure_destination(a, "PDF GoTo action /SD")?
+                .Some(.Inline { source: dest.source, view: dest.view })
+            }
+            _ => fail invalid("GoTo", "SD")
+        }
+    }
+    let .Some(v) = d.get("D") else { fail error("PDF GoTo action requires a destination /D") }
+    match v {
+        .String(name) if !name.is_empty() => .GoTo(name.clone())
+        .Ref(_) => .GoToDestinationObject(latech.core.pdf_input.catalog.source_reference(v, "PDF GoTo action /D destination reference")?)
+        .Array(a) => {
+            if a.is_empty() { fail error("PDF GoTo action /D requires a page reference and view") }
+            if !(a[0] is .Ref(_)) { fail error("PDF GoTo action /D requires a page reference") }
+            let source = latech.core.pdf_input.catalog.source_reference(a[0], "PDF GoTo action /D page reference")?
+            .GoToSourcePage { source, view: latech.core.pdf_input.catalog.StartView.from_values(a[1..], "PDF GoTo action /D")? }
+        }
+        _ => fail invalid("GoTo", "D")
+    }
+}
+
+priv fn remote_file(d: latech.core.pdf_input.syntax.Dictionary, kind: str) -> PdfRemoteFile fails { latech.core.pdf_input.Error } {
+    let v = d.field("F")
+    match v {
+        .String(name) if !name.is_empty() => .Direct(name.clone())
+        .Ref(_) => .Object(latech.core.pdf_input.catalog.source_reference(v, "PDF $kind action /F reference")?)
+        _ => fail error("PDF $kind action requires a non-empty file string or FileSpec reference /F")
+    }
+}
+
+priv fn remote_structure(items: [latech.core.pdf_input.syntax.Value]) -> PdfRemoteStructureDestination fails { latech.core.pdf_input.Error } {
+    if items.is_empty() { fail error("PDF remote structure destination requires an identifier string and view") }
+    let .String(id) = items[0] else { fail error("PDF remote structure destination requires a string structure identifier") }
+    if id.is_empty() { fail error("PDF remote structure destination identifier must not be empty") }
+    PdfRemoteStructureDestination { id: id.clone(), view: latech.core.pdf_input.catalog.StartView.from_values(items[1..], "PDF remote structure destination")? }
+}
+
+pub fn remote_structure_destination(bytes: [u8], mut b: latech.core.pdf_input.Budget) -> PdfRemoteStructureDestination fails { latech.core.pdf_input.Error } {
+    let s = latech.core.pdf_input.syntax.Syntax { bytes }
+    let v = s.value(mut b)?
+    if !s.at_end() { fail error("unexpected text after PDF remote structure destination") }
+    let .Array(items) = v else { fail error("PDF remote structure destination requires an array [<identifier string> <view>]") }
+    remote_structure(items)?
+}
+
+priv fn remote(d: latech.core.pdf_input.syntax.Dictionary) -> PdfRemoteTarget fails { latech.core.pdf_input.Error } {
+    let file = remote_file(d, "GoToR")?
+    let .Some(v) = d.get("D") else { fail error("PDF GoToR action requires a destination /D") }
+    let destination: PdfRemoteDestination = match v {
+        .String(name) if !name.is_empty() => .Named(name.clone())
+        .Ref(_) => .Object(latech.core.pdf_input.catalog.source_reference(v, "PDF GoToR action /D destination reference")?)
+        .Array(a) => {
+            if a.is_empty() { fail error("PDF GoToR action /D requires a page index and destination view") }
+            let .Integer(n) = a[0] else { fail error("PDF GoToR action /D requires an integer page index") }
+            if n < 0 || n > 4294967295 { fail error("PDF GoToR action /D page index must be nonnegative") }
+            .Page { index: n.to_u32(), view: latech.core.pdf_input.catalog.StartView.from_values(a[1..], "PDF GoToR action /D")? }
+        }
+        _ => fail invalid("GoToR", "D")
+    }
+    let structure: Option<PdfRemoteStructureDestination> = .None
+    if d.get("SD") is .Some(sd) {
+        let .Array(a) = sd else { fail invalid("GoToR", "SD") }
+        structure = .Some(remote_structure(a)?)
+    }
+    PdfRemoteTarget { file, destination, structure, new_window: optional_bool(d, "GoToR", "NewWindow")? }
+}
+
+priv fn launch(d: latech.core.pdf_input.syntax.Dictionary) -> PdfLaunchTarget fails { latech.core.pdf_input.Error } {
+    let file = remote_file(d, "Launch")?
+    let win: Option<PdfLaunchWin> = .None
+    if d.get("Win") is .Some(v) {
+        let .Dict(w) = v else { fail invalid("Launch", "Win") }
+        if w.entries.is_empty() { fail error("PDF Launch action /Win dictionary must not be empty") }
+        let options = PdfLaunchWin {}
+        for e in w.entries {
+            let key = std.text.from_utf8_lossy(e.key)
+            if key == "F" && e.value is .String(name) && !name.is_empty() { options.file = .Some(name.clone()) }
+            else if key == "P" && e.value is .String(arg) { options.parameter = .Some(arg.clone()) }
+            else if key == "O" && w.is_name("O", "Open") { options.operation = .Some(.Open) }
+            else if key == "O" && w.is_name("O", "Print") { options.operation = .Some(.Print) }
+            else { fail error("unsupported or invalid PDF Launch /Win dictionary entry /$key") }
+        }
+        win = .Some(options)
+    }
+    PdfLaunchTarget { file, win, new_window: optional_bool(d, "Launch", "NewWindow")? }
+}
