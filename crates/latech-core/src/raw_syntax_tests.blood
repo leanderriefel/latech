@@ -427,3 +427,35 @@ test "macro scope respects fallbacks local overrides and global definitions" {
     }
     assert i == expected.len()
 }
+
+test "braced declaration targets and document command signatures are macro bodies" {
+    let source = r"\newcommand{\Q}{hello} \Q"
+    let tree = parse(source)
+    assert tree.nodes[2].span() == span(11, 15) && tree.nodes[2].kind() == .MacroBody
+    let extended = parse(r"\NewDocumentCommand{\Q}{m}{hello}")
+    let groups = extended.children(0)
+    assert groups.len() == 4
+    for i in 1..4 { assert extended.nodes[groups[i]].kind() == .MacroBody }
+}
+
+test "verbatim end marker symbols use the enclosing scope while nodes stay in the environment" {
+    let source = "\\begin{verbatim}\n% \\foo $$#\n\\end{verbatim}"
+    for wrapped in [source.clone(), "{$source}", "\\begin{document}$source\\end{document}"] {
+        let tree = parse(wrapped)
+        let end = wrapped.find(r"\end{verbatim}")?
+        let expected: u64 = if wrapped == source { 0 } else { 1 }
+        let count: u64 = 0
+        for symbol in tree.symbols {
+            if symbol.span.start < end || symbol.span.end > end + 14 { continue }
+            assert symbol.scope == expected
+            if symbol.kind == .EnvironmentReference { assert symbol.name == "verbatim" }
+            else { assert symbol.kind == .MacroReference && symbol.name == "\\end" }
+            count += 1
+        }
+        assert count == 2
+        let child = for node in tree.nodes {
+            if node.kind() == .Command && node.start == end { break node.parent() }
+        } else { .None }
+        assert child is .Some(id) && tree.environment(tree.nodes[id]) is .Some(name) && name == "verbatim"
+    }
+}

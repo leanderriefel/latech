@@ -360,8 +360,15 @@ priv fn build_nodes(mut tree: SyntaxTree, mut scan: Scan) {
             let name = spelling(scan, i)
             if name is "\\begin" | "\\end" && literal_span(scan.source, token.span.end) is .Some(arg) {
                 let environment = text(scan.source, arg.0)
+                let begin = name == "\\begin"
                 if !environment.is_empty() && !environment.contains("#") {
-                    let closed = environment_node(mut tree, mut stack, scan, i, arg.0, arg.1, name == "\\begin")
+                    // A verbatim region is scanned as one unit in its enclosing
+                    // scope. Both markers still belong to the environment node.
+                    if !begin && (is_verbatim(environment) || scan.custom.contains(environment)) &&
+                        tree.environment(tree.nodes[parent]) is .Some(open) && open == environment {
+                        scan.scopes[i] = tree.nodes[parent].parent
+                    }
+                    let closed = environment_node(mut tree, mut stack, scan, i, arg.0, arg.1, begin)
                     i = closed.0
                     stopped = closed.1
                     continue

@@ -324,11 +324,16 @@ priv fn after_name(scan: Scan, next: u64) -> u64 {
 priv fn protect_decl(mut scan: Scan, index: u64, decl: Declaration) {
     let start = declaration_start(scan, index, decl)
     if start >= scan.tokens.len() { return }
+    if scan.tokens[start].kind == .OpenBrace {
+        if mate(scan, start).is_none() { return }
+        scan.flags[start] |= BODY
+    }
     let next = after_name(scan, start)
     let target = if scan.tokens[start].kind == .OpenBrace { significant(scan, start + 1) } else { start }
     if target < scan.tokens.len() && scan.tokens[target].kind == .Command { scan.flags[target] |= OPAQUE }
     if decl is .DocumentCommand | .DocumentEnvironment {
         if spelling(scan, next) != "{" { return }
+        scan.flags[next] |= BODY
         next = significant(scan, (mate(scan, next) ?? return) + 1)
     } else {
         for _ in 0..2 {
