@@ -816,3 +816,43 @@ test "PDF catalog opening actions preserve source references, structure destinat
         assert (try catalog_from("/OpenAction ${pair.0}")) is .Err(e) && e.message.contains(pair.1)
     }
 }
+
+test "marked catalog entries require an emitted structure tree" {
+    let objects: Map<u32, latech.core.pdf_input.objects.PdfObject> = []
+    objects.insert(1, latech.core.pdf_input.objects.PdfObject.parse("<</Marked true>>")?)
+    let c = catalog_from("/MarkInfo 1 0 R")?
+    assert (try c.checked_links({ id => objects.get_view(id) })) is .Err(e) && e.message.contains("requires /StructTreeRoot")
+}
+
+test "catalog links validate indirect indices and reject cycles, repeated arrays and mismatched parents" {
+    let c = catalog_from("/MarkInfo 1 0 R /StructTreeRoot 2 0 R")?
+    let objects: Map<u32, latech.core.pdf_input.objects.PdfObject> = []
+    objects.insert(1, latech.core.pdf_input.objects.PdfObject.parse("<</Marked true>>")?)
+    objects.insert(2, latech.core.pdf_input.objects.PdfObject.parse("<</Type /StructTreeRoot /K [4 0 R] /ParentTree 3 0 R /IDTree <</Names [(id) 4 0 R]>> /Namespaces [<</Type /Namespace /NS (urn:test) /RoleMapNS <<>>>>] >>")?)
+    objects.insert(3, latech.core.pdf_input.objects.PdfObject.parse("<</Kids [5 0 R]>>")?)
+    objects.insert(4, latech.core.pdf_input.objects.PdfObject.parse("<</Type /StructElem /S /Document /P 2 0 R>>")?)
+    objects.insert(5, latech.core.pdf_input.objects.PdfObject.parse("<</Nums [0 6 0 R 1 4 0 R]>>")?)
+    objects.insert(6, latech.core.pdf_input.objects.PdfObject.parse("[null 4 0 R]")?)
+    assert c.checked_links({ id => objects.get_view(id) })?.len() == 2
+    objects.insert(4, latech.core.pdf_input.objects.PdfObject.parse("<</Type /StructElem /S /Document /P 7 0 R>>")?)
+    assert (try c.checked_links({ id => objects.get_view(id) })) is .Err(e) && e.message.contains("matching /P")
+    objects.insert(5, latech.core.pdf_input.objects.PdfObject.parse("<</Nums [0 6 0 R 1 6 0 R]>>")?)
+    assert (try c.checked_links({ id => objects.get_view(id) })) is .Err(e) && e.message.contains("repeats a /ParentTree array")
+    objects.insert(5, latech.core.pdf_input.objects.PdfObject.parse("<</Kids [3 0 R]>>")?)
+    assert (try c.checked_links({ id => objects.get_view(id) })) is .Err(e) && e.message == "\\pdfcatalog: /StructTreeRoot 2 0 R has a cyclic or repeated structure index child"
+}
+
+test "associated PDF files require matching UTF-8 and Unicode basenames and one embedded file" {
+    let c = catalog_from("/AF 1 0 R")?
+    let objects: Map<u32, latech.core.pdf_input.objects.PdfObject> = []
+    objects.insert(1, latech.core.pdf_input.objects.PdfObject.parse("[2 0 R]")?)
+    objects.insert(2, latech.core.pdf_input.objects.PdfObject.parse("<</Type /Filespec /AFRelationship /Supplement /F (A🙂) /UF <FEFF0041D83DDE42> /EF <</F 3 0 R /UF 3 0 R>>>>")?)
+    objects.insert(3, latech.core.pdf_input.objects.PdfObject.stream("/Type /EmbeddedFile /Subtype /text#2Fplain", "file")?)
+    assert c.checked_links({ id => objects.get_view(id) })?.len() == 1
+    objects.insert(3, latech.core.pdf_input.objects.PdfObject.stream("/Type /EmbeddedFile /Subtype /text#2Fplain /F (other)", "file")?)
+    assert (try c.checked_links({ id => objects.get_view(id) })) is .Err(e) && e.message.contains("no external file")
+    for name in ["..", "dir/a", "a:b", "a\\000b"] {
+        objects.insert(2, latech.core.pdf_input.objects.PdfObject.parse("<</Type /Filespec /AFRelationship /Supplement /F ($name) /UF ($name) /EF <</F 3 0 R /UF 3 0 R>>>>")?)
+        assert (try c.checked_links({ id => objects.get_view(id) })) is .Err(e) && e.message.contains("matching /Filespec basenames")
+    }
+}
