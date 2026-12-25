@@ -1,0 +1,32 @@
+namespace latech.core.math.commands
+
+test "native math command registry preserves order and unique meanings" {
+    let entries = latech.core.math.command_names()
+    assert entries.len() == 473
+    assert entries[0] == "alpha" && entries[293] == "sin" && entries[327] == "frac"
+    assert entries[472] == "underlinesegment"
+    let seen: Set<str> = []
+    let symbols: Map<u32, latech.core.math.Class> = []
+    let operators: u64 = 0
+    for name in entries {
+        assert !seen.contains(name)
+        seen.insert(name.clone())
+        match find(name) {
+            .Symbol(c, class) => {
+                if !symbols.contains(c) { symbols.insert(c, class) }
+                assert symbol_class(c) == symbols.get(c)?
+            }
+            .Operator(_, _) => operators += 1
+            _ => {}
+        }
+    }
+    assert operators == 34
+    assert find("alpha") == .Symbol(0x03b1, .Ord)
+    assert find("limsup") == .Operator("lim sup", true)
+    assert find("xrightarrow") == .Arrow(0x2192)
+    assert find("widehat") == .Accent(.Over, .Wide(0x02c6, 0x0302))
+    assert find("limits") == .Limits(.Always)
+    assert find("begingroup") == .Declaration(.BeginGroup) && !seen.contains("begingroup")
+    for name in ["", "frac", "alph", "alphaa", "unknown"] { assert find(name) == .Other }
+    assert symbol_class(0x6f22) == .Ord
+}

@@ -1,0 +1,10 @@
+namespace latech.core.math.accent
+
+@derive(Copy, Eq, Show)
+pub enum Side { Over, Under }
+
+@derive(Copy, Eq, Show)
+pub enum Mark {
+    Fixed(u32), Dots(u64), Wide(u32, u32), Cover(u32, u32),
+    Line, Brace, Bracket, Group, Segment
+}

@@ -1,0 +1,45 @@
+namespace latech.core.math
+
+pub const MAX_MATH_NESTING: u64 = 32
+pub const MAX_STRETCH_PARTS: u64 = 16_384
+
+@derive(Copy, Eq, Show)
+pub enum Class { Ord, Op, Bin, Rel, Open, Close, Punct, Inner, Space }
+
+@derive(Copy, Eq, Show)
+pub enum Limits { Never, Display, Always, Bracket(latech.core.math.accent.Side) }
+
+@derive(Copy, Eq, Show)
+pub enum MathStyle { Display, Text, Script, ScriptScript }
+
+@derive(Copy, Eq, Show)
+pub enum MathDeclaration { Color, BeginGroup, EndGroup }
+
+pub fn MathStyle.em(style: MathStyle) -> f32 {
+    match style {
+        .Display | .Text => 1.0
+        .Script => 0.7
+        .ScriptScript => 0.5
+    }
+}
+
+pub fn MathStyle.script(style: MathStyle) -> MathStyle {
+    if style is .Display | .Text { .Script } else { .ScriptScript }
+}
+
+pub fn MathStyle.fraction(style: MathStyle) -> MathStyle {
+    if style == .Display { .Text } else { style.script() }
+}
+
+/// Bootstrap names in execution order. Explicit groups belong to the TeX engine.
+pub fn command_names() -> Vec<str> { latech.core.math.commands.names() }
+
+priv fn token_name(token: latech.core.tex.TexToken, map: latech.core.source.SourceMap) -> Option<view str> from { map } {
+    if token.kind is .Control(id) { return map.names.get(id.to_u64()) }
+    .None
+}
+
+pub fn is_explicit_group(token: latech.core.tex.TexToken, map: latech.core.source.SourceMap) -> bool {
+    let .Some(name) = token_name(token, map) else { return false }
+    name == "begingroup" || name == "endgroup"
+}

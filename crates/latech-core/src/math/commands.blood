@@ -1,0 +1,522 @@
+namespace latech.core.math.commands
+
+@derive(Eq, Show)
+pub enum Command {
+    Symbol(u32, latech.core.math.Class)
+    Operator(str, bool)
+    Arrow(u32)
+    Accent(latech.core.math.accent.Side, latech.core.math.accent.Mark)
+    RowEnd, EnvironmentEnd, Right, Middle
+    Declaration(latech.core.math.MathDeclaration)
+    Style(latech.core.math.MathStyle)
+    Choice
+    Limits(latech.core.math.Limits)
+    Other
+}
+
+pub fn names() -> Vec<str> {
+    [
+        "alpha", "beta", "gamma", "delta", "epsilon", "varepsilon", "zeta",
+        "eta", "theta", "vartheta", "iota", "kappa", "varkappa", "lambda",
+        "mu", "nu", "xi", "omicron", "pi", "varpi", "rho",
+        "varrho", "sigma", "varsigma", "tau", "upsilon", "phi", "varphi",
+        "chi", "psi", "omega", "Gamma", "Delta", "Theta", "Lambda",
+        "Xi", "Pi", "Sigma", "Upsilon", "Phi", "Psi", "Omega",
+        "aleph", "beth", "gimel", "daleth", "ell", "hbar", "hslash",
+        "imath", "jmath", "wp", "Re", "Im", "partial", "nabla",
+        "infty", "emptyset", "varnothing", "forall", "exists", "nexists", "neg",
+        "lnot", "top", "bot", "angle", "measuredangle", "sphericalangle", "triangle",
+        "square", "Box", "diamond", "Diamond", "clubsuit", "diamondsuit", "heartsuit",
+        "spadesuit", "flat", "natural", "sharp", "degree", "prime", "backprime",
+        "surd", "checkmark", "mho", "Finv", "pm", "mp", "times",
+        "div", "cdot", "ast", "star", "circ", "bullet", "oplus",
+        "ominus", "otimes", "oslash", "odot", "bigcirc", "dagger", "ddagger",
+        "amalg", "cap", "cup", "uplus", "sqcap", "sqcup", "vee",
+        "lor", "wedge", "land", "setminus", "smallsetminus", "wr", "triangleleft",
+        "triangleright", "lhd", "rhd", "unlhd", "unrhd", "leq", "le",
+        "geq", "ge", "neq", "ne", "equiv", "sim", "simeq",
+        "approx", "approxeq", "cong", "asymp", "propto", "doteq", "doteqdot",
+        "triangleq", "ll", "gg", "lesssim", "gtrsim", "lessapprox", "gtrapprox",
+        "prec", "succ", "preceq", "succeq", "subset", "supset", "subseteq",
+        "supseteq", "subsetneq", "supsetneq", "sqsubset", "sqsupset", "sqsubseteq", "sqsupseteq",
+        "in", "ni", "owns", "notin", "notni", "mid", "nmid",
+        "parallel", "nparallel", "perp", "vdash", "dashv", "models", "vDash",
+        "Vdash", "Vvdash", "nleq", "ngeq", "nsim", "ncong", "nsubseteq",
+        "nsupseteq", "smile", "frown", "bowtie", "Join", "to", "rightarrow",
+        "leftarrow", "leftrightarrow", "uparrow", "downarrow", "updownarrow", "Rightarrow", "Leftarrow",
+        "Leftrightarrow", "Uparrow", "Downarrow", "Updownarrow", "mapsto", "hookrightarrow", "hookleftarrow",
+        "nearrow", "searrow", "swarrow", "nwarrow", "leadsto", "rightsquigarrow", "longrightarrow",
+        "longleftarrow", "longleftrightarrow", "Longrightarrow", "Longleftarrow", "Longleftrightarrow", "longmapsto", "implies",
+        "impliedby", "iff", "rightharpoonup", "rightharpoondown", "leftharpoonup", "leftharpoondown", "rightleftharpoons",
+        "leftrightharpoons", "twoheadrightarrow", "twoheadleftarrow", "rightrightarrows", "leftleftarrows", "rightleftarrows", "leftrightarrows",
+        "nrightarrow", "nleftarrow", "nleftrightarrow", "sum", "prod", "coprod", "bigcap",
+        "bigcup", "bigvee", "bigwedge", "biguplus", "bigsqcup", "bigoplus", "bigotimes",
+        "bigodot", "int", "iint", "iiint", "oint", "oiint", "oiiint",
+        "intop", "smallint", "langle", "rangle", "lbrace", "rbrace", "{",
+        "}", "lbrack", "rbrack", "lceil", "rceil", "lfloor", "rfloor",
+        "lvert", "rvert", "lVert", "rVert", "vert", "Vert", "|",
+        "backslash", "ldots", "dots", "cdots", "vdots", "ddots", "iddots",
+        "dotsc", "dotsb", "dotsm", "dotsi", "dotso", "colon", "ldotp",
+        "cdotp", "&", "%", "#", "$$", "_", "sin",
+        "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos",
+        "arctan", "sinh", "cosh", "tanh", "coth", "log", "ln",
+        "lg", "exp", "arg", "deg", "det", "dim", "gcd",
+        "hom", "ker", "Pr", "lim", "limsup", "liminf", "max",
+        "min", "sup", "inf", "injlim", "projlim", "frac", "dfrac",
+        "tfrac", "cfrac", "binom", "dbinom", "tbinom", "sqrt", "left",
+        "right", "middle", "big", "Big", "bigg", "Bigg", "bigl",
+        "Bigl", "biggl", "Biggl", "bigr", "Bigr", "biggr", "Biggr",
+        "bigm", "Bigm", "biggm", "Biggm", "text", "textcolor", "color",
+        "mbox", "operatorname", "mathrm", "mathit", "mathbf", "boldsymbol", "mathnormal",
+        "mathbb", "mathcal", "mathscr", "mathfrak", "mathsf", "mathtt", "displaystyle",
+        "textstyle", "scriptstyle", "scriptscriptstyle", "mathchoice", "limits", "nolimits", "displaylimits",
+        "hat", "widehat", "tilde", "widetilde", "bar", "vec", "dot",
+        "ddot", "dddot", "ddddot", "breve", "check", "acute", "grave",
+        "overline", "underline", "overrightarrow", "overleftarrow", "overleftrightarrow", "underrightarrow", "underleftarrow",
+        "underleftrightarrow", "overbrace", "underbrace", "overset", "underset", "stackrel", "substack",
+        "begin", "end", "\\", "cr", "not", "phantom", "hphantom",
+        "vphantom", "smash", "boxed", "fbox", "hspace", "kern", "mkern",
+        "mskip", "quad", "qquad", "enspace", "enskip", "thinspace", "negthinspace",
+        "medspace", "thickspace", ",", ":", ";", "!", " ",
+        "mathord", "mathop", "mathbin", "mathrel", "mathopen", "mathclose", "mathpunct",
+        "mathinner", "xleftarrow", "xrightarrow", "xLeftarrow", "xRightarrow", "xleftrightarrow", "xLeftrightarrow",
+        "xhookleftarrow", "xhookrightarrow", "xmapsto", "xrightharpoondown", "xrightharpoonup", "xleftharpoondown", "xleftharpoonup",
+        "xrightleftharpoons", "xleftrightharpoons", "xlongequal", "xtwoheadrightarrow", "xtwoheadleftarrow", "xtofrom", "utilde",
+        "widecheck", "mathring", "Overrightarrow", "overleftharpoon", "overrightharpoon", "overbracket", "underbracket",
+        "overgroup", "undergroup", "overlinesegment", "underlinesegment",
+    ]
+}
+
+pub fn find(name: str) -> Command {
+    match name {
+        "alpha" => .Symbol(0x03b1, .Ord)
+        "beta" => .Symbol(0x03b2, .Ord)
+        "gamma" => .Symbol(0x03b3, .Ord)
+        "delta" => .Symbol(0x03b4, .Ord)
+        "epsilon" => .Symbol(0x03f5, .Ord)
+        "varepsilon" => .Symbol(0x03b5, .Ord)
+        "zeta" => .Symbol(0x03b6, .Ord)
+        "eta" => .Symbol(0x03b7, .Ord)
+        "theta" => .Symbol(0x03b8, .Ord)
+        "vartheta" => .Symbol(0x03d1, .Ord)
+        "iota" => .Symbol(0x03b9, .Ord)
+        "kappa" => .Symbol(0x03ba, .Ord)
+        "varkappa" => .Symbol(0x03f0, .Ord)
+        "lambda" => .Symbol(0x03bb, .Ord)
+        "mu" => .Symbol(0x03bc, .Ord)
+        "nu" => .Symbol(0x03bd, .Ord)
+        "xi" => .Symbol(0x03be, .Ord)
+        "omicron" => .Symbol(0x03bf, .Ord)
+        "pi" => .Symbol(0x03c0, .Ord)
+        "varpi" => .Symbol(0x03d6, .Ord)
+        "rho" => .Symbol(0x03c1, .Ord)
+        "varrho" => .Symbol(0x03f1, .Ord)
+        "sigma" => .Symbol(0x03c3, .Ord)
+        "varsigma" => .Symbol(0x03c2, .Ord)
+        "tau" => .Symbol(0x03c4, .Ord)
+        "upsilon" => .Symbol(0x03c5, .Ord)
+        "phi" => .Symbol(0x03d5, .Ord)
+        "varphi" => .Symbol(0x03c6, .Ord)
+        "chi" => .Symbol(0x03c7, .Ord)
+        "psi" => .Symbol(0x03c8, .Ord)
+        "omega" => .Symbol(0x03c9, .Ord)
+        "Gamma" => .Symbol(0x0393, .Ord)
+        "Delta" => .Symbol(0x0394, .Ord)
+        "Theta" => .Symbol(0x0398, .Ord)
+        "Lambda" => .Symbol(0x039b, .Ord)
+        "Xi" => .Symbol(0x039e, .Ord)
+        "Pi" => .Symbol(0x03a0, .Ord)
+        "Sigma" => .Symbol(0x03a3, .Ord)
+        "Upsilon" => .Symbol(0x03a5, .Ord)
+        "Phi" => .Symbol(0x03a6, .Ord)
+        "Psi" => .Symbol(0x03a8, .Ord)
+        "Omega" => .Symbol(0x03a9, .Ord)
+        "aleph" => .Symbol(0x2135, .Ord)
+        "beth" => .Symbol(0x2136, .Ord)
+        "gimel" => .Symbol(0x2137, .Ord)
+        "daleth" => .Symbol(0x2138, .Ord)
+        "ell" => .Symbol(0x2113, .Ord)
+        "hbar" => .Symbol(0x210f, .Ord)
+        "hslash" => .Symbol(0x210f, .Ord)
+        "imath" => .Symbol(0x0131, .Ord)
+        "jmath" => .Symbol(0x0237, .Ord)
+        "wp" => .Symbol(0x2118, .Ord)
+        "Re" => .Symbol(0x211c, .Ord)
+        "Im" => .Symbol(0x2111, .Ord)
+        "partial" => .Symbol(0x2202, .Ord)
+        "nabla" => .Symbol(0x2207, .Ord)
+        "infty" => .Symbol(0x221e, .Ord)
+        "emptyset" => .Symbol(0x2205, .Ord)
+        "varnothing" => .Symbol(0x2205, .Ord)
+        "forall" => .Symbol(0x2200, .Ord)
+        "exists" => .Symbol(0x2203, .Ord)
+        "nexists" => .Symbol(0x2204, .Ord)
+        "neg" => .Symbol(0x00ac, .Ord)
+        "lnot" => .Symbol(0x00ac, .Ord)
+        "top" => .Symbol(0x22a4, .Ord)
+        "bot" => .Symbol(0x22a5, .Ord)
+        "angle" => .Symbol(0x2220, .Ord)
+        "measuredangle" => .Symbol(0x2221, .Ord)
+        "sphericalangle" => .Symbol(0x2222, .Ord)
+        "triangle" => .Symbol(0x25b3, .Ord)
+        "square" => .Symbol(0x25a1, .Ord)
+        "Box" => .Symbol(0x25a1, .Ord)
+        "diamond" => .Symbol(0x22c4, .Bin)
+        "Diamond" => .Symbol(0x25c7, .Ord)
+        "clubsuit" => .Symbol(0x2663, .Ord)
+        "diamondsuit" => .Symbol(0x2662, .Ord)
+        "heartsuit" => .Symbol(0x2661, .Ord)
+        "spadesuit" => .Symbol(0x2660, .Ord)
+        "flat" => .Symbol(0x266d, .Ord)
+        "natural" => .Symbol(0x266e, .Ord)
+        "sharp" => .Symbol(0x266f, .Ord)
+        "degree" => .Symbol(0x00b0, .Ord)
+        "prime" => .Symbol(0x2032, .Ord)
+        "backprime" => .Symbol(0x2035, .Ord)
+        "surd" => .Symbol(0x221a, .Ord)
+        "checkmark" => .Symbol(0x2713, .Ord)
+        "mho" => .Symbol(0x2127, .Ord)
+        "Finv" => .Symbol(0x2132, .Ord)
+        "pm" => .Symbol(0x00b1, .Bin)
+        "mp" => .Symbol(0x2213, .Bin)
+        "times" => .Symbol(0x00d7, .Bin)
+        "div" => .Symbol(0x00f7, .Bin)
+        "cdot" => .Symbol(0x22c5, .Bin)
+        "ast" => .Symbol(0x2217, .Bin)
+        "star" => .Symbol(0x22c6, .Bin)
+        "circ" => .Symbol(0x2218, .Bin)
+        "bullet" => .Symbol(0x2219, .Bin)
+        "oplus" => .Symbol(0x2295, .Bin)
+        "ominus" => .Symbol(0x2296, .Bin)
+        "otimes" => .Symbol(0x2297, .Bin)
+        "oslash" => .Symbol(0x2298, .Bin)
+        "odot" => .Symbol(0x2299, .Bin)
+        "bigcirc" => .Symbol(0x25ef, .Bin)
+        "dagger" => .Symbol(0x2020, .Bin)
+        "ddagger" => .Symbol(0x2021, .Bin)
+        "amalg" => .Symbol(0x2a3f, .Bin)
+        "cap" => .Symbol(0x2229, .Bin)
+        "cup" => .Symbol(0x222a, .Bin)
+        "uplus" => .Symbol(0x228e, .Bin)
+        "sqcap" => .Symbol(0x2293, .Bin)
+        "sqcup" => .Symbol(0x2294, .Bin)
+        "vee" => .Symbol(0x2228, .Bin)
+        "lor" => .Symbol(0x2228, .Bin)
+        "wedge" => .Symbol(0x2227, .Bin)
+        "land" => .Symbol(0x2227, .Bin)
+        "setminus" => .Symbol(0x2216, .Bin)
+        "smallsetminus" => .Symbol(0x2216, .Bin)
+        "wr" => .Symbol(0x2240, .Bin)
+        "triangleleft" => .Symbol(0x25c1, .Bin)
+        "triangleright" => .Symbol(0x25b7, .Bin)
+        "lhd" => .Symbol(0x25c1, .Bin)
+        "rhd" => .Symbol(0x25b7, .Bin)
+        "unlhd" => .Symbol(0x22b4, .Bin)
+        "unrhd" => .Symbol(0x22b5, .Bin)
+        "leq" => .Symbol(0x2264, .Rel)
+        "le" => .Symbol(0x2264, .Rel)
+        "geq" => .Symbol(0x2265, .Rel)
+        "ge" => .Symbol(0x2265, .Rel)
+        "neq" => .Symbol(0x2260, .Rel)
+        "ne" => .Symbol(0x2260, .Rel)
+        "equiv" => .Symbol(0x2261, .Rel)
+        "sim" => .Symbol(0x223c, .Rel)
+        "simeq" => .Symbol(0x2243, .Rel)
+        "approx" => .Symbol(0x2248, .Rel)
+        "approxeq" => .Symbol(0x224a, .Rel)
+        "cong" => .Symbol(0x2245, .Rel)
+        "asymp" => .Symbol(0x224d, .Rel)
+        "propto" => .Symbol(0x221d, .Rel)
+        "doteq" => .Symbol(0x2250, .Rel)
+        "doteqdot" => .Symbol(0x2251, .Rel)
+        "triangleq" => .Symbol(0x225c, .Rel)
+        "ll" => .Symbol(0x226a, .Rel)
+        "gg" => .Symbol(0x226b, .Rel)
+        "lesssim" => .Symbol(0x2272, .Rel)
+        "gtrsim" => .Symbol(0x2273, .Rel)
+        "lessapprox" => .Symbol(0x2a85, .Rel)
+        "gtrapprox" => .Symbol(0x2a86, .Rel)
+        "prec" => .Symbol(0x227a, .Rel)
+        "succ" => .Symbol(0x227b, .Rel)
+        "preceq" => .Symbol(0x227c, .Rel)
+        "succeq" => .Symbol(0x227d, .Rel)
+        "subset" => .Symbol(0x2282, .Rel)
+        "supset" => .Symbol(0x2283, .Rel)
+        "subseteq" => .Symbol(0x2286, .Rel)
+        "supseteq" => .Symbol(0x2287, .Rel)
+        "subsetneq" => .Symbol(0x228a, .Rel)
+        "supsetneq" => .Symbol(0x228b, .Rel)
+        "sqsubset" => .Symbol(0x228f, .Rel)
+        "sqsupset" => .Symbol(0x2290, .Rel)
+        "sqsubseteq" => .Symbol(0x2291, .Rel)
+        "sqsupseteq" => .Symbol(0x2292, .Rel)
+        "in" => .Symbol(0x2208, .Rel)
+        "ni" => .Symbol(0x220b, .Rel)
+        "owns" => .Symbol(0x220b, .Rel)
+        "notin" => .Symbol(0x2209, .Rel)
+        "notni" => .Symbol(0x220c, .Rel)
+        "mid" => .Symbol(0x2223, .Rel)
+        "nmid" => .Symbol(0x2224, .Rel)
+        "parallel" => .Symbol(0x2225, .Rel)
+        "nparallel" => .Symbol(0x2226, .Rel)
+        "perp" => .Symbol(0x22a5, .Rel)
+        "vdash" => .Symbol(0x22a2, .Rel)
+        "dashv" => .Symbol(0x22a3, .Rel)
+        "models" => .Symbol(0x22a8, .Rel)
+        "vDash" => .Symbol(0x22a8, .Rel)
+        "Vdash" => .Symbol(0x22a9, .Rel)
+        "Vvdash" => .Symbol(0x22aa, .Rel)
+        "nleq" => .Symbol(0x2270, .Rel)
+        "ngeq" => .Symbol(0x2271, .Rel)
+        "nsim" => .Symbol(0x2241, .Rel)
+        "ncong" => .Symbol(0x2247, .Rel)
+        "nsubseteq" => .Symbol(0x2288, .Rel)
+        "nsupseteq" => .Symbol(0x2289, .Rel)
+        "smile" => .Symbol(0x2323, .Rel)
+        "frown" => .Symbol(0x2322, .Rel)
+        "bowtie" => .Symbol(0x22c8, .Rel)
+        "Join" => .Symbol(0x22c8, .Rel)
+        "to" => .Symbol(0x2192, .Rel)
+        "rightarrow" => .Symbol(0x2192, .Rel)
+        "leftarrow" => .Symbol(0x2190, .Rel)
+        "leftrightarrow" => .Symbol(0x2194, .Rel)
+        "uparrow" => .Symbol(0x2191, .Rel)
+        "downarrow" => .Symbol(0x2193, .Rel)
+        "updownarrow" => .Symbol(0x2195, .Rel)
+        "Rightarrow" => .Symbol(0x21d2, .Rel)
+        "Leftarrow" => .Symbol(0x21d0, .Rel)
+        "Leftrightarrow" => .Symbol(0x21d4, .Rel)
+        "Uparrow" => .Symbol(0x21d1, .Rel)
+        "Downarrow" => .Symbol(0x21d3, .Rel)
+        "Updownarrow" => .Symbol(0x21d5, .Rel)
+        "mapsto" => .Symbol(0x21a6, .Rel)
+        "hookrightarrow" => .Symbol(0x21aa, .Rel)
+        "hookleftarrow" => .Symbol(0x21a9, .Rel)
+        "nearrow" => .Symbol(0x2197, .Rel)
+        "searrow" => .Symbol(0x2198, .Rel)
+        "swarrow" => .Symbol(0x2199, .Rel)
+        "nwarrow" => .Symbol(0x2196, .Rel)
+        "leadsto" => .Symbol(0x21dd, .Rel)
+        "rightsquigarrow" => .Symbol(0x21dd, .Rel)
+        "longrightarrow" => .Symbol(0x27f6, .Rel)
+        "longleftarrow" => .Symbol(0x27f5, .Rel)
+        "longleftrightarrow" => .Symbol(0x27f7, .Rel)
+        "Longrightarrow" => .Symbol(0x27f9, .Rel)
+        "Longleftarrow" => .Symbol(0x27f8, .Rel)
+        "Longleftrightarrow" => .Symbol(0x27fa, .Rel)
+        "longmapsto" => .Symbol(0x27fc, .Rel)
+        "implies" => .Symbol(0x27f9, .Rel)
+        "impliedby" => .Symbol(0x27f8, .Rel)
+        "iff" => .Symbol(0x27fa, .Rel)
+        "rightharpoonup" => .Symbol(0x21c0, .Rel)
+        "rightharpoondown" => .Symbol(0x21c1, .Rel)
+        "leftharpoonup" => .Symbol(0x21bc, .Rel)
+        "leftharpoondown" => .Symbol(0x21bd, .Rel)
+        "rightleftharpoons" => .Symbol(0x21cc, .Rel)
+        "leftrightharpoons" => .Symbol(0x21cb, .Rel)
+        "twoheadrightarrow" => .Symbol(0x21a0, .Rel)
+        "twoheadleftarrow" => .Symbol(0x219e, .Rel)
+        "rightrightarrows" => .Symbol(0x21c9, .Rel)
+        "leftleftarrows" => .Symbol(0x21c7, .Rel)
+        "rightleftarrows" => .Symbol(0x21c4, .Rel)
+        "leftrightarrows" => .Symbol(0x21c6, .Rel)
+        "nrightarrow" => .Symbol(0x219b, .Rel)
+        "nleftarrow" => .Symbol(0x219a, .Rel)
+        "nleftrightarrow" => .Symbol(0x21ae, .Rel)
+        "sum" => .Symbol(0x2211, .Op)
+        "prod" => .Symbol(0x220f, .Op)
+        "coprod" => .Symbol(0x2210, .Op)
+        "bigcap" => .Symbol(0x22c2, .Op)
+        "bigcup" => .Symbol(0x22c3, .Op)
+        "bigvee" => .Symbol(0x22c1, .Op)
+        "bigwedge" => .Symbol(0x22c0, .Op)
+        "biguplus" => .Symbol(0x2a04, .Op)
+        "bigsqcup" => .Symbol(0x2a06, .Op)
+        "bigoplus" => .Symbol(0x2a01, .Op)
+        "bigotimes" => .Symbol(0x2a02, .Op)
+        "bigodot" => .Symbol(0x2a00, .Op)
+        "int" => .Symbol(0x222b, .Op)
+        "iint" => .Symbol(0x222c, .Op)
+        "iiint" => .Symbol(0x222d, .Op)
+        "oint" => .Symbol(0x222e, .Op)
+        "oiint" => .Symbol(0x222f, .Op)
+        "oiiint" => .Symbol(0x2230, .Op)
+        "intop" => .Symbol(0x222b, .Op)
+        "smallint" => .Symbol(0x222b, .Op)
+        "langle" => .Symbol(0x27e8, .Open)
+        "rangle" => .Symbol(0x27e9, .Close)
+        "lbrace" => .Symbol('{', .Open)
+        "rbrace" => .Symbol('}', .Close)
+        "{" => .Symbol('{', .Open)
+        "}" => .Symbol('}', .Close)
+        "lbrack" => .Symbol('[', .Open)
+        "rbrack" => .Symbol(']', .Close)
+        "lceil" => .Symbol(0x2308, .Open)
+        "rceil" => .Symbol(0x2309, .Close)
+        "lfloor" => .Symbol(0x230a, .Open)
+        "rfloor" => .Symbol(0x230b, .Close)
+        "lvert" => .Symbol('|', .Open)
+        "rvert" => .Symbol('|', .Close)
+        "lVert" => .Symbol(0x2016, .Open)
+        "rVert" => .Symbol(0x2016, .Close)
+        "vert" => .Symbol('|', .Ord)
+        "Vert" => .Symbol(0x2016, .Ord)
+        "|" => .Symbol(0x2016, .Ord)
+        "backslash" => .Symbol('\\', .Ord)
+        "ldots" => .Symbol(0x2026, .Inner)
+        "dots" => .Symbol(0x2026, .Inner)
+        "cdots" => .Symbol(0x22ef, .Inner)
+        "vdots" => .Symbol(0x22ee, .Ord)
+        "ddots" => .Symbol(0x22f1, .Ord)
+        "iddots" => .Symbol(0x22f0, .Ord)
+        "dotsc" => .Symbol(0x2026, .Inner)
+        "dotsb" => .Symbol(0x22ef, .Inner)
+        "dotsm" => .Symbol(0x22ef, .Inner)
+        "dotsi" => .Symbol(0x22ef, .Inner)
+        "dotso" => .Symbol(0x2026, .Inner)
+        "colon" => .Symbol(':', .Punct)
+        "ldotp" => .Symbol('.', .Punct)
+        "cdotp" => .Symbol(0x22c5, .Punct)
+        "&" => .Symbol('&', .Ord)
+        "%" => .Symbol('%', .Ord)
+        "#" => .Symbol('#', .Ord)
+        "$$" => .Symbol('$', .Ord)
+        "_" => .Symbol('_', .Ord)
+        "sin" => .Operator("sin", false)
+        "cos" => .Operator("cos", false)
+        "tan" => .Operator("tan", false)
+        "cot" => .Operator("cot", false)
+        "sec" => .Operator("sec", false)
+        "csc" => .Operator("csc", false)
+        "arcsin" => .Operator("arcsin", false)
+        "arccos" => .Operator("arccos", false)
+        "arctan" => .Operator("arctan", false)
+        "sinh" => .Operator("sinh", false)
+        "cosh" => .Operator("cosh", false)
+        "tanh" => .Operator("tanh", false)
+        "coth" => .Operator("coth", false)
+        "log" => .Operator("log", false)
+        "ln" => .Operator("ln", false)
+        "lg" => .Operator("lg", false)
+        "exp" => .Operator("exp", false)
+        "arg" => .Operator("arg", false)
+        "deg" => .Operator("deg", false)
+        "det" => .Operator("det", true)
+        "dim" => .Operator("dim", false)
+        "gcd" => .Operator("gcd", true)
+        "hom" => .Operator("hom", false)
+        "ker" => .Operator("ker", false)
+        "Pr" => .Operator("Pr", true)
+        "lim" => .Operator("lim", true)
+        "limsup" => .Operator("lim sup", true)
+        "liminf" => .Operator("lim inf", true)
+        "max" => .Operator("max", true)
+        "min" => .Operator("min", true)
+        "sup" => .Operator("sup", true)
+        "inf" => .Operator("inf", true)
+        "injlim" => .Operator("inj lim", true)
+        "projlim" => .Operator("proj lim", true)
+        "xleftarrow" => .Arrow(0x2190)
+        "xrightarrow" => .Arrow(0x2192)
+        "xLeftarrow" => .Arrow(0x21d0)
+        "xRightarrow" => .Arrow(0x21d2)
+        "xleftrightarrow" => .Arrow(0x2194)
+        "xLeftrightarrow" => .Arrow(0x21d4)
+        "xhookleftarrow" => .Arrow(0x21a9)
+        "xhookrightarrow" => .Arrow(0x21aa)
+        "xmapsto" => .Arrow(0x21a6)
+        "xrightharpoondown" => .Arrow(0x21c1)
+        "xrightharpoonup" => .Arrow(0x21c0)
+        "xleftharpoondown" => .Arrow(0x21bd)
+        "xleftharpoonup" => .Arrow(0x21bc)
+        "xrightleftharpoons" => .Arrow(0x21cc)
+        "xleftrightharpoons" => .Arrow(0x21cb)
+        "xlongequal" => .Arrow('=')
+        "xtwoheadrightarrow" => .Arrow(0x21a0)
+        "xtwoheadleftarrow" => .Arrow(0x219e)
+        "xtofrom" => .Arrow(0x21c4)
+        "hat" => .Accent(.Over, .Fixed(0x02c6))
+        "widehat" => .Accent(.Over, .Wide(0x02c6, 0x0302))
+        "tilde" => .Accent(.Over, .Fixed(0x02dc))
+        "widetilde" => .Accent(.Over, .Wide(0x02dc, 0x0303))
+        "bar" => .Accent(.Over, .Line)
+        "vec" => .Accent(.Over, .Fixed(0x2192))
+        "dot" => .Accent(.Over, .Dots(1))
+        "ddot" => .Accent(.Over, .Dots(2))
+        "dddot" => .Accent(.Over, .Dots(3))
+        "ddddot" => .Accent(.Over, .Dots(4))
+        "breve" => .Accent(.Over, .Fixed(0x02d8))
+        "check" => .Accent(.Over, .Fixed(0x02c7))
+        "acute" => .Accent(.Over, .Fixed(0x00b4))
+        "grave" => .Accent(.Over, .Fixed('`'))
+        "overline" => .Accent(.Over, .Line)
+        "underline" => .Accent(.Under, .Line)
+        "overrightarrow" => .Accent(.Over, .Wide(0x2192, 0x20d7))
+        "overleftarrow" => .Accent(.Over, .Wide(0x2190, 0x20d6))
+        "overleftrightarrow" => .Accent(.Over, .Wide(0x2194, 0x20e1))
+        "underrightarrow" => .Accent(.Under, .Wide(0x2192, 0x20ef))
+        "underleftarrow" => .Accent(.Under, .Wide(0x2190, 0x20ee))
+        "underleftrightarrow" => .Accent(.Under, .Wide(0x2194, 0x034d))
+        "overbrace" => .Accent(.Over, .Brace)
+        "underbrace" => .Accent(.Under, .Brace)
+        "utilde" => .Accent(.Under, .Cover(0x02dc, 0x0330))
+        "widecheck" => .Accent(.Over, .Cover(0x02c7, 0x030c))
+        "mathring" => .Accent(.Over, .Fixed(0x02da))
+        "Overrightarrow" => .Accent(.Over, .Cover(0x21d2, 0x21d2))
+        "overleftharpoon" => .Accent(.Over, .Cover(0x21bc, 0x20d0))
+        "overrightharpoon" => .Accent(.Over, .Cover(0x21c0, 0x20d1))
+        "overbracket" => .Accent(.Over, .Bracket)
+        "underbracket" => .Accent(.Under, .Bracket)
+        "overgroup" => .Accent(.Over, .Group)
+        "undergroup" => .Accent(.Under, .Group)
+        "overlinesegment" => .Accent(.Over, .Segment)
+        "underlinesegment" => .Accent(.Under, .Segment)
+        "\\" | "cr" => .RowEnd
+        "end" => .EnvironmentEnd
+        "right" => .Right
+        "middle" => .Middle
+        "color" => .Declaration(.Color)
+        "begingroup" => .Declaration(.BeginGroup)
+        "endgroup" => .Declaration(.EndGroup)
+        "displaystyle" => .Style(.Display)
+        "textstyle" => .Style(.Text)
+        "scriptstyle" => .Style(.Script)
+        "scriptscriptstyle" => .Style(.ScriptScript)
+        "mathchoice" => .Choice
+        "limits" => .Limits(.Always)
+        "nolimits" => .Limits(.Never)
+        "displaylimits" => .Limits(.Display)
+        _ => .Other
+    }
+}
+
+/// A literal Unicode scalar takes the class of its first registered name.
+pub fn symbol_class(c: u32) -> latech.core.math.Class {
+    match c {
+        0x22c4 | 0x00b1 | 0x2213 | 0x00d7 | 0x00f7 | 0x22c5 | 0x2217 | 0x22c6 => .Bin
+        0x2218 | 0x2219 | 0x2295 | 0x2296 | 0x2297 | 0x2298 | 0x2299 | 0x25ef => .Bin
+        0x2020 | 0x2021 | 0x2a3f | 0x2229 | 0x222a | 0x228e | 0x2293 | 0x2294 => .Bin
+        0x2228 | 0x2227 | 0x2216 | 0x2240 | 0x25c1 | 0x25b7 | 0x22b4 | 0x22b5 => .Bin
+        0x2264 | 0x2265 | 0x2260 | 0x2261 | 0x223c | 0x2243 | 0x2248 | 0x224a => .Rel
+        0x2245 | 0x224d | 0x221d | 0x2250 | 0x2251 | 0x225c | 0x226a | 0x226b => .Rel
+        0x2272 | 0x2273 | 0x2a85 | 0x2a86 | 0x227a | 0x227b | 0x227c | 0x227d => .Rel
+        0x2282 | 0x2283 | 0x2286 | 0x2287 | 0x228a | 0x228b | 0x228f | 0x2290 => .Rel
+        0x2291 | 0x2292 | 0x2208 | 0x220b | 0x2209 | 0x220c | 0x2223 | 0x2224 => .Rel
+        0x2225 | 0x2226 | 0x22a2 | 0x22a3 | 0x22a8 | 0x22a9 | 0x22aa | 0x2270 => .Rel
+        0x2271 | 0x2241 | 0x2247 | 0x2288 | 0x2289 | 0x2323 | 0x2322 | 0x22c8 => .Rel
+        0x2192 | 0x2190 | 0x2194 | 0x2191 | 0x2193 | 0x2195 | 0x21d2 | 0x21d0 => .Rel
+        0x21d4 | 0x21d1 | 0x21d3 | 0x21d5 | 0x21a6 | 0x21aa | 0x21a9 | 0x2197 => .Rel
+        0x2198 | 0x2199 | 0x2196 | 0x21dd | 0x27f6 | 0x27f5 | 0x27f7 | 0x27f9 => .Rel
+        0x27f8 | 0x27fa | 0x27fc | 0x21c0 | 0x21c1 | 0x21bc | 0x21bd | 0x21cc => .Rel
+        0x21cb | 0x21a0 | 0x219e | 0x21c9 | 0x21c7 | 0x21c4 | 0x21c6 | 0x219b => .Rel
+        0x219a | 0x21ae => .Rel
+        0x2211 | 0x220f | 0x2210 | 0x22c2 | 0x22c3 | 0x22c1 | 0x22c0 | 0x2a04 => .Op
+        0x2a06 | 0x2a01 | 0x2a02 | 0x2a00 | 0x222b | 0x222c | 0x222d | 0x222e => .Op
+        0x222f | 0x2230 => .Op
+        0x27e8 | '{' | '[' | 0x2308 | 0x230a | '|' | 0x2016 => .Open
+        0x27e9 | '}' | ']' | 0x2309 | 0x230b => .Close
+        0x2026 | 0x22ef => .Inner
+        ':' | '.' => .Punct
+        _ => .Ord
+    }
+}
