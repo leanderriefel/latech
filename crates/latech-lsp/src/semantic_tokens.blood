@@ -128,10 +128,13 @@ pub fn SemanticCache.result(mut cache: SemanticCache, doc: Document, previous: O
     let snapshot = Snapshot { identity: doc.identity, version: doc.version, id: "$next", data }
     let result = token_reply(cache, doc, previous, snapshot, cancelled)?
     if cancelled() { fail .Cancelled }
-    while cache.snapshots.len() >= MAX_CACHED_RESULTS || cache.words + snapshot.data.len() > MAX_CACHED_VALUES {
-        let first = cache.snapshots.remove(0) ?? fail .OutputLimit
+    let drop: u64 = 0
+    while cache.snapshots.len() - drop >= MAX_CACHED_RESULTS || cache.words + snapshot.data.len() > MAX_CACHED_VALUES {
+        let first = cache.snapshots.get_view(drop) ?? fail .OutputLimit
         cache.words -= first.data.len()
+        drop += 1
     }
+    if drop > 0 { cache.snapshots.drop_front(drop) }
     cache.words += snapshot.data.len()
     cache.next += 1
     cache.snapshots.push(move snapshot)
