@@ -1,1 +1,622 @@
 namespace latech.json
+
+pub const MAX_DEPTH: u64 = 128
+
+@derive(Copy, Eq)
+pub struct Limits {
+    pub max_input_bytes: u64 = 16_777_216
+    pub max_depth: u64 = MAX_DEPTH
+    pub max_nodes: u64 = 262_144
+    pub max_string_bytes: u64 = 16_777_216
+    pub max_object_members: u64 = 65_536
+    pub max_array_elements: u64 = 262_144
+    pub max_allocation_bytes: u64 = 67_108_864
+}
+
+@derive(Copy, Eq)
+pub struct OutputLimit {
+    pub max_bytes: u64 = 67_108_864
+    pub max_depth: u64 = MAX_DEPTH
+    pub max_nodes: u64 = 262_144
+}
+
+@derive(Copy, Eq, Show)
+pub enum JsonErrorKind {
+    UnexpectedEnd
+    UnexpectedToken
+    TrailingCharacters
+    InvalidUtf8
+    InvalidEscape
+    InvalidUnicodeEscape
+    UnpairedSurrogate
+    UnescapedControl
+    InvalidNumber
+    UnorderedKey
+    NonFiniteNumber
+    InputLimit
+    DepthLimit
+    NodeLimit
+    StringLimit
+    ObjectLimit
+    ArrayLimit
+    AllocationLimit
+    OutputLimit
+    AllocationFailed
+    InvalidLimit
+}
+
+@derive(Copy, Eq)
+pub struct JsonError {
+    pub kind: JsonErrorKind
+    pub offset: u64 = 0
+}
+
+pub fn JsonError.is_limit(e: JsonError) -> bool {
+    e.kind is .InputLimit | .DepthLimit | .NodeLimit | .StringLimit | .ObjectLimit
+        | .ArrayLimit | .AllocationLimit | .OutputLimit | .InvalidLimit
+}
+
+pub fn JsonError.message(e: JsonError) -> str {
+    let description = match e.kind {
+        .UnexpectedEnd => "unexpected end of JSON input",
+        .UnexpectedToken => "unexpected JSON token",
+        .TrailingCharacters => "characters after the JSON value",
+        .InvalidUtf8 => "JSON input is not UTF-8",
+        .InvalidEscape => "invalid JSON string escape",
+        .InvalidUnicodeEscape => "invalid JSON Unicode escape",
+        .UnpairedSurrogate => "unpaired JSON surrogate escape",
+        .UnescapedControl => "unescaped JSON string control character",
+        .UnorderedKey => "JSON object names must be in strictly increasing order",
+        .InvalidNumber => "invalid JSON number",
+        .NonFiniteNumber => "non-finite numbers are not JSON numbers",
+        .InputLimit => "JSON input byte limit exceeded",
+        .DepthLimit => "JSON nesting limit exceeded",
+        .NodeLimit => "JSON node limit exceeded",
+        .StringLimit => "JSON decoded string byte limit exceeded",
+        .ObjectLimit => "JSON object field limit exceeded",
+        .ArrayLimit => "JSON array element limit exceeded",
+        .AllocationLimit => "JSON backing storage limit exceeded",
+        .OutputLimit => "JSON output byte limit exceeded",
+        .AllocationFailed => "could not allocate JSON backing storage",
+        .InvalidLimit => "JSON depth limit exceeds implementation ceiling",
+    }
+    "$description at byte ${e.offset}"
+}
+
+@derive(Eq)
+pub struct Number {
+    priv text: str
+}
+
+pub fn Number.from_lexeme(text: str) -> Number fails { JsonError } {
+    let end = number_end(text, 0)?
+    if end != text.len() { fail JsonError { kind: .InvalidNumber, offset: end } }
+    Number { text: text.clone() }
+}
+
+pub fn Number.from_f64(n: f64) -> Number fails { JsonError } {
+    if !n.is_finite() { fail JsonError { kind: .NonFiniteNumber } }
+    let text = ""
+    text.push_f64_shortest(n)
+    Number { text }
+}
+
+pub fn Number.from_i64(n: i64) -> Number { Number { text: "$n" } }
+pub fn Number.from_u64(n: u64) -> Number { Number { text: "$n" } }
+pub fn Number.as_str(n: Number) -> view str { n.text }
+
+pub fn Number.as_i64(n: Number) -> Option<i64> {
+    try { .Some(std.num.parse_i64(n.text)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+pub fn Number.as_u64(n: Number) -> Option<u64> {
+    try { .Some(std.num.parse_u64(n.text)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+pub fn Number.as_i32(n: Number) -> Option<i32> {
+    let x = n.as_i64()?
+    if x < -2147483648 || x > 2147483647 { .None } else { .Some(x.to_i32()) }
+}
+
+pub fn Number.as_u32(n: Number) -> Option<u32> {
+    let x = n.as_u64()?
+    if x > std.u32.MAX { .None } else { .Some(x.to_u32()) }
+}
+
+pub fn Number.as_f64(n: Number) -> Option<f64> {
+    let x = std.num.parse_f64(n.text) catch { std.Malformed { .. } => return .None }
+    if x.is_finite() { .Some(x) } else { .None }
+}
+
+@derive(Eq)
+pub enum Value {
+    Null
+    Bool(bool)
+    Number(Number)
+    String(str)
+    Array(Vec<Value>)
+    Object(Object)
+}
+
+@derive(Eq)
+pub struct Member {
+    pub name: str
+    pub value: Value
+    priv order: u64 = 0
+}
+
+@derive(Eq)
+pub struct Object {
+    priv members: Vec<Member> = []
+}
+
+pub fn Object.new() -> Object { Object {} }
+pub fn Object.len(o: Object) -> u64 { o.members.len() }
+pub fn Object.is_empty(o: Object) -> bool { o.members.is_empty() }
+pub fn Object.iter(o: Object) -> [Member] { o.members.view_of() }
+pub fn Object.into_members(move o: Object) -> Vec<Member> { o.members }
+
+pub fn Object.keys(o: Object) -> Vec<view str> {
+    let keys: Vec<view str> = []
+    for m in o.members {
+        let key: view str = m.name
+        keys.push(key)
+    }
+    keys
+}
+
+priv fn lower_bound(o: Object, name: str) -> u64 {
+    let lo: u64 = 0
+    let hi = o.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if o.members[mid].name < name { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+pub fn Object.get(o: Object, name: str) -> Option<view Value> from { o } {
+    let i = lower_bound(o, name)
+    if i < o.len() && o.members[i].name == name { .Some(o.members[i].value) } else { .None }
+}
+
+pub fn Object.contains_key(o: Object, name: str) -> bool { o.get(name).is_some() }
+
+pub fn Object.insert(mut o: Object, move name: str, move value: Value) -> Option<Value> {
+    let i = lower_bound(o, name)
+    if i < o.len() && o.members[i].name == name {
+        return .Some(std.mem.replace(mut o.members[i].value, move value))
+    }
+    o.members.insert(i, Member { name, value }) catch { NotFound { .. } => return .None }
+    .None
+}
+
+pub fn Object.remove(mut o: Object, name: str) -> Option<Value> {
+    let i = lower_bound(o, name)
+    if i == o.len() || o.members[i].name != name { return .None }
+    let member = o.members.remove(i) catch { NotFound { .. } => return .None }
+    .Some(member.value)
+}
+
+priv fn consolidate(move members: Vec<Member>) -> Object {
+    members.sort_by { a, b =>
+        if a.name == b.name { b.order.cmp(a.order) } else { a.name.cmp(b.name) }
+    }
+    members.dedup_by { a, b => a.name == b.name }
+    for m in mut members { m.order = 0 }
+    Object { members }
+}
+
+pub fn Object.from_fields(move fields: Vec<(str, Value)>) -> Object {
+    let members: Vec<Member> = Vec.with_capacity(fields.len())
+    for pair in move fields {
+        let order = members.len()
+        members.push(Member { name: pair.0, value: pair.1, order })
+    }
+    consolidate(move members)
+}
+
+pub fn Value.object(move fields: Vec<(str, Value)>) -> Value { .Object(Object.from_fields(move fields)) }
+pub fn Value.from_i64(n: i64) -> Value { .Number(Number.from_i64(n)) }
+pub fn Value.from_u64(n: u64) -> Value { .Number(Number.from_u64(n)) }
+pub fn Value.is_null(v: Value) -> bool { v is .Null }
+pub fn Value.as_bool(v: Value) -> Option<bool> { match v { .Bool(x) => .Some(x), _ => .None } }
+pub fn Value.as_str(v: Value) -> Option<view str> { match v { .String(x) => .Some(x), _ => .None } }
+pub fn Value.as_number(v: Value) -> Option<view Number> { match v { .Number(x) => .Some(x), _ => .None } }
+pub fn Value.as_i64(v: Value) -> Option<i64> { v.as_number()?.as_i64() }
+pub fn Value.as_u64(v: Value) -> Option<u64> { v.as_number()?.as_u64() }
+pub fn Value.as_i32(v: Value) -> Option<i32> { v.as_number()?.as_i32() }
+pub fn Value.as_u32(v: Value) -> Option<u32> { v.as_number()?.as_u32() }
+pub fn Value.as_f64(v: Value) -> Option<f64> { v.as_number()?.as_f64() }
+pub fn Value.as_array(v: Value) -> Option<view Vec<Value>> { match v { .Array(x) => .Some(x), _ => .None } }
+pub fn Value.as_object(v: Value) -> Option<view Object> { match v { .Object(x) => .Some(x), _ => .None } }
+pub fn Value.get(v: Value, name: str) -> Option<view Value> from { v } { v.as_object()?.get(name) }
+pub fn Value.get_index(v: Value, index: u64) -> Option<view Value> { v.as_array()?.get_view(index) }
+
+priv fn digit(input: [u8], at: u64) -> bool {
+    at < input.len() && std.text.is_ascii_digit(input[at])
+}
+
+priv fn digits(input: [u8], start: u64) -> u64 fails { JsonError } {
+    let at = start
+    while digit(input, at) { at += 1 }
+    if at == start { fail JsonError { kind: .InvalidNumber, offset: at } }
+    at
+}
+
+priv fn number_end(input: [u8], start: u64) -> u64 fails { JsonError } {
+    let at = start
+    if at < input.len() && input[at] == '-' { at += 1 }
+    if at < input.len() && input[at] == '0' {
+        at += 1
+        if digit(input, at) { fail JsonError { kind: .InvalidNumber, offset: at } }
+    } else {
+        at = digits(input, at)?
+    }
+    if at < input.len() && input[at] == '.' { at = digits(input, at + 1)? }
+    if at < input.len() && (input[at] == 'e' || input[at] == 'E') {
+        at += 1
+        if at < input.len() && (input[at] == '+' || input[at] == '-') { at += 1 }
+        at = digits(input, at)?
+    }
+    at
+}
+
+priv struct Parser {
+    input: [u8]
+    limits: Limits
+    at: u64 = 0
+    nodes: u64 = 0
+    strings: u64 = 0
+    allocated: u64 = 0
+}
+
+pub fn parse(input: [u8], limits: Limits) -> Value fails { JsonError } {
+    if limits.max_depth > MAX_DEPTH { fail JsonError { kind: .InvalidLimit } }
+    if input.len() > limits.max_input_bytes {
+        fail JsonError { kind: .InputLimit, offset: limits.max_input_bytes }
+    }
+    input.validate_utf8() catch { std.Malformed { at } => fail JsonError { kind: .InvalidUtf8, offset: input.utf8_safe_prefix_len(at) } }
+    let p = Parser { input, limits }
+    p.whitespace()
+    let result = p.value(0)?
+    p.whitespace()
+    if p.at != input.len() { fail JsonError { kind: .TrailingCharacters, offset: p.at } }
+    result
+}
+
+priv fn Parser.whitespace(mut p: Parser) {
+    p.at = std.json.skip_ws(p.input, p.at)
+}
+
+priv fn Parser.unexpected(p: Parser) -> JsonError {
+    let kind: JsonErrorKind = if p.at == p.input.len() { .UnexpectedEnd } else { .UnexpectedToken }
+    JsonError { kind, offset: p.at }
+}
+
+priv fn Parser.eat(mut p: Parser, c: u8) -> bool {
+    if p.at >= p.input.len() || p.input[p.at] != c { return false }
+    p.at += 1
+    true
+}
+
+priv fn Parser.node(mut p: Parser) fails { JsonError } {
+    if p.nodes == p.limits.max_nodes { fail JsonError { kind: .NodeLimit, offset: p.at } }
+    p.nodes += 1
+}
+
+priv fn Parser.charge(mut p: Parser, bytes: u64) fails { JsonError } {
+    if bytes > p.limits.max_allocation_bytes - p.allocated {
+        fail JsonError { kind: .AllocationLimit, offset: p.at }
+    }
+    p.allocated += bytes
+}
+
+// The 64-bit reference charges full replacement capacities, even for discarded duplicates.
+priv fn Parser.reserve_slot<T>(mut p: Parser, mut items: Vec<T>, mut capacity: u64, limit: u64, slot: u64) fails { JsonError } {
+    if items.len() < capacity { return }
+    let target = std.num.min(limit, p.limits.max_nodes)
+    capacity = std.num.max(items.len() + 1, std.num.min(target, std.num.max(4, capacity * 2)))
+    if capacity > std.u64.MAX / slot { fail JsonError { kind: .AllocationLimit, offset: p.at } }
+    p.charge(capacity * slot)?
+    items.reserve(capacity - items.len())
+}
+
+priv fn Parser.value(mut p: Parser, depth: u64) -> Value fails { JsonError } {
+    p.node()?
+    if p.at == p.input.len() { fail p.unexpected() }
+    let c = p.input[p.at]
+    match c {
+        'n' | 't' | 'f' => {
+            let word: [u8] = if c == 'n' { "null" } else if c == 't' { "true" } else { "false" }
+            for b in word { if !p.eat(b) { fail p.unexpected() } }
+            if c == 'n' { .Null } else { .Bool(c == 't') }
+        },
+        '"' => .String(p.string()?),
+        '[' | '{' => {
+            if depth >= p.limits.max_depth { fail JsonError { kind: .DepthLimit, offset: p.at } }
+            p.at += 1
+            p.whitespace()
+            if c == '[' { p.array(depth + 1)? } else { p.object(depth + 1)? }
+        },
+        _ => {
+            if c != '-' && !std.text.is_ascii_digit(c) { fail p.unexpected() }
+            let end = number_end(p.input, p.at)?
+            p.charge(end - p.at)?
+            let text = p.input[p.at..end].to_str() catch {
+                std.Malformed { .. } => fail JsonError { kind: .InvalidNumber, offset: p.at },
+            }
+            p.at = end
+            .Number(Number { text })
+        },
+    }
+}
+
+priv fn Parser.finished(mut p: Parser, end: u8) -> bool fails { JsonError } {
+    p.whitespace()
+    if p.eat(end) { return true }
+    if !p.eat(',') { fail p.unexpected() }
+    p.whitespace()
+    false
+}
+
+priv fn Parser.array(mut p: Parser, depth: u64) -> Value fails { JsonError } {
+    let values: Vec<Value> = []
+    let capacity: u64 = 0
+    if !p.eat(']') {
+        loop {
+            let limit = p.limits.max_array_elements
+            if values.len() == limit { fail JsonError { kind: .ArrayLimit, offset: p.at } }
+            p.reserve_slot(mut values, mut capacity, limit, 32)?
+            values.push(p.value(depth)?)
+            if p.finished(']')? { break }
+        }
+    }
+    .Array(values)
+}
+
+priv fn Parser.object(mut p: Parser, depth: u64) -> Value fails { JsonError } {
+    let members: Vec<Member> = []
+    let capacity: u64 = 0
+    if !p.eat('}') {
+        loop {
+            let limit = p.limits.max_object_members
+            if members.len() == limit { fail JsonError { kind: .ObjectLimit, offset: p.at } }
+            if p.at == p.input.len() || p.input[p.at] != '"' { fail p.unexpected() }
+            p.node()?
+            p.reserve_slot(mut members, mut capacity, limit, 64)?
+            let order = p.at
+            let name = p.string()?
+            p.whitespace()
+            if !p.eat(':') { fail p.unexpected() }
+            p.whitespace()
+            let value = p.value(depth)?
+            members.push(Member { name, value, order })
+            if p.finished('}')? { break }
+        }
+    }
+    .Object(consolidate(move members))
+}
+
+priv fn invalid_quad(input: [u8], start: u64) -> JsonError {
+    for offset in start..start + 4 {
+        if offset == input.len() { return JsonError { kind: .UnexpectedEnd, offset } }
+        if !std.text.is_ascii_hexdigit(input[offset]) {
+            return JsonError { kind: .InvalidUnicodeEscape, offset }
+        }
+    }
+    JsonError { kind: .UnpairedSurrogate, offset: start - 2 }
+}
+
+priv fn invalid_escape(input: [u8], slash: u64) -> JsonError {
+    if slash + 1 == input.len() { return JsonError { kind: .UnexpectedEnd, offset: slash + 1 } }
+    if input[slash + 1] != 'u' { return JsonError { kind: .InvalidEscape, offset: slash + 1 } }
+    if std.json.decode_hex4(input, slash + 2) is .Some(hi) && hi >= 0xd800 && hi <= 0xdbff
+        && input.len() - slash >= 8 && input[slash + 6] == '\\' && input[slash + 7] == 'u' {
+        return invalid_quad(input, slash + 8)
+    }
+    invalid_quad(input, slash + 2)
+}
+
+priv fn Parser.string(mut p: Parser) -> str fails { JsonError } {
+    let start = p.at
+    let at = start + 1
+    let decoded: u64 = 0
+    let remaining = p.limits.max_string_bytes - p.strings
+    loop {
+        let stop = std.json.find_escape(p.input, at)
+        if stop == p.input.len() { fail JsonError { kind: .UnexpectedEnd, offset: stop } }
+        if p.input[stop] < ' ' { fail JsonError { kind: .UnescapedControl, offset: stop } }
+        decoded += stop - at
+        if decoded > remaining { fail JsonError { kind: .StringLimit, offset: start } }
+        if p.input[stop] == '"' { break }
+        let .Some(esc) = std.json.decode_escape_at(p.input, stop, .Reject) else {
+            fail invalid_escape(p.input, stop)
+        }
+        decoded += if esc.cp < 0x80 { 1 } else if esc.cp < 0x800 { 2 } else if esc.cp < 0x10000 { 3 } else { 4 }
+        if decoded > remaining { fail JsonError { kind: .StringLimit, offset: start } }
+        at = esc.next
+    }
+    p.charge(decoded)?
+    p.strings += decoded
+    std.json.get_str(p.input, mut p.at) catch {
+        std.json.Bad { .. } => fail JsonError { kind: .InvalidEscape, offset: start },
+    }
+}
+
+/// Borrowed results and token arrays can be written without building an owned tree.
+/// Object fields must already be in strictly increasing key order.
+@derive(Copy)
+pub enum View {
+    Value(view Value)
+    Bool(bool)
+    String(view str)
+    U32(u32)
+    U32Array([u32])
+    Array([View])
+    Object([(view str, View)])
+}
+
+pub fn serialize(value: Value, limit: OutputLimit) -> Vec<u8> fails { JsonError } {
+    let v = View.Value(value)
+    v.serialize(limit)?
+}
+
+pub fn View.serialize(v: View, limit: OutputLimit) -> Vec<u8> fails { JsonError } {
+    if limit.max_depth > MAX_DEPTH { fail JsonError { kind: .InvalidLimit } }
+    let measure = Sink { limit }
+    measure.emit(v, 0)?
+    let writer = Sink { limit, writing: true, out: std.bytes.Bytes.with_capacity(measure.bytes) }
+    writer.emit(v, 0)?
+    std.bytes.Bytes.into_vec(move writer.out)
+}
+
+priv struct Sink {
+    limit: OutputLimit
+    writing: bool = false
+    bytes: u64 = 0
+    nodes: u64 = 0
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn Sink.charge(mut s: Sink, n: u64) fails { JsonError } {
+    if n > s.limit.max_bytes - s.bytes { fail JsonError { kind: .OutputLimit } }
+    s.bytes += n
+}
+
+priv fn Sink.node(mut s: Sink) fails { JsonError } {
+    if s.nodes == s.limit.max_nodes { fail JsonError { kind: .NodeLimit } }
+    s.nodes += 1
+}
+
+priv fn Sink.byte(mut s: Sink, b: u8) fails { JsonError } {
+    if s.writing { s.out.push_byte(b) } else { s.charge(1)? }
+}
+
+priv fn Sink.raw(mut s: Sink, text: str) fails { JsonError } {
+    if s.writing { s.out.push_str(text) } else { s.charge(text.len())? }
+}
+
+priv fn Sink.string(mut s: Sink, text: str) fails { JsonError } {
+    if s.writing { std.json.push_str(mut s.out, text) } else { s.charge(std.json.str_encoded_len(text))? }
+}
+
+priv fn Sink.integer(mut s: Sink, n: u32) fails { JsonError } {
+    if s.writing { s.out.push_u64(n.to_u64()) } else { s.charge(std.text.decimal_len(n.to_u64()))? }
+}
+
+priv fn Sink.open(mut s: Sink, depth: u64, token: u8) fails { JsonError } {
+    if depth >= s.limit.max_depth { fail JsonError { kind: .DepthLimit } }
+    s.byte(token)?
+}
+
+priv fn Sink.key(mut s: Sink, i: u64, name: str) fails { JsonError } {
+    if i != 0 { s.byte(',')? }
+    s.node()?
+    s.string(name)?
+    s.byte(':')?
+}
+
+priv fn Sink.owned(mut s: Sink, value: Value, depth: u64) fails { JsonError } {
+    s.node()?
+    match value {
+        .Null => s.raw("null")?,
+        .Bool(b) => s.raw(if b { "true" } else { "false" })?,
+        .String(text) => s.string(text)?,
+        .Number(n) => s.raw(n.as_str())?,
+        .Array(items) => {
+            s.open(depth, '[')?
+            for i in 0..items.len() {
+                if i != 0 { s.byte(',')? }
+                s.owned(items[i], depth + 1)?
+            }
+            s.byte(']')?
+        },
+        .Object(obj) => {
+            s.open(depth, '{')?
+            let members = obj.iter()
+            for i in 0..members.len() {
+                s.key(i, members[i].name)?
+                s.owned(members[i].value, depth + 1)?
+            }
+            s.byte('}')?
+        },
+    }
+}
+
+priv fn Sink.emit(mut s: Sink, v: View, depth: u64) fails { JsonError } {
+    if !(v is .Value(_)) { s.node()? }
+    match v {
+        .Value(value) => s.owned(value, depth)?,
+        .Bool(b) => s.raw(if b { "true" } else { "false" })?,
+        .String(text) => s.string(text)?,
+        .U32(n) => s.integer(n)?,
+        .U32Array(nums) => {
+            s.open(depth, '[')?
+            for i in 0..nums.len() {
+                if i != 0 { s.byte(',')? }
+                s.node()?
+                s.integer(nums[i])?
+            }
+            s.byte(']')?
+        },
+        .Array(items) => {
+            s.open(depth, '[')?
+            for i in 0..items.len() {
+                if i != 0 { s.byte(',')? }
+                s.emit(items[i], depth + 1)?
+            }
+            s.byte(']')?
+        },
+        .Object(fields) => {
+            s.open(depth, '{')?
+            for i in 0..fields.len() {
+                if i != 0 && fields[i - 1].0 >= fields[i].0 { fail JsonError { kind: .UnorderedKey } }
+                s.key(i, fields[i].0)?
+                s.emit(fields[i].1, depth + 1)?
+            }
+            s.byte('}')?
+        },
+    }
+}
+
+impl std.Show for JsonError {
+    fn show(e: Self, mut out: str) { out.push(e.message()) }
+}
+
+impl std.Show for Number {
+    fn show(n: Self, mut out: str) { out.push(n.text) }
+}
+
+pub fn Object.modify(mut o: Object, name: str, edit: (mut Value) -> ()) -> bool {
+    let i = lower_bound(o, name)
+    if i == o.len() || o.members[i].name != name { return false }
+    edit(mut o.members[i].value)
+    true
+}
+
+pub fn Value.modify_object(mut v: Value, edit: (mut Object) -> ()) -> bool {
+    if !(v is .Object(_)) { return false }
+    let old = std.mem.replace(mut v, Value.Null)
+    match move old {
+        .Object(obj) => {
+            edit(mut obj)
+            v = .Object(obj)
+            true
+        },
+        _ => false,
+    }
+}
+
+pub fn Value.modify_array(mut v: Value, edit: (mut Vec<Value>) -> ()) -> bool {
+    if !(v is .Array(_)) { return false }
+    let old = std.mem.replace(mut v, Value.Null)
+    match move old {
+        .Array(items) => {
+            edit(mut items)
+            v = .Array(items)
+            true
+        },
+        _ => false,
+    }
+}

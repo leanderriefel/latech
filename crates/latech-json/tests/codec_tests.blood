@@ -1,0 +1,256 @@
+namespace latech.json
+
+priv fn encode(value: Value) -> str fails { JsonError, std.Malformed } {
+    let bytes = serialize(value, OutputLimit {})?
+    bytes.to_str()?
+}
+
+test "decoded names sort and the last duplicate wins" {
+    let v = parse(r#"{"b":1,"a":2,"\u0062":3}"#, Limits {})?
+    assert encode(v)? == r#"{"a":2,"b":3}"#
+    let expected = Value.object([("b", Value.from_i64(1)), ("a", Value.from_i64(2)), ("b", Value.from_i64(3))])
+    assert expected == v
+    assert v.get("b") is .Some(b) && b.as_i32() == .Some(3)
+    assert v.as_object() is .Some(o) && o.len() == 2 && o.keys()[0] == "a"
+}
+
+test "borrowed token arrays use the same bytes as owned values" {
+    let nums: [u32; 3] = [0, 9, std.u32.MAX]
+    let id = Value.from_i64(-42)
+    let fields: [(view str, View); 2] = [("id", .Value(id)), ("result", .U32Array(nums))]
+    let v = View.Object(fields)
+    assert v.serialize(OutputLimit {})?.to_str()? == r#"{"id":-42,"result":[0,9,4294967295]}"#
+}
+
+test "number lexemes survive inline and heap storage" {
+    let digits = "1"
+    for i in 1..=40 {
+        let n = Number.from_lexeme(digits)?
+        assert n.as_str() == digits
+        let input = "[$digits]"
+        let v = parse(input, Limits {})?
+        assert v.get_index(0) is .Some(item) && item is .Number(number) && number == n
+        assert encode(v)? == input
+        digits.push_u64(i % 10)
+    }
+    let negative = Number.from_lexeme("-0")?
+    assert negative.as_i64() == .Some(0)
+    assert negative.as_u64().is_none()
+    for lexeme in ["1.0", "1e2", "1E+0", "-0.00e-0", "340282366920938463463374607431768211455"] {
+        let n = Number.from_lexeme(lexeme)?
+        assert n.as_i64().is_none() && n.as_u64().is_none()
+        assert encode(.Number(n))? == lexeme
+    }
+    for lexeme in ["", "+1", " 2", "1 ", "00", "1..", "-e4", "1e+"] {
+        assert (try Number.from_lexeme(lexeme)) is .Err(e) && e.kind is .InvalidNumber
+    }
+}
+
+test "integer and IEEE boundaries" {
+    let decade: u64 = 1
+    for _ in 0..10 {
+        for i in [decade - 1, decade, decade + 1] {
+            assert Number.from_u64(i) == Number.from_i64(i.to_i64())
+            assert encode(Value.from_u64(i))? == "$i"
+        }
+        decade *= 10
+    }
+    assert Number.from_i64(std.i64.MIN).as_str() == "-9223372036854775808"
+    assert Number.from_u64(std.u64.MAX).as_str() == "18446744073709551615"
+    assert Number.from_lexeme("-9223372036854775808")?.as_i64() == .Some(std.i64.MIN)
+    assert Number.from_lexeme("18446744073709551615")?.as_u64() == .Some(std.u64.MAX)
+    assert Number.from_lexeme("4294967296")?.as_u32().is_none()
+    assert Number.from_lexeme("2147483648")?.as_i32().is_none()
+    assert Number.from_lexeme("-2147483648")?.as_i32() == .Some(std.i32.MIN)
+    assert Number.from_lexeme("-2147483649")?.as_i32().is_none()
+    assert Number.from_lexeme("1e400")?.as_f64().is_none()
+    let cases: Vec<(f64, str)> = [
+        (0.0, "0.0"), (-0.0, "-0.0"), (0.1, "0.1"), (1e300, "1e300"),
+        (std.f64.from_bits(0x0010000000000000), "2.2250738585072014e-308"),
+        (std.f64.from_bits(1), "5e-324"),
+    ]
+    for item in cases {
+        let n = Number.from_f64(item.0)?
+        assert n.as_str() == item.1
+        assert n.as_f64() is .Some(x) && x.to_bits() == item.0.to_bits()
+    }
+    let invalid: Vec<u64> = [0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000000000]
+    for bits in invalid {
+        assert (try Number.from_f64(std.f64.from_bits(bits))) is .Err(e) && e.kind is .NonFiniteNumber && e.offset == 0
+    }
+}
+
+test "Unicode scalars, all escape forms and raw delimiters" {
+    let input = r#""\/\b\f\n\r\t\"\\\u0041\u00e9\u03b1\u4e2d\ud83d\ude00""#
+    let v = parse(input, Limits {})?
+    assert v == Value.String("/\x08\x0c\n\r\t\"\\Aéα中😀")
+    assert encode(v)? == r#""/\b\f\n\r\t\"\\Aéα中😀""#
+    let controls = Value.String("\x00\x01\x0b\x1f\x7f")
+    assert encode(controls)? == "\"\\u0000\\u0001\\u000b\\u001f\x7f\""
+    for prefix in 0..=24 {
+        for suffix in 0..=11 {
+            for extra in ["\"", "\\", "\x01", "\n", "é", "😀", "é😀"] {
+                let text = "a".repeat(prefix)
+                text.push(extra)
+                text.push("b".repeat(suffix))
+                let value = Value.String(text)
+                let bytes = serialize(value, OutputLimit {})?
+                assert parse(bytes, Limits {})? == value
+            }
+        }
+    }
+}
+
+priv fn rejected(input: [u8], limits: Limits, kind: JsonErrorKind, offset: u64) -> bool {
+    (try parse(input, limits)) is .Err(e) && e.kind == kind && e.offset == offset
+}
+
+test "syntax errors retain the first failing byte" {
+    let cases: Vec<(str, JsonErrorKind, u64)> = [
+        ("", .UnexpectedEnd, 0), ("nul", .UnexpectedEnd, 3), ("trux", .UnexpectedToken, 3),
+        ("01", .InvalidNumber, 1), ("1.", .InvalidNumber, 2), ("1e", .InvalidNumber, 2),
+        ("1e+", .InvalidNumber, 3), ("-", .InvalidNumber, 1), ("\"\\x\"", .InvalidEscape, 2),
+        ("\"\\u12g4\"", .InvalidUnicodeEscape, 5), ("\"\\ud800\"", .UnpairedSurrogate, 1),
+        ("\"\\ud800\\u0041\"", .UnpairedSurrogate, 7), ("\"\\udc00\"", .UnpairedSurrogate, 1),
+        ("\"\\ud800\\u12", .UnexpectedEnd, 11), ("\"\\ud800\\u12G", .InvalidUnicodeEscape, 11),
+        ("\"a\x01b\"", .UnescapedControl, 2), ("\"abc", .UnexpectedEnd, 4),
+        ("\"abc\\", .UnexpectedEnd, 5), ("null x", .TrailingCharacters, 5),
+        ("{\"a\" 1}", .UnexpectedToken, 5), ("[1,]", .UnexpectedToken, 3),
+        ("{\"a\":}", .UnexpectedToken, 5), ("\"é😀\" x", .TrailingCharacters, 9),
+        ("[ ", .UnexpectedEnd, 2), ("{", .UnexpectedEnd, 1), ("{1", .UnexpectedToken, 1),
+        ("{\"a\"", .UnexpectedEnd, 4), ("[1 2]", .UnexpectedToken, 3), ("[1", .UnexpectedEnd, 2),
+    ]
+    for item in cases { assert rejected(item.0, Limits {}, item.1, item.2) }
+    assert rejected(b"\"\xff\"", Limits {}, .InvalidUtf8, 1)
+    assert rejected(b"0 \xf0\x90\x80", Limits {}, .InvalidUtf8, 2)
+    assert rejected(b"\xef\xbb\xbf\"a\"", Limits {}, .UnexpectedToken, 0)
+    assert rejected(b"\xff", Limits { max_input_bytes: 0 }, .InputLimit, 0)
+}
+
+test "limits count names and duplicates before consolidation" {
+    assert rejected("null", Limits { max_depth: 129 }, .InvalidLimit, 0)
+    assert rejected("123", Limits { max_input_bytes: 2 }, .InputLimit, 2)
+    assert rejected("[[1]]", Limits { max_depth: 1 }, .DepthLimit, 1)
+    assert rejected("[1,2]", Limits { max_nodes: 1 }, .NodeLimit, 1)
+    assert rejected("\"hello\"", Limits { max_string_bytes: 4 }, .StringLimit, 0)
+    assert rejected("[1,2]", Limits { max_array_elements: 1 }, .ArrayLimit, 3)
+    let duplicate = r#"{"a":1,"a":2}"#
+    assert rejected(duplicate, Limits { max_object_members: 1 }, .ObjectLimit, 7)
+    assert rejected(duplicate, Limits { max_nodes: 4 }, .NodeLimit, 11)
+    assert rejected(duplicate, Limits { max_string_bytes: 1 }, .StringLimit, 7)
+    assert encode(parse(duplicate, Limits { max_nodes: 5 })?)? == r#"{"a":2}"#
+    let escaped = r#"{"a":"\uD83D\uDE00"}"#
+    assert rejected(escaped, Limits { max_string_bytes: 4 }, .StringLimit, 5)
+    assert encode(parse(escaped, Limits { max_string_bytes: 5 })?)? == r#"{"a":"😀"}"#
+    let deep = "[".repeat(128)
+    deep.push("]".repeat(128))
+    assert encode(parse(deep, Limits {})?)? == deep
+    assert rejected("[$deep]", Limits {}, .DepthLimit, 128)
+}
+
+test "allocation budget charges every capacity and decoded byte" {
+    for number in ["12345", "123456789012345", "1234567890123456"] {
+        assert rejected(number, Limits { max_allocation_bytes: number.len() - 1 }, .AllocationLimit, 0)
+        assert encode(parse(number, Limits { max_allocation_bytes: number.len() })?)? == number
+    }
+    assert rejected("[null]", Limits { max_allocation_bytes: 127 }, .AllocationLimit, 1)
+    assert rejected("[null,null,null,null,null]", Limits { max_allocation_bytes: 383 }, .AllocationLimit, 21)
+    assert rejected(r#"{"x":0}"#, Limits { max_allocation_bytes: 255 }, .AllocationLimit, 1)
+    assert rejected(r#"{"x":0}"#, Limits { max_allocation_bytes: 257 }, .AllocationLimit, 5)
+    assert rejected(r#""\u00e9""#, Limits { max_allocation_bytes: 1 }, .AllocationLimit, 0)
+    assert encode(parse(r#""\u00e9""#, Limits { max_allocation_bytes: 2 })?)? == "\"é\""
+    assert encode(parse("[null]", Limits { max_array_elements: 1, max_allocation_bytes: 32 })?)? == "[null]"
+}
+
+test "object builders update and remove sorted entries" {
+    let o = Object.new()
+    assert o.insert("z", .Null).is_none()
+    assert o.insert("a", .Bool(true)).is_none()
+    assert o.insert("z", .String("last")) is .Some(.Null)
+    assert o.remove("missing").is_none()
+    assert o.remove("a") is .Some(.Bool(true))
+    assert encode(.Object(o))? == r#"{"z":"last"}"#
+}
+
+test "output limits fail in emission order" {
+    let arr = parse("[1,2]", Limits {})?
+    let cases: Vec<(u64, u64, JsonErrorKind)> = [
+        (1, 1, .NodeLimit), (1, 10, .OutputLimit), (2, 2, .OutputLimit), (5, 2, .NodeLimit),
+    ]
+    for item in cases {
+        let limit = OutputLimit { max_bytes: item.0, max_nodes: item.1 }
+        assert (try serialize(arr, limit)) is .Err(e) && e.kind == item.2 && e.offset == 0
+    }
+    assert serialize(arr, OutputLimit { max_bytes: 5, max_nodes: 3 })?.to_str()? == "[1,2]"
+    assert (try serialize(arr, OutputLimit { max_depth: 0 })) is .Err(e) && e.kind is .DepthLimit
+    assert (try serialize(arr, OutputLimit { max_depth: 129 })) is .Err(e) && e.kind is .InvalidLimit
+    let obj = parse(r#"{"a":1}"#, Limits {})?
+    assert (try serialize(obj, OutputLimit { max_nodes: 2 })) is .Err(e) && e.kind is .NodeLimit
+    assert serialize(obj, OutputLimit { max_nodes: 3 })?.to_str()? == r#"{"a":1}"#
+}
+
+test "borrowed and owned outputs agree at every byte and node limit" {
+    let id = Value.from_i64(-2147483648)
+    let name = "😀\r\n\x00\x1f\t\"\\β"
+    let data: [u32; 13] = [0, 9, 0, 1, 8, 10, 11, 99, 100, 999, 1000, 1000000000, std.u32.MAX]
+    let empty: Vec<u32> = []
+    let result: [View; 3] = [.U32(10), .U32Array(data), .U32Array(empty)]
+    let fields: [(view str, View); 3] = [("id", .Value(id)), ("name", .String(name)), ("result", .Array(result))]
+    let borrowed = View.Object(fields)
+    let input = r#"{"id":-2147483648,"name":"😀\r\n\u0000\u001f\t\"\\β","result":[10,[0,9,0,1,8,10,11,99,100,999,1000,1000000000,4294967295],[]]}"#
+    let owned = parse(input, Limits {})?
+    assert borrowed.serialize(OutputLimit {})?.to_str()? == input
+    for max_bytes in 0..=input.len() {
+        for max_nodes in 0..=26 {
+            let limit = OutputLimit { max_bytes, max_nodes }
+            assert (try borrowed.serialize(limit)) == (try serialize(owned, limit))
+        }
+    }
+    let depths: Vec<u64> = [0, 1, 2, 3, 129]
+    for max_depth in depths {
+        let limit = OutputLimit { max_depth }
+        assert (try borrowed.serialize(limit)) == (try serialize(owned, limit))
+    }
+    for key in ["a", "b"] {
+        let bad: [(view str, View); 2] = [("b", .U32(0)), (key, .U32(1))]
+        assert (try View.Object(bad).serialize(OutputLimit {})) is .Err(e) && e.kind is .UnorderedKey
+    }
+}
+
+test "borrowed Boolean strings and decimal boundaries" {
+    let numbers: Vec<u32> = [
+        0, 1, 9, 10, 99, 100, 999, 1000, 9999, 10000, 99999, 100000, 999999, 1000000,
+        9999999, 10000000, 99999999, 100000000, 999999999, 1000000000, std.u32.MAX,
+    ]
+    let views: Vec<View> = []
+    for n in numbers { views.push(.U32(n)) }
+    let fields: [(view str, View); 4] = [
+        ("f", .Bool(false)), ("nums", .Array(views)), ("plain", .String("character")), ("t", .Bool(true)),
+    ]
+    let borrowed = View.Object(fields)
+    let bytes = borrowed.serialize(OutputLimit {})?
+    let owned = parse(bytes, Limits {})?
+    assert owned.get("f") is .Some(.Bool(false))
+    assert owned.get("t") is .Some(.Bool(true))
+    assert owned.get("nums") is .Some(.Array(items)) && items.len() == numbers.len()
+    let budgets: Vec<u64> = [0, 1, bytes.len() - 1, bytes.len()]
+    for max_bytes in budgets {
+        let limit = OutputLimit { max_bytes }
+        assert (try borrowed.serialize(limit)) == (try serialize(owned, limit))
+    }
+}
+
+test "member mutation scopes access to the borrowed value" {
+    let v = parse(r#"{"k":[1]}"#, Limits {})?
+    let changed = v.modify_object { mut obj =>
+        let _ = obj.modify("k") { mut value =>
+            let _ = value.modify_array { mut items => items.push(.Null) }
+        }
+    }
+    assert changed
+    assert encode(v)? == r#"{"k":[1,null]}"#
+    assert rejected(b"\"\xe0\x80\x80\"", Limits {}, .InvalidUtf8, 1)
+    assert rejected(b"\"\xc3\xa9\xe1\x81\"", Limits {}, .InvalidUtf8, 3)
+    let e = JsonError { kind: .InvalidUnicodeEscape, offset: 7 }
+    assert "$e" == "invalid JSON Unicode escape at byte 7"
+}
