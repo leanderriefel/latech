@@ -29,11 +29,21 @@ pub struct Counter {
 
 pub fn Counter.new() -> Counter { Counter { requests: Atomic.new(0), bytes: Atomic.new(0) } }
 
-pub fn Counter.record(counter: Counter, bytes: u64) {
-    let _ = counter.requests.fetch_add(1, .Relaxed)
+/// Record a single request or merge a completed measurement from one thread.
+pub fn Counter.record(counter: Counter, bytes: u64, requests: u64 = 1) {
+    let _ = counter.requests.fetch_add(requests, .Relaxed)
     let _ = counter.bytes.fetch_add(bytes, .Relaxed)
 }
 
 pub fn Counter.snapshot(counter: Counter) -> Counts {
     Counts { allocation_requests: counter.requests.load(.Relaxed), requested_bytes: counter.bytes.load(.Relaxed) }
+}
+
+
+pub fn Counter.measure<T>(counter: Counter, job: () -> T) -> T {
+    let start = snapshot()
+    let result = job()
+    let delta = snapshot().since(start)
+    counter.record(delta.requested_bytes, delta.allocation_requests)
+    result
 }

@@ -3,9 +3,9 @@ namespace latech.alloc_observer
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let path = std.sys.Env.var("LATECH_ALLOCATION_REPORT")
-        let start = snapshot()
-        let status = latech.cli.run(std.os.args())
-        let counts = snapshot().since(start)
+        let counter = Counter.new()
+        let status = counter.measure() { latech.cli.run(std.os.args()) }
+        let counts = counter.snapshot()
         if path is .Some(file) {
             std.sys.write_text(file, counts.report()) catch {
                 std.sys.IoError { kind, .. } => {
