@@ -1,0 +1,171 @@
+namespace latech.scripts.optimized
+
+@derive(cli.Command)
+@cli.Command(name: "build-optimized", about: "Build and train the native Latech CLI with Blood and LLVM profile data.")
+priv struct Args {
+    @cli.Command(help: "Path of the optimized executable") output: str
+    @cli.Command(help: "TeX Live root for training") texlive_root: Option<str>
+    @cli.Command(help: "llvm-profdata matching the active Clang") llvm_profdata: Option<str>
+    @cli.Command(default: "target/pgo", help: "Directory for profile data") target_dir: str
+}
+
+priv struct Error { reason: str }
+
+priv fn projects() -> Vec<str> {
+    ["examples/rain-gauge", "examples/thermal-ring", "examples/source-latex/main.tex",
+     "examples/source-latex/longtable.tex", "examples/source-latex/tikz.tex"]
+}
+
+priv fn commands() -> Vec<Vec<str>> {
+    [
+        ["compile", "examples/article.tex", "-o", "article.pdf"],
+        ["compile", "examples/project/main.tex", "-o", "project.pdf"],
+        ["math", "examples/math.tex", "-o", "math.svg"],
+        ["math", "examples/math.tex", "-o", "math.png"],
+        ["check", "examples/research-paper/main.tex"],
+        ["syntax", "examples/research-paper/main.tex"],
+    ]
+}
+
+priv fn checked(cmd: std.sys.Command) -> str needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let output = std.sys.Process.run_status(cmd)?
+    if !(output.status is .Code(0)) || output.timed_out {
+        let log = "${output.stdout}${output.stderr}"
+        let at = if log.len() > 2000 { log.floor_char_boundary(log.len() - 2000) } else { 0 }
+        let line = std.text.join(cmd.args, " ")
+        fail Error { reason: "${cmd.program} $line failed in ${cmd.cwd}:\n${log[at..]}" }
+    }
+    output.stdout
+}
+
+priv fn find_profdata(request: Option<str>) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError } {
+    if request is .Some(tool) {
+        if !std.sys.Fs.exists(tool)? || !(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(tool))?.kind is .File) {
+            fail Error { reason: "no llvm-profdata at $tool" }
+        }
+        return std.path.resolve(tool)?
+    }
+    let cc = std.sys.Env.var_non_empty("BLOOD_CC") ?? "clang"
+    let cmd = std.sys.command(cc)
+    cmd.args = ["-print-prog-name=llvm-profdata"]
+    let reported = checked(cmd)?.trim()
+    if std.path.is_abs(reported) && std.sys.Fs.exists(reported)? { return reported }
+    cmd.args = ["-dumpversion"]
+    let major = checked(cmd)?.trim().split(".")[0].clone()
+    if std.sys.which("llvm-profdata-$major", .BinaryOnly) is .Some(path) { return path.clone() }
+    if std.sys.which("llvm-profdata", .BinaryOnly) is .Some(path) { return path.clone() }
+    fail Error { reason: "llvm-profdata is missing. Install the LLVM tools for Clang $major or pass --llvm-profdata." }
+}
+
+priv fn copy_project(src: str, dest: str) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    std.sys.Fs.create_dir(dest)?
+    if src.ends_with(".tex") {
+        let _ = std.sys.Fs.copy_file(src, std.path.join(dest, "main.tex"))?
+        return
+    }
+    for entry in std.sys.Fs.list(src)? {
+        let from = std.path.join(src, entry.name)
+        let to = std.path.join(dest, entry.name)
+        match entry.kind {
+            .File => { let _ = std.sys.Fs.copy_file(from, to)? },
+            .Dir => copy_project(from, to)?,
+            _ => fail Error { reason: "unsupported project entry $from" },
+        }
+    }
+}
+
+priv fn environment(scratch: str, root: Option<str>, cached: bool) -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for pair in std.sys.Env.vars() {
+        let name = pair.0
+        if name != "LATECH_BUILD_CACHE" && name != "LATECH_CACHE_DIR" && name != "LLVM_PROFILE_FILE"
+            && (name != "LATECH_TEXLIVE_ROOT" || root.is_none()) {
+            env.push("$name=${pair.1}")
+        }
+    }
+    let cache = std.path.join(scratch, "cache")
+    env.push("LATECH_CACHE_DIR=$cache")
+    if cached { env.push("LATECH_BUILD_CACHE=1") }
+    if root is .Some(path) { env.push("LATECH_TEXLIVE_ROOT=$path") }
+    env
+}
+
+priv fn train(binary: str, scratch: str, root: Option<str>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, Error } {
+    let cmd = std.sys.command(binary)
+    let docs = projects()
+    for i in 0..docs.len() {
+        cmd.cwd = std.path.join(scratch, "project-$i")
+        copy_project(docs[i], cmd.cwd)?
+        std.sys.Stdio.write_out("training on ${docs[i]}\n")?
+        cmd.args = ["build", "main.tex"]
+        for pass in 0..3 {
+            cmd.env = .Some(environment(scratch, root, pass != 0))
+            let _ = checked(cmd)?
+        }
+    }
+    cmd.cwd = scratch.clone()
+    cmd.env = .Some(environment(scratch, root, false))
+    let tasks = commands()
+    for task in move tasks {
+        task[1] = std.path.resolve(task[1])?
+        cmd.args = task
+        let _ = checked(cmd)?
+    }
+}
+
+priv fn build(profile: str, output: str) needs { std.sys.Process } fails { std.sys.IoError, Error } {
+    let cmd = std.sys.command("blood")
+    cmd.args = ["build", "latech.cli.main", "--release", "--pgo", profile.clone(), "-o", output.clone()]
+    let _ = checked(cmd)?
+}
+
+priv fn optimize(args: Args) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, Error } {
+    let profdata = find_profdata(args.llvm_profdata)?
+    std.sys.Fs.make_dir_all(args.target_dir)?
+    let target = std.path.resolve(args.target_dir)?
+    let scratch = std.r#test.TempDir.new_in(target, "latech-pgo-")?
+    defer std.r#test.TempDir.close_quiet(move scratch)
+    let counts = scratch.join("counts")?
+    std.sys.Fs.create_dir(counts)?
+    let suffix = if std.os.windows() { ".exe" } else { "" }
+    let instrumented = scratch.join("training$suffix")?
+    let optimized = scratch.join("optimized$suffix")?
+    let merged = scratch.join("latech.profdata")?
+    build("generate=$counts", instrumented)?
+    let root: Option<str> = if args.texlive_root is .Some(path) { .Some(std.path.resolve(path)?) } else { .None }
+    train(instrumented, scratch.path(), root)?
+    let records: Vec<str> = []
+    for entry in std.sys.Fs.list(counts)? {
+        if entry.kind is .File && entry.name.ends_with(".profraw") {
+            records.push(std.path.join(counts, entry.name))
+        }
+    }
+    if records.is_empty() { fail Error { reason: "the training runs recorded no counts" } }
+    records.sort()
+    let cmd = std.sys.command(profdata)
+    cmd.args = ["merge", "-o", merged.clone()]
+    cmd.args.append_move(move records)
+    let _ = checked(cmd)?
+    build("use=$merged", optimized)?
+    std.sys.Fs.make_dir_all(std.path.parent(args.output) ?? ".")?
+    let _ = std.sys.Fs.copy_file(merged, std.path.join(target, "latech.profdata"))?
+    let _ = std.sys.Fs.copy_file(optimized, args.output)?
+    std.sys.Stdio.write_out("wrote ${args.output}\n")?
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let args = cli.parse<Args>(std.os.args()) catch { usage => { return cli.report(usage) } }
+    let reason = try {
+        optimize(args)?
+        return 0
+    } catch {
+        Error { reason } => reason.clone(),
+        std.sys.IoError { path, kind } => "$path: $kind",
+    }
+    std.sys.Stdio.eprintln("build-optimized: $reason")
+    1
+}

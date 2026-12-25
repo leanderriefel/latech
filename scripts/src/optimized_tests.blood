@@ -1,0 +1,66 @@
+namespace latech.scripts.optimized
+
+test "profile training covers five build projects and all six command examples" {
+    provide { std.sys.Host } {
+        assert projects().len() == 5 && commands().len() == 6
+        for path in projects() {
+            let file = if path.ends_with(".tex") { path.clone() } else { std.path.join(path, "main.tex") }
+            assert std.sys.Fs.stat(file)?.kind is .File
+        }
+        for args in commands() { assert std.sys.Fs.stat(args[1])?.kind is .File }
+        let tmp = std.r#test.TempDir.with_prefix("latech-training-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dest = tmp.join("thermal-ring")?
+        copy_project("examples/thermal-ring", dest)?
+        assert std.sys.Fs.read(std.path.join(dest, "references.bib"))? == std.sys.Fs.read("examples/thermal-ring/references.bib")?
+    }
+}
+
+test "explicit llvm-profdata path is verified and missing tools are diagnosed" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-profdata-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let tool = tmp.join("llvm-profdata")?
+        let missing: Option<str> = try find_profdata(.Some(tool.clone()))
+        assert missing.is_none()
+        std.sys.write_text(tool, "")?
+        assert find_profdata(.Some(tool.clone()))? == std.path.resolve(tool)?
+    }
+}
+
+test "training keeps unrelated settings and isolates project and profile caches" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("BLOOD_CPU", "generic")
+        std.sys.Env.Test.set("LATECH_BUILD_CACHE", "prior")
+        std.sys.Env.Test.set("LLVM_PROFILE_FILE", "elsewhere")
+        let cold = environment("a path", .Some("TeX Live"), false)
+        assert !cold.contains("LATECH_BUILD_CACHE=prior")
+        assert !cold.contains("LLVM_PROFILE_FILE=elsewhere")
+        assert cold.contains("BLOOD_CPU=generic")
+        assert cold.contains("LATECH_TEXLIVE_ROOT=TeX Live")
+        let warm = environment("a path", .None, true)
+        assert warm.contains("LATECH_BUILD_CACHE=1")
+    }
+}
+
+priv layer FailingProcess: std.sys.Process needs { std.sys.Process } {
+    fn run_status(_cmd: std.sys.Command) -> std.sys.Output {
+        std.sys.Output { status: .Code(1), stdout: "", stderr: "missing font" }
+    }
+    ..
+}
+
+test "a failed training command reports its diagnostic and stops the build" {
+    provide { std.sys.Host } {
+        provide { FailingProcess } {
+            let reason = try {
+                let _ = checked(std.sys.command("latech"))?
+                "success"
+            } catch {
+                Error { reason } => reason.clone(),
+                std.sys.IoError { .. } => "I/O",
+            }
+            assert reason.contains("missing font")
+        }
+    }
+}
