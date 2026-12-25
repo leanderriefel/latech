@@ -17,10 +17,10 @@
     ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
     "./wasm": "./latech_wasm.wasm",
     "./math-wasm": "./latech_math.wasm",
-    "./analysis-wasm": "./latech_analysis.wasm",
+    "./analysis-wasm": "./dist/adapter.wasm",
     "./package.json": "./package.json"
   },
-  "files": ["dist", "latech_wasm.wasm", "latech_math.wasm", "latech_analysis.wasm", "README.md", "FONT-LICENSE.txt"],
+  "files": ["dist", "latech_wasm.wasm", "latech_math.wasm", "README.md", "FONT-LICENSE.txt"],
   "scripts": {
     "build": "cd ../.. && blood run latech.workbench.assets.main && blood build latech-math --target wasm32 --emit cdylib -o packages/latech-math/dist/adapter.wasm",
     "build:wasm": "cd ../.. && blood build latech-wasm --target wasm32 --emit cdylib -o packages/latech-math/latech_wasm.wasm",

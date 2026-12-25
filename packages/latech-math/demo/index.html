@@ -39,7 +39,7 @@ The PDF embeds its font and includes selectable text.
   <footer>Latech · One native source for equations, document layout, and editor analysis.</footer>
 </main>
 <script type="module">
-import { createLatechMath } from "../dist/index.js";
+import { createLatechAnalyzer, createLatechMath } from "../dist/index.js";
 const element = (id) => document.getElementById(id);
 const examples = {
   quadratic: String.raw`x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}`,
@@ -49,6 +49,7 @@ const examples = {
   aligned: String.raw`\begin{aligned} (a+b)^2 &= a^2 + 2ab + b^2 \\ (a-b)^2 &= a^2 - 2ab + b^2 \end{aligned}`,
   macro: String.raw`\squareof{x} + \squareof{y} = \squareof{z}`,
 };
+const analyzer = await createLatechAnalyzer();
 let engine, pdfUrl;
 function render() {
   if (!engine) return;
@@ -96,18 +97,22 @@ try {
   render();
 } catch (error) {
   element("status").className = "error";
-  element("status").textContent = `Engine loading failed: ${error.message}. Run npm run build and npm run build:wasm in packages/latech-math from the repository first.`;
+  element("metrics").textContent = "Rendering engine unavailable.";
+  element("status").textContent = `Source analysis is ready. Rendering and PDF compilation require the full engine. ${error.message}`;
 }
 let scheduled;
 element("expression").addEventListener("input", () => { clearTimeout(scheduled); scheduled = setTimeout(render, 120); });
 for (const id of ["display", "showErrors", "renderer"]) element(id).addEventListener("change", render);
 element("examples").addEventListener("change", () => { element("expression").value = examples[element("examples").value]; render(); });
 element("inspect").addEventListener("click", () => {
-  if (!engine) return;
-  const analysis = engine.analyze(element("expression").value, { includeTokens: true });
   element("analysisPanel").hidden = false;
   element("analysisPanel").open = true;
-  element("analysis").textContent = JSON.stringify(analysis, null, 2);
+  try {
+    const analysis = analyzer.analyze(element("expression").value, {includeTokens:true});
+    element("analysis").textContent = JSON.stringify(analysis, null, 2);
+  } catch (error) {
+    element("analysis").textContent = error.message;
+  }
 });
 element("compile").addEventListener("click", () => {
   const started = performance.now();
@@ -122,6 +127,6 @@ element("compile").addEventListener("click", () => {
     element("pdfStatus").textContent = `${compiled.pageCount} page(s) · ${Math.round(compiled.pdf.length / 1024)} KiB · ${(performance.now() - started).toFixed(1)} ms`;
   } catch (error) { element("pdfStatus").textContent = error.message; }
 });
-window.addEventListener("pagehide", () => { if (pdfUrl) URL.revokeObjectURL(pdfUrl); engine?.dispose(); });
+window.addEventListener("pagehide", () => { if (pdfUrl) URL.revokeObjectURL(pdfUrl); analyzer.dispose(); engine?.dispose(); });
 </script>
 </html>

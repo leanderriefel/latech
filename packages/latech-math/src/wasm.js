@@ -2,7 +2,7 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", {fatal:true});
 const MAX_OUTPUT = 32 * 1024 * 1024;
 
-export async function instantiate(source) {
+export async function compile(source) {
   if (typeof source === "string") source = new URL(source, new URL("../", import.meta.url));
   if (source instanceof URL) {
     source = source.protocol === "file:"
@@ -15,8 +15,11 @@ export async function instantiate(source) {
       ? await WebAssembly.compileStreaming(source)
       : await source.arrayBuffer();
   }
-  const module = source instanceof WebAssembly.Module ? source : await WebAssembly.compile(source);
-  return WebAssembly.instantiate(module, {});
+  return source instanceof WebAssembly.Module ? source : WebAssembly.compile(source);
+}
+
+export async function instantiate(source) {
+  return WebAssembly.instantiate(await compile(source), {});
 }
 
 function bytes(e, pointer, size, limit) {
@@ -42,7 +45,9 @@ export function withInput(e, input, run) {
 export function slices(e, fn, request, limit = MAX_OUTPUT) {
   const input = request instanceof Uint8Array ? request : encoder.encode(JSON.stringify(request));
   return withInput(e, input, p => {
-    let capacity = Math.min(limit, Math.max(4096, input.length));
+    // Even empty documents carry the native command list. Cover a typical diagnostics
+    // response on the first pass, without rerunning the parser after sizing.
+    let capacity = Math.min(limit, Math.max(16384, input.length));
     for (let attempt = 0; attempt < 2; ++attempt) {
       const out = e.blood_alloc(capacity, 16) >>> 0;
       if (!out) throw new Error("Could not allocate the output buffer");

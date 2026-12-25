@@ -81,7 +81,7 @@ function setEngineState(value) {
   if (backend?.state === "ready") {
     name.textContent = profileNames[project.profile] + " · WebAssembly";
   } else {
-    name.textContent = backend?.state === "unavailable" ? "Engine unavailable" : "Starting WebAssembly…";
+    name.textContent = backend?.state === "unavailable" ? "Compiler unavailable" : "Starting WebAssembly…";
   }
 }
 
@@ -987,8 +987,12 @@ window.addEventListener("pagehide", event => {
 renderProject();
 storeProject();
 scheduleAnalysis();
-void probeEngine();
-void compile();
+const initialProject = project;
+void probeEngine().then(() => {
+  if (project !== initialProject || revision || build) return;
+  if (backend?.state === "ready") void compile();
+  else if (project.profile === "article") status("Editing is available. Load the full engine to compile a PDF.");
+});
 if (restoreError) {
   showProjects();
   projectFeedback.textContent = restoreError.message;

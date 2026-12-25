@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import { isDeepStrictEqual } from "node:util";
 import { access, readFile, stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const compareAnalysis = process.argv[2] === "--compare-analysis";
 const bridgeOnly = process.argv[2] === "--bridge-only";
 const wasmPath = resolve((bridgeOnly ? undefined : process.argv[2]) ?? resolve(packageRoot, "latech_wasm.wasm"));
-const bridgePath = resolve(process.argv[3] ?? resolve(packageRoot, "dist/index.js"));
+const bridgePath = resolve((compareAnalysis ? undefined : process.argv[3]) ?? resolve(packageRoot, "dist/index.js"));
 const {
   createLatechAnalyzer, createLatechMath, createLatechRenderer, init, makeSourceFormat, loadSourceFormat,
   compileSourcePdf, compileSourceDvi, ParseError, LatechMath,
@@ -73,7 +75,7 @@ function biberSource(bcf) {
 const results = [];
 
 async function check(name, action, bridge = false) {
-  if (bridgeOnly && !bridge) return;
+  if (compareAnalysis || (bridgeOnly && !bridge)) return;
   try {
     results.push({ name, status: "PASS", observations: await action() });
   } catch (error) {
@@ -171,6 +173,32 @@ await check("blood-dispatch-envelopes", async () => {
   return {requests:requests.length};
 }, true);
 
+await check("blood-editor-analysis", async () => {
+  const analyzer = await createLatechAnalyzer();
+  try {
+    const text = "\\begin{test}😀\r\nα\\label{a}\\ref{missing}\\end{test}";
+    const all = analyzer.analyze(text, {includeTokens:true});
+    assert.equal(all.mode, "raw-source");
+    assert.equal(all.nodes[all.root].kind, "Document");
+    assert.ok(all.nodes.some(node => node.kind === "Environment" && node.name === "test"));
+    assert.ok(all.mathCommands.includes("alpha"));
+    assert.ok(all.tokens.some(token => token.kind === "Command"));
+    const reference = all.symbols.find(symbol => symbol.kind === "LabelReference");
+    assert.equal(reference.name, "missing");
+    assert.deepEqual(reference.range.start, {line:1, character:15});
+    assert.equal(all.diagnostics.find(d => d.code === "L0011").severity, "warning");
+    const projected = analyzer.analyze(text, {includeNodes:false, lint:{L0011:"error"}});
+    assert.deepEqual(projected.nodes, []);
+    assert.deepEqual(projected.symbols, all.symbols.map(s => ({...s, scopeKind:all.nodes[s.scope].kind})));
+    assert.equal(projected.diagnostics.find(d => d.code === "L0011").severity, "error");
+    const compact = analyzer.analyze(text, {includeSymbols:false, includeNodes:false, lint:{L0011:"off"}});
+    assert.deepEqual(compact.symbols, []);
+    assert.deepEqual(compact.diagnostics, []);
+    await expectParseError(() => analyzer.analyze("x", {lint:{bad:"off"}}), "options");
+    return {nodes:all.nodes.length, symbols:all.symbols.length, commands:all.mathCommands.length};
+  } finally { analyzer.dispose(); }
+}, true);
+
 await check("wasm-loading-modes", async () => {
   const bytes = new Uint8Array(await readFile(wasmPath));
   const padded = new Uint8Array(bytes.byteLength + 16);
@@ -207,7 +235,7 @@ await check("wasm-loading-modes", async () => {
 });
 
 await check("analysis-only-module", async () => {
-  const path = resolve(dirname(wasmPath), "latech_analysis.wasm");
+  const path = resolve(dirname(bridgePath), "adapter.wasm");
   const [size, engineSize] = await Promise.all([path, wasmPath].map(async (file) => (await stat(file)).size));
   assert.ok(size * 10 < engineSize, `analysis module has ${size} bytes`);
   const analyzer = await createLatechAnalyzer(path);
@@ -1526,6 +1554,42 @@ if (process.env.LATECH_PARITY_LARGE === "1") {
   });
 }
 
+if (compareAnalysis) {
+  const [referencePath, ...files] = process.argv.slice(3);
+  assert.ok(referencePath && files.length, "Use --compare-analysis REFERENCE_WASM FILE.tex ...");
+  const reference = await createLatechAnalyzer(pathToFileURL(resolve(referencePath)));
+  const current = await createLatechAnalyzer();
+  try {
+    for (const file of files) {
+      const source = await readFile(file, "utf8");
+      for (const options of [{includeTokens:true}, {includeNodes:false}]) {
+        const name = file + (options.includeTokens ? " tokens" : " projected");
+        try {
+          const expected = reference.analyze(source, options);
+          const actual = current.analyze(source, options);
+          const differences = [];
+          for (const field of new Set([...Object.keys(expected), ...Object.keys(actual)])) {
+            const a = actual[field], b = expected[field];
+            if (isDeepStrictEqual(a, b)) continue;
+            if (Array.isArray(a) && Array.isArray(b)) {
+              let index = 0;
+              while (index < a.length && index < b.length && isDeepStrictEqual(a[index], b[index])) index++;
+              differences.push({field, index, expected:b[index], actual:a[index]});
+            } else differences.push({field, expected:b, actual:a});
+          }
+          results.push(differences.length ? {name, status:"FAIL", differences} : {name, status:"PASS"});
+        } catch (error) {
+          results.push({name, status:"FAIL", reason:error.message});
+        }
+      }
+    }
+  } finally {
+    current.dispose();
+    reference.dispose();
+  }
+}
+
 const passed = results.filter(result => result.status === "PASS").length;
-console.log(JSON.stringify({ passed, total: results.length, results }, null, 2));
+const report = compareAnalysis ? results.filter(result => result.status !== "PASS") : results;
+console.log(JSON.stringify({ passed, total: results.length, results:report }, null, 2));
 process.exitCode = passed === results.length ? 0 : 1;

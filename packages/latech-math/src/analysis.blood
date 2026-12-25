@@ -1,0 +1,215 @@
+namespace latech.math
+
+priv const INPUT_LIMIT: u64 = 1_048_576
+priv const OUTPUT_LIMIT: u64 = 33_554_432
+
+// The v1 names are part of the public interface and must be independent of debug display.
+priv fn token_kind(kind: latech.core.lexer.TokenKind) -> str {
+    match kind {
+        .Text => "Text"
+        .Whitespace => "Whitespace"
+        .Comment => "Comment"
+        .Command => "Command"
+        .OpenBrace => "OpenBrace"
+        .CloseBrace => "CloseBrace"
+        .MathShift => "MathShift"
+        .Alignment => "Alignment"
+        .Parameter => "Parameter"
+        .Superscript => "Superscript"
+        .Subscript => "Subscript"
+        .Active => "Active"
+    }
+}
+
+priv fn node_kind(kind: latech.core.syntax.NodeKind) -> str {
+    match kind {
+        .Document => "Document"
+        .Group => "Group"
+        .MacroBody => "MacroBody"
+        .OptionalArgument => "OptionalArgument"
+        .Command => "Command"
+        .Environment => "Environment"
+        .InlineMath => "InlineMath"
+        .DisplayMath => "DisplayMath"
+        .Comment => "Comment"
+        .Verbatim => "Verbatim"
+        .Token(token) => "Token(${token_kind(token)})"
+    }
+}
+
+priv fn symbol_kind(kind: latech.core.syntax.SymbolKind) -> str {
+    match kind {
+        .MacroDefinition => "MacroDefinition"
+        .MacroReference => "MacroReference"
+        .EnvironmentDefinition => "EnvironmentDefinition"
+        .EnvironmentReference => "EnvironmentReference"
+        .LabelDefinition => "LabelDefinition"
+        .LabelReference => "LabelReference"
+        .Section => "Section"
+    }
+}
+
+priv fn check_size(out: std.json.Writer) fails { Error } {
+    if out.len() > OUTPUT_LIMIT { fail Error { code: "outputLimit", message: "Output exceeds the 32 MiB bridge limit" } }
+}
+
+priv fn write_span(mut out: std.json.Writer, key: str, span: latech.core.source.Span) {
+    out.key(key)
+    out.begin_object()
+    out.field_u64("start", span.start)
+    out.field_u64("end", span.end)
+    out.end_object()
+}
+
+priv fn write_position(mut out: std.json.Writer, key: str, point: latech.core.source.Position) {
+    out.key(key)
+    out.begin_object()
+    out.field_u64("line", point.line.to_u64())
+    out.field_u64("character", point.character.to_u64())
+    out.end_object()
+}
+
+priv fn location(mut out: std.json.Writer, index: latech.core.source.LineIndex, span: latech.core.source.Span) {
+    write_span(mut out, "span", span)
+    if index.position(span.start) is .Some(start) && index.position(span.end) is .Some(end) {
+        out.key("range")
+        out.begin_object()
+        write_position(mut out, "start", start)
+        write_position(mut out, "end", end)
+        out.end_object()
+    } else { out.field_null("range") }
+}
+
+priv fn write_node(mut out: std.json.Writer, tree: latech.core.syntax.SyntaxTree, id: u64) {
+    let node = tree.nodes[id]
+    out.begin_object()
+    out.field_str("kind", node_kind(node.kind()))
+    if tree.environment(node) is .Some(name) { out.field_str("name", name) }
+    write_span(mut out, "span", node.span())
+    out.field("parent", node.parent())
+    out.key("children")
+    out.begin_array()
+    let child = id + 1
+    while child < node.after() {
+        out.u64(child)
+        child = tree.nodes[child].after()
+    }
+    out.end_array()
+    write_span(mut out, "tokenRange", node.token_range())
+    out.end_object()
+}
+
+priv fn policy(options: Fields) -> latech.core.lint.LintPolicy fails { Error } {
+    let lint = latech.core.lint.LintPolicy.new()
+    for code in options.data.keys_view() {
+        let level = options.text(code, "")?
+        lint.set(code, level) catch {
+            latech.core.lint.PolicyError { message } => fail Error { code: "options", message }
+        }
+    }
+    lint
+}
+
+/// Emit the v1 analysis envelope without materializing a second tree of JSON objects.
+/// A full engine can call this on an already decoded analyze request.
+pub fn analyze(call: Fields) -> str fails { Error } {
+    call.only("operation source lint includeTokens includeNodes includeSymbols")?
+    if !call.has("source") { fail Error { code: "request", message: "source must be a string" } }
+    let source = call.text("source", "")?
+    let lint = policy(call.object("lint")?)?
+    let nodes = call.flag("includeNodes", true)?
+    let tokens = call.flag("includeTokens", false)?
+    let symbols = call.flag("includeSymbols", true)?
+    let tree = latech.core.syntax.parse(source)
+    let index = latech.core.source.LineIndex.new(source)
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field_bool("ok", true)
+    out.key("result")
+    out.begin_object()
+    out.field_str("mode", "raw-source")
+    out.field_u64("root", tree.root)
+    out.field("mathCommands", latech.core.math.command_names())
+    out.key("nodes")
+    out.begin_array()
+    if nodes {
+        for id in 0..tree.nodes.len() {
+            write_node(mut out, tree, id)
+            check_size(out)?
+        }
+    }
+    out.end_array()
+    if tokens {
+        out.key("tokens")
+        out.begin_array()
+        for token in tree.tokens {
+            out.begin_object()
+            out.field_str("kind", token_kind(token.kind))
+            write_span(mut out, "span", token.span)
+            out.end_object()
+            check_size(out)?
+        }
+        out.end_array()
+    }
+    out.key("symbols")
+    out.begin_array()
+    if symbols {
+        for item in tree.symbols {
+            out.begin_object()
+            out.field_str("kind", symbol_kind(item.kind))
+            out.field_str("name", item.name)
+            location(mut out, index, item.span)
+            out.field_u64("scope", item.scope)
+            out.field("target", item.target)
+            out.field_u64("level", item.level.to_u64())
+            if !nodes { out.field_str("scopeKind", node_kind(tree.nodes[item.scope].kind())) }
+            out.end_object()
+            check_size(out)?
+        }
+    }
+    out.end_array()
+    out.key("diagnostics")
+    out.begin_array()
+    for item in tree.diagnostics {
+        let .Some(level) = lint.severity(item) else { continue }
+        out.begin_object()
+        out.field_str("code", item.code)
+        out.field_str("message", item.message)
+        out.field_str("severity", if level == .Error { "error" } else { "warning" })
+        location(mut out, index, item.span)
+        out.end_object()
+        check_size(out)?
+    }
+    out.end_array()
+    out.end_object()
+    out.end_object()
+    check_size(out)?
+    std.json.Writer.finish(move out)
+}
+
+priv fn analysis_request(input: [u8]) -> str fails { Error } {
+    if input.len() > INPUT_LIMIT { fail Error { code: "inputLimit", message: "Request exceeds the 1048576 byte input limit" } }
+    let value = std.json.decode_value_bytes(input, 48) catch {
+        std.json.Bad { .. } => fail Error { code: "json", message: "Invalid request JSON" }
+    }
+    let call = fields(value)?
+    let operation = call.text("operation", "")?
+    if operation != "analyze" {
+        fail Error { code: "operation", message: "Unsupported operation ${std.json.encode(operation)} in the analysis module" }
+    }
+    analyze(call)?
+}
+
+@export("latech_abi_version")
+pub fn abi_version() -> u32 { 1 }
+
+@export("latech_analysis_projection_abi_version")
+pub fn analysis_projection_version() -> u32 { 1 }
+
+@export("latech_dispatch")
+pub fn analysis_dispatch(input: [u8], mut out: [u8]) -> u32 {
+    let response = analysis_request(input) catch {
+        Error { code, message } => failure(Error { code: if code == "type" { "request" } else { code.clone() }, message })
+    }
+    write_response(response, mut out)
+}

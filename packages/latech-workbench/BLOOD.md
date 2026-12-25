@@ -1,8 +1,9 @@
 # Browser packages in Blood
 
-The Workbench and the math adapter each build a small WebAssembly library.
-The separate engine module supplies the actual analysis, typesetting and
-rendering. Run these commands from the workspace root with Blood 0.0.23.
+The Workbench and the math adapter each build a WebAssembly library.
+The adapter includes the Blood editor parser and linter. A separate engine
+supplies typesetting and rendering. Run these commands from the workspace
+root with Blood 0.0.23.
 
 ```sh
 blood run latech.workbench.assets.main
@@ -21,10 +22,36 @@ blood run latech.scripts.web.main -- serve 4173
 ```
 
 Open `http://127.0.0.1:4173/workbench/`. The math demo is at
-`http://127.0.0.1:4173/latech-math/demo/`. Editing and local persistence work
-without a compiler. Place the full engine at `packages/latech-math/latech_wasm.wasm`.
-The worker tries `latech_analysis.wasm` first for analysis and falls back
-to the full module. The separate renderer factory expects `latech_math.wasm`.
+`http://127.0.0.1:4173/latech-math/demo/`. Editing, source diagnostics,
+Inspect source and local persistence work without a compiler. Place the full
+engine at `packages/latech-math/latech_wasm.wasm` to enable typesetting.
+The separate renderer factory expects `latech_math.wasm`.
+
+## Editor analysis
+
+`createLatechAnalyzer()` creates an isolated instance of the already compiled
+`dist/adapter.wasm` module. This module is also available as
+`@latech/math/analysis-wasm`. The factory accepts an explicit v1 module or URL
+for compatibility. The same slice ABI below serves both the analyzer and the
+future full engine. No extra download is needed for editor requests.
+
+```json
+{"operation":"analyze","source":"\\section{Notes}","includeTokens":true,"lint":{"L0011":"error"}}
+```
+
+The analyzer exports `latech_abi_version() = 1` and
+`latech_analysis_projection_abi_version() = 1`. The latter opts into two
+additional booleans. With `includeNodes: false`, the result has an empty
+`nodes` array and each symbol includes its `scopeKind`. With
+`includeSymbols: false`, the result has an empty `symbols` array. The engine
+still resolves references for lint. The adapter can also project complete
+results from engines without that capability.
+
+The Blood entry point `latech.math.analyze(call: latech.math.Fields)` takes
+the decoded request and returns a complete success envelope or raises
+`latech.math.Error`. A full engine can call it from its own dispatcher.
+The parser uses raw source, with UTF-8 byte spans and UTF-16 line positions.
+Its results describe editor syntax and do not execute TeX.
 
 ## Engine boundary
 
@@ -109,10 +136,23 @@ LATECH_PARITY_LARGE=1 node packages/latech-math/test/parity.mjs
 ```
 
 The bridge-only checks exercise the Blood adapter, buffer lifetimes and
-JSON responses without an engine. The last command exercises the browser API under Node. It requires the
-full, analysis-only and math-only engine artifacts alongside one another.
+JSON responses and real editor analysis without a typesetting engine. The
+last command exercises the browser API under Node, including a comparison
+of Blood analysis against the full module. It requires the full and math-only
+engine artifacts alongside one another.
 An optional first argument selects a separate full module for ABI comparisons.
-Passing against a reference module verifies the adapter only.
+Reference-module results verify the adapter and the editor analysis under test.
+
+Compare raw editor output with a local v1 reference analyzer or full engine.
+Set `REFERENCE_WASM` to the path of that module.
+
+```sh
+git ls-files -z '*.tex' | xargs -0 node packages/latech-math/test/parity.mjs --compare-analysis "$REFERENCE_WASM"
+```
+
+The runner compares full output with tokens and projected output without
+nodes. It reports the first different row per field, counts every mode per
+file and exits nonzero on any mismatch.
 
 For a browser check, open Reading notes, compile the root and inspect the
 one-page preview. Edit a chapter, reload and verify that the active tab and

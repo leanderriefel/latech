@@ -69,3 +69,58 @@ test "bounded slice response is all or nothing" {
     assert small[0] == 1
     assert dispatch("[").contains("Invalid request JSON")
 }
+
+test "Blood analysis emits v1 raw syntax, source ranges, native commands and tokens" {
+    let json = analysis_request(r#"{"operation":"analyze","includeTokens":true,"source":"😀\\begin{abc}\r\nα\\ref{no}\\end{abc}"}"#)?
+    let result = std.json.Value.parse(json)?.get("result")?
+    assert result.get("mode")? == .Str("raw-source")
+    assert result.get("mathCommands")?.at(0)? == .Str("alpha")
+    let nodes = result.get("nodes")?
+    assert nodes.at(0)?.get("kind")? == .Str("Document")
+    assert nodes.at(0)?.get("parent")?.is_null()
+    assert nodes.at(0)?.get("children")?.encode() == "[1,2]"
+    assert nodes.at(1)?.get("kind")? == .Str("Token(Text)")
+    assert nodes.at(2)?.get("name")? == .Str("abc")
+    assert result.get("tokens")?.at(0)?.get("kind")? == .Str("Text")
+    let diag = result.get("diagnostics")?.at(0)?
+    assert diag.get("code")? == .Str("L0011")
+    assert diag.get("span")?.get("start")?.as_u64() == .Some(24)
+    let start = diag.get("range")?.get("start")?
+    assert start.get("line")?.as_u64() == .Some(1)
+    assert start.get("character")?.as_u64() == .Some(6)
+}
+
+test "projection preserves scope and lint results without materializing syntax or symbols" {
+    let json = r#"{"operation":"analyze","source":"😀\\ref{a}","includeNodes":false,"lint":{"L0011":"error"}}"#
+    let result = std.json.Value.parse(analysis_request(json)?)?.get("result")?
+    assert result.get("nodes")?.len() == 0
+    assert result.get("symbols")?.at(0)?.get("scopeKind")? == .Str("Document")
+    let diag = result.get("diagnostics")?.at(0)?
+    assert diag.get("severity")? == .Str("error")
+    assert diag.get("range")?.get("start")?.get("character")?.as_u64() == .Some(7)
+    let compact = analysis_request(r#"{"operation":"analyze","source":"\\ref{x}","includeSymbols":false,"lint":{"L0011":"off"}}"#)?
+    let hidden = std.json.Value.parse(compact)?.get("result")?
+    assert hidden.get("diagnostics")?.len() == 0
+    assert hidden.get("symbols")?.len() == 0
+    assert hidden.get("nodes")?.len() > 0
+}
+
+test "analysis dispatch reports limits and refuses unsupported operations and lint policies" {
+    assert abi_version() == 1
+    assert analysis_projection_version() == 1
+    let tiny: [u8; 1] = [42]
+    assert analysis_dispatch(r#"{"operation":"analyze","source":"a"}"#, mut tiny) > 1
+    assert tiny[0] == 42
+    assert (try analysis_request(r#"{"operation":"compilePdf","source":"x"}"#)).is_err()
+    assert (try analysis_request(r#"{"operation":"analyze","source":"x","lint":{"unsupported":"off"}}"#)).is_err()
+    assert (try analysis_request(r#"{"operation":"analyze","source":"x","lint":{"L0010":"bogus"}}"#)).is_err()
+    assert (try analysis_request(r#"{"operation":"analyze","source":"x","includeTokens":"yes"}"#)).is_err()
+}
+
+test "projection switches only when advertised by the analyzer" {
+    let legacy = execute(r#"{"method":"analyze","source":"x","options":{"includeNodes":false}}"#)?
+    assert legacy.get("request")?.get_view("includeNodes").is_none()
+    let blood = execute(r#"{"method":"analyze","source":"x","options":{"includeNodes":false},"features":{"analysisProjection":true}}"#)?
+    assert blood.get("request")?.get("includeNodes")? == .Bool(false)
+    assert blood.get("projected")? == .Bool(true)
+}

@@ -1,6 +1,7 @@
-import {instantiate, slices, execute, binary, legacyResponse, uploadFont} from "./wasm.js";
+import {compile, instantiate, slices, execute, binary, legacyResponse, uploadFont} from "./wasm.js";
 
-const adapter = (await instantiate(new URL("adapter.wasm", import.meta.url))).exports;
+const adapterModule = await compile(new URL("adapter.wasm", import.meta.url));
+const adapter = (await instantiate(adapterModule)).exports;
 adapter.__wasm_call_ctors?.();
 const encoder = new TextEncoder();
 
@@ -86,7 +87,7 @@ export class LatechMath {
     }
     this.supportsSourceFormatHandles &&= !!e.latech_source_format_release;
     this.supportsCompilePdfSourceUpload = this.supportsSourcePdf && has("compile_pdf_source");
-    this.#features = Object.freeze({...this});
+    this.#features = Object.freeze({...this, analysisProjection:has("analysis_projection")});
   }
 
   #run(action) {
@@ -121,7 +122,7 @@ export class LatechMath {
       }
       const result = unwrap(response);
       if (plan.binary) result[plan.binary] = binary(e, response, plan.binary);
-      if (method === "analyze" && (options.includeNodes === false || options.includeSymbols === false)) {
+      if (method === "analyze" && !plan.projected && (options.includeNodes === false || options.includeSymbols === false)) {
         return adapt({method:"analysis", options, result});
       }
       return result;
@@ -191,7 +192,7 @@ export async function createLatechMath(source = new URL("../latech_wasm.wasm",im
   return new LatechMath(await instantiate(source));
 }
 export function createLatechRenderer(source = new URL("../latech_math.wasm",import.meta.url)) { return createLatechMath(source); }
-export function createLatechAnalyzer(source = new URL("../latech_analysis.wasm",import.meta.url)) { return createLatechMath(source); }
+export function createLatechAnalyzer(source = adapterModule) { return createLatechMath(source); }
 let engine;
 export async function init(source) {
   const next = await createLatechMath(source);

@@ -92,8 +92,12 @@ priv fn plan(method: str, call: Fields) -> std.json.Value fails { Error } {
             options.only("includeTokens includeNodes includeSymbols lint")?
             for key in ["includeTokens", "includeNodes", "includeSymbols"] { let _ = options.flag(key, true)? }
             string_values(options, "lint")?
-            let _ = options.take("includeNodes")
-            let _ = options.take("includeSymbols")
+            if call.object("features")?.flag("analysisProjection", false)? {
+                plan.put("projected", .Bool(true))
+            } else {
+                let _ = options.take("includeNodes")
+                let _ = options.take("includeSymbols")
+            }
             request = move options
         } else if method == "compilePdf" {
             options.only("path files binaryFiles clock includeLayout font")?

@@ -2,7 +2,8 @@ Package {
     name: "latech-math"
     version: "0.1.0"
     caps: []
+    deps: [Dep { name: "latech-core" }]
     ffi: Ffi {
-        symbols: ["latech_adapter"]
+        symbols: ["latech_adapter", "latech_dispatch", "latech_abi_version", "latech_analysis_projection_abi_version"]
     }
 }
