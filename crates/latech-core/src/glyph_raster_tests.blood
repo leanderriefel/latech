@@ -24,3 +24,24 @@ test "shared affine edge budget and nonzero union preserve reflected overlaps" {
     assert edges.len() == 4
     assert (try fill(edges,4,1,8,color,mut budget)).is_err()
 }
+test "stroke offsets and miter joins precede anisotropic scaling" {
+    let path: Vec<latech.core.font_outline.CubicPathCommand> = [
+        .Move([1.0,1.0]), .Line([5.0,1.0]), .Line([5.0,5.0]), .Line([1.0,5.0]), .Close
+    ]
+    let g = latech.core.font_outline.GlyphOutline.from_cubic_commands(move path, 6.0)?
+    let budget = RasterBudget.new(100000)
+    let edges: Vec<Edge> = []
+    let matrix: [f32;6] = [2.0,0.0,0.0,1.0,0.0,0.0]
+    let n = append_stroke_edges(g,matrix,1.0,mut edges,mut budget)?
+    assert n == edges.len() && n > 0
+    let color: [u8;4] = [0,0,0,255]
+    let pixels = fill(edges,12,6,8,color,mut budget)?
+    for y in 0..6 {
+        for x in 0..12 {
+            let inside = x >= 4 && x < 8 && y >= 2 && y < 4
+            assert pixels[(12*y+x)*4+3] == (if inside { 0 } else { 255 })
+        }
+    }
+    assert (try append_stroke_edges(g,matrix,-1.0,mut edges,mut budget)).is_err()
+    assert n == edges.len()
+}

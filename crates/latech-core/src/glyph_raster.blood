@@ -265,3 +265,126 @@ namespace latech.core.font
 pub fn Font.rasterize(f: Font, glyph_id: u16, options: latech.core.font_outline.RasterOptions) -> latech.core.font_outline.RasterGlyph fails { latech.core.font_outline.Error } {
     latech.core.glyph_raster.raster(f.outline(glyph_id)?, f.units_per_em(), options)?
 }
+
+namespace latech.core.glyph_raster
+
+priv fn design(p: latech.core.font_outline.GlyphPoint) -> Point { Point { x: p.x, y: p.y } }
+priv fn Device.project(m: Device, p: Point) -> Point {
+    m.apply(latech.core.font_outline.GlyphPoint { x: p.x, y: p.y })
+}
+priv fn vertex(mut points: Vec<Point>, p: Point) fails { latech.core.font_outline.Error } {
+    let n = points.len()
+    if n > 0 && points[n-1].x == p.x && points[n-1].y == p.y { return }
+    if n >= MAX_EDGES / 4 { fail latech.core.font_outline.Error { message: "glyph stroke point limit exceeded" } }
+    points.push(p)
+}
+
+// Subdivide in design space but measure flatness in device pixels. Offsetting
+// after an anisotropic transformation changes the width of slanted strokes.
+priv fn flatten(mut points: Vec<Point>, m: Device, a: Point, b: Point, c: Point, last: Option<Point>, depth: u64, mut budget: RasterBudget) fails { latech.core.font_outline.Error } {
+    budget.charge(1)?
+    let ok = flat(m.project(a), m.project(b), m.project(c))
+    if ok {
+        if last is .Some(d) {
+            if flat(m.project(b), m.project(c), m.project(d)) { return vertex(mut points, d)? }
+        } else { return vertex(mut points, c)? }
+    }
+    if depth >= 16 { fail latech.core.font_outline.Error { message: "glyph stroke subdivision limit exceeded" } }
+    let ab = mid(a,b)
+    let bc = mid(b,c)
+    let abc = mid(ab,bc)
+    if last is .Some(d) {
+        let cd = mid(c,d)
+        let bcd = mid(bc,cd)
+        let p = mid(abc,bcd)
+        flatten(mut points,m,a,ab,abc,.Some(p),depth+1,mut budget)?
+        flatten(mut points,m,p,bcd,cd,.Some(d),depth+1,mut budget)?
+    } else {
+        flatten(mut points,m,a,ab,abc,.None,depth+1,mut budget)?
+        flatten(mut points,m,abc,bc,c,.None,depth+1,mut budget)?
+    }
+}
+priv fn polygon(mut edges: Vec<Edge>, m: Device, points: [Point], mut budget: RasterBudget) fails { latech.core.font_outline.Error } {
+    budget.charge(points.len())?
+    let area: f32 = 0.0
+    for i in 0..points.len() {
+        let a = points[i]
+        let b = points[(i+1) % points.len()]
+        area += a.x*b.y - b.x*a.y
+    }
+    for i in 0..points.len() {
+        let a = m.project(points[i])
+        let b = m.project(points[(i+1) % points.len()])
+        if area >= 0.0 { edge(mut edges,a,b)? } else { edge(mut edges,b,a)? }
+    }
+}
+priv fn offset(a: Point, n: Point, distance: f32) -> Point {
+    Point { x: a.x + n.x * distance, y: a.y + n.y * distance }
+}
+priv fn stroke(mut edges: Vec<Edge>, m: Device, points: [Point], radius: f32, mut budget: RasterBudget) fails { latech.core.font_outline.Error } {
+    let n = points.len()
+    if n > 1 && points[0].x == points[n-1].x && points[0].y == points[n-1].y { n -= 1 }
+    if n < 2 { return }
+    for i in 0..n {
+        let a = points[i]
+        let b = points[(i+1) % n]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let length = dx.hypot(dy)
+        if length == 0.0 { continue }
+        let normal = Point { x: -dy / length, y: dx / length }
+        polygon(mut edges, m, [offset(a,normal,radius),offset(a,normal,-radius),offset(b,normal,-radius),offset(b,normal,radius)], mut budget)?
+        let prev = points[(i+n-1) % n]
+        let px = a.x - prev.x
+        let py = a.y - prev.y
+        let previous = px.hypot(py)
+        let cross = px*dy - py*dx
+        if cross == 0.0 || previous == 0.0 { continue }
+        let side = if cross > 0.0 { -radius } else { radius }
+        let pn = Point { x: -py / previous, y: px / previous }
+        let start = offset(a,pn,side)
+        let end = offset(a,normal,side)
+        let denominator = 1.0 + pn.x*normal.x + pn.y*normal.y
+        if denominator > 0.0 {
+            let tip = offset(a, Point { x: pn.x + normal.x, y: pn.y + normal.y }, side / denominator)
+            if (tip.x - a.x).hypot(tip.y - a.y) <= radius * 4.0 {
+                polygon(mut edges,m,[a,start,tip,end],mut budget)?
+                continue
+            }
+        }
+        polygon(mut edges,m,[a,start,end],mut budget)?
+    }
+}
+pub fn append_stroke_edges(g: latech.core.font_outline.GlyphOutline, transform: [f32; 6], radius: f32, mut destination: Vec<Edge>, mut budget: RasterBudget) -> u64 fails { latech.core.font_outline.Error } {
+    if radius == 0.0 { return append_edges(g, transform, mut destination, mut budget)? }
+    if !(radius > 0.0 && radius.is_finite()) { fail latech.core.font_outline.Error { message: "invalid stroke radius" } }
+    for x in transform { if !x.is_finite() { fail latech.core.font_outline.Error { message: "invalid glyph transform" } } }
+    let map = Device { matrix: transform }
+    let points: Vec<Point> = []
+    let edges: Vec<Edge> = []
+    for op in g.segments() {
+        match op {
+            .Move(a) => {
+                stroke(mut edges, map, points, radius, mut budget)?
+                points.clear()
+                budget.charge(1)?
+                vertex(mut points, design(a))?
+            },
+            .Line(_,a) => {
+                budget.charge(1)?
+                vertex(mut points,design(a))?
+            },
+            .Quad(a,b,c) => flatten(mut points,map,design(a),design(b),design(c),.None,0,mut budget)?,
+            .Cubic(a,b,c,d) => flatten(mut points,map,design(a),design(b),design(c),.Some(design(d)),0,mut budget)?,
+            .Close => {
+                stroke(mut edges, map, points, radius, mut budget)?
+                points.clear()
+            }
+        }
+    }
+    stroke(mut edges, map, points, radius, mut budget)?
+    let n = edges.len()
+    if destination.len() + n > 2097152 { fail latech.core.font_outline.Error { message: "combined raster edge limit exceeded" } }
+    destination.append_move(move edges)
+    n
+}
