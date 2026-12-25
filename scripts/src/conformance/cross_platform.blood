@@ -1,0 +1,432 @@
+namespace latech.scripts.conformance
+
+@derive(cli.Command)
+priv struct CheckCrossPlatform {
+    binary: str
+    blood: Option<str>
+    @cli.Command(help: "Directory containing prebuilt check-trip, check-memory, check-allocations, check-document-matrix and package-release")
+    tools_dir: Option<str>
+    python: Option<str>
+    node: Option<str>
+    @cli.Command(default: "60")
+    timeout: str
+    @cli.Command(default: "1048576")
+    max_log_bytes: u64
+    @cli.Command(default: "target/cross-platform")
+    output: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Platform {
+    platform: str
+    display_name: str
+    target: str
+    architecture: str
+    planned_binary: str
+    executable_suffix: str
+    path_separator: str
+    archive_format: str
+    binary_format: str
+    status: str
+    host_system: str
+    reason: Option<str>
+    verified: bool = false
+}
+
+priv fn platform_id(system: str) -> str fails { Problem } {
+    if system.starts_with("linux") { return "linux" }
+    if system.starts_with("win") { return "windows" }
+    if system == "darwin" { return "macos" }
+    fail Problem { message: "unsupported host platform: $system" }
+}
+
+priv fn normalized_arch(raw: str) -> str fails { Problem } {
+    match raw.trim().lower() {
+        "x86_64" | "amd64" => "x86_64",
+        "aarch64" | "arm64" => "aarch64",
+        _ => fail Problem { message: "unsupported host architecture: $raw" }
+    }
+}
+
+priv fn platforms(system: str, machine: str) -> Vec<Platform> fails { Problem } {
+    let host = platform_id(system)?
+    let arch = normalized_arch(machine)?
+    let rows: Vec<Platform> = []
+    for (platform, display, suffix, format) in [("linux", "Linux", "unknown-linux-gnu", "ELF"),
+            ("windows", "Windows", "pc-windows-msvc", "PE"), ("macos", "macOS", "apple-darwin", "Mach-O")] {
+        let windows = platform == "windows"
+        let sep = if windows { "\\" } else { "/" }
+        let exe = if windows { ".exe" } else { "" }
+        rows.push(Platform {
+            platform: platform.clone(), display_name: display.clone(), architecture: arch.clone(), target: "$arch-$suffix",
+            planned_binary: "target${sep}release${sep}latech$exe", executable_suffix: exe, path_separator: sep,
+            archive_format: if windows { "zip" } else { "tar.gz" }, binary_format: format.clone(), host_system: system.clone(),
+            status: if platform == host { "HOST_EXECUTED" } else { "BLOCKED" },
+            reason: if platform == host { .None } else { .Some("requires a native $display host, current host is $host") }
+        })
+    }
+    rows
+}
+
+priv fn binary_format(data: [u8]) -> str fails { Problem } {
+    if data.starts_with([127, 'E', 'L', 'F']) { return "ELF" }
+    if data.starts_with("MZ") {
+        if data.len() < 64 { fail Problem { message: "truncated PE header" } }
+        let offset = data.load_u32_le(60).to_u64()
+        if offset > data.len() - 4 || !data[offset..].starts_with("PE\0\0") { fail Problem { message: "invalid PE signature" } }
+        return "PE"
+    }
+    if data.len() >= 4 {
+        match data.load_u32_be(0) {
+            0xcffaedfe | 0xfeedfacf | 0xcefaedfe | 0xfeedface => return "Mach-O",
+            0xcafebabe | 0xbebafeca => fail Problem { message: "pass a thin host binary, universal Mach-O binaries are unsupported" },
+            _ => {}
+        }
+    }
+    fail Problem { message: "unrecognized binary format, expected ELF, PE or Mach-O" }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct PlatformSummary {
+    result: str
+    host: str
+    total: u64 = 0
+    passed: u64 = 0
+    failed: u64 = 0
+    skipped: u64 = 0
+    host_checks_passed: bool = false
+    verified_hosts: Vec<str> = []
+    blocked_hosts: Vec<str> = []
+    error: Option<str> = .None
+}
+
+priv struct CommandPlan {
+    id: str
+    kind: str
+    argv: Vec<str>
+    required: Vec<str> = []
+    nonzero: bool = false
+    unit_test: bool = false
+    skip: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Attempt {
+    argv: Vec<str>
+    cwd: str
+    pid: u32
+    exit: i64
+    timed_out: bool
+    log_limit: bool
+    stopped: bool = true
+    elapsed_seconds: f64
+    stdout_log: str
+    stderr_log: str
+    status: str = "FAIL"
+    errors: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct PlatformCheck {
+    id: str
+    kind: str
+    status: str = "FAIL"
+    reason: Option<str> = .None
+    errors: Vec<str> = []
+    observations: Map<str, std.json.Value> = []
+    attempts: Vec<Attempt> = []
+}
+
+priv fn platform_summary(mut rows: Vec<Platform>, checks: Vec<PlatformCheck>, error: Option<str>) -> PlatformSummary {
+    let report = PlatformSummary { result: "INCOMPLETE", host: "", total: checks.len(), error: error.clone() }
+    for check in checks {
+        match check.status {
+            "PASS" => report.passed += 1,
+            "SKIP" => report.skipped += 1,
+            _ => report.failed += 1
+        }
+    }
+    if error.is_some() { report.result = "ERROR" }
+    else if report.failed != 0 { report.result = "FAIL" }
+    else if report.total > 0 && report.total == report.passed {
+        report.result = "PASS_HOST_CHECKS"
+        report.host_checks_passed = true
+    }
+    for row in mut rows {
+        row.verified = false
+        if row.status == "HOST_EXECUTED" {
+            report.host = row.platform.clone()
+            row.verified = report.host_checks_passed
+            if row.verified { report.verified_hosts.push(row.platform.clone()) }
+        } else { report.blocked_hosts.push(row.platform.clone()) }
+    }
+    report
+}
+
+priv fn check_plans(binary: str, blood: str, node: Option<str>) -> Vec<CommandPlan> {
+    let plans: Vec<CommandPlan> = [
+        CommandPlan { id: "cli.version", kind: "cli", argv: [binary.clone(), "--version"] },
+        CommandPlan { id: "cli.help", kind: "cli", argv: [binary.clone(), "--help"], required: ["Latech:", "Usage:", "latech compile"] },
+        CommandPlan { id: "cli.compile", kind: "cli", argv: [binary.clone(), "compile"] },
+        CommandPlan { id: "cli.check-reject", kind: "cli", argv: [binary.clone(), "check", "examples/broken.tex"], nonzero: true, required: ["broken.tex:3:14: Error L0002:"] }
+    ]
+    for (id, arg) in [("web-help", "--help"), ("web-invalid", "invalid")] {
+        plans.push(CommandPlan {
+            id: "node.$id", kind: "node", argv: [node.clone() ?? "node", "scripts/web.mjs", arg.clone()], nonzero: arg == "invalid",
+            required: ["node scripts/web.mjs build [all|workbench|fast]", "node scripts/web.mjs serve [port]"],
+            skip: if node.is_none() { .Some("Node executable not found, pass --node <executable>") } else { .None }
+        })
+    }
+    for (id, file, filter) in [("memory", "conformance/budgets_tests", "memory"), ("allocations", "conformance/budgets_tests", "allocation"),
+        ("package-release", "release_tests", ""), ("document-matrix", "conformance/verify_document_matrix_tests", "")] {
+        let argv: Vec<str> = [blood.clone(), "test", "scripts/src/$file.blood", "--engine", "native"]
+        if !filter.is_empty() { argv.append_cloned(["-k", filter.clone()]) }
+        plans.push(CommandPlan { id: "blood.$id-selftest", kind: "blood", argv, unit_test: true })
+    }
+    plans.push(CommandPlan { id: "blood.trip-selftest", kind: "blood", argv: [blood.clone(), "run", "--dev", "latech.scripts.check_trip.main", "--", "--self-test"], required: ["check-trip self-test: PASS"] })
+    for (id, entry, flags) in [
+        ("check-allocations", "check_allocations", "--binary --format --texlive-root --requests --bytes"),
+        ("check-memory", "check_memory", "--binary --rss-mib --commit-mib --format"),
+        ("package-release", "release", "--binary --version --target --output"),
+        ("document-matrix", "check_document_matrix", "--binary --reference-bin --strict")
+    ] {
+        plans.push(CommandPlan { id: "blood.$id-help", kind: "blood", argv: [blood.clone(), "run", "--dev", "latech.scripts.$entry.main", "--", "--help"], required: flags.split(" ") })
+    }
+    plans
+}
+
+priv fn check_platform_text(plan: CommandPlan, exit: i64, stdout: str, stderr: str, mut errors: Vec<str>) -> Option<str> fails { Problem } {
+    if (plan.nonzero && exit <= 0) || (!plan.nonzero && exit != 0) { errors.push("unexpected exit: $exit") }
+    let output = if plan.id == "node.web-invalid" { stderr } else { stdout }
+    for token in plan.required { if !output.contains(token) { errors.push("output missing '$token'") } }
+    if plan.unit_test && !matches_pattern("$stdout\n$stderr", r#"^ok .*picked=[1-9]\d* .*passed=[1-9]\d* failed=0 skipped=0 refused=0"#)? {
+        errors.push("missing positive Blood test count with zero failures, skips and refusals")
+    }
+    if plan.id == "cli.compile" && !matches_pattern(stdout, r#"^Compiled [1-9]\d* page\(s\) to .+"#)? {
+        errors.push("compile stdout missing compiled page and output line")
+    }
+    if plan.id == "cli.version" {
+        let version = compile_pattern(r#"latech (?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"#)?
+        if version.matches(stdout.trim()) { return .Some(stdout.trim()[7..].clone()) }
+        errors.push("unexpected --version output")
+    }
+    .None
+}
+
+priv fn inspect_output(data: [u8], mut errors: Vec<str>) -> str {
+    if data.is_empty() { errors.push("compile output is empty") }
+    if !data.starts_with("%PDF-") { errors.push("compile output does not start with %PDF-") }
+    if !data.trim_ascii_end().ends_with("%%EOF") { errors.push("compile output does not end with %%EOF") }
+    std.enc.hex_32(std.crypto.sha256(data))
+}
+
+priv struct CrossRun {
+    root: str
+    run: str
+    limit: u64
+    timeout: f64
+    env: Vec<str>
+}
+
+priv fn platform_attempt(run: CrossRun, plan: CommandPlan, label: str, mut check: PlatformCheck)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError, std.json.Bad } {
+    let stem = std.path.join(run.run, "logs/${plan.id}-$label")
+    let stdout_log = "$stem.stdout.log"
+    let stderr_log = "$stem.stderr.log"
+    let argv = plan.argv.clone()
+    let artifact = std.path.join(run.run, "artifacts/project-$label.pdf")
+    if plan.id == "cli.compile" { argv.append_cloned([std.path.join(run.root, "examples/project/main.tex"), "-o", artifact.clone()]) }
+    let exec = run_logged(argv, run.root, .Some(run.env.clone()), run.timeout, stdout_log, stderr_log, run.limit)?
+    let attempt = Attempt {
+        argv, cwd: run.root.clone(), pid: exec.pid, exit: exec.exit, timed_out: exec.timed_out, log_limit: exec.log_limit,
+        elapsed_seconds: exec.elapsed_ms.to_f64() / 1000.0, stdout_log: stdout_log.clone(), stderr_log: stderr_log.clone()
+    }
+    if exec.timed_out { attempt.errors.push("per-process timeout exceeded") }
+    else if exec.log_limit { attempt.errors.push("log size limit exceeded") }
+    else {
+        let stdout = std.sys.Fs.read_regular_bounded(stdout_log, run.limit)?.into_str_lossy().replace("\r\n", "\n")
+        let stderr = std.sys.Fs.read_regular_bounded(stderr_log, run.limit)?.into_str_lossy().replace("\r\n", "\n")
+        if check_platform_text(plan, exec.exit, stdout, stderr, mut attempt.errors)? is .Some(version) {
+            check.observations.insert("version", std.json.Value.parse(std.json.encode(version))?)
+        }
+        if plan.id == "cli.compile" && exec.exit == 0 {
+            if std.sys.Fs.exists(artifact)? {
+                let bytes = std.sys.Fs.read_regular_bounded_nofollow(artifact, 134217728)?
+                let digest = inspect_output(bytes, mut attempt.errors)
+                let w = std.json.Writer.new()
+                w.begin_object()
+                w.field_bool("present", true)
+                w.field_str("artifact", artifact)
+                w.field_str("sha256", digest)
+                w.field_u64("bytes", bytes.len())
+                w.field("header", if bytes.view_of().starts_with("%PDF-") { Option.Some("%PDF-") } else { Option<str>.None })
+                w.field("trailer", if bytes.view_of().trim_ascii_end().ends_with("%%EOF") { Option.Some("%%EOF") } else { Option<str>.None })
+                w.end_object()
+                check.observations.insert(label.clone(), std.json.Value.parse(w.finish())?)
+            } else { attempt.errors.push("compile did not write project-$label.pdf") }
+        }
+    }
+    if attempt.errors.is_empty() { attempt.status = "PASS" }
+    for error in attempt.errors { check.errors.push("$label: $error") }
+    check.attempts.push(attempt)
+}
+
+priv fn execute_platform_plan(run: CrossRun, plan: CommandPlan) -> PlatformCheck
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let check = PlatformCheck { id: plan.id.clone(), kind: plan.kind.clone() }
+    if plan.skip.is_some() {
+        check.status = "SKIP"
+        check.reason = plan.skip.clone()
+        return check
+    }
+    for label in ["first", "repeat"] {
+        try { platform_attempt(run, plan, label, mut check)? } catch {
+            Problem { message } => check.errors.push(message.clone()),
+            std.sys.IoError { path, kind } => check.errors.push("$path: $kind"),
+            std.json.Bad { .. } => check.errors.push("invalid observation JSON")
+        }
+        if plan.id != "cli.compile" { break }
+    }
+    if plan.id == "cli.compile" {
+        let a = check.observations.lookup("first") ?? .Null
+        let b = check.observations.lookup("repeat") ?? .Null
+        let first = a.get("sha256") ?? .Null
+        let repeat = b.get("sha256") ?? .Null
+        let same = !first.is_null() && first == repeat
+        if !same && check.errors.is_empty() { check.errors.push("compile outputs differ between runs") }
+        check.observations.insert("deterministic", .Bool(same))
+    }
+    if check.errors.is_empty() { check.status = "PASS" }
+    check
+}
+
+// Preserve argv[0] for multicall executables and Node shims.
+priv fn local_tool(explicit: Option<str>, name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } fails { Problem, std.sys.IoError } {
+    let path = if explicit is .Some(given) {
+        if std.path.is_abs(given) { given.clone() } else { std.path.join(std.path.resolve(".")?, given) }
+    } else if std.sys.which(name, .BinaryOnly) is .Some(found) { found.clone() }
+    else { return .None }
+    if !(std.sys.Fs.stat(std.path.resolve(path)?)?.kind is .File) { fail Problem { message: "missing $name executable: $path" } }
+    .Some(path)
+}
+
+priv fn prepare_tools(mut plans: Vec<CommandPlan>, directory: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    for plan in mut plans {
+        let name = match plan.id {
+            "blood.trip-selftest" => "check-trip",
+            "blood.check-allocations-help" => "check-allocations",
+            "blood.check-memory-help" => "check-memory",
+            "blood.package-release-help" => "package-release",
+            "blood.document-matrix-help" => "check-document-matrix",
+            _ => continue
+        }
+        let path = std.path.resolve(std.path.join(directory, "$name${std.os.EXE_SUFFIX}"))?
+        if !(std.sys.Fs.stat(path)?.kind is .File) { fail Problem { message: "missing prebuilt checker: $path" } }
+        plan.argv = [path, if name == "check-trip" { "--self-test" } else { "--help" }]
+    }
+}
+
+priv fn run_platform(args: CheckCrossPlatform) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let timeout = std.num.parse_f64(args.timeout) ?? 0.0
+    if !valid_timeout(timeout) || timeout > 300.0 { fail Problem { message: "--timeout must be in (0, 300]" } }
+    if args.max_log_bytes < 1 || args.max_log_bytes > 16777216 { fail Problem { message: "--max-log-bytes must be in 1..16777216" } }
+    let output = std.path.resolve(args.output)?
+    if under(output, std.path.resolve("examples")?) { fail Problem { message: "keep regression artifacts outside examples" } }
+    let rows = platforms(host_os(), architecture())?
+    let host = for row in rows { if row.status == "HOST_EXECUTED" { break row.clone() } } else { fail Problem { message: "unknown host" } }
+    let binary = std.path.resolve(args.binary)?
+    let data = std.sys.Fs.read_regular_bounded(binary, 536870912)?
+    let format = binary_format(data)?
+    if format != host.binary_format { fail Problem { message: "binary format $format does not match host ${host.platform}" } }
+    let digest = std.enc.hex_32(std.crypto.sha256(data))
+    for file in ["examples/project/main.tex", "examples/broken.tex"] {
+        if !(std.sys.Fs.stat(file)?.kind is .File) { fail Problem { message: "missing input: $file" } }
+    }
+    let blood = local_tool(args.blood, "blood")? ?? ""
+    if blood.is_empty() { fail Problem { message: "Blood toolchain unavailable" } }
+    let node = local_tool(args.node, "node")?
+    let plans = check_plans(binary, blood, node)
+    if args.tools_dir is .Some(path) { prepare_tools(mut plans, path)? }
+    std.sys.Fs.make_dir_all(output)?
+    let dir = std.path.join(output, "${std.sys.Clock.wall().ns}-${std.sys.Process.pid()}")
+    std.sys.Fs.create_dir(dir)?
+    for sub in ["logs", "artifacts"] { std.sys.Fs.create_dir(std.path.join(dir, sub))? }
+    let patch: Map<str, str> = []
+    patch.insert("LANG", "C")
+    patch.insert("LC_ALL", "C")
+    patch.insert("LATECH_RELEASE_BINARY", binary.clone())
+    patch.insert("BLOOD_NO_VERDICT_CACHE", "1")
+    patch.insert("BLOOD_THREADS", "1")
+    let run = CrossRun { root: std.path.resolve(".")?, run: dir, limit: args.max_log_bytes, timeout, env: environment(patch, []) }
+    let checks: Vec<PlatformCheck> = []
+    let version: Option<str> = .None
+    let lines = ""
+    for plan in plans {
+        let result = execute_platform_plan(run, plan)
+        let line = "${result.status} ${result.id}\n"
+        std.sys.Stdio.write_out(line)?
+        lines.push(line)
+        if result.observations.lookup("version") is .Some(v) { version = v.as_str() }
+        checks.push(result)
+    }
+    let changed: Option<str> = if (sha(binary) ?? "") != digest { .Some("binary changed during the run") } else { .None }
+    let summary = platform_summary(mut rows, checks, changed)
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("schemaVersion", 1)
+    w.field_object("bounds") { mut b =>
+        b.field("perProcessTimeoutSeconds", timeout)
+        b.field_u64("maxLogBytes", args.max_log_bytes)
+    }
+    w.field_object("host") { mut h =>
+        h.field_str("platform", host.platform)
+        h.field_str("sysPlatform", host.host_system)
+        h.field_str("osName", if host.platform == "windows" { "nt" } else { "posix" })
+        h.field_str("architecture", host.architecture)
+        h.field_str("machine", architecture())
+        h.field_str("target", host.target)
+        h.field_str("executableSuffix", host.executable_suffix)
+        h.field_str("pathSeparator", host.path_separator)
+        h.field_str("archiveFormat", host.archive_format)
+        h.field_str("binaryFormat", format)
+    }
+    w.field_object("tools") { mut t =>
+        t.field_object("binary") { mut b =>
+            b.field_str("path", binary)
+            b.field_str("sha256", digest)
+            b.field_u64("bytes", data.len())
+            b.field_str("format", format)
+            b.field_str("target", host.target)
+            b.field("version", version)
+        }
+        t.field_object("blood") { mut b => b.field_str("path", blood) }
+        t.field_object("node") { mut n => n.field_bool("available", node.is_some()); n.field("path", node) }
+    }
+    w.field("platforms", rows)
+    w.field("checks", checks)
+    w.field("summary", summary)
+    w.field_opt("error", changed)
+    save_report(output, mut w)?
+    let message = "${summary.result} ${summary.host}: ${summary.passed}/${summary.total} passed, ${summary.failed} failed, ${summary.skipped} skipped\nBlocked: ${std.text.join(summary.blocked_hosts, ", ")}\n"
+    std.sys.Fs.write_atomic(std.path.join(output, "summary.txt"), "$message$lines")?
+    std.sys.Stdio.write_out(message)?
+    if summary.host_checks_passed { 0 } else { 1 }
+}
+
+pub fn platform_main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let args = cli.parse<CheckCrossPlatform>(std.os.args()) catch { usage => return cli.report(usage) }
+    run_platform(args) catch {
+        Problem { message } => { std.sys.Stdio.eprintln("check-cross-platform: error: $message"); 2 },
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("check-cross-platform: error: $path: $kind"); 2 }
+    }
+}
+
+namespace latech.scripts.check_cross_platform
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { latech.scripts.conformance.platform_main() }
+}

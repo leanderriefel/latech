@@ -1,0 +1,91 @@
+namespace latech.scripts.conformance
+
+test "Linux, macOS and Windows plans never verify a different host" {
+    let win = platforms("win32", "AMD64")?
+    assert win[1].target == "x86_64-pc-windows-msvc" && win[1].planned_binary == "target\\release\\latech.exe"
+    assert win[1].archive_format == "zip" && win[1].binary_format == "PE" && win[1].path_separator == "\\"
+    let mac = platforms("darwin", "arm64")?
+    assert mac[2].status == "HOST_EXECUTED" && mac[2].target == "aarch64-apple-darwin"
+    assert mac[2].binary_format == "Mach-O" && mac[2].planned_binary == "target/release/latech"
+    assert mac[0].status == "BLOCKED" && mac[1].status == "BLOCKED"
+    assert (try platforms("unknown", "x86_64")).is_err()
+    assert (try platforms("linux", "i386")).is_err()
+}
+
+test "cross-platform check parses ELF, thin Mach-O and indirect PE signatures" {
+    assert binary_format([127, 'E', 'L', 'F'])? == "ELF"
+    assert binary_format([0xcf, 0xfa, 0xed, 0xfe])? == "Mach-O"
+    assert (try binary_format([0xca, 0xfe, 0xba, 0xbe])).is_err()
+    assert (try binary_format("MZ")).is_err()
+    let pe: Vec<u8> = Vec.filled(68, 0)
+    pe[0] = 'M'
+    pe[1] = 'Z'
+    pe[60] = 64
+    pe[64] = 'P'
+    pe[65] = 'E'
+    assert binary_format(pe.view_of())? == "PE"
+    pe[60] = 128
+    assert (try binary_format(pe.view_of())).is_err()
+}
+
+test "version and rejection validate text as well as result codes" {
+    let plans = check_plans("latech", "blood", .None)
+    let errors: Vec<str> = []
+    assert check_platform_text(plans[0], 0, "latech 0.1.0\n", "", mut errors)? == .Some("0.1.0")
+    assert errors.is_empty()
+    for bad in ["0.1.0", "latech 0.1", "latech 0.1.0 extra", "latech 00.1.2", ""] {
+        let _ = check_platform_text(plans[0], 0, bad, "", mut errors)?
+        assert !errors.is_empty()
+        errors.clear()
+    }
+    let diagnostic = "broken.tex:3:14: Error L0002: bad\n"
+    let _ = check_platform_text(plans[3], 1, diagnostic, "", mut errors)?
+    assert errors.is_empty()
+    let _ = check_platform_text(plans[3], 1, "failed", "", mut errors)?
+    let _ = check_platform_text(plans[3], 0, diagnostic, "", mut errors)?
+    assert errors.len() == 2
+}
+
+test "host coverage requires all checks including optional hosts' local prerequisites" {
+    let rows = platforms("linux", "x86_64")?
+    let checks: Vec<PlatformCheck> = [PlatformCheck { id: "cli.version", kind: "cli", status: "PASS" }]
+    let report = platform_summary(mut rows, checks, .None)
+    assert report.verified_hosts == ["linux"] && report.blocked_hosts == ["windows", "macos"]
+    assert rows[0].verified && !rows[1].verified && !rows[2].verified
+    let changed = platform_summary(mut rows, checks, .Some("binary changed"))
+    assert changed.result == "ERROR" && !rows[0].verified
+    checks.push(PlatformCheck { id: "node.web-help", kind: "node", status: "SKIP" })
+    let partial = platform_summary(mut rows, checks, .None)
+    assert partial.result == "INCOMPLETE" && partial.verified_hosts.is_empty()
+    checks.push(PlatformCheck { id: "cli.compile", kind: "cli", status: "FAIL" })
+    assert platform_summary(mut rows, checks, .None).result == "FAIL"
+}
+
+test "compile output must have a PDF header and trailer and identical bytes" {
+    let errors: Vec<str> = []
+    let first = inspect_output("%PDF-1.7\n%%EOF\n", mut errors)
+    assert errors.is_empty() && first != inspect_output("%PDF-1.5\n%%EOF\n", mut errors)
+    for data in ["", "invalid\n%%EOF\n", "%PDF-1.7\n"] {
+        let _ = inspect_output(data, mut errors)
+        assert !errors.is_empty()
+        errors.clear()
+    }
+}
+
+test "script checks require nonempty successful Blood trials and mark missing Node skipped" {
+    let ids: Set<str> = []
+    let plans = check_plans("latech", "blood", .None)
+    for plan in plans {
+        assert ids.insert(plan.id.clone())
+        if plan.kind == "node" { assert plan.skip.is_some() }
+        if plan.kind == "cli" { assert plan.argv[0] == "latech" }
+        if plan.unit_test {
+            let errors: Vec<str> = []
+            let _ = check_platform_text(plan, 0, "ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0", "", mut errors)?
+            assert errors.is_empty()
+            let _ = check_platform_text(plan, 0, "ok listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=0", "", mut errors)?
+            assert !errors.is_empty()
+        }
+    }
+    assert ids.contains("blood.document-matrix-selftest") && ids.contains("blood.package-release-selftest")
+}
