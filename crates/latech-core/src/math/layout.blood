@@ -126,3 +126,82 @@ pub fn spacing(left: latech.core.math.Class, right: latech.core.math.Class, styl
         (left == .Inner && (right is .Ord | .Open | .Punct | .Inner)) { return thin }
     0.0
 }
+
+namespace latech.core.math
+
+priv fn compose(move input: Vec<Atom>) -> MathBox {
+    let atoms = input
+    let previous: Class = .Space
+    for i in 0..atoms.len() {
+        if atoms[i].class == .Space { continue }
+        if atoms[i].class == .Bin {
+            let j = i + 1
+            while j < atoms.len() && atoms[j].class == .Space { j += 1 }
+            if (previous is .Space | .Bin | .Op | .Rel | .Open | .Punct) ||
+                j == atoms.len() || (atoms[j].class is .Rel | .Close | .Punct) {
+                atoms[i].class = .Ord
+            }
+        }
+        previous = atoms[i].class
+    }
+    let body = MathBox { markup: "<mrow>" }
+    previous = .Space
+    for atom in move atoms {
+        if atom.class != .Space {
+            let gap = latech.core.math.layout.spacing(previous, atom.class, atom.style)
+            if gap > 0.0 {
+                body.width += gap
+                body.markup.push(latech.core.math.markup.space(gap))
+            }
+            previous = atom.class
+        }
+        body.markup.push(atom.value.markup)
+        append(mut body, move atom.value)
+    }
+    body.width = body.width.max(0.0)
+    body.markup.push("</mrow>")
+    body
+}
+
+priv fn scripts(move base: MathBox, move upper: Option<MathBox>, move lower: Option<MathBox>,
+    limits: bool, em: f32) -> MathBox {
+    let has_upper = upper.is_some()
+    let has_lower = lower.is_some()
+    if !has_upper && !has_lower { return base }
+    let tag = if limits {
+        if !has_upper { "munder" } else if !has_lower { "mover" } else { "munderover" }
+    } else {
+        if !has_upper { "msub" } else if !has_lower { "msup" } else { "msubsup" }
+    }
+    let u = upper ?? MathBox {}
+    let l = lower ?? MathBox {}
+    let markup = "<$tag>${base.markup}${l.markup}${u.markup}</$tag>"
+    let w = u.width.max(l.width)
+    let value = MathBox { markup }
+    let bx: f32 = 0.0
+    let ux = base.width + em * 0.035
+    let lx = ux
+    let uy = (base.height - em * 0.2).max(em * 0.42)
+    let ly = (-base.depth - em * 0.12).min(-em * 0.22)
+    if limits {
+        value.width = base.width.max(w)
+        bx = (value.width - base.width) / 2.0
+        ux = (value.width - u.width) / 2.0
+        lx = (value.width - l.width) / 2.0
+        uy = base.height + em * 0.12 + u.depth
+        ly = -base.depth - em * 0.12 - l.height
+    } else {
+        if has_upper && has_lower {
+            let needed = em * 0.18 - ((uy - u.depth) - (ly + l.height))
+            if needed > 0.0 {
+                uy += needed / 2.0
+                ly -= needed / 2.0
+            }
+        }
+        value.width = ux + w + em * 0.03
+    }
+    place(mut value, move base, bx, 0.0)
+    if has_upper { place(mut value, move u, ux, uy) }
+    if has_lower { place(mut value, move l, lx, ly) }
+    value
+}

@@ -104,3 +104,44 @@ pub fn parse(model: str, spec: str) -> RgbColor fails { Error } {
     }
     RgbColor.new(rgb ?? fail .Invalid)
 }
+
+namespace latech.core.math
+
+priv fn color_literal(mut p: Parser, at: latech.core.source.Origin, model: bool) -> str fails { latech.core.source.CompileError } {
+    let literal = ""
+    while take_token(mut p) is .Some(t) {
+        match t.kind {
+            .Character(']', .Other) if model => return literal
+            .Character(_, .EndGroup) if !model => return literal
+            .Character(c, .Letter | .Other) if c < 128 => literal.push_scalar(c)
+            .Character('#', .Parameter) if !model => literal.push("#")
+            .Space => literal.push(" ")
+            _ => fail p.map.error(t.origin, "math color requires a literal specification")
+        }
+        if literal.len() > 128 { fail p.map.error(at, "math color specification length limit exceeded") }
+    }
+    fail p.map.error(at, "unclosed math color specification")
+}
+
+priv fn color_argument(mut p: Parser, at: latech.core.source.Origin) -> latech.core.math.color.RgbColor fails { latech.core.source.CompileError } {
+    skip_spaces(mut p)
+    let model = ""
+    if peek(p, '[') {
+        let start = p.tokens[p.cursor].origin
+        p.cursor += 1
+        model = color_literal(mut p, start, true)?.trim()
+        if !(model is "named" | "HTML" | "RGB" | "rgb" | "gray") {
+            fail p.map.error(start, "unsupported math color model \"$model\"")
+        }
+    }
+    skip_spaces(mut p)
+    let .Some(open) = take_token(mut p) else { fail p.map.error(at, "missing braced math color specification") }
+    if !(open.kind is .Character(_, .BeginGroup)) {
+        fail p.map.error(open.origin, "math color specification requires braces")
+    }
+    let spec = color_literal(mut p, open.origin, false)?.trim()
+    latech.core.math.color.parse(model, spec) catch {
+        latech.core.math.color.Error.Opacity => fail p.map.error(open.origin, "math color opacity is unsupported")
+        latech.core.math.color.Error.Invalid => fail p.map.error(open.origin, "invalid math color specification \"$spec\"")
+    }
+}

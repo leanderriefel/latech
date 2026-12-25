@@ -1,0 +1,197 @@
+namespace latech.core.math_render
+
+pub const MAX_SOURCE: u64 = 8 * 1024 * 1024
+pub const MAX_TOKENS: u64 = 262_144
+pub const MAX_GLYPHS: u64 = 16_384
+pub const MAX_RULES: u64 = 16_384
+pub const MAX_POINTS: u64 = 2 * 1024 * 1024
+pub const MAX_PATH_BYTES: u64 = 32 * 1024 * 1024
+
+@derive(Copy)
+pub struct MathOptions { pub display_mode: bool = false }
+
+@derive(Copy, Eq)
+pub enum MathFormat { Svg, Mathml, Both }
+
+pub struct MathOutput {
+    pub svg: str, pub mathml: str
+    pub width: f32, pub height: f32, pub depth: f32
+    pub source_map: latech.core.source.SourceMap
+}
+
+pub fn lay_out_source(source: str, font: latech.core.font.Font, display: bool, output: str) -> (latech.core.math.Expression, latech.core.source.SourceMap) fails { latech.core.source.CompileError } {
+    if source.len() > MAX_SOURCE {
+        fail latech.core.source.CompileError { span: latech.core.source.Span { start: 0, end: 0 }, message: "mathematical source limit of 8 MiB exceeded" }
+    }
+    let em: i64 = 10 * 65536
+    let ex: Option<i64> = .None
+    if font.x_height() is .Some(h) {
+        ex = .Some((em.to_f64() * h.to_f64() / font.units_per_em().to_f64()).round().to_i64())
+    }
+    let height = ex ?? 0
+    if height >= 0 && height < 1073741824 {
+        let plain = latech.core.tex.plain_math.tokenize(source)
+        if plain.is_some() {
+            let item = plain ?? fail latech.core.source.CompileError { span: latech.core.source.Span { start: 0, end: 0 }, message: "invalid plain math input" }
+            let value = latech.core.math.lay_out(item.tokens.view_of(), item.source_map, font, latech.core.math.LayoutOptions { display })?
+            return (value, item.source_map)
+        }
+    }
+    let engine = latech.core.tex.TexEngine.new(source)
+    engine.set_measurement_font_optional(em, ex)?
+    let tokens: Vec<latech.core.tex.TexToken> = []
+    let capture = latech.core.tex.NativeMathCapture.bare()
+    while engine.next_with_explicit_groups(true)? is .Some(token) {
+        capture.validate(engine, token)?
+        if tokens.len() >= MAX_TOKENS {
+            fail engine.source_map.error(token.origin, "math $output executed token limit exceeded")
+        }
+        tokens.push(token)
+    }
+    let value = latech.core.math.lay_out(tokens.view_of(), engine.source_map, font, latech.core.math.LayoutOptions { display, has_explicit_groups: capture.has_explicit_groups() })?
+    (value, engine.source_map)
+}
+
+pub fn render_math(source: str, options: MathOptions) -> MathOutput fails { latech.core.source.CompileError } {
+    let font = latech.core.font.Font.bundled() catch {
+        e => fail latech.core.source.CompileError { span: latech.core.source.Span { start: 0, end: source.len() }, message: "bundled math font: ${e.message}" }
+    }
+    render_math_with_font(source, options, font)?
+}
+
+pub fn render_math_with_font(source: str, options: MathOptions, font: latech.core.font.Font) -> MathOutput fails { latech.core.source.CompileError } {
+    render_math_format_with_font(source, options, font, .Both)?
+}
+
+priv fn call_origin(origin: latech.core.source.Origin, map: latech.core.source.SourceMap) -> latech.core.source.Origin {
+    let call = origin
+    for _ in 0..map.expansions.len() {
+        let .Some(id) = call.expansion else { break }
+        let .Some(trace) = map.expansions.get(id.to_u64()) else { break }
+        call = trace.call
+    }
+    call
+}
+
+priv fn svg_piece(mut svg: str, piece: latech.core.math.MathPiece, map: latech.core.source.SourceMap, height: f32, units: f32, prefix: str, empty: bool) {
+    let call = call_origin(piece.origin, map)
+    let shear: f32 = if piece.italic { -0.2 * piece.x_scale } else { 0.0 }
+    svg.push("<g transform=\"matrix(${latech.core.math.text.decimal(piece.x_scale)} 0 ${latech.core.math.text.decimal(shear)} ${latech.core.math.text.decimal(piece.y_scale)} ${latech.core.math.text.decimal(piece.x)} ${latech.core.math.text.decimal(height - piece.y)})\"")
+    svg.push(" data-source-start=\"${call.span.start}\" data-source-end=\"${call.span.end}\"")
+    svg.push(" data-origin-start=\"${piece.origin.span.start}\" data-origin-end=\"${piece.origin.span.end}\"")
+    if piece.color is .Some(color) { svg.push(" fill=\"${color.hex()}\" color=\"${color.hex()}\"") }
+    svg.push(">")
+    if !empty {
+        let scale = piece.size / units
+        svg.push("<use href=\"#$prefix${piece.glyph_id}\" transform=\"translate(0.00000 0) scale(${latech.core.math.text.scale(scale)} ${latech.core.math.text.scale(-scale)})\"")
+        if piece.bold {
+            svg.push(" stroke=\"currentColor\" stroke-width=\"${latech.core.math.text.decimal(units * 0.025)}\" stroke-linejoin=\"miter\" stroke-miterlimit=\"4\" paint-order=\"stroke fill\"")
+        }
+        svg.push("/>")
+    }
+    svg.push("</g>")
+}
+
+priv fn svg_document(value: latech.core.math.Expression, map: latech.core.source.SourceMap, font: latech.core.font.Font, escaped: str,
+    fallback: latech.core.source.Origin, emit: bool) -> str fails { latech.core.source.CompileError } {
+    let pieces = value.pieces()
+    let rules = value.rules()
+    if rules.len() > MAX_RULES { fail map.error(fallback, "math SVG rule limit exceeded") }
+    if pieces.len() > MAX_GLYPHS { fail map.error(fallback, "math SVG glyph limit exceeded") }
+    let glyphs: Map<u16, latech.core.glyph_cache.CachedGlyph> = []
+    let ids: Vec<u16> = []
+    let points: u64 = 0
+    let bytes: u64 = 0
+    let units = font.units_per_em().to_f32()
+    let height = value.height()
+    let left: f32 = 0.0
+    let right = value.width().max(0.01)
+    let top: f32 = 0.0
+    let bottom = (height + value.depth()).max(0.01)
+    for piece in pieces {
+        let id = piece.glyph_id
+        if !glyphs.contains(id) {
+            let outline = font.outline(id) catch { e => fail map.error(piece.origin, "math glyph outline: ${e.message}") }
+            let count = outline.point_count()
+            points += count
+            if points > MAX_POINTS { fail map.error(fallback, "math SVG outline point limit exceeded") }
+            let path = outline.svg_path()
+            bytes += path.len()
+            if bytes > MAX_PATH_BYTES { fail map.error(fallback, "math SVG path byte limit exceeded") }
+            let empty = outline.is_empty()
+            let ink = outline.ink_bounds()
+            glyphs.insert(id, latech.core.glyph_cache.CachedGlyph { id, outline, points: count, empty, path, ink })
+            ids.push(id)
+        }
+        let .Some(glyph) = glyphs.get_view(id) else { fail map.error(piece.origin, "missing mathematical glyph") }
+        if !emit || glyph.empty { continue }
+        let b = glyph.outline.bounds
+        let shear: f32 = if piece.italic { 0.2 } else { 0.0 }
+        let bold = if piece.bold { piece.size * 0.0125 } else { 0.0 }
+        let horizontal = bold * piece.x_scale.abs() * (1.0 + shear.abs()) * 4.0
+        let vertical = bold * piece.y_scale.abs() * 4.0
+        for i in 0..2 {
+            for j in 0..2 {
+                let x = b[i * 2]
+                let y = b[j * 2 + 1]
+                let ix = piece.x + (x + shear * y) * piece.size / units * piece.x_scale
+                let iy = height - piece.y - y * piece.size * piece.y_scale / units
+                left = left.min(ix - horizontal)
+                right = right.max(ix + horizontal)
+                top = top.min(iy - vertical)
+                bottom = bottom.max(iy + vertical)
+            }
+        }
+    }
+    if !emit { return "" }
+    for rule in rules {
+        left = left.min(rule.x)
+        right = right.max(rule.x + rule.width)
+        top = top.min(height - rule.y - rule.height)
+        bottom = bottom.max(height - rule.y)
+    }
+    left -= 0.04
+    right += 0.04
+    top -= 0.04
+    bottom += 0.04
+    ids.sort()
+    let signature = latech.core.glyph_cache.SIGNATURE_SEED
+    for id in ids {
+        let .Some(glyph) = glyphs.get_view(id) else { fail map.error(fallback, "missing mathematical glyph") }
+        signature = glyph.sign(signature)
+    }
+    let prefix = "latech-"
+    prefix.push_hex_u64(signature, 16)
+    prefix.push("-")
+    let w = latech.core.math.text.decimal(right - left)
+    let h = latech.core.math.text.decimal(bottom - top)
+    let svg = std.text.with_capacity(bytes + ids.len() * 64 + pieces.len() * 300 + rules.len() * 96 + escaped.len() + 1024)
+    svg.push("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${w}em\" height=\"${h}em\" viewBox=\"${latech.core.math.text.decimal(left)} ${latech.core.math.text.decimal(top)} $w $h\" role=\"img\" aria-label=\"$escaped\" style=\"vertical-align:-${latech.core.math.text.decimal(bottom - height)}em\"><defs>")
+    for id in ids {
+        let .Some(glyph) = glyphs.get_view(id) else { fail map.error(fallback, "missing mathematical glyph") }
+        svg.push("<path id=\"$prefix$id\" d=\"")
+        svg.push(glyph.path)
+        svg.push("\"/>")
+    }
+    svg.push("</defs><g fill=\"currentColor\">")
+    for item in pieces {
+        let .Some(glyph) = glyphs.get_view(item.glyph_id) else { fail map.error(item.origin, "missing mathematical glyph") }
+        svg_piece(mut svg, item, map, height, units, prefix, glyph.empty)
+    }
+    for rule in rules {
+        svg.push("<rect x=\"${latech.core.math.text.decimal(rule.x)}\" y=\"${latech.core.math.text.decimal(height - rule.y - rule.height)}\" width=\"${latech.core.math.text.decimal(rule.width)}\" height=\"${latech.core.math.text.decimal(rule.height)}\"")
+        if rule.color is .Some(color) { svg.push(" fill=\"${color.hex()}\"") }
+        svg.push("/>")
+    }
+    svg.push("</g></svg>")
+    svg
+}
+
+pub fn render_math_format_with_font(source: str, options: MathOptions, font: latech.core.font.Font, format: MathFormat) -> MathOutput fails { latech.core.source.CompileError } {
+    let layout = lay_out_source(source, font, options.display_mode, "SVG")?
+    let escaped = latech.core.math.escape_xml(source)
+    let mathml = if format == .Svg { "" } else { layout.0.mathml(options.display_mode, escaped) }
+    let fallback = layout.0.first_origin() ?? latech.core.source.Origin { span: latech.core.source.Span { start: 0, end: source.len() } }
+    let svg = svg_document(layout.0, layout.1, font, escaped, fallback, format != .Mathml)?
+    MathOutput { svg, mathml, width: layout.0.width(), height: layout.0.height(), depth: layout.0.depth(), source_map: layout.1 }
+}

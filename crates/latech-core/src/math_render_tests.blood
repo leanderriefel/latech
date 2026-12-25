@@ -1,0 +1,64 @@
+namespace latech.core.math_render
+
+test "fraction geometry and semantic order share source ranges" {
+    let source = "\\frac{α}{b}"
+    let font = latech.core.font.Font.bundled()?
+    let layout = lay_out_source(source, font, false, "SVG")?
+    assert layout.0.rules().len() == 1
+    assert layout.0.pieces().len() == 2
+    assert layout.0.pieces()[0].origin.span == latech.core.source.Span { start: 6, end: 8 }
+    assert layout.0.pieces()[0].y > layout.0.pieces()[1].y
+    let value = render_math_with_font(source, MathOptions {}, font)?
+    assert value.mathml == "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><semantics><mrow><mfrac><mrow><mi>α</mi></mrow><mrow><mi>b</mi></mrow></mfrac></mrow><annotation encoding=\"application/x-tex\">\\frac{α}{b}</annotation></semantics></math>"
+    assert value.svg.contains("data-source-start=\"6\" data-source-end=\"8\"")
+    assert value.svg.contains("<rect ")
+}
+
+test "individual glyph transforms survive nested styles and escaping" {
+    let value = render_math("x\\mathbf{A}y^{ab_{12}}<z", MathOptions {})?
+    let tags = value.svg.split("<g transform=\"matrix(")
+    assert tags.len() == 10
+    assert tags[1].starts_with("1.00000 0 -0.20000 1.00000 ")
+    assert tags[2].starts_with("1.00000 0 0.00000 1.00000 ")
+    assert tags[2].contains("stroke-width=")
+    assert !tags[3].contains("stroke-width=")
+    assert value.svg.contains("aria-label=\"x\\mathbf{A}y^{ab_{12}}&lt;z\"")
+    assert value.mathml.contains("<msup>") && value.mathml.contains("<msub>")
+    assert value.mathml.contains("<mn>12</mn>")
+}
+
+test "operators and decimals retain a single token and fixed display limits" {
+    let value = render_math("\\limsup 12.34+.5", MathOptions {})?
+    assert value.mathml.contains("<mo form=\"prefix\" movablelimits=\"true\" lspace=\"0em\" rspace=\"0em\">lim sup</mo>")
+    assert value.mathml.contains("<mn>12.34</mn>") && value.mathml.contains("<mn>.5</mn>")
+    assert value.svg.split("<use ").len() == 15
+    let display = render_math("\\sum_{i=1}^n", MathOptions { display_mode: true })?
+    assert display.mathml.contains("<munderover><mo largeop=\"true\" movablelimits=\"false\"")
+    let inline = render_math("\\sum_{i=1}^n", MathOptions {})?
+    assert inline.mathml.contains("<msubsup><mo largeop=\"true\" movablelimits=\"true\"")
+}
+
+test "delimiters, indexed radicals, mathchoice and macro call sites" {
+    let value = render_math("\\left(\\sqrt[3]{x}\\middle|y\\right]", MathOptions {})?
+    assert value.mathml.split("fence=\"true\"").len() == 4
+    assert value.mathml.contains("<mroot>")
+    let choice = render_math("\\mathchoice{a}{b}{c}{d}", MathOptions {})?
+    assert choice.mathml.contains("<mrow><mi>b</mi></mrow>")
+    let macro = render_math("\\def\\foo{x}\\foo", MathOptions {})?
+    assert macro.svg.contains("data-source-start=\"11\" data-source-end=\"15\" data-origin-start=\"9\" data-origin-end=\"10\"")
+}
+
+test "invalid input reports physical byte positions and mathematical limits" {
+    let font = latech.core.font.Font.bundled()?
+    let options = MathOptions {}
+    assert (try render_math_with_font("é+🌕", options, font)) is .Err(err) &&
+        err.span == latech.core.source.Span { start: 3, end: 7 } && err.message.contains("U+1F315")
+    assert (try render_math_with_font("x^2^3", options, font)) is .Err(dup) && dup.message == "duplicate math script"
+    assert (try render_math_with_font("\\badcommand", options, font)) is .Err(bad) &&
+        bad.message == "unsupported mathematical command \\badcommand"
+    let deep = ""
+    for _ in 0..32 { deep.push("{") }
+    deep.push("x")
+    for _ in 0..32 { deep.push("}") }
+    assert (try render_math_with_font(deep, options, font)) is .Err(limit) && limit.message == "math nesting limit exceeded"
+}

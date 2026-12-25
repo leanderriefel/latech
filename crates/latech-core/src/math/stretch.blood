@@ -1,0 +1,103 @@
+namespace latech.core.math
+
+priv fn delimiter(mut p: Parser, at: latech.core.source.Origin) -> Option<(u32, latech.core.source.Origin)> fails { latech.core.source.CompileError } {
+    skip_spaces(mut p)
+    let .Some(t) = take_token(mut p) else { fail p.map.error(at, "missing mathematical delimiter") }
+    let c: u32 = match t.kind {
+        .Character('.', .Other) => return .None
+        .Character('<', .Other) => 0x27e8
+        .Character('>', .Other) => 0x27e9
+        .Character(v, .Other) if v is '(' | ')' | '[' | ']' | '|' | '/' | 0x27e8 | 0x27e9 | 0x230a | 0x230b | 0x2308 | 0x2309 => v
+        .Control(_) => {
+            let name = name_of(p, t)
+            match latech.core.math.commands.find(name) {
+                .Symbol(v, class) if (class is .Open | .Close) || (v is '|' | 0x2016 | '\\' |
+                    0x2191 | 0x2193 | 0x2195 | 0x21d1 | 0x21d3 | 0x21d5) => v
+                _ => fail p.map.error(t.origin, "unsupported mathematical delimiter \\$name")
+            }
+        }
+        _ => fail p.map.error(t.origin, "expected a mathematical delimiter")
+    }
+    .Some((c, t.origin))
+}
+
+priv fn delimiter_box(mut p: Parser, delim: Option<(u32, latech.core.source.Origin)>, height: f32, depth: f32,
+    color: Option<latech.core.math.color.RgbColor>) -> MathBox fails { latech.core.source.CompileError } {
+    let .Some(pair) = delim else { return MathBox {} }
+    let c = pair.0
+    let em = p.context.style.em()
+    let axis = p.axis * em
+    let extent = ((height - axis).max(depth + axis) * 2.0 + em * 0.12).max(em)
+    let value = glyph(p, c, pair.1, class_of(c))?
+    let old = (value.height + value.depth).max(0.1)
+    stretch(mut value, 1.0, (extent / old).max(1.0), false)
+    let y = axis - (value.height - value.depth) / 2.0
+    let text = escape_xml(std.text.from_scalar(c))
+    let markup = "<mo fence=\"true\" stretchy=\"true\" symmetric=\"true\" lspace=\"0em\" rspace=\"0em\">$text</mo>"
+    if color != p.context.color {
+        if color is .Some(paint) { markup = latech.core.math.markup.colored(paint, markup) }
+        for item in mut value.pieces { item.color = color }
+        for item in mut value.rules { item.color = color }
+    }
+    let result = MathBox { width: value.width, markup }
+    place(mut result, move value, 0.0, y)
+    result
+}
+
+priv fn fenced(mut p: Parser, move body: MathBox, left: Option<(u32, latech.core.source.Origin)>, right: Option<(u32, latech.core.source.Origin)>) -> MathBox fails { latech.core.source.CompileError } {
+    let color = p.context.color
+    let value = delimiter_box(mut p, left, body.height, body.depth, color)?
+    let end = delimiter_box(mut p, right, body.height, body.depth, color)?
+    value.markup = "<mrow>${value.markup}${body.markup}${end.markup}</mrow>"
+    append(mut value, move body)
+    append(mut value, move end)
+    value
+}
+
+priv fn paired(mut p: Parser, at: latech.core.source.Origin) -> Atom fails { latech.core.source.CompileError } {
+    let left = delimiter(mut p, at)?
+    let color = p.context.color
+    let parts: Vec<MathBox> = []
+    let separators: Vec<(Option<(u32, latech.core.source.Origin)>, Option<latech.core.math.color.RgbColor>)> = []
+    let height: f32 = 0.0
+    let depth: f32 = 0.0
+    loop {
+        let segment = sequence_end(mut p, .Paired(at))?
+        height = height.max(segment.0.height)
+        depth = depth.max(segment.0.depth)
+        let end_color = segment.1
+        parts.push(segment.0)
+        let .Some(t) = take_token(mut p) else { fail p.map.error(at, "left delimiter has no matching right") }
+        separators.push((delimiter(mut p, t.origin)?, end_color))
+        if name_of(p, t) == "right" { break }
+    }
+    let gap = p.context.style.em() * 0.16
+    let value = delimiter_box(mut p, left, height, depth, color)?
+    value.markup = "<mrow>${value.markup}"
+    let i: u64 = 0
+    for part in move parts {
+        value.markup.push(part.markup)
+        append(mut value, move part)
+        let fence = delimiter_box(mut p, separators[i].0, height, depth, separators[i].1)?
+        i += 1
+        if i < separators.len() { value.width += gap }
+        value.markup.push(fence.markup)
+        append(mut value, move fence)
+        if i < separators.len() { value.width += gap }
+    }
+    value.markup.push("</mrow>")
+    Atom { value, class: .Inner }
+}
+
+priv fn big_delimiter(mut p: Parser, name: str, at: latech.core.source.Origin) -> Atom fails { latech.core.source.CompileError } {
+    let delim = delimiter(mut p, at)?
+    let factor: f32 = if name.starts_with("Bigg") { 3.0 } else if name.starts_with("bigg") { 2.4 }
+        else if name.starts_with("Big") { 1.8 } else { 1.2 }
+    let em = p.context.style.em()
+    let axis = p.axis * em / em
+    let color = p.context.color
+    let value = delimiter_box(mut p, delim, em * (factor / 2.0 + axis), em * (factor / 2.0 - axis), color)?
+    let class: Class = if name.ends_with("l") { .Open } else if name.ends_with("r") { .Close }
+        else if name.ends_with("m") { .Rel } else { .Ord }
+    Atom { value, class }
+}

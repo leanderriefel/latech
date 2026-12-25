@@ -112,3 +112,697 @@ pub fn Variant.character(v: Variant, c: u32) -> u32 {
     if c >= '0' && c <= '9' && bases.2 != 0 { return bases.2 + c - '0' }
     c
 }
+
+priv struct Atom {
+    priv value: MathBox, priv class: Class = .Ord
+    priv limits: Limits = .Never, priv style: MathStyle = .Text
+}
+
+@derive(Copy)
+priv struct Context {
+    priv style: MathStyle, priv variant: Variant = .Normal, priv color: Option<latech.core.math.color.RgbColor> = .None
+}
+
+@derive(Copy)
+priv struct Group {
+    priv origin: latech.core.source.Origin, priv color: Option<latech.core.math.color.RgbColor>, priv changed: bool = false
+}
+
+priv struct Parser {
+    priv tokens: [latech.core.tex.TexToken], priv map: view latech.core.source.SourceMap, priv font: view latech.core.font.Font
+    priv math: Option<latech.core.font_math.MathTable>, priv axis: f32, priv context: Context
+    priv cursor: u64 = 0, priv depth: u64 = 0, priv remaining: u64 = MAX_STRETCH_PARTS
+    priv groups: Vec<Group> = [], priv discard: bool = false
+}
+
+priv fn current(p: Parser) -> Option<latech.core.tex.TexToken> {
+    if p.cursor < p.tokens.len() { .Some(p.tokens[p.cursor]) } else { .None }
+}
+
+priv fn take_token(mut p: Parser) -> Option<latech.core.tex.TexToken> {
+    let t = current(p)?
+    p.cursor += 1
+    .Some(t)
+}
+
+priv fn missing(p: Parser, message: str) -> latech.core.source.CompileError {
+    let at = if p.tokens.is_empty() { p.map.main_origin() } else { p.tokens[p.tokens.len() - 1].origin }
+    p.map.error(at, message)
+}
+
+priv fn skip_spaces(mut p: Parser) {
+    while p.cursor < p.tokens.len() && p.tokens[p.cursor].kind == .Space { p.cursor += 1 }
+}
+
+priv fn peek(p: Parser, c: u32) -> bool {
+    p.cursor < p.tokens.len() && p.tokens[p.cursor].kind == .Character(c, .Other)
+}
+
+priv fn name_of(p: Parser, t: latech.core.tex.TexToken) -> str {
+    if token_name(t, p.map) is .Some(name) { return name.to_owned() }
+    ""
+}
+
+priv fn omit_inert_groups(tokens: [latech.core.tex.TexToken], map: latech.core.source.SourceMap) -> Vec<latech.core.tex.TexToken> {
+    let groups: Vec<(u64, bool)> = []
+    let invisible: Set<u64> = []
+    for i in 0..tokens.len() {
+        let .Some(name) = token_name(tokens[i], map) else { continue }
+        match name {
+            "begingroup" => groups.push((i, false))
+            "endgroup" => {
+                if (try groups.pop()) is .Ok(g) && !g.1 {
+                    invisible.insert(g.0)
+                    invisible.insert(i)
+                }
+            }
+            "color" => {
+                if !groups.is_empty() {
+                    let j = groups.len() - 1
+                    groups[j] = (groups[j].0, true)
+                }
+            }
+            _ => {}
+        }
+    }
+    let out: Vec<latech.core.tex.TexToken> = []
+    for i in 0..tokens.len() { if !invisible.contains(i) { out.push(tokens[i]) } }
+    out
+}
+
+priv fn class_of(c: u32) -> Class {
+    if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || digit(c) { return .Ord }
+    match c {
+        '+' | 0x2212 | '-' | '*' | 0xd7 | 0xf7 | 0xb1 | 0x2213 | 0x22c5 | 0x222a | 0x2229 => .Bin
+        '=' | '<' | '>' | ':' | 0x2264 | 0x2265 | 0x2260 | 0x2248 | 0x2208 | 0x2209 | 0x2192 | 0x2194 => .Rel
+        '(' | '[' | '{' | 0x27e8 | 0x230a | 0x2308 => .Open
+        ')' | ']' | '}' | 0x27e9 | 0x230b | 0x2309 => .Close
+        ',' | ';' => .Punct
+        0x2211 | 0x220f | 0x2210 | 0x222b | 0x222c | 0x222d | 0x222e | 0x222f | 0x2230 |
+        0x22c2 | 0x22c3 | 0x22c0 | 0x22c1 | 0x2a01 | 0x2a02 | 0x2a00 | 0x2a04 | 0x2a06 => .Op
+        _ => latech.core.math.commands.symbol_class(c)
+    }
+}
+
+priv fn digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+pub fn glyph_bounds(font: latech.core.font.Font, id: u16) -> Option<[f32; 4]> {
+    let data = font.glyph_data(id)?
+    let b: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    if data.is_empty() { return .Some(b) }
+    if data.len() < 10 { return .None }
+    for i in 0..4 { b[i] = data.load_u16_be(2 + i * 2).to_i16().to_f32() / font.units_per_em().to_f32() }
+    if b[0] > b[2] || b[1] > b[3] { return .None }
+    .Some(b)
+}
+
+priv fn bounds(p: Parser, id: u16, origin: latech.core.source.Origin) -> [f32; 4] fails { latech.core.source.CompileError } {
+    glyph_bounds(p.font, id) ?? fail p.map.error(origin, "invalid TrueType mathematical glyph bounds")
+}
+
+priv fn display_glyph(p: Parser, glyph: latech.core.font.Glyph, at: latech.core.source.Origin) -> latech.core.font.Glyph fails { latech.core.source.CompileError } {
+    let .Some(math) = p.math else { return glyph }
+    let .Some(construction) = math.variants().construction(glyph.id, .Vertical) else { return glyph }
+    let minimum = math.constants().display_operator_min_height()
+    let variants = construction.variants()
+    if variants.is_empty() { return glyph }
+    let best = variants[0]
+    let base: Option<u16> = .None
+    for v in variants {
+        if v.glyph_id == glyph.id && base.is_none() { base = .Some(v.advance) }
+        if (best.advance < minimum && v.advance > best.advance) ||
+            (v.advance >= minimum && v.advance < best.advance) { best = v }
+    }
+    if best.glyph_id == glyph.id { return glyph }
+    let extent = if base is .Some(n) { n.to_f32() } else {
+        let b = bounds(p, glyph.id, at)?
+        (b[3] - b[1]) * p.font.units_per_em().to_f32()
+    }
+    if extent >= std.num.min(minimum, best.advance).to_f32() { return glyph }
+    if p.font.glyph_by_id(best.glyph_id) is .Some(v) && v.id != 0 { return v }
+    fail p.map.error(at, "invalid OpenType display operator glyph")
+}
+
+priv fn codepoint(c: u32) -> str {
+    let value = "U+"
+    value.push_hex_u64_upper(c.to_u64(), 4)
+    value
+}
+
+priv fn piece(p: Parser, id: u16, at: latech.core.source.Origin, size: f32, range: latech.core.source.Span) -> MathPiece {
+    MathPiece { glyph_id: id, origin: at, size, range, color: p.context.color,
+        bold: p.context.variant is .Bold | .BoldItalic }
+}
+
+priv fn rule(p: Parser, mut value: MathBox, x: f32, y: f32, width: f32, height: f32) {
+    if !p.discard { value.rules.push(MathRule { x, y, width, height, color: p.context.color }) }
+}
+
+priv fn glyph(p: Parser, raw: u32, at: latech.core.source.Origin, class: Class) -> MathBox fails { latech.core.source.CompileError } {
+    if p.discard { return MathBox {} }
+    if raw < 32 || (raw >= 127 && raw <= 159) || (raw >= 0x300 && raw <= 0x36f) ||
+        (raw >= 0x590 && raw <= 0x8ff) || std.text.Char.check(raw).is_none() {
+        fail p.map.error(at, "mathematical text requires unsupported normalization/shaping")
+    }
+    let variant = p.context.variant
+    let alphabetic = std.text.is_alphabetic(std.text.Char(raw))
+    let c = variant.character(raw)
+    if c == raw && std.text.is_alphanumeric(std.text.Char(raw)) &&
+        (variant is .DoubleStruck | .Script | .Fraktur | .Sans | .Mono) {
+        fail p.map.error(at, "${variant.name()} mathematical alphabet has no native mapping for ${codepoint(raw)}")
+    }
+    let .Some(base) = p.font.glyph(c) else {
+        let prefix = if variant == .Normal { "" } else { "${variant.name()} " }
+        fail p.map.error(at, "font has no ${prefix}mathematical glyph ${codepoint(c)}")
+    }
+    let selected = if class == .Op && p.context.style == .Display { display_glyph(p, base, at)? } else { base }
+    let b = bounds(p, selected.id, at)?
+    let em = p.context.style.em()
+    let italic = match variant {
+        .Italic | .BoldItalic => alphabetic
+        .Normal => alphabetic && class == .Ord && !(raw is 0x393 | 0x394 | 0x398 | 0x39b |
+            0x39e | 0x3a0 | 0x3a3 | 0x3a5 | 0x3a6 | 0x3a8 | 0x3a9)
+        _ => false
+    }
+    let tag: latech.core.math.markup.Tag = if digit(raw) { .Number } else if alphabetic && class == .Ord {
+        if italic { .Identifier } else { .UprightIdentifier }
+    } else { .Operator }
+    let value = MathBox {
+        width: selected.advance.to_f32() / p.font.units_per_em().to_f32() * em
+        height: b[3].max(0.0) * em, depth: (-b[1]).max(0.0) * em
+        markup: latech.core.math.markup.token(tag, variant, raw)
+    }
+    run(mut value, c, at)
+    let ink = piece(p, selected.id, at, em, value.sources[0].output)
+    ink.italic = italic
+    value.pieces.push(ink)
+    value
+}
+
+priv fn symbol(p: Parser, raw: u32, at: latech.core.source.Origin, class: Class) -> Atom fails { latech.core.source.CompileError } {
+    let c = if raw == '-' { 0x2212 } else { raw }
+    let value = glyph(p, c, at, class)?
+    if class != .Op { return Atom { value, class } }
+    let integral = c >= 0x222b && c <= 0x2230
+    if p.context.style == .Display && p.math.is_none() {
+        let scale: f32 = if integral { 1.65 } else { 1.4 }
+        stretch(mut value, scale, scale, true)
+    }
+    let center = if p.math.is_some() && value.pieces.len() == 1 {
+        let b = bounds(p, value.pieces[0].glyph_id, at)?
+        (b[3] + b[1]) * value.pieces[0].size / 2.0
+    } else { (value.height - value.depth) / 2.0 }
+    let shift = p.axis * p.context.style.em() - center
+    let text = escape_xml(std.text.from_scalar(c))
+    let markup = "<mo largeop=\"true\" movablelimits=\"${!integral}\" lspace=\"0em\" rspace=\"0em\">$text</mo>"
+    let centered = MathBox { width: value.width, markup }
+    place(mut centered, move value, 0.0, shift)
+    Atom { value: centered, class, limits: if integral { .Never } else { .Display } }
+}
+
+priv fn space(p: Parser, width: f32, at: latech.core.source.Origin) -> MathBox {
+    let value = MathBox { width, markup: latech.core.math.markup.space(width) }
+    if !p.discard { run(mut value, 0xa0, at) }
+    value
+}
+
+priv fn operator_atom(move value: MathBox, text: str, limits: bool) -> Atom {
+    let body = value
+    body.markup = "<mo form=\"prefix\" movablelimits=\"$limits\" lspace=\"0em\" rspace=\"0em\">$text</mo>"
+    Atom { value: body, class: .Op, limits: if limits { .Display } else { .Never } }
+}
+
+priv fn operator(p: Parser, name: str, at: latech.core.source.Origin, limits: bool) -> Atom fails { latech.core.source.CompileError } {
+    let value = MathBox {}
+    for c in name.chars() {
+        let item = if c == ' ' { space(p, p.context.style.em() / 6.0, at) } else { glyph(p, c, at, .Op)? }
+        if !item.pieces.is_empty() { item.pieces[0].italic = false }
+        append(mut value, move item)
+    }
+    operator_atom(move value, name, limits)
+}
+
+priv enum Stop { Eof, Group(latech.core.source.Origin), Paired(latech.core.source.Origin), Bracket(latech.core.source.Origin, str), Cell(latech.core.source.Origin), Substack(latech.core.source.Origin) }
+
+priv fn declaration(mut p: Parser, d: MathDeclaration, at: latech.core.source.Origin, floor: u64) fails { latech.core.source.CompileError } {
+    p.cursor += 1
+    match d {
+        .Color => {
+            let paint = color_argument(mut p, at)?
+            p.context.color = .Some(paint)
+            let n = p.groups.len()
+            if n > floor { p.groups[n - 1].changed = true }
+        }
+        .BeginGroup => p.groups.push(Group { origin: at, color: p.context.color })
+        .EndGroup => {
+            if p.groups.len() <= floor { fail p.map.error(at, "explicit math group closes outside its math list") }
+            let group = p.groups.pop() ?? fail p.map.error(at, "explicit math group closes outside its math list")
+            p.context.color = group.color
+        }
+    }
+}
+
+priv fn adjacent(mut p: Parser, floor: u64) -> Option<latech.core.tex.TexToken> fails { latech.core.source.CompileError } {
+    while current(p) is .Some(t) {
+        let n = p.groups.len()
+        let name = name_of(p, t)
+        if name == "begingroup" { declaration(mut p, .BeginGroup, t.origin, floor)? }
+        else if name == "endgroup" && n > floor && !p.groups[n - 1].changed {
+            declaration(mut p, .EndGroup, t.origin, floor)?
+        } else { return .Some(t) }
+    }
+    .None
+}
+
+priv fn number(mut p: Parser, head: u32, at: latech.core.source.Origin, floor: u64) -> Atom fails { latech.core.source.CompileError } {
+    let value = glyph(p, head, at, .Ord)?
+    let text = std.text.from_scalar(head)
+    let dot = head == '.'
+    while adjacent(mut p, floor)? is .Some(t) {
+        let .Character(c, .Other) = t.kind else { break }
+        if !digit(c) && (dot || c != '.') { break }
+        if c == '.' { dot = true }
+        p.cursor += 1
+        let part = glyph(p, c, t.origin, .Ord)?
+        append(mut value, move part)
+        text.push_scalar(c)
+    }
+    value.markup = "<mn>$text</mn>"
+    Atom { value }
+}
+
+priv fn decimal_tail(p: Parser) -> bool {
+    let i = p.cursor
+    while i < p.tokens.len() {
+        let t = p.tokens[i]
+        i += 1
+        if t.kind is .Character(c, .Other) { return digit(c) }
+        let name = name_of(p, t)
+        if name == "color" {
+            while i < p.tokens.len() && !(p.tokens[i].kind is .Character(_, .EndGroup)) { i += 1 }
+            i += 1
+            while i < p.tokens.len() && p.tokens[i].kind == .Space { i += 1 }
+        } else if name != "begingroup" && name != "endgroup" { return false }
+    }
+    false
+}
+
+priv fn atom(mut p: Parser, floor: Option<u64>) -> Atom fails { latech.core.source.CompileError } {
+    if p.depth >= MAX_MATH_NESTING {
+        if current(p) is .Some(t) { fail p.map.error(t.origin, "math nesting limit exceeded") }
+        fail missing(p, "math nesting limit exceeded")
+    }
+    let previous = p.context
+    p.depth += 1
+    skip_spaces(mut p)
+    let .Some(t) = take_token(mut p) else { fail missing(p, "missing math argument") }
+    let value = match t.kind {
+        .Character(_, .BeginGroup) => {
+            let body = sequence(mut p, .Group(t.origin))?
+            p.cursor += 1
+            Atom { value: body }
+        }
+        .Character(c, .Letter | .Other) => {
+            if floor is .Some(start) && (digit(c) || (c == '.' && decimal_tail(p))) {
+                number(mut p, c, t.origin, start)?
+            } else { symbol(p, c, t.origin, class_of(c))? }
+        }
+        .Control(_) => {
+            let name = name_of(p, t)
+            command(mut p, name, t.origin)?
+        }
+        _ => fail p.map.error(t.origin, "expected a mathematical atom")
+    }
+    p.context = previous
+    p.depth -= 1
+    value
+}
+
+priv fn argument(mut p: Parser, style: MathStyle) -> MathBox fails { latech.core.source.CompileError } {
+    let previous = p.context.style
+    p.context.style = style
+    let a = atom(mut p, .None)?
+    p.context.style = previous
+    a.value
+}
+
+priv fn optional(mut p: Parser, style: MathStyle, at: latech.core.source.Origin, message: str) -> Option<MathBox> fails { latech.core.source.CompileError } {
+    skip_spaces(mut p)
+    if !peek(p, '[') { return .None }
+    p.cursor += 1
+    let previous = p.context.style
+    p.context.style = style
+    let value = sequence(mut p, .Bracket(at, message.clone()))?
+    p.context.style = previous
+    p.cursor += 1
+    .Some(value)
+}
+
+priv fn scripted(mut p: Parser, t: latech.core.tex.TexToken, floor: u64, initial: Context) -> Atom fails { latech.core.source.CompileError } {
+    let base = if (t.kind is .Character(_, .Superscript | .Subscript)) || peek(p, '\'') {
+        Atom { value: MathBox { markup: "<mrow/>" } }
+    } else { atom(mut p, .Some(floor))? }
+    let upper: Option<MathBox> = .None
+    let lower: Option<MathBox> = .None
+    let style = p.context.style
+    loop {
+        skip_spaces(mut p)
+        let .Some(s) = adjacent(mut p, floor)? else { break }
+        if s.kind == .Space { continue }
+        if latech.core.math.commands.find(name_of(p, s)) is .Limits(limits) {
+            if base.class != .Op && base.limits != .Always {
+                fail p.map.error(s.origin, "math limits modifier requires an operator")
+            }
+            base.limits = limits
+            p.cursor += 1
+            continue
+        }
+        if peek(p, '\'') {
+            if upper.is_some() { fail p.map.error(s.origin, "duplicate math superscript") }
+            let primes = MathBox { markup: "<mrow>" }
+            p.context.style = style.script()
+            while adjacent(mut p, floor)? is .Some(prime) {
+                if !peek(p, '\'') { break }
+                p.cursor += 1
+                let item = glyph(p, 0x2032, prime.origin, .Ord)?
+                primes.markup.push(item.markup)
+                append(mut primes, move item)
+            }
+            p.context.style = style
+            primes.markup.push("</mrow>")
+            upper = .Some(primes)
+            continue
+        }
+        let sup = match s.kind {
+            .Character(_, .Superscript) => true
+            .Character(_, .Subscript) => false
+            _ => break
+        }
+        p.cursor += 1
+        if (sup && upper.is_some()) || (!sup && lower.is_some()) { fail p.map.error(s.origin, "duplicate math script") }
+        let script = argument(mut p, style.script())?
+        if sup { upper = .Some(script) } else { lower = .Some(script) }
+    }
+    let limits = match base.limits {
+        .Always => true
+        .Never => false
+        .Display => style == .Display
+        .Bracket(.Over) => lower.is_none()
+        .Bracket(.Under) => upper.is_none()
+    }
+    if limits { base.value.markup = latech.core.math.markup.fixed_limits(base.value.markup) }
+    let class = base.class
+    let value = scripts(move base.value, move upper, move lower, limits, style.em())
+    if style != initial.style { value.markup = latech.core.math.markup.styled(style, value.markup) }
+    if p.context.color != initial.color && p.context.color is .Some(color) {
+        value.markup = latech.core.math.markup.colored(color, value.markup)
+    }
+    Atom { value, class, style }
+}
+
+priv fn choice(mut p: Parser, at: latech.core.source.Origin, initial: Context, mut atoms: Vec<Atom>) fails { latech.core.source.CompileError } {
+    if p.depth >= MAX_MATH_NESTING { fail p.map.error(at, "math nesting limit exceeded") }
+    let previous = p.context
+    let discard = p.discard
+    let selected = previous.style
+    let branches: [MathStyle; 4] = [.Display, .Text, .Script, .ScriptScript]
+    p.depth += 1
+    for branch in branches {
+        skip_spaces(mut p)
+        let .Some(open) = take_token(mut p) else { fail p.map.error(at, "math choice requires four braced branches") }
+        if !(open.kind is .Character(_, .BeginGroup)) {
+            fail p.map.error(open.origin, "math choice branch requires an opening brace")
+        }
+        p.context = Context { style: branch, ..previous }
+        p.discard = discard || previous.style != branch
+        if previous.style == branch {
+            sequence_atoms(mut p, .Group(open.origin), initial, mut atoms)?
+            selected = p.context.style
+        } else {
+            let ignored: Vec<Atom> = []
+            let context = p.context
+            sequence_atoms(mut p, .Group(open.origin), context, mut ignored)?
+        }
+        p.cursor += 1
+    }
+    p.depth -= 1
+    p.context = Context { style: selected, ..previous }
+    p.discard = discard
+}
+
+priv fn sequence_atoms(mut p: Parser, stop: Stop, initial: Context, mut atoms: Vec<Atom>) fails { latech.core.source.CompileError } {
+    let floor = p.groups.len()
+    while current(p) is .Some(t) {
+        let cmd = latech.core.math.commands.find(name_of(p, t))
+        let closing = t.kind is .Character(_, .EndGroup)
+        let separator = (t.kind is .Character(_, .AlignmentTab)) || (cmd is .RowEnd | .EnvironmentEnd)
+        let done = match stop {
+            .Eof => false
+            .Group(_) => closing
+            .Paired(_) => cmd is .Right | .Middle
+            .Bracket(_, _) => peek(p, ']')
+            .Cell(_) => separator
+            .Substack(_) => separator || closing
+        }
+        if done { break }
+        if closing { fail p.map.error(t.origin, "unexpected closing math group") }
+        if t.kind == .Space {
+            p.cursor += 1
+            continue
+        }
+        match cmd {
+            .Declaration(d) => declaration(mut p, d, t.origin, floor)?
+            .Choice => {
+                p.cursor += 1
+                choice(mut p, t.origin, initial, mut atoms)?
+            }
+            .Style(style) => {
+                p.context.style = style
+                p.cursor += 1
+            }
+            _ => {
+                atoms.push(scripted(mut p, t, floor, initial)?)
+                if atoms.len() > 100_000 { fail p.map.error(t.origin, "mathematical atom limit exceeded") }
+            }
+        }
+    }
+    if p.groups.len() > floor { fail p.map.error(p.groups[floor].origin, "unclosed explicit math group") }
+    if p.cursor < p.tokens.len() { return }
+    match stop {
+        .Eof => {}
+        .Group(at) => fail p.map.error(at, "unclosed mathematical group")
+        .Paired(at) => fail p.map.error(at, "left delimiter has no matching right")
+        .Bracket(at, message) => fail p.map.error(at, message)
+        .Cell(at) | .Substack(at) => fail p.map.error(at, "unclosed mathematical environment")
+    }
+}
+
+priv fn sequence_end(mut p: Parser, stop: Stop) -> (MathBox, Option<latech.core.math.color.RgbColor>) fails { latech.core.source.CompileError } {
+    let initial = p.context
+    let atoms: Vec<Atom> = []
+    sequence_atoms(mut p, stop, initial, mut atoms)?
+    let color = p.context.color
+    p.context = initial
+    (compose(move atoms), color)
+}
+
+priv fn sequence(mut p: Parser, stop: Stop) -> MathBox fails { latech.core.source.CompileError } {
+    let pair = sequence_end(mut p, stop)?
+    pair.0
+}
+
+@derive(Copy)
+pub struct LayoutOptions {
+    pub display: bool = false
+    pub has_explicit_groups: bool = false
+}
+
+pub fn lay_out(tokens: [latech.core.tex.TexToken], map: latech.core.source.SourceMap, font: latech.core.font.Font, options: LayoutOptions) -> Expression fails { latech.core.source.CompileError } {
+    if options.has_explicit_groups {
+        let normalized = omit_inert_groups(tokens, map)
+        return lay_out(normalized.view_of(), map, font, LayoutOptions { display: options.display })?
+    }
+    let math = font.math_table() catch {
+        e => {
+            let at = if tokens.is_empty() { map.main_origin() } else { tokens[0].origin }
+            fail map.error(at, e.message)
+        }
+    }
+    let axis: f32 = if math is .Some(m) { m.constants().axis_height().to_f32() / font.units_per_em().to_f32() } else { 0.25 }
+    let p = Parser { tokens, map, font, math, axis, context: Context { style: if options.display { .Display } else { .Text } } }
+    let root = sequence(mut p, .Eof)?
+    if root.sources.is_empty() && (root.width > 0.0 || root.height > 0.0 || root.depth > 0.0) && !tokens.is_empty() {
+        run(mut root, 0xa0, tokens[0].origin)
+    }
+    if !root.width.is_finite() || !root.height.is_finite() || !root.depth.is_finite() ||
+        root.width > 100_000.0 || root.height + root.depth > 100_000.0 {
+        fail missing(p, "mathematical geometry limit exceeded")
+    }
+    Expression { root }
+}
+
+pub fn parse_with_display(tokens: [latech.core.tex.TexToken], map: latech.core.source.SourceMap, font: latech.core.font.Font, options: LayoutOptions) -> MathBox fails { latech.core.source.CompileError } {
+    let value = lay_out(tokens, map, font, options)?
+    Expression.into_box(move value)
+}
+
+pub fn parse(tokens: [latech.core.tex.TexToken], map: latech.core.source.SourceMap, font: latech.core.font.Font, has_explicit_groups: bool) -> MathBox fails { latech.core.source.CompileError } {
+    parse_with_display(tokens, map, font, LayoutOptions { has_explicit_groups })?
+}
+
+priv fn fraction(mut p: Parser, name: str, at: latech.core.source.Origin) -> Atom fails { latech.core.source.CompileError } {
+    skip_spaces(mut p)
+    let align: u32 = 'c'
+    if name == "cfrac" && peek(p, '[') {
+        let open = p.tokens[p.cursor].origin
+        let unclosed = "unclosed continued-fraction alignment option"
+        let invalid = "continued-fraction alignment requires [l], [c] or [r]"
+        p.cursor += 1
+        skip_spaces(mut p)
+        let .Some(t) = take_token(mut p) else { fail p.map.error(open, unclosed) }
+        let .Character(c, .Letter | .Other) = t.kind else { fail p.map.error(t.origin, invalid) }
+        if !(c is 'l' | 'c' | 'r') { fail p.map.error(t.origin, invalid) }
+        align = c
+        skip_spaces(mut p)
+        let .Some(close) = take_token(mut p) else { fail p.map.error(open, unclosed) }
+        if close.kind != .Character(']', .Other) { fail p.map.error(close.origin, invalid) }
+    }
+    if name is "dfrac" | "dbinom" | "cfrac" { p.context.style = .Display }
+    if name is "tfrac" | "tbinom" { p.context.style = .Text }
+    let style = p.context.style
+    let em = style.em()
+    let num = argument(mut p, style.fraction())?
+    let den = argument(mut p, style.fraction())?
+    let binom = name.ends_with("binom")
+    let width = num.width.max(den.width) + em * 0.24
+    let attr = match align { 'l' => " numalign=\"left\"", 'r' => " numalign=\"right\"", _ => "" }
+    let line = if binom { " linethickness=\"0\"" } else { "" }
+    let value = MathBox { width, markup: "<mfrac$line$attr>${num.markup}${den.markup}</mfrac>" }
+    let axis = p.axis * em
+    let gap = em * (if style == .Display { 0.16 } else { 0.1 })
+    let ny = axis + gap + num.depth
+    let dy = axis - gap - den.height
+    let nx = match align { 'l' => 0.0, 'r' => width - num.width, _ => (width - num.width) / 2.0 }
+    let dx = (width - den.width) / 2.0
+    place(mut value, move num, nx, ny)
+    place(mut value, move den, dx, dy)
+    if binom { value = fenced(mut p, move value, .Some(('(', at)), .Some((')', at)))? }
+    else { rule(p, mut value, em * 0.03, axis - em * 0.0175, width - em * 0.06, em * 0.035) }
+    if name != "frac" && name != "binom" { value.markup = latech.core.math.markup.styled(style, value.markup) }
+    Atom { value, class: .Inner }
+}
+
+priv fn radical(mut p: Parser, at: latech.core.source.Origin) -> Atom fails { latech.core.source.CompileError } {
+    let index = optional(mut p, .ScriptScript, at, "unclosed mathematical root index")?
+    let style = p.context.style
+    let body = argument(mut p, style)?
+    let em = style.em()
+    let root = glyph(p, 0x221a, at, .Ord)?
+    if !root.pieces.is_empty() { root.pieces[0].italic = false }
+    let bar = body.height + em * 0.09
+    let bottom = -body.depth - em * 0.03
+    let extent = (root.height + root.depth).max(em * 0.1)
+    stretch(mut root, 1.0, ((bar - bottom) / extent).max(1.0), false)
+    let shift = bar - root.height
+    let rw = root.width
+    let iw: f32 = if index is .Some(i) { (i.width - rw * 0.55).max(0.0) } else { 0.0 }
+    let width = iw + rw + body.width + em * 0.08
+    let value = MathBox { width, markup: "<msqrt>${body.markup}</msqrt>" }
+    if index.is_some() {
+        let i = index ?? MathBox {}
+        value.markup = "<mroot>${body.markup}${i.markup}</mroot>"
+        let x = (iw + rw * 0.56 - i.width).max(0.0)
+        let y = bar * 0.55 + i.depth
+        place(mut value, move i, x, y)
+    }
+    place(mut value, move root, iw, shift)
+    place(mut value, move body, iw + rw, 0.0)
+    rule(p, mut value, iw + rw * 0.82, bar - em * 0.0175, width - iw - rw * 0.82, em * 0.035)
+    value.height = value.height.max(bar + em * 0.0175)
+    Atom { value }
+}
+
+priv fn command(mut p: Parser, name: str, at: latech.core.source.Origin) -> Atom fails { latech.core.source.CompileError } {
+    let style = p.context.style
+    match latech.core.math.commands.find(name) {
+        .Symbol(c, class) => {
+            let item = symbol(p, c, at, class)?
+            if name == "intop" { item.limits = .Display }
+            if name == "smallint" && style == .Display { stretch(mut item.value, 1.0 / 1.65, 1.0 / 1.65, true) }
+            return item
+        }
+        .Operator(text, limits) => return operator(p, text, at, limits)?
+        _ => {}
+    }
+    match name {
+        "frac" | "dfrac" | "tfrac" | "cfrac" | "binom" | "dbinom" | "tbinom" => fraction(mut p, name, at)?
+        "sqrt" => radical(mut p, at)?
+        "mathchoice" => fail p.map.error(at, "\\mathchoice in a math argument requires a braced subformula")
+        "left" => paired(mut p, at)?
+        "big" | "Big" | "bigg" | "Bigg" | "bigl" | "Bigl" | "biggl" | "Biggl" |
+        "bigr" | "Bigr" | "biggr" | "Biggr" | "bigm" | "Bigm" | "biggm" | "Biggm" => big_delimiter(mut p, name, at)?
+        "right" | "middle" => fail p.map.error(at, "\\$name delimiter has no matching left")
+        "textcolor" => {
+            let paint = color_argument(mut p, at)?
+            p.context.color = .Some(paint)
+            let value = argument(mut p, style)?
+            value.markup = latech.core.math.markup.colored(paint, value.markup)
+            Atom { value }
+        }
+        "color" => fail p.map.error(at, "math color declaration requires a math list")
+        "mathrm" | "mathit" | "mathbf" | "boldsymbol" | "mathnormal" | "mathbb" |
+        "mathcal" | "mathscr" | "mathfrak" | "mathsf" | "mathtt" => {
+            p.context.variant = match name {
+                "mathrm" => .Roman, "mathit" => .Italic, "mathbf" => .Bold, "boldsymbol" => .BoldItalic
+                "mathbb" => .DoubleStruck, "mathcal" | "mathscr" => .Script, "mathfrak" => .Fraktur
+                "mathsf" => .Sans, "mathtt" => .Mono, _ => .Normal
+            }
+            let value = argument(mut p, style)?
+            if p.context.variant != .Normal {
+                value.markup = "<mstyle mathvariant=\"${p.context.variant.name()}\">${value.markup}</mstyle>"
+            }
+            Atom { value }
+        }
+        "overset" | "underset" | "stackrel" => {
+            let script = argument(mut p, style.script())?
+            let base = atom(mut p, .None)?
+            let class: Class = if name == "stackrel" { .Rel } else { base.class }
+            let value = if name == "underset" {
+                scripts(move base.value, .None, .Some(script), true, style.em())
+            } else { scripts(move base.value, .Some(script), .None, true, style.em()) }
+            Atom { value, class }
+        }
+        "phantom" | "hphantom" | "vphantom" => {
+            let value = argument(mut p, style)?
+            value.markup = "<mphantom>${value.markup}</mphantom>"
+            value.pieces = []
+            value.rules = []
+            if name == "hphantom" {
+                value.height = 0.0
+                value.depth = 0.0
+            }
+            if name == "vphantom" { value.width = 0.0 }
+            Atom { value }
+        }
+        "mathord" | "mathop" | "mathbin" | "mathrel" | "mathopen" | "mathclose" | "mathpunct" | "mathinner" => {
+            let a = atom(mut p, .None)?
+            a.class = match name {
+                "mathop" => .Op, "mathbin" => .Bin, "mathrel" => .Rel, "mathopen" => .Open
+                "mathclose" => .Close, "mathpunct" => .Punct, "mathinner" => .Inner, _ => .Ord
+            }
+            if a.class == .Op { a.limits = .Display }
+            a
+        }
+        "," | ":" | ";" | "!" | " " | "quad" | "qquad" | "enspace" | "enskip" |
+        "thinspace" | "negthinspace" | "medspace" | "thickspace" => {
+            let amount: f32 = match name {
+                "!" | "negthinspace" => -1.0 / 6.0, "," | "thinspace" => 1.0 / 6.0
+                ":" | "medspace" => 2.0 / 9.0, ";" | "thickspace" => 5.0 / 18.0
+                "quad" => 1.0, "qquad" => 2.0, "enspace" | "enskip" => 0.5, _ => 1.0 / 3.0
+            }
+            Atom { value: space(p, amount * style.em(), at), class: .Space }
+        }
+        "limits" | "nolimits" | "displaylimits" => fail p.map.error(at, "math limits modifier requires an operator")
+        _ => fail p.map.error(at, "unsupported mathematical command \\$name")
+    }
+}
