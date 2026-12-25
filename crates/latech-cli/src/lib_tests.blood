@@ -35,7 +35,7 @@ test "help version and bad command use distinct streams" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         assert run([]) == 0
         let help = Recording.take()
-        assert help.stdout.starts_with("Latech: experimental Rust LaTeX toolchain\n\nUsage:\n")
+        assert help.stdout.starts_with("Latech: experimental Blood LaTeX toolchain\n\nUsage:\n")
         assert help.stdout.ends_with(BIBER_HELP)
         assert help.stderr == ""
         assert run(["--version"]) == 0
