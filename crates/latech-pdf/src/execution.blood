@@ -60,3 +60,35 @@ pub fn SourcePasses.stable(state: SourcePasses, number: u64, files: [latech.core
 pub fn SourcePasses.retain(mut state: SourcePasses, move files: Vec<latech.core.source.GeneratedFile>) {
     state.previous = move files
 }
+
+pub struct SourceExecution {
+    pub pages: SourcePdfPages
+    pub map: latech.core.source.SourceMap
+    pub diagnostics: u64
+}
+
+priv fn drain_source<P: latech.core.project.InputProvider>(mut engine: latech.core.tex.TexEngine<P>)
+    fails { latech.core.source.CompileError } {
+    while engine.next()? is .Some(token) {
+        if engine.initialization_output_allowed(token.kind) { continue }
+        let description = match token.kind {
+            .Control(id) => "control sequence \\${engine.name(id)}"
+            .Character(ch, code) => "Character('${std.text.from_scalar(ch)}', $code)"
+            .Active(ch) => "Active('${std.text.from_scalar(ch)}')"
+            .Font(id) => "Font($id)"
+            .MathCharacter(ch) => "MathCharacter($ch)"
+            .Space => "Space"
+        }
+        fail engine.source_map().error(token.origin, "source execution left unsupported document output: $description")
+    }
+}
+
+pub fn execute_source<P: latech.core.project.InputProvider>(mut engine: latech.core.tex.TexEngine<P>) -> SourceExecution
+    fails { latech.core.project.ProjectError } {
+    drain_source(mut engine) catch {
+        error => fail latech.core.project.ProjectError { error, source_map: Box.new(engine.take_source_map()) }
+    }
+    let diagnostics = engine.diagnostic_count()
+    let pages = SourcePdfPages.new(engine.take_shipped_pages())
+    SourceExecution { pages, map: engine.take_source_map(), diagnostics }
+}

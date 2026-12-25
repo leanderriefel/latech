@@ -176,3 +176,77 @@ pub fn render_rules(rules: [[i64; 4]], options: SourcePdfOptions, digits: Option
     doc.page(3, g, "", "", content, settings.final_compression)?
     doc.finish()?
 }
+
+pub struct SourcePdfPages {
+    priv shipped: Vec<latech.core.tex.ShippedPage>
+    priv settings: PdfSettings = PdfSettings {}
+}
+
+pub fn SourcePdfPages.new(move pages: Vec<latech.core.tex.ShippedPage>) -> SourcePdfPages {
+    SourcePdfPages { shipped: move pages }
+}
+
+pub fn SourcePdfPages.pages(doc: SourcePdfPages) -> [latech.core.tex.ShippedPage] { doc.shipped.view_of() }
+pub fn SourcePdfPages.display_list(doc: SourcePdfPages, index: u64) -> [latech.core.tex.ShippedItem] {
+    doc.shipped[index].display_list()
+}
+
+priv fn unsupported_special(index: u64, payload: [u8]) -> Error {
+    let preview = std.bytes.Bytes.new()
+    for b in payload[..std.num.min(payload.len(), 80)] {
+        match b {
+            '\n' => preview.push_str("\\n")
+            '\r' => preview.push_str("\\r")
+            '\t' => preview.push_str("\\t")
+            '\\' | '"' | 39 => { preview.push_byte('\\'); preview.push_byte(b) }
+            _ => {
+                if b >= 32 && b <= 126 {
+                    preview.push_byte(b)
+                } else {
+                    preview.push_str("\\x")
+                    preview.push_hex(b.to_u64(), 2, .Lower)
+                }
+            }
+        }
+    }
+    Error { message: "unsupported source-page special on page ${index + 1}: ${preview.into_str() ?? ""}" }
+}
+
+pub fn SourcePdfPages.render(source: SourcePdfPages, options: SourcePdfOptions) -> Vec<u8> fails { Error } {
+    render_source(source.pages(), options, source.settings)?
+}
+
+pub fn render_source(pages: [latech.core.tex.ShippedPage], options: SourcePdfOptions,
+    settings: PdfSettings) -> Vec<u8> fails { Error } {
+    let _ = Geometry.for_page(options, .None, [0; 3], [.None; 2], [0; 2], 1000, .None)?
+    if pages.is_empty() { fail Error { message: "source PDF requires at least one shipped page" } }
+    if pages.len() > 10000 { fail Error { message: "source PDF exceeds the 10000-page limit" } }
+    let ids: Vec<u32> = []
+    let count: u64 = 0
+    for i in 0..pages.len() {
+        count += pages[i].display_list().len()
+        if count > 2000000 { fail Error { message: "source PDF exceeds the 2000000-item limit" } }
+        ids.push(3 + 2 * i.to_u32())
+    }
+    let doc = Pdf.new(settings)?
+    doc.page_tree(ids, "")?
+    let content = std.bytes.Bytes.new()
+    for i in 0..pages.len() {
+        let page: view latech.core.tex.ShippedPage = pages[i]
+        let g = Geometry.for_page(options, .None, [page.width_sp, page.height_sp, page.depth_sp],
+            [.None; 2], [page.hoffset_sp, page.voffset_sp], 1000, .None) catch {
+            e => fail Error { message: "source PDF page ${i + 1}: ${e.message}" }
+        }
+        content.clear()
+        for item in page.display_list() {
+            match item {
+                .Rule { x_sp, y_sp, width_sp, height_sp, .. } => g.write_rule(mut content, x_sp, y_sp, width_sp, height_sp)?
+                .Special { payload, .. } => {
+                    if !payload.is_empty() { fail unsupported_special(i, payload) }
+                }
+            }
+        }
+        doc.page(ids[i], g, "", "", content, settings.final_compression)?
+    }
+    doc.finish()?
+}

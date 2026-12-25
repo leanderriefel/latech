@@ -65,3 +65,64 @@ test "resource paths retain their lookup policy" {
     assert paths[3].filename() == "local/foo.pfb"
     assert paths[4].filename() == "tex.pro"
 }
+
+test "source execution drains TeX assignments, warnings and exact staged bytes" {
+    let source = provide { std.sys.Host } { std.sys.Fs.read_text("conformance/fixtures/scopes.tex")? }
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(source, "scopes.tex", latech.core.project.MemoryFiles.new())
+    let job = execute_source(mut engine)?
+    assert engine.source_map().main_source().is_none()
+    assert job.diagnostics == 2 && job.map.warnings[0].message.ends_with("LOCAL=42")
+    assert job.map.warnings[1].message.ends_with("GLOBAL=40")
+    assert job.map.generated_files.len() == 1
+    assert job.map.generated_files[0].path == "scope.aux" && job.map.generated_files[0].text == "scope=40\n"
+    let blank = latech.core.tex.TexEngine.new(r"{}\par")
+    let empty = execute_source(mut blank)?
+    assert empty.diagnostics == 0
+}
+
+test "source output rejected after expansion keeps the originating map on failure" {
+    let engine = latech.core.tex.TexEngine.new(r"\def\pass#1{#1}\pass{Q}")
+    let result = try execute_source(mut engine)
+    let .Err(failure) = result else { fail NotFound {} }
+    assert engine.source_map().main_source().is_none()
+    assert failure.error.message.contains("source execution left unsupported document output")
+    assert failure.source_map.view().source_slice(failure.error.span) == .Some(r"\pass")
+    assert !failure.error.notes.is_empty()
+    assert failure.source_map.view().source_slice(failure.error.notes[0].span) == .Some("Q")
+    let control = latech.core.tex.TexEngine.new(r"\unknown")
+    assert (try execute_source(mut control)) is .Err(e) && e.error.message.contains(r"control sequence \unknown")
+}
+
+test "the originating map is preserved for engine errors before end of input" {
+    let engine = latech.core.tex.TexEngine.new(r"\errmessage{halt}")
+    let .Err(failure) = try execute_source(mut engine) else { fail NotFound {} }
+    assert failure.error.message == "halt"
+    assert failure.source_map.view().main_source().is_some()
+    assert engine.source_map().main_source().is_none()
+}
+
+test "TeX shipout delivers rule geometry, page offsets and live origins to native PDF" {
+    let source = r"\catcode123=1 \catcode125=2 \hoffset=3pt \voffset=5pt \shipout\vbox{\hrule width20pt height2pt depth1pt}\hoffset=0pt \voffset=0pt \shipout\vbox{\hrule width9pt height2pt}\end"
+    let engine = latech.core.tex.TexEngine.new_initialization(source)
+    let job = execute_source(mut engine)?
+    assert engine.shipped_pages().is_empty()
+    assert job.pages.pages().len() == 2
+    let list = job.pages.display_list(0)
+    assert list.len() == 1 && list[0] is .Rule { height_sp, origin, .. } && height_sp == 196608 && job.map.locate(origin.span).is_some()
+    let bytes = job.pages.render(.{})?
+    let data = bytes.view_of()
+    verify_xref(data, 7)
+    let doc = pdf.parse_doc(data)?
+    assert pdf.collect_pages_strict(data, mut doc)?.len() == 2
+    assert data.find(0, data.len(), "74.9887962864 761.9196415541 19.9252801993 2.9887920299 re f") < data.len()
+    assert data.find(0, data.len(), "72.0000042565 767.8972256139 8.9663760897 1.9925280199 re f") < data.len()
+}
+
+test "source pages reject missing pages and identify the first unsupported special" {
+    let empty = SourcePdfPages.new([])
+    assert (try empty.render(.{})) is .Err(e) && e.message.contains("at least one shipped page")
+    let engine = latech.core.tex.TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \shipout\hbox{\special{}}\shipout\hbox{\special{unknown: op}}\end")
+    let job = execute_source(mut engine)?
+    assert (try job.pages.render(.{})) is .Err(e) && e.message == "unsupported source-page special on page 2: unknown: op"
+    assert unsupported_special(0, b"a\xff\t\n").message.ends_with(r"a\xff\t\n")
+}
