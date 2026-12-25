@@ -1,0 +1,234 @@
+namespace latech.core.syntax
+
+/// Only a snapshot owns both sides of the token boundary invariant.
+pub struct SyntaxSnapshot {
+    priv source: str
+    priv tree: SyntaxTree
+    priv citations: CitationSyntax
+    priv independent: bool
+    priv simple: bool
+}
+
+pub fn SyntaxSnapshot.source(snapshot: SyntaxSnapshot) -> view str { snapshot.source }
+pub fn SyntaxSnapshot.tree(snapshot: SyntaxSnapshot) -> view SyntaxTree { snapshot.tree }
+pub fn SyntaxSnapshot.names(snapshot: SyntaxSnapshot) -> view Names { snapshot.tree.names }
+pub fn SyntaxSnapshot.citations(snapshot: SyntaxSnapshot) -> view CitationSyntax { snapshot.citations }
+pub fn SyntaxSnapshot.has_independent_tokens(snapshot: SyntaxSnapshot) -> bool { snapshot.independent }
+
+/// An ordered sequence of corresponding token ends. All offsets are UTF-8 bytes.
+@derive(Copy)
+priv struct Shift { old: u64, new: u64 }
+
+pub struct PreservedSyntax {
+    priv shifts: Vec<Shift> = []
+    pub symbols: bool = true
+    pub text_only: bool = true
+}
+
+priv fn offset(edit: PreservedSyntax, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = edit.shifts.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if edit.shifts[mid].old <= at { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { return at }
+    let change = edit.shifts[lo - 1]
+    at - change.old + change.new
+}
+
+priv fn shifted(edit: PreservedSyntax, range: latech.core.source.Span) -> latech.core.source.Span {
+    span(offset(edit, range.start), offset(edit, range.end))
+}
+
+pub fn PreservedSyntax.relocate(edit: PreservedSyntax, mut spans: [latech.core.source.Span]) {
+    for range in mut spans { range = shifted(edit, range) }
+}
+
+priv fn shift_citations(mut index: CitationSyntax, edit: PreservedSyntax) {
+    for resource in mut index.bibliographies {
+        resource.span = shifted(edit, resource.span)
+        if resource.options is .Some(opts) { resource.options = .Some(shifted(edit, opts)) }
+    }
+    for item in mut index.bibitems {
+        item.key = shifted(edit, item.key)
+        if item.label is .Some(label) { item.label = .Some(shifted(edit, label)) }
+    }
+    for call in mut index.citations {
+        call.command = shifted(edit, call.command)
+        call.argument = shifted(edit, call.argument)
+        for slot in mut call.slots {
+            slot.span = shifted(edit, slot.span)
+            if slot.kind is .Key(key) { slot.kind = .Key(shifted(edit, key)) }
+        }
+    }
+}
+
+priv fn apply_shifts(mut tree: SyntaxTree, edit: PreservedSyntax) {
+    if edit.shifts.is_empty() { return }
+    for token in mut tree.tokens {
+        token.span = shifted(edit, token.span)
+    }
+    for node in mut tree.nodes {
+        let range = shifted(edit, node.span())
+        node.start = range.start.to_u32()
+        node.end = range.end.to_u32()
+    }
+    for symbol in mut tree.symbols {
+        symbol.span = shifted(edit, symbol.span)
+    }
+    for diagnostic in mut tree.diagnostics {
+        diagnostic.span = shifted(edit, diagnostic.span)
+    }
+    let arguments: Map<u64, bool> = []
+    for open in tree.reference_arguments.keys_view() {
+        arguments.insert(offset(edit, open), tree.reference_arguments.lookup(open) ?? false)
+    }
+    tree.reference_arguments = arguments
+}
+
+priv fn reusable(tree: SyntaxTree, source: str) -> (bool, bool) {
+    if !tree.aliases.is_empty() { return (false, false) }
+    let simple = true
+    for node in tree.nodes {
+        if node.kind() == .Verbatim { return (false, false) }
+    }
+    for token in tree.tokens {
+        if token.kind != .Command { continue }
+        let name = text(source, token.span)
+        if name is "\\let" | "\\verb" | "\\lstinline" | "\\mintinline" { return (false, false) }
+        if !(name is "\\begin" | "\\end" | "\\label" | "\\documentclass" | "\\usepackage" | "\\par" |
+            "\\author" | "\\date" | "\\maketitle") && !text_argument(name) &&
+            reference(name).is_none() && cite_command(name).is_none() { simple = false }
+    }
+    (true, simple)
+}
+
+pub fn SyntaxSnapshot.new(source: str) -> SyntaxSnapshot {
+    let tree = parse(source)
+    let flags = reusable(tree, source)
+    let citations = tree.citation_syntax(source)
+    SyntaxSnapshot { tree, source: source.clone(), citations, independent: flags.0, simple: flags.1 }
+}
+
+priv fn plain_word(word: str) -> bool {
+    if word.is_empty() || word.len() > 256 { return false }
+    for c in word.chars() {
+        if !std.text.is_alphanumeric(c) && !(c is '.' | '-' | ':') { return false }
+    }
+    true
+}
+
+priv fn plain_leaf(tree: SyntaxTree, token: u64) -> bool {
+    let lo: u64 = 0
+    let hi = tree.nodes.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if tree.nodes[mid].first_token <= token { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { return false }
+    let node = tree.nodes[lo - 1]
+    if node.first_token != token || node.kind() != .Token(.Text) { return false }
+    let parent = node.parent() ?? return false
+    tree.nodes[parent].kind() is .Document | .Environment
+}
+
+/// Only reuse semantics for complete, isolated prose words, outside arguments.
+/// A common byte prefix may split a Unicode scalar. Slice solely at token edges.
+priv fn word_edits(tree: SyntaxTree, old: str, new: str) -> Option<PreservedSyntax> {
+    let before: [u8] = old
+    let after: [u8] = new
+    let edit = PreservedSyntax {}
+    let a: u64 = 0
+    let b: u64 = 0
+    for _ in 0..256 {
+        let common = std.bytes.common_prefix_len(before[a..], after[b..])
+        let first = a + common
+        if first == before.len() && b + common == after.len() { return .Some(edit) }
+        let lo: u64 = 0
+        let hi = tree.tokens.len()
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if tree.tokens[mid].span.end < first { lo = mid + 1 } else { hi = mid }
+        }
+        if lo == tree.tokens.len() { return .None }
+        if tree.tokens[lo].span.end == first && tree.tokens[lo].kind != .Text { lo += 1 }
+        if lo >= tree.tokens.len() || tree.tokens[lo].kind != .Text ||
+            (lo > 0 && tree.tokens[lo - 1].kind != .Whitespace) ||
+            (lo + 1 < tree.tokens.len() && tree.tokens[lo + 1].kind != .Whitespace) || !plain_leaf(tree, lo) {
+            return .None
+        }
+        let previous = tree.tokens[lo].span
+        if previous.start < a || !plain_word(text(old, previous)) { return .None }
+        let start = b + (previous.start - a)
+        let token = latech.core.lexer.token_at(new, start)?
+        if token.kind != .Text || !plain_word(text(new, token.span)) { return .None }
+        if previous.end - previous.start != token.span.end - start {
+            edit.shifts.push(Shift { old: previous.end, new: token.span.end })
+        }
+        a = previous.end
+        b = token.span.end
+    }
+    .None
+}
+
+priv fn same_symbols(old: SyntaxTree, new: SyntaxTree, edit: PreservedSyntax) -> bool {
+    if old.symbols.len() != new.symbols.len() { return false }
+    for i in 0..old.symbols.len() {
+        let a: view SymbolOccurrence = old.symbols[i]
+        let b: view SymbolOccurrence = new.symbols[i]
+        if a.kind != b.kind || a.name_id != b.name_id || a.scope != b.scope || a.level != b.level ||
+            a.target != b.target || shifted(edit, a.span) != b.span { return false }
+    }
+    true
+}
+
+priv fn compare_trees(old: SyntaxTree, new: SyntaxTree, before: str, after: str) -> Option<PreservedSyntax> {
+    if old.tokens.len() != new.tokens.len() || old.nodes.len() != new.nodes.len() { return .None }
+    let edit = PreservedSyntax {}
+    for i in 0..old.tokens.len() {
+        let a = old.tokens[i]
+        let b = new.tokens[i]
+        if a.kind != b.kind { return .None }
+        if text(before, a.span) == text(after, b.span) { continue }
+        if !(a.kind is .Text | .Whitespace | .Comment) { return .None }
+        if a.kind != .Text { edit.text_only = false }
+        if a.span.end - a.span.start != b.span.end - b.span.start {
+            edit.shifts.push(Shift { old: a.span.end, new: b.span.end })
+        }
+    }
+    for i in 0..old.nodes.len() {
+        let a = old.nodes[i]
+        let b = new.nodes[i]
+        if a.label != b.label || a.first_token != b.first_token || a.end_token != b.end_token ||
+            a.after != b.after || a.parent != b.parent || shifted(edit, a.span()) != b.span() { return .None }
+    }
+    edit.symbols = same_symbols(old, new, edit)
+    .Some(edit)
+}
+
+pub fn SyntaxSnapshot.reparse(mut snapshot: SyntaxSnapshot, source: str) -> Option<PreservedSyntax> {
+    if snapshot.source == source { return .Some(PreservedSyntax {}) }
+    assert source.len() < ENVIRONMENT_LABEL
+    if snapshot.simple && word_edits(snapshot.tree, snapshot.source, source) is .Some(edit) {
+        if !edit.shifts.is_empty() {
+            apply_shifts(mut snapshot.tree, edit)
+            shift_citations(mut snapshot.citations, edit)
+        }
+        snapshot.source = source.clone()
+        return .Some(edit)
+    }
+    let generation = snapshot.tree.names.generation()
+    let fresh = SyntaxTree { names: std.mem.replace(mut snapshot.tree.names, Names {}) }
+    fresh.reparse(source)
+    let preserved: Option<PreservedSyntax> = if generation == fresh.names.generation() {
+        compare_trees(snapshot.tree, fresh, snapshot.source, source)
+    } else { .None }
+    let flags = reusable(fresh, source)
+    snapshot.independent = flags.0
+    snapshot.simple = flags.1
+    snapshot.source = source.clone()
+    snapshot.citations = fresh.citation_syntax(source)
+    snapshot.tree = fresh
+    preserved
+}

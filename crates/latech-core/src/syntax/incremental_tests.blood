@@ -1,0 +1,147 @@
+namespace latech.core.syntax
+
+priv fn check_snapshot(mut snapshot: SyntaxSnapshot, source: str) {
+    let nodes: Vec<latech.core.source.Span> = []
+    let symbols: Vec<latech.core.source.Span> = []
+    for node in snapshot.tree.nodes { nodes.push(node.span()) }
+    for symbol in snapshot.tree.symbols { symbols.push(symbol.span) }
+    let preserved = snapshot.reparse(source)
+    let fresh = parse(source)
+    if preserved is .Some(edit) {
+        edit.relocate(mut nodes)
+        assert fresh.nodes.len() == nodes.len()
+        for i in 0..nodes.len() { assert fresh.nodes[i].span() == nodes[i] }
+        if edit.symbols {
+            edit.relocate(mut symbols)
+            assert fresh.symbols.len() == symbols.len()
+            for i in 0..symbols.len() { assert fresh.symbols[i].span == symbols[i] }
+        }
+    }
+    let tree = snapshot.tree()
+    assert snapshot.source() == source && tree.root == fresh.root && tree.tokens == fresh.tokens
+    assert tree.nodes.len() == fresh.nodes.len()
+    for i in 0..tree.nodes.len() {
+        let a = tree.nodes[i]
+        let b = fresh.nodes[i]
+        assert a.span() == b.span() && a.kind() == b.kind() && a.token_range() == b.token_range()
+        assert a.parent == b.parent && a.after == b.after && tree.environment(a) == fresh.environment(b)
+    }
+    assert tree.symbols.len() == fresh.symbols.len()
+    for i in 0..tree.symbols.len() {
+        let a: view SymbolOccurrence = tree.symbols[i]
+        let b: view SymbolOccurrence = fresh.symbols[i]
+        assert a.kind == b.kind && a.name == b.name && tree.names().get(a.name_id) == a.name
+        assert a.span == b.span && a.scope == b.scope && a.target == b.target && a.level == b.level
+    }
+    assert tree.reference_arguments == fresh.reference_arguments
+    assert tree.diagnostics == fresh.diagnostics && snapshot.citations() == fresh.citation_syntax(source)
+}
+
+test "preserved syntax distinguishes plain text from comment and whitespace edits" {
+    let snapshot = SyntaxSnapshot.new(r"\input foo \label{a}")
+    assert snapshot.has_independent_tokens()
+    assert snapshot.reparse(r"\input bar \label{a}") is .Some(edit) && edit.symbols && edit.text_only
+    let comments = SyntaxSnapshot.new("% old\n\\label{a}")
+    assert comments.reparse("% longer\n\\label{a}") is .Some(edit) && edit.symbols && !edit.text_only
+    let spaces = SyntaxSnapshot.new("word \n\\label{a}")
+    assert spaces.reparse("word  \\label{a}") is .Some(edit) && edit.symbols && !edit.text_only
+    assert spaces.reparse("word  \\ref{a}").is_none()
+    assert !SyntaxSnapshot.new(r"\verb|abc|").has_independent_tokens()
+    assert !SyntaxSnapshot.new(r"\let\a=\b").has_independent_tokens()
+}
+
+test "plain prose relocates cached citations diagnostics and reference arguments" {
+    let source = r"first \addbibresource[location=local]{a.bib} \begin{document} words \label{a} \cref{a,b} \citep{foo,x} \begin{thebibliography}{9}\bibitem[Name]{first} Entry\end{thebibliography}\end{document}"
+    let snapshot = SyntaxSnapshot.new(source)
+    let changed = source.replace("first ", "π ").replace(" words ", " longer ")
+    assert word_edits(snapshot.tree, source, changed).is_some()
+    check_snapshot(mut snapshot, changed)
+    check_snapshot(mut snapshot, source)
+    check_snapshot(mut snapshot, source.replace("a,b", "beta,gamma").replace("location=local", "location=remote"))
+    check_snapshot(mut snapshot, source)
+}
+
+test "semantic changes refresh definitions raw operands diagnostics and resources" {
+    for source in [
+        r"\section{Title \cite{old}} \ref{old}", r"\def\foo{\label{old}}\foo \ref{new}",
+        r"\csname old\endcsname \cite{a}", r"\font\foo=old \foo",
+        r"\bibliography{old}\cite{old}", r"\addbibresource[label={old}]{old.bib}",
+        r"\usepackage[old]{geometry}\usepackage[new]{geometry}",
+        r"\newenvironment{old}{}{}\begin{old}\end{old}", r"\endinput old \cite{a}",
+        r"\begin{verbatim}old\end{verbatim} \cite{old}",
+        r"\newif\ifold\ifold\newcommand{\a}{a}\else\newcommand{\a}{old}\fi",
+        r"\WithSuffix\newcommand\foo*{old}\newcommand\foo{plain}",
+        r"\ifnum\count=1\newcommand\foo{old}\fi\ifnum\count=2\newcommand\foo{b}\fi"
+    ] {
+        let snapshot = SyntaxSnapshot.new(source)
+        for value in ["new", "β", "*", "x,y", "\n", ""] {
+            check_snapshot(mut snapshot, source.replace("old", value))
+            check_snapshot(mut snapshot, source)
+        }
+    }
+}
+
+test "snapshots forget stale spellings after sustained label edits" {
+    let snapshot = SyntaxSnapshot.new(r"\label{a}")
+    let generation = snapshot.names().generation()
+    for i in 0..1500 {
+        let _ = snapshot.reparse("\\label{label$i} \\ref{label$i}")
+        assert snapshot.tree().symbols[1].target == .Some(0)
+    }
+    assert snapshot.names().generation() != generation && snapshot.names().len() < 1100
+}
+
+priv fn pick(mut state: u32, limit: u64) -> u64 {
+    state = state.wrapping_mul(1664525).wrapping_add(1013904223)
+    state.to_u64() % limit
+}
+
+priv fn splice(input: str, start: u64, end: u64, fragment: str) -> str {
+    let result = ""
+    result.push(input[0..start])
+    result.push(fragment)
+    result.push(input[end..input.len()])
+    result
+}
+
+test "randomized edits match fresh syntax at every character boundary" {
+    let state: u32 = 0xb46a4c1d
+    let fragments = ["", " ", "\r", "\n", "\r\n", "%", "α", "😀", "pre", "foo", "[", "]", "{", "}", "$", "\\", "\\verb|", "\\let", "\\end{a}", "\\catcode"]
+    for base in [
+        "a😀 b\r\n% comment\n\\foo{α} \\ref{x} \\label{x}\n",
+        r"\begin{a}one \begin{verbatim}%} \end{verbatim}\end{a}",
+        r"\def\foo#1{\begin{abc}#1}\foo{\cite{a,b}}\vadjust pre{$x$}",
+        r"\DefineVerbatimEnvironment{a}{Verbatim}{}\begin{a}%}\end{a}",
+        r"\let\a=\verb \verb|}%|\catcode 64=11 \foo{",
+        r"\newcommand{\foo}[1]{\verb|#1|}\section[bad{x}",
+        r"alpha \cite{xy} \label{a} \cref{a,b} \bibliography{refs} ω",
+        r"\addbibresource[location=local]{a.bib}\cite[see]{a,b}\nocite{*}"
+    ] {
+        let snapshot = SyntaxSnapshot.new(base)
+        for _ in 0..80 {
+            let input = base.clone()
+            check_snapshot(mut snapshot, input)
+            for _ in 0..6 {
+                let offsets: Vec<u64> = []
+                for i in 0..=input.len() { if input.is_char_boundary(i) { offsets.push(i) } }
+                let start = pick(mut state, offsets.len())
+                let end = std.num.min(start + pick(mut state, 4), offsets.len() - 1)
+                input = splice(input, offsets[start], offsets[end], fragments[pick(mut state, fragments.len())])
+                check_snapshot(mut snapshot, input)
+            }
+        }
+    }
+}
+
+test "operands verbatim and malformed groups preserve indexes for later prose changes" {
+    let source = "\\let\\old@name=\\new \\font\\x=cmr10 at 5pt [0,1) one \\verb|{$$| two\n\\begin{verbatim}{\\end{verbatim} three } four \\csname a\\endcsname five \\ref{a} \\let\\y=b six \\begin{q} seven [w] eight"
+    let snapshot = SyntaxSnapshot.new(source)
+    for word in ["two", "three", "four", "five", "six", "seven", "eight"] {
+        for replacement in ["x", "longer", "é", word.clone()] {
+            let count = snapshot.tree().nodes.len()
+            check_snapshot(mut snapshot, source.replace(word, replacement))
+            assert snapshot.tree().nodes.len() == count
+            assert snapshot.reparse(source).is_some()
+        }
+    }
+}
