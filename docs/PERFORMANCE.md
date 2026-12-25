@@ -6,6 +6,107 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Linux benchmarks for 2d59d6a on 2026-12-25
+
+The six standard builds had overlapping timing ranges on this host.
+pdfLaTeX finished the PGFPlots paper, Beamer slides and ACM paper sooner
+in every pair. The largest document favored Latech, but its extracted
+math text differed. This run does not establish a general engine speedup.
+
+The revision was `2d59d6ae4f0c8c2052ae42da0d83bb6b026a443a`.
+The shared KVM guest had eight AMD EPYC-Rome vCPUs and 15.2 GiB of RAM.
+It ran Ubuntu 26.04.1, Linux 7.0.0-38-generic, x86-64. Heavy jobs shared
+an exclusive lock. Other users and the hypervisor could still affect the
+results. All tables give medians with minimum and maximum in parentheses.
+The ratio is the median of the left time divided by the right time within
+each pair. Wins count pairs in which the right side finished sooner.
+The order reversed on successive pairs. Small differences inside the
+observed spread are inconclusive.
+
+### Clean builds with warm formats
+
+Each build started in a fresh directory with only the source files.
+The timer covers all processes through PDF publication and exit. It
+excludes copying inputs, checking output and one warmup pair per project.
+Latech used the ordinary Rust 1.92.0 thin-LTO release with no optional
+build cache. The reference used pdfTeX 1.40.28 from TeX Live 2025/Debian
+with LaTeX2e 2025-11-01 and BibTeX 0.99d. Both used the same indexed
+TeX Live tree. Verification used PyMuPDF 2.3 and Poppler 26.01.0.
+The one-minute load average was 1.6 to 2.1 at the run boundaries.
+
+| Project | pdfLaTeX ms | Latech ms | Ratio | Latech wins |
+| --- | ---: | ---: | ---: | ---: |
+| main | 152.9 (143.7-174.0) | 156.8 (150.1-164.3) | 0.99x | 3/6 |
+| footnotes | 156.9 (151.9-171.1) | 156.8 (153.2-182.1) | 0.99x | 2/6 |
+| alignments | 176.0 (161.1-206.2) | 173.8 (156.9-203.0) | 1.05x | 5/6 |
+| book | 222.1 (202.8-228.5) | 203.4 (189.7-239.8) | 1.04x | 5/6 |
+| longtable | 161.8 (152.2-178.1) | 175.3 (169.1-195.2) | 0.92x | 0/6 |
+| research-paper | 1120.6 (1080.8-1143.7) | 1059.4 (1042.2-1107.1) | 1.06x | 5/6 |
+| rain-gauge | 514.4 (506.4-595.8) | 569.1 (560.0-595.0) | 0.90x | 1/6 |
+| charging-curve | 1155.4 (1090.3-1214.4) | 1372.0 (1310.3-1418.0) | 0.84x | 0/6 |
+| charging-slides | 1489.5 (1447.0-1543.7) | 2112.9 (2085.6-2265.0) | 0.70x | 0/6 |
+| lost-sample | 1196.0 (1147.6-1218.8) | 1770.7 (1684.0-1851.1) | 0.67x | 0/6 |
+
+All 32 pages in these ten projects matched on every run. The checks
+covered `pdftotext -layout`, page boxes and rotation, font names and
+embedding, links, bookmarks and RGB pixels at 72 and 144 dpi. This permits
+different PDF encodings. Both engines warned about missing Libertine,
+Inconsolata and NewTX math packages for `lost-sample` and used fallback
+fonts. Its seven Latech PDF hashes differed. The other nine projects
+produced byte-identical Latech PDFs across runs.
+
+Two projects matched on every check except extracted text. The strict
+runner rejected `thermal-ring` during warmup. A separate run checked each
+engine against its own warmup and compared the two fingerprints outside
+the timer. The timings below describe those outputs only.
+
+| Project | pdfLaTeX ms | Latech ms | Ratio | Latech wins |
+| --- | ---: | ---: | ---: | ---: |
+| thermal-ring | 907.0 (843.7-943.4) | 1132.9 (1089.5-1174.5) | 0.81x | 0/6 |
+| 196-page book | 3039.6 (2909.7-3120.6) | 2681.0 (2627.1-2783.8) | 1.13x | 6/6 |
+
+In `thermal-ring` the differences included delimiters and symbols in the
+diagram. The local 521,982-byte book has 12 chapters and 72 numbered
+displays. Latech preserved integral and summation symbols where the
+reference extracted `R` and `P`. The two-pass probe had unsettled
+references and was discarded. The book, `thermal-ring` and
+`research-paper` took three TeX passes. Both papers ran BibTeX between
+passes. All other projects took two TeX passes.
+
+Separate `LATECH_TIMINGS=1` runs put setup at 93 of 174 ms for `main`.
+For `charging-slides`, execution took 1,408 and 617 ms in the two passes.
+Rendering and publication took 8 ms of 2,125 ms. In separate
+`perf record -F 799 -e cycles:u` profiles, `next_expanded_token_in` and
+`next_raw` together accounted for 21.5% of user cycles on the slides and
+22.3% on `research-paper`. The profiles had 1,850 and 994 samples and
+lost none. The larger builds spent most of their time executing TeX.
+
+To repeat the strict comparisons, use the [local setup](#reproduce-the-comparison)
+and the runner from `3d34ac2` or later. These commands assume a split
+installation and a new output directory for each run.
+
+```sh
+cargo build --release --locked -p latech-cli
+python scripts/compare-engines.py --cli target/release/latech --pairs 6 \
+  --texlive-bin /usr/bin --output target/standard
+python scripts/compare-engines.py --cli target/release/latech --pairs 6 \
+  --texlive-bin /usr/bin --output target/papers \
+  --projects rain-gauge charging-curve charging-slides lost-sample
+```
+
+<details>
+<summary>SHA-256 digests for the Linux benchmarks</summary>
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Latech CLI | `66b10a9d57ddffd42d9509753e81598d4a18bf71afb8fa16eba2c5738e2ab89b` |
+| pdfLaTeX | `66e620849de29cac371189d60d7a74a00c4f294b4dc5a8ea6668afcf8d33e9cd` |
+| BibTeX | `7e288eda89cf6dae504ea22b81c0177499110fe3915c1c41096aa735daac7649` |
+| pdftotext | `4f7ead0d77e5ed9016f7af415eabf65a3a9ff20d72e51c6d1437677895f3100f` |
+| 196-page source | `e7e919fb47454882107f7f4305f7f937766b0bccd0982a950772f35b6796dbee` |
+
+</details>
+
 ## Profile-guided CLI builds on 2026-12-24
 
 `scripts/build-optimized.py` builds the CLI, records which code runs while it
