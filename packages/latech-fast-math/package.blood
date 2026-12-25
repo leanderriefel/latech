@@ -2,4 +2,5 @@ Package {
     name: "latech-fast-math"
     version: "0.1.0"
     caps: []
+    ffi: Ffi { symbols: ["latech_render"] }
 }

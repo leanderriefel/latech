@@ -1,0 +1,6 @@
+namespace latech.fast_math
+
+test "symbol lookup" {
+    assert lookup(SYMBOLS, "alpha") == "<mi>α</mi>"
+    assert lookup(UNICODE, "α") == "<mi>α</mi>"
+}

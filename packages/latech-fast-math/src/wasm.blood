@@ -1,0 +1,14 @@
+namespace latech.fast_math
+
+/// The caller owns both buffers. A short output slice receives no bytes and
+/// the return value gives the required capacity for a retry.
+@export("latech_render")
+pub fn render_bytes(input: [u8], flags: u32, mut output: [u8]) -> u32 {
+    let source = std.text.from_utf8_slice(input) ?? return 0
+    let opts = Options { display_mode: (flags & 1) != 0, trust: (flags & 2) != 0 }
+    let result = render_to_string(source, opts) catch {
+        ParseError { message, position } => "{\"message\":${std.json.encode(message)},\"position\":$position}"
+    }
+    if result.len() <= output.len() { let _ = std.slice.copy_bytes(mut output, result) }
+    result.len().to_u32()
+}

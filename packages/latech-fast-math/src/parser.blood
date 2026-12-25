@@ -1,0 +1,195 @@
+namespace latech.fast_math
+
+pub fn render_to_string(source: str, options: Options = Options {}) -> str fails { ParseError } {
+    let (tokens, end) = lex(source, 0)?
+    let p = Parser { tokens, end, options }
+    let body = list(mut p, "", 0, "", if options.display_mode { 0 } else { 1 }, false)?
+    let display = if options.display_mode { " display=\"block\"" } else { "" }
+    "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"$display>$body</math>"
+}
+
+priv fn style_number(name: str) -> u64 {
+    match name {
+        "displaystyle" => 0
+        "textstyle" => 1
+        "scriptstyle" => 2
+        "scriptscriptstyle" => 3
+        _ => 4
+    }
+}
+
+priv fn group(content: str) -> str {
+    if content.starts_with("<mi ") && content.ends_with(APPLY) && !content.contains("</mi><mi") {
+        return content.clone()
+    }
+    row(content)
+}
+
+priv fn stop(s: str, end: str) -> bool {
+    if end == "cell" || end == "stack" {
+        return s == "\\\\" || s == "\\cr" || (end == "cell" && (s == "&" || s == "\\end")) || (end == "stack" && s == "}")
+    }
+    s == end
+}
+
+priv fn infix(name: str) -> bool {
+    name == "over" || name == "atop" || name == "choose" || name == "brace" || name == "brack" || name == "above"
+}
+
+priv fn list(mut p: Parser, end: str, depth: u64, font: str, style: u64, denominator: bool) -> str fails { ParseError } {
+    check_depth(p, depth)?
+    let body = ""
+    while true {
+        skip(mut p)
+        let token = peek(p).to_owned()
+        if token.is_empty() {
+            if end == "" || end == "cell" { break }
+            let expected = if end == "stack" { "}" } else { end.clone() }
+            fail error(p, "Expected $expected")
+        }
+        if stop(token, end) {
+            if end != "cell" && end != "stack" { p.at += 1 }
+            break
+        }
+        if token.starts_with("\\") {
+            let name: view str = token[1..]
+            if infix(name) {
+                if denominator { fail error(p, "Only one infix fraction is allowed per list") }
+                p.at += 1
+                skip(mut p)
+                if script_token(peek(p)) { fail error(p, "Expected a denominator before the script") }
+                let den = list(mut p, end, depth + 1, font, std.num.min(style + 1, 3), true)?
+                let pair = match name {
+                    "choose" => ("(", ")")
+                    "brace" => ("{", "}")
+                    "brack" => ("[", "]")
+                    _ => ("", "")
+                }
+                return fraction(group(body), group(den), pair, 4, name != "over")
+            }
+            let next_style = style_number(name)
+            let next_font = lookup(DECLARATIONS, name)
+            let size = lookup(SIZES, name)
+            if next_style != 4 || next_font != "" || size != "" || name == "color" {
+                p.at += 1
+                let color = if name == "color" { read_color(mut p)? } else { "" }
+                let face = if next_font != "" { next_font.clone() } else { font.clone() }
+                let active = if next_style != 4 { next_style } else { style }
+                let rest = list(mut p, end, depth + 1, face, active, denominator)?
+                if next_font != "" {
+                    if rest == "" { body.push(EMPTY_ROW) } else { body.push(rest) }
+                } else {
+                    let attr = if color != "" { " mathcolor=\"$color\"" }
+                        else if size != "" { " mathsize=\"$size\"" } else { style_attr(active) }
+                    body.push("<mstyle$attr>$rest</mstyle>")
+                }
+                break
+            }
+        }
+        let atom = if script_token(token) { plain(EMPTY_ROW.clone()) }
+            else { read_atom(mut p, depth, font, style, true, false)? }
+        let xml = scripts(mut p, move atom, depth, font, style)?
+        body.push(xml)
+    }
+    body
+}
+
+priv fn argument(mut p: Parser, depth: u64, font: str, style: u64, simple: bool = false) -> str fails { ParseError } {
+    check_depth(p, depth)?
+    skip(mut p)
+    if peek(p) == "" || peek(p) == "}" || script_token(peek(p)) { fail error(p, "Expected a math argument") }
+    let a = read_atom(mut p, depth, font, style, false, simple)?
+    if a.base != "" { a.base } else { a.xml }
+}
+
+priv fn read_atom(mut p: Parser, depth: u64, font: str, style: u64, in_list: bool, simple: bool) -> Atom fails { ParseError } {
+    let pos = position(p)
+    let token = peek(p).to_owned()
+    p.at += 1
+    if token == "{" { return plain(group(list(mut p, "}", depth + 1, font, style, false)?)) }
+    if token == "\\" { fail ParseError { message: "Expected a control sequence", position: pos } }
+    if token.starts_with("\\") {
+        return command(mut p, token[1..], pos, depth, font, style, simple)?
+    }
+    if in_list && (digit(token) || (token == "." && digit(peek(p)))) {
+        let n = token.clone()
+        while digit(peek(p)) {
+            n.push(peek(p))
+            p.at += 1
+        }
+        if token != "." && peek(p) == "." && p.at + 1 < p.tokens.len() && digit(p.tokens[p.at + 1].text) {
+            n.push(".")
+            p.at += 1
+            while digit(peek(p)) {
+                n.push(peek(p))
+                p.at += 1
+            }
+        }
+        return plain(variant("<mn>$n</mn>", font))
+    }
+    symbol(token, font, pos)?
+}
+
+priv fn script_token(s: str) -> bool { s == "^" || s == "_" || s == "'" }
+
+priv fn scripts(mut p: Parser, move atom: Atom, depth: u64, font: str, style: u64) -> str fails { ParseError } {
+    let sub = ""
+    let sup = ""
+    let place = atom.limits
+    let small = script_style(style)
+    while true {
+        skip(mut p)
+        let s = peek(p).to_owned()
+        if s == "_" || s == "^" || s == "'" {
+            if s == "_" && sub != "" { fail error(p, "Double subscript") }
+            if s != "_" && sup != "" { fail error(p, "Double superscript") }
+            p.at += 1
+            if s == "_" { sub = argument(mut p, depth + 1, font, small)? }
+            else if s == "^" { sup = argument(mut p, depth + 1, font, small)? }
+            else {
+                let primes = PRIME
+                skip(mut p)
+                while eat(mut p, "'") {
+                    primes.push(PRIME)
+                    skip(mut p)
+                }
+                if eat(mut p, "^") { primes.push(argument(mut p, depth + 1, font, small)?) }
+                sup = if primes == PRIME { PRIME } else { row(primes) }
+            }
+        } else if place != .None && (s == "\\limits" || s == "\\nolimits" || s == "\\displaylimits") {
+            place = if s == "\\limits" { Limits.Fixed } else if s == "\\nolimits" { Limits.Side } else { Limits.Movable }
+            p.at += 1
+        } else if s.len() > 1 && !s.starts_with("\\") {
+            let under = lookup(SUBS, s) != ""
+            let code = if under { lookup(SUBS, s) } else { lookup(SUPS, s) }
+            if code == "" { break }
+            let mapped = code
+            p.at += 1
+            while true {
+                let more = if under { lookup(SUBS, peek(p)) } else { lookup(SUPS, peek(p)) }
+                if more == "" { break }
+                mapped.push(more)
+                p.at += 1
+            }
+            let (tokens, length) = lex(mapped, 0)?
+            let nested = Parser { tokens, end: length, options: p.options }
+            let result = list(mut nested, "", depth + 1, font, small, false)?
+            let xml = if result.contains("><") { row(result) } else { result }
+            if under { sub = xml } else { sup = xml }
+        } else { break }
+    }
+    if sub == "" && sup == "" { return atom.xml }
+    let fixed = place == .Fixed || (place == .Movable && style == 0)
+    let tag = if fixed {
+        if sup == "" { "munder" } else if sub == "" { "mover" } else { "munderover" }
+    } else {
+        if sup == "" { "msub" } else if sub == "" { "msup" } else { "msubsup" }
+    }
+    let attr = if atom.base != "" { " style=\"margin-inline:0.166667em\"" }
+        else if atom.mark != "" && fixed {
+            if sup == "" { " accentunder=\"false\"" } else if sub == "" { " accent=\"false\"" }
+            else { " accent=\"false\" accentunder=\"false\"" }
+        } else { "" }
+    let base = if atom.base != "" { atom.base } else if atom.xml == "" { EMPTY_ROW } else { atom.xml }
+    "<$tag$attr>$base$sub$sup</$tag>"
+}
