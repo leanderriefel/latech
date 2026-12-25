@@ -170,3 +170,47 @@ test "expand latex runs the bundled kernel with article macro provenance" {
         assert tokens.contains("source=Some(\"A\")")
     }
 }
+
+test "trace reports source identity, named expansion links and laid out text without writing a PDF" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-trace")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("root.tex")?
+        std.sys.write_text(path, r"\documentclass{article}\newcommand{\who}{Latech}\begin{document}Hello \who.\end{document}")?
+        assert run(["trace", path.clone()]) == 0
+        let log = Recording.take()
+        assert log.stdout.starts_with("source 0..")
+        assert log.stdout.contains("included-from=None role=executed")
+        assert log.stdout.contains("source ") && log.stdout.contains("latech:article.cls")
+        assert log.stdout.contains(": \"who\" call=")
+        assert log.stdout.contains("page 1 line 1: \"Hello Latech.\"")
+        assert log.stdout.contains(" <- source ")
+        assert !std.sys.Fs.exists(tmp.join("root.pdf")?)?
+        assert run(["compile", path.clone(), "-o", path.clone()]) == 1
+        assert Recording.take().stderr == "latech: output path refers to the input file\n"
+        std.sys.write_text(path, r"\documentclass{article}\begin{document}\badCommand\end{document}")?
+        assert run(["trace", path.clone()]) == 1
+        assert Recording.take().stderr.contains("$path:1:")
+    }
+}
+
+test "compile lays out an article, reopens its PDF and refuses to replace an included file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-article")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("root.tex")?
+        let child = tmp.join("child.tex")?
+        let output = tmp.join("root.pdf")?
+        std.sys.write_text(path, r"\documentclass{article}\begin{document}\input{child}\end{document}")?
+        std.sys.write_text(child, r"Hello \textbf{Latech}.")?
+        assert run(["compile", path.clone()]) == 0
+        let log = Recording.take()
+        assert log.stdout.starts_with("Compiled 1 page(s) to $output (")
+        let bytes = std.sys.Fs.read_regular_bounded(output, 8388608)?
+        let budget = latech.core.pdf_input.Budget.new()
+        assert latech.core.pdf_input.PdfInput.read(bytes, mut budget)?.page_count() == 1
+        assert run(["compile", path, "-o", child.clone()]) == 1
+        assert Recording.take().stderr.contains("primary output path refers to an input dependency")
+        assert std.sys.Fs.read_text(child)? == r"Hello \textbf{Latech}."
+    }
+}

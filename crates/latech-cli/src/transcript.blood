@@ -98,3 +98,49 @@ priv fn report(map: latech.core.source.SourceMap, fatal: Option<view latech.core
         }
     }
 }
+
+priv fn trace_parent(origin: latech.core.source.Origin) -> str {
+    if origin.expansion is .Some(id) { "Some($id)" } else { "None" }
+}
+
+priv fn trace_origin(origin: latech.core.source.Origin) -> str {
+    "Origin { span: Span { start: ${origin.span.start}, end: ${origin.span.end} }, expansion: ${trace_parent(origin)} }"
+}
+
+priv fn trace_document(doc: latech.core.article.Document) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let map: view latech.core.source.SourceMap = doc.source_map
+    let out = std.io.StdoutWriter.new()
+    for i in 0..map.sources.len() {
+        let file: view latech.core.source.SourceFile = map.sources[i]
+        let included = if file.included_from is .Some(origin) { "Some(${trace_origin(origin)})" } else { "None" }
+        let role = if map.stream_sources.contains(i) { "stream" } else if map.generated_sources.contains(i) { "generated" } else { "executed" }
+        out.write_str("source ${file.span.start}..${file.span.end}: ${quote(file.path)} included-from=$included role=$role\n")?
+    }
+    for file in map.binary_sources {
+        out.write_str("binary-source ${quote(file.path)}: ${file.byte_len} bytes loaded-from=${trace_origin(file.loaded_from)}\n")?
+    }
+    for file in map.generated_files {
+        out.write_str("generated-file ${quote(file.path)}: ${file.text.len()} bytes origin=${trace_origin(file.origin)}\n")?
+    }
+    out.flush()?
+    report(map, .None)
+    for i in 0..map.expansions.len() {
+        let .Some(trace) = map.expansions.get(i) else { continue }
+        let name = map.names.get(trace.name.to_u64()) ?? ""
+        let call = trace.call
+        let definition = trace.definition
+        out.write_str("expansion $i: ${quote(name)} call=${call.span.start}..${call.span.end} parent=${trace_parent(call)} definition=${definition.span.start}..${definition.span.end} definition-parent=${trace_parent(definition)}\n")?
+    }
+    for page in 0..doc.pages.len() {
+        for line in 0..doc.pages[page].lines.len() {
+            let item: view latech.core.article.Line = doc.pages[page].lines[line]
+            out.write_str("page ${page + 1} line ${line + 1}: ${quote(item.text)}\n")?
+            for run in item.sources {
+                let span = run.origin.span
+                let source = if map.source_slice(span) is .Some(text) { "Some(${quote(text)})" } else { "None" }
+                out.write_str("  text ${run.output.start}..${run.output.end} <- source ${span.start}..${span.end} expansion=${trace_parent(run.origin)} linear=${run.linear} $source\n")?
+            }
+        }
+    }
+    out.finish()?
+}

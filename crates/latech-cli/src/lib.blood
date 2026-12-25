@@ -101,6 +101,7 @@ priv fn dispatch(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Std
     match command {
         "expand" | "initex" | "run-format" => return execute(command, path, rest)?
         "math" => return math(path, rest)?
+        "compile" | "trace" => return article(command, path, rest)?
         "check" => return check_file(path, lint_options(rest)?)?
         "bench-lex" => {
             if rest.is_empty() { fail error("missing iteration count") }
@@ -502,5 +503,59 @@ priv fn math(path: str, values: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
     let height = fixed(rendered.height.to_f64())
     let depth = fixed(rendered.depth.to_f64())
     std.sys.Stdio.write_out("Rendered math to $output ($width em wide, $height em high, $depth em deep; ${elapsed(start)} ms total)\n")?
+    0
+}
+
+priv fn article(command: str, path: str, values: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+    fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
+    let args = Arguments { values }
+    let options = Execution {}
+    let selection = FontOptions {}
+    let output: Option<str> = .None
+    while next_arg(mut args) is .Some(option) {
+        if option == "-I" || option == "--include-directory" {
+            include_directory(mut options, require_arg(mut args, "missing input directory after -I")?)?
+        } else if command == "compile" && option == "-o" && output.is_none() {
+            output = .Some(require_arg(mut args, "missing output path after -o")?)
+        } else if command != "compile" || !font_option(mut selection, option, mut args)? {
+            fail error(EXECUTION_USAGE.clone())
+        }
+    }
+    let start = std.sys.Clock.now()
+    let source = compiler_input(path, "compiler input exceeds 16 MiB")?
+    let absolute = std.path.resolve(path)?
+    let destination = output ?? with_extension(path, "pdf")
+    if command == "compile" && is_file(destination) && same_path(std.path.resolve(destination)?, absolute) {
+        fail error("output path refers to the input file")
+    }
+    let resources = latech.core.source.SourceMap.new()
+    let font = selected_font(selection, mut resources, .None)?
+    let layout_start = std.sys.Clock.now()
+    let files = local_files(absolute, options)
+    let result = files.with_provider { mut provider =>
+        let client = provider
+        try latech.core.article.compile_with_provider(source, absolute, font, move client)
+    }
+    let document = match result {
+        .Ok(doc) => doc
+        .Err(failure) => {
+            report(failure.source_map.view(), .Some(failure.error))
+            return 1
+        }
+    }
+    if command == "trace" {
+        trace_document(document)?
+        return 0
+    }
+    for file in resources.binary_sources { document.source_map.binary_sources.push(file.clone()) }
+    let layout_time = elapsed(layout_start)
+    report(document.source_map, .None)
+    let outputs = latech.host.validate_outputs(document.source_map, .Some(destination.clone()))?
+    let pdf_start = std.sys.Clock.now()
+    let pdf = latech.pdf.render(document, font) catch { e => fail error(e.message) }
+    let pdf_time = elapsed(pdf_start)
+    publish(outputs, document.source_map, .Some(.First(pdf)))?
+    std.sys.Stdio.write_out("Compiled ${document.pages.len()} page(s) to $destination (${pdf.len()} bytes; parse/layout $layout_time ms, PDF $pdf_time ms, total ${elapsed(start)} ms)\n")?
     0
 }
