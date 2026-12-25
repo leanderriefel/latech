@@ -1,0 +1,15 @@
+namespace latech.core.tex
+
+priv fn transcript<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, command: str, text: str) fails { latech.core.source.CompileError } {
+    if text.len() > 16384 && command == "message" { fail e.source_map.error(at, "message byte budget exceeded") }
+    let log = e.limits != .Native && e.interaction == .Batch
+    let suffix = if log { " (log)" } else { "" }
+    let message = e.source_map.error(at, "TeX $command$suffix: $text")
+    e.notice_bytes += message.message.len()
+    if e.notice_bytes > 16 * 1024 * 1024 { fail e.source_map.error(at, "TeX diagnostic byte budget exceeded") }
+    if log { e.source_map.push_log_message(move message) } else { e.source_map.warnings.push(message) }
+}
+
+pub fn TexEngine.diagnostic_count<P>(e: TexEngine<P>) -> u64 {
+    e.source_map.warnings.len() + e.source_map.log_messages.len() + e.source_map.recovered_errors.len()
+}

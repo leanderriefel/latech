@@ -4,12 +4,17 @@ namespace latech.core.tex
 priv enum Slot {
     CatCode(u32)
     EndLineChar
+    EscapeChar
+    GlobalDefs
+    EveryJob
+    Output
     Count(u32)
     Dimen(u32)
     Toks(u32)
 }
 
 priv struct Registers {
+    bindings: Map<Key, Meaning> = []
     numbers: Map<Slot, i64> = []
     lists: Map<Slot, Vec<TexToken>> = []
 }
@@ -22,6 +27,7 @@ priv struct Group {
 }
 
 priv struct State {
+    definitions: Vec<Macro> = []
     base: Registers = Registers {}
     groups: Vec<Group> = []
 }

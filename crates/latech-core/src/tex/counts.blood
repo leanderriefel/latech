@@ -1,0 +1,177 @@
+namespace latech.core.tex
+
+priv fn optional_space<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) fails { latech.core.source.CompileError } {
+    if expanded(mut e)? is .Some(t) && t.kind != .Space { unread(mut e, t) }
+}
+
+priv fn keyword<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, word: str) -> bool fails { latech.core.source.CompileError } {
+    let saved: Vec<TexToken> = []
+    for c in word.chars() {
+        let next = if saved.is_empty() { next_nonspace(mut e)? } else { expanded(mut e)? }
+        if next is .Some(t) {
+            saved.push(t)
+            if t.kind is .Character(ch, _) && (ch == c || (ch >= 'A' && ch <= 'Z' && ch + 32 == c)) { continue }
+        }
+        if !saved.is_empty() {
+            trim_replay(mut e)
+            e.replay.push(Replay { tokens: saved, unread: true })
+        }
+        return false
+    }
+    true
+}
+
+priv fn signed_start<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> (i64, TexToken) fails { latech.core.source.CompileError } {
+    let sign: i64 = 1
+    loop {
+        let t = required(mut e, at)?
+        match t.kind {
+            .Character('-', .Other) => sign = -sign
+            .Character('+', .Other) => continue
+            _ => return (sign, t)
+        }
+    }
+}
+
+priv fn register_index<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> u32 fails { latech.core.source.CompileError } {
+    let value = integer(mut e, at)?
+    let max: i64 = if e.limits == .Tex82 { 255 } else { 32767 }
+    if value < 0 || value > max { fail e.source_map.error(at, "register index must be 0..$max") }
+    value.to_u32()
+}
+
+priv fn character_code<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> u32 fails { latech.core.source.CompileError } {
+    let value = integer(mut e, at)?
+    let max: i64 = if e.limits == .Native { 0x10ffff } else { 255 }
+    if value < 0 || value > max || (value >= 0xd800 && value <= 0xdfff) {
+        fail e.source_map.error(at, "character code out of range")
+    }
+    value.to_u32()
+}
+
+priv fn scan_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) -> Option<Slot> fails { latech.core.source.CompileError } {
+    let at = t.origin
+    let key: Slot = match meaning(e, t.kind) {
+        .Register(slot) => slot
+        .Primitive(.Count) => .Count(register_index(mut e, at)?)
+        .Primitive(.Catcode) => .CatCode(character_code(mut e, at)?)
+        .Primitive(.Extra(.Toks)) => .Toks(register_index(mut e, at)?)
+        .Primitive(.Dimension(.Dimen)) => .Dimen(register_index(mut e, at)?)
+        .Primitive(.Expansion(.Endlinechar)) => .EndLineChar
+        .Primitive(.Expansion(.Globaldefs)) => .GlobalDefs
+        .Primitive(.Expansion(.Escapechar)) => .EscapeChar
+        _ => return .None
+    }
+    .Some(key)
+}
+
+priv fn slot_value<P>(e: TexEngine<P>, key: Slot) -> i64 {
+    match key {
+        .CatCode(ch) => category(e, ch).number()
+        .EndLineChar => number(e.state, key, 13)
+        .EscapeChar => number(e.state, key, 92)
+        _ => number(e.state, key, 0)
+    }
+}
+
+priv fn numeric_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) -> (i64, bool) fails { latech.core.source.CompileError } {
+    if scan_slot(mut e, t)? is .Some(key) {
+        if key is .Toks(_) | .EveryJob | .Output { fail e.source_map.error(t.origin, "expected numeric register") }
+        return (slot_value(e, key), key is .Dimen(_))
+    }
+    let value: i64 = match meaning(e, t.kind) {
+        .Character(ch) => ch.to_i64()
+        .Primitive(.Extra(.Numexpr)) => expression(mut e, t.origin, false, 0)?
+        .Primitive(.Dimension(.Dimexpr)) => return (expression(mut e, t.origin, true, 0)?, true)
+        .Primitive(.Runtime(op)) => runtime_integer(e, op, t.origin)?
+        _ => fail e.source_map.error(t.origin, "expected an internal number or dimension")
+    }
+    (value, false)
+}
+
+priv fn digit(kind: TexTokenKind, radix: i64) -> Option<i64> {
+    if kind is .Character(ch, cat) {
+        if cat == .Other && ch >= '0' && ch <= '9' && ch.to_i64() - 48 < radix { return .Some(ch.to_i64() - 48) }
+        if radix == 16 && (cat is .Letter | .Other) && ch >= 'A' && ch <= 'F' { return .Some(ch.to_i64() - 55) }
+    }
+    .None
+}
+
+priv fn integer<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
+    if e.number_depth >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "integer scanning depth exceeded") }
+    e.number_depth += 1
+    defer { e.number_depth -= 1 }
+    let (sign, start) = signed_start(mut e, at)?
+    if start.kind == .Character('`', .Other) {
+        let t = raw_required(mut e, at)?
+        let ch: u32 = match t.kind {
+            .Character(c, _) | .Active(c) => c
+            .Space => ' '
+            .Control(id) if e.name(id).char_count() == 1 => std.text.scalar_at(e.name(id), 0)
+            _ => fail e.source_map.error(t.origin, "improper alphabetic constant")
+        }
+        optional_space(mut e)?
+        return sign * ch.to_i64()
+    }
+    let radix: i64 = match start.kind {
+        .Character('\'', .Other) => 8
+        .Character('"', .Other) => 16
+        _ => 10
+    }
+    if radix == 10 && digit(start.kind, radix).is_none() {
+        return sign * numeric_value(mut e, start)?.0
+    }
+    let token = if radix == 10 { start } else { required(mut e, at)? }
+    let value: i64 = 0
+    loop {
+        let d = digit(token.kind, radix) ?? fail e.source_map.error(token.origin, "missing integer digits")
+        value = value * radix + d
+        if value > MAX_TEX_INTEGER { fail e.source_map.error(token.origin, "Number too big") }
+        let .Some(next) = expanded(mut e)? else { break }
+        if digit(next.kind, radix).is_none() {
+            if next.kind != .Space { unread(mut e, next) }
+            break
+        }
+        token = next
+    }
+    sign * value
+}
+
+priv fn assign_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, key: Slot, at: latech.core.source.Origin, global: bool) fails { latech.core.source.CompileError } {
+    optional_equals(mut e)?
+    if key is .Toks(_) | .EveryJob | .Output {
+        let t = required(mut e, at)?
+        let list = if t.kind is .Character(_, .BeginGroup) {
+            collect_list(mut e, at, false)?
+        } else {
+            let other = scan_slot(mut e, t)? ?? fail e.source_map.error(t.origin, "expected a token register")
+            if !(other is .Toks(_) | .EveryJob | .Output) { fail e.source_map.error(t.origin, "expected a token register") }
+            token_list(e.state, other)
+        }
+        set_list(mut e.state, key, move list, global)
+        return
+    }
+    let value = if key is .Dimen(_) { dimension(mut e, at)? } else { integer(mut e, at)? }
+    if key is .CatCode(_) && (value < 0 || value > 15) { fail e.source_map.error(at, "category code must be 0..15") }
+    set_number(mut e.state, key, value, global)
+}
+
+priv fn arithmetic<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, op: Primitive, at: latech.core.source.Origin, global: bool) fails { latech.core.source.CompileError } {
+    let t = required(mut e, at)?
+    let key = scan_slot(mut e, t)? ?? fail e.source_map.error(t.origin, "expected an arithmetic register")
+    if !(key is .Count(_) | .Dimen(_)) { fail e.source_map.error(t.origin, "expected an arithmetic register") }
+    let _ = keyword(mut e, "by")?
+    let dim = key is .Dimen(_)
+    let rhs = if dim && op == .Advance { dimension(mut e, at)? } else { integer(mut e, at)? }
+    let lhs = slot_value(e, key)
+    let value = match op {
+        .Advance => lhs + rhs
+        .Multiply => lhs * rhs
+        _ if rhs != 0 => lhs / rhs
+        _ => fail e.source_map.error(at, "division by zero")
+    }
+    let limit = if dim { MAX_DIMENSION } else { MAX_TEX_INTEGER }
+    let min = if op == .Advance && !dim { -limit - 1 } else { -limit }
+    if value < min || value > limit { fail e.source_map.error(at, "arithmetic overflow") }
+    set_number(mut e.state, key, value, global)
+}

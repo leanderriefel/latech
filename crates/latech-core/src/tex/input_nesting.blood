@@ -154,7 +154,25 @@ priv fn scan_file<P>(mut e: TexEngine<P>, mut frame: InputFrame) -> Option<TexTo
 
 priv fn read_raw<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { latech.core.source.CompileError } {
     if e.tokens == 0 { validate_input(e, e.source_map.main_origin())? }
-    while !e.input.is_empty() {
+    e.frozen = false
+    loop {
+        let floor = replay_floor(e)
+        if e.replay.len() > floor {
+            let last = e.replay.len() - 1
+            let pos = e.replay[last].pos
+            if pos == e.replay[last].tokens.len() {
+                let stop = e.replay[last].stop
+                e.replay.truncate(last)
+                if stop { return .None }
+                continue
+            }
+            let token = e.replay[last].tokens[pos]
+            e.replay[last].pos += 1
+            e.frozen = e.replay[last].frozen
+            if !e.replay[last].unread { charge(mut e, token)? }
+            return .Some(token)
+        }
+        if e.input.is_empty() { return .None }
         let i = e.input.len() - 1
         let frame = e.input[i]
         let .Some(token) = scan_file(mut e, mut frame)? else {
@@ -162,9 +180,25 @@ priv fn read_raw<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { latech.core
             continue
         }
         e.input[i] = frame
-        e.tokens += 1
-        if e.tokens > e.budget { fail e.source_map.error(token.origin, "TeX token budget exceeded") }
+        charge(mut e, token)?
         return .Some(token)
     }
-    .None
+}
+
+pub fn TexEngine.input_file<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, name: str, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if e.input.len() >= MAX_INPUT_DEPTH { fail e.source_map.error(origin, "input nesting depth exceeded") }
+    if e.source_map.sources.len() >= MAX_INPUT_FILES { fail e.source_map.error(origin, "input file count exceeded") }
+    let parent = if e.input.is_empty() { e.source_map.main_source } else { e.input[e.input.len() - 1].index }
+    let parent_path = e.source_map.sources[parent].path.clone()
+    let snapshot = e.provider.try_load_source(parent_path, name) catch {
+        latech.core.project.InputError { message } => fail e.source_map.error(origin, message)
+    }
+    let .Some(file) = snapshot else { fail e.source_map.error(origin, "input file \"$name\" not found") }
+    if file.text.len() > MAX_INPUT_BYTES - e.input_bytes { fail e.source_map.error(origin, "input source byte budget exceeded") }
+    if e.mode == .Unicode && !file.text.is_utf8() { fail e.source_map.error(origin, "Unicode input requires a valid UTF-8 source snapshot") }
+    e.input_bytes += file.text.len()
+    let start = e.source_map.next_base()
+    let span = latech.core.source.Span { start, end: start + file.text.len() }
+    let index = e.source_map.push_source(file.path, file.text, span, .Some(origin))
+    e.input.push(InputFrame { index, replay_depth: e.replay.len() })
 }

@@ -1,0 +1,101 @@
+namespace latech.core.tex
+
+priv struct Streams {
+    open: Map<i64, u64> = []
+    bytes: u64 = 0
+}
+
+priv fn filename<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let name = ""
+    let quoted = false
+    while expanded(mut e)? is .Some(t) {
+        match t.kind {
+            .Space if quoted => name.push(" ")
+            .Space if name.is_empty() => continue
+            .Space => break
+            .Character(_, .BeginGroup) if name.is_empty() => {
+                let body = collect_list(mut e, at, true)?
+                name = token_text(e, body, false)
+                break
+            }
+            .Character('"', _) => quoted = !quoted
+            .Character(c, _) => name.push_scalar(c)
+            _ => {
+                unread(mut e, t)
+                break
+            }
+        }
+    }
+    if name.is_empty() || quoted { fail e.source_map.error(at, "invalid or empty file name") }
+    name
+}
+
+priv fn open_out<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, index: i64, requested: str, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let name = requested.clone()
+    let last = if (try name.rfind("/")) is .Ok(pos) { pos + 1 } else { 0 }
+    if !name[last..].contains(".") { name.push(".tex") }
+    let root = e.source_map.sources[e.source_map.main_source].path.clone()
+    let path = e.provider.output_path(root, name) catch {
+        latech.core.project.InputError { message } => fail e.source_map.error(origin, message)
+    }
+    for i in 0..e.source_map.sources.len() {
+        if e.source_map.generated_sources.contains(i) || e.source_map.stream_sources.contains(i) { continue }
+        if !e.provider.same_output_identity(path, e.source_map.sources[i].path) { continue }
+        let managed = if i <= e.source_map.main_source || e.native_bootstrap { false } else {
+            e.provider.managed_output(path) catch {
+                latech.core.project.InputError { message } => fail e.source_map.error(origin, message)
+            }
+        }
+        if !managed { fail e.source_map.error(origin, "output \"$path\" would overwrite a compiler input") }
+        if !e.source_map.managed_sources.contains(i) { e.source_map.managed_sources.push(i) }
+    }
+    let _ = e.streams.open.remove(index)
+    for i in 0..e.source_map.generated_files.len() {
+        if !e.provider.same_output_identity(path, e.source_map.generated_files[i].path) { continue }
+        for current in e.streams.open.values_view() {
+            if current != i { continue }
+            fail e.source_map.error(origin, "multiple output streams cannot simultaneously write the same file")
+        }
+        e.streams.bytes -= e.source_map.generated_files[i].text.len()
+        e.source_map.generated_files[i].text = ""
+        e.source_map.generated_files[i].origin = origin
+        e.streams.open.insert(index, i)
+        return
+    }
+    let i = e.source_map.generated_files.len()
+    if i >= 256 { fail e.source_map.error(origin, "output file count exceeded") }
+    e.source_map.generated_files.push(latech.core.source.GeneratedFile { path, text: "", origin })
+    e.streams.open.insert(index, i)
+}
+
+priv fn write_out<P>(mut e: TexEngine<P>, index: i64, text: str, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let .Some(i) = e.streams.open.lookup(index) else {
+        transcript(mut e, at, "write", text)?
+        return
+    }
+    e.streams.bytes += text.len() + 1
+    if e.streams.bytes > 16 * 1024 * 1024 { fail e.source_map.error(at, "output byte budget exceeded") }
+    e.source_map.generated_files[i].text.push(text)
+    e.source_map.generated_files[i].text.push("\n")
+}
+
+priv fn immediate<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let t = required(mut e, at)?
+    let .Primitive(.Stream(op)) = meaning(e, t.kind) else { fail e.source_map.error(t.origin, "expected stream operation") }
+    let index = integer(mut e, at)?
+    if op != .Write && (index < 0 || index > 15) { fail e.source_map.error(at, "invalid output stream number") }
+    match op {
+        .Openout => {
+            optional_equals(mut e)?
+            let name = filename(mut e, at)?
+            open_out(mut e, index, name, at)?
+        }
+        .Closeout => { let _ = e.streams.open.remove(index) }
+        .Write => {
+            let tokens = group_tokens(mut e, at, true)?
+            let text = token_text(e, tokens, true)
+            write_out(mut e, index, text, at)?
+        }
+        _ => fail e.source_map.error(at, "unsupported immediate operation")
+    }
+}

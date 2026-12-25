@@ -57,6 +57,20 @@ pub struct TexEngine<P> {
     priv tokens: u64 = 0
     priv budget: u64 = MAX_TOKEN_BUDGET
     priv input_bytes: u64
+    priv replay: Vec<Replay> = []
+    priv frozen: bool = false
+    priv expansion_depth: u64 = 0
+    priv notice_bytes: u64 = 0
+    priv literal_depth: u64 = 0
+    priv testing: bool = false
+    priv number_depth: u64 = 0
+    priv dimension_depth: u64 = 0
+    priv unproductive: u64 = 0
+    priv definition_index: latech.core.source.DefinitionIndex
+    priv after_assignment: Option<TexToken> = .None
+    priv conditionals: Vec<Conditional> = []
+    priv streams: Streams = Streams {}
+    priv random: Random = Random {}
     priv state: State = State {}
 }
 
@@ -90,6 +104,7 @@ priv fn start_engine<P: latech.core.project.InputProvider>(move source: latech.c
     let span = latech.core.source.Span { start: 0, end: input_bytes }
     let index = source_map.push_source(source.path, source.text, span, .None)
     TexEngine {
+        definition_index: latech.core.source.DefinitionIndex.new(),
         provider: files, clock, source_map, mode, input_bytes, input: [InputFrame { index }]
         initialization: init, native_bootstrap: !init
         budget: if init { MAX_INITIALIZATION_TOKEN_BUDGET } else { MAX_TOKEN_BUDGET }
@@ -149,4 +164,169 @@ pub fn TexEngine.set_input_mode<P>(mut e: TexEngine<P>, mode: TexInputMode) fail
         fail e.source_map.error(at, "Unicode input requires a valid UTF-8 source snapshot")
     }
     e.mode = mode
+}
+
+priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, first: TexToken) -> bool fails { latech.core.source.CompileError } {
+    let t = first
+    let global = false
+    let long = false
+    let protected = false
+    loop {
+        match meaning(e, t.kind) {
+            .Primitive(.Global) => global = true
+            .Primitive(.Long) => long = true
+            .Primitive(.Protected) => protected = true
+            _ => break
+        }
+        t = required(mut e, first.origin)?
+    }
+    let at = t.origin
+    let m = meaning(e, t.kind)
+    let def = m is .Primitive(.Def | .Edef | .Gdef | .Xdef)
+    if (long || protected) && !def { fail e.source_map.error(at, "macro prefix requires a definition") }
+    let globaldefs = number(e.state, .GlobalDefs, 0)
+    let force = globaldefs > 0 || (globaldefs == 0 && (global || (m is .Primitive(.Gdef | .Xdef))))
+    if scan_slot(mut e, t)? is .Some(key) {
+        assign_slot(mut e, key, at, force)?
+    } else {
+        match m {
+            .Primitive(.Def | .Edef | .Gdef | .Xdef) => {
+                define(mut e, at, force, long, protected, m is .Primitive(.Edef | .Xdef))?
+            }
+            .Primitive(.Let) | .Primitive(.Extra(.Futurelet)) => {
+                let (key, _) = target(mut e, at)?
+                let rhs = raw_nonspace(mut e, at)?
+                let value: Meaning = .Undefined
+                if m == .Primitive(.Let) {
+                    if rhs.kind == .Character('=', .Other) {
+                        rhs = raw_required(mut e, at)?
+                        if rhs.kind == .Space { rhs = raw_required(mut e, at)? }
+                    }
+                    value = meaning(e, rhs.kind)
+                } else {
+                    let second = raw_required(mut e, at)?
+                    value = meaning(e, second.kind)
+                    unread(mut e, second)
+                    unread(mut e, rhs)
+                }
+                bind(mut e.state, key, value, force)
+            }
+            .Primitive(.Extra(.Countdef | .Toksdef | .Chardef)) | .Primitive(.Dimension(.Dimendef)) => {
+                let (key, _) = target(mut e, at)?
+                optional_equals(mut e)?
+                let value: Meaning = match m {
+                    .Primitive(.Extra(.Countdef)) => .Register(.Count(register_index(mut e, at)?))
+                    .Primitive(.Extra(.Toksdef)) => .Register(.Toks(register_index(mut e, at)?))
+                    .Primitive(.Dimension(.Dimendef)) => .Register(.Dimen(register_index(mut e, at)?))
+                    _ => .Character(character_code(mut e, at)?)
+                }
+                bind(mut e.state, key, value, force)
+            }
+            .Primitive(op) if op is .Advance | .Multiply | .Divide => arithmetic(mut e, op, at, force)?
+            .Primitive(.Runtime(.Setrandomseed)) => {
+                optional_equals(mut e)?
+                let seed = integer(mut e, at)?
+                reseed(mut e.random, seed)
+            }
+            _ if global => fail e.source_map.error(at, "expected assignment after \\global")
+            _ => return false
+        }
+    }
+    if e.after_assignment is .Some(item) {
+        e.after_assignment = .None
+        unread(mut e, item)
+    }
+    true
+}
+
+priv fn finish<P>(mut e: TexEngine<P>) fails { latech.core.source.CompileError } {
+    if e.group_origin() is .Some(origin) { fail e.source_map.error(origin, "unclosed TeX group") }
+    if !e.conditionals.is_empty() {
+        let at = e.conditionals[e.conditionals.len() - 1].origin
+        fail e.source_map.error(at, "unclosed TeX conditional")
+    }
+    e.finished = true
+}
+
+pub fn TexEngine.next<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) -> Option<TexToken> fails { latech.core.source.CompileError } {
+    e.next_with_explicit_groups(false)?
+}
+
+pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, keep_groups: bool) -> Option<TexToken> fails { latech.core.source.CompileError } {
+    while !e.finished {
+        let .Some(item) = expanded(mut e)? else {
+            finish(mut e)?
+            break
+        }
+        let t = item
+        let at = t.origin
+        if e.frozen && key_of(t.kind).is_some() { continue }
+        if key_of(t.kind).is_some() && execute_assignment(mut e, t)? { continue }
+        match meaning(e, t.kind) {
+            .Primitive(.Begingroup | .Endgroup) => {
+                let open = meaning(e, t.kind) == .Primitive(.Begingroup)
+                if open { begin_group(mut e, at, true) } else { end_group(mut e, at, true)? }
+                if !keep_groups { continue }
+                t.kind = .Control(intern(mut e, if open { "begingroup" } else { "endgroup" }))
+            }
+            .Primitive(.Relax) => continue
+            .Primitive(.Par) => t.kind = .Control(intern(mut e, "par"))
+            .Primitive(.Aftergroup) => {
+                let saved = raw_required(mut e, at)?
+                let len = e.group_depth()
+                if len > 0 { e.state.groups[len - 1].after.push(saved) }
+                continue
+            }
+            .Primitive(.Afterassignment) => {
+                let saved = raw_required(mut e, at)?
+                e.after_assignment = .Some(saved)
+                continue
+            }
+            .Primitive(.Extra(.Ignorespaces)) => {
+                if next_nonspace(mut e)? is .Some(next) { unread(mut e, next) }
+                continue
+            }
+            .Primitive(.Extra(.Char)) => t.kind = .Character(character_code(mut e, at)?, .Other)
+            .Primitive(.Extra(.Message | .Errmessage)) => {
+                let list = group_tokens(mut e, at, true)?
+                let text = token_text(e, list, true)
+                if meaning(e, t.kind) == .Primitive(.Extra(.Errmessage)) { fail e.source_map.error(at, text) }
+                transcript(mut e, at, "message", text)?
+                continue
+            }
+            .Primitive(.Stream(.Immediate)) => {
+                immediate(mut e, at)?
+                continue
+            }
+            .Primitive(.Runtime(.End)) => {
+                finish(mut e)?
+                break
+            }
+            .Primitive(.Runtime(op)) if op is .Batchmode | .Nonstopmode | .Scrollmode | .Errorstopmode => {
+                e.interaction = match op { .Batchmode => .Batch, .Nonstopmode => .Nonstop, .Scrollmode => .Scroll, _ => .ErrorStop }
+                continue
+            }
+            .Token(kind) => t.kind = kind
+            .Character(ch) => t.kind = .Character(ch, .Other)
+            .Undefined if e.native_bootstrap => {
+                if t.kind is .Control(id) && e.name(id).starts_with("if") {
+                    let name = e.name(id)
+                    fail e.source_map.error(at, "unsupported TeX primitive \\$name")
+                }
+            }
+            _ => {
+                let label = token_text(e, [t], false)
+                fail e.source_map.error(at, "unsupported TeX command $label")
+            }
+        }
+        if t.kind is .Character(_, .BeginGroup) { begin_group(mut e, at, false) }
+        if t.kind is .Character(_, .EndGroup) { end_group(mut e, at, false)? }
+        return .Some(t)
+    }
+    .None
+}
+
+pub fn TexEngine.take_source_map<P>(mut e: TexEngine<P>) -> latech.core.source.SourceMap {
+    e.finished = true
+    std.mem.replace(mut e.source_map, latech.core.source.SourceMap.new())
 }

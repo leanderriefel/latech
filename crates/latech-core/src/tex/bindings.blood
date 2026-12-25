@@ -1,0 +1,53 @@
+namespace latech.core.tex
+
+@derive(Copy, Eq, Hash)
+priv enum Key { Control(u32), Active(u32) }
+
+@derive(Copy, Eq)
+priv enum Meaning {
+    Primitive(Primitive)
+    Macro(u64)
+    Register(Slot)
+    Token(TexTokenKind)
+    Character(u32)
+    Undefined
+}
+
+priv fn key_of(kind: TexTokenKind) -> Option<Key> {
+    match kind {
+        .Control(id) => .Some(.Control(id))
+        .Active(ch) => .Some(.Active(ch))
+        _ => .None
+    }
+}
+
+priv fn meaning<P>(e: TexEngine<P>, kind: TexTokenKind) -> Meaning {
+    let .Some(key) = key_of(kind) else { return .Token(kind) }
+    for i in 0..e.state.groups.len() {
+        let n = e.state.groups.len() - 1 - i
+        if e.state.groups[n].saved.bindings.lookup(key) is .Some(value) { return value }
+    }
+    if e.state.base.bindings.lookup(key) is .Some(value) { return value }
+    if key is .Control(id) {
+        let name = e.name(id)
+        if e.native_bootstrap && name == "end" { return .Undefined }
+        if primitive(name) is .Some(op) { return .Primitive(op) }
+    }
+    .Undefined
+}
+
+priv fn bind(mut state: State, key: Key, value: Meaning, global: bool) {
+    if global || state.groups.is_empty() {
+        for g in mut state.groups { let _ = g.saved.bindings.remove(key) }
+        state.base.bindings.insert(key, value)
+    } else {
+        let n = state.groups.len() - 1
+        state.groups[n].saved.bindings.insert(key, value)
+    }
+}
+
+priv fn target<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> (Key, latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let t = raw_nonspace(mut e, at)?
+    let key = key_of(t.kind) ?? fail e.source_map.error(t.origin, "expected a control sequence or active character")
+    (key, t.origin)
+}

@@ -1,0 +1,97 @@
+namespace latech.core.tex
+
+pub const UNITY: i64 = 65_536
+pub const MAX_DIMENSION: i64 = 1_073_741_823
+
+pub fn print_scaled(sp: i64) -> str {
+    let text = ""
+    if sp < 0 { text.push("-") }
+    let mag = if sp < 0 { (-(sp + 1)).to_u64() + 1 } else { sp.to_u64() }
+    text.push_u64(mag / 65536)
+    text.push(".")
+    let remainder = 10 * (mag % 65536).to_i64() + 5
+    let delta: i64 = 10
+    loop {
+        if delta > UNITY { remainder += UNITY / 2 - 50_000 }
+        text.push_i64(remainder / UNITY)
+        remainder = 10 * (remainder % UNITY)
+        delta *= 10
+        if remainder <= delta { break }
+    }
+    text
+}
+
+priv fn decimal_fraction(digits: [i64]) -> i64 {
+    let rounded: i64 = 0
+    for i in 0..digits.len() {
+        rounded = (rounded + digits[digits.len() - 1 - i] * 2 * UNITY) / 10
+    }
+    (rounded + 1) / 2
+}
+
+priv fn coefficient<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, first: TexToken) -> i64 fails { latech.core.source.CompileError } {
+    let whole: i64 = 0
+    let fraction = false
+    let digits: Vec<i64> = []
+    let t = first
+    loop {
+        if digit(t.kind, 10) is .Some(d) {
+            if fraction {
+                if digits.len() < 17 { digits.push(d) }
+            } else {
+                whole = whole * 10 + d
+                if whole > MAX_TEX_INTEGER { fail e.source_map.error(t.origin, "Number too big") }
+            }
+        } else if !fraction && (t.kind == .Character('.', .Other) || t.kind == .Character(',', .Other)) {
+            fraction = true
+        } else {
+            if t.kind != .Space { unread(mut e, t) }
+            break
+        }
+        let .Some(next) = expanded(mut e)? else { break }
+        t = next
+    }
+    whole * UNITY + decimal_fraction(digits)
+}
+
+priv fn dimension<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
+    if e.dimension_depth >= 32 { fail e.source_map.error(at, "dimension scanning depth exceeded") }
+    e.dimension_depth += 1
+    defer { e.dimension_depth -= 1 }
+    let (sign, t) = signed_start(mut e, at)?
+    let amount: i64 = 0
+    if digit(t.kind, 10).is_some() || t.kind == .Character('.', .Other) || t.kind == .Character(',', .Other) {
+        amount = coefficient(mut e, t)?
+    } else {
+        let (value, dim) = numeric_value(mut e, t)?
+        if dim { return sign * value }
+        amount = value * UNITY
+    }
+    let unit = required(mut e, at)?
+    if !(unit.kind is .Character(_, _)) {
+        let (scale, dim) = numeric_value(mut e, unit)?
+        if !dim || amount < -MAX_TEX_INTEGER || amount > MAX_TEX_INTEGER {
+            fail e.source_map.error(at, "invalid dimension unit or scale")
+        }
+        amount = amount * scale / UNITY
+    } else {
+        let next = expanded(mut e)? ?? fail e.source_map.error(unit.origin, "missing dimension unit")
+        let name = std.text.ascii_lower_str(token_text(e, [unit, next], false))
+        let (n, d): (i64, i64) = match name {
+            "pt" => (1, 1)
+            "sp" => (1, UNITY)
+            "pc" => (12, 1)
+            "in" => (7227, 100)
+            "bp" => (7227, 7200)
+            "cm" => (7227, 254)
+            "mm" => (7227, 2540)
+            "dd" => (1238, 1157)
+            "cc" => (14856, 1157)
+            _ => fail e.source_map.error(unit.origin, "unsupported dimension unit $name")
+        }
+        amount = amount * n / d
+        optional_space(mut e)?
+    }
+    if amount < -MAX_DIMENSION || amount > MAX_DIMENSION { fail e.source_map.error(at, "dimension too large") }
+    sign * amount
+}

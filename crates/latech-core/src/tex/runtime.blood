@@ -1,0 +1,25 @@
+namespace latech.core.tex
+
+priv fn runtime_integer<P>(e: TexEngine<P>, op: latech.core.tex.runtime.Command, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
+    match op {
+        .Currentgrouplevel => e.group_depth().to_i64()
+        .Currentiflevel => e.conditionals.len().to_i64()
+        .Randomseed => e.random.seed
+        .Year => if e.clock is .Some(c) { c.year() } else { 1970 }
+        .Month => if e.clock is .Some(c) { c.month() } else { 1 }
+        .Day => if e.clock is .Some(c) { c.day() } else { 1 }
+        .Time => if e.clock is .Some(c) { c.time() } else { 0 }
+        .Interactionmode => match e.interaction { .Batch => 0, .Nonstop => 1, .Scroll => 2, .ErrorStop => 3 }
+        _ => fail e.source_map.error(at, "expected an internal integer")
+    }
+}
+
+pub fn TexEngine.set_job_clock<P>(mut e: TexEngine<P>, clock: latech.core.project.JobClock) { e.clock = .Some(clock) }
+
+priv fn jobname<P>(e: TexEngine<P>) -> str {
+    let path: view str = e.source_map.sources[e.source_map.main_source].path
+    let begin = if (try path.rfind("/")) is .Ok(pos) { pos + 1 } else { 0 }
+    let base: view str = path[begin..]
+    let end = base.rfind(".") ?? base.len()
+    base[..end]
+}

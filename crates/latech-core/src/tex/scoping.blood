@@ -1,0 +1,30 @@
+namespace latech.core.tex
+
+pub fn TexEngine.group_depth<P>(e: TexEngine<P>) -> u64 { e.state.groups.len() }
+
+pub fn TexEngine.group_origin<P>(e: TexEngine<P>) -> Option<latech.core.source.Origin> {
+    if e.state.groups.is_empty() { return .None }
+    .Some(e.state.groups[e.state.groups.len() - 1].origin)
+}
+
+priv fn begin_group<P>(mut e: TexEngine<P>, origin: latech.core.source.Origin, explicit: bool) {
+    e.state.groups.push(Group { origin, explicit })
+}
+
+priv fn end_group<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, explicit: bool) fails { latech.core.source.CompileError } {
+    let depth = e.group_depth()
+    if depth == 0 { fail e.source_map.error(at, "unexpected end of TeX group") }
+    if e.state.groups[depth - 1].explicit != explicit {
+        fail e.source_map.error(at, "mismatched TeX group delimiter")
+    }
+    let group = e.state.groups.pop() ?? fail e.source_map.error(at, "missing TeX group")
+    replay_tokens(mut e, group.after, at, false, false)?
+}
+
+pub fn TexEngine.begin_frontend_group<P>(mut e: TexEngine<P>, origin: latech.core.source.Origin) {
+    begin_group(mut e, origin, true)
+}
+
+pub fn TexEngine.end_frontend_group<P>(mut e: TexEngine<P>, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    end_group(mut e, origin, true)?
+}

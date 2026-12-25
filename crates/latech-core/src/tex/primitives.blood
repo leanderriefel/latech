@@ -1,0 +1,222 @@
+namespace latech.core.tex.primitives
+
+@derive(Copy, Eq)
+pub enum Command {
+    Numexpr
+    Romannumeral
+    String
+    Char
+    Chardef
+    Countdef
+    Futurelet
+    Toks
+    Toksdef
+    Errmessage
+    Message
+    Ignorespaces
+}
+
+namespace latech.core.tex.expansion
+
+@derive(Copy, Eq)
+pub enum Command {
+    Expanded
+    Detokenize
+    Unexpanded
+    Escapechar
+    Globaldefs
+    Endlinechar
+}
+
+namespace latech.core.tex.runtime
+
+@derive(Copy, Eq)
+pub enum Command {
+    Year
+    Month
+    Day
+    Time
+    Jobname
+    Randomseed
+    Setrandomseed
+    Uniformdeviate
+    Currentgrouplevel
+    Currentiflevel
+    Interactionmode
+    Batchmode
+    Nonstopmode
+    Scrollmode
+    Errorstopmode
+    End
+    Dump
+}
+
+namespace latech.core.tex.streams
+
+@derive(Copy, Eq)
+pub enum Command {
+    Immediate
+    Openout
+    Closeout
+    Write
+}
+
+namespace latech.core.tex.dimensions
+
+@derive(Copy, Eq)
+pub enum Command {
+    Dimen
+    Dimendef
+    Dimexpr
+    Ifdim
+}
+
+namespace latech.core.tex.conditionals
+
+@derive(Copy, Eq)
+pub enum Command {
+    If
+    Ifcat
+    Ifx
+    Ifnum
+    Ifdefined
+    Ifcsname
+    Ifodd
+    Iftrue
+    Iffalse
+    Ifcase
+    Unless
+    Or
+    Else
+    Fi
+}
+
+namespace latech.core.tex
+
+@derive(Copy, Eq)
+priv enum Primitive {
+    Def
+    Gdef
+    Edef
+    Xdef
+    Global
+    Long
+    Protected
+    Let
+    Catcode
+    Count
+    Advance
+    Multiply
+    Divide
+    The
+    Number
+    Input
+    Endinput
+    Begingroup
+    Endgroup
+    Relax
+    Aftergroup
+    Afterassignment
+    Noexpand
+    Expandafter
+    Csname
+    Endcsname
+    Par
+    Extra(latech.core.tex.primitives.Command)
+    Expansion(latech.core.tex.expansion.Command)
+    Runtime(latech.core.tex.runtime.Command)
+    Stream(latech.core.tex.streams.Command)
+    Dimension(latech.core.tex.dimensions.Command)
+    Conditional(latech.core.tex.conditionals.Command)
+}
+
+priv fn primitive(name: str) -> Option<Primitive> {
+    let op: Primitive = match name {
+        "def" => .Def
+        "gdef" => .Gdef
+        "edef" => .Edef
+        "xdef" => .Xdef
+        "global" => .Global
+        "long" => .Long
+        "protected" => .Protected
+        "let" => .Let
+        "catcode" => .Catcode
+        "count" => .Count
+        "advance" => .Advance
+        "multiply" => .Multiply
+        "divide" => .Divide
+        "the" => .The
+        "number" => .Number
+        "input" => .Input
+        "endinput" => .Endinput
+        "begingroup" => .Begingroup
+        "endgroup" => .Endgroup
+        "relax" => .Relax
+        "aftergroup" => .Aftergroup
+        "afterassignment" => .Afterassignment
+        "noexpand" => .Noexpand
+        "expandafter" => .Expandafter
+        "csname" => .Csname
+        "endcsname" => .Endcsname
+        "par" => .Par
+        "numexpr" => .Extra(.Numexpr)
+        "romannumeral" => .Extra(.Romannumeral)
+        "string" => .Extra(.String)
+        "char" => .Extra(.Char)
+        "chardef" => .Extra(.Chardef)
+        "countdef" => .Extra(.Countdef)
+        "futurelet" => .Extra(.Futurelet)
+        "toks" => .Extra(.Toks)
+        "toksdef" => .Extra(.Toksdef)
+        "errmessage" => .Extra(.Errmessage)
+        "message" => .Extra(.Message)
+        "ignorespaces" => .Extra(.Ignorespaces)
+        "expanded" => .Expansion(.Expanded)
+        "detokenize" => .Expansion(.Detokenize)
+        "unexpanded" => .Expansion(.Unexpanded)
+        "escapechar" => .Expansion(.Escapechar)
+        "globaldefs" => .Expansion(.Globaldefs)
+        "endlinechar" => .Expansion(.Endlinechar)
+        "year" => .Runtime(.Year)
+        "month" => .Runtime(.Month)
+        "day" => .Runtime(.Day)
+        "time" => .Runtime(.Time)
+        "jobname" => .Runtime(.Jobname)
+        "randomseed" | "pdfrandomseed" => .Runtime(.Randomseed)
+        "setrandomseed" | "pdfsetrandomseed" => .Runtime(.Setrandomseed)
+        "uniformdeviate" | "pdfuniformdeviate" => .Runtime(.Uniformdeviate)
+        "currentgrouplevel" => .Runtime(.Currentgrouplevel)
+        "currentiflevel" => .Runtime(.Currentiflevel)
+        "interactionmode" => .Runtime(.Interactionmode)
+        "batchmode" => .Runtime(.Batchmode)
+        "nonstopmode" => .Runtime(.Nonstopmode)
+        "scrollmode" => .Runtime(.Scrollmode)
+        "errorstopmode" => .Runtime(.Errorstopmode)
+        "end" => .Runtime(.End)
+        "dump" => .Runtime(.Dump)
+        "immediate" => .Stream(.Immediate)
+        "openout" => .Stream(.Openout)
+        "closeout" => .Stream(.Closeout)
+        "write" => .Stream(.Write)
+        "dimen" => .Dimension(.Dimen)
+        "dimendef" => .Dimension(.Dimendef)
+        "dimexpr" => .Dimension(.Dimexpr)
+        "ifdim" => .Dimension(.Ifdim)
+        "if" => .Conditional(.If)
+        "ifcat" => .Conditional(.Ifcat)
+        "ifx" => .Conditional(.Ifx)
+        "ifnum" => .Conditional(.Ifnum)
+        "ifdefined" => .Conditional(.Ifdefined)
+        "ifcsname" => .Conditional(.Ifcsname)
+        "ifodd" => .Conditional(.Ifodd)
+        "iftrue" => .Conditional(.Iftrue)
+        "iffalse" => .Conditional(.Iffalse)
+        "ifcase" => .Conditional(.Ifcase)
+        "unless" => .Conditional(.Unless)
+        "or" => .Conditional(.Or)
+        "else" => .Conditional(.Else)
+        "fi" => .Conditional(.Fi)
+        _ => return .None
+    }
+    .Some(op)
+}

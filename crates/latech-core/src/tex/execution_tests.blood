@@ -1,0 +1,87 @@
+namespace latech.core.tex
+
+priv fn drain(mut engine: TexEngine<latech.core.project.MemoryFiles>) -> str fails { latech.core.source.CompileError } {
+    let text = ""
+    while engine.next()? is .Some(t) {
+        if t.kind is .Character(ch, _) { text.push_scalar(ch) }
+    }
+    text
+}
+
+test "scopes.tex stages the exact auxiliary file and emits both scoped register values" {
+    let source = "\\catcode123=1 \\catcode125=2 \\catcode35=6\n\\count0=40\n{\\advance\\count0 by2 \\message{CONFORMANCE:LOCAL=\\the\\count0}}\n\\message{CONFORMANCE:GLOBAL=\\the\\count0}\n\\immediate\\openout0=scope.aux\n\\immediate\\write0{scope=\\the\\count0}\n\\immediate\\closeout0\n\\end\n"
+    let engine = TexEngine.initialization_with_provider(source, "scopes.tex", latech.core.project.MemoryFiles.new())
+    assert drain(mut engine)? == "{}"
+    let map = engine.into_source_map()
+    assert map.warnings.len() == 2
+    assert map.warnings[0].message == "TeX message: CONFORMANCE:LOCAL=42"
+    assert map.warnings[1].message == "TeX message: CONFORMANCE:GLOBAL=40"
+    assert map.generated_files.len() == 1
+    assert map.generated_files[0].path == "scope.aux"
+    assert map.generated_files[0].text == "scope=40\n"
+}
+
+test "macro arguments share expansion call traces and keep physical byte spans" {
+    let engine = TexEngine.new(r"\def\pass#1{#1}\def\twice#1{\pass{#1}#1}\twice{Q}")
+    let first = engine.next()? ?? fail NotFound {}
+    let count = engine.execution_token_count()
+    let second = engine.next()? ?? fail NotFound {}
+    assert engine.execution_token_count() == count + 1
+    assert first.kind == .Character('Q', .Letter) && first.kind == second.kind
+    assert first.origin.span == second.origin.span
+    assert engine.source_map.source_slice(first.origin.span) == .Some("Q")
+    let a = first.origin.expansion ?? fail NotFound {}
+    let b = second.origin.expansion ?? fail NotFound {}
+    let pass = engine.source_map.expansions.get(a.to_u64()) ?? fail NotFound {}
+    let twice = engine.source_map.expansions.get(b.to_u64()) ?? fail NotFound {}
+    assert pass.call.expansion == .Some(b)
+    assert engine.name(pass.name) == "pass" && engine.name(twice.name) == "twice"
+}
+
+test "global definitions survive nested scopes and saved token categories survive reclassification" {
+    let engine = TexEngine.new(r"\catcode33=13 \def!{A}\toks0={!}{\def!{B}{\global\def!{C}}\def!{D}!}\catcode33=12 \the\toks0!")
+    assert drain(mut engine)? == "{{}D}C!"
+}
+
+test "overlapping delimiters strip only a single enclosing group" {
+    let engine = TexEngine.new(r"\def\f#1aab{[\detokenize{#1}]}\f{aab{Z}}aab\f{A}{B}aab\f{C}aaab\f{}aab\f aab")
+    assert drain(mut engine)? == "[aab{Z}][{A}{B}][{C}a][][]"
+}
+
+test "expressions, scoped dimensions, and nested false branches" {
+    let engine = TexEngine.new(r"\dimen3=12.5pt \count2=\numexpr(2+3)*5/2\relax \ifnum\count2=13 \ifdim\dimexpr\dimen3*2\relax=25pt \the\dimen3\fi\else\iftrue BAD\fi\fi")
+    assert drain(mut engine)? == "12.5pt"
+}
+
+test "macro cycles and non-tail recursion hit different guards" {
+    let cycle = TexEngine.new(r"\def\f{\f}\f")
+    assert (try cycle.next()) is .Err(a) && a.message == "macro expansion did not produce output"
+    let deep = TexEngine.new(r"\def\f{\f X}\f")
+    assert (try deep.next()) is .Err(b) && b.message == "macro expansion depth exceeded"
+}
+
+test "input is lazy and maps diagnostics back through an included macro" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("sub/part.tex", r"\def\bad{\errmessage{broken}}")?
+    let engine = TexEngine.with_provider(r"\input part.tex \bad", "sub/main.tex", move files)
+    let result = try drain(mut engine)
+    assert result is .Err(e) && e.message == "broken" && e.notes.len() >= 3
+    assert engine.source_map.sources.len() == 2
+    assert engine.source_map.sources[1].path == "sub/part.tex"
+}
+
+test "an input cannot be replaced by an output stream" {
+    let engine = TexEngine.new_initialization(r"\immediate\openout0=main.tex \end")
+    assert (try engine.next()) is .Err(e) && e.message.contains("overwrite a compiler input")
+}
+
+test "job clock, independent code limits and repeatable signed uniform deviates" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.set_job_clock(latech.core.project.JobClock.new(2025, 6, 9, 701)?)
+    let e = TexEngine.with_provider(r"\pdfsetrandomseed -42 \message{\the\year/\the\time/\the\pdfrandomseed}\edef\a{\pdfuniformdeviate100}\setrandomseed42 \edef\b{\uniformdeviate-100}\ifnum\a=-\b Y\fi", "date.tex", move files)
+    assert drain(mut e)? == "Y"
+    assert e.source_map.warnings[0].message == "TeX message: 2025/701/42"
+    let limited = TexEngine.new_initialization(r"\count256=1")
+    limited.set_code_limits(.Tex82)?
+    assert (try limited.next()) is .Err(err) && err.message.contains("0..255")
+}

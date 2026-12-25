@@ -1,0 +1,13 @@
+namespace latech.core.tex
+
+priv fn trace_call<P>(mut e: TexEngine<P>, t: TexToken, definition: latech.core.source.Origin) -> u32 fails { latech.core.source.CompileError } {
+    let name = match t.kind {
+        .Control(id) => id
+        .Active(ch) => intern(mut e, std.text.from_scalar(ch))
+        _ => fail e.source_map.error(t.origin, "invalid macro name")
+    }
+    let trace = latech.core.source.ExpansionTrace { call: t.origin, definition, name }
+    e.source_map.expansions.push(trace, mut e.definition_index, latech.core.source.MAX_TRACE_BYTES) catch {
+        latech.core.source.SourceError { message } => fail e.source_map.error(t.origin, message)
+    }
+}

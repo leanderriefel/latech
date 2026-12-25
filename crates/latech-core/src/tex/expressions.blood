@@ -1,0 +1,53 @@
+namespace latech.core.tex
+
+priv fn factor<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, dim: bool, depth: u64) -> i64 fails { latech.core.source.CompileError } {
+    let t = required(mut e, at)?
+    if t.kind == .Character('(', .Other) { return expression(mut e, at, dim, depth + 1)? }
+    unread(mut e, t)
+    if dim { dimension(mut e, at)? } else { integer(mut e, at)? }
+}
+
+priv fn rounded_ratio(n: i64, d: i64) -> i64 {
+    let num = if n < 0 { -n } else { n }
+    let den = if d < 0 { -d } else { d }
+    let value = (num + den / 2) / den
+    if (n < 0) != (d < 0) { -value } else { value }
+}
+
+priv fn expression<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, dim: bool, depth: u64) -> i64 fails { latech.core.source.CompileError } {
+    if depth >= 32 { fail e.source_map.error(at, "expression nesting depth exceeded") }
+    let limit = if dim { MAX_DIMENSION } else { MAX_TEX_INTEGER }
+    let sum: i64 = 0
+    let sign: i64 = 1
+    let term = factor(mut e, at, dim, depth)?
+    loop {
+        let next = next_nonspace(mut e)?
+        if next is .Some(t) && (t.kind == .Character('*', .Other) || t.kind == .Character('/', .Other)) {
+            let den: i64 = 1
+            if t.kind == .Character('*', .Other) {
+                term *= factor(mut e, at, false, depth)?
+                if next_nonspace(mut e)? is .Some(op) {
+                    if op.kind == .Character('/', .Other) { den = factor(mut e, at, false, depth)? }
+                    else { unread(mut e, op) }
+                }
+            } else { den = factor(mut e, at, false, depth)? }
+            if den == 0 { fail e.source_map.error(t.origin, "division by zero") }
+            term = rounded_ratio(term, den)
+            if term < -limit || term > limit { fail e.source_map.error(t.origin, "arithmetic overflow") }
+            continue
+        }
+        sum += term * sign
+        if sum < -limit || sum > limit { fail e.source_map.error(at, "arithmetic overflow") }
+        if next is .Some(t) && (t.kind == .Character('+', .Other) || t.kind == .Character('-', .Other)) {
+            sign = if t.kind == .Character('-', .Other) { -1 } else { 1 }
+            term = factor(mut e, at, dim, depth)?
+            continue
+        }
+        if depth > 0 {
+            if !(next is .Some(t) && t.kind == .Character(')', .Other)) {
+                fail e.source_map.error(at, "missing closing parenthesis in expression")
+            }
+        } else if next is .Some(t) && meaning(e, t.kind) != .Primitive(.Relax) { unread(mut e, t) }
+        return sum
+    }
+}

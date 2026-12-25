@@ -1,0 +1,142 @@
+namespace latech.core.tex
+
+priv const MAX_WHATSIT_TOKENS: u64 = 262_144
+
+priv struct Replay {
+    tokens: Vec<TexToken>
+    pos: u64 = 0
+    stop: bool = false
+    frozen: bool = false
+    unread: bool = false
+}
+
+priv fn replay_floor<P>(e: TexEngine<P>) -> u64 {
+    if e.input.is_empty() { return 0 }
+    e.input[e.input.len() - 1].replay_depth
+}
+
+priv fn trim_replay<P>(mut e: TexEngine<P>) {
+    let floor = replay_floor(e)
+    while e.replay.len() > floor {
+        let n = e.replay.len() - 1
+        if e.replay[n].stop || e.replay[n].pos < e.replay[n].tokens.len() { break }
+        e.replay.truncate(n)
+    }
+}
+
+priv fn replay_tokens<P>(mut e: TexEngine<P>, move tokens: Vec<TexToken>, at: latech.core.source.Origin, frozen: bool, stop: bool) fails { latech.core.source.CompileError } {
+    if tokens.is_empty() && !stop { return }
+    trim_replay(mut e)
+    if e.replay.len() >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
+    e.replay.push(Replay { tokens, frozen, stop })
+}
+
+priv fn unread<P>(mut e: TexEngine<P>, token: TexToken) {
+    trim_replay(mut e)
+    e.replay.push(Replay { tokens: [token], unread: true, frozen: e.frozen })
+}
+
+priv fn charge<P>(mut e: TexEngine<P>, token: TexToken) fails { latech.core.source.CompileError } {
+    e.tokens += 1
+    if e.tokens > e.budget { fail e.source_map.error(token.origin, "TeX token budget exceeded") }
+}
+
+priv fn raw_required<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> TexToken fails { latech.core.source.CompileError } {
+    read_raw(mut e)? ?? fail e.source_map.error(at, "unexpected end of TeX input")
+}
+
+priv fn raw_nonspace<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> TexToken fails { latech.core.source.CompileError } {
+    loop {
+        let t = raw_required(mut e, at)?
+        if t.kind != .Space { return t }
+    }
+}
+
+priv fn next_nonspace<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) -> Option<TexToken> fails { latech.core.source.CompileError } {
+    while expanded(mut e)? is .Some(t) {
+        if t.kind != .Space { return .Some(t) }
+    }
+    .None
+}
+
+priv fn required<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> TexToken fails { latech.core.source.CompileError } {
+    next_nonspace(mut e)? ?? fail e.source_map.error(at, "unexpected end of TeX input")
+}
+
+priv fn optional_equals<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) fails { latech.core.source.CompileError } {
+    if next_nonspace(mut e)? is .Some(t) && t.kind != .Character('=', .Other) { unread(mut e, t) }
+}
+
+priv fn token_list(state: State, key: Slot) -> Vec<TexToken> {
+    for i in 0..state.groups.len() {
+        let n = state.groups.len() - 1 - i
+        if state.groups[n].saved.lists.get_view(key) is .Some(list) { return list.to_owned() }
+    }
+    state.base.lists.lookup(key) ?? []
+}
+
+priv fn set_list(mut state: State, key: Slot, move value: Vec<TexToken>, global: bool) {
+    if global || state.groups.is_empty() {
+        for g in mut state.groups { let _ = g.saved.lists.remove(key) }
+        state.base.lists.insert(key, value)
+    } else {
+        let n = state.groups.len() - 1
+        state.groups[n].saved.lists.insert(key, value)
+    }
+}
+
+priv fn collect_list<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, expand: bool) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+    let tokens: Vec<TexToken> = []
+    let depth: u64 = 0
+    loop {
+        let next = if expand { expanded(mut e)? } else { read_raw(mut e)? }
+        let .Some(t) = next else { fail e.source_map.error(at, "unclosed token list") }
+        match t.kind {
+            .Character(_, .BeginGroup) => depth += 1
+            .Character(_, .EndGroup) => {
+                if depth == 0 { return tokens }
+                depth -= 1
+            }
+            _ => ()
+        }
+        if tokens.len() >= MAX_WHATSIT_TOKENS { fail e.source_map.error(at, "token list budget exceeded") }
+        tokens.push(t)
+    }
+}
+
+priv fn group_tokens<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, expand: bool) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+    let t = required(mut e, at)?
+    if !(t.kind is .Character(_, .BeginGroup)) { fail e.source_map.error(t.origin, "expected a token list in braces") }
+    collect_list(mut e, at, expand)?
+}
+
+priv fn string_tokens(text: str, origin: latech.core.source.Origin) -> Vec<TexToken> {
+    let tokens: Vec<TexToken> = []
+    for ch in text.chars() {
+        let kind: TexTokenKind = if ch == ' ' { .Space } else { .Character(ch, .Other) }
+        tokens.push(TexToken { kind, origin })
+    }
+    tokens
+}
+
+priv fn token_text<P>(e: TexEngine<P>, tokens: [TexToken], delimit: bool) -> str {
+    let text = ""
+    for t in tokens {
+        match t.kind {
+            .Character(ch, _) | .Active(ch) => text.push_scalar(ch)
+            .Space => text.push(" ")
+            .Control(id) => {
+                let name = e.name(id)
+                let escape = number(e.state, .EscapeChar, 92)
+                if escape >= 0 && escape <= 255 { text.push_scalar(escape.to_u32()) }
+                text.push(name)
+                if delimit && (name.is_empty() || name.char_count() > 1 || category(e, std.text.scalar_at(name, 0)) == .Letter) {
+                    text.push(" ")
+                }
+            }
+            .MathCharacter(c) => text.push("\\mathchar$c")
+            .Font(id) => text.push("\\font$id")
+        }
+    }
+    text
+}

@@ -1,0 +1,46 @@
+namespace latech.core.tex
+
+priv const FRACTION_ONE: i64 = 1 << 28
+
+priv struct Random {
+    seed: i64 = 0
+    values: Vec<i64> = []
+    remaining: u64 = 0
+}
+
+priv fn refresh(mut rng: Random) {
+    for i in 0..55 {
+        rng.values[i] = (rng.values[i] + FRACTION_ONE - rng.values[(i + 31) % 55]) % FRACTION_ONE
+    }
+}
+
+priv fn reseed(mut rng: Random, seed: i64) {
+    rng.seed = if seed < 0 { -seed } else { seed }
+    rng.values = []
+    rng.remaining = 0
+}
+
+priv fn uniform(mut rng: Random, bound: i64) -> i64 {
+    if rng.values.is_empty() {
+        let a: i64 = 1
+        let b = rng.seed
+        while b >= FRACTION_ONE { b /= 2 }
+        rng.values = Vec.filled(55, 0)
+        for i in 0..55 {
+            rng.values[(i * 21) % 55] = a
+            let next = (b + FRACTION_ONE - a) % FRACTION_ONE
+            b = a
+            a = next
+        }
+        for _ in 0..3 { refresh(mut rng) }
+        rng.remaining = 54
+    }
+    if rng.remaining == 0 {
+        refresh(mut rng)
+        rng.remaining = 55
+    }
+    rng.remaining -= 1
+    let limit = if bound < 0 { -bound } else { bound }
+    let value = (rng.values[rng.remaining] * limit + FRACTION_ONE / 2) / FRACTION_ONE
+    if value == limit { 0 } else if bound < 0 { -value } else { value }
+}
