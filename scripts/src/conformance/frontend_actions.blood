@@ -1,0 +1,213 @@
+namespace latech.scripts.conformance
+
+priv const JOURNAL: str = "\\def\\Generated{second snapshot DiskProbe}\n"
+priv const SENTINEL: str = "Background analysis preserves this journal.\n"
+
+priv struct LspProject {
+    workspace: str
+    main: str
+    main_text: str
+    package: str
+    package_text: str
+    overlay: str
+    journal: str
+    protected: str
+    baseline: str
+    directory: str
+}
+
+priv fn open_lsp(mut child: std.sys.IoChild, uri: str, text: str) fails { Problem, std.sys.IoError } {
+    let params = "{\"textDocument\":{\"uri\":${std.json.encode(uri)},\"languageId\":\"latex\",\"version\":1,\"text\":${std.json.encode(text)}}}"
+    notify_lsp(mut child, "textDocument/didOpen", params)?
+}
+
+priv fn change_lsp(mut child: std.sys.IoChild, uri: str, text: str, version: u64) fails { Problem, std.sys.IoError } {
+    let params = "{\"textDocument\":{\"uri\":${std.json.encode(uri)},\"version\":$version},\"contentChanges\":[{\"text\":${std.json.encode(text)}}]}"
+    notify_lsp(mut child, "textDocument/didChange", params)?
+}
+
+priv fn compile_lsp(mut child: std.sys.IoChild, mut stream: LspStream, uri: str, output: str) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let params = "{\"command\":\"latech.compile\",\"arguments\":[{\"uri\":${std.json.encode(uri)},\"output\":${std.json.encode(output)}}]}"
+    request_lsp(mut child, mut stream, "workspace/executeCommand", params)?
+}
+
+priv fn check_sources(data: std.json.Value, uri: str) fails { Problem } {
+    let sources = required_field(data, "sources")?
+    if !sources.is_array() || (data.get("mainSource") ?? .Null).as_u64() != .Some(0) ||
+        str_field(sources.at(0) ?? .Null, "uri") != uri {
+        fail Problem { message: "compile response lost its main source identity" }
+    }
+    for i in 0..sources.len() {
+        if ((sources.at(i) ?? .Null).get("managed") ?? .Null).as_bool() != .Some(false) {
+            fail Problem { message: "ordinary LSP inputs were marked managed" }
+        }
+    }
+}
+
+priv fn check_preserved(project: LspProject, expected: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if read_text(project.journal, FRONTEND_LIMIT)? != expected || sha(project.protected)? != project.baseline {
+        fail Problem { message: "an existing PDF or generated journal was changed" }
+    }
+}
+
+priv fn lsp_action(mut child: std.sys.IoChild, mut stream: LspStream, p: LspProject, step: u64) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let main_uri = file_uri(p.main)
+    let package_uri = file_uri(p.package)
+    let w = std.json.Writer.new()
+    w.begin_object()
+    match step {
+        0 => {
+            let params = "{\"processId\":null,\"rootUri\":${std.json.encode(file_uri(p.workspace))},\"capabilities\":{}}"
+            let response = request_lsp(mut child, mut stream, "initialize", params)?
+            let capabilities = required_field(required_field(response, "result")?, "capabilities")?
+            let commands = required_field(required_field(capabilities, "executeCommandProvider")?, "commands")?
+            let advertised = for i in 0..commands.len() {
+                if (commands.at(i) ?? .Null).as_str() == .Some("latech.compile") { break true }
+            } else { false }
+            if !advertised { fail Problem { message: "compile command was not advertised" } }
+            notify_lsp(mut child, "initialized", "{}")?
+            open_lsp(mut child, main_uri, p.main_text)?
+            let _ = await_diagnostic(mut child, mut stream, DiagnosticFilter {
+                uri: main_uri.clone(), version: .Some(1), background: true, message: "Frontend background reached compiler"
+            })?
+            check_preserved(p, SENTINEL)?
+            w.field_u64("pid", child.pid().to_u64())
+            w.field_str("mainUri", main_uri)
+            w.field_bool("backgroundJournalPreserved", true)
+        },
+        1 => {
+            open_lsp(mut child, package_uri, p.overlay)?
+            let _ = await_diagnostic(mut child, mut stream, DiagnosticFilter { message: "Unsaved package reached compiler" })?
+            check_preserved(p, SENTINEL)?
+            let output = std.path.join(p.workspace, "overlay.pdf")
+            let reply = compile_lsp(mut child, mut stream, main_uri, output)?
+            let data = required_field(reply, "result")?
+            check_sources(data, main_uri)?
+            let journal = read_text(p.journal, FRONTEND_LIMIT)?
+            let generated = required_field(data, "generatedFiles")?.at(0) ?? .Null
+            if journal != JOURNAL.replace("DiskProbe", "OverlayProbe") || str_field(generated, "text") != journal {
+                fail Problem { message: "compile response and journal must contain the unsaved dependency" }
+            }
+            let digest = sha(output)?
+            if digest == p.baseline || read_text(p.package, FRONTEND_LIMIT)? != p.package_text {
+                fail Problem { message: "overlay failed to change PDF or modified the disk dependency" }
+            }
+            std.sys.Fs.write_atomic(std.path.join(p.directory, "lsp-overlay-result.json"), std.json.encode(data))?
+            w.field_str("pdfSha256", digest)
+            w.field_str("journal", journal)
+            w.field_bool("diskDependencyPreserved", true)
+        },
+        2 => {
+            let before = read_text(p.journal, FRONTEND_LIMIT)?
+            let failure = p.main_text.replace("\\begin{document}", "\\errmessage{Frontend intentional failure}\n\\begin{document}")
+            change_lsp(mut child, main_uri, failure, 2)?
+            let _ = await_diagnostic(mut child, mut stream, DiagnosticFilter {
+                uri: main_uri.clone(), version: .Some(2), message: "Frontend intentional failure", code: "C0001"
+            })?
+            check_preserved(p, before)?
+            let response = compile_lsp(mut child, mut stream, main_uri, p.protected)?
+            let error = required_field(response, "error")?
+            if !str_field(error, "message").contains("Frontend intentional failure") { fail Problem { message: "explicit failure lost compiler diagnostic" } }
+            check_preserved(p, before)?
+            change_lsp(mut child, main_uri, p.main_text, 3)?
+            let collision = compile_lsp(mut child, mut stream, main_uri, p.main)?
+            let rejected = required_field(collision, "error")?
+            if read_text(p.main, FRONTEND_LIMIT)? != p.main_text { fail Problem { message: "compile overwrote its main input" } }
+            check_preserved(p, before)?
+            w.field("compileError", error)
+            w.field("collisionError", rejected)
+            w.field_bool("pdfAndJournalPreserved", true)
+        },
+        3 => {
+            let before = read_text(p.journal, FRONTEND_LIMIT)?
+            let prefix = "\\message{😀}"
+            let line = "$prefix\\errmessage{Utf16 dependency failure}"
+            let broken = p.overlay.replace("\\endinput", "$line\n\\endinput")
+            let at = broken.find(line) catch { NotFound {} => fail Problem { message: "probe fixture has no endinput" } }
+            let row = broken[0..at].clone().split("\n").len() - 1
+            let column = std.utf16.utf8_to_utf16(prefix).len()
+            change_lsp(mut child, package_uri, broken, 2)?
+            let found = await_diagnostic(mut child, mut stream, DiagnosticFilter {
+                uri: main_uri.clone(), message: "Utf16 dependency failure", code: "C0001"
+            })?
+            let related = required_field(found, "relatedInformation")?
+            let location = for i in 0..related.len() {
+                let item = (related.at(i) ?? .Null).get("location") ?? .Null
+                if str_field(item, "uri") == package_uri { break item }
+            } else { fail Problem { message: "included-source error lacks a physical dependency location" } }
+            let expected = frontend_json("{\"line\":$row,\"character\":$column}")?
+            let start = required_field(required_field(location, "range")?, "start")?
+            if (start.get("line") ?? .Null).as_u64() != .Some(row) || (start.get("character") ?? .Null).as_u64() != .Some(column) {
+                fail Problem { message: "dependency location uses wrong UTF-16 position" }
+            }
+            check_preserved(p, before)?
+            w.field("rootRange", required_field(found, "range")?)
+            w.field("dependencyLocation", location)
+            w.field("expectedUtf16Start", expected)
+        },
+        4 => {
+            let path = std.path.join(p.workspace, "catalog.tex")
+            let uri = file_uri(path)
+            let text = read_text(path, FRONTEND_LIMIT)?
+            open_lsp(mut child, uri, text)?
+            let second = text.lines().get_cloned(1) ?? ""
+            let start = second.find("\\special") catch { NotFound {} => fail Problem { message: "missing special in fixture" } }
+            let common = "{\"textDocument\":{\"uri\":${std.json.encode(uri)}},\"position\":{\"line\":1,\"character\":"
+            let completion = request_lsp(mut child, mut stream, "textDocument/completion", "$common${start + 8}}}")?
+            let items = required_field(completion, "result")?
+            if items.is_object() { items = required_field(items, "items")? }
+            let present = for i in 0..items.len() {
+                if str_field(items.at(i) ?? .Null, "label") == "\\special" { break true }
+            } else { false }
+            if !present { fail Problem { message: "special completion is missing" } }
+            let hover = request_lsp(mut child, mut stream, "textDocument/hover", "$common${start + 2}}}")?
+            let contents = required_field(required_field(hover, "result")?, "contents")?
+            let value = contents.as_str() ?? str_field(contents, "value")
+            for fragment in ["Source execution", "Source PDF rejects specials by default", "bounded dvips backend", "authorized header resources", "Unknown executed operations fail"] {
+                if !value.contains(fragment) { fail Problem { message: "special hover lacks $fragment" } }
+            }
+            let changed = text.replace("\\begin{document}", "\\special{unsupported-backend}\n\\begin{document}")
+            change_lsp(mut child, uri, changed, 2)?
+            let diagnostic = await_diagnostic(mut child, mut stream, DiagnosticFilter { uri, version: .Some(2), code: "C0001", message: "special" })?
+            w.field_str("completion", "\\special")
+            w.field_str("hover", value)
+            w.field_str("actualCompilerBoundary", str_field(diagnostic, "message"))
+        },
+        5 => {
+            notify_lsp(mut child, "textDocument/didClose", "{\"textDocument\":{\"uri\":${std.json.encode(package_uri)}}}")?
+            change_lsp(mut child, main_uri, p.main_text, 4)?
+            let output = std.path.join(p.workspace, "restored.pdf")
+            let result = compile_lsp(mut child, mut stream, main_uri, output)?
+            let data = required_field(result, "result")?
+            check_sources(data, main_uri)?
+            if sha(output)? != p.baseline || read_text(p.journal, FRONTEND_LIMIT)? != JOURNAL {
+                fail Problem { message: "closing dependency overlay did not restore disk PDF and journal" }
+            }
+            if read_text(p.package, FRONTEND_LIMIT)? != p.package_text || read_text(p.main, FRONTEND_LIMIT)? != p.main_text {
+                fail Problem { message: "editor verification changed disk sources" }
+            }
+            let origin = required_field(required_field(data, "generatedFiles")?.at(0) ?? .Null, "origin")?
+            if str_field(origin, "uri") != main_uri { fail Problem { message: "invalid generated-file origin" } }
+            std.sys.Fs.write_atomic(std.path.join(p.directory, "lsp-restored-result.json"), std.json.encode(data))?
+            w.field_str("sha256", p.baseline)
+            w.field_str("journal", JOURNAL)
+            w.field("generatedOrigin", origin)
+        },
+        _ => {
+            let response = request_lsp(mut child, mut stream, "shutdown", "null")?
+            if !required_field(response, "result")?.is_null() { fail Problem { message: "unexpected shutdown response" } }
+            notify_lsp(mut child, "exit", "null")?
+            child.close_stdin()
+            if !(child.wait_within(stream.timeout)? is .Some(.Code(0))) || std.sys.Fs.stat(stream.stderr)?.len != 0 {
+                fail Problem { message: "LSP failed to shut down cleanly" }
+            }
+            w.field_u64("pid", child.pid().to_u64())
+            w.field_u64("exit", 0)
+            w.field_bool("stopped", true)
+        }
+    }
+    w.end_object()
+    frontend_json(w.finish())?
+}

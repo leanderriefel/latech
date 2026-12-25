@@ -1,0 +1,47 @@
+namespace latech.scripts.conformance
+
+test "LSP frame parser waits for all UTF-8 bytes and preserves subsequent frames" {
+    let stream = LspStream { stderr: "", timeout: 1 }
+    let raw = lsp_frame("textDocument/didOpen", "{\"text\":\"😀\"}", .Some(1))?
+    stream.buffer.push_bytes(raw[0..raw.len()-1])
+    assert take_frame(mut stream)?.is_none()
+    stream.buffer.push_bytes("}content-length: 2\n\n{}")
+    let message = take_frame(mut stream)? ?? .Null
+    assert str_field(message, "method") == "textDocument/didOpen"
+    assert str_field(required_field(message, "params")?, "text") == "😀"
+    assert take_frame(mut stream)?.is_some() && stream.messages.len() == 2
+    assert stream.buffer.len() == 0
+}
+
+test "LSP frame parser rejects malformed, duplicate and oversized lengths" {
+    for frame in ["X: 2\n\n{}", "Content-Length: -1\n\n", "Content-Length: 16777217\n\n",
+        "Content-Length: 2\nContent-Length: 2\n\n{}", "Content-Length: 2\n\n[]", "no colon\n\n{}"] {
+        let stream = LspStream { stderr: "", timeout: 1 }
+        stream.buffer.push_bytes(frame)
+        assert (try take_frame(mut stream)).is_err()
+    }
+    let stream = LspStream { stderr: "", timeout: 1, total: FRONTEND_LIMIT - 1 }
+    stream.buffer.push_bytes("Content-Length: 2\r\n\r\n{}")
+    assert (try take_frame(mut stream)).is_err()
+}
+
+test "LSP diagnostics require the requested document, version and compiler source" {
+    let msg = frontend_json(r#"{"method":"textDocument/publishDiagnostics","params":{"uri":"file:///x","version":2,"diagnostics":[{"message":"Frontend background reached compiler","source":"latech compiler","severity":2}]}}"#)?
+    let filter = DiagnosticFilter { uri: "file:///x", version: .Some(2), message: "Frontend background reached compiler", background: true }
+    assert find_diagnostic(msg, filter)?.is_some()
+    filter.version = .Some(1)
+    assert find_diagnostic(msg, filter)?.is_none()
+    filter.version = .None
+    filter.uri = "file:///y"
+    assert find_diagnostic(msg, filter)?.is_none()
+    assert file_uri("/a b/é#x.tex") == "file:///a%20b/%C3%A9%23x.tex"
+}
+
+test "frontend rejects repeated WASM success identities and contradictory process results" {
+    let report = FrontendReport { scope: "wasm", run_id: "fixture", expected_cases: 5 }
+    let item = FrontendCase { id: "wasm-pdf-and-journal-parity", status: "PASS" }
+    let wasm = WasmChecks { cases: [item.clone(), item], passed: true }
+    assert (try check_wasm_cases(wasm, 1, mut report)).is_err()
+    assert (try check_wasm_cases(wasm, 0, mut report)).is_err()
+    assert !report.complete && !report.passed
+}

@@ -1,0 +1,149 @@
+namespace latech.scripts.conformance
+
+priv const FRONTEND_LIMIT: u64 = 16777216
+
+priv fn file_uri(path: str) -> str {
+    let source = if std.os.target() is .Windows { path.replace("\\", "/") } else { path.clone() }
+    let out = if source.starts_with("/") { "file://" } else { "file:///" }
+    for i in 0..source.len() {
+        let c = source.byte(i)
+        if std.text.is_ascii_alnum(c) || c == '/' || c == '-' || c == '_' || c == '.' || c == '~' ||
+            (std.os.target() is .Windows && i == 1 && c == ':') { out.push(source[i..i+1]) }
+        else { out.push("%${std.text.fmt_hex_u64(c.to_u64(), 2).upper()}") }
+    }
+    out
+}
+
+priv struct LspStream {
+    buffer: std.bytes.Bytes = std.bytes.Bytes.new()
+    messages: Vec<std.json.Value> = []
+    total: u64 = 0
+    sequence: u64 = 0
+    stderr: str
+    timeout: u64
+}
+
+priv fn frontend_json(text: str) -> std.json.Value fails { Problem } {
+    std.json.Value.parse(text) catch { std.json.Bad { .. } => fail Problem { message: "invalid frontend JSON" } }
+}
+
+priv fn take_frame(mut stream: LspStream) -> Option<std.json.Value> fails { Problem } {
+    let bytes = stream.buffer.view_of()
+    let pos: u64 = 0
+    let size: Option<u64> = .None
+    let complete = for _ in 0..32 {
+        let end = bytes.find(pos, bytes.len(), "\n")
+        if end - pos > 8192 { fail Problem { message: "oversized LSP header" } }
+        if end == bytes.len() { return .None }
+        let line = bytes[pos..end].trim_ascii()
+        pos = end + 1
+        if line.is_empty() { break true }
+        if !line.is_ascii() { fail Problem { message: "non-ASCII LSP header" } }
+        let text = std.text.from_utf8_slice(line) ?? ""
+        let .Ok(pair) = try text.split_once(":") else { fail Problem { message: "invalid LSP header" } }
+        if pair.before.lower() == "content-length" {
+            if size.is_some() || !digits(pair.after.trim()) { fail Problem { message: "invalid LSP frame length" } }
+            size = .Some(std.num.parse_u64(pair.after.trim()) ?? std.u64.MAX)
+        }
+    } else { false }
+    if !complete { fail Problem { message: "too many LSP headers" } }
+    let .Some(length) = size else { fail Problem { message: "missing LSP Content-Length" } }
+    if length > FRONTEND_LIMIT - stream.total || stream.messages.len() >= 2000 { fail Problem { message: "LSP output limit exceeded" } }
+    if bytes.len() - pos < length { return .None }
+    let payload = std.text.from_utf8_slice(bytes[pos..pos + length]) catch { std.Malformed {} => fail Problem { message: "invalid LSP UTF-8" } }
+    let message = frontend_json(payload)?
+    if !message.is_object() { fail Problem { message: "LSP message must be an object" } }
+    stream.buffer.consume(pos + length)
+    stream.total += length
+    stream.messages.push(message.clone())
+    .Some(message)
+}
+
+priv fn receive_frame(mut child: std.sys.IoChild, mut stream: LspStream, started: u64) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    loop {
+        if std.sys.Fs.stat(stream.stderr)?.len > FRONTEND_LIMIT { fail Problem { message: "LSP stderr output limit exceeded" } }
+        let elapsed = std.sys.Clock.now() - started
+        if elapsed >= stream.timeout { fail Problem { message: "LSP request or notification deadline expired" } }
+        if take_frame(mut stream)? is .Some(message) { return message }
+        let wait = std.num.min(stream.timeout - elapsed, 250000000)
+        let n = child.read_stdout_within(mut stream.buffer, wait) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue,
+            _ => ?
+        }
+        if n == 0 { fail Problem { message: "unexpected LSP EOF" } }
+    }
+}
+
+priv fn lsp_frame(method: str, params: str, id: Option<u64>) -> str fails { Problem } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field_str("method", method)
+    w.field_opt("id", id)
+    w.field_raw("params", params) catch { std.json.Bad { .. } => fail Problem { message: "invalid LSP parameters" } }
+    w.end_object()
+    let body = w.finish()
+    if body.len() > FRONTEND_LIMIT { fail Problem { message: "LSP request exceeds output limit" } }
+    "Content-Length: ${body.len()}\r\n\r\n$body"
+}
+
+priv fn notify_lsp(mut child: std.sys.IoChild, method: str, params: str) fails { Problem, std.sys.IoError } {
+    child.write_all(lsp_frame(method, params, .None)?)?
+}
+
+priv fn request_lsp(mut child: std.sys.IoChild, mut stream: LspStream, method: str, params: str) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    stream.sequence += 1
+    let started = std.sys.Clock.now()
+    child.write_all(lsp_frame(method, params, .Some(stream.sequence))?)?
+    loop {
+        let msg = receive_frame(mut child, mut stream, started)?
+        if (msg.get("id") ?? .Null).as_u64() == .Some(stream.sequence) { return msg }
+    }
+}
+
+priv fn str_field(value: std.json.Value, field: str) -> str {
+    (value.get(field) ?? .Null).as_str() ?? ""
+}
+
+priv fn required_field(value: std.json.Value, field: str) -> std.json.Value fails { Problem } {
+    value.get(field) catch { NotFound {} => fail Problem { message: "missing $field in frontend response" } }
+}
+
+priv struct DiagnosticFilter {
+    uri: str = ""
+    version: Option<u64> = .None
+    message: str
+    code: str = ""
+    background: bool = false
+}
+
+priv fn find_diagnostic(msg: std.json.Value, filter: DiagnosticFilter) -> Option<std.json.Value> fails { Problem } {
+    if str_field(msg, "method") != "textDocument/publishDiagnostics" { return .None }
+    let params = required_field(msg, "params")?
+    if !filter.uri.is_empty() && str_field(params, "uri") != filter.uri { return .None }
+    if filter.version.is_some() && (params.get("version") ?? .Null).as_u64() != filter.version { return .None }
+    let items = required_field(params, "diagnostics")?
+    if !items.is_array() { fail Problem { message: "invalid LSP diagnostics" } }
+    let found: Option<std.json.Value> = .None
+    for i in 0..items.len() {
+        let item = items.at(i) ?? .Null
+        if filter.background {
+            if (item.get("severity") ?? .Null).as_u64() == .Some(1) { fail Problem { message: "valid main document has error diagnostics" } }
+            if str_field(item, "source") != "latech compiler" { continue }
+        }
+        if !filter.code.is_empty() && str_field(item, "code") != filter.code { continue }
+        if str_field(item, "message").lower().contains(filter.message.lower()) { found = .Some(item) }
+    }
+    found
+}
+
+priv fn await_diagnostic(mut child: std.sys.IoChild, mut stream: LspStream, filter: DiagnosticFilter) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let started = std.sys.Clock.now()
+    loop {
+        let msg = receive_frame(mut child, mut stream, started)?
+        if find_diagnostic(msg, filter)? is .Some(found) { return found }
+    }
+}

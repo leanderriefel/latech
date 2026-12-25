@@ -1,0 +1,244 @@
+namespace latech.scripts.conformance
+
+@derive(cli.Command)
+priv struct CheckFrontends {
+    @cli.Command(default: "both")
+    only: str
+    @cli.Command(long: "cli")
+    compiler: Option<str>
+    lsp: Option<str>
+    @cli.Command(default: "packages/latech-math/latech_wasm.wasm")
+    wasm: str
+    @cli.Command(default: "packages/latech-math/dist/index.js")
+    bridge: str
+    node: Option<str>
+    @cli.Command(default: "20")
+    timeout: str
+    run_id: Option<str>
+}
+
+@derive(std.Json)
+priv struct FrontendCase {
+    id: str
+    status: str
+    reason: Option<str> = .None
+    observations: Option<std.json.Value> = .None
+}
+
+@derive(std.Json)
+priv struct NativeBaseline { sha256: str, bytes: u64, journal: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct FrontendReport {
+    version: u64 = 1
+    complete: bool = false
+    scope: str
+    run_id: str
+    expected_cases: u64
+    cases: Vec<FrontendCase> = []
+    processes: Vec<ProcessLog> = []
+    native_baseline: Option<NativeBaseline> = .None
+    wasm_report_passed: Option<bool> = .None
+    passed: bool = false
+}
+
+priv struct FrontendContext { root: str, fixtures: str, directory: str, timeout: f64 }
+
+priv fn frontend_job(ctx: FrontendContext, argv: Vec<str>, cwd: str, label: str, mut report: FrontendReport) -> i64
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env } fails { Problem, std.sys.IoError } {
+    let stem = std.path.join(ctx.directory, label)
+    let stdout_path = "$stem.stdout.log"
+    let stderr_path = "$stem.stderr.log"
+    let started_utc = std.time.format_rfc3339(std.sys.Clock.wall())
+    let run = run_logged(argv, cwd, .Some(native_env(cwd)), ctx.timeout, stdout_path, stderr_path, FRONTEND_LIMIT)?
+    let log = ProcessLog {
+        argv: argv.clone(), cwd: cwd.clone(), started_utc, stdout_path, stderr_path,
+        pid: run.pid, exit: run.exit, timed_out: run.timed_out, log_limit: run.log_limit, wall_ms: run.elapsed_ms
+    }
+    std.sys.Fs.write_atomic("$stem.process.json", std.json.encode(log))?
+    report.processes.push(log)
+    if run.timed_out || run.log_limit { fail Problem { message: "$label exceeded its resource bound" } }
+    run.exit
+}
+
+priv fn lsp_session(ctx: FrontendContext, executable: str, native: str, mut report: FrontendReport)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
+    let workspace = std.path.join(ctx.directory, "lsp-project")
+    copy_tree(ctx.fixtures, workspace, [], 0)?
+    let main_file = std.path.join(workspace, "main.tex")
+    let package = std.path.join(workspace, "probe.sty")
+    let journal = std.path.join(workspace, "generated.tex")
+    let protected = std.path.join(workspace, "protected.pdf")
+    let package_text = read_text(package, FRONTEND_LIMIT)?
+    let overlay = package_text.replace("DiskProbe", "OverlayProbe").replace("\\endinput", "\\PackageWarning{probe}{Unsaved package reached compiler}\n\\endinput")
+    let main_text = read_text(main_file, FRONTEND_LIMIT)?
+    let project = LspProject {
+        workspace: workspace.clone(), main: main_file, package, main_text, package_text, overlay,
+        journal: journal.clone(), protected: protected.clone(), baseline: sha(native)?, directory: ctx.directory.clone()
+    }
+    std.sys.Fs.write_atomic(journal, SENTINEL)?
+    let _ = std.sys.Fs.copy_file(native, protected)?
+    let timeout = std.num.max(1, (ctx.timeout * 1000000000.0).to_u64())
+    let command = std.sys.command(executable)
+    command.cwd = workspace.clone()
+    command.env = .Some(native_env(workspace))
+    command.timeout_ns = std.num.min(timeout, std.u64.MAX / 32) * 32
+    let stderr = std.path.join(ctx.directory, "lsp.stderr.log")
+    let out = std.path.join(ctx.directory, "lsp.messages.json")
+    let stream = LspStream { timeout, stderr: stderr.clone() }
+    let started_utc = std.time.format_rfc3339(std.sys.Clock.wall())
+    let start = std.sys.Clock.now()
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .File { path: stderr.clone() }, own_group: true, reset_sigpipe: true
+    })?
+    let pid = child.pid()
+    let names = [
+        "lsp-initialize-and-background-readonly", "lsp-unsaved-dependency-execution", "lsp-failure-and-collision-preservation",
+        "lsp-included-source-utf16-diagnostics", "lsp-special-completion-hover-and-boundary", "lsp-close-overlay-restores-disk", "lsp-clean-shutdown"
+    ]
+    let stopped = false
+    let timed_out = false
+    let limit = false
+    for step in 0..names.len() {
+        let item = FrontendCase { id: names[step].clone(), status: "FAIL" }
+        if stopped { item.reason = .Some("LSP session stopped after transport failure") }
+        else {
+            try {
+                item.observations = .Some(lsp_action(mut child, mut stream, project, step)?)
+                item.status = "PASS"
+            } catch {
+                Problem { message } => {
+                    item.reason = .Some(message.clone())
+                    timed_out = message.contains("deadline")
+                    limit = message.contains("limit exceeded")
+                    stopped = timed_out || limit || message.contains("LSP EOF") || message.contains("LSP header")
+                },
+                std.sys.IoError { path, kind } => {
+                    timed_out = kind is .TimedOut
+                    item.reason = .Some("$path: $kind")
+                    stopped = true
+                }
+            }
+        }
+        report.cases.push(item)
+    }
+    let exit: i64 = match child.try_wait() ?? .None {
+        .Some(.Code(n)) => n.to_i64(),
+        .Some(.Signal(n)) => -n.to_i64(),
+        _ => -1
+    }
+    child.abort()
+    let log = ProcessLog {
+        argv: [executable.clone()], cwd: workspace, started_utc, stdout_path: out.clone(), stderr_path: stderr, pid, exit,
+        timed_out, log_limit: limit, wall_ms: (std.sys.Clock.now() - start) / 1000000
+    }
+    std.sys.Fs.write_atomic(out, std.json.encode(stream.messages))?
+    std.sys.Fs.write_atomic(std.path.join(ctx.directory, "lsp.process.json"), std.json.encode(log))?
+    report.processes.push(log)
+}
+
+@derive(std.Json)
+priv struct WasmChecks { cases: Vec<FrontendCase>, passed: bool }
+
+priv fn check_wasm_cases(wasm: WasmChecks, exit: i64, mut report: FrontendReport) fails { Problem } {
+    if exit != 0 && wasm.passed { fail Problem { message: "Node returned failure despite a passing WASM report" } }
+    let missing: Set<str> = []
+    for name in ["wasm-pdf-and-journal-parity", "wasm-physical-origins-and-snapshots", "wasm-errors-and-buffer-ownership",
+        "wasm-native-special-boundary", "wasm-math-and-raw-editor-analysis"] { let _ = missing.insert(name.clone()) }
+    for item in wasm.cases {
+        if !missing.remove(item.id) && item.status == "PASS" { fail Problem { message: "unexpected or repeated WASM check: ${item.id}" } }
+        report.cases.push(item.clone())
+    }
+    report.wasm_report_passed = .Some(wasm.passed && missing.is_empty())
+}
+
+priv fn frontend_checks(args: CheckFrontends, ctx: FrontendContext, mut report: FrontendReport)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let binary = std.path.resolve(args.compiler ?? "target/debug/latech${std.os.EXE_SUFFIX}")?
+    let server = std.path.resolve(args.lsp ?? "target/debug/latech-lsp${std.os.EXE_SUFFIX}")?
+    if !std.sys.Fs.exists(binary)? || !(std.sys.Fs.stat(binary)?.kind is .File) { fail Problem { message: "missing native compiler: $binary" } }
+    if args.only != "wasm" && (!std.sys.Fs.exists(server)? || !(std.sys.Fs.stat(server)?.kind is .File)) {
+        fail Problem { message: "missing language server: $server" }
+    }
+    let node = ""
+    if args.only != "lsp" {
+        node = local_tool(args.node, "node")? ?? ""
+        if node.is_empty() { fail Problem { message: "Node is unavailable, provide --node <executable>" } }
+        if !std.sys.Fs.exists(args.wasm)? || !std.sys.Fs.exists(args.bridge)? {
+            fail Problem { message: "WASM or TypeScript bridge is unavailable, provide --wasm and --bridge" }
+        }
+    }
+    let workspace = std.path.join(ctx.directory, "native-project")
+    copy_tree(ctx.fixtures, workspace, [], 0)?
+    let native = std.path.join(workspace, "native.pdf")
+    let argv: Vec<str> = [binary, "compile", std.path.join(workspace, "main.tex"), "-o", native.clone()]
+    if frontend_job(ctx, argv, workspace, "native-baseline", mut report)? != 0 || !std.sys.Fs.exists(native)? {
+        fail Problem { message: "native baseline compile failed, inspect native-baseline.stderr.log" }
+    }
+    let journal = read_text(std.path.join(workspace, "generated.tex"), FRONTEND_LIMIT)?
+    if journal != JOURNAL { fail Problem { message: "native baseline did not publish the expected final journal" } }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(native, 134217728)?
+    let errors: Vec<str> = []
+    let digest = inspect_output(bytes, mut errors)
+    if !errors.is_empty() { fail Problem { message: "invalid native baseline PDF" } }
+    report.native_baseline = .Some(NativeBaseline { sha256: digest, bytes: bytes.len(), journal })
+    if args.only != "lsp" {
+        let artifacts = std.path.join(ctx.directory, "wasm")
+        std.sys.Fs.create_dir(artifacts)?
+        let argv_node: Vec<str> = [node, std.path.join(ctx.root, "conformance/check-wasm.mjs"), std.path.resolve(args.wasm)?,
+            std.path.resolve(args.bridge)?, ctx.fixtures.clone(), native.clone(), artifacts.clone()]
+        let exit = frontend_job(ctx, argv_node, ctx.root, "node-wasm", mut report)?
+        let json = read_text(std.path.join(artifacts, "report.json"), FRONTEND_LIMIT)?
+        let wasm = std.json.decode<WasmChecks>(json) catch { std.json.Bad { .. } => fail Problem { message: "invalid WASM report" } }
+        check_wasm_cases(wasm, exit, mut report)?
+    }
+    if args.only != "wasm" { lsp_session(ctx, server, native, mut report)? }
+    report.complete = true
+}
+
+pub fn frontend_main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = cli.parse<CheckFrontends>(std.os.args()) catch { usage => return cli.report(usage) }
+    let timeout = std.num.parse_f64(args.timeout) ?? 0.0
+    let id = args.run_id.clone() ?? "${std.sys.Clock.wall().ns}-${std.sys.Process.pid()}"
+    if !valid_timeout(timeout) || !safe_id(id) { std.sys.Stdio.eprintln("invalid timeout or run id"); return 2 }
+    let expected: u64 = match args.only {
+        "wasm" => 5, "lsp" => 7, "both" => 12,
+        _ => { std.sys.Stdio.eprintln("--only must be both, wasm or lsp"); return 2 }
+    }
+    let root = std.path.resolve(".")?
+    let parent = std.path.join(root, "target/conformance/frontend")
+    std.sys.Fs.make_dir_all(parent)?
+    let directory = std.path.join(parent, id)
+    std.sys.Fs.create_dir(directory)?
+    let fixtures = std.path.join(root, "conformance/fixtures/editor")
+    let ctx = FrontendContext { root, fixtures, directory: directory.clone(), timeout }
+    let report = FrontendReport { scope: args.only.clone(), run_id: id, expected_cases: expected }
+    let reason: Option<str> = try {
+        frontend_checks(args, ctx, mut report)?
+        .None
+    } catch {
+        Problem { message } => .Some(message.clone()),
+        std.sys.IoError { path, kind } => .Some("$path: $kind")
+    }
+    if reason is .Some(message) {
+        report.cases.push(FrontendCase { id: "frontend-availability-or-setup", status: "ERROR", reason: .Some(message.clone()) })
+        std.sys.Stdio.eprintln(message)
+    }
+    let passed: u64 = 0
+    for item in report.cases {
+        if item.status == "PASS" { passed += 1 }
+        std.sys.Stdio.write_out("${item.status} ${item.id}\n")?
+    }
+    report.passed = report.complete && report.cases.len() == expected && passed == expected &&
+        (report.wasm_report_passed ?? args.only == "lsp")
+    std.sys.Fs.write_atomic(std.path.join(directory, "report.json"), std.json.encode(report))?
+    std.sys.Stdio.write_out("$passed/${report.cases.len()} frontend contracts passed, artifacts: $directory\n")?
+    if report.passed { 0 } else { 1 }
+}
+
+namespace latech.scripts.check_frontends
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
+    latech.scripts.conformance.frontend_main()?
+}
