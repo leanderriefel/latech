@@ -59,3 +59,33 @@ test "open limit counts distinct buffers and closes release their slot" {
     let _ = docs.open(open_item("file:///refs.BIB", "unmatched {")?)?
     assert docs.get("file:///refs.BIB") is .Some(doc) && doc.bibliography && doc.syntax.diagnostics.is_empty()
 }
+
+priv fn quick_fixes(text: str, line: u32) -> latech.json.Value {
+    let doc = Document.new(text.clone(), 42)
+    let selected = pos(line, 0)
+    code_actions(doc, "file:///test.tex", Range { start: selected, end: selected }, latech.core.lint.LintPolicy.new())
+}
+
+test "syntax quick fixes return UTF16 edits scoped to the requested line" {
+    let actions = quick_fixes("😀}\r\n{", 0)
+    assert actions.as_array() is .Some(items) && items.len() == 1
+    let row = actions.get_index(0) ?? fail NotFound {}
+    assert string(row, "title") is .Some(title) && title == "Remove unmatched closing brace"
+    let edit = row.get("edit") ?? fail NotFound {}
+    let changes = edit.get("changes") ?? fail NotFound {}
+    let edits = changes.get("file:///test.tex") ?? fail NotFound {}
+    let change = edits.get_index(0) ?? fail NotFound {}
+    assert change.get("range") is .Some(r) && Range.decode(r) == .Some(Range { start: pos(0,2), end: pos(0,3) })
+    let open = quick_fixes("😀}\r\n{", 1)
+    assert open.get_index(0) is .Some(item) && string(item, "title") is .Some(t) && t.contains("Add closing brace")
+    let env = quick_fixes(r"\begin{quote}", 0)
+    assert env.get_index(0) is .Some(item) && string(item, "title") is .Some(t) && t.contains(r"\end{quote}")
+}
+
+test "moving a package preserves its line ending and never crosses another declaration" {
+    let lines = "\\documentclass{article}\r\n\\begin{document}\r\n\\usepackage[demo]{graphicx}\r\n\\end{document}"
+    let fixes = quick_fixes(lines, 2)
+    assert fixes.get_index(0) is .Some(item) && string(item, "title") is .Some(t) && t == "Move graphicx to the preamble"
+    let conflict = "\\usepackage{xcolor}\n$lines"
+    assert quick_fixes(conflict, 3).as_array() is .Some(rows) && rows.is_empty()
+}

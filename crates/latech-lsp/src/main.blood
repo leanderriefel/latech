@@ -237,6 +237,7 @@ priv fn capabilities() -> latech.json.Value {
         ("documentLinkProvider", object([("resolveProvider", .Bool(false))])),
         ("selectionRangeProvider", .Bool(true)),
         ("foldingRangeProvider", .Bool(true)),
+        ("codeActionProvider", .Bool(true)),
         ("executeCommandProvider", object([("commands", .Array([.String("latech.compile")]))])),
         ("experimental", object([("sourceDiagnostics", object([("maxProfiles", number(1)),
             ("completionNotification", .String("latech/sourceDiagnosticsComplete"))]))])),
@@ -347,7 +348,7 @@ priv fn notification(out: latech.lsp.wire.Outbound, worker: Worker, searches: Wo
     }
 }
 
-priv fn request(out: latech.lsp.wire.Outbound, worker: Worker, searches: Worker, commands: Worker, settings: SourceSettings, folders: Folders, docs: Documents, project: Project, req: latech.lsp.wire.Request) needs { std.sys.Fs } fails { ServerError } {
+priv fn request(out: latech.lsp.wire.Outbound, worker: Worker, searches: Worker, commands: Worker, settings: SourceSettings, folders: Folders, policy: latech.core.lint.LintPolicy, docs: Documents, project: Project, req: latech.lsp.wire.Request) needs { std.sys.Fs } fails { ServerError } {
     if req.method == "workspace/symbol" {
         if workspace_submit(searches, folders, docs, project, req) is .Some(response) { respond(out, move response)? }
         return
@@ -371,6 +372,12 @@ priv fn request(out: latech.lsp.wire.Outbound, worker: Worker, searches: Worker,
     }
     let .Some(doc) = project.document(docs, key) else {
         respond(out, latech.lsp.wire.Response.new_ok(req.id.clone(), .Null))?
+        return
+    }
+    if req.method == "textDocument/codeAction" {
+        if req.params.get("range") is .Some(value) && Range.decode(value) is .Some(range) {
+            respond(out, latech.lsp.wire.Response.new_ok(req.id.clone(), code_actions(doc, key, range, policy)))?
+        } else { respond(out, error_response(req.id, .InvalidParams, "invalid request parameters"))? }
         return
     }
     if move query is .Some(q) {
@@ -452,7 +459,7 @@ priv fn session(connection: latech.lsp.wire.Connection, worker: Worker, searches
             .Exit { .. } => fail .Lifecycle(.EarlyExit),
             .Ignore => (),
             .Dispatch => match message {
-                .Request(req) => request(out, worker, searches, commands, settings, folders, docs, project, req)?,
+                .Request(req) => request(out, worker, searches, commands, settings, folders, policy, docs, project, req)?,
                 .Notification(n) => notification(out, worker, searches, commands, compiler, mut settings, mut folders, mut docs, mut project, mut policy, n)?,
                 .Response(_) => (),
             },
@@ -891,3 +898,125 @@ priv const BUILTINS: [(str, str); 429] = [
     ("PackageError", "Stop compilation with a source-located package error."),
     ("ClassError", "Stop compilation with a source-located class error."),
 ]
+
+priv fn quick_fix(uri: str, move title: str, move edits: Vec<latech.json.Value>) -> latech.json.Value {
+    let changes = object([(uri.clone(), .Array(edits))])
+    object([("title", .String(title)), ("kind", .String("quickfix")), ("edit", object([("changes", changes)]))])
+}
+
+priv fn fix_edit(range: Range, move replacement: str) -> latech.json.Value {
+    object([("newText", .String(replacement)), ("range", range.to_json())])
+}
+
+priv fn significant(tree: latech.core.syntax.SyntaxTree, parent: u64) -> Vec<u64> {
+    let items = tree.children(parent)
+    items.retain { i => !(tree.nodes[i].kind() is .Comment | .Token(.Whitespace)) }
+    items
+}
+
+priv fn simple_options(doc: Document, node: latech.core.syntax.Node) -> bool {
+    if node.kind() != .OptionalArgument { return false }
+    let span = node.span()
+    if span.end < span.start + 2 || doc.text.byte(span.start) != '[' || doc.text.byte(span.end-1) != ']' { return false }
+    for i in span.start+1..span.end-1 {
+        let c = doc.text.byte(i)
+        if !std.text.is_ascii_alnum(c) && !(c is '-' | '_' | '.' | '=' | ',' | ' ' | '\t') { return false }
+    }
+    true
+}
+
+priv fn package_fix(doc: Document, uri: str, requested: Range, lint: latech.core.lint.LintPolicy) -> Option<latech.json.Value> {
+    let tree = doc.syntax
+    let misplaced: Option<latech.core.source.Span> = .None
+    for issue in tree.diagnostics {
+        if issue.severity == .Error { return .None }
+        if issue.code == latech.core.lint.PACKAGE_POSITION {
+            if misplaced.is_some() || lint.severity(issue).is_none() { return .None }
+            misplaced = .Some(issue.span)
+        }
+    }
+    let command = misplaced?
+    let line = doc.line(command.start)
+    if line < requested.start.line || line > requested.end.line || line + 1 >= doc.starts.len() { return .None }
+    if !(doc.text[command.start..command.end] is "\\usepackage" | "\\RequirePackage") { return .None }
+    let start = doc.starts[line]
+    let end = doc.starts[line+1]
+    let root = significant(tree, tree.root)
+    root.retain { i => tree.nodes[i].span().start < start || tree.nodes[i].span().start >= end }
+    let body_id = root.pop() ?? return .None
+    let body = tree.nodes[body_id]
+    if tree.environment(body)? != "document" || root.len() < 2 { return .None }
+    let class = tree.nodes[root[0]]
+    let arg = tree.nodes[root[root.len()-1]]
+    if class.kind() != .Command || doc.text[class.span().start..class.span().end] != "\\documentclass" || arg.kind() != .Group {
+        return .None
+    }
+    for i in 1..root.len()-1 { if !simple_options(doc, tree.nodes[root[i]]) { return .None } }
+    let parent = if command.start < body.span().start { tree.root } else { body_id }
+    let nodes = significant(tree, parent)
+    let i: u64 = 0
+    while i < nodes.len() && tree.nodes[nodes[i]].span().start < command.start {
+        if parent == body_id && i >= 2 && tree.nodes[nodes[i]].kind() != .Token(.Text) { return .None }
+        i += 1
+    }
+    if i >= nodes.len() || tree.nodes[nodes[i]].span() != command { return .None }
+    i += 1
+    if i < nodes.len() && simple_options(doc, tree.nodes[nodes[i]]) { i += 1 }
+    if i >= nodes.len() || tree.nodes[nodes[i]].kind() != .Group { return .None }
+    if i + 1 < nodes.len() && tree.nodes[nodes[i+1]].kind() == .OptionalArgument { return .None }
+    let span = tree.nodes[nodes[i]].span()
+    if span.end > end || span.end <= span.start + 2 { return .None }
+    let name = doc.text[span.start+1..span.end-1]
+    for offset in 0..name.len() { let c = name.byte(offset); if !std.text.is_ascii_alnum(c) && !(c is '-' | '_') { return .None } }
+    if !doc.text[start..command.start].trim().is_empty() || !doc.text[span.end..end].trim().is_empty() { return .None }
+    let insertion = doc.starts[doc.line(body.span().start)]
+    if !doc.text[insertion..body.span().start].trim().is_empty() { return .None }
+    let pos = doc.position(insertion)?
+    let remove = doc.range(latech.core.source.Span { start, end })?
+    .Some(quick_fix(uri, "Move $name to the preamble", [
+        fix_edit(Range { start: pos, end: pos }, doc.text[start..end].clone()), fix_edit(remove, ""),
+    ]))
+}
+
+priv fn code_actions(doc: Document, uri: str, requested: Range, policy: latech.core.lint.LintPolicy) -> latech.json.Value {
+    let results: Vec<latech.json.Value> = []
+    if package_fix(doc, uri, requested, policy) is .Some(action) { results.push(move action) }
+    let .Some(end) = doc.position(doc.text.len()) else { return .Array(results) }
+    let eof = Range { start: end, end }
+    for issue in doc.syntax.diagnostics {
+        let .Some(range) = doc.range(issue.span) else { continue }
+        if range.end.line < requested.start.line || range.start.line > requested.end.line { continue }
+        let (title, edit, replacement) = match issue.code {
+            "L0001" => ("Remove unmatched closing brace", range, ""),
+            "L0002" => ("Add closing brace at end of document", eof, "}"),
+            "L0005" => ("Add closing bracket at end of document", eof, "]"),
+            "L0004" | "L0006" => {
+                let tail = doc.text[issue.span.end..].trim_start_view()
+                if !tail.starts_with("{") { continue }
+                let close = tail.find("}") ?? continue
+                let name = tail[1..close]
+                if name.is_empty() || name.contains("{") || name.contains("\n") || name.contains("\r") { continue }
+                if issue.code == "L0004" {
+                    let span = latech.core.source.Span { start: issue.span.start, end: doc.text.len() - tail.len() + close + 1 }
+                    ("Remove unmatched \\end{$name}", doc.range(span) ?? continue, "")
+                } else { ("Add \\end{$name} at end of document", eof, "\n\\end{$name}") }
+            },
+            "L0014" => {
+                let found: Option<str> = .None
+                let smallest = std.u64.MAX
+                for node in doc.syntax.nodes {
+                    let span = node.span()
+                    if span.start > issue.span.start || span.end < issue.span.end || span.end-span.start >= smallest { continue }
+                    let .Some(name) = doc.syntax.environment(node) else { continue }
+                    smallest = span.end-span.start
+                    found = .Some(name.to_owned())
+                }
+                let name = found ?? continue;
+                ("Change to \\end{$name}", range, name)
+            },
+            _ => continue,
+        }
+        results.push(quick_fix(uri, move title, [fix_edit(edit, move replacement)]))
+    }
+    .Array(results)
+}

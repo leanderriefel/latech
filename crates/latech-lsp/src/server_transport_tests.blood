@@ -39,7 +39,7 @@ test "framed lifecycle recovers from malformed JSON, publishes edits and drains 
         r#"{"jsonrpc":"2.0","id":7,"method":"shutdown","params":null}"#,
         r#"{"jsonrpc":"2.0","method":"exit"}"#,
     ])
-    provide { std.tasks.PoolTasks, std.sys.Host } { let _ = serve(c)? }
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.MemFs } { let _ = serve(c)? }
     let bytes = drain(c)
     assert bytes.contains(r#""code":-32700"#)
     assert bytes.contains(r#""positionEncoding":"utf-16""#)
