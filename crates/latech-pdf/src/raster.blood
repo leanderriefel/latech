@@ -1,0 +1,284 @@
+namespace latech.pdf.raster
+
+priv const INTENTS: [str; 4] = ["Perceptual", "RelativeColorimetric", "Saturation", "AbsoluteColorimetric"]
+
+@derive(Copy, Eq, Hash)
+priv struct Key {
+    image: u64
+    interpolate: Option<bool>
+}
+
+@derive(Copy)
+priv struct Plan {
+    key: Key
+    resource: latech.pdf.source_images.ImageResource
+    compression: i64
+    mask: Option<u32> = .None
+    profile: Option<u32> = .None
+    emit_profile: bool = false
+    intent: u8 = 0
+}
+
+pub struct RasterImages {
+    priv images: Vec<latech.core.raster.RasterImage>
+    priv by_image: Map<Key, latech.pdf.source_images.ImageResource> = []
+    priv objects: Vec<Plan> = []
+    priv gray_profile: Option<u32> = .None
+    priv rgb_profile: Option<u32> = .None
+    priv embedded_bytes: u64 = 0
+}
+
+/// A slot identifies one immutable input. Equal pixels in different slots remain distinct resources.
+pub fn RasterImages.new(move images: Vec<latech.core.raster.RasterImage>) -> RasterImages {
+    RasterImages { images }
+}
+
+priv fn length(width: u32, height: u32, components: u64, bits: u8) -> u64 fails { latech.pdf.Error } {
+    let stride = (width.to_u64() * components * bits.to_u64() + 7) / 8
+    stride.checked_mul(height.to_u64()) ?? fail latech.pdf.Error { message: "source PDF raster sample size overflow" }
+}
+
+priv fn validate_samples(p: latech.core.raster_png.PngImage) -> u64 fails { latech.pdf.Error } {
+    if p.width == 0 || p.height == 0 { fail latech.pdf.Error { message: "source PDF image has zero pixel dimensions" } }
+    let bits = p.bits_per_component
+    let low = bits == 1 || bits == 2 || bits == 4 || bits == 8
+    let (channels, palette): (u64, u64) = match p.color {
+        .Gray if low || bits == 16 => (1, 0)
+        .Rgb if bits == 8 || bits == 16 => (3, 0)
+        .Indexed(table) if low && !table.is_empty() && table.len() % 3 == 0 &&
+            table.len() / 3 <= (1u64 << bits.to_u64()) => (1, table.len())
+        _ => fail latech.pdf.Error { message: "source PDF image has an invalid PNG color model or sample depth" }
+    }
+    if length(p.width, p.height, channels, bits)? != p.samples.len() {
+        fail latech.pdf.Error { message: "source PDF image has an invalid sample length" }
+    }
+    let mask: u64 = match p.transparency {
+        .Opaque => 0
+        .ColorKey(key) => {
+            if palette != 0 || key.len() != channels {
+                fail latech.pdf.Error { message: "source PDF image has an invalid color-key mask" }
+            }
+            for v in key {
+                if v.to_u32() >= (1u32 << bits.to_u32()) {
+                    fail latech.pdf.Error { message: "source PDF image has an invalid color-key mask" }
+                }
+            }
+            if bits == 16 { length(p.width, p.height, 1, 1)? } else { 0 }
+        }
+        .Alpha { bits_per_component, samples } => {
+            if (bits_per_component != 8 && bits_per_component != 16) ||
+                length(p.width, p.height, 1, bits_per_component)? != samples.len() {
+                fail latech.pdf.Error { message: "source PDF image has an invalid alpha sample depth or length" }
+            }
+            samples.len()
+        }
+    }
+    p.samples.len() + palette + mask
+}
+
+@derive(Copy)
+priv struct ImageInfo {
+    bytes: u64
+    gray: bool = false
+    soft: bool = false
+    stencil: bool = false
+    intent: Option<u8> = .None
+    embedded: bool = false
+}
+
+priv fn profile_info(move info: ImageInfo, profile: Option<latech.core.raster_png.PngIccProfile>) -> ImageInfo fails { latech.pdf.Error } {
+    if profile is .Some(icc) {
+        if info.intent is .Some(_) { fail latech.pdf.Error { message: "conflicting PNG color profiles" } }
+        if icc.is_gray() != info.gray { fail latech.pdf.Error { message: "PNG ICC profile does not match image color space" } }
+        info.intent = .Some(icc.rendering_intent())
+        info.bytes += icc.bytes().len()
+        info.embedded = true
+    }
+    if info.intent is .Some(intent) && intent >= 4 { fail latech.pdf.Error { message: "invalid PNG sRGB rendering intent" } }
+    info
+}
+
+priv fn inspect(image: latech.core.raster.RasterImage) -> ImageInfo fails { latech.pdf.Error } {
+    match image {
+        .Jpeg(j) => ImageInfo { bytes: j.bytes().len() }
+        .Png(p) => profile_info(ImageInfo {
+            bytes: validate_samples(p)?, gray: p.color is .Gray, intent: p.srgb_intent,
+            soft: p.transparency is .Alpha { .. }, stencil: p.bits_per_component == 16 && p.transparency is .ColorKey(_)
+        }, p.icc_profile)?
+        .EncodedPng(p) => {
+            let sizes = p.sample_bytes()
+            let stencil = p.bits_per_component() == 16 && p.transparency is .ColorKey(_)
+            let mask = if stencil { length(p.width(), p.height(), 1, 1)? } else { sizes[1] }
+            let palette = if p.color is .Indexed(table) { table.len() } else { 0 }
+            profile_info(ImageInfo { bytes: sizes[0] + mask + palette, gray: p.color is .Gray,
+                intent: p.srgb_intent, stencil, soft: p.transparency is .Palette(_) | .Interleaved }, p.icc_profile)?
+        }
+    }
+}
+
+pub fn RasterImages.register(mut rasters: RasterImages, image: u64, interpolate: Option<bool>,
+    mut next_id: u32, compression: i64) -> latech.pdf.source_images.ImageResource fails { latech.pdf.Error } {
+    let key = Key { image, interpolate }
+    if rasters.by_image.get_cloned(key) is .Some(resource) { return resource }
+    if image >= rasters.images.len() { fail latech.pdf.Error { message: "source PDF image was not registered" } }
+    if rasters.objects.len() >= 4096 { fail latech.pdf.Error { message: "source PDF exceeds the 4096-image limit" } }
+    let info = inspect(rasters.images[image])?
+    if info.bytes > 268435456 - rasters.embedded_bytes {
+        fail latech.pdf.Error { message: "source PDF embedded raster data exceed 256 MiB" }
+    }
+    let next = next_id
+    let profile: Option<u32> = .None
+    let emit_profile = false
+    if info.intent is .Some(_) {
+        if !info.embedded { profile = if info.gray { rasters.gray_profile } else { rasters.rgb_profile } }
+        if profile is .None {
+            profile = .Some(latech.pdf.allocate_id(mut next)?)
+            emit_profile = true
+        }
+    }
+    let mask: Option<u32> = if info.soft || info.stencil { .Some(latech.pdf.allocate_id(mut next)?) } else { .None }
+    let resource = latech.pdf.source_images.ImageResource { id: latech.pdf.allocate_id(mut next)?,
+        group: if info.soft { .Some(.RasterSoftMask) } else { .None } }
+    if emit_profile && !info.embedded {
+        if info.gray { rasters.gray_profile = profile } else { rasters.rgb_profile = profile }
+    }
+    next_id = next
+    rasters.objects.push(Plan { key, resource, compression, mask, profile, emit_profile, intent: info.intent ?? 0 })
+    rasters.by_image.insert(key, resource)
+    rasters.embedded_bytes += info.bytes
+    resource
+}
+
+pub fn RasterImages.resource(rasters: RasterImages, image: u64, interpolate: Option<bool>) -> latech.pdf.source_images.ImageResource fails { latech.pdf.Error } {
+    rasters.by_image.get_cloned(Key { image, interpolate }) ?? fail latech.pdf.Error { message: "source PDF image was not registered" }
+}
+
+priv fn entries(size: [u32; 2], bits: u8, interpolate: Option<bool>) -> str {
+    let text = " /Type /XObject /Subtype /Image /Width ${size[0]} /Height ${size[1]} /BitsPerComponent $bits"
+    if interpolate is .Some(flag) { text.push(" /Interpolate $flag") }
+    text
+}
+
+priv fn png_entries(mut doc: latech.pdf.Pdf, plan: Plan, size: [u32; 2], bits: u8, color: latech.core.raster_png.PngColor,
+    embedded: Option<latech.core.raster_png.PngIccProfile>) -> str fails { latech.pdf.Error } {
+    let gray = color is .Gray
+    let space = if gray { "/DeviceGray" } else { "/DeviceRGB" }
+    if plan.profile is .Some(id) {
+        if plan.emit_profile {
+            doc.require_version(.V1_3, "embedding ICC color profiles")?
+            let n: u64 = if gray { 1 } else { 3 }
+            let params = " /N $n /Alternate $space"
+            if embedded is .Some(profile) {
+                doc.generated_stream(id, profile.bytes(), .None, params, plan.compression)?
+            } else {
+                let profile = latech.pdf.raster.srgb.profile(gray)
+                doc.generated_stream(id, profile, .None, params, plan.compression)?
+            }
+        }
+        space = "[/ICCBased $id 0 R]"
+    }
+    if bits == 16 { doc.require_version(.V1_5, "embedding 16-bit PNG samples")? }
+    if color is .Indexed(table) {
+        space = "[/Indexed $space ${table.len() / 3 - 1} <${std.enc.hex_str_in(table, .Upper)}>]"
+    }
+    let text = entries(size, bits, plan.key.interpolate)
+    text.push(" /ColorSpace $space")
+    if plan.profile is .Some(_) { text.push(" /Intent /${INTENTS[plan.intent]}") }
+    text
+}
+
+priv fn stencil_mask(p: latech.core.raster_png.PngImage, key: [u16]) -> Vec<u8> {
+    let width = p.width.to_u64()
+    let stride = (width + 7) / 8
+    let mask = Vec.filled<u8>(stride * p.height.to_u64(), 0)
+    for y in 0..p.height.to_u64() {
+        for x in 0..width {
+            let base = (y * width + x) * key.len() * 2
+            let hit = for i in 0..key.len() {
+                if p.samples.view_of().load_u16_be(base + 2 * i) != key[i] { break false }
+            } else { true }
+            if hit { mask[y * stride + x / 8] |= 0x80 >> (x % 8).to_u8() }
+        }
+    }
+    mask
+}
+
+priv fn append_key(mut text: str, key: [u16]) {
+    text.push(" /Mask [")
+    for value in key { text.push(" $value $value") }
+    text.push(" ]")
+}
+
+priv fn write_mask(mut doc: latech.pdf.Pdf, plan: Plan, p: latech.core.raster_png.PngImage,
+    mut text: str) fails { latech.pdf.Error } {
+    let size = [p.width, p.height]
+    if plan.mask is .Some(id) {
+        match p.transparency {
+            .ColorKey(key) => {
+                let samples = stencil_mask(p, key)
+                let params = "${entries(size, 1, .None)} /ImageMask true"
+                doc.generated_stream(id, samples, .None, params, plan.compression)?
+                text.push(" /Mask $id 0 R")
+            }
+            .Alpha { bits_per_component, samples } => {
+                let params = "${entries(size, bits_per_component, .None)} /ColorSpace /DeviceGray"
+                doc.generated_stream(id, samples, .None, params, plan.compression)?
+                text.push(" /SMask $id 0 R")
+            }
+            .Opaque => fail latech.pdf.Error { message: "opaque image cannot have a mask" }
+        }
+    } else if p.transparency is .ColorKey(key) { append_key(mut text, key) }
+}
+
+priv fn predictor(colors: u8, bits: u8, columns: u32) -> str {
+    " /DecodeParms << /Predictor 15 /Colors $colors /BitsPerComponent $bits /Columns $columns >>"
+}
+
+priv fn write_encoded(mut doc: latech.pdf.Pdf, plan: Plan, p: latech.core.raster_png.EncodedPng) fails { latech.pdf.Error } {
+    let size = [p.width(), p.height()]
+    let bits = p.bits_per_component()
+    let text = png_entries(mut doc, plan, size, bits, p.color, p.icc_profile)?
+    let colors: u8 = if p.color is .Rgb { 3 } else { 1 }
+    if plan.compression > 0 && p.transparency is .Interleaved && plan.mask is .Some(id) {
+        let rows = p.split_scanlines() ?? fail latech.pdf.Error { message: "invalid interleaved PNG scanlines" }
+        let params = "${entries(size, bits, .None)} /ColorSpace /DeviceGray${predictor(1, bits, size[0])}"
+        doc.generated_stream(id, rows.alpha, .None, params, plan.compression)?
+        text.push(" /SMask $id 0 R${predictor(colors, bits, size[0])}")
+        doc.generated_stream(plan.resource.id, rows.color, .None, text, plan.compression)?
+        return
+    }
+    if plan.compression <= 0 || plan.mask is .Some(_) {
+        let decoded = p.decode() ?? fail latech.pdf.Error { message: "invalid encoded PNG samples" }
+        write_mask(mut doc, plan, decoded, mut text)?
+        if plan.compression <= 0 {
+            doc.generated_stream(plan.resource.id, decoded.samples, .None, text, plan.compression)?
+            return
+        }
+    } else if p.transparency is .ColorKey(key) { append_key(mut text, key) }
+    latech.pdf.validate_compression(plan.compression)?
+    text.push("${predictor(colors, bits, size[0])} /Filter /FlateDecode")
+    doc.stream_with_entries(plan.resource.id, p.zlib_bytes(), .None, text)?
+}
+
+pub fn RasterImages.write(rasters: RasterImages, mut doc: latech.pdf.Pdf) fails { latech.pdf.Error } {
+    for plan in rasters.objects {
+        match rasters.images[plan.key.image] {
+            .Jpeg(image) => {
+                let text = entries(image.dimensions(), 8, plan.key.interpolate)
+                text.push(" /Filter /DCTDecode /ColorSpace ")
+                text.push(match image.color() {
+                    .Gray => "/DeviceGray"
+                    .Rgb => "/DeviceRGB"
+                    .Cmyk => "/DeviceCMYK /Decode [1 0 1 0 1 0 1 0]"
+                })
+                doc.stream_with_entries(plan.resource.id, image.bytes(), .None, text)?
+            }
+            .Png(p) => {
+                let text = png_entries(mut doc, plan, [p.width, p.height], p.bits_per_component, p.color, p.icc_profile)?
+                write_mask(mut doc, plan, p, mut text)?
+                doc.generated_stream(plan.resource.id, p.samples, .None, text, plan.compression)?
+            }
+            .EncodedPng(p) => write_encoded(mut doc, plan, p)?
+        }
+    }
+}

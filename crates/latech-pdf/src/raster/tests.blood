@@ -1,0 +1,165 @@
+namespace latech.pdf.raster
+
+priv fn png(width: u32, bits: u8, move color: latech.core.raster_png.PngColor, move samples: Vec<u8>,
+    move transparency: latech.core.raster_png.PngTransparency) -> latech.core.raster.RasterImage {
+    .Png(latech.core.raster_png.PngImage { width, height: 2, bits_per_component: bits,
+        color, samples, transparency, srgb_intent: .None, icc_profile: .None, pixel_dimensions: .None })
+}
+
+priv fn objects(move image: latech.core.raster.RasterImage, compression: i64) -> latech.pdf.Pdf fails { latech.pdf.Error } {
+    let rasters = RasterImages.new([move image])
+    let next: u32 = 1
+    let a = rasters.register(0, .None, mut next, compression)?
+    let b = rasters.register(0, .None, mut next, compression)?
+    assert a == b && next == a.id + 1
+    let doc = latech.pdf.Pdf.new(.{})?
+    rasters.write(mut doc)?
+    doc
+}
+
+test "all 16 color bits determine the stencil and each row is byte padded" {
+    for channels in [1u64, 3] {
+        let key: Vec<u16> = if channels == 1 { [0x1234] } else { [0x1234, 0x5678, 0x9abc] }
+        for n in 1..=18 {
+            let width = if n == 18 { 16384 } else { n }
+            let stride = (width + 7) / 8
+            let expected = Vec.filled<u8>(2 * stride, 0)
+            let samples: Vec<u8> = []
+            for i in 0..(2 * width) {
+                let pixel = key.clone()
+                if i % 3 == 0 {
+                    expected[i / width * stride + i % width / 8] |= 0x80 >> (i % width % 8).to_u8()
+                } else {
+                    pixel[(i / 3) % channels] ^= 1
+                }
+                for v in pixel { samples.push_u16_be(v) }
+            }
+            let img = png(width.to_u32(), 16, if channels == 1 { .Gray } else { .Rgb }, move samples, .ColorKey(key.clone()))
+            let doc = objects(move img, 0)?
+            let data = doc.output()
+            let marker = "/ImageMask true >>\nstream\n"
+            let start = data.find(0, data.len(), marker) + marker.len()
+            assert start + expected.len() < data.len()
+            assert data[start..start + expected.len()].eq(expected)
+            assert data[start + expected.len()..start + expected.len() + 11].eq("\nendstream\n")
+        }
+    }
+}
+
+test "indexed soft masks retain the full palette and reuse the image" {
+    let img = png(2, 1, .Indexed([0, 15, 16, 0xab, 0xcd, 255]), [0x40, 0x80],
+        .Alpha { bits_per_component: 8, samples: [255, 0, 0, 255] })
+    let doc = objects(move img, 0)?
+    let expected = std.bytes.Bytes.new()
+    expected.push_str("1 0 obj\n<< /Length 4 /Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray >>\nstream\n")
+    expected.push_bytes(b"\xff\0\0\xff\nendstream\nendobj\n")
+    expected.push_str("2 0 obj\n<< /Length 2 /Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 1 /ColorSpace [/Indexed /DeviceRGB 1 <000F10ABCDFF>] /SMask 1 0 R >>\nstream\n")
+    expected.push_bytes(b"\x40\x80\nendstream\nendobj\n")
+    assert doc.output()[15..].eq(expected)
+}
+
+test "distinct but identical raster images consume the object budget" {
+    let images: Vec<latech.core.raster.RasterImage> = []
+    for _ in 0..4097 { images.push(png(1, 8, .Gray, [0, 0], .Opaque)) }
+    let rasters = RasterImages.new(move images)
+    let id: u32 = 1
+    for i in 0..4096 { assert rasters.register(i, .None, mut id, 0)?.id.to_u64() == i + 1 }
+    assert rasters.register(0, .None, mut id, 0)?.id == 1
+    assert (try rasters.register(4096, .None, mut id, 0)) is .Err(e) && e.message == "source PDF exceeds the 4096-image limit"
+    assert id == 4097
+}
+
+test "invalid sample and palette lengths, depths, alpha and color keys fail before writing" {
+    let bad: Vec<latech.core.raster.RasterImage> = [
+        png(0, 8, .Gray, [], .Opaque), png(1, 8, .Rgb, [0, 0], .Opaque),
+        png(1, 1, .Indexed([1, 2]), [0, 0], .Opaque),
+        png(1, 1, .Gray, [0, 0], .ColorKey([2])),
+        png(1, 16, .Gray, [0, 0, 0, 0], .ColorKey([0, 1])),
+        png(1, 8, .Gray, [0, 0], .Alpha { bits_per_component: 16, samples: [255, 0] })
+    ]
+    let rasters = RasterImages.new(move bad)
+    let id: u32 = 1
+    for i in 0..6 { assert (try rasters.register(i, .None, mut id, 0)) is .Err(_) }
+    assert id == 1
+}
+
+test "retained IDAT and split interleaved rows use correct PNG predictors" {
+    let data = std.enc.hex_decode_vec("89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f8cfc0000003010100c9fe92ef0000000049454e44ae426082")?
+    let image = latech.core.raster.RasterImage.read("pixel.png", data)?
+    let doc = objects(move image, 6)?
+    let bytes = doc.output()
+    assert bytes.find(0, bytes.len(), "/Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns 1") < bytes.len()
+    assert bytes.find(0, bytes.len(), data[41..53]) < bytes.len()
+    let rgba = latech.core.raster_png.encode_png_rgba(2, 1, [1, 2, 3, 10, 4, 5, 6, 90])?
+    let input = latech.core.raster.RasterImage.read("alpha.png", rgba)?
+    let split = objects(move input, 6)?
+    let streams = split.output()
+    assert streams.find(0, streams.len(), "/Predictor 15 /Colors 1 ") < streams.len()
+    assert streams.find(0, streams.len(), "/SMask 1 0 R /DecodeParms << /Predictor 15 /Colors 3 ") < streams.len()
+    let alpha = latech.core.deflate.encode_zlib_level([0, 10, 90], 6)
+    let colors = latech.core.deflate.encode_zlib_level([0, 1, 2, 3, 4, 5, 6], 6)
+    assert streams.find(0, streams.len(), alpha) < streams.len()
+    assert streams.find(0, streams.len(), colors) < streams.len()
+}
+
+test "sRGB profiles share a model, retain intent and serialize aligned ICC tag records" {
+    for gray in [true, false] {
+        let profile = latech.pdf.raster.srgb.profile(gray)
+        let d = profile.view_of()
+        assert d.load_u32_be(0).to_u64() == d.len() && d[36..40].eq("acsp")
+        assert d[16..20].eq(if gray { "GRAY" } else { "RGB " })
+        let n = d.load_u32_be(128).to_u64()
+        assert n == (if gray { 5 } else { 10 })
+        for i in 0..n {
+            let at = d.load_u32_be(136 + i * 12).to_u64()
+            let len = d.load_u32_be(140 + i * 12).to_u64()
+            assert at % 4 == 0 && at >= 132 + 12 * n && at + len <= d.len()
+            if i == n - 1 { assert d[at..at + 4].eq("para") && d.load_u16_be(at + 8) == 3 }
+        }
+    }
+    let rgb = latech.core.raster_png.PngImage { width: 1, height: 1, bits_per_component: 8,
+        color: .Rgb, samples: [10, 20, 30], transparency: .Opaque, srgb_intent: .Some(1),
+        icc_profile: .None, pixel_dimensions: .None }
+    let rasters = RasterImages.new([.Png(move rgb)])
+    let id: u32 = 1
+    assert rasters.register(0, .Some(true), mut id, 0)?.id == 2
+    assert rasters.register(0, .Some(false), mut id, 0)?.id == 3
+    let doc = latech.pdf.Pdf.new(.{})?
+    rasters.write(mut doc)?
+    let bytes = doc.output()
+    assert bytes.find(0, bytes.len(), "/Interpolate false /ColorSpace [/ICCBased 1 0 R] /Intent /RelativeColorimetric") < bytes.len()
+    let old = latech.pdf.Pdf.new(.{ version: .Some(.V1_2) })?
+    assert (try rasters.write(mut old)) is .Err(e) && e.message.contains("requires PDF 1.3")
+}
+
+test "painted image and form resources stay ordered and the first transparency group wins" {
+    let page = latech.pdf.source_images.PageImages.new()
+    let out = std.bytes.Bytes.new()
+    page.paint(.{ id: 8, group: .Some(.RasterSoftMask) }, ["2", "3", "4", "5"], mut out)
+    page.paint_form(7, "6", "5", mut out)
+    page.paint(.{ id: 3, group: .Some(.Imported(9)) }, ["1", "1", "0", "0"], mut out)
+    page.paint_form(7, "6", "7", mut out)
+    assert out.to_str()?.starts_with("q\n2 0 0 3 4 5 cm\n/Im8 Do\nQ\nq\n1 0 0 1 6 5 cm\n/Fm7 Do\nQ\n")
+    out.clear()
+    page.write_resources(mut out)
+    page.write_group(mut out)
+    assert out.to_str()? == " /XObject << /Im3 3 0 R /Im8 8 0 R /Fm7 7 0 R >> /Group << /Type /Group /S /Transparency /CS /DeviceRGB /I true >>"
+}
+
+test "JPEG streams retain progressive scans without applying Flate" {
+    let source: Vec<u8> = b"\xff\xd8\xff\xdb\0\x43\0"
+    for _ in 0..64 { source.push(1) }
+    source.push_bytes(b"\xff\xc2\0\x0b\x08\0\x01\0\x01\x01\x01\x11\0")
+    for mode in [0u8, 16] {
+        source.push_bytes(b"\xff\xc4\0\x14")
+        source.push(mode)
+        source.push(1)
+        for _ in 0..16 { source.push(0) }
+    }
+    source.push_bytes(b"\xff\xda\0\x08\x01\x01\0\0\0\0\x7f\xff\xda\0\x08\x01\x01\0\x01\x3f\0\x7f\xff\xd9")
+    let image = latech.core.raster.RasterImage.read("scan.jpg", source)?
+    let doc = objects(move image, 9)?
+    let bytes = doc.output()
+    assert bytes.find(0, bytes.len(), "/Filter /DCTDecode /ColorSpace /DeviceGray >>\nstream\n") < bytes.len()
+    assert bytes.find(0, bytes.len(), source) < bytes.len()
+}

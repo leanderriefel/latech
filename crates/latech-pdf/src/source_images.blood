@@ -1,0 +1,56 @@
+namespace latech.pdf.source_images
+
+@derive(Copy, Eq)
+pub enum ImageGroup { RasterSoftMask, Imported(u32) }
+
+@derive(Copy, Eq)
+pub struct ImageResource {
+    pub id: u32
+    pub group: Option<ImageGroup> = .None
+}
+
+pub struct PageImages {
+    priv resources: Set<u32> = []
+    priv forms: Set<u32> = []
+    priv group: Option<ImageGroup> = .None
+}
+
+pub fn PageImages.new() -> PageImages { PageImages {} }
+
+pub fn PageImages.has_xobjects(page: PageImages) -> bool { !page.resources.is_empty() || !page.forms.is_empty() }
+
+pub fn PageImages.has_group(page: PageImages) -> bool { page.group is .Some(_) }
+
+pub fn PageImages.paint(mut page: PageImages, resource: ImageResource, placement: [str; 4],
+    mut content: std.bytes.Bytes) {
+    page.resources.insert(resource.id)
+    if page.group is .None { page.group = resource.group }
+    content.push_str("q\n${placement[0]} 0 0 ${placement[1]} ${placement[2]} ${placement[3]} cm\n/Im${resource.id} Do\nQ\n")
+}
+
+pub fn PageImages.paint_form(mut page: PageImages, id: u32, x: str, y: str, mut content: std.bytes.Bytes) {
+    page.forms.insert(id)
+    content.push_str("q\n1 0 0 1 $x $y cm\n/Fm$id Do\nQ\n")
+}
+
+priv fn append_objects(mut body: std.bytes.Bytes, objects: Set<u32>, prefix: str) {
+    let ids = objects.items_view().to_vec()
+    ids.sort()
+    for id in ids { body.push_str(" /$prefix$id $id 0 R") }
+}
+
+pub fn PageImages.write_resources(page: PageImages, mut body: std.bytes.Bytes) {
+    if !page.has_xobjects() { return }
+    body.push_str(" /XObject <<")
+    append_objects(mut body, page.resources, "Im")
+    append_objects(mut body, page.forms, "Fm")
+    body.push_str(" >>")
+}
+
+pub fn PageImages.write_group(page: PageImages, mut body: std.bytes.Bytes) {
+    match page.group {
+        .Some(.RasterSoftMask) => body.push_str(" /Group << /Type /Group /S /Transparency /CS /DeviceRGB /I true >>")
+        .Some(.Imported(id)) => body.push_str(" /Group $id 0 R")
+        .None => {}
+    }
+}

@@ -1,0 +1,71 @@
+namespace latech.pdf.raster.srgb
+
+priv const D50: [f64; 3] = [0.9642, 1.0, 0.8249]
+priv const D65_TO_D50: [f64; 9] = [
+    1.047844354, 0.022898981, -0.050206648,
+    0.029549008, 0.990508029, -0.017074711,
+    -0.009250984, 0.015072338, 0.751717835,
+]
+
+priv fn append_fixed(mut bytes: std.bytes.Bytes, values: [f64]) {
+    for v in values { bytes.push_u32_be((v * 65536.0).round().to_i32().to_u32()) }
+}
+
+priv fn fixed_tag(signature: str, values: [f64]) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(signature)
+    bytes.push_u32_be(0)
+    append_fixed(mut bytes, values)
+    bytes.into_vec()
+}
+
+priv fn localized_text(text: str) -> Vec<u8> {
+    let tag = std.bytes.Bytes.new()
+    tag.push_bytes(b"mluc\0\0\0\0\0\0\0\x01\0\0\0\x0cenUS")
+    tag.push_u32_be(text.len().to_u32() * 2)
+    tag.push_u32_be(28)
+    for ch in text.chars() { tag.push_u16_be(ch.to_u16()) }
+    tag.into_vec()
+}
+
+pub fn profile(gray: bool) -> Vec<u8> {
+    let name = if gray { "Latech sRGB neutral gray" } else { "Latech sRGB" }
+    let tags: Vec<(str, Vec<u8>)> = [
+        ("desc", localized_text(name)), ("cprt", localized_text("Latech")),
+        ("wtpt", fixed_tag("XYZ ", D50)), ("chad", fixed_tag("sf32", D65_TO_D50)),
+    ]
+    let trc = std.bytes.Bytes.new()
+    trc.push_bytes(b"para\0\0\0\0\0\x03\0\0")
+    append_fixed(mut trc, [2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045])
+    if gray {
+        tags.push(("kTRC", trc.into_vec()))
+    } else {
+        tags.push(("rXYZ", fixed_tag("XYZ ", [0.436030343, 0.222438466, 0.013897440])))
+        tags.push(("gXYZ", fixed_tag("XYZ ", [0.385101860, 0.716942746, 0.097076381])))
+        tags.push(("bXYZ", fixed_tag("XYZ ", [0.143067807, 0.060618777, 0.713926258])))
+        tags.push(("rTRC", trc.view_of().to_vec()))
+        tags.push(("gTRC", trc.view_of().to_vec()))
+        tags.push(("bTRC", trc.into_vec()))
+    }
+    let bytes = std.bytes.Bytes.zeroed(8)
+    bytes.push_bytes(b"\x04\x20\0\0mntr")
+    bytes.push_str(if gray { "GRAY" } else { "RGB " })
+    bytes.push_bytes(b"XYZ \x07\xd0\0\x01\0\x01\0\0\0\0\0\0acsp")
+    bytes.resize(68, 0)
+    append_fixed(mut bytes, D50)
+    bytes.resize(128, 0)
+    bytes.push_u32_be(tags.len().to_u32())
+    bytes.resize(132 + 12 * tags.len(), 0)
+    for i in 0..tags.len() {
+        let start = 132 + 12 * i
+        let offset = bytes.len().to_u32()
+        bytes.put_u32_be(start, std.bytes.load_u32_be(tags[i].0, 0))
+        bytes.put_u32_be(start + 4, offset)
+        bytes.put_u32_be(start + 8, tags[i].1.len().to_u32())
+        bytes.push_bytes(tags[i].1)
+        while bytes.len() % 4 != 0 { bytes.push_byte(0) }
+    }
+    let size = bytes.len().to_u32()
+    bytes.put_u32_be(0, size)
+    bytes.into_vec()
+}

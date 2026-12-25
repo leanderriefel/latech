@@ -40,7 +40,7 @@ pub struct Pdf {
 pub fn Pdf.new(settings: PdfSettings) -> Pdf fails { Error } {
     let version = settings.version ?? .V1_7
     if settings.object_compression > 3 { fail Error { message: "invalid PDF object compression level" } }
-    validate_level(settings.final_compression)?
+    validate_compression(settings.final_compression)?
     let bytes = std.bytes.Bytes.new()
     bytes.push_bytes(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
     let result = Pdf { version, settings, bytes, locations: [.Free], memo: latech.core.stream_memo.Memo.new() }
@@ -108,7 +108,7 @@ pub fn Pdf.stream_with_entries(mut doc: Pdf, number: u32, data: [u8], length1: O
     doc.write_stream(number, data, length1, entries, false)?
 }
 
-priv fn validate_level(level: i64) fails { Error } {
+pub fn validate_compression(level: i64) fails { Error } {
     if level > 9 {
         fail Error { message: "invalid \\pdfcompresslevel $level. PDF stream compression supports levels 1 through 9" }
     }
@@ -116,7 +116,7 @@ priv fn validate_level(level: i64) fails { Error } {
 
 pub fn Pdf.generated_stream(mut doc: Pdf, number: u32, data: [u8], length1: Option<u64>,
     entries: [u8], compression: i64) fails { Error } {
-    validate_level(compression)?
+    validate_compression(compression)?
     if compression <= 0 {
         doc.stream_with_entries(number, data, length1, entries)?
         return
