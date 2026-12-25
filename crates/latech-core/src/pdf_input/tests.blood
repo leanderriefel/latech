@@ -576,3 +576,118 @@ test "PDF chained actions enforce depth, permitted URI schemes, and typed remote
     assert latech.core.pdf_input.links.action_dictionary("<</S/Launch /F(foo)/Win<</O/Print>>>>", mut b)?.target is .Launch(_)
     assert latech.core.pdf_input.links.action_dictionary("<</S/SetOCGState /State [/ON 2 0 R /Toggle 3 0 R]>>", mut b)?.target is .SetOcgState(state) && state.changes.len() == 2
 }
+
+priv fn parse_acro(bytes: [u8]) -> latech.core.pdf_input.catalog.PdfAcroForm fails { Error } {
+    let b = Budget.new()
+    let .Dict(d) = parse_value(bytes)? else { fail Error { message: "expected form dictionary" } }
+    latech.core.pdf_input.catalog.parse_acro_form(d, mut b)?
+}
+
+test "PDF AcroForm validates resource categories, XFA packets and field hierarchies" {
+    let form = parse_acro("<</Fields [12 0 R 13 0 R] /CO [13 0 R] /Q 2 /SigFlags 3 /DR <</ExtGState 20 0 R /Font 21 0 R /ProcSet [/PDF /Text]>> /XFA [(preamble) 20 0 R (template) 21 0 R]>>")?
+    assert form.quadding is .Some(2) && form.sig_flags is .Some(3)
+    assert form.default_resources is .Some(r) && r.indirect_reference("Font") is .Some(21)
+    assert form.xfa is .Some(.Packets(p)) && p.len() == 2 && p[1].stream == 21
+    let field = latech.core.pdf_input.objects.PdfObject.parse("<</T (group)/FT/Tx/Parent 12 0 R/Kids [13 0 R 14 0 R]>>")?.acro_form_field()?
+    assert field.parent is .Some(12) && field.kids[0] == 13 && field.kids[1] == 14
+    assert latech.core.pdf_input.objects.PdfObject.parse("[(template) 21 0 R (datasets) 22 0 R]")?.acro_form_xfa()? is .Packets(ids) && ids[1] == 22
+    assert latech.core.pdf_input.objects.PdfObject.stream("", "<xdp/>")?.acro_form_xfa()? is .Stream
+}
+
+test "PDF OCG usage and OCMD expressions preserve group references and report version requirements" {
+    let layer = latech.core.pdf_input.objects.PdfObject.parse("<</Type/OCG /Name (Layer) /Usage << /View << /ViewState /ON >> /Print << /PrintState /OFF /Subtype /Watermark >> /Export << /ExportState /ON >> /Zoom << /min 0.25 /max 4 >> /Language << /Lang (en-US) /Preferred /OFF >> /User << /Type /Ind /Name [(Alice) (Bob)] >> /PageElement << /Subtype /FG >> /CreatorInfo << /Creator (Example) /Subtype /Artwork /Vendor (Acme) >> >> >>")?
+    layer.ocg()?
+    assert layer.minimum_version().is_none()
+    let obj = latech.core.pdf_input.objects.PdfObject.parse("<</Type/OCMD /P /AllOn /OCGs [7 0 R] /VE [/And 1 0 R [/Not 2 0 R]]>>")?
+    assert obj.minimum_version() is .Some(.V1_6)
+    let membership = obj.ocmd()?
+    let refs = membership.group_references()
+    assert refs.len() == 3 && refs[0] == 7 && refs[1] == 1 && refs[2] == 2
+    assert latech.core.pdf_input.objects.validate_inline_oc_dictionary_version("<</Type/OCMD/VE [/Not <</Type/OCG/Name (A)>>]>>")? is .Some(.V1_6)
+    assert (try latech.core.pdf_input.objects.validate_inline_oc_dictionary("<</Type/OCMD /VE [/And 1 0 R]>>")).is_err()
+    assert (try latech.core.pdf_input.objects.PdfObject.parse("<</Type/OCMD /VE [/Not 1 0 R 2 0 R]>>")?.ocmd()).is_err()
+}
+
+test "PDF archived layer usage rejection vectors" {
+    let cases: Vec<(str, str)> = [
+        ("<< /Type /OCG /Name (A) /Usage 1 >>", "/Usage requires a dictionary"),
+        ("<< /Type /OCG /Name (A) /Usage << /Bogus << >> >> >>", "unsupported or invalid PDF OCG object /Usage entry /Bogus"),
+        ("<< /Type /OCG /Name (A) /Usage << /View << /ViewState /Maybe >> >> >>", "/Usage /View /ViewState requires /ON or /OFF"),
+        ("<< /Type /OCG /Name (A) /Usage << /View << >> >> >>", "/Usage /View requires /ViewState"),
+        ("<< /Type /OCG /Name (A) /Usage << /Print << /Subtype () >> >> >>", "/Usage /Print /Subtype requires a nonempty name"),
+        ("<< /Type /OCG /Name (A) /Usage << /Export << >> >> >>", "/Usage /Export requires /ExportState"),
+        ("<< /Type /OCG /Name (A) /Usage << /Zoom << /min 2 /max 1 >> >> >>", "/Usage /Zoom requires /min less than or equal to /max"),
+        ("<< /Type /OCG /Name (A) /Usage << /Language << /Lang () >> >> >>", "/Usage /Language /Lang requires a nonempty string"),
+        ("<< /Type /OCG /Name (A) /Usage << /User << /Type /Bogus /Name (A) >> >> >>", "/Usage /User /Type requires /Ind, /Ttl or /Org"),
+        ("<< /Type /OCG /Name (A) /Usage << /PageElement << /Subtype /Bad >> >> >>", "/Usage /PageElement /Subtype requires /HF, /FG, /BG or /L"),
+        ("<< /Type /OCG /Name (A) /Usage << /CreatorInfo << /Creator (App) >> >> >>", "/Usage /CreatorInfo requires /Subtype"),
+    ]
+    for pair in cases {
+        assert (try latech.core.pdf_input.objects.PdfObject.parse(pair.0)?.ocg()) is .Err(e) && e.message.contains(pair.1)
+    }
+}
+
+test "PDF archived field resources rejection vectors" {
+    let cases: Vec<(str, str)> = [
+        ("<< /Fields [12 0 R] /SigFlags 4 >>", "PDF AcroForm /SigFlags requires an integer 0..=3"),
+        ("<< /Fields [12 0 R] /SigFlags -1 >>", "PDF AcroForm /SigFlags requires an integer 0..=3"),
+        ("<< /Fields [12 0 R] /SigFlags (active) >>", "PDF AcroForm /SigFlags requires an integer 0..=3"),
+        ("<< /Fields [12 0 R] /Q 3 >>", "PDF AcroForm /Q requires 0, 1 or 2"),
+        ("<< /Fields [12 0 R] /Q -1 >>", "PDF AcroForm /Q requires 0, 1 or 2"),
+        ("<< /Fields [12 0 R] /Q (right) >>", "PDF AcroForm /Q requires 0, 1 or 2"),
+        ("<< /Fields [12 0 R] /DR << /Font 21 1 R >> >>", "PDF AcroForm /DR /Font reference requires generation zero"),
+        ("<< /Fields [12 0 R] /DR << /Font 0 0 R >> >>", "PDF reference object number out of range"),
+        ("<< /Fields [12 0 R] /DR << /Font true >> >>", "PDF AcroForm /DR /Font requires a dictionary or indirect reference"),
+        ("<< /Fields [12 0 R] /DR << /Font << /Helv (bad) >> >> >>", "PDF AcroForm /DR /Font entry /Helv requires a name, dictionary, array or indirect reference"),
+    ]
+    for pair in cases {
+        assert (try parse_acro(pair.0)) is .Err(e) && e.message.contains(pair.1)
+    }
+}
+
+test "PDF archived XFA rejection vectors" {
+    let cases: Vec<(str, str)> = [
+        ("<< /Fields [12 0 R] /XFA () >>", "PDF AcroForm /XFA requires a stream reference or an array of name/stream pairs"),
+        ("<< /Fields [12 0 R] /XFA [] >>", "PDF AcroForm /XFA requires 1..=64 name/stream pairs"),
+        ("<< /Fields [12 0 R] /XFA [ (template) ] >>", "PDF AcroForm /XFA requires 1..=64 name/stream pairs"),
+        ("<< /Fields [12 0 R] /XFA [ /template 20 0 R ] >>", "PDF AcroForm /XFA packet names require strings"),
+        ("<< /Fields [12 0 R] /XFA [ () 20 0 R ] >>", "PDF AcroForm /XFA packet names must contain 1..=255 bytes without NUL"),
+        ("<< /Fields [12 0 R] /XFA [ (template) 20 0 R (template) 21 0 R ] >>", "PDF AcroForm /XFA repeats packet name \"template\""),
+        ("<< /Fields [12 0 R] /XFA [ (template) 20 ] >>", "PDF AcroForm /XFA packet streams require indirect references"),
+        ("<< /Fields [12 0 R] /XFA [ (template) 20 1 R ] >>", "PDF AcroForm /XFA packet reference requires generation zero"),
+        ("<< /Fields [12 0 R] /XFA 20 1 R >>", "PDF AcroForm /XFA reference requires generation zero"),
+    ]
+    for pair in cases {
+        assert (try parse_acro(pair.0)) is .Err(e) && e.message.contains(pair.1)
+    }
+}
+
+test "PDF archived field hierarchy rejection vectors" {
+    let cases: Vec<(str, str)> = [
+        ("42", "PDF AcroForm field object requires a dictionary"),
+        ("<< /Type /Annot /Subtype /Widget /T (x) >>", "PDF AcroForm field /Type /Annot requires an emitted widget annotation"),
+        ("<< /Type /Font /T (x) >>", "PDF AcroForm field object must not contain /Type"),
+        ("<< /T () /FT /Tx >>", "PDF AcroForm field /T requires a nonempty string"),
+        ("<< /T 1 /FT /Tx >>", "PDF AcroForm field /T requires a string"),
+        ("<< /T (x) /FT /Bad >>", "PDF AcroForm field /FT requires /Btn, /Tx, /Ch or /Sig"),
+        ("<< /T (x) /FT 1 >>", "PDF AcroForm field /FT requires a name"),
+        ("<< /T (x) /FT /Tx /Kids 1 >>", "PDF AcroForm field /Kids requires an array"),
+        ("<< /T (x) /FT /Tx /Kids [] >>", "PDF AcroForm field /Kids requires 1..=4096 references"),
+        ("<< /T (x) /FT /Tx /Kids [(x)] >>", "PDF AcroForm field /Kids entries require indirect references"),
+        ("<< /T (x) /FT /Tx /Kids [13 0 R 13 0 R] >>", "PDF AcroForm field /Kids repeats reference 13 0 R"),
+        ("<< /Custom (x) >>", "PDF AcroForm field dictionary requires /T, /FT or /Kids"),
+    ]
+    for pair in cases {
+        assert (try latech.core.pdf_input.objects.PdfObject.parse(pair.0)?.acro_form_field()) is .Err(e) && e.message.contains(pair.1)
+    }
+}
+
+test "PDF archived XFA packet rejection vectors" {
+    let cases: Vec<(str, str)> = [
+        ("<< /Type /Metadata >>", "PDF AcroForm /XFA object requires a stream or an array of name/stream pairs"),
+        ("[ (template) 20 0 R (template) 21 0 R ]", "PDF AcroForm /XFA object repeats packet name \"template\""),
+    ]
+    for pair in cases {
+        assert (try latech.core.pdf_input.objects.PdfObject.parse(pair.0)?.acro_form_xfa()) is .Err(e) && e.message.contains(pair.1)
+    }
+}

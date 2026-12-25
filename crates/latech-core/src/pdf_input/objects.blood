@@ -271,3 +271,92 @@ pub fn PdfObject.action(obj: PdfObject) -> latech.core.pdf_input.links.PdfAction
 pub fn PdfObject.submit_form_url(obj: PdfObject) -> Vec<u8> fails { latech.core.pdf_input.Error } {
     latech.core.pdf_input.links.parse_submit_form_file_spec(obj.dictionary("PDF SubmitForm URL file specification object")?)?
 }
+
+pub struct PdfAcroFormField {
+    pub partial_name: Option<Vec<u8>> = .None
+    pub field_type: Option<Vec<u8>> = .None
+    pub parent: Option<u32> = .None
+    pub kids: Vec<u32> = []
+}
+
+pub enum PdfAcroFormXfaObject { Stream, Packets(Vec<u32>) }
+
+pub fn PdfObject.acro_form(obj: PdfObject) -> latech.core.pdf_input.catalog.PdfAcroForm fails { latech.core.pdf_input.Error } {
+    let b = latech.core.pdf_input.Budget.new()
+    latech.core.pdf_input.catalog.parse_acro_form(obj.dictionary("PDF AcroForm object")?, mut b)?
+}
+
+pub fn PdfObject.acro_form_resource_category(obj: PdfObject, category: str) fails { latech.core.pdf_input.Error } {
+    latech.core.pdf_input.catalog.validate_acro_form_resource_category(category, obj.dictionary("PDF AcroForm /DR /$category object")?)?
+}
+
+priv fn field_array(obj: PdfObject, field: str) -> Vec<u32> fails { latech.core.pdf_input.Error } {
+    let .Array(items) = obj.value else { fail error("PDF AcroForm $field object requires an array") }
+    latech.core.pdf_input.catalog.parse_acro_form_references(items, field)?
+}
+
+pub fn PdfObject.acro_form_fields(obj: PdfObject) -> Vec<u32> fails { latech.core.pdf_input.Error } { field_array(obj, "/Fields")? }
+pub fn PdfObject.acro_form_calculation_order(obj: PdfObject) -> Vec<u32> fails { latech.core.pdf_input.Error } { field_array(obj, "/CO")? }
+
+pub fn PdfObject.acro_form_field(obj: PdfObject) -> PdfAcroFormField fails { latech.core.pdf_input.Error } {
+    let d = obj.dictionary("PDF AcroForm field object")?
+    if d.is_name("Type", "Annot") { fail error("PDF AcroForm field /Type /Annot requires an emitted widget annotation") }
+    if d.get("Type").is_some() { fail error("PDF AcroForm field object must not contain /Type") }
+    let field = PdfAcroFormField {}
+    if d.get("T") is .Some(v) {
+        let .String(name) = v else { fail error("PDF AcroForm field /T requires a string") }
+        if name.is_empty() { fail error("PDF AcroForm field /T requires a nonempty string") }
+        field.partial_name = .Some(name.clone())
+    }
+    if d.get("FT") is .Some(v) {
+        let .Name(name) = v else { fail error("PDF AcroForm field /FT requires a name") }
+        if !(std.text.from_utf8_lossy(name) is "Btn" | "Tx" | "Ch" | "Sig") {
+            fail error("PDF AcroForm field /FT requires /Btn, /Tx, /Ch or /Sig")
+        }
+        field.field_type = .Some(name.clone())
+    }
+    if d.get("Parent") is .Some(v) {
+        let .Ref(r) = v else { fail error("PDF AcroForm field /Parent requires a positive generation-zero reference") }
+        field.parent = .Some(r.number)
+    }
+    if d.get("Kids") is .Some(v) {
+        let .Array(items) = v else { fail error("PDF AcroForm field /Kids requires an array") }
+        field.kids = latech.core.pdf_input.catalog.parse_acro_form_references(items, "field /Kids")?
+    }
+    if field.partial_name.is_none() && field.field_type.is_none() && field.kids.is_empty() {
+        fail error("PDF AcroForm field dictionary requires /T, /FT or /Kids")
+    }
+    field
+}
+
+pub fn PdfObject.acro_form_xfa(obj: PdfObject) -> PdfAcroFormXfaObject fails { latech.core.pdf_input.Error } {
+    if obj.stream { return .Stream }
+    let .Array(items) = obj.value else { fail error("PDF AcroForm /XFA object requires a stream or an array of name/stream pairs") }
+    let packets = latech.core.pdf_input.catalog.parse_acro_form_xfa_packets(items, "PDF AcroForm /XFA object")?
+    let streams: Vec<u32> = []
+    for packet in packets { streams.push(packet.stream) }
+    .Packets(streams)
+}
+
+pub fn PdfObject.ocg(obj: PdfObject) fails { latech.core.pdf_input.Error } {
+    latech.core.pdf_input.catalog.ocg.validate_ocg_dictionary(obj.dictionary("PDF OCG object")?)?
+}
+
+pub fn PdfObject.ocmd(obj: PdfObject) -> latech.core.pdf_input.catalog.ocg.PdfOcMembership fails { latech.core.pdf_input.Error } {
+    latech.core.pdf_input.catalog.ocg.parse_ocmd_dictionary(obj.dictionary("PDF OCMD object")?, true, "PDF OCMD object")?
+}
+
+pub fn validate_inline_oc_dictionary_version(bytes: [u8]) -> Option<latech.core.pdf_version.PdfVersion> fails { latech.core.pdf_input.Error } {
+    let b = latech.core.pdf_input.Budget.new()
+    let s = b.object_syntax(bytes)?
+    let v = s.value(mut b)?
+    if !s.at_end() { fail error("unexpected text after inline PDF optional-content dictionary") }
+    if latech.core.pdf_input.catalog.ocg.contains_reference(v) { fail error("inline PDF optional-content dictionary cannot contain indirect references") }
+    let .Dict(d) = v else { fail error("inline PDF optional-content dictionary requires a dictionary") }
+    let prop = latech.core.pdf_input.catalog.ocg.parse_oc_property_list(d, false, "inline PDF optional-content dictionary")?
+    if prop is .Membership(m) && m.visibility.is_some() { .Some(.V1_6) } else { .None }
+}
+
+pub fn validate_inline_oc_dictionary(bytes: [u8]) fails { latech.core.pdf_input.Error } {
+    let _ = validate_inline_oc_dictionary_version(bytes)?
+}

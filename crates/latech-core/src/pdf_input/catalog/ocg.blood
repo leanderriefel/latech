@@ -1,0 +1,200 @@
+namespace latech.core.pdf_input.catalog.ocg
+
+priv fn error(message: str) -> latech.core.pdf_input.Error { latech.core.pdf_input.Error { message: message.clone() } }
+
+@derive(Copy, Eq)
+pub enum PdfOcVisibilityPolicy { AllOn, AnyOn, AnyOff, AllOff }
+
+pub fn PdfOcVisibilityPolicy.name(p: PdfOcVisibilityPolicy) -> str {
+    match p { .AllOn => "AllOn", .AnyOn => "AnyOn", .AnyOff => "AnyOff", .AllOff => "AllOff" }
+}
+
+pub enum PdfOcVisibilityExpression {
+    Group(u32)
+    InlineGroup
+    Not(Box<PdfOcVisibilityExpression>)
+    And(Vec<PdfOcVisibilityExpression>)
+    Or(Vec<PdfOcVisibilityExpression>)
+}
+
+pub struct PdfOcMembership {
+    pub groups: Option<Vec<u32>> = .None
+    pub policy: Option<PdfOcVisibilityPolicy> = .None
+    pub visibility: Option<PdfOcVisibilityExpression> = .None
+}
+
+pub enum PdfOcPropertyList { Group, Membership(PdfOcMembership) }
+
+priv fn collect(expr: PdfOcVisibilityExpression, mut refs: Vec<u32>) {
+    match expr {
+        .Group(id) => refs.push(id)
+        .InlineGroup => ()
+        .Not(child) => collect(child.view(), mut refs)
+        .And(items) | .Or(items) => { for item in items { collect(item, mut refs) } }
+    }
+}
+
+pub fn PdfOcMembership.group_references(m: PdfOcMembership) -> Vec<u32> {
+    let refs: Vec<u32> = m.groups.clone() ?? []
+    if m.visibility is .Some(expr) { collect(expr, mut refs) }
+    refs
+}
+
+pub fn contains_reference(v: latech.core.pdf_input.syntax.Value) -> bool {
+    match v {
+        .Ref(_) => return true
+        .Array(items) => { for item in items { if contains_reference(item) { return true } } }
+        .Dict(d) => { for e in d.entries { if contains_reference(e.value) { return true } } }
+        _ => ()
+    }
+    false
+}
+
+priv fn category(name: str) -> bool {
+    name is "View" | "Print" | "Export" | "Zoom" | "Language" | "User" | "PageElement" | "CreatorInfo"
+}
+
+priv fn usage(kind: str, d: latech.core.pdf_input.syntax.Dictionary) fails { latech.core.pdf_input.Error } {
+    let field = "PDF OCG object /Usage /$kind"
+    for e in d.entries {
+        let k = std.text.from_utf8_lossy(e.key)
+        let v = e.value.clone()
+        if ((kind is "View" | "Print" | "Export") && k == "${kind}State") || (kind == "Language" && k == "Preferred") {
+            if !d.is_name(k, "ON") && !d.is_name(k, "OFF") { fail error("$field /$k requires /ON or /OFF") }
+        } else if (kind is "CreatorInfo" | "Print") && k == "Subtype" {
+            if !(v is .Name(n) && !n.is_empty()) { fail error("$field /Subtype requires a nonempty name") }
+        } else if kind == "Zoom" && k is "min" | "max" {
+            if !(v.numeric() is .Some(n) && n.is_finite() && n >= 0.0) { fail error("$field /$k requires a finite nonnegative number") }
+        } else if (kind == "Language" && k == "Lang") || (kind == "CreatorInfo" && k == "Creator") {
+            if !(v is .String(n) && !n.is_empty()) { fail error("$field /$k requires a nonempty string") }
+        } else if kind == "User" && k == "Type" {
+            if !d.is_name(k, "Ind") && !d.is_name(k, "Ttl") && !d.is_name(k, "Org") {
+                fail error("$field /Type requires /Ind, /Ttl or /Org")
+            }
+        } else if kind == "User" && k == "Name" {
+            if v is .String(n) && !n.is_empty() { continue }
+            if v is .Array(items) && !items.is_empty() && items.len() <= 64 {
+                for item in items { if !(item is .String(n) && !n.is_empty()) { fail error("$field /Name entries require nonempty strings") } }
+            } else { fail error("$field /Name requires a nonempty string or array of strings") }
+        } else if kind == "PageElement" && k == "Subtype" {
+            if !d.is_name(k, "HF") && !d.is_name(k, "FG") && !d.is_name(k, "BG") && !d.is_name(k, "L") {
+                fail error("$field /Subtype requires /HF, /FG, /BG or /L")
+            }
+        } else if kind == "CreatorInfo" {
+            if contains_reference(v) { fail error("$field cannot contain indirect references") }
+        } else { fail error("unsupported or invalid $field entry /$k") }
+    }
+    let required: Vec<str> = match kind {
+        "View" => ["ViewState"]
+        "Export" => ["ExportState"]
+        "Language" => ["Lang"]
+        "User" => ["Type", "Name"]
+        "PageElement" => ["Subtype"]
+        "CreatorInfo" => ["Creator", "Subtype"]
+        _ => []
+    }
+    for key in required { if d.get(key).is_none() { fail error("$field requires /$key") } }
+    if kind == "Zoom" {
+        if d.entries.is_empty() { fail error("$field requires /min or /max") }
+        if d.field("min").numeric() is .Some(lo) && d.field("max").numeric() is .Some(hi) && lo > hi {
+            fail error("$field requires /min less than or equal to /max")
+        }
+    }
+}
+
+pub fn validate_ocg_dictionary(d: latech.core.pdf_input.syntax.Dictionary) fails { latech.core.pdf_input.Error } {
+    if !d.is_name("Type", "OCG") { fail error("PDF OCG object requires /Type /OCG") }
+    let .String(name) = d.field("Name") else { fail error("PDF OCG object requires a name string /Name") }
+    if name.is_empty() { fail error("PDF OCG object requires a non-empty name string /Name") }
+    if d.get("Usage") is .Some(v) {
+        let .Dict(categories) = v else { fail error("PDF OCG object /Usage requires a dictionary") }
+        for e in categories.entries {
+            let k = std.text.from_utf8_lossy(e.key)
+            if !category(k) { fail error("unsupported or invalid PDF OCG object /Usage entry /$k") }
+            let .Dict(settings) = e.value else { fail error("PDF OCG object /Usage /$k requires a dictionary") }
+            usage(k, settings)?
+        }
+    }
+}
+
+priv fn visibility(items: [latech.core.pdf_input.syntax.Value], field: str, allow: bool, depth: u64,
+    mut count: u64) -> PdfOcVisibilityExpression fails { latech.core.pdf_input.Error } {
+    if depth >= 16 { fail error("$field /VE nesting exceeds 16 levels") }
+    if items.is_empty() { fail error("$field /VE requires an operator and operands") }
+    let .Name(op) = items[0] else { fail error("$field /VE expression requires /And, /Or or /Not") }
+    let kind = std.text.from_utf8_lossy(op)
+    if !(kind is "And" | "Or" | "Not") { fail error("$field /VE operator requires /And, /Or or /Not, not /$kind") }
+    if kind == "Not" && items.len() != 2 { fail error("$field /VE /Not requires exactly one operand") }
+    if items.len() == 1 { fail error("$field /VE /$kind requires at least one operand") }
+    let children: Vec<PdfOcVisibilityExpression> = []
+    for item in items[1..] {
+        count += 1
+        if count > 4096 { fail error("$field /VE exceeds 4096 operands") }
+        let child: PdfOcVisibilityExpression = match item {
+            .Array(a) => visibility(a, field, allow, depth + 1, mut count)?
+            .Dict(d) => {
+                validate_ocg_dictionary(d)?
+                .InlineGroup
+            }
+            .Ref(_) => {
+                if !allow { fail error("$field /VE cannot contain indirect references") }
+                .Group(latech.core.pdf_input.catalog.source_reference(item, "$field /VE reference")?)
+            }
+            _ => fail error("$field /VE operands require OCG dictionaries, references or nested expressions")
+        }
+        if kind == "Not" { return .Not(Box.new(child)) }
+        children.push(child)
+    }
+    if kind == "And" { .And(children) } else { .Or(children) }
+}
+
+pub fn parse_ocmd_dictionary(d: latech.core.pdf_input.syntax.Dictionary, allow: bool, field: str) -> PdfOcMembership fails { latech.core.pdf_input.Error } {
+    if !d.is_name("Type", "OCMD") { fail error("$field requires /Type /OCMD") }
+    let m = PdfOcMembership {}
+    for e in d.entries {
+        let k = std.text.from_utf8_lossy(e.key)
+        match k {
+            "Type" => continue
+            "OCGs" => {
+                let items: Vec<latech.core.pdf_input.syntax.Value> = match e.value {
+                    .Array(a) => a.clone()
+                    .Dict(_) | .Ref(_) => [e.value.clone()]
+                    _ => fail error("$field /OCGs requires an OCG dictionary or array")
+                }
+                if items.len() > 4096 { fail error("$field /OCGs exceeds 4096 references") }
+                let refs: Vec<u32> = []
+                for item in items {
+                    if item is .Dict(group) { validate_ocg_dictionary(group)? }
+                    else if item is .Ref(_) {
+                        if !allow { fail error("$field /OCGs cannot contain indirect references") }
+                        refs.push(latech.core.pdf_input.catalog.source_reference(item, "$field /OCGs entry")?)
+                    } else { fail error("$field /OCGs entries require OCG dictionaries or indirect references") }
+                }
+                m.groups = .Some(refs)
+            }
+            "P" => {
+                let choices: [PdfOcVisibilityPolicy; 4] = [.AllOn, .AnyOn, .AnyOff, .AllOff]
+                for choice in choices {
+                    if d.is_name("P", choice.name()) { m.policy = .Some(choice) }
+                }
+                if m.policy.is_none() { fail error("$field /P requires /AllOn, /AnyOn, /AnyOff or /AllOff") }
+            }
+            "VE" => {
+                let .Array(items) = e.value else { fail error("$field /VE requires an array") }
+                let count: u64 = 0
+                m.visibility = .Some(visibility(items, field, allow, 0, mut count)?)
+            }
+            _ => fail error("unsupported or invalid $field entry /$k")
+        }
+    }
+    m
+}
+
+pub fn parse_oc_property_list(d: latech.core.pdf_input.syntax.Dictionary, allow: bool, field: str) -> PdfOcPropertyList fails { latech.core.pdf_input.Error } {
+    if d.is_name("Type", "OCG") {
+        validate_ocg_dictionary(d)?
+        return .Group
+    }
+    if d.is_name("Type", "OCMD") { return .Membership(parse_ocmd_dictionary(d, allow, field)?) }
+    fail error("$field requires /Type /OCG or /Type /OCMD")
+}

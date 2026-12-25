@@ -77,3 +77,129 @@ pub fn source_structure_destination(items: [latech.core.pdf_input.syntax.Value],
     let source = source_reference(items[0], field)?
     SourceStructureDestination { source, view: StartView.from_values(items[1..], field)? }
 }
+
+pub enum PdfAcroFormFields { Direct(Vec<u32>), Object(u32) }
+pub struct PdfAcroFormXfaPacket { pub name: Vec<u8>, pub stream: u32 }
+pub enum PdfAcroFormXfa { Packets(Vec<PdfAcroFormXfaPacket>), Object(u32) }
+pub enum PdfAcroFormSource { Direct(PdfAcroForm), Object(u32) }
+
+pub struct PdfAcroForm {
+    pub fields: PdfAcroFormFields
+    pub calculation_order: Option<PdfAcroFormFields> = .None
+    pub default_resources: Option<latech.core.pdf_input.objects.PdfEntries> = .None
+    pub default_appearance: Option<Vec<u8>> = .None
+    pub need_appearances: Option<bool> = .None
+    pub sig_flags: Option<u32> = .None
+    pub quadding: Option<u32> = .None
+    pub xfa: Option<PdfAcroFormXfa> = .None
+}
+
+pub fn parse_acro_form_references(items: [latech.core.pdf_input.syntax.Value], field: str) -> Vec<u32> fails { latech.core.pdf_input.Error } {
+    let noun = if field == "field /Kids" { "" } else { "field " }
+    if items.is_empty() || items.len() > 4096 { fail error("PDF AcroForm $field requires 1..=4096 ${noun}references") }
+    let ids: Vec<u32> = []
+    let seen: Set<u32> = []
+    for item in items {
+        if !(item is .Ref(_)) { fail error("PDF AcroForm $field entries require indirect ${noun}references") }
+        let id = source_reference(item, "PDF AcroForm $field entry")?
+        if !seen.insert(id) { fail error("PDF AcroForm $field repeats ${noun}reference $id 0 R") }
+        ids.push(id)
+    }
+    ids
+}
+
+priv fn field_list(v: latech.core.pdf_input.syntax.Value, field: str) -> PdfAcroFormFields fails { latech.core.pdf_input.Error } {
+    match v {
+        .Array(items) => .Direct(parse_acro_form_references(items, field)?)
+        .Ref(_) => .Object(source_reference(v, "PDF AcroForm $field reference")?)
+        _ => fail error("PDF AcroForm $field requires an array or indirect reference")
+    }
+}
+
+pub fn parse_acro_form_xfa_packets(items: [latech.core.pdf_input.syntax.Value], field: str) -> Vec<PdfAcroFormXfaPacket> fails { latech.core.pdf_input.Error } {
+    if items.is_empty() || items.len() > 128 || items.len() % 2 != 0 { fail error("$field requires 1..=64 name/stream pairs") }
+    let packets: Vec<PdfAcroFormXfaPacket> = []
+    let seen: Set<Vec<u8>> = []
+    for i in 0..items.len() / 2 {
+        let .String(name) = items[2 * i] else { fail error("$field packet names require strings") }
+        if name.is_empty() || name.len() > 255 || name.contains(0) { fail error("$field packet names must contain 1..=255 bytes without NUL") }
+        if !seen.insert(name.clone()) { fail error("$field repeats packet name \"${std.text.from_utf8_lossy(name)}\"") }
+        if !(items[2 * i + 1] is .Ref(_)) { fail error("$field packet streams require indirect references") }
+        let stream = source_reference(items[2 * i + 1], "$field packet reference")?
+        packets.push(PdfAcroFormXfaPacket { name: name.clone(), stream })
+    }
+    packets
+}
+
+pub fn validate_acro_form_resource_category(category: str, d: latech.core.pdf_input.syntax.Dictionary) fails { latech.core.pdf_input.Error } {
+    for entry in d.entries {
+        if entry.key.is_empty() { fail error("PDF AcroForm /DR /$category requires non-empty resource names") }
+        if entry.value is .Name(name) && !name.is_empty() { continue }
+        if entry.value is .Dict(_) | .Array(_) | .Ref(_) { continue }
+        let key = std.text.from_utf8_lossy(entry.key)
+        fail error("PDF AcroForm /DR /$category entry /$key requires a name, dictionary, array or indirect reference")
+    }
+}
+
+priv fn check_resources(d: latech.core.pdf_input.syntax.Dictionary) fails { latech.core.pdf_input.Error } {
+    for entry in d.entries {
+        let key = std.text.from_utf8_lossy(entry.key)
+        if key == "ProcSet" && entry.value is .Array(items) {
+            let valid = !items.is_empty() && items.len() <= 64
+            for item in items {
+                if !(item is .Name(n) && !n.is_empty()) { valid = false }
+            }
+            if !valid { fail error("PDF AcroForm /DR /ProcSet requires 1..=64 non-empty names") }
+        } else if key is "ExtGState" | "ColorSpace" | "Pattern" | "Shading" | "XObject" | "Font" | "Properties" {
+            match entry.value {
+                .Dict(values) => validate_acro_form_resource_category(key, values)?
+                .Ref(_) => { let _ = source_reference(entry.value, "PDF AcroForm /DR /$key reference")? }
+                _ => fail error("PDF AcroForm /DR /$key requires a dictionary or indirect reference")
+            }
+        } else { fail error("unsupported or invalid PDF AcroForm /DR entry /$key") }
+    }
+}
+
+pub fn parse_acro_form(d: latech.core.pdf_input.syntax.Dictionary, mut b: latech.core.pdf_input.Budget) -> PdfAcroForm fails { latech.core.pdf_input.Error } {
+    let .Some(fields) = d.get("Fields") else { fail error("PDF AcroForm requires /Fields") }
+    let form = PdfAcroForm { fields: field_list(fields, "/Fields")? }
+    for entry in d.entries {
+        let key = std.text.from_utf8_lossy(entry.key)
+        match key {
+            "Fields" => continue
+            "CO" => form.calculation_order = .Some(field_list(entry.value, "/CO")?)
+            "DR" => {
+                let .Dict(resources) = entry.value else { fail error("PDF AcroForm /DR requires a dictionary") }
+                check_resources(resources)?
+                form.default_resources = .Some(latech.core.pdf_input.objects.PdfEntries.from_dictionary(resources, .None, mut b)?)
+            }
+            "DA" => {
+                let .String(contents) = entry.value else { fail error("PDF AcroForm /DA requires a string") }
+                form.default_appearance = .Some(contents.clone())
+            }
+            "NeedAppearances" => {
+                let .Bool(flag) = entry.value else { fail error("PDF AcroForm /NeedAppearances requires a boolean") }
+                form.need_appearances = .Some(flag)
+            }
+            "SigFlags" => {
+                let n = entry.value.integer() ?? -1
+                if n < 0 || n > 3 { fail error("PDF AcroForm /SigFlags requires an integer 0..=3") }
+                form.sig_flags = .Some(n.to_u32())
+            }
+            "Q" => {
+                let n = entry.value.integer() ?? -1
+                if n < 0 || n > 2 { fail error("PDF AcroForm /Q requires 0, 1 or 2") }
+                form.quadding = .Some(n.to_u32())
+            }
+            "XFA" => {
+                form.xfa = match entry.value {
+                    .Array(items) => .Some(.Packets(parse_acro_form_xfa_packets(items, "PDF AcroForm /XFA")?))
+                    .Ref(_) => .Some(.Object(source_reference(entry.value, "PDF AcroForm /XFA reference")?))
+                    _ => fail error("PDF AcroForm /XFA requires a stream reference or an array of name/stream pairs")
+                }
+            }
+            _ => fail error("unsupported or invalid PDF AcroForm entry /$key")
+        }
+    }
+    form
+}
