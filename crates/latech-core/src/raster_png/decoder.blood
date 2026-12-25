@@ -1,0 +1,247 @@
+namespace latech.core.raster_png
+
+priv fn profile(d: [u8], gray: bool) -> PngIccProfile fails { PngError } {
+    let end = d.find_byte(0, std.num.min(d.len(), 80), 0)
+    if end == 0 || end >= 80 || end + 2 > d.len() || d[end + 1] != 0 || d[0] == ' ' || d[end - 1] == ' ' { fail .Invalid("iCCP profile name or compression") }
+    for i in 0..end {
+        let c = d[i]
+        if c < 32 || (c > 126 && c < 161) || (c == ' ' && d[i + 1] == ' ') { fail .Invalid("iCCP profile name") }
+    }
+    let data = latech.core.deflate.inflate_zlib(d[end + 2..], latech.core.deflate.OutputSize.bounded(16777216), false) catch {
+        latech.core.deflate.InflateError.Overrun => fail .Limit("ICC profile exceeds 16 MiB"),
+        e => fail .Invalid("iCCP zlib stream")
+    }
+    let b = data.view_of()
+    if b.len() < 132 || b.load_u32_be(0).to_u64() != b.len() || !b[36..40].eq(b"acsp") || b.load_u32_be(64) > 3 { fail .Invalid("ICC profile header") }
+    if !(b[8] is 2 | 4) || !(b[12..16].eq(b"scnr") || b[12..16].eq(b"mntr") || b[12..16].eq(b"prtr") || b[12..16].eq(b"spac"))
+        || !(b[20..24].eq(b"Lab ") || b[20..24].eq(b"XYZ ")) { fail .Unsupported("ICC version, class or connection space") }
+    if (gray && !b[16..20].eq(b"GRAY")) || (!gray && !b[16..20].eq(b"RGB ")) { fail .Invalid("ICC color space does not match PNG") }
+    let n = b.load_u32_be(128).to_u64()
+    if n == 0 || n > (b.len() - 132) / 12 { fail .Invalid("ICC tag count") }
+    for i in 0..n {
+        let off = b.load_u32_be(136 + i * 12).to_u64()
+        let size = b.load_u32_be(140 + i * 12).to_u64()
+        if off < 132 + n * 12 || off % 4 != 0 || size < 8 || off + size > b.len() { fail .Invalid("ICC tag offset or length") }
+    }
+    PngIccProfile { data }
+}
+
+priv fn header(d: [u8]) -> EncodedPng fails { PngError } {
+    if d.len() != 13 { fail .Invalid("IHDR length") }
+    let w = d.load_u32_be(0).to_u64()
+    let h = d.load_u32_be(4).to_u64()
+    if w == 0 || h == 0 || w > 0x7fffffff || h > 0x7fffffff { fail .Invalid("IHDR dimensions") }
+    if w > 16384 || h > 16384 || w * h > 8388608 { fail .Limit("dimensions exceed 16,384 per side or 8,388,608 pixels") }
+    let depth = d[8]
+    let kind = d[9]
+    let channels: u64 = match kind {
+        0 if depth is 1 | 2 | 4 | 8 | 16 => 1,
+        3 if depth is 1 | 2 | 4 | 8 => 1,
+        2 if depth is 8 | 16 => 3,
+        4 if depth is 8 | 16 => 2,
+        6 if depth is 8 | 16 => 4,
+        _ => fail .Invalid("color type or bit depth")
+    }
+    if d[10] != 0 || d[11] != 0 || d[12] > 1 { fail .Unsupported("compression, filter, or interlace method") }
+    let color: PngColor = match kind { 0 | 4 => .Gray, 3 => .Indexed([]), _ => .Rgb }
+    let transparency: EncodedPngTransparency = if kind is 4 | 6 { .Interleaved } else { .Opaque }
+    EncodedPng { w, h, depth, channels, interlace: d[12] == 1, color, transparency, wire: [], srgb_intent: .None, icc_profile: .None, pixel_dimensions: .None }
+}
+priv fn next_chunk(d: [u8], mut at: u64) -> (str, [u8]) from { d } fails { PngError } {
+    if at + 12 > d.len() { fail .Invalid("truncated PNG chunk") }
+    let size = d.load_u32_be(at).to_u64()
+    let end = at + 8 + size
+    if end + 4 > d.len() { fail .Invalid("truncated PNG data") }
+    let name = d[at + 4..at + 8]
+    for b in name { if !((b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')) { fail .Invalid("chunk type") } }
+    if name[2] >= 'a' { fail .Invalid("reserved chunk flag") }
+    let kind = std.text.from_utf8_lossy(name)
+    if std.hash.crc32(d[at + 4..end]) != d.load_u32_be(end) { fail .ChunkCrc(kind) }
+    let data = d[at + 8..end]
+    at = end + 4
+    (kind, data)
+}
+priv fn parse_container(input: [u8]) -> EncodedPng fails { PngError } {
+    if input.len() > MAX_PNG_INPUT_BYTES { fail .Limit("input exceeds 64 MiB") }
+    if input.len() < 8 || !input[..8].eq(SIGNATURE) { fail .Invalid("signature") }
+    let at: u64 = 8
+    let (first, raw) = next_chunk(input, mut at)?
+    if first != "IHDR" { fail .Invalid("missing IHDR") }
+    let p = header(raw)?
+    let seen_data = false
+    let done = false
+    let palette: u64 = 0
+    let gamma = false
+    let chroma = false
+    let bits = false
+    loop {
+        let (kind, d) = next_chunk(input, mut at)?
+        if kind == "IDAT" {
+            if done { fail .Invalid("nonconsecutive IDAT chunks") }
+            if p.color is .Indexed(_) && palette == 0 { fail .Invalid("indexed image is missing PLTE") }
+            seen_data = true
+            p.wire.push_bytes(d)
+            continue
+        }
+        if seen_data { done = true }
+        if kind == "IEND" {
+            if !done || !d.is_empty() || at != input.len() { fail .Invalid("missing IDAT or invalid IEND") }
+            break
+        }
+        if kind == "IHDR" { fail .Invalid("duplicate IHDR") }
+        if kind == "PLTE" {
+            if seen_data || palette != 0 || p.transparency is .Palette(_) | .ColorKey(_) { fail .Invalid("duplicate or misplaced PLTE") }
+            palette = d.len() / 3
+            if d.len() % 3 != 0 || palette == 0 || palette > 256 || p.color is .Gray { fail .Invalid("PLTE length or color type") }
+            if p.color is .Indexed(_) {
+                if palette > (1 << p.depth.to_u64()) { fail .Invalid("PLTE length or color type") }
+                let values: Vec<u8> = []
+                values.push_bytes(d)
+                p.color = .Indexed(values)
+            }
+        } else if kind == "tRNS" {
+            if seen_data || !(p.transparency is .Opaque) { fail .Invalid("duplicate or misplaced tRNS") }
+            if p.color is .Indexed(_) {
+                if palette == 0 || d.len() > palette { fail .Invalid("invalid indexed tRNS") }
+                let alpha: Vec<u8> = []
+                alpha.push_bytes(d)
+                p.transparency = .Palette(alpha)
+            } else {
+                if d.len() != p.channels * 2 { fail .Invalid("tRNS length") }
+                let keys: Vec<u16> = []
+                for i in 0..p.channels { keys.push(d.load_u16_be(2 * i) & (0xffff >> (16 - p.depth.to_u16()))) }
+                p.transparency = .ColorKey(keys)
+            }
+        } else if kind == "pHYs" {
+            if seen_data || p.pixel_dimensions.is_some() || d.len() != 9 || d[8] > 1 { fail .Invalid("invalid or misplaced pHYs") }
+            p.pixel_dimensions = .Some(PngPixelDimensions { x: d.load_u32_be(0), y: d.load_u32_be(4), meters: d[8] == 1 })
+        } else if kind == "sRGB" || kind == "iCCP" || kind == "gAMA" || kind == "cHRM" || kind == "sBIT" {
+            if seen_data || palette != 0 { fail .Invalid("misplaced color metadata") }
+            if kind == "sRGB" && p.srgb_intent.is_none() && p.icc_profile.is_none() && d.len() == 1 && d[0] <= 3 {
+                p.srgb_intent = .Some(d[0])
+            } else if kind == "iCCP" && p.srgb_intent.is_none() && p.icc_profile.is_none() {
+                p.icc_profile = .Some(profile(d, p.color is .Gray)?)
+            } else if kind == "gAMA" && !gamma && d.len() == 4 && d.load_u32_be(0) != 0 { gamma = true }
+            else if kind == "cHRM" && !chroma && d.len() == 32 { chroma = true }
+            else if kind == "sBIT" && !bits {
+                let indexed = p.color is .Indexed(_)
+                let n: u64 = if indexed { 3 } else { p.channels }
+                let max: u8 = if indexed { 8 } else { p.depth }
+                if d.len() != n { fail .Invalid("sBIT length") }
+                for v in d { if v == 0 || v > max { fail .Invalid("sBIT value") } }
+                bits = true
+            } else { fail .Invalid("invalid or duplicate color metadata") }
+        } else if kind == "acTL" || kind == "fcTL" || kind == "fdAT" { fail .Unsupported("APNG animation") }
+        else if kind == "cICP" || kind == "mDCV" || kind == "cLLI" || kind.byte(0) <= 'Z' { fail .UnsupportedChunk(kind) }
+    }
+    if (gamma || chroma) && p.srgb_intent.is_none() && p.icc_profile.is_none() { fail .Unsupported("gAMA/cHRM color space without sRGB or iCCP") }
+    p
+}
+
+@derive(Copy)
+priv struct Pass { x: u64, y: u64, dx: u64, dy: u64, width: u64, height: u64, row: u64 }
+priv fn passes(p: EncodedPng) -> Vec<Pass> {
+    let layout: [[u64; 4]; 8] = [[0,0,8,8], [4,0,8,8], [0,4,4,8], [2,0,4,4], [0,2,2,4], [1,0,2,2], [0,1,1,2], [0,0,1,1]]
+    let out: Vec<Pass> = []
+    let first: u64 = if p.interlace { 0 } else { 7 }
+    let end: u64 = if p.interlace { 7 } else { 8 }
+    for i in first..end {
+        let a = layout[i]
+        if p.w <= a[0] || p.h <= a[1] { continue }
+        let width = (p.w - a[0] + a[2] - 1) / a[2]
+        let height = (p.h - a[1] + a[3] - 1) / a[3]
+        let row = (width * p.channels * p.depth.to_u64() + 7) / 8
+        out.push(Pass { x: a[0], y: a[1], dx: a[2], dy: a[3], width, height, row })
+    }
+    out
+}
+
+priv fn unfilter(mut data: Vec<u8>, start: u64, row: u64, stride: u64, prev: bool) fails { PngError } {
+    let filter = data[start]
+    if filter > 4 { fail .Invalid("scanline filter") }
+    if filter == 0 { return }
+    for i in 0..row {
+        let pos = start + 1 + i
+        let a: u8 = if i >= stride { data[pos - stride] } else { 0 }
+        let b: u8 = if prev { data[pos - row - 1] } else { 0 }
+        let c: u8 = if prev && i >= stride { data[pos - row - 1 - stride] } else { 0 }
+        let prediction = match filter { 1 => a, 2 => b, 3 => ((a.to_u16() + b.to_u16()) / 2).to_u8(), _ => paeth(a, b, c) }
+        data[pos] = data[pos].wrapping_add(prediction)
+    }
+}
+priv fn unpack(p: EncodedPng) -> (PngImage, u64) fails { PngError } {
+    let pass_list = passes(p)
+    let size: u64 = 0
+    for part in pass_list { size += (part.row + 1) * part.height }
+    let (data, consumed) = latech.core.deflate.inflate_zlib_prefix(p.wire, latech.core.deflate.OutputSize.exact(size)) catch { e => fail .Invalid("PNG zlib stream or scanline size") }
+    let sizes = p.sample_bytes()
+    let samples = Vec.filled<u8>(sizes[0], 0)
+    let alpha = Vec.filled<u8>(sizes[1], 255)
+    let depth = p.depth.to_u64()
+    let stride = (p.channels * depth + 7) / 8
+    let row_bytes = sizes[0] / p.h
+    let a_bytes: u64 = if p.transparency is .Interleaved { depth / 8 } else { 0 }
+    let at: u64 = 0
+    for pass in pass_list {
+        for y in 0..pass.height {
+            unfilter(mut data, at, pass.row, stride, y > 0)?
+            let row = pass.y + pass.dy * y
+            for x in 0..pass.width {
+                let col = pass.x + pass.dx * x
+                let pixel = row * p.w + col
+                let src = at + 1 + x * p.channels * depth / 8
+                if depth < 8 || p.color is .Indexed(_) {
+                    let shift = (8 - depth - x * depth % 8).to_u8()
+                    let value = (data[src] >> shift) & (255 >> (8 - p.depth))
+                    let dst = row * row_bytes + col * depth / 8
+                    samples[dst] |= value << (8 - depth - col * depth % 8).to_u8()
+                    if p.color is .Indexed(palette) && value.to_u64() >= palette.len() / 3 { fail .Invalid("sample indexes past the end of PLTE") }
+                    if p.transparency is .Palette(table) && value.to_u64() < table.len() { alpha[pixel] = table[value] }
+                } else {
+                    let channels = stride - a_bytes
+                    for i in 0..channels { samples[pixel * channels + i] = data[src + i] }
+                    for i in 0..a_bytes { alpha[pixel * a_bytes + i] = data[src + channels + i] }
+                }
+            }
+            at += pass.row + 1
+        }
+    }
+    let transparency: PngTransparency = match p.transparency {
+        .Opaque => .Opaque, .ColorKey(keys) => .ColorKey(keys.clone()),
+        .Palette(_) => .Alpha { bits_per_component: 8, samples: alpha },
+        .Interleaved => .Alpha { bits_per_component: p.depth, samples: alpha }
+    }
+    (PngImage { width: p.width(), height: p.height(), bits_per_component: p.depth, color: p.color.clone(), samples, transparency,
+        srgb_intent: p.srgb_intent, icc_profile: p.icc_profile.clone(), pixel_dimensions: p.pixel_dimensions }, consumed)
+}
+pub fn decode_png(d: [u8]) -> PngImage fails { PngError } { parse_container(d)?.decode()? }
+pub fn EncodedPng.decode(p: EncodedPng) -> PngImage fails { PngError } {
+    let (image, _) = unpack(p)?
+    image
+}
+pub fn CheckedPng.read(d: [u8]) -> CheckedPng fails { PngError } {
+    let p = parse_container(d)?
+    let (image, n) = unpack(p)?
+    if p.interlace { return .Decoded(image) }
+    p.wire.truncate(n)
+    .Encoded(p)
+}
+pub fn EncodedPng.split_scanlines(p: EncodedPng) -> PngScanlines fails { PngError } {
+    if !(p.transparency is .Interleaved) { fail .Invalid("expected interleaved alpha") }
+    let stride = p.channels * p.depth.to_u64() / 8
+    let alpha_size = p.depth.to_u64() / 8
+    let row = 1 + p.w * stride
+    let wire = latech.core.deflate.inflate_zlib(p.wire, latech.core.deflate.OutputSize.exact(row * p.h), false) catch { e => fail .Invalid("PNG zlib stream") }
+    let out = PngScanlines { color: [], alpha: [] }
+    for y in 0..p.h {
+        out.color.push(wire[y * row])
+        out.alpha.push(wire[y * row])
+        for x in 0..p.w {
+            let at = y * row + 1 + x * stride
+            let split = at + stride - alpha_size
+            out.color.push_bytes(wire[at..split])
+            out.alpha.push_bytes(wire[split..at + stride])
+        }
+    }
+    out
+}

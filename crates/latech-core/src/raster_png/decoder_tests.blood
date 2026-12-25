@@ -1,0 +1,71 @@
+namespace latech.core.raster_png
+
+priv fn png(w: u32, h: u32, depth: u8, format: u8, interlace: u8, rows: [u8]) -> Vec<u8> {
+    let header: Vec<u8> = []
+    header.push_u32_be(w)
+    header.push_u32_be(h)
+    header.push(depth)
+    header.push(format)
+    header.push_u16_be(0)
+    header.push(interlace)
+    let out: Vec<u8> = []
+    out.push_bytes(SIGNATURE)
+    chunk(mut out, "IHDR", header)
+    if format == 3 {
+        chunk(mut out, "PLTE", b"\0\0\0\xff\xff\xff")
+        chunk(mut out, "tRNS", b"\x80")
+    }
+    let wire = latech.core.deflate.encode_zlib(rows)
+    chunk(mut out, "IDAT", wire[..3])
+    chunk(mut out, "IDAT", wire[3..])
+    chunk(mut out, "IEND", b"")
+    out
+}
+test "Adam7 joins sparse RGBA16 passes without stripping low bytes" {
+    let groups: Vec<Vec<u64>> = [[0], [2], [6, 8], [1], [7], [3, 4, 5]]
+    let rows: Vec<u8> = []
+    for group in groups {
+        rows.push(0)
+        for i in group { for b in 0..8 { rows.push((i * 8 + b).to_u8()) } }
+    }
+    let plain: Vec<u8> = []
+    for i in 0..72 {
+        if i % 24 == 0 { plain.push(0) }
+        plain.push(i.to_u8())
+    }
+    let image = decode_png(png(3, 3, 16, 6, 1, rows))?
+    assert image == decode_png(png(3, 3, 16, 6, 0, plain))?
+    assert image.samples.len() == 54 && image.samples[53] == 69
+}
+test "packed palette indexes are checked and missing opacity defaults to 255" {
+    let d = png(3, 1, 1, 3, 0, b"\0\x5f")
+    let im = decode_png(d)?
+    assert im.samples[0] == 0x40
+    assert im.transparency is .Alpha { samples, .. } && samples.view_of().eq(b"\x80\xff\x80")
+    assert (try decode_png(png(1, 1, 8, 3, 0, b"\0\x02"))) is .Err(.Invalid(_))
+    d[18] ^= 1
+    assert (try decode_png(d)) is .Err(.ChunkCrc(_))
+}
+test "all PNG scanline predictors and image limits" {
+    let d: Vec<u8> = [0, 1, 2, 1, 3, 1, 2, 2, 2, 3, 5, 2, 4, 2, 1]
+    let im = decode_png(png(2, 5, 8, 0, 0, d))?
+    assert im.samples.view_of().eq(b"\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a")
+    assert (try decode_png(png(16384, 513, 8, 0, 0, b""))) is .Err(.Limit(_))
+    assert (try decode_png(png(1, 1, 8, 0, 0, b"\x05\0"))) is .Err(.Invalid(_))
+}
+test "RGBA encoder round trip and compressed channel separation" {
+    let widths: [u32; 5] = [1, 3, 4, 5, 4096]
+    for w in widths {
+        let bytes: Vec<u8> = [i.to_u8() for i in 0..4 * w.to_u64()]
+        let file = encode_png_rgba(w, 1, bytes)?
+        let .Encoded(enc) = CheckedPng.read(file)? else { fail NotFound {} }
+        let lines = enc.split_scanlines()?
+        let im = enc.decode()?
+        assert lines.color[1..].eq(im.samples)
+        assert im.transparency is .Alpha { samples, .. } && lines.alpha[1..].eq(samples)
+        for i in 0..w.to_u64() {
+            assert lines.alpha[1 + i] == bytes[i * 4 + 3]
+            assert lines.color[1 + i * 3..4 + i * 3].eq(bytes[i * 4..i * 4 + 3])
+        }
+    }
+}

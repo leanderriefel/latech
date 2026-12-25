@@ -1,0 +1,61 @@
+namespace latech.core.raster_jpeg
+
+priv fn segment(mut bytes: Vec<u8>, tag: u8, d: [u8]) {
+    bytes.push(255)
+    bytes.push(tag)
+    bytes.push_u16_be(d.len().to_u16() + 2)
+    bytes.push_bytes(d)
+}
+priv fn progressive_gray(width: u16) -> Vec<u8> {
+    let bytes: Vec<u8> = b"\xff\xd8"
+    let quant: [u8; 65] = [1; 65]
+    quant[0] = 0
+    segment(mut bytes, 0xdb, quant)
+    let frame: [u8; 9] = [8, 0, 1, (width >> 8).to_u8(), width.to_u8(), 1, 1, 0x11, 0]
+    segment(mut bytes, 0xc2, frame)
+    for i in 0..2 {
+        let table: [u8; 18] = [0; 18]
+        table[0] = i.to_u8() * 16
+        table[1] = 1
+        segment(mut bytes, 0xc4, table)
+    }
+    segment(mut bytes, 0xda, b"\x01\x01\0\0\0\0")
+    bytes.push(127)
+    segment(mut bytes, 0xda, b"\x01\x01\0\x01\x3f\0")
+    bytes.push_bytes(b"\x7f\xff\xd9")
+    bytes
+}
+test "progressive frame inspection preserves both scans and enforces limits" {
+    let d = progressive_gray(1)
+    let im = inspect(d)?
+    assert im.bytes().eq(d)
+    assert im.dimensions()[0] == 1 && im.dimensions()[1] == 1
+    assert im.color() is .Gray && im.density.is_none()
+    assert (try inspect(progressive_gray(16385))) is .Err(.Limit(_))
+    for n in 0..d.len() { assert (try inspect(d[..n])).is_err() }
+}
+test "JPEG scan stuffing, restarts and marker errors" {
+    let d = progressive_gray(1)
+    d.truncate(d.len() - 3)
+    let tails: Vec<Vec<u8>> = [[], [66,255,0], [66,255], [255,217], [255,255,0], [66,255,208]]
+    for tail in tails {
+        let bad = d.clone()
+        bad.push_bytes(tail)
+        assert (try inspect(bad)) is .Err(.Invalid(_))
+    }
+    let valid: Vec<u8> = b"\xff\xd8"
+    segment(mut valid, 0xdd, b"\0\x01")
+    valid.push_bytes(d[2..])
+    valid.push_bytes(b"\xff\0\xff\xd0\x7f\xff\xff\xd9")
+    assert inspect(valid)?.bytes().eq(valid)
+}
+test "leading JFIF density survives dispatch and signatures take precedence over extensions" {
+    let d = progressive_gray(1)
+    let file: Vec<u8> = b"\xff\xd8"
+    segment(mut file, 0xe0, b"JFIF\0\x01\x02\x02\0\x64\0\0\0\0")
+    file.push_bytes(d[2..])
+    let im = latech.core.raster.RasterImage.read("scan.png", file)?
+    assert im.format() == "JPEG"
+    assert im.decoded_bytes() == 0
+    assert im.density_dpi() is .Some(dpi) && dpi[0] == 254 && dpi[1] == 254
+}

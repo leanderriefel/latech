@@ -1,0 +1,39 @@
+namespace latech.core.raster_jpeg
+
+priv fn short(d: [u8], at: u64, little: bool) -> u16 { if little { d.load_u16_le(at) } else { d.load_u16_be(at) } }
+priv fn long(d: [u8], at: u64, little: bool) -> u64 { if little { d.load_u32_le(at).to_u64() } else { d.load_u32_be(at).to_u64() } }
+priv fn exif_density(d: [u8]) -> [i64; 2] fails { JpegError } {
+    if d.len() < 8 { fail .Invalid("Exif TIFF header") }
+    let little = d[..4].eq(b"II\x2a\0")
+    if !little && !d[..4].eq(b"MM\0\x2a") { fail .Invalid("Exif TIFF header") }
+    let start = long(d, 4, little)
+    if start < 8 || start + 2 > d.len() { fail .Invalid("Exif IFD0 offset") }
+    let n = short(d, start, little).to_u64()
+    if start + 6 + 12 * n > d.len() { fail .Invalid("truncated Exif IFD0 entries") }
+    let axes: [i64; 2] = [-1; 2]
+    let unit: u16 = 0
+    for i in 0..n {
+        let p = start + 2 + i * 12
+        let tag = short(d, p, little)
+        let kind = short(d, p + 2, little)
+        let count = long(d, p + 4, little)
+        if tag is 282 | 283 {
+            let axis = tag - 282
+            if axes[axis] >= 0 || kind != 5 || count != 1 { fail .Invalid("Exif XResolution or YResolution tag") }
+            let off = long(d, p + 8, little)
+            if off < 8 || off + 8 > d.len() { fail .Invalid("Exif resolution rational offset") }
+            let den = long(d, off + 4, little)
+            if den == 0 { fail .Invalid("Exif resolution has a zero denominator") }
+            axes[axis] = (long(d, off, little) / den).to_i64()
+        } else if tag == 296 {
+            if unit != 0 || kind != 3 || count != 1 { fail .Invalid("Exif ResolutionUnit tag") }
+            unit = short(d, p + 8, little)
+            if unit < 1 || unit > 3 { fail .Unsupported("Exif resolution unit") }
+        }
+    }
+    for v in mut axes {
+        if v < 0 { v = 72 }
+        if unit == 3 { v = v * 254 / 100 }
+    }
+    axes
+}

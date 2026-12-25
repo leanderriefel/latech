@@ -1,0 +1,83 @@
+namespace latech.core.raster_png
+
+pub const SIGNATURE: [u8; 8] = b"\x89PNG\r\n\x1a\n"
+pub const MAX_PNG_INPUT_BYTES: u64 = 67108864
+@derive(Eq)
+pub enum PngError { Invalid(str), ChunkCrc(str), UnsupportedChunk(str), Unsupported(str), Limit(str) }
+@derive(Eq)
+pub enum PngColor { Gray, Rgb, Indexed(Vec<u8>) }
+@derive(Eq)
+pub enum PngTransparency { Opaque, ColorKey(Vec<u16>), Alpha { bits_per_component: u8, samples: Vec<u8> } }
+@derive(Eq)
+pub enum EncodedPngTransparency { Opaque, ColorKey(Vec<u16>), Palette(Vec<u8>), Interleaved }
+@derive(Copy, Eq)
+pub struct PngPixelDimensions { pub x: u32, pub y: u32, pub meters: bool }
+@derive(Eq)
+pub struct PngIccProfile { priv data: Vec<u8> }
+pub fn PngIccProfile.bytes(p: PngIccProfile) -> [u8] { p.data.view_of() }
+pub fn PngIccProfile.is_gray(p: PngIccProfile) -> bool { p.data[16..20].eq(b"GRAY") }
+pub fn PngIccProfile.rendering_intent(p: PngIccProfile) -> u8 { p.data[67] }
+
+@derive(Eq)
+pub struct PngImage {
+    pub width: u32, pub height: u32, pub bits_per_component: u8, pub color: PngColor
+    pub samples: Vec<u8>, pub transparency: PngTransparency
+    pub srgb_intent: Option<u8>, pub icc_profile: Option<PngIccProfile>, pub pixel_dimensions: Option<PngPixelDimensions>
+}
+pub struct PngScanlines { pub color: Vec<u8>, pub alpha: Vec<u8> }
+pub struct EncodedPng {
+    priv w: u64, priv h: u64, priv depth: u8, priv channels: u64, priv interlace: bool
+    priv wire: Vec<u8>, pub color: PngColor, pub transparency: EncodedPngTransparency
+    pub srgb_intent: Option<u8>, pub icc_profile: Option<PngIccProfile>, pub pixel_dimensions: Option<PngPixelDimensions>
+}
+pub enum CheckedPng { Decoded(PngImage), Encoded(EncodedPng) }
+pub fn EncodedPng.width(p: EncodedPng) -> u32 { p.w.to_u32() }
+pub fn EncodedPng.height(p: EncodedPng) -> u32 { p.h.to_u32() }
+pub fn EncodedPng.bits_per_component(p: EncodedPng) -> u8 { p.depth }
+pub fn EncodedPng.zlib_bytes(p: EncodedPng) -> [u8] { p.wire.view_of() }
+pub fn EncodedPng.sample_bytes(p: EncodedPng) -> [u64; 2] {
+    let n = p.w * p.h
+    let size = (p.w * p.channels * p.depth.to_u64() + 7) / 8 * p.h
+    match p.transparency {
+        .Interleaved => [size - n * p.depth.to_u64() / 8, n * p.depth.to_u64() / 8],
+        .Palette(_) => [size, n],
+        _ => [size, 0]
+    }
+}
+pub fn EncodedPng.decoded_bytes(p: EncodedPng) -> u64 {
+    let sizes = p.sample_bytes()
+    sizes[0] + sizes[1] + (if p.transparency is .Interleaved { 0 } else { p.h })
+}
+priv fn chunk(mut out: Vec<u8>, kind: [u8], data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    out.push_bytes(kind)
+    out.push_bytes(data)
+    out.push_u32_be(std.hash.crc32_from(std.hash.crc32(kind), data))
+}
+pub fn encode_png_rgba(width: u32, height: u32, rgba: [u8]) -> Vec<u8> fails { PngError } {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || w * h > 4194304 { fail .Limit("PNG dimensions exceed the supported pixel bounds") }
+    if rgba.len() != w * h * 4 { fail .Invalid("expected width*height*4 RGBA bytes") }
+    let raw = Vec.with_capacity<u8>(rgba.len() + h)
+    for y in 0..h {
+        raw.push(0)
+        raw.push_bytes(rgba[y * w * 4..(y + 1) * w * 4])
+    }
+    let header: Vec<u8> = []
+    header.push_u32_be(width)
+    header.push_u32_be(height)
+    header.push_bytes(b"\x08\x06\0\0\0")
+    let out: Vec<u8> = []
+    out.push_bytes(SIGNATURE)
+    chunk(mut out, "IHDR", header)
+    chunk(mut out, "IDAT", latech.core.deflate.encode_zlib(raw))
+    chunk(mut out, "IEND", b"")
+    out
+}
+pub fn paeth(a: u8, b: u8, c: u8) -> u8 {
+    let t = 3 * c.to_i16() - a.to_i16() - b.to_i16()
+    if t <= std.num.min(a, b).to_i16() { std.num.max(a, b) }
+    else if t >= std.num.max(a, b).to_i16() { std.num.min(a, b) }
+    else { c }
+}

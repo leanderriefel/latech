@@ -1,0 +1,51 @@
+namespace latech.core.raster
+
+pub enum RasterImage {
+    Png(latech.core.raster_png.PngImage), EncodedPng(latech.core.raster_png.EncodedPng), Jpeg(latech.core.raster_jpeg.JpegImage)
+}
+pub enum Error { Png(latech.core.raster_png.PngError), Jpeg(latech.core.raster_jpeg.JpegError), Unsupported(str) }
+pub fn RasterImage.dimensions(image: RasterImage) -> [u32; 2] {
+    match image { .Png(p) => [p.width, p.height], .EncodedPng(p) => [p.width(), p.height()], .Jpeg(j) => j.dimensions() }
+}
+pub fn RasterImage.format(image: RasterImage) -> str { if image is .Jpeg(_) { "JPEG" } else { "PNG" } }
+priv fn extras(color: latech.core.raster_png.PngColor, icc: Option<latech.core.raster_png.PngIccProfile>) -> u64 {
+    let n: u64 = 0
+    if color is .Indexed(palette) { n += palette.len() }
+    if icc is .Some(profile) { n += profile.bytes().len() }
+    n
+}
+pub fn RasterImage.decoded_bytes(image: RasterImage) -> u64 {
+    match image {
+        .Jpeg(_) => 0,
+        .Png(p) => {
+            let n = p.samples.len() + extras(p.color, p.icc_profile)
+            match p.transparency { .Opaque => n, .Alpha { samples, .. } => n + samples.len(), .ColorKey(keys) => n + keys.len() * 2 }
+        },
+        .EncodedPng(p) => {
+            let n = p.decoded_bytes() + extras(p.color, p.icc_profile)
+            if p.transparency is .ColorKey(keys) { n + keys.len() * 2 } else { n }
+        }
+    }
+}
+pub fn RasterImage.density_dpi(image: RasterImage) -> Option<[i64; 2]> {
+    let dims = match image { .Png(p) => p.pixel_dimensions, .EncodedPng(p) => p.pixel_dimensions, .Jpeg(j) => return j.density }
+    let pixels = dims?
+    if !pixels.meters { return .None }
+    .Some([(pixels.x.to_f64() * 0.0254).round().to_i64(), (pixels.y.to_f64() * 0.0254).round().to_i64()])
+}
+pub fn RasterImage.has_signature(d: [u8]) -> bool {
+    (d.len() >= 8 && d[..8].eq(latech.core.raster_png.SIGNATURE)) || (d.len() >= 2 && d[..2].eq(latech.core.raster_jpeg.SIGNATURE))
+}
+pub fn RasterImage.read(requested: str, d: [u8]) -> RasterImage fails { Error } {
+    let png = d.len() >= 8 && d[..8].eq(latech.core.raster_png.SIGNATURE)
+    let jpeg = d.len() >= 2 && d[..2].eq(latech.core.raster_jpeg.SIGNATURE)
+    let name = std.text.ascii_lower_str(requested)
+    if png || (!jpeg && name.ends_with(".png")) {
+        let checked = latech.core.raster_png.CheckedPng.read(d) catch { e => fail .Png(e) }
+        return match move checked { .Decoded(p) => .Png(p), .Encoded(p) => .EncodedPng(p) }
+    }
+    if jpeg || name.ends_with(".jpg") || name.ends_with(".jpeg") {
+        return .Jpeg(latech.core.raster_jpeg.inspect(d) catch { e => fail .Jpeg(e) })
+    }
+    fail .Unsupported(requested.clone())
+}

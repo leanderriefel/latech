@@ -1,0 +1,209 @@
+namespace latech.core.raster_jpeg
+
+pub const SIGNATURE: [u8; 2] = b"\xff\xd8"
+@derive(Copy, Eq)
+pub enum JpegColor { Gray, Rgb, Cmyk }
+@derive(Eq)
+pub enum JpegError { Invalid(str), Unsupported(str), Limit(str) }
+pub struct JpegImage { priv raw: Vec<u8>, priv size: [u32; 2], priv space: JpegColor, pub density: Option<[i64; 2]> }
+pub fn JpegImage.bytes(im: JpegImage) -> [u8] { im.raw.view_of() }
+pub fn JpegImage.dimensions(im: JpegImage) -> [u32; 2] { im.size }
+pub fn JpegImage.color(im: JpegImage) -> JpegColor { im.space }
+
+@derive(Copy)
+priv struct Tables { quant: [u8; 4] = [0; 4], huffman: [bool; 8] = [false; 8] }
+priv struct Component { id: u8, blocks: u8, quant: u8, levels: Vec<u8> }
+priv struct Frame { size: [u32; 2], coding: u8, color: JpegColor, channels: Vec<Component> }
+
+priv fn read_table(mut t: Tables, d: [u8], huffman: bool) fails { JpegError } {
+    if d.is_empty() { fail .Invalid("empty table segment") }
+    let p: u64 = 0
+    while p < d.len() {
+        let kind = d[p] >> 4
+        let slot = d[p] & 15
+        p += 1
+        if slot > 3 || kind > 1 { fail .Invalid("table selector") }
+        if !huffman {
+            let bytes = 1 + kind.to_u64()
+            if p + 64 * bytes > d.len() { fail .Invalid("truncated quantization table") }
+            for _ in 0..64 {
+                if d[p] == 0 && (bytes == 1 || d[p + 1] == 0) { fail .Invalid("zero quantization value") }
+                p += bytes
+            }
+            t.quant[slot] = bytes.to_u8()
+        } else {
+            if p + 16 > d.len() { fail .Invalid("truncated Huffman table") }
+            let available: u64 = 1
+            let count: u64 = 0
+            for b in d[p..p + 16] {
+                if b.to_u64() >= available * 2 { fail .Invalid("oversubscribed Huffman tree") }
+                available = available * 2 - b.to_u64()
+                count += b.to_u64()
+            }
+            p += 16
+            if count == 0 || count > 256 || p + count > d.len() { fail .Invalid("Huffman symbol count") }
+            for b in d[p..p + count] {
+                if (kind == 0 && b > 11) || (kind == 1 && (b & 15) > 10) { fail .Invalid("Huffman symbol exceeds 8-bit DCT limits") }
+            }
+            p += count
+            t.huffman[kind * 4 + slot] = true
+        }
+    }
+}
+
+priv fn frame_header(coding: u8, d: [u8]) -> Frame fails { JpegError } {
+    if d.len() < 6 { fail .Invalid("truncated frame header") }
+    if d[0] != 8 { fail .Unsupported("sample precision must be 8 bits") }
+    let color: JpegColor = match d[5] { 1 => .Gray, 3 => .Rgb, 4 => .Cmyk, _ => fail .Unsupported("component count must be 1, 3 or 4") }
+    let w = d.load_u16_be(3).to_u32()
+    let h = d.load_u16_be(1).to_u32()
+    if w == 0 { fail .Invalid("zero image width") }
+    if h == 0 { fail .Unsupported("deferred image height (DNL)") }
+    if w > 16384 || h > 16384 || w * h > 8388608 { fail .Limit("dimensions exceed 16,384 pixels per side or 8,388,608 total") }
+    if d.len() != 6 + 3 * d[5].to_u64() { fail .Invalid("frame component descriptor length") }
+    let channels: Vec<Component> = []
+    for i in 0..d[5].to_u64() {
+        let p = 6 + 3 * i
+        let x = d[p + 1] >> 4
+        let y = d[p + 1] & 15
+        if x == 0 || y == 0 || x > 4 || y > 4 || d[p + 2] > 3 { fail .Invalid("frame component descriptor") }
+        for c in channels { if c.id == d[p] { fail .Invalid("duplicate component") } }
+        channels.push(Component { id: d[p], blocks: x * y, quant: d[p + 2], levels: Vec.filled<u8>(64, 255) })
+    }
+    Frame { size: [w, h], coding, color, channels }
+}
+priv fn read_scan(mut frame: Frame, tables: Tables, d: [u8]) fails { JpegError } {
+    if d.is_empty() { fail .Invalid("missing scan header") }
+    let n = d[0].to_u64()
+    if n == 0 || n > frame.channels.len() || d.len() != 4 + n * 2 { fail .Invalid("scan component descriptor length") }
+    let first = d[1 + 2 * n].to_u64()
+    let last = d[2 + 2 * n].to_u64()
+    let high = d[3 + 2 * n] >> 4
+    let low = d[3 + 2 * n] & 15
+    let progressive = frame.coding == 0xc2
+    if progressive {
+        if first > last || last > 63 || (first == 0 && last != 0) || (first != 0 && n != 1) || low > 13 || high > 13 || (high != 0 && high != low + 1) {
+            fail .Invalid("progressive scan parameters")
+        }
+    } else if first != 0 || last != 63 || high != 0 || low != 0 { fail .Invalid("sequential scan parameters") }
+    let seen: [bool; 4] = [false; 4]
+    let blocks: u64 = 0
+    for i in 0..n {
+        let id = d[1 + i * 2]
+        let index = for j in 0..frame.channels.len() { if frame.channels[j].id == id { break j } } else { fail .Invalid("scan component absent from frame") }
+        if seen[index] { fail .Invalid("duplicate scan component") }
+        seen[index] = true
+        let component: view Component = frame.channels[index]
+        blocks += component.blocks.to_u64()
+        let quant = tables.quant[component.quant]
+        if quant == 0 || (frame.coding == 0xc0 && quant == 2) { fail .Invalid("missing or invalid quantization table") }
+        let dc = d[2 + i * 2] >> 4
+        let ac = d[2 + i * 2] & 15
+        let limit: u8 = if frame.coding == 0xc0 { 2 } else { 4 }
+        if dc >= limit || ac >= limit { fail .Invalid("scan Huffman table selector") }
+        if ((!progressive || (first == 0 && high == 0)) && !tables.huffman[dc]) || ((!progressive || first != 0) && !tables.huffman[4 + ac]) {
+            fail .Invalid("scan without Huffman table")
+        }
+        let expected = if high == 0 { 255 } else { high }
+        if first != 0 && component.levels[0] == 255 { fail .Invalid("AC before DC") }
+        for k in first..=last {
+            if frame.channels[index].levels[k] != expected { fail .Invalid("scan repeats or skips a coefficient pass") }
+            frame.channels[index].levels[k] = low
+        }
+    }
+    if n > 1 && blocks > 10 { fail .Invalid("interleaved scan exceeds ten blocks per MCU") }
+}
+priv fn marker(d: [u8], mut p: u64) -> u8 fails { JpegError } {
+    if p == d.len() || d[p] != 255 { fail .Invalid("expected a marker or end of image") }
+    while p < d.len() && d[p] == 255 { p += 1 }
+    if p == d.len() { fail .Invalid("truncated marker") }
+    p += 1
+    d[p - 1]
+}
+priv fn scan_end(d: [u8], mut p: u64, restarts: bool) fails { JpegError } {
+    let next: u8 = 0xd0
+    let data = false
+    loop {
+        let start = d.find_byte(p, d.len(), 255)
+        if start == d.len() { fail .Invalid("unterminated scan") }
+        data = data || start != p
+        p = start
+        let tag = marker(d, mut p)?
+        if tag == 0 {
+            if p - start != 2 { fail .Invalid("invalid stuffed scan byte") }
+            data = true
+        } else if tag >= 0xd0 && tag <= 0xd7 {
+            if !restarts || !data || tag != next { fail .Invalid("unexpected restart marker") }
+            next = 0xd0 + (tag + 1) % 8
+            data = false
+        } else {
+            if !data { fail .Invalid("scan contains no entropy bytes") }
+            p = start
+            break
+        }
+    }
+}
+priv fn jfif(d: [u8]) -> Option<[i64; 2]> fails { JpegError } {
+    if d.len() < 14 { fail .Invalid("truncated JFIF metadata") }
+    if d[5] != 1 || d[7] > 2 { fail .Unsupported("JFIF version or density unit") }
+    if d.len() != 14 + 3 * d[12].to_u64() * d[13].to_u64() { fail .Invalid("JFIF thumbnail length") }
+    if d[7] == 0 { return .None }
+    let x = d.load_u16_be(8).to_i64()
+    let y = d.load_u16_be(10).to_i64()
+    if d[7] == 2 {
+        x = x * 254 / 100
+        y = y * 254 / 100
+    }
+    if x == 0 { x = y }
+    if y == 0 { y = x }
+    .Some([x, y])
+}
+
+pub fn inspect(d: [u8]) -> JpegImage fails { JpegError } {
+    if d.len() < 2 || !d[..2].eq(SIGNATURE) { fail .Invalid("signature") }
+    let p: u64 = 2
+    let frame = Frame { size: [0; 2], coding: 0, color: .Gray, channels: [] }
+    let tables = Tables {}
+    let density: Option<[i64; 2]> = .None
+    let adobe: Option<u8> = .None
+    let restarts = false
+    loop {
+        let leading = p == 2
+        let tag = marker(d, mut p)?
+        if tag == 0xd9 { break }
+        if tag <= 1 || (tag >= 0xd0 && tag <= 0xd8) { fail .Invalid("unexpected standalone marker") }
+        if p + 2 > d.len() { fail .Invalid("truncated segment length") }
+        let length = d.load_u16_be(p).to_u64()
+        if length < 2 || p + length > d.len() { fail .Invalid("truncated or invalid segment") }
+        let seg = d[p + 2..p + length]
+        p += length
+        if tag >= 0xc0 && tag <= 0xc2 {
+            if frame.coding != 0 { fail .Unsupported("multiple frames") }
+            frame = frame_header(tag, seg)?
+        } else if tag is 0xc4 | 0xdb { read_table(mut tables, seg, tag == 0xc4)? }
+        else if tag == 0xdd {
+            if seg.len() != 2 { fail .Invalid("restart interval length") }
+            restarts = seg.load_u16_be(0) != 0
+        } else if tag == 0xda {
+            if frame.coding == 0 { fail .Invalid("scan before frame header") }
+            read_scan(mut frame, tables, seg)?
+            scan_end(d, mut p, restarts)?
+        } else if tag == 0xe0 && leading && seg.len() >= 5 && seg[..5].eq(b"JFIF\0") { density = jfif(seg)? }
+        else if tag == 0xe1 && leading && seg.len() >= 6 && seg[..6].eq(b"Exif\0\0") { density = .Some(exif_density(seg[6..])?) }
+        else if tag == 0xe2 && seg.len() >= 12 && seg[..12].eq(b"ICC_PROFILE\0") { fail .Unsupported("embedded ICC color profile") }
+        else if tag == 0xee && seg.len() >= 5 && seg[..5].eq(b"Adobe") {
+            if seg.len() < 12 { fail .Invalid("truncated Adobe color metadata") }
+            if adobe is .Some(prior) && prior != seg[11] { fail .Invalid("conflicting Adobe color transforms") }
+            adobe = .Some(seg[11])
+        } else if tag != 0xfe && (tag < 0xe0 || tag > 0xef) {
+            if tag >= 0xc0 { fail .Unsupported("compression or frame extension") }
+            fail .Invalid("reserved marker")
+        }
+    }
+    if frame.coding == 0 { fail .Invalid("missing frame header") }
+    for c in frame.channels { if c.levels[0] == 255 { fail .Invalid("missing image scan for a frame component") } }
+    if adobe is .Some(x) && x != 0 && !(x == 1 && frame.color is .Rgb) && !(x == 2 && frame.color is .Cmyk) { fail .Unsupported("Adobe color transform") }
+    let raw: Vec<u8> = []
+    raw.push_bytes(d)
+    JpegImage { raw, size: frame.size, space: frame.color, density }
+}
