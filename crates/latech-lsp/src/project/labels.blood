@@ -1,0 +1,146 @@
+namespace latech.lsp
+
+priv struct Slot {
+    priv prefix: str
+    priv edit: latech.core.source.Span
+    priv used: Set<str> = []
+    priv list: bool
+}
+
+priv fn key_slot(text: str, opening: u64, offset: u64, list: bool) -> Option<Slot> {
+    let start = opening + 1
+    let used: Set<str> = []
+    for i in start..offset {
+        let c = text.byte(i)
+        if c is '{' | '}' | '%' | '\\' { return .None }
+        if list && c == ',' {
+            let _ = used.insert(text[start..i].trim())
+            start = i + 1
+        }
+    }
+    let cursor = offset
+    let end = offset
+    let closed = false
+    while cursor < text.len() {
+        let c = text.byte(cursor)
+        if c is '}' | '{' | '%' | '\\' | '\r' | '\n' || (list && c == ',') {
+            closed = c is '}' | ','
+            break
+        }
+        if !std.text.is_ascii_space(c) { end = cursor + 1 }
+        cursor += 1
+    }
+    if !closed {
+        end = offset
+        while end < cursor && !std.text.is_ascii_space(text.byte(end)) { end += 1 }
+    } else if list && cursor < text.len() && text.byte(cursor) == ',' {
+        let tail = cursor + 1
+        for i in tail..text.len() {
+            if text.byte(i) is ',' | '}' | '{' | '\\' | '%' {
+                let _ = used.insert(text[tail..i].trim())
+                if text.byte(i) != ',' { break }
+                tail = i + 1
+            }
+        }
+    }
+    let prefix = text[start..offset].trim_start()
+    if prefix.contains("\n") || prefix.contains("\r") { return .None }
+    let edit = latech.core.source.Span { start: offset - prefix.len(), end }
+    .Some(Slot { prefix, edit, used, list })
+}
+
+priv fn completion_item(label: str, kind: u64, detail: str, range: Range, documentation: str) -> latech.json.Value {
+    let fields = latech.json.Object.from_fields([("kind", number(kind)), ("label", .String(label.clone())),
+        ("textEdit", edit_json(range, label))])
+    if !detail.is_empty() { let _ = fields.insert("detail", .String(detail.clone())) }
+    if !documentation.is_empty() { let _ = fields.insert("documentation", .String(documentation.clone())) }
+    .Object(fields)
+}
+
+priv fn completion_list(mut entries: Map<str, latech.json.Value>, list: bool, max: u64) -> latech.json.Value {
+    let keys = entries.keys_view().to_vec()
+    keys.sort()
+    let rows: Vec<latech.json.Value> = []
+    for key in keys {
+        if rows.len() == max { break }
+        if entries.remove(key) is .Some(row) { rows.push(move row) }
+    }
+    if list || keys.len() > max {
+        object([("isIncomplete", .Bool(keys.len() > max)), ("items", .Array(rows))])
+    } else { .Array(rows) }
+}
+
+priv fn label_items(p: Project, docs: Documents, uri: str, slot: Slot, range: Range) -> latech.json.Value {
+    let found: Map<str, latech.json.Value> = []
+    let names: Set<str> = []
+    let members = component_files(p, uri)
+    let local = for file in members { if p.gaps.contains(file) { break true } } else { false }
+    for file in members {
+        if file != uri && local { continue }
+        let .Some(doc) = p.document(docs, file) else { continue }
+        let name = std.path.file_name(file) ?? file.clone()
+        let detail = if file == uri { "Document label" } else { "Project label in $name" }
+        for s in doc.syntax.symbols {
+            if s.kind != .LabelDefinition || s.name.is_empty() || !s.name.starts_with(slot.prefix) { continue }
+            if slot.list && (s.name.contains(",") || slot.used.contains(s.name)) { continue }
+            if !names.insert(s.name.clone()) { let _ = found.remove(s.name); continue }
+            found.insert(s.name.clone(), completion_item(s.name, 18, detail, range, ""))
+        }
+    }
+    completion_list(mut found, false, 256)
+}
+
+priv fn completion(p: Project, docs: Documents, uri: str, doc: Document, offset: u64) -> latech.json.Value {
+    for node in doc.syntax.nodes {
+        if node.start > offset { break }
+        if node.kind() is .Comment | .Verbatim && offset < node.end { return .Array([]) }
+    }
+    let items: Map<str, latech.json.Value> = []
+    let members = component_files(p, uri)
+    for t in doc.syntax.tokens {
+        if t.span.start >= offset { break }
+        if t.kind != .Command || t.span.end < offset { continue }
+        let prefix = doc.text[t.span.start+1..offset]
+        let range = doc.range(t.span) ?? return .Array([])
+        for pair in BUILTINS {
+            if pair.0.starts_with(prefix) {
+                let name = std.text.concat("\\", pair.0)
+                let row = completion_item(name, 3, "TeX / LaTeX command", range, pair.1)
+                items.insert(name, row)
+            }
+        }
+        for cmd in latech.core.math.command_names() {
+            if !cmd.starts_with(prefix) { continue }
+            let name = std.text.concat("\\", cmd)
+            if !items.contains(name) { items.insert(name.clone(), completion_item(name, 3, "Native math command", range, "")) }
+        }
+        for file in members {
+            let .Some(other) = p.document(docs, file) else { continue }
+            for s in other.syntax.symbols {
+                if s.kind != .MacroDefinition || !s.name.starts_with(doc.text[t.span.start..offset]) { continue }
+                if file == uri {
+                    if s.span.start >= offset || (s.scope != other.syntax.root && other.syntax.nodes[s.scope].end <= offset) { continue }
+                } else if s.scope != other.syntax.root || !visible(p, members, file, s.span.start, uri, offset) { continue }
+                let category = binding_category(other, s.span).lower()
+                let detail = if file == uri { "Document $category (raw source)" } else { "Project $category (raw source)" }
+                items.insert(s.name.clone(), completion_item(s.name, 3, detail, range, ""))
+            }
+        }
+        return completion_list(mut items, false, 2048)
+    }
+    let opening = doc.text[..offset].rfind("{") ?? return .Array([])
+    if doc.syntax.label_reference_list(opening) is .Some(list) {
+        let slot = key_slot(doc.text, opening, offset, list) ?? return .Array([])
+        return label_items(p, docs, uri, slot, doc.range(slot.edit) ?? return .Array([]))
+    }
+    if doc.text[..opening].ends_with("\\begin") || doc.text[..opening].ends_with("\\end") {
+        let slot = key_slot(doc.text, opening, offset, false) ?? return .Array([])
+        let range = doc.range(slot.edit) ?? return .Array([])
+        for s in doc.syntax.symbols {
+            if s.kind == .EnvironmentDefinition && s.span.start < offset && s.name.starts_with(slot.prefix) {
+                items.insert(s.name.clone(), completion_item(s.name, 7, "Document environment", range, ""))
+            }
+        }
+    }
+    completion_list(mut items, false, 256)
+}

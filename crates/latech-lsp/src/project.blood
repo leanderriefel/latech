@@ -16,3 +16,448 @@ priv fn configure_lint(mut policy: latech.core.lint.LintPolicy, params: latech.j
     policy = next
     changed
 }
+
+priv struct Dependency {
+    priv name: str
+    priv span: latech.core.source.Span
+    priv resource: bool
+    priv bibliography: bool = false
+}
+
+priv struct Edge {
+    priv span: latech.core.source.Span
+    priv target: str
+    priv bibliography: bool
+}
+
+pub struct Project {
+    priv cached: Map<str, Document> = []
+    priv links: Map<str, Vec<Edge>> = []
+    priv gaps: Set<str> = []
+    priv command_gaps: Set<str> = []
+    priv aliases: Map<str, str> = []
+    priv citations: Map<str, latech.core.syntax.CitationSyntax> = []
+    priv bytes: u64 = 0
+}
+
+pub fn Project.document(project: Project, docs: Documents, uri: str) -> Option<view Document> from { project, docs } {
+    if docs.get(uri) is .Some(doc) { return .Some(doc) }
+    if project.aliases.get_view(uri) is .Some(alias) { return docs.get(alias) }
+    project.cached.get_view(uri)
+}
+
+priv fn file_key(path: str) -> str needs { std.sys.Fs } {
+    output_uri(std.path.resolve(path) ?? std.path.normalize(path))
+}
+
+priv fn dependencies(doc: Document, citations: latech.core.syntax.CitationSyntax) -> (Vec<Dependency>, bool) {
+    let found: Vec<Dependency> = []
+    let gap = false
+    let conditional: u64 = 0
+    for s in doc.syntax.symbols {
+        if s.kind != .MacroReference { continue }
+        if s.name == "\\endinput" { break }
+        if s.name == "\\fi" { conditional = conditional.saturating_sub(1); continue }
+        if s.name.starts_with("\\if") { conditional += 1; continue }
+        if s.name is "\\includeonly" | "\\catcode" | "\\ExplSyntaxOn" { gap = true }
+        let package = s.name is "\\usepackage" | "\\RequirePackage" | "\\RequirePackageWithOptions"
+        let class = s.name is "\\documentclass" | "\\LoadClass" | "\\LoadClassWithOptions"
+        if !package && !class && !(s.name is "\\input" | "\\include") { continue }
+        if s.target.is_some() || conditional > 0 || !(doc.syntax.nodes[s.scope].kind() is .Document | .Environment) {
+            gap = true
+            continue
+        }
+        let arg = latech.core.syntax.label_argument(doc.text, s.span.end)
+        let .Some((raw, span)) = move arg else { gap = true; continue }
+        let cursor = span.start
+        for part in raw.split_views(if package { "," } else { "\0" }) {
+            let name = part.trim()
+            let start = cursor + part.len() - part.trim_start_view().len()
+            cursor += part.len() + 1
+            if name.is_empty() || name.len() > 4096 || found.len() >= 256 { gap = true; break }
+            let filename = if class { "$name.cls" } else if package { "$name.sty" } else { name.clone() }
+            found.push(Dependency { name: filename, span: latech.core.source.Span { start, end: start + name.len() },
+                resource: class || package })
+        }
+    }
+    for resource in citations.bibliographies {
+        let span = resource.span
+        let name = doc.text[span.start..span.end].clone()
+        if name.is_empty() || name.len() > 4096 || found.len() >= 256 { gap = true; break }
+        if resource.kind == .BibTeX && !name.ends_with(".bib") { name.push(".bib") }
+        found.push(Dependency { name, span, resource: false, bibliography: true })
+    }
+    (found, gap)
+}
+
+priv fn load_dependency(mut p: Project, mut files: latech.host.LocalFiles, parent: str, root: str,
+                        dep: Dependency) -> Option<str> needs { std.sys.Fs } {
+    if std.path.is_abs(dep.name) || dep.name.contains("\0") || dep.name.split("/").contains("..") { return .None }
+    let base = std.path.parent(parent) ?? return .None
+    let names: Vec<str> = if dep.bibliography { [dep.name.clone()] } else { latech.core.project.tex_input_candidates(dep.name) }
+    for dir in [base.clone(), root.clone()] {
+        for name in names {
+            let path = std.path.join(dir, name)
+            let key = file_key(path)
+            if p.aliases.get_view(key) is .Some(alias) { return .Some(alias.to_owned()) }
+            if p.cached.contains(key) { return .Some(key) }
+            if std.sys.Fs.exists(path) ?? false { break }
+        }
+    }
+    if p.cached.len() >= 128 || p.bytes >= 8 * 1024 * 1024 { return .None }
+    let loaded = if dep.bibliography {
+        let path = std.path.resolve(std.path.join(base, dep.name)) ?? return .None
+        if !std.path.is_under_in(std.path.host_flavor(), path, root) { return .None }
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 8 * 1024 * 1024 - p.bytes) ?? return .None
+        latech.core.project.InputSource { path, text: bytes.into_str() ?? return .None }
+    } else {
+        (files.try_load(parent, dep.name) ?? return .None) ?? return .None
+    }
+    let key = output_uri(loaded.path)
+    if p.aliases.get_view(key) is .Some(alias) { return .Some(alias.to_owned()) }
+    if !p.cached.contains(key) {
+        if p.bytes + loaded.text.len() > 8 * 1024 * 1024 { return .None }
+        p.bytes += loaded.text.len()
+        p.cached.insert(key.clone(), build_document(move loaded.text, 0, dep.bibliography, 0))
+    }
+    .Some(key)
+}
+
+pub fn Project.refresh(docs: Documents) -> Project needs { std.sys.Fs } {
+    let p = Project {}
+    let roots = docs.uris().to_vec()
+    roots.sort()
+    for uri in roots {
+        if (try file_uri_path(uri)) is .Ok(path) { p.aliases.insert(file_key(path), uri.clone()) }
+    }
+    let visited: Set<str> = []
+    let remaining: u64 = 256
+    for root_uri in roots {
+        let path = file_uri_path(root_uri) ?? ""
+        let dir = std.path.parent(path) ?? ""
+        let root = std.path.resolve(dir) ?? dir.clone()
+        let files = latech.host.LocalFiles.for_lint(root)
+        let next: Vec<(str, u64)> = [(root_uri.clone(), 0)]
+        while (try next.pop()) is .Ok(pair) {
+            let uri = pair.0
+            if !visited.insert(uri.clone()) { continue }
+            let .Some(doc) = p.document(docs, uri) else { continue }
+            if doc.bibliography { continue }
+            let citations = doc.syntax.citation_syntax(doc.text)
+            let (deps, gap) = dependencies(doc, citations)
+            p.citations.insert(uri.clone(), move citations)
+            if gap { let _ = p.gaps.insert(uri.clone()) }
+            let parent = file_uri_path(uri) ?? ""
+            for dep in deps {
+                if remaining == 0 || pair.1 >= 32 || parent.is_empty() {
+                    let _ = p.gaps.insert(uri.clone())
+                    break
+                }
+                remaining -= 1
+                let child = load_dependency(mut p, mut files, parent, root, dep)
+                if move child is .Some(target) {
+                    if !dep.bibliography { next.push((target.clone(), pair.1+1)) }
+                    p.links.push_entry(uri.clone(), Edge { span: dep.span, target, bibliography: dep.bibliography })
+                } else if dep.resource { let _ = p.command_gaps.insert(uri.clone()) }
+                else { let _ = p.gaps.insert(uri.clone()) }
+            }
+        }
+    }
+    p
+}
+
+priv fn component_files(p: Project, uri: str) -> Vec<str> {
+    let keys: Set<str> = []
+    let _ = keys.insert(uri.clone())
+    loop {
+        let before = keys.len()
+        for source in p.links.keys_view() {
+            let .Some(edges) = p.links.get_view(source) else { continue }
+            for edge in edges.view_of() {
+                if edge.bibliography { continue }
+                if keys.contains(source) { let _ = keys.insert(edge.target.clone()) }
+                if keys.contains(edge.target) { let _ = keys.insert(source.clone()) }
+            }
+        }
+        if before == keys.len() { break }
+    }
+    let members = keys.items_view().to_vec()
+    members.sort()
+    members
+}
+
+priv fn zero_range() -> Range {
+    let start = latech.core.source.Position { line: 0, character: 0 }
+    Range { start, end: start }
+}
+
+priv fn links(p: Project, uri: str, doc: Document) -> latech.json.Value {
+    let result: Vec<latech.json.Value> = []
+    if p.links.get_view(uri) is .Some(edges) {
+        for edge in edges.view_of() {
+            let range = doc.range(edge.span) ?? continue
+            result.push(object([("range", range.to_json()), ("target", .String(edge.target.clone()))]))
+        }
+    }
+    .Array(result)
+}
+
+@derive(Eq)
+priv struct Site { priv uri: str, priv symbol: u64 }
+
+priv fn definition_kind(kind: latech.core.syntax.SymbolKind) -> Option<latech.core.syntax.SymbolKind> {
+    match kind {
+        .MacroDefinition | .MacroReference => .Some(.MacroDefinition),
+        .EnvironmentDefinition | .EnvironmentReference => .Some(.EnvironmentDefinition),
+        .LabelDefinition | .LabelReference => .Some(.LabelDefinition),
+        .Section => .None,
+    }
+}
+
+@derive(Copy)
+priv struct Reading {
+    priv seen: bool = false
+    priv arrived: bool = false
+    priv visits: u64 = 0
+}
+
+priv fn read_order(p: Project, file: str, target: str, declaration: u64, user: str, offset: u64,
+                   depth: u64, mut state: Reading) -> bool {
+    if depth > 32 || state.visits >= 256 { return false }
+    state.visits += 1
+    let arrived = false
+    if p.links.get_view(file) is .Some(edges) {
+        for edge in edges.view_of() {
+            if edge.bibliography { continue }
+            if file == target && declaration < edge.span.start { state.seen = true }
+            if file == user && !arrived && offset < edge.span.end {
+                if !state.seen { return false }
+                arrived = true
+                state.arrived = true
+            }
+            if !read_order(p, edge.target, target, declaration, user, offset, depth+1, mut state) { return false }
+        }
+    }
+    if file == user && !arrived {
+        if !state.seen { return false }
+        state.arrived = true
+    }
+    if file == target { state.seen = true }
+    true
+}
+
+priv fn visible(p: Project, members: [str], target: str, declaration: u64, user: str, offset: u64) -> bool {
+    let children: Set<str> = []
+    for file in members {
+        if p.links.get_view(file) is .Some(edges) {
+            for edge in edges.view_of() { let _ = children.insert(edge.target.clone()) }
+        }
+    }
+    let arrived = false
+    for root in members {
+        if children.contains(root) { continue }
+        let state = Reading {}
+        if !read_order(p, root, target, declaration, user, offset, 0, mut state) { return false }
+        arrived = arrived || state.arrived
+    }
+    arrived
+}
+
+priv fn resolve_site(p: Project, docs: Documents, members: [str], uri: str, index: u64) -> Option<Site> {
+    let doc = p.document(docs, uri)?
+    let s = doc.syntax.symbols[index]
+    let kind = definition_kind(s.kind)?
+    let local = if kind == s.kind { Option.Some(index) } else { s.target }
+    for file in members {
+        if p.gaps.contains(file) || (kind != .LabelDefinition && p.command_gaps.contains(file)) {
+            return .Some(Site { uri: uri.clone(), symbol: local? })
+        }
+    }
+    if local is .Some(symbol) && doc.syntax.symbols[symbol].scope != doc.syntax.root && kind != .LabelDefinition {
+        return .Some(Site { uri: uri.clone(), symbol })
+    }
+    let found: Option<Site> = .None
+    let start: u64 = 0
+    for file in members {
+        let other = p.document(docs, file)?
+        for k in 0..other.syntax.symbols.len() {
+            let item = other.syntax.symbols[k]
+            if item.kind != kind || item.name != s.name || (kind != .LabelDefinition && item.scope != other.syntax.root) { continue }
+            if found.is_some() { return .None }
+            found = .Some(Site { uri: file.clone(), symbol: k })
+            start = item.span.start
+        }
+    }
+    let target = found?
+    if target.uri == uri && kind != .LabelDefinition && local.is_none() { return .None }
+    if target.uri != uri && kind != .LabelDefinition && !visible(p, members, target.uri, start, uri, s.span.start) { return .None }
+    .Some(target)
+}
+
+priv fn resolved_labels(p: Project, docs: Documents, uri: str) -> Set<latech.core.source.Span> {
+    let resolved: Set<latech.core.source.Span> = []
+    let members = component_files(p, uri)
+    let names: Map<str, bool> = []
+    for file in members {
+        if p.gaps.contains(file) { return resolved }
+        if file == uri { continue }
+        let .Some(doc) = p.document(docs, file) else { continue }
+        for item in doc.syntax.symbols {
+            if item.kind == .LabelDefinition { names.insert(item.name.clone(), !names.contains(item.name)) }
+        }
+    }
+    if docs.get(uri) is .Some(doc) {
+        for s in doc.syntax.symbols {
+            if s.kind == .LabelReference && names.lookup(s.name) == .Some(true) { let _ = resolved.insert(s.span) }
+        }
+    }
+    resolved
+}
+
+priv fn command_docs(name: str) -> Option<str> {
+    for pair in BUILTINS { if pair.0 == name { return .Some(pair.1.clone()) } }
+    if latech.core.math.command_names().contains(name) {
+        return .Some("Native mathematical command. Geometry is shared by PDF and SVG; available glyphs and alphabet variants depend on the font.")
+    }
+    .None
+}
+
+priv fn hover_text(move message: str, range: Range, format: str) -> latech.json.Value {
+    object([("contents", object([("kind", .String(format.clone())), ("value", .String(message))])), ("range", range.to_json())])
+}
+
+priv fn hover(p: Project, docs: Documents, uri: str, doc: Document, offset: u64) -> Option<latech.json.Value> {
+    if doc.symbol_at(offset) is .Some(index) {
+        let s = doc.syntax.symbols[index]
+        let name = s.name.clone()
+        let category = binding_category(doc, s.span)
+        let text = match s.kind {
+            .MacroDefinition => "$category `$name` defined here (raw source)",
+            .MacroReference => "Control sequence `$name`",
+            .LabelDefinition => "Label `$name` defined here",
+            .LabelReference => "Reference to label `$name`",
+            .EnvironmentDefinition => "Environment `$name` defined here",
+            .EnvironmentReference => "Environment `$name`",
+            .Section => "Section: $name",
+        }
+        if s.kind is .MacroReference | .LabelReference | .EnvironmentReference {
+            if resolve_site(p, docs, component_files(p, uri), uri, index) is .Some(site) {
+                let target = p.document(docs, site.uri)?
+                let span = target.syntax.symbols[site.symbol].span
+                let line = target.position(span.start)?.line + 1
+                let file = site.uri.clone()
+                if s.kind == .MacroReference {
+                    let what = binding_category(target, span)
+                    text = "$what `$name`"
+                }
+                text.push(if file == uri { "\n\nDefined at line $line" } else { "\n\nDefined in `$file` at line $line" })
+            } else if s.kind == .MacroReference && command_docs(name.strip_prefix("\\") ?? name.clone()) is .Some(info) {
+                text.push("\n\n$info")
+            }
+        }
+        return .Some(hover_text(move text, doc.range(s.span)?, "markdown"))
+    }
+    for t in doc.syntax.tokens {
+        if t.kind == .Command && t.span.start <= offset && offset < t.span.end {
+            let name = doc.text[t.span.start+1..t.span.end]
+            let info = command_docs(name)?
+            return .Some(hover_text("`\\$name` — $info", doc.range(t.span)?, "markdown"))
+        }
+    }
+    .None
+}
+
+priv fn edit_json(range: Range, replacement: str) -> latech.json.Value {
+    object([("newText", .String(replacement.clone())), ("range", range.to_json())])
+}
+
+priv fn document_edits(docs: Documents, uri: str, move edits: Vec<latech.json.Value>) -> latech.json.Value {
+    let version = if docs.get(uri) is .Some(d) { latech.json.Value.from_i64(d.version.to_i64()) } else { latech.json.Value.Null }
+    object([("textDocument", object([("uri", .String(uri.clone())), ("version", version)])), ("edits", .Array(edits))])
+}
+
+priv fn replacement_name(kind: latech.core.syntax.SymbolKind, raw: str) -> Option<str> {
+    if kind == .MacroDefinition {
+        let name = raw.strip_prefix("\\") ?? raw.clone()
+        if name.is_empty() || command_docs(name).is_some() { return .None }
+        for i in 0..name.len() { if !std.text.is_ascii_alpha(name.byte(i)) { return .None } }
+        return .Some("\\$name")
+    }
+    if raw.is_empty() { return .None }
+    for c in raw.chars() {
+        if std.text.is_whitespace(c) || c is '%' | '#' | '$' | '&' | '^' | '~' | '{' | '}' | '\\' { return .None }
+    }
+    .Some(raw.clone())
+}
+
+priv fn symbol_action(p: Project, docs: Documents, uri: str, doc: Document, at: u64, req: latech.lsp.wire.Request) -> Option<latech.json.Value> {
+    let method = req.method
+    if method == "textDocument/definition" && p.links.get_view(uri) is .Some(edges) {
+        for edge in edges.view_of() {
+            if edge.span.start <= at && at <= edge.span.end { return .Some(location_json(edge.target, zero_range())) }
+        }
+    }
+    let index = doc.symbol_at(at)?
+    let members = component_files(p, uri)
+    let site = resolve_site(p, docs, members, uri, index)?
+    let target = p.document(docs, site.uri)?
+    let def = target.syntax.symbols[site.symbol]
+    if method == "textDocument/definition" { return .Some(location_json(site.uri, target.range(def.span)?)) }
+    let refs = method == "textDocument/references"
+    let include = !refs || (req.params.get("context") is .Some(ctx) && ctx.get("includeDeclaration") is .Some(.Bool(true)))
+    let replacement = ""
+    if !refs {
+        for file in members { if p.gaps.contains(file) || p.command_gaps.contains(file) { return .None } }
+        if def.kind == .MacroDefinition && (target.text.byte(def.span.start) != '\\' || binding_category(target, def.span) == "Control sequence alias") {
+            return .None
+        }
+        if method == "textDocument/prepareRename" { return .Some(doc.range(doc.syntax.symbols[index].span)?.to_json()) }
+        replacement = replacement_name(def.kind, string(req.params, "newName")?.to_owned())?
+    }
+    let rows: Vec<latech.json.Value> = []
+    for file in members {
+        let other = p.document(docs, file)?
+        let edits: Vec<latech.json.Value> = []
+        for i in 0..other.syntax.symbols.len() {
+            let s = other.syntax.symbols[i]
+            if definition_kind(s.kind) != .Some(def.kind) { continue }
+            if !refs && s.name == replacement && s.name != def.name { return .None }
+            if s.name != def.name || (!include && s.kind == def.kind) { continue }
+            let .Some(bound) = resolve_site(p, docs, members, file, i) else { continue }
+            if bound != site { continue }
+            let range = other.range(s.span)?
+            if refs { rows.push(location_json(file, range)) }
+            else {
+                if s.kind == .LabelReference && replacement.contains(",") &&
+                    (try other.text[..s.span.start].rfind("{")) is .Ok(opening) &&
+                    other.syntax.label_reference_list(opening) == .Some(true) { return .None }
+                edits.push(edit_json(range, replacement))
+            }
+        }
+        if !edits.is_empty() { rows.push(document_edits(docs, file, move edits)) }
+    }
+    if refs { .Some(.Array(rows)) } else { .Some(object([("documentChanges", .Array(rows))])) }
+}
+
+priv fn project_request(p: Project, docs: Documents, uri: str, doc: Document, req: latech.lsp.wire.Request) -> latech.lsp.wire.Response {
+    let method = req.method
+    if method == "textDocument/documentLink" { return latech.lsp.wire.Response.new_ok(req.id.clone(), links(p, uri, doc)) }
+    if !(method is "textDocument/hover" | "textDocument/completion" | "textDocument/definition" | "textDocument/references"
+        | "textDocument/prepareRename" | "textDocument/rename") {
+        return error_response(req.id, .MethodNotFound, "method not implemented: $method")
+    }
+    let invalid = "invalid request parameters"
+    let pos = req.params.get("position") ?? return error_response(req.id, .InvalidParams, invalid)
+    let position = decode_position(pos) ?? return error_response(req.id, .InvalidParams, invalid)
+    if method == "textDocument/rename" && string(req.params, "newName").is_none() {
+        return error_response(req.id, .InvalidParams, invalid)
+    }
+    let result: latech.json.Value = if doc.offset(position) is .Some(at) {
+        match method {
+            "textDocument/hover" => hover(p, docs, uri, doc, at) ?? latech.json.Value.Null,
+            "textDocument/completion" => completion(p, docs, uri, doc, at),
+            _ => symbol_action(p, docs, uri, doc, at, req) ?? if method == "textDocument/references" { latech.json.Value.Array([]) } else { latech.json.Value.Null },
+        }
+    } else { .Null }
+    latech.lsp.wire.Response.new_ok(req.id.clone(), move result)
+}

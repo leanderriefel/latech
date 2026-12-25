@@ -1,0 +1,70 @@
+namespace latech.lsp
+
+priv fn query(p: Project, docs: Documents, uri: str, method: str, line: u32, character: u32) -> latech.json.Value {
+    let doc = p.document(docs, uri) ?? return latech.json.Value.Null
+    let params = object([("position", position_json(pos(line, character))), ("newName", .String("renamed")),
+        ("context", object([("includeDeclaration", .Bool(true))]))])
+    let req = latech.lsp.wire.Request { id: .Number(1), method: "textDocument/$method", params }
+    let response = project_request(p, docs, uri, doc, req)
+    match move response.result { .Ok(value) => value, .Err(_) => .Null }
+}
+
+test "open included source overrides disk for definitions, label edits, links and diagnostics" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/paper")?
+        std.sys.write_text("/paper/part.tex", "\\label{disk}")?
+        let main = "file:///paper/main.tex"
+        let part = "file:///paper/part.tex"
+        let docs = Documents {}
+        let _ = docs.open(open_item(main, "\\input{part}\n😀\\ref{far}\n\\ref{fa}")?)?
+        let disk = Project.refresh(docs)
+        assert disk.document(docs, part) is .Some(d) && d.text == "\\label{disk}"
+        let _ = docs.open(open_item(part, "\\label{far}\n")?)?
+        let p = Project.refresh(docs)
+        assert resolved_labels(p, docs, main).len() == 1
+        let definition = query(p, docs, main, "definition", 1, 8)
+        assert string(definition, "uri") is .Some(u) && u == part
+        let edit = query(p, docs, main, "rename", 1, 8)
+        assert edit.get("documentChanges") is .Some(items) && items.as_array() is .Some(rows) && rows.len() == 2
+        let refs = query(p, docs, part, "references", 0, 7)
+        assert refs.as_array() is .Some(rows) && rows.len() == 2
+        let items = query(p, docs, main, "completion", 2, 7)
+        assert items.get_index(0) is .Some(row) && string(row, "label") is .Some(label) && label == "far"
+        let linked = query(p, docs, main, "documentLink", 0, 0)
+        assert linked.get_index(0) is .Some(link) && string(link, "target") is .Some(target) && target == part
+        docs.close(part)
+        let refreshed = Project.refresh(docs)
+        assert resolved_labels(refreshed, docs, main).is_empty()
+    }
+}
+
+test "macro visibility follows inclusion order and local scopes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/paper")?
+        let main = "file:///paper/main.tex"
+        let part = "file:///paper/defs.tex"
+        let docs = Documents {}
+        let _ = docs.open(open_item(part, "\\def\\shared{}")?)?
+        let _ = docs.open(open_item(main, "\\shared\n\\input{defs}\n\\shared\n{\\def\\shared{X}\\shared}")?)?
+        let p = Project.refresh(docs)
+        assert query(p, docs, main, "definition", 0, 1).is_null()
+        let imported = query(p, docs, main, "definition", 2, 1)
+        assert string(imported, "uri") is .Some(uri) && uri == part
+        let local = query(p, docs, main, "definition", 3, 16)
+        assert string(local, "uri") is .Some(uri) && uri == main
+    }
+}
+
+test "command metadata and visible declarations drive hover and completion" {
+    provide { std.sys.MemFs } {
+        let docs = Documents {}
+        let _ = docs.open(open_item("x", "\\def\\sampleRoot{}\n{\\def\\sampleInner{}\n\\sample}\n\\sample\n\\section{Body}")?)?
+        let p = Project.refresh(docs)
+        let inside = query(p, docs, "x", "completion", 2, 7)
+        let outside = query(p, docs, "x", "completion", 3, 7)
+        assert inside.as_array() is .Some(a) && a.len() == 2
+        assert outside.as_array() is .Some(a) && a.len() == 1
+        let info = query(p, docs, "x", "hover", 4, 2)
+        assert info.get("contents") is .Some(c) && string(c, "kind") is .Some(kind) && kind == "markdown"
+    }
+}
