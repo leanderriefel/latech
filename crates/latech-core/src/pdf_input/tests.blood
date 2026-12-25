@@ -856,3 +856,35 @@ test "associated PDF files require matching UTF-8 and Unicode basenames and one 
         assert (try c.checked_links({ id => objects.get_view(id) })) is .Err(e) && e.message.contains("matching /Filespec basenames")
     }
 }
+
+test "literal resources resolve optional content, graphics state masks and shading parameters" {
+    let objects: Map<u32, latech.core.pdf_input.objects.PdfObject> = []
+    let forms: Map<u32, latech.core.pdf_input.objects.PdfEntries> = []
+    let resources = latech.core.pdf_input.objects.PdfEntries.parse("/Properties 1 0 R /ExtGState <</State << /ca 0.8 /BM /Multiply /SMask <</G 4 0 R /S /Luminosity>> >> >> /Shading <</Gradient <</ShadingType 2 /Coords [0 0 1 1] /ColorSpace /DeviceRGB /Function 9 0 R>> >>")?
+    objects.insert(1, latech.core.pdf_input.objects.PdfObject.parse("<</Layer 2 0 R /Inline <</Type/OCG /Name (Inline)>> >>")?)
+    objects.insert(2, latech.core.pdf_input.objects.PdfObject.parse("<</Type /OCMD /VE [/Not 3 0 R]>>")?)
+    let layer: latech.core.pdf_input.objects.LiteralResource = .Properties(b"Layer")
+    assert (try resources.check_literal(layer, { id => objects.get_view(id) }, { id => forms.get_view(id) })) is .Err(e) && e.message.contains("invalid OCG object 3")
+    objects.insert(3, latech.core.pdf_input.objects.PdfObject.parse("<</Type /OCG /Name (Layer)>>")?)
+    assert resources.check_literal_version(layer, { id => objects.get_view(id) }, { id => forms.get_view(id) })? is .Some(.V1_6)
+    assert resources.check_literal_version(.Properties(b"Inline"), { id => objects.get_view(id) }, { id => forms.get_view(id) })?.is_none()
+    resources.check_literal(.Shading(b"Gradient"), { id => objects.get_view(id) }, { id => forms.get_view(id) })?
+    forms.insert(4, latech.core.pdf_input.objects.PdfEntries.parse("/Group <</S/Transparency /I true>>")?)
+    assert (try resources.check_literal(.ExtGState(b"State"), { id => objects.get_view(id) }, { id => forms.get_view(id) })).is_err()
+    forms.insert(4, latech.core.pdf_input.objects.PdfEntries.parse("/Group <</S/Transparency /I true /CS /DeviceGray>>")?)
+    resources.check_literal(.ExtGState(b"State"), { id => objects.get_view(id) }, { id => forms.get_view(id) })?
+}
+
+test "tiling patterns distinguish colored streams from uncolored pattern spaces" {
+    let resources = latech.core.pdf_input.objects.PdfEntries.parse("/ColorSpace <</RGB [/Pattern /DeviceRGB]>> /Pattern <</Tile 8 0 R>>")?
+    let objects: Map<u32, latech.core.pdf_input.objects.PdfObject> = []
+    let forms: Map<u32, latech.core.pdf_input.objects.PdfEntries> = []
+    let attrs = "/Type /Pattern /PatternType 1 /PaintType 2 /TilingType 3 /BBox [0 0 5 5] /XStep 5 /YStep 5 /Resources <<>>"
+    objects.insert(8, latech.core.pdf_input.objects.PdfObject.stream(attrs, "0 0 m 5 5 l S")?)
+    let tile: latech.core.pdf_input.objects.LiteralResource = .Pattern { space: b"RGB", components: 3, pattern: b"Tile" }
+    resources.check_literal(tile, { id => objects.get_view(id) }, { id => forms.get_view(id) })?
+    let colored: latech.core.pdf_input.objects.LiteralResource = .Pattern { space: b"Pattern", components: 0, pattern: b"Tile" }
+    assert (try resources.check_literal(colored, { id => objects.get_view(id) }, { id => forms.get_view(id) })).is_err()
+    objects.insert(8, latech.core.pdf_input.objects.PdfObject.stream("$attrs /Matrix [1 0 0]", "")?)
+    assert (try resources.check_literal(tile, { id => objects.get_view(id) }, { id => forms.get_view(id) })).is_err()
+}

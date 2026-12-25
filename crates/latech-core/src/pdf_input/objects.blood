@@ -393,3 +393,162 @@ pub fn PdfObject.oc_usage_applications(obj: PdfObject) -> Vec<latech.core.pdf_in
     let field = "PDF OC usage application object"
     latech.core.pdf_input.catalog.ocg.parse_usage_applications(oc_array(obj, field)?, field)?
 }
+
+/// A named operation in a source content stream. Names omit the leading slash.
+pub enum LiteralResource {
+    Properties(Vec<u8>)
+    ExtGState(Vec<u8>)
+    Shading(Vec<u8>)
+    Pattern { space: Vec<u8>, components: u64, pattern: Vec<u8> }
+}
+
+pub fn plain(v: latech.core.pdf_input.syntax.Value, lookup: |u32| -> Option<view PdfObject> from { lookup }) -> Option<view latech.core.pdf_input.syntax.Value> {
+    if v is .Ref(r) { return lookup(r.number)?.plain_value() }
+    .Some(v)
+}
+
+priv fn literal_entry(e: PdfEntries, category: str, key: [u8], lookup: |u32| -> Option<view PdfObject> from { lookup }) -> Option<view latech.core.pdf_input.syntax.Value> {
+    plain(e.dictionary.get(category)?, lookup)?.dictionary()?.get(key)
+}
+
+priv fn literal_dictionary(e: PdfEntries, category: str, key: [u8], lookup: |u32| -> Option<view PdfObject> from { lookup }) -> Option<view latech.core.pdf_input.syntax.Dictionary> {
+    plain(literal_entry(e, category, key, lookup)?, lookup)?.dictionary()
+}
+
+priv fn numeric_array(d: latech.core.pdf_input.syntax.Dictionary, key: str, count: u64) -> bool {
+    let .Some(.Array(items)) = d.get(key) else { return false }
+    if items.len() != count { return false }
+    for item in items { if !(item.numeric() is .Some(n) && n.abs() <= 3.4028234663852886e38) { return false } }
+    true
+}
+
+priv fn pattern_space(e: PdfEntries, space: [u8], components: u64, lookup: |u32| -> Option<view PdfObject> from { lookup }) -> bool {
+    let value = literal_entry(e, "ColorSpace", space, lookup) ?? return false
+    let .Some(.Array(items)) = plain(value, lookup) else { return false }
+    if items.len() != 2 || !(items[0] is .Name(n) && n.view_of().eq("Pattern")) { return false }
+    let .Name(base) = items[1] else { return false }
+    match components {
+        1 => base.view_of().eq("DeviceGray")
+        3 => base.view_of().eq("DeviceRGB")
+        4 => base.view_of().eq("DeviceCMYK")
+        _ => false
+    }
+}
+
+priv fn valid_tiling(d: latech.core.pdf_input.syntax.Dictionary, paint: i64, lookup: |u32| -> Option<view PdfObject> from { lookup }) -> bool {
+    if !d.is_name("Type", "Pattern") || !(d.get("PatternType") is .Some(.Integer(1))) ||
+        !(d.get("PaintType") is .Some(.Integer(p)) && p == paint) ||
+        !(d.get("TilingType") is .Some(.Integer(t)) && t >= 1 && t <= 3) || !numeric_array(d, "BBox", 4) {
+        return false
+    }
+    for key in ["XStep", "YStep"] {
+        if !(d.get(key) is .Some(v) && v.numeric() is .Some(n) && n.is_finite() && n != 0.0) { return false }
+    }
+    let resources = d.get("Resources") ?? return false
+    plain(resources, lookup) is .Some(.Dict(_)) && (d.get("Matrix").is_none() || numeric_array(d, "Matrix", 6))
+}
+
+priv fn valid_mask_group(group: latech.core.pdf_input.syntax.Dictionary, luminosity: bool) -> bool {
+    if !group.is_name("S", "Transparency") { return false }
+    for key in ["I", "K"] { if group.get(key) is .Some(v) && !(v is .Bool(_)) { return false } }
+    if group.get("CS").is_none() { return !luminosity }
+    group.is_name("CS", "DeviceGray") || group.is_name("CS", "DeviceRGB") || group.is_name("CS", "DeviceCMYK")
+}
+
+priv fn valid_graphics_state(state: latech.core.pdf_input.syntax.Dictionary, forms: |u32| -> Option<view PdfEntries> from { forms }) -> bool {
+    for entry in state.entries {
+        match std.text.from_utf8_lossy(entry.key) {
+            "Type" => { if !state.is_name("Type", "ExtGState") { return false } }
+            "CA" | "ca" => {
+                if !(entry.value.numeric() is .Some(n) && n >= 0.0 && n <= 1.0) { return false }
+            }
+            "SMask" => {
+                let .Dict(mask) = entry.value else { return false }
+                let .Some(.Ref(r)) = mask.get("G") else { return false }
+                let luminosity = mask.is_name("S", "Luminosity")
+                if mask.entries.len() != 2 || !(luminosity || mask.is_name("S", "Alpha")) { return false }
+                let attrs = forms(r.number) ?? return false
+                let .Some(.Dict(group)) = attrs.dictionary.get("Group") else { return false }
+                if !valid_mask_group(group, luminosity) { return false }
+            }
+            "BM" => {
+                let .Name(mode) = entry.value else { return false }
+                if !(std.text.from_utf8_lossy(mode) is "Normal" | "Multiply" | "Screen" | "Overlay" | "Darken" | "Lighten" |
+                    "ColorDodge" | "ColorBurn" | "HardLight" | "SoftLight" | "Difference" | "Exclusion" | "Hue" |
+                    "Saturation" | "Color" | "Luminosity") { return false }
+            }
+            _ => return false
+        }
+    }
+    true
+}
+
+priv fn literal_property(property: latech.core.pdf_input.syntax.Value, lookup: |u32| -> Option<view PdfObject> from { lookup }) -> Option<latech.core.pdf_version.PdfVersion> fails { latech.core.pdf_input.Error } {
+    let bad = "PDF literal /OC marked content requires an OCG /Properties resource or OCMD /Properties resource"
+    let membership = match property {
+        .Ref(id) => {
+            let obj = lookup(id.number) ?? fail error(bad)
+            if obj.plain_value() is .Some(.Dict(d)) && d.is_name("Type", "OCG") {
+                latech.core.pdf_input.catalog.ocg.validate_ocg_dictionary(d) catch { e => fail error("$bad: ${e.message}") }
+                return .None
+            }
+            obj.ocmd() catch { e => fail error("$bad: ${e.message}") }
+        }
+        .Dict(d) => {
+            let list = latech.core.pdf_input.catalog.ocg.parse_oc_property_list(d, true, "PDF literal /OC property resource") catch {
+                e => fail error("$bad: ${e.message}")
+            }
+            let .Membership(m) = list else { return .None }
+            m
+        }
+        _ => fail error(bad)
+    }
+    for source in membership.group_references() {
+        if !(lookup(source) is .Some(obj) && (try obj.ocg()).is_ok()) {
+            fail error("$bad: PDF OCMD references invalid OCG object $source 0 R")
+        }
+    }
+    if membership.visibility.is_some() { .Some(.V1_6) } else { .None }
+}
+
+pub fn PdfEntries.check_literal(e: PdfEntries, resource: LiteralResource, lookup: |u32| -> Option<view PdfObject> from { lookup }, forms: |u32| -> Option<view PdfEntries> from { forms }) fails { latech.core.pdf_input.Error } {
+    let _ = e.check_literal_version(resource, lookup, forms)?
+}
+
+pub fn PdfEntries.check_literal_version(e: PdfEntries, resource: LiteralResource, lookup: |u32| -> Option<view PdfObject> from { lookup },
+    forms: |u32| -> Option<view PdfEntries> from { forms }) -> Option<latech.core.pdf_version.PdfVersion> fails { latech.core.pdf_input.Error } {
+    match resource {
+        .Properties(name) => {
+            let value = literal_entry(e, "Properties", name, lookup) ?? fail error("missing PDF literal /Properties resource")
+            return literal_property(value, lookup)?
+        }
+        .ExtGState(name) => {
+            let state = literal_dictionary(e, "ExtGState", name, lookup) ?? fail error("missing or invalid PDF literal /ExtGState resource")
+            if !valid_graphics_state(state, forms) { fail error("unsupported or invalid PDF literal /ExtGState resource") }
+        }
+        .Shading(name) => {
+            let d = literal_dictionary(e, "Shading", name, lookup) ?? fail error("missing or invalid PDF literal /Shading resource")
+            let count: u64 = match d.get("ShadingType") {
+                .Some(.Integer(2)) => 4
+                .Some(.Integer(3)) => 6
+                _ => fail error("unsupported PDF literal shading type")
+            }
+            if !numeric_array(d, "Coords", count) || !(d.get("ColorSpace") is .Some(.Name(_))) ||
+                !(d.get("Function") is .Some(.Dict(_)) | .Some(.Ref(_)) | .Some(.Array(_))) {
+                fail error("invalid PDF literal shading parameters")
+            }
+        }
+        .Pattern { space, components, pattern } => {
+            let paint: i64 = if space.view_of().eq("Pattern") && components == 0 { 1 } else {
+                if !pattern_space(e, space, components, lookup) { fail error("missing or incompatible PDF literal pattern color space") }
+                2
+            }
+            let .Some(.Ref(r)) = literal_entry(e, "Pattern", pattern, lookup) else { fail error("missing PDF literal /Pattern resource") }
+            let bad = "PDF literal tiling pattern must be a stream"
+            let stream = lookup(r.number) ?? fail error(bad)
+            let d = stream.stream_dictionary() ?? fail error(bad)
+            if !valid_tiling(d, paint, lookup) { fail error("unsupported or incompatible PDF literal tiling pattern") }
+        }
+    }
+    .None
+}

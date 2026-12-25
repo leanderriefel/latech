@@ -46,13 +46,8 @@ pub fn PdfObject.stream_dictionary(obj: PdfObject) -> Option<view latech.core.pd
 
 namespace latech.core.pdf_input.objects.catalog
 
-priv fn resolve(v: latech.core.pdf_input.syntax.Value, lookup: |u32| -> Option<view latech.core.pdf_input.objects.PdfObject> from { lookup }) -> Option<view latech.core.pdf_input.syntax.Value> {
-    if v is .Ref(r) { return lookup(r.number)?.plain_value() }
-    .Some(v)
-}
-
 priv fn element(v: latech.core.pdf_input.syntax.Value, lookup: |u32| -> Option<view latech.core.pdf_input.objects.PdfObject> from { lookup }) -> bool {
-    v is .Ref(_) && resolve(v, lookup) is .Some(.Dict(d)) && d.is_name("Type", "StructElem")
+    v is .Ref(_) && latech.core.pdf_input.objects.plain(v, lookup) is .Some(.Dict(d)) && d.is_name("Type", "StructElem")
 }
 
 priv fn index_entries(entries: [latech.core.pdf_input.syntax.Value], field: str, mut arrays: Set<u32>, lookup: |u32| -> Option<view latech.core.pdf_input.objects.PdfObject> from { lookup }) fails { latech.core.pdf_input.Error } {
@@ -66,7 +61,7 @@ priv fn index_entries(entries: [latech.core.pdf_input.syntax.Value], field: str,
             continue
         }
         if !(key is .Integer(n) && n >= 0) { fail error("requires nonnegative /ParentTree keys") }
-        if resolve(target, lookup) is .Some(.Array(slots)) {
+        if latech.core.pdf_input.objects.plain(target, lookup) is .Some(.Array(slots)) {
             if target is .Ref(r) && !arrays.insert(r.number) { fail error("repeats a /ParentTree array") }
             for slot in slots {
                 if !(slot is .Null) && !element(slot, lookup) {
@@ -81,7 +76,7 @@ priv fn index_entries(entries: [latech.core.pdf_input.syntax.Value], field: str,
 
 priv fn index_node(node: latech.core.pdf_input.syntax.Value, field: str, mut pending: Vec<u32>, mut seen: Set<u32>,
     mut arrays: Set<u32>, lookup: |u32| -> Option<view latech.core.pdf_input.objects.PdfObject> from { lookup }) fails { latech.core.pdf_input.Error } {
-    let .Some(.Dict(d)) = resolve(node, lookup) else { fail error("requires structure index dictionaries") }
+    let .Some(.Dict(d)) = latech.core.pdf_input.objects.plain(node, lookup) else { fail error("requires structure index dictionaries") }
     if d.get("Kids") is .Some(.Array(children)) {
         if children.is_empty() || d.get(field).is_some() { fail error("requires either /Kids or structure index entries") }
         for child in children {
@@ -109,7 +104,7 @@ priv fn check_index(root: latech.core.pdf_input.syntax.Value, field: str, lookup
 
 priv fn structure_child(kid: latech.core.pdf_input.syntax.Value, id: u32, lookup: |u32| -> Option<view latech.core.pdf_input.objects.PdfObject> from { lookup }) fails { latech.core.pdf_input.Error } {
     if !(kid is .Ref(_)) { fail error("requires indirect /K children") }
-    let .Some(.Dict(d)) = resolve(kid, lookup) else { fail error("has a non-dictionary /K child") }
+    let .Some(.Dict(d)) = latech.core.pdf_input.objects.plain(kid, lookup) else { fail error("has a non-dictionary /K child") }
     if !d.is_name("Type", "StructElem") || !(d.get("S") is .Some(.Name(_))) ||
         !(d.get("P") is .Some(.Ref(parent)) && parent.number == id) {
         fail error("requires a /StructElem child with /S and a matching /P")
@@ -123,16 +118,16 @@ priv fn structure_root(root: latech.core.pdf_input.syntax.Dictionary, id: u32, l
     check_index(tree, "Nums", lookup)?
     if root.get("IDTree") is .Some(ids) { check_index(ids, "Names", lookup)? }
     for key in ["RoleMap", "ClassMap"] {
-        if root.get(key) is .Some(v) && !(resolve(v, lookup) is .Some(.Dict(_))) {
+        if root.get(key) is .Some(v) && !(latech.core.pdf_input.objects.plain(v, lookup) is .Some(.Dict(_))) {
             fail error("requires dictionaries for /RoleMap and /ClassMap")
         }
     }
     if root.get("Namespaces") is .Some(ns) {
-        let .Some(.Array(items)) = resolve(ns, lookup) else { fail error("requires a /Namespaces array") }
+        let .Some(.Array(items)) = latech.core.pdf_input.objects.plain(ns, lookup) else { fail error("requires a /Namespaces array") }
         for item in items {
-            let .Some(.Dict(d)) = resolve(item, lookup) else { fail error("requires namespace dictionaries") }
+            let .Some(.Dict(d)) = latech.core.pdf_input.objects.plain(item, lookup) else { fail error("requires namespace dictionaries") }
             if !d.is_name("Type", "Namespace") || !(d.get("NS") is .Some(.String(uri)) && !uri.is_empty()) ||
-                (d.get("RoleMapNS") is .Some(v) && !(resolve(v, lookup) is .Some(.Dict(_)))) {
+                (d.get("RoleMapNS") is .Some(v) && !(latech.core.pdf_input.objects.plain(v, lookup) is .Some(.Dict(_)))) {
                 fail error("requires a valid /Namespace dictionary")
             }
         }
@@ -173,7 +168,7 @@ priv fn associated_files(files: [latech.core.pdf_input.syntax.Value], lookup: |u
     for file in files {
         let .Ref(r) = file else { fail error("requires indirect file specifications") }
         if !seen.insert(r.number) { fail error("repeats a file specification") }
-        let .Some(.Dict(spec)) = resolve(file, lookup) else { fail error("requires /Filespec dictionaries") }
+        let .Some(.Dict(spec)) = latech.core.pdf_input.objects.plain(file, lookup) else { fail error("requires /Filespec dictionaries") }
         if !spec.is_name("Type", "Filespec") || !spec.is_name("AFRelationship", "Supplement") || spec.entries.len() != 5 {
             fail error("requires a /Filespec with /AFRelationship /Supplement")
         }

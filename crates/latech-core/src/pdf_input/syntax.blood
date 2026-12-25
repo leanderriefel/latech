@@ -344,3 +344,8 @@ pub fn numeric_array(v: Value, count: u64) -> bool {
     for item in items { if !(item.numeric() is .Some(x) && x.is_finite()) { return false } }
     true
 }
+
+pub fn Value.dictionary(v: Value) -> Option<view Dictionary> {
+    if v is .Dict(d) { return .Some(d) }
+    .None
+}
