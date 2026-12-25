@@ -1793,6 +1793,24 @@ fn analyze_protection(
 ) -> Protection {
     let mut protection = Protection::default();
     let mut endcsnames: Option<Vec<usize>> = None;
+    // In source order, nested starts that read to the same delimiter
+    // contribute only a suffix of the range already protected.
+    let mut csname_end = 0;
+    let mut parameters_end = 0;
+    let mut protect_parameters = |protection: &mut Protection, start: usize, body: usize| {
+        if parameters_end == body {
+            return;
+        }
+        parameters_end = body;
+        protection.body_opens.push(tokens[body].span.start);
+        for member in &tokens[start..body] {
+            if !matches!(member.kind, TokenKind::OpenBrace | TokenKind::CloseBrace)
+                && !matches!(token_text(source, *member), "[" | "]")
+            {
+                protection.add_opaque(member.span);
+            }
+        }
+    };
     let mut visit = |i: usize, token: Token| {
         let command = token_text(source, token);
         if command == "\\@" {
@@ -1889,15 +1907,7 @@ fn analyze_protection(
             if let Some(body) = mates.next_brace(next)
                 && tokens[body].kind == TokenKind::OpenBrace
             {
-                protection.body_opens.push(tokens[body].span.start);
-                for member in &tokens[target..body] {
-                    if matches!(member.kind, TokenKind::OpenBrace | TokenKind::CloseBrace)
-                        || matches!(token_text(source, *member), "[" | "]")
-                    {
-                        continue;
-                    }
-                    protection.add_opaque(member.span);
-                }
+                protect_parameters(&mut protection, target, body);
             } else {
                 protection.add_opaque(tokens[target].span);
             }
@@ -1920,15 +1930,7 @@ fn analyze_protection(
             if tokens[body].kind != TokenKind::OpenBrace {
                 return;
             }
-            protection.body_opens.push(tokens[body].span.start);
-            for member in &tokens[next..body] {
-                if matches!(member.kind, TokenKind::OpenBrace | TokenKind::CloseBrace)
-                    || matches!(token_text(source, *member), "[" | "]")
-                {
-                    continue;
-                }
-                protection.add_opaque(member.span);
-            }
+            protect_parameters(&mut protection, next, body);
         } else if matches!(command, "\\AtEveryBibitem" | "\\AtEveryCitekey") {
             if mates.group(next).is_some() {
                 protection.body_opens.push(tokens[next].span.start);
@@ -2091,6 +2093,9 @@ fn analyze_protection(
                 _ => protect_template_body(&mut protection, tokens, mates, after_name),
             }
         } else if command == "\\csname" {
+            if i < csname_end {
+                return;
+            }
             let ends = endcsnames.get_or_insert_with(|| {
                 let name = names.find("\\endcsname");
                 commands
@@ -2101,6 +2106,7 @@ fn analyze_protection(
             });
             let position = ends.partition_point(|&index| index <= i);
             if let Some(&end) = ends.get(position) {
+                csname_end = end;
                 for member in &tokens[i..=end] {
                     if !matches!(member.kind, TokenKind::OpenBrace | TokenKind::CloseBrace) {
                         protection.add_opaque(member.span);
