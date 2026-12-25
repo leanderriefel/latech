@@ -1,0 +1,43 @@
+namespace latech.host.bibtex
+
+pub struct FileJob {
+    pub auxiliary: str
+    pub output: str
+    pub include_directories: Vec<str> = []
+    pub texmf_trees: Vec<str> = []
+    pub min_crossrefs: u64 = 2
+}
+
+pub struct PreparedBibliography {
+    pub bbl: Option<Vec<u8>>
+    pub log: Vec<u8>
+    pub diagnostics: Vec<latech.core.bibtex.Diagnostic>
+    pub messages: Vec<Vec<u8>>
+    pub status: latech.core.bibtex.JobStatus
+    pub inputs: Set<str>
+}
+
+pub struct Publication {
+    pub diagnostics: Vec<latech.core.bibtex.Diagnostic>
+    pub messages: Vec<Vec<u8>>
+    pub log: Vec<u8>
+    pub wrote_output: bool
+    pub cleanup_warnings: Vec<str>
+    pub status: latech.core.bibtex.JobStatus
+}
+
+pub fn publish_bibliography(move prepared: PreparedBibliography, output: str, input: str) -> Publication
+    needs { std.sys.Fs } fails { latech.core.project.InputError, latech.host.PublicationError } {
+    let path = std.path.with_extension_in(std.path.host_flavor(), input, "blg") ?? fail latech.core.project.InputError { message: "bibliography input has no filename" }
+    let warnings = {
+        let log = latech.host.ByteOutput { path, bytes: prepared.log.view_of() }
+        if prepared.bbl is .Some(bytes) {
+            let bbl = latech.host.ByteOutput { path: output.clone(), bytes: bytes.view_of() }
+            latech.host.publish_byte_files([bbl, log], prepared.inputs, .None)?
+        } else {
+            latech.host.publish_byte_files([log], prepared.inputs, .Some(output.clone()))?
+        }
+    }
+    Publication { diagnostics: prepared.diagnostics, messages: prepared.messages, log: prepared.log,
+        wrote_output: prepared.bbl.is_some(), cleanup_warnings: warnings, status: prepared.status }
+}

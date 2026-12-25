@@ -1,0 +1,78 @@
+namespace latech.host.bibtex
+
+pub struct BibliographyLookup {
+    priv includes: Vec<str> = []
+    priv trees: Vec<latech.host.TexLiveTree> = []
+    priv indexes: Set<str> = []
+}
+
+priv fn resolve_path(path: str) -> str needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    std.path.resolve(path) catch {
+        std.sys.IoError { kind, .. } => fail latech.core.project.InputError { message: "cannot resolve $path: $kind" }
+    }
+}
+
+pub fn BibliographyLookup.new(include_directories: [str], texmf_trees: [str]) -> BibliographyLookup
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let lookup = BibliographyLookup {}
+    for dir in include_directories {
+        let path = resolve_path(dir)?
+        let meta = std.sys.Fs.lstat(path) ?? fail latech.core.project.InputError { message: "cannot inspect directory $path" }
+        if !(meta.kind is .Dir) { fail latech.core.project.InputError { message: "bibliography include path is not a directory: $path" } }
+        lookup.includes.push(path)
+    }
+    for dir in texmf_trees {
+        let tree = latech.host.TexLiveTree.from_bibliography_directory(dir)?
+        let index = resolve_path(std.path.join_in(std.path.host_flavor(), tree.root().to_owned(), "ls-R"))?
+        let _ = lookup.indexes.insert(index)
+        lookup.trees.push(tree)
+    }
+    lookup
+}
+
+pub fn BibliographyLookup.index_paths(lookup: BibliographyLookup) -> Set<str> { lookup.indexes.clone() }
+
+priv fn local_candidate(candidate: str, overlays: Option<view latech.host.LocalFiles>, skip_dirs: bool)
+    -> Option<str> needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let path = resolve_path(candidate)?
+    let meta = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => {
+            let .Some(files) = overlays else { return .None }
+            let parent = std.path.parent_in(std.path.host_flavor(), path) ?? return .None
+            let dir = std.sys.Fs.lstat(parent) ?? return .None
+            if !(dir.kind is .Dir) { return .None }
+            return files.overlay_path(path)
+        }
+        std.sys.IoError { kind, .. } => fail latech.core.project.InputError { message: "cannot inspect $path: $kind" }
+    }
+    if skip_dirs && meta.kind is .Dir { return .None }
+    if !(meta.kind is .File) { fail latech.core.project.InputError { message: "bibliography input is not a regular file: $path" } }
+    if overlays is .Some(files) && files.overlay_path(path) is .Some(key) { return .Some(key) }
+    .Some(path)
+}
+
+pub fn BibliographyLookup.select(lookup: BibliographyLookup, root: str, requested: str, kind: latech.core.bibtex.Kind,
+    overlays: Option<view latech.host.LocalFiles>) -> Option<str> needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let flavor = std.path.host_flavor()
+    if std.path.is_abs_in(flavor, requested) { return local_candidate(requested, overlays, false)? }
+    if local_candidate(std.path.join_in(flavor, root, requested), overlays, true)? is .Some(path) { return .Some(path) }
+    for base in lookup.includes {
+        if local_candidate(std.path.join_in(flavor, base, requested), overlays, true)? is .Some(path) { return .Some(path) }
+    }
+    let target: latech.host.TreeInputKind = match kind {
+        .Aux => return .None
+        .Database => .Bib
+        .Style => .Bst
+    }
+    for tree in lookup.trees {
+        if tree.resolve(requested, target)? is .Some(path) { return .Some(path) }
+    }
+    .None
+}
+
+pub fn BibliographyLookup.resolve_database(lookup: BibliographyLookup, root: str, name: latech.core.bibtex.DatabaseName,
+    overlays: Option<view latech.host.LocalFiles>) -> Option<str> needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let bytes = name.requested_name() catch { latech.core.bibtex.ResolveError { message, .. } => fail latech.core.project.InputError { message } }
+    let requested = bytes.view_of().to_str() ?? fail latech.core.project.InputError { message: "invalid bibliography filename" }
+    lookup.select(root, requested, .Database, overlays)?
+}

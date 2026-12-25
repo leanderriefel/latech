@@ -1,0 +1,118 @@
+namespace latech.host.bibtex
+
+priv fn disk_bytes(path: str, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd)?
+    if !(st.kind is .File) { fail std.sys.io(.Invalid, path) }
+    let bytes = std.bytes.Bytes.with_capacity(std.num.min(st.len, limit + 1))
+    while bytes.len() <= limit {
+        let left = limit + 1 - bytes.len()
+        if std.sys.Fs.read_some_max(fd, mut bytes, left)? == 0 { break }
+    }
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+pub fn read_input(path: str, name: [u8], kind: latech.core.bibtex.Kind, limit: u64,
+    overlays: Option<view latech.host.LocalFiles>, mut inputs: Set<str>) -> latech.core.bibtex.InputFile
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let bound = std.num.min(limit, latech.core.bibtex.MAX_INPUT_BYTES)
+    if overlays is .Some(files) && files.overlay_path(path) is .Some(key) && files.overlay_text(key) is .Some(text) {
+        if !(kind is .Aux || (kind is .Database && files.is_previous_output(key))) {
+            fail latech.core.project.InputError { message: "bibliography database or style conflicts with a staged file: $key" }
+        }
+        let count = std.num.min(text.len(), bound + 1)
+        return latech.core.bibtex.InputFile.new(key, text.as_bytes()[..count]).with_name(name)
+    }
+    let _ = inputs.insert(path.clone())
+    let bytes = disk_bytes(path, bound) catch {
+        std.sys.IoError { kind: error, .. } => fail latech.core.project.InputError { message: "cannot read $path: $error" }
+    }
+    latech.core.bibtex.InputFile { path: path.clone(), bytes, logical_name: .Some(name.to_vec()) }
+}
+
+priv fn resolve_input(lookup: BibliographyLookup, root: str, reference: latech.core.bibtex.Reference, kind: latech.core.bibtex.Kind,
+    limit: u64, overlays: Option<view latech.host.LocalFiles>, mut inputs: Set<str>, staged_only: bool)
+    -> Result<latech.core.bibtex.InputFile, latech.core.bibtex.ResolveError> needs { std.sys.Fs } {
+    let requested = kind.requested_name(reference.name) catch { error => return .Err(error) }
+    let name = requested.view_of().to_str() ?? return .Err(latech.core.bibtex.ResolveError { message: "invalid bibliography filename" })
+    let selected = lookup.select(root, name, kind, overlays) catch {
+        latech.core.project.InputError { message } => return .Err(latech.core.bibtex.ResolveError { message, host: true })
+    }
+    let .Some(path) = selected else { return .Err(latech.core.bibtex.ResolveError { message: "$name was not found" }) }
+    if staged_only && !(overlays is .Some(files) && files.is_overlay(path)) {
+        return .Err(latech.core.bibtex.ResolveError { message: "$name was not staged" })
+    }
+    let file = read_input(path, requested, kind, limit, overlays, mut inputs) catch {
+        latech.core.project.InputError { message } => return .Err(latech.core.bibtex.ResolveError { message, host: true })
+    }
+    .Ok(file)
+}
+
+priv fn prepare(auxiliary: str, name: str, lookup: BibliographyLookup, overlays: Option<view latech.host.LocalFiles>,
+    min_crossrefs: u64, observe: (str, str, [u8]) -> ()) -> PreparedBibliography
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let path = resolve_path(auxiliary)?
+    let root = std.path.parent_in(std.path.host_flavor(), path) ?? fail latech.core.project.InputError { message: "AUX path has no parent directory" }
+    let inputs = lookup.index_paths()
+    let main = read_input(path, name, .Aux, latech.core.bibtex.MAX_INPUT_BYTES, overlays, mut inputs)?
+    observe(name, path, main.bytes)
+    let job = latech.core.bibtex.prepare_job(main, min_crossrefs) { reference, kind, limit =>
+        let result = resolve_input(lookup, root, reference, kind, limit, overlays, mut inputs, false)
+        if result is .Ok(file) {
+            let requested = std.text.from_utf8_lossy(file.name())
+            observe(requested, file.path, file.bytes)
+        }
+        result
+    }
+    PreparedBibliography { bbl: job.bbl, log: job.log, diagnostics: job.diagnostics, messages: job.messages,
+        status: job.status, inputs }
+}
+
+pub fn prepare_bibliography_observed(auxiliary: str, lookup: BibliographyLookup, overlays: latech.host.LocalFiles,
+    min_crossrefs: u64, observe: (str, str, [u8]) -> ()) -> PreparedBibliography
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let name = std.path.file_name_in(std.path.host_flavor(), auxiliary) ?? fail latech.core.project.InputError { message: "AUX path has no filename" }
+    prepare(auxiliary, name, lookup, .Some(overlays), min_crossrefs, observe)?
+}
+
+pub fn prepare_bibliography(auxiliary: str, lookup: BibliographyLookup, overlays: latech.host.LocalFiles,
+    min_crossrefs: u64) -> PreparedBibliography needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    prepare_bibliography_observed(auxiliary, lookup, overlays, min_crossrefs) { _, _, _ => () }?
+}
+
+pub fn write_bibliography(job: FileJob) -> Publication needs { std.sys.Fs } fails { latech.core.project.InputError, latech.host.PublicationError } {
+    let lookup = BibliographyLookup.new(job.include_directories, job.texmf_trees)?
+    let result = prepare(job.auxiliary, job.auxiliary, lookup, .None, job.min_crossrefs) { _, _, _ => () }?
+    publish_bibliography(move result, job.output, job.auxiliary)?
+}
+
+priv fn has_data(bytes: [u8]) -> bool {
+    let at: u64 = 0
+    while at < bytes.len() {
+        if bytes[at..].starts_with(r"\bibdata{") { return true }
+        at = bytes.find_byte2(at, bytes.len(), '\r', '\n') + 1
+    }
+    false
+}
+
+pub fn bibliography_requested(auxiliary: str, overlays: latech.host.LocalFiles, includes: [str]) -> bool
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let path = resolve_path(auxiliary)?
+    let .Some(key) = overlays.overlay_path(path) else { return false }
+    let .Some(text) = overlays.overlay_text(key) else { return false }
+    if has_data(text.as_bytes()) { return true }
+    let lookup = BibliographyLookup.new(includes, [])?
+    let root = std.path.parent_in(std.path.host_flavor(), path) ?? fail latech.core.project.InputError { message: "AUX path has no parent directory" }
+    let main = latech.core.bibtex.InputFile.new(key, text.as_bytes())
+    let inputs: Set<str> = []
+    let requested = false
+    let _ = latech.core.bibtex.read_aux(main) { reference, limit =>
+        let result = resolve_input(lookup, root, reference, .Aux, limit, .Some(overlays), mut inputs, true)
+        if result is .Ok(file) && (std.path.extension(file.path) ?? "").eq_ignore_ascii_case("aux") && has_data(file.bytes) {
+            requested = true
+        }
+        result
+    }
+    requested
+}

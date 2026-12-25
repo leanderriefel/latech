@@ -447,3 +447,15 @@ pub fn LocalFiles.read_pdf_resource(mut files: LocalFiles, mut map: latech.core.
     }
     .Some(latech.core.project.BinaryInputSource { path: file.path, data: file.data })
 }
+
+pub fn LocalFiles.overlay_path(files: LocalFiles, path: str) -> Option<str> {
+    overlay_name(files, path)
+}
+
+pub fn LocalFiles.overlay_text(files: LocalFiles, path: str) -> Option<view latech.core.source.SourceText> from { files } {
+    files.overlays.get_view(path)
+}
+
+pub fn LocalFiles.is_previous_output(files: LocalFiles, path: str) -> bool {
+    contains_path(files.previous, path)
+}

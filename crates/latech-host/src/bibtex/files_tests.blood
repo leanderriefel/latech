@@ -1,0 +1,83 @@
+namespace latech.host.bibtex
+
+priv const AUX: str = "\\citation{A}\n\\bibstyle{check}\n\\bibdata{refs}\n"
+priv const STYLE: str = "ENTRY { title } {} {} FUNCTION {article} {} READ FUNCTION {show} { title write$ newline$ } ITERATE {show}"
+priv const DB: str = "@article{A,title={from disk}}"
+
+test "BibTeX publishes both files and retains the BBL on a later failure" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-bib")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let aux = tmp.join("main.aux")?
+        let out = tmp.join("main.bbl")?
+        let log = tmp.join("main.blg")?
+        let style = tmp.join("check.bst")?
+        std.sys.write_text(aux, AUX)?
+        std.sys.write_text(tmp.join("refs.bib")?, DB)?
+        std.sys.write_text(style, STYLE)?
+        let job = FileJob { auxiliary: aux.clone(), output: out.clone() }
+        let published = write_bibliography(job)?
+        assert published.status.code() == 0 && published.wrote_output
+        assert std.sys.Fs.read_text(out)? == "from disk\n" && std.sys.Fs.read(log)? == published.log
+        std.sys.Fs.remove(style)?
+        let failed = write_bibliography(job)?
+        assert failed.status.code() == 2 && !failed.wrote_output
+        assert std.sys.Fs.read_text(out)? == "from disk\n" && std.sys.Fs.read(log)? == failed.log
+        assert std.sys.Fs.read_text(log)?.contains("check.bst")
+    }
+}
+
+test "lookup prefers unsaved local databases, includes and then the explicit index" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-bib")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let tree = tmp.join("tree")?
+        let includes = tmp.join("include")?
+        let staged = tmp.join("refs.bib")?
+        let indexed = tmp.join("tree/bibtex/bib/refs.bib")?
+        std.sys.Fs.make_dir_all(includes)?
+        std.sys.Fs.make_dir_all(tmp.join("tree/bibtex/bib")?)?
+        let index = tmp.join("tree/ls-R")?
+        std.sys.write_text(index, "% ls-R -- filename database for kpathsea; do not change this line.\n./bibtex/bib:\nrefs.bib\n")?
+        std.sys.write_text(indexed, DB)?
+        let lookup = BibliographyLookup.new([includes], [tree])?
+        let name = latech.core.bibtex.DatabaseName.Classic(std.bytes.of_str("refs"))
+        assert lookup.resolve_database(tmp.path(), name, .None)? == .Some(indexed)
+        let included = tmp.join("include/refs.bib")?
+        std.sys.write_text(included, DB)?
+        assert lookup.resolve_database(tmp.path(), name, .None)? == .Some(included)
+        let files = latech.host.LocalFiles.new(tmp.path())
+        files.overlay(staged, "draft")?
+        assert lookup.resolve_database(tmp.path(), name, .Some(files))? == .Some(staged)
+        assert lookup.index_paths().contains(index)
+    }
+}
+
+test "staged AUX follows only referenced children and guards conflicting database overlays" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-bib")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let main = tmp.join("main.aux")?
+        let child = tmp.join("part.aux")?
+        let db = tmp.join("refs.bib")?
+        let style = tmp.join("check.bst")?
+        std.sys.write_text(style, STYLE)?
+        std.sys.write_text(db, DB)?
+        let files = latech.host.LocalFiles.new(tmp.path())
+        files.overlay(main, "\\citation{A}\n\\bibstyle{check}")?
+        files.overlay(child, "\\bibdata{refs}")?
+        assert !bibliography_requested(main, files, [])?
+        files.overlay(main, "\\citation{A}\n\\bibstyle{check}\n\\@input{part.aux}")?
+        assert bibliography_requested(main, files, [])?
+        let lookup = BibliographyLookup.new([], [])?
+        let observed: Vec<str> = []
+        let prepared = prepare_bibliography_observed(main, lookup, files, 2) { name, _, _ => observed.push(name.clone()) }?
+        assert prepared.status == .Success && observed.len() == 4 && observed[1] == "part.aux"
+        assert prepared.inputs.contains(style) && prepared.inputs.contains(db) && !prepared.inputs.contains(main)
+        files.overlay(db, DB)?
+        let conflict = prepare_bibliography(main, lookup, files, 2)?
+        assert conflict.status != .Success && conflict.bbl.is_none()
+        let inputs: Set<str> = []
+        assert read_input(db, "refs.bib", .Database, 3, .None, mut inputs)?.bytes.len() == 4
+    }
+}
