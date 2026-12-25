@@ -10,6 +10,7 @@ priv enum Slot {
     EndLineChar
     EscapeChar
     GlobalDefs
+    Font
     EveryJob
     EveryEof
     Output
@@ -34,6 +35,7 @@ priv struct Group {
 
 priv struct State {
     packed: Vec<PackedBox> = []
+    fonts: Fonts = Fonts {}
     definitions: Vec<Macro> = []
     base: Registers = Registers {}
     groups: Vec<Group> = []

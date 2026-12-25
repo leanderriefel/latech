@@ -1,7 +1,17 @@
 namespace latech.core.tex
 
+@derive(Copy, Eq, Show)
+pub struct ShippedGlyphComponent {
+    pub character: u32
+    pub origin: latech.core.source.Origin
+}
+
 @derive(Eq, Show)
 pub enum ShippedItem {
+    Glyph {
+        font: u16, character: u32, x_sp: i64, baseline_sp: i64, size_sp: i64, advance_sp: i64
+        expansion: i16, components: Option<Vec<ShippedGlyphComponent>>, origin: latech.core.source.Origin
+    }
     Rule { x_sp: i64, y_sp: i64, width_sp: i64, height_sp: i64, origin: latech.core.source.Origin }
     Form { slot: u64, x_sp: i64, y_sp: i64, width_sp: i64, height_sp: i64, origin: latech.core.source.Origin }
     Special { payload: Vec<u8>, x_sp: i64, y_sp: i64, origin: latech.core.source.Origin }
@@ -35,6 +45,12 @@ priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
         let d = if node.depth == RUNNING { depth } else { node.depth }
         let shift = node.shift
         match node.kind {
+            .Character { character, font } => {
+                let size_sp = e.font_size_sp(font) ?? fail e.source_map.error(origin, "unknown font in shipped box")
+                page.items.push(.Glyph { font, character, x_sp: left, baseline_sp: top, advance_sp: w, size_sp,
+                    expansion: 0, components: .None, origin })
+                left += w
+            }
             .Rule | .Box(_) | .Form(_) => {
                 let x_sp = if vertical { left + shift } else { left }
                 let y_sp = if vertical { top } else { top - h + shift }

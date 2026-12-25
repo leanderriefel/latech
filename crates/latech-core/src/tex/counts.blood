@@ -115,6 +115,13 @@ priv fn numeric_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
             let index = register_index(mut e, t.origin)?
             return (box_measurement(e.state, index, op), true)
         }
+        .Primitive(.Font(op)) if op is .Fontcharwd | .Fontcharht | .Fontchardp | .Fontcharic => {
+            let id = font_reference(mut e, t.origin)?
+            let ch = character_code(mut e, t.origin)?
+            let metrics = glyph_metrics(mut e, id, ch, t.origin)? ?? [0, 0, 0, 0]
+            let slot: u64 = match op { .Fontcharwd => 0, .Fontcharht => 1, .Fontchardp => 2, _ => 3 }
+            return (metrics[slot], true)
+        }
         .Primitive(.Image(.LastForm)) => e.forms.len().to_i64()
         .Primitive(.Page(.Outputpenalty)) => e.page.penalty
         .Primitive(.Page(.Deadcycles)) => e.page.deadcycles

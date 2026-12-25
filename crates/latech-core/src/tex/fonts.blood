@@ -1,0 +1,308 @@
+namespace latech.core.tex.fonts
+
+@derive(Copy, Eq)
+pub enum Command { Font, Nullfont, Fontname, Fontcharwd, Fontcharht, Fontchardp, Fontcharic }
+
+namespace latech.core.tex
+
+/// A metric-only font carries its original byte encoding. The driver binds its visual program.
+pub enum TexFontSource {
+    Null
+    Metric { path: str, metrics: latech.core.tfm.Tfm }
+    TrueType { path: Option<str>, data: Vec<u8> }
+}
+
+pub struct TexFontSnapshot {
+    pub id: u16
+    pub name: str
+    pub identifier: str
+    pub size_sp: i64
+    pub design_size_sp: i64
+    pub source: TexFontSource
+}
+
+priv enum Face {
+    Resident(latech.core.font.Font)
+    Metric(latech.core.tfm.Tfm)
+}
+
+priv struct FontFace {
+    face: Face
+    path: Option<str>
+    glyphs: Map<u32, [f64; 3]> = []
+}
+
+priv struct Instance {
+    face: u64
+    name: str
+    identifier: str
+    size: i64
+    design: i64
+    frontend: bool
+    ex: Option<i64>
+    space: i64
+    stretch: i64
+    shrink: i64
+    metrics: Option<latech.core.tfm.ScaledTfm> = .None
+}
+
+priv struct Fonts {
+    faces: Vec<FontFace> = []
+    by_name: Map<str, u64> = []
+    resident: Option<u64> = .None
+    instances: Vec<Instance> = []
+}
+
+pub fn TexEngine.font_snapshot<P>(e: TexEngine<P>, id: u16) -> Option<TexFontSnapshot> {
+    if id == 0 {
+        return .Some(TexFontSnapshot { id, name: "nullfont", identifier: "nullfont", size_sp: 0, design_size_sp: 0, source: .Null })
+    }
+    let instance = e.state.fonts.instances.get_view(id.to_u64() - 1)?
+    let face: view FontFace = e.state.fonts.faces[instance.face]
+    let source: TexFontSource = match face.face {
+        .Metric(metrics) => .Metric { path: face.path.clone()?, metrics: metrics.clone() }
+        .Resident(font) => .TrueType { path: face.path.clone(), data: font.data().to_vec() }
+    }
+    .Some(TexFontSnapshot { id, name: instance.name.clone(), identifier: instance.identifier.clone(),
+        size_sp: instance.size, design_size_sp: instance.design, source })
+}
+
+pub fn TexEngine.font_glyph_id<P>(e: TexEngine<P>, id: u16, character: u32) -> Option<u16> {
+    if id == 0 { return .None }
+    let instance = e.state.fonts.instances.get_view(id.to_u64() - 1)?
+    if e.state.fonts.faces[instance.face].face is .Resident(font) { return .Some(font.glyph(character)?.id) }
+    .None
+}
+
+pub fn TexEngine.font_unicode_scalar<P>(e: TexEngine<P>, id: u16, character: u32) -> Option<u32> {
+    let _ = e.font_glyph_id(id, character)?
+    .Some(character)
+}
+
+pub fn TexEngine.font_size_sp<P>(e: TexEngine<P>, id: u16) -> Option<i64> {
+    if id == 0 { return .Some(0) }
+    .Some(e.state.fonts.instances.get_view(id.to_u64() - 1)?.size)
+}
+
+pub fn TexEngine.selected_font_identity<P>(e: TexEngine<P>) -> u16 { number(e.state, .Font, 0).to_u16() }
+
+pub fn TexEngine.selected_font_size<P>(e: TexEngine<P>) -> i64 { e.font_size_sp(e.selected_font_identity()) ?? 0 }
+
+pub fn TexEngine.frontend_manages_font<P>(e: TexEngine<P>) -> bool {
+    let id = e.selected_font_identity()
+    id > 0 && e.state.fonts.instances[id.to_u64() - 1].frontend
+}
+
+pub fn TexEngine.take_font_output<P>(mut e: TexEngine<P>) -> Option<(u16, bool)> {
+    .Some(e.font_output.remove(0) ?? return .None)
+}
+
+pub fn TexEngine.validate_resident_paint<P>(e: TexEngine<P>, id: u16, origin: latech.core.source.Origin) -> bool fails { latech.core.source.CompileError } {
+    if id == 0 { return false }
+    let entry = e.state.fonts.instances.get_view(id.to_u64() - 1) ?? fail e.source_map.error(origin, "unknown font")
+    if e.state.fonts.resident != .Some(entry.face) {
+        let name = entry.name
+        fail e.source_map.error(origin, "font \"$name\" has metrics, but its visual face is not available to the current PDF renderer")
+    }
+    true
+}
+
+priv fn sync_font<P>(mut e: TexEngine<P>) {
+    let id = e.selected_font_identity()
+    e.em = e.selected_font_size()
+    e.ex = if id == 0 { .Some(0) } else { e.state.fonts.instances[id.to_u64() - 1].ex }
+}
+
+priv fn font_instance<P>(mut e: TexEngine<P>, index: u64, size: i64, name: str, identifier: str, frontend: bool, at: latech.core.source.Origin) -> u16 fails { latech.core.source.CompileError } {
+    if size < 1 || size >= 2048 * UNITY { fail e.source_map.error(at, "font size must be positive and below 2048pt") }
+    for i in 0..e.state.fonts.instances.len() {
+        let prev: view Instance = e.state.fonts.instances[i]
+        if prev.face == index && prev.size == size && prev.frontend == frontend && prev.name == name {
+            return (i + 1).to_u16()
+        }
+    }
+    if e.state.fonts.instances.len() >= 1023 { fail e.source_map.error(at, "font instance limit of 1024 exceeded") }
+    let entry = match e.state.fonts.faces[index].face {
+        .Metric(tfm) => {
+            let scaled = tfm.scaled(size) catch {
+                latech.core.tfm.Error { message } => fail e.source_map.error(at, message)
+            }
+            Instance { face: index, size, design: tfm.design_size_sp(), name: name.clone(), identifier: identifier.clone(), frontend,
+                ex: .Some(scaled.fontdimen(5) ?? 0), space: scaled.fontdimen(2) ?? 0,
+                stretch: scaled.fontdimen(3) ?? 0, shrink: scaled.fontdimen(4) ?? 0, metrics: .Some(scaled) }
+        }
+        .Resident(font) => {
+            let unit = font.units_per_em().to_i64()
+            let space = if font.glyph(' ') is .Some(g) { (size * g.advance.to_i64() + unit / 2) / unit } else { 0 }
+            let ex: Option<i64> = if font.x_height() is .Some(x) { .Some((size * x.to_i64() + unit / 2) / unit) } else { .None }
+            Instance { face: index, size, design: 10 * UNITY, name: name.clone(), identifier: identifier.clone(), frontend,
+                ex, space, stretch: space / 2, shrink: space / 3 }
+        }
+    }
+    e.state.fonts.instances.push(entry)
+    e.state.fonts.instances.len().to_u16()
+}
+
+pub fn TexEngine.configure_resident_font<P>(mut e: TexEngine<P>, font: latech.core.font.Font, size: i64) fails { latech.core.source.CompileError } {
+    if e.state.fonts.resident.is_some() { return }
+    if e.state.fonts.instances.len() >= 1023 { fail e.source_map.error(e.source_map.main_origin(), "font instance limit of 1024 exceeded") }
+    let at = e.source_map.main_origin()
+    if size < 1 || size >= 2048 * UNITY { fail e.source_map.error(at, "font size must be positive and below 2048pt") }
+    let index = e.state.fonts.faces.len()
+    e.state.fonts.faces.push(FontFace { face: .Resident(font.clone()), path: .None })
+    e.state.fonts.resident = .Some(index)
+    e.state.fonts.by_name.insert("latech-serif", index)
+    let id = font_instance(mut e, index, size, "latech-serif", "latech-serif", true, at)?
+    set_number(mut e.state, .Font, id.to_i64(), true)
+    sync_font(mut e)
+}
+
+priv fn select_font<P>(mut e: TexEngine<P>, id: u16, global: bool, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    set_number(mut e.state, .Font, id.to_i64(), global)
+    sync_font(mut e)
+    if e.native_bootstrap && e.builders.is_empty() {
+        e.font_output.push((id, global))
+        e.queue_frontend_token("latech@fontoutput", at)?
+    }
+}
+
+priv fn font_reference<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> u16 fails { latech.core.source.CompileError } {
+    let t = required(mut e, at)?
+    match meaning(e, t.kind) {
+        .Primitive(.Font(.Font)) => e.selected_font_identity()
+        .Primitive(.Font(.Nullfont)) => 0
+        .Token(.Font(id)) => id
+        _ => fail e.source_map.error(t.origin, "expected a font identifier")
+    }
+}
+
+priv fn font_description<P>(e: TexEngine<P>, id: u16) -> str {
+    if id == 0 { return "nullfont" }
+    let font: view Instance = e.state.fonts.instances[id.to_u64() - 1]
+    if font.size == font.design { return font.name.clone() }
+    let name = font.name
+    let size = print_scaled(font.size)
+    "$name at $size"
+}
+
+priv fn load_face<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, name: str, at: latech.core.source.Origin) -> u64 fails { latech.core.source.CompileError } {
+    if e.state.fonts.by_name.lookup(name) is .Some(id) { return id }
+    let outline = name.ends_with(".ttf") || name.ends_with(".otf")
+    let requested = if outline || name.ends_with(".tfm") { name.clone() } else { "$name.tfm" }
+    let parent = if e.input.is_empty() { e.source_map.main_source } else { e.input[e.input.len() - 1].index }
+    let path = e.source_map.sources[parent].path.clone()
+    let binary = e.provider.load_binary(path, requested) catch {
+        latech.core.project.InputError { message } => fail e.source_map.error(at, message)
+    }
+    if e.state.fonts.by_name.lookup(binary.path) is .Some(id) { return id }
+    let n = binary.data.len()
+    if n > MAX_INPUT_BYTES - e.input_bytes { fail e.source_map.error(at, "binary font input byte budget exceeded") }
+    let index = e.state.fonts.faces.len()
+    if index >= 1023 { fail e.source_map.error(at, "font face limit exceeded") }
+    let face: Face = if outline {
+        let f = latech.core.font.Font.from_bytes(binary.data) catch {
+            latech.core.font.Error { message } => fail e.source_map.error(at, message)
+        }
+        .Resident(f)
+    } else {
+        let f = latech.core.tfm.Tfm.parse(binary.data) catch {
+            latech.core.tfm.Error { message } => fail e.source_map.error(at, message)
+        }
+        .Metric(f)
+    }
+    e.input_bytes += n
+    e.source_map.binary_sources.push(latech.core.source.BinarySource { path: binary.path.clone(), byte_len: n, loaded_from: at })
+    e.state.fonts.by_name.insert(binary.path.clone(), index)
+    e.state.fonts.by_name.insert(name.clone(), index)
+    e.state.fonts.faces.push(FontFace { face, path: .Some(binary.path) })
+    index
+}
+
+priv fn define_font<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, global: bool) fails { latech.core.source.CompileError } {
+    let (key, origin) = target(mut e, at)?
+    let identifier = match key { .Control(id) => e.name(id).to_owned(), .Active(ch) => std.text.from_scalar(ch) }
+    optional_equals(mut e)?
+    let name = filename(mut e, origin)?
+    if name.len() > 4096 { fail e.source_map.error(origin, "font filename length exceeds 4096 bytes") }
+    let index = load_face(mut e, name, origin)?
+    let design = match e.state.fonts.faces[index].face {
+        .Metric(metrics) => metrics.design_size_sp()
+        .Resident(_) => 10 * UNITY
+    }
+    let size = if keyword(mut e, "at")? { dimension(mut e, at)? }
+    else if keyword(mut e, "scaled")? {
+        let scale = integer(mut e, at)?
+        if scale < 1 || scale > 32768 { fail e.source_map.error(at, "font scale must be 1..32768") }
+        design * scale / 1000
+    } else { design }
+    let id = font_instance(mut e, index, size, name, identifier, false, origin)?
+    bind(mut e.state, key, .Token(.Font(id)), global)
+}
+
+priv fn glyph_metrics<P>(mut e: TexEngine<P>, id: u16, character: u32, at: latech.core.source.Origin) -> Option<[i64; 4]> fails { latech.core.source.CompileError } {
+    if id == 0 { return .None }
+    let instance: view Instance = e.state.fonts.instances[id.to_u64() - 1]
+    if instance.metrics is .Some(scaled) {
+        if character > 255 { fail e.source_map.error(at, "TFM character codes are font-local bytes, not Unicode scalars") }
+        let .Some(g) = scaled.glyph(character.to_u8()) else { return .None }
+        return .Some([g.width_sp, g.height_sp, g.depth_sp, g.italic_sp])
+    }
+    let size = instance.size.to_f64()
+    let index = instance.face
+    let .Resident(font) = e.state.fonts.faces[index].face else { return .None }
+    let unit = font.units_per_em().to_f64()
+    let raw = if e.state.fonts.faces[index].glyphs.lookup(character) is .Some(cached) { cached } else {
+        let g = font.glyph(character) ?? fail e.source_map.error(at, "resident face has no glyph for character $character")
+        let outline = font.outline(g.id) catch {
+            latech.core.font_outline.Error { message } => fail e.source_map.error(at, message)
+        }
+        let bounds = outline.ink_bounds() ?? [0.0, 0.0, 0.0, 0.0]
+        let values = [g.advance.to_f64(), std.num.max(0.0, bounds[3].to_f64()), std.num.max(0.0, -bounds[1].to_f64())]
+        e.state.fonts.faces[index].glyphs.insert(character, values)
+        values
+    }
+    .Some([(raw[0] * size / unit).round().to_i64(), (raw[1] * size / unit).round().to_i64(),
+        (raw[2] * size / unit).round().to_i64(), 0])
+}
+
+priv fn append_text<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) fails { latech.core.source.CompileError } {
+    let origin = t.origin
+    let font = e.selected_font_identity()
+    if t.kind == .Space {
+        if font == 0 { return }
+        let value: view Instance = e.state.fonts.instances[font.to_u64() - 1]
+        let node = Node { kind: .Glue(Flex { value: value.stretch }, Flex { value: value.shrink }), origin, width: value.space }
+        append_node(mut e, move node)?
+    } else if t.kind is .Character(character, _) {
+        let .Some(m) = glyph_metrics(mut e, font, character, origin)? else {
+            transcript(mut e, origin, "warning", "Missing character: $character in font $font")?
+            return
+        }
+        let node = Node { kind: .Character { character, font }, origin, width: m[0], height: m[1], depth: m[2] }
+        append_node(mut e, move node)?
+    }
+}
+
+pub fn TexEngine.select_measurement_font<P>(mut e: TexEngine<P>, em: i64, ex: Option<i64>) fails { latech.core.source.CompileError } {
+    if e.state.fonts.instances.is_empty() {
+        e.set_measurement_font_optional(em, ex)?
+        return
+    }
+    if e.frontend_manages_font() && e.state.fonts.resident is .Some(index) {
+        let at = e.source_map.main_origin()
+        let id = font_instance(mut e, index, em, "latech-serif", "latech-serif", true, at)?
+        let global = number(e.state, .GlobalDefs, 0) > 0
+        set_number(mut e.state, .Font, id.to_i64(), global)
+    }
+    sync_font(mut e)
+}
+
+pub fn TexEngine.font_character_present<P>(e: TexEngine<P>, id: u16, character: u32, at: latech.core.source.Origin) -> bool fails { latech.core.source.CompileError } {
+    if id == 0 { return false }
+    let entry = e.state.fonts.instances.get_view(id.to_u64() - 1) ?? fail e.source_map.error(at, "unknown font")
+    if entry.metrics is .Some(metrics) {
+        if character > 255 { fail e.source_map.error(at, "TFM character codes are font-local bytes, not Unicode scalars") }
+        return metrics.has_glyph(character.to_u8())
+    }
+    e.font_glyph_id(id, character).is_some()
+}

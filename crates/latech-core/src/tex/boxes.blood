@@ -7,12 +7,13 @@ priv const MAX_PACKED_BOX_DEPTH: u64 = 40
 priv const RUNNING: i64 = -1_073_741_824
 
 @derive(Copy)
-priv struct Flex {
-    value: i64 = 0
-    order: u64 = 0
+pub struct Flex {
+    pub value: i64 = 0
+    pub order: u64 = 0
 }
 
-priv enum NodeKind {
+pub enum NodeKind {
+    Character { character: u32, font: u16 }
     Rule
     Box(u64)
     Form(u64)
@@ -24,13 +25,13 @@ priv enum NodeKind {
     Kern
 }
 
-priv struct Node {
-    kind: NodeKind
-    origin: latech.core.source.Origin
-    width: i64 = 0
-    height: i64 = 0
-    depth: i64 = 0
-    shift: i64 = 0
+pub struct Node {
+    pub kind: NodeKind
+    pub origin: latech.core.source.Origin
+    pub width: i64 = 0
+    pub height: i64 = 0
+    pub depth: i64 = 0
+    pub shift: i64 = 0
 }
 
 priv struct Builder {
@@ -40,12 +41,13 @@ priv struct Builder {
     nodes: Vec<Node> = []
 }
 
-priv struct PackedBox {
-    vertical: bool
-    nodes: Vec<Node>
-    width: i64
-    height: i64
-    depth: i64
+pub struct PackedBox {
+    pub origin: latech.core.source.Origin
+    pub vertical: bool
+    pub nodes: Vec<Node>
+    pub width: i64
+    pub height: i64
+    pub depth: i64
     nesting: u64
 }
 
@@ -90,6 +92,7 @@ priv fn last_node_type<P>(e: TexEngine<P>) -> i64 {
     if list.nodes.is_empty() { return -1 }
     match list.nodes[list.nodes.len() - 1].kind {
         .Box(id) => if e.state.packed[id].vertical { 2 } else { 1 }
+        .Character { .. } => 0
         .Rule => 3
         .Mark(_) => 5
         .Special(_) | .Deferred(_) | .Form(_) => 9
@@ -148,7 +151,7 @@ priv fn pack<P>(mut e: TexEngine<P>, move list: Builder, target: Option<i64>, ma
     for node in nodes {
         if node.kind is .Box(child) { nesting = std.num.max(nesting, e.state.packed[child].nesting + 1) }
         match node.kind {
-            .Rule | .Box(_) | .Form(_) => {
+            .Rule | .Box(_) | .Form(_) | .Character { .. } => {
                 if vertical {
                     height += depth + node.height
                     depth = node.depth
@@ -181,7 +184,7 @@ priv fn pack<P>(mut e: TexEngine<P>, move list: Builder, target: Option<i64>, ma
         fail e.source_map.error(at, "box dimension too large")
     }
     let id = e.state.packed.len()
-    e.state.packed.push(PackedBox { vertical, nodes, width, height, depth, nesting })
+    e.state.packed.push(PackedBox { origin: at, vertical, nodes, width, height, depth, nesting })
     id
 }
 
@@ -190,6 +193,12 @@ priv fn consume_group<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
     begin_group(mut e, at, false)
     while e.group_depth() > level {
         let t = e.next()? ?? fail e.source_map.error(at, "unclosed box or output group")
+        if !e.builders.is_empty() && !e.builders[e.builders.len() - 1].vertical {
+            if t.kind == .Space || (t.kind is .Character(_, .Letter | .Other)) {
+                append_text(mut e, t)?
+                continue
+            }
+        }
         if !e.initialization_output_allowed(t.kind) {
             fail e.source_map.error(t.origin, "unsupported material in a TeX box or output routine")
         }
@@ -299,6 +308,12 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
                 id = read_box(mut e, origin)?
             }
             if id is .Some(i) {
+                if e.native_bootstrap && e.builders.is_empty() {
+                    if shift != 0 { fail e.source_map.error(origin, "shifted boxes require an active TeX list") }
+                    e.box_output.push(i)
+                    e.queue_frontend_token("latech@boxoutput", origin)?
+                    return
+                }
                 let node = Node { kind: .Box(i), origin, shift, width: e.state.packed[i].width,
                     height: e.state.packed[i].height, depth: e.state.packed[i].depth }
                 append_node(mut e, move node)?
@@ -306,4 +321,12 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
         }
         _ => fail e.source_map.error(origin, "unsupported box command in execution")
     }
+}
+
+pub fn TexEngine.take_box_output<P>(mut e: TexEngine<P>) -> Option<u64> {
+    .Some(e.box_output.remove(0) ?? return .None)
+}
+
+pub fn TexEngine.packed_box<P>(e: TexEngine<P>, id: u64) -> Option<view PackedBox> {
+    e.state.packed.get_view(id)
 }

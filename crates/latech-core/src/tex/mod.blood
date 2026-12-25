@@ -82,6 +82,8 @@ pub struct TexEngine<P> {
     priv em: i64 = 655_361
     priv ex: Option<i64> = .Some(282_168)
     priv builders: Vec<Builder> = []
+    priv box_output: Vec<u64> = []
+    priv font_output: Vec<(u16, bool)> = []
     priv page: Page = Page {}
     priv pdftex: bool = false
     priv output_lock: Option<(Option<i64>, latech.core.source.Origin)> = .None
@@ -248,6 +250,9 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
                 bind(mut e.state, key, value, force)
             }
             .Primitive(op) if op is .Advance | .Multiply | .Divide => arithmetic(mut e, op, at, force)?
+            .Primitive(.Font(.Font)) => define_font(mut e, at, force)?
+            .Primitive(.Font(.Nullfont)) => select_font(mut e, 0, force, at)?
+            .Token(.Font(id)) => select_font(mut e, id, force, at)?
             .Primitive(.Box(.Setbox)) => {
                 let index = register_index(mut e, at)?
                 optional_equals(mut e)?

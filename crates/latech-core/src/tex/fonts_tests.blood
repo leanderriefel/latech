@@ -1,0 +1,73 @@
+namespace latech.core.tex
+
+test "native frontend consumes packed resident glyphs and font changes in execution order" {
+    let font = latech.core.font.Font.bundled()?
+    let e = TexEngine.new(r"\font\big=latech-serif at 14pt {\big\hbox{Ag \hbox{B}}}\hbox{A}")
+    e.configure_resident_font(font, 10 * UNITY)?
+    let resident = e.selected_font_identity()
+    assert e.frontend_manages_font() && resident > 0
+    let ids: Vec<u64> = []
+    while e.next()? is .Some(t) {
+        if t.kind is .Control(name) {
+            if e.name(name) == "latech@fontoutput" {
+                let (id, global) = e.take_font_output() ?? fail NotFound {}
+                assert e.selected_font_identity() == id && !global
+                assert e.selected_font_size() == 14 * UNITY
+            } else {
+                assert e.name(name) == "latech@boxoutput"
+                ids.push(e.take_box_output() ?? fail NotFound {})
+            }
+        }
+    }
+    assert ids.len() == 2 && e.selected_font_identity() == resident
+    let a = e.packed_box(ids[0]) ?? fail NotFound {}
+    let b = e.packed_box(ids[1]) ?? fail NotFound {}
+    assert a.nodes.len() == 4 && b.nodes.len() == 1
+    assert a.nodes[0].kind is .Character { character, font } && character == 'A' && font != resident
+    assert a.nodes[1].depth > 0 && a.nodes[2].kind is .Glue(_, _)
+    assert a.nodes[3].kind is .Box(child) && e.packed_box(child).is_some()
+    let glyph = font.glyph('A') ?? fail NotFound {}
+    let unit = font.units_per_em().to_i64()
+    assert b.width == (glyph.advance.to_i64() * 10 * UNITY + unit / 2) / unit
+    assert e.validate_resident_paint(resident, b.origin)?
+    assert !e.validate_resident_paint(0, b.origin)?
+    assert e.take_box_output().is_none() && e.take_font_output().is_none()
+}
+
+test "source SFNT files retain glyph identity baseline original font bytes and source spans" {
+    let bytes = latech.core.bundled_font.bytes()?
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("face.ttf", bytes)?
+    let e = TexEngine.initialization_with_provider(r"\catcode123=1 \catcode125=2 \font\face=face.ttf at 12pt \face\shipout\hbox{\kern3pt A}\end", "doc.tex", move files)
+    e.run_format_initialization()?
+    let id = e.selected_font_identity()
+    let snapshot = e.font_snapshot(id) ?? fail NotFound {}
+    assert snapshot.size_sp == 12 * UNITY && snapshot.identifier == "face"
+    assert snapshot.source is .TrueType { path, data } && path == .Some("face.ttf") && data == bytes
+    assert e.font_unicode_scalar(id, 'A') == .Some('A')
+    assert e.font_glyph_id(id, 'A').is_some()
+    let page: view ShippedPage = e.shipped_pages()[0]
+    let .Glyph { font, character, x_sp, baseline_sp, advance_sp, origin, .. } = page.items[0] else { fail NotFound {} }
+    assert font == id && character == 'A' && x_sp == 3 * UNITY && baseline_sp == page.height_sp
+    assert advance_sp + x_sp == page.width_sp && e.source_map.source_slice(origin.span) == .Some("A")
+    assert e.source_map.binary_sources.len() == 1
+}
+
+test "TFM register and shipped glyph preserve local code with no implicit Unicode binding" {
+    let bytes: Vec<u8> = []
+    let sizes: [u16; 12] = [14, 2, 65, 65, 2, 1, 1, 1, 0, 0, 0, 0]
+    let words: [u32; 8] = [5, 10 << 20, 1 << 24, 0, 1 << 19, 0, 0, 0]
+    for v in sizes { bytes.push_u16_be(v) }
+    for v in words { bytes.push_u32_be(v) }
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", bytes)?
+    let e = TexEngine.initialization_with_provider(r"\catcode123=1 \catcode125=2 \font\test=single scaled 1200 \test\message{\the\fontcharwd\test65}\shipout\hbox{AA}\end", "doc.tex", move files)
+    e.run_format_initialization()?
+    assert e.shipped_pages()[0].width_sp == 12 * UNITY
+    assert e.source_map.warnings[0].message == "TeX message: 6.0pt"
+    let id = e.selected_font_identity()
+    let snapshot = e.font_snapshot(id) ?? fail NotFound {}
+    assert snapshot.source is .Metric { path, metrics } && path == "single.tfm" && metrics.checksum() == 5
+    assert e.font_unicode_scalar(id, 'A').is_none() && e.font_glyph_id(id, 'A').is_none()
+    assert (try e.validate_resident_paint(id, e.source_map.main_origin())).is_err()
+}

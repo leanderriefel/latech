@@ -214,6 +214,7 @@ priv enum Primitive {
     Page(latech.core.tex.page.Command)
     Mark(latech.core.tex.marks.Command)
     Image(latech.core.tex.images.Command)
+    Font(latech.core.tex.fonts.Command)
 }
 
 priv fn primitive(name: str) -> Option<Primitive> {
@@ -359,6 +360,13 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "firstmark" => .Mark(.Firstmark)
         "topmark" => .Mark(.Topmark)
         "botmark" => .Mark(.Botmark)
+        "font" => .Font(.Font)
+        "nullfont" => .Font(.Nullfont)
+        "fontname" => .Font(.Fontname)
+        "fontcharwd" => .Font(.Fontcharwd)
+        "fontcharht" => .Font(.Fontcharht)
+        "fontchardp" => .Font(.Fontchardp)
+        "fontcharic" => .Font(.Fontcharic)
         "pdfxform" => .Image(.RegisterForm)
         "pdfrefxform" => .Image(.ReferenceForm)
         "pdflastxform" => .Image(.LastForm)

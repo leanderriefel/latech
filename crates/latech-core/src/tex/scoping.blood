@@ -25,6 +25,7 @@ priv fn end_group<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, explici
         }
     }
     let group = e.state.groups.pop() ?? fail e.source_map.error(at, "missing TeX group")
+    if group.saved.numbers.contains(.Font) { sync_font(mut e) }
     replay_tokens(mut e, group.after, at, false, false)?
 }
 

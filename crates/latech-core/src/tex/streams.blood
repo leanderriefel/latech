@@ -49,6 +49,11 @@ priv fn open_out<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, inde
         if !managed { fail e.source_map.error(origin, "output \"$path\" would overwrite a compiler input") }
         if !e.source_map.managed_sources.contains(i) { e.source_map.managed_sources.push(i) }
     }
+    for file in e.source_map.binary_sources {
+        if e.provider.same_output_identity(path, file.path) {
+            fail e.source_map.error(origin, "output \"$path\" would overwrite a compiler input")
+        }
+    }
     let _ = e.streams.open.remove(index)
     for i in 0..e.source_map.generated_files.len() {
         if !e.provider.same_output_identity(path, e.source_map.generated_files[i].path) { continue }
@@ -79,7 +84,7 @@ priv fn write_out<P>(mut e: TexEngine<P>, index: i64, text: str, at: latech.core
     e.source_map.generated_files[i].text.push("\n")
 }
 
-priv enum DeferredOutput {
+pub enum DeferredOutput {
     Open(i64, str)
     Close(i64)
     Write(i64, Vec<TexToken>)
