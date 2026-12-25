@@ -65,8 +65,16 @@ reports its `blood check`, focused tests, `blood lint` and build evidence.
 ## Port milestones
 
 1. Root Blood workspace and complete Rust removal — verified.
-2. JSON, LSP wire and protocol packages ported with parity tests.
-3. Core source model, parser, linter and editor analysis in Blood.
+2. JSON, LSP wire and protocol packages ported with parity tests — verified:
+   `latech-json` and `latech-lsp-wire` pass 46 native tests and the framed
+   LSP protocol/transport slices pass framed initialize/shutdown/exit sessions
+   with cancellation, backpressure and UTF-16 ranges.
+3. Core source model, parser, linter and editor analysis in Blood — verified:
+   the core native suite covers source maps, lexer/syntax recovery, packages,
+   symbols, citations, lints, incremental snapshots, stream memoization and
+   direct executed-content decoding, and browser analysis matches the v1
+   analyzer on all 400 comparisons across 200 tracked `.tex` files (132,825
+   bytes) with matching diagnostics, tokens, nodes and symbols.
 4. TeX execution, layout, fonts, PDF and math in Blood.
 5. CLI, host, LSP, WASM and browser APIs in Blood.
 6. Verification, conformance, benchmark tooling and docs in Blood.

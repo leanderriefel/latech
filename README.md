@@ -17,7 +17,7 @@ analysis; the execution frontend additionally uses lazy, dynamic catcodes.
 
 [Render gallery](docs/showcase/README.md) · [Four-engine benchmarks](docs/showcase/README.md#build-times) · [Run locally](docs/showcase/README.md#refresh-locally)
 
-**68 of 101 milestones verified (67% overall).** Each item separated by `·`
+**70 of 101 milestones verified (69% overall).** Each item separated by `·`
 is one milestone. The percentages count verified milestones on `main` and
 round to the nearest whole percent. A milestone moves to Verified after it
 works on representative inputs using the published code. A completed row
@@ -38,7 +38,7 @@ remain open.
 | [Conformance suite](docs/CONFORMANCE.md) | 57% (4/7) | Pinned TeX Live, LaTeX2e, LaTeX3, and l3build inputs · Reviewed upstream transcript and DVI adapters · Local native, LSP, and WASM checks · [Complete TRIP and e-TRIP protocol automation](docs/CONFORMANCE.md#trip-and-e-trip-protocol-automation) | Remaining upstream execution adapters · Full-document and package matrix · Cross-platform regression runs (Linux runner verified; native Windows/macOS execution pending) |
 | [Performance](docs/PERFORMANCE.md) | 75% (6/8) | Cold and warm native baselines · Framed editor and browser timing · Paired measurements for shipped changes · [Equal-output native engine comparisons](docs/PERFORMANCE.md#native-builds-against-pdflatex) · [Allocation and peak memory budgets](docs/PERFORMANCE.md#native-cli-memory-and-allocation-budgets) · [Generated benchmark catalog with refresh check](docs/BENCHMARKS.md) | Safe incremental TeX execution · Cross-engine performance targets on the shared corpus |
 | [Production readiness](docs/RELEASES.md) | 20% (1/5) | [Deterministic Linux x86-64 release archive verified](docs/RELEASES.md#platform-verification-status) | Code license and public npm package release · Native Windows and macOS release archives executed and verified · Cross-platform malformed-input, fuzz and resource-limit campaign · Versioned compatibility matrix and per-release install/upgrade guide |
-| [Blood migration](docs/BLOOD-MIGRATION.md) | 14% (1/7) | [Root Blood workspace and complete Rust removal](docs/BLOOD-MIGRATION.md#root-layout) | JSON/LSP wire port · Core source/parser/linter port · TeX/layout/fonts/PDF/math port · CLI/host/LSP/WASM/browser port · Blood tooling and docs port · Full Rust parity and legacy removal |
+| [Blood migration](docs/BLOOD-MIGRATION.md) | 43% (3/7) | [Root Blood workspace and complete Rust removal](docs/BLOOD-MIGRATION.md#root-layout) · JSON/LSP wire and protocol port · Core source model, parser, linter and editor analysis | TeX/layout/fonts/PDF/math port · CLI/host/LSP/WASM/browser port · Blood tooling and docs port · Full Rust parity and legacy removal |
 
 ## Verified benchmarks
 
