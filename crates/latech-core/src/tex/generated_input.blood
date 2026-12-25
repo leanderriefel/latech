@@ -1,0 +1,35 @@
+namespace latech.core.tex
+
+// Stream names resolve from the root job, even while scanning an included file.
+priv fn staged_index<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, name: str) -> Option<u64> {
+    if e.source_map.generated_files.is_empty() { return .None }
+    let root = e.source_map.sources[e.source_map.main_source].path.clone()
+    for candidate in latech.core.project.tex_input_candidates(name) {
+        let .Ok(path) = try e.provider.output_path(root, candidate) else { continue }
+        for i in 0..e.source_map.generated_files.len() {
+            if e.provider.same_output_identity(path, e.source_map.generated_files[i].path) { return .Some(i) }
+        }
+    }
+    .None
+}
+
+priv fn staged_snapshot<P>(e: TexEngine<P>, i: u64, origin: latech.core.source.Origin, require_closed: bool) -> latech.core.project.InputSnapshot fails { latech.core.source.CompileError } {
+    if require_closed && (e.streams.open.values_view().any { handle => handle == i }) {
+        fail e.source_map.error(origin, "input of a still-open output file is unsupported; close its output stream first")
+    }
+    let file: view latech.core.source.GeneratedFile = e.source_map.generated_files[i]
+    if file.text.len() > MAX_INPUT_BYTES - e.input_bytes {
+        fail e.source_map.error(origin, "input source byte budget exceeded")
+    }
+    latech.core.project.InputSnapshot { path: file.path.clone(), text: latech.core.source.SourceText.utf8(file.text) }
+}
+
+priv fn record_input<P>(mut e: TexEngine<P>, move file: latech.core.project.InputSnapshot, origin: latech.core.source.Origin) -> u64 fails { latech.core.source.CompileError } {
+    if e.source_map.sources.len() >= MAX_INPUT_FILES { fail e.source_map.error(origin, "input file count exceeded") }
+    if file.text.len() > MAX_INPUT_BYTES - e.input_bytes { fail e.source_map.error(origin, "input source byte budget exceeded") }
+    if e.mode == .Unicode && !file.text.is_utf8() { fail e.source_map.error(origin, "Unicode input requires a valid UTF-8 source snapshot") }
+    e.input_bytes += file.text.len()
+    let start = e.source_map.next_base()
+    let span = latech.core.source.Span { start, end: start + file.text.len() }
+    e.source_map.push_source(file.path, file.text, span, .Some(origin))
+}

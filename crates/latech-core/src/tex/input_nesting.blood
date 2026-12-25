@@ -215,20 +215,28 @@ pub fn TexEngine.input_file<P: latech.core.project.InputProvider>(mut e: TexEngi
     let base = if e.source_map.sources[parent].path.starts_with("latech:") { e.source_map.main_source } else { parent }
     let parent_path = e.source_map.sources[base].path.clone()
     let snapshot: Option<latech.core.project.InputSnapshot> = .None
+    let generated = false
     if !e.native_bootstrap || name != "latech-kernel.ltx" {
-        snapshot = e.provider.try_load_source(parent_path, name) catch {
-            latech.core.project.InputError { message } => fail e.source_map.error(origin, message)
+        if staged_index(mut e, name) is .Some(i) {
+            snapshot = .Some(staged_snapshot(e, i, origin, true)?)
+            generated = true
+        } else {
+            snapshot = e.provider.try_load_source(parent_path, name) catch {
+                latech.core.project.InputError { message } => fail e.source_map.error(origin, message)
+            }
         }
     }
     if snapshot.is_none() && e.native_bootstrap && builtin_input(name) is .Some(native) {
         snapshot = .Some(latech.core.project.InputSnapshot { path: native.path, text: latech.core.source.SourceText.utf8(native.text) })
     }
     let .Some(file) = snapshot else { fail e.source_map.error(origin, "input file \"$name\" not found") }
-    if file.text.len() > MAX_INPUT_BYTES - e.input_bytes { fail e.source_map.error(origin, "input source byte budget exceeded") }
-    if e.mode == .Unicode && !file.text.is_utf8() { fail e.source_map.error(origin, "Unicode input requires a valid UTF-8 source snapshot") }
-    e.input_bytes += file.text.len()
-    let start = e.source_map.next_base()
-    let span = latech.core.source.Span { start, end: start + file.text.len() }
-    let index = e.source_map.push_source(file.path, file.text, span, .Some(origin))
+    for frame in e.input {
+        if file.path == e.source_map.sources[frame.index].path {
+            let path = file.path
+            fail e.source_map.error(origin, "input cycle involving '$path'")
+        }
+    }
+    let index = record_input(mut e, move file, origin)?
+    if generated { e.source_map.generated_sources.push(index) }
     e.input.push(InputFrame { index, replay_depth: e.replay.len() })
 }

@@ -3,8 +3,8 @@ namespace latech.core.tex
 // Restore state directly. Initialization bytes remain source snapshots for diagnostics.
 priv fn encode_format(mut w: FormatWriter, fmt: TexFormat) fails { FormatError } {
     if !fmt.state.groups.is_empty() || fmt.map.main_source != 0 || fmt.map.main_reserve != 0 ||
-        !fmt.map.stream_sources.is_empty() || !fmt.map.pseudo_sources.is_empty() || !fmt.map.generated_sources.is_empty() ||
-        !fmt.map.metadata_sources.is_empty() || !fmt.map.checksum_sources.is_empty() || !fmt.map.managed_sources.is_empty() {
+        !fmt.map.pseudo_sources.is_empty() ||
+        !fmt.map.metadata_sources.is_empty() || !fmt.map.checksum_sources.is_empty() {
         fail bad_format("unsupported source state in Blood snapshot")
     }
     put_flag(mut w, fmt.mode == .ClassicBytes)?
@@ -30,9 +30,15 @@ priv fn encode_format(mut w: FormatWriter, fmt: TexFormat) fails { FormatError }
         put_origin(mut w, t.definition)?
         put_word(mut w, t.name.to_u64())?
     }
-    for file in fmt.map.sources {
-        put_flag(mut w, file.included_from.is_some())?
-        if file.included_from is .Some(origin) { put_origin(mut w, origin)? }
+    for i in 0..fmt.map.sources.len() {
+        let file: view latech.core.source.SourceFile = fmt.map.sources[i]
+        let tag: u8 = if i == 0 { 0 }
+            else if fmt.map.stream_sources.contains(i) { 2 }
+            else if fmt.map.generated_sources.contains(i) { 3 }
+            else if fmt.map.managed_sources.contains(i) { 4 }
+            else { 1 }
+        put_byte(mut w, tag)?
+        if tag != 0 { put_origin(mut w, file.included_from ?? fail bad_format("missing input origin"))? }
     }
     put_word(mut w, fmt.map.binary_sources.len())?
     for file in fmt.map.binary_sources {
@@ -107,7 +113,16 @@ priv fn decode_format(mut r: FormatReader) -> TexFormat fails { FormatError } {
     }
     r.traces = traces
     for i in 0..n_sources {
-        if read_flag(mut r)? {
+        let tag = read_byte(mut r)?
+        if tag != 0 {
+            if i == 0 { fail bad_format("invalid main source tag") }
+            match tag {
+                1 => ()
+                2 => map.stream_sources.push(i)
+                3 => map.generated_sources.push(i)
+                4 => map.managed_sources.push(i)
+                _ => fail bad_format("invalid input source tag")
+            }
             let from = read_origin(mut r)?
             if from.span.end >= map.sources[i].span.start { fail bad_format("invalid source inclusion order") }
             map.sources[i].included_from = .Some(from)

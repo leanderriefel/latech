@@ -1,0 +1,38 @@
+namespace latech.core.tex
+
+test "input uses immutable snapshots of closed staged files before loading provider files" {
+    let source = r"\catcode123=1 \catcode125=2 \immediate\openout0=state.aux \immediate\write0{old}\immediate\closeout0 \input state.aux \immediate\openout0=state.aux \immediate\write0{new}\immediate\closeout0 \input state.aux \end"
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("sub/state.aux", "prior")?
+    let job = TexEngine.initialization_with_provider(source, "sub/job.tex", move files)
+    assert drain(mut job)? == "oldnew"
+    assert job.source_map.generated_sources == [1, 2]
+    assert job.source_map.sources[1].text == "old\n" && job.source_map.sources[2].text == "new\n"
+    assert job.source_map.generated_files.len() == 1 && job.source_map.generated_files[0].text == "new\n"
+}
+
+test "input detects active file cycles and refuses to execute still-open output" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("again.tex", r"\input again ")?
+    let cycle = TexEngine.initialization_with_provider(r"\input again ", "job.tex", move files)
+    assert (try drain(mut cycle)) is .Err(err) && err.message == "input cycle involving 'again.tex'"
+    assert cycle.source_map.sources.len() == 2
+    let open = TexEngine.new_initialization(r"\immediate\openout1=result \input result ")
+    assert (try drain(mut open)) is .Err(err) && err.message.contains("still-open output file")
+}
+
+test "generated and managed source identities survive a dump without live output handles" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("state.aux", r"\def\value{old}")?
+    files.manage_output("state.aux")?
+    let source = r"\catcode123=1 \catcode125=2 \input state.aux \immediate\openout0=state.aux \immediate\write0{\string\def\string\value{new}}\immediate\closeout0 \input state.aux \dump"
+    let init = TexEngine.initialization_with_provider(source, "init.tex", move files)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let saved = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    assert saved.source_map().managed_sources == [1]
+    assert saved.source_map().generated_sources == [2]
+    assert saved.source_map().generated_files.is_empty()
+    let job = saved.start_job(r"\value\end", "job.tex")?
+    assert drain(mut job)? == "new"
+}
