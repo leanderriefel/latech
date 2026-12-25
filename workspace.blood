@@ -11,6 +11,7 @@ Workspace {
         "crates/latech-alloc-observer",
         "packages/latech-fast-math",
         "packages/latech-math",
+        "packages/latech-math/renderer",
         "packages/latech-workbench",
         "scripts",
     ]

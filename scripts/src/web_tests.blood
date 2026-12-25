@@ -11,6 +11,7 @@ test "workbench and math adapter routes keep their package paths and MIME types"
         ("/latech-math/dist/wasm.js", "packages/latech-math/dist/wasm.js"),
         ("/latech-math/demo/", "packages/latech-math/demo/index.html"),
         ("/latech-math/latech_analysis.wasm", "packages/latech-math/latech_analysis.wasm"),
+        ("/latech-math/latech_math.wasm", "packages/latech-math/latech_math.wasm"),
         ("/dist/fast-math.wasm", "packages/latech-fast-math/dist/fast-math.wasm"),
     ] {
         let .Some(item) = asset(pair.0) else { fail Error { reason: pair.0.clone() } }
