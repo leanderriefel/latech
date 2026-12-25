@@ -27,6 +27,22 @@ pub enum TransportFailure {
     Closed
 }
 
+impl std.Show for TransportFailure {
+    fn show(error: Self, mut out: str) {
+        let detail = match error {
+            .InvalidLimit => "InvalidLimit",
+            .AllocationFailed => "AllocationFailed",
+            .ThreadStart(k) => "ThreadStart(${io_detail(k)})",
+            .InputQuota => "InputQuota",
+            .Output(e) => "Output(FrameError { kind: ${frame_detail(e.kind)} })",
+            .ReaderPanicked => "ReaderPanicked",
+            .WriterPanicked => "WriterPanicked",
+            .Closed => "Closed",
+        }
+        out.push("LSP transport failure: $detail")
+    }
+}
+
 @derive(Copy, Eq)
 pub struct QueueUsage {
     pub items: u64

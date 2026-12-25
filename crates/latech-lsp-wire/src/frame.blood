@@ -36,6 +36,37 @@ pub struct FrameError {
     pub kind: FrameErrorKind
 }
 
+priv fn io_detail(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "NotFound",
+        .Denied => "PermissionDenied",
+        .Exists => "AlreadyExists",
+        .NotDir => "NotADirectory",
+        .IsDir => "IsADirectory",
+        .Invalid => "InvalidInput",
+        .Other(code) if code == std.os.EINTR => "Interrupted",
+        .Other(_) => "Other",
+        .NotEmpty => "DirectoryNotEmpty",
+        .TimedOut => "TimedOut",
+        .BrokenPipe => "BrokenPipe",
+        .UnexpectedEof => "UnexpectedEof",
+        .WouldBlock => "WouldBlock",
+    }
+}
+
+priv fn frame_detail(kind: FrameErrorKind) -> str {
+    match kind {
+        .Io(k) => "Io(${io_detail(k)})",
+        _ => variant_name(kind),
+    }
+}
+
+impl std.Show for FrameError {
+    fn show(error: Self, mut out: str) {
+        out.push("LSP framing failure: ${frame_detail(error.kind)}")
+    }
+}
+
 pub struct FrameReader {
     priv limits: FrameLimits
     priv buffer: std.bytes.Bytes = std.bytes.Bytes.new()

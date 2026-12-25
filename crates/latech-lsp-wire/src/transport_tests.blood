@@ -341,3 +341,10 @@ test "owned devices are released on configuration and thread creation failures" 
     }
     assert record.with_mutex { log => log.released == 4 && log.flushed == 0 }
 }
+
+test "transport diagnostics include the failing operation and cause" {
+    let error = TransportFailure.Output(FrameError { kind: .Io(.BrokenPipe) })
+    assert std.text.show(error) == "LSP transport failure: Output(FrameError { kind: Io(BrokenPipe) })"
+    assert std.text.show(TransportFailure.ThreadStart(.Denied)) == "LSP transport failure: ThreadStart(PermissionDenied)"
+    assert std.text.show(TransportFailure.InputQuota) == "LSP transport failure: InputQuota"
+}

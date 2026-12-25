@@ -87,3 +87,9 @@ test "response outcomes round trip including explicit null error data" {
     let small = latech.json.OutputLimit { max_bytes: 1 }
     assert (try encode(.Notification(Notification { method: "x" }), small)) is .Err(.Json(e)) && e.kind is .OutputLimit
 }
+
+test "diagnostics distinguish numeric ids and escaped string ids" {
+    assert std.text.show(RequestId.Number(-1)) == "-1"
+    assert std.text.show(RequestId.String("-1")) == "\"-1\""
+    assert std.text.show(RequestId.String("😀\n\"\\\x00\x07")) == r#""😀\n\"\\\0\u{7}""#
+}

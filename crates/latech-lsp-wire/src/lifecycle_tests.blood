@@ -51,3 +51,9 @@ test "early exit cannot yield a normal termination token" {
     assert (try l.on_eof()) is .Err(.EarlyExit)
     assert l.on_message(notice("exit")) is .Ignore
 }
+
+test "lifecycle diagnostics distinguish early exit from missing exit" {
+    assert std.text.show(LifecycleError.WrongPhase) == "LSP lifecycle failure: WrongPhase"
+    assert std.text.show(LifecycleError.UnexpectedEof) == "LSP lifecycle failure: UnexpectedEof"
+    assert std.text.show(LifecycleError.EarlyExit) == "LSP lifecycle failure: EarlyExit"
+}

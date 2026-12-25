@@ -112,3 +112,30 @@ test "writer uses UTF-8 byte length, flushes and only poisons on IO failure" {
     assert (try writer.write_with("x", { _ => .Ok(()) }, { => .Err(.BrokenPipe) })) is .Err(e) && e.kind is .Io(.BrokenPipe)
     assert (try writer.write_with("", { _ => .Ok(()) }, { => .Ok(()) })) is .Err(e) && e.kind is .Terminated
 }
+
+test "default frame ceilings admit exact limits and reject one more byte or header" {
+    let empty = "Content-Length: 0\r\n\r\n"
+    let many = "X:\r\n".repeat(63)
+    let a = "a".repeat(8188)
+    let line = "X:$a\r\n"
+    let b = "b".repeat(8167)
+    let total = "${line.repeat(3)}X:$b\r\n"
+    assert line.len() == 8192 && total.len() + empty.len() == 32768
+    for headers in [many.clone(), total.clone()] {
+        let r = FrameReader.new(FrameLimits {})?
+        let pos: u64 = 0
+        assert read_chunked(mut r, "$headers$empty", mut pos, 8192)? is .Some(bytes) && bytes.is_empty()
+    }
+    assert check_frame_error("${many}X:\r\n$empty", FrameLimits {}, .HeaderCount)?
+    assert check_frame_error("${total}Content-Length: 00\r\n\r\n", FrameLimits {}, .HeaderLimit)?
+    assert check_frame_error("X:x$a\r\n$empty", FrameLimits {}, .LineLimit)?
+    assert check_frame_error("Content-Length: 16777216\r\n\r\n", FrameLimits {}, .TruncatedBody)?
+    assert check_frame_error("Content-Length: 16777217\r\n\r\n", FrameLimits {}, .BodyLimit)?
+}
+
+test "framing diagnostics preserve the underlying IO error" {
+    let bad = FrameError { kind: .InvalidHeader }
+    let io = FrameError { kind: .Io(.BrokenPipe) }
+    assert std.text.show(bad) == "LSP framing failure: InvalidHeader"
+    assert std.text.show(io) == "LSP framing failure: Io(BrokenPipe)"
+}

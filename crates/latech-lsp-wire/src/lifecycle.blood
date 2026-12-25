@@ -16,11 +16,22 @@ pub struct NormalExit {
     priv token: ()
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq)
 pub enum LifecycleError {
     WrongPhase
     UnexpectedEof
     EarlyExit
+}
+
+impl std.Show for LifecycleError {
+    fn show(error: Self, mut out: str) {
+        let detail = match error {
+            .WrongPhase => "WrongPhase",
+            .UnexpectedEof => "UnexpectedEof",
+            .EarlyExit => "EarlyExit",
+        }
+        out.push("LSP lifecycle failure: $detail")
+    }
 }
 
 pub enum LifecycleAction {

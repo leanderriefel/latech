@@ -1,1 +1,10 @@
+/// Prepare messages outside application locks. Admission is nonblocking and
+/// returns the original frame on refusal. Queue quotas count JSON body bytes.
+/// Release each shared sender and connection. Drain threads with the lifecycle
+/// exit token on success, or interrupt their queues with IoThreads.detach.
 namespace latech.lsp.wire
+
+priv fn variant_name<T: std.Show>(value: T) -> str {
+    let name = std.text.show(value)
+    try { name.rsplit_once(".")?.after } catch { NotFound { .. } => name.clone() }
+}

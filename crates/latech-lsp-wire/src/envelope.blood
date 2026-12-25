@@ -6,6 +6,31 @@ pub enum RequestId {
     String(str)
 }
 
+impl std.Show for RequestId {
+    fn show(id: Self, mut out: str) {
+        if id is .Number(n) { out.push("$n"); return }
+        let .String(text) = id else { return }
+        out.push("\"")
+        for ch in text.chars() {
+            match ch {
+                0 => out.push("\\0"),
+                9 => out.push("\\t"),
+                10 => out.push("\\n"),
+                13 => out.push("\\r"),
+                34 => out.push("\\\""),
+                92 => out.push("\\\\"),
+                _ if ch < 32 || (ch >= 127 && ch <= 160) => {
+                    out.push("\\u{")
+                    out.push_hex_u64(ch.to_u64(), 1)
+                    out.push("}")
+                },
+                _ => out.push_char(ch),
+            }
+        }
+        out.push("\"")
+    }
+}
+
 pub fn RequestId.from_value(v: latech.json.Value) -> Option<RequestId> {
     match v {
         .Number(n) => .Some(.Number(n.as_i32()?)),
@@ -121,8 +146,7 @@ pub struct ProtocolError {
 }
 
 priv fn json_detail(e: latech.json.JsonError) -> str {
-    let name = std.text.show(e.kind)
-    let kind = try { name.rsplit_once(".")?.after } catch { NotFound { .. } => name.clone() }
+    let kind = variant_name(e.kind)
     "Json(JsonError { kind: $kind, offset: ${e.offset} })"
 }
 
