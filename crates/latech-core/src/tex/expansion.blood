@@ -4,6 +4,7 @@ priv struct Macro {
     definition: latech.core.source.Origin
     prefix: Vec<TexTokenKind> = []
     delimiters: Vec<Vec<TexTokenKind>> = []
+    default_argument: Option<Vec<TexToken>> = .None
     body: Vec<TexToken> = []
     long: bool
     protected: bool
@@ -105,7 +106,10 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
     let delimiters = e.state.definitions[id].delimiters.clone()
     let long = e.state.definitions[id].long
     for delimiter in delimiters {
-        args.push(argument(mut e, at, delimiter, long)?)
+        if args.is_empty() && e.state.definitions[id].default_argument.is_some() {
+            let default = e.state.definitions[id].default_argument.clone() ?? []
+            args.push(optional_tokens(mut e, at)? ?? default)
+        } else { args.push(argument(mut e, at, delimiter, long)?) }
     }
     let definition = e.state.definitions[id].definition
     let trace = trace_call(mut e, token, definition)?

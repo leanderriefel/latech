@@ -478,3 +478,18 @@ pub fn TexEngine.finish_document<P>(mut e: TexEngine<P>) fails { latech.core.sou
     }
     finish(mut e)?
 }
+
+pub fn TexEngine.end_frontend_environment<P>(mut e: TexEngine<P>, name: str, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let depth = e.group_depth()
+    e.end_frontend_environment_at(name, origin, depth)?
+}
+
+pub fn TexEngine.end_frontend_environment_at<P>(mut e: TexEngine<P>, name: str, origin: latech.core.source.Origin, expected_depth: u64) fails { latech.core.source.CompileError } {
+    let end_name = "end$name"
+    let id = e.names.lookup(end_name) ?? fail e.source_map.error(origin, "undefined environment end macro \\$end_name")
+    if !(meaning(e, .Control(id)) is .Macro(_)) { fail e.source_map.error(origin, "environment end macro \\$end_name is not a macro") }
+    trim_replay(mut e)
+    if e.replay.len() + 2 > MAX_EXPANSION_DEPTH { fail e.source_map.error(origin, "macro expansion depth exceeded") }
+    e.replay.push(Replay { tokens: [], close_frontend: .Some((origin, expected_depth)) })
+    replay_tokens(mut e, [TexToken { kind: .Control(id), origin }], origin, false, false)?
+}

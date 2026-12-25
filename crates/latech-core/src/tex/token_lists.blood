@@ -8,6 +8,7 @@ priv struct Replay {
     stop: bool = false
     frozen: bool = false
     unread: bool = false
+    close_frontend: Option<(latech.core.source.Origin, u64)> = .None
 }
 
 priv fn replay_floor<P>(e: TexEngine<P>) -> u64 {
@@ -19,7 +20,7 @@ priv fn trim_replay<P>(mut e: TexEngine<P>) {
     let floor = replay_floor(e)
     while e.replay.len() > floor {
         let n = e.replay.len() - 1
-        if e.replay[n].stop || e.replay[n].pos < e.replay[n].tokens.len() { break }
+        if e.replay[n].stop || e.replay[n].close_frontend.is_some() || e.replay[n].pos < e.replay[n].tokens.len() { break }
         e.replay.truncate(n)
     }
 }

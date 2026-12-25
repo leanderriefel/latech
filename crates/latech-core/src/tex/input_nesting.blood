@@ -168,7 +168,12 @@ priv fn read_raw<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { latech.core
             let pos = e.replay[last].pos
             if pos == e.replay[last].tokens.len() {
                 let stop = e.replay[last].stop
+                let close = e.replay[last].close_frontend
                 e.replay.truncate(last)
+                if close is .Some(end) {
+                    if e.group_depth() != end.1 { fail e.source_map.error(end.0, "environment end body did not restore its group depth") }
+                    e.end_frontend_group(end.0)?
+                }
                 if stop { return .None }
                 continue
             }

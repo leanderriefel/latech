@@ -67,3 +67,28 @@ test "package options see CurrentOption in source order and consume class option
     assert e.source_map.warnings[1].message.ends_with("L=local")
     assert e.source_map.warnings[2].message.ends_with("D=other")
 }
+
+test "the end macro sees local state through nested expansion then closes the frontend scope" {
+    let e = TexEngine.new(r"\newenvironment{demo}[2][D]{\def\inside{#1#2}X}{\inside}A{Z}B\ifdefined\inside F\else T\fi")
+    e.enable_latex()?
+    let at = loop {
+        let t = e.next()? ?? fail NotFound {}
+        if t.kind == .Character('A', .Letter) { break t.origin }
+    }
+    assert e.invoke_frontend_macro("demo", at)?
+    e.begin_frontend_group(at)
+    assert (e.next()? ?? fail NotFound {}).kind == .Character('X', .Letter)
+    e.end_frontend_environment("demo", at)?
+    assert (e.next()? ?? fail NotFound {}).kind == .Character('D', .Letter)
+    assert (e.next()? ?? fail NotFound {}).kind == .Character('Z', .Letter)
+    assert e.group_depth() == 1
+    assert (e.next()? ?? fail NotFound {}).kind == .Character('B', .Letter)
+    assert e.group_depth() == 0
+    assert drain(mut e)? == "T"
+}
+
+test "optional macro arguments retain catcodes and braces shield closing brackets" {
+    let e = TexEngine.new(r"\newcommand{\demo}[2][X]{#1#2}\demo{Y}\demo[{]}]{Z}")
+    e.enable_latex()?
+    assert drain(mut e)? == "XY{]}Z"
+}
