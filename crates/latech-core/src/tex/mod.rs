@@ -430,6 +430,7 @@ enum Dispatch {
     MeasurementRegister(dimensions::RegisterKind, u16),
 }
 
+#[derive(Clone)]
 struct Macro {
     protected: bool,
     outer: bool,

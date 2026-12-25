@@ -754,7 +754,7 @@ pub(super) fn compile(
         let provider = next_pass.as_mut().unwrap_or(&mut files);
         let journal = InputJournal::default();
         let mut recording;
-        let start = preamble.start(&source, provider);
+        let start = preamble.start(&source, provider, &format);
         let input: &mut dyn InputProvider = if start.captures() {
             recording = journal.record(provider);
             &mut recording
@@ -772,6 +772,9 @@ pub(super) fn compile(
                 engine
                     .set_execution_token_budget(max_tokens)
                     .map_err(|message| failure("compile", message))?;
+                if start.captures() {
+                    engine.watch_startup_date();
+                }
                 if let Some(mode) = interaction {
                     engine
                         .enable_error_recovery(mode)

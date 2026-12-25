@@ -44,7 +44,11 @@ fn run(mut job: TexEngine<'_>) -> String {
     let map = job.take_source_map();
     format!("{tokens} {error:?} {map:?}")
 }
-fn capture(format: &TexFormat, input: &InputSnapshot, clock: JobClock) -> (String, Vec<u8>) {
+fn capture_point(
+    format: &TexFormat,
+    input: &InputSnapshot,
+    clock: JobClock,
+) -> (String, TexPreamble) {
     let mut provider = files();
     let mut saved = None;
     let mut job = format
@@ -62,7 +66,11 @@ fn capture(format: &TexFormat, input: &InputSnapshot, clock: JobClock) -> (Strin
     job.watch_startup_date();
     job.capture_preamble_at(offset, |point| saved = point.capture());
     let result = run(job);
-    (result, saved.unwrap().checkpoint_bytes(format).unwrap())
+    (result, saved.unwrap())
+}
+fn capture(format: &TexFormat, input: &InputSnapshot, clock: JobClock) -> (String, Vec<u8>) {
+    let (result, point) = capture_point(format, input, clock);
+    (result, point.checkpoint_bytes(format).unwrap())
 }
 fn load(
     bytes: &[u8],
@@ -343,6 +351,58 @@ fn isolated_startup_time_refreshes_both_constants_and_watches_resumed_uses() {
         while job.next().unwrap().is_some() {}
         assert_eq!(job.observed_clock_registers()[3], Some(1), "{body}");
         assert!(job.unobserved_startup_date().is_some());
+    }
+}
+
+#[test]
+fn a_saved_file_size_depends_on_the_length_of_the_unread_body() {
+    let clock = JobClock::new(2026, 12, 25, 30).unwrap();
+    let format = format();
+    for (prefix, can_shorten) in [
+        (r"\message{ready}", true),
+        (r"\message{\pdffilesize{main.tex}}", false),
+    ] {
+        let (_, point) = capture_point(&format, &source(prefix, "old"), clock);
+        assert!(point.accepts(&source(prefix, "new")));
+        assert_eq!(point.accepts(&source(prefix, "x")), can_shorten);
+    }
+}
+
+#[test]
+fn live_points_refresh_only_unobserved_startup_values_and_keep_siblings_unchanged() {
+    let old = JobClock::from_unix_seconds(1_797_552_059).unwrap();
+    let later = JobClock::from_unix_seconds(1_797_552_149).unwrap();
+    let tick = JobClock::from_unix_seconds(1_797_552_058).unwrap();
+    let body = r"\message{\the\time/\number\c_sys_minute_int/\number\c_sys_hour_int/\c_sys_timestamp_str/\pdfcreationdate}";
+    for (hook, prefix, seconds, minutes) in [
+        ("", "", true, true),
+        ("", r"\edef\now{\the\time}", true, false),
+        ("", r"\time=0 ", true, false),
+        ("", r"\let\alias\c_sys_minute_int", true, false),
+        ("", r"\edef\now{\c_sys_timestamp_str}", false, false),
+        ("", r"\edef\now{\pdfcreationdate}", false, false),
+        (r"\edef\other{\the\time}", "", true, false),
+        (r"\let\alias\c_sys_timestamp_str", "", false, false),
+    ] {
+        let format = dated_format(&format!("{TIME_CONSTANTS}{hook}"));
+        let input = source(&format!(r"{prefix}\message{{ready}}"), body);
+        let (original, point) = capture_point(&format, &input, old);
+        assert_eq!(
+            original.split_whitespace().nth(1),
+            Some("None"),
+            "{hook}{prefix} {original}"
+        );
+        for (now, allowed) in [(tick, seconds), (later, minutes)] {
+            let next = point.with_job_clock(&format, &input, old, now);
+            assert_eq!(next.is_some(), allowed, "{hook}{prefix} at {now:?}");
+            if let Some(next) = next {
+                assert_eq!(
+                    run(next.resume(&mut files())),
+                    capture_point(&format, &input, now).0
+                );
+            }
+        }
+        assert_eq!(run(point.resume(&mut files())), original);
     }
 }
 

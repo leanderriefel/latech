@@ -247,6 +247,50 @@ impl TexPreamble {
         Ok(w.finish())
     }
 
+    /// Reuse an in-memory point of this format at another job clock. The host
+    /// checks the edited source and file reads separately. Failure leaves the
+    /// point untouched and lets the host try an earlier one.
+    pub fn with_job_clock(
+        &self,
+        format: &TexFormat,
+        source: &InputSnapshot,
+        old: JobClock,
+        current: JobClock,
+    ) -> Option<Self> {
+        let mut copy = PreamblePoint(&self.0).capture_in_body()?;
+        let job = &mut copy.0;
+        job.refresh_clock_registers(old, current)?;
+        if !job.read_creation_date() || old == current {
+            return Some(copy);
+        }
+        let previous = job.unobserved_startup_date()?.to_owned();
+        if previous != old.pdf_date() {
+            return None;
+        }
+        let time = old.time() != current.time()
+            && matches!(job.bindings.time_watch(), TimeWatch::Watching(..));
+        format
+            .check_startup(source, old, current, time, job.token_budget)
+            .ok()?;
+        if time {
+            let seed = match job.bindings.time_watch() {
+                TimeWatch::Watching(_, Seed::Derived(id)) => {
+                    job.refresh_random_seed(id, old, current)?;
+                    Seed::Derived(id)
+                }
+                TimeWatch::Watching(_, Seed::Absent) => Seed::Absent,
+                _ => return None,
+            };
+            let ids = refresh_time(job, old, current).ok()?;
+            job.bindings.set_time_watch(TimeWatch::Watching(ids, seed));
+        }
+        let date = current.pdf_date();
+        let id = refresh_date(job, &previous, &date)?;
+        job.bindings.watch(id);
+        job.runtime.stored_date = Some(date);
+        Some(copy)
+    }
+
     /// Restore only after replaying this prefix's journal against a fresh
     /// provider. The binary callback returns bytes already validated there.
     pub fn restore_checkpoint(
@@ -597,7 +641,7 @@ impl TexEngine<'_> {
         let Meaning::Macro(mut definition) = self.bindings.remove(&key)? else {
             return None;
         };
-        let value = Rc::get_mut(&mut definition)?;
+        let value = Rc::make_mut(&mut definition);
         if value.params != 0
             || !value.prefix.is_empty()
             || value.body.len() != previous.len()
@@ -605,7 +649,7 @@ impl TexEngine<'_> {
         {
             return None;
         }
-        for (item, (old, new)) in Rc::get_mut(&mut value.body)?
+        for (item, (old, new)) in Rc::make_mut(&mut value.body)
             .iter_mut()
             .zip(previous.chars().zip(current.chars()))
         {

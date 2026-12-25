@@ -25,6 +25,17 @@ impl TexPreamble {
                 .main_source()
                 .is_some_and(|main| main.path == source.path);
         }
+        // A file-size query can read the main file's captured span without a
+        // provider lookup. Its length is then an input to the saved prefix.
+        if old.len() != new.len()
+            && engine
+                .source_map
+                .binary_sources
+                .iter()
+                .any(|file| file.path == source.path)
+        {
+            return false;
+        }
         // The rest of the current line is in the line buffer, if it has one.
         let read = engine.input_line.map_or(engine.cursor, |line| line.next);
         let main = engine.source_map.main_source();

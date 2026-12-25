@@ -10,7 +10,8 @@
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 use latech_core::{
-    InputJournal, InputProvider, InputSnapshot, PrefixInputs, SourceText, TexEngine, TexPreamble,
+    InputJournal, InputProvider, InputSnapshot, JobClock, PrefixInputs, SourceText, TexEngine,
+    TexFormat, TexPreamble,
 };
 
 #[cfg(test)]
@@ -35,10 +36,33 @@ pub(super) struct JobKey {
 }
 
 struct Point {
+    clock: Option<JobClock>,
     state: TexPreamble,
     /// Every request before this point. Later points share the first parts.
     inputs: Vec<Rc<PrefixInputs>>,
     in_document: bool,
+}
+
+impl Point {
+    fn refresh_clock(
+        &mut self,
+        clock: Option<JobClock>,
+        format: &TexFormat,
+        source: &InputSnapshot,
+    ) -> bool {
+        if self.clock == clock {
+            return true;
+        }
+        let Some((old, current)) = self.clock.zip(clock) else {
+            return false;
+        };
+        let Some(new) = self.state.with_job_clock(format, source, old, current) else {
+            return false;
+        };
+        self.state = new;
+        self.clock = clock;
+        true
+    }
 }
 
 pub(super) struct Captured {
@@ -110,23 +134,25 @@ impl<'a> Preamble<'a> {
         &'e mut self,
         source: &InputSnapshot,
         provider: &mut dyn InputProvider,
+        format: &TexFormat,
     ) -> Start<'e> {
+        let clock = provider.job_clock();
         let points = &mut self.captured.points;
         let mut order: Vec<_> = (0..points.len()).collect();
         order.sort_by_key(|&index| std::cmp::Reverse(points[index].state.main_offset()));
         // Points share the requests of the preamble. Ask those only once.
         let mut asked: Vec<(*const PrefixInputs, bool)> = Vec::new();
         let found = order.into_iter().find(|&index| {
-            points[index].state.accepts(source)
-                && points[index].inputs.iter().all(|inputs| {
-                    let id = Rc::as_ptr(inputs);
-                    if let Some((_, matches)) = asked.iter().find(|(old, _)| *old == id) {
-                        return *matches;
-                    }
-                    let matches = inputs.replay(provider);
-                    asked.push((id, matches));
-                    matches
-                })
+            let point = &mut points[index];
+            point.inputs.iter().all(|inputs| {
+                let id = Rc::as_ptr(inputs);
+                if let Some((_, matches)) = asked.iter().find(|(old, _)| *old == id) {
+                    return *matches;
+                }
+                let matches = inputs.replay_files(provider);
+                asked.push((id, matches));
+                matches
+            }) && point.refresh_clock(clock, format, source)
         });
         if let Some(index) = found {
             points[index..].rotate_left(1);
@@ -139,6 +165,7 @@ impl<'a> Preamble<'a> {
             offsets.retain(|offset| Some(*offset) > reached);
         }
         Start {
+            clock,
             resumes: found.is_some(),
             offsets: offsets.into(),
             captured: &mut self.captured,
@@ -164,6 +191,7 @@ impl Drop for Preamble<'_> {
 
 /// How one pass begins, and what it captures.
 pub(super) struct Start<'e> {
+    clock: Option<JobClock>,
     captured: &'e mut Captured,
     resumes: bool,
     /// Where to capture, in ascending order.
@@ -193,6 +221,7 @@ impl<'e> Start<'e> {
     /// each pass, since later passes rely on the reserved addresses.
     pub fn capture(self, engine: &mut TexEngine<'e>, journal: &'e InputJournal, len: usize) {
         let Self {
+            clock,
             captured,
             resumes,
             mut offsets,
@@ -244,6 +273,7 @@ impl<'e> Start<'e> {
                 points.remove(oldest);
             }
             points.push(Point {
+                clock,
                 state,
                 inputs: inputs.clone(),
                 in_document,
