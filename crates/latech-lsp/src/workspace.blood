@@ -1,0 +1,39 @@
+namespace latech.lsp
+
+priv fn binding_category(doc: Document, span: latech.core.source.Span) -> str {
+    let tokens = doc.syntax.tokens.view_of()
+    let lo: u64 = 0
+    let hi = tokens.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if tokens[mid].span.start < span.start { lo = mid + 1 } else { hi = mid }
+    }
+    while lo > 0 {
+        lo -= 1
+        let t = tokens[lo]
+        if t.kind is .Whitespace | .Comment | .OpenBrace { continue }
+        let name = doc.text[t.span.start..t.span.end]
+        if name == "*" || name == "\\csname" { continue }
+        return match name {
+            "\\let" => "Control sequence alias",
+            "\\font" => "Font control sequence",
+            "\\newbox" => "Box register",
+            "\\DeclareMathOperator" => "Math operator",
+            "\\def" | "\\gdef" | "\\edef" | "\\xdef" if doc.text.byte(span.start) != '\\' => "Constructed control sequence",
+            _ => "Control sequence",
+        }
+    }
+    "Control sequence"
+}
+
+priv fn declaration_kind(doc: Document, symbol: latech.core.syntax.SymbolOccurrence) -> Option<u64> {
+    match symbol.kind {
+        .MacroDefinition => .Some(match binding_category(doc, symbol.span) {
+            "Control sequence" => 12, "Math operator" => 25, _ => 13,
+        }),
+        .EnvironmentDefinition => .Some(5),
+        .LabelDefinition => .Some(20),
+        .Section => .Some(2),
+        _ => .None,
+    }
+}

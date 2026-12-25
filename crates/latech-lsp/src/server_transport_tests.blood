@@ -1,0 +1,91 @@
+namespace latech.lsp
+
+priv fn framed(body: str) -> str {
+    let count = body.len()
+    "Content-Length: $count\r\n\r\n$body"
+}
+
+priv fn feed(c: latech.lsp.wire.Connection, messages: [str]) {
+    let stream = ""
+    for msg in messages { stream.push(framed(msg)) }
+    let at: u64 = 0
+    c.read_from { mut buf, n =>
+        let count = std.num.min(n, stream.len() - at)
+        buf.push_bytes(stream[at..at + count])
+        at += count
+        .Ok(count)
+    }
+}
+
+priv fn drain(c: latech.lsp.wire.Connection) -> str {
+    c.outgoing.close()
+    let bytes = std.bytes.Bytes.new()
+    c.write_to({ part => bytes.push_bytes(part); .Ok(()) }, { => .Ok(()) })
+    bytes.into_str() ?? "invalid"
+}
+
+test "framed lifecycle recovers from malformed JSON, publishes edits and drains shutdown" {
+    let options = transport_options()
+    options.inbound.max_items = 16
+    let c = latech.lsp.wire.Connection.new(options)?
+    defer latech.lsp.wire.Connection.release(move c)
+    feed(c, [
+        "{",
+        r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"languageId":"latex","uri":"x","text":"😀{","version":1}}}"#,
+        r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"x","version":2},"contentChanges":[{"range":[[0,2],[0,3]],"text":""}]}}"#,
+        r#"{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"x"}}}"#,
+        r#"{"jsonrpc":"2.0","id":7,"method":"shutdown","params":null}"#,
+        r#"{"jsonrpc":"2.0","method":"exit"}"#,
+    ])
+    provide { std.sys.Threads.Live, std.sys.MemFs } { let _ = serve(c)? }
+    let bytes = drain(c)
+    assert bytes.contains(r#""code":-32700"#)
+    assert bytes.contains(r#""positionEncoding":"utf-16""#)
+    assert bytes.contains(r#""start":{"character":2,"line":0}"#)
+    assert bytes.contains(r#""diagnostics":[],"uri":"x","version":2"#)
+    assert bytes.contains(r#""diagnostics":[],"uri":"x"}"#)
+    assert bytes.ends_with(framed(r#"{"id":7,"jsonrpc":"2.0","result":null}"#))
+}
+
+test "stale and cancelled replies are checked again at output admission" {
+    let c = latech.lsp.wire.Connection.new(transport_options())?
+    defer latech.lsp.wire.Connection.release(move c)
+    let id = latech.lsp.wire.RequestId.Number(42)
+    let pending = Pending { id: id.clone(), serial: 3, uri: "x", generation: 1, bytes: 0, work: .None }
+    let state = Admission { pending: [pending] }
+    state.latest.insert("x", 2)
+    let runner = Runner { state: Shared.new_mutex(move state), out: c.outgoing.share(), wake: std.sync.Channel.new(1) }
+    defer release_runner(move runner)
+    let old = prepare_response(c.outgoing, latech.lsp.wire.Response.new_ok(id.clone(), .String("old")))?
+    publish_query(runner, 3, id, move old)?
+    let cancelled = prepare_response(c.outgoing, latech.lsp.wire.Response.new_ok(id.clone(), .String("cancelled")))?
+    publish_query(runner, 3, id, move cancelled)?
+    let bytes = drain(c)
+    assert bytes == framed(r#"{"error":{"code":-32801,"message":"Document changed"},"id":42,"jsonrpc":"2.0"}"#)
+}
+
+test "oversized result returns a bounded request failure without losing its ID" {
+    let options = transport_options()
+    options.output.max_bytes = 256
+    let c = latech.lsp.wire.Connection.new(options)?
+    defer latech.lsp.wire.Connection.release(move c)
+    respond(c.outgoing, latech.lsp.wire.Response.new_ok(.String("a"), .String("x".repeat(300))))?
+    let bytes = drain(c)
+    assert bytes.contains(r#""code":-32803"#)
+    assert bytes.contains(r#""id":"a""#)
+}
+
+test "compile request validates input and protects the open source path" {
+    let docs = Documents {}
+    let _ = docs.open(open_item("file:///tmp/x.tex", "open")?)?
+    let valid = json_input(r#"{"command":"latech.compile","arguments":[{"uri":"file:///tmp/x.tex","output":"/tmp/x.pdf"}]}"#)
+    let alias = json_input(r#"{"command":"latech.compile","arguments":[{"uri":"file:///tmp/x.tex","output":"file:///tmp/x%2Etex"}]}"#)
+    provide { std.sys.MemFs } {
+        if !std.os.windows() {
+            assert prepare_compile(docs, valid)?.snapshot_bytes == 4
+            assert (try prepare_compile(docs, alias)) is .Err(e) && e.message == "output path refers to the source file"
+        }
+    }
+}

@@ -1,0 +1,334 @@
+namespace latech.lsp
+
+pub enum Query {
+    Symbols
+    Selection(Vec<latech.core.source.Position>)
+    Folding
+    Tokens(Option<str>)
+}
+
+pub fn Query.decode(request: latech.lsp.wire.Request) -> Option<Query> fails { ParamError } {
+    match request.method {
+        "textDocument/documentSymbol" => .Some(.Symbols),
+        "textDocument/foldingRange" => .Some(.Folding),
+        "textDocument/selectionRange" => {
+            let positions = required(request.params, "positions", 0)?.as_array()
+                ?? fail ParamError { field: "positions", expected: "an array" }
+            let parsed: Vec<latech.core.source.Position> = []
+            for p in positions.view_of() {
+                parsed.push(decode_position(p) ?? fail ParamError { field: "positions", expected: "a position" })
+            }
+            .Some(.Selection(parsed))
+        },
+        "textDocument/semanticTokens/full" => .Some(.Tokens(.None)),
+        method if method == DELTA_METHOD => {
+            let id = string(request.params, "previousResultId")
+                ?? fail ParamError { field: "previousResultId", expected: "a string" }
+            .Some(.Tokens(if id.len() <= 20 { .Some(id.to_owned()) } else { .None }))
+        },
+        _ => .None,
+    }
+}
+
+pub fn document_symbols(doc: Document, max_nodes: u64, cancelled: () -> bool) -> latech.json.Value fails { QueryError } {
+    let rows: Vec<latech.json.Value> = []
+    let index = latech.core.source.LineIndex.new(doc.text)
+    for symbol in doc.syntax.symbols {
+        if cancelled() { fail .Cancelled }
+        let .Some(kind) = declaration_kind(doc, symbol) else { continue }
+        let span = symbol.span
+        let range = Range { start: index.position(span.start) ?? continue, end: index.position(span.end) ?? continue }
+        rows.push(object([("kind", number(kind)), ("name", .String(doc.text[span.start..span.end].clone())),
+            ("range", range.to_json()), ("selectionRange", range.to_json())]))
+        if rows.len() > max_nodes / 13 { fail .OutputLimit }
+    }
+    .Array(rows)
+}
+
+pub fn selection_ranges(doc: Document, positions: [latech.core.source.Position], cancelled: () -> bool) -> latech.json.Value fails { QueryError } {
+    let rows: Vec<latech.json.Value> = []
+    let tree = doc.syntax
+    let nodes = tree.nodes.view_of()
+    let root = doc.range(nodes[tree.root].span()) ?? fail .InvalidParams
+    let count: u64 = 0
+    for pos in positions {
+        if cancelled() { fail .Cancelled }
+        let offset = doc.offset(pos) ?? fail .InvalidParams
+        let current = tree.root
+        let child = current + 1
+        while child < nodes[current].after() {
+            if cancelled() { fail .Cancelled }
+            let span = nodes[child].span()
+            if span.start > offset { break }
+            if span.end > offset {
+                current = child
+                child += 1
+            } else { child = nodes[child].after() }
+        }
+        let ranges: Vec<Range> = []
+        while current != tree.root && ranges.len() < 64 {
+            let r = doc.range(nodes[current].span()) ?? fail .InvalidParams
+            if ranges.is_empty() || ranges[ranges.len()-1] != r { ranges.push(r) }
+            current = nodes[current].parent() ?? tree.root
+        }
+        if ranges.is_empty() || ranges[ranges.len()-1] != root { ranges.push(root) }
+        count += ranges.len()
+        if count > 262144 / 13 { fail .OutputLimit }
+        let outer = ranges.pop() ?? fail .InvalidParams
+        let parent = object([("range", outer.to_json())])
+        while (try ranges.pop()) is .Ok(inner) {
+            if cancelled() { fail .Cancelled }
+            parent = object([("parent", parent), ("range", inner.to_json())])
+        }
+        rows.push(move parent)
+    }
+    .Array(rows)
+}
+
+@derive(Copy, Eq)
+priv struct Fold { priv first: u64, priv last: u64, priv kind: u8 }
+
+pub fn folding_ranges(doc: Document, cancelled: () -> bool) -> latech.json.Value fails { QueryError } {
+    let folds: Vec<Fold> = []
+    for node in doc.syntax.nodes {
+        if cancelled() { fail .Cancelled }
+        let kind: u8 = match node.kind() {
+            .Group | .MacroBody | .OptionalArgument | .InlineMath | .DisplayMath => 0,
+            .Comment => 1,
+            .Environment | .Verbatim => 2,
+            _ => continue,
+        }
+        let span = node.span()
+        let first = doc.line(span.start)
+        if first + 1 < doc.starts.len() && doc.starts[first+1] < span.end {
+            folds.push(Fold { first, last: doc.line(span.end - 1), kind })
+        }
+    }
+    let heads: Vec<(u8, u64)> = []
+    let i = doc.syntax.symbols.len()
+    while i > 0 {
+        i -= 1
+        let s = doc.syntax.symbols[i]
+        if s.kind != .Section { continue }
+        if cancelled() { fail .Cancelled }
+        while !heads.is_empty() && heads[heads.len()-1].0 > s.level { let _ = heads.pop() ?? break }
+        let first = doc.line(s.span.start)
+        let boundary = if heads.is_empty() { doc.starts.len() - 1 } else { heads[heads.len()-1].1 }
+        if boundary > first + 1 { folds.push(Fold { first, last: boundary - 1, kind: 2 }) }
+        heads.push((s.level, first))
+    }
+    folds.sort_by { a, b =>
+        if a.first != b.first { a.first.cmp(b.first) }
+        else if a.last != b.last { a.last.cmp(b.last) }
+        else { a.kind.cmp(b.kind) }
+    }
+    let rows: Vec<latech.json.Value> = []
+    for k in 0..folds.len() {
+        if cancelled() { fail .Cancelled }
+        let fold = folds[k]
+        if k != 0 && fold == folds[k-1] { continue }
+        let fields = latech.json.Object.from_fields([("endLine", number(fold.last)), ("startLine", number(fold.first))])
+        if fold.kind != 0 {
+            let _ = fields.insert("kind", .String(if fold.kind == 1 { "comment" } else { "region" }))
+        }
+        rows.push(.Object(fields))
+    }
+    .Array(rows)
+}
+
+priv struct Work {
+    priv text: str
+    priv version: i32
+    priv identity: u64
+    priv query: Query
+}
+
+priv struct Pending {
+    priv id: latech.lsp.wire.RequestId
+    priv serial: u64
+    priv uri: str
+    priv generation: u64
+    priv bytes: u64
+    priv work: Option<Work>
+}
+
+priv struct Admission {
+    priv latest: Map<str, u64> = []
+    priv pending: Vec<Pending> = []
+    priv serial: u64 = 0
+}
+
+priv struct Worker {
+    priv state: Shared<Mutex<Admission>>
+    priv wake: std.sync.Sink<()>
+    priv thread: std.sys.Thread<()>
+}
+
+priv struct Runner {
+    priv state: Shared<Mutex<Admission>>
+    priv out: latech.lsp.wire.Outbound
+    priv wake: std.sync.Channel<()>
+}
+
+priv fn release_runner(move runner: Runner) {
+    std.sync.Channel.release(move runner.wake)
+    latech.lsp.wire.Outbound.release(move runner.out)
+    Shared.release_mutex(move runner.state)
+}
+
+priv fn start_worker(out: latech.lsp.wire.Outbound) -> Worker needs { std.sys.Threads } fails { ServerError } {
+    let state = Shared.new_mutex(Admission {})
+    let channel = std.sync.Channel.new<()>(1)
+    let wake = channel.sink()
+    let runner = Runner { state: state.share(), out: out.share(), wake: channel }
+    let thread = match std.sys.Thread.spawn(move runner, std.sys.Thread.Options { name: .Some("latech-query") },
+            { move job => run_worker(move job) }) {
+        .Ok(handle) => handle,
+        .Err(error) => {
+            release_runner(move error.arg)
+            std.sync.Sink.release(move wake)
+            Shared.release_mutex(move state)
+            fail .Transport(.ThreadStart(error.error.kind))
+        },
+    }
+    Worker { state, wake, thread }
+}
+
+priv fn stop_worker(move worker: Worker) {
+    worker.state.with_mutex { mut s => s.pending.clear() }
+    std.sync.Sink.release(move worker.wake)
+    std.sys.Thread.join(move worker.thread)
+    Shared.release_mutex(move worker.state)
+}
+
+priv fn cancel(worker: Worker, id: Option<latech.lsp.wire.RequestId>) -> Vec<latech.lsp.wire.Response> {
+    worker.state.with_mutex { mut s =>
+        let cancelled: Vec<latech.lsp.wire.Response> = []
+        s.pending.retain { job =>
+            if id is .Some(target) && job.id != target { true }
+            else {
+                cancelled.push(error_response(job.id, .RequestCanceled, "Document request cancelled"))
+                false
+            }
+        }
+        cancelled
+    }
+}
+
+priv fn submit(worker: Worker, id: latech.lsp.wire.RequestId, uri: str, doc: Document, move query: Query) -> Option<latech.lsp.wire.Response> {
+    let work = Option.Some(Work { text: doc.text.clone(), version: doc.version, identity: doc.identity, query })
+    let refusal: Option<latech.lsp.wire.Response> = worker.state.with_mutex { mut s =>
+        let bytes = doc.text.len()
+        let duplicate = false
+        for job in s.pending {
+            bytes += job.bytes
+            if job.id == id { duplicate = true }
+        }
+        if duplicate {
+            .Some(error_response(id, .InvalidRequest, "Document request ID already in use"))
+        } else if s.pending.len() >= 8 || bytes > MAX_OPEN_BYTES {
+            .Some(error_response(id, .RequestFailed, "Document query queue is full"))
+        } else {
+            s.serial += 1
+            s.pending.push(Pending { id: id.clone(), serial: s.serial, uri: uri.clone(), generation: doc.generation,
+                bytes: doc.text.len(), work: work.take() })
+            .None
+        }
+    }
+    if refusal.is_none() && worker.wake.try_send(()) is .Err(.Closed { .. }) {
+        let _ = cancel(worker, .Some(id.clone()))
+        return .Some(error_response(id, .RequestFailed, "Document query worker unavailable"))
+    }
+    refusal
+}
+
+@derive(Copy, Eq)
+priv enum Status { Active, Stale, Cancelled }
+
+priv fn status(s: Admission, serial: u64) -> Status {
+    if s.pending.is_empty() || s.pending[0].serial != serial { return .Cancelled }
+    let job = s.pending[0]
+    if s.latest.lookup(job.uri) == .Some(job.generation) { .Active } else { .Stale }
+}
+
+priv fn prepare_query(out: latech.lsp.wire.Outbound, id: latech.lsp.wire.RequestId, move work: Work,
+                      mut cache: SemanticCache, cancelled: () -> bool) -> latech.lsp.wire.PreparedFrame fails { QueryError, ServerError } {
+    if cancelled() { fail .Cancelled }
+    let doc = Document.new(move work.text, work.version)
+    doc.identity = work.identity
+    if cancelled() { fail .Cancelled }
+    let value = match work.query {
+        .Symbols => document_symbols(doc, out.output_limit().max_nodes, cancelled)?,
+        .Folding => folding_ranges(doc, cancelled)?,
+        .Selection(positions) => selection_ranges(doc, positions, cancelled)?,
+        .Tokens(previous) => {
+            let reply = cache.result(doc, previous, cancelled)?
+            let result = reply.with_view { v => try out.prepare_result(id, v) }
+            return match move result {
+                .Ok(frame) => frame,
+                .Err(e) => too_large(out, .Some(id.clone()), e)?,
+            }
+        },
+    }
+    prepare_response(out, latech.lsp.wire.Response.new_ok(id.clone(), move value))?
+}
+
+priv enum Attempt { Complete, Stale, Retry(latech.lsp.wire.PreparedFrame), Closed }
+
+priv fn publish_query(runner: Runner, serial: u64, id: latech.lsp.wire.RequestId,
+                      move prepared: latech.lsp.wire.PreparedFrame) fails { ServerError } {
+    let frame = Option.Some(move prepared)
+    let modified = false
+    loop {
+        // The generation check and nonblocking admission share one lock. A retry
+        // after waiting for queue space must observe intervening edits and cancels.
+        let attempt: Attempt = runner.state.with_mutex { mut s =>
+            let current = status(s, serial)
+            if current == .Cancelled { .Complete }
+            else if current == .Stale && !modified { .Stale }
+            else if frame.take() is .Some(body) {
+                match try runner.out.try_send(move body) {
+                    .Ok(_) => { let _ = s.pending.remove(0) ?? return Attempt.Closed; .Complete },
+                    .Err(error) if error.kind == .Full => .Retry(error.frame),
+                    .Err(_) => .Closed,
+                }
+            } else { .Closed }
+        }
+        match move attempt {
+            .Complete => return,
+            .Closed => fail .OutputClosed,
+            .Stale => {
+                modified = true
+                frame = .Some(prepare_response(runner.out, error_response(id, .ContentModified, "Document changed"))?)
+            },
+            .Retry(rejected) => {
+                wait_for_output(runner.out, rejected.len())?
+                frame = .Some(rejected)
+            },
+        }
+    }
+}
+
+priv fn run_worker(move runner: Runner) {
+    defer release_runner(move runner)
+    let cache = SemanticCache.new(runner.out.output_limit().max_nodes)
+    while (try runner.wake.recv()) is .Ok(_) {
+        loop {
+            let next: Option<(u64, latech.lsp.wire.RequestId, Work)> = runner.state.with_mutex { mut s =>
+                if s.pending.is_empty() { .None }
+                else if s.pending[0].work.take() is .Some(work) { .Some((s.pending[0].serial, s.pending[0].id.clone(), work)) }
+                else { .None }
+            }
+            let .Some((serial, id, work)) = move next else { break }
+            let prepared = prepare_query(runner.out, id, move work, mut cache,
+                { => runner.state.with_mutex { s => status(s, serial) != .Active } }) catch {
+                QueryError.Cancelled => prepare_response(runner.out, error_response(id, .ContentModified, "Document changed")) ?? return,
+                QueryError.InvalidParams => prepare_response(runner.out, error_response(id, .InvalidParams, "invalid request parameters")) ?? return,
+                QueryError.TokenLimit => prepare_response(runner.out, error_response(id, .RequestFailed, "Semantic tokens exceed the LSP output limit")) ?? return,
+                QueryError.OutputLimit => prepare_response(runner.out, error_response(id, .RequestFailed, "LSP response exceeds output limits")) ?? return,
+                ServerError.Encoding(_) | ServerError.Framing(_) | ServerError.Lifecycle(_) | ServerError.Transport(_) | ServerError.OutputClosed => return,
+            }
+            if (try publish_query(runner, serial, id, move prepared)).is_err() { return }
+        }
+    }
+}

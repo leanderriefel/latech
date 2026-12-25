@@ -57,7 +57,7 @@ priv fn offset_at(text: str, starts: [u64], pos: latech.core.source.Position) ->
     .Some(at)
 }
 
-priv fn Document.line(doc: Document, offset: u64) -> u64 {
+pub fn Document.line(doc: Document, offset: u64) -> u64 {
     let low: u64 = 0
     let high = doc.starts.len()
     while low + 1 < high {
@@ -218,4 +218,152 @@ pub fn Documents.change(mut docs: Documents, change: DidChangeTextDocumentParams
 
 pub fn Documents.close(mut docs: Documents, uri: str) {
     if docs.open.remove(uri) is .Some(doc) { docs.bytes -= doc.text.len() }
+}
+
+priv fn capabilities() -> latech.json.Value {
+    let legend = object([("tokenModifiers", .Array([])),
+        ("tokenTypes", .Array([.String("keyword"), .String("comment"), .String("operator"), .String("parameter")]))])
+    object([("capabilities", object([
+        ("positionEncoding", .String("utf-16")),
+        ("textDocumentSync", object([("openClose", .Bool(true)), ("change", number(2))])),
+        ("documentSymbolProvider", .Bool(true)),
+        ("selectionRangeProvider", .Bool(true)),
+        ("foldingRangeProvider", .Bool(true)),
+        ("semanticTokensProvider", object([("legend", legend), ("full", object([("delta", .Bool(true))]))])),
+    ]))])
+}
+
+priv fn publish_diagnostics(out: latech.lsp.wire.Outbound, docs: Documents, uri: Uri, policy: latech.core.lint.LintPolicy) fails { ServerError } {
+    let items = PublishDiagnosticsParams { uri: uri.clone(), diagnostics: [] }
+    if docs.get(uri.as_str()) is .Some(doc) {
+        items.version = .Some(doc.version)
+        let index = latech.core.source.LineIndex.new(doc.text)
+        for d in doc.syntax.diagnostics {
+            let .Some(level) = policy.severity(d) else { continue }
+            let range = Range { start: index.position(d.span.start) ?? continue, end: index.position(d.span.end) ?? continue }
+            items.diagnostics.push(Diagnostic {
+                range, severity: .Some(if level == .Error { .Error } else { .Warning }),
+                code: .Some(.String(d.code.clone())), source: .Some("latech raw syntax"), message: d.message.clone(),
+            })
+        }
+    }
+    notify(out, "textDocument/publishDiagnostics", items.to_json())?
+}
+
+priv fn notification(out: latech.lsp.wire.Outbound, worker: Worker, mut docs: Documents, mut policy: latech.core.lint.LintPolicy,
+                     msg: latech.lsp.wire.Notification) fails { ServerError } {
+    let uri = match msg.method {
+        "textDocument/didOpen" => {
+            let item = decode_open(msg.params) ?? return
+            let key = item.uri.clone()
+            let _ = docs.open(move item) ?? return
+            key
+        },
+        "textDocument/didChange" => {
+            let edit = decode_change(msg.params) ?? return
+            if (docs.change(edit) ?? return).is_none() { return }
+            edit.uri
+        },
+        "textDocument/didClose" => {
+            let key = decode_close(msg.params) ?? return
+            docs.close(key.as_str())
+            key
+        },
+        "workspace/didChangeConfiguration" => {
+            let changed = configure_lint(mut policy, msg.params) catch {
+                latech.core.lint.PolicyError { message } => {
+                    notify(out, "window/logMessage", object([("type", number(1)),
+                        ("message", .String("Lint settings rejected: $message"))]))?
+                    return
+                },
+            }
+            if changed {
+                for key in docs.uris() { publish_diagnostics(out, docs, Uri.parse(key) ?? continue, policy)? }
+            }
+            return
+        },
+        "$/cancelRequest" => {
+            let .Some(value) = msg.params.get("id") else { return }
+            let .Some(key) = latech.lsp.wire.RequestId.from_value(value) else { return }
+            for response in move cancel(worker, .Some(key)) { respond(out, move response)? }
+            return
+        },
+        _ => return,
+    }
+    worker.state.with_mutex { mut s =>
+        if docs.get(uri.as_str()) is .Some(doc) { s.latest.insert(uri.as_str().to_owned(), doc.generation) }
+        else { let _ = s.latest.remove(uri.as_str()) }
+    }
+    publish_diagnostics(out, docs, uri, policy)?
+}
+
+priv fn request(out: latech.lsp.wire.Outbound, worker: Worker, docs: Documents, req: latech.lsp.wire.Request) needs { std.sys.Fs } fails { ServerError } {
+    if req.method == "workspace/executeCommand" { respond(out, execute_command(docs, req))?; return }
+    let uri = uri_param(req.params)
+    let .Some(raw) = uri else {
+        respond(out, error_response(req.id, .InvalidParams, "missing textDocument.uri"))?
+        return
+    }
+    let key = raw.to_owned()
+    let query = Query.decode(req) catch {
+        ParamError { field, .. } => {
+            let message = if field == "previousResultId" { "missing or invalid previousResultId" } else { "invalid request parameters" }
+            respond(out, error_response(req.id, .InvalidParams, move message))?
+            return
+        },
+    }
+    let .Some(doc) = docs.get(key) else {
+        respond(out, latech.lsp.wire.Response.new_ok(req.id.clone(), .Null))?
+        return
+    }
+    if move query is .Some(q) {
+        if submit(worker, req.id, key, doc, move q) is .Some(response) { respond(out, move response)? }
+    } else {
+        let method = req.method
+        respond(out, error_response(req.id, .MethodNotFound, "method not implemented: $method"))?
+    }
+}
+
+pub fn serve(connection: latech.lsp.wire.Connection) -> latech.lsp.wire.NormalExit needs { std.sys.Threads, std.sys.Fs } fails { ServerError } {
+    let out = connection.outgoing
+    let worker = start_worker(out)?
+    defer stop_worker(move worker)
+    let docs = Documents {}
+    let policy = latech.core.lint.LintPolicy.new()
+    let life = latech.lsp.wire.Lifecycle.new()
+    loop {
+        let incoming = connection.incoming.recv() catch { e => fail .Transport(e) }
+        let message = match move incoming {
+            .Some(.Message(msg)) => msg,
+            .Some(.Invalid(err)) => {
+                if latech.lsp.wire.ProtocolError.into_response(move err) is .Some(response) { respond(out, move response)? }
+                continue
+            },
+            .Some(.Framing(error)) => fail .Framing(error),
+            .Some(.Eof) | .None => fail .Lifecycle(.UnexpectedEof),
+        }
+        let action = life.on_message(message)
+        match move action {
+            .Initialize => {
+                let .Request(req) = move message else { fail .Lifecycle(.WrongPhase) }
+                respond(out, latech.lsp.wire.Response.new_ok(move req.id, capabilities()))?
+                life.initialize_response_sent() catch { e => fail .Lifecycle(e) }
+            },
+            .Reply(response) => respond(out, response.clone())?,
+            .Shutdown => {
+                let .Request(req) = move message else { fail .Lifecycle(.WrongPhase) }
+                for response in move cancel(worker, .None) { respond(out, move response)? }
+                respond(out, latech.lsp.wire.Lifecycle.shutdown_result(move req.id))?
+                life.shutdown_response_sent() catch { e => fail .Lifecycle(e) }
+            },
+            .Exit { normal: .Some(exit), .. } => return exit,
+            .Exit { .. } => fail .Lifecycle(.EarlyExit),
+            .Ignore => (),
+            .Dispatch => match message {
+                .Request(req) => request(out, worker, docs, req)?,
+                .Notification(n) => notification(out, worker, mut docs, mut policy, n)?,
+                .Response(_) => (),
+            },
+        }
+    }
 }

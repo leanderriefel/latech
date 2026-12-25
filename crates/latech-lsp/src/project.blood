@@ -1,0 +1,18 @@
+namespace latech.lsp
+
+priv fn configure_lint(mut policy: latech.core.lint.LintPolicy, params: latech.json.Value) -> bool fails { latech.core.lint.PolicyError } {
+    let .Some(settings) = params.get("settings") else { return false }
+    let .Some(latech_settings) = settings.get("latech") else { return false }
+    let .Some(value) = latech_settings.get("lint") else { return false }
+    let next = latech.core.lint.LintPolicy.new()
+    if !value.is_null() {
+        let rules = value.as_object() ?? fail latech.core.lint.PolicyError { message: "lint must be an object or null" }
+        for item in rules.iter() {
+            let level = item.value.as_str() ?? fail latech.core.lint.PolicyError { message: "lint level must be a string" }
+            next.set(item.name, level)?
+        }
+    }
+    let changed = next != policy
+    policy = next
+    changed
+}

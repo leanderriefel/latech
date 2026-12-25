@@ -1,0 +1,88 @@
+namespace latech.lsp
+
+@derive(Copy, Eq)
+pub enum ServerError {
+    Transport(latech.lsp.wire.TransportFailure)
+    Framing(latech.lsp.wire.FrameError)
+    Lifecycle(latech.lsp.wire.LifecycleError)
+    Encoding(latech.lsp.wire.EncodeError)
+    OutputClosed
+}
+
+priv fn error_response(id: latech.lsp.wire.RequestId, code: latech.lsp.wire.ErrorCode, move detail: str) -> latech.lsp.wire.Response {
+    latech.lsp.wire.Response.new_err(id.clone(), code.as_i32(), move detail)
+}
+
+priv fn too_large(out: latech.lsp.wire.Outbound, move id: Option<latech.lsp.wire.RequestId>,
+                  e: latech.lsp.wire.EncodeError) -> latech.lsp.wire.PreparedFrame fails { ServerError } {
+    let response = latech.lsp.wire.Response.error(move id, latech.lsp.wire.ErrorCode.RequestFailed.as_i32(),
+        "LSP response exceeds output limits: $e")
+    out.prepare(.Response(response)) catch { error => fail .Encoding(error) }
+}
+
+priv fn prepare_response(out: latech.lsp.wire.Outbound, move response: latech.lsp.wire.Response) -> latech.lsp.wire.PreparedFrame fails { ServerError } {
+    let id = response.id.clone()
+    out.prepare(.Response(response)) catch { e => too_large(out, move id, e)? }
+}
+
+priv fn wait_for_output(out: latech.lsp.wire.Outbound, len: u64) fails { ServerError } {
+    match out.wait_for_space(len, 50_000_000) {
+        .Ready | .TimedOut => (),
+        .Closed | .TooLarge => fail .OutputClosed,
+    }
+}
+
+priv fn send_frame(out: latech.lsp.wire.Outbound, move prepared: latech.lsp.wire.PreparedFrame) fails { ServerError } {
+    let frame = move prepared
+    loop {
+        match try out.try_send(move frame) {
+            .Ok(_) => return,
+            .Err(e) => {
+                if e.kind != .Full { fail .OutputClosed }
+                frame = e.frame
+                wait_for_output(out, frame.len())?
+            },
+        }
+    }
+}
+
+priv fn respond(out: latech.lsp.wire.Outbound, move response: latech.lsp.wire.Response) fails { ServerError } {
+    send_frame(out, prepare_response(out, move response)?)?
+}
+
+priv fn notify(out: latech.lsp.wire.Outbound, method: str, params: latech.json.Value) fails { ServerError } {
+    let frame = out.prepare_notification(method, .Value(params)) catch { e => fail .Encoding(e) }
+    send_frame(out, move frame)?
+}
+
+pub fn transport_options() -> latech.lsp.wire.TransportOptions {
+    latech.lsp.wire.TransportOptions { decode: latech.lsp.wire.DecodeOptions { allow_null_params: true } }
+}
+
+priv fn run_stdio() needs { std.sys.Threads, std.sys.Stdio, std.sys.Poll, std.sys.Fs } fails { ServerError } {
+    let (connection, io) = latech.lsp.wire.Connection.stdio(transport_options()) catch { e => fail .Transport(e) }
+    defer latech.lsp.wire.Connection.release(move connection)
+    let normal = serve(connection) catch {
+        error => { latech.lsp.wire.IoThreads.detach(move io); fail error },
+    }
+    latech.lsp.wire.IoThreads.join_after_exit(move io, normal) catch { e => fail .Transport(e) }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        run_stdio() catch {
+            error => {
+                let message = match error {
+                    .Transport(_) => "transport failure",
+                    .Framing(_) => "invalid LSP frame",
+                    .Lifecycle(e) => "session ended: $e",
+                    .Encoding(e) => "response failed: $e",
+                    .OutputClosed => "output unavailable",
+                }
+                std.sys.Stdio.eprintln("latech-lsp: $message")
+                return 1
+            },
+        }
+        0
+    }
+}

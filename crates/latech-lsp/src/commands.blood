@@ -1,0 +1,46 @@
+namespace latech.lsp
+
+pub struct CompileTarget {
+    pub uri: Uri
+    pub version: i32
+    pub generation: u64
+    pub output: str
+    pub snapshot_bytes: u64
+}
+
+pub struct CommandError { pub code: latech.lsp.wire.ErrorCode, pub message: str }
+
+priv fn invalid_command(message: str) -> CommandError {
+    CommandError { code: .InvalidParams, message: message.clone() }
+}
+
+pub fn prepare_compile(docs: Documents, params: latech.json.Value) -> CompileTarget needs { std.sys.Fs } fails { CommandError } {
+    if (string(params, "command") ?? "") != "latech.compile" { fail invalid_command("unknown command") }
+    let missing = "expected one {uri, output} argument"
+    let arguments = params.get("arguments") ?? fail invalid_command(missing)
+    let list = arguments.as_array() ?? fail invalid_command(missing)
+    if list.len() != 1 { fail invalid_command(missing) }
+    let uri = (string(list[0], "uri") ?? fail invalid_command("missing source uri")).to_owned()
+    let target = (string(list[0], "output") ?? fail invalid_command("missing output path")).to_owned()
+    let doc = docs.get(uri) ?? fail invalid_command("source document is not open")
+    let output = output_path(target) catch { PathError { message } => fail invalid_command(message) }
+    if uri.len() >= 5 && uri.is_char_boundary(5) && std.text.eq_ignore_ascii_case(uri[..5], "file:") {
+        let input = file_uri_path(uri) catch { PathError { message } => fail invalid_command(message) }
+        if same_path(input, output) { fail invalid_command("output path refers to the source file") }
+    }
+    let bytes = doc.text.len()
+    for key in docs.uris() {
+        if key != uri && (try file_uri_path(key)).is_ok() && docs.get(key) is .Some(overlay) { bytes += overlay.text.len() }
+    }
+    if bytes > 16 * 1024 * 1024 { fail CommandError { code: .RequestFailed, message: "PDF buffer snapshot exceeds 16 MiB" } }
+    CompileTarget { uri: Uri.parse(uri) ?? fail invalid_command("invalid source uri"),
+        version: doc.version, generation: doc.generation, output, snapshot_bytes: bytes }
+}
+
+priv fn execute_command(docs: Documents, req: latech.lsp.wire.Request) -> latech.lsp.wire.Response needs { std.sys.Fs } {
+    let target = prepare_compile(docs, req.params) catch {
+        CommandError { code, message } => return error_response(req.id, code, move message),
+    }
+    let destination = output_uri(target.output)
+    error_response(req.id, .RequestFailed, "PDF execution unavailable. No output written to $destination")
+}

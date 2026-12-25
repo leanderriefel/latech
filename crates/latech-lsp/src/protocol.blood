@@ -145,3 +145,7 @@ pub fn decode_change(params: latech.json.Value) -> DidChangeTextDocumentParams f
         ?? fail ParamError { field: "contentChanges", expected: "an array" }
     DidChangeTextDocumentParams { uri, version, content_changes: [decode_edit(item)? for item in items.view_of()] }
 }
+
+priv fn uri_param(params: latech.json.Value) -> Option<view str> {
+    string(params.get("textDocument")?, "uri")
+}
