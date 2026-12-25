@@ -1,0 +1,50 @@
+namespace latech.core.cff
+
+test "CFF local and global subroutines, width and mask leave exact cubic controls" {
+    let d: Vec<u8> = [
+        1,0,4,1, 0,1,1,1,5,84,101,115,116, 0,1,1,1,10,188,15,191,16,210,17,143,197,18,
+        0,1,1,1,7,99,117,115,116,111,109, 0,1,1,1,7,142,143,144,145,8,11,
+        0,1,135, 128,0,1,65,1,135, 143,19,239,21, 0,1,1,1,5,141,32,29,11,
+        0,2,1,1,2,15,14,149,139,145,1,19,128,149,159,21,140,32,10,14
+    ]
+    let c = Cff.parse(d, 2)?
+    let g = c.outline(1, 600, 1000)?
+    assert g.advance_width == 600.0
+    assert g.bounds == [10.0,20.0,19.0,32.0]
+    let .Some(ops) = g.cubic_commands() else { fail NotFound {} }
+    assert ops.len() == 3 && ops[2] is .Close
+    let .Curve(a,b,p) = ops[1] else { fail NotFound {} }
+    assert a == [11.0,22.0] && b == [14.0,26.0] && p == [19.0,32.0]
+    for i in 0..d.len() { assert (try Cff.parse(d[0..i], 2)).is_err() }
+    d[57] = 134
+    assert (try Cff.parse(d, 2)).is_err()
+}
+test "Type 2 stack operations, fractional deltas, recursion and truncation" {
+    let recursive: Vec<Vec<u8>> = [[32,10,11]]
+    let p = interpret([139,139,21,140,141,142,142,140,12,30,141,12,29,5,14], [], [], false)?
+    let .Line(pos) = p.commands[2] else { fail NotFound {} }
+    assert pos == [5.0,4.0]
+    let q = interpret([28,128,0,255,127,255,255,255,21,14], [], [], false)?
+    let .Move(start) = q.commands[0] else { fail NotFound {} }
+    assert start == [-32768.0, 32768.0 - 1.0 / 65536.0]
+    let bad: Vec<Vec<u8>> = [[139,140,19],[32,10],[33,29],[139,12,18,12,18],[255,0,0,1],[28,1],[247],[140,141,21,12,27,14]]
+    for program in bad { assert (try interpret(program, recursive, [], false)).is_err() }
+}
+test "Latin Modern CFF1 decodes every glyph and reproduces reference kerning and ligatures" {
+    let d = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/cff/lmroman10-regular.otf")? }
+    let f = latech.core.font.Font.from_bytes(move d)?
+    assert f.glyph_count() == 821
+    assert f.outline_format() == .Cff1
+    let .Some(info) = f.cff1_info() else { fail NotFound {} }
+    assert info.charset is .NameKeyed
+    assert std.text.from_utf8_lossy(info.postscript_name) == "LMRoman10-Regular"
+    for i in 0..821 { let _ = f.outline(i.to_u16())? }
+    let av = f.shape_text("AV")?
+    assert av.adjusted && av.glyphs[0].advance == 639 && av.glyphs[1].advance == 750
+    let lig = f.shape_text("office")?
+    assert lig.glyphs.len() == 4 && lig.glyphs[1].glyph_id == .Some(123)
+    assert lig.glyphs[1].advance == 833 && lig.glyphs[1].byte_len == 3
+    let .Some(a) = f.glyph('A') else { fail NotFound {} }
+    let image = f.rasterize(a.id, latech.core.font_outline.RasterOptions {})?
+    assert image.width > 0 && image.height > 0
+}

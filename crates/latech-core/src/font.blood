@@ -3,6 +3,13 @@ namespace latech.core.font
 pub struct Error { pub message: str }
 @derive(Copy, Eq)
 pub enum FontOutlineFormat { TrueType, Cff1 }
+pub enum Cff1Charset {
+    NameKeyed,
+    CidKeyed { registry: Vec<u8>, ordering: Vec<u8>, supplement: u32, glyph_cids: [u16] }
+}
+pub struct Cff1FontInfo {
+    pub data: [u8], pub postscript_name: [u8], pub font_matrix: [f64; 6], pub charset: Cff1Charset
+}
 @derive(Copy, Eq)
 pub struct Glyph { pub id: u16, pub advance: u16 }
 @derive(Copy, Eq)
@@ -20,6 +27,7 @@ priv struct Metric { advance: u16, bearing: i16, opposite: i32 = 0 }
 priv struct Cmap { start: u64, count: u64, wide: bool }
 
 pub struct Font {
+    priv cff: Option<latech.core.cff.Cff>
     priv raw: Vec<u8>, priv directory: Map<u32, Span>
     priv name: str, priv units: u16, priv bounds: [i16; 4], priv mapping: Cmap
     priv locations: Vec<u64>, priv horizontal: Vec<Metric>, priv vertical: Vec<Metric>
@@ -296,7 +304,6 @@ pub fn Font.from_bytes(move raw: Vec<u8>) -> Font fails { Error } {
     let d = raw.view_of()
     if d.len() < 4 || !(d.load_u32_be(0) is 65536 | 0x4f54544f) { fail Error { message: "only TrueType glyf or OpenType CFF1 fonts are supported" } }
     let entries = directory(d)?
-    if d.load_u32_be(0) == 0x4f54544f { fail Error { message: "unsupported OpenType CFF outline format" } }
     let head = required(entries, "head", 52)?.start
     let hh = required(entries, "hhea", 36)?.start
     let hhea = head_metrics(d, hh)
@@ -319,7 +326,13 @@ pub fn Font.from_bytes(move raw: Vec<u8>) -> Font fails { Error } {
         vhea = .Some(head_metrics(d, vh))
         vertical = metrics(d[vm.start..vm.end], d.load_u16_be(vh + 34).to_u64(), count)?
     }
-    let locs = locations(d, entries, head, mut horizontal, mut vertical)?
+    let cff: Option<latech.core.cff.Cff> = .None
+    let locs: Vec<u64> = []
+    if d.load_u32_be(0) == 0x4f54544f {
+        let c = required(entries, "CFF ", 4)?
+        let parsed = latech.core.cff.Cff.parse(d[c.start..c.end], count.to_u16()) catch { e => fail Error { message: e.message } }
+        cff = .Some(parsed)
+    } else { locs = locations(d, entries, head, mut horizontal, mut vertical)? }
     let names = required(entries, "name", 6)?
     let .Some(name) = name_record(d[names.start..names.end], 6) else { fail Error { message: "font has no supported PostScript name" } }
     let cmap = required(entries, "cmap", 4)?
@@ -331,7 +344,7 @@ pub fn Font.from_bytes(move raw: Vec<u8>) -> Font fails { Error } {
         if (c.end - c.start) % 2 != 0 { fail Error { message: "invalid cvt table length" } }
         for i in 0..(c.end - c.start) / 2 { cvt.push(d.load_u16_be(c.start + 2 * i).to_i16()) }
     }
-    Font { raw, directory: entries, name, units, bounds, mapping, locations: locs, horizontal, vertical, hhea, vhea, os2, post, gasp, cvt }
+    Font { raw, directory: entries, name, units, bounds, mapping, locations: locs, horizontal, vertical, hhea, vhea, os2, post, gasp, cvt, cff }
 }
 
 pub fn Font.data(f: Font) -> [u8] { f.raw.view_of() }
@@ -345,12 +358,26 @@ pub fn Font.glyph_data(f: Font, id: u16) -> Option<[u8]> from { f } {
     .Some(f.raw[f.locations[i]..f.locations[i + 1]])
 }
 pub fn Font.vertical_advance(f: Font, id: u16) -> Option<u16> { .Some(f.vertical.get_cloned(id.to_u64())?.advance) }
-priv fn bearings(m: Metric) -> Option<(i16, i16)> {
+priv fn bearings(f: Font, id: u16, m: Metric, axis: u64) -> Option<(i16, i16)> {
+    if f.cff.is_some() {
+        let g = f.outline(id) catch { latech.core.font_outline.Error { .. } => return .None }
+        let size = g.bounds[axis + 2] - g.bounds[axis]
+        let value = (m.advance.to_f32() - m.bearing.to_f32() - size).round()
+        if !(value >= -32768.0 && value <= 32767.0) { return .None }
+        return .Some((m.bearing, value.to_i16()))
+    }
     if m.opposite < -32768 || m.opposite > 32767 { return .None }
     .Some((m.bearing, m.opposite.to_i16()))
 }
-pub fn Font.horizontal_side_bearings(f: Font, id: u16) -> Option<(i16, i16)> { bearings(f.horizontal.get_cloned(id.to_u64())?) }
-pub fn Font.vertical_side_bearings(f: Font, id: u16) -> Option<(i16, i16)> { bearings(f.vertical.get_cloned(id.to_u64())?) }
+pub fn Font.horizontal_side_bearings(f: Font, id: u16) -> Option<(i16, i16)> { bearings(f, id, f.horizontal.get_cloned(id.to_u64())?, 0) }
+pub fn Font.vertical_side_bearings(f: Font, id: u16) -> Option<(i16, i16)> { bearings(f, id, f.vertical.get_cloned(id.to_u64())?, 1) }
+pub fn Font.cff1_info(f: Font) -> Option<Cff1FontInfo> from { f } {
+    let .Some(c) = f.cff else { return .None }
+    let charset: Cff1Charset = if c.collection is .Some(ros) {
+        .CidKeyed { registry: ros.registry.clone(), ordering: ros.ordering.clone(), supplement: ros.supplement, glyph_cids: c.charset.view_of() }
+    } else { .NameKeyed }
+    .Some(Cff1FontInfo { data: f.table_bytes("CFF ")?, postscript_name: c.postscript_name.view_of(), font_matrix: c.font_matrix, charset })
+}
 pub fn Font.vertical_metrics(f: Font) -> Option<VerticalMetrics> { f.vhea }
 pub fn Font.outline_format(f: Font) -> FontOutlineFormat { if f.locations.is_empty() { .Cff1 } else { .TrueType } }
 pub fn Font.units_per_em(f: Font) -> u16 { f.units }

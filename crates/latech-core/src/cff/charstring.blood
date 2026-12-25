@@ -1,0 +1,319 @@
+namespace latech.core.cff
+
+pub struct Error { pub message: str }
+pub struct Path {
+    pub commands: Vec<latech.core.font_outline.CubicPathCommand>
+    pub advance: f64 = 0.0, pub sidebearing: f64 = 0.0
+    pub composite: Option<[f64; 5]> = .None
+}
+
+priv fn byte(d: [u8], mut at: u64) -> u8 fails { Error } {
+    if at >= d.len() { fail Error { message: "truncated charstring or CFF table" } }
+    at += 1
+    d[at - 1]
+}
+priv fn unsigned(d: [u8], mut at: u64, size: u64) -> u64 fails { Error } {
+    if at > d.len() || size > d.len() - at { fail Error { message: "truncated CFF operand" } }
+    let value: u64 = 0
+    for i in 0..size { value = (value << 8) | d[at + i].to_u64() }
+    at += size
+    value
+}
+priv fn number(d: [u8], mut at: u64, first: u8, type1: bool) -> f64 fails { Error } {
+    if first == 28 { return unsigned(d, mut at, 2)?.to_i16().to_f64() }
+    if first < 247 { return first.to_f64() - 139.0 }
+    if first < 251 { return (first - 247).to_f64() * 256.0 + byte(d, mut at)?.to_f64() + 108.0 }
+    if first < 255 { return -(first - 251).to_f64() * 256.0 - byte(d, mut at)?.to_f64() - 108.0 }
+    let n = unsigned(d, mut at, 4)?.to_i32().to_f64()
+    if type1 { n } else { n / 65536.0 }
+}
+priv fn integer(n: f64) -> i64 fails { Error } {
+    if !(n.abs() <= 4294967295.0) || n.round() != n { fail Error { message: "invalid integer operand" } }
+    n.to_i64()
+}
+priv fn require(ok: bool) fails { Error } {
+    if !ok { fail Error { message: "invalid charstring operands or path state" } }
+}
+
+priv struct Machine {
+    type1: bool, path: Path, pos: [f64; 2] = [0.0; 2]
+    open: bool = false, width: bool = false, hints: u64 = 0, work: u64 = 0
+    stack: Vec<f64>, results: Vec<f64>, flex: Vec<[f64; 2]>, flexing: bool = false
+    transient: Vec<Option<f64>>
+}
+priv fn push(mut s: Machine, v: f64) fails { Error } {
+    if s.stack.len() >= 48 || (s.type1 && s.stack.len() >= 24) || (!s.type1 && v.abs() > 16777216.0) || !(v.abs() <= 2147483648.0) {
+        fail Error { message: "charstring operand or stack limit exceeded" }
+    }
+    s.stack.push(v)
+}
+priv fn pop(mut s: Machine) -> f64 fails { Error } {
+    s.stack.pop() catch { NotFound {} => fail Error { message: "charstring stack underflow" } }
+}
+priv fn step(mut s: Machine, x: f64, y: f64) -> [f64; 2] fails { Error } {
+    s.pos[0] += x
+    s.pos[1] += y
+    if !(s.pos[0].abs() <= 16777216.0 && s.pos[1].abs() <= 16777216.0) { fail Error { message: "charstring coordinate limit exceeded" } }
+    s.pos
+}
+priv fn close(mut s: Machine) {
+    if s.open { s.path.commands.push(.Close) }
+    s.open = false
+}
+priv fn curve(mut s: Machine, x: f64, y: f64, u: f64, v: f64, a: f64, b: f64) fails { Error } {
+    let p = step(mut s, x, y)?
+    let q = step(mut s, u, v)?
+    let r = step(mut s, a, b)?
+    s.path.commands.push(.Curve(p, q, r))
+}
+priv fn draw(mut s: Machine, op: u16, a: [f64]) fails { Error } {
+    let n = a.len()
+    if op is 4 | 21 | 22 {
+        require(n == (if op == 21 { 2 } else { 1 }))?
+        let p = step(mut s, if op == 4 { 0.0 } else { a[0] }, if op == 22 { 0.0 } else { a[n - 1] })?
+        if !s.flexing {
+            if !s.type1 { close(mut s) }
+            s.path.commands.push(.Move(p))
+            s.open = true
+        }
+        return
+    }
+    require(s.open && !s.flexing && n > 0)?
+    if op is 5 | 6 | 7 {
+        let i: u64 = 0
+        let horizontal = op != 7
+        require(op != 5 || n % 2 == 0)?
+        while i < n {
+            let x = if horizontal { a[i] } else { 0.0 }
+            let y = if op == 5 { a[i + 1] } else if horizontal { 0.0 } else { a[i] }
+            let p = step(mut s, x, y)?
+            s.path.commands.push(.Line(p))
+            if op != 5 { horizontal = !horizontal }
+            i += if op == 5 { 2 } else { 1 }
+        }
+    } else if op is 8 | 24 | 25 {
+        let i: u64 = 0
+        if op == 25 {
+            require(n >= 8 && n % 2 == 0)?
+            while i < n - 6 {
+                let p = step(mut s, a[i], a[i + 1])?
+                s.path.commands.push(.Line(p))
+                i += 2
+            }
+        }
+        require((op == 24 && n >= 8 && n % 6 == 2) || (op != 24 && (n - i) % 6 == 0))?
+        while n - i >= 6 {
+            curve(mut s, a[i], a[i+1], a[i+2], a[i+3], a[i+4], a[i+5])?
+            i += 6
+        }
+        if i < n {
+            let p = step(mut s, a[i], a[i + 1])?
+            s.path.commands.push(.Line(p))
+        }
+    } else if op is 26 | 27 | 30 | 31 {
+        require(n >= 4 && n % 4 <= 1)?
+        let horizontal = op is 27 | 31
+        let alternating = op >= 30
+        let i: u64 = if alternating { 0 } else { n % 4 }
+        while n - i >= 4 {
+            let leading = if i == 1 { a[0] } else { 0.0 }
+            let extra = if n - i == 5 { a[n - 1] } else { 0.0 }
+            if horizontal && alternating { curve(mut s, a[i], 0.0, a[i+1], a[i+2], extra, a[i+3])? }
+            else if alternating { curve(mut s, 0.0, a[i], a[i+1], a[i+2], a[i+3], extra)? }
+            else if horizontal { curve(mut s, a[i], leading, a[i+1], a[i+2], a[i+3], 0.0)? }
+            else { curve(mut s, leading, a[i], a[i+1], a[i+2], 0.0, a[i+3])? }
+            if alternating { horizontal = !horizontal }
+            i += 4
+        }
+    } else if op == 290 && n == 7 {
+        curve(mut s, a[0], 0.0, a[1], a[2], a[3], 0.0)?
+        curve(mut s, a[4], 0.0, a[5], -a[2], a[6], 0.0)?
+    } else if op == 292 && n == 9 {
+        curve(mut s, a[0], a[1], a[2], a[3], a[4], 0.0)?
+        curve(mut s, a[5], 0.0, a[6], a[7], a[8], -(a[1] + a[3] + a[7]))?
+    } else if (op == 291 && n == 13) || (op == 293 && n == 11) {
+        curve(mut s, a[0], a[1], a[2], a[3], a[4], a[5])?
+        if op == 291 { curve(mut s, a[6], a[7], a[8], a[9], a[10], a[11])? }
+        else {
+            let x = a[0] + a[2] + a[4] + a[6] + a[8]
+            let y = a[1] + a[3] + a[5] + a[7] + a[9]
+            let h = x.abs() > y.abs()
+            curve(mut s, a[6], a[7], a[8], a[9], if h { a[10] } else { -x }, if h { -y } else { a[10] })?
+        }
+    } else { fail Error { message: "unsupported charstring drawing command $op" } }
+}
+
+priv fn arithmetic(mut s: Machine, op: u16) fails { Error } {
+    let b = pop(mut s)?
+    if op == 274 { return }
+    if op == 283 { push(mut s, b)? }
+    else if op == 265 { b = b.abs() }
+    else if op == 261 { b = if b == 0.0 { 1.0 } else { 0.0 } }
+    else if op == 270 { b = -b }
+    else if op == 282 { b = b.sqrt() }
+    else if op is 276 | 277 {
+        let i = integer(b)?
+        require(i >= 0 && i < 32)?
+        if op == 276 {
+            let v = pop(mut s)?
+            s.transient[i.to_u64()] = .Some(v)
+            return
+        }
+        let .Some(v) = s.transient[i.to_u64()] else { fail Error { message: "uninitialized transient element" } }
+        b = v
+    } else if op == 285 {
+        let n = std.num.max(0, integer(b)?).to_u64()
+        require(n < s.stack.len())?
+        b = s.stack[s.stack.len() - n - 1]
+    } else {
+        let a = pop(mut s)?
+        if op == 286 {
+            let n = integer(a)?
+            let j = integer(b)?
+            require(n >= 0 && n.to_u64() <= s.stack.len())?
+            if n == 0 { return }
+            let start = s.stack.len() - n.to_u64()
+            let args = s.stack.slice(start, s.stack.len())
+            for i in 0..n {
+                s.stack[start + i.to_u64()] = args[((i - j % n + n) % n).to_u64()]
+            }
+            return
+        }
+        if op == 284 { push(mut s, b)? }
+        b = match op {
+            259 => if a != 0.0 && b != 0.0 { 1.0 } else { 0.0 },
+            260 => if a != 0.0 || b != 0.0 { 1.0 } else { 0.0 },
+            266 => a + b, 267 => a - b, 280 => a * b,
+            268 => { require(b != 0.0)?
+                a / b },
+            271 => if a == b { 1.0 } else { 0.0 },
+            278 => {
+                let v = pop(mut s)?
+                let u = pop(mut s)?
+                if a <= b { u } else { v }
+            },
+            284 => a,
+            _ => fail Error { message: "unsupported charstring operator $op" }
+        }
+    }
+    push(mut s, b)?
+}
+
+priv fn other_subr(mut s: Machine) fails { Error } {
+    let id = integer(pop(mut s)?)?
+    let count = integer(pop(mut s)?)?
+    s.results.clear()
+    if id == 1 && count == 0 {
+        require(s.open && !s.flexing)?
+        s.flexing = true
+        s.flex.clear()
+    } else if id == 2 && count == 0 {
+        require(s.flexing && s.flex.len() < 7)?
+        s.flex.push(s.pos)
+    } else if id == 0 && count == 3 {
+        require(s.flexing && s.flex.len() == 7)?
+        s.path.commands.push(.Curve(s.flex[1], s.flex[2], s.flex[3]))
+        s.path.commands.push(.Curve(s.flex[4], s.flex[5], s.flex[6]))
+        s.pos = s.flex[6]
+        s.flexing = false
+        let y = pop(mut s)?
+        let x = pop(mut s)?
+        let _ = pop(mut s)?
+        s.results.push(y)
+        s.results.push(x)
+    } else if id == 3 && count == 1 {
+        let x = pop(mut s)?
+        s.results.push(x)
+    } else { fail Error { message: "unsupported Type 1 OtherSubr $id" } }
+}
+
+priv fn run(mut s: Machine, d: [u8], local: [Vec<u8>], global: [Vec<u8>], depth: u64) -> bool fails { Error } {
+    if depth > 32 || (!s.type1 && depth > 10) { fail Error { message: "charstring recursion limit exceeded" } }
+    let at: u64 = 0
+    while at < d.len() {
+        s.work += 1
+        if s.work > 1000000 || s.path.commands.len() > 262144 { fail Error { message: "charstring work limit exceeded" } }
+        let first = byte(d, mut at)?
+        if first >= 32 || (!s.type1 && first == 28) {
+            push(mut s, number(d, mut at, first, s.type1)?)?
+            continue
+        }
+        let op: u16 = if first == 12 { 256 + byte(d, mut at)?.to_u16() } else { first.to_u16() }
+        if op == 11 {
+            require(depth > 0)?
+            return false
+        }
+        if op == 10 || (!s.type1 && op == 29) {
+            let subrs = if op == 10 { local } else { global }
+            let bias: i64 = if s.type1 { 0 } else if subrs.len() < 1240 { 107 } else if subrs.len() < 33900 { 1131 } else { 32768 }
+            let i = integer(pop(mut s)?)? + bias
+            if i < 0 || i.to_u64() >= subrs.len() { fail Error { message: "invalid charstring subroutine index" } }
+            if run(mut s, subrs[i.to_u64()], local, global, depth + 1)? { return true }
+            continue
+        }
+        if op == 268 || (!s.type1 && op > 256 && op < 290) {
+            arithmetic(mut s, op)?
+            continue
+        }
+        if s.type1 && op == 272 { other_subr(mut s)?
+            continue }
+        if s.type1 && op == 273 {
+            let v = s.results.pop() catch { NotFound {} => fail Error { message: "Type 1 pop without result" } }
+            push(mut s, v)?
+            continue
+        }
+        let n = s.stack.len()
+        let stem = op is 1 | 3 | 18 | 19 | 20 | 23
+        let start = if !s.type1 && !s.width && ((stem && n % 2 == 1) || (op == 21 && n == 3) || ((op is 4 | 22) && n == 2) || (op == 14 && (n is 1 | 5))) { 1 } else { 0 }
+        if !s.type1 && (stem || (op is 4 | 21 | 22 | 14)) { s.width = true }
+        let a = s.stack[start..n]
+        if s.type1 && (op is 13 | 263) {
+            require(!s.width && ((op == 13 && n == 2) || (op == 263 && n == 4 && a[3] == 0.0)))?
+            s.path.sidebearing = a[0]
+            s.path.advance = if n == 2 { a[1] } else { a[2] }
+            s.pos = [a[0], if n == 2 { 0.0 } else { a[1] }]
+            s.width = true
+        } else if op == 256 {
+            require(n == 0)?
+        } else if s.type1 && (op is 1 | 3 | 257 | 258) {
+            require(n == (if op <= 3 { 2 } else { 6 }))?
+        } else if !s.type1 && stem {
+            let mask = op is 19 | 20
+            require((mask || !a.is_empty()) && a.len() % 2 == 0)?
+            s.hints += a.len() / 2
+            require(s.hints <= 96)?
+            if mask {
+                at += (s.hints + 7) / 8
+                require(at <= d.len())?
+            }
+        } else if s.type1 && op == 289 {
+            require(n == 2)?
+            s.pos = [a[0], a[1]]
+        } else if s.type1 && op == 9 {
+            require(n == 0 && s.open && !s.flexing)?
+            close(mut s)
+        } else if op == 14 || (s.type1 && op == 262) {
+            require(s.width && !s.flexing)?
+            if op == 262 && n == 5 { s.path.composite = .Some([a[0], a[1], a[2], a[3], a[4]]) }
+            else if !s.type1 && a.len() == 4 { s.path.composite = .Some([0.0, a[0], a[1], a[2], a[3]]) }
+            else { require(op == 14 && a.is_empty())? }
+            if !s.type1 { close(mut s) }
+            return true
+        } else {
+            if s.type1 {
+                require(s.width && match op { 4 | 6 | 7 | 22 => n == 1, 21 | 5 => n == 2, 8 => n == 6, 30 | 31 => n == 4, _ => false })?
+            }
+            let operands = std.mem.take(mut s.stack)
+            draw(mut s, op, operands[start..n])?
+            s.stack = operands
+        }
+        s.stack.clear()
+    }
+    fail Error { message: "unterminated charstring" }
+}
+
+pub fn interpret(d: [u8], local: [Vec<u8>], global: [Vec<u8>], type1: bool) -> Path fails { Error } {
+    let s = Machine { type1, path: Path { commands: [] }, stack: [], results: [], flex: [], transient: Vec.filled<Option<f64>>(32, .None) }
+    let _ = run(mut s, d, local, global, 0)?
+    s.path
+}

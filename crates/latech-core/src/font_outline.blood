@@ -318,5 +318,9 @@ pub fn GlyphOutline.ink_bounds(g: GlyphOutline) -> Option<[f32; 4]> {
 namespace latech.core.font
 
 pub fn Font.outline(f: Font, glyph_id: u16) -> latech.core.font_outline.GlyphOutline fails { latech.core.font_outline.Error } {
+    if f.cff is .Some(c) {
+        let .Some(g) = f.glyph_by_id(glyph_id) else { fail latech.core.font_outline.Error { message: "glyph ID outside CFF font" } }
+        return c.outline(glyph_id, g.advance, f.units_per_em())?
+    }
     latech.core.font_outline.outline(f, glyph_id)?
 }

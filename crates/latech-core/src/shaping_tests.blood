@@ -24,6 +24,7 @@ test "Libertinus GPOS pair kerning matches the archived HarfBuzz vectors" {
 
 test "GPOS mark anchors retain original UTF-8 ranges and design-unit coordinates" {
     let f = latech.core.font.Font.bundled()?
+    assert f.has_mark_positioning()
     let cases: Vec<(str, i64, i64, i64)> = [
         ("q́", 503, -74, -37), ("q̈", 503, -55, 0), ("Q́", 702, -163, 168),
         ("x̣", 490, -50, 3), ("g̣", 500, -55, -206)

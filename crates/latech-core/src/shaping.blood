@@ -364,3 +364,23 @@ pub fn can_attach_mark(f: latech.core.font.Font, base: u32, mark: u32) -> bool {
 namespace latech.core.font
 
 pub fn Font.can_attach_mark(f: Font, base: u32, mark: u32) -> bool { latech.core.shaping.can_attach_mark(f, base, mark) }
+pub fn Font.has_mark_positioning(f: Font) -> bool {
+    let .Some(d) = f.table_bytes("GPOS") else { return false }
+    latech.core.shaping.has_mark_positioning(d)
+}
+
+namespace latech.core.shaping
+
+pub fn has_mark_positioning(d: [u8]) -> bool {
+    // Match the default language systems reached by script() and the DFLT fallback.
+    let scripts: [u32; 7] = [0x44464c54, 0x6c61746e, 0x6772656b, 0x6379726c, 0x68656272, 0x61726162, 0x64657661]
+    for tag in scripts {
+        let .Some(ops) = lookups(d, tag, false) else { continue }
+        for op in ops {
+            for j in 0..(word(d, op.at + 4) ?? 0) {
+                if subtable(d, op, j, 9) is .Some((kind, t)) && (kind is 4 | 5 | 6) && word(d, t) == .Some(1) { return true }
+            }
+        }
+    }
+    false
+}

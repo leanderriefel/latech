@@ -1,0 +1,308 @@
+namespace latech.core.cff
+
+// Adobe Technical Note 5176. INDEX offsets are one-based relative to the data area.
+@derive(Copy)
+priv struct Budget { entries: u64 = 262144, bytes: u64 = 67108864 }
+priv fn index(d: [u8], mut at: u64, mut budget: Budget) -> Vec<Vec<u8>> fails { Error } {
+    let count = unsigned(d, mut at, 2)?
+    if count == 0 { return [] }
+    let stride = byte(d, mut at)?.to_u64()
+    if stride < 1 || stride > 4 || count > budget.entries || unsigned(d, mut at, stride)? != 1 {
+        fail Error { message: "invalid CFF INDEX" }
+    }
+    budget.entries -= count
+    let base = at + count * stride - 1
+    let start = base + 1
+    let values = Vec.with_capacity<Vec<u8>>(count)
+    for _ in 0..count {
+        let end = base + unsigned(d, mut at, stride)?
+        if end < start || end > d.len() || end - start > 65535 || end - start > budget.bytes {
+            fail Error { message: "CFF INDEX item outside bounds" }
+        }
+        budget.bytes -= end - start
+        values.push(d[start..end].to_vec())
+        start = end
+    }
+    at = start
+    values
+}
+priv fn real(d: [u8], mut at: u64) -> f64 fails { Error } {
+    let token: Vec<u8> = []
+    while token.len() <= 64 {
+        let b = byte(d, mut at)?
+        for digit in [b >> 4, b & 15] {
+            if digit == 15 {
+                let v = std.num.parse_f64_bytes(token) catch { Malformed {} => fail Error { message: "invalid CFF decimal" } }
+                if !v.is_finite() { fail Error { message: "nonfinite CFF decimal" } }
+                return v
+            }
+            if digit == 13 { fail Error { message: "reserved CFF decimal digit" } }
+            if digit == 12 { token.push(69) }
+            token.push(match digit { 10 => 46, 11 => 69, 12 | 14 => 45, _ => 48 + digit })
+        }
+    }
+    fail Error { message: "CFF decimal too long" }
+}
+priv fn dictionary(d: [u8], private_dict: bool) -> Map<u16, Vec<f64>> fails { Error } {
+    if d.len() > 65535 { fail Error { message: "CFF dictionary too large" } }
+    let dict: Map<u16, Vec<f64>> = []
+    let args: Vec<f64> = []
+    let at: u64 = 0
+    while at < d.len() {
+        let b = byte(d, mut at)?
+        if (b >= 28 && b <= 30) || (b >= 32 && b <= 254) {
+            if args.len() >= 48 { fail Error { message: "CFF operand stack overflow" } }
+            args.push(match b {
+                29 => unsigned(d, mut at, 4)?.to_i32().to_f64(),
+                30 => real(d, mut at)?,
+                _ => number(d, mut at, b, false)?
+            })
+            continue
+        }
+        let op: u16 = if b == 12 { 256 + byte(d, mut at)?.to_u16() } else { b.to_u16() }
+        if b > 21 || dict.contains(op) { fail Error { message: "reserved or duplicate CFF operator $op" } }
+        if !private_dict {
+            let arity: u64 = match op {
+                0 | 1 | 2 | 3 | 4 | 13 | 15 | 16 | 17 | 256 | 257 | 258 | 259 | 260 | 261 | 262 | 264 | 278 | 287 | 288 | 289 | 290 | 291 | 292 | 293 | 294 => 1,
+                5 => 4, 18 => 2, 263 => 6, 286 => 3, 14 => args.len(),
+                _ => fail Error { message: "unsupported CFF top dictionary operator $op" }
+            }
+            if arity == 0 || args.len() != arity || (op == 261 && args[0] != 0.0) || (op == 262 && args[0] != 2.0) {
+                fail Error { message: "invalid CFF top dictionary operand" }
+            }
+        }
+        dict.insert(op, std.mem.take(mut args))
+    }
+    if !args.is_empty() { fail Error { message: "unterminated CFF dictionary" } }
+    dict
+}
+priv fn natural(n: f64) -> u64 fails { Error } {
+    if n < 0.0 { fail Error { message: "negative CFF offset" } }
+    integer(n)?.to_u64()
+}
+priv fn offset(dict: Map<u16, Vec<f64>>, op: u16) -> u64 fails { Error } {
+    let .Some(a) = dict.get_view(op) else { fail Error { message: "missing CFF operator $op" } }
+    if a.len() != 1 { fail Error { message: "invalid CFF offset" } }
+    natural(a[0])?
+}
+priv fn subrs(d: [u8], dict: Map<u16, Vec<f64>>, mut budget: Budget) -> Vec<Vec<u8>> fails { Error } {
+    let .Some(a) = dict.get_view(18) else { return [] }
+    let size = natural(a[0])?
+    let start = natural(a[1])?
+    if start + size > d.len() { fail Error { message: "invalid CFF private dictionary" } }
+    let data = dictionary(d[start..start + size], true)?
+    if !data.contains(19) { return [] }
+    let at = start + offset(data, 19)?
+    index(d, mut at, mut budget)?
+}
+
+priv fn charset(d: [u8], start: u64, count: u64, strings: u64, cid: bool) -> Vec<u16> fails { Error } {
+    let ids: Vec<u16> = [0]
+    if start <= 2 {
+        if cid || count > 229 { fail Error { message: "invalid predefined CFF charset" } }
+        if start > 0 { return expert(start == 2, count)? }
+        for i in 1..count { ids.push(i.to_u16()) }
+        return ids
+    }
+    let at = start
+    let fmt = byte(d, mut at)?.to_u64()
+    if fmt > 2 { fail Error { message: "unknown CFF charset" } }
+    let seen = Vec.filled<bool>(65536, false)
+    seen[0] = true
+    while ids.len() < count {
+        let first = unsigned(d, mut at, 2)?
+        let last = first + unsigned(d, mut at, fmt)?
+        if last > 65535 || (!cid && last >= 391 + strings) || ids.len() + last - first >= count {
+            fail Error { message: "invalid CFF charset range" }
+        }
+        for sid in first..=last {
+            if seen[sid] { fail Error { message: "duplicate CFF charset identifier" } }
+            seen[sid] = true
+            ids.push(sid.to_u16())
+        }
+    }
+    ids
+}
+priv fn encoding(d: [u8], start: u64, ids: [u16]) fails { Error } {
+    if start <= 1 { return }
+    let at = start
+    let fmt = byte(d, mut at)?
+    if (fmt & 127) > 1 { fail Error { message: "unknown CFF encoding" } }
+    let used = Vec.filled<bool>(256, false)
+    let glyph: u64 = 1
+    for _ in 0..byte(d, mut at)?.to_u64() {
+        let first = byte(d, mut at)?.to_u64()
+        let last = first + unsigned(d, mut at, (fmt & 1).to_u64())?
+        for code in first..=last {
+            if code > 255 || used[code] || glyph >= ids.len() { fail Error { message: "invalid CFF encoding range" } }
+            used[code] = true
+            glyph += 1
+        }
+    }
+    if (fmt & 128) != 0 {
+        for _ in 0..byte(d, mut at)?.to_u64() {
+            let code = byte(d, mut at)?.to_u64()
+            let sid = unsigned(d, mut at, 2)?.to_u16()
+            if used[code] || !(for value in ids { if value == sid { break true } } else { false }) { fail Error { message: "invalid CFF encoding supplement" } }
+            used[code] = true
+        }
+    }
+}
+
+priv fn expert(subset: bool, count: u64) -> Vec<u16> fails { Error } {
+    let values: Vec<u16> = if subset {
+        [0,1,231,232,235,236,237,238,13,14,15,99,239,240,241,242,243,244,245,246,247,248,27,28,249,250,251,
+         253,254,255,256,257,258,259,260,261,262,263,264,265,266,109,110,267,268,269,270,271,272,300,301,302,
+         305,314,315,158,155,163,320,321,322,323,324,325,326,150,164,169,327,328,329,330,331,332,333,334,335,
+         336,337,338,339,340,341,342,343,344,345,346]
+    } else {
+        [0,1,229,230,231,232,233,234,235,236,237,238,13,14,15,99,239,240,241,242,243,244,245,246,247,248,27,28,
+         249,250,251,252,253,254,255,256,257,258,259,260,261,262,263,264,265,266,109,110,267,268,269,270,271,
+         272,273,274,275,276,277,278,279,280,281,282,283,284,285,286,287,288,289,290,291,292,293,294,295,296,
+         297,298,299,300,301,302,303,304,305,306,307,308,309,310,311,312,313,314,315,316,317,318,158,155,163,
+         319,320,321,322,323,324,325,326,150,164,169,327,328,329,330,331,332,333,334,335,336,337,338,339,340,
+         341,342,343,344,345,346,347,348,349,350,351,352,353,354,355,356,357,358,359,360,361,362,363,364,365,
+         366,367,368,369,370,371,372,373,374,375,376,377,378]
+    }
+    if count > values.len() { fail Error { message: "predefined CFF expert charset too short" } }
+    values.truncate(count)
+    values
+}
+
+pub struct Collection { pub registry: Vec<u8>, pub ordering: Vec<u8>, pub supplement: u32 }
+pub struct Cff {
+    pub postscript_name: Vec<u8>, pub font_matrix: [f64; 6], pub charset: Vec<u16>, pub collection: Option<Collection>
+    priv global: Vec<Vec<u8>>, priv locals: Vec<Vec<Vec<u8>>>, priv select: Vec<u8>, priv programs: Vec<Vec<u8>>
+}
+priv fn fdselect(d: [u8], start: u64, glyphs: u64, count: u64) -> Vec<u8> fails { Error } {
+    let at = start
+    let fmt = byte(d, mut at)?
+    let values = Vec.with_capacity<u8>(glyphs)
+    if fmt == 0 {
+        for _ in 0..glyphs { values.push(byte(d, mut at)?) }
+    } else if fmt == 3 {
+        let n = unsigned(d, mut at, 2)?
+        if n == 0 || n > glyphs || unsigned(d, mut at, 2)? != 0 { fail Error { message: "invalid FDSelect header" } }
+        for _ in 0..n {
+            let fd = byte(d, mut at)?
+            let end = unsigned(d, mut at, 2)?
+            if end <= values.len() || end > glyphs { fail Error { message: "invalid FDSelect range" } }
+            values.resize_u8(end, fd)
+        }
+        if values.len() != glyphs { fail Error { message: "invalid FDSelect sentinel" } }
+    } else { fail Error { message: "unsupported FDSelect format" } }
+    for fd in values { if fd.to_u64() >= count { fail Error { message: "unknown FDSelect dictionary" } } }
+    values
+}
+priv fn standard_code(id: u64) -> Option<u8> {
+    if id >= 1 && id <= 95 { return .Some((id + 31).to_u8()) }
+    let codes: [u8; 54] = [161,162,163,164,165,166,167,168,169,170,171,172,173,174,175,177,178,179,180,182,183,184,
+        185,186,187,188,189,191,193,194,195,196,197,198,199,200,202,203,205,206,207,208,225,227,232,233,234,235,241,245,248,249,250,251]
+    if id < 96 || id > 149 { return .None }
+    .Some(codes[id - 96])
+}
+priv fn identifier(strings: [Vec<u8>], sid: f64) -> Vec<u8> fails { Error } {
+    let id = natural(sid)?
+    if id >= 391 && id - 391 < strings.len() { return strings[id - 391].clone() }
+    if standard_code(id) is .Some(code) && latech.core.type1_program.standard_name(code) is .Some(s) {
+        let bytes: Vec<u8> = []
+        bytes.push_bytes(s)
+        return bytes
+    }
+    fail Error { message: "unsupported CFF registry or ordering SID" }
+}
+pub fn Cff.parse(d: [u8], glyphs: u16) -> Cff fails { Error } {
+    if d.len() > 67108864 || d.len() < 4 || d.load_u16_be(0) != 256 || d[2] < 4 || d[3] < 1 || d[3] > 4 {
+        fail Error { message: "invalid CFF1 header" }
+    }
+    let at = d[2].to_u64()
+    let budget = Budget {}
+    let names = index(d, mut at, mut budget)?
+    let top = index(d, mut at, mut budget)?
+    let strings = index(d, mut at, mut budget)?
+    let global = index(d, mut at, mut budget)?
+    if names.len() != 1 || names[0].is_empty() || names[0].len() > 127 || top.len() != 1 {
+        fail Error { message: "OpenType CFF requires one named font" }
+    }
+    let dict = dictionary(top[0], false)?
+    let matrix: [f64; 6] = [0.001, 0.0, 0.0, 0.001, 0.0, 0.0]
+    if dict.get_view(263) is .Some(values) {
+        for i in 0..6 {
+            if values[i].abs() > 16777216.0 { fail Error { message: "CFF FontMatrix out of range" } }
+            matrix[i] = values[i]
+        }
+        if matrix[0] * matrix[3] == matrix[1] * matrix[2] { fail Error { message: "singular CFF FontMatrix" } }
+    }
+    at = offset(dict, 17)?
+    let programs = index(d, mut at, mut budget)?
+    let count = glyphs.to_u64()
+    if count == 0 || programs.len() != count { fail Error { message: "CFF glyph count differs from maxp" } }
+    let locals: Vec<Vec<Vec<u8>>> = []
+    let select: Vec<u8> = []
+    let collection: Option<Collection> = .None
+    let ids = charset(d, if dict.contains(15) { offset(dict, 15)? } else { 0 }, count, strings.len(), dict.contains(286))?
+    if dict.get_view(286) is .Some(ros) {
+        if dict.contains(16) || dict.contains(18) { fail Error { message: "invalid top-level CID dictionary" } }
+        collection = .Some(Collection {
+            registry: identifier(strings, ros[0])?, ordering: identifier(strings, ros[1])?, supplement: natural(ros[2])?.to_u32()
+        })
+        at = offset(dict, 292)?
+        let fds = index(d, mut at, mut budget)?
+        if fds.is_empty() || fds.len() > 256 { fail Error { message: "invalid CFF font dictionary count" } }
+        for fd in fds {
+            let item = dictionary(fd, false)?
+            if item.contains(263) || item.contains(286) || item.contains(292) || item.contains(293) || !item.contains(18) {
+                fail Error { message: "invalid nested CFF font dictionary" }
+            }
+            locals.push(subrs(d, item, mut budget)?)
+        }
+        select = fdselect(d, offset(dict, 293)?, count, fds.len())?
+    } else {
+        if dict.contains(292) || dict.contains(293) { fail Error { message: "CFF font dictionary array without ROS" } }
+        locals.push(subrs(d, dict, mut budget)?)
+        select = Vec.filled<u8>(count, 0)
+        if dict.contains(16) { encoding(d, offset(dict, 16)?, ids)? }
+    }
+    Cff { postscript_name: names[0].clone(), font_matrix: matrix, charset: ids, collection, global, locals, select, programs }
+}
+
+priv fn transform(p: [f64; 2], m: [f64; 6]) -> [f64; 2] {
+    [m[0] * p[0] + m[2] * p[1] + m[4], m[1] * p[0] + m[3] * p[1] + m[5]]
+}
+pub fn Path.transform(mut path: Path, matrix: [f64; 6]) {
+    for command in mut path.commands {
+        command = match command {
+            .Move(p) => .Move(transform(p, matrix)),
+            .Line(p) => .Line(transform(p, matrix)),
+            .Curve(a,b,c) => .Curve(transform(a, matrix), transform(b, matrix), transform(c, matrix)),
+            .Close => .Close
+        }
+    }
+}
+priv fn composed_id(c: Cff, code: f64) -> u64 fails { Error } {
+    let n = natural(code)?
+    for i in 0..c.charset.len() {
+        if standard_code(c.charset[i].to_u64()) is .Some(value) && value.to_u64() == n { return i }
+    }
+    fail Error { message: "missing CFF composition glyph" }
+}
+priv fn decode(c: Cff, id: u64, allow_composite: bool) -> Path fails { Error } {
+    if id >= c.programs.len() { fail Error { message: "invalid CFF glyph ID" } }
+    let path = interpret(c.programs[id], c.locals[c.select[id].to_u64()], c.global, false)?
+    if path.composite is .Some(args) {
+        if !allow_composite || c.collection.is_some() || !path.commands.is_empty() { fail Error { message: "invalid CFF endchar composition" } }
+        let base = decode(c, composed_id(c, args[3])?, false)?
+        let accent = decode(c, composed_id(c, args[4])?, false)?
+        accent.transform([1.0, 0.0, 0.0, 1.0, args[1], args[2]])
+        base.commands.append_move(move accent.commands)
+        return base
+    }
+    path
+}
+pub fn Cff.outline(c: Cff, id: u16, advance: u16, units: u16) -> latech.core.font_outline.GlyphOutline fails { latech.core.font_outline.Error } {
+    let path = decode(c, id.to_u64(), true) catch { e => fail latech.core.font_outline.Error { message: e.message } }
+    let matrix = c.font_matrix
+    for i in 0..6 { matrix[i] *= units.to_f64() }
+    path.transform(matrix)
+    latech.core.font_outline.GlyphOutline.from_cubic_commands(move path.commands, advance.to_f32())?
+}
