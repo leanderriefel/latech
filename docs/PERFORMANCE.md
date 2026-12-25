@@ -85,6 +85,119 @@ auxiliary files, messages and exit status. In 125 edited cases one differed only
 in a PDF left behind by an earlier case. The CLI SHA-256 changed from
 `520c6a303601bc79…` to `bfe25320bc01192e…`.
 
+## Native math rendering and source TeX math lists on 2026-12-25
+
+The bare expression renderer skips TeX engine setup for the subset of
+inputs the bootstrap tokenizer can handle directly. More complex inputs use
+the existing execution path. Layout records positions in a shared buffer
+and writes the requested markup after placement. Each face can reuse
+decoded outlines and a bounded amount of raster coverage. Reusing an
+outline or coverage still consumes the original work budget.
+
+These release runs compare `2d59d6a` with `e329e2b8` on an eight-CPU Linux
+host with Rust 1.92. Each of seven alternating process pairs warmed the
+inputs, calibrated the iteration count over eight milliseconds and took
+the median of five measurements. Times are microseconds per batch with
+ranges. All listed cases completed with matching output hashes, zero
+errors and seven wins in seven pairs.
+
+| Native library input | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| 154 expressions, SVG and MathML | 7094.0 (6347.3-7819.4) | 1470.6 (1367.0-1978.1) | 4.82x |
+| 154 expressions preceded by 12 macro definitions | 15401.9 (14441.5-18129.7) | 3114.0 (2885.3-3633.4) | 4.95x |
+| Nested fractions and radicals, depth five | 630.8 (554.9-675.3) | 161.0 (146.7-196.7) | 3.92x |
+| 12 × 12 matrix | 1230.0 (1073.4-1804.1) | 269.3 (262.6-429.9) | 4.57x |
+| 24 aligned rows | 1233.3 (1085.0-1536.2) | 310.9 (279.0-395.1) | 3.97x |
+| Labeled arrows and accents | 580.1 (553.7-819.8) | 142.0 (134.8-206.0) | 4.08x |
+| CJK, already parsed font | 580.6 (565.3-856.5) | 15.7 (15.4-16.6) | 36.94x |
+| CJK, retained uploaded bytes | 1684.4 (1621.6-2393.0) | 16.2 (15.4-20.5) | 104.14x |
+| 154 expressions, repeated 48 px/em raster | 71877.0 (68746.3-77434.5) | 8018.1 (7740.2-10171.4) | 8.96x |
+| 154 expressions, changing raster sizes near 48 px/em | 70156.3 (68042.3-71658.7) | 34356.6 (33719.3-36085.2) | 2.04x |
+| Five complex formulas, changing sizes near 32 px/em | 11147.5 (8886.7-13340.4) | 7632.1 (6933.1-10683.0) | 1.46x |
+| Five complex formulas at 200 px/em | 70446.9 (68162.6-74219.2) | 26911.1 (25712.8-29120.1) | 2.62x |
+
+The CJK request using retained bytes used to parse the uploaded font on
+every call. With an already parsed font on both sides, the remaining gain
+comes largely from reusing glyph work. Repeating the same transforms
+also benefits rasterization. Varying the size between batches exercises
+fresh coverage. The 154-expression vector batch went from 33,817 allocation
+calls to 3,169 and the matrix from 7,797 to 39.
+
+An in-process comparison of the two vector formats against requesting
+only one on the same candidate took 1.504 → 0.899 ms per 154 expressions
+for MathML and 1.584 → 1.392 ms for SVG. Both won 13 of 13 alternating pairs.
+The selected string, dimensions and source map matched for every input.
+
+The CLI measurements below include process startup and writing the result.
+An initial 11-pair source PDF run put the scripts case at 41.123 → 42.855 ms
+with five wins. A follow-up pinned both programs to one CPU and ran 21
+alternating pairs for every workload. Each source job typesets 850 horizontal
+boxes with Computer Modern. The engine now keeps first-pass math material
+in one buffer, reuses the packer's dimension checks and builds single-glyph
+script boxes directly. The table shows median milliseconds and ranges.
+Every output matched byte for byte.
+
+| CLI input | Before | After | Wins |
+| --- | ---: | ---: | ---: |
+| Script boxes, PDF | 35.356 (34.138-44.689) | 34.163 (32.433-41.994) | 18/21 |
+| Fractions, PDF | 44.592 (40.158-51.889) | 42.404 (39.612-46.998) | 15/21 |
+| Fences, PDF | 46.552 (44.395-53.703) | 43.441 (40.668-54.625) | 19/21 |
+| Plain math, PDF | 21.248 (20.004-24.251) | 20.807 (19.670-21.735) | 14/21 |
+| Script boxes, DVI | 26.673 (21.867-34.403) | 23.510 (18.908-31.965) | 18/21 |
+| Fractions, DVI | 29.310 (25.629-48.337) | 27.222 (24.774-42.836) | 19/21 |
+| Fences, DVI | 29.632 (27.411-35.158) | 26.179 (24.593-35.592) | 20/21 |
+| Plain math, DVI | 15.166 (13.576-22.121) | 14.622 (13.045-21.259) | 16/21 |
+| Small example, SVG | 3.719 (3.537-4.644) | 3.745 (3.423-5.173) | 8/21 |
+| Small example, MathML | 4.132 (3.622-5.528) | 4.269 (3.424-4.973) | 16/21 |
+| Matrix, SVG | 6.774 (5.200-7.963) | 4.536 (3.316-5.129) | 21/21 |
+| Matrix, MathML | 5.056 (4.552-7.422) | 3.185 (2.724-4.538) | 21/21 |
+| Matrix, PNG | 23.044 (20.930-28.327) | 18.188 (16.960-20.849) | 21/21 |
+| Aligned rows, SVG | 4.859 (4.086-6.454) | 3.270 (2.957-4.023) | 21/21 |
+| 64-paragraph article, PDF | 10.543 (8.264-12.781) | 8.530 (7.558-12.371) | 18/21 |
+
+Startup dominated the short vector examples and their timings overlapped.
+The larger matrix and alignment cases consistently improved. The remaining
+hot paths include SVG number formatting, MathML serialization and the rasterizer’s
+edge tracing and sweeps for new transforms.
+
+The differential corpus compared 54,009 vector and raster results across
+three fonts, including source maps, raw pixels and 20,966 matched errors.
+A separate article check compared 1,000 results, including 250 matched
+errors. The source DVI checks included 1,024 generated formulas plus
+operators, styles, accents, fences and malformed expressions.
+
+### WebAssembly rendering
+
+The full engine grew from 8,264,131 to 8,372,964 bytes. The new
+`createLatechRenderer()` entry point loads 4,092,784 bytes for math and font
+operations. The analysis module grew from 438,950 to 439,543 bytes.
+
+In Node 26.15.1, the bridge now sends text without a JSON envelope when
+the same limits can be enforced. Repeated short expressions can hit the
+per-instance string cache. All other cases below add a changing numeric
+suffix to avoid returning an earlier string. The following measurements
+compare the two full engines in microseconds per call, with nine alternating
+pairs, nine candidate wins on each row and matching outputs.
+
+| Request | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| Changing strings | 152.765 (143.346-179.400) | 34.786 (27.336-42.703) | 4.39x |
+| Changing matrix | 2370.135 (2235.540-2651.639) | 502.910 (485.558-524.678) | 4.71x |
+| Changing strings and 12 macros | 313.874 (285.583-334.689) | 52.172 (46.047-73.994) | 6.02x |
+| Exact string repeats | 127.714 (122.793-131.995) | 0.548 (0.418-0.725) | 233.06x |
+| SVG, MathML and source maps | 148.128 (144.972-155.027) | 50.928 (46.315-53.602) | 2.91x |
+| RGBA and source maps at 16 px/em | 520.148 (495.705-572.944) | 125.570 (111.084-152.518) | 4.14x |
+| Supplied CJK font and source map | 1836.523 (1788.842-1893.871) | 57.698 (49.638-95.214) | 31.83x |
+
+In 15 fresh Node processes per module, loading from bytes already in memory
+and producing the first fraction fell from 41.068 ms to 28.860 ms with the
+full engine and 19.712 ms with the renderer. Both won all 15 pairs. Loading
+alone rose from 18.259 to 19.744 ms for the full engine. The first raster
+call immediately after that fraction also cost more, 2.187 to 6.701 ms.
+When raster was the first operation, load plus raster fell from 43.225 ms
+to 35.965 ms for the full engine (13/15) and 27.240 ms for the renderer
+(15/15). Neither startup test includes network transfer or DOM rendering.
+
 ## Fast Math direct rendering of plain runs and macros on 2026-12-23
 
 The Fast Math TypeScript renderer now writes most formulas in one pass. A run
