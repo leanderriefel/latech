@@ -63,7 +63,7 @@ priv fn argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, delimite
     let depth: u64 = 0
     let close: u64 = 0
     loop {
-        let t = raw_required(mut e, at)?
+        let t = read_raw(mut e)? ?? fail e.source_map.error(at, "file ended while scanning macro arguments")
         if !long && meaning(e, t.kind) == .Primitive(.Par) {
             fail e.source_map.error(t.origin, "paragraph ended before macro argument was complete")
         }
@@ -95,7 +95,7 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
     if e.replay.len() >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
     let prefix = e.state.definitions[id].prefix.clone()
     for kind in prefix {
-        let t = raw_required(mut e, at)?
+        let t = read_raw(mut e)? ?? fail e.source_map.error(at, "file ended while scanning macro arguments")
         if t.kind != kind { fail e.source_map.error(t.origin, "macro prefix mismatch") }
     }
     let args: Vec<Vec<TexToken>> = []

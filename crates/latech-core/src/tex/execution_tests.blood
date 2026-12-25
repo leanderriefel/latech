@@ -86,3 +86,10 @@ test "job clock, independent code limits and repeatable signed uniform deviates"
     limited.set_code_limits(.Tex82)?
     assert (try limited.next()) is .Err(err) && err.message.contains("0..255")
 }
+
+test "incomplete macro arguments identify the scanner and the invoking control" {
+    let e = TexEngine.new(r"\def\foo#1#2{#2}\foo")
+    let .Err(err) = try e.next() else { fail NotFound {} }
+    assert err.message == "file ended while scanning macro arguments"
+    assert e.source_map.source_slice(err.span) == .Some(r"\foo")
+}

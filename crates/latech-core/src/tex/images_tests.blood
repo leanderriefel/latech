@@ -53,3 +53,12 @@ test "default stream compression leaves bytes untouched and configured deflate i
     let bytes = c.encode(data)? ?? fail NotFound {}
     assert latech.core.deflate.inflate_zlib(bytes, .exact(data.len()), false)? == data
 }
+
+test "draining forms transfers immediate and used forms once without renumbering unused slots" {
+    let e = pdf_job(r"\catcode123=1 \catcode125=2 \setbox0=\hbox{}\pdfxform0 \setbox1=\hbox{}\immediate\pdfxform1 \setbox2=\hbox{\pdfrefxform2}\pdfxform2 \shipout\hbox{\pdfrefxform3}\end")?
+    let forms = e.take_shipped_forms()
+    assert forms.len() == 2 && forms[0].slot == 1 && forms[1].slot == 2
+    assert forms[1].items()[0] is .Form { slot, .. } && slot == 1
+    assert e.take_shipped_forms().is_empty()
+    assert e.shipped_form(1).is_none()
+}

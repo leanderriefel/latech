@@ -95,7 +95,6 @@ pub struct ShippedForm {
     pub pdf_stream_compression: PdfStreamCompression
     pub pdf_attributes: latech.core.pdf_input.objects.PdfEntries
     pub pdf_resources: latech.core.pdf_input.objects.PdfEntries
-    priv nesting: u64
     priv content: Vec<ShippedItem>
 }
 
@@ -116,7 +115,7 @@ priv fn expand_entries<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
 }
 
 priv fn ship_pdf_form<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, slot: u64, depth: u64) fails { latech.core.source.CompileError } {
-    if e.forms[slot].shipped.is_some() { return }
+    if e.forms[slot].nesting != 0 { return }
     let origin = e.forms[slot].origin
     if depth >= 32 { fail e.source_map.error(origin, "PDF form nesting limit exceeded") }
     let id = e.forms[slot].id
@@ -130,8 +129,9 @@ priv fn ship_pdf_form<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
     if nesting > 32 { fail e.source_map.error(origin, "PDF form nesting limit exceeded") }
     let height_sp = page.height_sp + page.depth_sp
     if height_sp > MAX_DIMENSION { fail e.source_map.error(origin, "PDF form height is too large") }
+    e.forms[slot].nesting = nesting
     e.forms[slot].shipped = .Some(ShippedForm {
-        slot, nesting, origin, width_sp: page.width_sp, height_sp, pdf_stream_compression: page.pdf_stream_compression,
+        slot, origin, width_sp: page.width_sp, height_sp, pdf_stream_compression: page.pdf_stream_compression,
         pdf_attributes, pdf_resources, content: page.items
     })
 }
@@ -140,11 +140,19 @@ priv fn ship_pdf_form<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
 priv fn ship_references<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, items: [ShippedItem], depth: u64) -> u64 fails { latech.core.source.CompileError } {
     let nesting: u64 = 0
     for item in items {
-        if item is .Form { slot, origin, .. } {
+        if item is .Form { slot, .. } {
             ship_pdf_form(mut e, slot, depth)?
-            let form = e.shipped_form(slot) ?? fail e.source_map.error(origin, "missing shipped PDF form")
-            nesting = std.num.max(nesting, form.nesting)
+            nesting = std.num.max(nesting, e.forms[slot].nesting)
         }
     }
     nesting
+}
+
+/// Transfer newly shipped forms in registration order. Unused registrations leave gaps in slot numbers.
+pub fn TexEngine.take_shipped_forms<P>(mut e: TexEngine<P>) -> Vec<ShippedForm> {
+    let output: Vec<ShippedForm> = []
+    for entry in mut e.forms {
+        if std.mem.replace(mut entry.shipped, .None) is .Some(form) { output.push(form) }
+    }
+    output
 }

@@ -10,6 +10,7 @@ priv struct FormSlot {
     origin: latech.core.source.Origin
     attributes: Vec<TexToken>
     resources: Vec<TexToken>
+    nesting: u64 = 0
     shipped: Option<ShippedForm> = .None
 }
 
