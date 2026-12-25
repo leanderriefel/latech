@@ -1,0 +1,343 @@
+namespace latech.lsp.wire
+
+priv fn framed(body: str) -> str {
+    let count = body.len()
+    "Content-Length: $count\r\n\r\n$body"
+}
+
+priv fn feed(c: Connection, stream: [u8]) {
+    let at: u64 = 0
+    c.read_from { mut buf, n =>
+        let count = std.num.min(n, stream.len() - at)
+        buf.push_bytes(stream[at..at + count])
+        at += count
+        .Ok(count)
+    }
+}
+
+priv fn drain(c: Connection) -> std.bytes.Bytes {
+    c.outgoing.close()
+    let output = std.bytes.Bytes.new()
+    c.write_to({ bytes => output.push_bytes(bytes); .Ok(()) }, { => .Ok(()) })
+    output
+}
+
+priv fn invalid_limits(options: TransportOptions) -> bool {
+    let result = try Connection.new(options)
+    match move result {
+        .Err(error) => error == .InvalidLimit,
+        .Ok(c) => { Connection.release(move c); false },
+    }
+}
+
+test "transport validates queue and codec configuration before starting" {
+    assert invalid_limits(TransportOptions { inbound: QueueLimits { max_items: 0 } })
+    assert invalid_limits(TransportOptions { outbound: QueueLimits { max_items: 1025 } })
+    assert invalid_limits(TransportOptions { inbound: QueueLimits { max_bytes: 0 } })
+    assert invalid_limits(TransportOptions { frames: FrameLimits { max_header_line_bytes: 8193 } })
+    assert invalid_limits(TransportOptions { output: latech.json.OutputLimit { max_depth: 129 } })
+    let bad = DecodeOptions { json: latech.json.Limits { max_depth: 129 } }
+    assert invalid_limits(TransportOptions { decode: bad })
+}
+
+test "an invalid envelope is recoverable and valid exit ends input without EOF" {
+    let c = Connection.new(TransportOptions {})?
+    defer Connection.release(move c)
+    let exit = r#"{"method":"exit","jsonrpc":"2.0"}"#
+    let stream = framed("{")
+    stream.push(framed(exit))
+    stream.push("bad header\n")
+    feed(c, stream)
+    let usage = c.incoming.usage()
+    assert usage.items == 2 && usage.bytes == exit.len() + 1 && usage.closed
+    assert c.incoming.recv()? is .Some(.Invalid(e)) && e.kind is .Json(error) && error.offset == 1
+    assert c.incoming.usage().bytes == exit.len()
+    assert c.incoming.recv()? is .Some(.Message(.Notification(n))) && n.method == "exit"
+    assert c.incoming.recv()?.is_none()
+    assert c.incoming.usage().bytes == 0
+}
+
+test "EOF and framing errors are explicit zero-byte terminal events" {
+    let c = Connection.new(TransportOptions {})?
+    defer Connection.release(move c)
+    feed(c, "")
+    assert c.incoming.usage().bytes == 0
+    assert c.incoming.recv()? is .Some(.Eof)
+    assert c.incoming.recv()?.is_none()
+    let other = Connection.new(TransportOptions {})?
+    defer Connection.release(move other)
+    feed(other, "Content-Length: 1\r\n\r\n")
+    assert other.incoming.usage().bytes == 0
+    assert other.incoming.recv()? is .Some(.Framing(error)) && error.kind is .TruncatedBody
+    assert other.incoming.recv()?.is_none()
+}
+
+test "oversize inbound frame aborts both queues and discards admitted work" {
+    let c = Connection.new(TransportOptions { inbound: QueueLimits { max_bytes: 2 } })?
+    defer Connection.release(move c)
+    c.outgoing.try_send(c.outgoing.prepare(notice("queued"))?)?
+    let stream = framed("0")
+    stream.push(framed("abc"))
+    feed(c, stream)
+    assert (try c.incoming.recv()) is .Err(.InputQuota)
+    assert c.incoming.usage().closed && c.incoming.usage().items == 0
+    assert c.outgoing.usage().closed && c.outgoing.usage().bytes == 0
+    assert c.outgoing.wait_for_space(1, 0) == .Closed
+}
+
+test "admission retains a refused frame and respects item and byte budgets" {
+    let c = Connection.new(TransportOptions { outbound: QueueLimits { max_items: 1, max_bytes: 100 } })?
+    defer Connection.release(move c)
+    let f = c.outgoing.prepare(notice("a"))?
+    let bytes = f.len()
+    assert c.outgoing.wait_for_space(bytes, 0) == .Ready
+    c.outgoing.try_send(move f)?
+    assert c.outgoing.usage().items == 1 && c.outgoing.usage().bytes == bytes
+    assert c.outgoing.wait_for_space(1, 0) == .TimedOut
+    assert c.outgoing.wait_for_space(101, 0) == .TooLarge
+    let result = try c.outgoing.try_send(c.outgoing.prepare(notice("b"))?)
+    let .Err(error) = move result else { fail NotFound {} }
+    assert error.kind == .Full && error.frame.len() == bytes
+    let second = Connection.new(TransportOptions {})?
+    defer Connection.release(move second)
+    second.outgoing.try_send(move error.frame)?
+    assert drain(second).to_str()? == framed(r#"{"jsonrpc":"2.0","method":"b"}"#)
+    assert drain(c).to_str()? == framed(r#"{"jsonrpc":"2.0","method":"a"}"#)
+    assert c.outgoing.usage().bytes == 0
+    assert (try c.outgoing.try_send(c.outgoing.prepare(notice("c"))?)) is .Err(e) && e.kind == .Closed
+}
+
+test "output policy refuses looser preparation and distinguishes body and queue limits" {
+    let options = TransportOptions {
+        output: latech.json.OutputLimit { max_bytes: 60, max_nodes: 10, max_depth: 3 },
+        outbound: QueueLimits { max_items: 4, max_bytes: 50 },
+    }
+    let c = Connection.new(options)?
+    defer Connection.release(move c)
+    assert c.outgoing.output_limit().max_bytes == 50
+    assert (try c.outgoing.prepare(notice("a".repeat(30)))) is .Err(.Json(e)) && e.kind is .OutputLimit
+    let standalone = prepare(notice("a"), latech.json.OutputLimit {})?
+    assert (try c.outgoing.try_send(move standalone)) is .Err(e) && e.kind == .IncompatibleLimits
+    let too_large = prepare(notice("z".repeat(80)), latech.json.OutputLimit {})?
+    assert (try c.outgoing.try_send(move too_large)) is .Err(e) && e.kind == .TooLarge
+    let over_queue = prepare(notice("z".repeat(25)), options.output)?
+    assert (try c.outgoing.try_send(move over_queue)) is .Err(e) && e.kind == .TooLarge
+    c.outgoing.try_send(c.outgoing.prepare(notice("one"))?)?
+    assert (try c.outgoing.try_send(c.outgoing.prepare(notice("two"))?)) is .Err(e) && e.kind == .Full
+    assert c.outgoing.wait_for_space(20, 100000) == .TimedOut
+    c.detach()
+    assert c.outgoing.usage().items == 0 && c.outgoing.usage().closed
+}
+
+test "borrowed notifications and results drain in FIFO order" {
+    let c = Connection.new(TransportOptions {})?
+    defer Connection.release(move c)
+    let data: [u32; 3] = [1, 10, 123]
+    c.outgoing.try_send(c.outgoing.prepare_result(.Number(-1), .U32Array(data))?)?
+    c.outgoing.try_send(c.outgoing.prepare_result(.String("a"), .Bool(true))?)?
+    c.outgoing.try_send(c.outgoing.prepare_notification("method", .U32Array(data))?)?
+    let expected = framed(r#"{"id":-1,"jsonrpc":"2.0","result":[1,10,123]}"#)
+    expected.push(framed(r#"{"id":"a","jsonrpc":"2.0","result":true}"#))
+    expected.push(framed(r#"{"jsonrpc":"2.0","method":"method","params":[1,10,123]}"#))
+    assert drain(c).to_str()? == expected
+}
+
+test "output failure reaches the receiver and closes both queues" {
+    let c = Connection.new(TransportOptions {})?
+    defer Connection.release(move c)
+    c.outgoing.try_send(c.outgoing.prepare(notice("one"))?)?
+    c.outgoing.try_send(c.outgoing.prepare(notice("two"))?)?
+    c.write_to({ _ => .Err(.BrokenPipe) }, { => .Ok(()) })
+    assert (try c.incoming.recv()) is .Err(.Output(error)) && error.kind is .Io(.BrokenPipe)
+    assert c.incoming.usage().closed && c.outgoing.usage().closed
+    assert c.outgoing.usage().items == 0 && c.outgoing.usage().bytes == 0
+}
+
+priv fn denied_stdio() -> bool needs { std.sys.Threads, std.sys.Stdio, std.sys.Poll } {
+    let (c, io) = Connection.stdio(TransportOptions {}) catch { error => return error is .ThreadStart(.Denied) }
+    Connection.release(move c)
+    IoThreads.detach(move io)
+    false
+}
+
+test "stdio startup reports refused threads without leaking the queues" {
+    provide { std.sys.Threads.Denied, std.sys.SystemStdio, std.sys.Poll.Live } { assert denied_stdio() }
+}
+
+test "one-frame queues preserve ordering through repeated reader and writer waits" {
+    let limits = QueueLimits { max_items: 1, max_bytes: 128 }
+    let c = Connection.new(TransportOptions { inbound: limits, outbound: limits })?
+    defer Connection.release(move c)
+    let stream = ""
+    let expected = ""
+    for i in 0..64 {
+        stream.push(framed("{\"id\":$i,\"jsonrpc\":\"2.0\",\"method\":\"x\"}"))
+        expected.push(framed("{\"id\":$i,\"jsonrpc\":\"2.0\",\"result\":$i}"))
+    }
+    let sent = provide { std.tasks.PoolTasks } {
+        scope {
+            let tx = fork {
+                let output = std.bytes.Bytes.new()
+                c.write_to({ bytes => output.push_bytes(bytes); .Ok(()) }, { => .Ok(()) })
+                output
+            }
+            let rx = fork { feed(c, stream) }
+            let count: u64 = 0
+            loop {
+                let received = try c.incoming.recv()
+                let .Ok(.Some(.Message(.Request(r)))) = received else { break }
+                let result = try c.outgoing.prepare_result(r.id, .U32(count.to_u32()))
+                let .Ok(frame) = move result else { break }
+                if c.outgoing.wait_for_space(frame.len(), 3000000000) != .Ready { break }
+                if (try c.outgoing.try_send(move frame)).is_err() { break }
+                count += 1
+            }
+            c.incoming.close()
+            c.outgoing.close()
+            std.tasks.Task.join_ok(move rx)
+            std.tasks.Task.join_ok(move tx)
+        }
+    }
+    assert sent.to_str()? == expected
+}
+
+test "shared senders survive releasing the original" {
+    let c = Connection.new(TransportOptions {})?
+    let sender = c.outgoing.share()
+    let second = sender.share()
+    defer Outbound.release(move second)
+    Connection.release(move c)
+    Outbound.release(move sender)
+    assert !second.usage().closed
+    let frame = second.prepare(notice("last"))?
+    let result = try second.try_send(move frame)
+    let count = second.usage().items
+    assert result.is_ok() && count == 1
+}
+
+test "writer failure wakes an incoming receiver even when no events arrive" {
+    let c = Connection.new(TransportOptions {})?
+    defer Connection.release(move c)
+    c.outgoing.try_send(c.outgoing.prepare(notice("ping"))?)?
+    let result = provide { std.tasks.PoolTasks } {
+        scope {
+            let tx = fork { c.write_to({ _ => .Err(.BrokenPipe) }, { => .Ok(()) }) }
+            let event = try c.incoming.recv()
+            std.tasks.Task.join_ok(move tx)
+            event
+        }
+    }
+    assert result is .Err(.Output(error)) && error.kind is .Io(.BrokenPipe)
+}
+
+priv struct Transcript {
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    flushed: u64 = 0
+    released: u64 = 0
+}
+
+priv struct Source {
+    stream: str
+    at: u64 = 0
+    record: Shared<Mutex<Transcript>>
+}
+
+priv struct Sink {
+    record: Shared<Mutex<Transcript>>
+}
+
+impl Reader for Source {
+    fn read(mut input: Source, mut into: std.bytes.Bytes, max_bytes: u64) -> Result<u64, std.sys.IoKind> {
+        let n = std.num.min(3, std.num.min(max_bytes, input.stream.len() - input.at))
+        let bytes: [u8] = input.stream
+        into.push_bytes(bytes[input.at..input.at + n])
+        input.at += n
+        .Ok(n)
+    }
+
+    fn release(move input: Source) {
+        input.record.with_mutex { mut log => log.released += 1 }
+        Shared.release_mutex(move input.record)
+    }
+}
+
+impl Writer for Sink {
+    fn write_all(mut output: Sink, bytes: [u8]) -> Result<(), std.sys.IoKind> {
+        output.record.with_mutex { mut log => log.bytes.push_bytes(bytes) }
+        .Ok(())
+    }
+
+    fn flush(mut output: Sink) -> Result<(), std.sys.IoKind> {
+        output.record.with_mutex { mut log => log.flushed += 1 }
+        .Ok(())
+    }
+
+    fn release(move output: Sink) {
+        output.record.with_mutex { mut log => log.released += 1 }
+        Shared.release_mutex(move output.record)
+    }
+}
+
+priv fn start_recording(record: Shared<Mutex<Transcript>>, options: TransportOptions) -> (Connection, IoThreads)
+    needs { std.sys.Threads } fails { TransportFailure } {
+    let stream = framed(r#"{"method":"initialize","jsonrpc":"2.0","id":1}"#)
+    stream.push(framed(r#"{"method":"initialized","jsonrpc":"2.0"}"#))
+    stream.push(framed(r#"{"method":"shutdown","jsonrpc":"2.0","id":2}"#))
+    stream.push(framed(r#"{"method":"exit","jsonrpc":"2.0"}"#))
+    Connection.start(Source { stream, record: record.share() }, Sink { record: record.share() }, options)?
+}
+
+priv fn serve_recording(c: Connection) -> NormalExit fails { TransportFailure } {
+    let l = Lifecycle.new()
+    while c.incoming.recv()? is .Some(.Message(msg)) {
+        let action = l.on_message(msg)
+        match action {
+            .Initialize | .Shutdown => {
+                let .Request(req) = msg else { fail .Closed }
+                let frame = c.outgoing.prepare_result(req.id, .Value(latech.json.Value.Null)) catch { _ => fail .Closed }
+                if c.outgoing.wait_for_space(frame.len(), 3000000000) != .Ready { fail .Closed }
+                c.outgoing.try_send(move frame) catch { _ => fail .Closed }
+                if action is .Initialize {
+                    l.initialize_response_sent() catch { _ => fail .Closed }
+                } else {
+                    l.shutdown_response_sent() catch { _ => fail .Closed }
+                }
+            },
+            .Ignore => (),
+            .Exit { normal: .Some(token), .. } => return token,
+            _ => fail .Closed,
+        }
+    }
+    fail .Closed
+}
+
+test "owned devices drain and flush on normal exit with a partial reader" {
+    let record = Shared.new_mutex(Transcript {})
+    defer Shared.release_mutex(move record)
+    let options = TransportOptions { inbound: QueueLimits { max_items: 1 }, outbound: QueueLimits { max_items: 1 } }
+    let (c, threads) = provide { std.sys.Threads.Live } { start_recording(record, options)? }
+    defer Connection.release(move c)
+    let token = serve_recording(c) catch {
+        error => { IoThreads.detach(move threads); fail error },
+    }
+    IoThreads.join_after_exit(move threads, token)?
+    let expected = framed(r#"{"id":1,"jsonrpc":"2.0","result":null}"#)
+    expected.push(framed(r#"{"id":2,"jsonrpc":"2.0","result":null}"#))
+    let (flushed, released, bytes) = record.with_mutex { log => (log.flushed, log.released, log.bytes.clone()) }
+    assert flushed == 2 && released == 2
+    assert bytes.to_str()? == expected
+}
+
+test "owned devices are released on configuration and thread creation failures" {
+    let record = Shared.new_mutex(Transcript {})
+    defer Shared.release_mutex(move record)
+    for n in 0..2 {
+        let options = TransportOptions { inbound: QueueLimits { max_items: n } }
+        let result = provide { std.sys.Threads.Denied } { try start_recording(record, options) }
+        match move result {
+            .Ok((c, io)) => { Connection.release(move c); IoThreads.detach(move io); fail NotFound {} },
+            .Err(error) => if n == 0 { assert error is .InvalidLimit } else { assert error is .ThreadStart(.Denied) },
+        }
+    }
+    assert record.with_mutex { log => log.released == 4 && log.flushed == 0 }
+}

@@ -3,4 +3,5 @@ Package {
     version: "0.1.0"
     deps: [Dep { name: "latech-json" }]
     caps: []
+    test_caps: [.Scheduler, .Stdio, .Net]
 }

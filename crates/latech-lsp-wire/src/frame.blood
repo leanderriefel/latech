@@ -195,21 +195,31 @@ pub struct FrameWriter {
 
 pub fn FrameWriter.new(max_body_bytes: u64) -> FrameWriter { FrameWriter { max_body_bytes } }
 
+@derive(Copy)
+priv enum WriteOp {
+    Bytes([u8])
+    Flush
+}
+
 /// The sink writes a whole slice before returning. Flush runs once per complete frame.
 pub fn FrameWriter.write_with(mut w: FrameWriter, body: [u8], write: [u8] -> Result<(), std.sys.IoKind>,
     flush: () -> Result<(), std.sys.IoKind>) fails { FrameError } {
+    emit_frame(mut w, body, { op => match op { .Bytes(bytes) => write(bytes), .Flush => flush() } })?
+}
+
+priv fn emit_frame(mut w: FrameWriter, body: [u8], emit: WriteOp -> Result<(), std.sys.IoKind>) fails { FrameError } {
     if w.terminated { fail FrameError { kind: .Terminated } }
     if body.len() > w.max_body_bytes { fail FrameError { kind: .BodyLimit } }
     w.terminated = true
     let header = "Content-Length: ${body.len()}\r\n\r\n"
-    if write(header) is .Err(kind) { fail FrameError { kind: .Io(kind) } }
-    if !body.is_empty() && write(body) is .Err(kind) { fail FrameError { kind: .Io(kind) } }
-    if flush() is .Err(kind) { fail FrameError { kind: .Io(kind) } }
+    if emit(.Bytes(header)) is .Err(kind) { fail FrameError { kind: .Io(kind) } }
+    if !body.is_empty() && emit(.Bytes(body)) is .Err(kind) { fail FrameError { kind: .Io(kind) } }
+    if emit(.Flush) is .Err(kind) { fail FrameError { kind: .Io(kind) } }
     w.terminated = false
 }
 
 pub fn FrameWriter.write_frame(mut w: FrameWriter, body: [u8]) needs { std.sys.Stdio } fails { FrameError } {
     w.write_with(body, { bytes =>
-        try { std.sys.Stdio.write_out(bytes)?; .Ok(()) } catch { std.sys.IoError { kind, .. } => .Err(kind) }
+        try { std.sys.Stdio.write_out_no_sigpipe(bytes)?; .Ok(()) } catch { std.sys.IoError { kind, .. } => .Err(kind) }
     }, { => .Ok(()) })?
 }

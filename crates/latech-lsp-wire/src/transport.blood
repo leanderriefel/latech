@@ -1,0 +1,599 @@
+namespace latech.lsp.wire
+
+@derive(Copy, Eq)
+pub struct QueueLimits {
+    pub max_items: u64 = 8
+    pub max_bytes: u64 = 67_108_864
+}
+
+@derive(Eq)
+pub struct TransportOptions {
+    pub frames: FrameLimits = FrameLimits {}
+    pub decode: DecodeOptions = DecodeOptions {}
+    pub output: latech.json.OutputLimit = latech.json.OutputLimit {}
+    pub inbound: QueueLimits = QueueLimits {}
+    pub outbound: QueueLimits = QueueLimits {}
+}
+
+@derive(Copy, Eq)
+pub enum TransportFailure {
+    InvalidLimit
+    AllocationFailed
+    ThreadStart(std.sys.IoKind)
+    InputQuota
+    Output(FrameError)
+    ReaderPanicked
+    WriterPanicked
+    Closed
+}
+
+@derive(Copy, Eq)
+pub struct QueueUsage {
+    pub items: u64
+    pub bytes: u64
+    pub closed: bool
+}
+
+@derive(Copy, Eq)
+pub enum AdmissionKind { Full, Closed, TooLarge, IncompatibleLimits }
+
+@derive(Copy, Eq)
+pub enum WaitStatus { Ready, TimedOut, Closed, TooLarge }
+
+priv struct QueueState<T> {
+    items: std.VecDeque<(T, u64)>
+    changed: Shared<std.sync.WaitFlag>
+    io_waker: Option<std.sys.Waker> = .None
+    aborted: bool = false
+    owners: u64 = 1
+    active: bool = false
+    bytes: u64 = 0
+    closed: bool = false
+    failure: Option<TransportFailure> = .None
+}
+
+priv struct Queue<T> {
+    limits: QueueLimits
+    state: Shared<Mutex<QueueState<T>>>
+}
+
+priv fn valid_queue(limits: QueueLimits) -> bool {
+    limits.max_items > 0 && limits.max_items <= 1024 && limits.max_bytes > 0
+}
+
+priv fn Queue.new<T: std.Portable>(limits: QueueLimits) -> Queue<T> {
+    let state: QueueState<T> = QueueState {
+        items: std.VecDeque.with_capacity(limits.max_items),
+        changed: Shared.new(std.sync.WaitFlag.new()),
+    }
+    Queue { limits, state: Shared.new_mutex(move state) }
+}
+
+priv fn Queue.release<T: std.Portable>(move q: Queue<T>) {
+    Shared.release_mutex_with(move q.state) { move state =>
+        Shared.release(move state.changed)
+        if move state.io_waker is .Some(waker) { std.sys.Waker.release(move waker) }
+    }
+}
+
+// Waiters take a reference while holding the queue lock. A wake can race the
+// subsequent park, so the shared flag stays set for that generation.
+priv fn wake<T>(mut state: QueueState<T>) {
+    if state.changed.strong_count() > 1 {
+        let old = std.mem.replace(mut state.changed, Shared.new(std.sync.WaitFlag.new()))
+        old.with { f => f.notify_all() }
+        Shared.release(move old)
+    }
+}
+
+priv fn park(move signal: Shared<std.sync.WaitFlag>, timeout_ns: Option<u64>) -> bool {
+    let notified = signal.with { f => f.wait_cancel(timeout_ns) }
+    Shared.release(move signal)
+    notified
+}
+
+priv fn room<T>(limits: QueueLimits, s: QueueState<T>, bytes: u64) -> bool {
+    s.items.len() < limits.max_items && bytes <= limits.max_bytes - s.bytes
+}
+
+priv fn Queue.usage<T: std.Portable>(q: Queue<T>) -> QueueUsage {
+    q.state.with_mutex { s => QueueUsage { items: s.items.len(), bytes: s.bytes, closed: s.closed } }
+}
+
+priv fn Queue.claim<T: std.Portable>(q: Queue<T>) -> bool {
+    q.state.with_mutex { mut s =>
+        if s.active { return false }
+        s.active = true
+        true
+    }
+}
+
+priv fn Queue.close<T: std.Portable>(q: Queue<T>, discard: bool, failure: Option<TransportFailure>) {
+    let interrupt: Option<std.sys.Waker> = q.state.with_mutex { mut s =>
+        if s.failure.is_none() { s.failure = failure }
+        s.closed = true
+        if discard {
+            s.aborted = true
+            s.items.clear()
+            s.bytes = 0
+        }
+        wake(mut s)
+        if discard { std.mem.take(mut s.io_waker) } else { .None }
+    }
+    if move interrupt is .Some(waker) {
+        waker.wake()
+        std.sys.Waker.release(move waker)
+    }
+}
+
+priv fn Queue.try_push<T: std.Portable + std.Storable>(q: Queue<T>, move item: T, bytes: u64) -> Result<(), (AdmissionKind, T)> {
+    let pending = Option.Some(item)
+    q.state.with_mutex { mut s =>
+        let .Some(value) = std.mem.take(mut pending) else { return .Ok(()) }
+        if s.closed { return .Err((.Closed, value)) }
+        if bytes > q.limits.max_bytes { return .Err((.TooLarge, value)) }
+        if !room(q.limits, s, bytes) { return .Err((.Full, value)) }
+        s.items.push_back((value, bytes))
+        s.bytes += bytes
+        wake(mut s)
+        .Ok(())
+    }
+}
+
+priv fn Queue.pop<T: std.Portable + std.Storable>(q: Queue<T>) -> Option<T> {
+    loop {
+        let (item, wait): (Option<T>, Option<Shared<std.sync.WaitFlag>>) = q.state.with_mutex { mut s =>
+            let next = s.items.pop_front()
+            if move next is .Some(entry) {
+                s.bytes -= entry.1
+                wake(mut s)
+                (.Some(entry.0), .None)
+            } else if s.closed {
+                (.None, .None)
+            } else {
+                (.None, .Some(s.changed.share()))
+            }
+        }
+        match move wait {
+            .None => return item,
+            .Some(signal) => if !park(move signal, .None) { return .None },
+        }
+    }
+}
+
+priv fn Queue.wait_space<T: std.Portable>(q: Queue<T>, bytes: u64, timeout_ns: Option<u64>) -> WaitStatus {
+    if bytes > q.limits.max_bytes { return .TooLarge }
+    let start = std.sync.wait_clock_ns()
+    loop {
+        let (status, wait): (WaitStatus, Option<Shared<std.sync.WaitFlag>>) = q.state.with_mutex { s =>
+            if s.closed { (.Closed, .None) }
+            else if room(q.limits, s, bytes) { (.Ready, .None) }
+            else { (.TimedOut, .Some(s.changed.share())) }
+        }
+        match move wait {
+            .None => return status,
+            .Some(signal) => {
+                let elapsed = std.sync.wait_clock_ns().saturating_sub(start)
+                let left: Option<u64> = match timeout_ns {
+                    .Some(n) => .Some(n.saturating_sub(elapsed)),
+                    .None => .None,
+                }
+                if !park(move signal, left) { return .TimedOut }
+            },
+        }
+    }
+}
+
+pub struct PreparedFrame {
+    priv body: Vec<u8>
+    priv limit: latech.json.OutputLimit
+}
+
+pub fn PreparedFrame.len(f: PreparedFrame) -> u64 { f.body.len() }
+pub fn PreparedFrame.is_empty(f: PreparedFrame) -> bool { f.body.is_empty() }
+
+pub fn prepare(move msg: Message, limit: latech.json.OutputLimit) -> PreparedFrame fails { EncodeError } {
+    PreparedFrame { body: encode(move msg, limit)?, limit }
+}
+
+pub struct AdmissionError {
+    pub kind: AdmissionKind
+    pub frame: PreparedFrame
+}
+
+pub struct Outbound {
+    priv queue: Queue<PreparedFrame>
+    priv output: latech.json.OutputLimit
+}
+
+pub fn Outbound.output_limit(out: Outbound) -> latech.json.OutputLimit {
+    latech.json.OutputLimit { max_bytes: std.num.min(out.output.max_bytes, out.queue.limits.max_bytes), ..out.output }
+}
+
+pub fn Outbound.prepare(out: Outbound, move msg: Message) -> PreparedFrame fails { EncodeError } {
+    prepare(move msg, out.output_limit())?
+}
+
+priv fn prepare_view(viewed: latech.json.View, limit: latech.json.OutputLimit) -> PreparedFrame fails { EncodeError } {
+    let body = viewed.serialize(limit) catch { error => fail .Json(error) }
+    PreparedFrame { body, limit }
+}
+
+pub fn Outbound.prepare_result(out: Outbound, id: RequestId, result: latech.json.View) -> PreparedFrame fails { EncodeError } {
+    let number = match id {
+        .Number(n) => latech.json.Value.from_i64(n.to_i64()),
+        .String(_) => latech.json.Value.Null,
+    }
+    let key: latech.json.View = match id {
+        .Number(_) => .Value(number),
+        .String(text) => .String(text),
+    }
+    let fields: [(view str, latech.json.View); 3] = [
+        ("id", key), ("jsonrpc", .String("2.0")), ("result", result),
+    ]
+    prepare_view(.Object(fields), out.output_limit())?
+}
+
+pub fn Outbound.prepare_notification(out: Outbound, method: str, params: latech.json.View) -> PreparedFrame fails { EncodeError } {
+    let fields: [(view str, latech.json.View); 3] = [
+        ("jsonrpc", .String("2.0")), ("method", .String(method)), ("params", params),
+    ]
+    prepare_view(.Object(fields), out.output_limit())?
+}
+
+pub fn Outbound.try_send(out: Outbound, move frame: PreparedFrame) fails { AdmissionError } {
+    let bytes = frame.len()
+    if bytes > out.output.max_bytes { fail AdmissionError { kind: .TooLarge, frame } }
+    if frame.limit.max_depth > out.output.max_depth || frame.limit.max_nodes > out.output.max_nodes {
+        fail AdmissionError { kind: .IncompatibleLimits, frame }
+    }
+    let sent = out.queue.try_push(move frame, bytes)
+    match move sent {
+        .Ok(_) => (),
+        .Err(refusal) => fail AdmissionError { kind: refusal.0, frame: refusal.1 },
+    }
+}
+
+pub fn Outbound.wait_for_space(out: Outbound, bytes: u64, timeout_ns: u64) -> WaitStatus {
+    if bytes > out.output.max_bytes { return .TooLarge }
+    out.queue.wait_space(bytes, .Some(timeout_ns))
+}
+
+pub fn Outbound.usage(out: Outbound) -> QueueUsage { out.queue.usage() }
+pub fn Outbound.close(out: Outbound) { out.queue.close(false, .None) }
+
+pub fn Outbound.share(out: Outbound) -> Outbound {
+    out.queue.state.with_mutex { mut s => s.owners += 1 }
+    Outbound { queue: out.queue.share(), output: out.output }
+}
+
+pub fn Outbound.release(move out: Outbound) {
+    let last = out.queue.state.with_mutex { mut s =>
+        s.owners -= 1
+        s.owners == 0
+    }
+    if last { out.close() }
+    Queue.release(move out.queue)
+}
+
+@derive(Eq)
+pub enum Inbound {
+    Message(Message)
+    Invalid(ProtocolError)
+    Eof
+    Framing(FrameError)
+}
+
+pub struct Incoming {
+    priv queue: Queue<Inbound>
+}
+
+pub fn Incoming.recv(input: Incoming) -> Option<Inbound> fails { TransportFailure } {
+    let item = input.queue.pop()
+    let failure = input.queue.state.with_mutex { s => s.failure }
+    if failure is .Some(error) { fail error }
+    item
+}
+
+pub fn Incoming.usage(input: Incoming) -> QueueUsage { input.queue.usage() }
+pub fn Incoming.close(input: Incoming) { input.queue.close(true, .None) }
+
+pub struct Connection {
+    pub incoming: Incoming
+    pub outgoing: Outbound
+    priv frames: FrameLimits
+    priv decode_options: DecodeOptions
+}
+
+pub fn Connection.new(options: TransportOptions) -> Connection fails { TransportFailure } {
+    let _ = FrameReader.new(options.frames) catch { FrameError { .. } => fail .InvalidLimit }
+    if options.decode.json.max_depth > latech.json.MAX_DEPTH || options.output.max_depth > latech.json.MAX_DEPTH
+        || !valid_queue(options.inbound) || !valid_queue(options.outbound) {
+        fail .InvalidLimit
+    }
+    Connection {
+        incoming: Incoming { queue: Queue.new(options.inbound) },
+        outgoing: Outbound { queue: Queue.new(options.outbound), output: options.output },
+        frames: options.frames,
+        decode_options: options.decode.clone(),
+    }
+}
+
+pub fn Connection.detach(c: Connection) {
+    c.incoming.close()
+    c.outgoing.queue.close(true, .None)
+}
+
+pub fn Connection.release(move c: Connection) {
+    c.incoming.close()
+    Queue.release(move c.incoming.queue)
+    Outbound.release(move c.outgoing)
+}
+
+priv fn release_io(move c: Connection) {
+    Queue.release(move c.incoming.queue)
+    Queue.release(move c.outgoing.queue)
+}
+
+priv fn transport_failed(c: Connection, error: TransportFailure) {
+    c.incoming.queue.close(true, .Some(error))
+    c.outgoing.queue.close(true, .Some(error))
+}
+
+priv fn Queue.share<T: std.Portable>(q: Queue<T>) -> Queue<T> {
+    Queue { limits: q.limits, state: q.state.share() }
+}
+
+priv fn Connection.share_io(c: Connection) -> Connection {
+    Connection {
+        incoming: Incoming { queue: c.incoming.queue.share() },
+        outgoing: Outbound { queue: c.outgoing.queue.share(), output: c.outgoing.output },
+        frames: c.frames,
+        decode_options: c.decode_options.clone(),
+    }
+}
+
+priv fn Incoming.deliver(input: Incoming, move event: Inbound, bytes: u64) -> bool {
+    if input.queue.wait_space(bytes, .None) != .Ready { return false }
+    input.queue.try_push(move event, bytes).is_ok()
+}
+
+/// The reader owns one in-flight body. Only JSON body bytes count toward queue quotas.
+pub fn Connection.read_from(c: Connection, read: (mut std.bytes.Bytes, u64) -> Result<u64, std.sys.IoKind>) {
+    if !c.incoming.queue.claim() { return }
+    let reader = FrameReader.new(c.frames) catch {
+        FrameError { .. } => { transport_failed(c, .InvalidLimit); return },
+    }
+    loop {
+        if c.incoming.usage().closed { break }
+        let frame = reader.read_with(read) catch {
+            error => {
+                let _ = c.incoming.deliver(.Framing(error), 0)
+                break
+            },
+        }
+        let .Some(body) = move frame else {
+            let _ = c.incoming.deliver(.Eof, 0)
+            break
+        }
+        let bytes = body.len()
+        if bytes > c.incoming.queue.limits.max_bytes {
+            transport_failed(c, .InputQuota)
+            return
+        }
+        let decoded = try decode(body, c.decode_options)
+        let exit = decoded is .Ok(msg) && is_exit(msg)
+        let event: Inbound = match move decoded {
+            .Ok(message) => .Message(message),
+            .Err(error) => .Invalid(error),
+        }
+        if !c.incoming.deliver(move event, bytes) || exit { break }
+    }
+    c.incoming.queue.close(false, .None)
+}
+
+/// The sole writer drains admitted frames in order, even after normal close.
+pub fn Connection.write_to(c: Connection, write: [u8] -> Result<(), std.sys.IoKind>,
+    flush: () -> Result<(), std.sys.IoKind>) {
+    write_ops(c, { op => match op { .Bytes(bytes) => write(bytes), .Flush => flush() } })
+}
+
+priv fn write_ops(c: Connection, emit: WriteOp -> Result<(), std.sys.IoKind>) {
+    if !c.outgoing.queue.claim() { return }
+    let writer = FrameWriter.new(c.outgoing.output.max_bytes)
+    while c.outgoing.queue.pop() is .Some(frame) {
+        emit_frame(mut writer, frame.body, emit) catch {
+            error => { transport_failed(c, .Output(error)); return },
+        }
+    }
+}
+
+pub struct IoThreads {
+    priv reader: std.sys.Thread<()>
+    priv writer: std.sys.Thread<()>
+    priv connection: Connection
+}
+
+priv struct Pipe {
+    poller: std.sys.Poller
+    polling: bool
+    interrupted: bool = false
+    events: Vec<std.sys.PollEvent> = []
+}
+
+priv fn Pipe.open<T: std.Portable>(q: Queue<T>, fd: i32, interest: std.sys.InterestFlag) -> Pipe
+    needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    let token = std.sys.Token { raw: 1 }
+    let registered = try std.sys.Poll.register(mut poller, fd, token, std.sys.Interest.of(interest))
+    if registered is .Err(err) {
+        // Linux epoll rejects regular files. Reads and writes on those do not need a readiness wait.
+        if (err.kind is .Other(code) && code == std.os.EPERM) || err.kind is .Denied { return Pipe { poller, polling: false } }
+        std.sys.Poll.close(mut poller)?
+        fail err
+    }
+    let signal = poller.waker(std.sys.WAKE_TOKEN) catch {
+        err => { std.sys.Poll.close(mut poller)?; fail err },
+    }
+    let (aborted, pending) = q.state.with_mutex { mut state =>
+        let old = std.mem.replace(mut state.io_waker, Option.Some(signal.share()))
+        (state.aborted, old)
+    }
+    if aborted { signal.wake() }
+    std.sys.Waker.release(move signal)
+    if move pending is .Some(old) { std.sys.Waker.release(move old) }
+    Pipe { poller, polling: true }
+}
+
+priv fn Pipe.ready(mut p: Pipe) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    if p.interrupted { return false }
+    if !p.polling { return true }
+    loop {
+        let n = std.sys.Poll.wait(mut p.poller, mut p.events, .None)?
+        if n == 0 { continue }
+        for event in p.events {
+            if event.token == std.sys.WAKE_TOKEN {
+                p.interrupted = true
+                return false
+            }
+        }
+        return true
+    }
+}
+
+priv fn Pipe.write(mut p: Pipe, bytes: [u8]) needs { std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    let at: u64 = 0
+    while at < bytes.len() {
+        if !p.ready()? { return }
+        // Keep writes to pollable pipes within PIPE_BUF so cleanup can interrupt a stalled peer.
+        let end = if p.polling { std.num.min(bytes.len(), at + 4096) } else { bytes.len() }
+        std.sys.Stdio.write_out_no_sigpipe(bytes[at..end])?
+        at = end
+    }
+}
+
+priv fn reader_thread(move c: Connection) needs { std.sys.Stdio, std.sys.Poll } {
+    defer release_io(move c)
+    let pipe = Pipe.open(c.incoming.queue, 0, .Readable) catch {
+        std.sys.IoError { kind, .. } => {
+            let _ = c.incoming.deliver(.Framing(FrameError { kind: .Io(kind) }), 0)
+            c.incoming.queue.close(false, .None)
+            return
+        },
+    }
+    c.read_from { mut buf, n =>
+        try {
+            if pipe.ready()? { .Ok(std.sys.Stdio.read_in_max(mut buf, n)?) } else { .Ok(0) }
+        } catch { std.sys.IoError { kind, .. } => .Err(kind) }
+    }
+    std.sys.Poll.close(mut pipe.poller) catch { std.sys.IoError { .. } => transport_failed(c, .Closed) }
+}
+
+priv fn writer_thread(move c: Connection) needs { std.sys.Stdio, std.sys.Poll } {
+    defer release_io(move c)
+    let pipe = Pipe.open(c.outgoing.queue, 1, .Writable) catch {
+        std.sys.IoError { kind, .. } => {
+            transport_failed(c, .Output(FrameError { kind: .Io(kind) }))
+            return
+        },
+    }
+    c.write_to({ bytes =>
+        try { pipe.write(bytes)?; .Ok(()) } catch { std.sys.IoError { kind, .. } => .Err(kind) }
+    }, { => .Ok(()) })
+    std.sys.Poll.close(mut pipe.poller) catch {
+        std.sys.IoError { kind, .. } => transport_failed(c, .Output(FrameError { kind: .Io(kind) })),
+    }
+}
+
+priv fn join_io(move io: IoThreads) -> Option<TransportFailure> {
+    std.sys.Thread.join(move io.reader)
+    std.sys.Thread.join(move io.writer)
+    let failure = io.connection.incoming.queue.state.with_mutex { state => state.failure }
+    release_io(move io.connection)
+    failure
+}
+
+pub fn IoThreads.join_after_exit(move io: IoThreads, _normal: NormalExit) fails { TransportFailure } {
+    io.connection.outgoing.close()
+    if join_io(move io) is .Some(error) { fail error }
+}
+
+/// Abort admission and interrupt stdio waits. Owned devices must return from
+/// their current calls before Blood can reclaim their thread handles.
+pub fn IoThreads.detach(move io: IoThreads) {
+    io.connection.detach()
+    let _ = join_io(move io)
+}
+
+pub trait Reader {
+    fn read(mut input: Self, mut into: std.bytes.Bytes, max_bytes: u64) -> Result<u64, std.sys.IoKind>
+    fn release(move input: Self)
+}
+
+pub trait Writer {
+    fn write_all(mut output: Self, bytes: [u8]) -> Result<(), std.sys.IoKind>
+    fn flush(mut output: Self) -> Result<(), std.sys.IoKind>
+    fn release(move output: Self)
+}
+
+/// The transport owns both devices and releases them even when startup fails.
+pub fn Connection.start<R: ?Discard + std.Portable + Reader, W: ?Discard + std.Portable + Writer>(
+    move reader: R, move writer: W, options: TransportOptions,
+) -> (Connection, IoThreads) needs { std.sys.Threads } fails { TransportFailure } {
+    launch(move reader, move writer, options, { move job =>
+        let (c, source) = move job
+        c.read_from { mut buf, n => source.read(mut buf, n) }
+        Reader.release(move source)
+        release_io(move c)
+    }, { move job =>
+        let (c, sink) = move job
+        write_ops(c, { op => match op { .Bytes(bytes) => sink.write_all(bytes), .Flush => sink.flush() } })
+        Writer.release(move sink)
+        release_io(move c)
+    }, { move r => Reader.release(move r) }, { move w => Writer.release(move w) })?
+}
+
+pub fn Connection.stdio(options: TransportOptions) -> (Connection, IoThreads)
+    needs { std.sys.Threads, std.sys.Stdio, std.sys.Poll } fails { TransportFailure } {
+    launch((), (), options, { move job => reader_thread(move job.0) },
+        { move job => writer_thread(move job.0) }, { move _ => () }, { move _ => () })?
+}
+
+priv fn launch<R: ?Discard + std.Portable, W: ?Discard + std.Portable>(
+    move input: R, move output: W, options: TransportOptions,
+    read: (move (Connection, R)) -> (), write: (move (Connection, W)) -> (),
+    release_input: (move R) -> (), release_output: (move W) -> (),
+) -> (Connection, IoThreads) needs { std.sys.Threads } fails { TransportFailure } {
+    let c = Connection.new(options) catch {
+        error => {
+            release_input(move input)
+            release_output(move output)
+            fail error
+        },
+    }
+    let writer = match std.sys.Thread.spawn((c.share_io(), output), std.sys.Thread.Options { name: .Some("latech-lsp-writer") }, write) {
+        .Ok(handle) => handle,
+        .Err(err) => {
+            let (copy, device) = move err.arg
+            release_io(move copy)
+            release_output(move device)
+            release_input(move input)
+            Connection.release(move c)
+            fail .ThreadStart(err.error.kind)
+        },
+    }
+    let reader = match std.sys.Thread.spawn((c.share_io(), input), std.sys.Thread.Options { name: .Some("latech-lsp-reader") }, read) {
+        .Ok(handle) => handle,
+        .Err(err) => {
+            c.detach()
+            std.sys.Thread.join(move writer)
+            let (copy, device) = move err.arg
+            release_io(move copy)
+            release_input(move device)
+            Connection.release(move c)
+            fail .ThreadStart(err.error.kind)
+        },
+    }
+    let threads = IoThreads { reader, writer, connection: c.share_io() }
+    (c, threads)
+}
