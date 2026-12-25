@@ -486,3 +486,69 @@ priv fn project_request(p: Project, docs: Documents, uri: str, doc: Document, re
     } else { .Null }
     latech.lsp.wire.Response.new_ok(req.id.clone(), move result)
 }
+
+priv fn literal_article_candidate(doc: Document) -> bool {
+    if doc.bibliography || !doc.text.contains("\\documentclass") { return false }
+    let tree = doc.syntax
+    let definitions: Set<u64> = []
+    let shadowed = doc.text.len()
+    for symbol in tree.symbols {
+        if symbol.kind != .MacroDefinition { continue }
+        let _ = definitions.insert(symbol.span.start)
+        if symbol.scope == tree.root && symbol.name is "\\documentclass" | "\\begin" | "\\end" {
+            shadowed = std.num.min(shadowed, symbol.span.start)
+        }
+    }
+    let seen = false
+    let conditional: u64 = 0
+    let consumed: u64 = 0
+    let end = doc.text.len()
+    for index in tree.children(tree.root) {
+        let node = tree.nodes[index]
+        let span = node.span()
+        if span.start < consumed || span.start >= end { continue }
+        if tree.environment(node) is .Some(name) && name == "document" {
+            return seen && conditional == 0 && shadowed >= span.start
+        }
+        if node.kind() != .Command || definitions.contains(span.start) { continue }
+        let name = doc.text[span.start..span.end]
+        let next = node.end_token.to_u64()
+        if name is "\\def" | "\\gdef" | "\\edef" | "\\xdef" {
+            while next < tree.tokens.len() && tree.tokens[next].kind != .OpenBrace { next += 1 }
+            consumed = if next < tree.tokens.len() { tree.tokens[next].span.start } else { doc.text.len() }
+            continue
+        }
+        let operands: u64 = match name {
+            "\\string" | "\\meaning" | "\\show" | "\\noexpand" | "\\newif" | "\\futurelet" | "\\chardef" |
+            "\\mathchardef" | "\\countdef" | "\\dimendef" | "\\skipdef" | "\\muskipdef" | "\\toksdef" | "\\newbox" => 1,
+            "\\let" => 2,
+            _ => 0,
+        }
+        if operands != 0 {
+            for operand in 0..operands {
+                let allow_equal = operand == 1
+                loop {
+                    while next < tree.tokens.len() && tree.tokens[next].kind is .Whitespace | .Comment { next += 1 }
+                    if next >= tree.tokens.len() { return false }
+                    let token = tree.tokens[next].span
+                    next += 1
+                    let raw = doc.text[token.start..token.end]
+                    if name == "\\let" && operand == 0 && raw is "\\documentclass" | "\\begin" | "\\end" { return false }
+                    if allow_equal && raw == "=" { allow_equal = false; continue }
+                    consumed = token.end
+                    break
+                }
+            }
+        } else if name.starts_with("\\if") { conditional += 1 }
+        else if name == "\\fi" { conditional = conditional.saturating_sub(1) }
+        else if name == "\\endinput" && conditional == 0 { end = latech.core.lexer.comment_end(doc.text, span.end) }
+        else if name == "\\end" && conditional == 0 { return false }
+        else if name == "\\documentclass" && conditional == 0 {
+            let .Some((class, argument)) = latech.core.syntax.label_argument(doc.text, span.end) else { continue }
+            if class.trim().is_empty() || class.contains("$") || class.contains("#") { continue }
+            consumed = argument.end + 1
+            seen = true
+        }
+    }
+    false
+}

@@ -172,16 +172,17 @@ priv struct SourceContext {
 }
 
 priv struct SourceSnapshot {
-    priv profile: SourceProfile
+    priv profile: Option<SourceProfile>
+    priv path: str
     priv text: str
     priv overlays: Vec<(str, str)> = []
 }
 
-priv fn source_snapshot(docs: Documents, profile: SourceProfile) -> Option<SourceSnapshot> {
-    let doc = docs.get(profile.root_uri)?
-    let result = SourceSnapshot { profile: profile.clone(), text: doc.text.clone() }
+priv fn source_snapshot(docs: Documents, root: str, move profile: Option<SourceProfile>) -> Option<SourceSnapshot> {
+    let doc = docs.get(root)?
+    let result = SourceSnapshot { profile, path: file_uri_path(root) ?? root.clone(), text: doc.text.clone() }
     for uri in docs.uris() {
-        if uri == profile.root_uri { continue }
+        if uri == root { continue }
         let path = file_uri_path(uri) ?? continue
         let .Some(other) = docs.get(uri) else { continue }
         result.overlays.push((path, other.text.clone()))
@@ -191,7 +192,7 @@ priv fn source_snapshot(docs: Documents, profile: SourceProfile) -> Option<Sourc
 
 priv fn source_files(snapshot: SourceSnapshot) -> latech.host.LocalFiles
     needs { std.sys.Fs } fails { latech.core.project.InputError } {
-    let profile = snapshot.profile
+    let .Some(profile) = snapshot.profile else { fail latech.core.project.InputError { message: "source profile is absent" } }
     let dir = std.path.parent(profile.root) ?? fail latech.core.project.InputError { message: "source diagnostic root has no parent" }
     let files = latech.host.LocalFiles.new(dir)
     for path in profile.roots {
@@ -227,12 +228,16 @@ priv fn source_files(snapshot: SourceSnapshot) -> latech.host.LocalFiles
 
 priv fn run_source(context: SourceContext, snapshot: SourceSnapshot, mut files: latech.host.LocalFiles)
     -> latech.pdf.SourceExecution needs { std.sys.Fs, std.tasks.Tasks } fails { latech.core.project.ProjectError } {
+    let .Some(profile) = snapshot.profile else {
+        let map = latech.core.source.SourceMap.new()
+        fail latech.core.project.ProjectError { error: map.error(map.main_origin(), "source profile is absent"), source_map: Box.new(move map) }
+    }
     let outcome: Result<latech.pdf.SourceExecution, latech.core.project.ProjectError> = files.with_provider { mut provider =>
         let client = provider
-        let engine = context.format.start_job_with_provider(snapshot.text, snapshot.profile.root, move client) catch {
+        let engine = context.format.start_job_with_provider(snapshot.text, profile.root, move client) catch {
             failure => return .Err(latech.core.project.ProjectError { error: failure, source_map: Box.new(context.format.source_map().to_owned()) }),
         }
-        engine.set_execution_token_budget(snapshot.profile.tokens) catch {
+        engine.set_execution_token_budget(profile.tokens) catch {
             failure => return .Err(latech.core.project.ProjectError { error: failure, source_map: Box.new(engine.take_source_map()) }),
         }
         try latech.pdf.execute_source(mut engine)

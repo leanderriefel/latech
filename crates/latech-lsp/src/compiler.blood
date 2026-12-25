@@ -64,9 +64,11 @@ priv fn schedule_compile(mut state: CompileState, move job: CompileJob) -> bool 
 
 priv fn schedule_diagnostics(compiler: Compiler, docs: Documents, settings: SourceSettings, move raw: PublishDiagnosticsParams)
     needs { std.sys.Clock } {
-    let .Some(profile) = settings.profile else { return }
-    if profile.root_uri != raw.uri.as_str() { return }
-    let .Some(snapshot) = source_snapshot(docs, profile) else { return }
+    let key = raw.uri.as_str().to_owned()
+    let .Some(doc) = docs.get(key) else { return }
+    let selected: Option<SourceProfile> = if settings.profile is .Some(profile) && profile.root_uri == key { .Some(profile.clone()) }
+        else if literal_article_candidate(doc) { .None } else { return }
+    let .Some(snapshot) = source_snapshot(docs, key, move selected) else { return }
     let deadline = std.sys.Clock.now().saturating_add(150_000_000)
     let job = CompileJob { generation: 0, snapshot, raw, deadline, bytes: docs.bytes }
     let _ = compiler.state.with { mut queue => schedule_compile(mut queue, move job) }
@@ -162,9 +164,10 @@ priv fn publish_report(out: latech.lsp.wire.Outbound, compiler: Compiler, move j
     let version = job.raw.version ?? return
     job.raw.diagnostics.append_move(move report.diagnostics)
     let published = publish_current(out, compiler, uri, job.generation, "textDocument/publishDiagnostics", job.raw.to_json())
+    let .Some(profile) = job.snapshot.profile else { return }
     let complete = object([
         ("uri", .String(uri.clone())), ("version", latech.json.Value.from_i64(version.to_i64())), ("generation", number(job.generation)),
-        ("profileRevision", number(job.snapshot.profile.revision)), ("formatIdentity", report.identity),
+        ("profileRevision", number(profile.revision)), ("formatIdentity", report.identity),
         ("inputMode", report.mode), ("succeeded", .Bool(report.succeeded)), ("diagnosticsPublished", .Bool(published)),
         ("compilerDiagnosticCount", number(count)), ("pages", number(report.pages)),
         ("omittedDiagnostics", number(report.omitted)), ("logMessageCount", number(report.logs)),
@@ -174,6 +177,7 @@ priv fn publish_report(out: latech.lsp.wire.Outbound, compiler: Compiler, move j
 
 priv fn run_compiler(compiler: Compiler, out: latech.lsp.wire.Outbound) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let cached: Option<SourceContext> = .None
+    let font: Option<latech.core.font.Font> = .None
     loop {
         let now = std.sys.Clock.now()
         let next = compiler.state.with { mut state => next_job(mut state, now) }
@@ -182,7 +186,19 @@ priv fn run_compiler(compiler: Compiler, out: latech.lsp.wire.Outbound) needs { 
             .Idle => { if (try compiler.wake.recv()).is_err() { return } },
             .Delay(ns) => { if compiler.wake.recv_timeout(ns) is .Err(.Closed) { return } },
             .Ready(job) => {
-                let profile = job.snapshot.profile
+                let .Some(profile) = job.snapshot.profile else {
+                    if font.is_none() {
+                        let loaded = latech.core.font.Font.bundled() catch {
+                            e => { publish_report(out, compiler, move job, configuration_error(e.message)); continue },
+                        }
+                        font = .Some(move loaded)
+                    }
+                    if font is .Some(face) {
+                        let issues = diagnose_article(job, face)
+                        if !issues.is_empty() { publish_report(out, compiler, move job, SourceReport { diagnostics: issues }) }
+                    }
+                    continue
+                }
                 if !(cached is .Some(context) && context.revision == profile.revision) {
                     cached = .None
                     let loaded = load_context(profile) catch {
@@ -199,4 +215,43 @@ priv fn run_compiler(compiler: Compiler, out: latech.lsp.wire.Outbound) needs { 
             },
         }
     }
+}
+
+priv fn compile_article(snapshot: SourceSnapshot, font: latech.core.font.Font) -> latech.core.article.Document
+    needs { std.sys.Fs, std.tasks.Tasks } fails { latech.core.project.ProjectError, latech.core.project.InputError } {
+    let dir = std.path.parent(snapshot.path) ?? "."
+    let files = latech.host.LocalFiles.new(dir)
+    for (path, text) in snapshot.overlays {
+        let parent = std.path.parent(path) ?? continue
+        if !((try std.sys.Fs.stat(parent)).ok() is .Some(meta) && meta.kind == .Dir) { continue }
+        files.overlay(path, text)?
+    }
+    let result: Result<latech.core.article.Document, latech.core.project.ProjectError> = files.with_provider { mut provider =>
+        let client = provider
+        try latech.core.article.compile_with_provider(snapshot.text, snapshot.path, font, move client)
+    }
+    result?
+}
+
+priv fn article_report(root: Uri, map: latech.core.source.SourceMap, failure: Option<latech.core.source.CompileError>) -> Vec<Diagnostic> {
+    let result: Vec<Diagnostic> = []
+    for warning in map.warnings {
+        let (_, item) = source_diagnostic(root, map, warning, true, true)
+        item.source = .Some("latech compiler")
+        result.push(move item)
+    }
+    if failure is .Some(error) {
+        let (_, item) = source_diagnostic(root, map, error, false, true)
+        item.source = .Some("latech compiler")
+        result.push(move item)
+    }
+    result
+}
+
+priv fn diagnose_article(job: CompileJob, font: latech.core.font.Font) -> Vec<Diagnostic> needs { std.sys.Fs, std.tasks.Tasks } {
+    let result = compile_article(job.snapshot, font) catch {
+        latech.core.project.ProjectError { error, source_map } => return article_report(job.raw.uri, source_map.view(), .Some(error)),
+        latech.core.project.InputError { message } => return configuration_error(message).diagnostics.clone(),
+    }
+    article_report(job.raw.uri, result.source_map, .None)
 }

@@ -28,13 +28,13 @@ test "source profile execution uses unsaved includes and anchors errors to the r
         let part = "file:///paper/part.tex"
         std.sys.write_text("/paper/part.tex", r"\notdefined")?
         let _ = docs.open(open_item(part, r"\shipout\vbox{\hrule width12pt height2pt}")?)?
-        let snapshot = source_snapshot(docs, profile) ?? fail NotFound {}
+        let snapshot = source_snapshot(docs, profile.root_uri, .Some(profile.clone())) ?? fail NotFound {}
         let files = source_files(snapshot)?
         let execution = run_source(ctx, snapshot, mut files)?
         assert execution.pages.pages().len() == 1
         assert execution.pages.render(profile.paper)?.len() > 100
         docs.close(part)
-        let changed = source_snapshot(docs, profile) ?? fail NotFound {}
+        let changed = source_snapshot(docs, profile.root_uri, .Some(profile.clone())) ?? fail NotFound {}
         let disk = source_files(changed)?
         let .Err(failure) = try run_source(ctx, changed, mut disk) else { fail NotFound {} }
         let (root, item) = source_diagnostic(Uri.parse(profile.root_uri)?, failure.source_map.view(), failure.error, false, true)
@@ -47,7 +47,7 @@ priv fn test_compile_job(uri: str, text: str, deadline: u64) -> CompileJob fails
     let source = object([("rootUri", .String(uri.clone())), ("format", .String("/base.fmt"))])
     let profile = SourceProfile.decode(source, 1)?
     let raw = PublishDiagnosticsParams { uri: Uri.parse(uri)?, version: .Some(1), diagnostics: [] }
-    CompileJob { raw, snapshot: SourceSnapshot { profile, text: text.clone() }, bytes: text.len(), deadline, generation: 0 }
+    CompileJob { raw, snapshot: SourceSnapshot { path: profile.root.clone(), profile: .Some(profile), text: text.clone() }, bytes: text.len(), deadline, generation: 0 }
 }
 
 test "automatic compiler admits the latest snapshot per URI and releases byte reservations on rejection" {
@@ -68,4 +68,34 @@ test "automatic compiler admits the latest snapshot per URI and releases byte re
     too_large.bytes = MAX_OPEN_BYTES + 1
     assert !schedule_compile(mut queue, move too_large)
     assert queue.bytes == 0 && queue.latest.lookup(a).is_none() && queue.pending.is_empty()
+}
+
+test "automatic article analysis requires a literal unconditional document start" {
+    let source = r"\documentclass[10pt]{article}\begin{document}x\end{document}"
+    assert literal_article_candidate(Document.new(source.clone(), 1))
+    for prefix in [r"\iffalse ", r"\end ", r"\def\begin#1{}", r"\let\documentclass\relax ", r"\string ", "% "] {
+        assert !literal_article_candidate(Document.new("$prefix$source", 1))
+    }
+    assert !literal_article_candidate(Document.new(r"\documentclass{article}", 1))
+}
+
+test "article analysis diagnoses an included file and respects open overlay precedence" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/ws")?
+        std.sys.write_text("/ws/part.tex", r"\notdefined")?
+        let root = "file:///ws/main.tex"
+        let part = "file:///ws/part.tex"
+        let text = r"\documentclass{article}\begin{document}\input{part}\end{document}"
+        let docs = Documents {}
+        let _ = docs.open(open_item(root, text)?)?
+        let face = latech.core.font.Font.bundled()?
+        let job = test_compile_job(root, text, 0)?
+        job.snapshot = source_snapshot(docs, root, .None) ?? fail NotFound {}
+        let diagnostics = diagnose_article(job, face)
+        assert !diagnostics.is_empty()
+        assert diagnostics[diagnostics.len()-1].related_information is .Some(info) && info[0].location.uri.as_str() == part
+        let _ = docs.open(open_item(part, "Hello")?)?
+        job.snapshot = source_snapshot(docs, root, .None) ?? fail NotFound {}
+        assert diagnose_article(job, face).is_empty()
+    }
 }
