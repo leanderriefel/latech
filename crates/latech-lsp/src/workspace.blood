@@ -37,3 +37,105 @@ priv fn declaration_kind(doc: Document, symbol: latech.core.syntax.SymbolOccurre
         _ => .None,
     }
 }
+
+priv struct Folders {
+    priv known: Map<str, Option<str>> = []
+    priv overflow: bool = false
+}
+
+priv fn workspace_key(path: str) -> str {
+    let normalized = std.path.normalize(path)
+    if std.os.target() is .Windows { normalized.ascii_lower_str() } else { normalized }
+}
+
+priv fn Folders.update(mut folders: Folders, value: latech.json.Value, add: bool) {
+    let .Some(raw) = value.as_str() else { if add { folders.overflow = true }; return }
+    if raw.len() > 8192 { if add { folders.overflow = true }; return }
+    let path = (try file_uri_path(raw)).ok()
+    if path is .Some(p) && (p.split("/").contains("..") || p.split("\\").contains("..")) { path = .None }
+    let key = if path is .Some(p) { workspace_key(p) } else { raw.to_owned() }
+    if !add { let _ = folders.known.remove(key) }
+    else if folders.known.len() < 256 || folders.known.contains(key) { folders.known.insert(move key, move path) }
+    else { folders.overflow = true }
+}
+
+priv fn Folders.apply(mut folders: Folders, items: [latech.json.Value], add: bool) {
+    for f in items {
+        if f.get("uri") is .Some(uri) { folders.update(uri, add) }
+        else if add { folders.overflow = true }
+    }
+}
+
+priv fn initialize_folders(mut folders: Folders, params: latech.json.Value) {
+    if params.get("workspaceFolders") is .Some(value) && value.as_array() is .Some(items) { folders.apply(items.view_of(), true) }
+    else if params.get("rootUri") is .Some(uri) && !uri.is_null() { folders.update(uri, true) }
+}
+
+priv fn change_folders(mut folders: Folders, params: latech.json.Value) {
+    let .Some(event) = params.get("event") else { return }
+    if event.get("removed") is .Some(v) && v.as_array() is .Some(items) { folders.apply(items.view_of(), false) }
+    if event.get("added") is .Some(v) && v.as_array() is .Some(items) { folders.apply(items.view_of(), true) }
+}
+
+priv struct Declarations {
+    priv spans: Vec<(u64, latech.core.source.Span)> = []
+    priv incomplete: bool = false
+}
+
+priv fn declarations(doc: Document, citations: latech.core.syntax.CitationSyntax) -> Declarations {
+    let rows = Declarations {}
+    for symbol in doc.syntax.symbols {
+        let .Some(kind) = declaration_kind(doc, symbol) else { continue }
+        if rows.spans.len() == 8192 { rows.incomplete = true; break }
+        rows.spans.push((kind, symbol.span))
+    }
+    for item in citations.bibitems.view_of() {
+        if rows.spans.len() == 8192 { rows.incomplete = true; break }
+        rows.spans.push((20, item.key))
+    }
+    rows
+}
+
+priv struct WorkspaceFile {
+    priv uri: str
+    priv text: str
+    priv bibliography: bool
+    priv open: Option<Declarations> = .None
+}
+
+priv struct Search {
+    priv query: str
+    priv roots: Vec<str> = []
+    priv overlays: Vec<WorkspaceFile> = []
+    priv incomplete: bool = false
+}
+
+priv fn workspace_snapshot(folders: Folders, docs: Documents, project: Project, query: str) -> Search {
+    let search = Search { query: std.text.lower(query), incomplete: folders.overflow }
+    let paths = folders.known.keys_view().to_vec()
+    paths.sort()
+    for path in paths {
+        if search.roots.len() == 32 { search.incomplete = true; break }
+        if folders.known.get_view(path) is .Some(.Some(root)) { search.roots.push(root.clone()) }
+        else { search.incomplete = true }
+    }
+    let uris = docs.uris().to_vec()
+    uris.sort()
+    for uri in uris {
+        if uri.len() > 8192 { search.incomplete = true; continue }
+        let .Some(doc) = docs.get(uri) else { continue }
+        let file = WorkspaceFile { uri: uri.clone(), text: doc.text.clone(), bibliography: doc.bibliography }
+        if project.citations.get_view(uri) is .Some(citations) { file.open = .Some(declarations(doc, citations)) }
+        search.overlays.push(move file)
+    }
+    search
+}
+
+priv fn workspace_submit(worker: Worker, folders: Folders, docs: Documents, project: Project, req: latech.lsp.wire.Request)
+    -> Option<latech.lsp.wire.Response> {
+    let invalid = "Expected a query up to 4096 bytes"
+    let query = string(req.params, "query") ?? return .Some(error_response(req.id, .InvalidParams, invalid))
+    if query.len() > 4096 { return .Some(error_response(req.id, .InvalidParams, invalid)) }
+    let search = workspace_snapshot(folders, docs, project, query.to_owned())
+    enqueue(worker, req.id, "", 0, docs.bytes, .Search(search), 3)
+}

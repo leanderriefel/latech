@@ -1,0 +1,54 @@
+namespace latech.lsp
+
+test "workspace overlays, database keys and nested declarations use deterministic Unicode ordering" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ws/parts")?
+        std.sys.Fs.make_dir_all("/ws/target")?
+        std.sys.write_text("/ws/over.tex", "\\section{Disk}")?
+        std.sys.write_text("/ws/target/generated.tex", "\\section{Generated}")?
+        std.sys.write_text("/ws/parts/paper.ltx", "😀\\section{Éclair}\\label{b}")?
+        std.sys.write_text("/ws/works.BIB", "@book{Alpha,}")?
+        let docs = Documents {}
+        let uri = "file:///ws/over.tex"
+        let _ = docs.open(open_item(uri, "\\section{Open}")?)?
+        let folders = Folders {}
+        initialize_folders(mut folders, json_input(r#"{"rootUri":"file:///ws"}"#))
+        let index = WorkspaceIndex {}
+        let search = workspace_snapshot(folders, docs, Project.refresh(docs), "")
+        let (items, warning) = search_workspace(mut index, move search, { => false })?
+        assert warning.is_none()
+        let rows = items.as_array() ?? fail NotFound {}
+        assert rows.len() == 4
+        assert string(rows[0], "name") is .Some(name) && name == "Alpha"
+        assert string(rows[1], "name") is .Some(name) && name == "b"
+        assert string(rows[2], "name") is .Some(name) && name == "Open"
+        assert string(rows[3], "name") is .Some(name) && name == "Éclair"
+        let filtered = workspace_snapshot(folders, docs, Project.refresh(docs), "éCL")
+        let (hits, _) = search_workspace(mut index, move filtered, { => false })?
+        assert hits.as_array() is .Some(m) && m.len() == 1
+        docs.close(uri)
+        let disk = workspace_snapshot(folders, docs, Project.refresh(docs), "disk")
+        let (restored, _) = search_workspace(mut index, move disk, { => false })?
+        assert restored.as_array() is .Some(m) && m.len() == 1
+        change_folders(mut folders, json_input(r#"{"event":{"removed":[{"uri":"file:///ws"}],"added":[]}}"#))
+        let none = workspace_snapshot(folders, docs, Project.refresh(docs), "")
+        let (empty, _) = search_workspace(mut index, move none, { => false })?
+        assert empty.as_array() is .Some(m) && m.is_empty()
+    }
+}
+
+test "workspace rejects excessive nesting and caps sorted results with a warning" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ws")?
+        let text = ""
+        for i in 0..300 { text.push("\\label{x$i}\n") }
+        std.sys.write_text("/ws/book.tex", text)?
+        let index = WorkspaceIndex {}
+        let (hits, warning) = search_workspace(mut index, Search { roots: ["/ws"], query: "" }, { => false })?
+        assert hits.as_array() is .Some(m) && m.len() == 256
+        assert warning is .Some(w) && w.contains("first 256")
+        let large = "{".repeat(8192)
+        assert !within_limits(large, { => false })
+        assert (try search_workspace(mut index, Search { roots: ["/ws"], query: "" }, { => true })) is .Err(.Cancelled)
+    }
+}
