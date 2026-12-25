@@ -267,7 +267,7 @@ priv fn math_node(mut tree: SyntaxTree, mut stack: Vec<Frame>, scan: Scan, i: u6
     end
 }
 
-priv fn environment_node(mut tree: SyntaxTree, mut stack: Vec<Frame>, scan: Scan, i: u64, name_span: latech.core.source.Span, end: u64, begin: bool) -> (u64, bool) {
+priv fn environment_node(mut tree: SyntaxTree, mut stack: Vec<Frame>, scan: Scan, i: u64, name_span: latech.core.source.Span, end: u64, begin: bool) -> (u64, bool, u32) {
     let name = text(scan.source, name_span).to_owned()
     let command = scan.tokens[i].span
     let after = token_after(scan, end)
@@ -277,7 +277,7 @@ priv fn environment_node(mut tree: SyntaxTree, mut stack: Vec<Frame>, scan: Scan
         let id = tree.names.intern(name)
         let container = open_frame(mut tree, mut stack, scan, i, .Environment(id), ENVIRONMENT_LABEL | id, after)
         marker(mut tree, scan, container, i, after)
-        return (after, false)
+        return (after, false, parent.to_u32())
     }
     let target = top
     let group = false
@@ -290,11 +290,16 @@ priv fn environment_node(mut tree: SyntaxTree, mut stack: Vec<Frame>, scan: Scan
         target -= 1
     }
     let live = false
+    let scope = parent.to_u32()
     if target > 0 {
         if stack[top].kind == .Group && only_groups && mate(scan, stack[top].first).is_some() {
             marker(mut tree, scan, parent, i, after)
         } else {
             let frame = close_through(mut tree, mut stack, target, command.start, i)
+            // Group recovery can change the parent of the closing marker.
+            scope = if is_verbatim(name) || scan.custom.contains(name) {
+                tree.nodes[frame.node].parent
+            } else { frame.node.to_u32() }
             marker(mut tree, scan, frame.node, i, after)
             finish(mut tree, frame.node, end, after)
             live = true
@@ -313,7 +318,7 @@ priv fn environment_node(mut tree: SyntaxTree, mut stack: Vec<Frame>, scan: Scan
             live = true
         }
     }
-    (after, live && stack.len() == 1 && name == "document")
+    (after, live && stack.len() == 1 && name == "document", scope)
 }
 
 priv fn optional(scan: Scan, i: u64) -> Option<bool> {
@@ -362,13 +367,8 @@ priv fn build_nodes(mut tree: SyntaxTree, mut scan: Scan) {
                 let environment = text(scan.source, arg.0)
                 let begin = name == "\\begin"
                 if !environment.is_empty() && !environment.contains("#") {
-                    // A verbatim region is scanned as one unit in its enclosing
-                    // scope. Both markers still belong to the environment node.
-                    if !begin && (is_verbatim(environment) || scan.custom.contains(environment)) &&
-                        tree.environment(tree.nodes[parent]) is .Some(open) && open == environment {
-                        scan.scopes[i] = tree.nodes[parent].parent
-                    }
                     let closed = environment_node(mut tree, mut stack, scan, i, arg.0, arg.1, begin)
+                    scan.scopes[i] = closed.2
                     i = closed.0
                     stopped = closed.1
                     continue

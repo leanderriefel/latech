@@ -246,6 +246,13 @@ priv fn previous(scan: Scan, start: u64) -> Option<u64> {
     .None
 }
 
+priv fn read_unexpanded(scan: Scan, start: u64) -> bool {
+    let first = previous(scan, start) ?? return false
+    if scan.flags[first] & READ == 0 && reads_token(spelling(scan, first)) { return true }
+    let second = previous(scan, first) ?? return false
+    scan.flags[second] & READ == 0 && spelling(scan, second) == "\\ifx"
+}
+
 priv fn token_after(scan: Scan, offset: u64) -> u64 {
     let lo: u64 = 0
     let hi = scan.tokens.len()
@@ -269,8 +276,11 @@ priv fn pair_delimiters(mut scan: Scan) {
         let token = scan.tokens[i]
         if scan.flags[i] & VERBATIM != 0 { continue }
         if token.kind == .Command && spelling(scan, i) == "\\let" && i >= skip {
-            let expanded = previous(scan, i) is .Some(prev) && spelling(scan, prev) == "\\expandafter"
-            if alias(scan.source, token.span.end, expanded, !braces.is_empty()) is .Some(binding) {
+            let prefix = previous(scan, i) ?? i
+            let expanded = scan.flags[prefix] & READ == 0 && spelling(scan, prefix) == "\\expandafter"
+            let unexpanded = read_unexpanded(scan, if expanded { prefix } else { i })
+            if alias(scan.source, token.span.end, expanded, !braces.is_empty()) is .Some(binding) &&
+                (!unexpanded || scan.source.byte(binding.first.start) != '\\') {
                 scan.aliases.insert(i, binding)
                 skip = token_after(scan, binding.value.end)
                 for j in i + 1..skip { scan.flags[j] |= READ }

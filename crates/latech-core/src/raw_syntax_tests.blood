@@ -459,3 +459,29 @@ test "verbatim end marker symbols use the enclosing scope while nodes stay in th
         assert child is .Some(id) && tree.environment(tree.nodes[id]) is .Some(name) && name == "verbatim"
     }
 }
+
+test "recovered environment ends keep their matching scope across incomplete groups" {
+    let source = "\\documentclass{article}\n\\begin{document}\nAn unmatched {group.\n\\end{document}\n"
+    let tree = parse(source)
+    let end = source.find(r"\end")?
+    assert tree.symbols[1].kind == .EnvironmentReference && tree.symbols[1].scope == 7
+    let closing_symbols: u64 = 0
+    for symbol in tree.symbols {
+        if symbol.span.start >= end {
+            assert tree.nodes[symbol.scope].kind() == .Environment && symbol.scope == 7
+            closing_symbols += 1
+        }
+    }
+    assert closing_symbols == 2 && tree.diagnostics.len() == 1 && tree.diagnostics[0].code == "L0002"
+}
+
+test "read prefixes suppress let bindings even after an intervening comment" {
+    for prefix in [r"\expandafter\show\noexpand\show", r"\ifx\foo", r"\show", r"\meaning", r"\string", r"\noexpand"] {
+        let source = "$prefix% trivia\n\\let\\letterA=A\\expandafter\\show\\noexpand\\letterA"
+        let tree = parse(source)
+        for symbol in tree.symbols { assert symbol.kind != .MacroDefinition && symbol.target.is_none() }
+    }
+    let tree = parse(r"\let\copy=\show \let\letterA=A\letterA")
+    assert tree.symbols[0].kind == .MacroDefinition && tree.symbols[1].kind == .MacroDefinition
+    assert tree.symbols[tree.symbols.len() - 1].target == .Some(1)
+}
