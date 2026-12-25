@@ -60,6 +60,9 @@ test "Biber detects staged controls within 4096 bytes and reads private previous
         files.overlay(control, std.text.concat(" ".repeat(4096 - marker.len()), marker))?
         assert biber_requested(control, files)
         files.overlay(control, BCF)?
+        let alias = tmp.join("alias.bcf")?
+        std.sys.Fs.symlink(control, alias)?
+        assert biber_requested(alias, files)
         let lookup = latech.host.bibtex.BibliographyLookup.new([], [])?
         let generated = latech.core.source.GeneratedFile { path: db.clone(), text: DATABASE, origin: latech.core.source.SourceMap.new().main_origin() }
         let normal = files.for_pass([generated.clone()])?

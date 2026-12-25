@@ -63,3 +63,55 @@ test "host provider passes disk and overlay inputs to core lint" {
         assert diagnostics.is_empty()
     }
 }
+
+test "repeated probes count across the checkpoint and overflow discards only the journal" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files = LocalFiles.new(".")
+        let valid = files.with_provider { mut provider =>
+            let inputs = provider.record()
+            for _ in 0..8_192 { let _ = inputs.job_clock() }
+            if inputs.journal.checkpoint().is_none() { return false }
+            for _ in 0..8_192 { let _ = inputs.job_clock() }
+            if !inputs.journal.is_active() { return false }
+            let _ = inputs.job_clock()
+            inputs.journal.remaining().is_none() && inputs.same_output_identity("same", "same")
+        }
+        assert valid
+    }
+}
+
+test "replay fails when a local shadow has identical bytes or a previously missing output appears" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-replay")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let main = tmp.join("main.tex")?
+        let local = tmp.join("item")?
+        let lower = tmp.join("lower")?
+        let output = tmp.join("main.aux")?
+        std.sys.Fs.make_dir_all(lower)?
+        std.sys.write_text(tmp.join("lower/item.tex")?, "same")?
+        let files = LocalFiles.new(tmp.path())
+        files.add_root(lower)
+        let saved: Option<latech.core.input_journal.PrefixInputs> = files.with_provider { mut provider =>
+            let inputs = provider.record()
+            if !((try inputs.load(main, "item")).ok() is .Some(source) && source.text == "same") { return .None }
+            for _ in 0..2 {
+                if !((try inputs.try_load_source(main, "main.aux")).ok() is .Some(.None)) { return .None }
+            }
+            inputs.journal.finish()
+        }
+        let .Some(prefix) = saved else {
+            assert false
+            return
+        }
+        let fresh = files.for_pass([])?
+        assert fresh.matches_prefix(prefix)
+        std.sys.write_text(local, "same")?
+        let shadowed = files.for_pass([])?
+        assert !shadowed.matches_prefix(prefix) && shadowed.cache.is_empty()
+        std.sys.Fs.remove(local)?
+        let generated = latech.core.source.GeneratedFile { path: output, text: "", origin: latech.core.source.SourceMap.new().main_origin() }
+        let staged = files.for_pass([generated])?
+        assert !staged.matches_prefix(prefix) && staged.cache.is_empty()
+    }
+}

@@ -15,8 +15,12 @@ priv fn missing(kind: std.sys.IoKind, path: str) -> bool {
     false
 }
 
+priv fn same_identity_in(flavor: std.path.PathFlavor, left: str, right: str) -> bool {
+    if flavor is .Windows { left.eq_ignore_ascii_case(right) } else { left == right }
+}
+
 priv fn same_identity(left: str, right: str) -> bool {
-    if std.os.target() is .Windows { left.eq_ignore_ascii_case(right) } else { left == right }
+    same_identity_in(std.path.host_flavor(), left, right)
 }
 
 priv fn under(path: str, root: str) -> bool {
@@ -28,8 +32,8 @@ priv fn directory(path: str) -> str {
     if dir.is_empty() { "." } else { dir }
 }
 
-priv fn lookup_path(base: str, name: str) -> str {
-    if std.os.target() is .Windows {
+priv fn lookup_path_in(flavor: std.path.PathFlavor, base: str, name: str) -> str {
+    if flavor is .Windows {
         if base.starts_with("\\\\?\\UNC\\") {
             return std.path.join_in(.Windows, std.text.concat("\\\\", base[8..]), name)
         }
@@ -37,7 +41,11 @@ priv fn lookup_path(base: str, name: str) -> str {
             return std.path.join_in(.Windows, base[4..].clone(), name)
         }
     }
-    std.path.join_in(std.path.host_flavor(), base, name)
+    std.path.join_in(flavor, base, name)
+}
+
+priv fn lookup_path(base: str, name: str) -> str {
+    lookup_path_in(std.path.host_flavor(), base, name)
 }
 
 priv fn null_device_for(name: str, windows: bool) -> bool {
@@ -250,7 +258,11 @@ priv fn resolve_input(mut files: LocalFiles, candidate: str, local: bool) -> Opt
 
 priv fn text_at(mut files: LocalFiles, path: str, raw: bool) -> Option<latech.core.project.InputSnapshot>
     needs { std.sys.Fs } fails { latech.core.project.InputError } {
-    if files.lint_root is .Some(root) && !under(path, root) { fail input_error("lint input outside project root") }
+    if files.lint_root is .Some(root) && !under(path, root) {
+        // Fs.resolve also normalizes missing leaves. A missing candidate is still a miss.
+        if inspect(mut files.watch, path, false)?.is_none() { return .None }
+        fail input_error("lint input outside project root")
+    }
     if overlay_name(files, path) is .Some(key) {
         if files.overlays.get_view(key) is .Some(text) {
             if !raw && !text.is_utf8() { fail input_error("cannot read $path: stream did not contain valid UTF-8") }

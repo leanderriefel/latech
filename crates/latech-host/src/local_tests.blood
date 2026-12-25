@@ -110,6 +110,8 @@ test "lint containment and charged bytes, source and binary read limits" {
         std.sys.Fs.symlink(tmp.join("outside.tex")?, tmp.join("root/exit.tex")?)?
         let files = LocalFiles.for_lint(dir)
         assert (try files.load(main, "exit")).is_err()
+        assert files.try_load(main, "../not-there")?.is_none()
+        assert (try files.try_load(main, "../outside")).is_err()
         files.remaining = 4
         assert files.load(main, "part")?.text == "data"
         assert files.load(main, "part")?.text == "data" && files.remaining == 0
@@ -123,6 +125,14 @@ test "lint containment and charged bytes, source and binary read limits" {
         assert (try fresh.load_binary(main, "part.tex")).is_err()
         assert fresh.file_size(main, "part.tex")? is .Some(info) && info.byte_len == MAX_BINARY_INPUT_BYTES + 1
     }
+}
+
+test "Windows canonical bases preserve ordinary request rules and explicit verbatim names" {
+    assert same_identity_in(.Windows, "C:\\Dir\\Job.aux", "c:\\dir\\job.AUX")
+    assert !same_identity_in(.Posix, "/dir/Job.aux", "/dir/job.AUX")
+    assert lookup_path_in(.Windows, "\\\\?\\C:\\Dir", "part.tex") == "C:\\Dir\\part.tex"
+    assert lookup_path_in(.Windows, "\\\\?\\UNC\\server\\share", "part.tex") == "\\\\server\\share\\part.tex"
+    assert lookup_path_in(.Windows, "\\\\?\\C:\\Dir", "\\\\?\\Z:\\part.tex") == "\\\\?\\Z:\\part.tex"
 }
 
 test "null device probes preserve the host-specific identity" {

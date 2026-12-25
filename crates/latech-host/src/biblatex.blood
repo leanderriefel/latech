@@ -7,8 +7,11 @@ pub struct FileJob {
     pub texmf_trees: Vec<str> = []
 }
 
-pub fn biber_requested(control: str, overlays: latech.host.LocalFiles) -> bool {
-    let .Some(path) = overlays.overlay_path(control) else { return false }
+pub fn biber_requested(control: str, overlays: latech.host.LocalFiles) -> bool needs { std.sys.Fs } {
+    let path = overlays.overlay_path(control) ?? {
+        let resolved = std.path.resolve(control) ?? return false
+        overlays.overlay_path(resolved) ?? return false
+    }
     let .Some(text) = overlays.overlay_text(path) else { return false }
     let bytes = text.as_bytes()
     let end = std.num.min(bytes.len(), 4096)
