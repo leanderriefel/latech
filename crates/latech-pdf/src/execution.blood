@@ -1,0 +1,62 @@
+namespace latech.pdf
+
+pub const MAX_SOURCE_PASSES: u64 = 16
+
+pub struct SourcePasses {
+    priv previous: Vec<latech.core.source.GeneratedFile> = []
+    priv limit: u64
+}
+
+pub fn SourcePasses.new(limit: Option<u64>) -> SourcePasses fails { Error } {
+    let count = limit ?? 6
+    if count < 2 || count > MAX_SOURCE_PASSES {
+        fail Error { message: "pass count must be an integer from 2 through 16" }
+    }
+    SourcePasses { limit: count }
+}
+
+pub fn SourcePasses.effective(state: SourcePasses, files: [latech.core.source.GeneratedFile],
+    same_path: (str, str) -> bool) -> Vec<latech.core.source.GeneratedFile> {
+    let result = state.previous.clone()
+    for file in files {
+        let index = result.find_index { old => same_path(old.path, file.path) }
+        if index is .Some(i) {
+            result[i] = file.clone()
+        } else {
+            result.push(file.clone())
+        }
+    }
+    result
+}
+
+priv fn changed(files: [latech.core.source.GeneratedFile], others: [latech.core.source.GeneratedFile],
+    same_path: (str, str) -> bool) -> Option<u64> {
+    for i in 0..files.len() {
+        let found = for other in others {
+            if same_path(files[i].path, other.path) && files[i].text == other.text {
+                break true
+            }
+        } else { false }
+        if !found { return .Some(i) }
+    }
+    .None
+}
+
+pub fn SourcePasses.stable(state: SourcePasses, number: u64, files: [latech.core.source.GeneratedFile],
+    same_path: (str, str) -> bool) -> bool fails { Error } {
+    let path: view str = if changed(files, state.previous, same_path) is .Some(i) {
+        files[i].path
+    } else if files.len() != state.previous.len() && changed(state.previous, files, same_path) is .Some(j) {
+        state.previous[j].path
+    } else {
+        return true
+    }
+    if number >= state.limit {
+        fail Error { message: "auxiliary files did not stabilize after $number passes (changed $path)" }
+    }
+    false
+}
+
+pub fn SourcePasses.retain(mut state: SourcePasses, move files: Vec<latech.core.source.GeneratedFile>) {
+    state.previous = move files
+}

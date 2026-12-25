@@ -1,0 +1,67 @@
+namespace latech.pdf
+
+priv fn file(move path: str, move text: str, start: u64) -> latech.core.source.GeneratedFile {
+    let span = latech.core.source.Span { start, end: start + text.len() }
+    latech.core.source.GeneratedFile { path, text, origin: latech.core.source.Origin { span } }
+}
+
+priv fn same(a: str, b: str) -> bool { a == b }
+
+test "generated files persist and a rewrite refreshes only its own origin" {
+    let state = SourcePasses.new(.None)?
+    let first = state.effective([file("main.aux", "aux-one\n", 10), file("gen.fd", "generated-fd\n", 20)], same)
+    assert !state.stable(1, first, same)?
+    state.retain(move first)
+    let second = state.effective([file("main.aux", "aux-one\n", 30)], same)
+    assert second.len() == 2
+    assert second[0].origin.span == latech.core.source.Span { start: 30, end: 38 }
+    assert second[1].origin.span.start == 20
+    assert second[1].text == "generated-fd\n"
+    assert state.stable(2, second, same)?
+    state.retain(move second)
+    let empty: Vec<latech.core.source.GeneratedFile> = []
+    let third = state.effective(empty, same)
+    assert third.len() == 2 && state.stable(3, third, same)?
+}
+
+test "pass stability ignores order and origin but detects exact changes, new and missing files" {
+    let state = SourcePasses.new(.None)?
+    state.retain([file("a", "1\n", 10), file("b", "2", 20)])
+    assert state.stable(2, [file("b", "2", 2), file("a", "1\n", 3)], same)?
+    assert !state.stable(2, [file("b", "2", 2), file("a", "1\r\n", 3)], same)?
+    assert !state.stable(2, [file("a", "1\n", 2)], same)?
+    let more = state.effective([file("c", "", 0)], same)
+    assert more.len() == 3 && !state.stable(2, more, same)?
+}
+
+test "host controls path equality and last write wins" {
+    let state = SourcePasses.new(.None)?
+    state.retain([file("a", "final", 0)])
+    let writes = [file("a", "old", 3), file("./a", "final", 6)]
+    let result = state.effective(writes) { a, b => std.path.normalize(a) == std.path.normalize(b) }
+    assert result.len() == 1 && result[0].origin.span.start == 6 && result[0].path == "./a"
+    assert state.stable(2, result, { a, b => std.path.normalize(a) == std.path.normalize(b) })?
+}
+
+test "pass limits include two and sixteen and name the changed file at exhaustion" {
+    assert (try SourcePasses.new(.Some(1))) is .Err(_)
+    assert (try SourcePasses.new(.Some(17))) is .Err(_)
+    for limit in [2u64, 6, 16] {
+        let state = SourcePasses.new(if limit == 6 { .None } else { .Some(limit) })?
+        state.retain([file("main.aux", "one\n", 1)])
+        let next = state.effective([file("main.aux", "two\n", 20)], same)
+        assert !state.stable(limit - 1, next, same)?
+        let result = try state.stable(limit, next, same)
+        assert result is .Err(e) && e.message == "auxiliary files did not stabilize after $limit passes (changed main.aux)"
+    }
+}
+
+test "resource paths retain their lookup policy" {
+    let paths: Vec<PdfResource> = [.Indexed(.PdftexMap), .Indexed(.DvipsMap),
+        .LocalOrIndexed(.Encoding("8r.enc")), .Explicit("local/foo.pfb"), .Indexed(.DvipsHeader("tex.pro"))]
+    assert paths[0].filename() == "pdftex.map"
+    assert paths[1].filename() == "psfonts.map"
+    assert paths[2].filename() == "8r.enc"
+    assert paths[3].filename() == "local/foo.pfb"
+    assert paths[4].filename() == "tex.pro"
+}

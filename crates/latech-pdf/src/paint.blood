@@ -1,0 +1,36 @@
+namespace latech.pdf
+
+@derive(Eq)
+pub enum IndexedPdfResource {
+    PdftexMap
+    DvipsMap
+    VirtualFont(str)
+    FontMetric(str)
+    FontProgram(str)
+    BitmapFont(str)
+    Encoding(str)
+    DvipsHeader(str)
+}
+
+pub fn IndexedPdfResource.filename(resource: IndexedPdfResource) -> view str {
+    match resource {
+        .PdftexMap => "pdftex.map"
+        .DvipsMap => "psfonts.map"
+        .VirtualFont(name) | .FontMetric(name) | .FontProgram(name) |
+            .BitmapFont(name) | .Encoding(name) | .DvipsHeader(name) => name
+    }
+}
+
+@derive(Eq)
+pub enum PdfResource {
+    Explicit(str)
+    LocalOrIndexed(IndexedPdfResource)
+    Indexed(IndexedPdfResource)
+}
+
+pub fn PdfResource.filename(resource: PdfResource) -> str {
+    match resource {
+        .Explicit(path) => path.clone()
+        .LocalOrIndexed(item) | .Indexed(item) => item.filename().to_owned()
+    }
+}

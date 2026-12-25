@@ -1,1 +1,6 @@
 namespace latech.pdf
+
+@derive(Show)
+pub struct Error {
+    pub message: str
+}
