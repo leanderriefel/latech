@@ -156,6 +156,13 @@ priv fn prepare(mut draw: Draw, g: latech.core.font_outline.GlyphOutline, matrix
     count
 }
 
+priv fn finish_draw(mut bounds: [f32; 4], mut draws: Vec<Draw>, move draw: Draw) {
+    if draw.edges.is_empty() { return }
+    extend(mut bounds, draw.ink[0], draw.ink[1])
+    extend(mut bounds, draw.ink[2], draw.ink[3])
+    draws.push(draw)
+}
+
 priv fn draw_layout(value: latech.core.math.Expression, map: latech.core.source.SourceMap, at: latech.core.source.Origin, options: RasterMathOptions,
     font: latech.core.font.Font, work: u64) -> Canvas fails { latech.core.source.CompileError } {
     let pieces = value.pieces()
@@ -174,7 +181,8 @@ priv fn draw_layout(value: latech.core.math.Expression, map: latech.core.source.
     let i: u64 = 0
     while i < pieces.len() {
         let first = pieces[i]
-        let draw = Draw { origin: first.origin, color: paint(first.color, options.color) }
+        let color = paint(first.color, options.color)
+        let draw = Draw { origin: first.origin, color }
         loop {
             let item = pieces[i]
             let id = item.glyph_id
@@ -191,23 +199,29 @@ priv fn draw_layout(value: latech.core.math.Expression, map: latech.core.source.
             let xx = scale * item.x_scale
             let xy = if item.italic { xx * 0.2 } else { 0.0 }
             let transform: [f32; 6] = [xx, 0.0, xy, -scale * item.y_scale, item.x * px, (h - item.y) * px]
-            if item.bold {
-                edges += prepare(mut draw, g, transform, units * 0.0125, mut budget) catch {
-                    e => fail map.error(item.origin, "math glyph raster: ${e.message}")
+            let first_layer: u64 = if item.bold { 0 } else { 1 }
+            for layer in first_layer..2 {
+                let radius = if layer == 0 { units * 0.0125 } else { 0.0 }
+                edges += prepare(mut draw, g, transform, radius, mut budget) catch {
+                    e => {
+                        if e.message == "combined raster edge limit exceeded" {
+                            fail canvas_error(map, at, "prepared edge limit exceeded")
+                        }
+                        fail map.error(item.origin, "math glyph raster: ${e.message}")
+                    }
+                }
+                if edges > MAX_EDGES { fail canvas_error(map, at, "prepared edge limit exceeded") }
+                // A normal stroke is painted underneath the fill. Only assemblies
+                // combine all parts into a single coverage mask to avoid seams.
+                if layer == 0 && !first.assembled {
+                    finish_draw(mut bounds, mut draws, move draw)
+                    draw = Draw { origin: first.origin, color }
                 }
             }
-            edges += prepare(mut draw, g, transform, 0.0, mut budget) catch {
-                e => fail map.error(item.origin, "math glyph raster: ${e.message}")
-            }
-            if edges > MAX_EDGES { fail canvas_error(map, at, "prepared edge limit exceeded") }
             i += 1
             if !first.assembled || i == pieces.len() || !pieces[i].assembled || pieces[i].range != first.range { break }
         }
-        if !draw.edges.is_empty() {
-            extend(mut bounds, draw.ink[0], draw.ink[1])
-            extend(mut bounds, draw.ink[2], draw.ink[3])
-            draws.push(draw)
-        }
+        finish_draw(mut bounds, mut draws, move draw)
     }
     let rectangles: Vec<[f32; 4]> = []
     for r in rules {

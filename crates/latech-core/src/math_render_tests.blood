@@ -155,3 +155,20 @@ test "rule-built operators and diagonals retain their source when the font lacks
     assert body.sources[0].origin.span == latech.core.source.Span { start: 0, end: 6 }
     for piece in body.pieces { assert piece.origin.span == latech.core.source.Span { start: 6, end: 12 } }
 }
+
+test "continued fraction alignment preserves the reference box and denominator positions" {
+    let font = latech.core.font.Font.bundled()?
+    let cases: Vec<(str, f32)> = [("", 1.05), ("[c]", 1.05), ("[l]", 0.0), ("[r]", 2.1), ("\n[ l ]", 0.0)]
+    for item in cases {
+        let source = "\\cfrac${item.0}{1}{22222}"
+        let layout = lay_out_source(source, font, true, "SVG")?
+        let value = layout.0
+        assert (value.width() - 2.565).abs() < 0.00001
+        assert (value.height() - 1.020).abs() < 0.00001
+        assert (value.depth() - 0.522).abs() < 0.00001
+        let pieces = value.pieces()
+        assert pieces.len() == 6
+        assert (pieces[0].x - item.1).abs() < 0.00001
+        for i in 0..5 { assert (pieces[i + 1].x - (0.12 + 0.465 * i.to_f32())).abs() < 0.00001 }
+    }
+}

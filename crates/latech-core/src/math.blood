@@ -289,7 +289,10 @@ priv fn glyph(mut p: Parser, raw: u32, at: latech.core.source.Origin, class: Cla
     }
     let .Some(base) = p.font.glyph(c) else {
         let fallback = constructed(mut p, c, at, class)?
-        if fallback.is_some() { return fallback ?? MathBox {} }
+        match move fallback {
+            .Some(value) => return value
+            .None => {}
+        }
         let prefix = if variant == .Normal { "" } else { "${variant.name()} " }
         fail p.map.error(at, "font has no ${prefix}mathematical glyph ${codepoint(c)}")
     }

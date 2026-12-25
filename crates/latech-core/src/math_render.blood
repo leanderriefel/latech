@@ -31,10 +31,12 @@ pub fn lay_out_source(source: str, font: latech.core.font.Font, display: bool, o
     let height = ex ?? 0
     if height >= 0 && height < 1073741824 {
         let plain = latech.core.tex.plain_math.tokenize(source)
-        if plain.is_some() {
-            let item = plain ?? fail latech.core.source.CompileError { span: latech.core.source.Span { start: 0, end: 0 }, message: "invalid plain math input" }
-            let value = latech.core.math.lay_out(item.tokens.view_of(), item.source_map, font, latech.core.math.LayoutOptions { display })?
-            return (value, item.source_map)
+        match move plain {
+            .Some(item) => {
+                let value = latech.core.math.lay_out(item.tokens.view_of(), item.source_map, font, latech.core.math.LayoutOptions { display })?
+                return (value, item.source_map)
+            }
+            .None => {}
         }
     }
     let engine = latech.core.tex.TexEngine.new(source)

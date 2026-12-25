@@ -44,3 +44,14 @@ test "raster sampling and canvas bounds reject work before allocation" {
     let at = layout.0.first_origin() ?? fail NotFound {}
     assert (try draw_layout(layout.0, layout.1, at, RasterMathOptions {}, font, 0)) is .Err(work) && work.message.contains("work limit")
 }
+
+test "translucent bold draws the stroke before painting the glyph" {
+    let font = latech.core.font.Font.bundled()?
+    let options = RasterMathOptions { pixels_per_em: 128.0, color: [19, 51, 84, 128] }
+    for source in ["\\mathrm{H}", "\\mathbf{H}"] {
+        let image = render_math_raster_with_font(source, options, font)?
+        let peak: u8 = 0
+        for i in 0..image.rgba.len() / 4 { peak = std.num.max(peak, image.rgba[i * 4 + 3]) }
+        assert peak == (if source == "\\mathrm{H}" { 128 } else { 192 })
+    }
+}
