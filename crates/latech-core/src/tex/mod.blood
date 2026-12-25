@@ -1,0 +1,152 @@
+namespace latech.core.tex
+
+pub const MAX_TOKEN_BUDGET: u64 = 2_000_000
+pub const MAX_INITIALIZATION_TOKEN_BUDGET: u64 = 64_000_000
+pub const MAX_EXECUTION_TOKEN_BUDGET: u64 = 1_024_000_000
+pub const MAX_EXPANSION_DEPTH: u64 = 128
+pub const MAX_UNPRODUCTIVE_EXPANSIONS: u64 = 4_096
+pub const MAX_INPUT_DEPTH: u64 = 32
+pub const MAX_INPUT_FILES: u64 = 4_096
+pub const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024
+priv const MAX_TEX_INTEGER: i64 = 2_147_483_647
+
+@derive(Copy, Eq, Show)
+pub enum TexInputMode { Unicode, ClassicBytes }
+
+@derive(Copy, Eq, Show)
+pub enum TexCodeLimits { Native, Tex82, Etex }
+
+@derive(Copy, Eq, Show)
+pub enum TexInteractionMode { Batch, Nonstop, Scroll, ErrorStop }
+
+@derive(Copy, Eq, Show)
+pub enum CatCode {
+    Escape, BeginGroup, EndGroup, MathShift, AlignmentTab, EndOfLine, Parameter,
+    Superscript, Subscript, Ignored, Space, Letter, Other, Active, Comment, Invalid
+}
+
+@derive(Copy, Eq, Show)
+pub enum TexTokenKind {
+    Character(u32, CatCode)
+    Space
+    Control(u32)
+    Active(u32)
+    Font(u16)
+    MathCharacter(u16)
+}
+
+@derive(Copy, Eq, Show)
+pub struct TexToken {
+    pub kind: TexTokenKind
+    pub origin: latech.core.source.Origin
+}
+
+pub struct TexEngine<P> {
+    pub provider: P
+    pub source_map: latech.core.source.SourceMap
+    priv clock: Option<latech.core.project.JobClock>
+    priv input: Vec<InputFrame>
+    priv names: Map<str, u32> = []
+    priv mode: TexInputMode = .Unicode
+    priv limits: TexCodeLimits = .Native
+    priv interaction: TexInteractionMode = .ErrorStop
+    priv initialization: bool = false
+    priv native_bootstrap: bool = true
+    priv locked: bool = false
+    priv finished: bool = false
+    priv tokens: u64 = 0
+    priv budget: u64 = MAX_TOKEN_BUDGET
+    priv input_bytes: u64
+    priv state: State = State {}
+}
+
+pub fn TexEngine.new(source: str) -> TexEngine<latech.core.project.MemoryFiles> {
+    TexEngine.with_provider(source, "main.tex", latech.core.project.MemoryFiles.new())
+}
+
+pub fn TexEngine.new_initialization(source: str) -> TexEngine<latech.core.project.MemoryFiles> {
+    TexEngine.initialization_with_provider(source, "main.tex", latech.core.project.MemoryFiles.new())
+}
+
+pub fn TexEngine.with_provider<P: latech.core.project.InputProvider>(source: str, path: str, move provider: P) -> TexEngine<P> {
+    start_engine(latech.core.project.InputSnapshot { path: path.clone(), text: latech.core.source.SourceText.utf8(source) }, .Unicode, false, move provider)
+}
+
+pub fn TexEngine.initialization_with_provider<P: latech.core.project.InputProvider>(source: str, path: str, move provider: P) -> TexEngine<P> {
+    start_engine(latech.core.project.InputSnapshot { path: path.clone(), text: latech.core.source.SourceText.utf8(source) }, .Unicode, true, move provider)
+}
+
+pub fn TexEngine.initialization_with_source<P: latech.core.project.InputProvider>(move source: latech.core.project.InputSnapshot, mode: TexInputMode, move provider: P) -> TexEngine<P> fails { latech.core.source.CompileError } {
+    let e = start_engine(move source, mode, true, move provider)
+    validate_input(e, e.source_map.main_origin())?
+    e
+}
+
+priv fn start_engine<P: latech.core.project.InputProvider>(move source: latech.core.project.InputSnapshot, mode: TexInputMode, init: bool, move provider: P) -> TexEngine<P> {
+    let files = provider
+    let clock = files.job_clock()
+    let source_map = latech.core.source.SourceMap.new()
+    let input_bytes = source.text.len()
+    let span = latech.core.source.Span { start: 0, end: input_bytes }
+    let index = source_map.push_source(source.path, source.text, span, .None)
+    TexEngine {
+        provider: files, clock, source_map, mode, input_bytes, input: [InputFrame { index }]
+        initialization: init, native_bootstrap: !init
+        budget: if init { MAX_INITIALIZATION_TOKEN_BUDGET } else { MAX_TOKEN_BUDGET }
+    }
+}
+
+priv fn validate_input<P>(e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if e.input_bytes > MAX_INPUT_BYTES { fail e.source_map.error(at, "input source byte budget exceeded") }
+    if e.mode == .Unicode && !e.source_map.raw_sources.is_empty() {
+        fail e.source_map.error(at, "Unicode input requires a valid UTF-8 source snapshot")
+    }
+}
+
+pub fn TexEngine.source_map<P>(e: TexEngine<P>) -> view latech.core.source.SourceMap { e.source_map }
+
+pub fn TexEngine.into_source_map<P>(move e: TexEngine<P>) -> latech.core.source.SourceMap { e.source_map }
+
+pub fn TexEngine.name<P>(e: TexEngine<P>, id: u32) -> view str {
+    e.source_map.names.get(id.to_u64()) ?? "<unknown>"
+}
+
+priv fn intern<P>(mut e: TexEngine<P>, name: str) -> u32 {
+    if e.names.lookup(name) is .Some(id) { return id }
+    let id = e.source_map.names.len().to_u32()
+    e.source_map.names.push(name)
+    e.names.insert(name.clone(), id)
+    id
+}
+
+pub fn TexEngine.input_mode<P>(e: TexEngine<P>) -> TexInputMode { e.mode }
+pub fn TexEngine.code_limits<P>(e: TexEngine<P>) -> TexCodeLimits { e.limits }
+pub fn TexEngine.execution_token_count<P>(e: TexEngine<P>) -> u64 { e.tokens }
+pub fn TexEngine.execution_token_budget<P>(e: TexEngine<P>) -> u64 { e.budget }
+
+pub fn TexEngine.set_execution_token_budget<P>(mut e: TexEngine<P>, tokens: u64) fails { latech.core.source.CompileError } {
+    let at = e.source_map.main_origin()
+    if tokens == 0 || tokens > MAX_EXECUTION_TOKEN_BUDGET {
+        fail e.source_map.error(at, "execution token budget must be 1..1024000000")
+    }
+    if tokens < e.tokens { fail e.source_map.error(at, "execution token budget is below already consumed work") }
+    e.budget = tokens
+}
+
+pub fn TexEngine.set_code_limits<P>(mut e: TexEngine<P>, limits: TexCodeLimits) fails { latech.core.source.CompileError } {
+    if !e.initialization || e.tokens != 0 || e.finished {
+        fail e.source_map.error(e.source_map.main_origin(), "select TeX code limits before executing initialization source")
+    }
+    e.limits = limits
+}
+
+pub fn TexEngine.set_input_mode<P>(mut e: TexEngine<P>, mode: TexInputMode) fails { latech.core.source.CompileError } {
+    if e.mode == mode { return }
+    let at = e.source_map.main_origin()
+    if e.locked { fail e.source_map.error(at, "input mode is fixed by the restored format") }
+    if e.tokens != 0 || e.finished { fail e.source_map.error(at, "input mode must be selected before executing source") }
+    if mode == .Unicode && !e.source_map.raw_sources.is_empty() {
+        fail e.source_map.error(at, "Unicode input requires a valid UTF-8 source snapshot")
+    }
+    e.mode = mode
+}

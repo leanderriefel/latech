@@ -1,0 +1,170 @@
+namespace latech.core.tex
+
+@derive(Copy, Eq)
+priv enum LineState { NewLine, MidLine, SkipBlanks }
+
+@derive(Copy)
+priv struct InputFrame {
+    index: u64
+    cursor: u64 = 0
+    line: LineState = .NewLine
+    prepared: bool = false
+    end: u64 = 0
+    raw_end: u64 = 0
+    next: u64 = 0
+    endline: i64 = 13
+    replay_depth: u64 = 0
+    forced_end: bool = false
+}
+
+@derive(Copy)
+priv struct InputChar {
+    ch: u32
+    start: u64
+    end: u64
+    synthetic: bool = false
+}
+
+priv fn prepare_line(mut frame: InputFrame, bytes: [u8], endline: i64) -> bool {
+    if frame.forced_end || frame.cursor >= bytes.len() { return false }
+    let raw = latech.core.lexer.comment_end(bytes, frame.cursor)
+    let next = raw
+    if next < bytes.len() {
+        next += 1
+        if bytes[raw] == '\r' && next < bytes.len() && bytes[next] == '\n' { next += 1 }
+    }
+    let end = raw
+    while end > frame.cursor && bytes[end - 1] == ' ' { end -= 1 }
+    frame.end = end
+    frame.raw_end = raw
+    frame.next = next
+    frame.endline = endline
+    frame.line = .NewLine
+    frame.prepared = true
+    true
+}
+
+priv fn physical<P>(e: TexEngine<P>, frame: InputFrame, bytes: [u8], pos: u64) -> Option<InputChar> {
+    if pos >= frame.end {
+        if pos != frame.end || frame.endline < 0 || frame.endline > 255 { return .None }
+        return .Some(InputChar { ch: frame.endline.to_u32(), start: frame.raw_end, end: frame.next, synthetic: true })
+    }
+    if bytes[pos] < 128 || e.mode == .ClassicBytes {
+        return .Some(InputChar { ch: bytes[pos].to_u32(), start: pos, end: pos + 1 })
+    }
+    let decoded = std.text.decode_char(e.source_map.sources[frame.index].text, pos)
+    .Some(InputChar { ch: decoded.c, start: pos, end: pos + decoded.len })
+}
+
+priv fn hex_digit(ch: u32) -> Option<u32> {
+    if ch >= '0' && ch <= '9' { return .Some(ch - '0') }
+    if ch >= 'a' && ch <= 'f' { return .Some(ch - 'a' + 10) }
+    .None
+}
+
+priv fn decoded<P>(e: TexEngine<P>, frame: InputFrame, bytes: [u8]) -> Option<InputChar> {
+    if !frame.prepared { return .None }
+    let item = physical(e, frame, bytes, frame.cursor)?
+    while !item.synthetic && category(e, item.ch) == .Superscript {
+        let .Some(second) = physical(e, frame, bytes, item.end) else { break }
+        if second.synthetic || second.ch != item.ch { break }
+        let .Some(third) = physical(e, frame, bytes, second.end) else { break }
+        if third.ch >= 128 { break }
+        if !third.synthetic && hex_digit(third.ch) is .Some(hi) &&
+           physical(e, frame, bytes, third.end) is .Some(fourth) && hex_digit(fourth.ch) is .Some(lo) {
+            item.ch = hi * 16 + lo
+            item.end = fourth.end
+            item.synthetic = fourth.synthetic
+        } else {
+            item.ch = third.ch ^ 64
+            item.end = third.end
+            item.synthetic = third.synthetic
+        }
+    }
+    .Some(item)
+}
+
+priv fn advance(mut frame: InputFrame, item: InputChar) {
+    frame.cursor = item.end
+    if item.synthetic { frame.prepared = false }
+}
+
+priv fn scan_name<P>(e: TexEngine<P>, mut frame: InputFrame, bytes: [u8]) -> str {
+    let .Some(first) = decoded(e, frame, bytes) else { return "" }
+    advance(mut frame, first)
+    let name = std.text.from_scalar(first.ch)
+    let cat = category(e, first.ch)
+    if cat == .Letter {
+        while decoded(e, frame, bytes) is .Some(item) {
+            if category(e, item.ch) != .Letter { break }
+            name.push_scalar(item.ch)
+            advance(mut frame, item)
+        }
+    }
+    frame.line = if !frame.prepared { .NewLine } else if cat is .Letter | .Space { .SkipBlanks } else { .MidLine }
+    name
+}
+
+priv fn scan_file<P>(mut e: TexEngine<P>, mut frame: InputFrame) -> Option<TexToken> fails { latech.core.source.CompileError } {
+    let span = e.source_map.sources[frame.index].span
+    let bytes = e.source_map.source_bytes(span) ?? fail e.source_map.error(e.source_map.main_origin(), "missing input snapshot")
+    loop {
+        if !frame.prepared && !prepare_line(mut frame, bytes, number(e.state, .EndLineChar, 13)) {
+            return .None
+        }
+        let .Some(item) = decoded(e, frame, bytes) else {
+            frame.cursor = frame.next
+            frame.prepared = false
+            continue
+        }
+        let previous = frame.line
+        advance(mut frame, item)
+        let origin = latech.core.source.Origin { span: latech.core.source.Span { start: span.start + item.start, end: span.start + item.end } }
+        let cat = category(e, item.ch)
+        match cat {
+            .Ignored => continue
+            .Invalid => fail e.source_map.error(origin, "invalid input character")
+            .Comment | .EndOfLine => {
+                frame.cursor = frame.next
+                frame.prepared = false
+                if cat == .Comment || previous == .SkipBlanks { continue }
+                if previous == .NewLine {
+                    return .Some(TexToken { kind: .Control(intern(mut e, "par")), origin })
+                }
+                return .Some(TexToken { kind: .Space, origin })
+            }
+            .Space => {
+                if previous != .MidLine { continue }
+                frame.line = .SkipBlanks
+                return .Some(TexToken { kind: .Space, origin })
+            }
+            .Escape => {
+                let name = scan_name(e, mut frame, bytes)
+                origin.span.end = span.start + frame.cursor
+                return .Some(TexToken { kind: .Control(intern(mut e, name)), origin })
+            }
+            _ => {
+                frame.line = .MidLine
+                let kind: TexTokenKind = if cat == .Active { .Active(item.ch) } else { .Character(item.ch, cat) }
+                return .Some(TexToken { kind, origin })
+            }
+        }
+    }
+}
+
+priv fn read_raw<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { latech.core.source.CompileError } {
+    if e.tokens == 0 { validate_input(e, e.source_map.main_origin())? }
+    while !e.input.is_empty() {
+        let i = e.input.len() - 1
+        let frame = e.input[i]
+        let .Some(token) = scan_file(mut e, mut frame)? else {
+            e.input.truncate(i)
+            continue
+        }
+        e.input[i] = frame
+        e.tokens += 1
+        if e.tokens > e.budget { fail e.source_map.error(token.origin, "TeX token budget exceeded") }
+        return .Some(token)
+    }
+    .None
+}

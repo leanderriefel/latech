@@ -1,0 +1,53 @@
+namespace latech.core.tex
+
+test "physical CR, CRLF and decoded characters retain byte ranges in both modes" {
+    let source = "A^^42  \r\nC\rD\nE"
+    let modes: Vec<TexInputMode> = [.Unicode, .ClassicBytes]
+    let kinds: Vec<TexTokenKind> = [
+        .Character('A', .Letter), .Character('B', .Letter), .Space, .Character('C', .Letter),
+        .Space, .Character('D', .Letter), .Space, .Character('E', .Letter), .Space
+    ]
+    let spans: Vec<(u64, u64)> = [(0, 1), (1, 5), (7, 9), (9, 10), (10, 11), (11, 12), (12, 13), (13, 14), (14, 14)]
+    for mode in modes {
+        let engine = TexEngine.new(source)
+        engine.set_input_mode(mode)?
+        for i in 0..kinds.len() {
+            let token = read_raw(mut engine)? ?? fail NotFound {}
+            assert token.kind == kinds[i]
+            assert token.origin.span == latech.core.source.Span { start: spans[i].0, end: spans[i].1 }
+        }
+        assert read_raw(mut engine)?.is_none()
+    }
+}
+
+test "initialization and native profiles have independent budgets and categories" {
+    let engine = TexEngine.new_initialization("{\\hel^^6co")
+    assert engine.execution_token_budget() == 64_000_000
+    engine.set_code_limits(.Tex82)?
+    assert engine.code_limits() == .Tex82
+    assert (try engine.set_execution_token_budget(0)).is_err()
+    assert (try engine.set_execution_token_budget(1_024_000_001)).is_err()
+    engine.set_execution_token_budget(1_024_000_000)?
+    let first = read_raw(mut engine)? ?? fail NotFound {}
+    assert first.kind == .Character('{', .Other)
+    assert (try engine.set_code_limits(.Etex)).is_err()
+    let native = TexEngine.new("\\hel^^6co  é")
+    assert native.execution_token_budget() == 2_000_000
+    native.set_execution_token_budget(2)?
+    let control = read_raw(mut native)? ?? fail NotFound {}
+    assert control.kind is .Control(id) && native.name(id) == "hello"
+    let letter = read_raw(mut native)? ?? fail NotFound {}
+    assert letter.kind == .Character(233, .Letter)
+    assert (try native.set_execution_token_budget(1)).is_err()
+    assert (try read_raw(mut native)) is .Err(err) && err.message == "TeX token budget exceeded"
+}
+
+test "raw classic bytes bypass the display snapshot" {
+    let source = latech.core.project.InputSnapshot { path: "bad.tex", text: latech.core.source.SourceText.from_bytes(b"\xff")? }
+    let rejected = try TexEngine.initialization_with_source(source.clone(), .Unicode, latech.core.project.MemoryFiles.new())
+    assert rejected is .Err(e) && e.message.contains("UTF-8")
+    let engine = TexEngine.initialization_with_source(move source, .ClassicBytes, latech.core.project.MemoryFiles.new())?
+    let token = read_raw(mut engine)? ?? fail NotFound {}
+    assert token.kind == .Character(255, .Other)
+    assert engine.source_map.locate_display(token.origin.span) is .Some(pair) && pair.1.end == 4
+}

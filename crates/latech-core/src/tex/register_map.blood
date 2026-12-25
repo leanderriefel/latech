@@ -1,0 +1,45 @@
+namespace latech.core.tex
+
+@derive(Copy, Eq, Hash)
+priv enum Slot {
+    CatCode(u32)
+    EndLineChar
+    Count(u32)
+    Dimen(u32)
+    Toks(u32)
+}
+
+priv struct Registers {
+    numbers: Map<Slot, i64> = []
+    lists: Map<Slot, Vec<TexToken>> = []
+}
+
+priv struct Group {
+    origin: latech.core.source.Origin
+    explicit: bool
+    saved: Registers = Registers {}
+    after: Vec<TexToken> = []
+}
+
+priv struct State {
+    base: Registers = Registers {}
+    groups: Vec<Group> = []
+}
+
+priv fn number(state: State, key: Slot, fallback: i64) -> i64 {
+    for i in 0..state.groups.len() {
+        let n = state.groups.len() - 1 - i
+        if state.groups[n].saved.numbers.lookup(key) is .Some(v) { return v }
+    }
+    state.base.numbers.lookup(key) ?? fallback
+}
+
+priv fn set_number(mut state: State, key: Slot, value: i64, global: bool) {
+    if global || state.groups.is_empty() {
+        for g in mut state.groups { let _ = g.saved.numbers.remove(key) }
+        state.base.numbers.insert(key, value)
+    } else {
+        let n = state.groups.len() - 1
+        state.groups[n].saved.numbers.insert(key, value)
+    }
+}

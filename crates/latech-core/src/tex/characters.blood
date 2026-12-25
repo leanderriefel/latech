@@ -1,0 +1,51 @@
+namespace latech.core.tex
+
+priv const CATEGORIES: [CatCode; 16] = [
+    .Escape, .BeginGroup, .EndGroup, .MathShift, .AlignmentTab, .EndOfLine, .Parameter,
+    .Superscript, .Subscript, .Ignored, .Space, .Letter, .Other, .Active, .Comment, .Invalid
+]
+
+pub fn CatCode.from_number(value: u32) -> Option<CatCode> {
+    if value > 15 { return .None }
+    .Some(CATEGORIES[value.to_u64()])
+}
+
+pub fn CatCode.number(cat: CatCode) -> i64 {
+    for i in 0..16 { if CATEGORIES[i] == cat { return i.to_i64() } }
+    15
+}
+
+priv fn default_cat(ch: u32, native: bool, mode: TexInputMode) -> CatCode {
+    if ch > 127 {
+        if native && mode == .Unicode && std.text.Char.check(ch) is .Some(c) && std.text.is_alphabetic(c) {
+            return .Letter
+        }
+        return .Other
+    }
+    if std.text.is_ascii_alpha(ch.to_u8()) { return .Letter }
+    match ch {
+        '\\' => .Escape
+        '%' => .Comment
+        '\r' => .EndOfLine
+        ' ' => .Space
+        0 => .Ignored
+        127 => .Invalid
+        _ if !native => .Other
+        '{' => .BeginGroup
+        '}' => .EndGroup
+        '$' => .MathShift
+        '&' => .AlignmentTab
+        '#' => .Parameter
+        '^' => .Superscript
+        '_' => .Subscript
+        '\t' => .Space
+        '~' => .Active
+        _ => .Other
+    }
+}
+
+priv fn category<P>(e: TexEngine<P>, ch: u32) -> CatCode {
+    let assigned = number(e.state, .CatCode(ch), -1)
+    if assigned >= 0 { return CATEGORIES[assigned.to_u64()] }
+    default_cat(ch, e.native_bootstrap, e.mode)
+}
