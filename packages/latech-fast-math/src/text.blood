@@ -94,7 +94,17 @@ priv fn text_argument(mut p: Parser, depth: u64, face: str) -> str fails { Parse
                 if !braced { break }
                 continue
             }
-            if glyph != "" && name != "textellipsis" {
+            if name == "TextOrMath" || name == "html@mathml" || (is_text(name) && text_face(name, face) == face) {
+                if name == "html@mathml" { let _ = raw_argument(mut p)? }
+                let inner = text_argument(mut p, depth + 1, face)?
+                if name == "TextOrMath" { let _ = raw_argument(mut p)? }
+                if face == "" && inner.starts_with("<mtext>") && inner.ends_with("</mtext>") {
+                    run.push(inner[7..inner.len()-8])
+                } else {
+                    flush_text(mut parts, mut run, face)
+                    parts.push(move inner)
+                }
+            } else if glyph != "" && name != "textellipsis" {
                 run.push(glyph)
             } else {
                 flush_text(mut parts, mut run, face)
@@ -103,6 +113,14 @@ priv fn text_argument(mut p: Parser, depth: u64, face: str) -> str fails { Parse
                     parts.push(text_argument(mut p, depth + 1, child)?)
                 } else if name == "textellipsis" {
                     parts.push("<mo>…</mo>")
+                } else if name == "textcolor" {
+                    let color = read_color(mut p)?
+                    let value = text_argument(mut p, depth + 1, face)?
+                    parts.push("<mstyle mathcolor=\"$color\">$value</mstyle>")
+                } else if is_text_box(name) {
+                    parts.push(text_box(mut p, name, depth + 1)?)
+                } else if name == "\\" {
+                    parts.push("<mspace linebreak=\"newline\"></mspace>")
                 } else if name == "," || name == "thinspace" {
                     parts.push("<mtext> </mtext>")
                 } else if name == "quad" || name == "qquad" || name == ";" || name == ":" ||
@@ -120,6 +138,12 @@ priv fn text_argument(mut p: Parser, depth: u64, face: str) -> str fails { Parse
             }
         } else if s == "&" || s == "^" || s == "_" || s == "#" {
             fail ParseError { message: "Unexpected character ${std.json.encode(s)}", position: pos }
+        } else if combining(peek(p)) || (s.len() > 1 && lookup(DECOMPOSED, s) != "") {
+            flush_text(mut parts, mut run, face)
+            parts.push(accented(mut p, s, pos, face, true)?)
+        } else if s == "…" || s == "ℎ" {
+            flush_text(mut parts, mut run, face)
+            parts.push(if s == "…" { "<mo>…</mo>" } else { "<mi>h</mi>" })
         } else if s == "-" && face != "monospace" && eat(mut p, "-") {
             run.push(if eat(mut p, "-") { "—" } else { "–" })
         } else if s == "'" {
@@ -133,8 +157,7 @@ priv fn text_argument(mut p: Parser, depth: u64, face: str) -> str fails { Parse
     }
     flush_text(mut parts, mut run, face)
     if parts.is_empty() { return if face == "" { "<mtext></mtext>" } else { EMPTY_ROW.clone() } }
-    let body = std.text.join(parts, "")
-    if parts.len() == 1 { body } else { row(body) }
+    text_parts(parts, true)
 }
 
 priv fn verb(mut p: Parser, start: u64) -> str fails { ParseError } {

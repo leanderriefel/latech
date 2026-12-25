@@ -1,33 +1,38 @@
 # `@latech/fast-math`
 
-Render a supported TeX math expression to native browser MathML. The synchronous
-ES module has no runtime dependencies, web fonts, CSS bundle, or initialization
-step. The browser handles layout and drawing using its available math fonts.
-The package implements the documented TeX math subset below, not the complete
-KaTeX language or general TeX execution.
+Render a TeX math expression to native browser MathML. The Blood engine runs
+natively and in WebAssembly. The ES module loads its sibling WASM file once
+during import. Both render functions are synchronous after import. The browser
+handles layout and drawing using its available math fonts.
+
+**Port status** — The Blood tests compare exact MathML for 144 benchmark
+expressions and cover errors, macro expansion, text, tables and trust decisions.
+The detailed subset below describes the compatibility target. The original
+feature suite still exposes differences in expansion boundaries, text groups,
+length and URL scanning, and some environments.
 
 ## Installation and packaging
 
 `@latech/fast-math` is not yet published to npm; use a local build or packed
 tarball until the [package release guide](https://github.com/leanderriefel/latech/blob/main/docs/PACKAGES.md#release-blockers-and-operator-steps)
 is complete. A packed package contains `dist/index.js`, `dist/index.d.ts`,
-`README.md`, and `package.json`.
+`dist/fast-math.wasm`, `README.md` and `package.json`.
 
-Build from the repository root or from this package directory with TypeScript
-available:
+Build with Blood 0.0.23 from the repository root.
 
 ```sh
-cd packages/latech-fast-math
-npm install
-npm run build
+blood run latech.scripts.web.main -- build fast
+blood test latech.fast_math --engine native
 ```
 
-If TypeScript is already available on `PATH`, run
-`tsc -p packages/latech-fast-math/tsconfig.json` from the repository root.
-Generated `dist/` files are ignored by Git. Run
-`python3 scripts/check-packages.py` from the repository root to pack both
-packages, inspect their tarballs, and verify fresh Node imports without network
-access.
+Running `npm run build` in this package also generates the three files in
+`dist/`. Serve the WASM file alongside the module. The JS bridge loads the
+module, transfers UTF-8 bytes, forwards trust callbacks and updates the DOM.
+All parsing and rendering run in Blood.
+
+Blood callers use `latech.fast_math.render_to_string(source, options)?`.
+The optional `Options` value accepts `display_mode` and `trust` booleans.
+Failures carry a `ParseError` with a message and UTF-16 position.
 
 Use `dist/index.js` as a browser module, or import `@latech/fast-math` from an
 application linked to this package.
@@ -1533,16 +1538,17 @@ MathML spacing and glyph metrics can vary by browser and installed math fonts.
 
 ## Feature checks
 
-Build the package first. From `packages/latech-fast-math`, run the Node feature
-suite:
+Build the package first. From `packages/latech-fast-math`, run both the Blood
+and original Node feature suites.
 
 ```sh
 npm test
 ```
 
-It checks exact normalized MathML, parse errors, limits, and expanded symbol
-coverage. To compare all parity inputs against a local KaTeX 0.19.1
-`dist/katex.mjs`, pass its path:
+The individual commands are `npm run test:blood` and `npm run test:features`.
+The latter checks normalized MathML, parse errors, limits, and expanded symbol
+coverage. It stops at the first remaining discrepancy. To compare parity inputs
+against a local KaTeX 0.19.1 `dist/katex.mjs`, pass its path.
 
 ```sh
 node bench/features.mjs /path/to/katex/dist/katex.mjs

@@ -1,0 +1,98 @@
+namespace latech.fast_math
+
+// Preserve the original group when there is a single atom. Adjacent runs
+// coalesce before scripts bind to the last atom, including across braces.
+@derive(Copy, Eq)
+priv enum RunKind { Empty, Text, Number, Punctuation }
+
+priv struct Run {
+    kind: RunKind = .Empty
+    original: str = ""
+    open: str = ""
+    value: str = ""
+    decimal: bool = false
+}
+
+priv fn finish_run(mut r: Run) -> str {
+    if r.kind == .Empty { return "" }
+    let previous = std.mem.replace(mut r, Run {})
+    if previous.original != "" { return previous.original }
+    let close = if previous.kind == .Text { "</mtext>" } else { "</mn>" }
+    "${previous.open}${previous.value}$close"
+}
+
+priv fn fragment(xml: str, expanded: bool, trailing: bool) -> Run {
+    let a: u64 = 0
+    let b = xml.len()
+    while b-a >= 13 && xml[a..b].starts_with("<mrow>") && xml[a..b].ends_with("</mrow>") {
+        a += 6
+        b -= 7
+    }
+    let s: view str = xml[a..b]
+    if s.starts_with("<mn") && s.ends_with("</mn>") {
+        let start = (s.find(">") ?? 0) + 1
+        if start+5 >= s.len() { return Run {} }
+        let digits = s[start..s.len()-5].clone()
+        let decimal = digits.ends_with(".")
+        if !expanded && !trailing && digits.contains(".") && !decimal { return Run {} }
+        for cp in digits.chars() {
+            if (cp < 48 || cp > 57) && cp != 46 && cp != 44 && cp != 0x338 { return Run {} }
+        }
+        return Run { kind: .Number, open: s[..start].clone(), value: digits, decimal }
+    }
+    if s.starts_with("<mtext") && s.ends_with("</mtext>") {
+        let start = (s.find(">") ?? 0) + 1
+        if start+8 >= s.len() { return Run {} }
+        let t = s[start..s.len()-8].clone()
+        if t.contains("<") || t == " " || t == " " || t == " " || t == " " || t == "  " || t.contains("⁣") { return Run {} }
+        return Run { kind: .Text, open: s[..start].clone(), value: t }
+    }
+    if expanded || trailing {
+        if (s.starts_with("<mi ") && s.ends_with(">.</mi>") && expanded) ||
+            (trailing && s.starts_with("<mo ") && s.ends_with(">.</mo>")) {
+            return Run { kind: .Punctuation, value: "." }
+        }
+        if (trailing && s == "<mo>,</mo>") || s == SEPARATOR {
+            return Run { kind: .Punctuation, value: "," }
+        }
+    }
+    Run {}
+}
+
+priv const SEPARATOR: str = "<mo separator=\"true\" lspace=\"0em\" rspace=\"0em\">,</mo>"
+
+priv fn add_fragment(mut body: str, mut r: Run, xml: str, expanded: bool, dot: bool, script: bool) -> bool {
+    if xml == "" { return false }
+    let next = fragment(xml, expanded, r.decimal)
+    let merge = match r.kind {
+        .Number => next.kind == .Number || (next.kind == .Punctuation && !script)
+        .Text => next.kind == .Text && next.open == r.open && !script
+        .Punctuation => next.kind == .Number && !dot
+        .Empty => false
+    }
+    if merge {
+        if r.kind == .Punctuation || script {
+            r.kind = .Number
+            r.open = next.open
+        }
+        r.original = ""
+        r.decimal = r.decimal || next.decimal
+        r.value.push(next.value)
+    } else {
+        if r.kind != .Empty { body.push(finish_run(mut r)) }
+        if next.kind == .Empty { return false }
+        next.original = xml.clone()
+        r = next
+    }
+    true
+}
+
+priv fn text_parts(parts: Vec<str>, wrap: bool) -> str {
+    let body = ""
+    let pending = Run {}
+    for part in parts {
+        if !add_fragment(mut body, mut pending, part, false, false, false) { body.push(part) }
+    }
+    body.push(finish_run(mut pending))
+    if wrap && parts.len() > 1 && !single_element(body) { row(body) } else { body }
+}

@@ -299,7 +299,8 @@ priv fn replacement(env: Expansion, t: Token) -> Option<Macro> {
     let n: view str = t.text[1..]
     if lookup(SYMBOLS, n) != "" || n == "quad" || n == "qquad" || n == "thinspace" ||
        n == ":" || n == ";" || n == "!" || n == ">" || n == "medspace" || n == "negthinspace" ||
-       n == "thickspace" || n == "hspace" || n == "Braket" || n == "Set" || n == "set" { return .None }
+       n == "thickspace" || n == "hspace" || n == "Braket" || n == "Set" || n == "set" ||
+       n == "dotsb" || n == "dotsm" || n == "dotsi" { return .None }
     let body = lookup(BUILTINS, n)
     if body.is_empty() { return .None }
     let (tokens, _) = lex(body, 0) ?? return .None

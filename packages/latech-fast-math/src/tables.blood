@@ -194,7 +194,13 @@ priv fn table(mut p: Parser, start: u64, depth: u64, font: str) -> str fails { P
         base.push("padding:0 0.19em;height:0.7em")
     }
     if cases { base = alignment("l") }
-    if subarray { base = alignment(raw_argument(mut p)?) }
+    if subarray {
+        let pos = position(p)
+        let code = raw_argument(mut p)?
+        if code.len() > 1 { fail ParseError { message: "{subarray} can contain only one column", position: pos } }
+        if code != "l" && code != "c" { fail ParseError { message: "Unknown column alignment: $code", position: pos + 1 } }
+        base = alignment(code)
+    }
     let pos = position(p)
     let pattern = if array { preamble(mut p, depth)? } else { "" }
     let styles = columns(pattern, pos)?
@@ -287,7 +293,7 @@ priv fn table(mut p: Parser, start: u64, depth: u64, font: str) -> str fails { P
             break
         }
     }
-    p.tag = saved_tag
+    if display || p.tag == "" { p.tag = saved_tag }
     p.notag = saved_notag
     let cost = std.num.max(width, 1) * row_count
     if cost > p.slots { fail ParseError { message: "Table layout exceeds 262144 slots", position: start } }

@@ -6,9 +6,17 @@ pub fn render_to_string(source: str, options: Options = Options {}) -> str fails
 
 priv fn render_checked(source: str, options: Options, callback: bool, decisions: [u8]) -> str fails { ParseError } {
     let (tokens, end) = lex(source, 0)?
+    let expanded = for token in tokens {
+        if is_definition(token.text) || token.text == "\\expandafter" || token.text == "\\noexpand" {
+            break true
+        }
+    } else { false }
     let tokens = expand(move tokens, end)?
-    let p = Parser { tokens, end, options, callback, decisions: decisions.to_vec() }
+    let p = Parser { tokens, end, options, expanded, callback, decisions: decisions.to_vec() }
     let body = list(mut p, "", 0, "", if options.display_mode { 0 } else { 1 }, false)?
+    if p.tag != "" {
+        body = "<mtable width=\"100%\"><mtr><mtd width=\"50%\"></mtd><mtd>$body</mtd><mtd width=\"50%\"></mtd><mtd>${p.tag}</mtd></mtr></mtable>"
+    }
     let display = if options.display_mode { " display=\"block\"" } else { "" }
     "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"$display>$body</math>"
 }
@@ -44,6 +52,8 @@ priv fn infix(name: str) -> bool {
 priv fn list(mut p: Parser, end: str, depth: u64, font: str, style: u64, denominator: bool) -> str fails { ParseError } {
     check_depth(p, depth)?
     let body = ""
+    let pending = Run {}
+    let slashes = ""
     while true {
         skip(mut p)
         let token = peek(p).to_owned()
@@ -58,9 +68,16 @@ priv fn list(mut p: Parser, end: str, depth: u64, font: str, style: u64, denomin
         }
         if token.starts_with("\\") {
             let name: view str = token[1..]
+            if name == "not" {
+                slashes.push("̸")
+                p.at += 1
+                continue
+            }
             if infix(name) {
+                body.push(finish_run(mut pending))
                 if denominator { fail error(p, "Only one infix fraction is allowed per list") }
                 p.at += 1
+                let thickness = if name == "above" { in_em(read_length(mut p)?, 1) } else { 0.0 }
                 skip(mut p)
                 if script_token(peek(p)) { fail error(p, "Expected a denominator before the script") }
                 let den = list(mut p, end, depth + 1, font, std.num.min(style + 1, 3), true)?
@@ -70,12 +87,14 @@ priv fn list(mut p: Parser, end: str, depth: u64, font: str, style: u64, denomin
                     "brack" => ("[", "]")
                     _ => ("", "")
                 }
-                return fraction(group(body), group(den), pair, 4, name != "over")
+                let width = if thickness > 0.0 { em(thickness) } else { "" }
+                return fraction(group(body), group(den), pair, 4, name != "over" && width == "", width)
             }
             let next_style = style_number(name)
             let next_font = lookup(DECLARATIONS, name)
             let size = lookup(SIZES, name)
             if next_style != 4 || next_font != "" || size != "" || name == "color" {
+                body.push(finish_run(mut pending))
                 p.at += 1
                 let color = if name == "color" { read_color(mut p)? } else { "" }
                 let face = if next_font != "" { next_font.clone() } else { font.clone() }
@@ -93,9 +112,31 @@ priv fn list(mut p: Parser, end: str, depth: u64, font: str, style: u64, denomin
         }
         let atom = if script_token(token) { plain(EMPTY_ROW.clone()) }
             else { read_atom(mut p, depth, font, style, true, false)? }
+        skip(mut p)
+        let next = peek(p).to_owned()
+        if atom.xml == "<mtext></mtext>" && (depth > 0 || !body.is_empty() || pending.kind != .Empty || next != "") {
+            atom.xml = EMPTY_ROW.clone()
+        }
+        let scripted = script_token(next) || (next.len() > 1 && (lookup(SUBS, next) != "" || lookup(SUPS, next) != ""))
+        if slashes != "" && !scripted {
+            atom.xml = overlay(atom.xml, slashes)
+            slashes = ""
+        }
+        if slashes == "" && atom.limits == .None && token != "\\hbox" {
+            if add_fragment(mut body, mut pending, atom.xml, p.expanded, token == ".", scripted) {
+                if !scripted { continue }
+                atom.xml = finish_run(mut pending)
+            }
+        } else { body.push(finish_run(mut pending)) }
         let xml = scripts(mut p, move atom, depth, font, style)?
-        body.push(xml)
+        if slashes == "" { body.push(xml) }
+        else {
+            body.push(overlay(xml, slashes))
+            slashes = ""
+        }
     }
+    body.push(finish_run(mut pending))
+    if slashes != "" { body.push(overlay("", slashes)) }
     body
 }
 
@@ -103,6 +144,7 @@ priv fn argument(mut p: Parser, depth: u64, font: str, style: u64, simple: bool 
     check_depth(p, depth)?
     skip(mut p)
     if peek(p) == "" || peek(p) == "}" || script_token(peek(p)) { fail error(p, "Expected a math argument") }
+    if eat(mut p, "\\not") { return "<mi mathvariant=\"normal\"≯</mi>" }
     let a = read_atom(mut p, depth, font, style, false, simple)?
     if a.base != "" { a.base } else { a.xml }
 }
@@ -111,11 +153,24 @@ priv fn read_atom(mut p: Parser, depth: u64, font: str, style: u64, in_list: boo
     let pos = position(p)
     let token = peek(p).to_owned()
     p.at += 1
-    if token == "{" { return plain(group(list(mut p, "}", depth + 1, font, style, false)?)) }
+    if token == "{" {
+        let inner = list(mut p, "}", depth + 1, font, style, false)?
+        if p.expanded && inner == "<mo>,</mo>" { return plain(row(SEPARATOR)) }
+        return plain(group(inner))
+    }
     if token == "\\" { fail ParseError { message: "Expected a control sequence", position: pos } }
     if token.starts_with("\\") {
+        if p.expanded {
+            if token == "\\ " { return plain("<mtext> </mtext>") }
+            if token == "\\%" || token == "\\_" || token == "\\|" {
+                let glyph = if token == "\\|" { "∥" } else { token[1..].clone() }
+                return plain(variant("<mi mathvariant=\"normal\">$glyph</mi>", font))
+            }
+        }
         return command(mut p, token[1..], pos, depth, font, style, simple)?
     }
+    let accent = accented(mut p, token, pos, font, false)?
+    if accent != "" { return plain(move accent) }
     if in_list && (digit(token) || (token == "." && digit(peek(p)))) {
         let n = token.clone()
         while digit(peek(p)) {
@@ -130,7 +185,18 @@ priv fn read_atom(mut p: Parser, depth: u64, font: str, style: u64, in_list: boo
                 p.at += 1
             }
         }
+        if !p.expanded && token != "." && peek(p) == "." {
+            let dot = p.at
+            p.at += 1
+            skip(mut p)
+            while eat(mut p, "\\relax") { skip(mut p) }
+            if peek(p) == "{" { n.push(".") } else { p.at = dot }
+        }
         return plain(variant("<mn>$n</mn>", font))
+    }
+    if p.expanded && (token == "." || token == "|") {
+        let glyph = if token == "." { "." } else { "∣" }
+        return plain(variant("<mi mathvariant=\"normal\">$glyph</mi>", font))
     }
     symbol(token, font, pos)?
 }

@@ -1,0 +1,95 @@
+namespace latech.fast_math
+
+priv fn phantom(mut p: Parser, name: str, depth: u64, font: str, style: u64) -> str fails { ParseError } {
+    skip(mut p)
+    let dimensions = match name {
+        "smash" | "hphantom" => " height=\"0\" depth=\"0\""
+        "vphantom" => " width=\"0\""
+        _ => ""
+    }
+    if name == "smash" && eat(mut p, "[") {
+        let opt = raw(mut p, "]") ?? fail error(p, "Expected ] after \\smash option")
+        dimensions = match opt {
+            "t" => " height=\"0\""
+            "b" => " depth=\"0\""
+            "bt" | "tb" => " height=\"0\" depth=\"0\""
+            _ => ""
+        }
+    }
+    let body = argument(mut p, depth, font, style, true)?
+    let box = "<mrow style=\"display:inline-flex;math-shift:normal\">$body</mrow>"
+    if name != "smash" {
+        if body == "" || body == EMPTY_ROW { box = "" }
+        else if body.starts_with("<mrow>") && body.ends_with("</mrow>") && !single_element(body[6..body.len()-7]) {
+            box = body[6..body.len()-7].clone()
+        }
+        box = "<mphantom aria-hidden=\"true\">$box</mphantom>"
+    }
+    if dimensions != "" || name == "smash" { return "<mpadded$dimensions>$box</mpadded>" }
+    box
+}
+
+priv fn text_box(mut p: Parser, name: str, depth: u64) -> str fails { ParseError } {
+    let border = if name == "fcolorbox" { " style=\"border: 0.04em solid ${read_color(mut p)?}\"" } else { "" }
+    let color = if name == "colorbox" || name == "fcolorbox" { read_color(mut p)? } else { "" }
+    let shift = if name == "raisebox" {
+        let size = read_length(mut p)?
+        "${decimal(size.value)}${size.unit}"
+    } else { "" }
+    let arg = text_argument(mut p, depth, "")?
+    let body = "<mstyle scriptlevel=\"0\" displaystyle=\"false\">$arg</mstyle>"
+    if name == "reflectbox" { return body }
+    if name == "raisebox" { return "<mpadded voffset=\"$shift\">$body</mpadded>" }
+    if color != "" {
+        return "<mpadded width=\"+6pt\" height=\"+6pt\" lspace=\"3pt\" voffset=\"3pt\"$border mathbackground=\"$color\">$body</mpadded>"
+    }
+    let notation = if name == "angl" { "actuarial" } else { "box" }
+    "<menclose notation=\"$notation\">$body</menclose>"
+}
+
+priv fn is_text_box(name: str) -> bool {
+    name == "raisebox" || name == "reflectbox" || name == "fbox" || name == "colorbox" || name == "angl" || name == "fcolorbox"
+}
+
+priv fn braket(mut p: Parser, name: str, depth: u64, font: str, style: u64) -> str fails { ParseError } {
+    skip(mut p)
+    if peek(p) == "" { fail error(p, "Incomplete macro or argument") }
+    let body = flat(mut p, depth, font, style)?
+    let pipe = lookup(ASCII, "|")
+    let ordinary = "<mi mathvariant=\"normal\">∣</mi>"
+    let thin = lookup(SYMBOLS, ",")
+    if name == "set" || name == "Set" || name == "Braket" {
+        let set = name != "Braket"
+        let chunks = body.split(pipe)
+        let space = if set { "<mtext>  </mtext>" } else { thin.clone() }
+        let inner = ""
+        let i: u64 = 0
+        while i < chunks.len() {
+            if i > 0 {
+                if set && i > 1 { inner.push(ordinary) }
+                else if name == "set" { inner.push("<mo stretchy=\"false\">∣</mo>") }
+                else {
+                    let double = chunks[i] == "" && i+1 < chunks.len()
+                    let glyph = if double { "∥" } else { "|" }
+                    inner.push("$space<mo fence=\"true\" lspace=\"0.05em\" rspace=\"0.05em\">$glyph</mo>$space")
+                    if double { i += 1 }
+                }
+            }
+            inner.push(chunks[i])
+            i += 1
+        }
+        if name == "set" {
+            let a = lookup(SYMBOLS, "{")
+            let b = lookup(SYMBOLS, "}")
+            return "$a$thin$inner$thin$b"
+        }
+        if set { return fenced("{", "<mtext> </mtext>$inner<mtext> </mtext>", "}") }
+        return fenced("⟨", inner, "⟩")
+    }
+    let value = body.replace(pipe, ordinary)
+    if name == "Bra" { return fenced("⟨", value, "∣") }
+    if name == "Ket" { return fenced("∣", value, "⟩") }
+    let left = if name == "ket" { ordinary.clone() } else { lookup(SYMBOLS, "langle") }
+    let right = if name == "bra" { ordinary } else { lookup(SYMBOLS, "rangle") }
+    "<mpadded>$left<mrow>$value</mrow>$right</mpadded>"
+}

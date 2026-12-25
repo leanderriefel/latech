@@ -20,8 +20,9 @@
   },
   "files": ["dist", "README.md"],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "test": "node bench/features.mjs"
-  },
-  "devDependencies": { "typescript": "^5.1.6" }
+    "build": "mkdir -p dist && blood build latech-fast-math --target wasm32-unknown-unknown --emit cdylib -o dist/fast-math.wasm && cp src/index.js src/index.d.ts dist/",
+    "test": "npm run test:blood && npm run test:features",
+    "test:blood": "blood test latech.fast_math",
+    "test:features": "node bench/features.mjs"
+  }
 }

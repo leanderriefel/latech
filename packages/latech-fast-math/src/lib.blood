@@ -46,6 +46,7 @@ priv struct Parser {
     tag: str = ""
     notag: bool = false
     callback: bool = false
+    expanded: bool = false
     decisions: Vec<u8> = []
     decision: u64 = 0
 }

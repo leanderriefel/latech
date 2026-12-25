@@ -37,7 +37,8 @@ priv fn raw_argument(mut p: Parser) -> str fails { ParseError } {
 
 priv fn read_color(mut p: Parser) -> str fails { ParseError } {
     skip(mut p)
-    let pos = position(p)
+    if peek(p) == "" || peek(p) == "}" { fail error(p, "Expected a braced color") }
+    let pos = if peek(p) == "{" && p.at + 1 < p.tokens.len() { p.tokens[p.at+1].pos } else { position(p) }
     let value = raw_argument(mut p)?
     let hash = value.starts_with("#")
     let letters = !value.is_empty()
@@ -69,7 +70,23 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
     check_depth(p, depth)?
     if is_text(name) { return plain(text_argument(mut p, next, text_face(name, ""))?) }
     if name == "verb" { return plain(verb(mut p, pos)?) }
+    if is_text_box(name) { return plain(text_box(mut p, name, next)?) }
     match name {
+        "bra" | "ket" | "braket" | "Bra" | "Ket" | "Braket" | "Set" | "set" => {
+            return plain(braket(mut p, name, next, font, style)?)
+        }
+        "phantom" | "vphantom" | "hphantom" | "smash" => return plain(phantom(mut p, name, next, font, style)?)
+        "mathllap" | "mathrlap" | "mathclap" | "vcenter" | "mathreflectbox" => {
+            let body = unwrap(argument(mut p, next, font, style)?)
+            if name == "mathreflectbox" { return plain(move body) }
+            if name == "vcenter" { return plain("<mrow><mpadded class=\"vcenter\">$body</mpadded></mrow>") }
+            let offset = if name == "mathllap" { " lspace=\"-1width\"" } else if name == "mathclap" { " lspace=\"-0.5width\"" } else { "" }
+            return plain("<mpadded$offset width=\"0px\">$body</mpadded>")
+        }
+        "pmb" => {
+            let body = flat(mut p, next, font, style)?
+            return plain("<mstyle style=\"text-shadow: 0.02em 0.01em 0.04px\">$body</mstyle>")
+        }
         "href" | "url" | "htmlClass" | "htmlStyle" | "htmlId" | "htmlData" | "includegraphics" => {
             return plain(trusted_command(mut p, name, pos, next, font, style)?)
         }
@@ -115,10 +132,42 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
             return plain("<mo fence=\"true\" lspace=\"0.05em\" rspace=\"0.05em\">$delim</mo>")
         }
         "limits" | "nolimits" | "displaylimits" => fail ParseError { message: "\\$name requires an operator", position: pos }
-        "operatorname" => {
-            let starred = eat(mut p, "*")
-            let value = raw_argument(mut p)?
-            return named(escape(value.replace(" ", "")), if starred { .Movable } else { .Side })
+        "operatorname" | "operatorname@" => return operator_name(mut p, next, style)?
+        "tag" | "tag@literal" | "tag@paren" => {
+            tag(mut p, name, pos, next)?
+            return plain("")
+        }
+        "mathop" => {
+            let body = flat(mut p, next, font, style)?
+            return Atom { xml: "<mo>$body</mo>", limits: .Side }
+        }
+        "mathord" | "mathinner" | "mathbin" | "mathrel" | "mathopen" | "mathclose" | "mathpunct" => {
+            let body = flat(mut p, next, font, style)?
+            return plain(math_class(name, body))
+        }
+        "@binrel" => {
+            let base = flat(mut p, next, font, style)?
+            let body = flat(mut p, next, font, style)?
+            let class = if base == "<mo>+</mo>" || base == "<mo>−</mo>" { "mathbin" }
+                else if base.starts_with("<mo") { "mathrel" } else { "mathord" }
+            return plain(math_class(class, body))
+        }
+        "char" | "@char" => return plain(codepoint(mut p, name == "@char", font)?)
+        "dots" | "dotsb" | "dotsm" | "dotsi" | "dotso" | "dotsc" | "dotsx" | "cdots" => return plain(dots(mut p, name))
+        "overset" | "underset" | "stackrel" => return plain(stack_markup(mut p, name, next, font, style)?)
+        "TextOrMath" | "html@mathml" => {
+            if name == "TextOrMath" { let _ = raw_argument(mut p)? }
+            else { let _ = flat(mut p, next, font, style)? }
+            let value = flat(mut p, next, font, style)?
+            if name == "html@mathml" && !single_element(value) { return plain(row(value)) }
+            return plain(move value)
+        }
+        "message" | "errmessage" => {
+            skip(mut p)
+            if peek(p) == "" { fail error(p, "Incomplete macro or argument") }
+            if peek(p) == "}" { fail error(p, "Expected a macro argument") }
+            let _ = raw_argument(mut p)?
+            return plain("")
         }
         "textcolor" => {
             let color = read_color(mut p)?
@@ -151,14 +200,16 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
     if face != "" || name == "mathnormal" {
         let body = argument(mut p, next, face, style, true)?
         if face == "boldsymbol" {
-            if body.starts_with("<mrow>") && !body[6..body.len() - 7].contains("><") {
-                return plain(body[6..body.len() - 7].clone())
-            }
-            return plain("<mi>$body</mi>")
+            return plain(bold(body))
         }
         return plain(move body)
     }
     let accent = lookup(ACCENTS, name)
+    let glyph = lookup(TEXT_GLYPHS, name)
+    if glyph != "" {
+        let body = argument(mut p, next, font, style)?
+        return plain("<mover accent=\"true\">$body<mo>$glyph</mo></mover>")
+    }
     if accent != "" {
         let body = argument(mut p, next, font, style)?
         return plain("<mover accent=\"true\">$body$accent</mover>")

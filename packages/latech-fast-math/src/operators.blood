@@ -1,0 +1,180 @@
+namespace latech.fast_math
+
+priv fn operator_label(body: str) -> str {
+    if body.contains("⁡") { return body.clone() }
+    let label_text = ""
+    let i: u64 = 0
+    while i < body.len() {
+        let open = body.find_from(">", i) ?? return body.clone()
+        let tag = body[i..open].clone()
+        let close = body.find_from("<", open + 1) ?? return body.clone()
+        let end = body.find_from(">", close) ?? return body.clone()
+        if !body[close..].starts_with("</") { return body.clone() }
+        let inner = body[open + 1..close].clone()
+        if tag.starts_with("<mi") || tag.starts_with("<mn") || tag.starts_with("<mtext") {
+            label_text.push(inner)
+        } else if tag == "<mo" || tag.starts_with("<mo ") {
+            label_text.push(inner.replace("−", "-").replace("∗", "*").replace("|", "∣"))
+        } else if tag.starts_with("<mspace") {
+            if tag.contains("0.333333em") { label_text.push(" ") }
+            else if tag.contains("width=") && !tag.contains("width=\"-") { label_text.push(" ") }
+        } else { return body.clone() }
+        i = end + 1
+    }
+    label_text
+}
+
+priv fn operator_name(mut p: Parser, depth: u64, style: u64) -> Atom fails { ParseError } {
+    let starred = eat(mut p, "*")
+    skip(mut p)
+    let limits = if starred { Limits.Movable } else { Limits.Side }
+    let value = if eat(mut p, "{") {
+        list(mut p, "}", depth, "normal", style, false)?
+    } else {
+        let token = peek(p).to_owned()
+        if token == "" || token == "}" { fail error(p, "Expected a text group") }
+        if token.starts_with("\\") && lookup(SYMBOLS, token[1..]) == "" && operator(token[1..]).is_none() {
+            fail error(p, "Expected a text group")
+        }
+        let atom = read_atom(mut p, depth, "normal", style, false, false)?
+        atom.xml
+    }
+    named(operator_label(value.replace("<mtext></mtext>", EMPTY_ROW)), limits)
+}
+
+priv fn is_character(body: str) -> bool {
+    if !single_element(body) || body.contains("><") || body.contains("largeop=") { return false }
+    body.starts_with("<mi") || body.starts_with("<mn") || body.starts_with("<mo ") || body.starts_with("<mo>")
+}
+
+priv fn math_class(name: str, xml: str) -> str {
+    if name == "mathinner" { return "<mpadded>$xml</mpadded>" }
+    let attr = match name {
+        "mathbin" => " lspace=\"0.22em\" rspace=\"0.22em\""
+        "mathpunct" => " lspace=\"0em\" rspace=\"0.17em\""
+        "mathopen" | "mathclose" => " lspace=\"0em\" rspace=\"0em\""
+        _ => ""
+    }
+    let tag = if name == "mathord" { "mi" } else { "mo" }
+    let body = unwrap(xml)
+    if is_character(body) && !body.contains("bold-italic") {
+        let end = body.find(">") ?? 3
+        let attrs = body[3..end].clone()
+        let text = body[end+1..body.len()-5].clone()
+        let kept = if attr == "" { attrs } else { attrs.replace(" lspace=\"0\" rspace=\"0\"", "") }
+        return "<$tag$kept$attr>$text</$tag>"
+    }
+    "<$tag$attr>$xml</$tag>"
+}
+
+priv fn bold(body: str) -> str {
+    let content = unwrap(body)
+    if is_character(content) {
+        if content.starts_with("<mn") {
+            let start = (content.find(">") ?? 0) + 1
+            if content.len() == start + 6 { return "<mi${content[3..content.len()-5]}</mi>" }
+        } else { return content }
+    }
+    let tag = if content.starts_with("<mrow><mo>") { "mo" } else { "mi" }
+    "<$tag>$content</$tag>"
+}
+
+priv fn overlay(body: str, slashes: str) -> str {
+    let content = unwrap(body)
+    if slashes == "̸" && is_character(content) {
+        let i = content.len() - 5
+        return "${content[..i]}̸${content[i..]}"
+    }
+    "<mi mathvariant=\"normal\">$slashes</mi>$body"
+}
+
+priv fn stack_markup(mut p: Parser, name: str, depth: u64, font: str, style: u64) -> str fails { ParseError } {
+    let label_text = argument(mut p, depth, font, script_style(style))?
+    let base = flat(mut p, depth, font, style)?
+    let tag = if name == "underset" { "munder" } else { "mover" }
+    let outer = if name == "stackrel" || base.starts_with("<mo") { "mo" } else { "mi" }
+    "<$outer><$tag><mo>$base</mo>$label_text</$tag></$outer>"
+}
+
+priv fn codepoint(mut p: Parser, internal: bool, font: str) -> str fails { ParseError } {
+    skip(mut p)
+    let point: u64 = 0
+    if internal {
+        let grouped = eat(mut p, "{")
+        let digits = ""
+        while true {
+            skip(mut p)
+            if grouped && eat(mut p, "}") { break }
+            if peek(p) == "" { fail error(p, if grouped { "Expected }" } else { "Expected a braced number for \\@char" }) }
+            if !digit(peek(p)) {
+                if !grouped { p.at += 1 }
+                fail error(p, "\\@char has non-numeric argument")
+            }
+            digits.push(peek(p))
+            p.at += 1
+            if !grouped { break }
+        }
+        if digits == "" { fail error(p, "\\@char has non-numeric argument") }
+        point = std.num.parse_u64(digits) ?? fail error(p, "\\@char with invalid code point $digits")
+    } else if eat(mut p, "\u{60}") {
+        let next = peek(p).to_owned()
+        if next == "" { fail error(p, "Invalid base-10 digit EOF") }
+        p.at += 1
+        point = std.text.scalar_at(next, if next.len() > 1 && next.starts_with("\\") { 1 } else { 0 }).to_u64()
+    } else {
+        let base: u64 = if eat(mut p, "\"") { 16 } else if eat(mut p, "'") { 8 } else { 10 }
+        let first = p.at
+        while peek(p).len() == 1 {
+            let b = std.text.ascii_lower(peek(p).byte(0))
+            let value: u64 = if b >= '0' && b <= '9' { (b-'0').to_u64() }
+                else if b >= 'a' && b <= 'f' { (b-'a').to_u64()+10 } else { 16 }
+            if value >= base { break }
+            p.at += 1
+            if point <= 0x10ffff { point = point * base + value }
+        }
+        if first == p.at {
+            let what = if peek(p) == "" { "EOF" } else { peek(p).to_owned() }
+            fail error(p, "Invalid base-$base digit $what")
+        }
+    }
+    if point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff) { fail error(p, "\\@char with invalid code point $point") }
+    let value = match point {
+        42 => "∗"
+        45 => "−"
+        96 => "‘"
+        124 => "∣"
+        _ => std.text.from_scalar(point.to_u32())
+    }
+    if digit(value) { return variant("<mn>$value</mn>", font) }
+    let text = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    variant("<mi mathvariant=\"normal\">$text</mi>", font)
+}
+
+priv fn dots(mut p: Parser, name: str) -> str {
+    skip(mut p)
+    let next = peek(p).to_owned()
+    let centered = name == "cdots" || name == "dotsb" || name == "dotsm" || name == "dotsi" ||
+        (name == "dots" && (next == "+" || next == "-" || next == "=" || next == "*" ||
+        next == "\\times" || next == "\\cdot" || next == "\\sum" || next == "\\int" || next == "\\prod"))
+    let glyph = if centered { "⋯" } else { "…" }
+    let prefix = if name == "dotsi" || (name == "dots" && next == "\\int") { "<mtext> ⁣</mtext>" } else { "" }
+    let tail = if name == "dotsx" || next == ")" || next == "]" || next == "\\right" || next == "." { "<mtext> </mtext>" } else { "" }
+    "$prefix<mo stretchy=\"false\">$glyph</mo>$tail"
+}
+
+priv fn tag(mut p: Parser, name: str, pos: u64, depth: u64) fails { ParseError } {
+    if !p.options.display_mode { fail ParseError { message: "\\tag works only in display equations", position: pos } }
+    if p.tag != "" { fail ParseError { message: "Multiple \\tag", position: pos } }
+    skip(mut p)
+    let literal = name == "tag@literal" || (name == "tag" && eat(mut p, "*"))
+    let label_text = text_argument(mut p, depth, "")?
+    if literal {
+        p.tag = if label_text == "<mtext></mtext>" { EMPTY_ROW.clone() } else { label_text }
+    } else if label_text == "<mtext></mtext>" {
+        p.tag = "<mrow><mtext>(</mtext>$EMPTY_ROW<mtext>)</mtext></mrow>"
+    } else if label_text.starts_with("<mtext>") && label_text.ends_with("</mtext>") {
+        p.tag = "<mtext>(${label_text[7..label_text.len()-8]})</mtext>"
+    } else {
+        p.tag = "<mrow><mtext>(</mtext>$label_text<mtext>)</mtext></mrow>"
+    }
+}

@@ -70,3 +70,19 @@ test "source and nesting limits" {
     for _ in 0..65 { group.push("{") }
     assert_error(group, "Expression nesting exceeds 64", 65)
 }
+
+test "text and number runs span group and script boundaries" {
+    assert_body("1.{2}3", "<mn>1.23</mn>")?
+    assert_body("1{2}^3", "<msup><mn>12</mn><mn>3</mn></msup>")?
+    assert_body("1.2.3", "<mn>1.2</mn><mn>.3</mn>")?
+    assert_body(r"\def\a{1.2.3}\a", "<mn>1.2.3</mn>")?
+    assert_body(r"\text{a}{\text{b}}", "<mtext>ab</mtext>")?
+}
+
+test "unicode accents, operators and text boxes" {
+    assert_body("î", "<mover accent=\"true\"><mi mathvariant=\"normal\">ı</mi><mo>^</mo></mover>")?
+    assert_body("î", "<mover accent=\"true\"><mi mathvariant=\"normal\">ı</mi><mo>^</mo></mover>")?
+    assert_error("x̐", "Unknown accent '̐'", 1)
+    assert_body(r"\hphantom{x+y}", "<mpadded height=\"0\" depth=\"0\"><mphantom aria-hidden=\"true\"><mi>x</mi><mo>+</mo><mi>y</mi></mphantom></mpadded>")?
+    assert_body(r"\not=", "<mo>≠</mo>")?
+}

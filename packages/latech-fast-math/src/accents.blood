@@ -1,0 +1,57 @@
+namespace latech.fast_math
+
+priv fn combining(s: str) -> bool {
+    if s.len() != 2 { return false }
+    let cp = std.text.scalar_at(s, 0)
+    cp >= 0x300 && cp <= 0x36f
+}
+
+priv fn accent_glyph(cp: u32, text: bool) -> str {
+    match cp {
+        0x301 => "ˊ"
+        0x300 => "ˋ"
+        0x308 => "¨"
+        0x303 => if text { "˜" } else { "~" }
+        0x304 => "ˉ"
+        0x306 => "˘"
+        0x30c => "ˇ"
+        0x302 => if text { "ˆ" } else { "^" }
+        0x307 => "˙"
+        0x30a => "˚"
+        0x30b => if text { "˝" } else { "\\H" }
+        0x327 => if text { "¸" } else { "\\c" }
+        _ => ""
+    }
+}
+
+priv fn accented(mut p: Parser, s: str, pos: u64, font: str, text: bool) -> str fails { ParseError } {
+    let decomposed = if s.len() > 1 { lookup(DECOMPOSED, s) } else { "" }
+    if decomposed == "" && !combining(peek(p)) { return "" }
+    let split = if decomposed == "" { 0 } else { std.text.scalar_len(decomposed.byte(0)) }
+    let base = if split == 0 { s.clone() } else { decomposed[..split].clone() }
+    let key = if base == "i" { "ı" } else if base == "j" { "ȷ" } else { base }
+    let output = if text {
+        let attr = if font == "" { "" } else { " mathvariant=\"$font\"" }
+        "<mtext$attr>${escape(key)}</mtext>"
+    } else if key == "ı" || key == "ȷ" {
+        variant("<mi mathvariant=\"normal\">$key</mi>", font)
+    } else {
+        let atom = symbol(key, font, pos)?
+        atom.xml
+    }
+    let opens = ""
+    let closes = ""
+    for cp in decomposed[split..].chars() {
+        let value = accent_glyph(cp, text)
+        opens.push("<mover accent=\"true\">")
+        closes.push("<mo>$value</mo></mover>")
+    }
+    while combining(peek(p)) {
+        let value = accent_glyph(std.text.scalar_at(peek(p), 0), text)
+        if value == "" { fail error(p, "Unknown accent '${peek(p)}'") }
+        opens.push("<mover accent=\"true\">")
+        closes.push("<mo>$value</mo></mover>")
+        p.at += 1
+    }
+    "$opens$output$closes"
+}
