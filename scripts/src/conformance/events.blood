@@ -59,7 +59,8 @@ priv struct Transcript {
 
 priv fn body(text: str, contract: Transcript) -> Vec<str> fails { Problem } {
     if contract.channel != "tex-events" { fail Problem { message: "transcript channel must be tex-events" } }
-    if !contract.ignore_lines.is_empty() { fail Problem { message: "transcript ignore_lines requires the regex package" } }
+    let ignored: Vec<regex.Matcher> = []
+    for pattern in contract.ignore_lines { ignored.push(compile_pattern(pattern)?) }
     let started = contract.start.is_none()
     let ended = contract.end.is_none()
     let result: Vec<str> = []
@@ -73,6 +74,8 @@ priv fn body(text: str, contract: Transcript) -> Vec<str> fails { Problem } {
             ended = true
             break
         }
+        let skip = for matcher in ignored { if matcher.matches(line) { break true } } else { false }
+        if skip { continue }
         if !line.trim().is_empty() { content = true }
         result.push(line.clone())
     }
@@ -136,28 +139,14 @@ priv fn semantic_pages(stderr: str) -> Vec<SemanticPage> {
     pages
 }
 
-priv fn matches_pattern(text: str, pattern: str) -> bool fails { Problem } {
-    let result = false
-    for part in pattern.split("|") {
-        if part.is_empty() || part == ".*" { fail Problem { message: "semantic patterns must not match empty input" } }
-        let positive = part.ends_with("[1-9][0-9]*")
-        let prefix = part.strip_suffix("[1-9][0-9]*") ?? part.clone()
-        for meta in ["(", ")", "[", "]", "{", "}", "^", "$$", "\\", "+", "*", "?", "."] {
-            if prefix.contains(meta) { fail Problem { message: "pattern requires the regex package: $pattern" } }
-        }
-        if !positive { result = result || text.contains(prefix) }
-        else {
-            let at: u64 = 0
-            while at < text.len() {
-                let .Ok(found) = try text.find_from(prefix, at) else { break }
-                let next = found + prefix.len()
-                if next < text.len() && text.byte(next) >= '1' && text.byte(next) <= '9' {
-                    result = true
-                    break
-                }
-                at = found + std.text.decode_char(text, found).len
-            }
-        }
+priv fn compile_pattern(pattern: str) -> regex.Matcher fails { Problem } {
+    regex.Matcher.compile(pattern, regex.CompileOptions { ucp: true }) catch {
+        regex.Refused { from, why, .. } => fail Problem { message: "invalid or unsupported pattern at $from: $why" }
     }
-    result
+}
+
+priv fn matches_pattern(text: str, pattern: str) -> bool fails { Problem } {
+    let matcher = compile_pattern("(?m)$pattern")?
+    if regex.is_match(matcher, "") { fail Problem { message: "semantic patterns must not match empty input" } }
+    regex.is_match(matcher, text)
 }
