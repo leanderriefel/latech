@@ -1,0 +1,387 @@
+namespace latech.core.font
+
+pub struct Error { pub message: str }
+@derive(Copy, Eq)
+pub enum FontOutlineFormat { TrueType, Cff1 }
+@derive(Copy, Eq)
+pub struct Glyph { pub id: u16, pub advance: u16 }
+@derive(Copy, Eq)
+pub struct VerticalMetrics {
+    pub ascender: i16, pub descender: i16, pub line_gap: i16
+    pub caret_slope_rise: i16, pub caret_slope_run: i16, pub caret_offset: i16
+}
+@derive(Copy, Eq)
+pub struct GaspRange { pub max_ppem: u16, pub behavior: u16 }
+@derive(Copy)
+priv struct Span { start: u64, end: u64 }
+@derive(Copy)
+priv struct Metric { advance: u16, bearing: i16, opposite: i32 = 0 }
+@derive(Copy)
+priv struct Cmap { start: u64, count: u64, wide: bool }
+
+pub struct Font {
+    priv raw: Vec<u8>, priv directory: Map<u32, Span>
+    priv name: str, priv units: u16, priv bounds: [i16; 4], priv mapping: Cmap
+    priv locations: Vec<u64>, priv horizontal: Vec<Metric>, priv vertical: Vec<Metric>
+    priv hhea: VerticalMetrics, priv vhea: Option<VerticalMetrics>
+    priv os2: u64, priv post: u64, priv gasp: Vec<GaspRange>, priv cvt: Vec<i16>
+}
+
+pub fn u16_at(d: [u8], at: u64) -> Option<u16> {
+    if at > d.len() || d.len() - at < 2 { return .None }
+    .Some(d.load_u16_be(at))
+}
+pub fn u32_at(d: [u8], at: u64) -> Option<u32> {
+    if at > d.len() || d.len() - at < 4 { return .None }
+    .Some(d.load_u32_be(at))
+}
+priv fn directory(d: [u8]) -> Map<u32, Span> fails { Error } {
+    if d.len() < 12 || 12 + d.load_u16_be(4).to_u64() * 16 > d.len() { fail Error { message: "truncated TrueType directory" } }
+    let entries: Map<u32, Span> = []
+    for i in 0..d.load_u16_be(4).to_u64() {
+        let p = 12 + i * 16
+        let tag = d.load_u32_be(p)
+        if entries.contains(tag) { fail Error { message: "duplicate TrueType table" } }
+        let start = d.load_u32_be(p + 8).to_u64()
+        let end = start + d.load_u32_be(p + 12).to_u64()
+        if end > d.len() { fail Error { message: "TrueType table outside font" } }
+        entries.insert(tag, Span { start, end })
+    }
+    entries
+}
+priv fn optional(entries: Map<u32, Span>, tag: [u8]) -> Option<Span> {
+    if tag.len() != 4 { return .None }
+    entries.lookup(tag.load_u32_be(0))
+}
+priv fn required(entries: Map<u32, Span>, tag: str, size: u64) -> Span fails { Error } {
+    let .Some(s) = optional(entries, tag) else { fail Error { message: "missing TrueType $tag table" } }
+    if s.end - s.start < size { fail Error { message: "truncated $tag table" } }
+    s
+}
+pub fn table(d: [u8], tag: str) -> [u8] from { d } fails { Error } {
+    let s = required(directory(d)?, tag, 0)?
+    d[s.start..s.end]
+}
+pub fn Font.table_bytes(f: Font, tag: [u8]) -> Option<[u8]> from { f } {
+    let s = optional(f.directory, tag)?
+    .Some(f.raw[s.start..s.end])
+}
+pub fn name_record(d: [u8], id: u16) -> Option<str> {
+    let count = u16_at(d, 2)?.to_u64()
+    let storage = u16_at(d, 4)?.to_u64()
+    if 6 + count * 12 > d.len() { return .None }
+    for i in 0..count {
+        let p = 6 + i * 12
+        if d.load_u16_be(p + 6) != id || !(d.load_u16_be(p) is 0 | 3) { continue }
+        let n = d.load_u16_be(p + 8).to_u64()
+        let start = storage + d.load_u16_be(p + 10).to_u64()
+        if start + n > d.len() || n % 2 != 0 || n == 0 { continue }
+        let text: str = ""
+        let at = start
+        while at < start + n {
+            let code = d.load_u16_be(at).to_u32()
+            at += 2
+            if code >= 0xd800 && code <= 0xdbff && at < start + n {
+                let low = d.load_u16_be(at).to_u32()
+                if low < 0xdc00 || low > 0xdfff { break }
+                code = 65536 + (code - 0xd800) * 1024 + (low - 0xdc00)
+                at += 2
+            }
+            let .Some(c) = std.text.Char.check(code) else { break }
+            if id == 6 && !((code >= 'a' && code <= 'z') || (code >= 'A' && code <= 'Z') || (code >= '0' && code <= '9') || code is '-' | '_') { break }
+            text.push_char(c)
+            if at == start + n && (id != 6 || text.len() <= 127) { return .Some(text) }
+        }
+    }
+    .None
+}
+
+priv fn unicode_map(d: [u8], base: u64, glyphs: u64) -> Cmap fails { Error } {
+    if d.len() < 4 || 4 + d.load_u16_be(2).to_u64() * 8 > d.len() { fail Error { message: "truncated cmap records" } }
+    let start: u64 = 0
+    let format: u16 = 0
+    for i in 0..d.load_u16_be(2).to_u64() {
+        let p = 4 + 8 * i
+        let platform = d.load_u16_be(p)
+        if platform != 0 && !(platform == 3 && d.load_u16_be(p + 2) is 1 | 10) { continue }
+        let off = d.load_u32_be(p + 4).to_u64()
+        let .Some(kind) = u16_at(d, off) else { fail Error { message: "cmap offset outside table" } }
+        if kind > format && kind is 4 | 12 {
+            format = kind
+            start = off
+        }
+    }
+    let prev: i64 = -1
+    if format == 12 && start + 16 <= d.len() {
+        let n = d.load_u32_be(start + 12).to_u64()
+        let size = d.load_u32_be(start + 4).to_u64()
+        if size < 16 + 12 * n || start + size > d.len() { fail Error { message: "truncated cmap12 groups" } }
+        for i in 0..n {
+            let p = start + 16 + 12 * i
+            let a = d.load_u32_be(p).to_u64()
+            let b = d.load_u32_be(p + 4).to_u64()
+            if a > b || b > 0x10ffff || a.to_i64() <= prev || d.load_u32_be(p + 8).to_u64() + b - a >= glyphs {
+                fail Error { message: "invalid cmap12 group" }
+            }
+            prev = b.to_i64()
+        }
+        return Cmap { start: base + start, count: n, wide: true }
+    }
+    if format != 4 || start + 8 > d.len() { fail Error { message: "font requires a Unicode cmap format 4 or 12" } }
+    let size = d.load_u16_be(start + 2).to_u64()
+    let bytes = d.load_u16_be(start + 6).to_u64()
+    let n = bytes / 2
+    if bytes % 2 != 0 || n == 0 || size < 16 + 8 * n || start + size > d.len() { fail Error { message: "truncated cmap4 arrays" } }
+    for i in 0..n {
+        let p = start + 16 + i * 2
+        let a = d.load_u16_be(p + 2 * n).to_u64()
+        let b = d.load_u16_be(p - 2).to_u64()
+        let r = p + 6 * n
+        let offset = d.load_u16_be(r).to_u64()
+        if a > b || a.to_i64() <= prev || offset % 2 != 0 || (offset != 0 && r + offset + 2 * (b - a + 1) > start + size) {
+            fail Error { message: "invalid cmap4 segment" }
+        }
+        prev = b.to_i64()
+    }
+    if prev != 65535 { fail Error { message: "cmap4 lacks final sentinel" } }
+    Cmap { start: base + start, count: n, wide: false }
+}
+pub fn Font.glyph(f: Font, code: u32) -> Option<Glyph> {
+    let t = f.mapping
+    let d = f.raw.view_of()
+    let lo: u64 = 0
+    let hi = t.count
+    while lo < hi {
+        let i = (lo + hi) / 2
+        let last = if t.wide { d.load_u32_be(t.start + 20 + i * 12) } else { d.load_u16_be(t.start + 14 + i * 2).to_u32() }
+        if last < code { lo = i + 1 } else { hi = i }
+    }
+    if lo == t.count { return .None }
+    let id: u16 = 0
+    if t.wide {
+        let p = t.start + 16 + 12 * lo
+        let a = d.load_u32_be(p)
+        if code < a { return .None }
+        id = (d.load_u32_be(p + 8) + (code - a)).to_u16()
+    } else {
+        let p = t.start + 16 + 2 * lo
+        let a = d.load_u16_be(p + 2 * t.count).to_u32()
+        if code < a { return .None }
+        let r = p + 6 * t.count
+        let off = d.load_u16_be(r).to_u64()
+        let raw = if off == 0 { code.to_u16() } else { d.load_u16_be(r + off + 2 * (code - a).to_u64()) }
+        if off != 0 && raw == 0 { return .None }
+        id = raw.wrapping_add(d.load_u16_be(p + 4 * t.count))
+    }
+    if id == 0 { return .None }
+    f.glyph_by_id(id)
+}
+
+priv fn head_metrics(d: [u8], p: u64) -> VerticalMetrics {
+    VerticalMetrics { ascender: d.load_u16_be(p + 4).to_i16(), descender: d.load_u16_be(p + 6).to_i16(),
+        line_gap: d.load_u16_be(p + 8).to_i16(), caret_slope_rise: d.load_u16_be(p + 18).to_i16(),
+        caret_slope_run: d.load_u16_be(p + 20).to_i16(), caret_offset: d.load_u16_be(p + 22).to_i16() }
+}
+priv fn metrics(d: [u8], full: u64, count: u64) -> Vec<Metric> fails { Error } {
+    if full == 0 || full > count || d.len() < (count + full) * 2 { fail Error { message: "invalid TrueType metrics" } }
+    let result = Vec.with_capacity<Metric>(count)
+    for i in 0..count {
+        let advance = d.load_u16_be(4 * std.num.min(i, full - 1))
+        let p = if i < full { 4 * i + 2 } else { 2 * (full + i) }
+        result.push(Metric { advance, bearing: d.load_u16_be(p).to_i16() })
+    }
+    result
+}
+priv fn inherited(d: [u8], count: u64) -> Option<u16> fails { Error } {
+    if d.is_empty() { return .None }
+    if d.len() < 10 { fail Error { message: "truncated TrueType glyph header" } }
+    let contours = d.load_u16_be(0).to_i16()
+    if contours >= 0 {
+        if 10 + 2 * contours.to_u64() > d.len() { fail Error { message: "truncated TrueType contour endpoints" } }
+        return .None
+    }
+    let p: u64 = 10
+    let chosen: Option<u16> = .None
+    let instructions = false
+    for i in 0..4096 {
+        if p + 4 > d.len() { fail Error { message: "truncated TrueType component" } }
+        let flags = d.load_u16_be(p)
+        let id = d.load_u16_be(p + 2)
+        let scale = flags & 200
+        if id.to_u64() >= count || (flags & 0xe010) != 0 || !(scale is 0 | 8 | 64 | 128) || (i == 0 && (flags & 2) == 0) {
+            fail Error { message: "invalid TrueType component" }
+        }
+        p += if (flags & 1) == 0 { 6 } else { 8 }
+        let matrix = p
+        p += match scale { 8 => 2, 64 => 4, 128 => 8, _ => 0 }
+        if p > d.len() { fail Error { message: "truncated TrueType component data" } }
+        if (flags & 512) != 0 {
+            if scale == 128 && d.load_u32_be(matrix + 2) != 0 { fail Error { message: "rotated USE_MY_METRICS component" } }
+            chosen = .Some(id)
+        }
+        instructions = instructions || (flags & 256) != 0
+        if (flags & 32) == 0 {
+            if instructions && (p + 2 > d.len() || p + 2 + d.load_u16_be(p).to_u64() > d.len()) { fail Error { message: "truncated composite instructions" } }
+            return chosen
+        }
+    }
+    fail Error { message: "TrueType component limit exceeded" }
+}
+
+priv fn locations(d: [u8], entries: Map<u32, Span>, head: u64, mut h: Vec<Metric>, mut v: Vec<Metric>) -> Vec<u64> fails { Error } {
+    let count = h.len()
+    let kind = d.load_u16_be(head + 50)
+    if kind > 1 { fail Error { message: "invalid TrueType location format" } }
+    let stride: u64 = if kind == 0 { 2 } else { 4 }
+    let loc = required(entries, "loca", (count + 1) * stride)?.start
+    let glyf = required(entries, "glyf", 0)?
+    let locs = Vec.with_capacity<u64>(count + 1)
+    let parents = Vec.with_capacity<Option<u16>>(count)
+    for i in 0..=count {
+        let p = loc + i * stride
+        let off = if kind == 0 { 2 * d.load_u16_be(p).to_u64() } else { d.load_u32_be(p).to_u64() }
+        let end = glyf.start + off
+        if end > glyf.end || (i > 0 && locs[i - 1] > end) { fail Error { message: "invalid TrueType glyph location" } }
+        if i > 0 {
+            let j = i - 1
+            let g = d[locs[j]..end]
+            parents.push(inherited(g, count)?)
+            let width: i32 = if g.is_empty() { 0 } else { g.load_u16_be(6).to_i16().to_i32() - g.load_u16_be(2).to_i16().to_i32() }
+            h[j].opposite = h[j].advance.to_i32() - h[j].bearing.to_i32() - width
+            if !v.is_empty() {
+                let height: i32 = if g.is_empty() { 0 } else { g.load_u16_be(8).to_i16().to_i32() - g.load_u16_be(4).to_i16().to_i32() }
+                v[j].opposite = v[j].advance.to_i32() - v[j].bearing.to_i32() - height
+            }
+        }
+        locs.push(end)
+    }
+    for i in 0..count {
+        let j = i
+        let depth: u64 = 0
+        while parents[j] is .Some(next) {
+            depth += 1
+            if depth >= 32 { fail Error { message: "cyclic or excessive TrueType metric inheritance" } }
+            j = next.to_u64()
+        }
+        h[i].advance = h[j].advance
+    }
+    locs
+}
+
+priv fn parse_gasp(d: [u8]) -> Vec<GaspRange> fails { Error } {
+    if d.len() < 4 || d.load_u16_be(0) > 1 { fail Error { message: "invalid gasp header" } }
+    let n = d.load_u16_be(2).to_u64()
+    if n == 0 || n > 4096 || d.len() != 4 + 4 * n { fail Error { message: "invalid gasp range count" } }
+    let ranges = Vec.with_capacity<GaspRange>(n)
+    for i in 0..n {
+        let max_ppem = d.load_u16_be(4 + 4 * i)
+        let behavior = d.load_u16_be(6 + 4 * i)
+        if behavior > 15 || (i != 0 && max_ppem <= ranges[i - 1].max_ppem) { fail Error { message: "invalid gasp range" } }
+        ranges.push(GaspRange { max_ppem, behavior })
+    }
+    if ranges[n - 1].max_ppem != 65535 { fail Error { message: "gasp table lacks final 0xFFFF range" } }
+    ranges
+}
+
+pub fn Font.bundled() -> Font fails { Error } {
+    let bytes = latech.core.bundled_font.bytes() catch { latech.core.bundled_font.Corrupt {} => fail Error { message: "corrupt bundled font" } }
+    Font.from_bytes(move bytes)?
+}
+pub fn Font.parse(d: [u8]) -> Font fails { Error } {
+    let raw: Vec<u8> = []
+    raw.push_bytes(d)
+    Font.from_bytes(move raw)?
+}
+pub fn Font.from_bytes(move raw: Vec<u8>) -> Font fails { Error } {
+    let d = raw.view_of()
+    if d.len() < 4 || !(d.load_u32_be(0) is 65536 | 0x4f54544f) { fail Error { message: "only TrueType glyf or OpenType CFF1 fonts are supported" } }
+    let entries = directory(d)?
+    if d.load_u32_be(0) == 0x4f54544f { fail Error { message: "unsupported OpenType CFF outline format" } }
+    let head = required(entries, "head", 52)?.start
+    let hh = required(entries, "hhea", 36)?.start
+    let hhea = head_metrics(d, hh)
+    let os = required(entries, "OS/2", 78)?
+    let os2 = os.start
+    if d.load_u16_be(os2) >= 2 && os.end - os2 < 90 { fail Error { message: "truncated OS/2 cap height" } }
+    if (d.load_u16_be(os2 + 8) & 0x0202) != 0 { fail Error { message: "font does not permit outline embedding" } }
+    let units = d.load_u16_be(head + 18)
+    let bounds: [i16; 4] = [d.load_u16_be(head + 36).to_i16(), d.load_u16_be(head + 38).to_i16(), d.load_u16_be(head + 40).to_i16(), d.load_u16_be(head + 42).to_i16()]
+    if units < 16 || units > 16384 || hhea.ascender <= hhea.descender || bounds[0] > bounds[2] || bounds[1] > bounds[3] { fail Error { message: "invalid TrueType metrics" } }
+    let post = required(entries, "post", 12)?.start
+    let count = d.load_u16_be(required(entries, "maxp", 6)?.start + 4).to_u64()
+    let hm = required(entries, "hmtx", 0)?
+    let horizontal = metrics(d[hm.start..hm.end], d.load_u16_be(hh + 34).to_u64(), count)?
+    let vertical: Vec<Metric> = []
+    let vhea: Option<VerticalMetrics> = .None
+    if optional(entries, "vhea").is_some() {
+        let vh = required(entries, "vhea", 36)?.start
+        let vm = required(entries, "vmtx", 0)?
+        vhea = .Some(head_metrics(d, vh))
+        vertical = metrics(d[vm.start..vm.end], d.load_u16_be(vh + 34).to_u64(), count)?
+    }
+    let locs = locations(d, entries, head, mut horizontal, mut vertical)?
+    let names = required(entries, "name", 6)?
+    let .Some(name) = name_record(d[names.start..names.end], 6) else { fail Error { message: "font has no supported PostScript name" } }
+    let cmap = required(entries, "cmap", 4)?
+    let mapping = unicode_map(d[cmap.start..cmap.end], cmap.start, count)?
+    let gasp: Vec<GaspRange> = []
+    if optional(entries, "gasp") is .Some(g) { gasp = parse_gasp(d[g.start..g.end])? }
+    let cvt: Vec<i16> = []
+    if optional(entries, "cvt ") is .Some(c) {
+        if (c.end - c.start) % 2 != 0 { fail Error { message: "invalid cvt table length" } }
+        for i in 0..(c.end - c.start) / 2 { cvt.push(d.load_u16_be(c.start + 2 * i).to_i16()) }
+    }
+    Font { raw, directory: entries, name, units, bounds, mapping, locations: locs, horizontal, vertical, hhea, vhea, os2, post, gasp, cvt }
+}
+
+pub fn Font.data(f: Font) -> [u8] { f.raw.view_of() }
+pub fn Font.glyph_count(f: Font) -> u16 { f.horizontal.len().to_u16() }
+pub fn Font.glyph_by_id(f: Font, id: u16) -> Option<Glyph> {
+    .Some(Glyph { id, advance: f.horizontal.get_cloned(id.to_u64())?.advance })
+}
+pub fn Font.glyph_data(f: Font, id: u16) -> Option<[u8]> from { f } {
+    let i = id.to_u64()
+    if i + 1 >= f.locations.len() { return .None }
+    .Some(f.raw[f.locations[i]..f.locations[i + 1]])
+}
+pub fn Font.vertical_advance(f: Font, id: u16) -> Option<u16> { .Some(f.vertical.get_cloned(id.to_u64())?.advance) }
+priv fn bearings(m: Metric) -> Option<(i16, i16)> {
+    if m.opposite < -32768 || m.opposite > 32767 { return .None }
+    .Some((m.bearing, m.opposite.to_i16()))
+}
+pub fn Font.horizontal_side_bearings(f: Font, id: u16) -> Option<(i16, i16)> { bearings(f.horizontal.get_cloned(id.to_u64())?) }
+pub fn Font.vertical_side_bearings(f: Font, id: u16) -> Option<(i16, i16)> { bearings(f.vertical.get_cloned(id.to_u64())?) }
+pub fn Font.vertical_metrics(f: Font) -> Option<VerticalMetrics> { f.vhea }
+pub fn Font.outline_format(f: Font) -> FontOutlineFormat { if f.locations.is_empty() { .Cff1 } else { .TrueType } }
+pub fn Font.units_per_em(f: Font) -> u16 { f.units }
+pub fn Font.bbox(f: Font) -> [i16; 4] { f.bounds }
+pub fn Font.postscript_name(f: Font) -> view str { f.name }
+pub fn Font.gasp_ranges(f: Font) -> [GaspRange] { f.gasp.view_of() }
+pub fn Font.cvt_values(f: Font) -> Option<[i16]> { if optional(f.directory, "cvt ").is_some() { .Some(f.cvt.view_of()) } else { .None } }
+pub fn Font.ascender(f: Font) -> i16 { f.hhea.ascender }
+pub fn Font.descender(f: Font) -> i16 { f.hhea.descender }
+pub fn Font.line_gap(f: Font) -> i16 { f.hhea.line_gap }
+pub fn Font.caret_slope_rise(f: Font) -> i16 { f.hhea.caret_slope_rise }
+pub fn Font.caret_slope_run(f: Font) -> i16 { f.hhea.caret_slope_run }
+pub fn Font.caret_offset(f: Font) -> i16 { f.hhea.caret_offset }
+pub fn Font.italic_angle(f: Font) -> f32 { f.data().load_u32_be(f.post + 4).to_i32().to_f32() / 65536.0 }
+pub fn Font.underline_position(f: Font) -> i16 { f.data().load_u16_be(f.post + 8).to_i16() }
+pub fn Font.underline_thickness(f: Font) -> i16 { f.data().load_u16_be(f.post + 10).to_i16() }
+pub fn Font.clipping_ascent(f: Font) -> u16 { f.data().load_u16_be(f.os2 + 74) }
+pub fn Font.clipping_descent(f: Font) -> u16 { f.data().load_u16_be(f.os2 + 76) }
+pub fn Font.cap_height(f: Font) -> i16 { if f.data().load_u16_be(f.os2) >= 2 { f.data().load_u16_be(f.os2 + 88).to_i16() } else { f.ascender() } }
+pub fn Font.x_height(f: Font) -> Option<i16> {
+    if f.data().load_u16_be(f.os2) < 2 { return .None }
+    let h = f.data().load_u16_be(f.os2 + 86).to_i16()
+    if h > 0 { .Some(h) } else { .None }
+}
+pub fn Font.subscript_x_size(f: Font) -> i16 { f.data().load_u16_be(f.os2 + 10).to_i16() }
+pub fn Font.subscript_y_size(f: Font) -> i16 { f.data().load_u16_be(f.os2 + 12).to_i16() }
+pub fn Font.subscript_x_offset(f: Font) -> i16 { f.data().load_u16_be(f.os2 + 14).to_i16() }
+pub fn Font.subscript_y_offset(f: Font) -> i16 { f.data().load_u16_be(f.os2 + 16).to_i16() }
+pub fn Font.superscript_x_size(f: Font) -> i16 { f.data().load_u16_be(f.os2 + 18).to_i16() }
+pub fn Font.superscript_y_size(f: Font) -> i16 { f.data().load_u16_be(f.os2 + 20).to_i16() }
+pub fn Font.superscript_x_offset(f: Font) -> i16 { f.data().load_u16_be(f.os2 + 22).to_i16() }
+pub fn Font.superscript_y_offset(f: Font) -> i16 { f.data().load_u16_be(f.os2 + 24).to_i16() }
+pub fn Font.strikeout_size(f: Font) -> i16 { f.data().load_u16_be(f.os2 + 26).to_i16() }
+pub fn Font.strikeout_position(f: Font) -> i16 { f.data().load_u16_be(f.os2 + 28).to_i16() }

@@ -1,0 +1,46 @@
+namespace latech.core.font
+
+test "Libertinus maps Unicode, permits glyph zero by ID and rejects invalid IDs" {
+    let f = Font.bundled()?
+    assert f.postscript_name() == "LibertinusSerif-Regular"
+    assert f.units_per_em() == 1000
+    assert f.glyph_by_id(0).is_some()
+    assert f.glyph_by_id(f.glyph_count()).is_none()
+    assert f.glyph(0x10ffff).is_none()
+    let .Some(a) = f.glyph('A') else { fail NotFound {} }
+    assert a.advance == 695
+    assert f.glyph(0x03a5).is_some()
+    assert f.glyph(0x0416).is_some()
+    assert f.horizontal_side_bearings(a.id).is_some()
+    assert f.vertical_advance(a.id).is_none()
+}
+test "short hmtx records repeat the final advance" {
+    let d = latech.core.bundled_font.bytes()?
+    let entries = directory(d)?
+    let h = required(entries, "hhea", 36)?.start
+    let m = required(entries, "hmtx", 8)?.start
+    d.put_u16_be(h + 34, 2)
+    d.put_u16_be(m, 555)
+    d.put_u16_be(m + 4, 777)
+    let f = Font.from_bytes(move d)?
+    assert f.glyph_by_id(0) is .Some(Glyph { advance: 555, .. })
+    assert f.glyph_by_id(1) is .Some(Glyph { advance: 777, .. })
+    assert f.glyph('A') is .Some(Glyph { advance: 777, .. })
+}
+test "malformed sfnt directory, embedding restrictions and invalid glyph offsets fail" {
+    let d = latech.core.bundled_font.bytes()?
+    let entries = directory(d)?
+    let os = required(entries, "OS/2", 78)?.start
+    let loc = required(entries, "loca", 4)?.start
+    d.put_u16_be(os + 8, 2)
+    assert (try Font.parse(d)).is_err()
+    d.put_u16_be(os + 8, 0)
+    d.put_u32_be(loc, 0xffffffff)
+    assert (try Font.parse(d)).is_err()
+    assert (try Font.parse(d[..10])).is_err()
+}
+
+test "embedded Libertinus matches the pinned asset digest" {
+    let d = latech.core.bundled_font.bytes()?
+    assert std.enc.hex_str(std.crypto.sha256(d)) == "81ea17858245163742c9f5ddf19e9c54667ee5e026708556fb1bf5dce7f92fae"
+}
