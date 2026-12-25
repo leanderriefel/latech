@@ -4,6 +4,12 @@ priv fn runtime_integer<P>(e: TexEngine<P>, op: latech.core.tex.runtime.Command,
     match op {
         .Currentgrouplevel => e.group_depth().to_i64()
         .Currentiflevel => e.conditionals.len().to_i64()
+        .Currentiftype => if e.conditionals.is_empty() { 0 } else { e.conditionals[e.conditionals.len() - 1].type_code }
+        .Currentifbranch => {
+            if e.conditionals.is_empty() { return 0 }
+            let top = e.conditionals[e.conditionals.len() - 1]
+            if top.pending { 0 } else if top.in_else { -1 } else { 1 }
+        }
         .Etexversion => 2
         .Pdftexversion => 140
         .Randomseed => e.random.seed

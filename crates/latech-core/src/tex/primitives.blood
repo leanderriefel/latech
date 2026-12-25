@@ -42,6 +42,8 @@ pub enum Command {
     Uniformdeviate
     Currentgrouplevel
     Currentiflevel
+    Currentiftype
+    Currentifbranch
     Interactionmode
     Batchmode
     Nonstopmode
@@ -87,6 +89,10 @@ pub enum Command {
     Ifnum
     Ifdefined
     Ifcsname
+    Ifincsname
+    Iffontchar
+    Ifpdfabsnum
+    Ifpdfabsdim
     Ifodd
     Iftrue
     Iffalse
@@ -115,6 +121,13 @@ namespace latech.core.tex.boxes
 
 @derive(Copy, Eq)
 pub enum Command {
+    Ifhmode
+    Ifvmode
+    Ifmmode
+    Ifinner
+    Ifvoid
+    Ifhbox
+    Ifvbox
     Setbox
     Hbox
     Vbox
@@ -280,6 +293,8 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "uniformdeviate" | "pdfuniformdeviate" => .Runtime(.Uniformdeviate)
         "currentgrouplevel" => .Runtime(.Currentgrouplevel)
         "currentiflevel" => .Runtime(.Currentiflevel)
+        "currentiftype" => .Runtime(.Currentiftype)
+        "currentifbranch" => .Runtime(.Currentifbranch)
         "interactionmode" => .Runtime(.Interactionmode)
         "batchmode" => .Runtime(.Batchmode)
         "nonstopmode" => .Runtime(.Nonstopmode)
@@ -307,6 +322,17 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "ifnum" => .Conditional(.Ifnum)
         "ifdefined" => .Conditional(.Ifdefined)
         "ifcsname" => .Conditional(.Ifcsname)
+        "ifincsname" => .Conditional(.Ifincsname)
+        "iffontchar" => .Conditional(.Iffontchar)
+        "ifpdfabsnum" => .Conditional(.Ifpdfabsnum)
+        "ifpdfabsdim" => .Conditional(.Ifpdfabsdim)
+        "ifhmode" => .Box(.Ifhmode)
+        "ifvmode" => .Box(.Ifvmode)
+        "ifmmode" => .Box(.Ifmmode)
+        "ifinner" => .Box(.Ifinner)
+        "ifvoid" => .Box(.Ifvoid)
+        "ifhbox" => .Box(.Ifhbox)
+        "ifvbox" => .Box(.Ifvbox)
         "ifodd" => .Conditional(.Ifodd)
         "iftrue" => .Conditional(.Iftrue)
         "iffalse" => .Conditional(.Iffalse)

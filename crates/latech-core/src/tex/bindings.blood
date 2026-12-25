@@ -29,19 +29,21 @@ priv fn meaning<P>(e: TexEngine<P>, kind: TexTokenKind) -> Meaning {
         if e.state.groups[n].saved.bindings.lookup(key) is .Some(value) { return value }
     }
     if e.state.base.bindings.lookup(key) is .Some(value) { return value }
-    if key is .Control(id) {
-        let name = e.name(id)
-        if e.native_bootstrap && (name == "end" || (e.builders.is_empty() && (name is "kern" | "hskip" | "vskip")) ||
-            (e.state.fonts.resident.is_none() && (name is "hbox" | "vbox"))) {
+    if key is .Control(id) { return initial_meaning(e, e.name(id)) }
+    .Undefined
+}
+
+priv fn initial_meaning<P>(e: TexEngine<P>, name: str) -> Meaning {
+    if e.native_bootstrap && (name == "end" || (e.builders.is_empty() && (name is "kern" | "hskip" | "vskip")) ||
+        (e.state.fonts.resident.is_none() && (name is "hbox" | "vbox"))) {
+        return .Undefined
+    }
+    if e.latex.enabled && latex_command(name) is .Some(cmd) { return .Primitive(.Latex(cmd)) }
+    if primitive(name) is .Some(op) {
+        if !e.pdftex && (op is .Image(_) | .Conditional(.Ifpdfabsnum | .Ifpdfabsdim) | .Runtime(.Pdftexversion | .Pdftexrevision | .Pdftexbanner)) {
             return .Undefined
         }
-        if e.latex.enabled && latex_command(name) is .Some(cmd) { return .Primitive(.Latex(cmd)) }
-        if primitive(name) is .Some(op) {
-            if !e.pdftex && (op is .Image(_) | .Runtime(.Pdftexversion | .Pdftexrevision | .Pdftexbanner)) {
-                return .Undefined
-            }
-            return .Primitive(op)
-        }
+        return .Primitive(op)
     }
     .Undefined
 }

@@ -161,7 +161,10 @@ priv fn the_tokens<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at
     string_tokens("$value", at)
 }
 
-priv fn csname<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> u32 fails { latech.core.source.CompileError } {
+priv fn csname_text<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let previous = e.scanning_csname
+    e.scanning_csname = true
+    defer { e.scanning_csname = previous }
     let name = ""
     loop {
         let t = expanded(mut e)? ?? fail e.source_map.error(at, "missing \\endcsname")
@@ -172,7 +175,7 @@ priv fn csname<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: la
             _ => fail e.source_map.error(t.origin, "non-character token in \\csname")
         }
     }
-    intern(mut e, name)
+    name
 }
 
 priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) -> bool fails { latech.core.source.CompileError } {
@@ -253,18 +256,27 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
             return true
         }
         .Csname => {
-            let id = csname(mut e, at)?
+            let name = csname_text(mut e, at)?
+            let id = intern(mut e, name)
             if meaning(e, .Control(id)) == .Undefined { bind(mut e.state, .Control(id), .Primitive(.Relax), false) }
             unread(mut e, TexToken { kind: .Control(id), origin: at })
             return true
         }
-        .Conditional(cmd) => {
-            if e.testing && (cmd is .Else | .Fi | .Or) { return false }
-            conditional(mut e, cmd, at, false)?
+        .Conditional(.Else | .Fi | .Or) => {
+            if !e.conditionals.is_empty() && e.conditionals[e.conditionals.len() - 1].pending { return false }
+            delimiter(mut e, op, at)?
             return true
         }
-        .Dimension(.Ifdim) => {
-            dimension_condition(mut e, at, false)?
+        .Conditional(.Unless) => {
+            let item = read_raw(mut e)? ?? fail e.source_map.error(at, "missing boolean conditional after \\unless")
+            if !e.frozen && meaning(e, item.kind) is .Primitive(predicate) && conditional_code(predicate) != 0 && predicate != .Conditional(.Ifcase) {
+                conditional(mut e, predicate, item.origin, true)?
+                return true
+            }
+            fail e.source_map.error(item.origin, "\\unless requires an unexpanded boolean conditional")
+        }
+        _ if conditional_code(op) != 0 => {
+            conditional(mut e, op, at, false)?
             return true
         }
         .Input => {

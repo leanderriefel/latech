@@ -147,6 +147,9 @@ priv fn token_text<P>(e: TexEngine<P>, tokens: [TexToken], delimit: bool) -> str
 }
 
 priv fn expand_deferred<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, tokens: [TexToken], at: latech.core.source.Origin, error_message: str) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+    let prior = e.expanding_output
+    e.expanding_output = true
+    defer { e.expanding_output = prior }
     let body = tokens.to_vec()
     body.push(TexToken { kind: .Character('}', .EndGroup), origin: at })
     replay_tokens(mut e, move body, at, false, true)?

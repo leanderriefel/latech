@@ -330,3 +330,22 @@ pub fn TexEngine.take_box_output<P>(mut e: TexEngine<P>) -> Option<u64> {
 pub fn TexEngine.packed_box<P>(e: TexEngine<P>, id: u64) -> Option<view PackedBox> {
     e.state.packed.get_view(id)
 }
+
+priv fn box_condition<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, cmd: latech.core.tex.boxes.Command, at: latech.core.source.Origin) -> bool fails { latech.core.source.CompileError } {
+    if cmd is .Ifvoid | .Ifhbox | .Ifvbox {
+        let index = register_index(mut e, at)?
+        let .Some(id) = box_id(e.state, index) else { return cmd == .Ifvoid }
+        if cmd == .Ifvoid { return false }
+        return e.state.packed[id].vertical == (cmd == .Ifvbox)
+    }
+    if e.expanding_output { return false }
+    let inner = !e.builders.is_empty()
+    let vertical = !inner || e.builders[e.builders.len() - 1].vertical
+    match cmd {
+        .Ifvmode => vertical
+        .Ifhmode => !vertical
+        .Ifinner => inner || e.page.in_output
+        .Ifmmode => false // Source math lists are not executable in the current set of builders.
+        _ => fail e.source_map.error(at, "expected box conditional")
+    }
+}

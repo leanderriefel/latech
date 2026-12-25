@@ -3,134 +3,220 @@ namespace latech.core.tex
 @derive(Copy)
 priv struct Conditional {
     origin: latech.core.source.Origin
-    cases: bool
+    type_code: i64
+    pending: bool = true
     in_else: bool = false
 }
 
-priv fn skipping<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, accept_else: bool, branches: i64) fails { latech.core.source.CompileError } {
+// e-TeX's \currentiftype numbers are stable across the separate command enums.
+priv fn conditional_code(op: Primitive) -> i64 {
+    match op {
+        .Conditional(.If) => 1
+        .Conditional(.Ifcat) => 2
+        .Conditional(.Ifnum) => 3
+        .Dimension(.Ifdim) => 4
+        .Conditional(.Ifodd) => 5
+        .Box(.Ifvmode) => 6
+        .Box(.Ifhmode) => 7
+        .Box(.Ifmmode) => 8
+        .Box(.Ifinner) => 9
+        .Box(.Ifvoid) => 10
+        .Box(.Ifhbox) => 11
+        .Box(.Ifvbox) => 12
+        .Conditional(.Ifx) => 13
+        .Conditional(.Iftrue) => 15
+        .Conditional(.Iffalse) => 16
+        .Conditional(.Ifcase) => 17
+        .Conditional(.Ifdefined) => 18
+        .Conditional(.Ifcsname) => 19
+        .Conditional(.Iffontchar) => 20
+        .Conditional(.Ifincsname) => 21
+        .Conditional(.Ifpdfabsnum) => 23
+        .Conditional(.Ifpdfabsdim) => 24
+        _ => 0
+    }
+}
+
+priv fn extra_delimiter<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, name: str, reason: str) fails { latech.core.source.CompileError } {
+    if !recovery_active(e) { fail e.source_map.error(at, reason) }
+    report_error(mut e, at, "Extra \\$name")?
+}
+
+priv fn skipping<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, saved: u64, accept_else: bool, branches: i64) fails { latech.core.source.CompileError } {
     let depth: u64 = 0
     let left = branches
     while read_raw(mut e)? is .Some(t) {
-        let op = meaning(e, t.kind)
-        if op == .Primitive(.Dimension(.Ifdim)) { depth += 1 }
-        let .Primitive(.Conditional(cmd)) = op else { continue }
-        match cmd {
-            .Fi => {
-                if depth == 0 {
-                    e.conditionals.truncate(e.conditionals.len() - 1)
-                    return
-                }
+        let .Primitive(op) = meaning(e, t.kind) else { continue }
+        if conditional_code(op) != 0 {
+            depth += 1
+            continue
+        }
+        if op == .Conditional(.Fi) {
+            if depth > 0 {
                 depth -= 1
+                continue
             }
-            .Else => {
-                if depth == 0 && accept_else {
-                    let i = e.conditionals.len() - 1
-                    e.conditionals[i].in_else = true
-                    return
-                }
+            e.conditionals.truncate(e.conditionals.len() - 1)
+            if e.conditionals.len() == saved { return }
+        }
+        if depth != 0 || !accept_else || e.conditionals.len() != saved + 1 { continue }
+        if op == .Conditional(.Else) {
+            e.conditionals[saved].in_else = true
+            return
+        }
+        if op == .Conditional(.Or) {
+            if e.conditionals[saved].type_code != 17 {
+                extra_delimiter(mut e, t.origin, "or", "unexpected \\or in a boolean conditional")?
+            } else if left > 0 {
+                left -= 1
+                if left == 0 { return }
             }
-            .Or => {
-                if depth == 0 && left > 0 {
-                    left -= 1
-                    if left == 0 { return }
-                }
-            }
-            .Unless => ()
-            _ => depth += 1
         }
     }
-    fail e.source_map.error(at, "unclosed TeX conditional")
+    fail e.source_map.error(e.conditionals[saved].origin, "unclosed TeX conditional")
 }
 
-priv fn compare<P>(e: TexEngine<P>, lhs: i64, op: TexToken, rhs: i64) -> bool fails { latech.core.source.CompileError } {
-    match op.kind {
-        .Character('<', .Other) => lhs < rhs
-        .Character('>', .Other) => lhs > rhs
-        .Character('=', .Other) => lhs == rhs
-        _ => fail e.source_map.error(op.origin, "expected <, = or > in comparison")
+priv fn delimiter<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, op: Primitive, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if e.conditionals.is_empty() {
+        match op {
+            .Conditional(.Fi) => extra_delimiter(mut e, at, "fi", "unexpected \\fi")?
+            .Conditional(.Else) => extra_delimiter(mut e, at, "else", "unexpected \\else")?
+            _ => extra_delimiter(mut e, at, "or", "unexpected \\or outside an active \\ifcase branch")?
+        }
+        return
     }
+    let i = e.conditionals.len() - 1
+    let top = e.conditionals[i]
+    if op == .Conditional(.Fi) { e.conditionals.truncate(i) }
+    else if op == .Conditional(.Else) && top.in_else { extra_delimiter(mut e, at, "else", "duplicate \\else")? }
+    else if op == .Conditional(.Or) && (top.type_code != 17 || top.in_else) {
+        extra_delimiter(mut e, at, "or", "unexpected \\or outside an active \\ifcase branch")?
+    } else { skipping(mut e, i, false, 0)? }
 }
 
-priv fn dimension_condition<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, invert: bool) fails { latech.core.source.CompileError } {
-    let testing = e.testing
-    e.testing = true
-    let lhs = dimension(mut e, at)?
-    let op = required(mut e, at)?
-    let rhs = dimension(mut e, at)?
-    e.testing = testing
-    e.conditionals.push(Conditional { origin: at, cases: false })
-    if compare(e, lhs, op, rhs)? == invert { skipping(mut e, at, true, 0)? }
+priv fn compare_operands<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, op: Primitive, at: latech.core.source.Origin) -> bool fails { latech.core.source.CompileError } {
+    let dim = op is .Dimension(.Ifdim) | .Conditional(.Ifpdfabsdim)
+    let absolute = op is .Conditional(.Ifpdfabsnum | .Ifpdfabsdim)
+    let left = if dim { dimension(mut e, at)? } else { integer(mut e, at)? }
+    let name = match op {
+        .Dimension(.Ifdim) => "ifdim"
+        .Conditional(.Ifpdfabsdim) => "ifpdfabsdim"
+        .Conditional(.Ifpdfabsnum) => "ifpdfabsnum"
+        _ => "ifnum"
+    }
+    let token = next_nonspace(mut e)? ?? fail e.source_map.error(at,
+        if op == .Dimension(.Ifdim) { "missing dimension comparison relation" } else { "missing \\$name comparison operator" })
+    let relation: u32 = match token.kind {
+        .Character(ch, .Other) if ch == '<' || ch == '>' || ch == '=' => ch
+        _ => {
+            if !recovery_active(e) {
+                let subject = if op == .Dimension(.Ifdim) { "dimension comparison" } else { "\\$name" }
+                fail e.source_map.error(token.origin, "$subject requires <, =, or >")
+            }
+            unread(mut e, token)
+            report_error(mut e, token.origin, "Missing = inserted for \\$name")?
+            '='
+        }
+    }
+    let right = if dim { dimension(mut e, at)? } else { integer(mut e, at)? }
+    if absolute {
+        if left < 0 { left = -left }
+        if right < 0 { right = -right }
+    }
+    match relation { '<' => left < right, '>' => left > right, _ => left == right }
 }
 
-priv fn comparable<P>(e: TexEngine<P>, kind: TexTokenKind) -> (u32, CatCode) {
-    let m = meaning(e, kind)
+priv fn token_kinds_equal(a: [TexToken], b: [TexToken]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].kind != b[i].kind { return false }
+    }
+    true
+}
+
+priv fn macros_equal(a: Macro, b: Macro) -> bool {
+    if a.long != b.long || a.protected != b.protected || a.prefix != b.prefix || a.delimiters != b.delimiters { return false }
+    if a.default_argument is .Some(first) {
+        let .Some(second) = b.default_argument else { return false }
+        if !token_kinds_equal(first, second) { return false }
+    } else if b.default_argument.is_some() { return false }
+    token_kinds_equal(a.body, b.body)
+}
+
+priv fn ifx_equal<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> bool fails { latech.core.source.CompileError } {
+    let a = read_raw(mut e)? ?? fail e.source_map.error(at, "missing first token after \\ifx")
+    let first = meaning(e, a.kind)
+    let frozen = e.frozen && key_of(a.kind).is_some()
+    let b = read_raw(mut e)? ?? fail e.source_map.error(at, "missing second token after \\ifx")
+    let second = meaning(e, b.kind)
+    let other_frozen = e.frozen && key_of(b.kind).is_some()
+    if frozen || other_frozen { return frozen && other_frozen }
+    if first == second { return true }
+    if first is .Macro(i) && second is .Macro(j) { return macros_equal(e.state.definitions[i], e.state.definitions[j]) }
+    false
+}
+
+priv fn comparable<P>(e: TexEngine<P>, t: TexToken, frozen: bool) -> (u32, CatCode) fails { latech.core.source.CompileError } {
+    if frozen && t.kind is .Active(ch) { return (ch, .Active) }
+    let m = meaning(e, t.kind)
+    if !frozen && m == .Undefined { fail e.source_map.error(t.origin, "undefined control sequence in character conditional") }
     if m is .Token(.Character(c, cat)) { return (c, cat) }
     if m == .Token(.Space) { return (32, .Space) }
     (0x110000, .Escape)
 }
 
-priv fn conditional<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, cmd: latech.core.tex.conditionals.Command, at: latech.core.source.Origin, invert: bool) fails { latech.core.source.CompileError } {
-    if cmd is .Else | .Or | .Fi {
-        if e.conditionals.is_empty() { fail e.source_map.error(at, "unexpected conditional delimiter") }
-        let n = e.conditionals.len() - 1
-        if cmd == .Fi { e.conditionals.truncate(n) }
-        else {
-            if e.conditionals[n].in_else || (cmd == .Or && !e.conditionals[n].cases) {
-                fail e.source_map.error(at, "misplaced conditional delimiter")
-            }
-            skipping(mut e, at, false, 0)?
-        }
-        return
-    }
-    if cmd == .Unless {
-        let t = raw_required(mut e, at)?
-        match meaning(e, t.kind) {
-            .Primitive(.Conditional(c)) if !(c is .Unless | .Else | .Or | .Fi | .Ifcase) => conditional(mut e, c, at, true)?
-            .Primitive(.Dimension(.Ifdim)) => dimension_condition(mut e, at, true)?
-            _ => fail e.source_map.error(t.origin, "expected conditional after \\unless")
-        }
-        return
-    }
-    let testing = e.testing
-    e.testing = true
+priv fn conditional<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, op: Primitive, at: latech.core.source.Origin, invert: bool) fails { latech.core.source.CompileError } {
+    let saved = e.conditionals.len()
+    if saved >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "conditional nesting depth exceeded") }
+    let code = conditional_code(op)
+    // Operand expansion can leave another condition open. Finish the saved
+    // comparison first and let subsequent delimiters close its children.
+    e.conditionals.push(Conditional { origin: at, type_code: if invert { -code } else { code } })
     let branches: i64 = 0
-    let take = match cmd {
-        .Iftrue => true
-        .Iffalse => false
-        .Ifdefined => {
-            let item = raw_required(mut e, at)?
-            meaning(e, item.kind) != .Undefined
+    let take = match op {
+        .Conditional(.Iftrue) => true
+        .Conditional(.Iffalse) => false
+        .Conditional(.Ifdefined) => {
+            let item = read_raw(mut e)? ?? fail e.source_map.error(at, "missing token after \\ifdefined")
+            e.frozen || meaning(e, item.kind) != .Undefined
         }
-        .Ifcsname => {
-            let id = csname(mut e, at)?
-            meaning(e, .Control(id)) != .Undefined
+        .Conditional(.Ifincsname) => e.scanning_csname
+        .Conditional(.Ifcsname) => {
+            let name = csname_text(mut e, at)?
+            if e.names.lookup(name) is .Some(id) { meaning(e, .Control(id)) != .Undefined }
+            else { initial_meaning(e, name) != .Undefined }
         }
-        .Ifcase => {
+        .Conditional(.Ifcase) => {
             branches = integer(mut e, at)?
             branches == 0
         }
-        .Ifodd => integer(mut e, at)? % 2 != 0
-        .Ifnum => {
-            let lhs = integer(mut e, at)?
-            let op = required(mut e, at)?
-            let rhs = integer(mut e, at)?
-            compare(e, lhs, op, rhs)?
+        .Conditional(.Ifodd) => integer(mut e, at)? % 2 != 0
+        .Conditional(.Ifnum | .Ifpdfabsnum | .Ifpdfabsdim) | .Dimension(.Ifdim) => compare_operands(mut e, op, at)?
+        .Conditional(.Ifx) => ifx_equal(mut e, at)?
+        .Conditional(.If | .Ifcat) => {
+            let a = expanded(mut e)? ?? fail e.source_map.error(at, "missing first conditional token")
+            let frozen = e.frozen
+            let b = expanded(mut e)? ?? fail e.source_map.error(at, "missing second conditional token")
+            let x = comparable(e, a, frozen)?
+            let y = comparable(e, b, e.frozen)?
+            if op == .Conditional(.If) { x.0 == y.0 } else { x.1 == y.1 }
         }
-        .Ifx => {
-            let a = raw_required(mut e, at)?
-            let b = raw_required(mut e, at)?
-            meaning(e, a.kind) == meaning(e, b.kind)
+        .Conditional(.Iffontchar) => {
+            let id = font_reference(mut e, at)?
+            let n = integer(mut e, at)?
+            if n < 0 || n > 255 {
+                if !recovery_active(e) { fail e.source_map.error(at, "Bad character code ($n): font character code must be 0..255") }
+                report_error(mut e, at, "Bad character code ($n)")?
+                n = 0
+            }
+            if id != 0 && e.state.fonts.instances[id.to_u64() - 1].metrics.is_none() {
+                fail e.source_map.error(at, "e-TeX font character queries require a TFM source font or nullfont; resident-font queries are unsupported")
+            }
+            e.font_character_present(id, n.to_u32(), at)?
         }
-        .If | .Ifcat => {
-            let a = expanded(mut e)? ?? fail e.source_map.error(at, "missing conditional operand")
-            let b = expanded(mut e)? ?? fail e.source_map.error(at, "missing conditional operand")
-            let x = comparable(e, a.kind)
-            let y = comparable(e, b.kind)
-            if cmd == .If { x.0 == y.0 } else { x.1 == y.1 }
-        }
+        .Box(cmd) => box_condition(mut e, cmd, at)?
         _ => fail e.source_map.error(at, "unsupported conditional")
     }
-    e.testing = testing
-    e.conditionals.push(Conditional { origin: at, cases: cmd == .Ifcase })
-    if take == invert { skipping(mut e, at, true, branches)? }
+    e.conditionals[saved].pending = false
+    if take == invert { skipping(mut e, saved, true, branches)? }
 }

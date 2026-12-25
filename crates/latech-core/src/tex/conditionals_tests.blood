@@ -1,0 +1,51 @@
+namespace latech.core.tex
+
+test "ifx compares macro token categories, flags, parameters and delimiters independently of source spans" {
+    let source = r"\def\a#1-#2*{#2:#1}\def\b#1-#2*{#2:#1}\ifx\a\b A\fi\long\def\b#1-#2*{#2:#1}\ifx\a\b X\else B\fi\def\b#1-#2!{#2:#1}\unless\ifx\a\b C\fi\def\a{!}\catcode33=11 \def\b{!}\ifx\a\b X\else D\fi\ifx\missingnameA\missingnameB E\fi"
+    let job = TexEngine.new(source)
+    assert drain(mut job)? == "ABCDE"
+}
+
+test "conditional stack exposes pending branches, inverted type codes and nested operand tests" {
+    let source = r"\the\currentiftype\ifnum\currentiflevel=1 A\fi\ifnum\currentifbranch=0 B\fi\unless\ifdim1pt=2pt \the\currentiftype:\the\currentifbranch\fi\iffalse X\else\the\currentiflevel:\the\currentifbranch\fi\ifnum1=\iftrue2 X\else Y\fi\else Z\fi\the\currentiflevel"
+    let job = TexEngine.new(source)
+    assert drain(mut job)? == "0AB-4:11:-1Z0"
+}
+
+test "box shape and mode tests inspect scoped boxes and deferred output expands in mode zero" {
+    let source = r"\catcode123=1 \catcode125=2 \ifvmode A\fi\ifinner X\fi\ifvoid4 B\fi\setbox4=\hbox{\ifhmode\ifinner\kern3pt\fi\fi}\setbox5=\vbox{\ifvmode\ifinner\kern2pt\fi\fi}\ifhbox4 C\fi\ifvbox5 D\fi\unless\ifvoid4 E\fi\the\wd4:\the\ht5\immediate\write16{\ifvmode X\else OK\fi}\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "ABCDE3.0pt:2.0pt"
+    assert job.source_map.warnings[0].message.contains("OK")
+}
+
+test "ifcsname examines a spelling without interning missing names or leaking its scan flag" {
+    let source = r"\ifcsname notinterned\endcsname X\else A\fi\ifcsname count\endcsname B\fi\def\inside{C}\csname\ifincsname inside\else wrong\fi\endcsname\ifincsname X\else D\fi"
+    let job = TexEngine.new(source)
+    assert drain(mut job)? == "ABCD"
+    assert !job.names.contains("notinterned")
+}
+
+test "false branches skip box, font, dimension and inverted tests without scanning their operands" {
+    let source = r"\iffalse\ifhbox\bad\fi\iffontchar\bad\fi\unless\ifdim\bad\fi\else\ifcase2 A\or B\or C\else X\fi\fi\unless\iffontchar\nullfont65 D\fi"
+    let job = TexEngine.new(source)
+    assert drain(mut job)? == "CD"
+    let pdf = TexEngine.new_initialization(r"\ifpdfabsnum-7>5 A\fi\ifpdfabsdim-3pt=3pt B\fi\end")
+    pdf.set_input_mode(.ClassicBytes)?
+    pdf.enable_pdftex_compatibility()?
+    assert drain(mut pdf)? == "AB"
+}
+
+test "conditional nesting is bounded and malformed comparisons report their actual token" {
+    let source = ""
+    for _ in 0..129 { source.push(r"\iftrue") }
+    let deep = TexEngine.new(source)
+    assert (try drain(mut deep)) is .Err(err) && err.message == "conditional nesting depth exceeded"
+    let invalid = TexEngine.new(r"\ifnum1!2 A\fi")
+    assert (try drain(mut invalid)) is .Err(err) && err.span.start == 7 && err.message == r"\ifnum requires <, =, or >"
+    let bad = TexEngine.new(r"\iftrue A\or B\fi")
+    assert (try drain(mut bad)) is .Err(err) && err.message == r"unexpected \or outside an active \ifcase branch"
+    let recover = TexEngine.new_initialization(r"\ifnum1 1 A\fi\fi\end")
+    recover.enable_error_recovery(.Nonstop)?
+    assert drain(mut recover)? == "A" && recover.source_map.recovered_errors.len() == 2
+}

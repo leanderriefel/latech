@@ -71,7 +71,8 @@ pub struct TexEngine<P> {
     priv notice_bytes: u64 = 0
     priv literal_depth: u64 = 0
     priv scanning_arguments: Option<latech.core.source.Origin> = .None
-    priv testing: bool = false
+    priv scanning_csname: bool = false
+    priv expanding_output: bool = false
     priv number_depth: u64 = 0
     priv dimension_depth: u64 = 0
     priv unproductive: u64 = 0
