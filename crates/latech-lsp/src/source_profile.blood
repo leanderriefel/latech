@@ -1,0 +1,304 @@
+namespace latech.lsp
+
+pub struct SourceProfile {
+    pub revision: u64
+    pub root_uri: str
+    pub root: str
+    pub format: str
+    pub roots: Vec<str>
+    pub trees: Vec<str>
+    pub managed: Vec<str>
+    pub tokens: u64
+    pub paper: latech.pdf.SourcePdfOptions
+    pub backend: latech.pdf.SourceBackend
+    pub font_map: Map<str, str>
+    pub encodings: Map<str, str>
+    pub unicode_map: Map<str, str>
+}
+
+pub struct SourceSettings {
+    pub revision: u64 = 0
+    pub profile: Option<SourceProfile> = .None
+}
+
+priv fn account_option(value: str, mut bytes: u64) fails { PathError } {
+    if value.is_empty() || value.len() > 4096 || value.contains("\0") {
+        fail PathError { message: "source profile paths must contain 1..4096 non-NUL UTF-8 bytes" }
+    }
+    bytes += value.len()
+    if bytes > 65536 { fail PathError { message: "source profile options exceed 64 KiB" } }
+}
+
+priv fn profile_path(value: latech.json.Value, mut bytes: u64) -> str fails { PathError } {
+    let path = value.as_str() ?? fail PathError { message: "source profile paths must be strings" }
+    account_option(path, mut bytes)?
+    path.to_owned()
+}
+
+priv fn source_paths(value: latech.json.Value, key: str, limit: u64, absolute: bool, mut bytes: u64)
+    -> Vec<str> fails { PathError } {
+    let .Some(list) = value.get(key) else { return [] }
+    let invalid = "invalid or excessive source profile path list"
+    let items = list.as_array() ?? fail PathError { message: invalid }
+    if items.len() > limit { fail PathError { message: invalid } }
+    let paths: Vec<str> = []
+    for item in items.view_of() {
+        let path = profile_path(item, mut bytes)?
+        if absolute || (path.len() >= 5 && path.is_char_boundary(5) && path[..5].eq_ignore_ascii_case("file:")) {
+            paths.push(output_path(path)?)
+        } else { paths.push(move path) }
+    }
+    paths
+}
+
+priv fn resource_map(value: latech.json.Value, name: str, mut bytes: u64) -> Map<str, str> fails { PathError } {
+    let .Some(map) = value.get(name) else { return [] }
+    let invalid = "sourceDiagnostics $name must be an object with at most 256 bindings"
+    let items = map.as_object() ?? fail PathError { message: invalid }
+    if items.len() > 256 { fail PathError { message: invalid } }
+    let result: Map<str, str> = []
+    for item in items.iter() {
+        account_option(item.name, mut bytes)?
+        let path = profile_path(item.value, mut bytes)?
+        if path.len() >= 5 && path.is_char_boundary(5) && path[..5].eq_ignore_ascii_case("file:") {
+            path = file_uri_path(path)?
+        }
+        result.insert(item.name.clone(), move path)
+    }
+    result
+}
+
+priv fn paper_options(value: latech.json.Value) -> latech.pdf.SourcePdfOptions fails { PathError } {
+    let paper = latech.pdf.SourcePdfOptions {}
+    let .Some(fields) = value.get("paper") else { return paper }
+    let options = fields.as_object() ?? fail PathError { message: "sourceDiagnostics paper must be an object" }
+    for item in options.iter() {
+        let name = item.name
+        if !(name is "widthSp" | "heightSp" | "offsetXSp" | "offsetYSp") {
+            fail PathError { message: "unknown sourceDiagnostics paper option: $name" }
+        }
+        let dim = item.value.as_i64() ?? fail PathError { message: "sourceDiagnostics paper.$name must be an integer in scaled points" }
+        match name {
+            "widthSp" => paper.page_width_sp = .Some(dim),
+            "heightSp" => paper.page_height_sp = .Some(dim),
+            "offsetXSp" => paper.offset_x_sp = dim,
+            _ => paper.offset_y_sp = dim,
+        }
+    }
+    paper
+}
+
+pub fn SourceProfile.decode(value: latech.json.Value, revision: u64) -> SourceProfile fails { PathError } {
+    let config = value.as_object() ?? fail PathError { message: "sourceDiagnostics must be an object or null" }
+    for member in config.iter() {
+        let key = member.name
+        if !(key is "rootUri" | "format" | "includeDirectories" | "texmfTrees" | "managedOutputs" | "maxTokens"
+            | "fontMap" | "encodings" | "unicodeMap" | "backend" | "psHeaders" | "eps" | "paper") {
+            fail PathError { message: "unknown sourceDiagnostics option: $key" }
+        }
+    }
+    let bytes: u64 = 0
+    let root_uri = profile_path(value.get("rootUri") ?? fail PathError { message: "sourceDiagnostics requires rootUri" }, mut bytes)?
+    let root = file_uri_path(root_uri)?
+    let format = output_path(profile_path(value.get("format") ?? fail PathError { message: "sourceDiagnostics requires format" }, mut bytes)?)?
+    let roots = source_paths(value, "includeDirectories", 64, true, mut bytes)?
+    let trees = source_paths(value, "texmfTrees", 16, true, mut bytes)?
+    let managed = source_paths(value, "managedOutputs", 256, false, mut bytes)?
+    let font_map = resource_map(value, "fontMap", mut bytes)?
+    let encodings = resource_map(value, "encodings", mut bytes)?
+    let unicode_map = resource_map(value, "unicodeMap", mut bytes)?
+    let paper = paper_options(value)?
+    let backend_name = if value.get("backend") is .Some(raw) { (raw.as_str() ?? fail PathError {
+        message: "sourceDiagnostics backend must be native or dvips" }).to_owned() } else { "native" }
+    let backend: latech.pdf.SourceBackend = match backend_name {
+        "native" => {
+            for name in ["psHeaders", "eps"] {
+                if value.get(name).is_some() { fail PathError { message: "sourceDiagnostics $name requires the dvips backend" } }
+            }
+            .Native
+        },
+        "dvips" => .Dvips { headers: resource_map(value, "psHeaders", mut bytes)?, eps: resource_map(value, "eps", mut bytes)? },
+        _ => fail PathError { message: "sourceDiagnostics backend must be native or dvips" },
+    }
+    let tokens = if value.get("maxTokens") is .Some(raw) { raw.as_u64() ?? 0 } else { latech.core.tex.MAX_TOKEN_BUDGET }
+    if tokens == 0 || tokens > 16000000 {
+        fail PathError { message: "sourceDiagnostics maxTokens must be an integer in 1..16000000" }
+    }
+    SourceProfile { revision, root_uri, root, format, roots, trees, managed, tokens, paper, backend, font_map, encodings, unicode_map }
+}
+
+pub fn SourceSettings.configure(mut settings: SourceSettings, params: latech.json.Value) -> bool fails { PathError } {
+    let .Some(config) = params.get("settings") else { return false }
+    let .Some(options) = config.get("latech") else { return false }
+    let .Some(value) = options.get("sourceDiagnostics") else { return false }
+    if value.is_null() && settings.profile.is_none() { return false }
+    if settings.revision == std.u64.MAX { fail PathError { message: "source profile revision exhausted" } }
+    let revision = settings.revision + 1
+    let profile: Option<SourceProfile> = if value.is_null() { .None } else { .Some(SourceProfile.decode(value, revision)?) }
+    settings.profile = move profile
+    settings.revision = revision
+    true
+}
+
+pub fn SourceSettings.reload(mut settings: SourceSettings, params: latech.json.Value) -> bool needs { std.sys.Fs } {
+    let .Some(changes) = params.get("changes") else { return false }
+    let .Some(items) = changes.as_array() else { return false }
+    let .Some(profile) = settings.profile else { return false }
+    if settings.revision == std.u64.MAX { return false }
+    for change in items.view_of() {
+        let path = file_uri_path(string(change, "uri") ?? continue) ?? continue
+        let changed = same_path(path, profile.format)
+        for tree in profile.trees {
+            if same_path(path, std.path.join(tree, "ls-R")) { changed = true; break }
+        }
+        if changed {
+            settings.revision += 1
+            if settings.profile is .Some(current) {
+                let next = current.clone()
+                next.revision = settings.revision
+                settings.profile = .Some(move next)
+            }
+            return true
+        }
+    }
+    false
+}
+
+priv struct SourceContext {
+    priv format: latech.core.tex.TexFormat
+    priv path: str
+    priv bytes: u64
+    priv revision: u64
+}
+
+priv struct SourceSnapshot {
+    priv profile: SourceProfile
+    priv text: str
+    priv overlays: Vec<(str, str)> = []
+}
+
+priv fn source_snapshot(docs: Documents, profile: SourceProfile) -> Option<SourceSnapshot> {
+    let doc = docs.get(profile.root_uri)?
+    let result = SourceSnapshot { profile: profile.clone(), text: doc.text.clone() }
+    for uri in docs.uris() {
+        if uri == profile.root_uri { continue }
+        let path = file_uri_path(uri) ?? continue
+        let .Some(other) = docs.get(uri) else { continue }
+        result.overlays.push((path, other.text.clone()))
+    }
+    .Some(result)
+}
+
+priv fn source_files(snapshot: SourceSnapshot) -> latech.host.LocalFiles
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let profile = snapshot.profile
+    let dir = std.path.parent(profile.root) ?? fail latech.core.project.InputError { message: "source diagnostic root has no parent" }
+    let files = latech.host.LocalFiles.new(dir)
+    for path in profile.roots {
+        let root = std.path.resolve(path) ?? fail latech.core.project.InputError { message: "cannot resolve include directory: $path" }
+        let meta = std.sys.Fs.lstat(root) ?? fail latech.core.project.InputError { message: "cannot inspect include directory: $path" }
+        if !(meta.kind is .Dir) { fail latech.core.project.InputError { message: "includeDirectories requires directories" } }
+        files.add_root(root)
+    }
+    for tree in profile.trees { files.add_texmf_tree(latech.host.TexLiveTree.from_directory(tree)?) }
+    let aliases: Map<str, u64> = []
+    let root = workspace_key(std.path.resolve(profile.root) ?? profile.root.clone())
+    files.overlay(profile.root, snapshot.text)?
+    for i in 0..snapshot.overlays.len() {
+        let path = snapshot.overlays[i].0
+        let parent = std.path.parent(path) ?? continue
+        let folder = std.path.resolve(parent) ?? continue
+        let absolute = std.path.resolve(path) ?? std.path.join(folder, std.path.file_name(path) ?? continue)
+        let key = workspace_key(absolute)
+        let prior = aliases.lookup(key)
+        if key == root || prior.is_some() {
+            let previous = if prior is .Some(k) { snapshot.overlays[k].1 } else { snapshot.text }
+            if previous != snapshot.overlays[i].1 {
+                fail latech.core.project.InputError { message: "conflicting open buffers refer to the same physical input" }
+            }
+            continue
+        }
+        files.overlay(absolute, snapshot.overlays[i].1)?
+        aliases.insert(move key, i)
+    }
+    for path in profile.managed { files.manage_output(std.path.join(dir, path))? }
+    files
+}
+
+priv fn run_source(context: SourceContext, snapshot: SourceSnapshot, mut files: latech.host.LocalFiles)
+    -> latech.pdf.SourceExecution needs { std.sys.Fs, std.tasks.Tasks } fails { latech.core.project.ProjectError } {
+    let outcome: Result<latech.pdf.SourceExecution, latech.core.project.ProjectError> = files.with_provider { mut provider =>
+        let client = provider
+        let engine = context.format.start_job_with_provider(snapshot.text, snapshot.profile.root, move client) catch {
+            failure => return .Err(latech.core.project.ProjectError { error: failure, source_map: Box.new(context.format.source_map().to_owned()) }),
+        }
+        engine.set_execution_token_budget(snapshot.profile.tokens) catch {
+            failure => return .Err(latech.core.project.ProjectError { error: failure, source_map: Box.new(engine.take_source_map()) }),
+        }
+        try latech.pdf.execute_source(mut engine)
+    }
+    outcome?
+}
+
+priv fn clipped_message(text: str, limit: u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    let end = limit
+    while end > 0 && !text.is_char_boundary(end) { end -= 1 }
+    let prefix = text[..end]
+    "$prefix…"
+}
+
+priv fn execution_location(root: Uri, map: latech.core.source.SourceMap, span: latech.core.source.Span) -> Option<Location> {
+    let (file, local) = map.locate_display(span)?
+    let uri = if map.is_main_source(file) { root.clone() }
+        else if file.path.starts_with("latech:") { Uri.parse(file.path) ?? return .None }
+        else { Uri.parse(output_uri(file.path)) ?? return .None }
+    let index = latech.core.source.LineIndex.new(file.text)
+    .Some(Location { uri, range: Range { start: index.position(local.start)?, end: index.position(local.end)? } })
+}
+
+priv fn source_diagnostic(root: Uri, map: latech.core.source.SourceMap, error: latech.core.source.CompileError,
+                          warning: bool, anchor: bool) -> (Uri, Diagnostic) {
+    let main = map.main_origin().span
+    let primary = if error.span.start < main.start { main } else { error.span }
+    let info: Vec<DiagnosticRelatedInformation> = []
+    if anchor {
+        if execution_location(root, map, primary) is .Some(loc) && loc.uri != root {
+            info.push(DiagnosticRelatedInformation { location: loc,
+                message: if warning { "warning in included source" } else { "error in included source" } })
+        }
+        for _ in 0..64 {
+            let .Some((file, _)) = map.locate(primary) else { break }
+            if map.is_main_source(file) { break }
+            let .Some(origin) = file.included_from else { break }
+            primary = map.error(origin, "").span
+        }
+    }
+    let frozen: u64 = 0
+    for note in error.notes {
+        if info.len() >= 8 { break }
+        if note.span.start < main.start { frozen += 1; if frozen == 128 { break }; continue }
+        let .Some(location) = execution_location(root, map, note.span) else { continue }
+        if location.uri.as_str().len() <= 4096 {
+            info.push(DiagnosticRelatedInformation { location, message: clipped_message(note.message, 1024) })
+        }
+    }
+    let message = clipped_message(error.message, 4096)
+    if frozen > 0 { message.push("\n$frozen related locations refer to immutable initialization snapshots in the selected format.") }
+    if error.notes.len() > info.len() + frozen { message.push("\nFurther related execution context omitted by the diagnostic quota.") }
+    let location = execution_location(root, map, primary) ?? Location { uri: root.clone(), range: zero_range() }
+    if anchor && location.uri != root { location = Location { uri: root.clone(), range: zero_range() } }
+    let diagnostic = Diagnostic { range: location.range, severity: .Some(if warning { .Warning } else { .Error }),
+        code: .Some(.String(if warning { "C0002" } else { "C0001" })), source: .Some("latech source kernel"), message }
+    if !info.is_empty() { diagnostic.related_information = .Some(move info) }
+    (location.uri, diagnostic)
+}
+
+priv fn load_context(profile: SourceProfile) -> SourceContext needs { std.sys.Fs } fails { PathError } {
+    let path = std.path.resolve(profile.format) ?? fail PathError { message: "cannot resolve Blood diagnostic format: ${profile.format}" }
+    let meta = std.sys.Fs.lstat(path) ?? fail PathError { message: "cannot inspect Blood diagnostic format: $path" }
+    if !(meta.kind is .File) || meta.len > 256 * 1024 * 1024 {
+        fail PathError { message: "native diagnostic format must be a regular file no larger than 256 MiB" }
+    }
+    fail PathError { message: "Blood snapshot decoding is unavailable in this build. Archived LTFMT v6 files are unsupported." }
+}

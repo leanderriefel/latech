@@ -1,0 +1,71 @@
+namespace latech.lsp
+
+test "profile updates validate paths, resources, backend, paper and tokens before replacing a live revision" {
+    let settings = SourceSettings {}
+    let params = json_input(r#"{"settings":{"latech":{"sourceDiagnostics":{"rootUri":"file:///dir/a.tex","format":"file:///dir/a%20b.fmt","includeDirectories":["/root"],"managedOutputs":["abc.aux"],"fontMap":{"cmr":"file:///a%20b"},"paper":{"offsetXSp":-5},"backend":"dvips","psHeaders":{"abc":"path"},"maxTokens":16000000}}}}"#)
+    assert settings.configure(params)?
+    assert settings.profile is .Some(profile) && profile.format == "/dir/a b.fmt" && profile.font_map.get_view("cmr") is .Some(path) && path == "/a b" && profile.paper.offset_x_sp == -5
+    for extra in [r#""eps":{}"#, r#""backend":"wrong""#, r#""maxTokens":1.5"#, r#""maxTokens":0"#, r#""maxTokens":16000001"#,
+                  r#""paper":{"widthSp":"1"}"#, r#""includeDirectories":["relative"]"#, r#""unknown":true"#] {
+        let bad = json_input("{\"settings\":{\"latech\":{\"sourceDiagnostics\":{\"rootUri\":\"file:///dir/a.tex\",\"format\":\"/a\",$extra}}}}")
+        assert (try settings.configure(bad)).is_err()
+        assert settings.revision == 1
+    }
+    assert settings.configure(json_input(r#"{"settings":{"latech":{"sourceDiagnostics":null}}}"#))?
+    assert settings.profile.is_none() && settings.revision == 2
+}
+
+test "source profile execution uses unsaved includes and anchors errors to the root through the source map" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/paper")?
+        let init = latech.core.tex.TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \dump")
+        init.enable_format_capture()?
+        init.run_format_initialization()?
+        let ctx = SourceContext { format: init.capture_format()?, path: "/paper/base.fmt", bytes: 0, revision: 1 }
+        let docs = Documents {}
+        let profile = SourceProfile.decode(json_input(r#"{"rootUri":"file:///paper/main.tex","format":"/paper/base.fmt"}"#), 1)?
+        let _ = docs.open(open_item(profile.root_uri, r"\input part \end")?)?
+        let part = "file:///paper/part.tex"
+        std.sys.write_text("/paper/part.tex", r"\notdefined")?
+        let _ = docs.open(open_item(part, r"\shipout\vbox{\hrule width12pt height2pt}")?)?
+        let snapshot = source_snapshot(docs, profile) ?? fail NotFound {}
+        let files = source_files(snapshot)?
+        let execution = run_source(ctx, snapshot, mut files)?
+        assert execution.pages.pages().len() == 1
+        assert execution.pages.render(profile.paper)?.len() > 100
+        docs.close(part)
+        let changed = source_snapshot(docs, profile) ?? fail NotFound {}
+        let disk = source_files(changed)?
+        let .Err(failure) = try run_source(ctx, changed, mut disk) else { fail NotFound {} }
+        let (root, item) = source_diagnostic(Uri.parse(profile.root_uri)?, failure.source_map.view(), failure.error, false, true)
+        assert root.as_str() == profile.root_uri
+        assert item.related_information is .Some(info) && info[0].location.uri.as_str() == part
+    }
+}
+
+priv fn test_compile_job(uri: str, text: str, deadline: u64) -> CompileJob fails { PathError, UriError } {
+    let source = object([("rootUri", .String(uri.clone())), ("format", .String("/base.fmt"))])
+    let profile = SourceProfile.decode(source, 1)?
+    let raw = PublishDiagnosticsParams { uri: Uri.parse(uri)?, version: .Some(1), diagnostics: [] }
+    CompileJob { raw, snapshot: SourceSnapshot { profile, text: text.clone() }, bytes: text.len(), deadline, generation: 0 }
+}
+
+test "automatic compiler admits the latest snapshot per URI and releases byte reservations on rejection" {
+    let queue = CompileState {}
+    let a = "file:///a.tex"
+    let b = "file:///b.tex"
+    assert schedule_compile(mut queue, test_compile_job(a, "old", 2)?)
+    assert schedule_compile(mut queue, test_compile_job(b, "first", 3)?)
+    assert schedule_compile(mut queue, test_compile_job(a, "new", 5)?)
+    assert queue.pending.len() == 2 && queue.bytes == 8
+    assert next_job(mut queue, 2) is .Delay(1)
+    assert next_job(mut queue, 3) is .Ready(row) && row.snapshot.text == "first"
+    assert next_job(mut queue, 4) is .Delay(1)
+    assert next_job(mut queue, 5) is .Ready(row) && row.snapshot.text == "new" && row.generation == 3
+    assert next_job(mut queue, 6) is .Idle
+    assert schedule_compile(mut queue, test_compile_job(a, "c", 7)?)
+    let too_large = test_compile_job(a, "d", 8)?
+    too_large.bytes = MAX_OPEN_BYTES + 1
+    assert !schedule_compile(mut queue, move too_large)
+    assert queue.bytes == 0 && queue.latest.lookup(a).is_none() && queue.pending.is_empty()
+}

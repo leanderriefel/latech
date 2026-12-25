@@ -237,11 +237,16 @@ priv fn capabilities() -> latech.json.Value {
         ("documentLinkProvider", object([("resolveProvider", .Bool(false))])),
         ("selectionRangeProvider", .Bool(true)),
         ("foldingRangeProvider", .Bool(true)),
+        ("experimental", object([("sourceDiagnostics", object([("maxProfiles", number(1)),
+            ("completionNotification", .String("latech/sourceDiagnosticsComplete"))]))])),
         ("semanticTokensProvider", object([("legend", legend), ("full", object([("delta", .Bool(true))]))])),
     ]))])
 }
 
-priv fn publish_diagnostics(out: latech.lsp.wire.Outbound, docs: Documents, project: Project, uri: Uri, policy: latech.core.lint.LintPolicy) fails { ServerError } {
+priv fn publish_diagnostics(out: latech.lsp.wire.Outbound, compiler: Compiler, settings: SourceSettings,
+                            docs: Documents, project: Project, uri: Uri, policy: latech.core.lint.LintPolicy)
+    needs { std.sys.Clock } fails { ServerError } {
+    invalidate_compile(compiler, uri.as_str())
     let items = PublishDiagnosticsParams { uri: uri.clone(), diagnostics: [] }
     if docs.get(uri.as_str()) is .Some(doc) {
         items.version = .Some(doc.version)
@@ -259,10 +264,12 @@ priv fn publish_diagnostics(out: latech.lsp.wire.Outbound, docs: Documents, proj
         items.diagnostics.append_move(citation_issues(project, docs, uri.as_str().to_owned(), doc))
     }
     notify(out, "textDocument/publishDiagnostics", items.to_json())?
+    schedule_diagnostics(compiler, docs, settings, move items)
 }
 
-priv fn notification(out: latech.lsp.wire.Outbound, worker: Worker, searches: Worker, mut folders: Folders, mut docs: Documents, mut project: Project, mut policy: latech.core.lint.LintPolicy,
-                     msg: latech.lsp.wire.Notification) needs { std.sys.Fs } fails { ServerError } {
+priv fn notification(out: latech.lsp.wire.Outbound, worker: Worker, searches: Worker, compiler: Compiler,
+                     mut settings: SourceSettings, mut folders: Folders, mut docs: Documents, mut project: Project, mut policy: latech.core.lint.LintPolicy,
+                     msg: latech.lsp.wire.Notification) needs { std.sys.Fs, std.sys.Clock } fails { ServerError } {
     let uri = match msg.method {
         "textDocument/didOpen" => {
             let item = decode_open(msg.params) ?? return
@@ -282,21 +289,31 @@ priv fn notification(out: latech.lsp.wire.Outbound, worker: Worker, searches: Wo
         },
         "workspace/didChangeWorkspaceFolders" => { change_folders(mut folders, msg.params); return },
         "workspace/didChangeWatchedFiles" => {
+            let _ = settings.reload(msg.params)
+            clear_compiler(compiler, false)
             worker.state.with_mutex { mut s => s.project_revision += 1 }
             project = Project.refresh(docs)
-            for key in docs.uris() { publish_diagnostics(out, docs, project, Uri.parse(key) ?? continue, policy)? }
+            for key in docs.uris() { publish_diagnostics(out, compiler, settings, docs, project, Uri.parse(key) ?? continue, policy)? }
             return
         },
         "workspace/didChangeConfiguration" => {
-            let changed = configure_lint(mut policy, msg.params) catch {
+            let changed = settings.configure(msg.params) catch {
+                PathError { message } => {
+                    notify(out, "window/logMessage", object([("type", number(1)),
+                        ("message", .String("Source diagnostic settings rejected; the previous profile remains active: $message"))]))?
+                    false
+                },
+            }
+            let lint_changed = configure_lint(mut policy, msg.params) catch {
                 latech.core.lint.PolicyError { message } => {
                     notify(out, "window/logMessage", object([("type", number(1)),
                         ("message", .String("Lint settings rejected: $message"))]))?
-                    return
+                    false
                 },
             }
-            if changed {
-                for key in docs.uris() { publish_diagnostics(out, docs, project, Uri.parse(key) ?? continue, policy)? }
+            if changed || lint_changed {
+                clear_compiler(compiler, false)
+                for key in docs.uris() { publish_diagnostics(out, compiler, settings, docs, project, Uri.parse(key) ?? continue, policy)? }
             }
             return
         },
@@ -309,6 +326,8 @@ priv fn notification(out: latech.lsp.wire.Outbound, worker: Worker, searches: Wo
         },
         _ => return,
     }
+    invalidate_compile(compiler, uri.as_str())
+    if settings.profile is .Some(profile) { invalidate_compile(compiler, profile.root_uri) }
     worker.state.with_mutex { mut s =>
         s.project_revision += 1
         if docs.get(uri.as_str()) is .Some(doc) { s.latest.insert(uri.as_str().to_owned(), doc.generation) }
@@ -317,10 +336,11 @@ priv fn notification(out: latech.lsp.wire.Outbound, worker: Worker, searches: Wo
     let before = component_files(project, uri.as_str().to_owned())
     project = Project.refresh(docs)
     let after = component_files(project, uri.as_str().to_owned())
-    publish_diagnostics(out, docs, project, uri, policy)?
+    publish_diagnostics(out, compiler, settings, docs, project, uri, policy)?
     for key in docs.uris() {
-        if key == uri.as_str() || (!before.contains(key) && !after.contains(key) && !is_bibliography(uri.as_str(), "")) { continue }
-        publish_diagnostics(out, docs, project, Uri.parse(key) ?? continue, policy)?
+        let selected = settings.profile is .Some(profile) && key == profile.root_uri
+        if key == uri.as_str() || (!selected && !before.contains(key) && !after.contains(key) && !is_bibliography(uri.as_str(), "")) { continue }
+        publish_diagnostics(out, compiler, settings, docs, project, Uri.parse(key) ?? continue, policy)?
     }
 }
 
@@ -356,7 +376,9 @@ priv fn request(out: latech.lsp.wire.Outbound, worker: Worker, searches: Worker,
     }
 }
 
-pub fn serve(connection: latech.lsp.wire.Connection) -> latech.lsp.wire.NormalExit needs { std.tasks.Tasks, std.sys.Fs } fails { ServerError } {
+pub fn serve(connection: latech.lsp.wire.Connection) -> latech.lsp.wire.NormalExit needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock } fails { ServerError } {
+    let compiler = Compiler { state: Mutex.new(CompileState {}), wake: std.sync.Channel.new(1) }
+    defer release_compiler(move compiler)
     let (worker, runner) = start_worker(connection.outgoing)
     let (searches, search_runner) = start_worker(connection.outgoing)
     defer release_runner(move runner)
@@ -364,20 +386,24 @@ pub fn serve(connection: latech.lsp.wire.Connection) -> latech.lsp.wire.NormalEx
     let result = scope {
         let queries = fork { run_worker(runner) }
         let workspace = fork { run_worker(search_runner) }
-        let reply = try session(connection, worker, searches)
+        let jobs = fork { run_compiler(compiler, connection.outgoing) }
+        let reply = try session(connection, worker, searches, compiler)
+        clear_compiler(compiler, true)
         stop_worker(move worker)
         stop_worker(move searches)
         std.tasks.Task.join_ok(move queries)
         std.tasks.Task.join_ok(move workspace)
+        std.tasks.Task.join_ok(move jobs)
         reply
     }
     result?
 }
 
-priv fn session(connection: latech.lsp.wire.Connection, worker: Worker, searches: Worker) -> latech.lsp.wire.NormalExit
-    needs { std.sys.Fs } fails { ServerError } {
+priv fn session(connection: latech.lsp.wire.Connection, worker: Worker, searches: Worker, compiler: Compiler) -> latech.lsp.wire.NormalExit
+    needs { std.sys.Fs, std.sys.Clock } fails { ServerError } {
     let out = connection.outgoing
     let folders = Folders {}
+    let settings = SourceSettings {}
     let docs = Documents {}
     let policy = latech.core.lint.LintPolicy.new()
     let project = Project {}
@@ -404,6 +430,7 @@ priv fn session(connection: latech.lsp.wire.Connection, worker: Worker, searches
             .Reply(response) => respond(out, response.clone())?,
             .Shutdown => {
                 let .Request(req) = move message else { fail .Lifecycle(.WrongPhase) }
+                clear_compiler(compiler, true)
                 for response in move cancel(searches, .None) { respond(out, move response)? }
                 for response in move cancel(worker, .None) { respond(out, move response)? }
                 respond(out, latech.lsp.wire.Lifecycle.shutdown_result(move req.id))?
@@ -414,7 +441,7 @@ priv fn session(connection: latech.lsp.wire.Connection, worker: Worker, searches
             .Ignore => (),
             .Dispatch => match message {
                 .Request(req) => request(out, worker, searches, folders, docs, project, req)?,
-                .Notification(n) => notification(out, worker, searches, mut folders, mut docs, mut project, mut policy, n)?,
+                .Notification(n) => notification(out, worker, searches, compiler, mut settings, mut folders, mut docs, mut project, mut policy, n)?,
                 .Response(_) => (),
             },
         }

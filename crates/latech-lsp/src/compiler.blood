@@ -1,0 +1,202 @@
+namespace latech.lsp
+
+priv struct CompileJob {
+    priv snapshot: SourceSnapshot
+    priv raw: PublishDiagnosticsParams
+    priv generation: u64
+    priv deadline: u64
+    priv bytes: u64
+}
+
+priv struct CompileState {
+    priv pending: Map<str, CompileJob> = []
+    priv latest: Map<str, u64> = []
+    priv next: u64 = 0
+    priv bytes: u64 = 0
+    priv closed: bool = false
+}
+
+priv struct Compiler {
+    priv state: Mutex<CompileState>
+    priv wake: std.sync.Channel<()>
+}
+
+priv fn release_compiler(move compiler: Compiler) {
+    std.sync.Channel.release(move compiler.wake)
+    let _ = Mutex.into_inner(move compiler.state)
+}
+
+priv fn clear_compiler(compiler: Compiler, close: bool) {
+    compiler.state.with { mut queue =>
+        queue.closed = close
+        queue.pending.clear()
+        queue.latest.clear()
+        queue.bytes = 0
+    }
+    if close { compiler.wake.close() } else { let _ = compiler.wake.try_send(()) }
+}
+
+priv fn remove_compile(mut state: CompileState, uri: str) -> Option<CompileJob> {
+    let item = state.pending.remove(uri)?
+    state.bytes -= item.bytes
+    .Some(item)
+}
+
+priv fn invalidate_compile(compiler: Compiler, uri: str) {
+    compiler.state.with { mut queue =>
+        let _ = remove_compile(mut queue, uri)
+        let _ = queue.latest.remove(uri)
+    }
+}
+
+priv fn schedule_compile(mut state: CompileState, move job: CompileJob) -> bool {
+    let key = job.raw.uri.as_str().to_owned()
+    let _ = remove_compile(mut state, key)
+    let _ = state.latest.remove(key)
+    if state.closed || state.pending.len() >= MAX_OPEN_DOCUMENTS || job.bytes > MAX_OPEN_BYTES - state.bytes { return false }
+    state.next += 1
+    job.generation = state.next
+    state.latest.insert(key.clone(), job.generation)
+    state.bytes += job.bytes
+    state.pending.insert(move key, move job)
+    true
+}
+
+priv fn schedule_diagnostics(compiler: Compiler, docs: Documents, settings: SourceSettings, move raw: PublishDiagnosticsParams)
+    needs { std.sys.Clock } {
+    let .Some(profile) = settings.profile else { return }
+    if profile.root_uri != raw.uri.as_str() { return }
+    let .Some(snapshot) = source_snapshot(docs, profile) else { return }
+    let deadline = std.sys.Clock.now().saturating_add(150_000_000)
+    let job = CompileJob { generation: 0, snapshot, raw, deadline, bytes: docs.bytes }
+    let _ = compiler.state.with { mut queue => schedule_compile(mut queue, move job) }
+    let _ = compiler.wake.try_send(())
+}
+
+priv enum NextJob { Stop, Idle, Delay(u64), Ready(CompileJob) }
+
+priv fn next_job(mut state: CompileState, now: u64) -> NextJob {
+    if state.closed { return .Stop }
+    let deadline = std.u64.MAX
+    let selected: Option<str> = .None
+    for uri in state.pending.keys_view() {
+        let .Some(job) = state.pending.get_view(uri) else { continue }
+        if selected.is_none() || job.deadline < deadline { selected = .Some(uri.clone()); deadline = job.deadline }
+    }
+    let .Some(key) = move selected else { return .Idle }
+    if now < deadline { return .Delay(deadline - now) }
+    .Ready(remove_compile(mut state, key) ?? return .Idle)
+}
+
+priv struct SourceReport {
+    priv diagnostics: Vec<Diagnostic> = []
+    priv pages: u64 = 0
+    priv omitted: u64 = 0
+    priv logs: u64 = 0
+    priv succeeded: bool = false
+    priv mode: latech.json.Value = .Null
+    priv identity: latech.json.Value = .Null
+}
+
+priv fn configuration_error(message: str) -> SourceReport {
+    let diag = Diagnostic { range: zero_range(), severity: .Some(.Error), code: .Some(.String("C0003")),
+        source: .Some("latech source configuration"), message: clipped_message(message, 4096) }
+    SourceReport { diagnostics: [diag] }
+}
+
+priv fn execution_report(root: Uri, context: SourceContext, map: latech.core.source.SourceMap,
+                         error: Option<latech.core.source.CompileError>, pages: u64, reports: u64) -> SourceReport {
+    let mode = if context.format.input_mode() == .Unicode { "unicode" } else { "classic-bytes" }
+    let result = SourceReport { mode: .String(mode), succeeded: error.is_none() && reports == 0,
+        pages, logs: map.log_messages.len(), omitted: map.warnings.len().saturating_sub(64) }
+    for warning in map.warnings {
+        if result.diagnostics.len() == 64 { break }
+        let (_, d) = source_diagnostic(root, map, warning, true, true)
+        result.diagnostics.push(move d)
+    }
+    if result.omitted > 0 {
+        result.diagnostics.push(Diagnostic { range: zero_range(), severity: .Some(.Warning), code: .Some(.String("C0002")),
+            source: .Some("latech source kernel"), message: "${result.omitted} further source compiler notices omitted by the diagnostic quota" })
+    }
+    if error is .Some(e) { let (_, d) = source_diagnostic(root, map, e, false, true); result.diagnostics.push(move d) }
+    result
+}
+
+priv fn diagnose_source(job: CompileJob, context: SourceContext) -> SourceReport needs { std.sys.Fs, std.tasks.Tasks } {
+    let files = source_files(job.snapshot) catch { e => return configuration_error(e.message) }
+    let output = run_source(context, job.snapshot, mut files) catch {
+        failure => return execution_report(job.raw.uri, context, failure.source_map.view(), .Some(failure.error), 0, 0),
+    }
+    execution_report(job.raw.uri, context, output.map, .None, output.pages.pages().len(), output.diagnostics)
+}
+
+priv fn publish_current(out: latech.lsp.wire.Outbound, compiler: Compiler, uri: str, generation: u64,
+                        method: str, value: latech.json.Value) -> bool {
+    let frame = out.prepare_notification(method, .Value(value)) ?? return false
+    let pending = Option.Some(move frame)
+    loop {
+        let result: Attempt = compiler.state.with { s =>
+            if s.closed || s.latest.lookup(uri) != .Some(generation) { .Stale }
+            else if pending.take() is .Some(body) {
+                match try out.try_send(move body) {
+                    .Ok(_) => .Complete,
+                    .Err(error) if error.kind == .Full => .Retry(error.frame),
+                    .Err(_) => .Closed,
+                }
+            } else { .Closed }
+        }
+        match move result {
+            .Stale | .Closed => return false,
+            .Complete => return true,
+            .Retry(rejected) => {
+                if (try wait_for_output(out, rejected.len())).is_err() { return false }
+                pending = .Some(rejected)
+            },
+        }
+    }
+}
+
+priv fn publish_report(out: latech.lsp.wire.Outbound, compiler: Compiler, move job: CompileJob, move report: SourceReport) {
+    let count = report.diagnostics.len()
+    let uri = job.raw.uri.as_str().to_owned()
+    let version = job.raw.version ?? return
+    job.raw.diagnostics.append_move(move report.diagnostics)
+    let published = publish_current(out, compiler, uri, job.generation, "textDocument/publishDiagnostics", job.raw.to_json())
+    let complete = object([
+        ("uri", .String(uri.clone())), ("version", latech.json.Value.from_i64(version.to_i64())), ("generation", number(job.generation)),
+        ("profileRevision", number(job.snapshot.profile.revision)), ("formatIdentity", report.identity),
+        ("inputMode", report.mode), ("succeeded", .Bool(report.succeeded)), ("diagnosticsPublished", .Bool(published)),
+        ("compilerDiagnosticCount", number(count)), ("pages", number(report.pages)),
+        ("omittedDiagnostics", number(report.omitted)), ("logMessageCount", number(report.logs)),
+    ])
+    let _ = publish_current(out, compiler, uri, job.generation, "latech/sourceDiagnosticsComplete", complete)
+}
+
+priv fn run_compiler(compiler: Compiler, out: latech.lsp.wire.Outbound) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let cached: Option<SourceContext> = .None
+    loop {
+        let now = std.sys.Clock.now()
+        let next = compiler.state.with { mut state => next_job(mut state, now) }
+        match move next {
+            .Stop => return,
+            .Idle => { if (try compiler.wake.recv()).is_err() { return } },
+            .Delay(ns) => { if compiler.wake.recv_timeout(ns) is .Err(.Closed) { return } },
+            .Ready(job) => {
+                let profile = job.snapshot.profile
+                if !(cached is .Some(context) && context.revision == profile.revision) {
+                    cached = .None
+                    let loaded = load_context(profile) catch {
+                        PathError { message } => { publish_report(out, compiler, move job, configuration_error(message)); continue },
+                    }
+                    cached = .Some(move loaded)
+                }
+                let active = compiler.state.with { state => state.latest.lookup(job.raw.uri.as_str()) == .Some(job.generation) }
+                if !active { continue }
+                if cached is .Some(context) {
+                    let report = diagnose_source(job, context)
+                    publish_report(out, compiler, move job, move report)
+                }
+            },
+        }
+    }
+}
