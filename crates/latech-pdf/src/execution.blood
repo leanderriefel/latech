@@ -63,6 +63,7 @@ pub fn SourcePasses.retain(mut state: SourcePasses, move files: Vec<latech.core.
 
 pub struct SourceExecution {
     pub pages: SourcePdfPages
+    pub output_mode: Option<(latech.core.tex.TexOutputMode, latech.core.source.Origin)>
     pub map: latech.core.source.SourceMap
     pub diagnostics: u64
 }
@@ -90,5 +91,9 @@ pub fn execute_source<P: latech.core.project.InputProvider>(mut engine: latech.c
     }
     let diagnostics = engine.diagnostic_count()
     let pages = SourcePdfPages.new(engine.take_shipped_pages())
-    SourceExecution { pages, map: engine.take_source_map(), diagnostics }
+    let output_mode = engine.fixed_output_mode()
+    pages.dvi = output_mode is .Some(lock) && lock.0 == .Dvi
+    pages.forms = engine.take_shipped_forms()
+    pages.settings.final_compression = engine.pdf_stream_compression().level
+    SourceExecution { pages, output_mode, map: engine.take_source_map(), diagnostics }
 }

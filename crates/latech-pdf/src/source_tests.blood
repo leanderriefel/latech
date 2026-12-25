@@ -1,0 +1,61 @@
+namespace latech.pdf
+
+priv fn form_job(source: str) -> SourceExecution fails { latech.core.source.CompileError, latech.core.project.ProjectError } {
+    let engine = latech.core.tex.TexEngine.new_initialization(source)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    let job = execute_source(mut engine)?
+    assert engine.shipped_form(0).is_none()
+    job
+}
+
+test "nested and repeated form references share local streams and forward resources" {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=1 \setbox0=\hbox{\vrule width3pt height4pt depth1pt}\pdfxform attr{/Foo 17} resources{/ProcSet [/PDF]}0 \setbox1=\hbox{\pdfrefxform1\pdfrefxform1}\pdfxform1 \shipout\hbox{\kern6pt\pdfrefxform2}\shipout\hbox{\pdfrefxform2}\end")?
+    assert job.pages.forms().len() == 2
+    assert job.output_mode is .Some(mode) && mode.0 == .Pdf
+    job.check_backend(.Native)?
+    let data = job.pages.render(.{})?
+    let bytes = data.view_of()
+    verify_xref(bytes, 9)
+    let doc = pdf.parse_doc(bytes)?
+    assert pdf.collect_pages_strict(bytes, mut doc)?.len() == 2
+    assert bytes.find(0, bytes.len(), "1 0 0 1 77.9775883163 764.9084335840 cm\n/Fm7 Do") < bytes.len()
+    assert bytes.find(0, bytes.len(), "/BBox [0 0 5.9775840598 4.9813200498] /Matrix [1 0 0 1 0 0]") < bytes.len()
+    assert bytes.find(0, bytes.len(), "/XObject << /Fm8 8 0 R >>") < bytes.len()
+    assert bytes.find(0, bytes.len(), "/Fm8 Do\nQ\nq\n1 0 0 1 2.9887920299 0.0000000000 cm\n/Fm8 Do") < bytes.len()
+    assert bytes.find(0, bytes.len(), "/Foo 17") < bytes.len()
+    assert bytes.find(0, bytes.len(), "/ProcSet") < bytes.len()
+    assert bytes.find(0, bytes.len(), "0.0000000000 0.0000000000 2.9887920299 4.9813200498 re f") < bytes.len()
+}
+
+test "immediate forms retain compression independently of the page and later settings" {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=5 \setbox0=\hbox{\vrule width3pt height4pt depth1pt}\immediate\pdfxform0 \pdfcompresslevel=0 \shipout\hbox{\pdfrefxform1}\pdfcompresslevel=8\end")?
+    let data = job.pages.render(.{})?
+    let bytes = data.view_of()
+    let form = bytes.find(0, bytes.len(), "5 0 obj")
+    assert bytes.find(0, form, "/Fm5 Do") < form
+    assert bytes.find(0, form, "/Filter /FlateDecode") == form
+    assert bytes.find(form, bytes.len(), "/Filter /FlateDecode") < bytes.len()
+    let doc = pdf.parse_doc(bytes)?
+    assert pdf.collect_pages_strict(bytes, mut doc)?.len() == 1
+}
+
+test "form entries reject generated keys and dangling references before publication" {
+    let bad = form_job(r"\catcode123=1 \catcode125=2 \setbox0=\hbox{}\pdfxform attr{/BBox [0 0 1 1]}0 \shipout\hbox{\pdfrefxform1}\end")?
+    assert (try bad.pages.render(.{})) is .Err(e) && e.message.contains("/BBox conflicts")
+    let dangling = form_job(r"\catcode123=1 \catcode125=2 \setbox0=\hbox{}\pdfxform resources{/ExtGState 77 0 R}0 \shipout\hbox{\pdfrefxform1}\end")?
+    assert (try dangling.pages.render(.{})) is .Err(e) && e.message == "PDF reference 77 0 R has no emitted source object"
+    let conflict = form_job(r"\catcode123=1 \catcode125=2 \setbox0=\hbox{}\pdfxform0 \setbox1=\hbox{\pdfrefxform1}\pdfxform resources{/XObject << >>}1 \shipout\hbox{\pdfrefxform2}\end")?
+    assert (try conflict.pages.render(.{})) is .Err(e) && e.message.contains("/XObject conflicts")
+}
+
+test "output lock rejects mismatched backends at the shipout origin" {
+    let dvi = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=0 \shipout\hbox{}\end")?
+    assert (try dvi.pages.render(.{})) is .Err(e) && e.message == r"nonpositive \pdfoutput requires the dvips backend"
+    let .Err(error) = try dvi.check_backend(.Native) else { fail NotFound {} }
+    assert dvi.map.locate(error.span).is_some()
+    let dvips = SourceBackend.Dvips { headers: [], eps: [] }
+    dvi.check_backend(dvips)?
+    let native = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=1 \shipout\hbox{}\end")?
+    assert (try native.check_backend(dvips)) is .Err(e) && e.message == r"positive \pdfoutput requires the native PDF backend"
+}

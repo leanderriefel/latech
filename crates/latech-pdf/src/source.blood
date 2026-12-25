@@ -179,6 +179,8 @@ pub fn render_rules(rules: [[i64; 4]], options: SourcePdfOptions, digits: Option
 
 pub struct SourcePdfPages {
     priv shipped: Vec<latech.core.tex.ShippedPage>
+    priv dvi: bool = false
+    priv forms: Vec<latech.core.tex.ShippedForm> = []
     priv settings: PdfSettings = PdfSettings {}
 }
 
@@ -213,12 +215,13 @@ priv fn unsupported_special(index: u64, payload: [u8]) -> Error {
 }
 
 pub fn SourcePdfPages.render(source: SourcePdfPages, options: SourcePdfOptions) -> Vec<u8> fails { Error } {
-    render_source(source.pages(), options, source.settings)?
+    let painted = source.paint(options)?
+    painted.pdf
 }
 
 pub fn render_source(pages: [latech.core.tex.ShippedPage], options: SourcePdfOptions,
     settings: PdfSettings) -> Vec<u8> fails { Error } {
-    let output = paint_source(pages, options, settings)?
+    let output = paint_source(pages, [], options, settings)?
     output.pdf
 }
 
@@ -229,49 +232,139 @@ pub struct PaintedSourcePages {
 }
 
 pub fn SourcePdfPages.paint(source: SourcePdfPages, options: SourcePdfOptions) -> PaintedSourcePages fails { Error } {
-    paint_source(source.pages(), options, source.settings)?
+    if source.dvi { fail Error { message: "nonpositive \\pdfoutput requires the dvips backend" } }
+    paint_source(source.pages(), source.forms, options, source.settings)?
 }
 
-priv fn paint_source(pages: [latech.core.tex.ShippedPage], options: SourcePdfOptions,
-    settings: PdfSettings) -> PaintedSourcePages fails { Error } {
-    let _ = Geometry.for_page(options, .None, [0; 3], [.None; 2], [0; 2], 1000, .None)?
-    let notices: Vec<(latech.core.source.Origin, str)> = []
-    let first_page_size_bp: [f64; 2] = [0.0; 2]
+pub fn SourcePdfPages.forms(source: SourcePdfPages) -> [latech.core.tex.ShippedForm] { source.forms.view_of() }
+
+@derive(Copy)
+priv enum Surface { Page(u64), Form { index: u64, page: u64 } }
+
+priv fn Surface.items(surface: Surface, pages: [latech.core.tex.ShippedPage],
+    forms: [latech.core.tex.ShippedForm]) -> [latech.core.tex.ShippedItem] from { pages, forms } {
+    match surface {
+        .Page(i) => pages[i].display_list()
+        .Form { index, .. } => forms[index].items()
+    }
+}
+
+priv fn Surface.page_index(surface: Surface) -> u64 {
+    match surface { .Page(i) => i, .Form { page, .. } => page }
+}
+
+priv fn Surface.geometry(surface: Surface, sizes: [Geometry], forms: [latech.core.tex.ShippedForm]) -> Geometry {
+    let g = sizes[surface.page_index()]
+    if surface is .Form { index, .. } {
+        g.width = g.length(forms[index].width_sp)
+        g.height = g.length(forms[index].height_sp)
+        g.x_offset = 0
+        g.y_offset = 0
+    }
+    g
+}
+
+priv struct Surfaces {
+    list: Vec<Surface> = []
+    form_ids: Map<u64, u32> = []
+    page_ids: Vec<u32> = []
+}
+
+priv fn surfaces(pages: [latech.core.tex.ShippedPage], forms: [latech.core.tex.ShippedForm]) -> Surfaces fails { Error } {
     if pages.is_empty() { fail Error { message: "source PDF requires at least one shipped page" } }
     if pages.len() > 10000 { fail Error { message: "source PDF exceeds the 10000-page limit" } }
-    let ids: Vec<u32> = []
-    let count: u64 = 0
+    let indices: Map<u64, u64> = []
+    for i in 0..forms.len() { indices.insert(forms[i].slot, i) }
+    let plan = Surfaces {}
+    let next: u32 = 3
     for i in 0..pages.len() {
-        count += pages[i].display_list().len()
-        if count > 2000000 { fail Error { message: "source PDF exceeds the 2000000-item limit" } }
-        ids.push(3 + 2 * i.to_u32())
+        plan.list.push(.Page(i))
+        plan.page_ids.push(allocate_id(mut next)?)
+        let _ = allocate_id(mut next)?
     }
-    let doc = Pdf.new(settings)?
-    doc.page_tree(ids, "")?
-    let colors = latech.pdf.source.color.NativeColors.new()
-    let content = std.bytes.Bytes.new()
+    // Page streams precede every form. Discover children in painting order so
+    // repeated references and nested forms share one final object number.
+    let cursor: u64 = 0
+    let count: u64 = 0
+    while cursor < plan.list.len() {
+        let surface = plan.list[cursor]
+        let items = surface.items(pages, forms)
+        count += items.len()
+        if count > 2000000 { fail Error { message: "source PDF exceeds the 2000000-item limit" } }
+        for item in items {
+            if item is .Form { slot, .. } && plan.form_ids.get_cloned(slot).is_none() {
+                let index = indices.get_cloned(slot) ?? fail Error { message: "missing PDF form resource" }
+                plan.form_ids.insert(slot, allocate_id(mut next)?)
+                plan.list.push(.Form { index, page: surface.page_index() })
+            }
+        }
+        cursor += 1
+    }
+    plan
+}
+
+priv fn write_form(mut doc: Pdf, id: u32, g: Geometry, form: latech.core.tex.ShippedForm,
+    images: latech.pdf.source_images.PageImages, objects: latech.pdf.source_objects.ObjectIds, content: [u8]) fails { Error } {
+    latech.pdf.source_objects.check_attributes(form.pdf_attributes, true)?
+    latech.pdf.source_objects.check_resources(form.pdf_resources, false, images)?
+    let body = std.bytes.Bytes.new()
+    body.push_str(" /Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 ${g.coordinate(g.width)} ${g.coordinate(g.height)}] /Matrix [1 0 0 1 0 0]")
+    objects.append(mut body, form.pdf_attributes)?
+    body.push_str(" /Resources <<")
+    images.write_resources(mut body)
+    objects.append(mut body, form.pdf_resources)?
+    body.push_str(" >>")
+    doc.generated_stream(id, content, .None, body, form.pdf_stream_compression.level)?
+}
+
+priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.tex.ShippedForm],
+    options: SourcePdfOptions, settings: PdfSettings) -> PaintedSourcePages fails { Error } {
+    let _ = Geometry.for_page(options, .None, [0; 3], [.None; 2], [0; 2], 1000, .None)?
+    let notices: Vec<(latech.core.source.Origin, str)> = []
+    let plan = surfaces(pages, forms)?
+    let sizes: Vec<Geometry> = []
     for i in 0..pages.len() {
         let page: view latech.core.tex.ShippedPage = pages[i]
-        let g = Geometry.for_page(options, .None, [page.width_sp, page.height_sp, page.depth_sp],
+        let geometry = Geometry.for_page(options, .None, [page.width_sp, page.height_sp, page.depth_sp],
             [.None; 2], [page.hoffset_sp, page.voffset_sp], 1000, .None) catch {
             e => fail Error { message: "source PDF page ${i + 1}: ${e.message}" }
         }
-        if i == 0 { first_page_size_bp = [g.width, g.height] }
+        sizes.push(geometry)
+    }
+    let doc = Pdf.new(settings)?
+    doc.page_tree(plan.page_ids, "")?
+    let colors = latech.pdf.source.color.NativeColors.new()
+    let content = std.bytes.Bytes.new()
+    let objects = latech.pdf.source_objects.ObjectIds.new()
+    for surface in plan.list {
+        let i = surface.page_index()
+        let g = surface.geometry(sizes, forms)
+        let items = surface.items(pages, forms)
+        let images = latech.pdf.source_images.PageImages.new()
         content.clear()
         let has_specials = false
-        for item in page.display_list() {
-            if item is .Special { payload, .. } {
+        for item in items {
+            if item is .Special { payload, x_sp, y_sp, .. } {
+                let _ = g.position(x_sp, y_sp)?
                 has_specials = true
                 colors.preflight(payload) catch {
                     e => fail Error { message: "${unsupported_special(i, payload).message}: ${e.message}" }
                 }
             }
         }
-        colors.paint_page(has_specials, g.width, g.height, mut content)?
-        for item in page.display_list() {
+        if surface is .Page(_) { colors.paint_page(has_specials, g.width, g.height, mut content)? }
+        for item in items {
             match item {
                 .Rule { x_sp, y_sp, width_sp, height_sp, .. } => g.write_rule(mut content, x_sp, y_sp, width_sp, height_sp)?
-                .Form { slot, .. } => fail Error { message: "source PDF form painting is not implemented yet (slot ${slot})" }
+                .Form { slot, x_sp, y_sp, width_sp, height_sp, .. } => {
+                    let bottom = y_sp.checked_add(height_sp) ?? fail Error { message: "source image coordinate overflow" }
+                    let pos = g.position(x_sp, bottom)?
+                    if g.length(width_sp).abs() > 28800.0 || g.length(height_sp).abs() > 28800.0 {
+                        fail Error { message: "invalid source image dimensions" }
+                    }
+                    let id = plan.form_ids.get_cloned(slot) ?? fail Error { message: "missing PDF form resource" }
+                    images.paint_form(id, g.coordinate(pos[0]), g.coordinate(pos[1]), mut content)
+                }
                 .Special { payload, origin, .. } => {
                     if payload.is_empty() || colors.render(payload, mut content)? { continue }
                     if latech.pdf.dvips.paper_size(payload)? is .None { fail unsupported_special(i, payload) }
@@ -282,7 +375,18 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], options: SourcePdfOpt
             }
             if content.len() > 268435456 { fail Error { message: "source PDF content exceeds 256 MiB" } }
         }
-        doc.page(ids[i], g, "", "", content, settings.final_compression)?
+        match surface {
+            .Page(index) => {
+                let resources = std.bytes.Bytes.new()
+                images.write_resources(mut resources)
+                doc.page(plan.page_ids[index], g, "", resources, content, pages[index].pdf_stream_compression.level)?
+            }
+            .Form { index, .. } => {
+                let form: view latech.core.tex.ShippedForm = forms[index]
+                let id = plan.form_ids.get_cloned(form.slot) ?? fail Error { message: "missing PDF form resource" }
+                write_form(mut doc, id, g, form, images, objects, content)?
+            }
+        }
     }
-    PaintedSourcePages { pdf: doc.finish()?, notices, first_page_size_bp }
+    PaintedSourcePages { pdf: doc.finish()?, notices, first_page_size_bp: [sizes[0].width, sizes[0].height] }
 }

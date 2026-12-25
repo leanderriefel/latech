@@ -1,0 +1,58 @@
+namespace latech.pdf.source_objects
+
+priv fn conflict(key: [u8]) -> latech.pdf.Error {
+    latech.pdf.Error { message: "source PDF entry /${latech.pdf.pdf_name(key)} conflicts with a generated dictionary entry" }
+}
+
+pub fn check_attributes(entries: latech.core.pdf_input.objects.PdfEntries, form: bool) fails { latech.pdf.Error } {
+    for key in entries.keys() {
+        let generated = match std.text.from_utf8_lossy(key) {
+            "Type" | "Resources" => true
+            "Parent" | "MediaBox" | "Contents" => !form
+            "Subtype" | "FormType" | "BBox" | "Matrix" | "Length" | "Filter" | "DecodeParms" |
+                "F" | "FFilter" | "FDecodeParms" | "DL" => form
+            _ => false
+        }
+        if generated { fail conflict(key) }
+    }
+}
+
+pub fn check_resources(entries: latech.core.pdf_input.objects.PdfEntries, has_fonts: bool,
+    images: latech.pdf.source_images.PageImages) fails { latech.pdf.Error } {
+    if has_fonts && entries.contains("Font") { fail conflict("Font") }
+    if images.has_xobjects() && entries.contains("XObject") { fail conflict("XObject") }
+}
+
+pub struct ObjectIds {
+    priv ids: Map<u32, u32> = []
+}
+
+pub fn ObjectIds.new() -> ObjectIds { ObjectIds {} }
+
+pub fn ObjectIds.bind(mut map: ObjectIds, source: u32, destination: u32) fails { latech.pdf.Error } {
+    if source == 0 || destination == 0 { fail latech.pdf.Error { message: "invalid PDF object number zero" } }
+    if map.ids.get_cloned(source).is_some() {
+        fail latech.pdf.Error { message: "duplicate source PDF object $source" }
+    }
+    map.ids.insert(source, destination)
+}
+
+priv fn resolve_id(map: ObjectIds, id: u32) -> Result<u32, latech.core.pdf_input.Error> {
+    if map.ids.get_cloned(id) is .Some(dest) { return .Ok(dest) }
+    .Err(latech.core.pdf_input.Error { message: "PDF reference $id 0 R has no emitted source object" })
+}
+
+pub fn ObjectIds.resolve(map: ObjectIds, source: u32) -> u32 fails { latech.pdf.Error } {
+    match resolve_id(map, source) {
+        .Ok(destination) => destination
+        .Err(reason) => fail latech.pdf.Error { message: reason.message }
+    }
+}
+
+pub fn ObjectIds.append(map: ObjectIds, mut output: std.bytes.Bytes, entries: latech.core.pdf_input.objects.PdfEntries)
+    fails { latech.pdf.Error } {
+    let encoded = entries.encode({ id => resolve_id(map, id) }) catch {
+        e => fail latech.pdf.Error { message: e.message }
+    }
+    output.push_bytes(encoded)
+}

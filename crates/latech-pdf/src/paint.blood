@@ -34,3 +34,22 @@ pub fn PdfResource.filename(resource: PdfResource) -> str {
         .LocalOrIndexed(item) | .Indexed(item) => item.filename().to_owned()
     }
 }
+
+pub enum SourceBackend {
+    Native
+    Dvips { headers: Map<str, str>, eps: Map<str, str> }
+}
+
+pub fn SourceExecution.check_backend(job: SourceExecution, backend: SourceBackend) fails { latech.core.source.CompileError } {
+    if job.pages.pages().is_empty() {
+        fail job.map.error(job.map.main_origin(), "source execution produced no shipped pages")
+    }
+    if job.output_mode is .Some(mode) {
+        if mode.0 == .Dvi && backend is .Native {
+            fail job.map.error(mode.1, "nonpositive \\pdfoutput requires the dvips backend")
+        }
+        if mode.0 == .Pdf && backend is .Dvips { .. } {
+            fail job.map.error(mode.1, "positive \\pdfoutput requires the native PDF backend")
+        }
+    }
+}
