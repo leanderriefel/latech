@@ -6,6 +6,7 @@ test "host recovery opt-in and interaction switches preserve diagnostic order an
     e.run_format_initialization()?
     assert e.interaction_mode() == .Batch
     assert e.source_map.recovered_errors.len() == 3
+    assert e.diagnostic_count() == 3
     assert e.source_map.recovered_errors[0].after_notices == 1
     assert e.source_map.recovered_errors[0].diagnostic.message.contains("Missing { inserted")
     assert e.source_map.warnings[1].message == "TeX message: A"

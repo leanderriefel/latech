@@ -17,6 +17,7 @@ test "captured format executes the two semantic rule pages and deferred write" {
     assert first.items[0] is .Rule { height_sp, y_sp, .. } && height_sp == 3 * UNITY && y_sp == UNITY
     assert second.items[0] is .Rule { height_sp, y_sp, .. } && height_sp == 6 * UNITY && y_sp == 0
     assert job.source_map.warnings.len() == 5
+    assert job.diagnostic_count() == 0
     assert job.source_map.warnings[0].message.contains("Startup: pages; count=42")
     assert job.source_map.warnings[1].message.contains("Page: penalty=0; height=10.0pt; depth=1.0pt; first=first; bottom=first; empty-list=-1")
     assert job.source_map.warnings[2].message.contains("Page: penalty=-10000;")

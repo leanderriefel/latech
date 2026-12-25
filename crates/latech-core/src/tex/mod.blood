@@ -51,6 +51,7 @@ pub struct TexEngine<P> {
     priv limits: TexCodeLimits = .Native
     priv interaction: TexInteractionMode = .ErrorStop
     priv recovery_enabled: bool = false
+    priv diagnostic_reports: u64 = 0
     priv errors_since_paragraph: u64 = 0
     priv max_print_line: u64 = 79
     priv cancelled: Option<fn() -> bool> = .None

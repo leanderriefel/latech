@@ -11,7 +11,7 @@ priv fn transcript<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, comman
 }
 
 pub fn TexEngine.diagnostic_count<P>(e: TexEngine<P>) -> u64 {
-    e.source_map.warnings.len() + e.source_map.log_messages.len() + e.source_map.recovered_errors.len()
+    e.diagnostic_reports
 }
 
 priv fn recovery_active<P>(e: TexEngine<P>) -> bool {
@@ -36,6 +36,7 @@ priv fn report_error<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, mess
     let diagnostic = e.source_map.error(at, body)
     let after_notices = e.source_map.warnings.len() + e.source_map.log_messages.len()
     e.source_map.recovered_errors.push(latech.core.source.RecoveredTexError { diagnostic, after_notices })
+    e.diagnostic_reports += 1
     e.errors_since_paragraph += 1
     if e.errors_since_paragraph >= 100 {
         e.finished = true

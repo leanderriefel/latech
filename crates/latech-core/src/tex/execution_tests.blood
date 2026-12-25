@@ -12,6 +12,7 @@ test "scopes.tex stages the exact auxiliary file and emits both scoped register 
     let source = "\\catcode123=1 \\catcode125=2 \\catcode35=6\n\\count0=40\n{\\advance\\count0 by2 \\message{CONFORMANCE:LOCAL=\\the\\count0}}\n\\message{CONFORMANCE:GLOBAL=\\the\\count0}\n\\immediate\\openout0=scope.aux\n\\immediate\\write0{scope=\\the\\count0}\n\\immediate\\closeout0\n\\end\n"
     let engine = TexEngine.initialization_with_provider(source, "scopes.tex", latech.core.project.MemoryFiles.new())
     assert drain(mut engine)? == "{}"
+    assert engine.diagnostic_count() == 0
     let map = engine.into_source_map()
     assert map.warnings.len() == 2
     assert map.warnings[0].message == "TeX message: CONFORMANCE:LOCAL=42"
