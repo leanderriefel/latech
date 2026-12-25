@@ -99,6 +99,10 @@ pub fn Pdf.write_object(mut doc: Pdf, number: u32, body: [u8], level: u8, compre
         doc.packed.push(PackedObject { number, body: data, compression })
         return
     }
+    doc.direct_object(number, body)?
+}
+
+pub fn Pdf.direct_object(mut doc: Pdf, number: u32, body: [u8]) fails { Error } {
     doc.begin(number)?
     doc.bytes.push_bytes(body)
     if body.len() == 0 || body[body.len() - 1] != '\n' { doc.bytes.push_byte('\n') }

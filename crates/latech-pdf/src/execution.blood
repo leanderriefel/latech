@@ -146,7 +146,7 @@ pub fn prepare_render_data<P>(pages: SourcePdfPages, engine: latech.core.tex.Tex
     fails { latech.core.source.CompileError } {
     let data = SourceRenderData {}
     if pages.pages().is_empty() { return data }
-    let plan = surfaces(pages.pages(), pages.forms(), 3) catch {
+    let plan = surfaces(pages.pages(), pages.forms(), [], 3) catch {
         e => fail engine.source_map().error(engine.source_map().main_origin(), e.message)
     }
     for surface in plan.list {

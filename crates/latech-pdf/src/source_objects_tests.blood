@@ -1,0 +1,74 @@
+namespace latech.pdf
+
+test "source dictionary references relocate pages, forms and objects without rewriting string data" {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \setbox0=\hbox{\vrule width1pt height2pt}\immediate\pdfxform0 \setbox1=\hbox{}\pdfxform attr{/Page 22 0 R /Foo 44 0 R} resources{/XObject <</Pic 33 0 R>>}1 \shipout\hbox{\pdfrefxform2}\end")?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.reference_page(22, 0)?
+    objects.reference_graphic(33, 0)?
+    let body = latech.core.pdf_input.objects.PdfObject.parse("<< /Next 55 0 R /Label (22 0 R) >>")?
+    objects.define(44, move body, .{})?
+    objects.define(55, latech.core.pdf_input.objects.PdfObject.stream("/Prev 44 0 R", b"33 0 R\x00\xff")?, .{})?
+    let painted = job.pages.paint_with_objects(.{}, objects)?
+    let data = painted.pdf.view_of()
+    verify_xref(data, 9)
+    assert data.find(0, data.len(), "/Pic 5 0 R") < data.len()
+    assert data.find(0, data.len(), "/Foo 7 0 R") < data.len()
+    assert data.find(0, data.len(), "/Page 3 0 R") < data.len()
+    assert data.find(0, data.len(), "/Label <323220302052> /Next 8 0 R") < data.len()
+    assert data.find(0, data.len(), b"/Prev 7 0 R >>\nstream\n33 0 R\x00\xff\nendstream") < data.len()
+    let doc = pdf.parse_doc(data)?
+    assert pdf.collect_pages_strict(data, mut doc)?.len() == 1
+}
+
+test "source allocation orders references and reserves links after sorted document object numbers" {
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.reference_page(22, 1)?
+    objects.reserve_link(99)?
+    objects.reserve_link(11)?
+    objects.define(60, latech.core.pdf_input.objects.PdfObject.parse("<< /Type /StructElem /P 70 0 R /S /P >>")?, .{})?
+    objects.define(70, latech.core.pdf_input.objects.PdfObject.parse("<< /K 60 0 R >>")?, .{})?
+    let next: u32 = 7
+    let numbered = objects.allocate(mut next, [3, 5], [])?
+    assert numbered.page_index(22) == .Some(1) && numbered.ids().resolve(22)? == 5
+    assert numbered.resolve_structure_element(60)? == 7
+    assert (try numbered.resolve_structure_element(70)) is .Err(e) && e.message.contains("/StructElem")
+    assert numbered.reserved_link(11) == .Some(9) && numbered.reserved_link(99) == .Some(10) && next == 11
+    assert (try objects.reserve_link(70)) is .Err(e) && e.message.contains("duplicate")
+    assert (try objects.reference_page(0, 0)) is .Err(e) && e.message.contains("zero")
+}
+
+test "source references, compression and version diagnostics do not partially emit object bodies" {
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.define(50, latech.core.pdf_input.objects.PdfObject.parse("[88 0 R]")?, .{})?
+    let next: u32 = 3
+    let .Err(reason) = try { let _ = objects.allocate(mut next, [], [])? } else { fail NotFound {} }
+    assert reason.message.contains("88 0 R")
+    assert next == 3
+    let ve = "<< /Type /OCMD /VE [/Not 50 0 R] >>"
+    assert (try objects.define(88, latech.core.pdf_input.objects.PdfObject.parse(ve)?, .{ level: 10 })) is .Err(_)
+    objects.define(88, latech.core.pdf_input.objects.PdfObject.parse(ve)?, .{})?
+    let numbered = objects.allocate(mut next, [], [])?
+    let doc = Pdf.new(.{ version: .Some(.V1_5) })?
+    doc.page_tree([next], "")?
+    assert (try numbered.write(mut doc)) is .Err(e) && e.message.contains("PDF optional content /VE requires PDF 1.6")
+    assert doc.next_id()? == 3
+}
+
+test "a source stream keeps its own length and raw bytes outside packed objects" {
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.define(60, latech.core.pdf_input.objects.PdfObject.parse("[70 0 R]")?, .{})?
+    objects.define(70, latech.core.pdf_input.objects.PdfObject.stream("", b"\x00\xff\x01")?, .{})?
+    let next: u32 = 3
+    let numbered = objects.allocate(mut next, [], [])?
+    for level in [1u8, 2u8, 3u8] {
+        let doc = Pdf.new(.{ object_compression: level })?
+        doc.page_tree([next], "")?
+        numbered.write(mut doc)?
+        doc.page(next, Geometry.new([72.0, 72.0], [0, 0], 1000, .None)?, "", "", "", 0)?
+        let bytes = doc.finish()?
+        let data = bytes.view_of()
+        assert data.find(0, data.len(), b"4 0 obj\n<< /Length 3 >>\nstream\n\x00\xff\x01\nendstream\nendobj") < data.len()
+        let reader = pdf.parse_doc(data)?
+        assert pdf.collect_pages_strict(data, mut reader)?.len() == 1
+    }
+}

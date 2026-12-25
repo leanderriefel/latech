@@ -222,7 +222,7 @@ pub fn SourcePdfPages.render(source: SourcePdfPages, options: SourcePdfOptions) 
 
 pub fn render_source(pages: [latech.core.tex.ShippedPage], options: SourcePdfOptions,
     settings: PdfSettings) -> Vec<u8> fails { Error } {
-    let output = paint_source(pages, [], SourceRenderData {}, options, settings)?
+    let output = paint_source(pages, [], SourceRenderData {}, latech.pdf.source_objects.SourceObjects.new(), options, settings)?
     output.pdf
 }
 
@@ -233,8 +233,13 @@ pub struct PaintedSourcePages {
 }
 
 pub fn SourcePdfPages.paint(source: SourcePdfPages, options: SourcePdfOptions) -> PaintedSourcePages fails { Error } {
+    source.paint_with_objects(options, latech.pdf.source_objects.SourceObjects.new())?
+}
+
+pub fn SourcePdfPages.paint_with_objects(source: SourcePdfPages, options: SourcePdfOptions,
+    objects: latech.pdf.source_objects.SourceObjects) -> PaintedSourcePages fails { Error } {
     if source.dvi { fail Error { message: "nonpositive \\pdfoutput requires the dvips backend" } }
-    paint_source(source.pages(), source.forms, source.data, options, source.settings)?
+    paint_source(source.pages(), source.forms, source.data, objects, options, source.settings)?
 }
 
 pub fn SourcePdfPages.forms(source: SourcePdfPages) -> [latech.core.tex.ShippedForm] { source.forms.view_of() }
@@ -269,22 +274,29 @@ priv struct Surfaces {
     list: Vec<Surface> = []
     form_ids: Map<u64, u32> = []
     page_ids: Vec<u32> = []
+    next_id: u32
 }
 
-priv fn surfaces(pages: [latech.core.tex.ShippedPage], forms: [latech.core.tex.ShippedForm], first: u32) -> Surfaces fails { Error } {
+priv fn surfaces(pages: [latech.core.tex.ShippedPage], forms: [latech.core.tex.ShippedForm],
+    graphics: [(u32, u64)], first: u32) -> Surfaces fails { Error } {
     if pages.is_empty() { fail Error { message: "source PDF requires at least one shipped page" } }
     if pages.len() > 10000 { fail Error { message: "source PDF exceeds the 10000-page limit" } }
     let indices: Map<u64, u64> = []
     for i in 0..forms.len() { indices.insert(forms[i].slot, i) }
-    let plan = Surfaces {}
-    let next = first
+    let plan = Surfaces { next_id: first }
     for i in 0..pages.len() {
         plan.list.push(.Page(i))
-        plan.page_ids.push(allocate_id(mut next)?)
-        let _ = allocate_id(mut next)?
+        plan.page_ids.push(allocate_id(mut plan.next_id)?)
+        let _ = allocate_id(mut plan.next_id)?
     }
     // Page streams precede every form. Discover children in painting order so
     // repeated references and nested forms share one final object number.
+    for (_, slot) in graphics {
+        if plan.form_ids.get_cloned(slot).is_some() { continue }
+        let index = indices.get_cloned(slot) ?? fail Error { message: "missing PDF form resource" }
+        plan.form_ids.insert(slot, allocate_id(mut plan.next_id)?)
+        plan.list.push(.Form { index, page: 0 })
+    }
     let cursor: u64 = 0
     let count: u64 = 0
     while cursor < plan.list.len() {
@@ -295,7 +307,7 @@ priv fn surfaces(pages: [latech.core.tex.ShippedPage], forms: [latech.core.tex.S
         for item in items {
             if item is .Form { slot, .. } && plan.form_ids.get_cloned(slot).is_none() {
                 let index = indices.get_cloned(slot) ?? fail Error { message: "missing PDF form resource" }
-                plan.form_ids.insert(slot, allocate_id(mut next)?)
+                plan.form_ids.insert(slot, allocate_id(mut plan.next_id)?)
                 plan.list.push(.Form { index, page: surface_page_index(surface) })
             }
         }
@@ -320,11 +332,15 @@ priv fn write_form(mut doc: Pdf, id: u32, g: Geometry, form: latech.core.tex.Shi
 }
 
 priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.tex.ShippedForm],
-    data: SourceRenderData, options: SourcePdfOptions, settings: PdfSettings) -> PaintedSourcePages fails { Error } {
+    data: SourceRenderData, definitions: latech.pdf.source_objects.SourceObjects,
+    options: SourcePdfOptions, settings: PdfSettings) -> PaintedSourcePages fails { Error } {
     let _ = Geometry.for_page(options, .None, [0; 3], [.None; 2], [0; 2], 1000, .None)?
     let notices: Vec<(latech.core.source.Origin, str)> = []
     let first_page = 3 + EMBEDDED_FONT_OBJECTS * data.faces.len().to_u32()
-    let plan = surfaces(pages, forms, first_page)?
+    if definitions.has_reserved_links() { fail Error { message: "source PDF links require an annotation writer" } }
+    let plan = surfaces(pages, forms, definitions.graphics(), first_page)?
+    let next = plan.next_id
+    let objects = definitions.allocate(mut next, plan.page_ids, plan.form_ids)?
     let sizes: Vec<Geometry> = []
     for i in 0..pages.len() {
         let page: view latech.core.tex.ShippedPage = pages[i]
@@ -340,7 +356,6 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
     if doc.next_id()? != first_page { fail Error { message: "inconsistent PDF font object count" } }
     let colors = latech.pdf.source.color.NativeColors.new()
     let content = std.bytes.Bytes.new()
-    let objects = latech.pdf.source_objects.ObjectIds.new()
     for surface in plan.list {
         let i = surface_page_index(surface)
         let g = surface.geometry(sizes, forms)
@@ -397,9 +412,10 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
             .Form { index, .. } => {
                 let form: view latech.core.tex.ShippedForm = forms[index]
                 let id = plan.form_ids.get_cloned(form.slot) ?? fail Error { message: "missing PDF form resource" }
-                write_form(mut doc, id, g, form, used_fonts, images, objects, content)?
+                write_form(mut doc, id, g, form, used_fonts, images, objects.ids(), content)?
             }
         }
     }
+    objects.write(mut doc)?
     PaintedSourcePages { pdf: doc.finish()?, notices, first_page_size_bp: [sizes[0].width, sizes[0].height] }
 }

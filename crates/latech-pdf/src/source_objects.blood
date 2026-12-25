@@ -56,3 +56,132 @@ pub fn ObjectIds.append(map: ObjectIds, mut output: std.bytes.Bytes, entries: la
     }
     output.push_bytes(encoded)
 }
+
+priv struct Definition {
+    source: u32
+    body: latech.core.pdf_input.objects.PdfObject
+    compression: latech.core.tex.PdfStreamCompression
+}
+
+pub struct SourceObjects {
+    priv bodies: Vec<Definition> = []
+    priv claimed: Set<u32> = []
+    priv page_refs: Vec<(u32, u64)> = []
+    priv graphics: Vec<(u32, u64)> = []
+    priv links: Vec<u32> = []
+}
+
+pub fn SourceObjects.new() -> SourceObjects { SourceObjects {} }
+
+priv fn SourceObjects.claim(mut objects: SourceObjects, source: u32) fails { latech.pdf.Error } {
+    if source == 0 { fail latech.pdf.Error { message: "invalid PDF object number zero" } }
+    if objects.claimed.contains(source) { fail latech.pdf.Error { message: "duplicate source PDF object $source" } }
+    let _ = objects.claimed.insert(source)
+}
+
+pub fn SourceObjects.define(mut objects: SourceObjects, source: u32, move body: latech.core.pdf_input.objects.PdfObject,
+    compression: latech.core.tex.PdfStreamCompression) fails { latech.pdf.Error } {
+    latech.pdf.validate_compression(compression.level)?
+    objects.claim(source)?
+    objects.bodies.push(Definition { source, body, compression })
+}
+
+pub fn SourceObjects.reference_page(mut objects: SourceObjects, source: u32, page_index: u64) fails { latech.pdf.Error } {
+    objects.claim(source)?
+    objects.page_refs.push((source, page_index))
+}
+
+pub fn SourceObjects.reference_graphic(mut objects: SourceObjects, source: u32, slot: u64) fails { latech.pdf.Error } {
+    objects.claim(source)?
+    objects.graphics.push((source, slot))
+}
+
+pub fn SourceObjects.reserve_link(mut objects: SourceObjects, source: u32) fails { latech.pdf.Error } {
+    objects.claim(source)?
+    objects.links.push(source)
+}
+
+pub struct NumberedObjects {
+    priv ids: ObjectIds
+    priv bodies: [Definition]
+    priv by_id: Map<u32, u64> = []
+    priv page_sources: Map<u32, u64> = []
+    priv reserved_links: Map<u32, u32> = []
+}
+
+/// Number bodies before links and resolve every reference before writing a
+/// byte. Source order may include forward references and indirect cycles.
+pub fn SourceObjects.allocate(objects: SourceObjects, mut next_id: u32, page_ids: [u32],
+    graphics: Map<u64, u32>) -> NumberedObjects from { objects } fails { latech.pdf.Error } {
+    let output = NumberedObjects { ids: ObjectIds.new(), bodies: objects.bodies.view_of() }
+    let next = next_id
+    for (source, index) in objects.page_refs {
+        if index >= page_ids.len() { fail latech.pdf.Error { message: "missing referenced PDF page" } }
+        output.ids.bind(source, page_ids[index])?
+        output.page_sources.insert(source, index)
+    }
+    for (source, slot) in objects.graphics {
+        let id = graphics.get_cloned(slot) ?? fail latech.pdf.Error { message: "missing PDF graphic resource" }
+        output.ids.bind(source, id)?
+    }
+    for i in 0..objects.bodies.len() {
+        let source = objects.bodies[i].source
+        output.ids.bind(source, latech.pdf.allocate_id(mut next)?)?
+        output.by_id.insert(source, i)
+    }
+    let links = objects.links.clone()
+    links.sort()
+    for source in links {
+        let id = latech.pdf.allocate_id(mut next)?
+        output.ids.bind(source, id)?
+        output.reserved_links.insert(source, id)
+    }
+    for object in objects.bodies {
+        for reference in object.body.references() { let _ = output.ids.resolve(reference)? }
+    }
+    next_id = next
+    output
+}
+
+pub fn NumberedObjects.ids(objects: NumberedObjects) -> view ObjectIds { objects.ids }
+
+pub fn NumberedObjects.reserved_link(objects: NumberedObjects, source: u32) -> Option<u32> {
+    objects.reserved_links.get_cloned(source)
+}
+
+pub fn NumberedObjects.page_index(objects: NumberedObjects, source: u32) -> Option<u64> {
+    objects.page_sources.get_cloned(source)
+}
+
+pub fn NumberedObjects.source_object(objects: NumberedObjects, source: u32) -> Option<view latech.core.pdf_input.objects.PdfObject> {
+    let index = objects.by_id.get_cloned(source)?
+    .Some(objects.bodies[index].body)
+}
+
+pub fn NumberedObjects.resolve_structure_element(objects: NumberedObjects, source: u32) -> u32 fails { latech.pdf.Error } {
+    let body = objects.source_object(source) ?? fail latech.pdf.Error { message: "PDF reference $source 0 R has no emitted source object" }
+    if !body.is_structure_element() {
+        fail latech.pdf.Error { message: "PDF reference $source 0 R does not describe an emitted /StructElem" }
+    }
+    objects.ids.resolve(source)?
+}
+
+pub fn NumberedObjects.write(objects: NumberedObjects, mut doc: latech.pdf.Pdf) fails { latech.pdf.Error } {
+    for object in objects.bodies {
+        if object.body.version_requirement() is .Some(required) { doc.require_version(required.0, required.1)? }
+    }
+    for object in objects.bodies {
+        let id = objects.ids.resolve(object.source)?
+        let encoded = object.body.encode({ reference => resolve_id(objects.ids, reference) }) catch {
+            e => fail latech.pdf.Error { message: e.message }
+        }
+        if object.body.is_stream() {
+            doc.direct_object(id, encoded)?
+        } else {
+            doc.write_object(id, encoded, 1, object.compression.level)?
+        }
+    }
+}
+
+pub fn SourceObjects.graphics(objects: SourceObjects) -> [(u32, u64)] { objects.graphics.view_of() }
+pub fn SourceObjects.has_reserved_links(objects: SourceObjects) -> bool { !objects.links.is_empty() }
