@@ -7,10 +7,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const compareAnalysis = process.argv[2] === "--compare-analysis";
+const compareRenderer = process.argv[2] === "--compare-renderer";
+const compareOnly = compareAnalysis || compareRenderer;
 const bridgeOnly = process.argv[2] === "--bridge-only";
 const rendererOnly = process.argv[2] === "--renderer-only";
-const wasmPath = resolve((bridgeOnly || compareAnalysis || rendererOnly ? undefined : process.argv[2]) ?? resolve(packageRoot, "latech_wasm.wasm"));
-const bridgePath = resolve((compareAnalysis || rendererOnly ? undefined : process.argv[3]) ?? resolve(packageRoot, "dist/index.js"));
+const wasmPath = resolve((bridgeOnly || compareOnly || rendererOnly ? undefined : process.argv[2]) ?? resolve(packageRoot, "latech_wasm.wasm"));
+const bridgePath = resolve((compareOnly || rendererOnly ? undefined : process.argv[3]) ?? resolve(packageRoot, "dist/index.js"));
 const {
   createLatechAnalyzer, createLatechMath, createLatechRenderer, init, makeSourceFormat, loadSourceFormat,
   compileSourcePdf, compileSourceDvi, ParseError, LatechMath,
@@ -76,7 +78,7 @@ function biberSource(bcf) {
 const results = [];
 
 async function check(name, action, group = "engine") {
-  if (compareAnalysis || (bridgeOnly && group !== "bridge")) return;
+  if (compareOnly || (bridgeOnly && group !== "bridge")) return;
   if (rendererOnly ? group !== "renderer" : group === "renderer") return;
   try {
     results.push({ name, status: "PASS", observations: await action() });
@@ -221,6 +223,27 @@ await check("blood-renderer", async () => {
     const long = renderer.renderMath("x+".repeat(30) + "y");
     assert.ok(long.svg.length > 16384);
     return {svgBytes:long.svg.length, names:map.names.length, inputOffset:map.inputOffset};
+  } finally { renderer.dispose(); }
+}, "renderer");
+
+await check("blood-renderer-pixels", async () => {
+  const renderer = await createLatechRenderer();
+  try {
+    const options = {pixelsPerEm:27.5, color:[35,80,89,201], subpixelRows:3};
+    const source = "\\frac{a}{b}";
+    const image = renderer.rasterizeMath(source, options);
+    const saved = image.rgba.slice();
+    assert.ok(image.rgba instanceof Uint8Array);
+    assert.equal(image.rgba.length, image.width * image.height * 4);
+    assert.ok(image.rgba.some((n,i) => i % 4 === 3 && n > 0));
+    assert.deepEqual(image.mathml, renderer.renderMath(source).mathml);
+    const glyph = renderer.rasterizeGlyph("α", options);
+    assert.equal(glyph.rgba.length, glyph.width * glyph.height * 4);
+    assert.ok(glyph.advance > 0);
+    assert.deepEqual(image.rgba, saved);
+    await expectParseError(() => renderer.rasterizeGlyph("αβ"), "options");
+    await expectParseError(() => renderer.rasterizeGlyph("a", {subpixelRows:0}), "raster");
+    return {bitmapBytes:saved.length, glyphBytes:glyph.rgba.length};
   } finally { renderer.dispose(); }
 }, "renderer");
 
@@ -1593,6 +1616,58 @@ if (process.env.LATECH_PARITY_LARGE === "1") {
   });
 }
 
+if (compareRenderer) {
+  assert.ok(process.argv[3], "Use --compare-renderer REFERENCE_WASM");
+  const reference = await createLatechRenderer(pathToFileURL(resolve(process.argv[3])));
+  const current = await createLatechRenderer();
+  // Command IDs are local to an engine. Compare the names used in actual expansions.
+  function run(engine, method, source, options) {
+    try {
+      const result = engine[method](source, options);
+      if (!result.sourceMap) return result;
+      const {names, expansions, ...map} = result.sourceMap;
+      map.expansions = expansions.map(trace => ({...trace, name:names[trace.name]}));
+      return {...result, sourceMap:map};
+    } catch (error) {
+      if (!(error instanceof ParseError)) throw error;
+      return {...error, message:error.message};
+    }
+  }
+  function compare(method, source, options) {
+    const expected = run(reference, method, source, options);
+    const actual = run(current, method, source, options);
+    const fields = new Set([...Object.keys(expected), ...Object.keys(actual)]);
+    const differences = [...fields].filter(key => !isDeepStrictEqual(actual[key], expected[key]));
+    const name = method + " " + JSON.stringify({source,options});
+    results.push(differences.length ? {name, status:"FAIL", differences} : {name, status:"PASS"});
+  }
+  try {
+    const expressions = [
+      "x","x^2","x+y","\\frac{a}{b}","\\sqrt{a^2+b^2}","\\frac{\\alpha}{\\sqrt{x}}",
+      "\\sum_{n=1}^{\\infty} \\frac{1}{n^2} = \\frac{\\pi^2}{6}","\\int_0^1 x^2\\,dx = \\frac{1}{3}",
+      "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}","\\def\\q#1{#1^2}\\q{y}",
+      "\\alpha+\\beta=\\gamma","\\frac{1","\\nosuchcommand",["\\half{x}",{"\\half":"\\frac{1}{2}#1"}],
+      ["\\squareof{x} + \\squareof{y} = \\squareof{z}",{"\\squareof":"#1^2"}],["\\foo",{foo:"x"}],
+      ["\\foo",{"\\foo":"\\badcommand"}],["\\foo",{"\\foo":"{"}],["\\foo",{"\\foo":"}"}],["\\foo",{"\\foo":"#2"}],
+      "\\begin{pmatrix}a&b\\\\c&d\\end{pmatrix}","\\begin{aligned}(a+b)^2 &= a^2 + 2ab + b^2 \\\\ (a-b)^2 &= a^2 - 2ab + b^2\\end{aligned}"
+    ];
+    for (const expression of expressions) {
+      const [source,macros] = Array.isArray(expression) ? expression : [expression,{}];
+      for (const displayMode of [false,true]) {
+        compare("renderMath", source, {displayMode,macros});
+        compare("rasterizeMath", source, {displayMode,macros,pixelsPerEm:12,color:[13,33,124,201]});
+      }
+    }
+    for (const char of ["x","z","a","A","g","α","∑","𝑥"," ","","xy","😀"]) {
+      for (const options of [{}, {pixelsPerEm:12.5,color:[17,41,129,161],subpixelRows:3},
+        {pixelsPerEm:0.2}, {subpixelRows:0}, {subpixelRows:-1}]) compare("rasterizeGlyph", char, options);
+    }
+  } finally {
+    current.dispose();
+    reference.dispose();
+  }
+}
+
 if (compareAnalysis) {
   const [referencePath, ...files] = process.argv.slice(3);
   assert.ok(referencePath && files.length, "Use --compare-analysis REFERENCE_WASM FILE.tex ...");
@@ -1629,6 +1704,6 @@ if (compareAnalysis) {
 }
 
 const passed = results.filter(result => result.status === "PASS").length;
-const report = compareAnalysis ? results.filter(result => result.status !== "PASS") : results;
+const report = compareOnly ? results.filter(result => result.status !== "PASS") : results;
 console.log(JSON.stringify({ passed, total: results.length, results:report }, null, 2));
 process.exitCode = passed === results.length ? 0 : 1;

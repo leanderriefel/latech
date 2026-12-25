@@ -59,7 +59,8 @@ Its results describe editor syntax and do not execute TeX.
 `createLatechRenderer()` loads `latech_math.wasm`. The Workbench worker loads
 this module on the first math request. Both the worker and demo can also
 use the full engine if the separate renderer is missing. The dedicated
-module exports the v1 slice interface below and accepts `renderMath`.
+module exports the v1 slice interface below and accepts `renderMath`,
+`rasterizeMath` and `rasterizeGlyph`.
 
 ```json
 {"operation":"renderMath","source":"\\half{x}","options":{"displayMode":true,"macros":{"\\half":"\\frac{1}{2}#1"}}}
@@ -72,9 +73,18 @@ in name order, with up to 1,024 definitions and 1 MiB total input. Source
 spans count bytes in the combined text, including the macro preamble.
 Subtract `inputOffset` for spans in the expression. Resolve an expansion's
 `name` through that result's `sourceMap.names`. Core command IDs can differ
-between builds. The standalone renderer currently supports the bundled font
-and vector output. Supplied font handles, glyph rasterization and RGBA math
-require a capable full engine.
+between builds.
+
+The raster operations return a `binary` array of top-down straight-alpha
+RGBA bytes alongside `result`. The host copies this to an independent
+`Uint8Array`. The 32 MiB response limit counts the encoded JSON, including
+the pixel array. The demo's Native pixels control uses this path directly.
+
+The standalone renderer uses its bundled font. A full engine can resolve a
+live font handle and call `latech.math.renderer.render_with_font(call, font)`
+for any of these three operations. Pass the original decoded v1 request and
+the borrowed `latech.core.font.Font`. The renderer leaves font ownership and
+handle validation with the caller.
 
 ## Engine boundary
 
@@ -169,8 +179,17 @@ engine artifacts alongside one another.
 An optional first argument selects a separate full module for ABI comparisons.
 Reference-module results verify the adapter and the editor analysis under test.
 
+Compare the renderer with a local v1 math or full engine. Set
+`REFERENCE_WASM` to the module path. The runner compares SVG, MathML,
+complete pixel arrays, dimensions, source locations and error details.
+It resolves expansion names through the corresponding command table before
+comparison. It exits nonzero and lists any differing fields on failure.
+
+```sh
+node packages/latech-math/test/parity.mjs --compare-renderer "$REFERENCE_WASM"
+```
+
 Compare raw editor output with a local v1 reference analyzer or full engine.
-Set `REFERENCE_WASM` to the path of that module.
 
 ```sh
 git ls-files -z '*.tex' | xargs -0 node packages/latech-math/test/parity.mjs --compare-analysis "$REFERENCE_WASM"

@@ -15,7 +15,7 @@
     <section class="pane">
       <div class="label"><label for="expression">Expression</label><select id="examples" aria-label="Example expression"><option value="quadratic">Quadratic formula</option><option value="sum">An infinite series</option><option value="matrix">A matrix</option><option value="integral">An integral</option><option value="aligned">Aligned equations</option><option value="macro">A custom macro</option></select></div>
       <textarea id="expression" spellcheck="false" aria-label="TeX expression">x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}</textarea>
-      <div class="controls"><label><input type="checkbox" id="display" checked>Display style</label><label for="renderer">Renderer</label><select id="renderer"><option value="svg">Vector paths</option><option value="rgba" disabled>Native pixels</option></select><label><input type="checkbox" id="showErrors" checked>Show source on error</label><button id="inspect">Inspect source</button></div>
+      <div class="controls"><label><input type="checkbox" id="display" checked>Display style</label><label for="renderer">Renderer</label><select id="renderer"><option value="svg">Vector paths</option><option value="rgba">Native pixels</option></select><label><input type="checkbox" id="showErrors" checked>Show source on error</label><button id="inspect">Inspect source</button></div>
     </section>
     <section class="pane"><div class="label">Rendered equation<span id="renderLabel">SVG + MathML</span></div><div id="result" aria-live="polite"></div><div id="metrics">Loading the engine…</div></section>
   </div>
@@ -54,7 +54,6 @@ let engine, compiler, pdfUrl;
 const full = createLatechMath().then(api => {
   compiler = api;
   element("compile").disabled = false;
-  element("renderer").querySelector('[value="rgba"]').disabled = false;
   return api;
 }).catch(() => {
   element("pdfStatus").textContent = "PDF compilation requires the full engine.";
@@ -68,7 +67,7 @@ function render() {
     const raster = element("renderer").value === "rgba";
     if (raster) {
       const pixelsPerEm = 24 * Math.max(1, window.devicePixelRatio || 1);
-      const output = (compiler ?? engine).rasterizeMath(source, {...options, pixelsPerEm});
+      const output = engine.rasterizeMath(source, {...options, pixelsPerEm});
       const canvas = document.createElement("canvas");
       canvas.width = output.width; canvas.height = output.height;
       canvas.style.width = `${output.width / pixelsPerEm}em`;
