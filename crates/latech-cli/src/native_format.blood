@@ -1,3 +1,96 @@
 namespace latech.cli
 
 priv const NATIVE_FORMAT_HELP: str = "\nNative format snapshots:\n  latech make-format <init.tex> [--pdftex-compat] [-o output.ltf] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--input-mode unicode|classic-bytes] [--code-limits native|tex82|etex] [--max-tokens count] [--interaction=nonstopmode|scrollmode]\n  latech migrate-format <saved.ltf> -o <snapshot.ltf>\n  latech upgrade-format <saved.ltf> -o <snapshot.ltf>\n  latech source-dvi <job.tex> --format saved.ltf [source-dvi options]\n  latech source-pdf <job.tex> --format saved.ltf [source-pdf options]\n  latech run-format --format <saved.ltf> <job.tex> [--code-limits native|tex82|etex] [--typeset] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--managed-output path] [--max-tokens count]\n  --texlive-root adds texmf-var then texmf-dist in option order. Both must contain ls-R.\n  --pdftex-compat selects classic-byte input and pdfTeX 1.40.29 compatibility metadata during initialization.\n  --code-limits selects numeric character table and register bounds independently of input mode. Native is the default. tex82 limits both to 255. etex permits registers through 32767 and character codes through 255. Saved formats inherit their limits and reject conflicting overrides.\n  upgrade-format reuses eligible profile 2 state with profile 3 replay behavior.\n  --typeset executes paragraph layout and shipout without painting a PDF.\n  Explicit native snapshots with bounded loading and versioned execution profiles. Rebuild the snapshot when its initialization dependencies change. Saved input mode is inherited; conflicting overrides fail. File providers, search roots and output grants must be supplied again for each job. See docs/NATIVE-FORMAT.md.\n"
+
+priv struct Captured {
+    format: latech.core.tex.TexFormat
+    map: latech.core.source.SourceMap
+    diagnostics: u64
+}
+
+priv fn capture<P: latech.core.project.InputProvider>(mut engine: latech.core.tex.TexEngine<P>, options: Execution)
+    -> Option<Captured> needs { std.sys.Stdio } fails { Error } {
+    configure(mut engine, options, true)?
+    engine.enable_format_capture() catch { e => fail error(e.message) }
+    let format = try {
+        initialize(mut engine)?
+        engine.capture_format()?
+    } catch {
+        failure => {
+            initialize_progress(engine)
+            report(engine.source_map, .Some(failure))
+            return .None
+        }
+    }
+    initialize_progress(engine)
+    let diagnostics = engine.source_map.recovered_errors.len()
+    .Some(Captured { format, diagnostics, map: engine.take_source_map() })
+}
+
+priv fn same_path(left: str, right: str) -> bool {
+    if std.os.target() is .Windows { left.eq_ignore_ascii_case(right) } else { left == right }
+}
+
+priv fn combine_initialization(mut map: latech.core.source.SourceMap, initialization: latech.core.source.SourceMap) -> u64 {
+    for index in map.main_source + 1..map.sources.len() {
+        let file: view latech.core.source.SourceFile = map.sources[index]
+        if !map.generated_sources.contains(index) &&
+            initialization.generated_files.any({ generated => same_path(file.path, generated.path) && file.text == generated.text }) {
+            map.generated_sources.push(index)
+        }
+    }
+    let first = map.generated_files.len()
+    for generated in initialization.generated_files {
+        if !map.generated_files.any({ file => same_path(file.path, generated.path) }) {
+            map.generated_files.push(generated.clone())
+        }
+    }
+    first
+}
+
+priv fn run_source_format(path: str, source: str, job_path: str, options: Execution) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+    fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
+    let job_source = compiler_input(job_path, "format job input exceeds 16 MiB")?
+    let absolute = std.path.resolve(job_path)?
+    let files = local_files(path, options)
+    let saved = files.with_provider { mut provider =>
+        let client = provider
+        let engine = latech.core.tex.TexEngine.initialization_with_provider(source, path, move client)
+        try capture(mut engine, options)
+    }
+    let .Some(init) = saved? else { return 1 }
+    let job_files = local_files(absolute, options)
+    let directory = std.path.parent(absolute) ?? fail error("format job input has no parent")
+    for managed in options.managed { job_files.manage_output(std.path.join(directory, managed))? }
+    for file in init.map.generated_files {
+        job_files.manage_output(file.path)?
+        job_files.overlay(file.path, file.text)?
+    }
+    let result: Result<Option<Job>, Error> = job_files.with_provider { mut provider =>
+        let client = provider
+        let engine = init.format.start_job_with_provider(job_source, absolute, move client) catch {
+            failure => {
+                report(init.format.source_map(), .Some(failure))
+                return .Ok(.None)
+            }
+        }
+        try execute_engine(mut engine, false, options)
+    }
+    let .Some(job) = result? else { return 1 }
+    let map = job.map
+    let pages = job.pages
+    for i in 0..pages.len() {
+        let page: view latech.core.tex.ShippedPage = pages[i]
+        let specials: u64 = 0
+        for item in page.display_list() { if item is .Special { .. } { specials += 1 } }
+        std.sys.Stdio.eprintln("Shipped source page ${i + 1}: ${page.width_sp}sp wide, ${page.height_sp}sp high, ${page.depth_sp}sp deep, ${page.node_count()} top-level nodes, $specials special(s); semantic page retained during execution, PDF serialization unavailable")
+    }
+    let first = combine_initialization(mut map, init.map)
+    let outputs = latech.host.validate_outputs_with_initialization(map, .None, init.map, first)?
+    publish(outputs, map, .None)?
+    report(init.map, .None)
+    report(map, .None)
+    std.sys.Stdio.eprintln("Expanded source-format job (${init.format.initialization_token_count()} initialization raw tokens, ${job.tokens} job raw tokens, ${map.generated_files.len()} generated file(s), ${pages.len()} shipped semantic page(s)); in-memory format, no PDF serialization")
+    if init.diagnostics + job.diagnostics == 0 { 0 } else { 1 }
+}

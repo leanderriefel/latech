@@ -83,3 +83,76 @@ test "tokens escape quoted text and syntax retains raw byte intervals" {
         assert Recording.take().stderr == "latech: --lint \"L0002\": unknown or non-configurable lint rule\n"
     }
 }
+
+test "expanded tokens preserve character categories provenance and paragraph ends" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("input.tex")?
+        std.sys.write_text(path, r"\def\x{Q}\x\par")?
+        assert run(["expand", path.clone()]) == 0
+        let text = Recording.take().stdout
+        assert text.starts_with("Character('Q', Letter) 7..8 expansion=Some(0) paragraph_end=false source=Some(\"Q\")\n")
+        assert text.contains("Control(\"par\") 11..15 expansion=None paragraph_end=true source=Some(\"\\\\par\")")
+        assert run(["expand", path.clone(), "--max-tokens", "0"]) == 1
+        assert Recording.take().stderr == "latech: execution token budget must be 1..1024000000\n"
+        assert run(["expand", path.clone(), "--interaction=scrollmode", "--interaction", "nonstopmode"]) == 1
+        assert Recording.take().stderr == "latech: --interaction may be given once\n"
+        assert run(["initex", path, "--code-limits", "tex82", "--code-limits", "etex"]) == 1
+        assert Recording.take().stderr == "latech: --code-limits may be given once\n"
+    }
+}
+
+test "initialization only publishes on success and refuses input aliases" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("init.tex")?
+        let output = tmp.join("scope.aux")?
+        let prefix = "\\catcode123=1 \\catcode125=2 \\count0=40 {\\advance\\count0 by2 \\message{LOCAL=\\the\\count0}}"
+        let write = "\\immediate\\openout0=scope.aux \\immediate\\write0{scope=\\the\\count0}\\immediate\\closeout0 "
+        std.sys.write_text(path, "$prefix$write\\errmessage{stop}")?
+        std.sys.write_text(output, "previous")?
+        assert run(["initex", path.clone()]) == 1
+        assert std.sys.Fs.read_text(output)? == "previous"
+        assert Recording.take().stderr.contains("error: stop")
+        std.sys.write_text(path, "$prefix$write\\end")?
+        assert run(["initex", path.clone()]) == 0
+        assert std.sys.Fs.read_text(output)? == "scope=40\n"
+        assert Recording.take().stderr.contains("warning: TeX message: LOCAL=42")
+        let alias = "$prefix\\immediate\\openout0=init.tex \\immediate\\write0{bad}\\end"
+        std.sys.write_text(path, alias)?
+        assert run(["initex", path.clone()]) == 1
+        assert std.sys.Fs.read_text(path)? == alias
+    }
+}
+
+test "the in-memory format restores definitions and reports semantic pages" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let init = tmp.join("init.tex")?
+        let job = tmp.join("job.tex")?
+        std.sys.write_text(init, r"\catcode123=1 \catcode125=2 \def\hi{Z}\dump")?
+        std.sys.write_text(job, r"\hi\shipout\hbox{\vrule width 1pt height 2pt}\end")?
+        assert run(["run-format", init, job]) == 0
+        let text = Recording.take()
+        assert text.stdout.contains("Character('Z', Letter)")
+        assert text.stderr.contains("Shipped source page 1: 65536sp wide, 131072sp high")
+        assert text.stderr.contains("1 shipped semantic page(s)")
+    }
+}
+
+test "interaction recovery preserves notices and emits following tokens before failing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("input.tex")?
+        std.sys.write_text(path, r"\message{first}\errmessage{bad}X\message{last}")?
+        assert run(["expand", path, "--interaction=nonstopmode"]) == 1
+        let text = Recording.take()
+        assert text.stdout.contains("Character('X', Letter)")
+        assert text.stderr.find("first")? < text.stderr.find("bad")?
+        assert text.stderr.find("bad")? < text.stderr.find("last")?
+    }
+}

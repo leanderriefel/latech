@@ -35,3 +35,66 @@ priv fn variant<T: std.Show>(value: T) -> str {
     let dot = name.find(".") ?? return name
     name[dot + 1..].clone()
 }
+
+priv fn character(cp: u32) -> str {
+    let result = "'"
+    escaped(mut result, cp, '\'')
+    result.push("'")
+    result
+}
+
+priv fn token_label<P>(engine: latech.core.tex.TexEngine<P>, kind: latech.core.tex.TexTokenKind) -> str {
+    match kind {
+        .Control(id) => "Control(${quote(engine.name(id))})"
+        .Character(cp, category) => "Character(${character(cp)}, ${variant(category)})"
+        .Space => "Space"
+        .Active(cp) => "Active(${character(cp)})"
+        .Font(id) => "Font($id)"
+        .MathCharacter(code) => "MathCharacter($code)"
+    }
+}
+
+priv fn expanded_line<P>(engine: latech.core.tex.TexEngine<P>, token: latech.core.tex.TexToken) -> str {
+    let span = token.origin.span
+    let origin = if token.origin.expansion is .Some(id) { "Some($id)" } else { "None" }
+    let source = if engine.source_map.source_slice(span) is .Some(raw) { "Some(${quote(raw)})" } else { "None" }
+    let paragraph = engine.is_paragraph_end_primitive(token.kind)
+    "${token_label(engine, token.kind)} ${span.start}..${span.end} expansion=$origin paragraph_end=$paragraph source=$source\n"
+}
+
+priv fn report(map: latech.core.source.SourceMap, fatal: Option<view latech.core.source.CompileError>) needs { std.sys.Stdio } {
+    let events = map.execution_diagnostics()
+    if fatal is .Some(item) { events.push((.Error, item)) }
+    let indexes: Vec<(u64, latech.core.source.LineIndex)> = []
+    let size: u64 = 0
+    for event in events {
+        let item = event.1
+        for i in 0..=item.notes.len() {
+            let label = if i > 0 { "note" } else if event.0 == .Error { "error" } else { "warning" }
+            let message: view str = if i == 0 { item.message } else { item.notes[i - 1].message }
+            let span = if i == 0 { item.span } else { item.notes[i - 1].span }
+            let location = ""
+            if map.locate_display(span) is .Some((file, local)) {
+                let key = file.span.start
+                let at = for cached in indexes {
+                    if cached.0 == key { break cached.1.position(local.start) }
+                } else {
+                    let index = latech.core.source.LineIndex.new(file.text)
+                    let pos = index.position(local.start)
+                    let bytes = index.storage_bytes()
+                    if bytes <= 4194304 {
+                        while indexes.len() >= 64 || size + bytes > 4194304 {
+                            let previous = indexes.pop() ?? break
+                            size -= previous.1.storage_bytes()
+                        }
+                        size += bytes
+                        indexes.push((key, index))
+                    }
+                    pos
+                }
+                if at is .Some(pos) { location = "${file.path}:${pos.line + 1}:${pos.character + 1}: " }
+            }
+            std.sys.Stdio.eprintln("$location$label: $message")
+        }
+    }
+}

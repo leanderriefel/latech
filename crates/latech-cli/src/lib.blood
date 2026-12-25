@@ -28,12 +28,14 @@ priv fn io_message(kind: std.sys.IoKind) -> str {
 }
 
 /// The first argument is the command. No executable name is included.
-pub fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+pub fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
     let message = try {
         return dispatch(args)?
     } catch {
         Error { message } => message
         std.sys.IoError { kind, .. } => io_message(kind)
+        latech.core.project.InputError { message } => message
+        latech.host.PublicationError { message, .. } => message
         std.Malformed {} => "stream did not contain valid UTF-8"
     }
     std.sys.Stdio.eprintln("latech: $message")
@@ -63,8 +65,8 @@ priv fn command_help(command: str) -> Option<str> {
     }
 }
 
-priv fn dispatch(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
-    fails { Error, std.sys.IoError, std.Malformed } {
+priv fn dispatch(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+    fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
     if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
         std.sys.Stdio.write_out(global_help())?
         return 0
@@ -93,6 +95,7 @@ priv fn dispatch(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.C
     let rest = args[2..]
     let iterations: u64 = 0
     match command {
+        "expand" | "initex" | "run-format" => return execute(command, path, rest)?
         "check" => return check_file(path, lint_options(rest)?)?
         "bench-lex" => {
             if rest.is_empty() { fail error("missing iteration count") }
@@ -219,4 +222,216 @@ priv fn bench_lex(source: str, iterations: u64) needs { std.sys.Stdio, std.sys.C
     let ms = std.text.fmt_f64_fixed_ties_even(seconds * 1000.0, 3)
     let rate = std.text.fmt_f64_fixed_ties_even(source.len().to_f64() * iterations.to_f64() / 1048576.0 / seconds, 2)
     std.sys.Stdio.write_out("lexer only: $total tokens, $iterations iterations, $ms ms, $rate MiB/s\n")?
+}
+
+@derive(Copy)
+priv struct Arguments {
+    values: [str]
+    index: u64 = 0
+}
+
+priv fn Arguments.next(mut args: Arguments) -> Option<str> {
+    if args.index == args.values.len() { return .None }
+    args.index += 1
+    .Some(args.values[args.index - 1].clone())
+}
+
+priv fn Arguments.require(mut args: Arguments, message: str) -> str fails { Error } {
+    args.next() ?? fail error(message.clone())
+}
+
+priv struct Execution {
+    tokens: Option<u64> = .None
+    codes: Option<latech.core.tex.TexCodeLimits> = .None
+    interaction: Option<latech.core.tex.TexInteractionMode> = .None
+    width: Option<u64> = .None
+    latex: bool = false
+    roots: Vec<str> = []
+    managed: Vec<str> = []
+}
+
+priv fn code_limits(mut options: Execution, mut args: Arguments) fails { Error } {
+    if options.codes.is_some() { fail error("--code-limits may be given once") }
+    options.codes = .Some(match (args.next() ?? "") {
+        "native" => .Native
+        "tex82" => .Tex82
+        "etex" => .Etex
+        _ => fail error("--code-limits requires native, tex82 or etex")
+    })
+}
+
+priv fn interaction(mut options: Execution, option: str, mut args: Arguments) fails { Error } {
+    if options.interaction.is_some() { fail error("--interaction may be given once") }
+    let mode = if option == "--interaction" { args.require("--interaction requires a mode")? } else { option[14..].clone() }
+    options.interaction = .Some(match mode {
+        "nonstopmode" => .Nonstop
+        "scrollmode" => .Scroll
+        _ => fail error("--interaction expects nonstopmode or scrollmode")
+    })
+}
+
+priv fn include_directory(mut options: Execution, path: str) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let dir = std.path.resolve(path)?
+    if std.sys.Fs.stat(dir)?.kind != .Dir { fail error("-I requires a directory") }
+    if options.roots.len() >= 64 { fail error("at most 64 input directories may be supplied") }
+    options.roots.push(dir)
+}
+
+priv const EXECUTION_USAGE: str = "expected -I <directory>, -o <output.pdf>, --font <font.ttf|font.otf>, --variation <axis>=<value> or --instance <name> for compile, --latex for expand, --managed-output <path> for run-format, --code-limits native|tex82|etex for initex/run-format, or --max-tokens <count> or --interaction=<mode> for initex/expand/run-format"
+
+priv fn execution_options(command: str, values: [str]) -> Execution needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let args = Arguments { values }
+    let options = Execution {}
+    while args.next() is .Some(option) {
+        match option {
+            "-I" | "--include-directory" => include_directory(mut options, args.require("missing input directory after -I")?)?
+            "--managed-output" if command == "run-format" => {
+                if options.managed.len() >= 256 { fail error("at most 256 managed output paths may be supplied") }
+                options.managed.push(args.require("missing path after --managed-output")?)
+            }
+            "--latex" if command == "expand" && !options.latex => options.latex = true
+            "--code-limits" if command == "initex" || command == "run-format" => code_limits(mut options, mut args)?
+            "--max-tokens" if options.tokens.is_none() => options.tokens = .Some(natural(args.require("missing count after --max-tokens")?)?)
+            _ if option == "--interaction" || option.starts_with("--interaction=") => interaction(mut options, option, mut args)?
+            _ => fail error(EXECUTION_USAGE.clone())
+        }
+    }
+    options
+}
+
+priv fn validate_layout(mut options: Execution) needs { std.sys.Env } fails { Error } {
+    if std.sys.Env.var("max_print_line") is .Some(value) {
+        let width = natural(value) ?? fail error("max_print_line must be a positive integer")
+        if width < 60 || width > 1000000 { fail error("max_print_line must be between 60 and 1000000") }
+        options.width = .Some(width)
+    }
+    if options.latex { fail unavailable("--latex") }
+}
+
+priv fn compiler_input(path: str, limit: str) -> str needs { std.sys.Fs } fails { Error, std.sys.IoError, std.Malformed } {
+    let absolute = std.path.resolve(path)?
+    if std.sys.Fs.stat(absolute)?.len > latech.core.tex.MAX_INPUT_BYTES { fail error(limit.clone()) }
+    std.sys.Fs.read_regular_bounded(absolute, latech.core.tex.MAX_INPUT_BYTES)?.to_str()?
+}
+
+priv fn local_files(path: str, options: Execution) -> latech.host.LocalFiles {
+    let files = latech.host.LocalFiles.new(std.path.parent(path) ?? ".")
+    for root in options.roots { files.add_root(root) }
+    files
+}
+
+priv fn publish(outputs: latech.host.ValidatedOutputs, map: latech.core.source.SourceMap, primary: Option<latech.host.PrimaryOutput>)
+    needs { std.sys.Fs, std.sys.Stdio } fails { latech.host.PublicationError } {
+    for warning in outputs.publish(map, primary)? { std.sys.Stdio.eprintln("latech: warning: $warning") }
+}
+
+priv fn initialize_progress<P>(engine: latech.core.tex.TexEngine<P>) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Initialization execution: ${engine.execution_token_count()} raw tokens (limit ${engine.execution_token_budget()}), ${engine.source_map.expansions.len()} provenance entries")
+}
+
+priv fn initialize<P: latech.core.project.InputProvider>(mut engine: latech.core.tex.TexEngine<P>)
+    fails { latech.core.source.CompileError } {
+    while engine.next()? is .Some(token) {
+        if engine.initialization_output_allowed(token.kind) { continue }
+        let label = if token.kind is .Control(id) { "control sequence \\${engine.name(id)}" } else { token_label(engine, token.kind) }
+        fail engine.source_map.error(token.origin, "initialization source produced unsupported document output: $label")
+    }
+}
+
+priv fn stream<P: latech.core.project.InputProvider>(mut engine: latech.core.tex.TexEngine<P>) -> bool
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.io.StdoutWriter.new()
+    loop {
+        let next = engine.next() catch {
+            failure => {
+                out.flush()?
+                report(engine.source_map, .Some(failure))
+                return false
+            }
+        }
+        let .Some(token) = next else { break }
+        out.write_str(expanded_line(engine, token))?
+    }
+    out.finish()?
+    true
+}
+
+priv fn execute(command: str, path: str, rest: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks }
+    fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
+    let init = command == "initex"
+    let format = command == "run-format"
+    if format && rest.is_empty() { fail error("run-format expects <init.tex> <job.tex>") }
+    let options = execution_options(command, if format { rest[1..] } else { rest })?
+    let source = compiler_input(path, "compiler input exceeds 16 MiB")?
+    let absolute = std.path.resolve(path)?
+    validate_layout(mut options)?
+    if format { return run_source_format(absolute, source, rest[0], options)? }
+    let files = local_files(absolute, options)
+    let result = files.with_provider { mut provider =>
+        let client = provider
+        let engine = if init {
+            latech.core.tex.TexEngine.initialization_with_provider(source, absolute, move client)
+        } else {
+            latech.core.tex.TexEngine.with_provider(source, absolute, move client)
+        }
+        try execute_engine(mut engine, init, options)
+    }
+    let .Some(job) = result? else { return 1 }
+    report(job.map, .None)
+    publish(latech.host.validate_outputs(job.map, .None)?, job.map, .None)?
+    if init {
+        std.sys.Stdio.write_out("Executed initialization source (${job.tokens} raw tokens, ${job.map.expansions.len()} provenance entries, ${job.map.generated_files.len()} generated file(s))\n")?
+    }
+    if job.diagnostics == 0 { 0 } else { 1 }
+}
+
+priv struct Job {
+    map: latech.core.source.SourceMap
+    tokens: u64
+    diagnostics: u64
+    pages: Vec<latech.core.tex.ShippedPage> = []
+}
+
+priv fn configure<P>(mut engine: latech.core.tex.TexEngine<P>, options: Execution, init: bool) fails { Error } {
+    if options.width is .Some(width) {
+        engine.set_max_print_line(width) catch { e => fail error(e.message) }
+    }
+    if init && options.codes is .Some(codes) {
+        engine.set_code_limits(codes) catch { e => fail error(e.message) }
+    }
+    if options.tokens is .Some(limit) {
+        engine.set_execution_token_budget(limit) catch { e => fail error(e.message) }
+    }
+}
+
+priv fn execute_engine<P: latech.core.project.InputProvider>(mut engine: latech.core.tex.TexEngine<P>, init: bool, options: Execution)
+    -> Option<Job> needs { std.sys.Stdio } fails { Error } {
+    configure(mut engine, options, init)?
+    if options.interaction is .Some(mode) {
+        engine.enable_error_recovery(mode) catch { e => fail error(e.message) }
+    }
+    if init {
+        initialize(mut engine) catch {
+            failure => {
+                initialize_progress(engine)
+                report(engine.source_map, .Some(failure))
+                return .None
+            }
+        }
+        if !engine.shipped_pages().is_empty() {
+            let failure = engine.source_map.error(engine.shipped_pages()[0].origin,
+                "initialization shipped page material, but source-profile PDF serialization is not implemented; use the Rust semantic-page API for execution inspection")
+            initialize_progress(engine)
+            report(engine.source_map, .Some(failure))
+            return .None
+        }
+    } else {
+        let ok = stream(mut engine) catch { e => fail error(io_message(e.kind)) }
+        if !ok { return .None }
+    }
+    let tokens = engine.execution_token_count()
+    let diagnostics = engine.source_map.recovered_errors.len()
+    let pages = engine.take_shipped_pages()
+    .Some(Job { tokens, diagnostics, pages, map: engine.take_source_map() })
 }
