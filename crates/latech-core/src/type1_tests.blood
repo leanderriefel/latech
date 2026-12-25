@@ -1,0 +1,51 @@
+namespace latech.core.type1
+
+test "CMR10 PFB preserves unframed PDF lengths, encoding and face metadata" {
+    let d = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let f = Type1Font.parse_pfb(d)?
+    assert f.postscript_name() == "CMR10"
+    assert f.clear_len() == 4287 && f.encrypted_len() == 30900 && f.trailer_len() == 545
+    assert f.program_bytes().len() == d.len() - 20
+    assert f.font_bbox() == [-40.0,-250.0,1009.0,750.0]
+    assert f.font_matrix() == [0.001,0.0,0.0,0.001,0.0,0.0]
+    assert f.italic_angle() == .Some(0.0) && f.is_fixed_pitch() == .Some(false)
+    assert f.encoding().glyph_name(0) == .Some("Gamma")
+    assert f.encoding().glyph_name(65) == .Some("A")
+    assert (try Type1Font.parse_pfb(d[..d.len()-1])).is_err()
+    d[1] = 2
+    assert (try Type1Font.parse_pfb(d)).is_err()
+}
+test "CMR10 decodes 132 glyphs, matches unhinted FreeType geometry and preserves source bytes" {
+    let d = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let f = Type1Font.parse_pfb(d)?
+    let original = f.program_bytes().to_vec()
+    let p = f.decode_program()?
+    assert p.glyph_names().len() == 132
+    for name in p.glyph_names() { let _ = p.outline(name)? }
+    let cases: Vec<(str, f64, [f64; 4])> = [
+        ("A",750.0,[32.0,0.0,717.0,716.0]), ("a",500.0,[42.0,-11.0,493.0,448.0]),
+        ("g",500.0,[28.0,-206.0,485.0,453.0]), ("zero",500.0,[39.0,-22.0,460.0,666.0]), ("space",333.0,[0.0; 4])
+    ]
+    for (name, width, bounds) in cases {
+        let g = p.outline(name)?
+        assert g.advance == [width,0.0] && g.bounds == bounds
+    }
+    assert p.outline("acute")?.svg_path() == "M375 632C384 639 392 650 392 662C392 680 374 698 356 698C341 698 330 687 326 681L206 528L223 510Z"
+    assert (try p.outline("missing")).is_err()
+    let image = p.rasterize("A", latech.core.font_outline.RasterOptions { pixels_per_em: 32.0 })?
+    assert image.advance == 24.0 && image.width == 22 && image.height == 23
+    assert f.program_bytes().eq(original)
+}
+test "Type 1 seac uses StandardEncoding components and translates the accent origin" {
+    let glyphs: Map<str,Vec<u8>> = []
+    glyphs.insert("A", [149,248,136,13,139,139,21,149,139,5,9,14])
+    glyphs.insert("acute", [144,139,13,139,139,21,140,141,5,9,14])
+    glyphs.insert("Aacute", [149,248,136,13,144,159,169,204,247,86,12,6])
+    glyphs.insert("bad", [139,139,13,139,139,139,139,139,12,6])
+    let p = Type1Program { glyphs, subrs: [], matrix: [0.001,0.0,0.0,0.001,0.0,0.0], enc: .Standard, paint: 0 }
+    let g = p.outline("Aacute")?
+    assert g.svg_path() == "M10 0L20 0ZM30 30L31 32Z"
+    assert (try p.outline("bad")).is_err()
+    assert decode_bytes([139,139,13,14],4330,-1)? == [139,139,13,14]
+    assert (try decode_bytes([0,1,2],4330,4)).is_err()
+}

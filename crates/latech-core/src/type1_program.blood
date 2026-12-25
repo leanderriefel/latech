@@ -23,3 +23,234 @@ pub fn standard_name(code: u8) -> Option<str> {
         _ => return .None
     })
 }
+
+namespace latech.core.type1
+
+pub struct Type1Program {
+    priv glyphs: Map<str, Vec<u8>>, priv subrs: Vec<Vec<u8>>, priv matrix: [f64; 6]
+    priv enc: Type1Encoding, priv paint: u8
+}
+pub struct Type1Outline {
+    pub commands: Vec<latech.core.font_outline.CubicPathCommand>
+    pub sidebearing: [f64; 2], pub advance: [f64; 2], pub bounds: [f64; 4], pub paint_type: u8
+}
+
+// Adobe Type 1 section 7. Both eexec and charstring data use the same
+// byte recurrence with different initial states and prefix lengths.
+priv fn decode_bytes(d: [u8], seed: u16, skip: i64) -> Vec<u8> fails { Error } {
+    if skip == -1 { return d.to_vec() }
+    if skip < 0 || skip.to_u64() > d.len() { fail malformed("lenIV") }
+    let out = Vec.with_capacity<u8>(d.len() - skip.to_u64())
+    let state = seed
+    for i in 0..d.len() {
+        let c = d[i]
+        if i >= skip.to_u64() { out.push(c ^ (state >> 8).to_u8()) }
+        state = state.wrapping_add(c.to_u16()).wrapping_mul(52845).wrapping_add(22719)
+    }
+    out
+}
+priv fn required(d: [u8], mut at: u64) -> str fails { Error } {
+    let name = token(d, mut at)?
+    if name.is_empty() { fail malformed("incomplete private dictionary") }
+    name
+}
+priv fn group(d: [u8], mut at: u64, open: str) -> Vec<str> fails { Error } {
+    let stack: Vec<str> = [closing(open)]
+    let body: Vec<str> = []
+    while !stack.is_empty() {
+        let t = required(d, mut at)?
+        let end = closing(t)
+        if !end.is_empty() { stack.push(end) }
+        else if t == "]" || t == "}" || t == ">>" {
+            if (stack.pop() ?? "") != t { fail malformed("private delimiter") }
+        }
+        if stack.len() > 64 || body.len() >= 262144 { fail malformed("private procedure size") }
+        if !stack.is_empty() { body.push(t) }
+    }
+    body
+}
+priv fn count(d: [u8], mut at: u64) -> u64 fails { Error } {
+    let n = int(required(d, mut at)?)?
+    if n < 0 || n > 65536 { fail malformed("private dictionary count") }
+    n.to_u64()
+}
+priv struct Aliases { read: Set<str>, define: Set<str>, put: Set<str> }
+priv fn binary(d: [u8], mut at: u64, iv: i64, aliases: Aliases) -> Vec<u8> fails { Error } {
+    let n = count(d, mut at)?
+    let name = required(d, mut at)?
+    if !aliases.read.contains(name) || at >= d.len() || !whitespace(d[at]) { fail malformed("binary reader $name") }
+    at += 1
+    let start = at
+    at += n
+    if n == 0 || at > d.len() { fail malformed("binary string length") }
+    decode_bytes(d[start..at], 4330, iv)?
+}
+priv fn finish(d: [u8], mut at: u64, name: str, aliases: Set<str>, op: str) fails { Error } {
+    if name == op || aliases.contains(name) { return }
+    if (name == "readonly" || name == "noaccess") && required(d, mut at)? == op { return }
+    fail malformed("binary assignment $name")
+}
+
+pub fn Type1Font.decode_program(f: Type1Font) -> Type1Program fails { Error } {
+    let start = f.lengths[0]
+    let d = decode_bytes(f.program[start..start + f.lengths[1]], 55665, 4)?
+    let at: u64 = 0
+    let iv: i64 = 4
+    let private_dict = false
+    let saw_subrs = false
+    let glyphs: Map<str, Vec<u8>> = []
+    let subrs: Vec<Vec<u8>> = []
+    let aliases = Aliases { read: [], define: [], put: [] }
+    for _ in 0..262144 {
+        let key = required(d, mut at)?
+        if !closing(key).is_empty() {
+            let _ = group(d, mut at, key)?
+            continue
+        }
+        if key == "/Private" {
+            if private_dict { fail malformed("duplicate private dictionary") }
+            private_dict = true
+            continue
+        }
+        if key == "/lenIV" && private_dict {
+            iv = int(required(d, mut at)?)?
+            if saw_subrs || iv < -1 || iv > 255 || required(d, mut at)? != "def" { fail malformed("lenIV declaration") }
+        } else if key == "/Subrs" && private_dict {
+            if saw_subrs { fail malformed("duplicate Subrs") }
+            saw_subrs = true
+            let n = count(d, mut at)?
+            if required(d, mut at)? != "array" { fail malformed("Subrs array") }
+            subrs = Vec.filled<Vec<u8>>(n, [])
+            let assigned = Vec.filled<bool>(n, false)
+            loop {
+                let t = required(d, mut at)?
+                if t != "dup" {
+                    finish(d, mut at, t, aliases.define, "def")?
+                    break
+                }
+                let index = count(d, mut at)?
+                if index >= n || assigned[index] { fail malformed("subroutine index") }
+                assigned[index] = true
+                subrs[index] = binary(d, mut at, iv, aliases)?
+                let op = required(d, mut at)?
+                finish(d, mut at, op, aliases.put, "put")?
+            }
+        } else if key == "/CharStrings" && private_dict {
+            let capacity = count(d, mut at)?
+            if required(d, mut at)? != "dict" { fail malformed("CharStrings dictionary") }
+            let t = required(d, mut at)?
+            if t == "dup" { t = required(d, mut at)? }
+            if t != "begin" { fail malformed("CharStrings begin") }
+            loop {
+                let word = required(d, mut at)?
+                if word == "end" { break }
+                let name = literal(word)?
+                if glyphs.contains(name) || glyphs.len() >= capacity { fail malformed("duplicate or excessive glyph definition") }
+                let bytes = binary(d, mut at, iv, aliases)?
+                let op = required(d, mut at)?
+                finish(d, mut at, op, aliases.define, "def")?
+                glyphs.insert(name, bytes)
+            }
+            if !glyphs.contains(".notdef") { fail malformed("missing .notdef") }
+            return Type1Program { glyphs, subrs, matrix: f.matrix, enc: f.enc.clone(), paint: f.paint }
+        } else if key.starts_with("/") && key.len() > 1 {
+            let probe = at
+            if token(d, mut probe)? != "{" { continue }
+            at = probe
+            let body = group(d, mut at, "{")?
+            let name = literal(key)?
+            if body == ["string","currentfile","exch","readstring","pop"] { let _ = aliases.read.insert(name) }
+            else if body == ["noaccess","def"] || body == ["def"] { let _ = aliases.define.insert(name) }
+            else if body == ["noaccess","put"] || body == ["put"] { let _ = aliases.put.insert(name) }
+        }
+    }
+    fail malformed("private token limit")
+}
+pub fn Type1Program.glyph_names(p: Type1Program) -> Vec<str> {
+    let names = p.glyphs.keys()
+    names.sort()
+    names
+}
+pub fn Type1Program.font_matrix(p: Type1Program) -> [f64; 6] { p.matrix }
+pub fn Type1Program.encoding(p: Type1Program) -> view Type1Encoding { p.enc }
+
+priv fn component(code: f64) -> str fails { Error } {
+    if code < 0.0 || code > 255.0 || code.trunc() != code { fail malformed("seac character code") }
+    let .Some(s) = latech.core.type1_program.standard_name(code.to_u8()) else { fail malformed("undefined seac character") }
+    s
+}
+priv fn path(p: Type1Program, name: str, depth: u64, mut budget: u64) -> latech.core.cff.Path fails { Error } {
+    if depth > 16 || budget == 0 { fail malformed("seac recursion") }
+    budget -= 1
+    let .Some(d) = p.glyphs.get_view(name) else { fail Error { message: "missing Type 1 glyph $name" } }
+    let g = latech.core.cff.interpret(d.view_of(), p.subrs, [], true) catch { e => fail Error { message: "$name ${e.message}" } }
+    if g.composite is .Some(a) {
+        if !g.commands.is_empty() { fail malformed("seac after path") }
+        let base = path(p, component(a[3])?, depth + 1, mut budget)?
+        let accent = path(p, component(a[4])?, depth + 1, mut budget)?
+        if base.commands.len() + accent.commands.len() > 262144 { fail malformed("seac command limit") }
+        accent.transform([1.0, 0.0, 0.0, 1.0, g.sidebearing + a[1] - a[0], a[2]])
+        g.commands = base.commands
+        g.commands.append_move(move accent.commands)
+    }
+    g
+}
+priv fn include(mut bounds: [f64; 4], point: [f64; 2]) fails { Error } {
+    for i in 0..2 {
+        if !(point[i].abs() <= 16777216.0) { fail malformed("coordinate limit") }
+        bounds[i] = std.num.min(bounds[i], point[i])
+        bounds[i+2] = std.num.max(bounds[i+2], point[i])
+    }
+}
+pub fn Type1Program.outline(p: Type1Program, name: str) -> Type1Outline fails { Error } {
+    let budget: u64 = 64
+    let g = path(p, name, 0, mut budget)?
+    let bounds: [f64; 4] = [16777216.0,16777216.0,-16777216.0,-16777216.0]
+    for op in g.commands {
+        match op {
+            .Move(a) | .Line(a) => include(mut bounds, a)?,
+            .Curve(a,b,c) => {
+                include(mut bounds, a)?
+                include(mut bounds, b)?
+                include(mut bounds, c)?
+            },
+            .Close => ()
+        }
+    }
+    if bounds[0] > bounds[2] { bounds = [0.0; 4] }
+    Type1Outline {
+        sidebearing: [g.sidebearing, g.vertical_bearing], advance: [g.advance, g.vertical_advance]
+        commands: g.commands, bounds, paint_type: p.paint
+    }
+}
+priv fn decimal(x: f64) -> str {
+    if x == x.trunc() { return std.text.show(x.to_i64()) }
+    std.text.show(x)
+}
+priv fn pair(p: [f64; 2]) -> str { "${decimal(p[0])} ${decimal(p[1])}" }
+pub fn Type1Outline.svg_path(g: Type1Outline) -> str {
+    let out: str = ""
+    for op in g.commands {
+        match op {
+            .Move(p) => out.push("M${pair(p)}"),
+            .Line(p) => out.push("L${pair(p)}"),
+            .Curve(a,b,c) => out.push("C${pair(a)} ${pair(b)} ${pair(c)}"),
+            .Close => out.push("Z")
+        }
+    }
+    out
+}
+pub fn Type1Program.rasterize(p: Type1Program, name: str, options: latech.core.font_outline.RasterOptions) -> latech.core.font_outline.RasterGlyph fails { Error } {
+    if p.paint != 0 { fail Error { message: "stroked Type 1 rasterization is unsupported" } }
+    let budget: u64 = 64
+    let g = path(p, name, 0, mut budget)?
+    let m = p.matrix
+    for i in 0..6 { m[i] *= 1000.0 }
+    let width = m[0] * g.advance + m[2] * g.vertical_advance
+    if m[1] * g.advance + m[3] * g.vertical_advance != 0.0 || !width.is_finite() { fail malformed("raster advance") }
+    g.transform(m)
+    let outline = latech.core.font_outline.GlyphOutline.from_cubic_commands(move g.commands, width.to_f32()) catch { e => fail Error { message: e.message } }
+    let image = latech.core.glyph_raster.raster(outline, 1000, options) catch { e => fail Error { message: e.message } }
+    image.advance = (width * options.pixels_per_em.to_f64() / 1000.0).to_f32()
+    image
+}

@@ -3,7 +3,7 @@ namespace latech.core.cff
 pub struct Error { pub message: str }
 pub struct Path {
     pub commands: Vec<latech.core.font_outline.CubicPathCommand>
-    pub advance: f64 = 0.0, pub sidebearing: f64 = 0.0
+    pub advance: f64 = 0.0, pub sidebearing: f64 = 0.0, pub vertical_bearing: f64 = 0.0, pub vertical_advance: f64 = 0.0
     pub composite: Option<[f64; 5]> = .None
 }
 
@@ -268,8 +268,12 @@ priv fn run(mut s: Machine, d: [u8], local: [Vec<u8>], global: [Vec<u8>], depth:
         if !s.type1 && (stem || (op is 4 | 21 | 22 | 14)) { s.width = true }
         let a = s.stack[start..n]
         if s.type1 && (op is 13 | 263) {
-            require(!s.width && ((op == 13 && n == 2) || (op == 263 && n == 4 && a[3] == 0.0)))?
+            require(!s.width && ((op == 13 && n == 2) || (op == 263 && n == 4)))?
             s.path.sidebearing = a[0]
+            if n == 4 {
+                s.path.vertical_bearing = a[1]
+                s.path.vertical_advance = a[3]
+            }
             s.path.advance = if n == 2 { a[1] } else { a[2] }
             s.pos = [a[0], if n == 2 { 0.0 } else { a[1] }]
             s.width = true
