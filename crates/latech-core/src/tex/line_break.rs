@@ -511,7 +511,7 @@ pub(super) fn solve(
         breakpoints,
         parameters,
         cancelled,
-        |_, _, s| Ok(s),
+        None::<fn(Option<usize>, usize, i64) -> Result<i64, LineBreakError>>,
         |_| Ok(()),
     )
 }
@@ -522,7 +522,7 @@ pub(super) fn solve_with_trace(
     breakpoints: &[Breakpoint],
     parameters: &Parameters,
     cancelled: Option<&dyn Fn() -> bool>,
-    adjust_shortfall: impl Fn(Option<usize>, usize, i64) -> Result<i64, LineBreakError>,
+    adjust_shortfall: Option<impl Fn(Option<usize>, usize, i64) -> Result<i64, LineBreakError>>,
     trace: impl FnMut(BreakTrace<'_>) -> Result<(), LineBreakError>,
 ) -> Result<ParagraphBreaks, LineBreakError> {
     let result = solve_pass(
@@ -547,7 +547,7 @@ fn solve_pass(
     breakpoints: &[Breakpoint],
     parameters: &Parameters,
     cancelled: Option<&dyn Fn() -> bool>,
-    adjust_shortfall: impl Fn(Option<usize>, usize, i64) -> Result<i64, LineBreakError>,
+    adjust_shortfall: Option<impl Fn(Option<usize>, usize, i64) -> Result<i64, LineBreakError>>,
     mut trace: impl FnMut(BreakTrace<'_>) -> Result<(), LineBreakError>,
 ) -> Result<ParagraphBreaks, LineBreakError> {
     validate(nodes, breakpoints, parameters)?;
@@ -592,6 +592,22 @@ fn solve_pass(
         demerits: 0,
         passive: None,
     });
+    // With one line class, starts are retained in input order. For an
+    // unadjusted line with increasing starts and no higher-order stretch,
+    // a later start can only increase the shortfall and reduce the stretch.
+    // Bound each input so skipping a comparison cannot hide an overflow.
+    let small = |w: Widths| {
+        w.width.unsigned_abs() | w.stretch[0].unsigned_abs() | w.shrink.unsigned_abs() < (1 << 60)
+    };
+    let mut ordered = adjust_shortfall.is_none()
+        && last_special == 0
+        && parameters.looseness == 0
+        && parameters.threshold < 10_000
+        && small(parameters.background)
+        && repeated
+            .as_ref()
+            .is_ok_and(|g| g.width.unsigned_abs() < 1 << 60);
+    let mut last_start = Widths::ZERO;
     let limit = parameters.limits.max_evaluations;
     let mut next_check = if cancelled.is_some() { 0 } else { limit };
     let mut statistics = Statistics {
@@ -607,6 +623,17 @@ fn solve_pass(
         let post = (breakpoint.post != Widths::ZERO)
             .then(|| std::num::NonZeroUsize::new(index + 1).unwrap());
         let end = prefix[breakpoint.at];
+        if ordered {
+            let start = prefix[breakpoint.next];
+            ordered = post.is_none()
+                && start.width >= last_start.width
+                && start.stretch[0] >= last_start.stretch[0]
+                && start.stretch[1..] == [0; 3]
+                && small(start)
+                && small(end)
+                && small(breakpoint.pre);
+            last_start = start;
+        }
         next.clear();
         let mut live = active.len();
         let mut cursor = 0usize;
@@ -642,11 +669,14 @@ fn solve_pass(
                 if has_background {
                     widths = widths.checked_add(parameters.background)?;
                 }
-                let shortfall = adjust_shortfall(
-                    state.passive.map(|p| passive[p].line.breakpoint),
-                    index,
-                    subtract(geometry.width, widths.width)?,
-                )?;
+                let mut shortfall = subtract(geometry.width, widths.width)?;
+                if let Some(adjust) = &adjust_shortfall {
+                    shortfall = adjust(
+                        state.passive.map(|p| passive[p].line.breakpoint),
+                        index,
+                        shortfall,
+                    )?;
+                }
                 let (badness, fitness, line_fit) = if let Some(adjust) = &last_line_fit {
                     adjust.evaluate(state.fit, breakpoint.final_break, shortfall, widths)?
                 } else {
@@ -662,6 +692,18 @@ fn solve_pass(
                     push_active(next, state, parameters.limits.max_active)?;
                 }
                 if !artificial && i64::from(badness) > parameters.threshold.min(10_000) {
+                    let tail = active.len() - cursor;
+                    if ordered
+                        && !retires
+                        && shortfall > 0
+                        && tail > 0
+                        && tail <= next_check - statistics.evaluations
+                    {
+                        reserve(next, tail)?;
+                        next.extend_from_slice(&active[cursor..]);
+                        statistics.evaluations += tail;
+                        cursor = active.len();
+                    }
                     continue;
                 }
                 let demerits = if artificial {
