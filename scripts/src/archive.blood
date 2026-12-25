@@ -1,0 +1,104 @@
+namespace latech.scripts.archive
+
+pub struct Invalid { pub reason: str }
+
+pub fn digest(data: [u8]) -> str {
+    std.enc.hex_32(std.crypto.sha256(data))
+}
+
+pub fn safe_name(path: str) -> bool {
+    if path.is_empty() || path.contains("\0") || path.contains("\\") || path.contains(":") { return false }
+    for part in path.split("/") {
+        if part.is_empty() || part == ".." || part == "." { return false }
+    }
+    true
+}
+
+pub struct Member {
+    pub name: str
+    pub data: Vec<u8>
+    pub mode: u32
+}
+
+pub fn encode(entries: Vec<Member>, windows: bool) -> Vec<u8> fails { Invalid } {
+    if windows {
+        let out = zip.Archive.new()
+        for m in entries {
+            out.put_entry(zip.Entry {
+                path: m.name.clone(), method: .Deflated,
+                raw_compressed: std.compress.deflate.deflate_level(m.data, 9),
+                uncompressed_size: m.data.len(), crc32: std.hash.crc32(m.data),
+                version_made_by: 0x0314, external_attrs: (0x8000 | m.mode) << 16
+            }) catch { e => fail Invalid { reason: "cannot write ZIP: $e" } }
+        }
+        return out.to_bytes()
+    }
+    let bytes: Vec<u8> = []
+    let writer = tar.Writer.for_format(.Ustar, tar.Options.extract())
+    for m in entries {
+        let header = tar.Header { path: m.name.clone(), size: m.data.len(), mode: m.mode }
+        writer.write_entry(header, m.data, mut bytes) catch {
+            e => fail Invalid { reason: "cannot write TAR entry: $e" }
+        }
+    }
+    writer.finish(mut bytes) catch { e => fail Invalid { reason: "cannot finish TAR: $e" } }
+    std.compress.gzip.compress_level(bytes, 9)
+}
+
+pub fn unpack_zip(data: [u8]) -> Map<str, Vec<u8>> fails { Invalid } {
+    let opts = zip.Options { max_entries: 3 }
+    let archive = zip.Archive.from_bytes_with(data, opts) catch {
+        e => fail Invalid { reason: "invalid ZIP: $e" }
+    }
+    let files: Map<str, Vec<u8>> = []
+    for entry in archive.entries() {
+        let kind = (entry.external_attrs >> 16) & 0xf000
+        if !safe_name(entry.path) || (kind != 0 && kind != 0x8000) || entry.external_attrs & 16 != 0 {
+            fail Invalid { reason: "unsafe ZIP entry: ${entry.path}" }
+        }
+        let payload = archive.bytes(entry.path, opts) catch {
+            e => fail Invalid { reason: "corrupt ZIP entry: $e" }
+        }
+        files.insert(entry.path.clone(), move payload)
+    }
+    files
+}
+
+pub fn unpack_tar(data: [u8], npm: bool) -> Map<str, Vec<u8>> fails { Invalid } {
+    let plain = std.compress.gzip.decompress(data, 134_217_728) catch {
+        e => fail Invalid { reason: "invalid gzip stream: $e" }
+    }
+    let reader = tar.Reader.with_options(tar.Options.raw())
+    reader.push(plain)
+    let files: Map<str, Vec<u8>> = []
+    let name = ""
+    let content: Vec<u8> = []
+    loop {
+        let event = reader.next() catch { e => fail Invalid { reason: "invalid TAR: $e" } }
+        match event {
+            .Entry(h) => {
+                if npm && h.kind is .Directory {
+                    let dir = h.path.strip_suffix("/") ?? h.path.clone()
+                    if safe_name(dir) && (dir == "package" || dir.starts_with("package/")) { continue }
+                }
+                if !(h.kind is .Regular) || !safe_name(h.path) || (npm && !h.path.starts_with("package/")) {
+                    fail Invalid { reason: "unsafe TAR entry: ${h.path}" }
+                }
+                name = if npm { h.path[8..].clone() } else { h.path.clone() }
+                let limit: u64 = if npm { 16384 } else { 3 }
+                if files.len() >= limit || files.contains(name) {
+                    fail Invalid { reason: "duplicate or unexpected TAR entry: $name" }
+                }
+            },
+            .Data { at, len } => content.push_bytes(reader.buffer()[at..at + len]),
+            .EntryEnd => {
+                if !name.is_empty() {
+                    files.insert(std.mem.take(mut name), std.mem.take(mut content))
+                }
+            },
+            .NeedMore | .End => break,
+        }
+    }
+    reader.expect_end() catch { e => fail Invalid { reason: "incomplete TAR: $e" } }
+    files
+}

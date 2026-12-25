@@ -1,4 +1,8 @@
 Package {
     name: "latech-scripts"
     version: "0.1.0"
+    deps: [
+        Dep { name: "tar", source: .Blood }
+        Dep { name: "zip", source: .Blood }
+    ]
 }

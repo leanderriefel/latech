@@ -1,0 +1,322 @@
+namespace latech.scripts.release
+
+priv struct Target {
+    name: str
+    os: str
+    arch: str
+    executable: str
+    format: str
+}
+
+priv struct Error { reason: str }
+
+priv fn target_spec(name: str) -> Target fails { Error } {
+    let split = name.find("-") ?? 0
+    let arch = name[..split].clone()
+    let os = match name[split..] {
+        "-unknown-linux-gnu" | "-unknown-linux-musl" => "linux",
+        "-apple-darwin" => "macos",
+        "-pc-windows-msvc" => "windows",
+        "-pc-windows-gnu" if arch == "x86_64" => "windows",
+        _ => fail Error { reason: "unsupported target $name" },
+    }
+    if arch != "x86_64" && arch != "aarch64" { fail Error { reason: "unsupported target $name" } }
+    let windows = os == "windows"
+    Target { name: name.clone(), os, arch, executable: if windows { "latech.exe" } else { "latech" },
+        format: if windows { "zip" } else { "tar.gz" } }
+}
+
+priv fn identifiers(s: str) -> bool {
+    for word in s.split(".") {
+        if word.is_empty() { return false }
+        for i in 0..word.len() {
+            let b = word.byte(i)
+            if !std.text.is_ascii_alpha(b) && !std.text.is_ascii_digit(b) && b != '-' { return false }
+        }
+    }
+    true
+}
+
+priv fn valid_version(version: str) -> bool {
+    let build = version.split("+")
+    if build.len() > 2 || (build.len() == 2 && !identifiers(build[1])) { return false }
+    let dash = build[0].find("-") ?? build[0].len()
+    if dash < build[0].len() && !identifiers(build[0][dash + 1..]) { return false }
+    let core = build[0][..dash].clone()
+    let components = core.split(".")
+    if components.len() != 3 { return false }
+    for n in components {
+        if n.is_empty() || (n.len() > 1 && n.byte(0) == '0') { return false }
+        for i in 0..n.len() {
+            if !std.text.is_ascii_digit(n.byte(i)) { return false }
+        }
+    }
+    true
+}
+
+priv fn detect(data: [u8]) -> (str, str) fails { Error } {
+    if data.starts_with(b"\x7fELF") {
+        if data.len() < 20 { fail Error { reason: "truncated ELF header" } }
+        if data[4] != 2 { fail Error { reason: "unsupported 32-bit ELF binary" } }
+        let machine = match data[5] {
+            1 => data.load_u16_le(18),
+            2 => data.load_u16_be(18),
+            _ => fail Error { reason: "unsupported ELF byte order" },
+        }
+        let arch = match machine {
+            62 => "x86_64", 183 => "aarch64",
+            _ => fail Error { reason: "unsupported ELF machine $machine" },
+        }
+        return ("linux", arch)
+    }
+    if data.starts_with(b"MZ") {
+        if data.len() < 64 { fail Error { reason: "truncated PE header" } }
+        let offset = data.load_u32_le(60).to_u64()
+        if offset + 6 > data.len() || data.load_u32_le(offset) != 0x4550 {
+            fail Error { reason: "invalid PE signature" }
+        }
+        let arch = match data.load_u16_le(offset + 4) {
+            0x8664 => "x86_64", 0xaa64 => "aarch64",
+            _ => fail Error { reason: "unsupported PE machine" },
+        }
+        return ("windows", arch)
+    }
+    if data.len() >= 8 {
+        let cpu = match data.load_u32_le(0) {
+            0xfeedfacf => data.load_u32_le(4),
+            0xcffaedfe => data.load_u32_be(4),
+            0xcafebabe | 0xbebafeca => fail Error { reason: "universal Mach-O binaries are not supported" },
+            0xfeedface | 0xcefaedfe => fail Error { reason: "unsupported 32-bit Mach-O binary" },
+            _ => fail Error { reason: "unrecognized binary format" },
+        }
+        let arch = match cpu {
+            0x01000007 => "x86_64", 0x0100000c => "aarch64",
+            _ => fail Error { reason: "unsupported Mach-O CPU type" },
+        }
+        return ("macos", arch)
+    }
+    fail Error { reason: "unrecognized binary format" }
+}
+
+priv fn validate_binary(data: [u8], spec: Target) fails { Error } {
+    let actual = detect(data)?
+    if actual.0 != spec.os { fail Error { reason: "binary format ${actual.0} does not match target ${spec.name}" } }
+    if actual.1 != spec.arch { fail Error { reason: "binary architecture ${actual.1} does not match target ${spec.name}" } }
+}
+
+@derive(std.Json, Eq)
+priv struct Executable { mode: str, path: str, sha256: str, size: u64 }
+
+@derive(std.Json, Eq)
+priv struct Manifest {
+    @std.Json(rename: "archiveFormat") archive_format: str
+    executable: Executable
+    name: str
+    os: str
+    @std.Json(rename: "schemaVersion") schema_version: u64
+    target: str
+    version: str
+}
+
+priv fn manifest(spec: Target, version: str, data: [u8]) -> Manifest {
+    Manifest {
+        archive_format: spec.format.clone(),
+        executable: Executable { mode: "0755", path: spec.executable.clone(),
+            sha256: latech.scripts.archive.digest(data), size: data.len() },
+        name: "latech", os: spec.os.clone(), schema_version: 1,
+        target: spec.name.clone(), version: version.clone()
+    }
+}
+
+priv fn build_archive(meta: Manifest, move binary: Vec<u8>) -> Vec<u8> fails { latech.scripts.archive.Invalid } {
+    let text = "${std.json.encode_pretty(meta)}\n"
+    let hash = latech.scripts.archive.digest(text)
+    let sums = "${meta.executable.sha256}  ${meta.executable.path}\n$hash  manifest.json\n"
+    let members: Vec<latech.scripts.archive.Member> = [
+        .{ name: meta.executable.path.clone(), data: binary, mode: 493 },
+        .{ name: "manifest.json", data: std.bytes.of_str(text), mode: 420 },
+        .{ name: "SHA256SUMS", data: std.bytes.of_str(sums), mode: 420 },
+    ]
+    latech.scripts.archive.encode(members, meta.os == "windows")?
+}
+
+priv fn checksums(data: [u8]) -> Map<str, str> fails { Error } {
+    let text = data.to_str() catch { std.Malformed { .. } => fail Error { reason: "invalid SHA256SUMS encoding" } }
+    if !text.ends_with("\n") { fail Error { reason: "missing SHA256SUMS newline" } }
+    let sums: Map<str, str> = []
+    for line in text.lines() {
+        if line.len() < 67 || !line.is_char_boundary(64) || !std.enc.is_lower_hex(line[..64])
+            || line.byte(64) != ' ' || line.byte(65) != ' ' {
+            fail Error { reason: "malformed SHA256SUMS line" }
+        }
+        let name = line[66..].clone()
+        if !latech.scripts.archive.safe_name(name) || sums.contains(name) {
+            fail Error { reason: "invalid or duplicate checksum entry: $name" }
+        }
+        sums.insert(move name, line[..64].clone())
+    }
+    sums
+}
+
+priv fn verify_files(files: Map<str, Vec<u8>>, spec: Target, expected: Manifest) fails { Error } {
+    if files.len() != 3 { fail Error { reason: "wrong archive member count" } }
+    let .Some(binary) = files.get_view(spec.executable) else { fail Error { reason: "missing executable" } }
+    let .Some(text) = files.get_view("manifest.json") else { fail Error { reason: "missing manifest" } }
+    let .Some(data) = files.get_view("SHA256SUMS") else { fail Error { reason: "missing SHA256SUMS" } }
+    let sums = checksums(data.view_of())?
+    if sums.len() != 2 || (sums.get(spec.executable) ?? "") != latech.scripts.archive.digest(binary.view_of())
+        || (sums.get("manifest.json") ?? "") != latech.scripts.archive.digest(text.view_of()) {
+        fail Error { reason: "checksum mismatch" }
+    }
+    validate_binary(binary.view_of(), spec)?
+    let actual = std.json.decode_bytes<Manifest>(text.view_of()) catch {
+        std.json.Bad { .. } => fail Error { reason: "invalid manifest.json" }
+    }
+    if actual != expected || actual != manifest(spec, expected.version, binary.view_of())
+        || !std.bytes.eq(text.view_of(), "${std.json.encode_pretty(expected)}\n") {
+        fail Error { reason: "manifest.json does not match the archive target, version or executable" }
+    }
+}
+
+priv fn execute(binary: str, move args: Vec<str>, cwd: str, label: str) -> str
+    needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let cmd = std.sys.command(binary)
+    cmd.args = args
+    cmd.cwd = cwd.clone()
+    cmd.timeout_ns = 120_000_000_000
+    let output = std.sys.Process.run_status(cmd)?
+    if output.timed_out { fail Error { reason: "$label timed out" } }
+    if !(output.status is .Code(0)) {
+        let detail = "${output.stderr}${output.stdout}"
+        let start = if detail.len() > 2000 { detail.floor_char_boundary(detail.len() - 2000) } else { 0 }
+        fail Error { reason: "$label failed: ${detail[start..]}" }
+    }
+    output.stdout
+}
+
+priv fn check_version(binary: str, version: str, label: str)
+    needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let value = execute(binary, ["--version"], std.path.parent(binary) ?? ".", "$label --version")?.trim()
+    if value != "latech $version" { fail Error { reason: "$label reports '$value', expected 'latech $version'" } }
+}
+
+priv struct CompileJob { source: str, dir: str }
+
+priv fn compile_hash(binary: str, job: CompileJob, stem: str) -> str
+    needs { std.sys.Process, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let path = std.path.join(job.dir, "$stem.pdf")
+    let _ = execute(binary, ["compile", job.source.clone(), "-o", path.clone()], job.dir, "$stem compile verification")?
+    if !(std.sys.Fs.lstat(path)?.kind is .File) { fail Error { reason: "missing $stem PDF" } }
+    let bytes = std.sys.Fs.read(path)?
+    if !bytes.view_of().starts_with(b"%PDF-") { fail Error { reason: "$stem output is not a PDF" } }
+    latech.scripts.archive.digest(bytes)
+}
+
+priv fn extract(files: Map<str, Vec<u8>>, dir: str, exe: str)
+    needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    std.sys.Fs.create_dir_mode(dir, 448)?
+    for name in [exe.clone(), "manifest.json", "SHA256SUMS"] {
+        let path = std.path.join(dir, name)
+        let .Some(content) = files.get_view(name) else { fail Error { reason: "missing entry $name" } }
+        let fd = std.sys.Fs.open(path, .CreateNew)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, content.view_of())?
+        let mode: u32 = if name == exe { 493 } else { 420 }
+        if !std.os.windows() { std.sys.set_file_mode(fd, mode)? }
+        let stat = std.sys.Fs.lstat(path)?
+        if !(stat.kind is .File) || (!std.os.windows() && stat.mode & 4095 != mode)
+            || std.sys.Fs.read(path)? != content {
+            fail Error { reason: "extracted $name does not match the archive" }
+        }
+    }
+}
+
+priv fn verify_archive(bytes: [u8], spec: Target, expected: Manifest, input: str, fixture: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { Error, std.sys.IoError, latech.scripts.archive.Invalid } {
+    let files = if spec.os == "windows" { latech.scripts.archive.unpack_zip(bytes)? }
+        else { latech.scripts.archive.unpack_tar(bytes, false)? }
+    verify_files(files, spec, expected)?
+    let tmp = std.r#test.TempDir.with_prefix("latech-release-verify-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let work = std.path.resolve(tmp.path())?
+    let dir = std.path.join(work, "extracted")
+    extract(files, dir, spec.executable)?
+    let exe = std.path.join(dir, spec.executable)
+    let help = execute(exe, ["--help"], dir, "packaged binary --help")?
+    if !help.contains("Latech:") || !help.contains("Usage:") {
+        fail Error { reason: "packaged binary --help output is missing expected usage text" }
+    }
+    check_version(exe, expected.version, "packaged binary")?
+    let job = CompileJob { source: fixture.clone(), dir: work }
+    let reference = compile_hash(input, job, "reference")?
+    let packaged = compile_hash(exe, job, "packaged")?
+    if reference != packaged { fail Error { reason: "packaged compile hash $packaged differs from $reference" } }
+    packaged
+}
+
+@derive(cli.Command)
+priv struct Args {
+    @cli.Command(help: "Existing built latech binary") binary: str
+    @cli.Command(help: "Release version, e.g. 0.1.0") version: str
+    @cli.Command(help: "Target triple") target: str
+    @cli.Command(help: "Archive output path") output: str
+}
+
+@derive(std.Json)
+priv struct Report {
+    archive: str
+    archive_sha256: str
+    compile_sha256: str
+    manifest: Manifest
+}
+
+priv fn package(args: Args, fixture: str) -> Report
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { Error, std.sys.IoError, latech.scripts.archive.Invalid } {
+    let spec = target_spec(args.target)?
+    if !valid_version(args.version) { fail Error { reason: "invalid version ${args.version}" } }
+    if !std.sys.Fs.exists(args.binary)? { fail Error { reason: "input binary does not exist: ${args.binary}" } }
+    let input = std.path.resolve(args.binary)?
+    if !(std.sys.Fs.stat(input)?.kind is .File) { fail Error { reason: "input binary is not a regular file" } }
+    let binary = std.sys.Fs.read(input)?
+    validate_binary(binary, spec)?
+    let host = match std.os.target() {
+        .Linux => "linux", .MacOs => "macos", .Windows => "windows", .Wasm => "wasm"
+    }
+    if host != spec.os { fail Error { reason: "cannot execution-verify ${spec.name} on $host" } }
+    let output = std.path.normalize(std.path.join(std.path.resolve(".")?, args.output))
+    if output == input || (std.sys.Fs.exists(output)? && std.path.resolve(output)? == input) {
+        fail Error { reason: "output path must not overwrite the input binary" }
+    }
+    if std.sys.Fs.exists(output)? && !(std.sys.Fs.lstat(output)?.kind is .File) {
+        fail Error { reason: "output must be a regular file" }
+    }
+    if !std.sys.Fs.exists(fixture)? || !(std.sys.Fs.stat(fixture)?.kind is .File) {
+        fail Error { reason: "verification fixture does not exist: $fixture" }
+    }
+    let source = std.path.resolve(fixture)?
+    if output == source { fail Error { reason: "output path must not overwrite the fixture" } }
+    check_version(input, args.version, "input binary")?
+    let meta = manifest(spec, args.version, binary)
+    let bytes = build_archive(meta, move binary)?
+    let compile_sha256 = verify_archive(bytes, spec, meta, input, source)?
+    let archive_sha256 = latech.scripts.archive.digest(bytes)
+    std.sys.Fs.make_dir_all(std.path.parent(output) ?? ".")?
+    std.sys.Fs.write_durable(output, bytes, .Stable)?
+    Report { archive: output, archive_sha256, compile_sha256, manifest: meta }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let args = cli.parse<Args>(std.os.args()) catch { usage => { return cli.report(usage) } }
+    let reason = try {
+        let report = package(args, "examples/project/main.tex")?
+        std.sys.Stdio.write_out("packaged: ${report.archive}\narchive sha256: ${report.archive_sha256}\nverified: --help, --version ${args.version}, compile sha256: ${report.compile_sha256}\n")?
+        return 0
+    } catch {
+        Error { reason } | latech.scripts.archive.Invalid { reason } => reason.clone(),
+        std.sys.IoError { path, kind } => "$path: $kind",
+    }
+    std.sys.Stdio.eprintln("package-release: error: $reason")
+    1
+}
