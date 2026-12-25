@@ -1,0 +1,45 @@
+namespace latech.host
+
+priv fn sibling(dir: str, role: str, attempt: u64) -> str needs { std.sys.Fs } {
+    let (pid, seed) = std.sys.Fs.temp_seed(role)
+    lookup_path(dir, ".latech-output-$pid-$seed-$attempt.$role")
+}
+
+priv fn stage_bytes(dir: str, bytes: [u8], mode: u32) -> (str, std.sys.Stat)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    for attempt in 0..64 {
+        let path = sibling(dir, "stage", attempt)
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, mode) catch {
+            std.sys.IoError { kind: .Exists, .. } => continue
+            e => fail e
+        }
+        errdefer { let _ = try std.sys.Fs.remove(path) }
+        let stamp = {
+            defer std.sys.Fs.close(move fd)?
+            std.sys.Fs.write_all(fd, bytes)?
+            std.sys.Fs.sync(fd, .Stable)?
+            std.sys.Fs.stat_fd(fd)?
+        }
+        let actual = std.sys.Fs.lstat(path)?
+        if !(actual.kind is .File) || stamp.file_id() != actual.file_id() || actual.len != bytes.len() {
+            fail std.sys.io(.Invalid, path)
+        }
+        return (path, actual)
+    }
+    fail std.sys.io(.Exists, dir)
+}
+
+priv fn atomic_write(path: str, bytes: [u8], mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let target = stream_destination(path) ?? fail std.sys.io(.Invalid, path)
+    let (stage, _) = stage_bytes(directory(target), bytes, mode)?
+    errdefer { let _ = try std.sys.Fs.remove(stage) }
+    std.sys.Fs.rename(stage, target)?
+}
+
+pub fn write_output(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    atomic_write(path, bytes, 438)?
+}
+
+pub fn write_private(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    atomic_write(path, bytes, 384)?
+}

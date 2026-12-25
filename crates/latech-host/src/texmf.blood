@@ -1,0 +1,335 @@
+namespace latech.host
+
+priv const HEADER: str = "% ls-R -- filename database for kpathsea; do not change this line."
+priv const MAX_DATABASE_BYTES: u64 = 32 * 1024 * 1024
+priv const MAX_PATH_BYTES: u64 = 4096
+priv const MAX_DIRECTORIES: u64 = 131_072
+priv const MAX_ENTRIES: u64 = 1_000_000
+priv const MAX_NAME_CANDIDATES: u64 = 64
+
+@derive(Copy, Eq)
+pub enum TreeInputKind { Text, Image, Tfm, VirtualFont, BitmapFont, Bib, Bst, PdftexMap, DvipsMap, Type1, Encoding, DvipsHeader }
+
+priv fn resource_kind(resource: latech.pdf.IndexedPdfResource) -> TreeInputKind {
+    match resource {
+        .PdftexMap => .PdftexMap
+        .DvipsMap => .DvipsMap
+        .VirtualFont(_) => .VirtualFont
+        .FontMetric(_) => .Tfm
+        .FontProgram(_) => .Type1
+        .BitmapFont(_) => .BitmapFont
+        .Encoding(_) => .Encoding
+        .DvipsHeader(_) => .DvipsHeader
+    }
+}
+
+priv fn resolution(dpi: str) -> bool {
+    if dpi.is_empty() { return false }
+    for i in 0..dpi.len() { if !std.text.is_ascii_digit(dpi.byte(i)) { return false } }
+    true
+}
+
+priv fn pk_extension(ext: str) -> bool {
+    ext == "pk" || (ext.ends_with("pk") && resolution(ext[..ext.len() - 2]))
+}
+
+priv fn metadata_kind(name: str) -> Option<TreeInputKind> {
+    let ext = std.path.extension(name) ?? ""
+    match ext.ascii_lower_str() {
+        "tfm" => if ext == "tfm" { .Some(.Tfm) } else { .None }
+        "pdf" | "png" | "jpg" | "jpeg" => .Some(.Image)
+        "vf" | "pfb" | "pfa" | "ttf" | "otf" | "woff" | "woff2" | "eps" | "ps" | "pro" |
+        "svg" | "bmp" | "tif" | "tiff" | "gif" | "webp" | "avif" | "mps" | "dvi" | "xdv" => .None
+        other => if pk_extension(other) { .None } else { .Some(.Text) }
+    }
+}
+
+priv fn component(part: str) -> bool {
+    if part is "" | "." | ".." { return false }
+    for c in part.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || (c is '/' | '\\' | ':') { return false }
+    }
+    true
+}
+
+priv fn relative_path(path: str) -> bool {
+    for part in path.split_views("/") { if !component(part) { return false } }
+    true
+}
+
+priv struct Section {
+    path: str
+    kind: TreeInputKind
+    generic: bool
+}
+
+priv fn within_tree(path: str, prefix: str) -> bool {
+    path == prefix || (path.starts_with(prefix) && path.len() > prefix.len() && path.byte(prefix.len()) == '/')
+}
+
+priv fn section_kind(path: str, bibliography: bool) -> Option<TreeInputKind> {
+    if bibliography {
+        if within_tree(path, "bibtex/bib") { return .Some(.Bib) }
+        if within_tree(path, "bibtex/bst") { return .Some(.Bst) }
+        return .None
+    }
+    if within_tree(path, "tex/latex") || within_tree(path, "tex/generic") { return .Some(.Text) }
+    if within_tree(path, "fonts/tfm") { return .Some(.Tfm) }
+    if within_tree(path, "fonts/vf") { return .Some(.VirtualFont) }
+    if within_tree(path, "fonts/pk") { return .Some(.BitmapFont) }
+    if within_tree(path, "fonts/map/pdftex") { return .Some(.PdftexMap) }
+    if within_tree(path, "fonts/map/dvips") { return .Some(.DvipsMap) }
+    if within_tree(path, "fonts/type1") { return .Some(.Type1) }
+    if within_tree(path, "fonts/enc") { return .Some(.Encoding) }
+    if within_tree(path, "dvips") { return .Some(.DvipsHeader) }
+    .None
+}
+
+priv fn indexes(kind: TreeInputKind, name: str) -> bool {
+    match kind {
+        .PdftexMap => name == latech.pdf.IndexedPdfResource.PdftexMap.filename()
+        .DvipsMap => name == latech.pdf.IndexedPdfResource.DvipsMap.filename()
+        .VirtualFont => name.ends_with(".vf")
+        .BitmapFont => pk_extension(std.path.extension(name) ?? "")
+        .Type1 => name.ends_with(".pfb") || name.ends_with(".PFB")
+        .Encoding => name.ends_with(".enc")
+        .DvipsHeader => name.ends_with(".pro")
+        _ => true
+    }
+}
+
+@derive(Copy, Eq)
+pub struct TexLiveTreeStatistics {
+    pub database_bytes: u64
+    pub directory_sections: u64 = 0
+    pub listed_entries: u64 = 0
+    pub indexed_entries: u64 = 0
+    pub indexed_names: u64 = 0
+}
+
+pub struct TexLiveTree {
+    priv root: str
+    priv sections: Vec<Section> = []
+    priv names: Map<str, Vec<u32>> = []
+    priv stats: TexLiveTreeStatistics
+    priv ordered: bool = false
+    priv cache_hit: bool = false
+}
+
+pub fn TexLiveTree.root(tree: TexLiveTree) -> view str { tree.root }
+pub fn TexLiveTree.statistics(tree: TexLiveTree) -> TexLiveTreeStatistics { tree.stats }
+
+priv fn check_tree_path(root: str, path: str) fails { latech.core.project.InputError } {
+    if !under(path, root) { fail input_error("indexed TeX input escapes supplied tree $root: $path") }
+}
+
+priv fn tree_line(number: u64, message: str) -> latech.core.project.InputError {
+    input_error("TeX tree ls-R line $number: $message")
+}
+
+priv fn add_name(mut tree: TexLiveTree, move line: str, id: u64, number: u64) fails { latech.core.project.InputError } {
+    if tree.names.get_view(line) is .Some(ids) {
+        for old in ids.view_of() {
+            if tree.sections[old.to_u64()].path == tree.sections[id].path { return }
+        }
+        if ids.len() >= MAX_NAME_CANDIDATES { fail tree_line(number, "indexed basename exceeds 64 directory candidates") }
+    }
+    tree.names.push_entry(line, id.to_u32())
+    tree.stats.indexed_entries += 1
+}
+
+priv fn parse_database(root: str, source: str, bibliography: bool, cached: [u8], mut rows: std.bytes.Bytes)
+    -> TexLiveTree fails { latech.core.project.InputError } {
+    let tree = TexLiveTree { root: root.clone(), stats: TexLiveTreeStatistics { database_bytes: source.len() } }
+    let id: Option<u64> = .None
+    let prefix: u64 = 0
+    let at: u64 = 0
+    let number: u64 = 0
+    let row: u64 = 0
+    while at < source.len() {
+        number += 1
+        let start = at
+        if source.byte(at) == '\n' {
+            at += 1
+            if number == 1 { fail input_error("TeX tree ls-R has no supported filename-database header") }
+            continue
+        }
+        if source.byte(at) == '\r' && at + 1 < source.len() && source.byte(at + 1) == '\n' {
+            at += 2
+            if number == 1 { fail input_error("TeX tree ls-R has no supported filename-database header") }
+            continue
+        }
+        if !cached.is_empty() && number != 1 {
+            if row + 2 > cached.len() { fail input_error("truncated ls-R cache") }
+            at += std.bytes.load_u16_le(cached, row).to_u64()
+            row += 2
+            if at <= start || at > source.len() || !source.is_char_boundary(at) ||
+                (at < source.len() && source.byte(at) != '\n') { fail input_error("invalid cached ls-R row") }
+        } else {
+            at = source.find_byte_in(at, source.len(), '\n')
+        }
+        let end = if at < source.len() && at > start && source.byte(at - 1) == '\r' { at - 1 } else { at }
+        let line: view str = source[start..end]
+        if number == 1 {
+            if line != HEADER { fail input_error("TeX tree ls-R has no supported filename-database header") }
+        } else {
+            if line.len() > MAX_PATH_BYTES { fail tree_line(number, "line is too long or contains a control character") }
+            if cached.is_empty() && !bibliography { rows.push_u16_le((at - start).to_u16()) }
+            if line == ".:" || (line.starts_with("./") && line.ends_with(":")) {
+                let path: str = if line == ".:" { "" } else { line[2..line.len() - 1].clone() }
+                if !path.is_empty() && !relative_path(path) { fail tree_line(number, "directory must contain only relative path components") }
+                tree.stats.directory_sections += 1
+                if tree.stats.directory_sections > MAX_DIRECTORIES { fail tree_line(number, "directory-section limit exceeded") }
+                prefix = path.len()
+                id = .None
+                if section_kind(path, bibliography) is .Some(kind) {
+                    id = .Some(tree.sections.len())
+                    let generic = within_tree(path, "tex/generic")
+                    tree.sections.push(Section { path, kind, generic })
+                }
+            } else {
+                if !component(line) { fail tree_line(number, "filename must be a single relative path component") }
+                if tree.stats.directory_sections == 0 { fail tree_line(number, "filename appears before its directory section") }
+                if prefix + 1 + line.len() > MAX_PATH_BYTES { fail tree_line(number, "combined filename exceeds 4096 bytes") }
+                tree.stats.listed_entries += 1
+                if tree.stats.listed_entries > MAX_ENTRIES { fail tree_line(number, "filename-entry limit exceeded") }
+                if id is .Some(index) && indexes(tree.sections[index].kind, line) { add_name(mut tree, line.to_owned(), index, number)? }
+            }
+        }
+        if at < source.len() { at += 1 }
+    }
+    if row != cached.len() { fail input_error("extra cached ls-R rows") }
+    if number == 0 { fail input_error("TeX tree ls-R has no supported filename-database header") }
+    if tree.stats.directory_sections == 0 { fail input_error("TeX tree ls-R contains no directory sections") }
+    tree.stats.indexed_names = tree.names.len()
+    tree
+}
+
+priv fn load_database(dir: str) -> (str, str) needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let root = identity(dir)?
+    let meta = std.sys.Fs.lstat(root) ?? fail input_error("cannot resolve TeX tree $dir")
+    if !(meta.kind is .Dir) { fail input_error("TeX tree is not a directory: $root") }
+    let db = identity(lookup_path(root, "ls-R"))?
+    check_tree_path(root, db)?
+    let stamp = std.sys.Fs.lstat(db) ?? fail input_error("cannot resolve $root/ls-R")
+    if stamp.len > MAX_DATABASE_BYTES { fail input_error("TeX tree ls-R exceeds 32 MiB") }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(db, MAX_DATABASE_BYTES) ?? fail input_error("cannot read $db")
+    let source = bytes.to_str() ?? fail input_error("TeX tree ls-R is not UTF-8")
+    (root, source)
+}
+
+priv fn open_tree(dir: str, bibliography: bool, ordered: bool) -> TexLiveTree needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let (root, source) = load_database(dir)?
+    let rows = std.bytes.Bytes.new()
+    let tree = parse_database(root, source, bibliography, [], mut rows)?
+    tree.ordered = ordered
+    tree
+}
+
+pub fn TexLiveTree.from_directory(dir: str) -> TexLiveTree needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    open_tree(dir, false, false)?
+}
+
+pub fn TexLiveTree.from_installation_tree(dir: str) -> TexLiveTree needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    open_tree(dir, false, true)?
+}
+
+pub fn TexLiveTree.from_bibliography_directory(dir: str) -> TexLiveTree needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    open_tree(dir, true, false)?
+}
+
+priv fn tree_names(requested: str, kind: TreeInputKind) -> Vec<str> {
+    let path = requested.replace("\\", "/")
+    let name = path.strip_prefix("./") ?? path.clone()
+    if name.len() > MAX_PATH_BYTES || !relative_path(name) { return [] }
+    if kind is .Text { return latech.core.project.tex_input_candidates(name) }
+    let names: Vec<str> = [name.clone()]
+    if kind is .BitmapFont && name.ends_with("pk") {
+        let base: view str = name[..name.len() - 2]
+        if (try base.rfind(".")).ok() is .Some(dot) && resolution(base[dot + 1..]) {
+            let dpi: view str = base[dot + 1..]
+            let stem: view str = base[..dot]
+            names.push("dpi$dpi/$stem.pk")
+        }
+    }
+    names
+}
+
+priv fn matches_section(section: Section, name: str, relative: str, kind: TreeInputKind) -> bool {
+    if !name.contains("/") {
+        if kind is .BitmapFont && name.ends_with(".pk") && (try section.path.rfind("/dpi")).ok() is .Some(at) {
+            return !resolution(section.path[at + 4..])
+        }
+        return true
+    }
+    if relative == name { return true }
+    if name.starts_with("tex/") || name.starts_with("fonts/") ||
+        ((kind is .Bib | .Bst) && name.starts_with("bibtex/")) ||
+        (kind is .DvipsHeader && name.starts_with("dvips/")) { return false }
+    relative.ends_with("/$name")
+}
+
+priv fn resolve_tree(tree: TexLiveTree, requested: str, kind: TreeInputKind, mut watch: Option<Watched>)
+    -> Option<str> needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let names = tree_names(requested, kind)
+    let target: TreeInputKind = if kind is .Image { .Text } else { kind }
+    for generic in [false, true] {
+        if generic && target != .Text { break }
+        for name in names {
+            if (kind is .Text | .Image | .Tfm) && metadata_kind(name) != .Some(kind) { continue }
+            let basename = std.path.file_name(name) ?? continue
+            let .Some(ids) = tree.names.get_view(basename) else { continue }
+            let matches: Vec<str> = []
+            for id in ids.view_of() {
+                let section: view Section = tree.sections[id.to_u64()]
+                if section.kind != target || section.generic != generic { continue }
+                let relative = std.path.join(section.path, basename)
+                if !matches_section(section, name, relative, kind) { continue }
+                let candidate = lookup_path(tree.root, relative)
+                let path = std.path.resolve(candidate) catch {
+                    std.sys.IoError { kind: error, .. } => {
+                        record_error(mut watch, candidate, error)
+                        if missing(error, candidate) || error is .NotDir { continue }
+                        fail input_error("cannot resolve indexed TeX input $candidate: $error")
+                    }
+                }
+                let .Some(meta) = inspect(mut watch, path, true)? else { continue }
+                if path != candidate { note(mut watch, candidate, .Present) }
+                check_tree_path(tree.root, path)?
+                if meta.kind is .Dir { continue }
+                if !(meta.kind is .File) { fail input_error("indexed TeX input is not a regular file: $path") }
+                if tree.ordered && target == .Text { return .Some(path) }
+                if !matches.any({ old => same_identity(old, path) }) { matches.push(path) }
+            }
+            if matches.len() == 1 { return matches.get_cloned(0) }
+            if matches.len() > 1 {
+                matches.sort()
+                let count = matches.len()
+                matches.truncate(std.num.min(count, 8))
+                let list = std.text.join(matches, ", ")
+                let quoted = std.json.encode(name)
+                let remedy = match kind {
+                    .Bib | .Bst => "; use an explicit -I directory or tree-relative filename"
+                    .BitmapFont => ". Supply an explicit --font-map binding"
+                    .PdftexMap | .DvipsMap => ". Supply an explicit font map or a tree with one aggregate"
+                    .Type1 | .Encoding => ". Supply an explicit font or encoding binding"
+                    .DvipsHeader => ". Supply an explicit PostScript header binding"
+                    _ => ". Use an explicit -I directory or tree-relative filename"
+                }
+                fail input_error("ambiguous TeX tree input $quoted: $count distinct files ($list)$remedy")
+            }
+        }
+    }
+    .None
+}
+
+pub fn TexLiveTree.resolve(tree: TexLiveTree, requested: str, kind: TreeInputKind) -> Option<str>
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let watch: Option<Watched> = .None
+    resolve_tree(tree, requested, kind, mut watch)?
+}
+
+pub fn LocalFiles.add_texmf_tree(mut files: LocalFiles, move tree: TexLiveTree) {
+    for old in files.trees { if same_identity(old.root(), tree.root()) { return } }
+    files.trees.push(tree)
+}

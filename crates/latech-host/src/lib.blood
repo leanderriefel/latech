@@ -117,6 +117,7 @@ priv fn chapter_aux(root: Option<str>, path: str) -> bool {
 
 pub struct LocalFiles {
     priv roots: Vec<str>
+    priv trees: Vec<TexLiveTree> = []
     priv lint_root: Option<str> = .None
     priv remaining: u64 = LINT_LIMIT
     priv overlays: Map<str, latech.core.source.SourceText> = []
@@ -184,7 +185,7 @@ pub fn LocalFiles.is_overlay(files: LocalFiles, path: str) -> bool { files.overl
 pub fn LocalFiles.for_pass(files: LocalFiles, outputs: [latech.core.source.GeneratedFile]) -> LocalFiles
     needs { std.sys.Fs } fails { latech.core.project.InputError } {
     let next = LocalFiles {
-        roots: files.roots.clone(), lint_root: files.lint_root.clone(), remaining: files.remaining,
+        roots: files.roots.clone(), trees: files.trees.clone(), lint_root: files.lint_root.clone(), remaining: files.remaining,
         overlays: files.overlays.clone(), managed: files.managed.clone(), initialization: files.initialization.clone(),
         intermediate_root: files.intermediate_root.clone(), clock: files.clock
     }
@@ -284,14 +285,18 @@ priv fn lookup_source(mut files: LocalFiles, parent: str, requested: str, raw: b
         let text = latech.core.source.SourceText.from_bytes(device.data) catch { latech.core.source.SourceError { message } => fail input_error(message) }
         return .Some(latech.core.project.InputSnapshot { path: device.path.clone(), text })
     }
-    let ext = (std.path.extension_in(std.path.host_flavor(), requested) ?? "").ascii_lower_str()
-    let image = stream && (ext is "png" | "pdf" | "jpg" | "jpeg")
+    let image = stream && metadata_kind(requested) is .Some(.Image)
     let names: Vec<str> = if image { [requested.clone()] } else { latech.core.project.tex_input_candidates(requested) }
     for base in search_bases(files, parent) {
         for name in names {
             let path = resolve_input(mut files, lookup_path(base, name), false)? ?? continue
             if text_at(mut files, path, raw)? is .Some(source) { return .Some(source) }
         }
+    }
+    let kind: TreeInputKind = if image { .Image } else { .Text }
+    for i in 0..files.trees.len() {
+        let path = resolve_tree(files.trees[i], requested, kind, mut files.watch)? ?? continue
+        if text_at(mut files, path, raw)? is .Some(source) { return .Some(source) }
     }
     .None
 }
@@ -360,6 +365,13 @@ priv fn lookup_binary(mut files: LocalFiles, parent: str, requested: str, kind: 
         let path = resolve_input(mut files, lookup_path(base, requested), kind is .LocalFile)? ?? continue
         if binary_at(mut files, path, kind, limit)? is .Some(found) { return .Some(found) }
     }
+    if kind is .LocalFile { return .None }
+    let tree_kind = metadata_kind(requested) ?? return .None
+    if kind is .Resource && !(tree_kind is .Image | .Tfm) { return .None }
+    for i in 0..files.trees.len() {
+        let path = resolve_tree(files.trees[i], requested, tree_kind, mut files.watch)? ?? continue
+        if binary_at(mut files, path, kind, limit)? is .Some(found) { return .Some(found) }
+    }
     .None
 }
 
@@ -388,4 +400,50 @@ pub fn LocalFiles.file_size(mut files: LocalFiles, parent: str, requested: str) 
     needs { std.sys.Fs } fails { latech.core.project.InputError } {
     let .Some(file) = lookup_binary(mut files, parent, requested, .Size, std.u64.MAX)? else { return .None }
     .Some(latech.core.project.BinaryFileInfo { path: file.path, byte_len: file.byte_len })
+}
+
+priv fn indexed_pdf(mut files: LocalFiles, item: latech.pdf.IndexedPdfResource, limit: u64) -> Option<BinaryMatch>
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    for i in 0..files.trees.len() {
+        let path = resolve_tree(files.trees[i], item.filename(), resource_kind(item), mut files.watch)? ?? continue
+        if binary_at(mut files, path, .Resource, limit)? is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+
+pub fn LocalFiles.read_pdf_resource(mut files: LocalFiles, mut map: latech.core.source.SourceMap,
+    resource: latech.pdf.PdfResource, limit: Option<u64>) -> Option<latech.core.project.BinaryInputSource>
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let .Some(main) = map.main_source() else { fail input_error("job source map has no main input") }
+    let bound = std.num.min(limit ?? MAX_BINARY_INPUT_BYTES, MAX_BINARY_INPUT_BYTES)
+    let result = match resource {
+        .Explicit(name) => {
+            let item = lookup_binary(mut files, main.path, name, .Resource, bound)?
+            if item.is_none() { fail input_error("binary input $name not found relative to ${main.path}") }
+            item
+        }
+        .LocalOrIndexed(item) => {
+            if std.os.target() is .Windows && item is .BitmapFont(name) && reserved_device(name) { return .None }
+            let local = lookup_binary(mut files, main.path, item.filename().to_owned(), .LocalFile, bound)?
+            if local.is_some() { local } else { indexed_pdf(mut files, item, bound)? }
+        }
+        .Indexed(item) => indexed_pdf(mut files, item, bound)?
+    }
+    let .Some(file) = result else { return .None }
+    let existing = map.binary_sources.find_index { source => same_identity(source.path, file.path) }
+    let remaining: u64 = 256 * 1024 * 1024
+    for i in 0..map.binary_sources.len() {
+        if existing == .Some(i) || map.metadata_sources.contains(i) { continue }
+        remaining = remaining.saturating_sub(map.binary_sources[i].byte_len)
+    }
+    if file.data.len() > remaining { fail input_error("source PDF binary dependencies exceed the 256 MiB job budget") }
+    if existing is .Some(i) {
+        map.binary_sources[i].byte_len = file.data.len()
+        file.path = map.binary_sources[i].path.clone()
+        map.protect_binary_source(i)
+    } else {
+        let origin = map.main_origin()
+        map.binary_sources.push(latech.core.source.BinarySource { path: file.path.clone(), byte_len: file.data.len(), loaded_from: origin })
+    }
+    .Some(latech.core.project.BinaryInputSource { path: file.path, data: file.data })
 }

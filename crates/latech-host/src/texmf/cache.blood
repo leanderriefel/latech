@@ -1,0 +1,62 @@
+namespace latech.host
+
+priv const CACHE_MAGIC: str = "LTLSR2"
+priv const CHECKSUM_BYTES: u64 = 32
+priv const MAX_RECORD_BYTES: u64 = 2 * (MAX_DIRECTORIES + MAX_ENTRIES)
+
+priv fn cache_path(dir: str, root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let base = lookup_path(dir, "texmf")
+    std.sys.Fs.make_dir_all(dir)?
+    if !std.sys.Fs.exists(base)? { std.sys.Fs.create_dir_mode(base, 448)? }
+    let meta = std.sys.Fs.lstat(base)?
+    if !(meta.kind is .Dir) || (!(std.os.target() is .Windows) && meta.mode & 63 != 0) {
+        fail std.sys.io(.Denied, base)
+    }
+    let digest = std.hash.blake3(root)
+    let key = std.text.fmt_hex_u64(std.bytes.load_u64_le(digest, 0), 16)
+    lookup_path(base, "ls-R-$key.idx")
+}
+
+// Only row lengths are cached. Names, path validity and permissions always come from live inputs.
+priv fn cache_rows(path: str, header: [u8], size: u64) -> Vec<u8> needs { std.sys.Fs } {
+    let limit = header.len() + std.num.min(size, MAX_RECORD_BYTES) + CHECKSUM_BYTES
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, limit) ?? return []
+    if bytes.len() <= header.len() + CHECKSUM_BYTES { return [] }
+    let end = bytes.len() - CHECKSUM_BYTES
+    let data = bytes.view_of()
+    if (end - header.len()) % 2 != 0 || !data[..header.len()].eq(header) { return [] }
+    if !data[end..].eq(std.hash.blake3(data[..end])) { return [] }
+    data[header.len()..end].to_vec()
+}
+
+pub fn TexLiveTree.from_cached_directory(dir: str, ordered: bool, cache_root: str, mut fingerprint: std.hash.Blake3)
+    -> TexLiveTree needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let (root, source) = load_database(dir)?
+    fingerprint.update(source)
+    let header = std.bytes.Bytes.new()
+    header.push_str(CACHE_MAGIC)
+    header.push_bytes(std.hash.blake3(root))
+    header.push_u64_le(source.len())
+    header.push_bytes(fingerprint.finish())
+    let index = (try cache_path(cache_root, root)).ok()
+    let rows = std.bytes.Bytes.new()
+    if index is .Some(path) {
+        let cache = cache_rows(path, header, source.len())
+        if !cache.is_empty() && (try parse_database(root, source, false, cache, mut rows)).ok() is .Some(hit) {
+            hit.ordered = ordered
+            hit.cache_hit = true
+            return hit
+        }
+    }
+    let tree = parse_database(root, source, false, [], mut rows)?
+    tree.ordered = ordered
+    if index is .Some(path) {
+        header.push_bytes(rows)
+        let checksum = std.hash.blake3(header)
+        header.push_bytes(checksum)
+        let _ = (try write_private(path, header)).ok()
+    }
+    tree
+}
+
+pub fn TexLiveTree.cache_hit(tree: TexLiveTree) -> bool { tree.cache_hit }

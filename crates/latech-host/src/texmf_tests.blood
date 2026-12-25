@@ -1,0 +1,114 @@
+namespace latech.host
+
+priv fn cached(root: str) -> TexLiveTree needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let digest = std.hash.Blake3.new()
+    TexLiveTree.from_cached_directory(root, true, lookup_path(root, "cache"), mut digest)?
+}
+
+test "ls-R cache reads live candidates, rejects corruption and invalidates same-length changes" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-texmf")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("ls-R")?
+        let source = "$HEADER\r\n.:\r\n\n./tex/latex/b:\r\nx.tex\r\nx.tex\r\n./tex/latex/a:\nx.tex\n./tex/generic:\nx.tex\np.png\n"
+        std.sys.write_text(db, source)?
+        let initial = cached(tmp.path())?
+        assert !initial.cache_hit() && initial.statistics().indexed_entries == 4 && initial.statistics().indexed_names == 2
+        let hit = cached(tmp.path())?
+        assert hit.cache_hit()
+        assert hit.resolve("x.tex", .Text)?.is_none()
+        let index = cache_path(tmp.join("cache")?, tmp.path())?
+        if !(std.os.target() is .Windows) { assert std.sys.Fs.lstat(index)?.mode & 511 == 384 }
+        let bytes = std.sys.Fs.read(index)?
+        std.sys.Fs.write(index, [0, 1])?
+        assert !cached(tmp.path())?.cache_hit()
+        assert std.sys.Fs.read(index)? == bytes
+        let a = tmp.join("tex/latex/a/x.tex")?
+        let b = tmp.join("tex/latex/b/x.tex")?
+        std.sys.Fs.make_dir_all(directory(a))?
+        std.sys.Fs.make_dir_all(directory(b))?
+        std.sys.write_text(a, "first")?
+        std.sys.write_text(b, "second")?
+        assert hit.resolve("x", .Text)? == .Some(b.clone())
+        let strict = TexLiveTree.from_directory(tmp.path())?
+        assert (try strict.resolve("x", .Text)).is_err()
+        assert strict.resolve("a/x", .Text)? == .Some(a.clone())
+        assert strict.resolve("../a/x", .Text)?.is_none()
+        std.sys.Fs.remove(b)?
+        assert hit.resolve("x", .Text)? == .Some(a.clone())
+        let stamp = std.sys.Fs.lstat(db)?
+        std.sys.write_text(db, source.replace("x.tex", "y.tex"))?
+        std.sys.Fs.set_times(db, .Omit, .At(stamp.modified))?
+        let updated = cached(tmp.path())?
+        assert !updated.cache_hit() && updated.resolve("x", .Text)?.is_none()
+        std.sys.Fs.remove(db)?
+        assert (try cached(tmp.path())).is_err()
+    }
+}
+
+test "ls-R validates sections, relative names, length and fanout even in skipped namespaces" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-texmf")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("ls-R")?
+        for rows in ["./tex/latex:\n../xy\n", "./doc:\nx:tex\n", "a.tex\n", "./../:\nx.tex\n", "", "./doc:\n\0\n"] {
+            std.sys.write_text(db, "$HEADER\n$rows")?
+            assert (try cached(tmp.path())).is_err()
+        }
+        let rows = "$HEADER\n"
+        for id in 0..64 { rows.push("./tex/latex/$id:\nx.tex\n") }
+        std.sys.write_text(db, rows)?
+        assert cached(tmp.path())?.statistics().indexed_entries == 64
+        rows.push("./tex/latex/last:\nx.tex\n")
+        std.sys.write_text(db, rows)?
+        assert (try cached(tmp.path())).is_err()
+        let long = "x".repeat(4096)
+        std.sys.write_text(db, "$HEADER\n./doc:\n$long\n")?
+        assert (try cached(tmp.path())).is_err()
+    }
+}
+
+test "live TeX tree containment and typed resources" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-texmf")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.join("texmf")?
+        let main = tmp.join("main.tex")?
+        let tfm = tmp.join("texmf/fonts/tfm/font.tfm")?
+        let image = tmp.join("texmf/tex/latex/pic.png")?
+        let pk = tmp.join("texmf/fonts/pk/dpi600/font.pk")?
+        for path in [tfm.clone(), image.clone(), pk.clone()] {
+            std.sys.Fs.make_dir_all(directory(path))?
+            std.sys.Fs.write(path, [1, 2, 255])?
+        }
+        std.sys.write_text(main, "text")?
+        let db = tmp.join("texmf/ls-R")?
+        std.sys.write_text(db, "$HEADER\n./tex/latex:\npic.png\nescape.tex\n./fonts/tfm:\nfont.tfm\n./fonts/pk/dpi600:\nfont.pk\n")?
+        std.sys.Fs.symlink(main, tmp.join("texmf/tex/latex/escape.tex")?)?
+        let tree = TexLiveTree.from_directory(root)?
+        assert (try tree.resolve("escape", .Text)).is_err()
+        assert tree.resolve("font.pk", .BitmapFont)?.is_none()
+        assert tree.resolve("font.600pk", .BitmapFont)? == .Some(pk)
+        let files = LocalFiles.new(tmp.path())
+        files.add_texmf_tree(move tree)
+        assert files.try_load_source(main, "pic.png")?.is_none()
+        assert files.try_load_read_stream(main, "pic.png")? is .Some(snapshot) && snapshot.path == image
+        assert files.load_binary(main, "font.tfm")?.path == tfm
+        let map = latech.core.source.SourceMap.new()
+        let _ = map.push_source(main, latech.core.source.SourceText.utf8("text"), latech.core.source.Span { start: 0, end: 4 }, .None)
+        let resource = latech.pdf.PdfResource.Indexed(.FontMetric("font.tfm"))
+        assert (try files.read_pdf_resource(mut map, resource, .Some(2))).is_err()
+        assert files.read_pdf_resource(mut map, resource, .Some(3))?.is_some()
+        map.metadata_sources.push(0)
+        map.manage_binary_query(0)
+        assert files.read_pdf_resource(mut map, resource, .None)?.is_some()
+        assert map.binary_sources.len() == 1 && !map.is_binary_query(0)
+        std.sys.write_text(tmp.join("font.tfm")?, "local")?
+        let local = latech.pdf.PdfResource.LocalOrIndexed(.FontMetric("font.tfm"))
+        assert files.read_pdf_resource(mut map, local, .None)? is .Some(data) && data.data.view_of().eq("local")
+        assert map.binary_sources.len() == 2
+        std.sys.Fs.remove(db)?
+        std.sys.Fs.symlink(main, db)?
+        assert (try TexLiveTree.from_directory(root)).is_err()
+    }
+}
