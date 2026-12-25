@@ -1,0 +1,25 @@
+namespace latech.core.bibtex
+
+test "AUX visits children in place and preserves names and offsets" {
+    let main = InputFile.new("m.aux", "\\citation{A}\r\n\\@input{c.aux}\r\\citation{C,A}\n\\bibstyle{check}\n\\bibdata{a,b.BIB}")
+    let result = read_aux(main) { reference, limit =>
+        assert reference.name.view_of().eq("c.aux") && limit == MAX_INPUT_BYTES
+        .Ok(InputFile.new("dir/c.aux", "\\citation{B,*,D}"))
+    }
+    assert result.diagnostics.is_empty()
+    assert result.data is .Some(plan) && plan.citations.len() == 4 && plan.wildcard_at == .Some(2)
+    assert result.data is .Some(plan) && plan.citations[1].location.path == "dir/c.aux" && plan.citations[1].location.span.start == 10
+    assert Kind.Database.requested_name("a")?.view_of().eq("a.bib")
+    assert Kind.Database.requested_name("b.BIB")?.view_of().eq("b.BIB")
+    assert (try Kind.Style.requested_name("x\0")).is_err()
+}
+
+test "recoverable AUX errors preserve preceding arguments and report missing commands" {
+    let main = InputFile.new("m.aux", "\\citation{a,A}\n\\bibdata{a,b c}\n\\bibstyle{test}")
+    let result = read_aux(main) { _, _ => .Err(ResolveError { message: "missing" }) }
+    assert result.diagnostics.len() == 2 && result.data.is_some()
+    assert result.diagnostics[0].message == "case mismatch between citation keys \"A\" and \"a\""
+    assert result.diagnostics[1].message == "white space in AUX argument"
+    let empty = read_aux(InputFile.new("m.aux", "")) { _, _ => .Err(ResolveError { message: "missing" }) }
+    assert empty.data.is_none() && empty.diagnostics.len() == 3
+}

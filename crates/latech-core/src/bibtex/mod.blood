@@ -85,3 +85,44 @@ pub fn Failure.report(move f: Failure, mut items: Vec<Diagnostic>) {
 priv fn horizontal_space(b: u8) -> bool { b == ' ' || b == '\t' }
 priv fn white(b: u8) -> bool { horizontal_space(b) || b == '\r' || b == '\n' }
 priv fn show(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+priv fn folded(bytes: [u8]) -> Vec<u8> {
+    [std.text.ascii_lower(b) for b in bytes]
+}
+
+@derive(Copy)
+pub struct InputBudget {
+    bytes: u64
+    files: u64 = 1
+}
+
+pub fn InputBudget.main(file: InputFile) -> InputBudget fails { Failure } {
+    if file.bytes.len() > MAX_INPUT_BYTES {
+        fail Failure.limit(file.location(0, 0), "bibliography input exceeds 16 MiB")
+    }
+    InputBudget { bytes: file.bytes.len() }
+}
+
+pub fn InputBudget.load(mut budget: InputBudget, reference: Reference, kind: str, resolve: (Reference, u64) -> Result<InputFile, ResolveError>) -> InputFile fails { Failure } {
+    let limit = std.num.min(MAX_INPUT_BYTES, MAX_JOB_INPUT_BYTES - budget.bytes)
+    if budget.files == MAX_INPUT_FILES {
+        fail Failure.limit(reference.location.clone(), "bibliography input file limit exceeded")
+    }
+    budget.files += 1
+    let file = match resolve(reference, limit) {
+        .Ok(file) => file
+        .Err(ResolveError { message, host }) => {
+            let name = show(reference.name)
+            fail Failure {
+                location: reference.location.clone()
+                message: "could not read $kind \"$name\": $message"
+                kind: if host { .Host } else { .Input }
+            }
+        }
+    }
+    if file.bytes.len() > limit {
+        fail Failure.limit(reference.location.clone(), "bibliography input byte limit exceeded")
+    }
+    budget.bytes += file.bytes.len()
+    file
+}

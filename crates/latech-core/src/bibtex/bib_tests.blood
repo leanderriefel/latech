@@ -1,0 +1,49 @@
+namespace latech.core.bibtex
+
+priv fn read_fixture(citations: str, database: [u8], minimum: u64) -> Outcome<ReadData> {
+    let aux = InputFile.new("m.aux", "\\citation{$citations}\n\\bibstyle{check}\n\\bibdata{refs}")
+    let result = read_aux(aux) { _, _ => .Err(ResolveError { message: "unexpected" }) }
+    let .Some(plan) = result.data else { return Outcome { data: .None, diagnostics: result.diagnostics } }
+    let schema = ReadSchema { fields: [b"title", b"year"], entry_types: [b"article"], min_crossrefs: minimum }
+    read_databases(plan, schema) { _, _ => .Ok(InputFile.new("refs.bib", database)) }
+}
+
+test "selection preserves citation spelling, inherited field order and crossref threshold" {
+    let db = "@string{pre=\" A  \" # \" {TeX}\"}\n@article{a,title=PRE # {  text}, crossref={P}}@article{b,crossref={p}}@article{p,year=2020}"
+    let result = read_fixture("B,a", db, 3)
+    assert result.diagnostics.is_empty()
+    let data = result.data ?? ReadData {}
+    assert data.entries.len() == 2 && data.entries[0].key.view_of().eq("B")
+    assert data.entries[0].field("year") is .Some(y) && y.as_bytes().eq("2020")
+    assert data.entries[0].field("crossref").is_none()
+    assert data.entries[1].field("title") is .Some(title) && title.as_bytes().eq("A {TeX} text")
+    let kept = read_fixture("B,a", db, 2)
+    assert kept.data is .Some(rows) && rows.entries.len() == 3 && rows.entries[0].field("crossref") is .Some(parent) && parent.as_bytes().eq("p")
+}
+
+test "wildcard inserts subsequent explicit citations at database position and reports missing ones" {
+    let result = read_fixture("b,*,a,c", "@article{a,}@article{b,}@article{x,}", 2)
+    let rows = result.data ?? ReadData {}
+    assert rows.entries.len() == 3
+    assert rows.entries[0].key.view_of().eq("b") && rows.entries[1].key.view_of().eq("a") && rows.entries[2].key.view_of().eq("x")
+    assert result.diagnostics.len() == 1 && result.diagnostics[0].message == "no bibliography entry for \"c\""
+}
+
+test "malformed concatenation recovers, preserves invalid bytes and ignores duplicate fields" {
+    let db: Vec<u8> = b"@article{a,title={stale} # ,}\n@article{b,title={ M\xff } # {  text},title={ignored}}"
+    let result = read_fixture("b,a", db, 3)
+    assert result.diagnostics.len() == 2 && result.diagnostics[0].message == "expected BIB value part"
+    assert result.diagnostics[1].message == "ignoring extra \"title\" field in entry \"b\""
+    assert result.data is .Some(rows) && rows.entries[0].field("title") is .Some(title) && title.as_bytes().eq(b"M\xff text")
+}
+
+test "normalized expansion limit charges one space across atoms" {
+    let db: Vec<u8> = b"@article{a,title={"
+    db.append_move(Vec.filled(1024*1024-1, 'x'))
+    db.push_str(" } # { \t\r\nx}}")
+    let result = read_fixture("a", db, 2)
+    assert result.data.is_none() && result.diagnostics.len() == 1
+    let error = result.diagnostics[0]
+    assert error.message == "bibliography value exceeds 1 MiB"
+    assert db[error.location.span.start..error.location.span.end].eq(" \t\r\nx")
+}

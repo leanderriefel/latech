@@ -1,0 +1,166 @@
+namespace latech.core.bibtex
+
+pub struct AuxPlan {
+    pub citations: Vec<Reference>
+    pub wildcard_at: Option<u64>
+    pub databases: Vec<Reference>
+    pub style: Reference
+    input_budget: InputBudget
+}
+
+pub fn read_aux(main: InputFile, include: (Reference, u64) -> Result<InputFile, ResolveError>) -> Outcome<AuxPlan> {
+    let report = Report {}
+    let data = read_aux_recorded(main, mut report, include)
+    Outcome { data, diagnostics: report.items }
+}
+
+priv struct AuxReader {
+    budget: InputBudget
+    included: Set<Vec<u8>> = Set.new()
+    indices: Map<Vec<u8>, u64> = Map.new()
+    citations: Vec<Reference> = []
+    wildcard_at: Option<u64> = .None
+    citation_seen: bool = false
+    database_seen: bool = false
+    databases: Vec<Reference> = []
+    style_seen: bool = false
+    style: Option<Reference> = .None
+}
+
+priv fn read_aux_recorded(main: InputFile, mut report: Report, include: (Reference, u64) -> Result<InputFile, ResolveError>) -> Option<AuxPlan> {
+    let budget = InputBudget.main(main) catch { error => {
+        report.error(error)
+        return .None
+    } }
+    let reader = AuxReader { budget }
+    let _ = reader.included.insert(std.bytes.of_str(main.path))
+    if (try reader.scan(main, 1, mut report, include)) is .Err(error) {
+        report.error(error)
+        return .None
+    }
+    let root = main.location(0, 0)
+    if !reader.citation_seen { report.error(Failure.syntax(root.clone(), "missing bibliography citation command")) }
+    else if reader.citations.is_empty() && reader.wildcard_at.is_none() {
+        report.error(Failure.syntax(root.clone(), "missing bibliography citation keys"))
+    }
+    if !reader.database_seen { report.error(Failure.syntax(root.clone(), "missing bibliography database command")) }
+    else if reader.databases.is_empty() { report.error(Failure.syntax(root.clone(), "missing bibliography database names")) }
+    let .Some(style) = reader.style else {
+        report.error(Failure.syntax(root, if reader.style_seen { "invalid bibliography style command" } else { "missing bibliography style command" }))
+        return .None
+    }
+    if report.exceeded() || reader.databases.is_empty() || (reader.citations.is_empty() && reader.wildcard_at.is_none()) { return .None }
+    .Some(AuxPlan {
+        citations: reader.citations
+        wildcard_at: reader.wildcard_at
+        databases: reader.databases
+        style
+        input_budget: reader.budget
+    })
+}
+
+priv fn AuxReader.scan(mut reader: AuxReader, file: InputFile, depth: u64, mut report: Report, include: (Reference, u64) -> Result<InputFile, ResolveError>) fails { Failure } {
+    let lines = Lines.new(file.bytes)
+    while lines.start < file.bytes.len() && !report.exceeded() {
+        let start = lines.start
+        let end = lines.trim_end(file.bytes)
+        let open = file.bytes.view_of().find_byte(start, end, '{')
+        if open < end {
+            let args = Arguments { file, start: open + 1, end }
+            if (try reader.command(file.bytes[start..open], file.location(start, open), mut args, depth, mut report, include)) is .Err(error) {
+                if error.kind != .Input { fail error }
+                report.source_error(error, file, lines.number, file.bytes[start..end], error.location.span.start - start, "command")
+            }
+        }
+        if lines.end == file.bytes.len() { break }
+        let next = lines.end + 1
+        let _ = lines.at(file.bytes, next)
+    }
+}
+
+priv fn AuxReader.command(mut reader: AuxReader, name: [u8], move location: Location, mut args: Arguments, depth: u64, mut report: Report, include: (Reference, u64) -> Result<InputFile, ResolveError>) fails { Failure } {
+    if name.eq(r"\citation") {
+        reader.citation_seen = true
+        while args.next(true)? is .Some(reference) { reader.cite(reference)? }
+    } else if name.eq(r"\bibdata") {
+        if reader.database_seen { fail Failure.syntax(location, "duplicate bibliography database command") }
+        reader.database_seen = true
+        let names: Set<Vec<u8>> = Set.new()
+        while args.next(true)? is .Some(reference) {
+            if !names.insert(reference.name.clone()) {
+                let text = show(reference.name)
+                fail Failure.syntax(reference.location, "duplicate bibliography database \"$text\"")
+            }
+            if reader.databases.len() == MAX_INPUT_FILES {
+                fail Failure.limit(reference.location, "bibliography database file limit exceeded")
+            }
+            reader.databases.push(reference)
+        }
+    } else if name.eq(r"\bibstyle") {
+        if reader.style_seen { fail Failure.syntax(location, "duplicate bibliography style command") }
+        reader.style_seen = true
+        reader.style = args.next(false)?
+        report.style_at = .Some(report.bytes.len())
+    } else if name.eq(r"\@input") {
+        let .Some(reference) = args.next(false)? else { return }
+        if !reference.name.view_of().ends_with(".aux") {
+            fail Failure.syntax(reference.location, "included bibliography file must end in .aux")
+        }
+        if depth == 20 { fail Failure.limit(reference.location, "bibliography AUX include depth exceeded") }
+        if !reader.included.insert(reference.name.clone()) {
+            let text = show(reference.name)
+            fail Failure.syntax(reference.location, "duplicate AUX input \"$text\"")
+        }
+        let child = reader.budget.load(reference, "AUX input", include)?
+        report.named("A level-$depth auxiliary file: ", child.name())
+        reader.scan(child, depth + 1, mut report, include)?
+    }
+}
+
+priv fn AuxReader.cite(mut reader: AuxReader, move reference: Reference) fails { Failure } {
+    if reference.name.view_of().eq("*") {
+        if reader.wildcard_at.is_some() { fail Failure.syntax(reference.location, "duplicate bibliography wildcard") }
+        reader.wildcard_at = .Some(reader.citations.len())
+        return
+    }
+    let key = folded(reference.name)
+    if reader.indices.lookup(key) is .Some(i) {
+        if reader.citations[i].name != reference.name {
+            let current = show(reference.name)
+            let first = show(reader.citations[i].name)
+            fail Failure.syntax(reference.location, "case mismatch between citation keys \"$current\" and \"$first\"")
+        }
+        return
+    }
+    if reader.citations.len() == MAX_CITATIONS { fail Failure.limit(reference.location, "bibliography citation limit exceeded") }
+    reader.indices.insert(key, reader.citations.len())
+    reader.citations.push(reference)
+}
+
+@derive(Copy)
+priv struct Arguments {
+    file: view InputFile
+    start: u64
+    end: u64
+}
+
+priv fn Arguments.next(mut args: Arguments, list: bool) -> Option<Reference> fails { Failure } {
+    if args.start > args.end { return .None }
+    let start = args.start
+    let at = start
+    while at < args.end {
+        let b = args.file.bytes[at]
+        if b == '}' || (list && b == ',') || horizontal_space(b) { break }
+        at += 1
+    }
+    if at == args.end { fail Failure.syntax(args.file.location(start, at), "missing closing brace in AUX command") }
+    let b = args.file.bytes[at]
+    if horizontal_space(b) {
+        let error = Failure.syntax(args.file.location(at, at+1), "white space in AUX argument")
+        error.classic = .Some("White space in argument")
+        fail error
+    }
+    if b == '}' && at+1 != args.end { fail Failure.syntax(args.file.location(at+1, args.end), "unexpected bytes after AUX command") }
+    args.start = if b == '}' { args.end + 1 } else { at + 1 }
+    .Some(Reference { name: args.file.bytes.slice(start, at), location: args.file.location(start, at) })
+}

@@ -1,0 +1,358 @@
+namespace latech.core.bibtex
+
+priv const MAX_STORED_FIELDS: u64 = 250000
+priv const MAX_EXPANDED_BYTES: u64 = 64 * 1024 * 1024
+priv const MAX_MACROS: u64 = 100000
+
+pub struct ReadSchema {
+    pub fields: Vec<Vec<u8>> = []
+    pub macros: Vec<(Vec<u8>, Vec<u8>)> = []
+    pub entry_types: Vec<Vec<u8>> = []
+    pub min_crossrefs: u64 = 2
+}
+
+pub struct Value {
+    pub location: Location
+    pub bytes: Vec<u8>
+}
+
+pub fn Value.as_bytes(value: Value) -> [u8] { value.bytes.view_of() }
+
+pub struct Entry {
+    pub key: Vec<u8>
+    pub location: Location
+    pub entry_type: Vec<u8>
+    pub type_is_defined: bool
+    pub scan_order: u64
+    pub fields: Map<Vec<u8>, Value> = Map.new()
+    pub field_order: Vec<Vec<u8>> = []
+}
+
+pub fn Entry.field(entry: Entry, name: [u8]) -> Option<view Value> {
+    entry.fields.get_view(name.to_vec())
+}
+
+pub struct ReadData {
+    pub entries: Vec<Entry> = []
+    pub preambles: Vec<Value> = []
+}
+
+pub fn read_databases(plan: AuxPlan, schema: ReadSchema, resolve: (Reference, u64) -> Result<InputFile, ResolveError>) -> Outcome<ReadData> {
+    let report = Report {}
+    let data = read_databases_recorded(plan, schema, mut report, resolve)
+    Outcome { data, diagnostics: report.items }
+}
+
+priv fn read_databases_recorded(plan: AuxPlan, schema: ReadSchema, mut report: Report, resolve: (Reference, u64) -> Result<InputFile, ResolveError>) -> Option<ReadData> {
+    read_selected(plan.input_budget, plan.style.location, plan.databases, plan.citations, plan.wildcard_at, schema, mut report, resolve)
+}
+
+pub fn read_biblatex_databases(main: InputFile, databases: [Reference], citations: [Reference], wildcard_at: Option<u64>, schema: ReadSchema, resolve: (Reference, u64) -> Result<InputFile, ResolveError>) -> Outcome<ReadData> {
+    let report = Report {}
+    let anchor = if databases.is_empty() { main.location(0, 0) } else { databases[0].location.clone() }
+    let budget = InputBudget.main(main) catch { error => {
+        report.error(error)
+        return Outcome { data: .None, diagnostics: report.items }
+    } }
+    let data = read_selected(budget, anchor, databases, citations, wildcard_at, schema, mut report, resolve)
+    Outcome { data, diagnostics: report.items }
+}
+
+priv fn read_selected(budget: InputBudget, anchor: Location, databases: [Reference], citations: [Reference], wildcard_at: Option<u64>, schema: ReadSchema, mut report: Report, resolve: (Reference, u64) -> Result<InputFile, ResolveError>) -> Option<ReadData> {
+    let inputs = budget
+    let db = Database { wildcard_at }
+    let data = try {
+        db.configure(schema, anchor, citations)?
+        for i in 0..databases.len() {
+            let file = inputs.load(databases[i], "BIB database", resolve) catch { error => {
+                if error.kind != .Input { fail error }
+                report.error(error)
+                break
+            } }
+            report.named("Database file #${i+1}: ", file.name())
+            db.scan(file, mut report)?
+            if report.exceeded() { return .None }
+        }
+        db.finish(schema.min_crossrefs, mut report)?
+    } catch { error => {
+        report.error(error)
+        return .None
+    } }
+    if report.exceeded() { .None } else { .Some(data) }
+}
+
+priv struct Slot {
+    reference: Reference
+    crossrefs: Option<u64> = .None
+    row: Option<u64> = .None
+}
+
+priv fn Slot.keep(slot: Slot, minimum: u64) -> bool {
+    if slot.crossrefs is .Some(count) { count >= minimum } else { true }
+}
+
+priv struct Database {
+    fields: Set<Vec<u8>> = Set.new()
+    types: Set<Vec<u8>> = Set.new()
+    macros: Map<Vec<u8>, Vec<u8>> = Map.new()
+    preambles: Vec<Value> = []
+    expanded: u64 = 0
+    stored: u64 = 0
+    scanned: u64 = 0
+    inherited_bytes: u64 = 0
+    slots: Vec<Slot> = []
+    indices: Map<Vec<u8>, u64> = Map.new()
+    rows: Vec<Entry> = []
+    wildcard_at: Option<u64>
+    wildcard_entries: Vec<u64> = []
+}
+
+priv fn Database.configure(mut db: Database, schema: ReadSchema, anchor: Location, citations: [Reference]) fails { Failure } {
+    let size: u64 = 0
+    for name in schema.fields { size += name.len() }
+    for name in schema.entry_types { size += name.len() }
+    for pair in schema.macros {
+        let (name, value) = pair
+        size += name.len() + value.len()
+    }
+    if schema.fields.len() > MAX_STORED_FIELDS || schema.entry_types.len() > MAX_CITATIONS || schema.macros.len() > MAX_MACROS || size > MAX_INPUT_BYTES {
+        fail Failure.limit(anchor.clone(), "bibliography style declarations exceed the size limit")
+    }
+    for name in schema.fields { let _ = db.fields.insert(folded(name)) }
+    let _ = db.fields.insert(b"crossref")
+    for name in schema.entry_types { let _ = db.types.insert(folded(name)) }
+    for pair in schema.macros {
+        let (name, value) = pair
+        let normalized: Vec<u8> = []
+        normalize(mut normalized, value, db.expanded, anchor)?
+        db.expanded += normalized.len()
+        db.macros.insert(folded(name), normalized)
+    }
+    for reference in citations { let _ = db.add(reference.clone(), .None)? }
+    if db.wildcard_at is .Some(at) && at > citations.len() {
+        fail Failure.syntax(anchor.clone(), "invalid bibliography wildcard position")
+    }
+}
+
+priv fn Database.add(mut db: Database, move reference: Reference, crossrefs: Option<u64>) -> u64 fails { Failure } {
+    let i = db.slots.len()
+    if i == MAX_CITATIONS { fail Failure.limit(reference.location, "bibliography entry limit exceeded") }
+    db.indices.insert(folded(reference.name), i)
+    db.slots.push(Slot { reference, crossrefs })
+    i
+}
+
+priv fn Database.scan(mut db: Database, file: InputFile, mut report: Report) fails { Failure } {
+    let s = Scanner { path: file.path, bytes: file.bytes }
+    let lines = Lines.new(file.bytes)
+    while !report.exceeded() && s.next_record() {
+        let kind = "entry"
+        if (try db.record(mut s, file, mut lines, mut kind, mut report)) is .Err(error) {
+            if error.kind != .Input { fail error }
+            if error.classic.is_some() {
+                let at = error.location.span.start
+                let number = lines.at(file.bytes, at)
+                report.source_error(error, file, number, file.bytes[lines.start..lines.trim_end(file.bytes)], at - std.num.min(lines.start, at), kind)
+            } else { report.error(error) }
+        }
+    }
+}
+
+priv fn Database.record(mut db: Database, mut s: Scanner, file: InputFile, mut lines: Lines, mut kind: str, mut report: Report) fails { Failure } {
+    let record = s.record()?
+    let close = record.close
+    if record.kind == .Comment { return }
+    if record.kind != .Entry {
+        kind = "command"
+        if record.kind == .String {
+            let span = s.identifier("=", "BIB string name")?
+            let name = folded(s.bytes[span.start..span.end])
+            if db.macros.len() == MAX_MACROS && !db.macros.contains(name) {
+                fail Failure.limit(s.location(span), "bibliography macro limit exceeded")
+            }
+            db.macros.insert(name.clone(), name.clone())
+            s.expect('=', "expected '=' before BIB value")?
+            let value = db.value(mut s, close, true, name, file, mut lines, mut report)?
+            db.macros.insert(name, value.bytes)
+        } else {
+            let value = db.value(mut s, close, true, [], file, mut lines, mut report)?
+            if db.preambles.len() == 4096 { fail Failure.limit(value.location, "bibliography preamble limit exceeded") }
+            db.preambles.push(value)
+        }
+        s.expect(close, "expected closing delimiter in BIB command")?
+        return
+    }
+    let key = s.key(close)?
+    let name = s.bytes[key.start..key.end]
+    let scan_order = db.scanned
+    db.scanned += 1
+    let selected = db.indices.lookup(folded(name))
+    if selected.is_none() && db.wildcard_at.is_some() {
+        selected = .Some(db.add(Reference { name: name.to_vec(), location: s.location(key) }, .None)?)
+    }
+    let row = db.rows.len()
+    if selected is .Some(i) {
+        if db.slots[i].row.is_some() { fail Failure.syntax(s.location(key), "repeated BIB entry \"${show(name)}\"") }
+        if db.slots[i].crossrefs.is_some() { db.slots[i].reference.name = name.to_vec() }
+        if db.wildcard_at is .Some(at) && i >= at { db.wildcard_entries.push(i) }
+        db.slots[i].row = .Some(row)
+        let entry_type = folded(s.bytes[record.name.start..record.name.end])
+        let type_is_defined = db.types.contains(entry_type)
+        if !type_is_defined {
+            database_warning(mut report, s.location(key), "entry type for \"${show(name)}\" is not defined by the style", "entry type for \"", name, "\" isn't style-file defined", file, mut lines)
+        }
+        db.rows.push(Entry { key: db.slots[i].reference.name.clone(), location: s.location(key), entry_type, type_is_defined, scan_order })
+    }
+    while s.next_field(close)? is .Some(field) {
+        let field_name = folded(s.bytes[field.start..field.end])
+        let store = selected.is_some() && db.fields.contains(field_name)
+        let value = db.value(mut s, close, store, [], file, mut lines, mut report)?
+        if store { db.store(row, field_name, value, mut report)? }
+    }
+}
+
+priv fn database_warning(mut report: Report, move loc: Location, message: str, prefix: str, subject: [u8], suffix: str, file: InputFile, mut lines: Lines) {
+    let end = loc.span.end
+    if report.add(.Warning, loc, message) && report.active {
+        let bytes = std.bytes.of_str("Warning--$prefix")
+        bytes.push_bytes(subject)
+        bytes.push_str(suffix)
+        report.line(bytes)
+        let number = lines.at(file.bytes, end)
+        report.named("--line $number of file ", file.name())
+    }
+}
+
+priv fn normalize(mut out: Vec<u8>, bytes: [u8], expanded: u64, loc: Location) fails { Failure } {
+    for b in bytes {
+        let space = white(b)
+        if space && !out.is_empty() && out[out.len()-1] == ' ' { continue }
+        if out.len() == 1024 * 1024 { fail Failure.limit(loc.clone(), "bibliography value exceeds 1 MiB") }
+        if out.len() == MAX_EXPANDED_BYTES - expanded { fail Failure.limit(loc.clone(), "bibliography expanded text limit exceeded") }
+        out.push(if space { ' ' } else { b })
+    }
+}
+
+priv fn Database.value(mut db: Database, mut s: Scanner, close: u8, store: bool, definition: [u8], file: InputFile, mut lines: Lines, mut report: Report) -> Value fails { Failure } {
+    let span = latech.core.source.Span { start: 0, end: 0 }
+    let bytes: Vec<u8> = []
+    loop {
+        let atom = s.atom(close)?
+        if store {
+            if span.end == 0 { span.start = atom.span.start }
+            span.end = atom.span.end
+            let part = s.bytes[atom.span.start..atom.span.end]
+            let loc = s.location(atom.span)
+            if atom.literal { normalize(mut bytes, part, db.expanded, loc)? }
+            else {
+                let name = folded(part)
+                if definition.eq(name) {
+                    database_warning(mut report, loc, "bibliography string \"${show(name)}\" is used in its own definition", "string name \"", name, "\" is used in its own definition", file, mut lines)
+                } else if db.macros.get_view(name) is .Some(value) {
+                    normalize(mut bytes, value.view_of(), db.expanded, loc)?
+                } else {
+                    database_warning(mut report, loc, "undefined bibliography string \"${show(name)}\"", "string name \"", name, "\" is undefined", file, mut lines)
+                }
+            }
+        }
+        if !s.another()? { break }
+        continue
+    }
+    db.expanded += bytes.len()
+    Value { location: s.location(span), bytes }
+}
+
+priv fn Database.store(mut db: Database, row: u64, move name: Vec<u8>, move value: Value, mut report: Report) fails { Failure } {
+    if db.rows[row].fields.contains(name) {
+        report.warn(value.location, "ignoring extra \"${show(name)}\" field in entry \"${show(db.rows[row].key)}\"")
+        return
+    }
+    if db.stored == MAX_STORED_FIELDS { fail Failure.limit(value.location, "bibliography stored field limit exceeded") }
+    db.stored += 1
+    if value.bytes.view_of().starts_with(" ") || value.bytes.view_of().ends_with(" ") {
+        let first: u64 = if value.bytes[0] == ' ' { 1 } else { 0 }
+        let end = value.bytes.len() - (if value.bytes[value.bytes.len()-1] == ' ' { 1 } else { 0 })
+        value.bytes = value.bytes.slice(first, std.num.max(first, end))
+    }
+    if name.view_of().eq("crossref") && db.wildcard_at.is_none() {
+        if db.indices.lookup(folded(value.bytes)) is .Some(i) {
+            if db.slots[i].crossrefs is .Some(count) { db.slots[i].crossrefs = .Some(count+1) }
+        } else {
+            let _ = db.add(Reference { name: value.bytes.clone(), location: value.location.clone() }, .Some(1))?
+        }
+    }
+    db.rows[row].field_order.push(name.clone())
+    db.rows[row].fields.insert(name, value)
+}
+
+priv fn Database.inherit(mut db: Database, row: u64) fails { Failure } {
+    let .Some(reference) = db.rows[row].fields.lookup(b"crossref") else { return }
+    let .Some(i) = db.indices.lookup(folded(reference.bytes)) else { return }
+    let names: Vec<Vec<u8>> = []
+    if db.slots[i].row is .Some(parent) {
+        for name in db.rows[parent].fields.keys_view() {
+            if !db.rows[row].fields.contains(name) { names.push(name.clone()) }
+        }
+        if names.len() > MAX_STORED_FIELDS - db.stored { fail Failure.limit(reference.location, "bibliography stored field limit exceeded") }
+        db.stored += names.len()
+        names.sort_by { a, b => std.bytes.cmp(a, b) }
+        for name in names {
+            if db.rows[parent].fields.lookup(name) is .Some(value) {
+                // Blood owns inherited text. Bound fan-out even when one large parent has many children.
+                if value.bytes.len() > MAX_EXPANDED_BYTES - db.inherited_bytes {
+                    fail Failure.limit(reference.location, "bibliography expanded text limit exceeded")
+                }
+                db.inherited_bytes += value.bytes.len()
+                db.rows[row].fields.insert(name.clone(), value)
+            }
+        }
+    }
+    reference.bytes = db.slots[i].reference.name.clone()
+    db.rows[row].fields.insert(b"crossref", reference)
+    db.rows[row].field_order.push(b"crossref")
+    db.rows[row].field_order.append_move(names)
+}
+
+priv fn Database.prune(mut db: Database, row: u64, minimum: u64, mut report: Report) {
+    let .Some(reference) = db.rows[row].fields.lookup(b"crossref") else { return }
+    let child = show(db.rows[row].key)
+    if db.indices.lookup(folded(reference.bytes)) is .Some(i) && db.slots[i].row is .Some(parent) {
+        if db.rows[parent].fields.contains(b"crossref") {
+            report.warn(reference.location, "nested bibliography cross-reference from \"$child\" to \"${show(db.rows[parent].key)}\"")
+        }
+        if db.slots[i].keep(minimum) { return }
+    } else {
+        report.error(Failure.syntax(reference.location, "entry \"$child\" cross-references missing entry \"${show(reference.bytes)}\""))
+    }
+    let _ = db.rows[row].fields.remove(b"crossref")
+}
+
+priv fn Database.finish(mut db: Database, minimum: u64, mut report: Report) -> ReadData fails { Failure } {
+    let prefix = db.wildcard_at ?? db.slots.len()
+    let order: Vec<u64> = [i for i in 0..prefix]
+    order.append_copy(db.wildcard_entries)
+    for i in order {
+        if db.slots[i].row is .Some(row) { db.inherit(row)? }
+    }
+    for i in order {
+        if db.slots[i].row is .Some(row) { db.prune(row, minimum, mut report) }
+        if report.exceeded() { break }
+    }
+    for slot in db.slots {
+        if slot.row.is_none() {
+            let name = show(slot.reference.name)
+            if report.add(.Warning, slot.reference.location.clone(), "no bibliography entry for \"$name\"") {
+                report.line("Warning--I didn't find a database entry for \"$name\"")
+            }
+        }
+        if report.exceeded() { break }
+    }
+    let entries: Vec<Entry> = []
+    for i in order {
+        if db.slots[i].row is .Some(row) && db.slots[i].keep(minimum) {
+            let entry = std.mem.replace(mut db.rows[row], Entry { key: [], location: db.slots[i].reference.location.clone(), entry_type: [], type_is_defined: false, scan_order: 0 })
+            entries.push(entry)
+        }
+    }
+    ReadData { entries, preambles: std.mem.take(mut db.preambles) }
+}

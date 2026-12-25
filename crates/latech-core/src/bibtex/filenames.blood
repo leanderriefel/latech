@@ -1,0 +1,38 @@
+namespace latech.core.bibtex
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Aux, Database, Style }
+
+pub enum DatabaseName { Classic(Vec<u8>), Explicit(Vec<u8>) }
+
+@derive(Eq, Show)
+pub struct ResolveError {
+    pub message: str
+    pub host: bool = false
+}
+
+pub fn Kind.extension(kind: Kind) -> Option<str> {
+    match kind { .Aux => .None, .Database => .Some("bib"), .Style => .Some("bst") }
+}
+
+pub fn Kind.requested_name(kind: Kind, name: [u8]) -> Vec<u8> fails { ResolveError } {
+    if name.is_empty() || name.find_byte(0, name.len(), 0) < name.len() {
+        fail ResolveError { message: "invalid bibliography filename" }
+    }
+    let out = name.to_vec()
+    if kind.extension() is .Some(ext) {
+        let n = name.len()
+        if n <= 4 || name[n-5] == '/' || name[n-4] != '.' || !name.eq_ignore_ascii_case(n-3, n, ext) {
+            out.push('.')
+            out.push_str(ext)
+        }
+    }
+    out
+}
+
+pub fn DatabaseName.requested_name(name: DatabaseName) -> Vec<u8> fails { ResolveError } {
+    match name {
+        .Classic(bytes) => Kind.Database.requested_name(bytes)?
+        .Explicit(bytes) => Kind.Aux.requested_name(bytes)?
+    }
+}

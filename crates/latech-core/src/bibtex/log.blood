@@ -1,0 +1,119 @@
+namespace latech.core.bibtex
+
+priv const LOG_LIMIT_MESSAGE: str = "bibliography job log exceeded its size limit"
+
+pub struct Report {
+    items: Vec<Diagnostic> = []
+    bytes: Vec<u8> = []
+    active: bool = false
+    style_at: Option<u64> = .None
+    truncated: bool = false
+    stopped: bool = false
+}
+
+pub fn Report.line(mut r: Report, bytes: [u8]) {
+    if !r.active || r.truncated { return }
+    if bytes.len() + 1 > 2 * 1024 * 1024 - 256 - r.bytes.len() {
+        r.truncated = true
+        return
+    }
+    r.bytes.push_bytes(bytes)
+    r.bytes.push('\n')
+}
+
+pub fn Report.named(mut r: Report, prefix: str, name: [u8]) {
+    if !r.active { return }
+    let bytes = std.bytes.of_str(prefix)
+    bytes.push_bytes(name)
+    r.line(bytes)
+}
+
+pub fn Report.style(mut r: Report, prefix: str, name: [u8]) {
+    if r.style_at is .Some(at) {
+        let tail = r.bytes.slice(at, r.bytes.len())
+        r.bytes.truncate(at)
+        if prefix.len() + name.len() + tail.len() + 1 > 2 * 1024 * 1024 - 256 - at { r.truncated = true }
+        r.named(prefix, name)
+        r.bytes.push_bytes(tail)
+    } else { r.named(prefix, name) }
+}
+
+pub fn Report.exceeded(r: Report) -> bool { r.items.len() > MAX_DIAGNOSTICS }
+
+pub fn Report.add(mut r: Report, severity: latech.core.lint.Severity, move loc: Location, message: str) -> bool {
+    if r.items.len() >= MAX_DIAGNOSTICS {
+        if !r.exceeded() {
+            let error = Failure.limit(loc, "bibliography diagnostic limit exceeded")
+            r.stopped = true
+            r.line(error.message)
+            error.report(mut r.items)
+        }
+        return false
+    }
+    r.items.push(Diagnostic { severity, location: loc, message: message.clone() })
+    true
+}
+
+pub fn Report.error(mut r: Report, error: Failure) {
+    if error.kind != .Input { r.stopped = true }
+    if r.add(.Error, error.location.clone(), error.message) {
+        if error.classic is .Some(text) { r.line(text) } else { r.line(error.message) }
+    }
+}
+
+pub fn Report.warn(mut r: Report, move loc: Location, message: str) {
+    if r.add(.Warning, loc, message) { r.line("Warning--$message") }
+}
+
+pub fn Report.source_error(mut r: Report, error: Failure, file: InputFile, number: u64, line: [u8], offset: u64, kind: str) {
+    if !r.add(.Error, error.location.clone(), error.message) || !r.active { return }
+    let message = error.classic.clone() ?? error.message.clone()
+    r.named("$message---line $number of file ", file.name())
+    let column = std.num.min(offset, line.len())
+    let start = if column > 128 { column - 128 } else { 0 }
+    let end = std.num.min(line.len(), column + 128)
+    let visible = line[start..end].to_vec()
+    for b in mut visible { if b == '\t' { b = ' ' } }
+    let split = column - start
+    r.named(" : ", visible[0..split])
+    for i in 0..split { visible[i] = ' ' }
+    r.named(" : ", visible)
+    let blank = for b in line[..column] { if !horizontal_space(b) { break false } } else { true }
+    if blank { r.line("(Error may have been on previous line)") }
+    r.line("I'm skipping whatever remains of this $kind")
+}
+
+pub fn Report.finish(mut r: Report, errors: u64, warnings: u64) -> Vec<u8> {
+    if r.truncated { r.bytes.push_str("Latech: $LOG_LIMIT_MESSAGE\n") }
+    if errors == 1 { r.bytes.push_str("(There was 1 error message)\n") }
+    else if errors > 1 { r.bytes.push_str("(There were $errors error messages)\n") }
+    else if warnings == 1 { r.bytes.push_str("(There was 1 warning)\n") }
+    else if warnings > 1 { r.bytes.push_str("(There were $warnings warnings)\n") }
+    std.mem.take(mut r.bytes)
+}
+
+@derive(Copy)
+pub struct Lines {
+    start: u64 = 0
+    end: u64
+    number: u64 = 1
+}
+
+pub fn Lines.new(bytes: [u8]) -> Lines {
+    Lines { end: bytes.find_byte2(0, bytes.len(), '\r', '\n') }
+}
+
+pub fn Lines.at(mut lines: Lines, bytes: [u8], at: u64) -> u64 {
+    while at > lines.end && lines.end < bytes.len() {
+        lines.start = lines.end + (if bytes[lines.end..].starts_with("\r\n") { 2 } else { 1 })
+        lines.end = bytes.find_byte2(lines.start, bytes.len(), '\r', '\n')
+        lines.number += 1
+    }
+    lines.number
+}
+
+pub fn Lines.trim_end(lines: Lines, bytes: [u8]) -> u64 {
+    let end = lines.end
+    while end > lines.start && horizontal_space(bytes[end-1]) { end -= 1 }
+    end
+}
