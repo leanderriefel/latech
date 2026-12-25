@@ -238,6 +238,7 @@ pub fn PageRecord.group(record: PageRecord, resources: latech.core.pdf_input.syn
 }
 
 pub struct PageContent {
+    pub source: Option<latech.core.pdf_input.xref.Range> = .None
     pub bytes: Vec<u8> = []
     pub filter: latech.core.pdf_input.syntax.Value = .Null
     pub parameters: latech.core.pdf_input.syntax.Value = .Null
@@ -250,9 +251,9 @@ priv fn single(r: latech.core.pdf_input.syntax.SourceRef, obj: latech.core.pdf_i
     let validate = !filters.is_empty()
     for filter in filters { if filter is .Opaque { validate = false } }
     if validate {
-        let _ = objects.decode_content(r, obj, mut b) catch { e => fail latech.core.pdf_input.xref.object_error(r, e.message) }
+        objects.validate_content(r, range, filters, mut b) catch { e => fail latech.core.pdf_input.xref.object_error(r, e.message) }
     }
-    PageContent { bytes: objects.bytes(range).to_vec(), filter: d.field("Filter"), parameters: d.field("DecodeParms") }
+    PageContent { source: .Some(range), filter: d.field("Filter"), parameters: d.field("DecodeParms") }
 }
 
 pub fn PageRecord.content(record: PageRecord, mut objects: latech.core.pdf_input.xref.Objects, mut b: latech.core.pdf_input.Budget) -> PageContent fails { latech.core.pdf_input.Error } {

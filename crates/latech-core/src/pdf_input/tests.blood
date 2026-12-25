@@ -326,6 +326,8 @@ test "PDF classic and packed page imports preserve resource identity, escapes, s
         let second = input.page(PageRequest { number: 2 }, mut b)?
         let other = fork.page(PageRequest { number: 2 }, mut b)?
         assert encode_image(second, 20)? == encode_image(other, 20)?
+        assert fork.checkpoint_request(image).is_some()
+        assert fork.checkpoint_request(second).is_none() && input.checkpoint_request(other).is_none()
         let encoded = encode_image(second, 20)?
         assert encoded[0].contains("/Matrix [0 -1 1 0 0 85]") && encoded[0].ends_with("|/X Do\n/X Do")
         assert second.geometry().natural_sp()[0] == 2960179

@@ -39,12 +39,16 @@ pub struct Object {
 priv struct Member { number: u32, offset: u64 }
 priv struct ObjectStream { data: Vec<u8>, members: Vec<Member> }
 
+// Single page streams keep their original bytes for output. A later content
+// array may need the decoded data, but the job already paid for validation.
+priv enum Content { Validated, Original(Range), Decoded(Vec<u8>) }
+
 pub struct Objects {
     priv bytes: Vec<u8>
     priv index: Map<u32, Row> = []
     priv objects: Map<latech.core.pdf_input.syntax.SourceRef, Object> = []
     priv streams: Map<u32, ObjectStream> = []
-    priv content: Map<latech.core.pdf_input.syntax.SourceRef, Vec<u8>> = []
+    priv content: Map<latech.core.pdf_input.syntax.SourceRef, Content> = []
     priv loading: Vec<latech.core.pdf_input.syntax.SourceRef> = []
 }
 
@@ -415,14 +419,41 @@ priv fn Objects.decode(mut objects: Objects, range: Range, d: latech.core.pdf_in
     latech.core.pdf_input.filters.decode(data, chain, .None, mut b, { value, mut budget => try objects.resolve(value, mut budget) })?
 }
 
-pub fn Objects.decode_content(mut objects: Objects, r: latech.core.pdf_input.syntax.SourceRef, obj: Object, mut b: latech.core.pdf_input.Budget) -> Vec<u8> fails { latech.core.pdf_input.Error } {
-    if objects.content.lookup(r) is .Some(data) { return data }
-    let .Some(range) = obj.stream else { fail error("expected PDF page content stream") }
-    let .Dict(dict) = obj.value else { fail error("expected a PDF dictionary") }
-    let data = objects.decode(range, dict, mut b)?
+pub fn Objects.validate_content(mut objects: Objects, r: latech.core.pdf_input.syntax.SourceRef, range: Range,
+    chain: [latech.core.pdf_input.filters.Filter], mut b: latech.core.pdf_input.Budget) fails { latech.core.pdf_input.Error } {
+    if objects.content.contains(r) { return }
+    let data = objects.bytes(range).to_vec()
+    let _ = latech.core.pdf_input.filters.decode(data, chain, .None, mut b, { value, mut budget => try objects.resolve(value, mut budget) })?
     b.retain(40)?
-    objects.content.insert(r, data.clone())
-    data
+    objects.content.insert(r, .Validated)
+}
+
+priv fn Objects.cache_content(mut objects: Objects, r: latech.core.pdf_input.syntax.SourceRef, obj: Object, mut b: latech.core.pdf_input.Budget) fails { latech.core.pdf_input.Error } {
+    let .Some(range) = obj.stream else { fail error("expected PDF page content stream") }
+    let .Dict(d) = obj.value else { fail error("expected a PDF dictionary") }
+    let chain = objects.stream_filters(d, mut b)?
+    let content: Content = if chain.is_empty() { .Original(range) } else {
+        let data = objects.bytes(range).to_vec()
+        .Decoded(latech.core.pdf_input.filters.decode(data, chain, .None, mut b, { value, mut budget => try objects.resolve(value, mut budget) })?)
+    }
+    b.retain(40)?
+    objects.content.insert(r, content)
+}
+
+pub fn Objects.decode_content(mut objects: Objects, r: latech.core.pdf_input.syntax.SourceRef, obj: Object,
+    mut b: latech.core.pdf_input.Budget) -> [u8] from { objects } fails { latech.core.pdf_input.Error } {
+    if objects.content.get_view(r) is .Some(.Validated) {
+        let charged = latech.core.pdf_input.Budget.new()
+        objects.cache_content(r, obj, mut charged)?
+    } else if !objects.content.contains(r) {
+        objects.cache_content(r, obj, mut b)?
+    }
+    let saved = objects.content.get_view(r) ?? fail error("expected PDF page content stream")
+    match saved {
+        .Original(range) => objects.bytes(range)
+        .Decoded(bytes) => bytes.view_of()
+        _ => fail error("expected PDF page content stream")
+    }
 }
 
 priv fn Objects.packed_object(mut objects: Objects, r: latech.core.pdf_input.syntax.SourceRef, stream: u32, index: u64, mut b: latech.core.pdf_input.Budget) -> Object fails { latech.core.pdf_input.Error } {

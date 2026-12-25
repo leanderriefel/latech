@@ -41,7 +41,7 @@ pub fn ImportObjectView.encode(obj: ImportObjectView, destinations: [u32], mut o
 }
 
 pub struct PdfPageImage {
-    priv snapshot: u64
+    priv plan_id: u64
     priv request: PageRequest
     priv version: latech.core.pdf_version.PdfVersion
     priv geometry: PageGeometry
@@ -57,7 +57,8 @@ pub fn PdfPageImage.source_group_slot(image: PdfPageImage) -> Option<ImportSlot>
 pub fn PdfPageImage.objects(image: PdfPageImage) -> [ImportObjectView] { image.objects.view_of() }
 
 pub fn PdfInput.checkpoint_request(input: PdfInput, image: PdfPageImage) -> Option<PageRequest> {
-    if input.snapshot == image.snapshot && input.plans.contains(image.request) { .Some(image.request) } else { .None }
+    let saved = input.plans.get_view(image.request)?
+    if saved.plan_id == image.plan_id { .Some(image.request) } else { .None }
 }
 
 pub fn PdfInput.page(mut input: PdfInput, request: PageRequest, mut budget: Budget) -> PdfPageImage fails { InputError } {
@@ -125,7 +126,7 @@ priv fn Plan.dictionary(mut plan: Plan, d: latech.core.pdf_input.syntax.Dictiona
 }
 
 priv fn Plan.push(mut plan: Plan, source: Option<latech.core.pdf_input.syntax.SourceRef>, move body: latech.core.pdf_input.form.Template,
-    move stream: Option<Vec<u8>>, mut b: Budget) fails { Error } {
+    stream: Option<[u8]>, mut b: Budget) fails { Error } {
     let targets: Vec<ImportSlot> = []
     for mark in body.marks {
         if mark.reference is .Some(r) { targets.push(plan.slot(r, mut b)?) }
@@ -138,13 +139,14 @@ priv fn Plan.push(mut plan: Plan, source: Option<latech.core.pdf_input.syntax.So
     let key: Option<ImportObjectKey> = if source is .Some(r) {
         .Some(ImportObjectKey { snapshot: plan.snapshot, reference: r })
     } else { .None }
-    plan.frozen.push(ImportObjectView { slot, key, body, targets, stream })
+    // Keep streams borrowed until their exact output charge has been accepted.
+    let payload: Option<Vec<u8>> = if stream is .Some(bytes) { .Some(bytes.to_vec()) } else { .None }
+    plan.frozen.push(ImportObjectView { slot, key, body, targets, stream: payload })
 }
 
 priv fn Plan.source(mut plan: Plan, r: latech.core.pdf_input.syntax.SourceRef, mut objects: latech.core.pdf_input.xref.Objects, mut b: Budget) fails { Error } {
     let obj = objects.required(r, mut b)?
     let body = latech.core.pdf_input.form.Template.new()
-    let stream: Option<Vec<u8>> = .None
     if obj.stream is .Some(range) {
         let .Dict(d) = obj.value else { fail Error { message: "expected a PDF dictionary" } }
         let _ = objects.stream_filters(d, mut b)?
@@ -152,12 +154,12 @@ priv fn Plan.source(mut plan: Plan, r: latech.core.pdf_input.syntax.SourceRef, m
         for entry in d.entries {
             if !entry.key.view_of().eq("Length") { body.entry(entry.key, entry.value) }
         }
-        stream = .Some(objects.bytes(range).to_vec())
+        plan.push(.Some(r), move body, .Some(objects.bytes(range)), mut b)?
     } else {
         plan.visit(obj.value, mut b)?
         body.value(obj.value)
+        plan.push(.Some(r), move body, .None, mut b)?
     }
-    plan.push(.Some(r), move body, move stream, mut b)?
 }
 
 priv fn freeze(snapshot: u64, version: latech.core.pdf_version.PdfVersion, record: latech.core.pdf_input.page.PageRecord, request: PageRequest,
@@ -202,14 +204,13 @@ priv fn freeze(snapshot: u64, version: latech.core.pdf_version.PdfVersion, recor
     body.entry("Resources", resources)
     body.entry("Subtype", .Name(b"Form"))
     body.entry("Type", .Name(b"XObject"))
-    let stream = Option.Some(content.bytes)
-    plan.push(.None, move body, move stream, mut b)?
+    let stream = if content.source is .Some(range) { objects.bytes(range) } else { content.bytes.view_of() }
+    plan.push(.None, move body, .Some(stream), mut b)?
     if group is .Dict(d) {
         plan.dictionary(d, false, mut b)?
         let plain = latech.core.pdf_input.form.Template.new()
         plain.value(group)
-        let empty: Option<Vec<u8>> = .None
-        plan.push(.None, move plain, move empty, mut b)?
+        plan.push(.None, move plain, .None, mut b)?
     }
     let i: u64 = 0
     while i < plan.pending.len() {
@@ -217,7 +218,7 @@ priv fn freeze(snapshot: u64, version: latech.core.pdf_version.PdfVersion, recor
         plan.source(r, mut objects, mut b) catch { e => fail latech.core.pdf_input.xref.object_error(r, e.message) }
         i += 1
     }
-    PdfPageImage { snapshot, version, request, geometry, group: group_slot, objects: plan.frozen }
+    PdfPageImage { plan_id: std.sync.next_unique_id(), version, request, geometry, group: group_slot, objects: plan.frozen }
 }
 
 namespace latech.core.pdf_input.form
