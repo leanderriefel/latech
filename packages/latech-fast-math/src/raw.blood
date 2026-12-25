@@ -52,7 +52,7 @@ priv fn expanded_raw(mut p: Parser, close: str, text: bool, url: bool) -> str fa
                 literal.push(raw_control(t, text))
             }
         } else if space(t) {
-            spaces(mut p)
+            while space(peek(p)) && !p.tokens[p.at].assigned { p.at += 1 }
             literal.push(" ")
         } else { literal.push(t) }
         if close == "" { return literal }

@@ -5,11 +5,12 @@ natively and in WebAssembly. The ES module loads its sibling WASM file once
 during import. Both render functions are synchronous after import. The browser
 handles layout and drawing using its available math fonts.
 
-**Port status** — The Blood tests compare exact MathML for 144 benchmark
-expressions and cover errors, macro expansion, text, tables and trust decisions.
-The detailed subset below describes the compatibility target. The original
-feature suite still exposes differences in expansion boundaries, text groups,
-length and URL scanning, and some environments.
+The Blood tests compare exact MathML for 144 benchmark expressions and cover
+errors, macro expansion, text, tables and trust decisions. After building, run
+`npm test` in this package to run those tests and the original 2,228 feature
+assertions through the WebAssembly module. The wider differential corpus still
+exposes differences in tokenization, macro limits and error reporting. The
+subset below describes the compatibility target.
 
 ## Installation and packaging
 
@@ -1562,9 +1563,10 @@ inputs does not claim compatibility with unlisted KaTeX commands or packages.
 
 ## Compare two Fast Math builds
 
-Before editing the renderer, build the package and copy `dist/index.js` to
-a separate `.mjs` file. Rebuild after the change. From the package directory,
-run the comparison with the saved module.
+Before editing the renderer, build the package and save `dist/index.js` as
+`baseline.mjs` in a separate directory. Copy `dist/fast-math.wasm` alongside
+it. Rebuild after the change. From the package directory, run the comparison
+with the saved module.
 
 ```sh
 node bench/differential.mjs /path/to/baseline.mjs

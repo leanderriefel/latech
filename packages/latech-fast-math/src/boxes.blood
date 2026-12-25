@@ -33,7 +33,10 @@ priv fn text_box(mut p: Parser, name: str, depth: u64, face: str = "", text_mode
     let border = if name == "fcolorbox" { " style=\"border: 0.04em solid ${read_color(mut p)?}\"" } else { "" }
     let color = if name == "colorbox" || name == "fcolorbox" { read_color(mut p)? } else { "" }
     let shift = if name == "raisebox" {
+        skip(mut p)
+        let grouped = peek(p) == "{"
         let size = read_length(mut p, text_mode)?
+        if !grouped { size_argument(mut p, false, text_mode)? }
         "${decimal(size.value)}${size.unit}"
     } else { "" }
     let arg = text_argument(mut p, depth, face)?
@@ -59,35 +62,6 @@ priv fn braket(mut p: Parser, name: str, depth: u64, font: str, style: u64) -> s
     let body = flat(mut p, depth, font, style)?
     let pipe = lookup(ASCII, "|")
     let ordinary = "<mi mathvariant=\"normal\">∣</mi>"
-    let thin = lookup(SYMBOLS, ",")
-    if name == "set" || name == "Set" || name == "Braket" {
-        let set = name != "Braket"
-        let chunks = body.split(pipe)
-        let space = if set { "<mtext>  </mtext>" } else { thin.clone() }
-        let inner = ""
-        let i: u64 = 0
-        while i < chunks.len() {
-            if i > 0 {
-                if set && i > 1 { inner.push(ordinary) }
-                else if name == "set" { inner.push("<mo stretchy=\"false\">∣</mo>") }
-                else {
-                    let double = chunks[i] == "" && i+1 < chunks.len()
-                    let glyph = if double && set { "∥" } else { "|" }
-                    inner.push("$space<mo fence=\"true\" lspace=\"0.05em\" rspace=\"0.05em\">$glyph</mo>$space")
-                    if double { i += 1 }
-                }
-            }
-            inner.push(chunks[i])
-            i += 1
-        }
-        if name == "set" {
-            let a = lookup(SYMBOLS, "{")
-            let b = lookup(SYMBOLS, "}")
-            return "$a$thin$inner$thin$b"
-        }
-        if set { return fenced("{", "<mtext> </mtext>$inner<mtext> </mtext>", "}") }
-        return fenced("⟨", inner, "⟩")
-    }
     let value = body.replace(pipe, ordinary).replace(lookup(SYMBOLS, "|"), "<mi mathvariant=\"normal\">∥</mi>")
     if name == "Bra" { return fenced("⟨", value, "∣") }
     if name == "Ket" { return fenced("∣", value, "⟩") }

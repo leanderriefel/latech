@@ -41,6 +41,10 @@ priv fn balanced(mut stack: Vec<Token>, end: u64, close: str) -> Vec<Token> fail
         if t.text == "%" {
             while !stack.is_empty() && top(stack) != "\n" { stack.truncate(stack.len() - 1) }
             if !stack.is_empty() { stack.truncate(stack.len() - 1) }
+            if space(top(stack)) && !result.is_empty() && space(result[result.len()-1].text) {
+                let i = stack.len()-1
+                stack[i].assigned = true
+            }
             continue
         }
         if t.text == close && depth == 0 { break }
@@ -320,6 +324,7 @@ priv fn invoke(mut env: Expansion, mut stack: Vec<Token>, m: Macro, pos: u64) fa
         } else {
             let copy = t.clone()
             copy.substituted = user_defined
+            copy.expansion = env.calls
             replaced.push(move copy)
         }
         i += 1
@@ -334,12 +339,16 @@ priv fn replacement(env: Expansion, t: Token) -> Option<Macro> {
     if !t.text.starts_with("\\") { return .None }
     let n: view str = t.text[1..]
     if lookup(SYMBOLS, n) != "" || spacing(n) || n == "@hspace" || n == "@hspacer" ||
-       n == "hspace" || n == "Braket" || n == "Set" || n == "set" ||
+       n == "hspace" ||
        n == "arraystretch" || n == "dotsb" || n == "dotsm" || n == "dotsi" { return .None }
     let body = lookup(BUILTINS, n)
     if body.is_empty() { return .None }
     let (tokens, _) = lex(body, 0) ?? return .None
-    for token in mut tokens { token.pos = t.pos }
+    for token in mut tokens {
+        token.pos = t.pos
+        if token.text == "\\\u{e002}" { token.text = "\\:" }
+        if token.text == "\\\u{e003}" { token.text = "\\;" }
+    }
     let m = Macro { name: t.text.clone(), scope: 0, body: tokens }
     let i: u64 = 0
     while i + 1 < m.body.len() {
@@ -366,6 +375,8 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
     let groups: Vec<str> = []
     let openings: Vec<u64> = []
     let waiting_url = false
+    let waiting_html = false
+    let html_braces: u64 = 0
     let image = false
     let url_braces: u64 = 0
     let saved_shifts = std.mem.replace(mut env.shifted, 0)
@@ -373,11 +384,14 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
         let t = pop_token(mut stack, env.end)?
         let s = t.text.clone()
         if !space(s) {
+            if s == "{" && (waiting_html || html_braces > 0) { html_braces += 1 }
+            if s == "}" && html_braces > 0 { html_braces -= 1 }
             if s == "{" && (waiting_url || url_braces > 0) { url_braces += 1 }
             if s == "}" && url_braces > 0 { url_braces -= 1 }
         }
-        let literal_percent = ((waiting_url && !image) || url_braces > 0) && !t.substituted
+        let literal_percent = html_braces > 0 || (((waiting_url && !image) || url_braces > 0) && !t.substituted)
         if !space(s) {
+            waiting_html = s == "\\htmlClass" || s == "\\htmlId" || s == "\\htmlStyle" || s == "\\htmlData"
             image = s == "\\includegraphics"
             waiting_url = s == "\\url" || s == "\\href" || image
         }
@@ -394,6 +408,10 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
         }
         if replacement(env, t) is .Some(m) {
             invoke(mut env, mut stack, m, t.pos)?
+            continue
+        }
+        if s == "\\bra@set" || s == "\\bra@ket" {
+            expand_braket(mut env, mut stack, s == "\\bra@set", t.pos)?
             continue
         }
         if s == "\\verb" {
@@ -417,7 +435,7 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
             if output > MAX_SOURCE { fail ParseError { message: "Expanded expression exceeds 32768 UTF-16 code units", position: env.end } }
             continue
         }
-        if !eager && (is_definition(s) || s == "\\global" || s == "\\long") {
+        if !eager && html_braces == 0 && (is_definition(s) || s == "\\global" || s == "\\long") {
             mark_assigned(mut result, openings)
             let kind = s.clone()
             let global = false
@@ -448,6 +466,18 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
             select_argument(mut env, mut stack, s, t.pos)?
             continue
         }
+        if !result.is_empty() && (s == "\\expandafter" || s == "\\noexpand" || s == "\\show") {
+            let prev = result[result.len()-1]
+            if prev.text == "\\raisebox" { fail ParseError { message: "Invalid size: '$s'", position: t.pos } }
+            if prev.text == "\\hspace" && s == "\\show" {
+                fail ParseError { message: "Invalid size: '\\relax'", position: prev.pos }
+            }
+            if prev.text == "\\rule" {
+                trim_stack(mut stack)
+                if s == "\\show" { continue }
+                if top(stack) == "{" { fail ParseError { message: "Invalid size: \"{\"", position: stack[stack.len()-1].pos } }
+            }
+        }
         if s == "\\expandafter" {
             mark_assigned(mut result, openings)
             trim_stack(mut stack)
@@ -469,13 +499,25 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
         }
         if s == "\\noexpand" || s == "\\show" {
             mark_assigned(mut result, openings)
-            trim_stack(mut stack)
+            if s != "\\noexpand" || !t.substituted { trim_stack(mut stack) }
             if stack.is_empty() { continue }
             let next = pop_token(mut stack, env.end)?
             if s == "\\show" {
                 if next.text == "}" {
                     env.shifted += 1
-                    trim_stack(mut stack)
+                    if next.sentinel { trim_stack(mut stack) }
+                    if !openings.is_empty() {
+                        let open = openings[openings.len()-1]
+                        if open > 0 && open < result.len() && result[open-1].text == "\\hphantom" && !stack.is_empty() {
+                            result[open-1].text = "\\smash"
+                            result.insert(open+1, Token { text: "\\phantom", pos: t.pos }) ?? fail ParseError { message: "Incomplete macro or argument", position: env.end }
+                            result.insert(open+2, Token { text: "{", pos: t.pos }) ?? fail ParseError { message: "Incomplete macro or argument", position: env.end }
+                            result.push(move next)
+                        }
+                    }
+                } else if space(top(stack)) {
+                    let tail = stack.len()-1
+                    stack[tail].assigned = true
                 }
             } else if next.text == "}" {
                 stack.push(move next)
@@ -486,6 +528,8 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
             } else if !suppressible(next.text) && replacement(env, next).is_none() {
                 next.frozen = true
                 stack.push(move next)
+            } else if html_braces > 0 {
+                stack.push(Token { text: "\\relax", pos: next.pos, frozen: true })
             }
             continue
         }
@@ -512,7 +556,7 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
             openings.truncate(openings.len() - 1)
             if s == "\\endgroup" { continue }
         }
-        if !eager && s.starts_with("\\") { protect_arguments(mut env, mut stack, s)? }
+        if !eager && s.starts_with("\\") && html_braces == 0 { protect_arguments(mut env, mut stack, s, t.pos)? }
         for cp in s.chars() { output += if cp > 65535 { 2 } else { 1 } }
         if output > MAX_SOURCE {
             fail ParseError { message: "Expanded expression exceeds 32768 UTF-16 code units", position: t.pos }
@@ -530,7 +574,7 @@ priv fn expand(move tokens: Vec<Token>, end: u64) -> Vec<Token> fails { ParseErr
     for t in tokens {
         if t.text.starts_with("\\") && (is_definition(t.text) || conditional(t.text) || t.text == "\\begingroup" ||
             t.text == "\\global" || t.text == "\\long" || t.text == "\\noexpand" || t.text == "\\show" ||
-            t.text == "\\expandafter" || lookup(BUILTINS, t.text[1..]) != "") {
+            t.text == "\\expandafter" || t.text == "\\bra@set" || t.text == "\\bra@ket" || lookup(BUILTINS, t.text[1..]) != "") {
             return expand_tokens(mut env, move tokens, false)?
         }
     }
@@ -575,11 +619,11 @@ priv fn protected_arity(control: str) -> u64 {
     match control {
         "\\frac" | "\\dfrac" | "\\tfrac" | "\\cfrac" | "\\binom" | "\\dbinom" | "\\tbinom" |
         "\\textcolor" | "\\colorbox" | "\\overset" | "\\underset" | "\\stackrel" |
-        "\\@binrel" | "\\html@mathml" | "\\href" => 2
+        "\\@binrel" | "\\html@mathml" | "\\href" | "\\htmlClass" | "\\htmlId" | "\\htmlStyle" | "\\htmlData" => 2
         "\\fcolorbox" => 3
         "\\color" | "\\boxed" | "\\operatorname" | "\\operatorname@" | "\\substack" | "\\phantom" |
         "\\vphantom" | "\\hphantom" | "\\underline" | "\\pmb" | "\\vcenter" | "\\mathllap" |
-        "\\mathrlap" | "\\mathclap" | "\\mathreflectbox" | "\\url" => 1
+        "\\mathrlap" | "\\mathclap" | "\\mathreflectbox" | "\\url" | "\\includegraphics" => 1
         _ => {
             let name: view str = control[1..]
             if is_text(name) || is_text_box(name) && name != "raisebox" || lookup(FONTS, name) != "" ||
@@ -591,7 +635,7 @@ priv fn protected_arity(control: str) -> u64 {
 
 // A fixed-arity control consumes one token for an unbraced argument.
 // Bracket macro tokens before expansion so the replacement stays one argument.
-priv fn protect_arguments(mut env: Expansion, mut stack: Vec<Token>, control: str) fails { ParseError } {
+priv fn protect_arguments(mut env: Expansion, mut stack: Vec<Token>, control: str, origin: u64) fails { ParseError } {
     let count = protected_arity(control)
     let i = stack.len()
     for arg in 0..count {
@@ -609,6 +653,7 @@ priv fn protect_arguments(mut env: Expansion, mut stack: Vec<Token>, control: st
                 else if stack[i].text == "}" { depth -= 1 }
                 if depth > MAX_DEPTH { return }
             }
+            if control == "\\hphantom" && depth == 0 { stack[i].pos = origin }
             continue
         }
         let pos = stack[i].pos
@@ -616,9 +661,77 @@ priv fn protect_arguments(mut env: Expansion, mut stack: Vec<Token>, control: st
         if boundary && (control == "\\boxed" || control == "\\substack") {
             fail ParseError { message: "Unexpected argument boundary control after $control", position: pos }
         }
+        if t == "\\show" && arg + 1 < count {
+            fail ParseError { message: "Incomplete macro or argument", position: env.end }
+        }
+        if t == "\\show" && i > 0 && stack[0].text == "}" && control != "\\text" {
+            let braces: u64 = 0
+            let j = i
+            while j > 0 {
+                j -= 1
+                if stack[j].text == "{" { braces += 1 }
+                if stack[j].text == "}" {
+                    if braces == 0 { fail ParseError { message: "Expected 'EOF', got '}'", position: stack[j].pos } }
+                    braces -= 1
+                }
+            }
+        }
         if boundary || macro_id(env, t).is_some() || t == "\\nonumber" || t == "\\notag" {
-            stack.insert(i, Token { text: "}", pos }) ?? return
+            if control == "\\url" && !boundary {
+                while i > 0 && space(stack[i-1].text) {
+                    i -= 1
+                    let _ = stack.remove(i) ?? return
+                }
+            }
+            stack.insert(i, Token { text: "}", pos, sentinel: true }) ?? return
             stack.insert(i+2, Token { text: "{", pos, sentinel: arg + 1 == count, assigned: boundary || t == "\\nonumber" || t == "\\notag" }) ?? return
+            if boundary { break }
         }
     }
+}
+
+// The left and right delimiters participate in the surrounding math list.
+// Expand before parsing so infix fractions and declarations see both ends.
+priv fn expand_braket(mut env: Expansion, mut stack: Vec<Token>, one: bool, pos: u64) fails { ParseError } {
+    env.calls += 1
+    if env.calls > 4096 { fail ParseError { message: "Macro expansion exceeds 4096 calls", position: pos } }
+    let out = parameter(mut stack, env.end)?
+    let middle = parameter(mut stack, env.end)?
+    let double = parameter(mut stack, env.end)?
+    let right = parameter(mut stack, env.end)?
+    let body = parameter(mut stack, env.end)?
+    if one && !right.is_empty() && (right[0].text == "\\:" || right[0].text == "\\,") && body.len() == 1 {
+        let s = body[0].text
+        if s == "^" || s == "_" || s == "\\sqrt" || s == "\\mathop" || s == "\\mathchoice" ||
+            s == "\\verb" || s == "\\notag" || s == "\\nonumber" || s.starts_with("\\math") ||
+            (s.starts_with("\\") && s != "\\substack" && protected_arity(s) > 0) {
+            fail ParseError { message: "Expected a math argument", position: body[0].pos }
+        }
+    }
+    let used = false
+    let i: u64 = 0
+    while i < body.len() {
+        let t = body[i]
+        let bar = t.text == "|"
+        let pair = t.text == "\\|"
+        if (bar || pair) && !used && (!pair || !double.is_empty()) {
+            let adjacent = bar && !double.is_empty() && i+1 < body.len() && body[i+1].text == "|"
+            if adjacent { i += 1 }
+            if adjacent || pair {
+                charge(mut env, double.len(), t.pos)?
+                out.append_move(double.clone())
+            } else {
+                charge(mut env, middle.len(), t.pos)?
+                out.append_move(middle.clone())
+            }
+            used = one
+        } else if bar || pair {
+            out.push(Token { text: if pair { "\\Vert" } else { "\\vert" }, pos: t.pos })
+        } else { out.push(t.clone()) }
+        i += 1
+    }
+    charge(mut env, body.len()+right.len(), pos)?
+    out.append_move(move right)
+    out.reverse()
+    stack.append_move(move out)
 }

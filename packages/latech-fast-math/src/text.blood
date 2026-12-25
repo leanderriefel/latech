@@ -71,19 +71,16 @@ priv fn text_argument(mut p: Parser, depth: u64, face: str, rest: bool = false, 
         }
         if space(s) || s == "~" {
             if s != "~" {
-                while space(peek(p)) { p.at += 1 }
+                while space(peek(p)) && !p.tokens[p.at].assigned { p.at += 1 }
             }
             run.push("&#160;")
         } else if s == "{" {
             p.at -= 1
+            flush_text(mut parts, mut run, face)
             let inner = text_argument(mut p, depth + 1, face)?
             if inner == "<mtext></mtext>" || inner == EMPTY_ROW {
-                flush_text(mut parts, mut run, face)
                 parts.push(EMPTY_ROW.clone())
-            } else if face == "" && inner.starts_with("<mtext>") && inner.ends_with("</mtext>") && !inner.contains("><mtext>") {
-                run.push(inner[7..inner.len() - 8])
             } else {
-                flush_text(mut parts, mut run, face)
                 parts.push(move inner)
             }
         } else if s == "$$" || s == "\\(" {
@@ -98,7 +95,7 @@ priv fn text_argument(mut p: Parser, depth: u64, face: str, rest: bool = false, 
             parts.push("<mstyle scriptlevel=\"0\" displaystyle=\"false\">$body</mstyle>")
         } else if s.starts_with("\\") {
             let name = s[1..].clone()
-            if name != "" && letter(name.byte(0)) {
+            if name != "" && letter(name.byte(0)) && !p.tokens[p.at-1].substituted {
                 while space(peek(p)) { p.at += 1 }
             }
             let glyph = lookup(TEXT_CONTROLS, name)
@@ -256,10 +253,10 @@ priv fn text_character(s: str, pos: u64) -> str fails { ParseError } {
     if point == 127 || point == 0x2028 || point == 0x2029 || combining(s) || (point >= 0xe000 && point <= 0xf8ff) {
         fail ParseError { message: "Unexpected character ${std.json.encode(s)}", position: pos }
     }
-    if "∫∬∭∮∯∰∏∐∑⋀⋁⋂⋃⨀⨁⨂⨄⨆".contains(s) {
+    if UNICODE_OPERATORS.contains(s) {
         fail ParseError { message: "Can't use function '$s' in text mode", position: pos }
     }
-    if "ℬℰℱℋℐℒℳℛℭℌℨ≠∉≘≙≚≛≝≞≟⟂‼∌⌜⌝⌞⌟∷∹≔≕⩴⟦⟧⦃⦄↤⦵".contains(s) {
+    if UNICODE_ALIASES.contains(s) {
         fail ParseError { message: "Unsupported text character ${std.json.encode(s)}", position: pos }
     }
     match s {

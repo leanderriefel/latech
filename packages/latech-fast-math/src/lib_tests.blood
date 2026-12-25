@@ -139,3 +139,37 @@ test "macro work accounts for discarded arguments" {
     source.push("x")
     assert_error("$source$suffix", "Macro work limit exceeded", 2917)
 }
+
+test "scanned arguments keep their lookahead and expansion boundaries" {
+    let box = "<mpadded voffset=\"1pt\"><mstyle scriptlevel=\"0\" displaystyle=\"false\">"
+    assert_body(r"\raisebox1pta{x}", "$box<mtext>ax</mtext></mstyle></mpadded>")?
+    assert_body(r"\def\a{1ptx}\raisebox\a\a{x}", "$box<mtext>x1ptx</mtext></mstyle></mpadded><mrow><mi>x</mi></mrow>")?
+    assert_error(r"\raisebox1pt{x}", "Expected }", 13)
+    assert_error(r"\rule1pt\,1pt", "Invalid size: '\\mskip'", 8)
+    assert_error(r"\def\a{1ptx}\genfrac{(}{)}\a\b{0}{a}{b}", r"Unsupported text command \b", 28)
+}
+
+test "expanded arguments preserve control boundaries and literal HTML attributes" {
+    assert_body(r"\def\a#1{#1\noexpand}\text{a \a x b} y", "<mtext>a&#160;x&#160;b</mtext><mi>y</mi>")?
+    assert_body(r"\def\a#1{\show #1}\text{a \a x b} y", "<mtext>a&#160;&#160;b</mtext><mi>y</mi>")?
+    assert_body(r"\text{a{-}{-}b}", "<mtext>a--b</mtext>")?
+    assert_error(r"\hat\show x}", "Expected 'EOF', got '}'", 11)
+    let request = try render_checked(r"\def\a{x}\htmlClass{\def\b{y}\a}{z}", Options {}, true, [])
+    assert request is .Err(e) && e.position == std.u64.MAX &&
+        e.message == r#"{"command":"\\htmlClass","class":"\\def\\b{y}x"}"#
+}
+
+test "explicit styles change mu spacing and scripts inherit the parent scale" {
+    assert_body(r"\tiny\:", "<mstyle mathsize=\"0.5em\"><mspace width=\"0.3271em\"></mspace></mstyle>")?
+    assert_body(r"x^{\:}", "<msup><mi>x</mi><mrow><mtext> </mtext></mrow></msup>")?
+    assert_body(r"\frac{\kern.1667em}{2}", "<mfrac><mrow><mtext> </mtext></mrow><mrow><mn>2</mn></mrow></mfrac>")?
+    assert_body("\\mathchoice{a}%c\n{b}{c}{d}", "<mi>b</mi>")?
+}
+
+test "wide math ranges, marked aliases and set delimiters" {
+    assert_body("𝓐", "<mtext>𝓐</mtext>")?
+    assert_body("∑́", "<mover accent=\"true\"><mtext>∑</mtext><mo>ˊ</mo></mover>")?
+    let body = render_to_string(r"\Set{a\over b}")?
+    assert body.contains("<mfrac><mrow><mtext> </mtext><mi>a</mi></mrow><mrow><mi>b</mi><mtext> </mtext></mrow></mfrac>")
+    assert_error(r"\Set\sqrt{x}", "Expected a math argument", 4)
+}

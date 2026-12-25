@@ -38,6 +38,7 @@ priv struct Token {
     assigned: bool = false
     substituted: bool = false
     sentinel: bool = false
+    expansion: u64 = 0
 }
 
 priv struct Parser {
@@ -51,6 +52,7 @@ priv struct Parser {
     notag: bool = false
     callback: bool = false
     expanded: bool = false
+    spacing_style: u64 = 4
     protected: u64 = 0
     decisions: Vec<u8> = []
     decision: u64 = 0
@@ -151,6 +153,10 @@ priv fn style_attr(style: u64) -> str {
 
 priv fn script_style(style: u64) -> u64 { if style < 2 { 2 } else { 3 } }
 
+priv fn spacing_style(p: Parser, style: u64) -> u64 {
+    if p.spacing_style < 4 { p.spacing_style } else { style }
+}
+
 priv fn delimit(mut p: Parser) -> str fails { ParseError } {
     skip(mut p)
     let name = peek(p).to_owned()
@@ -222,21 +228,36 @@ priv fn operator(name: str) -> Option<Atom> {
     }
 }
 
-priv fn symbol(s: str, font: str, pos: u64) -> Atom fails { ParseError } {
+priv fn wide_math(cp: u32) -> bool {
+    (cp >= 0x1d400 && cp <= 0x1d4b5) || (cp >= 0x1d504 && cp <= 0x1d551) ||
+        cp == 0x1d55c || (cp >= 0x1d56c && cp <= 0x1d63b) ||
+        (cp >= 0x1d670 && cp <= 0x1d6a3) || (cp >= 0x1d7ce && cp <= 0x1d7d7) ||
+        (cp >= 0x1d7e2 && cp <= 0x1d7ff)
+}
+
+priv const UNICODE_OPERATORS: str = "∫∬∭∮∯∰∏∐∑⋀⋁⋂⋃⨀⨁⨂⨄⨆"
+priv const UNICODE_ALIASES: str = "ℬℰℱℋℐℒℳℛℭℌℨ≠∉≘≙≚≛≝≞≟⟂‼∌⌜⌝⌞⌟∷∹≔≕⩴⟦⟧⦃⦄↤⦵"
+
+priv fn symbol(s: str, font: str, pos: u64, marked: bool = false) -> Atom fails { ParseError } {
     if s == "}" { fail ParseError { message: "Unexpected }", position: pos } }
     if s.len() == 1 {
         if font == "normal" && letter(s.byte(0)) { return plain("<mi mathvariant=\"normal\">$s</mi>") }
         let xml = lookup(ASCII, s)
         if xml != "" { return plain(variant(xml, font)) }
     } else {
-        let xml = lookup(UNICODE, s)
-        if xml != "" { return plain(variant(xml, font)) }
-        if "∏∐∑⋀⋁⋂⋃⨀⨁⨂⨄⨆".contains(s) { return big(s, .Movable) }
-        if "∫∬∭∮∯∰".contains(s) { return big(s, .Side) }
+        if !marked || !(UNICODE_ALIASES.contains(s) || UNICODE_OPERATORS.contains(s)) {
+            let xml = lookup(UNICODE, s)
+            if xml != "" { return plain(variant(xml, font)) }
+            if "∏∐∑⋀⋁⋂⋃⨀⨁⨂⨄⨆".contains(s) { return big(s, .Movable) }
+            if "∫∬∭∮∯∰".contains(s) { return big(s, .Side) }
+        }
         let cp = std.text.scalar_at(s, 0)
-        if cp >= 0x1d400 && cp <= 0x1d7ff { return plain(variant("<mi>$s</mi>", font)) }
+        if wide_math(cp) { return plain(variant("<mi>$s</mi>", font)) }
         if cp >= 128 && cp != 0x2028 && cp != 0x2029 && (cp < 0xe000 || cp > 0xf8ff) && (cp < 0x300 || cp > 0x36f) {
-            if font == "boldsymbol" { return plain("<mi mathvariant=\"bold\">$s</mi>") }
+            if font == "boldsymbol" {
+                if marked { return plain("<mtext mathvariant=\"bold\">$s</mtext>") }
+                return plain("<mi mathvariant=\"bold\">$s</mi>")
+            }
             if font != "" && font != "normal" { return plain("<mtext mathvariant=\"$font\">$s</mtext>") }
             return plain("<mtext>$s</mtext>")
         }

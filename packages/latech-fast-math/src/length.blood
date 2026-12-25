@@ -113,7 +113,15 @@ priv fn rule(mut p: Parser, style: u64) -> str fails { ParseError } {
     let grouped = peek(p) == "{"
     let width = em(in_em(read_length(mut p)?, style))
     if !grouped && peek(p) == "{" { fail error(p, "Invalid size: '{'") }
-    let height = em(in_em(read_length(mut p)?, style))
+    let height = if !grouped && eat(mut p, "\\>") {
+        em(in_em(Length { value: 4.0, unit: "mu" }, style))
+    } else {
+        if !grouped && peek(p).starts_with("\\") {
+            let control = size_command(peek(p).to_owned(), false)
+            fail error(p, "Invalid size: '$control'")
+        }
+        em(in_em(read_length(mut p)?, style))
+    }
     let depth = if offset < 0.0 { " depth=\"${em(-offset)}\"" } else { "" }
     let shift = em(offset)
     "<mpadded height=\"$shift\"$depth voffset=\"$shift\"><mspace mathbackground=\"black\" width=\"$width\" height=\"$height\"></mspace></mpadded>"
@@ -138,11 +146,12 @@ priv fn genfrac(mut p: Parser, depth: u64, font: str, style: u64) -> str fails {
         let _ = raw_argument(mut p)?
         fail error(p, "Expected }")
     }
-    let combined = !grouped && !eat(mut p, "\\relax")
+    if !grouped { size_argument(mut p, true, false)? }
     let forced = genfrac_style(mut p, depth)?
-    if combined && peek(p) == "{" { let _ = raw_argument(mut p)? }
     let small = std.num.min(if forced < 4 { forced } else { style } + 1, 3)
+    if !grouped { group_replacement(mut p)? }
     let a = argument(mut p, depth, font, small, true)?
+    if !grouped { group_replacement(mut p)? }
     let b = argument(mut p, depth, font, small, true)?
     if blank { return fraction(a, b, (left, right), forced, false) }
     let width = in_em(thickness, forced)
@@ -225,4 +234,70 @@ priv fn math_space(name: str, style: u64) -> str {
         _ => 3.0
     }
     space_markup(in_em(Length { value: mu, unit: "mu" }, style))
+}
+
+priv fn size_command(control: str, text: bool) -> str {
+    let expanded = raw_control(control, text)
+    let i: u64 = 1
+    while i < expanded.len() && letter(expanded.byte(i)) { i += 1 }
+    if i == 1 { return control.clone() }
+    expanded[..i].clone()
+}
+
+// An unbraced dimension scanner reads one token beyond the unit. The next
+// text argument starts with this token and consumes one more raw argument.
+priv fn size_argument(mut p: Parser, style: bool, text: bool) fails { ParseError } {
+    let i = p.at
+    let token = peek(p).to_owned()
+    if token == "\\>" { return }
+    if token.starts_with("\\") && token != size_command(token, text) {
+        fail error(p, "Expected a length with a unit")
+    }
+    let missing = if style { "Expected a text group" }
+        else { "Unexpected end of input in a macro argument, expected '}'" }
+    if token == "" { fail error(p, move missing) }
+    if token == "}" || token == "\\endgroup" || token == "\\end" || token == "\\right" || token == "&" {
+        fail error(p, "Expected 'EOF', got '$token'")
+    }
+    p.at += 1
+    skip(mut p)
+    if peek(p) == "" { fail error(p, move missing) }
+    if peek(p) == "}" { fail error(p, if style { "Expected a text group" } else { "Extra }" }) }
+    if token == "{" { fail error(p, "Expected }") }
+    let j = p.at
+    let first = p.tokens[i].clone()
+    if first.text == "\\ " { first.text = " " }
+    if peek(p) == "{" {
+        p.tokens[j] = first
+        p.tokens[j-1] = Token { text: "{", pos: p.tokens[i].pos }
+        p.at = j-1
+    } else {
+        let last = if first.expansion != 0 && first.expansion != p.tokens[j].expansion {
+            replacement_end(p)
+        } else { j+1 }
+        p.at = j-1
+        p.tokens[p.at] = first
+        group_range(mut p, last)?
+    }
+}
+
+priv fn replacement_end(p: Parser) -> u64 {
+    let id = p.tokens[p.at].expansion
+    let end = p.at+1
+    if id != 0 {
+        while end < p.tokens.len() && p.tokens[end].expansion == id { end += 1 }
+    }
+    end
+}
+
+priv fn group_replacement(mut p: Parser) fails { ParseError } {
+    if p.at == p.tokens.len() || p.tokens[p.at].expansion == 0 { return }
+    let end = replacement_end(p)
+    if end > p.at+1 { group_range(mut p, end)? }
+}
+
+priv fn group_range(mut p: Parser, end: u64) fails { ParseError } {
+    let pos = position(p)
+    p.tokens.insert(end, Token { text: "}", pos: p.tokens[end-1].pos }) ?? fail error(p, "Expected }")
+    p.tokens.insert(p.at, Token { text: "{", pos }) ?? fail error(p, "Expected {")
 }

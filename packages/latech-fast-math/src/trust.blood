@@ -28,6 +28,7 @@ priv fn normalize_raw(value: str, url: bool) -> str {
     let escaped = false
     for cp in value.chars() {
         if cp == ' ' || cp == '\n' || cp == '\r' || cp == '\t' {
+            if space_pending && url { out.push(" ") }
             if !(control && !url) { space_pending = true }
             continue
         }

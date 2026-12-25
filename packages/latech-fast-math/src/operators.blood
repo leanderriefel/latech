@@ -57,7 +57,7 @@ priv fn math_class(name: str, xml: str) -> str {
     }
     let tag = if name == "mathord" { "mi" } else { "mo" }
     let body = unwrap(xml)
-    if is_character(body) && !body.contains("bold-italic") {
+    if is_character(body) && !body.contains("bold-italic") && !body.contains("̸") {
         let end = body.find(">") ?? 3
         let attrs = body[3..end].clone()
         let text = body[end+1..body.len()-5].clone()
@@ -70,6 +70,10 @@ priv fn math_class(name: str, xml: str) -> str {
 priv fn bold(body: str) -> str {
     let content = unwrap(body)
     if is_character(content) {
+        if content.starts_with("<mo") && (content == "<mo>⋅</mo>" || content.contains("┌") ||
+           content.contains("┐") || content.contains("└") || content.contains("┘")) {
+            return "<mi${content[3..content.len()-5]}</mi>"
+        }
         if content.starts_with("<mn") {
             let start = (content.find(">") ?? 0) + 1
             if content.len() == start + 6 { return "<mi${content[3..content.len()-5]}</mi>" }
@@ -157,6 +161,7 @@ priv fn codepoint(mut p: Parser, internal: bool, font: str, text_mode: bool = fa
 priv fn dots(mut p: Parser, name: str) -> str {
     skip(mut p)
     let next = peek(p).to_owned()
+    if next == "." { p.tokens[p.at].substituted = true }
     let centered = name == "cdots" || name == "dotsb" || name == "dotsm" || name == "dotsi" ||
         (name == "dots" && (next == "+" || next == "-" || next == "=" || next == "*" ||
         next == "\\times" || next == "\\cdot" || next == "\\sum" || next == "\\int" || next == "\\prod"))

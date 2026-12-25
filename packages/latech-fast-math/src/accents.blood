@@ -36,7 +36,7 @@ priv fn accented(mut p: Parser, s: str, pos: u64, font: str, text: bool) -> str 
     } else if key == "ı" || key == "ȷ" {
         variant("<mi mathvariant=\"normal\">$key</mi>", font)
     } else {
-        let atom = symbol(key, font, pos)?
+        let atom = symbol(key, font, pos, true)?
         atom.xml
     }
     let opens = ""

@@ -69,8 +69,9 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
     if name == "plim" || name == "varlimsup" || name == "varliminf" || name == "varinjlim" || name == "varprojlim" {
         return limit_op(name)
     }
-    if spacing(name) || (style > 1 && name == ",") {
-        return plain(math_space(name, style))
+    let scale = spacing_style(p, style)
+    if spacing(name) || (scale > 1 && name == ",") {
+        return plain(math_space(name, scale))
     }
     let xml = lookup(SYMBOLS, name)
     if xml != "" { return plain(variant(xml, font)) }
@@ -82,7 +83,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
     if is_text(name) { return plain(text_argument(mut p, next, text_face(name, ""))?) }
     if is_text_box(name) { return plain(text_box(mut p, name, next)?) }
     match name {
-        "bra" | "ket" | "braket" | "Bra" | "Ket" | "Braket" | "Set" | "set" => {
+        "bra" | "ket" | "braket" | "Bra" | "Ket" => {
             return plain(braket(mut p, name, next, font, style)?)
         }
         "phantom" | "vphantom" | "hphantom" | "smash" => return plain(phantom(mut p, name, next, font, style)?)
@@ -106,7 +107,11 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
             p.notag = true
             return plain("")
         }
-        "kern" | "mkern" | "mskip" | "hskip" => return plain(space_markup(in_em(read_length(mut p)?, style)))
+        "kern" | "mkern" | "mskip" | "hskip" => {
+            let length = read_length(mut p)?
+            if peek(p) == "\\ " { p.tokens[p.at].substituted = true }
+            return plain(space_markup(in_em(length, scale)))
+        }
         "hspace" | "@hspace" | "@hspacer" => {
             skip(mut p)
             let starred = name == "@hspacer" || (name == "hspace" && eat(mut p, "*"))
@@ -131,16 +136,18 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
             p.tokens[i].text = "\\relax"
             let w = read_length(mut p)?
             if p.at == i { p.at += 1 }
-            return plain("$prefix${space_markup(in_em(w, style))}")
+            return plain("$prefix${space_markup(in_em(w, scale))}")
         }
-        "rule" => return plain(rule(mut p, style)?)
+        "rule" => return plain(rule(mut p, scale)?)
         "genfrac" => return plain(genfrac(mut p, next, font, style)?)
         "frac" | "tfrac" | "dfrac" | "cfrac" | "binom" | "dbinom" | "tbinom" => {
             let binom = name.ends_with("binom")
             let forced: u64 = if name.starts_with("d") || name == "cfrac" { 0 } else if name.starts_with("t") { 1 } else { 4 }
             let small = std.num.min(if forced < 4 { forced } else { style } + 1, 3)
+            let saved = std.mem.replace(mut p.spacing_style, scale)
             let a = argument(mut p, next, font, small, true)?
             let b = argument(mut p, next, font, small, true)?
+            p.spacing_style = saved
             return plain(fraction(a, b, if binom { ("(", ")") } else { ("", "") }, forced, binom))
         }
         "sqrt" => {
@@ -228,13 +235,21 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
             let choice = ""
             skip(mut p)
             for i in 0..4 {
-                if peek(p) == "\\relax" { fail error(p, "Got group of unknown type: 'internal'") }
+                while eat(mut p, "%") {
+                    while p.at < p.tokens.len() && !eat(mut p, "\n") { p.at += 1 }
+                }
+                if peek(p) == "\\relax" {
+                    if i == style { fail error(p, "Got group of unknown type: 'internal'") }
+                    p.at += 1
+                    spaces(mut p)
+                    continue
+                }
                 if peek(p) == "" || space(peek(p)) || peek(p) == "\\sqrt" { fail error(p, "Expected a group for \\mathchoice") }
                 let value = if eat(mut p, "{") { list(mut p, "}", next, font, i, false)? }
                     else { argument(mut p, next, font, i)? }
                 if i == style { choice = value }
             }
-            if script_token(peek(p)) && !single_element(choice) { choice = row(choice) }
+            if choice == "" || (script_token(peek(p)) && !single_element(choice)) { choice = row(choice) }
             return plain(move choice)
         }
         _ => ()
