@@ -54,3 +54,816 @@ pub fn copy_runs(runs: [latech.core.source.SourceRun], range: latech.core.source
     }
     result
 }
+
+priv struct Environment {
+    name: str
+    origin: latech.core.source.Origin
+    config: Config
+    depth: u64
+    count: u64 = 0
+    custom: bool = false
+    closing: bool = false
+}
+
+priv struct Parser<P> {
+    engine: latech.core.tex.TexEngine<P>
+    font: view latech.core.font.Font
+    source_len: u64
+    size_pt: f64 = 10.0
+    page_width: f32 = 612.0
+    page_height: f32 = 792.0
+    last_size: Option<i64> = .None
+    box_paint_nodes: u64 = 0
+    lookahead: Option<latech.core.tex.TexToken> = .None
+    content: latech.core.content.Content = latech.core.content.Content.new()
+    pending: Option<latech.core.source.Origin> = .None
+    style: latech.core.content.Style = latech.core.content.Style {}
+    styles: Vec<(u64, latech.core.content.Style)> = []
+    config: Config = Config {}
+    configs: Vec<(u64, Config)> = []
+    indent_override: Option<f32> = .None
+    blocks: Vec<Block> = []
+    environments: Vec<Environment> = []
+    title: Option<latech.core.content.Content> = .None
+    author: Option<latech.core.content.Content> = .None
+    date: Option<latech.core.content.Content> = .None
+    sections: [u64; 3] = [0, 0, 0]
+    equation: u64 = 0
+    current_label: str = ""
+    labels: Map<str, str> = []
+}
+
+priv fn Parser.error<P>(p: Parser<P>, origin: latech.core.source.Origin, message: str) -> latech.core.source.CompileError {
+    p.engine.source_map.error(origin, message)
+}
+
+priv fn Parser.eof<P>(p: Parser<P>, message: str) -> latech.core.source.CompileError {
+    let end = if p.engine.source_map.main_source() is .Some(file) { file.span.end } else { p.source_len }
+    p.error(latech.core.source.Origin { span: latech.core.source.Span { start: end, end } }, message)
+}
+
+priv fn Parser.restore_scopes<P>(mut p: Parser<P>) {
+    let depth = p.engine.group_depth()
+    while !p.styles.is_empty() && p.styles[p.styles.len() - 1].0 > depth {
+        let saved = p.styles.pop() ?? break
+        p.style = saved.1
+    }
+    while !p.configs.is_empty() && p.configs[p.configs.len() - 1].0 > depth {
+        let saved = p.configs.pop() ?? break
+        p.config = saved.1
+    }
+    while !p.environments.is_empty() {
+        let i = p.environments.len() - 1
+        if !p.environments[i].closing || p.environments[i].depth <= depth { break }
+        let env = p.environments.pop() ?? break
+        p.config = env.config
+    }
+}
+
+priv fn Parser.next<P: latech.core.project.InputProvider>(mut p: Parser<P>, explicit: bool) -> Option<latech.core.tex.TexToken> fails { latech.core.source.CompileError } {
+    let size = (p.size_pt * p.style.scale.to_f64() * 65536.0).round().to_i64()
+    if p.last_size != .Some(size) {
+        let ex: Option<i64> = if p.font.x_height() is .Some(height) {
+            .Some((size.to_f64() * height.to_f64() / p.font.units_per_em().to_f64()).round().to_i64())
+        } else { .None }
+        p.engine.select_measurement_font(size, ex)?
+        p.last_size = .Some(size)
+    }
+    let token = if p.lookahead.is_some() {
+        std.mem.replace(mut p.lookahead, .None)
+    } else { p.engine.next_with_explicit_groups(explicit)? }
+    p.restore_scopes()
+    token
+}
+
+priv fn Parser.significant<P: latech.core.project.InputProvider>(mut p: Parser<P>) -> latech.core.tex.TexToken fails { latech.core.source.CompileError } {
+    while p.next(false)? is .Some(t) { if t.kind != .Space { return t } }
+    fail p.eof("unexpected end of document")
+}
+
+/// Arguments are collected after expansion. Explicit TeX groups survive only inside math.
+priv fn Parser.collect<P: latech.core.project.InputProvider>(mut p: Parser<P>, origin: latech.core.source.Origin, optional: bool, math: bool) -> Vec<latech.core.tex.TexToken> fails { latech.core.source.CompileError } {
+    let depth: u64 = 0
+    let tokens: Vec<latech.core.tex.TexToken> = []
+    let capture = latech.core.tex.NativeMathCapture.inline()
+    while p.next(math && capture.keeps_explicit_groups())? is .Some(t) {
+        if math { capture.validate(p.engine, t)? }
+        match t.kind {
+            .Character(_, .BeginGroup) => depth += 1
+            .Character(_, .EndGroup) if depth == 0 => {
+                if optional { fail p.error(origin, "unclosed optional argument") }
+                return tokens
+            }
+            .Character(_, .EndGroup) => depth -= 1
+            .Character(']', .Other) if optional && depth == 0 => return tokens
+            _ => {}
+        }
+        tokens.push(t)
+    }
+    fail p.error(origin, if optional { "unclosed optional argument" } else { "unclosed argument" })
+}
+
+priv fn Parser.arguments<P: latech.core.project.InputProvider>(mut p: Parser<P>, math: bool) -> Vec<latech.core.tex.TexToken> fails { latech.core.source.CompileError } {
+    let open = p.significant()?
+    if !(open.kind is .Character(_, .BeginGroup)) { fail p.error(open.origin, "expected a braced argument") }
+    p.collect(open.origin, false, math)?
+}
+
+priv fn Parser.argument<P: latech.core.project.InputProvider>(mut p: Parser<P>) -> str fails { latech.core.source.CompileError } {
+    let tokens = p.arguments(false)?
+    let name = ""
+    for t in tokens {
+        match t.kind {
+            .Character(c, .Letter | .Other) => name.push_scalar(c)
+            .Space => name.push(" ")
+            _ => fail p.error(t.origin, "argument must expand to a literal name")
+        }
+    }
+    name.trim()
+}
+
+priv fn Parser.argument_content<P: latech.core.project.InputProvider>(mut p: Parser<P>) -> latech.core.content.Content fails { latech.core.source.CompileError } {
+    let tokens = p.arguments(true)?
+    latech.core.content.decode(tokens, p.font, p.engine.source_map, p.style)?
+}
+
+priv fn Parser.optional<P: latech.core.project.InputProvider>(mut p: Parser<P>, math: bool) -> Option<Vec<latech.core.tex.TexToken>> fails { latech.core.source.CompileError } {
+    let open = p.significant()?
+    if open.kind != .Character('[', .Other) {
+        p.lookahead = .Some(open)
+        return .None
+    }
+    .Some(p.collect(open.origin, true, math)?)
+}
+
+priv fn Parser.flush_space<P>(mut p: Parser<P>) fails { latech.core.source.CompileError } {
+    if p.pending is .Some(space) && !p.content.text.is_empty() {
+        p.content.character(' ', space, p.style, p.font, p.engine.source_map)?
+    }
+    p.pending = .None
+}
+
+priv fn Parser.emit<P>(mut p: Parser<P>, c: u32, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if p.content.text.is_empty() { p.engine.check_native_callback_boundary(origin, "paragraph entry")? }
+    let id = p.engine.selected_font_identity()
+    if !p.engine.font_character_present(id, c, origin)? || !p.engine.validate_resident_paint(id, origin)? { return }
+    p.flush_space()?
+    p.content.character(c, origin, p.style, p.font, p.engine.source_map)?
+}
+
+priv fn Parser.finish<P>(mut p: Parser<P>) {
+    p.pending = .None
+    let config = p.config
+    if p.indent_override is .Some(indent) { config.indent = indent }
+    p.indent_override = .None
+    if !p.content.text.is_empty() {
+        let content = std.mem.replace(mut p.content, latech.core.content.Content.new())
+        p.blocks.push(.Paragraph(move content, config))
+    }
+}
+
+priv fn Parser.restore_style<P>(mut p: Parser<P>, style: latech.core.content.Style, global: bool) {
+    if global {
+        for pair in mut p.styles { pair.1 = style }
+    } else { p.styles.push((p.engine.group_depth(), p.style)) }
+    p.style = style
+}
+
+priv fn append_content(mut target: latech.core.content.Content, move other: latech.core.content.Content) {
+    let offset = target.text.len()
+    target.text.push(other.text)
+    for run in other.sources {
+        let item = run
+        item.output.start += offset
+        item.output.end += offset
+        push_run(mut target.sources, item)
+    }
+    let styles = other.styles
+    for run in mut styles { run.range.start += offset; run.range.end += offset }
+    target.styles.append_move(move styles)
+    let math = other.math
+    for value in mut math { value.range.start += offset; value.range.end += offset }
+    target.math.append_move(move math)
+    let refs = other.refs
+    for reference in mut refs { reference.offset += offset }
+    target.refs.append_move(move refs)
+}
+
+priv fn Parser.metadata<P: latech.core.project.InputProvider>(mut p: Parser<P>, name: str) fails { latech.core.source.CompileError } {
+    let content = p.argument_content()?
+    match name {
+        "title" => p.title = .Some(move content)
+        "author" => p.author = .Some(move content)
+        _ => p.date = .Some(move content)
+    }
+}
+
+priv fn Parser.literal<P>(p: Parser<P>, text: str, origin: latech.core.source.Origin, style: latech.core.content.Style) -> latech.core.content.Content fails { latech.core.source.CompileError } {
+    let content = latech.core.content.Content.new()
+    for c in text.chars() { content.character(c, origin, style, p.font, p.engine.source_map)? }
+    content
+}
+
+priv fn Parser.heading<P: latech.core.project.InputProvider>(mut p: Parser<P>, level: u64, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    p.finish()
+    let t = p.significant()?
+    let starred = t.kind == .Character('*', .Other)
+    if !starred { p.lookahead = .Some(t) }
+    if p.optional(false)?.is_some() { fail p.error(origin, "short heading titles are unsupported") }
+    let content = p.argument_content()?
+    if !starred {
+        p.sections[level] += 1
+        for i in level + 1..3 { p.sections[i] = 0 }
+        p.current_label = ""
+        for i in 0..level + 1 {
+            if i > 0 { p.current_label.push(".") }
+            p.current_label.push_u64(p.sections[i])
+        }
+        let label = p.current_label.clone()
+        let numbered = p.literal("$label  ", origin, p.style)?
+        append_content(mut numbered, move content)
+        content = numbered
+    }
+    for run in mut content.styles { run.style.bold = true }
+    let config = p.config
+    config.factor = match level { 0 => 1.44, 1 => 1.2, _ => 1.0 }
+    config.indent = 0.0
+    config.before = 1.2
+    config.after = 0.65
+    config.align = .Left
+    config.keep = true
+    p.blocks.push(.Paragraph(move content, config))
+}
+
+priv fn Parser.add_label<P>(mut p: Parser<P>, label: str, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if p.labels.contains(label) {
+        let quoted = std.json.encode(label)
+        fail p.error(origin, "duplicate label $quoted")
+    }
+    p.labels.insert(label.clone(), p.current_label.clone())
+}
+
+priv fn Parser.place_math<P>(mut p: Parser<P>, tokens: [latech.core.tex.TexToken], display: bool, explicit: bool,
+    numbered: bool, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let options = latech.core.math.LayoutOptions { display, has_explicit_groups: explicit }
+    let value = latech.core.math.parse_with_display(tokens, p.engine.source_map, p.font, options)?
+    let scaled = latech.core.math.MathBox.scaled(move value, p.style.scale)
+    if !display {
+        p.flush_space()?
+        p.content.math_box(move scaled)
+        return
+    }
+    let content = latech.core.content.Content.new()
+    content.math_box(move scaled)
+    if numbered {
+        let number = p.equation
+        for c in "  ($number)".chars() { content.character(c, origin, latech.core.content.Style {}, p.font, p.engine.source_map)? }
+    }
+    let config = p.config
+    config.align = .Center
+    config.indent = 0.0
+    config.before = 0.75
+    config.after = 0.75
+    p.blocks.push(.Paragraph(move content, config))
+}
+
+priv fn Parser.math<P: latech.core.project.InputProvider>(mut p: Parser<P>, origin: latech.core.source.Origin, closing: str, display: bool) fails { latech.core.source.CompileError } {
+    p.engine.check_native_callback_boundary(origin, "math entry")?
+    if display { p.finish() }
+    let tokens: Vec<latech.core.tex.TexToken> = []
+    let capture = latech.core.tex.NativeMathCapture.bare()
+    while true {
+        let t = p.next(true)? ?? fail p.error(origin, "unclosed mathematical expression")
+        let close = match t.kind {
+            .Character('$', .MathShift) => closing == "$$" || closing == "$$$$"
+            .Control(id) => p.engine.name(id) == closing
+            _ => false
+        }
+        if close {
+            if closing == "$$$$" {
+                let second = p.next(false)? ?? fail p.error(origin, "expected closing $$$$")
+                if second.kind != .Character('$', .MathShift) { fail p.error(second.origin, "display math must close with $$$$") }
+            }
+            break
+        }
+        capture.validate(p.engine, t)?
+        tokens.push(t)
+    }
+    p.place_math(tokens, display, capture.has_explicit_groups(), false, origin)?
+}
+
+priv fn Parser.wrap<P>(p: Parser<P>, mut tokens: Vec<latech.core.tex.TexToken>, command: str, name: str, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let id = for i in 0..p.engine.source_map.names.len() {
+        if p.engine.name(i.to_u32()) == command { break i.to_u32() }
+    } else { fail p.error(origin, "missing mathematical environment control") }
+    tokens.push(latech.core.tex.TexToken { kind: .Control(id), origin })
+    tokens.push(latech.core.tex.TexToken { kind: .Character('{', .BeginGroup), origin })
+    for c in name.chars() { tokens.push(latech.core.tex.TexToken { kind: .Character(c, .Letter), origin }) }
+    tokens.push(latech.core.tex.TexToken { kind: .Character('}', .EndGroup), origin })
+}
+
+priv fn mismatch(expected: str, actual: str) -> str {
+    let quoted = std.json.encode(actual)
+    "expected end{$expected}, found $quoted"
+}
+
+priv fn Parser.math_environment<P: latech.core.project.InputProvider>(mut p: Parser<P>, name: str, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    p.finish()
+    if name == "equation" {
+        p.equation += 1
+        let n = p.equation
+        p.current_label = "$n"
+    }
+    let tokens: Vec<latech.core.tex.TexToken> = []
+    let nested: Vec<str> = []
+    let capture = latech.core.tex.NativeMathCapture.bare()
+    while true {
+        let t = p.next(true)? ?? fail p.error(origin, "unclosed math environment")
+        capture.validate(p.engine, t)?
+        if t.kind is .Control(id) && p.engine.name(id) is "begin" | "end" {
+            let opening = p.engine.name(id) == "begin"
+            let open = p.significant()?
+            capture.validate(p.engine, open)?
+            if !(open.kind is .Character(_, .BeginGroup)) {
+                fail p.error(open.origin, "math environment requires a braced name")
+            }
+            let argument: Vec<latech.core.tex.TexToken> = [open]
+            let text = ""
+            while true {
+                let item = p.next(false)? ?? fail p.error(open.origin, "unclosed math environment name")
+                capture.validate(p.engine, item)?
+                argument.push(item)
+                match item.kind {
+                    .Character(_, .EndGroup) => break
+                    .Character(c, .Letter | .Other) => text.push_scalar(c)
+                    .Space => text.push(" ")
+                    _ => fail p.error(item.origin, "math environment name must expand to literal text")
+                }
+            }
+            let environment = text.trim()
+            if opening {
+                if nested.len() == 128 { fail p.error(t.origin, "math environment nesting limit exceeded") }
+                nested.push(move environment)
+            } else if (try nested.pop()).ok() is .Some(expected) {
+                if expected != environment { fail p.error(t.origin, mismatch(expected, environment)) }
+            } else {
+                if environment != name { fail p.error(t.origin, "mismatched mathematical environment") }
+                break
+            }
+            tokens.push(t)
+            tokens.append_move(move argument)
+        } else if t.kind is .Control(id) && p.engine.name(id) == "label" {
+            let label = p.argument()?
+            if p.current_label.is_empty() || name != "equation" {
+                fail p.error(t.origin, "labels in unnumbered equations are unsupported")
+            }
+            p.add_label(label, t.origin)?
+        } else { tokens.push(t) }
+    }
+    if name is "align*" | "gather*" {
+        let target = if name == "align*" { "aligned" } else { "gathered" }
+        let wrapped: Vec<latech.core.tex.TexToken> = []
+        p.wrap(mut wrapped, "begin", target, origin)?
+        wrapped.append_move(move tokens)
+        p.wrap(mut wrapped, "end", target, origin)?
+        tokens = wrapped
+    }
+    p.place_math(tokens, true, capture.has_explicit_groups(), name == "equation", origin)?
+}
+
+priv fn spaces_only(tokens: [latech.core.tex.TexToken]) -> bool {
+    for token in tokens { if token.kind != .Space { return false } }
+    true
+}
+
+priv fn Parser.push_cell<P>(p: Parser<P>, mut cells: Vec<latech.core.content.Content>, mut tokens: Vec<latech.core.tex.TexToken>) fails { latech.core.source.CompileError } {
+    let cell = latech.core.content.decode(tokens, p.font, p.engine.source_map, p.style)?
+    cells.push(move cell)
+    tokens.clear()
+}
+
+priv fn Parser.table<P: latech.core.project.InputProvider>(mut p: Parser<P>, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    p.finish()
+    let spec = p.argument()?
+    let table = Table { origin, config: p.config }
+    for scalar in spec.chars() {
+        let c: u32 = scalar
+        match c {
+            'l' | 'c' | 'r' => table.columns.push(c)
+            '|' => table.vertical.push(table.columns.len())
+            _ if std.text.is_whitespace(scalar) => {}
+            _ => fail p.error(origin, "tabular supports only l/c/r columns and | rules")
+        }
+    }
+    if table.columns.is_empty() { fail p.error(origin, "tabular needs columns") }
+    let cells: Vec<latech.core.content.Content> = []
+    let tokens: Vec<latech.core.tex.TexToken> = []
+    let depth: u64 = 0
+    let capture = latech.core.tex.NativeMathCapture.inline()
+    while true {
+        let t = p.next(capture.keeps_explicit_groups())? ?? fail p.error(origin, "unclosed tabular")
+        capture.validate(p.engine, t)?
+        let command = if depth == 0 && t.kind is .Control(id) { p.engine.name(id).to_owned() } else { "" }
+        match t.kind {
+            .Character(_, .BeginGroup) => { depth += 1; tokens.push(t) }
+            .Character(_, .EndGroup) => {
+                if depth == 0 { fail p.error(t.origin, "unexpected end of tabular group") }
+                depth -= 1
+                tokens.push(t)
+            }
+            .Character(_, .AlignmentTab) if depth == 0 => p.push_cell(mut cells, mut tokens)?
+            .Control(_) if command == "\\" => {
+                p.push_cell(mut cells, mut tokens)?
+                if cells.len() != table.columns.len() { fail p.error(t.origin, "tabular row has wrong number of cells") }
+                table.cells.push(std.mem.take(mut cells))
+            }
+            .Control(_) if command == "hline" => {
+                if !spaces_only(tokens) || !cells.is_empty() { fail p.error(t.origin, "hline must occur between table rows") }
+                tokens.clear()
+                table.rules.push(table.cells.len())
+            }
+            .Control(_) if command == "end" => {
+                if p.argument()? != "tabular" { fail p.error(t.origin, "mismatched tabular end") }
+                break
+            }
+            _ => tokens.push(t)
+        }
+    }
+    if !cells.is_empty() || !spaces_only(tokens) {
+        p.push_cell(mut cells, mut tokens)?
+        if cells.len() != table.columns.len() { fail p.error(origin, "tabular row has wrong number of cells") }
+        table.cells.push(move cells)
+    }
+    p.blocks.push(.Table(move table))
+}
+
+priv fn Parser.begin<P: latech.core.project.InputProvider>(mut p: Parser<P>, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let name = p.argument()?
+    let custom = p.engine.invoke_frontend_macro(name, origin)?
+    if !custom {
+        match name {
+            "tabular" | "equation" | "equation*" | "displaymath" | "align*" | "gather*" => {
+                p.engine.begin_frontend_group(origin)
+                if name == "tabular" { p.table(origin)? } else { p.math_environment(name, origin)? }
+                p.engine.end_frontend_group(origin)?
+                p.restore_scopes()
+                return
+            }
+            "center" | "flushleft" | "flushright" | "quote" | "quotation" | "abstract" |
+            "itemize" | "enumerate" | "description" => {}
+            _ => {
+                let quoted = std.json.encode(name)
+                fail p.error(origin, "undefined environment $quoted")
+            }
+        }
+    }
+    p.finish()
+    p.engine.begin_frontend_group(origin)
+    let config = p.config
+    if !custom {
+        match name {
+            "center" | "flushleft" | "flushright" => {
+                p.config.align = match name { "center" => .Center, "flushleft" => .Left, _ => .Right }
+                p.config.indent = 0.0
+            }
+            "quote" | "quotation" => {
+                p.config.left += 2.0
+                p.config.right += 2.0
+                p.config.indent = if name == "quotation" { 1.5 } else { 0.0 }
+            }
+            "abstract" => {
+                let heading = p.literal("Abstract", origin, latech.core.content.Style { bold: true })?
+                let centered = config
+                centered.align = .Center
+                centered.indent = 0.0
+                p.blocks.push(.Paragraph(move heading, centered))
+                p.config.left += 1.5
+                p.config.right += 1.5
+                p.config.factor = 0.9
+            }
+            _ => {
+                p.config.left += 2.0
+                p.config.indent = -1.2
+                p.config.align = .Left
+            }
+        }
+    }
+    p.environments.push(Environment { name, origin, config, depth: p.engine.group_depth(), custom })
+}
+
+priv fn Parser.item<P: latech.core.project.InputProvider>(mut p: Parser<P>, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    p.finish()
+    if p.environments.is_empty() { fail p.error(origin, "item outside a list") }
+    let i = p.environments.len() - 1
+    let name = p.environments[i].name.clone()
+    p.environments[i].count += 1
+    let count = p.environments[i].count
+    if !(name is "itemize" | "enumerate" | "description") { fail p.error(origin, "item outside a list") }
+    let label = if p.optional(true)? is .Some(tokens) {
+        let style = p.style
+        style.bold = name == "description"
+        latech.core.content.decode(tokens, p.font, p.engine.source_map, style)?
+    } else {
+        let text = if name == "enumerate" {
+            p.current_label = "$count"
+            "$count."
+        } else if name == "itemize" { "•" } else { fail p.error(origin, "description item requires [label]") }
+        p.literal(text, origin, p.style)?
+    }
+    append_content(mut p.content, move label)
+    p.emit(0xa0, origin)?
+}
+
+priv fn Parser.end_environment<P: latech.core.project.InputProvider>(mut p: Parser<P>, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let name = p.argument()?
+    let len = p.environments.len()
+    if name == "document" {
+        if len != 0 { fail p.error(p.environments[len - 1].origin, "environment is not closed before document end") }
+        if p.engine.group_origin() is .Some(group) { fail p.error(group, "group is not closed before document end") }
+        p.engine.queue_frontend_token("latech@enddocument", origin)?
+        p.engine.queue_latex_hook("enddocument", origin)?
+        return
+    }
+    let i = for n in 0..len {
+        let index = len - 1 - n
+        if p.environments[index].name == name { break index }
+    } else { fail p.error(origin, "end without begin") }
+    let depth = p.environments[i].depth
+    if p.environments[i].custom {
+        if p.environments[i].closing { fail p.error(origin, "environment is already closing") }
+        p.engine.end_frontend_environment_at(name, origin, depth)?
+        p.environments[i].closing = true
+    } else {
+        if i + 1 != len { fail p.error(origin, mismatch(p.environments[len - 1].name, name)) }
+        if p.engine.group_depth() != depth { fail p.error(origin, "group is not closed before environment end") }
+        p.finish()
+        p.engine.end_frontend_group(origin)?
+        p.restore_scopes()
+        let env = p.environments.pop() ?? fail p.error(origin, "end without begin")
+        p.config = env.config
+    }
+}
+
+priv fn Parser.title_line<P>(mut p: Parser<P>, move content: latech.core.content.Content, factor: f32) {
+    let config = p.config
+    config.factor = factor
+    config.align = .Center
+    config.indent = 0.0
+    config.before = 0.5
+    config.after = 0.75
+    p.blocks.push(.Paragraph(move content, config))
+}
+
+priv fn Parser.make_title<P>(mut p: Parser<P>, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    p.finish()
+    let title = std.mem.replace(mut p.title, .None) ?? fail p.error(origin, "maketitle needs title")
+    p.title_line(move title, 1.8)
+    let author = std.mem.replace(mut p.author, .None)
+    if author is .Some(value) { p.title_line(move value, 1.2) }
+    let date = std.mem.replace(mut p.date, .None)
+    if date is .Some(value) { p.title_line(move value, 1.0) }
+    p.blocks.push(.Gap(1.0))
+}
+
+priv fn Parser.linebreak<P>(mut p: Parser<P>) {
+    p.finish()
+    if !p.blocks.is_empty() {
+        let last = p.blocks.len() - 1
+        let block = std.mem.replace(mut p.blocks[last], .PageBreak)
+        p.blocks[last] = match move block {
+            .Paragraph(content, config) => {
+                config.after = 0.0
+                .Paragraph(move content, config)
+            }
+            .Table(table) => .Table(move table)
+            .Gap(em) => .Gap(em)
+            .PageBreak => .PageBreak
+        }
+    }
+    p.indent_override = .Some(0.0)
+}
+
+priv fn Parser.body_command<P: latech.core.project.InputProvider>(mut p: Parser<P>, name: str, origin: latech.core.source.Origin) -> bool fails { latech.core.source.CompileError } {
+    if latech.core.content.styled_command(name, p.style) is .Some(style) {
+        if name.starts_with("text") || name == "emph" {
+            let open = p.significant()?
+            if !(open.kind is .Character(_, .BeginGroup)) {
+                fail p.error(open.origin, "formatting command requires a group")
+            }
+        }
+        let global = p.engine.globalize_frontend_font()
+        p.restore_style(style, global)
+        return false
+    }
+    match name {
+        "latech@enddocument" => {
+            if !p.environments.is_empty() {
+                let env = p.environments[p.environments.len() - 1].origin
+                fail p.error(env, "environment opened by an end-document hook was not closed")
+            }
+            p.finish()
+            p.engine.finish_document()?
+            return true
+        }
+        "end" => p.end_environment(origin)?
+        "begin" => p.begin(origin)?
+        "par" => {
+            if !p.content.text.is_empty() { p.engine.check_native_callback_boundary(origin, "paragraph end")? }
+            p.finish()
+        }
+        "smallskip" | "medskip" | "bigskip" => {
+            p.finish()
+            let em: f32 = match name { "smallskip" => 0.25, "medskip" => 0.5, _ => 1.0 }
+            p.blocks.push(.Gap(em))
+        }
+        "newpage" | "clearpage" => { p.finish(); p.blocks.push(.PageBreak) }
+        "\\" | "newline" | "linebreak" => p.linebreak()
+        "maketitle" => p.make_title(origin)?
+        "title" | "author" | "date" => p.metadata(name)?
+        "section" => p.heading(0, origin)?
+        "subsection" => p.heading(1, origin)?
+        "subsubsection" => p.heading(2, origin)?
+        "item" => p.item(origin)?
+        "centering" => {
+            p.configs.push((p.engine.group_depth(), p.config))
+            p.config.align = .Center
+            p.config.indent = 0.0
+        }
+        "noindent" => {
+            if p.content.text.is_empty() { p.engine.check_native_callback_boundary(origin, "paragraph entry")? }
+            p.indent_override = .Some(0.0)
+        }
+        "label" => {
+            let label = p.argument()?
+            if p.current_label.is_empty() {
+                fail p.error(origin, "label has no preceding numbered section/item/equation")
+            }
+            p.add_label(label, origin)?
+        }
+        "ref" | "eqref" => {
+            let label = p.argument()?
+            p.flush_space()?
+            if name == "eqref" { p.emit('(', origin)? }
+            p.content.refs.push(latech.core.content.Reference { offset: p.content.text.len(), name: label, origin })
+            p.emit('?', origin)?
+            if name == "eqref" { p.emit(')', origin)? }
+        }
+        "(" => p.math(origin, ")", false)?
+        "[" => p.math(origin, "]", true)?
+        " " => { if p.pending.is_none() { p.pending = .Some(origin) } }
+        _ => {
+            let c = latech.core.content.escaped(name) ?? fail p.error(origin, "undefined or unsupported command \\$name")
+            p.emit(c, origin)?
+        }
+    }
+    false
+}
+
+priv fn Parser.body<P: latech.core.project.InputProvider>(mut p: Parser<P>) fails { latech.core.source.CompileError } {
+    while true {
+        let t = p.next(false)? ?? fail p.eof("missing end{document}")
+        match t.kind {
+            .Space => { if p.pending.is_none() { p.pending = .Some(t.origin) } }
+            .Character(_, .BeginGroup | .EndGroup) => {}
+            .Character('$', .MathShift) => {
+                p.engine.check_native_callback_boundary(t.origin, "math entry")?
+                let next = p.next(true)? ?? fail p.error(t.origin, "unclosed math")
+                let display = next.kind == .Character('$', .MathShift)
+                if !display { p.lookahead = .Some(next) }
+                p.math(t.origin, if display { "$$$$" } else { "$$" }, display)?
+            }
+            .Character(' ', .Letter | .Other) | .Active('~') => p.emit(0xa0, t.origin)?
+            .Character(c, .Letter | .Other) => p.emit(c, t.origin)?
+            .Control(id) => {
+                let name = p.engine.name(id).to_owned()
+                if name == "latech@fontoutput" { p.font_output(t.origin)?; continue }
+                if name == "latech@boxoutput" { p.native_box(t.origin)?; continue }
+                if name == "latech@documentsettings" { p.document_settings(t.origin)?; continue }
+                if p.body_command(name, t.origin)? { break }
+            }
+            _ => fail p.error(t.origin, "unsupported text token (scripts/alignment require math/tabular)")
+        }
+    }
+}
+
+priv fn Parser.resolve<P>(mut p: Parser<P>) fails { latech.core.source.CompileError } {
+    for block in mut p.blocks {
+        let old = std.mem.replace(mut block, .PageBreak)
+        block = match move old {
+            .Paragraph(content, config) => {
+                content.resolve(p.labels, p.engine.source_map)?
+                .Paragraph(move content, config)
+            }
+            .Table(table) => {
+                for row in mut table.cells {
+                    for cell in mut row { cell.resolve(p.labels, p.engine.source_map)? }
+                }
+                .Table(move table)
+            }
+            .Gap(em) => .Gap(em)
+            .PageBreak => .PageBreak
+        }
+    }
+}
+
+priv fn Parser.font_output<P>(mut p: Parser<P>, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let (_, global) = p.engine.take_font_output() ?? fail p.error(origin, "font output marker has no executed font selection")
+    let style = p.style
+    style.scale = p.engine.selected_font_size().to_f32() / (65536.0 * p.size_pt).to_f32()
+    let save_global = global || p.engine.globalize_frontend_font()
+    p.restore_style(style, save_global)
+    p.last_size = .None
+}
+
+priv fn Parser.native_box<P>(mut p: Parser<P>, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if p.content.text.is_empty() { p.engine.check_native_callback_boundary(origin, "paragraph entry")? }
+    let id = p.engine.take_box_output() ?? fail p.error(origin, "box output marker has no executed list")
+    p.flush_space()?
+    let value = latech.core.tex_box_render.render(id, p.engine, p.font, p.size_pt, mut p.box_paint_nodes)?
+    p.content.math_box(move value)
+}
+
+priv fn Parser.article_config<P: latech.core.project.InputProvider>(mut p: Parser<P>, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let size = p.argument()?
+    let paper = p.argument()?
+    let orientation = p.argument()?
+    p.size_pt = match size {
+        "10" => 10.0, "11" => 11.0, "12" => 12.0
+        _ => fail p.error(origin, "native article font size must be 10, 11, or 12")
+    }
+    let dimensions: (f32, f32) = match paper {
+        "a4paper" => (595.2756, 841.8898)
+        "a5paper" => (419.5276, 595.2756)
+        "b5paper" => (500.7874, 708.6614)
+        "letterpaper" => (612.0, 792.0)
+        "legalpaper" => (612.0, 1008.0)
+        "executivepaper" => (522.0, 756.0)
+        _ => fail p.error(origin, "unsupported native article paper size")
+    }
+    match orientation {
+        "landscape" => { p.page_width = dimensions.1; p.page_height = dimensions.0 }
+        "portrait" => { p.page_width = dimensions.0; p.page_height = dimensions.1 }
+        _ => fail p.error(origin, "native article orientation must be portrait or landscape")
+    }
+}
+
+priv fn Parser.preamble<P: latech.core.project.InputProvider>(mut p: Parser<P>) fails { latech.core.source.CompileError } {
+    let loaded = false
+    while true {
+        let t = p.significant()?
+        if t.kind is .Character(_, .BeginGroup | .EndGroup) { continue }
+        let .Control(id) = t.kind else {
+            if loaded { fail p.error(t.origin, "unsupported content in native preamble or package") }
+            fail p.error(t.origin, "expected a document class; class/kernel emitted unsupported preamble content")
+        }
+        let name = p.engine.name(id).to_owned()
+        match name {
+            "latech@classloaded" if !loaded => loaded = true
+            "latech@articleconfig" if !loaded => p.article_config(t.origin)?
+            "title" | "author" | "date" => p.metadata(name)?
+            "par" => {}
+            "latech@fontoutput" => p.font_output(t.origin)?
+            "begin" if loaded => {
+                if p.argument()? != "document" { fail p.error(t.origin, "expected document environment") }
+                p.engine.queue_frontend_token("latech@documentsettings", t.origin)?
+                p.engine.queue_latex_hook("begindocument", t.origin)?
+                break
+            }
+            _ if loaded => fail p.error(t.origin, "unsupported command in native preamble or package: \\$name")
+            _ => fail p.error(t.origin, "unsupported command while executing class or kernel: \\$name")
+        }
+    }
+}
+
+priv fn Parser.parse_inner<P: latech.core.project.InputProvider>(mut p: Parser<P>) -> (Vec<Block>, latech.core.article.Document) fails { latech.core.source.CompileError } {
+    p.engine.configure_resident_font(p.font, 10 * 65536)?
+    p.engine.enable_latex()?
+    p.preamble()?
+    p.body()?
+    p.resolve()?
+    let doc = latech.core.article.Document.new(p.font, p.size_pt.to_f32() * 72.0 / 72.27, p.page_width,
+        p.page_height, p.engine.take_source_map())
+    (std.mem.take(mut p.blocks), doc)
+}
+
+pub fn parse(source: str, font: latech.core.font.Font) -> (Vec<Block>, latech.core.article.Document) fails { latech.core.source.CompileError } {
+    let p = Parser { font, engine: latech.core.tex.TexEngine.new(source), source_len: source.len() }
+    p.parse_inner()?
+}
+
+pub fn parse_with_engine<P: latech.core.project.InputProvider>(source: str, font: latech.core.font.Font, move engine: latech.core.tex.TexEngine<P>)
+    -> (Vec<Block>, latech.core.article.Document) fails { latech.core.project.ProjectError } {
+    let p = Parser { font, engine, source_len: source.len() }
+    p.parse_inner() catch {
+        error => fail latech.core.project.ProjectError { error, source_map: Box.new(p.engine.take_source_map()) }
+    }
+}
+
+/// Read paper registers only after the begin-document hook has run.
+priv fn Parser.document_settings<P>(mut p: Parser<P>, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let width = p.engine.named_measurement_width("paperwidth") ?? fail p.error(origin, "paperwidth must be a dimension or length register")
+    let height = p.engine.named_measurement_width("paperheight") ?? fail p.error(origin, "paperheight must be a dimension or length register")
+    if width <= 0 || height <= 0 { fail p.error(origin, "paper dimensions must be positive") }
+    p.page_width = (width.to_f64() / 65536.0 * 72.0 / 72.27).to_f32()
+    p.page_height = (height.to_f64() / 65536.0 * 72.0 / 72.27).to_f32()
+}

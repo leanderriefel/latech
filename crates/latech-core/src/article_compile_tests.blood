@@ -1,0 +1,266 @@
+namespace latech.core.article
+
+priv fn article_source(body: str) -> str {
+    let source = r"\documentclass{article}\begin{document}"
+    source.push(body)
+    source.push(r"\end{document}")
+    source
+}
+
+priv fn cancel_article() -> bool { true }
+
+test "provider and cancellation paths preserve the source map on failure" {
+    let f = latech.core.font.Font.bundled()?
+    let source = article_source("main")
+    let files = latech.core.project.MemoryFiles.new()
+    let result = try compile_with_cancellation(source, "docs/paper.tex", f, move files, .Some(cancel_article))
+    let .Err(failure) = result else { assert false; return }
+    assert failure.error.message == "TeX execution cancelled"
+    assert failure.source_map.view().main_source() is .Some(file) && file.path == "docs/paper.tex"
+    let files2 = latech.core.project.MemoryFiles.new()
+    files2.insert("docs/part.tex", r"\notdefined")?
+    let input = article_source(r"\input{part}")
+    let .Err(missing) = try compile_with_provider(input, "docs/paper.tex", f, move files2) else { assert false; return }
+    assert missing.error.message == r"undefined or unsupported command \notdefined"
+    assert missing.source_map.view().locate(missing.error.span) is .Some(pair) && pair.0.path == "docs/part.tex"
+}
+
+test "article compile combines real execution, labels, display math, boxes and kerning" {
+    let f = latech.core.font.Font.bundled()?
+    let source = article_source(r"\begin{center}AV\end{center}See \eqref{e}.\begin{equation}\frac{a}{b}\label{e}\end{equation}\hbox{boxed}\newpage Next.")
+    let doc = compile(source, f)?
+    assert doc.pages.len() == 2 && doc.pages[0].lines.len() == 4 && doc.pages[1].lines[0].text == "Next."
+    let lines = doc.pages[0].lines.view_of()
+    assert lines[0].text == "AV" && lines[0].runs.len() == 2
+    assert (lines[0].runs[1].x - 583.0 * doc.font_size / 1000.0).abs() < 0.0001
+    assert lines[1].text == "See (1)." && lines[2].rules.len() == 1
+    assert lines[3].text == "boxed" && lines[3].runs.len() == 5 && lines[3].runs[0].glyph_id.is_some()
+}
+
+test "document errors reject mismatched nesting, duplicate labels, unsupported tokens and trailing input" {
+    let f = latech.core.font.Font.bundled()?
+    let cases: Vec<(str, str)> = [
+        (r"\item a", "item outside a list"),
+        (r"\label{x}", "label has no preceding numbered section/item/equation"),
+        (r"\section{S}\label{x}\label{x}", "duplicate label \"x\""),
+        (r"\begin{quote}x", "environment is not closed before document end"),
+        (r"\begin{tabular}{lc}x\end{tabular}", "tabular row has wrong number of cells"),
+        (r"\begin{center}\begin{quote}\end{center}", "expected end{quote}, found \"center\""),
+        (r"\maketitle", "maketitle needs title"),
+        (r"\textbf x", "formatting command requires a group"),
+        (r"A_b", "unsupported text token (scripts/alignment require math/tabular)")
+    ]
+    for pair in cases {
+        let .Err(error) = try compile(article_source(pair.0), f) else { assert false; return }
+        assert error.message == pair.1
+    }
+    let source = article_source("test")
+    source.push("after")
+    let .Err(error) = try compile(source, f) else { assert false; return }
+    assert error.message == r"unexpected content after \end{document}"
+}
+
+test "GPOS attachments preserve original UTF-8 ranges through mark reordering and nested styles" {
+    let font = latech.core.font.Font.bundled()?
+    let cases: Vec<(str, Vec<(u64, u64, f32, f32)>)> = [
+        ("q́", [(0, 1, 0.0, 0.0), (1, 3, 429.0, -37.0)]),
+        ("x̣́", [(0, 1, 0.0, 0.0), (1, 3, 440.0, 3.0), (3, 5, 447.0, -36.0)]),
+        ("q́̀", [(0, 1, 0.0, 0.0), (1, 3, 429.0, -37.0), (3, 5, 380.0, 168.0)]),
+        ("q̣́̀", [(0, 1, 0.0, 0.0), (3, 5, 564.0, -206.0), (1, 3, 429.0, -37.0), (5, 7, 380.0, 168.0)])
+    ]
+    for (text, expected) in cases {
+        let doc = compile(article_source("\\begin{center}\\textbf{$text}\\end{center}"), font)?
+        let line: view Line = doc.pages[0].lines[0]
+        assert line.text == text && line.positioned && line.runs.len() == expected.len()
+        let scale = doc.font_size / 1000.0
+        let width = if text.starts_with("q") { 503.0 * scale } else { 490.0 * scale }
+        assert (line.x - (72.0 + (doc.page_width - 144.0 - width) / 2.0)).abs() < 0.0001
+        for i in 0..expected.len() {
+            let run = line.runs[i]
+            let (start, end, x, y) = expected[i]
+            assert run.range == span(start, end) && run.glyph_id.is_none() && run.bold
+            assert (run.x - x * scale).abs() < 0.0001 && (run.y - y * scale).abs() < 0.0001
+        }
+    }
+}
+
+test "unattached marks and marks beyond style boundaries report the character" {
+    let f = latech.core.font.Font.bundled()?
+    for body in ["́", "a ́", "\\textbf{q}́"] {
+        let .Err(error) = try compile(article_source(body), f) else { assert false; return }
+        assert error.message.contains("requires a preceding base")
+    }
+    let .Err(error) = try compile(article_source("q̧"), f) else { assert false; return }
+    assert error.message.contains("no GPOS mark attachment for base U+0071")
+}
+
+test "CFF article ligatures keep glyph IDs, source ranges, kerning and centered advances" {
+    let data = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/cff/lmroman10-regular.otf")? }
+    let f = latech.core.font.Font.parse(data)?
+    let body = r"\begin{center}fi\end{center}office\par AVff!\par \textbf{ffi}"
+    let doc = compile(article_source(body), f)?
+    let lines = doc.pages[0].lines.view_of()
+    assert lines.len() == 4 && lines[0].text == "fi" && lines[0].positioned
+    let scale = doc.font_size / 1000.0
+    assert (lines[0].x - (72.0 + (doc.page_width - 144.0 - 556.0 * scale) / 2.0)).abs() < 0.0001
+    let expected: Vec<Vec<(Option<u16>, u64, u64, f32)>> = [
+        [(.Some(125), 0, 2, 0.0)],
+        [(.None, 0, 1, 0.0), (.Some(123), 1, 4, 500.0), (.None, 4, 5, 1333.0), (.None, 5, 6, 1777.0)],
+        [(.None, 0, 1, 0.0), (.None, 1, 2, 639.0), (.Some(122), 2, 4, 1389.0), (.None, 4, 5, 2000.0)],
+        [(.Some(123), 0, 3, 0.0)]
+    ]
+    for i in 0..expected.len() {
+        assert lines[i].runs.len() == expected[i].len()
+        for j in 0..expected[i].len() {
+            let (glyph, start, end, x) = expected[i][j]
+            let run = lines[i].runs[j]
+            assert run.glyph_id == glyph && run.range == span(start, end) && run.bold == (i == 3)
+            assert (run.x - x * scale).abs() < 0.0001 && run.y == 0.0
+        }
+    }
+    let standard = latech.core.font.Font.bundled()?
+    assert !doc.matches_paint_font(standard)
+    let plain = compile(article_source("fi"), standard)?
+    assert !plain.pages[0].lines[0].positioned && plain.pages[0].lines[0].runs.is_empty()
+    let .Err(error) = try compile(article_source("q́"), f) else { assert false; return }
+    assert error.message.contains("unsupported text glyph U+0301")
+}
+
+test "the bundled hello article compiles through the kernel and retains all original source paths" {
+    let source = provide { std.sys.Host } { std.sys.Fs.read_text("examples/hello.tex")? }
+    let f = latech.core.font.Font.bundled()?
+    let doc = compile(source, f)?
+    assert doc.pages.len() == 1 && doc.pages[0].lines.len() >= 2
+    assert doc.pages[0].lines[0].text == "Hello from Latech."
+    assert doc.source_map.sources[0].path == "main.tex"
+    assert doc.source_map.sources[1].path == "latech:latech-kernel.ltx"
+    assert doc.source_map.sources[2].path == "latech:article.cls"
+    let first = doc.pages[0].lines[0].origin_at(0) ?? fail NotFound {}
+    assert doc.source_map.source_slice(first.span) == .Some("H")
+}
+
+test "class dimensions and document hooks apply before and after the article body" {
+    let f = latech.core.font.Font.bundled()?
+    let source = r"\documentclass[a4paper,landscape,12pt]{article}\AtBeginDocument{A}\AtEndDocument{Z}\begin{document}B\end{document}"
+    let doc = compile(source, f)?
+    assert doc.pages[0].lines[0].text == "ABZ"
+    assert (doc.font_size - 12.0 * 72.0 / 72.27).abs() < 0.0001
+    assert (doc.page_width - 841.8898).abs() < 0.001 && (doc.page_height - 595.2756).abs() < 0.001
+}
+
+test "argument scanner keeps explicit groups only inside inline math and numbers headings" {
+    let font = latech.core.font.Font.bundled()?
+    let source = article_source(r"\section{A $\begingroup x\endgroup$}\subsection{Second}\section*{Unnumbered}")
+    let (blocks, _) = latech.core.article_parse.parse(source, font)?
+    assert blocks.len() == 3
+    if blocks[0] is .Paragraph(first, config) {
+        assert first.text == "1  A x" && first.math[0].range.start == 5 && config.keep
+        assert first.styles[0].style.bold
+    } else { assert false }
+    if blocks[1] is .Paragraph(second, _) { assert second.text == "1.1  Second" } else { assert false }
+    if blocks[2] is .Paragraph(third, _) { assert third.text == "Unnumbered" } else { assert false }
+}
+
+test "equation names and table cells consume the correct closing environment" {
+    let font = latech.core.font.Font.bundled()?
+    let source = article_source(r"\begin{equation}x\label{e}\end{equation}\begin{tabular}{|lc|}\hline a & $x$ \\ \hline \end{tabular}")
+    let (blocks, _) = latech.core.article_parse.parse(source, font)?
+    assert blocks.len() == 2
+    if blocks[0] is .Paragraph(eq, cfg) {
+        assert eq.text == "x  (1)" && cfg.align == .Center
+    } else { assert false }
+    if blocks[1] is .Table(table) {
+        assert table.columns.len() == 2 && table.rules.len() == 2 && table.vertical.len() == 2
+        assert table.cells[0][0].text == "a" && table.cells[0][1].math.len() == 1
+    } else { assert false }
+}
+
+test "expanded article body resolves forward references and restores styles, lists and alignment" {
+    let font = latech.core.font.Font.bundled()?
+    let source = article_source(r"\title{Trial}\maketitle See \ref{key}.\section{Steps}\label{key}\begin{enumerate}\item A \textbf{bold} B\item $x$\end{enumerate}\begin{center}C\end{center}D")
+    let (blocks, _) = latech.core.article_parse.parse(source, font)?
+    assert blocks.len() == 8
+    if blocks[2] is .Paragraph(line, _) { assert line.text == "See 1." } else { assert false }
+    if blocks[4] is .Paragraph(first, cfg) {
+        assert first.text == "1. A bold B" && first.styles[1].style.bold && !first.styles[2].style.bold
+        assert cfg.indent == -1.2
+    } else { assert false }
+    if blocks[5] is .Paragraph(second, _) { assert second.text == "2. x" } else { assert false }
+    if blocks[6] is .Paragraph(centered, cfg) { assert centered.text == "C" && cfg.align == .Center } else { assert false }
+    if blocks[7] is .Paragraph(last, cfg) { assert last.text == "D" && cfg.align == .Justify } else { assert false }
+}
+
+test "scoped font outputs and native boxes use the selected size and then restore the resident font" {
+    let f = latech.core.font.Font.bundled()?
+    let source = article_source(r"\font\big=latech-serif at 14pt A{\big B\hbox{C}}D")
+    let doc = compile(source, f)?
+    let line: view Line = doc.pages[0].lines[0]
+    assert line.text == "ABCD" && line.runs.len() == 4
+    for i in 0..4 {
+        let factor: f32 = if i == 1 || i == 2 { 1.4 } else { 1.0 }
+        assert (line.runs[i].size - doc.font_size * factor).abs() < 0.0001
+    }
+    assert line.runs[2].glyph_id.is_some()
+}
+
+test "article display delimiters and native equation environments keep indivisible math" {
+    let f = latech.core.font.Font.bundled()?
+    let source = article_source(r"A $x$ B$$x^2$$C\[a+b\]D\begin{align*}x&=y\\z&=0\end{align*}")
+    let (blocks, _) = latech.core.article_parse.parse(source, f)?
+    assert blocks.len() == 6
+    if blocks[0] is .Paragraph(line, _) { assert line.text == "A x B" && line.math.len() == 1 } else { assert false }
+    for i in [1u64, 3, 5] {
+        if blocks[i] is .Paragraph(line, cfg) {
+            assert line.math.len() == 1 && cfg.align == .Center && cfg.before == 0.75
+        } else { assert false }
+    }
+    let .Err(error) = try compile(article_source(r"$$x$z"), f) else { assert false; return }
+    assert error.message == r"display math must close with $$"
+}
+
+test "layout failure keeps the included file and clips the oversized word diagnostic" {
+    let f = latech.core.font.Font.bundled()?
+    let files = latech.core.project.MemoryFiles.new()
+    let word = ""
+    for _ in 0..120 { word.push("W") }
+    files.insert("part.tex", word)?
+    let input = article_source(r"\input{part}")
+    let .Err(failure) = try compile_with_provider(input, "main.tex", f, move files) else { assert false; return }
+    assert failure.error.message.starts_with("word or mathematical box exceeds line width:")
+    let pair = failure.source_map.view().locate(failure.error.span) ?? fail NotFound {}
+    assert pair.0.path == "part.tex" && pair.1 == span(0, 1)
+}
+
+test "custom environments expand the end macro before closing the local font and macro scopes" {
+    let font = latech.core.font.Font.bundled()?
+    let source = r"\documentclass{article}\newenvironment{demo}[2][D]{\def\inside{#1#2}\bfseries X}{\inside}\begin{document}\begin{demo}{Z}Y\end{demo}\ifdefined\inside F\else T\fi\end{document}"
+    let doc = compile(source, font)?
+    assert doc.pages[0].lines[0].text == "XYDZT"
+    let runs = doc.pages[0].lines[0].runs.clone()
+    assert !runs.is_empty()
+    for run in runs { assert run.bold == (run.range.end <= 4) }
+}
+
+test "begin hooks update measured paper registers and globaldefs can preserve frontend styles" {
+    let f = latech.core.font.Font.bundled()?
+    let source = r"\documentclass{article}\AtBeginDocument{\paperwidth=5in\paperheight=9in}\begin{document}{\globaldefs=1 \bfseries A}B\end{document}"
+    let doc = compile(source, f)?
+    assert (doc.page_width - 360.0).abs() < 0.001 && (doc.page_height - 648.0).abs() < 0.001
+    assert doc.pages[0].lines[0].text == "AB"
+    for run in doc.pages[0].lines[0].runs { assert run.bold }
+    let invalid = r"\documentclass{article}\paperwidth=0pt\begin{document}x\end{document}"
+    let .Err(error) = try compile(invalid, f) else { assert false; return }
+    assert error.message == "paper dimensions must be positive"
+}
+
+test "pending callbacks fail before math lookahead or paragraph entry can consume them" {
+    let f = latech.core.font.Font.bundled()?
+    let cases: Vec<(str, str)> = [(r"\afterassignment QX", "paragraph entry"),
+        (r"\afterassignment Q$\count0=1 x$", "math entry"), (r"x\afterassignment Q\par", "paragraph end")]
+    for (body, helper) in cases {
+        let source = article_source(body)
+        let .Err(error) = try compile(source, f) else { assert false; return }
+        assert error.message == "\\afterassignment timing through native helper $helper is not implemented"
+        assert error.notes.len() == 1 && error.notes[0].span.slice(source) == .Some("Q")
+    }
+}

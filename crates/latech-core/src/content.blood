@@ -231,7 +231,7 @@ priv fn read_label(tokens: [latech.core.tex.TexToken], mut cursor: u64, origin: 
     fail map.error(origin, "unclosed reference label")
 }
 
-priv fn escaped(name: str) -> Option<u32> {
+pub fn escaped(name: str) -> Option<u32> {
     match name {
         "%" => .Some('%')
         "$" => .Some('$')

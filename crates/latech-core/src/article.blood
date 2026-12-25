@@ -428,3 +428,21 @@ pub fn layout(blocks: [latech.core.article_parse.Block], move doc: Document, fon
     }
     doc
 }
+
+pub fn compile(source: str, font: latech.core.font.Font) -> Document fails { latech.core.source.CompileError } {
+    let (blocks, doc) = latech.core.article_parse.parse(source, font)?
+    layout(blocks, move doc, font) catch { failure => fail failure.error }
+}
+
+pub fn compile_with_provider<P: latech.core.project.InputProvider>(source: str, path: str, font: latech.core.font.Font, move provider: P)
+    -> Document fails { latech.core.project.ProjectError } {
+    compile_with_cancellation(source, path, font, move provider, .None)?
+}
+
+pub fn compile_with_cancellation<P: latech.core.project.InputProvider>(source: str, path: str, font: latech.core.font.Font, move provider: P,
+    cancelled: Option<fn() -> bool>) -> Document fails { latech.core.project.ProjectError } {
+    let engine = latech.core.tex.TexEngine.with_provider(source, path, move provider)
+    if cancelled is .Some(check) { engine.set_cancellation_check(check) }
+    let (blocks, doc) = latech.core.article_parse.parse_with_engine(source, font, move engine)?
+    layout(blocks, move doc, font)?
+}
