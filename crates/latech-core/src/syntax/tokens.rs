@@ -63,31 +63,9 @@ fn is_bracket(source: &str, token: Token) -> bool {
         && matches!(source.as_bytes()[token.span.start], b'[' | b']')
 }
 
-/// First line break at or after `at`.
-fn comment_end(bytes: &[u8], at: usize) -> usize {
-    const ONES: u64 = u64::from_ne_bytes([1; 8]);
-    const HIGH: u64 = u64::from_ne_bytes([0x80; 8]);
-    let (blocks, _) = bytes[at..].as_chunks::<8>();
-    let whole = blocks
-        .iter()
-        .take_while(|&&block| {
-            // Sets a high bit for each line break. A borrow can also set one
-            // above it, which only ends this search in the right block.
-            let word = u64::from_ne_bytes(block);
-            let zero = |word: u64| word.wrapping_sub(ONES) & !word;
-            (zero(word ^ (ONES * b'\n' as u64)) | zero(word ^ (ONES * b'\r' as u64))) & HIGH == 0
-        })
-        .count();
-    let mut end = at + 8 * whole;
-    while bytes.get(end).is_some_and(|b| !matches!(b, b'\r' | b'\n')) {
-        end += 1;
-    }
-    end
-}
-
 impl Lexed {
     /// List the token at `index`.
-    fn note(&mut self, source: &str, names: &mut Names, index: usize, token: Token) {
+    pub(super) fn note(&mut self, source: &str, names: &mut Names, index: usize, token: Token) {
         match token.kind {
             TokenKind::Command => self.commands.push(CommandToken {
                 token: index as u32,
@@ -109,6 +87,12 @@ impl Lexed {
     /// Tokenize a range that starts and ends at token boundaries, without
     /// recognizing verbatim text or operands. Text is split at brackets.
     fn append(&mut self, source: &str, names: &mut Names, tokens: &mut Vec<Token>, span: Span) {
+        Self::plain_tokens(source, span, |token| {
+            self.push(source, names, tokens, token)
+        });
+    }
+
+    pub(super) fn plain_tokens(source: &str, span: Span, mut push: impl FnMut(Token)) {
         for token in Lexer::new(&source[span.start..span.end]) {
             let mut token = Token {
                 kind: token.kind,
@@ -128,7 +112,7 @@ impl Lexed {
                                 start: piece.start,
                                 end: piece.end,
                             };
-                            self.push(source, names, tokens, token);
+                            push(token);
                         }
                     }
                     token.span = Span {
@@ -140,7 +124,7 @@ impl Lexed {
                     continue;
                 }
             }
-            self.push(source, names, tokens, token);
+            push(token);
         }
     }
 
@@ -299,7 +283,7 @@ pub(super) fn tokenize_into(
                 TokenKind::Command
             }
             PERCENT => {
-                at = comment_end(bytes, at);
+                at = crate::lexer::comment_end(bytes, at);
                 TokenKind::Comment
             }
             mark @ (BRACKET | OPEN | CLOSE | MATH) => {

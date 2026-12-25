@@ -30,6 +30,16 @@ impl SyntaxSnapshot {
         }
     }
 
+    /// Whether lexing can restart at any token boundary without knowing
+    /// preceding commands. Verbatim text and literal operands can change the
+    /// tokenization of an otherwise identical suffix.
+    pub fn has_independent_tokens(&self) -> bool {
+        self.structure.as_ref().is_some_and(|structure| {
+            let lexed = &structure.lexed;
+            lexed.regions.is_empty() && lexed.operands.declarations.is_empty()
+        })
+    }
+
     /// Obtain the literal citation and bibliography spans for this revision.
     pub fn citations(&self) -> &CitationSyntax {
         self.citations
@@ -50,12 +60,22 @@ impl SyntaxSnapshot {
                 text_only: true,
             });
         }
+        assert_addressable(&source);
+        let mut lexed = None;
         let preserved = self.structure.as_mut().and_then(|structure| {
-            structure.update(&mut self.tree, &self.source, &source, &mut self.citations)
+            if let Some(edits) = structure.edits(&self.tree, &self.source, &source) {
+                structure.update(&mut self.tree, edits, &source, &mut self.citations)
+            } else {
+                lexed = structure.splice(&mut self.tree, &self.source, &source);
+                None
+            }
         });
         if preserved.is_none() {
             self.citations.take();
-            self.structure = self.tree.rebuild(&source, true);
+            self.structure = match lexed {
+                Some(lexed) => self.tree.build_from_tokens(&source, true, lexed),
+                None => self.tree.rebuild(&source, true),
+            };
         }
         self.source = source;
         preserved
@@ -185,8 +205,18 @@ impl Shifts {
             .expect("validated token offset")
     }
 
-    /// Move `tokens`, which start at or before the first changed token.
+    /// Move the suffix beginning with the first changed token.
     fn tokens(&self, tokens: &mut [Token]) {
+        if let [(end, shift)] = *self.0 {
+            let (changed, following) = tokens.split_first_mut().expect("changed token");
+            debug_assert_eq!(changed.span.end, end);
+            changed.span.end = end.wrapping_add_signed(shift);
+            for token in following {
+                token.span.start = token.span.start.wrapping_add_signed(shift);
+                token.span.end = token.span.end.wrapping_add_signed(shift);
+            }
+            return;
+        }
         let mut changes = self.0.iter().peekable();
         let mut delta = 0;
         let mut start = tokens.first().map_or(0, |token| token.span.start);
@@ -216,12 +246,11 @@ impl Shifts {
             enclosing = node.parent();
         }
         let nodes = &mut nodes[after..];
-        if let [(end, delta)] = *self.0 {
-            let (end, delta) = (end as u32, delta as u32);
-            let offset = |at: u32| if at < end { at } else { at.wrapping_add(delta) };
+        if let [(_, delta)] = *self.0 {
+            // Nodes crossing the edited token were handled as ancestors above.
             for node in nodes {
-                node.start = offset(node.start);
-                node.end = offset(node.end);
+                node.start = node.start.wrapping_add(delta as u32);
+                node.end = node.end.wrapping_add(delta as u32);
             }
         } else {
             for node in nodes {
@@ -488,15 +517,110 @@ impl Structure {
         None
     }
 
+    /// Relex a small changed window, then rebuild the full tree. Reject
+    /// context-sensitive commands and edits reaching into a preceding
+    /// environment name. The last token must synchronize both scans.
+    fn splice(&mut self, tree: &mut SyntaxTree, old: &str, new: &str) -> Option<Lexed> {
+        let tokens = &mut tree.tokens;
+        let lexed = &mut self.lexed;
+        if tokens.len() < 1024
+            || !lexed.regions.is_empty()
+            || !lexed.operands.declarations.is_empty()
+            || tree.names.is_stale()
+        {
+            return None;
+        }
+        let prefix = common_prefix(old.as_bytes(), new.as_bytes());
+        let mut suffix = 0;
+        let shared = old.len().min(new.len()) - prefix;
+        while shared - suffix >= 64
+            && old.as_bytes()[old.len() - suffix - 64..old.len() - suffix]
+                == new.as_bytes()[new.len() - suffix - 64..new.len() - suffix]
+        {
+            suffix += 64;
+        }
+        // Include a preceding token that may absorb inserted bytes and
+        // a whole unchanged token beyond the first shared suffix byte.
+        let first = tokens.partition_point(|token| token.span.end < prefix);
+        let start = tokens[first].span.start;
+        let after = (tokens.partition_point(|token| token.span.start <= old.len() - suffix) + 1)
+            .min(tokens.len());
+        let shift = new.len().wrapping_sub(old.len());
+        let end = tokens[after - 1].span.end.wrapping_add(shift);
+        if end - start > 4096 {
+            return None;
+        }
+        for command in &lexed.commands {
+            let class = tree.names.class(command.name);
+            if class.has(Class::TOKENIZE) {
+                if !class.has(Class::BEGIN) {
+                    return None;
+                }
+                let index = command.token as usize;
+                if index < first {
+                    literal_argument_span(&old[..start], tokens[index].span.end)?;
+                }
+            }
+        }
+        let mut middle = Vec::new();
+        Lexed::plain_tokens(new, Span { start, end }, |token| middle.push(token));
+        if middle.iter().any(|&token| {
+            token.kind == TokenKind::Command
+                && Class::of(token_text(new, token)).has(Class::TOKENIZE)
+        }) {
+            return None;
+        }
+        if after != tokens.len() {
+            let old = tokens[after - 1];
+            let last = middle.last()?;
+            if old.kind != last.kind || old.span.start.wrapping_add(shift) != last.span.start {
+                return None;
+            }
+        }
+
+        // Intern only after proving the cut cannot split a command.
+        let mut fresh = Lexed::default();
+        for (i, &token) in middle.iter().enumerate() {
+            fresh.note(new, &mut tree.names, first + i, token);
+        }
+        let delta = (first + middle.len()).wrapping_sub(after) as u32;
+        let from = lexed
+            .commands
+            .partition_point(|cmd| (cmd.token as usize) < first);
+        let to = lexed
+            .commands
+            .partition_point(|cmd| (cmd.token as usize) < after);
+        for command in &mut lexed.commands[to..] {
+            command.token = command.token.wrapping_add(delta);
+        }
+        lexed.commands.splice(from..to, fresh.commands);
+        for cmd in &mut lexed.commands {
+            cmd.scope = 0;
+        }
+
+        let from = lexed.marks.partition_point(|&mark| (mark as usize) < first);
+        let to = lexed.marks.partition_point(|&mark| (mark as usize) < after);
+        for mark in &mut lexed.marks[to..] {
+            *mark = mark.wrapping_add(delta);
+        }
+        lexed.marks.splice(from..to, fresh.marks);
+        if shift != 0 {
+            for token in &mut tokens[after..] {
+                token.span.start = token.span.start.wrapping_add(shift);
+                token.span.end = token.span.end.wrapping_add(shift);
+            }
+        }
+        tokens.splice(first..after, middle);
+        Some(std::mem::take(lexed))
+    }
+
     fn update(
         &mut self,
         tree: &mut SyntaxTree,
-        old: &str,
+        (shifts, symbols, text_only): (Shifts, bool, bool),
         source: &str,
         citations: &mut OnceLock<CitationSyntax>,
     ) -> Option<PreservedSyntax> {
-        assert_addressable(source);
-        let (shifts, symbols, text_only) = self.edits(tree, old, source)?;
         // Forget unused spellings, which only a full parse can do.
         if !symbols && tree.names.is_stale() {
             return None;

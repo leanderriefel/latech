@@ -64,7 +64,10 @@ struct CheckedDatabase {
 impl Checked {
     /// Pair equal spellings from both ends, so an inserted or removed key only
     /// loses the results between the first and last difference.
-    fn reuse(&self, source: &Source, keys: &[Span]) -> Vec<bool> {
+    fn reuse(&self, source: &Rc<Source>, keys: &[Span]) -> Vec<bool> {
+        if Rc::ptr_eq(&self.source, source) {
+            return self.clean.clone();
+        }
         let same = |(old, new): &(&Span, &Span)| self.source.slice(**old) == source.slice(**new);
         let head = self.keys.iter().zip(keys).take_while(same).count();
         let tail = (self.keys[head..].iter().rev())

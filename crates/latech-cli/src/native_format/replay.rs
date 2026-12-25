@@ -1,7 +1,15 @@
 use super::{HELP, load, read_source_snapshot, validate_tree_outputs};
 use latech_core::BinarySource;
 use latech_host::LocalFiles;
-use std::{error::Error, ffi::OsString, fs, path::PathBuf, process::ExitCode, rc::Rc};
+use std::{
+    error::Error,
+    ffi::OsString,
+    fs,
+    io::{self, BufWriter, Write},
+    path::PathBuf,
+    process::ExitCode,
+    rc::Rc,
+};
 
 pub(crate) fn replay(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, Box<dyn Error>> {
     let snapshot = args.next().ok_or(HELP)?;
@@ -81,16 +89,19 @@ pub(crate) fn replay(mut args: impl Iterator<Item = OsString>) -> Result<ExitCod
             }
         }
     } else {
+        let mut out = BufWriter::new(io::stdout().lock());
         loop {
             match engine.next() {
-                Ok(Some(token)) => crate::print_expanded_token(&engine, token),
+                Ok(Some(token)) => crate::write_expanded_token(&mut out, &engine, token)?,
                 Ok(None) => break,
                 Err(error) => {
+                    out.flush()?;
                     crate::report_project_diagnostics(&engine.take_source_map(), Some(&error));
                     return Ok(ExitCode::FAILURE);
                 }
             }
         }
+        out.flush()?;
         (
             engine.take_source_map(),
             engine.diagnostic_count(),

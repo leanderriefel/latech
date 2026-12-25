@@ -578,6 +578,16 @@ pub(super) struct Project {
     #[cfg(test)]
     edit_refreshes: usize,
     citations: citations::Bibliographies,
+    labels: std::cell::RefCell<Option<ResolvedLabels>>,
+}
+
+/// An edit can move a reference without changing what it resolves to.
+/// Reuse the last result only for the same set of visible declarations.
+struct ResolvedLabels {
+    document: u64,
+    /// Other document revisions and the end of each readable source prefix.
+    inputs: Vec<(u64, usize)>,
+    spans: Rc<[Span]>,
 }
 
 pub(super) fn key(uri: &str) -> String {
@@ -1700,15 +1710,47 @@ impl Project {
         &self,
         open: &HashMap<String, Document>,
         uri: &str,
-    ) -> HashSet<Span> {
+    ) -> Rc<[Span]> {
         let uri = self.key_for(uri);
         let component = self.component(uri.as_ref());
+        // The parser already resolves local labels, including forward uses.
+        let others = || component.iter().filter(|&other| other != uri);
         if self.component_gap(component) == Some(Gap::Inputs) {
-            return HashSet::new();
+            return Rc::default();
         }
         let Some(document) = self.document_by_key(open, uri.as_ref()) else {
-            return HashSet::new();
+            return Rc::default();
         };
+        let inputs: Vec<_> = others()
+            .filter_map(|other| {
+                let file = self.document_by_key(open, other)?;
+                let end = self
+                    .analysis
+                    .get(other)
+                    .filter(|analysis| analysis.matches(file))
+                    .map_or(file.text.len(), |analysis| analysis.source_end);
+                Some((file.id, end))
+            })
+            .collect();
+        if inputs.is_empty() {
+            return Rc::default();
+        }
+        let mut labels = self.labels.borrow_mut();
+        if let Some(previous) = labels.as_mut()
+            && previous.inputs == inputs
+        {
+            if previous.document == document.id {
+                return Rc::clone(&previous.spans);
+            }
+            if document.previous_id == Some(previous.document)
+                && let Some(edit) = &document.edit_preserved
+                && edit.symbols
+            {
+                edit.relocate(Rc::make_mut(&mut previous.spans));
+                previous.document = document.id;
+                return Rc::clone(&previous.spans);
+            }
+        }
         let unresolved = || {
             document.syntax.symbols.iter().filter(|symbol| {
                 symbol.kind == SymbolKind::LabelReference && symbol.target.is_none()
@@ -1719,20 +1761,23 @@ impl Project {
         let mut defined: HashMap<&str, bool> = unresolved()
             .map(|symbol| (symbol.name.as_str(), false))
             .collect();
-        self.each_declaration(
-            open,
-            component.iter(),
-            SymbolKind::LabelDefinition,
-            |site| {
-                if let Some(defined) = defined.get_mut(site.occurrence().name.as_str()) {
-                    *defined = true;
-                }
-            },
-        );
-        unresolved()
+        self.each_declaration(open, others(), SymbolKind::LabelDefinition, |site| {
+            if let Some(defined) = defined.get_mut(site.occurrence().name.as_str()) {
+                *defined = true;
+            }
+        });
+        let mut spans: Vec<_> = unresolved()
             .filter(|symbol| defined[symbol.name.as_str()])
             .map(|symbol| symbol.span)
-            .collect()
+            .collect();
+        spans.sort_unstable_by_key(|s| (s.start, s.end));
+        let spans: Rc<[Span]> = spans.into();
+        *labels = (std::mem::size_of_val(spans.as_ref()) <= MAX_BYTES).then(|| ResolvedLabels {
+            document: document.id,
+            inputs,
+            spans: Rc::clone(&spans),
+        });
+        spans
     }
 
     pub(super) fn completion<'a>(

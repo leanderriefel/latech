@@ -6,7 +6,7 @@ use std::{
 use latech_core::{Token, TokenKind};
 use latech_json::View;
 
-use crate::Revision;
+use crate::{Revision, common_prefix_checked, common_suffix_checked};
 
 pub(super) const DELTA_METHOD: &str = "textDocument/semanticTokens/full/delta";
 
@@ -331,53 +331,6 @@ impl<'a> Edit<'a> {
     }
 }
 
-fn common_prefix_checked<T: Eq>(a: &[T], b: &[T], cancelled: &impl Fn() -> bool) -> Option<usize> {
-    let mut matched = 0;
-    let mut blocks = 0;
-    while a.len() - matched >= 64 && b.len() - matched >= 64 {
-        if blocks % 64 == 0 && cancelled() {
-            return None;
-        }
-        blocks += 1;
-        if a[matched..matched + 64] == b[matched..matched + 64] {
-            matched += 64;
-        } else {
-            break;
-        }
-    }
-    let tail = a[matched..]
-        .iter()
-        .zip(&b[matched..])
-        .take_while(|(a, b)| a == b)
-        .count();
-    Some(matched + tail)
-}
-
-fn common_suffix_checked<T: Eq>(a: &[T], b: &[T], cancelled: &impl Fn() -> bool) -> Option<usize> {
-    let mut matched = 0;
-    let mut blocks = 0;
-    while a.len() - matched >= 64 && b.len() - matched >= 64 {
-        if blocks % 64 == 0 && cancelled() {
-            return None;
-        }
-        blocks += 1;
-        let a_start = a.len() - matched - 64;
-        let b_start = b.len() - matched - 64;
-        if a[a_start..a.len() - matched] == b[b_start..b.len() - matched] {
-            matched += 64;
-        } else {
-            break;
-        }
-    }
-    let tail = a[..a.len() - matched]
-        .iter()
-        .rev()
-        .zip(b[..b.len() - matched].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    Some(matched + tail)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct SourceToken {
     start: u32,
@@ -386,6 +339,8 @@ struct SourceToken {
 }
 
 struct Layout {
+    id: u64,
+    independent: bool,
     text: Arc<str>,
     tokens: Vec<SourceToken>,
 }
@@ -399,20 +354,23 @@ impl Layout {
         cancelled: &impl Fn() -> bool,
     ) -> Option<(usize, usize)> {
         let text = &document.text;
-        let prefix = common_prefix_checked(self.text.as_bytes(), text.as_bytes(), cancelled)?;
-        if cancelled() {
-            return None;
-        }
-        let suffix = common_suffix_checked(
-            &self.text.as_bytes()[prefix..],
-            &text.as_bytes()[prefix..],
-            cancelled,
-        )?;
-        if cancelled() {
-            return None;
-        }
+        let (prefix, suffix) = document.unchanged_edges(self.id, &self.text, cancelled)?;
+        self.id = document.id;
         let new_base = (text.len() - suffix) as u32;
         let old_base = (self.text.len() - suffix) as u32;
+        let independent = document.syntax.has_independent_tokens();
+        let was_independent = std::mem::replace(&mut self.independent, independent);
+        if was_independent && independent {
+            let (start, matched) = self.splice(
+                &document.syntax.tokens,
+                prefix as u32,
+                old_base,
+                new_base,
+                cancelled,
+            )?;
+            self.text = Arc::clone(text);
+            return Some((start, matched.saturating_sub(1)));
+        }
         let raw = document.syntax.tokens.iter();
         let mut spans = raw
             .clone()
@@ -454,6 +412,56 @@ impl Layout {
         self.text = Arc::clone(text);
         // The first shared token is relative to a possibly different predecessor.
         Some((start, matched.saturating_sub(1)))
+    }
+
+    /// The first shared token boundary in the equal suffix synchronizes
+    /// both lexers. A new comment or escape can swallow earlier boundaries.
+    fn splice(
+        &mut self,
+        raw: &[Token],
+        prefix: u32,
+        old_base: u32,
+        new_base: u32,
+        cancelled: &impl Fn() -> bool,
+    ) -> Option<(usize, usize)> {
+        let start = self.tokens.partition_point(|token| token.end < prefix);
+        let previous = self.tokens[..start].last().map_or(0, |token| token.end);
+        let first = raw.partition_point(|token| token.span.start < previous as usize);
+        let mut last = raw.partition_point(|token| token.span.start <= new_base as usize);
+        let mut kept = self.tokens.partition_point(|token| token.start <= old_base);
+        let shift = new_base.wrapping_sub(old_base);
+        while let (Some(old), Some(new)) = (self.tokens.get(kept), raw.get(last)) {
+            if cancelled() {
+                return None;
+            }
+            match old.start.wrapping_add(shift).cmp(&(new.span.start as u32)) {
+                std::cmp::Ordering::Equal => break,
+                std::cmp::Ordering::Less => kept += 1,
+                std::cmp::Ordering::Greater => last += 1,
+            }
+        }
+        if kept == self.tokens.len() || last == raw.len() {
+            kept = self.tokens.len();
+            last = raw.len();
+        }
+        if shift != 0 {
+            for block in self.tokens[kept..].chunks_mut(1024) {
+                if cancelled() {
+                    return None;
+                }
+                for token in block {
+                    token.start = token.start.wrapping_add(shift);
+                    token.end = token.end.wrapping_add(shift);
+                }
+            }
+        }
+        let matched = self.tokens.len() - kept;
+        let middle = raw[first..last]
+            .iter()
+            .take_while(|_| !cancelled())
+            .filter_map(semantic_token);
+        self.tokens.splice(start..kept, middle);
+        (!cancelled()).then_some((start, matched))
     }
 }
 
@@ -576,6 +584,8 @@ fn encode(
         spans.extend(raw);
         (
             Layout {
+                id: document.id,
+                independent: document.syntax.has_independent_tokens(),
                 text: Arc::clone(&document.text),
                 tokens: spans,
             },
@@ -599,7 +609,10 @@ fn encode(
         middle.iter().take_while(|_| !cancelled()).copied(),
     )?;
     // Multiline commands are skipped, so their indices cannot address five-word records.
-    let layout = (words.len() == 5 * middle.len()).then_some(layout);
+    let layout = (words.len() == 5 * middle.len()
+        && document.text.len() + layout.tokens.capacity() * size_of::<SourceToken>()
+            <= MAX_LAYOUT_BYTES)
+        .then_some(layout);
     Ok((
         Change {
             start: 5 * start,
