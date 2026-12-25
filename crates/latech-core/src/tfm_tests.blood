@@ -1,0 +1,87 @@
+namespace latech.core.tfm
+
+priv fn metrics() -> Vec<u8> {
+    let n: [u16; 12] = [28, 2, 65, 67, 2, 2, 2, 2, 6, 1, 0, 2]
+    let words: [u32; 22] = [
+        0x12345678, 10 << 20, 0x01110501, 0x01110503, 0x00110400,
+        0, 0x007abcde, 0, 0x00080001, 0, 0xfffedcba, 0, 0xffffffff,
+        0xff430002, 0x81000002, 0x01410042, 0x80420041, 0x80438000,
+        0xff000002, 0xff000000, 0x81234567, 0x00ffffff
+    ]
+    let d: Vec<u8> = []
+    for v in n { d.push_u16_be(v) }
+    for v in words { d.push_u32_be(v) }
+    d
+}
+
+test "tfm rejects truncated directories, invalid metrics, cycles and ligature targets" {
+    let d = metrics()
+    for i in 0..d.len() { assert (try Tfm.parse(d[..i])).is_err() }
+    d.push(255)
+    assert Tfm.parse(d)?.checksum() == 0x12345678
+    let bad: [(u64, u8); 7] = [(0, 128), (32, 2), (48, 1), (83, 6), (84, 3), (95, 1), (108, 254)]
+    for (offset, value) in bad {
+        let old = d[offset]
+        d[offset] = value
+        assert (try Tfm.parse(d)).is_err()
+        d[offset] = old
+    }
+    d[34] = 2
+    d[35] = 65
+    assert (try Tfm.parse(d)).is_err()
+}
+
+test "tfm pair lookup distinguishes boundary codes, missing glyphs, skips and restarts" {
+    let f = Tfm.parse(metrics())?
+    let s = f.scaled(655360)?
+    assert f.lig_kern_start('A') == .Some(2)
+    assert !s.has_glyph('C')
+    let .Some(dim) = s.character_dimensions('C') else { fail NotFound {} }
+    assert dim[1] == 327680
+    let .Some(lig) = s.pair_instruction(.Some('A'), .Some('A')) else { fail NotFound {} }
+    assert lig.operation() is .Ligature { code: 'B', keep_left: false, keep_right: false, pass_over: 0 }
+    assert s.pair_instruction(.Some('A'), .Some('B')).is_none()
+    assert s.pair_instruction(.Some('A'), .Some('C')).is_none()
+    let .Some(kern) = s.pair_instruction(.None, .None) else { fail NotFound {} }
+    assert kern.operation() is .Kern(0)
+}
+
+priv fn tex_scale(v: i32, size: i64) -> i64 {
+    let alpha: i64 = 16
+    let z = size
+    while z >= 8388608 {
+        z /= 2
+        alpha *= 2
+    }
+    let b = (v >> 16).to_u8().to_i64()
+    let c = (v >> 8).to_u8().to_i64()
+    let d = v.to_u8().to_i64()
+    let scaled = ((d * z / 256 + c * z) / 256 + b * z) / (256 / alpha)
+    if v < 0 { scaled - alpha * z } else { scaled }
+}
+
+test "tfm fixed point scaling agrees with TeX byte divisions at every size transition" {
+    let f = Tfm.parse(metrics())?
+    assert (try f.scaled(0)).is_err()
+    assert (try f.scaled(134217728)).is_err()
+    let sizes: Vec<i64> = [1, 655360, 134217727]
+    for i in 23..27 {
+        let v: i64 = 1 << i.to_i64()
+        sizes.push(v - 1)
+        sizes.push(v)
+        sizes.push(v + 1)
+    }
+    for size in sizes {
+        let s = f.scaled(size)?
+        let .Some(g) = s.glyph('A') else { fail NotFound {} }
+        assert g.width_sp == tex_scale(0x7abcde, size)
+        assert g.height_sp == tex_scale(0x80001, size)
+        assert g.depth_sp == tex_scale(-0x12346, size)
+        assert g.italic_sp == tex_scale(-1, size)
+        assert s.kern_sp(0) == .Some(tex_scale(-0x1000000, size))
+        assert s.fontdimen(1) == .Some(-0x7edcbaa)
+        assert s.fontdimen(2) == .Some(tex_scale(0xffffff, size))
+        assert s.fontdimen(7) == .Some(0)
+        assert s.fontdimen(8).is_none()
+    }
+}

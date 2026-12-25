@@ -1,0 +1,264 @@
+namespace latech.core.tfm
+
+pub struct Error { pub message: str }
+
+@derive(Copy, Eq)
+pub enum TfmGlyphTag { None, LigKern(u16), NextLarger(u8), Extensible(u8) }
+
+@derive(Copy)
+pub struct TfmGlyph {
+    pub width_fix: i32, pub height_fix: i32, pub depth_fix: i32, pub italic_fix: i32
+    pub tag: TfmGlyphTag
+}
+
+@derive(Copy)
+pub struct ScaledTfmGlyph {
+    pub width_sp: i64, pub height_sp: i64, pub depth_sp: i64, pub italic_sp: i64
+    pub tag: TfmGlyphTag
+}
+
+@derive(Copy, Eq)
+pub struct TfmLigKernStep {
+    pub skip: u8, pub next_char: u8, pub op: u8, pub remainder: u8
+}
+
+@derive(Copy, Eq)
+pub enum TfmLigKernOperation {
+    Ligature { code: u8, keep_left: bool, keep_right: bool, pass_over: u8 }
+    Kern(u16)
+    Restart(u16)
+}
+
+pub fn TfmLigKernStep.operation(s: TfmLigKernStep) -> TfmLigKernOperation {
+    let addr = s.op.to_u16() * 256 + s.remainder.to_u16()
+    if s.skip > 128 { return .Restart(addr) }
+    if s.op >= 128 { return .Kern(addr - 32768) }
+    .Ligature { code: s.remainder, keep_left: (s.op & 2) != 0, keep_right: (s.op & 1) != 0, pass_over: s.op / 4 }
+}
+
+pub fn TfmLigKernStep.next_step(s: TfmLigKernStep, index: u64) -> Option<u64> {
+    if s.skip >= 128 { return .None }
+    (try index.checked_add(s.skip.to_u64() + 1)).ok()
+}
+
+@derive(Copy)
+pub struct TfmExtensibleRecipe {
+    pub top: Option<u8>, pub middle: Option<u8>, pub bottom: Option<u8>, pub repeat: u8
+}
+
+@derive(Copy)
+priv struct Slot { width: u8, height: u8, depth: u8, italic: u8, tag: TfmGlyphTag }
+
+pub struct Tfm {
+    priv header: Vec<u32>, priv first: u64, priv slots: Vec<Slot>
+    priv width: Vec<i32>, priv height: Vec<i32>, priv depth: Vec<i32>, priv italic: Vec<i32>
+    priv lig: Vec<TfmLigKernStep>, priv kern: Vec<i32>, priv recipes: Vec<TfmExtensibleRecipe>
+    priv params: Vec<i32>, priv boundary: Option<u8>, priv program: Option<u16>
+}
+
+pub struct ScaledTfm {
+    priv face: Tfm, pub size_sp: i64
+    priv width: Vec<i64>, priv height: Vec<i64>, priv depth: Vec<i64>, priv italic: Vec<i64>
+    priv kern: Vec<i64>, priv params: Vec<i64>
+}
+
+priv fn dimensions(d: [u8], mut at: u64, count: u64, name: str) -> Vec<i32> fails { Error } {
+    let values = Vec.with_capacity<i32>(count)
+    for i in 0..count {
+        if !(i == 0 && name == "font parameter") && d[at] != 0 && d[at] != 255 {
+            fail Error { message: "TFM $name value exceeds 16 design-size units" }
+        }
+        values.push(d.load_u32_be(at).to_i32())
+        at += 4
+    }
+    values
+}
+
+priv fn piece(code: u8) -> Option<u8> { if code == 0 { .None } else { .Some(code) } }
+
+priv fn exists(slots: [Slot], first: u64, code: u8) -> bool {
+    let i = code.to_u64()
+    i >= first && i - first < slots.len() && slots[i - first].width != 0
+}
+
+pub fn Tfm.parse(d: [u8]) -> Tfm fails { Error } {
+    if d.len() < 24 { fail Error { message: "truncated TFM size directory" } }
+    let n: [u64; 12] = [0; 12]
+    for i in 0..12 {
+        n[i] = d.load_u16_be(i * 2).to_u64()
+        if n[i] >= 32768 { fail Error { message: "TFM size directory contains a value above 32767" } }
+    }
+    let first = n[2]
+    if n[3] > 255 || first > n[3] + 1 { fail Error { message: "TFM requires an ordinary 8-bit character range" } }
+    let count = n[3] + 1 - first
+    let words = 6 + n[1] + count
+    for i in 4..12 { words += n[i] }
+    if words != n[0] { fail Error { message: "TFM table sizes do not sum to the declared file length" } }
+    if n[1] < 2 { fail Error { message: "TFM header requires a checksum and design size" } }
+    for i in 4..8 {
+        if n[i] == 0 { fail Error { message: "TFM dimension tables must each contain a zero entry" } }
+    }
+    if d.len() < words * 4 { fail Error { message: "TFM file is shorter than its declared word count" } }
+    let at: u64 = 24
+    let header = Vec.with_capacity<u32>(n[1])
+    for _ in 0..n[1] {
+        header.push(d.load_u32_be(at))
+        at += 4
+    }
+    if header[1] < 1048576 || header[1] >= 0x80000000 {
+        fail Error { message: "TFM design size must be at least one point and below 2048 points" }
+    }
+    let slots = Vec.with_capacity<Slot>(count)
+    for code in first..first + count {
+        let width = d[at]
+        let height = d[at + 1] >> 4
+        let depth = d[at + 1] & 15
+        let italic = d[at + 2] >> 2
+        let rest = d[at + 3]
+        if width.to_u64() >= n[4] || height.to_u64() >= n[5] || depth.to_u64() >= n[6] || italic.to_u64() >= n[7] {
+            fail Error { message: "TFM character $code references an absent metric entry" }
+        }
+        let tag: TfmGlyphTag = match d[at + 2] & 3 {
+            0 => .None,
+            1 if rest.to_u64() < n[8] => .LigKern(rest.to_u16()),
+            2 if rest.to_u64() >= first && rest.to_u64() <= n[3] => .NextLarger(rest),
+            3 if rest.to_u64() < n[10] => .Extensible(rest),
+            _ => fail Error { message: "TFM character $code has an out-of-range tag target" }
+        }
+        slots.push(Slot { width, height, depth, italic, tag })
+        at += 4
+    }
+    for i in 0..count {
+        let j: u64 = i
+        for hops in 0..=count {
+            let .NextLarger(next) = slots[j].tag else { break }
+            if hops == count { fail Error { message: "TFM next-larger character chain contains a cycle" } }
+            j = next.to_u64() - first
+        }
+    }
+    let width = dimensions(d, mut at, n[4], "width")?
+    let height = dimensions(d, mut at, n[5], "height")?
+    let depth = dimensions(d, mut at, n[6], "depth")?
+    let italic = dimensions(d, mut at, n[7], "italic correction")?
+    let lig = Vec.with_capacity<TfmLigKernStep>(n[8])
+    let boundary: Option<u8> = .None
+    let program: Option<u16> = .None
+    for i in 0..n[8] {
+        let s = TfmLigKernStep { skip: d[at], next_char: d[at + 1], op: d[at + 2], remainder: d[at + 3] }
+        if s.operation() is .Restart(target) {
+            if target.to_u64() >= n[8] { fail Error { message: "TFM ligature instruction $i restarts outside its table" } }
+            if s.skip == 255 {
+                if i == 0 { boundary = .Some(s.next_char) }
+                if i + 1 == n[8] { program = .Some(target) }
+            }
+        } else {
+            if boundary != .Some(s.next_char) && !exists(slots, first, s.next_char) { fail Error { message: "TFM ligature instruction $i compares an absent character" } }
+            if s.op < 128 && !exists(slots, first, s.remainder) { fail Error { message: "TFM ligature instruction $i creates an absent character" } }
+            if s.operation() is .Kern(k) && k.to_u64() >= n[9] { fail Error { message: "TFM ligature instruction $i references an absent kern" } }
+            if s.skip < 128 && i + 1 + s.skip.to_u64() >= n[8] { fail Error { message: "TFM ligature instruction $i skips outside its table" } }
+        }
+        lig.push(s)
+        at += 4
+    }
+    let kern = dimensions(d, mut at, n[9], "kern")?
+    let recipes = Vec.with_capacity<TfmExtensibleRecipe>(n[10])
+    for i in 0..n[10] {
+        for j in 0..4 {
+            if (j == 3 || d[at + j] != 0) && !exists(slots, first, d[at + j]) {
+                fail Error { message: "TFM extensible recipe $i references an absent character" }
+            }
+        }
+        recipes.push(TfmExtensibleRecipe { top: piece(d[at]), middle: piece(d[at + 1]), bottom: piece(d[at + 2]), repeat: d[at + 3] })
+        at += 4
+    }
+    let params = dimensions(d, mut at, n[11], "font parameter")?
+    Tfm { header, first, slots, width, height, depth, italic, lig, kern, recipes, params, boundary, program }
+}
+
+pub fn Tfm.checksum(f: Tfm) -> u32 { f.header[0] }
+pub fn Tfm.design_size_sp(f: Tfm) -> i64 { (f.header[1] >> 4).to_i64() }
+pub fn Tfm.header_words(f: Tfm) -> [u32] { f.header.view_of() }
+pub fn Tfm.parameters_fix(f: Tfm) -> [i32] { f.params.view_of() }
+pub fn Tfm.kerns_fix(f: Tfm) -> [i32] { f.kern.view_of() }
+pub fn Tfm.kern_fix(f: Tfm, i: u64) -> Option<i32> { f.kern.get_cloned(i) }
+pub fn Tfm.lig_kern(f: Tfm) -> [TfmLigKernStep] { f.lig.view_of() }
+pub fn Tfm.extensible_recipes(f: Tfm) -> [TfmExtensibleRecipe] { f.recipes.view_of() }
+pub fn Tfm.boundary_char(f: Tfm) -> Option<u8> { f.boundary }
+pub fn Tfm.boundary_program(f: Tfm) -> Option<u16> { f.program }
+pub fn Tfm.character_range(f: Tfm) -> Option<(u8, u8)> {
+    if f.slots.is_empty() { return .None }
+    .Some((f.first.to_u8(), (f.first + f.slots.len() - 1).to_u8()))
+}
+priv fn slot(f: Tfm, code: u8) -> Option<Slot> {
+    if code.to_u64() < f.first { return .None }
+    f.slots.get_cloned(code.to_u64() - f.first)
+}
+pub fn Tfm.glyph(f: Tfm, code: u8) -> Option<TfmGlyph> {
+    let s = slot(f, code)?
+    if s.width == 0 { return .None }
+    .Some(TfmGlyph { width_fix: f.width[s.width], height_fix: f.height[s.height], depth_fix: f.depth[s.depth], italic_fix: f.italic[s.italic], tag: s.tag })
+}
+pub fn Tfm.lig_kern_start(f: Tfm, code: u8) -> Option<u16> {
+    let .LigKern(i) = f.glyph(code)?.tag else { return .None }
+    if f.lig[i].operation() is .Restart(addr) { return .Some(addr) }
+    .Some(i)
+}
+
+// TeX section 571 drops low size bits before multiplication. Signed shifts floor negative dimensions.
+priv fn scale(value: i32, size_sp: i64) -> i64 {
+    let z = size_sp
+    let shift: i64 = 20
+    while z >= 8388608 {
+        z >>= 1
+        shift -= 1
+    }
+    (value.to_i64() * z) >> shift
+}
+pub fn Tfm.zero_metrics_at_size(f: Tfm, size: i64) -> bool {
+    size >= 1 && size < 134217728 && scale(f.width[0], size) == 0 && scale(f.height[0], size) == 0
+        && scale(f.depth[0], size) == 0 && scale(f.italic[0], size) == 0
+}
+pub fn Tfm.scaled(f: Tfm, size_sp: i64) -> ScaledTfm fails { Error } {
+    if size_sp < 1 || size_sp >= 134217728 { fail Error { message: "TFM font size must be positive and below 2048 points" } }
+    if !f.zero_metrics_at_size(size_sp) { fail Error { message: "TFM zero metric entry is nonzero at the requested size" } }
+    let params = Vec.filled<i64>(std.num.max(f.params.len(), 7), 0)
+    for i in 0..f.params.len() { params[i] = if i == 0 { (f.params[i] >> 4).to_i64() } else { scale(f.params[i], size_sp) } }
+    ScaledTfm {
+        face: f.clone(), size_sp, params,
+        width: [scale(v, size_sp) for v in f.width], height: [scale(v, size_sp) for v in f.height],
+        depth: [scale(v, size_sp) for v in f.depth], italic: [scale(v, size_sp) for v in f.italic],
+        kern: [scale(v, size_sp) for v in f.kern]
+    }
+}
+pub fn ScaledTfm.tfm(s: ScaledTfm) -> view Tfm { s.face }
+pub fn ScaledTfm.size_sp(s: ScaledTfm) -> i64 { s.size_sp }
+pub fn ScaledTfm.parameters(s: ScaledTfm) -> [i64] { s.params.view_of() }
+pub fn ScaledTfm.kerns(s: ScaledTfm) -> [i64] { s.kern.view_of() }
+pub fn ScaledTfm.kern_sp(s: ScaledTfm, i: u64) -> Option<i64> { s.kern.get_cloned(i) }
+pub fn ScaledTfm.fontdimen(s: ScaledTfm, i: u64) -> Option<i64> {
+    if i == 0 { return .None }
+    s.params.get_cloned(i - 1)
+}
+pub fn ScaledTfm.has_glyph(s: ScaledTfm, code: u8) -> bool { exists(s.face.slots, s.face.first, code) }
+pub fn ScaledTfm.lig_kern_start_tag(s: ScaledTfm, code: u8) -> Option<u16> {
+    let .LigKern(i) = s.face.glyph(code)?.tag else { return .None }
+    .Some(i)
+}
+pub fn ScaledTfm.character_dimensions(s: ScaledTfm, code: u8) -> Option<[i64; 4]> {
+    let g = slot(s.face, code)?
+    .Some([s.width[g.width], s.height[g.height], s.depth[g.depth], s.italic[g.italic]])
+}
+pub fn ScaledTfm.glyph(s: ScaledTfm, code: u8) -> Option<ScaledTfmGlyph> {
+    let g = slot(s.face, code)?
+    if g.width == 0 { return .None }
+    .Some(ScaledTfmGlyph { width_sp: s.width[g.width], height_sp: s.height[g.height], depth_sp: s.depth[g.depth], italic_sp: s.italic[g.italic], tag: g.tag })
+}
+pub fn ScaledTfm.pair_instruction(s: ScaledTfm, left: Option<u8>, right: Option<u8>) -> Option<TfmLigKernStep> {
+    let i = match left { .Some(code) => s.face.lig_kern_start(code)?, .None => s.face.program? }.to_u64()
+    let target = match right { .Some(code) if s.has_glyph(code) => code, .Some(_) => return .None, .None => s.face.boundary? }
+    loop {
+        let step = s.face.lig[i]
+        if step.skip <= 128 && step.next_char == target { return .Some(step) }
+        i = step.next_step(i)?
+    }
+}
