@@ -65,12 +65,15 @@ priv fn policy(object: latech.json.Object) -> latech.core.lint.LintPolicy fails 
     lint
 }
 
-pub fn analyze(object: latech.json.Object) -> Response fails { Error } {
+@derive(Copy, Eq)
+pub enum Wire { Full, Analysis, AnalysisV2(u32) }
+
+pub fn analyze(object: latech.json.Object, wire: Wire = .Full) -> Response fails { Error } {
     let .Some(.String(source)) = object.get("source") else { fail Error { code: "request", message: "source must be a string" } }
-    analyze_source(source, object)?
+    analyze_source(source, object, wire)?
 }
 
-priv fn analyze_source(source: str, object: latech.json.Object) -> Response fails { Error } {
+priv fn analyze_source(source: str, object: latech.json.Object, wire: Wire) -> Response fails { Error } {
     known_fields(object, ["operation", "source", "lint", "includeNodes", "includeTokens", "includeSymbols"])?
     let lint = policy(object)?
     let nodes = flag(object, "includeNodes", true)?
@@ -78,6 +81,17 @@ priv fn analyze_source(source: str, object: latech.json.Object) -> Response fail
     let symbols = flag(object, "includeSymbols", true)?
     let tree = latech.core.syntax.parse(source)
     let index = latech.core.source.LineIndex.new(source)
+    if wire != .Full {
+        // Legacy compact calls share the exact expanded JSON budget. Packed v3
+        // uses the cheaper bound below and falls back when it cannot prove it.
+        let _ = syntax_json(tree, index, lint, nodes, tokens, symbols)?
+        return compact_analysis(tree, index, lint, nodes, tokens, symbols, wire)?
+    }
+    syntax_json(tree, index, lint, nodes, tokens, symbols)?
+}
+
+priv fn syntax_json(tree: latech.core.syntax.SyntaxTree, index: latech.core.source.LineIndex,
+    lint: latech.core.lint.LintPolicy, nodes: bool, tokens: bool, symbols: bool) -> Response fails { Error } {
     let out = success()
     out.field_str("mode", "raw-source")
     out.field_u64("root", tree.root)
@@ -328,4 +342,133 @@ pub fn analysis_tables() -> u32 needs { Storage } {
         let response = finish(move out) catch { Error { code, message } => failure(code, message) }
         publish(mut state, move response)
     }
+}
+
+priv struct Labels {
+    priv ids: Map<u32, u32> = []
+    priv next: u32 = 0
+}
+
+priv fn kind_label(mut out: std.json.Writer, mut labels: Labels, id: u32, kind: str) -> u32 {
+    if labels.ids.get_cloned(id) is .Some(value) { return value }
+    let slot = labels.next
+    labels.ids.insert(id, slot)
+    labels.next += 1
+    out.str(kind)
+    slot
+}
+
+priv fn tuple_location(mut out: std.json.Writer, index: latech.core.source.LineIndex, span: latech.core.source.Span) {
+    out.u64(span.start)
+    out.u64(span.end)
+    let .Some(endpoints) = range(index, span) else { out.null(); return }
+    out.begin_array()
+    for point in endpoints {
+        out.begin_array()
+        out.u64(point.line.to_u64())
+        out.u64(point.character.to_u64())
+        out.end_array()
+    }
+    out.end_array()
+}
+
+priv fn compact_syntax(mut out: std.json.Writer, mut bytes: Vec<u8>, tree: latech.core.syntax.SyntaxTree, nodes: bool, tokens: bool) {
+    let labels = Labels {}
+    let count = if nodes { tree.nodes.len() } else { 0 }
+    bytes.push_u32_le(count.to_u32())
+    out.key("nodes")
+    out.begin_array()
+    for i in 0..count {
+        let node = tree.nodes[i]
+        if tree.environment(node) is .Some(name) {
+            bytes.push_u32_le(labels.next)
+            labels.next += 1
+            out.begin_array()
+            out.str("Environment")
+            out.str(name)
+            out.end_array()
+        } else {
+            bytes.push_u32_le(kind_label(mut out, mut labels, node.label, NODES[node.label]))
+        }
+        for word in [node.start, node.end, node.parent, node.first_token, node.end_token] { bytes.push_u32_le(word) }
+        let offset = bytes.len()
+        bytes.push_u32_le(0)
+        let child = i + 1
+        while child < node.after() {
+            bytes.push_u32_le(child.to_u32())
+            child = tree.nodes[child].after()
+        }
+        let children = (bytes.len() - offset - 4) / 4
+        bytes.put_u32_le(offset, children.to_u32())
+    }
+    out.end_array()
+    if tokens {
+        let kinds = Labels {}
+        out.key("tokens")
+        out.begin_array()
+        for token in tree.tokens {
+            let id = token_id(token.kind)
+            bytes.push_u32_le(kind_label(mut out, mut kinds, id, TOKENS[id]))
+            bytes.push_u32_le(token.span.start.to_u32())
+            bytes.push_u32_le(token.span.end.to_u32())
+        }
+        out.end_array()
+    }
+}
+
+priv fn compact_analysis(tree: latech.core.syntax.SyntaxTree, index: latech.core.source.LineIndex,
+    lint: latech.core.lint.LintPolicy, nodes: bool, tokens: bool, symbols: bool, wire: Wire) -> Response fails { Error } {
+    let out = success()
+    let bytes: Vec<u8> = []
+    out.field_str("mode", "raw-source")
+    out.field_u64("root", tree.root)
+    let commands = latech.core.math.command_names()
+    if wire is .AnalysisV2(count) && count.to_u64() == commands.len() {
+        out.key("mathCommands")
+        out.begin_array()
+        out.end_array()
+    } else { out.field("mathCommands", commands) }
+    compact_syntax(mut out, mut bytes, tree, nodes, tokens)
+    out.key("diagnostics")
+    out.begin_array()
+    for item in tree.diagnostics {
+        let .Some(level) = lint.severity(item) else { continue }
+        out.begin_array()
+        if wire == .Analysis { tuple_location(mut out, index, item.span) }
+        else { packed_location(mut bytes, index, item.span) }
+        out.str(if level == .Error { "error" } else { "warning" })
+        out.str(item.code)
+        out.str(item.message)
+        out.end_array()
+    }
+    out.end_array()
+    out.key("symbols")
+    out.begin_array()
+    let labels = Labels {}
+    let count = if symbols { tree.symbols.len() } else { 0 }
+    for symbol in tree.symbols[..count] {
+        let id = symbol_id(symbol.kind)
+        if wire == .Analysis {
+            out.begin_array()
+            out.str(SYMBOLS[id])
+            out.str(symbol.name)
+            tuple_location(mut out, index, symbol.span)
+            out.u64(symbol.scope)
+            if symbol.target is .Some(t) { out.u64(t) } else { out.null() }
+            out.u64(symbol.level.to_u64())
+            out.end_array()
+        } else {
+            packed_location(mut bytes, index, symbol.span)
+            bytes.push_u32_le(kind_label(mut out, mut labels, id, SYMBOLS[id]))
+            bytes.push_u32_le(labels.next)
+            labels.next += 1
+            out.str(symbol.name)
+            bytes.push_u32_le(symbol.scope.to_u32())
+            bytes.push_u32_le(if symbol.target is .Some(t) { t.to_u32() } else { std.u32.MAX })
+            bytes.push_u32_le(symbol.level.to_u32())
+        }
+    }
+    out.end_array()
+    if wire is .AnalysisV2(_) { bytes.push_u32_le(count.to_u32()) }
+    binary_response(move out, move bytes)?
 }

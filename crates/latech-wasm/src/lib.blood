@@ -80,7 +80,7 @@ priv fn flag(object: latech.json.Object, key: str, fallback: bool) -> bool fails
     value.as_bool() ?? fail Error { code: "options", message: "$key must be a boolean" }
 }
 
-priv fn request(engine: Engine, input: [u8]) -> Response fails { Error } {
+priv fn request(engine: Engine, input: [u8], wire: Wire) -> Response fails { Error } {
     let value = parse_request(input)?
     let object = value.as_object() ?? fail Error { code: "request", message: "Request must be an object" }
     let operation = value.get("operation") ?? fail Error { code: "request", message: "operation must be a string" }
@@ -88,7 +88,7 @@ priv fn request(engine: Engine, input: [u8]) -> Response fails { Error } {
     if engine.upload is .Job | .LargeFormat || name is "compileSourcePdf" | "compileSourceDvi" | "loadSourceFormat" | "makeSourceFormat" {
         return source_request(engine, object, name)?
     }
-    if name == "analyze" { return analyze(object)? }
+    if name == "analyze" { return analyze(object, wire)? }
     if name == "rasterizeGlyph" { return glyph(engine, object)? }
     if name is "renderMath" | "rasterizeMath" { return render(engine, object, name == "rasterizeMath")? }
     fail Error { code: "operation", message: "Unsupported operation ${std.json.encode(name)}" }
@@ -98,8 +98,8 @@ pub fn run(input: [u8]) -> Response {
     respond(Engine {}, input)
 }
 
-priv fn respond(engine: Engine, input: [u8]) -> Response {
-    request(engine, input) catch { Error { code, message } => failure(code, message) }
+priv fn respond(engine: Engine, input: [u8], wire: Wire = .Full) -> Response {
+    request(engine, input, wire) catch { Error { code, message } => failure(code, message) }
 }
 
 priv struct State {
@@ -210,11 +210,19 @@ pub fn input_byte(index: u32, byte: u32) -> u32 needs { Storage } {
 }
 
 @export("latech_execute")
-pub fn execute() -> u32 needs { Storage } {
+pub fn execute() -> u32 needs { Storage } { execute_wire(.Full) }
+
+@export("latech_execute_analysis_v1")
+pub fn execute_analysis_v1() -> u32 needs { Storage } { execute_wire(.Analysis) }
+
+@export("latech_execute_analysis_v2")
+pub fn execute_analysis_v2(known_commands: u32) -> u32 needs { Storage } { execute_wire(.AnalysisV2(known_commands)) }
+
+priv fn execute_wire(wire: Wire) -> u32 needs { Storage } {
     with_state { mut state =>
         if !state.ready { return publish(mut state, failure("protocol", "Call latech_input_begin before execute")) }
         state.ready = false
-        let result = respond(state.engine, state.input)
+        let result = respond(state.engine, state.input, wire)
         discard_upload(mut state.engine)
         publish(mut state, move result)
     }

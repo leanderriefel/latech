@@ -68,6 +68,7 @@ test "capture uses uploaded source bytes and reports UTF16 errors at the physica
     let diagnostic = wire.get("error").get()?
     assert diagnostic.get("code").get()?.as_str() == .Some("compile")
     assert diagnostic.get("path").get()?.as_str() == .Some("init.tex")
+    assert diagnostic.get("sourceMap").get()?.get("generatedFiles").get()?.get_index(0).is_none()
     let offset = diagnostic.get("localSpan").get()?.get("start").get()?.as_u64().get()?
     let character = diagnostic.get("range").get()?.get("start").get()?.get("character").get()?.as_u64().get()?
     assert offset == character + 2

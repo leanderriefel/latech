@@ -33,3 +33,28 @@ test "packed requests charge JSON escapes and reject unknown flag bits" {
     assert packed(mut a, mut out, 2, 0, 0, 0, 0) == 0
     assert packed(mut a, mut out, 1, 0, 1048574, 0, 0) == 1
 }
+
+test "legacy analysis rows encode children, labels, diagnostics and the command cache" {
+    let source = r"😀\ref{bad}"
+    let input = r#"{"operation":"analyze","includeTokens":true,"source":"😀\\ref{bad}"}"#
+    let tree = latech.core.syntax.parse(source)
+    let one = respond(Engine {}, input, .Analysis)
+    let two = respond(Engine {}, input, .AnalysisV2(latech.core.math.command_names().len().to_u32()))
+    assert one.ok && two.ok
+    let bytes = one.binary.view_of()
+    assert bytes.load_u32_le(0).to_u64() == tree.nodes.len()
+    assert bytes.load_u32_le(16) == std.u32.MAX
+    assert bytes.load_u32_le(32) == 1
+    assert bytes.len() == 4 * (8 * tree.nodes.len() + 3 * tree.tokens.len())
+    assert two.binary[..bytes.len()] == bytes
+    assert two.binary.len() == bytes.len() + 4 * (tree.diagnostics.len() * 6 + tree.symbols.len() * 11 + 1)
+    assert two.binary.view_of().load_u32_le(two.binary.len() - 4).to_u64() == tree.symbols.len()
+    let v1 = latech.json.parse(one.json, latech.json.Limits {})?
+    let v2 = latech.json.parse(two.json, latech.json.Limits {})?
+    let first = v1.get("result").get()?
+    let second = v2.get("result").get()?
+    assert first.get("nodes").get()?.get_index(0).get()?.as_str() == .Some("Document")
+    assert first.get("diagnostics").get()?.get_index(0).get()?.get_index(4).get()?.as_str() == .Some("L0011")
+    assert second.get("diagnostics").get()?.get_index(0).get()?.get_index(1).get()?.as_str() == .Some("L0011")
+    assert second.get("mathCommands").get()?.get_index(0).is_none()
+}

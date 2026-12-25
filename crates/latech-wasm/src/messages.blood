@@ -64,12 +64,13 @@ priv fn compile_failure(map: latech.core.source.SourceMap, diagnostic: latech.co
     out.begin_object()
     out.field_str("code", "compile")
     execution_message(mut out, mut indexes, map, diagnostic)?
+    source_map(mut out, map, false)?
     let response = finish(move out)?
     response.ok = false
     response
 }
 
-priv fn source_map(mut out: std.json.Writer, map: latech.core.source.SourceMap) fails { Error } {
+priv fn source_map(mut out: std.json.Writer, map: latech.core.source.SourceMap, include_outputs: bool = true) fails { Error } {
     out.key("sourceMap")
     out.begin_object()
     out.field_u64("mainSource", map.main_source)
@@ -112,7 +113,8 @@ priv fn source_map(mut out: std.json.Writer, map: latech.core.source.SourceMap) 
     out.end_array()
     out.key("generatedFiles")
     out.begin_array()
-    for i in 0..map.generated_files.len() {
+    let count = if include_outputs { map.generated_files.len() } else { 0 }
+    for i in 0..count {
         out.begin_object()
         out.field_str("path", map.generated_files[i].path)
         out.field_str("text", map.generated_files[i].text)
