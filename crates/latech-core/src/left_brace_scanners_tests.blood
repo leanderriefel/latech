@@ -10,6 +10,7 @@ test "missing left braces stop token registers and conversion scans at the physi
         engine.set_input_mode(.ClassicBytes)?
         let .Err(error) = try engine.next() else { fail NotFound {} }
         assert error.span.start == source.rfind(offending)?
+        assert error.message == "Missing { inserted"
         assert engine.source_map.source_slice(error.span) == .Some(offending.clone())
     }
 }
