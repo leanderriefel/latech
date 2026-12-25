@@ -1,140 +1,164 @@
 {
   "schemaVersion": 1,
   "updated": "2026-12-25",
-  "revision": "c9b7e65313176b5381e8ba1a0d3cd7e94389e9c3",
-  "ratioMeaning": "Ratios above 1.00x mean the result is faster than the baseline; values below 1.00x are kept to record slower results.",
+  "revision": "3c15b27099d7aaa8fca676d7f6e5c497d672dd1c",
+  "ratioMeaning": "The Baseline (reference) and Result (measured) columns name the programs and revisions compared. Speedup is baseline time divided by result time: above 1.00x means the result is faster; values below 1.00x are kept to record slower results.",
   "rows": [
     {
       "area": "Native build vs pdfLaTeX",
       "benchmark": "main",
-      "before": "pdfLaTeX 152.9 ms",
-      "after": "Latech 156.8 ms",
+      "before": "152.9 ms",
+      "after": "156.8 ms",
       "ratio": "0.99x",
       "wins": "3/6",
       "source": "Linux build report",
       "href": "docs/PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25",
-      "featured": true
+      "featured": true,
+      "baseline": "pdfLaTeX 1.40.28 (TeX Live 2025)",
+      "result": "Latech @2d59d6ae"
     },
     {
       "area": "Native build vs pdfLaTeX",
       "benchmark": "footnotes",
-      "before": "pdfLaTeX 156.9 ms",
-      "after": "Latech 156.8 ms",
+      "before": "156.9 ms",
+      "after": "156.8 ms",
       "ratio": "0.99x",
       "wins": "2/6",
       "source": "Linux build report",
       "href": "docs/PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "pdfLaTeX 1.40.28 (TeX Live 2025)",
+      "result": "Latech @2d59d6ae"
     },
     {
       "area": "Native build vs pdfLaTeX",
       "benchmark": "alignments",
-      "before": "pdfLaTeX 176.0 ms",
-      "after": "Latech 173.8 ms",
+      "before": "176.0 ms",
+      "after": "173.8 ms",
       "ratio": "1.05x",
       "wins": "5/6",
       "source": "Linux build report",
       "href": "docs/PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "pdfLaTeX 1.40.28 (TeX Live 2025)",
+      "result": "Latech @2d59d6ae"
     },
     {
       "area": "Native build vs pdfLaTeX",
       "benchmark": "book",
-      "before": "pdfLaTeX 222.1 ms",
-      "after": "Latech 203.4 ms",
+      "before": "222.1 ms",
+      "after": "203.4 ms",
       "ratio": "1.04x",
       "wins": "5/6",
       "source": "Linux build report",
       "href": "docs/PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "pdfLaTeX 1.40.28 (TeX Live 2025)",
+      "result": "Latech @2d59d6ae"
     },
     {
       "area": "Native build vs pdfLaTeX",
       "benchmark": "longtable",
-      "before": "pdfLaTeX 161.8 ms",
-      "after": "Latech 175.3 ms",
+      "before": "161.8 ms",
+      "after": "175.3 ms",
       "ratio": "0.92x",
       "wins": "0/6",
       "source": "Linux build report",
       "href": "docs/PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25",
-      "featured": true
+      "featured": true,
+      "baseline": "pdfLaTeX 1.40.28 (TeX Live 2025)",
+      "result": "Latech @2d59d6ae"
     },
     {
       "area": "Native build vs pdfLaTeX",
       "benchmark": "research-paper",
-      "before": "pdfLaTeX 1120.6 ms",
-      "after": "Latech 1059.4 ms",
+      "before": "1120.6 ms",
+      "after": "1059.4 ms",
       "ratio": "1.06x",
       "wins": "5/6",
       "source": "Linux build report",
       "href": "docs/PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25",
-      "featured": true
+      "featured": true,
+      "baseline": "pdfLaTeX 1.40.28 (TeX Live 2025)",
+      "result": "Latech @2d59d6ae"
     },
     {
       "area": "Native build vs pdfLaTeX",
       "benchmark": "rain-gauge",
-      "before": "pdfLaTeX 514.4 ms",
-      "after": "Latech 569.1 ms",
+      "before": "514.4 ms",
+      "after": "569.1 ms",
       "ratio": "0.90x",
       "wins": "1/6",
       "source": "Linux build report",
       "href": "docs/PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "pdfLaTeX 1.40.28 (TeX Live 2025)",
+      "result": "Latech @2d59d6ae"
     },
     {
       "area": "Native build vs pdfLaTeX",
       "benchmark": "charging-curve",
-      "before": "pdfLaTeX 1155.4 ms",
-      "after": "Latech 1372.0 ms",
+      "before": "1155.4 ms",
+      "after": "1372.0 ms",
       "ratio": "0.84x",
       "wins": "0/6",
       "source": "Linux build report",
       "href": "docs/PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "pdfLaTeX 1.40.28 (TeX Live 2025)",
+      "result": "Latech @2d59d6ae"
     },
     {
       "area": "Native build vs pdfLaTeX",
       "benchmark": "charging-slides",
-      "before": "pdfLaTeX 1489.5 ms",
-      "after": "Latech 2112.9 ms",
+      "before": "1489.5 ms",
+      "after": "2112.9 ms",
       "ratio": "0.70x",
       "wins": "0/6",
       "source": "Linux build report",
       "href": "docs/PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25",
-      "featured": true
+      "featured": true,
+      "baseline": "pdfLaTeX 1.40.28 (TeX Live 2025)",
+      "result": "Latech @2d59d6ae"
     },
     {
       "area": "Native build vs pdfLaTeX",
       "benchmark": "lost-sample",
-      "before": "pdfLaTeX 1196.0 ms",
-      "after": "Latech 1770.7 ms",
+      "before": "1196.0 ms",
+      "after": "1770.7 ms",
       "ratio": "0.67x",
       "wins": "0/6",
       "source": "Linux build report",
       "href": "docs/PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25",
-      "featured": true
+      "featured": true,
+      "baseline": "pdfLaTeX 1.40.28 (TeX Live 2025)",
+      "result": "Latech @2d59d6ae"
     },
     {
       "area": "Native build vs pdfLaTeX",
       "benchmark": "thermal-ring",
-      "before": "pdfLaTeX 907.0 ms",
-      "after": "Latech 1132.9 ms",
+      "before": "907.0 ms",
+      "after": "1132.9 ms",
       "ratio": "0.81x",
       "wins": "0/6",
       "source": "Linux build report",
       "href": "docs/PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "pdfLaTeX 1.40.28 (TeX Live 2025)",
+      "result": "Latech @2d59d6ae"
     },
     {
       "area": "Native build vs pdfLaTeX",
       "benchmark": "196-page book",
-      "before": "pdfLaTeX 3039.6 ms",
-      "after": "Latech 2681.0 ms",
+      "before": "3039.6 ms",
+      "after": "2681.0 ms",
       "ratio": "1.13x",
       "wins": "6/6",
       "source": "Linux build report",
       "href": "docs/PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25",
-      "featured": true
+      "featured": true,
+      "baseline": "pdfLaTeX 1.40.28 (TeX Live 2025)",
+      "result": "Latech @2d59d6ae"
     },
     {
       "area": "PGO build",
@@ -145,7 +169,9 @@
       "wins": "8/8",
       "source": "PGO report",
       "href": "docs/PERFORMANCE.md#profile-guided-cli-builds-on-2026-12-24",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust ordinary build @33dfcfb",
+      "result": "Rust PGO build @33dfcfb"
     },
     {
       "area": "PGO build",
@@ -156,7 +182,9 @@
       "wins": "8/8",
       "source": "PGO report",
       "href": "docs/PERFORMANCE.md#profile-guided-cli-builds-on-2026-12-24",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust ordinary build @33dfcfb",
+      "result": "Rust PGO build @33dfcfb"
     },
     {
       "area": "PGO build",
@@ -167,7 +195,9 @@
       "wins": "8/8",
       "source": "PGO report",
       "href": "docs/PERFORMANCE.md#profile-guided-cli-builds-on-2026-12-24",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust ordinary build @33dfcfb",
+      "result": "Rust PGO build @33dfcfb"
     },
     {
       "area": "PGO build",
@@ -178,7 +208,9 @@
       "wins": "8/8",
       "source": "PGO report",
       "href": "docs/PERFORMANCE.md#profile-guided-cli-builds-on-2026-12-24",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust ordinary build @33dfcfb",
+      "result": "Rust PGO build @33dfcfb"
     },
     {
       "area": "PGO build",
@@ -189,7 +221,9 @@
       "wins": "8/8",
       "source": "PGO report",
       "href": "docs/PERFORMANCE.md#profile-guided-cli-builds-on-2026-12-24",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust ordinary build @33dfcfb",
+      "result": "Rust PGO build @33dfcfb"
     },
     {
       "area": "PGO build",
@@ -200,7 +234,9 @@
       "wins": "8/8",
       "source": "PGO report",
       "href": "docs/PERFORMANCE.md#profile-guided-cli-builds-on-2026-12-24",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust ordinary build @33dfcfb",
+      "result": "Rust PGO build @33dfcfb"
     },
     {
       "area": "Opt-in build cache",
@@ -211,7 +247,9 @@
       "wins": "8/8",
       "source": "Cache report",
       "href": "docs/PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust cache baseline @03a0325",
+      "result": "Rust cache candidate @33dfcfb"
     },
     {
       "area": "Opt-in build cache",
@@ -222,7 +260,9 @@
       "wins": "8/8",
       "source": "Cache report",
       "href": "docs/PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust cache baseline @03a0325",
+      "result": "Rust cache candidate @33dfcfb"
     },
     {
       "area": "Opt-in build cache",
@@ -233,7 +273,9 @@
       "wins": "8/8",
       "source": "Cache report",
       "href": "docs/PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust cache baseline @03a0325",
+      "result": "Rust cache candidate @33dfcfb"
     },
     {
       "area": "Opt-in build cache",
@@ -244,7 +286,9 @@
       "wins": "8/8",
       "source": "Cache report",
       "href": "docs/PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust cache baseline @03a0325",
+      "result": "Rust cache candidate @33dfcfb"
     },
     {
       "area": "Opt-in build cache",
@@ -255,7 +299,9 @@
       "wins": "8/8",
       "source": "Cache report",
       "href": "docs/PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust cache baseline @03a0325",
+      "result": "Rust cache candidate @33dfcfb"
     },
     {
       "area": "Opt-in build cache",
@@ -266,7 +312,9 @@
       "wins": "8/8",
       "source": "Cache report",
       "href": "docs/PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust cache baseline @03a0325",
+      "result": "Rust cache candidate @33dfcfb"
     },
     {
       "area": "Opt-in build cache",
@@ -277,7 +325,9 @@
       "wins": "8/8",
       "source": "Cache report",
       "href": "docs/PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust cache baseline @03a0325",
+      "result": "Rust cache candidate @33dfcfb"
     },
     {
       "area": "Opt-in build cache",
@@ -288,7 +338,9 @@
       "wins": "8/8",
       "source": "Cache report",
       "href": "docs/PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust cache baseline @03a0325",
+      "result": "Rust cache candidate @33dfcfb"
     },
     {
       "area": "Opt-in build cache",
@@ -299,7 +351,9 @@
       "wins": "8/8",
       "source": "Cache report",
       "href": "docs/PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust cache baseline @03a0325",
+      "result": "Rust cache candidate @33dfcfb"
     },
     {
       "area": "Opt-in build cache",
@@ -310,7 +364,9 @@
       "wins": "8/8",
       "source": "Cache report",
       "href": "docs/PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust cache baseline @03a0325",
+      "result": "Rust cache candidate @33dfcfb"
     },
     {
       "area": "Opt-in build cache",
@@ -321,7 +377,9 @@
       "wins": "8/8",
       "source": "Cache report",
       "href": "docs/PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust cache baseline @03a0325",
+      "result": "Rust cache candidate @33dfcfb"
     },
     {
       "area": "Opt-in build cache",
@@ -332,7 +390,9 @@
       "wins": "8/8",
       "source": "Cache report",
       "href": "docs/PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust cache baseline @03a0325",
+      "result": "Rust cache candidate @33dfcfb"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -343,7 +403,9 @@
       "wins": "5/5",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -354,7 +416,9 @@
       "wins": "5/5",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -365,7 +429,9 @@
       "wins": "7/7",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -376,7 +442,9 @@
       "wins": "7/7",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -387,7 +455,9 @@
       "wins": "7/7",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -398,7 +468,9 @@
       "wins": "7/7",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -409,7 +481,9 @@
       "wins": "7/7",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -420,7 +494,9 @@
       "wins": "1/7",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -431,7 +507,9 @@
       "wins": "5/7",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -442,7 +520,9 @@
       "wins": "7/7",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -453,7 +533,9 @@
       "wins": "7/7",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -464,7 +546,9 @@
       "wins": "7/7",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -475,7 +559,9 @@
       "wins": "7/7",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -486,7 +572,9 @@
       "wins": "7/7",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -497,7 +585,9 @@
       "wins": "7/7",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -508,7 +598,9 @@
       "wins": "7/7",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -519,7 +611,9 @@
       "wins": "7/7",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -530,7 +624,9 @@
       "wins": "7/7",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -541,7 +637,9 @@
       "wins": "7/7",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -552,7 +650,9 @@
       "wins": "7/7",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -563,7 +663,9 @@
       "wins": "7/7",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -574,7 +676,9 @@
       "wins": "7/7",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Parser / CLI / LSP",
@@ -585,7 +689,9 @@
       "wins": "2/5",
       "source": "Raw measurements",
       "href": "benchmarks/parser-877f57ea.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust parser @877f57ea"
     },
     {
       "area": "Fast Math (Node)",
@@ -596,7 +702,9 @@
       "wins": "7/7",
       "source": "Fast Math report",
       "href": "docs/PERFORMANCE.md#fast-math-direct-rendering-of-plain-runs-and-macros-on-2026-12-23",
-      "featured": true
+      "featured": true,
+      "baseline": "Fast Math @03a0325",
+      "result": "Fast Math @e40dc1d"
     },
     {
       "area": "Fast Math (Node)",
@@ -607,7 +715,9 @@
       "wins": "7/7",
       "source": "Fast Math report",
       "href": "docs/PERFORMANCE.md#fast-math-direct-rendering-of-plain-runs-and-macros-on-2026-12-23",
-      "featured": false
+      "featured": false,
+      "baseline": "Fast Math @03a0325",
+      "result": "Fast Math @e40dc1d"
     },
     {
       "area": "Fast Math (Node)",
@@ -618,7 +728,9 @@
       "wins": "7/7",
       "source": "Fast Math report",
       "href": "docs/PERFORMANCE.md#fast-math-direct-rendering-of-plain-runs-and-macros-on-2026-12-23",
-      "featured": true
+      "featured": true,
+      "baseline": "Fast Math @03a0325",
+      "result": "Fast Math @e40dc1d"
     },
     {
       "area": "Fast Math (Node)",
@@ -629,7 +741,9 @@
       "wins": "7/7",
       "source": "Fast Math report",
       "href": "docs/PERFORMANCE.md#fast-math-direct-rendering-of-plain-runs-and-macros-on-2026-12-23",
-      "featured": false
+      "featured": false,
+      "baseline": "Fast Math @03a0325",
+      "result": "Fast Math @e40dc1d"
     },
     {
       "area": "Fast Math (Node)",
@@ -640,7 +754,9 @@
       "wins": "7/7",
       "source": "Fast Math report",
       "href": "docs/PERFORMANCE.md#fast-math-direct-rendering-of-plain-runs-and-macros-on-2026-12-23",
-      "featured": false
+      "featured": false,
+      "baseline": "Fast Math @03a0325",
+      "result": "Fast Math @e40dc1d"
     },
     {
       "area": "Fast Math (Node)",
@@ -651,7 +767,9 @@
       "wins": "7/7",
       "source": "Fast Math report",
       "href": "docs/PERFORMANCE.md#fast-math-direct-rendering-of-plain-runs-and-macros-on-2026-12-23",
-      "featured": false
+      "featured": false,
+      "baseline": "Fast Math @03a0325",
+      "result": "Fast Math @e40dc1d"
     },
     {
       "area": "Fast Math (Node)",
@@ -662,7 +780,9 @@
       "wins": "7/7",
       "source": "Fast Math report",
       "href": "docs/PERFORMANCE.md#fast-math-direct-rendering-of-plain-runs-and-macros-on-2026-12-23",
-      "featured": true
+      "featured": true,
+      "baseline": "Fast Math @03a0325",
+      "result": "Fast Math @e40dc1d"
     },
     {
       "area": "Fast Math (Node)",
@@ -673,7 +793,9 @@
       "wins": "1/7",
       "source": "Fast Math report",
       "href": "docs/PERFORMANCE.md#fast-math-direct-rendering-of-plain-runs-and-macros-on-2026-12-23",
-      "featured": false
+      "featured": false,
+      "baseline": "Fast Math @03a0325",
+      "result": "Fast Math @e40dc1d"
     },
     {
       "area": "WASM analysis and source jobs",
@@ -684,7 +806,9 @@
       "wins": "9/9",
       "source": "WASM report",
       "href": "docs/PERFORMANCE.md#wasm-analysis-incremental-source-jobs-and-an-analysis-only-module-on-2026-12-24",
-      "featured": false
+      "featured": false,
+      "baseline": "WASM @03a0325",
+      "result": "WASM @cc40f7a"
     },
     {
       "area": "WASM analysis and source jobs",
@@ -695,7 +819,9 @@
       "wins": "9/9",
       "source": "WASM report",
       "href": "docs/PERFORMANCE.md#wasm-analysis-incremental-source-jobs-and-an-analysis-only-module-on-2026-12-24",
-      "featured": false
+      "featured": false,
+      "baseline": "WASM @03a0325",
+      "result": "WASM @cc40f7a"
     },
     {
       "area": "WASM analysis and source jobs",
@@ -706,7 +832,9 @@
       "wins": "9/9",
       "source": "WASM report",
       "href": "docs/PERFORMANCE.md#wasm-analysis-incremental-source-jobs-and-an-analysis-only-module-on-2026-12-24",
-      "featured": true
+      "featured": true,
+      "baseline": "WASM @03a0325",
+      "result": "WASM @cc40f7a"
     },
     {
       "area": "WASM analysis and source jobs",
@@ -717,7 +845,9 @@
       "wins": "9/9",
       "source": "WASM report",
       "href": "docs/PERFORMANCE.md#wasm-analysis-incremental-source-jobs-and-an-analysis-only-module-on-2026-12-24",
-      "featured": false
+      "featured": false,
+      "baseline": "WASM @03a0325",
+      "result": "WASM @cc40f7a"
     },
     {
       "area": "WASM analysis and source jobs",
@@ -728,7 +858,9 @@
       "wins": "9/9",
       "source": "WASM report",
       "href": "docs/PERFORMANCE.md#wasm-analysis-incremental-source-jobs-and-an-analysis-only-module-on-2026-12-24",
-      "featured": true
+      "featured": true,
+      "baseline": "WASM @03a0325",
+      "result": "WASM @cc40f7a"
     },
     {
       "area": "WASM analysis and source jobs",
@@ -739,7 +871,9 @@
       "wins": "9/9",
       "source": "WASM report",
       "href": "docs/PERFORMANCE.md#wasm-analysis-incremental-source-jobs-and-an-analysis-only-module-on-2026-12-24",
-      "featured": false
+      "featured": false,
+      "baseline": "WASM @03a0325",
+      "result": "WASM @cc40f7a"
     },
     {
       "area": "WASM analysis and source jobs",
@@ -750,7 +884,9 @@
       "wins": "15/15",
       "source": "WASM report",
       "href": "docs/PERFORMANCE.md#wasm-analysis-incremental-source-jobs-and-an-analysis-only-module-on-2026-12-24",
-      "featured": false
+      "featured": false,
+      "baseline": "WASM @03a0325",
+      "result": "WASM @cc40f7a"
     },
     {
       "area": "WASM analysis and source jobs",
@@ -761,7 +897,9 @@
       "wins": "15/15",
       "source": "WASM report",
       "href": "docs/PERFORMANCE.md#wasm-analysis-incremental-source-jobs-and-an-analysis-only-module-on-2026-12-24",
-      "featured": true
+      "featured": true,
+      "baseline": "WASM @03a0325",
+      "result": "WASM @cc40f7a"
     },
     {
       "area": "WASM analysis and source jobs",
@@ -772,7 +910,9 @@
       "wins": "15/15",
       "source": "WASM report",
       "href": "docs/PERFORMANCE.md#wasm-analysis-incremental-source-jobs-and-an-analysis-only-module-on-2026-12-24",
-      "featured": false
+      "featured": false,
+      "baseline": "WASM @03a0325",
+      "result": "WASM @cc40f7a"
     },
     {
       "area": "PDF, fonts and native PGF",
@@ -783,7 +923,9 @@
       "wins": "—",
       "source": "PDF/font/PGF report",
       "href": "docs/PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust PDF @03a0325",
+      "result": "Rust PDF change @4187a7fe"
     },
     {
       "area": "PDF, fonts and native PGF",
@@ -794,7 +936,9 @@
       "wins": "—",
       "source": "PDF/font/PGF report",
       "href": "docs/PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust PDF @03a0325",
+      "result": "Rust PDF change @4187a7fe"
     },
     {
       "area": "PDF, fonts and native PGF",
@@ -805,7 +949,9 @@
       "wins": "9/9",
       "source": "PDF/font/PGF report",
       "href": "docs/PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust PDF change @4187a7fe",
+      "result": "Rust native PGF @4dda32d"
     },
     {
       "area": "PDF, fonts and native PGF",
@@ -816,7 +962,9 @@
       "wins": "9/9",
       "source": "PDF/font/PGF report",
       "href": "docs/PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust PDF change @4187a7fe",
+      "result": "Rust native PGF @4dda32d"
     },
     {
       "area": "PDF, fonts and native PGF",
@@ -827,7 +975,9 @@
       "wins": "9/9",
       "source": "PDF/font/PGF report",
       "href": "docs/PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust PDF change @4187a7fe",
+      "result": "Rust native PGF @4dda32d"
     },
     {
       "area": "PDF, fonts and native PGF",
@@ -838,7 +988,9 @@
       "wins": "9/9",
       "source": "PDF/font/PGF report",
       "href": "docs/PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust PDF change @4187a7fe",
+      "result": "Rust native PGF @4dda32d"
     },
     {
       "area": "PDF, fonts and native PGF",
@@ -849,7 +1001,9 @@
       "wins": "9/9",
       "source": "PDF/font/PGF report",
       "href": "docs/PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust PDF change @4187a7fe",
+      "result": "Rust native PGF @4dda32d"
     },
     {
       "area": "PDF, fonts and native PGF",
@@ -860,7 +1014,9 @@
       "wins": "8/15",
       "source": "PDF/font/PGF report",
       "href": "docs/PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust PDF change @4187a7fe",
+      "result": "Rust native PGF @4dda32d"
     },
     {
       "area": "PDF, fonts and native PGF",
@@ -871,7 +1027,9 @@
       "wins": "4/15",
       "source": "PDF/font/PGF report",
       "href": "docs/PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust PDF change @4187a7fe",
+      "result": "Rust native PGF @4dda32d"
     },
     {
       "area": "PDF, fonts and native PGF",
@@ -882,7 +1040,9 @@
       "wins": "5/15",
       "source": "PDF/font/PGF report",
       "href": "docs/PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust PDF change @4187a7fe",
+      "result": "Rust native PGF @4dda32d"
     },
     {
       "area": "Layout and shaping",
@@ -893,7 +1053,9 @@
       "wins": "3/5",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -904,7 +1066,9 @@
       "wins": "7/7",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -915,7 +1079,9 @@
       "wins": "4/5",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -926,7 +1092,9 @@
       "wins": "1/5",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -937,7 +1105,9 @@
       "wins": "1/5",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -948,7 +1118,9 @@
       "wins": "5/5",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -959,7 +1131,9 @@
       "wins": "7/7",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -970,7 +1144,9 @@
       "wins": "4/5",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -981,7 +1157,9 @@
       "wins": "3/5",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -992,7 +1170,9 @@
       "wins": "4/5",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -1003,7 +1183,9 @@
       "wins": "5/5",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -1014,7 +1196,9 @@
       "wins": "7/7",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -1025,7 +1209,9 @@
       "wins": "0/5",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -1036,7 +1222,9 @@
       "wins": "5/5",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -1047,7 +1235,9 @@
       "wins": "7/7",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -1058,7 +1248,9 @@
       "wins": "7/7",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -1069,7 +1261,9 @@
       "wins": "7/7",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -1080,7 +1274,9 @@
       "wins": "5/5",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -1091,7 +1287,9 @@
       "wins": "5/5",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -1102,7 +1300,9 @@
       "wins": "7/7",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -1113,7 +1313,9 @@
       "wins": "5/5",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -1124,7 +1326,9 @@
       "wins": "5/5",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -1135,7 +1339,9 @@
       "wins": "7/7",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -1146,7 +1352,9 @@
       "wins": "7/7",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -1157,7 +1365,9 @@
       "wins": "7/7",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -1168,7 +1378,9 @@
       "wins": "7/7",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -1179,7 +1391,9 @@
       "wins": "7/7",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -1190,7 +1404,9 @@
       "wins": "7/7",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -1201,7 +1417,9 @@
       "wins": "4/5",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -1212,7 +1430,9 @@
       "wins": "3/5",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Layout and shaping",
@@ -1223,7 +1443,9 @@
       "wins": "5/5",
       "source": "Layout measurements",
       "href": "benchmarks/layout-4f873bc2.tsv",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust layout @4f873bc2"
     },
     {
       "area": "Math rendering — native library",
@@ -1234,7 +1456,9 @@
       "wins": "7/7",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — native library",
@@ -1245,7 +1469,9 @@
       "wins": "7/7",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — native library",
@@ -1256,7 +1482,9 @@
       "wins": "7/7",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — native library",
@@ -1267,7 +1495,9 @@
       "wins": "7/7",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — native library",
@@ -1278,7 +1508,9 @@
       "wins": "7/7",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — native library",
@@ -1289,7 +1521,9 @@
       "wins": "7/7",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — native library",
@@ -1300,7 +1534,9 @@
       "wins": "7/7",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — native library",
@@ -1311,7 +1547,9 @@
       "wins": "7/7",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — native library",
@@ -1322,7 +1560,9 @@
       "wins": "7/7",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — native library",
@@ -1333,7 +1573,9 @@
       "wins": "7/7",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — native library",
@@ -1344,7 +1586,9 @@
       "wins": "7/7",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — native library",
@@ -1355,7 +1599,9 @@
       "wins": "7/7",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — CLI",
@@ -1366,7 +1612,9 @@
       "wins": "18/21",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — CLI",
@@ -1377,7 +1625,9 @@
       "wins": "15/21",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — CLI",
@@ -1388,7 +1638,9 @@
       "wins": "19/21",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — CLI",
@@ -1399,7 +1651,9 @@
       "wins": "14/21",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — CLI",
@@ -1410,7 +1664,9 @@
       "wins": "18/21",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — CLI",
@@ -1421,7 +1677,9 @@
       "wins": "19/21",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — CLI",
@@ -1432,7 +1690,9 @@
       "wins": "20/21",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — CLI",
@@ -1443,7 +1703,9 @@
       "wins": "16/21",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — CLI",
@@ -1454,7 +1716,9 @@
       "wins": "8/21",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — CLI",
@@ -1465,7 +1729,9 @@
       "wins": "16/21",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — CLI",
@@ -1476,7 +1742,9 @@
       "wins": "21/21",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — CLI",
@@ -1487,7 +1755,9 @@
       "wins": "21/21",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — CLI",
@@ -1498,7 +1768,9 @@
       "wins": "21/21",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — CLI",
@@ -1509,7 +1781,9 @@
       "wins": "21/21",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — CLI",
@@ -1520,7 +1794,9 @@
       "wins": "18/21",
       "source": "Math report",
       "href": "docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — WASM",
@@ -1531,7 +1807,9 @@
       "wins": "9/9",
       "source": "WASM math report",
       "href": "docs/PERFORMANCE.md#webassembly-rendering",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — WASM",
@@ -1542,7 +1820,9 @@
       "wins": "9/9",
       "source": "WASM math report",
       "href": "docs/PERFORMANCE.md#webassembly-rendering",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — WASM",
@@ -1553,7 +1833,9 @@
       "wins": "9/9",
       "source": "WASM math report",
       "href": "docs/PERFORMANCE.md#webassembly-rendering",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — WASM",
@@ -1564,7 +1846,9 @@
       "wins": "9/9",
       "source": "WASM math report",
       "href": "docs/PERFORMANCE.md#webassembly-rendering",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — WASM",
@@ -1575,7 +1859,9 @@
       "wins": "9/9",
       "source": "WASM math report",
       "href": "docs/PERFORMANCE.md#webassembly-rendering",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — WASM",
@@ -1586,7 +1872,9 @@
       "wins": "9/9",
       "source": "WASM math report",
       "href": "docs/PERFORMANCE.md#webassembly-rendering",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Math rendering — WASM",
@@ -1597,7 +1885,9 @@
       "wins": "9/9",
       "source": "WASM math report",
       "href": "docs/PERFORMANCE.md#webassembly-rendering",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust math @e329e2b8"
     },
     {
       "area": "Frontends — native startup",
@@ -1608,7 +1898,9 @@
       "wins": "7/7",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — Node retained jobs",
@@ -1619,7 +1911,9 @@
       "wins": "3/9",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — Node retained jobs",
@@ -1630,7 +1924,9 @@
       "wins": "9/9",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — Node retained jobs",
@@ -1641,7 +1937,9 @@
       "wins": "8/9",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — Node retained jobs",
@@ -1652,7 +1950,9 @@
       "wins": "9/9",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — Node retained jobs",
@@ -1663,7 +1963,9 @@
       "wins": "9/9",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — Node retained jobs",
@@ -1674,7 +1976,9 @@
       "wins": "9/9",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — Node retained jobs",
@@ -1685,7 +1989,9 @@
       "wins": "9/9",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — Node retained jobs",
@@ -1696,7 +2002,9 @@
       "wins": "9/9",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — Node retained jobs",
@@ -1707,7 +2015,9 @@
       "wins": "9/9",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — Node retained jobs",
@@ -1718,7 +2028,9 @@
       "wins": "9/9",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — Node retained jobs",
@@ -1729,7 +2041,9 @@
       "wins": "3/9",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — Chromium retained jobs",
@@ -1740,7 +2054,9 @@
       "wins": "5/7",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — Chromium retained jobs",
@@ -1751,7 +2067,9 @@
       "wins": "7/7",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — Chromium retained jobs",
@@ -1762,7 +2080,9 @@
       "wins": "6/7",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — Chromium retained jobs",
@@ -1773,7 +2093,9 @@
       "wins": "7/7",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": true
+      "featured": true,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — diagnostics only",
@@ -1784,7 +2106,9 @@
       "wins": "9/13",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — diagnostics only",
@@ -1795,7 +2119,9 @@
       "wins": "13/13",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — diagnostics only",
@@ -1806,7 +2132,9 @@
       "wins": "13/13",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — diagnostics only",
@@ -1817,7 +2145,9 @@
       "wins": "13/13",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — diagnostics only",
@@ -1828,7 +2158,9 @@
       "wins": "11/13",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — diagnostics only",
@@ -1839,7 +2171,9 @@
       "wins": "12/13",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — cold startup",
@@ -1850,7 +2184,9 @@
       "wins": "6/9",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — cold startup",
@@ -1861,7 +2197,9 @@
       "wins": "1/9",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — cold startup",
@@ -1872,7 +2210,9 @@
       "wins": "7/9",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — cold startup",
@@ -1883,7 +2223,9 @@
       "wins": "5/9",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — cold startup",
@@ -1894,7 +2236,9 @@
       "wins": "15/25",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — cold startup",
@@ -1905,7 +2249,9 @@
       "wins": "5/9",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — cold startup",
@@ -1916,7 +2262,9 @@
       "wins": "6/9",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Rust base @2d59d6ae",
+      "result": "Rust frontends @6dba534d"
     },
     {
       "area": "Frontends — Workbench",
@@ -1927,7 +2275,9 @@
       "wins": "5/5",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Original Workbench @2d59d6ae",
+      "result": "Workbench @bb87f6b3"
     },
     {
       "area": "Frontends — Workbench",
@@ -1938,7 +2288,9 @@
       "wins": "5/5",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Original Workbench @2d59d6ae",
+      "result": "Workbench @bb87f6b3"
     },
     {
       "area": "Frontends — Workbench",
@@ -1949,7 +2301,9 @@
       "wins": "5/5",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Original Workbench @2d59d6ae",
+      "result": "Workbench @bb87f6b3"
     },
     {
       "area": "Frontends — Workbench",
@@ -1960,7 +2314,9 @@
       "wins": "5/5",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": true
+      "featured": true,
+      "baseline": "Original Workbench @2d59d6ae",
+      "result": "Workbench @bb87f6b3"
     },
     {
       "area": "Frontends — Workbench",
@@ -1971,7 +2327,9 @@
       "wins": "3/5",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Original Workbench @2d59d6ae",
+      "result": "Workbench @bb87f6b3"
     },
     {
       "area": "Frontends — Workbench",
@@ -1982,7 +2340,9 @@
       "wins": "5/5",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Original Workbench @2d59d6ae",
+      "result": "Workbench @bb87f6b3"
     },
     {
       "area": "Frontends — Workbench",
@@ -1993,7 +2353,9 @@
       "wins": "5/5",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": true
+      "featured": true,
+      "baseline": "Original Workbench @2d59d6ae",
+      "result": "Workbench @bb87f6b3"
     },
     {
       "area": "Frontends — Workbench",
@@ -2004,7 +2366,9 @@
       "wins": "5/5",
       "source": "Frontend report",
       "href": "docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25",
-      "featured": false
+      "featured": false,
+      "baseline": "Original Workbench @2d59d6ae",
+      "result": "Workbench @bb87f6b3"
     }
   ]
 }

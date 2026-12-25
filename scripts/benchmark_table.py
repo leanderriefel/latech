@@ -25,7 +25,7 @@ DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 REVISION = re.compile(r"^[0-9a-f]{7,40}$")
 RATIO = re.compile(r"^\d+\.\d{1,3}x$")
 WINS = re.compile(r"^(?:\d+/\d+|\u2014)$")
-REQUIRED = ("area", "benchmark", "before", "after", "ratio", "wins", "source", "href")
+REQUIRED = ("area", "benchmark", "baseline", "before", "result", "after", "ratio", "wins", "source", "href")
 
 
 class BenchmarkError(Exception):
@@ -96,14 +96,15 @@ def resolve_href(href: str, destination: Path) -> str:
 
 def table(rows: list[dict], destination: Path) -> list[str]:
     lines = [
-        "| Area | Benchmark | Baseline \u2192 result | Ratio | Wins | Evidence |",
-        "| --- | --- | ---: | ---: | ---: | --- |",
+        "| Area | Benchmark | Baseline (reference) | Result (measured) | Speedup (result vs baseline) | Wins | Evidence |",
+        "| --- | --- | --- | ---: | ---: | ---: | --- |",
     ]
     for row in rows:
         href = resolve_href(row["href"], destination)
         lines.append(
-            f"| {row['area']} | {row['benchmark']} | {row['before']} \u2192 {row['after']} | "
-            f"{row['ratio']} | {row['wins']} | [{row['source']}]({href}) |"
+            f"| {row['area']} | {row['benchmark']} | {row['baseline']} \u2014 {row['before']} | "
+            f"{row['result']} \u2014 {row['after']} | {row['ratio']} | {row['wins']} | "
+            f"[{row['source']}]({href}) |"
         )
     return lines
 

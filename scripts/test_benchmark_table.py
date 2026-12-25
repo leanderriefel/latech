@@ -25,6 +25,8 @@ class BenchmarkTableTests(unittest.TestCase):
         self.assertTrue(any(row["featured"] for row in data["rows"]))
         self.assertTrue(any(not row["featured"] for row in data["rows"]))
         self.assertTrue(any(row["ratio"].endswith("x") and float(row["ratio"][:-1]) < 1 for row in data["rows"]))
+        self.assertTrue(all(row["baseline"].strip() and row["result"].strip() for row in data["rows"]))
+        self.assertTrue(all(row["baseline"] != row["result"] for row in data["rows"]))
         for path, expected in benchmark_table.expected(data).items():
             self.assertEqual(path.read_text(encoding="utf-8"), expected, path)
 
