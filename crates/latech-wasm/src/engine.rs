@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use latech_core::{
     CompileError, ControlNames, Font, FontOutlineFormat, JobClock, Lexer, MathOptions, MemoryFiles,
-    Origin, RasterMathOptions, RasterOptions, SourceMap, SourceRun, TokenKind,
+    Origin, OwnedFont, RasterMathOptions, RasterOptions, SourceMap, SourceRun, TokenKind,
     compile_with_provider, render_math, render_math_raster, render_math_raster_with_font,
     render_math_with_font,
 };
@@ -25,6 +25,7 @@ pub(super) struct Retained {
     font_input: Vec<u8>,
     font_ready: bool,
     fonts: Vec<StoredFont>,
+    preamble: MacroPreamble,
     // The last issued identifier survives reset, so stale handles are never reused.
     last_font_id: u32,
 }
@@ -76,7 +77,9 @@ pub(super) fn run(
     let mut compact = compact.filter(|c| match c.abi {
         CompactAbi::Analysis | CompactAbi::AnalysisV2 { .. } => false,
         CompactAbi::Pdf | CompactAbi::PdfV2(_) => operation == "compilePdf",
-        CompactAbi::Math => matches!(operation, "renderMath" | "rasterizeMath"),
+        CompactAbi::Math | CompactAbi::MathV2 => {
+            matches!(operation, "renderMath" | "rasterizeMath")
+        }
         CompactAbi::Source => operation == "compilePdf",
         CompactAbi::SourceJob => matches!(operation, "compileSourcePdf" | "compileSourceDvi"),
     });
@@ -107,7 +110,7 @@ const MAX_FONTS: usize = 8;
 
 struct StoredFont {
     id: u32,
-    bytes: Vec<u8>,
+    font: OwnedFont,
 }
 
 pub(super) fn integer(value: &Value) -> Option<i64> {
@@ -128,6 +131,194 @@ fn float(value: f32) -> JsonResult<Value> {
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_execute_math_v1(known_names: usize) -> usize {
     execute_compact(CompactAbi::Math, known_names)
+}
+
+/// Like math_v1. A numeric svg or mathml field is the byte length of that
+/// UTF-8 text at the end of the binary buffer, svg first. Large texts stay
+/// JSON strings.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_execute_math_v2(known_names: usize) -> usize {
+    execute_compact(CompactAbi::MathV2, known_names)
+}
+
+const TEXT_DISPLAY: u32 = 1;
+const TEXT_SVG: u32 = 2;
+const TEXT_MATHML: u32 = 4;
+const TEXT_FAILED: u32 = 0;
+const TEXT_READY: u32 = 1;
+const TEXT_UNSUPPORTED: u32 = 2;
+
+/// Render TeX source from the input buffer without a JSON request. The first
+/// `macro_bytes` are a JSON object of macros, or empty. `font` is a loaded
+/// handle or zero. Flags are 1 for display mode, 2 for SVG and 4 for MathML.
+///
+/// Returns 1 with the SVG in the output buffer and the MathML in the binary
+/// buffer, 0 with error JSON in the output buffer, or 2 when the caller must
+/// repeat the request through the JSON interface.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_render_math_text(font: u32, flags: u32, macro_bytes: usize) -> u32 {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        let state = &mut *state;
+        state.output.clear();
+        state.binary.clear();
+        if !state.ready {
+            save_output(
+                state,
+                failure("protocol", "Call latech_input_begin before render").into_value(),
+            );
+            return TEXT_FAILED;
+        }
+        state.ready = false;
+        if state.engine.source_input.take().is_some() {
+            return TEXT_UNSUPPORTED;
+        }
+        let cached = &mut state.engine.preamble;
+        match render_text(
+            &state.input,
+            macro_bytes,
+            font,
+            flags,
+            &state.engine.fonts,
+            cached,
+        ) {
+            Ok(Some(MathText { svg, mathml })) => {
+                state.output = svg;
+                state.binary = mathml;
+                TEXT_READY
+            }
+            Ok(None) => TEXT_UNSUPPORTED,
+            Err(error) => {
+                save_output(state, error.into_value());
+                TEXT_FAILED
+            }
+        }
+    })
+}
+
+/// The macros of the last text request and their definitions, since pages render
+/// many expressions with the same ones.
+#[derive(Default)]
+struct MacroPreamble {
+    request: String,
+    definitions: String,
+}
+
+struct MathText {
+    svg: Vec<u8>,
+    mathml: Vec<u8>,
+}
+
+/// None asks for the JSON interface, which owns every limit and request error.
+fn render_text(
+    input: &[u8],
+    macro_bytes: usize,
+    font: u32,
+    flags: u32,
+    fonts: &[StoredFont],
+    cached: &mut MacroPreamble,
+) -> Result<Option<MathText>, BridgeError> {
+    let Some((macros, source)) = input.split_at_checked(macro_bytes) else {
+        return Ok(None);
+    };
+    let (Ok(macros), Ok(source)) = (std::str::from_utf8(macros), std::str::from_utf8(source))
+    else {
+        return Ok(None);
+    };
+    if !macros.is_empty() && cached.request != macros {
+        let Ok(parsed) = parse_request(macros) else {
+            return Ok(None);
+        };
+        let (definitions, _) = macro_preamble(Some(&parsed), false)?;
+        *cached = MacroPreamble {
+            request: macros.to_owned(),
+            definitions,
+        };
+    }
+    let preamble = if macros.is_empty() {
+        ""
+    } else {
+        cached.definitions.as_str()
+    };
+    let input_offset = preamble.len();
+    if input_offset + source.len() > MAX_INPUT {
+        return Ok(None);
+    }
+    let joined;
+    let source = if preamble.is_empty() {
+        source
+    } else {
+        joined = [preamble, source].concat();
+        &joined
+    };
+    let font = match font {
+        0 => None,
+        id => match fonts.iter().find(|font| font.id == id) {
+            Some(stored) => Some(
+                stored
+                    .font
+                    .font()
+                    .map_err(|message| failure("font", message))?,
+            ),
+            None => return Ok(None),
+        },
+    };
+    let options = MathOptions {
+        display_mode: flags & TEXT_DISPLAY != 0,
+    };
+    let output = match font.as_ref() {
+        Some(font) => render_math_with_font(source, options, font),
+        None => render_math(source, options),
+    }
+    .map_err(|error| compile_error(source, error, input_offset))?;
+    if !small_response(&output) {
+        return Ok(None);
+    }
+    let text = |wanted: u32, text: String| {
+        if flags & wanted != 0 {
+            text.into_bytes()
+        } else {
+            Vec::new()
+        }
+    };
+    Ok(Some(MathText {
+        svg: text(TEXT_SVG, output.svg),
+        mathml: text(TEXT_MATHML, output.mathml),
+    }))
+}
+
+/// Whether the JSON response certainly fits its output limit. Escaping writes
+/// at most six bytes for one, and an expansion record needs under 1 KiB while
+/// the only source is the short main one.
+fn small_response(output: &latech_core::MathOutput) -> bool {
+    const TEXT: usize = 1024 * 1024;
+    let map = &output.source_map;
+    [output.width, output.height, output.depth]
+        .iter()
+        .all(|size| size.is_finite())
+        && output.svg.len() + output.mathml.len() <= 2 * TEXT
+        && map.sources.len() == 1
+        && map.sources[0].path.len() <= 64
+        && map.binary_sources.is_empty()
+        && map.generated_files.is_empty()
+        && map.warnings.is_empty()
+        && map.recovered_errors.is_empty()
+        && map.log_messages.is_empty()
+        && map.expansions.len() <= 8 * 1024
+        && map.names.len() <= 64 * 1024
+        && new_name_bytes(&map.names) <= TEXT
+}
+
+fn new_name_bytes(names: &ControlNames) -> usize {
+    let bootstrap = latech_core::bootstrap_names();
+    let known = if names.starts_with(&bootstrap) {
+        bootstrap.len()
+    } else {
+        0
+    };
+    names.iter().skip(known).map(String::len).sum()
 }
 
 /// Encodes successful analyze nodes, tokens and compilePdf expansion traces as
@@ -209,7 +400,12 @@ pub extern "C" fn latech_font_begin(length: u32) -> u32 {
         state.binary.clear();
         state.engine.font_input = Vec::new();
         state.engine.font_ready = false;
-        let stored_bytes: usize = state.engine.fonts.iter().map(|font| font.bytes.len()).sum();
+        let stored_bytes: usize = state
+            .engine
+            .fonts
+            .iter()
+            .map(|font| font.font.data().len())
+            .sum();
         let error =
             if state.engine.fonts.len() >= MAX_FONTS || state.engine.last_font_id == u32::MAX {
                 Some(failure("fontLimit", "Loaded font handle limit exceeded"))
@@ -282,8 +478,9 @@ pub extern "C" fn latech_font_commit() -> u32 {
         }
         state.engine.font_ready = false;
         let bytes = std::mem::take(&mut state.engine.font_input);
-        let response: Result<(u32, Value), BridgeError> = (|| {
-            let font = Font::parse(&bytes).map_err(|message| failure("font", message))?;
+        let response: Result<(u32, OwnedFont, Value), BridgeError> = (|| {
+            let owned = OwnedFont::parse(bytes).map_err(|message| failure("font", message))?;
+            let font = owned.font().map_err(|message| failure("font", message))?;
             let id = state.engine.last_font_id + 1;
             let response = record([
                 ("ok", Value::Bool(true)),
@@ -291,7 +488,7 @@ pub extern "C" fn latech_font_commit() -> u32 {
                     "result",
                     record([
                         ("id", id.into()),
-                        ("byteLength", bytes.len().into()),
+                        ("byteLength", font.data().len().into()),
                         ("postscriptName", string(font.postscript_name())?),
                         ("glyphCount", font.glyph_count().into()),
                         ("unitsPerEm", font.units_per_em().into()),
@@ -310,14 +507,15 @@ pub extern "C" fn latech_font_commit() -> u32 {
                 .fonts
                 .try_reserve(1)
                 .map_err(|_| allocation_error())?;
-            Ok((id, response))
+            drop(font);
+            Ok((id, owned, response))
         })();
         match response {
-            Ok((id, response)) => {
+            Ok((id, font, response)) => {
                 // Publish only after successful JSON serialization. An allocation
                 // or output failure must not retain an unreachable font handle.
                 if save_output(&mut state, Ok(response)) {
-                    state.engine.fonts.push(StoredFont { id, bytes });
+                    state.engine.fonts.push(StoredFont { id, font });
                     state.engine.last_font_id = id;
                     1
                 } else {
@@ -369,9 +567,9 @@ fn supplied_font<'a>(
         .iter()
         .find(|font| font.id == id)
         .ok_or_else(|| failure("fontHandle", "Unknown or released font handle"))?;
-    // Font borrows immutable bytes only for this request. Parsing is repeated,
-    // but no font upload/copy or per-glyph parse occurs within an expression.
-    Font::parse(&stored.bytes)
+    stored
+        .font
+        .font()
         .map(Some)
         .map_err(|message| failure("font", message))
 }
@@ -512,7 +710,6 @@ fn dispatch(
         "renderMath" => {
             known_fields(object, &["operation", "source", "options"])?;
             render_request(source, object.get("options"), fonts, compact)
-                .map(|value| (value, Vec::new()))
         }
         "rasterizeMath" => {
             known_fields(object, &["operation", "source", "options"])?;
@@ -859,7 +1056,11 @@ fn compile_error(source: &str, error: CompileError, input_offset: usize) -> Brid
     })())
 }
 
-fn macro_preamble(macros: Option<&Value>) -> Result<(String, Vec<Value>), BridgeError> {
+/// Returns the definitions as TeX source and, with `described`, their ranges.
+fn macro_preamble(
+    macros: Option<&Value>,
+    described: bool,
+) -> Result<(String, Vec<Value>), BridgeError> {
     let Some(macros) = macros else {
         return Ok((String::new(), Vec::new()));
     };
@@ -944,18 +1145,20 @@ fn macro_preamble(macros: Option<&Value>) -> Result<(String, Vec<Value>), Bridge
             preamble.push('\n');
         }
         preamble.push_str("}\n");
-        definitions.try_reserve(1).map_err(|_| allocation_error())?;
-        definitions.push(record([
-            ("name", string(name)?),
-            (
-                "span",
-                record([("start", start.into()), ("end", preamble.len().into())])?,
-            ),
-            (
-                "body",
-                record([("start", body_start.into()), ("end", body_end.into())])?,
-            ),
-        ])?);
+        if described {
+            definitions.try_reserve(1).map_err(|_| allocation_error())?;
+            definitions.push(record([
+                ("name", string(name)?),
+                (
+                    "span",
+                    record([("start", start.into()), ("end", preamble.len().into())])?,
+                ),
+                (
+                    "body",
+                    record([("start", body_start.into()), ("end", body_end.into())])?,
+                ),
+            ])?);
+        }
         if preamble.len() > MAX_INPUT {
             return Err(failure(
                 "inputLimit",
@@ -973,7 +1176,7 @@ struct BootstrapNames {
 
 impl BootstrapNames {
     fn new() -> Option<Self> {
-        let names = latech_core::TexEngine::new("").into_source_map().names;
+        let names = latech_core::bootstrap_names();
         let (_, json_bytes) = string_array_charge(names.iter().map(String::as_str)).ok()?;
         Some(Self { names, json_bytes })
     }
@@ -1128,12 +1331,19 @@ fn math_map_json(
     Ok(source_map)
 }
 
+fn text_value(text: String, binary: &mut Vec<u8>, compact: Option<&mut CompactResponse>) -> Value {
+    match compact {
+        Some(compact) => compact.detach(text, binary),
+        None => Value::String(text),
+    }
+}
+
 fn render_request(
     source: &str,
     options: Option<&Value>,
     fonts: &[StoredFont],
-    compact: Option<&mut CompactResponse>,
-) -> Result<Value, BridgeError> {
+    mut compact: Option<&mut CompactResponse>,
+) -> Result<(Value, Vec<u8>), BridgeError> {
     let empty = Object::new();
     let options = match options {
         None => &empty,
@@ -1143,7 +1353,7 @@ fn render_request(
     };
     known_fields(options, &["displayMode", "macros", "font"])?;
     let display_mode = bool_field(options, "displayMode", false)?;
-    let (mut effective_source, definitions) = macro_preamble(options.get("macros"))?;
+    let (mut effective_source, definitions) = macro_preamble(options.get("macros"), true)?;
     let input_offset = effective_source.len();
     if input_offset + source.len() > MAX_INPUT {
         return Err(failure(
@@ -1159,28 +1369,37 @@ fn render_request(
         None => render_math(&effective_source, options),
     }
     .map_err(|error| compile_error(&effective_source, error, input_offset))?;
-    let source_map = math_map_json(output.source_map, input_offset, definitions, compact)?;
-    Ok(record([
+    let source_map = math_map_json(
+        output.source_map,
+        input_offset,
+        definitions,
+        compact.as_deref_mut(),
+    )?;
+    let mut binary = Vec::new();
+    let svg = text_value(output.svg, &mut binary, compact.as_deref_mut());
+    let mathml = text_value(output.mathml, &mut binary, compact);
+    let value = record([
         ("ok", Value::Bool(true)),
         (
             "result",
             record([
-                ("svg", Value::String(output.svg)),
-                ("mathml", Value::String(output.mathml)),
+                ("svg", svg),
+                ("mathml", mathml),
                 ("width", float(output.width)?),
                 ("height", float(output.height)?),
                 ("depth", float(output.depth)?),
                 ("sourceMap", Value::Object(source_map)),
             ])?,
         ),
-    ])?)
+    ])?;
+    Ok((value, binary))
 }
 
 fn raster_request(
     source: &str,
     options: Option<&Value>,
     fonts: &[StoredFont],
-    compact: Option<&mut CompactResponse>,
+    mut compact: Option<&mut CompactResponse>,
 ) -> Result<(Value, Vec<u8>), BridgeError> {
     let empty = Object::new();
     let options = match options {
@@ -1229,7 +1448,7 @@ fn raster_request(
                 .ok_or_else(|| failure("options", "color channels must be integers in 0..255"))?;
         }
     }
-    let (mut effective_source, definitions) = macro_preamble(options.get("macros"))?;
+    let (mut effective_source, definitions) = macro_preamble(options.get("macros"), true)?;
     let input_offset = effective_source.len();
     if input_offset + source.len() > MAX_INPUT {
         return Err(failure(
@@ -1244,7 +1463,14 @@ fn raster_request(
         None => render_math_raster(&effective_source, raster),
     }
     .map_err(|error| compile_error(&effective_source, error, input_offset))?;
-    let source_map = math_map_json(output.source_map, input_offset, definitions, compact)?;
+    let source_map = math_map_json(
+        output.source_map,
+        input_offset,
+        definitions,
+        compact.as_deref_mut(),
+    )?;
+    let mut binary = output.rgba;
+    let mathml = text_value(output.mathml, &mut binary, compact);
     Ok((
         record([
             ("ok", Value::Bool(true)),
@@ -1258,12 +1484,12 @@ fn raster_request(
                     ("logicalWidth", float(output.logical_width)?),
                     ("logicalHeight", float(output.logical_height)?),
                     ("logicalDepth", float(output.logical_depth)?),
-                    ("mathml", Value::String(output.mathml)),
+                    ("mathml", mathml),
                     ("sourceMap", Value::Object(source_map)),
                 ])?,
             ),
         ])?,
-        output.rgba,
+        binary,
     ))
 }
 
@@ -3274,6 +3500,99 @@ end\n";
                 (math.shared, math.omitted_count(), math.omitted_bytes),
                 (0, 0, 0)
             );
+        }
+    }
+    fn math_call(input: &str, call: impl Fn() -> usize) -> (usize, Vec<u8>, Vec<u8>) {
+        STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            state.input = input.as_bytes().to_vec();
+            state.ready = true;
+        });
+        let status = call();
+        STATE.with(|state| {
+            let state = state.borrow();
+            (status, state.output.clone(), state.binary.clone())
+        })
+    }
+
+    fn json_text(value: &Value) -> String {
+        String::from_utf8(latech_json::serialize(value, OutputLimit::default()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn math_text_and_detached_math_match_the_json_response() {
+        let macros = r#"{"\\R":"\\mathbb{R}","\\half":"\\frac{1}{2}#1"}"#;
+        for (macros, source) in [
+            ("", r"\frac{\alpha_1}{x^2}+\text{café}"),
+            (macros, r"\half{x}\in\R"),
+            (macros, r"\half{x}+\missing"),
+            ("", r"\frac{1"),
+            (r#"{"half":"x"}"#, "x"),
+        ] {
+            let mut request = format!(
+                r#"{{"operation":"renderMath","source":{}"#,
+                json_text(&string(source).unwrap())
+            );
+            request += r#","options":{"displayMode":true"#;
+            if !macros.is_empty() {
+                request += &format!(r#","macros":{macros}"#);
+            }
+            request += "}}";
+            let (full, json, _) = math_call(&request, || latech_execute() as usize);
+            let flags = TEXT_DISPLAY | TEXT_SVG | TEXT_MATHML;
+            let (status, output, binary) = math_call(&format!("{macros}{source}"), || {
+                latech_render_math_text(0, flags, macros.len()) as usize
+            });
+            assert_eq!(status, full, "{source}");
+            let (_, detached, texts) = math_call(&request, || latech_execute_math_v2(0));
+            if full == 0 {
+                assert_eq!(output, json);
+                assert_eq!(detached, json);
+                continue;
+            }
+            let svg = String::from_utf8(output).unwrap();
+            let mathml = String::from_utf8(binary).unwrap();
+            assert_eq!(texts, format!("{svg}{mathml}").as_bytes());
+            let mut restored = String::from_utf8(detached).unwrap();
+            for (name, text) in [("svg", &svg), ("mathml", &mathml)] {
+                let quoted = json_text(&string(text).unwrap());
+                restored = restored.replace(
+                    &format!(r#""{name}":{}"#, text.len()),
+                    &format!(r#""{name}":{quoted}"#),
+                );
+            }
+            assert_eq!(restored.as_bytes(), json);
+        }
+    }
+
+    #[test]
+    fn math_text_leaves_unusual_requests_to_json() {
+        for (macro_bytes, font) in [(9, 0), (1, 0), (0, 7)] {
+            let (status, ..) = math_call("x", || {
+                latech_render_math_text(font, TEXT_SVG, macro_bytes) as usize
+            });
+            assert_eq!(status, TEXT_UNSUPPORTED as usize);
+        }
+    }
+
+    #[test]
+    fn detached_text_keeps_the_json_output_limit() {
+        let text = "\"\\\n\u{8}\u{c}\r\t\u{1}\u{1f}\u{7f}é/".repeat(1000);
+        let quoted = json_text(&string(&text).unwrap()).len();
+        assert_eq!(json_escape_bytes(text.as_bytes()) + text.len() + 2, quoted);
+        let envelope = r#"{"ok":true,"text":}"#.len();
+        for (extra, fits) in [(0, true), (1, false)] {
+            let mut compact = CompactResponse {
+                abi: CompactAbi::MathV2,
+                omitted_bytes: MAX_OUTPUT - envelope - quoted + extra,
+                ..Default::default()
+            };
+            let mut state = State::default();
+            let value = compact.detach(text.clone(), &mut state.binary);
+            let value = record([("ok", Value::Bool(true)), ("text", value)]);
+            let saved = save_output_with_limits(&mut state, value, MAX_OUTPUT, Some(&compact));
+            assert_eq!(saved, fits);
+            assert_eq!(state.output == OUTPUT_LIMIT_ERROR, !fits);
         }
     }
 }

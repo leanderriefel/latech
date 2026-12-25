@@ -176,6 +176,16 @@ fn save_output_with_limits(
     let ok = value.get("ok").and_then(Value::as_bool) == Some(true);
     match latech_json::serialize(&value, response_limit(MAX_OUTPUT, compact)) {
         Ok(bytes) => {
+            // Detached texts count as the JSON strings they replace. Count their
+            // escapes only when the most possible would pass the limit.
+            if let Some(compact) = compact.filter(|compact| compact.detached != 0) {
+                let text = &state.binary[state.binary.len() - compact.detached..];
+                let used = compact.omitted_bytes + bytes.len();
+                if used + 5 * text.len() > MAX_OUTPUT && used + json_escape_bytes(text) > MAX_OUTPUT
+                {
+                    return fixed_error(state, OUTPUT_LIMIT_ERROR);
+                }
+            }
             state.output = bytes;
             ok
         }
@@ -544,6 +554,7 @@ fn string_array_charge<'a>(items: impl Iterator<Item = &'a str>) -> JsonResult<(
 enum CompactAbi {
     #[default]
     Math,
+    MathV2,
     Source,
     SourceJob,
     Pdf,
@@ -562,6 +573,38 @@ struct CompactResponse {
     omitted_bytes: usize,
     omitted_nodes: usize,
     main_path_bytes: Option<usize>,
+    /// Bytes of text at the end of the binary buffer in place of JSON strings.
+    detached: usize,
+}
+
+#[cfg(feature = "engine")]
+impl CompactResponse {
+    /// Move a text that comes last in the response to the binary buffer. Its
+    /// length replaces the string.
+    fn detach(&mut self, text: String, binary: &mut Vec<u8>) -> Value {
+        const MAX_DETACHED: usize = 1024 * 1024;
+        if !matches!(self.abi, CompactAbi::MathV2)
+            || text.len() > MAX_DETACHED
+            || binary.len() + text.len() > MAX_OUTPUT
+            || binary.try_reserve(text.len()).is_err()
+        {
+            return Value::String(text);
+        }
+        self.detached += text.len();
+        self.omitted_bytes += text.len() + "\"\"".len() - decimal_digits(text.len());
+        binary.extend_from_slice(text.as_bytes());
+        text.len().into()
+    }
+}
+
+/// Bytes that escaping adds to a text in a JSON string.
+fn json_escape_bytes(text: &[u8]) -> usize {
+    let escaped = |byte: &u8| match byte {
+        b'"' | b'\\' | 8 | 9 | 10 | 12 | 13 => 1,
+        0..=31 => 5,
+        _ => 0,
+    };
+    text.iter().map(escaped).sum()
 }
 
 enum WireField {

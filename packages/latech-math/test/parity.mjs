@@ -926,6 +926,61 @@ await check("source-input-mode-assertion", async () => {
   }
 });
 
+await check("math-text-interfaces", async () => {
+  const module = await WebAssembly.compile(await readFile(wasmPath));
+  const variant = (...removed) => {
+    const exports = { ...new WebAssembly.Instance(module, {}).exports };
+    for (const name of removed) delete exports[name];
+    return new LatechMath({ exports });
+  };
+  // The first engine uses the text and detached interfaces, the last full JSON.
+  const engines = [
+    variant(),
+    variant("latech_render_math_text"),
+    variant("latech_render_math_text", "latech_execute_math_v2"),
+    variant("latech_render_math_text", "latech_execute_math_v2", "latech_execute_math_v1"),
+  ];
+  const attempt = (action) => {
+    try {
+      return { value: action() };
+    } catch (error) {
+      return { name: error.constructor.name, code: error.code, message: error.message, inputOffset: error.inputOffset };
+    }
+  };
+  const sources = [
+    "x", String.raw`\frac{\alpha}{\sqrt{x}}`, "\\text{caf\u00e9 \ud835\udc65}", "\ud800", "", String.raw`\frac{1`,
+    String.raw`\half{x}\in\R`, `${"x+".repeat(3000)}x`, "x".repeat(1024 * 1024),
+  ];
+  const macros = { "\\half": String.raw`\frac{1}{2}#1`, "\\R": String.raw`\mathbb{R}` };
+  let compared = 0;
+  try {
+    for (const source of sources) {
+      for (const base of [{}, { displayMode: true }, { macros }, { macros: {} }, { macros: { bad: "x" } }]) {
+        const requests = [
+          ...["svgAndMathml", "svg", "mathml", "html"].flatMap((output) => [
+            (engine) => engine.renderToString(source, { ...base, output }),
+            (engine) => engine.renderToString(source, { ...base, output, throwOnError: false }),
+          ]),
+          (engine) => engine.renderMath(source, base),
+          (engine) => engine.rasterizeMath(source, { ...base, pixelsPerEm: 12 }),
+        ];
+        // Long inputs take the same path with every option.
+        for (const request of source.length > 4096 ? requests.slice(-3) : requests) {
+          const [first, ...others] = engines.map((engine) => attempt(() => request(engine)));
+          for (const other of others) assert.deepEqual(first, other);
+          assert.deepEqual(attempt(() => request(engines[0])), first);
+          compared += 1;
+        }
+      }
+    }
+    engines[0].dispose();
+    assert.throws(() => engines[0].renderToString("x"), /disposed/);
+    return { compared };
+  } finally {
+    for (const engine of engines) engine.dispose();
+  }
+});
+
 await check("biber-source-passes", async () => {
   const engine = await createLatechMath(wasmPath);
   try {
