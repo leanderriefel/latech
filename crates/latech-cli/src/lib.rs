@@ -1,7 +1,14 @@
 //! Native command-line interface shared by the stock `latech` binary and the
 //! audited allocation observer.
 use std::{
-    env, error::Error, ffi::OsString, fs, hint::black_box, path::PathBuf, process::ExitCode,
+    env,
+    error::Error,
+    ffi::OsString,
+    fs,
+    hint::black_box,
+    io::{self, BufWriter, Write},
+    path::PathBuf,
+    process::ExitCode,
     time::Instant,
 };
 
@@ -234,19 +241,24 @@ fn report_messages<'a>(
     }
 }
 
-fn print_expanded_token(engine: &TexEngine<'_>, token: latech_core::TexToken) {
-    let kind = match token.kind {
-        TexTokenKind::Control(id) => format!("Control({:?})", engine.name(id)),
-        kind => format!("{kind:?}"),
-    };
-    println!(
-        "{kind} {}..{} expansion={:?} paragraph_end={} source={:?}",
+fn write_expanded_token(
+    out: &mut impl Write,
+    engine: &TexEngine<'_>,
+    token: latech_core::TexToken,
+) -> io::Result<()> {
+    match token.kind {
+        TexTokenKind::Control(id) => write!(out, "Control({:?})", engine.name(id))?,
+        kind => write!(out, "{kind:?}")?,
+    }
+    writeln!(
+        out,
+        " {}..{} expansion={:?} paragraph_end={} source={:?}",
         token.origin.span.start,
         token.origin.span.end,
         token.origin.expansion,
         engine.is_paragraph_end_primitive(token.kind),
         engine.source_map().source_slice(token.origin.span)
-    );
+    )
 }
 
 fn publish_outputs(
@@ -367,11 +379,13 @@ fn run_source_format(
     if let Some(mode) = interaction {
         engine.enable_error_recovery(mode)?;
     }
+    let mut out = BufWriter::new(io::stdout().lock());
     loop {
         match engine.next() {
-            Ok(Some(token)) => print_expanded_token(&engine, token),
+            Ok(Some(token)) => write_expanded_token(&mut out, &engine, token)?,
             Ok(None) => break,
             Err(error) => {
+                out.flush()?;
                 if interaction.is_some() {
                     report_project_diagnostics(&engine.take_source_map(), Some(&error));
                 } else {
@@ -381,6 +395,7 @@ fn run_source_format(
             }
         }
     }
+    out.flush()?;
     let execution_tokens = engine.execution_token_count();
     let job_diagnostics = engine.diagnostic_count();
     let shipped_pages = engine.shipped_pages().len();
@@ -820,20 +835,31 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
     }
     if command == "syntax" {
         let tree = parse(&source);
+        let mut out = BufWriter::new(io::stdout().lock());
         for (id, node) in tree.nodes.iter().enumerate() {
-            let kind = match tree.environment(node) {
-                Some(name) => format!("Environment {{ name: {name:?} }}"),
-                None => format!("{:?}", node.kind()),
-            };
+            write!(out, "node {id}: ")?;
+            match tree.environment(node) {
+                Some(name) => write!(out, "Environment {{ name: {name:?} }}")?,
+                None => write!(out, "{:?}", node.kind())?,
+            }
             let (span, parent) = (node.span(), node.parent());
-            let children: Vec<_> = tree.children(id).collect();
-            println!(
-                "node {id}: {kind} {}..{} parent={parent:?} children={children:?}",
+            write!(
+                out,
+                " {}..{} parent={parent:?} children=[",
                 span.start, span.end
-            );
+            )?;
+            let mut children = tree.children(id);
+            if let Some(first) = children.next() {
+                write!(out, "{first}")?;
+                for child in children {
+                    write!(out, ", {child}")?;
+                }
+            }
+            writeln!(out, "]")?;
         }
         for (id, symbol) in tree.symbols.iter().enumerate() {
-            println!(
+            writeln!(
+                out,
                 "symbol {id}: {:?} {:?} {}..{} scope={} target={:?}",
                 symbol.kind,
                 symbol.name,
@@ -841,14 +867,16 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
                 symbol.span.end,
                 symbol.scope,
                 symbol.target
-            );
+            )?;
         }
         for diagnostic in &tree.diagnostics {
-            println!(
+            writeln!(
+                out,
                 "{} {}..{}: {}",
                 diagnostic.code, diagnostic.span.start, diagnostic.span.end, diagnostic.message
-            );
+            )?;
         }
+        out.flush()?;
         return Ok(
             if tree
                 .diagnostics
@@ -886,6 +914,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         if latex_expansion {
             engine.enable_latex()?;
         }
+        let mut out = BufWriter::new(io::stdout().lock());
         loop {
             match engine.next() {
                 Ok(Some(token)) => {
@@ -910,10 +939,11 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
                         report_project_diagnostics(&map, Some(&error));
                         return Ok(ExitCode::FAILURE);
                     }
-                    print_expanded_token(&engine, token);
+                    write_expanded_token(&mut out, &engine, token)?;
                 }
                 Ok(None) => break,
                 Err(error) => {
+                    out.flush()?;
                     if initialization {
                         report_initialization_progress(&engine);
                     }
@@ -923,6 +953,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
                 }
             }
         }
+        out.flush()?;
         let execution_tokens = engine.execution_token_count();
         let diagnostic_count = engine.diagnostic_count();
         if initialization && !engine.shipped_pages().is_empty() {
@@ -1083,15 +1114,18 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         return Ok(ExitCode::SUCCESS);
     }
     if command == "tokens" {
+        let mut out = BufWriter::new(io::stdout().lock());
         for token in Lexer::new(&source) {
-            println!(
+            writeln!(
+                out,
                 "{:?} {}..{} {:?}",
                 token.kind,
                 token.span.start,
                 token.span.end,
                 &source[token.span.start..token.span.end]
-            );
+            )?;
         }
+        out.flush()?;
     } else if let Some(iterations) = iterations {
         // Microbenchmark only: excludes startup, disk I/O, parsing, linting, and PDF output.
         black_box(Lexer::new(black_box(&source)).count());
@@ -1108,7 +1142,6 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
             mib / elapsed.as_secs_f64()
         );
     } else {
-        let index = LineIndex::new(&source);
         let mut diagnostics = if lint_policy.enabled(LintPolicy::UNDEFINED_LABEL)
             && let Ok(absolute) = fs::canonicalize(&path)
             && let Some(root) = absolute.parent()
@@ -1119,19 +1152,25 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
             lint(&source)
         };
         lint_policy.apply(&mut diagnostics);
-        for diagnostic in &diagnostics {
-            let position = index
-                .position(diagnostic.span.start)
-                .ok_or("invalid diagnostic span")?;
-            println!(
-                "{}:{}:{}: {:?} {}: {}",
-                path.to_string_lossy(),
-                position.line + 1,
-                position.character + 1,
-                diagnostic.severity,
-                diagnostic.code,
-                diagnostic.message
-            );
+        if !diagnostics.is_empty() {
+            let index = LineIndex::new(&source);
+            let mut out = BufWriter::new(io::stdout().lock());
+            let path = path.to_string_lossy();
+            for diagnostic in &diagnostics {
+                let position = index
+                    .position(diagnostic.span.start)
+                    .ok_or("invalid diagnostic span")?;
+                writeln!(
+                    out,
+                    "{path}:{}:{}: {:?} {}: {}",
+                    position.line + 1,
+                    position.character + 1,
+                    diagnostic.severity,
+                    diagnostic.code,
+                    diagnostic.message
+                )?;
+            }
+            out.flush()?;
         }
         if diagnostics
             .iter()
