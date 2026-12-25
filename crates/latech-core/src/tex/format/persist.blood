@@ -1,0 +1,134 @@
+namespace latech.core.tex
+
+// Restore state directly. Initialization bytes remain source snapshots for diagnostics.
+priv fn encode_format(mut w: FormatWriter, fmt: TexFormat) fails { FormatError } {
+    if !fmt.state.groups.is_empty() || fmt.map.main_source != 0 || fmt.map.main_reserve != 0 ||
+        !fmt.map.stream_sources.is_empty() || !fmt.map.pseudo_sources.is_empty() || !fmt.map.generated_sources.is_empty() ||
+        !fmt.map.metadata_sources.is_empty() || !fmt.map.checksum_sources.is_empty() || !fmt.map.managed_sources.is_empty() {
+        fail bad_format("unsupported source state in Blood snapshot")
+    }
+    put_flag(mut w, fmt.mode == .ClassicBytes)?
+    put_byte(mut w, match fmt.limits { .Native => 0, .Tex82 => 1, .Etex => 2 })?
+    put_byte(mut w, match fmt.interaction { .Batch => 0, .Nonstop => 1, .Scroll => 2, .ErrorStop => 3 })?
+    put_flag(mut w, fmt.pdftex)?
+    put_word(mut w, fmt.tokens)?
+    put_word(mut w, fmt.input_bytes)?
+    put_signed(mut w, fmt.em)?
+    put_signed(mut w, fmt.ex ?? -1)?
+    put_word(mut w, fmt.map.names.len())?
+    for name in fmt.map.names.iter() { put_blob(mut w, name)? }
+    put_word(mut w, fmt.map.sources.len())?
+    for file in fmt.map.sources {
+        put_blob(mut w, file.path)?
+        let bytes = fmt.map.source_bytes(file.span) ?? fail bad_format("missing source bytes")
+        put_blob(mut w, bytes)?
+    }
+    put_word(mut w, fmt.map.expansions.len())?
+    for i in 0..fmt.map.expansions.len() {
+        let t = fmt.map.expansions.get(i) ?? fail bad_format("missing expansion trace")
+        put_origin(mut w, t.call)?
+        put_origin(mut w, t.definition)?
+        put_word(mut w, t.name.to_u64())?
+    }
+    for file in fmt.map.sources {
+        put_flag(mut w, file.included_from.is_some())?
+        if file.included_from is .Some(origin) { put_origin(mut w, origin)? }
+    }
+    put_word(mut w, fmt.map.binary_sources.len())?
+    for file in fmt.map.binary_sources {
+        put_blob(mut w, file.path)?
+        put_word(mut w, file.byte_len)?
+        put_origin(mut w, file.loaded_from)?
+    }
+    put_origin(mut w, fmt.dump)?
+    encode_faces(mut w, fmt.state.fonts)?
+    encode_definitions(mut w, fmt.state.definitions)?
+    encode_boxes(mut w, fmt.state.packed)?
+    encode_bindings(mut w, fmt)?
+}
+
+priv fn decode_format(mut r: FormatReader) -> TexFormat fails { FormatError } {
+    read_claim(mut r, 4096)?
+    let mode: TexInputMode = if read_flag(mut r)? { .ClassicBytes } else { .Unicode }
+    let limits: TexCodeLimits = match read_byte(mut r)? {
+        0 => .Native, 1 => .Tex82, 2 => .Etex
+        _ => fail bad_format("unsupported code limits")
+    }
+    let interaction: TexInteractionMode = match read_byte(mut r)? {
+        0 => .Batch, 1 => .Nonstop, 2 => .Scroll, 3 => .ErrorStop
+        _ => fail bad_format("invalid interaction mode")
+    }
+    let pdftex = read_flag(mut r)?
+    if pdftex && mode != .ClassicBytes { fail bad_format("invalid pdfTeX input mode") }
+    let tokens = read_word(mut r)?
+    let input_bytes = read_word(mut r)?
+    let em = read_signed(mut r)?
+    let x = read_signed(mut r)?
+    let ex: Option<i64> = if x < 0 { .None } else { .Some(x) }
+    if em < 0 || em > MAX_DIMENSION || x < -1 || x > MAX_DIMENSION ||
+        tokens == 0 || tokens > MAX_EXECUTION_TOKEN_BUDGET || input_bytes > MAX_INPUT_BYTES {
+        fail bad_format("invalid Blood snapshot execution state")
+    }
+    let map = latech.core.source.SourceMap.new()
+    let names: Map<str, u32> = []
+    r.names = read_count(mut r, 2_000_000, 160)?
+    for i in 0..r.names {
+        let name = read_text(mut r)?
+        if names.contains(name) { fail bad_format("duplicate control sequence name") }
+        map.names.push(name)
+        names.insert(name, i.to_u32())
+    }
+    let n_sources = read_count(mut r, MAX_INPUT_FILES, 512)?
+    if n_sources == 0 { fail bad_format("missing initialization source") }
+    let total: u64 = 0
+    for _ in 0..n_sources {
+        let path = read_text(mut r)?
+        let n = read_count(mut r, input_bytes - total, 12)?
+        let bytes = r.input.take(n) ?? fail bad_format("missing source bytes")
+        let text = latech.core.source.SourceText.from_bytes(bytes) catch { latech.core.source.SourceError { message } => fail bad_format(message) }
+        if mode == .Unicode && !text.is_utf8() { fail bad_format("invalid UTF-8 in initialization source") }
+        let start = map.next_base()
+        let span = latech.core.source.Span { start, end: start + n }
+        let _ = map.push_source(path, move text, span, .None)
+        r.file_ends.push(span.end)
+        total += n
+    }
+    let traces = read_count(mut r, latech.core.source.MAX_FORMAT_TRACE_ENTRIES, 192)?
+    let lookup = latech.core.source.DefinitionIndex.new()
+    for i in 0..traces {
+        r.traces = i
+        let call = read_origin(mut r)?
+        let definition = read_origin(mut r)?
+        let name = read_control(mut r)?
+        let entry = latech.core.source.ExpansionTrace { call, definition, name }
+        let _ = map.expansions.push(entry, mut lookup, latech.core.source.MAX_TRACE_BYTES) catch {
+            latech.core.source.SourceError { message } => fail bad_format(message)
+        }
+    }
+    r.traces = traces
+    for i in 0..n_sources {
+        if read_flag(mut r)? {
+            let from = read_origin(mut r)?
+            if from.span.end >= map.sources[i].span.start { fail bad_format("invalid source inclusion order") }
+            map.sources[i].included_from = .Some(from)
+        } else if i > 0 { fail bad_format("missing source inclusion origin") }
+    }
+    let binaries = read_count(mut r, MAX_INPUT_FILES, 256)?
+    for _ in 0..binaries {
+        let path = read_text(mut r)?
+        let byte_len = read_word(mut r)?
+        if byte_len > input_bytes - total { fail bad_format("binary input length exceeds snapshot input budget") }
+        total += byte_len
+        map.binary_sources.push(latech.core.source.BinarySource { path, byte_len, loaded_from: read_origin(mut r)? })
+    }
+    if total != input_bytes { fail bad_format("Blood snapshot input length mismatch") }
+    let dump = read_origin(mut r)?
+    if map.source_index(dump.span).is_none() { fail bad_format("invalid dump source location") }
+    map.expansions.freeze_format()
+    let state = State {}
+    state.fonts = decode_faces(mut r, map)?
+    decode_definitions(mut r, mut state)?
+    decode_boxes(mut r, mut state)?
+    decode_bindings(mut r, map, mut state)?
+    TexFormat { map, names, state, dump, tokens, input_bytes, mode, limits, pdftex, interaction, em, ex }
+}

@@ -1,0 +1,157 @@
+namespace latech.core.tex
+
+priv fn put_flex(mut w: FormatWriter, f: Flex) fails { FormatError } {
+    put_signed(mut w, f.value)?
+    put_byte(mut w, f.order.to_u8())?
+}
+
+priv fn read_measure(mut r: FormatReader) -> i64 fails { FormatError } {
+    let n = read_signed(mut r)?
+    if n < RUNNING || n > MAX_DIMENSION { fail bad_format("invalid box dimension") }
+    n
+}
+
+priv fn read_flex(mut r: FormatReader) -> Flex fails { FormatError } {
+    let value = read_measure(mut r)?
+    let order = read_byte(mut r)?
+    if order > 3 { fail bad_format("invalid glue order") }
+    Flex { value, order: order.to_u64() }
+}
+
+priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatError } {
+    put_word(mut w, boxes.len())?
+    for b in boxes {
+        put_origin(mut w, b.origin)?
+        put_flag(mut w, b.vertical)?
+        put_signed(mut w, b.width)?
+        put_signed(mut w, b.height)?
+        put_signed(mut w, b.depth)?
+        put_word(mut w, b.nodes.len())?
+        for node in b.nodes {
+            put_origin(mut w, node.origin)?
+            put_signed(mut w, node.width)?
+            put_signed(mut w, node.height)?
+            put_signed(mut w, node.depth)?
+            put_signed(mut w, node.shift)?
+            match node.kind {
+                .Rule => put_byte(mut w, 0)?
+                .Character { character, font } => {
+                    put_byte(mut w, 1)?
+                    put_word(mut w, character.to_u64())?
+                    put_word(mut w, font.to_u64())?
+                }
+                .Box(index) => {
+                    put_byte(mut w, 2)?
+                    put_word(mut w, index)?
+                }
+                .Form(_) => fail bad_format("cannot store PDF forms in a Blood snapshot")
+                .Glue(plus, minus) => {
+                    put_byte(mut w, 3)?
+                    put_flex(mut w, plus)?
+                    put_flex(mut w, minus)?
+                }
+                .Kern => put_byte(mut w, 4)?
+                .Penalty(n) => {
+                    put_byte(mut w, 5)?
+                    put_signed(mut w, n)?
+                }
+                .Mark(tokens) => {
+                    put_byte(mut w, 6)?
+                    put_tokens(mut w, tokens)?
+                }
+                .Special(tokens) => {
+                    put_byte(mut w, 7)?
+                    put_tokens(mut w, tokens)?
+                }
+                .Deferred(action) => match action {
+                    .Open(i, path) => {
+                        put_byte(mut w, 8)?
+                        put_signed(mut w, i)?
+                        put_blob(mut w, path)?
+                    }
+                    .Close(i) => {
+                        put_byte(mut w, 9)?
+                        put_signed(mut w, i)?
+                    }
+                    .Write(i, tokens) => {
+                        put_byte(mut w, 10)?
+                        put_signed(mut w, i)?
+                        put_tokens(mut w, tokens)?
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn read_stream(mut r: FormatReader) -> i64 fails { FormatError } {
+    let n = read_signed(mut r)?
+    if n < 0 || n > 15 { fail bad_format("invalid output stream number") }
+    n
+}
+
+// The engine packs children before their parents. Rebuilding in this order
+// rules out cycles and lets us check nesting independently of the payload.
+priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError } {
+    let count = read_count(mut r, MAX_NODE_WORK, 224)?
+    let left = MAX_NODE_WORK
+    for i in 0..count {
+        let origin = read_origin(mut r)?
+        let vertical = read_flag(mut r)?
+        let width = read_measure(mut r)?
+        let height = read_measure(mut r)?
+        let depth = read_measure(mut r)?
+        let n = read_count(mut r, std.num.min(left, MAX_LIST_NODES), 224)?
+        left -= n
+        let nesting: u64 = 1
+        let nodes: Vec<Node> = Vec.with_capacity(n)
+        for _ in 0..n {
+            let at = read_origin(mut r)?
+            let w = read_signed(mut r)?
+            let h = read_measure(mut r)?
+            let d = read_measure(mut r)?
+            let shift = read_measure(mut r)?
+            let kind: NodeKind = match read_byte(mut r)? {
+                0 => .Rule
+                1 => {
+                    let character = checked_scalar(read_word(mut r)?)?
+                    let font = read_font_id(mut r)?
+                    if font == 0 { fail bad_format("null font in a stored character node") }
+                    .Character { character, font }
+                }
+                2 => {
+                    let id = read_word(mut r)?
+                    if id >= i { fail bad_format("invalid stored box reference") }
+                    nesting = std.num.max(nesting, state.packed[id].nesting + 1)
+                    if nesting > MAX_PACKED_BOX_DEPTH { fail bad_format("packed box nesting depth exceeded") }
+                    .Box(id)
+                }
+                3 => {
+                    let plus = read_flex(mut r)?
+                    .Glue(plus, read_flex(mut r)?)
+                }
+                4 => .Kern
+                5 => .Penalty(read_signed(mut r)?)
+                6 => .Mark(read_tokens(mut r)?)
+                7 => .Special(read_tokens(mut r)?)
+                8 => {
+                    let stream = read_stream(mut r)?
+                    .Deferred(.Open(stream, read_text(mut r)?))
+                }
+                9 => .Deferred(.Close(read_stream(mut r)?))
+                10 => {
+                    let stream = read_signed(mut r)?
+                    .Deferred(.Write(stream, read_tokens(mut r)?))
+                }
+                _ => fail bad_format("invalid node tag in Blood snapshot")
+            }
+            if w < RUNNING || w > MAX_DIMENSION {
+                // A stretched glue item can cancel the full natural width of this list.
+                let limit = (n.to_i64() + 2) * MAX_DIMENSION
+                if !(kind is .Glue(_, _)) || w < -limit || w > limit { fail bad_format("invalid stored node width") }
+            }
+            nodes.push(Node { kind, origin: at, width: w, height: h, depth: d, shift })
+        }
+        state.packed.push(PackedBox { origin, vertical, nodes, width, height, depth, nesting })
+    }
+}

@@ -30,24 +30,31 @@ priv fn define<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: la
     if expand { e.literal_depth += 1 }
     m.body = collect_list(mut e, at, expand)?
     if expand { e.literal_depth -= 1 }
+    if invalid_macro_parameter(m) is .Some((origin, message)) {
+        fail e.source_map.error(origin, message)
+    }
+    let id = e.state.definitions.len()
+    e.state.definitions.push(m)
+    bind(mut e.state, key, .Macro(id), global)
+}
+
+priv fn invalid_macro_parameter(m: Macro) -> Option<(latech.core.source.Origin, str)> {
     let i: u64 = 0
     while i < m.body.len() {
         let t = m.body[i]
         i += 1
         if !(t.kind is .Character(_, .Parameter)) { continue }
-        if i >= m.body.len() { fail e.source_map.error(t.origin, "missing macro parameter number") }
+        if i >= m.body.len() { return .Some((t.origin, "missing macro parameter number")) }
         let kind = m.body[i].kind
         if !(kind is .Character(_, .Parameter)) {
             let n = digit(kind, 10) ?? 0
             if n < 1 || n.to_u64() > m.delimiters.len() {
-                fail e.source_map.error(t.origin, "illegal parameter number in macro definition")
+                return .Some((t.origin, "illegal parameter number in macro definition"))
             }
         }
         i += 1
     }
-    let id = e.state.definitions.len()
-    e.state.definitions.push(m)
-    bind(mut e.state, key, .Macro(id), global)
+    .None
 }
 
 priv fn matches_suffix(tokens: [TexToken], delimiter: [TexTokenKind]) -> bool {

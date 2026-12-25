@@ -1,0 +1,96 @@
+namespace latech.core.tex
+
+priv fn encode_faces(mut w: FormatWriter, fonts: Fonts) fails { FormatError } {
+    put_word(mut w, fonts.faces.len())?
+    for i in 0..fonts.faces.len() {
+        let f: view FontFace = fonts.faces[i]
+        put_flag(mut w, fonts.resident == .Some(i))?
+        put_flag(mut w, f.path.is_some())?
+        if f.path is .Some(path) { put_blob(mut w, path)? }
+        match f.face {
+            .Resident(font) => {
+                put_byte(mut w, 0)?
+                put_blob(mut w, font.data())?
+            }
+            .Metric(_) => {
+                put_byte(mut w, 1)?
+                put_blob(mut w, f.metric_bytes)?
+            }
+        }
+    }
+    let keys = fonts.by_name.keys_view().to_vec()
+    keys.sort()
+    put_word(mut w, keys.len())?
+    for name in keys {
+        put_blob(mut w, name)?
+        put_word(mut w, fonts.by_name.lookup(name) ?? fail bad_format("missing font face index"))?
+    }
+    put_word(mut w, fonts.instances.len())?
+    for instance in fonts.instances {
+        put_word(mut w, instance.face)?
+        put_signed(mut w, instance.size)?
+        put_blob(mut w, instance.name)?
+        put_blob(mut w, instance.identifier)?
+        put_flag(mut w, instance.frontend)?
+    }
+}
+
+priv fn decode_faces(mut r: FormatReader, map: latech.core.source.SourceMap) -> Fonts fails { FormatError } {
+    let count = read_count(mut r, 1023, 1024)?
+    let e = TexEngine.new_initialization("")
+    let expenses: Vec<u64> = []
+    let total: u64 = 0
+    for i in 0..count {
+        let resident = read_flag(mut r)?
+        let path: Option<str> = if read_flag(mut r)? { .Some(read_text(mut r)?) } else { .None }
+        let tag = read_byte(mut r)?
+        let n = read_count(mut r, MAX_INPUT_BYTES - total, if tag == 0 { 64 } else { 16 })?
+        total += n
+        if resident {
+            if tag != 0 || e.state.fonts.resident.is_some() { fail bad_format("invalid resident font identity") }
+            e.state.fonts.resident = .Some(i)
+        }
+        if path is .Some(name) {
+            if !(map.binary_sources.any { f => f.path == name && f.byte_len == n }) { fail bad_format("untracked font resource") }
+        } else if !resident { fail bad_format("missing font source path") }
+        let bytes = r.input.take(n) ?? fail bad_format("missing font payload")
+        let face = match tag {
+            0 => {
+                let font = latech.core.font.Font.parse(bytes) catch { latech.core.font.Error { message } => fail bad_format(message) }
+                expenses.push(0)
+                FontFace { face: .Resident(font), path }
+            }
+            1 => {
+                let tfm = latech.core.tfm.Tfm.parse(bytes) catch { latech.core.tfm.Error { message } => fail bad_format(message) }
+                expenses.push(n * 16)
+                FontFace { face: .Metric(tfm), path, metric_bytes: bytes.to_vec() }
+            }
+            _ => fail bad_format("unknown font face type")
+        }
+        e.state.fonts.faces.push(face)
+    }
+    let names = read_count(mut r, 4096, 128)?
+    for _ in 0..names {
+        let name = read_text(mut r)?
+        let index = read_word(mut r)?
+        if index >= count || e.state.fonts.by_name.contains(name) { fail bad_format("invalid font name index") }
+        e.state.fonts.by_name.insert(name, index)
+    }
+    r.fonts = read_count(mut r, 1023, 1024)?
+    for i in 0..r.fonts {
+        let index = read_word(mut r)?
+        if index >= count { fail bad_format("invalid font face index") }
+        read_claim(mut r, expenses[index])?
+        let size = read_signed(mut r)?
+        let name = read_text(mut r)?
+        let identifier = read_text(mut r)?
+        let frontend = read_flag(mut r)?
+        if frontend && e.state.fonts.resident != .Some(index) { fail bad_format("invalid frontend font") }
+        let at = e.source_map.main_origin()
+        let id = font_instance(mut e, index, size, name, identifier, frontend, at) catch {
+            latech.core.source.CompileError { message, .. } => fail bad_format(message)
+        }
+        if id.to_u64() != i + 1 { fail bad_format("duplicate font instance") }
+    }
+    e.state.fonts
+}

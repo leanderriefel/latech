@@ -1,0 +1,227 @@
+namespace latech.core.tex
+
+// Stable Blood register tags. The low 24 bits hold the character or register number.
+priv fn slot_code(key: Slot) -> u64 {
+    match key {
+        .CatCode(n) => n.to_u64()
+        .MathCode(n) => 0x01000000 + n.to_u64()
+        .DelCode(n) => 0x02000000 + n.to_u64()
+        .LcCode(n) => 0x03000000 + n.to_u64()
+        .UcCode(n) => 0x04000000 + n.to_u64()
+        .BoxIndex(n) => 0x05000000 + n.to_u64()
+        .Count(n) => 0x06000000 + n.to_u64()
+        .Dimen(n) => 0x07000000 + n.to_u64()
+        .Skip(n) => 0x08000000 + n.to_u64()
+        .Toks(n) => 0x09000000 + n.to_u64()
+        .EndLineChar => 0x0a000000
+        .EscapeChar => 0x0a000001
+        .GlobalDefs => 0x0a000002
+        .Font => 0x0a000003
+        .EveryJob => 0x0a000004
+        .EveryEof => 0x0a000005
+        .Output => 0x0a000006
+    }
+}
+
+priv fn read_slot(mut r: FormatReader) -> Slot fails { FormatError } {
+    let code = read_word(mut r)?
+    let n = (code & 0xffffff).to_u32()
+    match code >> 24 {
+        0 => .CatCode(checked_scalar(n.to_u64())?)
+        1 if n < 256 => .MathCode(n)
+        2 if n < 256 => .DelCode(n)
+        3 => .LcCode(checked_scalar(n.to_u64())?)
+        4 => .UcCode(checked_scalar(n.to_u64())?)
+        5 if n <= 32767 => .BoxIndex(n)
+        6 if n <= 65535 => .Count(n)
+        7 if n <= 65535 => .Dimen(n)
+        8 if n <= 65535 => .Skip(n)
+        9 if n <= 32767 => .Toks(n)
+        10 => match n {
+            0 => .EndLineChar, 1 => .EscapeChar, 2 => .GlobalDefs, 3 => .Font
+            4 => .EveryJob, 5 => .EveryEof, 6 => .Output
+            _ => fail bad_format("unknown Blood snapshot parameter")
+        }
+        _ => fail bad_format("invalid Blood snapshot register")
+    }
+}
+
+priv fn key_code(key: Key) -> u64 {
+    match key { .Control(id) => id.to_u64(), .Active(ch) => 0x80000000 + ch.to_u64() }
+}
+
+priv fn encode_bindings(mut w: FormatWriter, fmt: TexFormat) fails { FormatError } {
+    let registers: view Registers = fmt.state.base
+    let keys = registers.bindings.keys_view().to_vec()
+    keys.sort_by { a, b => key_code(a).cmp(key_code(b)) }
+    // A primitive can be aliased many times. Collect its implicit name once.
+    let primitives: Vec<(Primitive, u64)> = []
+    let ordinal: u64 = 0
+    for name in fmt.map.names.iter() {
+        if primitive(name) is .Some(op) { primitives.push((op, ordinal)) }
+        ordinal += 1
+    }
+    put_word(mut w, keys.len())?
+    for key in keys {
+        put_word(mut w, key_code(key))?
+        let value = registers.bindings.lookup(key) ?? fail bad_format("missing control sequence")
+        match value {
+            .Undefined => put_byte(mut w, 0)?
+            // csname and newif can create these without ever scanning the primitive name.
+            .Primitive(.Relax) => put_byte(mut w, 7)?
+            .Primitive(.Conditional(.Iftrue)) => put_byte(mut w, 8)?
+            .Primitive(.Conditional(.Iffalse)) => put_byte(mut w, 9)?
+            .Primitive(op) => {
+                put_byte(mut w, 1)?
+                let pair = primitives.find { item => item.0 == op } ?? fail bad_format("unregistered primitive in Blood snapshot")
+                put_word(mut w, pair.1)?
+            }
+            .Macro(index) => {
+                put_byte(mut w, 2)?
+                put_word(mut w, index)?
+            }
+            .Register(slot) => {
+                put_byte(mut w, 3)?
+                put_word(mut w, slot_code(slot))?
+            }
+            .Token(kind) => {
+                put_byte(mut w, 4)?
+                put_kind(mut w, kind)?
+            }
+            .Character(ch) => {
+                put_byte(mut w, 5)?
+                put_word(mut w, ch.to_u64())?
+            }
+            .SetIf(id, yes) => {
+                put_byte(mut w, 6)?
+                put_word(mut w, id.to_u64())?
+                put_flag(mut w, yes)?
+            }
+        }
+    }
+    let numbers = registers.numbers.keys_view().to_vec()
+    numbers.sort_by { a, b => slot_code(a).cmp(slot_code(b)) }
+    put_word(mut w, numbers.len())?
+    for key in numbers {
+        put_word(mut w, slot_code(key))?
+        put_signed(mut w, registers.numbers.lookup(key) ?? fail bad_format("missing stored number"))?
+    }
+    let lists = registers.lists.keys_view().to_vec()
+    lists.sort_by { a, b => slot_code(a).cmp(slot_code(b)) }
+    put_word(mut w, lists.len())?
+    for key in lists {
+        put_word(mut w, slot_code(key))?
+        let tokens = registers.lists.get_view(key) ?? fail bad_format("missing stored token list")
+        put_tokens(mut w, tokens.view_of())?
+    }
+}
+
+priv fn decode_bindings(mut r: FormatReader, map: latech.core.source.SourceMap, mut state: State) fails { FormatError } {
+    let count = read_count(mut r, 2_000_000, 128)?
+    for _ in 0..count {
+        let code = read_word(mut r)?
+        let key: Key = if code >= 0x80000000 { .Active(checked_scalar(code - 0x80000000)?) }
+            else if code < r.names { .Control(code.to_u32()) }
+            else { fail bad_format("out-of-range binding key") }
+        let value: Meaning = match read_byte(mut r)? {
+            0 => .Undefined
+            1 => {
+                let name = map.names.get(read_control(mut r)?.to_u64()) ?? fail bad_format("unknown primitive name")
+                .Primitive(primitive(name) ?? fail bad_format("unsupported primitive in Blood snapshot"))
+            }
+            2 => {
+                let index = read_word(mut r)?
+                if index >= state.definitions.len() { fail bad_format("invalid macro ID") }
+                .Macro(index)
+            }
+            3 => {
+                let slot = read_slot(mut r)?
+                if !(slot is .Count(_) | .Dimen(_) | .Skip(_) | .Toks(_)) { fail bad_format("invalid register alias") }
+                .Register(slot)
+            }
+            4 => .Token(read_kind(mut r)?)
+            5 => .Character(checked_scalar(read_word(mut r)?)?)
+            6 => {
+                let id = read_control(mut r)?
+                .SetIf(id, read_flag(mut r)?)
+            }
+            7 => .Primitive(.Relax)
+            8 => .Primitive(.Conditional(.Iftrue))
+            9 => .Primitive(.Conditional(.Iffalse))
+            _ => fail bad_format("unknown binding in Blood snapshot")
+        }
+        if state.base.bindings.contains(key) { fail bad_format("duplicate control sequence") }
+        state.base.bindings.insert(key, value)
+    }
+    let numbers = read_count(mut r, 2_000_000, 128)?
+    for _ in 0..numbers {
+        let key = read_slot(mut r)?
+        let n = read_signed(mut r)?
+        let valid = match key {
+            .Toks(_) | .EveryJob | .EveryEof | .Output => false
+            .CatCode(_) => n >= 0 && n <= 15
+            .MathCode(_) => n >= 0 && n <= 32768
+            .DelCode(_) => n >= -MAX_TEX_INTEGER && n <= 0xffffff
+            .LcCode(_) | .UcCode(_) => n >= 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff)
+            .BoxIndex(_) => n >= 0 && n <= state.packed.len().to_i64()
+            .Font => n >= 0 && n <= r.fonts.to_i64()
+            .Dimen(_) | .Skip(_) => n >= -MAX_DIMENSION && n <= MAX_DIMENSION
+            _ => n >= -MAX_TEX_INTEGER - 1 && n <= MAX_TEX_INTEGER
+        }
+        if !valid || state.base.numbers.contains(key) { fail bad_format("invalid or duplicate numeric register") }
+        state.base.numbers.insert(key, n)
+    }
+    let lists = read_count(mut r, 32771, 128)?
+    for _ in 0..lists {
+        let key = read_slot(mut r)?
+        if !(key is .Toks(_) | .EveryJob | .EveryEof | .Output) || state.base.lists.contains(key) {
+            fail bad_format("invalid or duplicate token register")
+        }
+        state.base.lists.insert(key, read_tokens(mut r)?)
+    }
+}
+
+priv fn encode_definitions(mut w: FormatWriter, macros: [Macro]) fails { FormatError } {
+    put_word(mut w, macros.len())?
+    for m in macros {
+        put_origin(mut w, m.definition)?
+        put_flag(mut w, m.long)?
+        put_flag(mut w, m.protected)?
+        put_word(mut w, m.prefix.len())?
+        for kind in m.prefix { put_kind(mut w, kind)? }
+        put_word(mut w, m.delimiters.len())?
+        for delimiter in m.delimiters {
+            put_word(mut w, delimiter.len())?
+            for kind in delimiter { put_kind(mut w, kind)? }
+        }
+        put_flag(mut w, m.default_argument.is_some())?
+        if m.default_argument is .Some(tokens) { put_tokens(mut w, tokens)? }
+        put_tokens(mut w, m.body)?
+    }
+}
+
+priv fn decode_definitions(mut r: FormatReader, mut state: State) fails { FormatError } {
+    let count = read_count(mut r, 2_000_000, 256)?
+    for _ in 0..count {
+        let definition = read_origin(mut r)?
+        let long = read_flag(mut r)?
+        let protected = read_flag(mut r)?
+        let m = Macro { definition, long, protected }
+        let prefix = read_count(mut r, MAX_WHATSIT_TOKENS, 32)?
+        for _ in 0..prefix { m.prefix.push(read_kind(mut r)?) }
+        let args = read_count(mut r, 9, 64)?
+        for _ in 0..args {
+            let delimiter: Vec<TexTokenKind> = []
+            let length = read_count(mut r, MAX_WHATSIT_TOKENS, 32)?
+            for _ in 0..length { delimiter.push(read_kind(mut r)?) }
+            m.delimiters.push(delimiter)
+        }
+        if read_flag(mut r)? {
+            if args == 0 { fail bad_format("default on a parameterless macro") }
+            m.default_argument = .Some(read_tokens(mut r)?)
+        }
+        m.body = read_tokens(mut r)?
+        if invalid_macro_parameter(m) is .Some((_, message)) { fail bad_format(message) }
+        state.definitions.push(m)
+    }
+}

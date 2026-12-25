@@ -29,6 +29,7 @@ priv enum Face {
 priv struct FontFace {
     face: Face
     path: Option<str>
+    metric_bytes: Vec<u8> = []
     glyphs: Map<u32, [f64; 3]> = []
 }
 
@@ -199,6 +200,7 @@ priv fn load_face<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, nam
     if n > MAX_INPUT_BYTES - e.input_bytes { fail e.source_map.error(at, "binary font input byte budget exceeded") }
     let index = e.state.fonts.faces.len()
     if index >= 1023 { fail e.source_map.error(at, "font face limit exceeded") }
+    let metric_bytes: Vec<u8> = []
     let face: Face = if outline {
         let f = latech.core.font.Font.from_bytes(binary.data) catch {
             latech.core.font.Error { message } => fail e.source_map.error(at, message)
@@ -208,13 +210,14 @@ priv fn load_face<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, nam
         let f = latech.core.tfm.Tfm.parse(binary.data) catch {
             latech.core.tfm.Error { message } => fail e.source_map.error(at, message)
         }
+        metric_bytes = binary.data
         .Metric(f)
     }
     e.input_bytes += n
     e.source_map.binary_sources.push(latech.core.source.BinarySource { path: binary.path.clone(), byte_len: n, loaded_from: at })
     e.state.fonts.by_name.insert(binary.path.clone(), index)
     e.state.fonts.by_name.insert(name.clone(), index)
-    e.state.fonts.faces.push(FontFace { face, path: .Some(binary.path) })
+    e.state.fonts.faces.push(FontFace { face, path: .Some(binary.path), metric_bytes })
     index
 }
 

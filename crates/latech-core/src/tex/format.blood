@@ -2,6 +2,7 @@ namespace latech.core.tex
 
 /// Captures initialization state. Job inputs, messages and output handles never cross this boundary.
 pub struct TexFormat {
+    priv stored: Option<str> = .None
     priv map: latech.core.source.SourceMap
     priv names: Map<str, u32>
     priv state: State

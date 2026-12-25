@@ -1,0 +1,49 @@
+namespace latech.core.tex
+
+/// Blood-only state, independent of the archived LTFMT opcode and object graph.
+/// Header is LTBLOOD LF, little-endian version and payload length. The final
+/// 32 bytes are BLAKE3 over header and payload. The digest detects corruption.
+pub const BLOOD_FORMAT_VERSION: u32 = 1
+
+pub fn TexFormat.producer_id() -> str { "latech-blood-snapshot-v1" }
+
+pub fn TexFormat.stored_identity(fmt: TexFormat) -> Option<str> { fmt.stored.clone() }
+
+pub fn TexFormat.to_bytes(fmt: TexFormat) -> Vec<u8> fails { FormatError } { fmt.to_bytes_with_limit(MAX_NATIVE_FORMAT_BYTES)? }
+
+pub fn TexFormat.to_bytes_with_limit(fmt: TexFormat, limit: u64) -> Vec<u8> fails { FormatError } {
+    if limit < 48 { fail bad_format("Blood snapshot exceeds byte limit") }
+    let w = FormatWriter { out: std.bytes.Writer.new(), limit: std.num.min(limit, MAX_NATIVE_FORMAT_BYTES) - 32 }
+    w.out.push_bytes(b"LTBLOOD\n")
+    w.out.push_u32_le(BLOOD_FORMAT_VERSION)
+    w.out.push_u32_le(0)
+    encode_format(mut w, fmt)?
+    let size = w.out.len() - 16
+    w.out.put_u32_le(12, size.to_u32())
+    let digest = std.hash.blake3(w.out.view_of())
+    w.out.push_bytes(digest)
+    w.out.into_vec()
+}
+
+pub fn TexFormat.from_bytes(bytes: [u8]) -> TexFormat fails { FormatError } {
+    TexFormat.from_bytes_with_allocation_limit(bytes, MAX_DECODE_ALLOCATION)?
+}
+
+pub fn TexFormat.from_bytes_with_allocation_limit(bytes: [u8], limit: u64) -> TexFormat fails { FormatError } {
+    if bytes.len() > MAX_NATIVE_FORMAT_BYTES { fail bad_format("Blood snapshot exceeds 256 MiB") }
+    if bytes.len() < 8 || !bytes[..8].eq(b"LTBLOOD\n") {
+        fail bad_format("expected a Blood snapshot, archived LTFMT and TeX Live .fmt files are unsupported")
+    }
+    if bytes.len() < 48 { fail bad_format("truncated Blood snapshot") }
+    if bytes.load_u32_le(8) != BLOOD_FORMAT_VERSION { fail bad_format("unsupported Blood snapshot version") }
+    let end = bytes.len() - 32
+    if bytes.load_u32_le(12).to_u64() != end - 16 { fail bad_format("Blood snapshot payload length mismatch") }
+    if !bytes[end..].eq(std.hash.blake3(bytes[..end])) { fail bad_format("Blood snapshot checksum mismatch") }
+    let r = FormatReader { input: std.bytes.Reader.new(bytes[16..end]), budget: std.num.min(limit, MAX_DECODE_ALLOCATION) }
+    let fmt = decode_format(mut r)?
+    if !r.input.is_empty() { fail bad_format("trailing data in Blood snapshot") }
+    let identity = ""
+    for byte in bytes[end..] { identity.push(std.text.fmt_hex_u64(byte.to_u64(), 2)) }
+    fmt.stored = .Some(identity)
+    fmt
+}

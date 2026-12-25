@@ -1,0 +1,178 @@
+namespace latech.core.tex
+
+pub const MAX_NATIVE_FORMAT_BYTES: u64 = 256 * 1024 * 1024
+priv const MAX_DECODE_ALLOCATION: u64 = 512 * 1024 * 1024
+
+@derive(Eq, Show)
+pub struct FormatError { pub message: str }
+
+priv fn bad_format(message: str) -> FormatError { FormatError { message: message.clone() } }
+
+priv struct FormatWriter {
+    out: std.bytes.Writer
+    limit: u64
+}
+
+priv struct FormatReader {
+    input: std.bytes.Reader
+    budget: u64
+    names: u64 = 0
+    fonts: u64 = 0
+    traces: u64 = 0
+    file_ends: Vec<u64> = []
+}
+
+priv fn put_reserve(w: FormatWriter, n: u64) fails { FormatError } {
+    if n > w.limit - w.out.len() { fail bad_format("Blood snapshot exceeds byte limit") }
+}
+
+priv fn put_byte(mut w: FormatWriter, value: u8) fails { FormatError } {
+    put_reserve(w, 1)?
+    w.out.push_u8(value)
+}
+
+priv fn put_flag(mut w: FormatWriter, value: bool) fails { FormatError } { put_byte(mut w, if value { 1 } else { 0 })? }
+
+priv fn put_word(mut w: FormatWriter, value: u64) fails { FormatError } {
+    if value > 0xffffffff { fail bad_format("Blood snapshot index overflow") }
+    put_reserve(w, 4)?
+    w.out.push_u32_le(value.to_u32())
+}
+
+priv fn put_signed(mut w: FormatWriter, value: i64) fails { FormatError } {
+    put_reserve(w, 8)?
+    w.out.push_u64_le(value.to_u64())
+}
+
+priv fn put_blob(mut w: FormatWriter, bytes: [u8]) fails { FormatError } {
+    put_word(mut w, bytes.len())?
+    put_reserve(w, bytes.len())?
+    w.out.push_bytes(bytes)
+}
+
+priv fn put_origin(mut w: FormatWriter, value: latech.core.source.Origin) fails { FormatError } {
+    put_word(mut w, value.span.start)?
+    put_word(mut w, value.span.end)?
+    put_word(mut w, if value.expansion is .Some(i) { i.to_u64() + 1 } else { 0 })?
+}
+
+priv fn read_claim(mut r: FormatReader, size: u64) fails { FormatError } {
+    if size > r.budget { fail bad_format("Blood snapshot exceeds decoded allocation budget") }
+    r.budget -= size
+}
+
+priv fn read_byte(mut r: FormatReader) -> u8 fails { FormatError } { r.input.u8() ?? fail bad_format("truncated Blood snapshot") }
+priv fn read_flag(mut r: FormatReader) -> bool fails { FormatError } { r.input.bool() ?? fail bad_format("invalid Blood snapshot flag") }
+priv fn read_word(mut r: FormatReader) -> u64 fails { FormatError } {
+    let n = r.input.u32_le() ?? fail bad_format("truncated Blood snapshot")
+    n.to_u64()
+}
+
+priv fn read_count(mut r: FormatReader, limit: u64, size: u64) -> u64 fails { FormatError } {
+    let n = read_word(mut r)?
+    if n > limit || n > r.input.remaining() { fail bad_format("invalid Blood snapshot collection length") }
+    read_claim(mut r, n * size)?
+    n
+}
+
+priv fn read_signed(mut r: FormatReader) -> i64 fails { FormatError } {
+    let n = r.input.i64_le() ?? fail bad_format("truncated Blood snapshot")
+    if n < -1152921504606846976 || n > 1152921504606846976 { fail bad_format("stored integer is out of range") }
+    n
+}
+
+priv fn read_text(mut r: FormatReader) -> str fails { FormatError } {
+    let n = read_count(mut r, MAX_INPUT_BYTES, 2)?
+    let bytes = r.input.take(n) ?? fail bad_format("truncated Blood snapshot string")
+    bytes.to_str() ?? fail bad_format("invalid UTF-8 in Blood snapshot string")
+}
+
+priv fn read_origin(mut r: FormatReader) -> latech.core.source.Origin fails { FormatError } {
+    let start = read_word(mut r)?
+    let end = read_word(mut r)?
+    let id = read_word(mut r)?
+    let file = r.file_ends.view_of().partition_point { boundary => boundary < start }
+    if start > end || file >= r.file_ends.len() || end > r.file_ends[file] || id > r.traces {
+        fail bad_format("invalid Blood snapshot origin")
+    }
+    let expansion: Option<u32> = if id == 0 { .None } else { .Some((id - 1).to_u32()) }
+    latech.core.source.Origin { span: latech.core.source.Span { start, end }, expansion }
+}
+
+priv fn checked_scalar(value: u64) -> u32 fails { FormatError } {
+    if value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff) { fail bad_format("invalid character in Blood snapshot") }
+    value.to_u32()
+}
+
+priv fn read_control(mut r: FormatReader) -> u32 fails { FormatError } {
+    let value = read_word(mut r)?
+    if value >= r.names { fail bad_format("unknown control sequence in Blood snapshot") }
+    value.to_u32()
+}
+
+priv fn read_font_id(mut r: FormatReader) -> u16 fails { FormatError } {
+    let id = read_word(mut r)?
+    if id > r.fonts { fail bad_format("unknown font in Blood snapshot") }
+    id.to_u16()
+}
+
+priv fn put_kind(mut w: FormatWriter, kind: TexTokenKind) fails { FormatError } {
+    match kind {
+        .Character(ch, code) => {
+            put_byte(mut w, code.number().to_u8())?
+            put_word(mut w, ch.to_u64())?
+        }
+        .Space => put_byte(mut w, 16)?
+        .Active(ch) => {
+            put_byte(mut w, 17)?
+            put_word(mut w, ch.to_u64())?
+        }
+        .Control(id) => {
+            put_byte(mut w, 18)?
+            put_word(mut w, id.to_u64())?
+        }
+        .Font(id) => {
+            put_byte(mut w, 19)?
+            put_word(mut w, id.to_u64())?
+        }
+        .MathCharacter(ch) => {
+            put_byte(mut w, 20)?
+            put_word(mut w, ch.to_u64())?
+        }
+    }
+}
+
+priv fn read_kind(mut r: FormatReader) -> TexTokenKind fails { FormatError } {
+    let tag = read_byte(mut r)?
+    if tag < 16 { return .Character(checked_scalar(read_word(mut r)?)?, CATEGORIES[tag.to_u64()]) }
+    match tag {
+        16 => .Space
+        17 => .Active(checked_scalar(read_word(mut r)?)?)
+        18 => .Control(read_control(mut r)?)
+        19 => .Font(read_font_id(mut r)?)
+        20 => {
+            let code = read_word(mut r)?
+            if code > 32767 { fail bad_format("invalid math character") }
+            .MathCharacter(code.to_u16())
+        }
+        _ => fail bad_format("invalid token kind in Blood snapshot")
+    }
+}
+
+priv fn put_tokens(mut w: FormatWriter, list: [TexToken]) fails { FormatError } {
+    put_word(mut w, list.len())?
+    for t in list {
+        put_kind(mut w, t.kind)?
+        put_origin(mut w, t.origin)?
+    }
+}
+
+priv fn read_tokens(mut r: FormatReader) -> Vec<TexToken> fails { FormatError } {
+    let count = read_count(mut r, MAX_WHATSIT_TOKENS, 64)?
+    let result: Vec<TexToken> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let kind = read_kind(mut r)?
+        result.push(TexToken { kind, origin: read_origin(mut r)? })
+    }
+    result
+}
