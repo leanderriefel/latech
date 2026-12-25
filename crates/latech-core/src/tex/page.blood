@@ -1,0 +1,127 @@
+namespace latech.core.tex
+
+pub const DEFAULT_PDF_ORIGIN_SP: i64 = 4_736_287
+priv const HSIZE: u32 = 40_000
+priv const VSIZE: u32 = 40_001
+priv const TOP_SKIP: u32 = 40_002
+priv const MAX_DEPTH: u32 = 40_003
+priv const H_OFFSET: u32 = 40_004
+priv const V_OFFSET: u32 = 40_005
+priv const BOX_MAX_DEPTH: u32 = 40_013
+priv const PREV_DEPTH: u32 = 40_006
+
+priv struct Page {
+    pending: Builder = Builder {}
+    shipped: Vec<ShippedPage> = []
+    top: Vec<TexToken> = []
+    first: Vec<TexToken> = []
+    bottom: Vec<TexToken> = []
+    penalty: i64 = 0
+    deadcycles: i64 = 0
+    in_output: bool = false
+    started: bool = false
+    total: i64 = 0
+    depth: i64 = 0
+    candidate: Option<(u64, i64)> = .None
+    node_work: u64 = 0
+    shipout_work: u64 = 0
+}
+
+pub struct ShippedPage {
+    pub counts: [i64; 10]
+    pub width_sp: i64
+    pub height_sp: i64
+    pub depth_sp: i64
+    pub hoffset_sp: i64
+    pub voffset_sp: i64
+    pub origin: latech.core.source.Origin
+    pub items: Vec<ShippedItem> = []
+    priv nodes: u64
+}
+
+pub fn ShippedPage.node_count(page: ShippedPage) -> u64 { page.nodes }
+pub fn ShippedPage.display_list(page: ShippedPage) -> [ShippedItem] { page.items.view_of() }
+pub fn TexEngine.shipped_pages<P>(e: TexEngine<P>) -> [ShippedPage] { e.page.shipped.view_of() }
+pub fn TexEngine.take_shipped_pages<P>(mut e: TexEngine<P>) -> Vec<ShippedPage> { std.mem.take(mut e.page.shipped) }
+
+priv fn append_node<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move node: Node) fails { latech.core.source.CompileError } {
+    let at = node.origin
+    e.page.node_work += 1
+    if e.page.node_work > MAX_NODE_WORK { fail e.source_map.error(at, "box node work limit exceeded") }
+    if !e.builders.is_empty() {
+        let n = e.builders.len() - 1
+        if e.builders[n].nodes.len() >= MAX_LIST_NODES { fail e.source_map.error(at, "box node limit exceeded") }
+        e.builders[n].nodes.push(node)
+        return
+    }
+    if e.page.pending.nodes.len() >= MAX_LIST_NODES { fail e.source_map.error(at, "page node limit exceeded") }
+    if !e.page.started && (node.kind is .Glue(_, _) | .Kern | .Penalty(_)) { return }
+    let goal = slot_value(e, .Dimen(VSIZE))
+    let max_depth = slot_value(e, .Dimen(MAX_DEPTH))
+    if node.kind is .Penalty(p) && !e.page.in_output {
+        if p <= -10000 {
+            output_page(mut e, p, at)?
+            return
+        }
+        if p < 10000 { e.page.candidate = .Some((e.page.pending.nodes.len(), p)) }
+    }
+    if node.kind is .Rule | .Box(_) {
+        let extent = node.height + std.num.max(0, node.depth - max_depth)
+        if !e.page.in_output && goal > 0 && e.page.total + e.page.depth + extent > goal && e.page.candidate is .Some(point) {
+            let remaining = e.page.pending.nodes.slice(point.0 + 1, e.page.pending.nodes.len())
+            e.page.pending.nodes.truncate(point.0)
+            output_page(mut e, point.1, at)?
+            for item in move remaining { append_node(mut e, move item)? }
+        }
+        if !e.page.started {
+            let skip = std.num.max(0, slot_value(e, .Dimen(TOP_SKIP)) - node.height)
+            e.page.pending.nodes.push(Node { kind: .Glue(Flex {}, Flex {}), width: skip, origin: at })
+            e.page.total = skip
+            e.page.started = true
+        }
+        e.page.total += e.page.depth + extent
+        e.page.depth = std.num.min(max_depth, node.depth)
+    } else if node.kind is .Glue(_, _) | .Kern {
+        e.page.total += e.page.depth + node.width
+        e.page.depth = 0
+    }
+    e.page.pending.nodes.push(node)
+}
+
+priv fn output_page<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, penalty: i64, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if e.page.in_output { fail e.source_map.error(at, "recursive output routine") }
+    let list = std.mem.replace(mut e.page.pending, Builder {})
+    e.page.started = false
+    e.page.total = 0
+    e.page.depth = 0
+    e.page.candidate = .None
+    e.page.penalty = penalty
+    e.page.top = e.page.bottom.clone()
+    e.page.first = e.page.top.clone()
+    let found = false
+    for node in list.nodes {
+        if node.kind is .Mark(tokens) {
+            if !found { e.page.first = tokens.clone() }
+            e.page.bottom = tokens.clone()
+            found = true
+        }
+    }
+    let goal = slot_value(e, .Dimen(VSIZE))
+    let size: Option<i64> = if goal > 0 { .Some(goal) } else { .None }
+    let max_depth = slot_value(e, .Dimen(MAX_DEPTH))
+    let id = pack(mut e, move list, size, max_depth, at)?
+    let routine = token_list(e.state, .Output)
+    if routine.is_empty() {
+        shipout(mut e, id, at)?
+        return
+    }
+    if box_id(e.state, 255).is_some() { fail e.source_map.error(at, "box255 is not void before output") }
+    store_box(mut e.state, 255, .Some(id), true)
+    e.page.in_output = true
+    e.page.deadcycles += 1
+    routine.push(TexToken { kind: .Character('}', .EndGroup), origin: at })
+    replay_tokens(mut e, move routine, at, false, false)?
+    consume_group(mut e, at)?
+    e.page.in_output = false
+    if box_id(e.state, 255).is_some() { fail e.source_map.error(at, "output routine did not use all of box255") }
+}

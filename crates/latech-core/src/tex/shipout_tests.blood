@@ -1,0 +1,72 @@
+namespace latech.core.tex
+
+test "captured format executes the two semantic rule pages and deferred write" {
+    let source = "% Ordinary INITEX source: no preloaded native article or plain format.\n\\catcode123=1 \\catcode125=2 \\catcode35=6\n\\def\\banner#1{Saved format: #1.}\n\\let\\originalbanner\\banner\n\\count20=41\n\\dimen20=12.5pt\n\\setbox4=\\vbox{\\hrule width 20pt height 2pt depth 0pt}\n\\everyjob{\\advance\\count20 by1\n  \\message{Startup: \\jobname; count=\\the\\count20}}\n\\dump\n"
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = init.capture_format()?
+    let pages = "% Source-profile page execution; the CLI reports semantic pages, not painted PDF.\n% Run with: latech run-format examples/format/init.tex examples/format/pages.tex\n\\hsize=40pt \\vsize=10pt \\maxdepth=1pt \\topskip=3pt\n\\output{\\message{Page: penalty=\\the\\outputpenalty;\n  height=\\the\\ht255; depth=\\the\\dp255;\n  first=\\firstmark; bottom=\\botmark; empty-list=\\the\\lastnodetype}\n  \\shipout\\box255}\n\\mark{first}\n\\hrule width 20pt height 2pt depth 1pt\n\\penalty0\n\\vskip3pt\n\\write16{Deferred page write: bottom=\\botmark}\n\\hrule width 30pt height 4pt depth 2pt\n\\penalty-10000\n\\message{After output: deadcycles=\\the\\deadcycles}\n\\end\n"
+    let job = fmt.start_job(pages, "pages.tex")?
+    job.run_format_initialization()?
+    assert job.shipped_pages().len() == 2
+    let first: view ShippedPage = job.shipped_pages()[0]
+    let second: view ShippedPage = job.shipped_pages()[1]
+    assert first.height_sp == 10 * UNITY && first.depth_sp == UNITY && first.width_sp == 20 * UNITY
+    assert second.height_sp == 10 * UNITY && second.depth_sp == UNITY && second.width_sp == 30 * UNITY
+    assert first.items[0] is .Rule { height_sp, y_sp, .. } && height_sp == 3 * UNITY && y_sp == UNITY
+    assert second.items[0] is .Rule { height_sp, y_sp, .. } && height_sp == 6 * UNITY && y_sp == 0
+    assert job.source_map.warnings.len() == 5
+    assert job.source_map.warnings[0].message.contains("Startup: pages; count=42")
+    assert job.source_map.warnings[1].message.contains("Page: penalty=0; height=10.0pt; depth=1.0pt; first=first; bottom=first; empty-list=-1")
+    assert job.source_map.warnings[2].message.contains("Page: penalty=-10000;")
+    assert job.source_map.warnings[3].message.contains("Deferred page write: bottom=first")
+    assert job.source_map.warnings[4].message.contains("After output: deadcycles=0")
+}
+
+test "packed boxes match the reference DVI rule and special coordinates in scaled points" {
+    let source = "% Golden positions are captured from reference e-TeX DVI, relative to origin.\n\\catcode123=1 \\catcode125=2 \\catcode35=6\n\\shipout\\vbox to24pt{\n  \\special{origin}\n  \\hbox to30pt{\n    \\vrule width3pt height4pt depth1pt\n    \\kern2pt\\special{a}\n    \\raise2pt\\hbox{\\vrule width5pt height3pt depth1pt\\special{b}}\n    \\hskip0pt plus1fil\n    \\vrule width2pt height1pt depth0pt\\special{c}}\n  \\kern3pt\\prevdepth=-1000pt\n  \\hbox{\\lower1pt\\hbox{\\vrule width7pt height2pt depth1pt\\special{d}}}\n  \\vskip0pt plus1fil\n  \\hrule width17pt height2pt depth1pt\\special{e}}\n\\end\n"
+    let engine = TexEngine.new_initialization(source)
+    engine.run_format_initialization()?
+    assert engine.shipped_pages().len() == 1
+    let output = ""
+    for item in engine.shipped_pages()[0].display_list() {
+        match item {
+            .Rule { x_sp, y_sp, width_sp, height_sp, origin } => {
+                output.push("rule\t$x_sp\t$y_sp\t$width_sp\t$height_sp\n")
+                assert engine.source_map.locate(origin.span).is_some()
+            }
+            .Special { payload, x_sp, y_sp, origin } => {
+                let name = std.text.from_utf8_slice(payload)?
+                output.push("special\t$name\t$x_sp\t$y_sp\n")
+                assert engine.source_map.locate(origin.span).is_some()
+            }
+        }
+    }
+    assert output == "special\torigin\t0\t0\nrule\t0\t65536\t196608\t327680\nspecial\ta\t327680\t327680\nrule\t327680\t0\t327680\t262144\nspecial\tb\t655360\t196608\nrule\t1835008\t262144\t131072\t65536\nspecial\tc\t1966080\t327680\nrule\t0\t589824\t458752\t196608\nspecial\td\t458752\t720896\nrule\t0\t1376256\t1114112\t196608\nspecial\te\t0\t1572864\n"
+}
+
+test "copied boxes retain individual shipout state and consumed boxes become void" {
+    let engine = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \setbox0=\hbox{\kern3pt\special{\noexpand\relax}}\escapechar=33 \shipout\copy0\escapechar=63 \shipout\box0\shipout\box0\end")
+    engine.run_format_initialization()?
+    let pages = engine.take_shipped_pages()
+    assert pages.len() == 2
+    assert engine.shipped_pages().is_empty()
+    assert pages[0].items[0] is .Special { payload, x_sp, .. } && payload == b"!relax " && x_sp == 3 * UNITY
+    assert pages[1].items[0] is .Special { payload, .. } && payload == b"?relax "
+}
+
+test "a saved box writes only on shipout and uses the current register" {
+    let engine = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \immediate\openout0=test.txt \count1=2 \setbox0=\hbox{\write0{val=\the\count1}}\count1=5 \shipout\copy0\count1=9 \shipout\box0\end")
+    engine.run_format_initialization()?
+    assert engine.source_map.generated_files[0].text == "val=5\nval=9\n"
+}
+
+test "vertical packing captures boxmaxdepth inside its group and restores it afterwards" {
+    let engine = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \shipout\vbox{\boxmaxdepth=2pt \hrule width1pt height1pt depth3pt}\shipout\vbox{\hrule width1pt height1pt depth3pt}\end")
+    engine.run_format_initialization()?
+    assert engine.shipped_pages()[0].height_sp == 2 * UNITY
+    assert engine.shipped_pages()[0].depth_sp == 2 * UNITY
+    assert engine.shipped_pages()[1].height_sp == 4 * UNITY
+    assert engine.shipped_pages()[1].depth_sp == 0
+}

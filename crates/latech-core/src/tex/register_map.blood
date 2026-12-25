@@ -13,6 +13,7 @@ priv enum Slot {
     EveryJob
     EveryEof
     Output
+    BoxIndex(u32)
     Count(u32)
     Dimen(u32)
     Toks(u32)
@@ -32,6 +33,7 @@ priv struct Group {
 }
 
 priv struct State {
+    packed: Vec<PackedBox> = []
     definitions: Vec<Macro> = []
     base: Registers = Registers {}
     groups: Vec<Group> = []

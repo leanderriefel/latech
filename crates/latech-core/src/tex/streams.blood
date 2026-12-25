@@ -79,23 +79,50 @@ priv fn write_out<P>(mut e: TexEngine<P>, index: i64, text: str, at: latech.core
     e.source_map.generated_files[i].text.push("\n")
 }
 
-priv fn immediate<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
-    let t = required(mut e, at)?
-    let .Primitive(.Stream(op)) = meaning(e, t.kind) else { fail e.source_map.error(t.origin, "expected stream operation") }
+priv enum DeferredOutput {
+    Open(i64, str)
+    Close(i64)
+    Write(i64, Vec<TexToken>)
+}
+
+priv fn scan_output<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, op: latech.core.tex.streams.Command, at: latech.core.source.Origin) -> DeferredOutput fails { latech.core.source.CompileError } {
     let index = integer(mut e, at)?
     if op != .Write && (index < 0 || index > 15) { fail e.source_map.error(at, "invalid output stream number") }
     match op {
         .Openout => {
             optional_equals(mut e)?
-            let name = filename(mut e, at)?
-            open_out(mut e, index, name, at)?
+            .Open(index, filename(mut e, at)?)
         }
-        .Closeout => { let _ = e.streams.open.remove(index) }
-        .Write => {
-            let tokens = group_tokens(mut e, at, true)?
-            let text = token_text(e, tokens, true)
+        .Closeout => .Close(index)
+        .Write => .Write(index, group_tokens(mut e, at, false)?)
+        _ => fail e.source_map.error(at, "unsupported stream operation")
+    }
+}
+
+priv fn emit_output<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, action: DeferredOutput, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    match action {
+        .Open(index, name) => open_out(mut e, index, name, at)?
+        .Close(index) => { let _ = e.streams.open.remove(index) }
+        .Write(index, tokens) => {
+            let body = tokens.clone()
+            body.push(TexToken { kind: .Character('}', .EndGroup), origin: at })
+            replay_tokens(mut e, move body, at, false, true)?
+            let depth = e.replay.len()
+            let list = collect_list(mut e, at, true)?
+            trim_replay(mut e)
+            if e.replay.len() != depth || e.replay[depth - 1].pos != e.replay[depth - 1].tokens.len() {
+                fail e.source_map.error(at, "unbalanced write command")
+            }
+            e.replay.truncate(depth - 1)
+            let text = token_text(e, list, true)
             write_out(mut e, index, text, at)?
         }
-        _ => fail e.source_map.error(at, "unsupported immediate operation")
     }
+}
+
+priv fn immediate<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let t = required(mut e, at)?
+    let .Primitive(.Stream(op)) = meaning(e, t.kind) else { fail e.source_map.error(t.origin, "expected stream operation") }
+    let task = scan_output(mut e, op, at)?
+    emit_output(mut e, task, at)?
 }

@@ -171,6 +171,15 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
     }
     let .Primitive(op) = action else { return false }
     match op {
+        .Mark(cmd) if cmd != .Mark => {
+            let tokens = match cmd {
+                .Firstmark => e.page.first.clone()
+                .Topmark => e.page.top.clone()
+                _ => e.page.bottom.clone()
+            }
+            replay_tokens(mut e, move tokens, at, false, false)?
+            return true
+        }
         .The => {
             let tokens = the_tokens(mut e, at)?
             let freeze = e.literal_depth > 0

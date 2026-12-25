@@ -74,6 +74,8 @@ pub struct TexEngine<P> {
     priv streams: Streams = Streams {}
     priv em: i64 = 655_361
     priv ex: Option<i64> = .Some(282_168)
+    priv builders: Vec<Builder> = []
+    priv page: Page = Page {}
     priv random: Random = Random {}
     priv state: State = State {}
 }
@@ -232,6 +234,12 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
                 bind(mut e.state, key, value, force)
             }
             .Primitive(op) if op is .Advance | .Multiply | .Divide => arithmetic(mut e, op, at, force)?
+            .Primitive(.Box(.Setbox)) => {
+                let index = register_index(mut e, at)?
+                optional_equals(mut e)?
+                let id = read_box(mut e, at)?
+                store_box(mut e.state, index, id, force)
+            }
             .Primitive(.Character(.Mathchardef)) => {
                 let (key, _) = target(mut e, at)?
                 optional_equals(mut e)?
@@ -259,6 +267,9 @@ priv fn finish<P>(mut e: TexEngine<P>) fails { latech.core.source.CompileError }
     if !e.conditionals.is_empty() {
         let at = e.conditionals[e.conditionals.len() - 1].origin
         fail e.source_map.error(at, "unclosed TeX conditional")
+    }
+    if !e.page.pending.nodes.is_empty() {
+        fail e.source_map.error(e.source_map.main_origin(), "source job ended with pending page material")
     }
     e.finished = true
 }
@@ -319,6 +330,29 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 immediate(mut e, at)?
                 continue
             }
+            .Primitive(.Stream(op)) => {
+                let write = scan_output(mut e, op, at)?
+                append_node(mut e, Node { kind: .Deferred(write), origin: at })?
+                continue
+            }
+            .Primitive(.Box(op)) => {
+                execute_box(mut e, op, at)?
+                continue
+            }
+            .Primitive(.Page(.Shipout)) => {
+                if read_box(mut e, at)? is .Some(id) { shipout(mut e, id, at)? }
+                continue
+            }
+            .Primitive(.Page(.Special)) => {
+                let tokens = group_tokens(mut e, at, true)?
+                append_node(mut e, Node { kind: .Special(tokens), origin: at })?
+                continue
+            }
+            .Primitive(.Mark(.Mark)) => {
+                let tokens = group_tokens(mut e, at, true)?
+                append_node(mut e, Node { kind: .Mark(tokens), origin: at })?
+                continue
+            }
             .Primitive(.Runtime(.Dump)) => {
                 if !e.initialization || !e.capture_enabled { fail e.source_map.error(at, "format capture requires an enabled initialization job") }
                 finish(mut e)?
@@ -326,6 +360,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 break
             }
             .Primitive(.Runtime(.End)) => {
+                if !e.page.pending.nodes.is_empty() { output_page(mut e, -10000, at)? }
                 finish(mut e)?
                 break
             }

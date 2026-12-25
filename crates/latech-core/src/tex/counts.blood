@@ -57,6 +57,14 @@ priv fn scan_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: 
         .Primitive(.Character(.Delcode)) => .DelCode(byte_code(mut e, at)?)
         .Primitive(.Character(.Lccode)) => .LcCode(character_code(mut e, at)?)
         .Primitive(.Character(.Uccode)) => .UcCode(character_code(mut e, at)?)
+        .Primitive(.Dimension(.Boxmaxdepth)) => .Dimen(BOX_MAX_DEPTH)
+        .Primitive(.Page(.Hsize)) => .Dimen(HSIZE)
+        .Primitive(.Page(.Vsize)) => .Dimen(VSIZE)
+        .Primitive(.Page(.Maxdepth)) => .Dimen(MAX_DEPTH)
+        .Primitive(.Page(.Topskip)) => .Dimen(TOP_SKIP)
+        .Primitive(.Page(.Hoffset)) => .Dimen(H_OFFSET)
+        .Primitive(.Page(.Voffset)) => .Dimen(V_OFFSET)
+        .Primitive(.Box(.Prevdepth)) => .Dimen(PREV_DEPTH)
         .Primitive(.Everyjob) => .EveryJob
         .Primitive(.Everyeof) => .EveryEof
         .Primitive(.Output) => .Output
@@ -74,6 +82,7 @@ priv fn scan_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: 
 
 priv fn slot_value<P>(e: TexEngine<P>, key: Slot) -> i64 {
     match key {
+        .Dimen(BOX_MAX_DEPTH) if e.native_bootstrap => number(e.state, key, MAX_DIMENSION)
         .CatCode(ch) => category(e, ch).number()
         .MathCode(ch) => number(e.state, key, initial_mathcode(ch))
         .DelCode(ch) => number(e.state, key, if ch == '.' { 0 } else { -1 })
@@ -98,6 +107,13 @@ priv fn numeric_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
         .Character(ch) => ch.to_i64()
         .Primitive(.Extra(.Numexpr)) => expression(mut e, t.origin, false, 0)?
         .Primitive(.Dimension(.Dimexpr)) => return (expression(mut e, t.origin, true, 0)?, true)
+        .Primitive(.Box(.Lastnodetype)) => last_node_type(e)
+        .Primitive(.Box(op)) if op is .Wd | .Ht | .Dp => {
+            let index = register_index(mut e, t.origin)?
+            return (box_measurement(e.state, index, op), true)
+        }
+        .Primitive(.Page(.Outputpenalty)) => e.page.penalty
+        .Primitive(.Page(.Deadcycles)) => e.page.deadcycles
         .Primitive(.Runtime(op)) => runtime_integer(e, op, t.origin)?
         _ => fail e.source_map.error(t.origin, "expected an internal number or dimension")
     }

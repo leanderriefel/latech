@@ -1,0 +1,75 @@
+namespace latech.core.tex
+
+@derive(Eq, Show)
+pub enum ShippedItem {
+    Rule { x_sp: i64, y_sp: i64, width_sp: i64, height_sp: i64, origin: latech.core.source.Origin }
+    Special { payload: Vec<u8>, x_sp: i64, y_sp: i64, origin: latech.core.source.Origin }
+}
+
+priv fn special_bytes<P>(e: TexEngine<P>, tokens: [TexToken], at: latech.core.source.Origin) -> Vec<u8> fails { latech.core.source.CompileError } {
+    let text = token_text(e, tokens, true)
+    if e.mode == .Unicode { return std.bytes.of_str(text) }
+    let bytes: Vec<u8> = []
+    for c in text.chars() {
+        if c > 255 { fail e.source_map.error(at, "non-byte character in a classic special") }
+        bytes.push(c.to_u8())
+    }
+    bytes
+}
+
+priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: u64, x: i64, y: i64, mut page: ShippedPage) fails { latech.core.source.CompileError } {
+    let vertical = e.state.packed[id].vertical
+    let height = e.state.packed[id].height
+    let depth = e.state.packed[id].depth
+    let width = e.state.packed[id].width
+    let left = x
+    let top = if vertical { y } else { y + height }
+    for i in 0..e.state.packed[id].nodes.len() {
+        e.page.shipout_work += 1
+        if e.page.shipout_work > 2_000_000 { fail e.source_map.error(page.origin, "shipout node work exceeded") }
+        let node: view Node = e.state.packed[id].nodes[i]
+        let origin = node.origin
+        let w = if node.width == RUNNING { width } else { node.width }
+        let h = if node.height == RUNNING { height } else { node.height }
+        let d = if node.depth == RUNNING { depth } else { node.depth }
+        let shift = node.shift
+        match node.kind {
+            .Rule | .Box(_) => {
+                let x_sp = if vertical { left + shift } else { left }
+                let y_sp = if vertical { top } else { top - h + shift }
+                if node.kind is .Box(child) {
+                    walk_box(mut e, child, x_sp, y_sp, mut page)?
+                } else if w > 0 && h + d > 0 {
+                    page.items.push(.Rule { x_sp, y_sp, width_sp: w, height_sp: h + d, origin })
+                }
+                if vertical { top += h + d } else { left += w }
+            }
+            .Glue(_, _) | .Kern => {
+                if vertical { top += w } else { left += w }
+            }
+            .Special(tokens) => {
+                let payload = special_bytes(e, tokens, origin)?
+                page.items.push(.Special { payload, x_sp: left, y_sp: top, origin })
+            }
+            .Deferred(action) => {
+                let task = action.clone()
+                emit_output(mut e, task, origin)?
+            }
+            .Penalty(_) | .Mark(_) => ()
+        }
+    }
+}
+
+priv fn shipout<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: u64, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if e.page.shipped.len() >= 10_000 { fail e.source_map.error(origin, "shipout page count exceeded") }
+    let counts: [i64; 10] = [0; 10]
+    for i in 0..10 { counts[i] = slot_value(e, .Count(i.to_u32())) }
+    let page = ShippedPage {
+        counts, origin, width_sp: e.state.packed[id].width, height_sp: e.state.packed[id].height,
+        depth_sp: e.state.packed[id].depth, nodes: e.state.packed[id].nodes.len(),
+        hoffset_sp: slot_value(e, .Dimen(H_OFFSET)), voffset_sp: slot_value(e, .Dimen(V_OFFSET))
+    }
+    walk_box(mut e, id, 0, 0, mut page)?
+    e.page.shipped.push(page)
+    e.page.deadcycles = 0
+}

@@ -69,6 +69,7 @@ pub enum Command {
     Dimendef
     Dimexpr
     Ifdim
+    Boxmaxdepth
 }
 
 namespace latech.core.tex.conditionals
@@ -103,6 +104,62 @@ pub enum Command {
     Uppercase
     Mathchar
     Mathchardef
+}
+
+namespace latech.core.tex.boxes
+
+@derive(Copy, Eq)
+pub enum Command {
+    Setbox
+    Hbox
+    Vbox
+    Box
+    Copy
+    Wd
+    Ht
+    Dp
+    Vrule
+    Hrule
+    Kern
+    Penalty
+    Hskip
+    Vskip
+    Raise
+    Lower
+    Moveleft
+    Moveright
+    Unhbox
+    Unhcopy
+    Unvbox
+    Unvcopy
+    Lastnodetype
+    Prevdepth
+}
+
+namespace latech.core.tex.page
+
+@derive(Copy, Eq)
+pub enum Command {
+    Shipout
+    Special
+    Deadcycles
+    Outputpenalty
+    Hsize
+    Vsize
+    Maxdepth
+    Topskip
+    Hoffset
+    Voffset
+}
+
+namespace latech.core.tex.marks
+
+@derive(Copy, Eq)
+pub enum Command {
+    Mark
+    Firstmark
+    Topmark
+    Botmark
 }
 
 namespace latech.core.tex
@@ -146,6 +203,9 @@ priv enum Primitive {
     Dimension(latech.core.tex.dimensions.Command)
     Conditional(latech.core.tex.conditionals.Command)
     Character(latech.core.tex.characters.Command)
+    Box(latech.core.tex.boxes.Command)
+    Page(latech.core.tex.page.Command)
+    Mark(latech.core.tex.marks.Command)
 }
 
 priv fn primitive(name: str) -> Option<Primitive> {
@@ -223,6 +283,7 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "dimendef" => .Dimension(.Dimendef)
         "dimexpr" => .Dimension(.Dimexpr)
         "ifdim" => .Dimension(.Ifdim)
+        "boxmaxdepth" => .Dimension(.Boxmaxdepth)
         "if" => .Conditional(.If)
         "ifcat" => .Conditional(.Ifcat)
         "ifx" => .Conditional(.Ifx)
@@ -245,6 +306,44 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "uppercase" => .Character(.Uppercase)
         "mathchar" => .Character(.Mathchar)
         "mathchardef" => .Character(.Mathchardef)
+        "setbox" => .Box(.Setbox)
+        "hbox" => .Box(.Hbox)
+        "vbox" => .Box(.Vbox)
+        "box" => .Box(.Box)
+        "copy" => .Box(.Copy)
+        "wd" => .Box(.Wd)
+        "ht" => .Box(.Ht)
+        "dp" => .Box(.Dp)
+        "vrule" => .Box(.Vrule)
+        "hrule" => .Box(.Hrule)
+        "kern" => .Box(.Kern)
+        "penalty" => .Box(.Penalty)
+        "hskip" => .Box(.Hskip)
+        "vskip" => .Box(.Vskip)
+        "raise" => .Box(.Raise)
+        "lower" => .Box(.Lower)
+        "moveleft" => .Box(.Moveleft)
+        "moveright" => .Box(.Moveright)
+        "unhbox" => .Box(.Unhbox)
+        "unhcopy" => .Box(.Unhcopy)
+        "unvbox" => .Box(.Unvbox)
+        "unvcopy" => .Box(.Unvcopy)
+        "lastnodetype" => .Box(.Lastnodetype)
+        "prevdepth" => .Box(.Prevdepth)
+        "shipout" => .Page(.Shipout)
+        "special" => .Page(.Special)
+        "deadcycles" => .Page(.Deadcycles)
+        "outputpenalty" => .Page(.Outputpenalty)
+        "hsize" => .Page(.Hsize)
+        "vsize" => .Page(.Vsize)
+        "maxdepth" => .Page(.Maxdepth)
+        "topskip" => .Page(.Topskip)
+        "hoffset" => .Page(.Hoffset)
+        "voffset" => .Page(.Voffset)
+        "mark" => .Mark(.Mark)
+        "firstmark" => .Mark(.Firstmark)
+        "topmark" => .Mark(.Topmark)
+        "botmark" => .Mark(.Botmark)
         _ => return .None
     }
     .Some(op)

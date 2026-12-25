@@ -17,6 +17,13 @@ priv fn end_group<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, explici
     if e.state.groups[depth - 1].explicit != explicit {
         fail e.source_map.error(at, "mismatched TeX group delimiter")
     }
+    if !e.builders.is_empty() {
+        let last = e.builders.len() - 1
+        if e.builders[last].body_depth == depth {
+            let max_depth = slot_value(e, .Dimen(BOX_MAX_DEPTH))
+            e.builders[last].max_depth = max_depth
+        }
+    }
     let group = e.state.groups.pop() ?? fail e.source_map.error(at, "missing TeX group")
     replay_tokens(mut e, group.after, at, false, false)?
 }

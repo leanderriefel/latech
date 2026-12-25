@@ -1,0 +1,308 @@
+namespace latech.core.tex
+
+priv const MAX_LIST_NODES: u64 = 131_072
+priv const MAX_NODE_WORK: u64 = 2_000_000
+priv const MAX_BOX_DEPTH: u64 = 32
+priv const MAX_PACKED_BOX_DEPTH: u64 = 40
+priv const RUNNING: i64 = -1_073_741_824
+
+@derive(Copy)
+priv struct Flex {
+    value: i64 = 0
+    order: u64 = 0
+}
+
+priv enum NodeKind {
+    Rule
+    Box(u64)
+    Special(Vec<TexToken>)
+    Deferred(DeferredOutput)
+    Mark(Vec<TexToken>)
+    Penalty(i64)
+    Glue(Flex, Flex)
+    Kern
+}
+
+priv struct Node {
+    kind: NodeKind
+    origin: latech.core.source.Origin
+    width: i64 = 0
+    height: i64 = 0
+    depth: i64 = 0
+    shift: i64 = 0
+}
+
+priv struct Builder {
+    vertical: bool = true
+    body_depth: u64 = 0
+    max_depth: i64 = MAX_DIMENSION
+    nodes: Vec<Node> = []
+}
+
+priv struct PackedBox {
+    vertical: bool
+    nodes: Vec<Node>
+    width: i64
+    height: i64
+    depth: i64
+    nesting: u64
+}
+
+priv fn store_box(mut state: State, index: u32, id: Option<u64>, global: bool) {
+    let value = if id is .Some(i) { i.to_i64() + 1 } else { 0 }
+    set_number(mut state, .BoxIndex(index), value, global)
+}
+
+priv fn box_id(state: State, index: u32) -> Option<u64> {
+    let value = number(state, .BoxIndex(index), 0)
+    if value == 0 { return .None }
+    .Some(value.to_u64() - 1)
+}
+
+priv fn take_box(mut state: State, index: u32, copy: bool) -> Option<u64> {
+    let id = box_id(state, index)?
+    if !copy {
+        let key = Slot.BoxIndex(index)
+        for i in 0..state.groups.len() {
+            let n = state.groups.len() - 1 - i
+            if state.groups[n].saved.numbers.contains(key) {
+                state.groups[n].saved.numbers.insert(key, 0)
+                return .Some(id)
+            }
+        }
+        state.base.numbers.insert(key, 0)
+    }
+    .Some(id)
+}
+
+priv fn box_measurement(state: State, index: u32, op: latech.core.tex.boxes.Command) -> i64 {
+    let .Some(id) = box_id(state, index) else { return 0 }
+    match op {
+        .Wd => state.packed[id].width
+        .Ht => state.packed[id].height
+        _ => state.packed[id].depth
+    }
+}
+
+priv fn last_node_type<P>(e: TexEngine<P>) -> i64 {
+    let list: view Builder = if e.builders.is_empty() { e.page.pending } else { e.builders[e.builders.len() - 1] }
+    if list.nodes.is_empty() { return -1 }
+    match list.nodes[list.nodes.len() - 1].kind {
+        .Box(id) => if e.state.packed[id].vertical { 2 } else { 1 }
+        .Rule => 3
+        .Mark(_) => 5
+        .Special(_) | .Deferred(_) => 9
+        .Glue(_, _) => 11
+        .Kern => 12
+        .Penalty(_) => 13
+    }
+}
+
+priv fn adjusted_glue(amount: i64, part: i64, total: i64) -> i64 {
+    let mag = if amount < 0 { -amount } else { amount }
+    let product = std.u64.mul_wide(mag.to_u64(), part.to_u64())
+    let (whole, rem) = std.u64.div_rem_wide(product, total.to_u64()) ?? (0, 0)
+    let result = whole.to_i64() + (if 2 * rem >= total.to_u64() { 1 } else { 0 })
+    if amount < 0 { -result } else { result }
+}
+
+priv fn set_glue(mut nodes: Vec<Node>, delta: i64) {
+    if delta == 0 { return }
+    let order: u64 = 0
+    let total: i64 = 0
+    for node in nodes {
+        if node.kind is .Glue(plus, minus) {
+            let flex = if delta > 0 { plus } else { minus }
+            if flex.value <= 0 || flex.order < order { continue }
+            if flex.order > order {
+                total = 0
+                order = flex.order
+            }
+            total += flex.value
+        }
+    }
+    if total == 0 { return }
+    let change = if delta < -total && order == 0 { -total } else { delta }
+    let used: i64 = 0
+    let previous: i64 = 0
+    for node in mut nodes {
+        if node.kind is .Glue(plus, minus) {
+            let flex = if delta > 0 { plus } else { minus }
+            if flex.order != order || flex.value <= 0 { continue }
+            used += flex.value
+            let now = adjusted_glue(change, used, total)
+            node.width += now - previous
+            previous = now
+        }
+    }
+}
+
+priv fn pack<P>(mut e: TexEngine<P>, move list: Builder, target: Option<i64>, max_depth: i64, at: latech.core.source.Origin) -> u64 fails { latech.core.source.CompileError } {
+    let width: i64 = 0
+    let height: i64 = 0
+    let depth: i64 = 0
+    let nesting: u64 = 1
+    let vertical = list.vertical
+    let nodes = list.nodes
+    for node in nodes {
+        if node.kind is .Box(child) { nesting = std.num.max(nesting, e.state.packed[child].nesting + 1) }
+        match node.kind {
+            .Rule | .Box(_) => {
+                if vertical {
+                    height += depth + node.height
+                    depth = node.depth
+                    width = std.num.max(width, node.width + node.shift)
+                } else {
+                    width += node.width
+                    height = std.num.max(height, node.height - node.shift)
+                    depth = std.num.max(depth, node.depth + node.shift)
+                }
+            }
+            .Glue(_, _) | .Kern => {
+                if vertical {
+                    height += depth + node.width
+                    depth = 0
+                } else { width += node.width }
+            }
+            _ => ()
+        }
+    }
+    if nesting > MAX_PACKED_BOX_DEPTH { fail e.source_map.error(at, "packed box nesting depth exceeded") }
+    if vertical && depth > max_depth {
+        height += depth - max_depth
+        depth = max_depth
+    }
+    if target is .Some(size) {
+        set_glue(mut nodes, size - (if vertical { height } else { width }))
+        if vertical { height = size } else { width = size }
+    }
+    if width > MAX_DIMENSION || height > MAX_DIMENSION || width < -MAX_DIMENSION || height < -MAX_DIMENSION || depth > MAX_DIMENSION {
+        fail e.source_map.error(at, "box dimension too large")
+    }
+    let id = e.state.packed.len()
+    e.state.packed.push(PackedBox { vertical, nodes, width, height, depth, nesting })
+    id
+}
+
+priv fn consume_group<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let level = e.group_depth()
+    begin_group(mut e, at, false)
+    while e.group_depth() > level {
+        let t = e.next()? ?? fail e.source_map.error(at, "unclosed box or output group")
+        if !e.initialization_output_allowed(t.kind) {
+            fail e.source_map.error(t.origin, "unsupported material in a TeX box or output routine")
+        }
+    }
+}
+
+priv fn build_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, vertical: bool, at: latech.core.source.Origin) -> u64 fails { latech.core.source.CompileError } {
+    if e.builders.len() >= MAX_BOX_DEPTH { fail e.source_map.error(at, "box nesting depth exceeded") }
+    let size: Option<i64> = if keyword(mut e, "to")? { .Some(dimension(mut e, at)?) } else { .None }
+    let open = required(mut e, at)?
+    if !(open.kind is .Character(_, .BeginGroup)) { fail e.source_map.error(open.origin, "expected box contents in braces") }
+    let body_depth = e.group_depth() + 1
+    e.builders.push(Builder { vertical, body_depth })
+    consume_group(mut e, open.origin)?
+    let list = e.builders.pop() ?? fail e.source_map.error(at, "box stack underflow")
+    let max_depth = list.max_depth
+    pack(mut e, move list, size, max_depth, at)?
+}
+
+priv fn read_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Option<u64> fails { latech.core.source.CompileError } {
+    let t = required(mut e, at)?
+    match meaning(e, t.kind) {
+        .Primitive(.Box(.Hbox)) => .Some(build_box(mut e, false, t.origin)?)
+        .Primitive(.Box(.Vbox)) => .Some(build_box(mut e, true, t.origin)?)
+        .Primitive(.Box(op)) if op is .Box | .Copy => {
+            let index = register_index(mut e, t.origin)?
+            take_box(mut e.state, index, op == .Copy)
+        }
+        _ => fail e.source_map.error(t.origin, "expected a box")
+    }
+}
+
+priv fn flex_amount<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Flex fails { latech.core.source.CompileError } {
+    let (sign, t) = signed_start(mut e, at)?
+    if !(t.kind is .Character(_, _)) {
+        unread(mut e, t)
+        return Flex { value: sign * dimension(mut e, at)? }
+    }
+    let value = coefficient(mut e, t)?
+    if !keyword(mut e, "fil")? { return Flex { value: sign * dimension_unit(mut e, value, at)? } }
+    let order: u64 = 1
+    while keyword(mut e, "l")? {
+        order += 1
+        if order > 3 { fail e.source_map.error(at, "illegal glue order") }
+    }
+    if value > MAX_DIMENSION { fail e.source_map.error(at, "glue component too large") }
+    Flex { value: sign * value, order }
+}
+
+priv fn scan_rule<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, horizontal: bool, origin: latech.core.source.Origin) -> Node fails { latech.core.source.CompileError } {
+    let node = Node { kind: .Rule, origin, width: if horizontal { RUNNING } else { 26214 },
+        height: if horizontal { 26214 } else { RUNNING }, depth: if horizontal { 0 } else { RUNNING } }
+    loop {
+        if keyword(mut e, "width")? { node.width = dimension(mut e, origin)? }
+        else if keyword(mut e, "height")? { node.height = dimension(mut e, origin)? }
+        else if keyword(mut e, "depth")? { node.depth = dimension(mut e, origin)? }
+        else { break }
+    }
+    node
+}
+
+priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, op: latech.core.tex.boxes.Command, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let vertical = e.builders.is_empty() || e.builders[e.builders.len() - 1].vertical
+    match op {
+        .Hrule | .Vrule => {
+            if vertical != (op == .Hrule) { fail e.source_map.error(origin, "rule used in the wrong list mode") }
+            let node = scan_rule(mut e, vertical, origin)?
+            append_node(mut e, move node)?
+        }
+        .Kern | .Hskip | .Vskip => {
+            if (op == .Hskip && vertical) || (op == .Vskip && !vertical) {
+                fail e.source_map.error(origin, "glue used in the wrong list mode")
+            }
+            let width = dimension(mut e, origin)?
+            let kind: NodeKind = .Kern
+            if op != .Kern {
+                let stretch = if keyword(mut e, "plus")? { flex_amount(mut e, origin)? } else { Flex {} }
+                let shrink = if keyword(mut e, "minus")? { flex_amount(mut e, origin)? } else { Flex {} }
+                kind = .Glue(stretch, shrink)
+            }
+            append_node(mut e, Node { kind, width, origin })?
+        }
+        .Penalty => {
+            let p = integer(mut e, origin)?
+            append_node(mut e, Node { kind: .Penalty(p), origin })?
+        }
+        .Unhbox | .Unhcopy | .Unvbox | .Unvcopy => {
+            let index = register_index(mut e, origin)?
+            let .Some(id) = take_box(mut e.state, index, op is .Unhcopy | .Unvcopy) else { return }
+            if e.state.packed[id].vertical != vertical || vertical != (op is .Unvbox | .Unvcopy) {
+                fail e.source_map.error(origin, "incompatible box mode")
+            }
+            let nodes = e.state.packed[id].nodes.clone()
+            for node in move nodes { append_node(mut e, move node)? }
+        }
+        .Hbox | .Vbox | .Box | .Copy | .Raise | .Lower | .Moveleft | .Moveright => {
+            let shift: i64 = 0
+            let id: Option<u64> = .None
+            if op is .Hbox | .Vbox { id = .Some(build_box(mut e, op == .Vbox, origin)?) }
+            else if op is .Box | .Copy {
+                let index = register_index(mut e, origin)?
+                id = take_box(mut e.state, index, op == .Copy)
+            } else {
+                if vertical != (op is .Moveleft | .Moveright) { fail e.source_map.error(origin, "box shift in the wrong list mode") }
+                shift = dimension(mut e, origin)?
+                if op is .Raise | .Moveleft { shift = -shift }
+                id = read_box(mut e, origin)?
+            }
+            if id is .Some(i) {
+                let node = Node { kind: .Box(i), origin, shift, width: e.state.packed[i].width,
+                    height: e.state.packed[i].height, depth: e.state.packed[i].depth }
+                append_node(mut e, move node)?
+            }
+        }
+        _ => fail e.source_map.error(origin, "unsupported box command in execution")
+    }
+}
