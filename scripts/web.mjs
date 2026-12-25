@@ -27,6 +27,7 @@ const assets = new Map([
   ["/workbench/engine/source-request.js", ["packages/latech-workbench/engine/source-request.js"]],
   ["/latech-math/dist/index.js", ["packages/latech-math/dist/index.js", "workbench"]],
   ["/latech-math/latech_wasm.wasm", ["packages/latech-math/latech_wasm.wasm", "workbench"]],
+  ["/latech-math/latech_math.wasm", ["packages/latech-math/latech_math.wasm", "workbench"]],
   ["/latech-math/latech_analysis.wasm", ["packages/latech-math/latech_analysis.wasm", "workbench"]],
   ["/fast/", ["packages/latech-fast-math/demo/index.html"]],
   ["/fast/playground.css", ["packages/latech-fast-math/demo/playground.css"]],

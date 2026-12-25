@@ -17,9 +17,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not locate the Cargo target directory.' }
     $metadata = $metadataJson | ConvertFrom-Json
     $wasmPath = Join-Path $metadata.target_directory 'wasm32-unknown-unknown/release/latech_wasm.wasm'
-    # Both builds write the same Cargo artifact. The analysis module leaves out the engine feature.
+    # Copy each module before Cargo overwrites the shared output path.
     $modules = @(
         @{ Name = 'latech_analysis.wasm'; Options = @('--no-default-features') },
+        @{ Name = 'latech_math.wasm'; Options = @('--no-default-features', '--features', 'math') },
         @{ Name = 'latech_wasm.wasm'; Options = @() }
     )
     $destinations = foreach ($module in $modules) {

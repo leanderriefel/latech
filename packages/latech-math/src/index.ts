@@ -807,6 +807,7 @@ const MAX_MANAGED_OUTPUTS = 256;
 const MAX_SOURCE_TOKENS = 160_000_000;
 const MAX_FORMAT_TOKENS = 512_000_000;
 const DEFAULT_WASM = new URL("../latech_wasm.wasm", import.meta.url);
+const MATH_WASM = new URL("../latech_math.wasm", import.meta.url);
 const ANALYSIS_WASM = new URL("../latech_analysis.wasm", import.meta.url);
 const exportedFunctions = [
   "latech_abi_version", "latech_max_input_len", "latech_input_begin", "latech_input_ptr",
@@ -2002,6 +2003,14 @@ async function loadModule(source: unknown): Promise<WebAssembly.Module> {
 /** Load in browsers or Node without wasm-bindgen, bundler plugins, or runtime dependencies. */
 export async function createLatechMath(source: WasmSource = DEFAULT_WASM): Promise<LatechMath> {
   return new LatechMath(await WebAssembly.instantiate(await loadModule(source), {}));
+}
+
+export type LatechRenderer = Pick<LatechMath,
+  "render" | "renderMath" | "renderToString" | "rasterizeMath" | "rasterizeGlyph" | "loadFont" | "dispose">;
+
+/** Load just the renderer and font support for pages that display formulas. */
+export async function createLatechRenderer(source: WasmSource = MATH_WASM): Promise<LatechRenderer> {
+  return createLatechMath(source);
 }
 
 export type LatechAnalyzer = Pick<LatechMath, "analyze" | "dispose">;

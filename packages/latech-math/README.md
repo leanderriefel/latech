@@ -4,7 +4,7 @@ An experimental native Rust renderer delivered as WebAssembly. The package has n
 
 ## Installation and packaging
 
-`@latech/math` is an ES module with no third-party runtime dependencies. It is not yet published to npm; use a local build or packed tarball until the [package release guide](https://github.com/leanderriefel/latech/blob/main/docs/PACKAGES.md#release-blockers-and-operator-steps) is complete. A packed package contains `dist/index.js`, `dist/index.d.ts` and their maps, `latech_wasm.wasm`, `README.md`, and `FONT-LICENSE.txt`.
+`@latech/math` is an ES module with no third-party runtime dependencies. It is not yet published to npm; use a local build or packed tarball until the [package release guide](https://github.com/leanderriefel/latech/blob/main/docs/PACKAGES.md#release-blockers-and-operator-steps) is complete. A packed package contains `dist/index.js`, `dist/index.d.ts` and their maps, `latech_wasm.wasm`, `latech_math.wasm`, `latech_analysis.wasm`, `README.md`, and `FONT-LICENSE.txt`.
 
 Build and serve the local demo from the repository root. Rust's `wasm32-unknown-unknown` target, PowerShell, and TypeScript are required; TypeScript is a build dependency only.
 
@@ -55,6 +55,24 @@ try {
   else throw error;
 } finally {
   engine.dispose();
+}
+```
+
+For a page that only displays formulas, use `createLatechRenderer()` to load
+`latech_math.wasm`. The renderer supports SVG, MathML, rasterization, source
+maps and supplied fonts. Choose `createLatechMath()` for document compilation
+or to combine rendering with source analysis. Bundlers can resolve
+`@latech/math/math-wasm` and pass the URL, bytes or compiled module directly.
+
+```typescript
+import { createLatechRenderer } from "@latech/math";
+
+const renderer = await createLatechRenderer();
+try {
+  const expression = String.raw`\frac{a}{\sqrt{b}}`;
+  renderer.render(expression, document.querySelector("#equation")!);
+} finally {
+  renderer.dispose();
 }
 ```
 

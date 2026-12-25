@@ -2,3 +2,4 @@
 /node_modules/
 /latech_wasm.wasm
 /latech_analysis.wasm
+/latech_math.wasm

@@ -1,5 +1,4 @@
-//! Math, PDF, source job and font requests. Builds without the `engine`
-//! feature leave this module out and only analyze sources.
+//! Math and font requests. The full engine also handles PDF and source jobs.
 
 use std::rc::Rc;
 
@@ -56,7 +55,20 @@ pub(super) fn run(
     upload: Option<source_pdf::SourceInput>,
     compact: Option<&mut CompactResponse>,
 ) -> u32 {
-    if operation == "loadSourceFormat" {
+    if !cfg!(feature = "engine")
+        && !matches!(operation, "renderMath" | "rasterizeMath" | "rasterizeGlyph")
+    {
+        save_output(
+            state,
+            failure(
+                "operation",
+                format!("The math module does not support operation {operation:?}"),
+            )
+            .into_value(),
+        );
+        return 0;
+    }
+    if cfg!(feature = "engine") && operation == "loadSourceFormat" {
         return source_pdf::load_format(state, object, upload);
     }
     if upload
@@ -83,7 +95,7 @@ pub(super) fn run(
         CompactAbi::Source => operation == "compilePdf",
         CompactAbi::SourceJob => matches!(operation, "compileSourcePdf" | "compileSourceDvi"),
     });
-    let binary_limit = if operation == "makeSourceFormat" {
+    let binary_limit = if cfg!(feature = "engine") && operation == "makeSourceFormat" {
         source_pdf::MAX_FORMAT_INPUT
     } else {
         MAX_OUTPUT
@@ -94,6 +106,7 @@ pub(super) fn run(
 
 /// Sends repeated places and texts of messages in successful source jobs once.
 /// `messageTables` then holds them, and each list has flat rows of indices.
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_execute_source_job_v1() -> u32 {
@@ -324,6 +337,7 @@ fn new_name_bytes(names: &ControlNames) -> usize {
 /// Encodes successful analyze nodes, tokens and compilePdf expansion traces as
 /// tuples. Returns the verified bootstrap name count for compilePdf. Pass that
 /// count back on the same instance to omit the prefix. Errors stay in full.
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_execute_source_v1(known_names: usize) -> usize {
@@ -332,6 +346,7 @@ pub extern "C" fn latech_execute_source_v1(known_names: usize) -> usize {
 
 /// Like source_v1 for compilePdf, with source tuples and flat expansion rows for origins in the
 /// main source. The two origins carry expansion ID and span, followed by name.
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_execute_pdf_v1(known_names: usize) -> usize {
@@ -340,6 +355,7 @@ pub extern "C" fn latech_execute_pdf_v1(known_names: usize) -> usize {
 
 /// Like pdf_v1. A numeric expansion repeats the preceding main-source
 /// expansion with the same call width and a new call start byte.
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_execute_pdf_v2(known_names: usize) -> usize {
@@ -366,6 +382,7 @@ pub extern "C" fn latech_font_abi_version() -> u32 {
     1
 }
 
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_compile_pdf_font_abi_version() -> u32 {
@@ -373,6 +390,7 @@ pub extern "C" fn latech_compile_pdf_font_abi_version() -> u32 {
 }
 
 /// Upload binary compilePdf inputs outside the JSON request.
+#[cfg(feature = "engine")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_compile_pdf_source_abi_version() -> u32 {
@@ -581,7 +599,7 @@ fn dispatch(
     source_input: Option<&[u8]>,
     compact: Option<&mut CompactResponse>,
 ) -> Result<(Value, Vec<u8>), BridgeError> {
-    if operation == "makeSourceFormat" {
+    if cfg!(feature = "engine") && operation == "makeSourceFormat" {
         if state.engine.source_format.is_some() {
             return Err(failure(
                 "formatLimit",
@@ -601,7 +619,9 @@ fn dispatch(
         "compileSourceDvi" => Some(source_pdf::Target::Dvi),
         _ => None,
     };
-    if let Some(target) = target {
+    if cfg!(feature = "engine")
+        && let Some(target) = target
+    {
         let bytes = source_input.ok_or_else(|| {
             failure(
                 "protocol",
@@ -715,7 +735,7 @@ fn dispatch(
             known_fields(object, &["operation", "source", "options"])?;
             raster_request(source, object.get("options"), fonts, compact)
         }
-        "compilePdf" => {
+        "compilePdf" if cfg!(feature = "engine") => {
             known_fields(
                 object,
                 &[
@@ -1820,7 +1840,7 @@ fn painted_fields<const N: usize>(
     Ok(object)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "engine"))]
 mod tests {
     use super::*;
 

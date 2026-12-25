@@ -17,7 +17,7 @@ from the checked-out revision before packing.
 
 | Package | Public exports | Required tarball files |
 | --- | --- | --- |
-| `@latech/math` | `.` (`types`, `import`), `./wasm`, `./analysis-wasm`, `./package.json` | `package.json`, `README.md`, `FONT-LICENSE.txt`, `dist/index.js`, `dist/index.d.ts`, `latech_wasm.wasm`, `latech_analysis.wasm` (current builds also include declaration/source maps) |
+| `@latech/math` | `.` (`types`, `import`), `./wasm`, `./math-wasm`, `./analysis-wasm`, `./package.json` | `package.json`, `README.md`, `FONT-LICENSE.txt`, `dist/index.js`, `dist/index.d.ts`, `latech_wasm.wasm`, `latech_math.wasm`, `latech_analysis.wasm` (current builds also include declaration/source maps) |
 | `@latech/fast-math` | `.` (`types`, `import`), `./package.json` | `package.json`, `README.md`, `dist/index.js`, `dist/index.d.ts` |
 
 `@latech/math` embeds the Libertinus font in its WASM module. Keep
@@ -40,8 +40,8 @@ local package cache is available):
 ./scripts/build-wasm.ps1 -InstallTarget
 ```
 
-`scripts/build-wasm.ps1` runs two locked release WASM builds, copies
-`latech_wasm.wasm` and the analysis-only `latech_analysis.wasm` into
+`scripts/build-wasm.ps1` runs three locked release WASM builds, copies
+`latech_wasm.wasm`, the renderer `latech_math.wasm` and the analyzer `latech_analysis.wasm` into
 `packages/latech-math`, and compiles the wrapper with
 `tsc`. To compile only the TypeScript wrapper with an existing compiler:
 

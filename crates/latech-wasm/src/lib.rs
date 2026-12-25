@@ -13,7 +13,7 @@
 //! There are no unsafe blocks, external imports, filesystem calls, or network calls.
 
 #![deny(unsafe_code)]
-// Both builds share the wire formats, and the smaller one skips parts of them.
+// The smaller modules share the wire formats and use only parts of them.
 #![cfg_attr(not(feature = "engine"), allow(dead_code))]
 
 use std::cell::RefCell;
@@ -21,13 +21,14 @@ use std::cell::RefCell;
 use latech_core::{Diagnostic, LineIndex, LintPolicy, Node, Severity, Span, math_commands, parse};
 use latech_json::{JsonError, JsonErrorKind, Limits, Object, OutputLimit, Value};
 
+#[cfg(any(feature = "engine", not(feature = "math")))]
 mod analysis;
-#[cfg(feature = "engine")]
+#[cfg(feature = "math")]
 mod engine;
 mod lines;
-#[cfg(feature = "engine")]
+#[cfg(feature = "math")]
 mod messages;
-#[cfg(feature = "engine")]
+#[cfg(feature = "math")]
 mod source_pdf;
 mod wire_number;
 
@@ -40,8 +41,9 @@ struct State {
     ready: bool,
     output: Vec<u8>,
     binary: Vec<u8>,
+    #[cfg(any(feature = "engine", not(feature = "math")))]
     analyzer: analysis::Analyzer,
-    #[cfg(feature = "engine")]
+    #[cfg(feature = "math")]
     engine: engine::Retained,
 }
 
@@ -279,8 +281,9 @@ fn begin_request(state: &mut State) {
     // The next result always moves in its own vector. Let format reloads
     // reuse the old allocation before uploading and decoding the snapshot.
     state.binary = Vec::new();
-    #[cfg(feature = "engine")]
+    #[cfg(feature = "math")]
     state.engine.discard_uploads();
+    #[cfg(any(feature = "engine", not(feature = "math")))]
     state.analyzer.release_large();
 }
 
@@ -347,6 +350,7 @@ pub extern "C" fn latech_execute() -> u32 {
 /// parent (u32::MAX for none), token range, child count and child IDs. Token
 /// rows contain a label and span. Named environment labels pair kind and name.
 /// Symbols and diagnostics use tuples. Other requests use the full JSON ABI.
+#[cfg(any(feature = "engine", not(feature = "math")))]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_execute_analysis_v1() -> u32 {
@@ -361,6 +365,7 @@ pub extern "C" fn latech_execute_analysis_v1() -> u32 {
 /// positions (line, character). Symbols add kind/name indices, scope, target
 /// and level. Missing ranges and targets use u32::MAX. Pass the previous
 /// mathCommands length on this instance to receive an empty array in its place.
+#[cfg(any(feature = "engine", not(feature = "math")))]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_execute_analysis_v2(known_commands: usize) -> u32 {
@@ -382,7 +387,7 @@ fn execute(compact: Option<&mut CompactResponse>) -> u32 {
             return 0;
         }
         state.ready = false;
-        #[cfg(feature = "engine")]
+        #[cfg(feature = "math")]
         let upload = state.engine.source_input.take();
         let request = match std::str::from_utf8(&state.input) {
             Ok(input) => match parse_request(input) {
@@ -411,8 +416,8 @@ fn execute(compact: Option<&mut CompactResponse>) -> u32 {
             );
             return 0;
         };
-        #[cfg(feature = "engine")]
-        if operation != "analyze" || upload.is_some() {
+        #[cfg(feature = "math")]
+        if !cfg!(feature = "engine") || operation != "analyze" || upload.is_some() {
             return engine::run(&mut state, object, operation, upload, compact);
         }
         let mut compact = compact.filter(|c| {
@@ -475,7 +480,7 @@ pub extern "C" fn latech_reset() {
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         *state = State {
-            #[cfg(feature = "engine")]
+            #[cfg(feature = "math")]
             engine: state.engine.reset(),
             ..State::default()
         };
@@ -577,7 +582,7 @@ struct CompactResponse {
     detached: usize,
 }
 
-#[cfg(feature = "engine")]
+#[cfg(feature = "math")]
 impl CompactResponse {
     /// Move a text that comes last in the response to the binary buffer. Its
     /// length replaces the string.

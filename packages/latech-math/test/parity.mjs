@@ -8,7 +8,7 @@ const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const wasmPath = resolve(process.argv[2] ?? resolve(packageRoot, "latech_wasm.wasm"));
 const bridgePath = resolve(process.argv[3] ?? resolve(packageRoot, "dist/index.js"));
 const {
-  createLatechAnalyzer, createLatechMath, init, makeSourceFormat, loadSourceFormat,
+  createLatechAnalyzer, createLatechMath, createLatechRenderer, init, makeSourceFormat, loadSourceFormat,
   compileSourcePdf, compileSourceDvi, ParseError, LatechMath,
 } = await import(pathToFileURL(bridgePath).href);
 
@@ -107,6 +107,7 @@ await check("wasm-loading-modes", async () => {
     ["offset-view", new Uint8Array(padded.buffer, 16, bytes.byteLength)],
     ["arraybuffer", bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)],
     ["response", new Response(bytes, { status: 200 })],
+    ["streamed-response", new Response(bytes, { headers: { "content-type": "application/wasm" } })],
     ["module", await WebAssembly.compile(bytes)],
   ];
   for (const [label, source] of sources) {
@@ -978,6 +979,43 @@ await check("math-text-interfaces", async () => {
     return { compared };
   } finally {
     for (const engine of engines) engine.dispose();
+  }
+});
+
+await check("math-only-module", async () => {
+  const path = resolve(dirname(wasmPath), "latech_math.wasm");
+  const [full, math] = [await createLatechMath(wasmPath), await createLatechRenderer(path)];
+  try {
+    const attempt = (action) => {
+      try {
+        return { value: action() };
+      } catch (error) {
+        return { name: error.constructor.name, code: error.code, message: error.message };
+      }
+    };
+    const sources = [
+      "x", String.raw`\frac{\alpha}{\sqrt{x}}`, String.raw`\begin{pmatrix}a&b\\c&d\end{pmatrix}`,
+      String.raw`\half{x}\in\R`, String.raw`\def\q#1{#1^2}\q{y}`, String.raw`\frac{1`, String.raw`\nosuchcommand`,
+    ];
+    const macros = { "\\half": String.raw`\frac{1}{2}#1`, "\\R": String.raw`\mathbb{R}` };
+    for (const source of sources) {
+      for (const request of [
+        (engine) => engine.renderToString(source, { macros }),
+        (engine) => engine.renderMath(source, { macros, displayMode: true }),
+        (engine) => engine.rasterizeMath(source, { macros, pixelsPerEm: 12 }),
+      ]) assert.deepEqual(attempt(() => request(math)), attempt(() => request(full)));
+    }
+    assert.deepEqual(math.rasterizeGlyph("g"), full.rasterizeGlyph("g"));
+    assert.equal(math.supportsSourcePdf, false);
+    assert.equal(math.supportsCompilePdfSourceUpload, false);
+    for (const action of [
+      () => math.compilePdf(String.raw`\documentclass{article}\begin{document}x\end{document}`),
+      () => math.analyze("x"),
+    ]) assert.match((await failure(action)).message, /math module does not support operation/);
+    return { compared: sources.length * 3 };
+  } finally {
+    full.dispose();
+    math.dispose();
   }
 });
 
